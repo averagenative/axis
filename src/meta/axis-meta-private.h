@@ -471,6 +471,29 @@ axis_meta_music_store_artist_albums(
 	GError     **error
 );
 
+/* The stored artists whose name contains @words, case aside: those named
+ * @words first, at most @most. */
+gboolean
+axis_meta_music_store_find_artists(
+	AxisDbConn   *conn,
+	const gchar  *words,
+	guint         most,
+	GArray      **artist_ids,
+	GError      **error
+);
+
+/* The stored albums whose title contains @words, case aside, or whose credit
+ * names an artist whose name does: those of that title first, then the
+ * latest, at most @most. */
+gboolean
+axis_meta_music_store_find_albums(
+	AxisDbConn   *conn,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+);
+
 /* @releases of the album @title_id stored with their media, tracks,
  * recordings and credits, a group of them in each transaction (so that the
  * title lock is held for one group at a time), until

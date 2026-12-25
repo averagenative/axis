@@ -2079,6 +2079,212 @@ test_refusals(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), >, asked);
 }
 
+/* As htmx sends a request of the header's search, for @target, that
+ * @trigger (an element's id; nullable: a link) started. */
+static AxisTestReply
+get_search(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *path,
+	const gchar *target,
+	const gchar *trigger
+){
+	const gchar *extra[7];
+
+	extra[0] = "HX-Request";
+	extra[1] = "true";
+	extra[2] = "HX-Target";
+	extra[3] = target;
+	extra[4] = trigger != NULL ? "HX-Trigger" : NULL;
+	extra[5] = trigger;
+	extra[6] = NULL;
+	return axis_test_web_request(fx->session, fx->port, "GET", path, cookie, extra, NULL);
+}
+
+static gchar *
+artist_link(
+	Fixture     *fx,
+	const gchar *mbid
+){
+	gint64 artist = artist_of(fx, mbid);
+
+	g_assert_cmpint(artist, >, 0);
+	return g_strdup_printf("href=\"/music/artists/%" G_GINT64_FORMAT "\"", artist);
+}
+
+/*
+ * Spec (metadata): Two artists of one name (task 1.57).  An administrator's
+ * search of the header for "Bo Sample", sent from the box: MusicBrainz is
+ * asked once, for the artists, and the Music tab lists both, each with its
+ * disambiguation and a link to its page in Music; MusicBrainz is named.
+ * "All" shows them under Music, with one request again.
+ */
+static void
+test_header_two_artists(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	guint asked;
+
+	switch_music(fx, TRUE);
+	/* The box offers Music while the module is on. */
+	reply = get_as(fx, fx->admin, "/");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<option value=\"music\"");
+	assert_contains(reply.body, "and music</label>");
+	axis_test_reply_clear(&reply);
+
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+	one = artist_link(fx, AXIS_TEST_MB_A1);
+	two = artist_link(fx, AXIS_TEST_MB_A2);
+	assert_contains(reply.body, "id=\"search-music\"");
+	assert_contains(reply.body, "<h3>Artists</h3>");
+	assert_contains(reply.body, one);
+	assert_contains(reply.body, two);
+	assert_contains(reply.body, "(folk singer from Example Bay)");
+	assert_contains(reply.body, "(made-up synth duo)");
+	/* Its tab is the one shown, and the select shows it. */
+	assert_contains(reply.body, "href=\"/search?q=Bo%20Sample&amp;kind=music\"");
+	assert_contains(reply.body, "aria-current=\"page\"");
+	assert_contains(reply.body, "Music details from");
+	assert_lacks(reply.body, "Press Enter");
+	assert_contains(reply.body, "href=\"/music/add?q=Bo%20Sample\"");
+	assert_csp_clean(reply.body);
+	save_page("search-music.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* "All": the same two under Music, for one request more. */
+	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 2);
+	assert_contains(reply.body, "<span>Music</span>");
+	assert_contains(reply.body, one);
+	assert_contains(reply.body, two);
+	assert_contains(reply.body, "(made-up synth duo)");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * The header's search asks MusicBrainz at most once a search, and only for
+ * an administrator who sent it: what htmx sends while the box is typed in
+ * asks nothing and shows what is stored, with the words that Enter looks
+ * further; a viewer's search asks nothing and shows what is stored, with no
+ * way to Add music; a tab or a kind chosen asks once; MusicBrainz down is
+ * said, with the stored artists; and with the module off there is no Music
+ * at all, and nothing is asked.
+ */
+static void
+test_header_search_asks_once(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *card = NULL;
+	gint64 title;
+	guint asked;
+
+	switch_music(fx, TRUE);
+	(void)add_copperfen(fx);
+	title = title_of(fx, AXIS_TEST_MB_B1);
+	card = g_strdup_printf("id=\"title-%" G_GINT64_FORMAT "\"", title);
+	one = artist_link(fx, AXIS_TEST_MB_A1);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+
+	/* Typed: the store's, by title and by artist, and nothing asked. */
+	reply = get_search(fx, fx->admin, "/search?kind=all&q=Copperfen", "content", "search-q");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, card);
+	assert_contains(reply.body, "Copperfen Nights");
+	assert_contains(reply.body, "Album, 2019");
+	assert_contains(reply.body, "by Bo Sample");
+	assert_contains(reply.body, "Press Enter to look for artists on MusicBrainz too.");
+	axis_test_reply_clear(&reply);
+	reply = get_search(fx, fx->admin, "/search?kind=music&q=Bo+Sample", "content", "search-q");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, one);
+	assert_contains(reply.body, card);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+
+	/* A viewer: what is stored, sent or typed, and nothing asked. */
+	reply = get_as(fx, fx->viewer, "/search?q=Copperfen");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, card);
+	assert_contains(reply.body, "id=\"search-music\"");
+	assert_lacks(reply.body, "Press Enter");
+	assert_lacks(reply.body, "/music/add");
+	save_page("search-music-viewer.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/search?q=Bo+Sample&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, one);
+	assert_contains(reply.body, "(folk singer from Example Bay)");
+	axis_test_reply_clear(&reply);
+	reply = get_search(fx, fx->viewer, "/search?kind=music&q=Bo+Sample", "content", "search-q");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+
+	/* Nothing stored of the words: said on Music's own tab, once; "All"
+	 * leaves Music out. */
+	reply = get_search(fx, fx->admin, "/search?kind=music&q=Nowhere+Example", "content", "search-q");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No artist or album of that name.");
+	assert_lacks(reply.body, "Nothing matches");
+	axis_test_reply_clear(&reply);
+	reply = get_search(fx, fx->admin, "/search?kind=all&q=Nowhere+Example", "content", "search-q");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Nothing matches");
+	assert_lacks(reply.body, "id=\"search-music\"");
+	axis_test_reply_clear(&reply);
+
+	/* Sent: one request each, by the box, a tab and the kind. */
+	reply = get_as(fx, fx->admin, "/search?q=Copperfen");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, card);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+	reply = get_search(fx, fx->admin, "/search?q=Copperfen&kind=music", "search-results", NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"search-results\"");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 2);
+	reply = get_search(fx, fx->admin, "/search?kind=music&q=Copperfen", "content", "search-kind");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 3);
+	/* Another kind's tab: music is not asked behind it. */
+	reply = get_search(fx, fx->admin, "/search?q=Copperfen&kind=film", "search-results", NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "id=\"search-music\"");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 3);
+
+	/* MusicBrainz down: said, and the artists it told of before. */
+	axis_test_musicbrainz_failing(fx->mb, 1);
+	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "MusicBrainz did not answer:");
+	assert_contains(reply.body, "The artists shown are those Axis has stored.");
+	assert_contains(reply.body, one);
+	axis_test_reply_clear(&reply);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+
+	/* The module off: no Music, and nothing asked. */
+	switch_music(fx, FALSE);
+	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "value=\"music\"");
+	assert_lacks(reply.body, "kind=music");
+	assert_lacks(reply.body, "id=\"search-music\"");
+	assert_lacks(reply.body, "made-up synth duo");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2109,5 +2315,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/artists-settled", Fixture, NULL, test_artists_settled);
 	AXIS_TEST_ADD_DB_CASE("/web/music/artist-add-own-only", Fixture, NULL, test_artist_add_own_only);
 	AXIS_TEST_ADD_DB_CASE("/web/music/refusals", Fixture, NULL, test_refusals);
+	AXIS_TEST_ADD_DB_CASE("/web/music/header-two-artists", Fixture, NULL, test_header_two_artists);
+	AXIS_TEST_ADD_DB_CASE("/web/music/header-search-asks-once", Fixture, NULL, test_header_search_asks_once);
 	return g_test_run();
 }

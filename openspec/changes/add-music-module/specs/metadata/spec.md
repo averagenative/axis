@@ -89,8 +89,16 @@ A page that shows details from MusicBrainz SHALL say that they come from MusicBr
 - **THEN** it says that the details come from MusicBrainz with a link to the release group, and that the cover comes from the Cover Art Archive
 
 ### Requirement: Albums are found in the header's search
-When the Music module is on, the header's search SHALL ask MusicBrainz for artists and release groups and SHALL show them under a Music tab, each album with its type, year and artist, and each artist with its disambiguation.
+When the Music module is on, the header's search SHALL show artists and albums under a Music tab and in "All", each album with its type, year and artist, and each artist with its disambiguation and a link to its page in Music. It SHALL ask MusicBrainz at most once a search, for the artists, and only for a search that an administrator sent (the box's form, a tab or a kind chosen); the albums SHALL be those the store has, by title or by an artist's name. What is sent while the box is typed in, a search of a person who is not an administrator, and another kind's tab SHALL ask MusicBrainz nothing.
 
 #### Scenario: Two artists of one name
-- **WHEN** a person searches the header for "Bo Sample" and MusicBrainz knows two artists of that name
-- **THEN** the Music tab lists both, each with its disambiguation
+- **WHEN** an administrator searches the header for "Bo Sample" and MusicBrainz knows two artists of that name
+- **THEN** MusicBrainz is asked once, and the Music tab lists both, each with its disambiguation
+
+#### Scenario: Typed, not sent
+- **WHEN** an administrator types "Copperfen" in the header's box and htmx asks for the results after a pause
+- **THEN** MusicBrainz is asked nothing, the stored album "Copperfen Nights" is shown, and the page says that Enter looks for artists on MusicBrainz
+
+#### Scenario: A viewer's search
+- **WHEN** a person who is not an administrator searches the header for "Bo Sample"
+- **THEN** MusicBrainz is asked nothing, and the stored artists and albums are shown, with no link to Add music

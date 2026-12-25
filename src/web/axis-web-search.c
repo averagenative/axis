@@ -3,8 +3,9 @@
  * page, the posters that arrive after the text
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- *   GET /search?q=&kind=&page=   films, series and books that match, as
- *                                cards (books while the Books module is on)
+ *   GET /search?q=&kind=&page=   films, series, books and music that
+ *                                match, as cards (books while the Books
+ *                                module is on, music while Music is)
  *   GET /search/section?...      one kind's section of the results, for
  *                                the placeholder that is waiting for it
  *                                (htmx only; see below)
@@ -52,12 +53,24 @@
  * the books are those of the store, with the reason, and the rest of the
  * page is as ever; and no books are asked for behind another kind's tab.
  * What was typed goes to the provider and nowhere else; it is not logged.
+ *
+ * Music (add-music-module, task 1.1), while its module is on, in "All" and
+ * its own tab and never behind another: the artists of that name, each with
+ * what tells it from another, and the albums.  MusicBrainz takes one request
+ * a second for the whole installation, so a search asks it at most once,
+ * and only when an administrator sent it: pressed Enter (the plain form),
+ * chose a tab or a kind.  Then it is asked for the artists; the albums are
+ * those the store has (Add music asks for albums by their title).  What is
+ * typed, which htmx sends after each pause, asks nothing: the artists and
+ * the albums are the store's, and the page says that Enter looks further.
+ * Nor does a search of anyone who is not an administrator: what is stored.
  */
 
 #include "web/axis-web-meta-private.h"
 
 #include <string.h>
 
+#include "meta/axis-meta-music.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-back.h"
 #include "web/axis-web-browser-private.h"
@@ -163,34 +176,82 @@ axis_web_search_free(AxisWebMeta *self)
 /* The kinds a search can be narrowed to, as the box's select and the
  * results' tabs name them (kind=); books only while the Books module is
  * on (the last). */
-static const gchar *const kind_values[] = { "all", "film", "series", "book", NULL };
-static const gchar *const kind_labels[] = { "All", "Movies", "TV", "Books", NULL };
+static const gchar *const kind_values[] = { "all", "film", "series", "book", "music", NULL };
+static const gchar *const kind_labels[] = { "All", "Movies", "TV", "Books", "Music", NULL };
 
 #define BOOKS_MODULE_ID "books"
+#define MUSIC_MODULE_ID "music"
+
+static gboolean
+module_on(
+	HtmxRequest *request,
+	const gchar *id
+){
+	AxisWeb *web = axis_web_from_request(request);
+	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+	return registry != NULL && axis_module_registry_is_enabled(registry, id);
+}
 
 /* Whether the Books module is on, for @request's shell. */
 static gboolean
 books_on(HtmxRequest *request)
 {
-	AxisWeb *web = axis_web_from_request(request);
-	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+	return module_on(request, BOOKS_MODULE_ID);
+}
 
-	return registry != NULL && axis_module_registry_is_enabled(registry, BOOKS_MODULE_ID);
+/* Whether the Music module is on, for @request's shell. */
+static gboolean
+music_on(HtmxRequest *request)
+{
+	return module_on(request, MUSIC_MODULE_ID);
+}
+
+/* Whether @value of kind_values is offered: books and music only while
+ * their modules are on. */
+static gboolean
+kind_offered(
+	const gchar *value,
+	gboolean     books,
+	gboolean     music
+){
+	return (books || strcmp(value, "book") != 0) && (music || strcmp(value, "music") != 0);
+}
+
+/* The box's label: what can be searched. */
+static const gchar *
+box_label(
+	gboolean books,
+	gboolean music
+){
+	return books && music ? "Search movies, series, books and music" : books ? "Search movies, series and books" :
+		music ? "Search movies, series and music" : "Search movies and series";
+}
+
+/* The results page's heading, when nothing was typed. */
+static const gchar *
+page_heading(
+	gboolean books,
+	gboolean music
+){
+	return books && music ? "Search movies, TV, books and music" : books ? "Search movies, TV and books" : music ?
+		"Search movies, TV and music" : "Search movies and TV";
 }
 
 #define KIND_ID "search-kind"
 
 /* @current as one of kind_values, "all" for anything else (and for books
- * without @books). */
+ * without @books, music without @music). */
 static const gchar *
 kind_value_of(
 	const gchar *current,
-	gboolean     books
+	gboolean     books,
+	gboolean     music
 ){
 	guint i;
 
 	for (i = 0; kind_values[i] != NULL; i++) {
-		if (g_strcmp0(current, kind_values[i]) == 0 && (books || strcmp(kind_values[i], "book") != 0))
+		if (g_strcmp0(current, kind_values[i]) == 0 && kind_offered(kind_values[i], books, music))
 			return kind_values[i];
 	}
 	return kind_values[0];
@@ -205,10 +266,11 @@ kind_value_of(
 static HtmxNode *
 kind_select_new(
 	const gchar *current,
-	gboolean     books
+	gboolean     books,
+	gboolean     music
 ){
 	HtmxSelect *select = htmx_select_new_with_name("kind");
-	const gchar *chosen = kind_value_of(current, books);
+	const gchar *chosen = kind_value_of(current, books, music);
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(select), KIND_ID);
@@ -216,7 +278,7 @@ kind_select_new(
 	for (i = 0; kind_values[i] != NULL; i++) {
 		HtmxOption *option;
 
-		if (!books && strcmp(kind_values[i], "book") == 0)
+		if (!kind_offered(kind_values[i], books, music))
 			continue;
 		option = htmx_option_new_with_value(kind_values[i], kind_labels[i]);
 
@@ -256,11 +318,11 @@ search_box(
 	htmx_node_set_text_content(HTMX_NODE(kind_label), "Search in");
 	ADD(form, kind_label);
 	/* The kind asked for, on the search page itself. */
-	ADD(form, kind_select_new(on_search ? htmx_request_get_query_param(request, "kind") : NULL, books_on(request)));
+	ADD(form, kind_select_new(on_search ? htmx_request_get_query_param(request, "kind") : NULL, books_on(request),
+		music_on(request)));
 
 	htmx_element_add_class(HTMX_ELEMENT(label), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(label), books_on(request) ? "Search movies, series and books" :
-		"Search movies and series");
+	htmx_node_set_text_content(HTMX_NODE(label), box_label(books_on(request), music_on(request)));
 	ADD(form, label);
 
 	htmx_element_set_id(HTMX_ELEMENT(input), "search-q");
@@ -295,21 +357,26 @@ typedef enum
 	TAB_ALL,
 	TAB_FILMS,
 	TAB_SERIES,
-	TAB_BOOKS
+	TAB_BOOKS,
+	TAB_MUSIC
 } Tab;
 
-/* Films, series and books, in that order (found[] and the tabs). */
-#define N_KINDS 3
+/* Films, series, books and albums, in that order (found[] and the tabs). */
+#define N_KINDS 4
+
+/* The place of music in found[]. */
+#define MUSIC 3
 
 static const AxisMetaKind kinds_searched[N_KINDS] = {
-	AXIS_META_KIND_FILM, AXIS_META_KIND_SERIES, AXIS_META_KIND_BOOK
+	AXIS_META_KIND_FILM, AXIS_META_KIND_SERIES, AXIS_META_KIND_BOOK, AXIS_META_KIND_ALBUM
 };
 
 /* The tab that shows @kind alone. */
 static Tab
 tab_of(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_FILM ? TAB_FILMS : kind == AXIS_META_KIND_SERIES ? TAB_SERIES : TAB_BOOKS;
+	return kind == AXIS_META_KIND_FILM ? TAB_FILMS : kind == AXIS_META_KIND_SERIES ? TAB_SERIES :
+		kind == AXIS_META_KIND_ALBUM ? TAB_MUSIC : TAB_BOOKS;
 }
 
 typedef struct
@@ -324,6 +391,8 @@ typedef struct
 	gboolean                    known;	/* its number of titles is known (the tab shows it) */
 	gboolean                    deferred;	/* its section comes later, as a placeholder asks for it */
 	GError                     *error;	/* the search failed (not "cannot be asked") */
+	GPtrArray                  *artists;	/* music: AxisMetaMusicArtist *, those found */
+	gboolean                    asked;	/* music: the provider was asked for them (else the store's) */
 } Found;
 
 typedef struct
@@ -334,6 +403,8 @@ typedef struct
 	gboolean          too_short;
 	gboolean          region_only;	/* only the results region is wanted */
 	gboolean          books;	/* the Books module is on: books are searched too */
+	gboolean          music;	/* the Music module is on: music is searched too */
+	gboolean          music_asks;	/* an administrator sent the search: MusicBrainz may be asked, once */
 	gboolean          may_defer;	/* "All" with htmx: books may come as a section of their own */
 	gboolean          section;	/* the request is for one kind's section */
 	AxisMetaKind      section_kind;
@@ -359,6 +430,7 @@ search_work_free(gpointer data)
 		g_free(work->found[i].problem);
 		g_clear_error(&work->found[i].error);
 		g_clear_pointer(&work->found[i].posters, g_ptr_array_unref);
+		g_clear_pointer(&work->found[i].artists, g_ptr_array_unref);
 	}
 	g_clear_pointer(&work->shown, g_ptr_array_unref);
 	axis_web_actions_run_free(work->actions);
@@ -470,12 +542,63 @@ ask_queued(
 	found->known = found->answer.fetched_us > 0 && !found->answer.stale && !found->answer.saved;
 }
 
+/* The most artists shown of one search (MusicBrainz's answer has ten). */
+#define MUSIC_ARTISTS 20
+
+/*
+ * Music: the albums the store has, and the artists, which an administrator's
+ * search that was sent asks MusicBrainz for (one request), and every other
+ * search reads from the store.  Touches @found alone, as ask_waiting().
+ */
+static void
+ask_music(
+	AxisWebMeta *self,
+	SearchWork  *work,
+	Found       *found
+){
+	g_autoptr(GError) local = NULL;
+
+	found->waited = TRUE;
+	found->known = TRUE;
+	found->answer.provider = found->provider;
+	found->answer.total = -1;
+	if (!axis_meta_music_find_stored_albums(self->meta, work->query, PAGE_SIZE * MAX_PAGES, &found->answer.titles,
+	        &local)) {
+		found->error = g_steal_pointer(&local);
+		return;
+	}
+	if (work->music_asks) {
+		AxisMetaMusicRead read;
+		gboolean ok;
+
+		memset(&read, 0, sizeof(read));
+		ok = axis_meta_music_find_artists(self->meta, work->query, TRUE, NULL, &found->artists, &read, &local);
+		axis_meta_music_read_clear(&read);
+		if (ok) {
+			found->asked = TRUE;
+			return;
+		}
+		if (local->domain != AXIS_META_ERROR) {
+			found->error = g_steal_pointer(&local);
+			return;
+		}
+		/* MusicBrainz did not answer: the artists it told of before. */
+		found->problem = g_strdup_printf("MusicBrainz did not answer: %s. The artists shown are those Axis has "
+			"stored.", local->message);
+		g_clear_error(&local);
+	}
+	if (!axis_meta_music_find_stored_artists(self->meta, work->query, MUSIC_ARTISTS, &found->artists, &local))
+		found->error = g_steal_pointer(&local);
+}
+
 static gpointer
 ask_thread(gpointer data)
 {
 	AskJob *job = data;
 
-	if (job->wait)
+	if (job->found->kind == AXIS_META_KIND_ALBUM)
+		ask_music(job->self, job->work, job->found);
+	else if (job->wait)
 		ask_waiting(job->self, job->work, job->found);
 	else
 		ask_queued(job->self, job->work, job->found);
@@ -507,6 +630,17 @@ search_run(
 		/* Books only while their module is on. */
 		if (found->kind == AXIS_META_KIND_BOOK && !work->books)
 			continue;
+		/* Music only while its module is on, and only for "All" and its own
+		 * tab: never in a section, never queued behind another kind's tab,
+		 * whose count of music is then not known. */
+		if (found->kind == AXIS_META_KIND_ALBUM) {
+			if (!work->music)
+				continue;
+			if (work->section || (work->tab != TAB_ALL && work->tab != TAB_MUSIC)) {
+				found->known = FALSE;
+				continue;
+			}
+		}
 		found->provider = ready_provider(self->meta, found->kind);
 		if (found->provider == NULL)
 			continue;
@@ -580,13 +714,31 @@ search_run(
 static const gchar *
 kind_word(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_FILM ? "movies" : kind == AXIS_META_KIND_BOOK ? "books" : "series";
+	return kind == AXIS_META_KIND_FILM ? "movies" : kind == AXIS_META_KIND_BOOK ? "books" :
+		kind == AXIS_META_KIND_ALBUM ? "albums" : "series";
+}
+
+/* A kind's heading: "Movies", "TV", "Books", "Music". */
+static const gchar *
+kind_heading(AxisMetaKind kind)
+{
+	return kind == AXIS_META_KIND_FILM ? "Movies" : kind == AXIS_META_KIND_BOOK ? "Books" :
+		kind == AXIS_META_KIND_ALBUM ? "Music" : "TV";
 }
 
 static const gchar *
 tab_value(Tab tab)
 {
-	return tab == TAB_FILMS ? "film" : tab == TAB_SERIES ? "series" : tab == TAB_BOOKS ? "book" : "all";
+	return tab == TAB_FILMS ? "film" : tab == TAB_SERIES ? "series" : tab == TAB_BOOKS ? "book" :
+		tab == TAB_MUSIC ? "music" : "all";
+}
+
+/* How many of music's results there are: its artists and its albums. */
+static guint
+music_count(const Found *found)
+{
+	return (found->artists != NULL ? found->artists->len : 0) +
+		(found->answer.titles != NULL ? found->answer.titles->len : 0);
 }
 
 static gchar *
@@ -685,7 +837,7 @@ saved_notices(
 	const SearchWork *work,
 	HtmxNode         *region
 ){
-	gboolean done[N_KINDS] = { FALSE, FALSE, FALSE };
+	gboolean done[N_KINDS] = { FALSE, FALSE, FALSE, FALSE };
 	guint i;
 	guint j;
 
@@ -735,6 +887,7 @@ tabs_new(const SearchWork *work)
 	guint films = work->found[0].answer.titles != NULL ? work->found[0].answer.titles->len : 0;
 	guint series = work->found[1].answer.titles != NULL ? work->found[1].answer.titles->len : 0;
 	guint books = work->found[2].answer.titles != NULL ? work->found[2].answer.titles->len : 0;
+	guint music = music_count(&work->found[MUSIC]);
 	const struct
 	{
 		Tab          tab;
@@ -742,22 +895,24 @@ tabs_new(const SearchWork *work)
 		guint        count;
 		gboolean     known;
 	} tabs[] = {
-		{ TAB_ALL, "All", films + series + books, work->found[0].known && work->found[1].known &&
-			work->found[2].known },
+		{ TAB_ALL, "All", films + series + books + music, work->found[0].known && work->found[1].known &&
+			work->found[2].known && work->found[MUSIC].known },
 		{ TAB_FILMS, "Movies", films, work->found[0].known },
 		{ TAB_SERIES, "TV", series, work->found[1].known },
-		{ TAB_BOOKS, "Books", books, work->found[2].known }
+		{ TAB_BOOKS, "Books", books, work->found[2].known },
+		{ TAB_MUSIC, "Music", music, work->found[MUSIC].known }
 	};
 	guint i;
 
 	htmx_element_add_class(HTMX_ELEMENT(nav), "kind-tabs");
-	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", work->books ? "Movies, TV or Books" : "Movies or TV");
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", work->books && work->music ? "Movies, TV, Books or "
+		"Music" : work->books ? "Movies, TV or Books" : work->music ? "Movies, TV or Music" : "Movies or TV");
 	for (i = 0; i < G_N_ELEMENTS(tabs); i++) {
 		HtmxLi *item;
 		g_autofree gchar *href = NULL;
 		HtmxA *link;
 
-		if (tabs[i].tab == TAB_BOOKS && !work->books)
+		if ((tabs[i].tab == TAB_BOOKS && !work->books) || (tabs[i].tab == TAB_MUSIC && !work->music))
 			continue;
 		item = htmx_li_new();
 		href = search_url(work, tabs[i].tab, 1);
@@ -807,26 +962,48 @@ done_text(
 		"library." : "Added. Its card shows where it stands now; its page has the details.");
 }
 
+/* An album's lines under its name: "by Bo Sample", and what tells it from
+ * another of its title; %NULL for none. */
 static HtmxNode *
-group_new(
+album_lines(const AxisMetaTitle *title)
+{
+	g_autofree gchar *by = title->album != NULL ? axis_meta_music_credit_line(title->album->credits) : NULL;
+	HtmxDiv *lines;
+
+	if (by == NULL && (title->album == NULL || title->album->disambiguation == NULL))
+		return NULL;
+	lines = htmx_div_new();
+	if (by != NULL) {
+		g_autofree gchar *text = g_strdup_printf("by %s", by);
+
+		ADD(lines, axis_web_storage_text("card-people", text));
+	}
+	if (title->album != NULL && title->album->disambiguation != NULL)
+		ADD(lines, axis_web_storage_text("help", title->album->disambiguation));
+	return HTMX_NODE(lines);
+}
+
+/* An album's kind and year: "Album, 2019", "Live album". */
+static gchar *
+album_line(const AxisMetaTitle *title)
+{
+	const gchar *words = axis_meta_music_type_words(title->album != NULL ? title->album->primary_type : NULL,
+		title->album != NULL ? title->album->secondary_types : NULL);
+
+	return title->year > 0 ? g_strdup_printf("%s, %d", words, title->year) : g_strdup(words);
+}
+
+/* The cards of @found's shown titles, into a grid. */
+static HtmxNode *
+cards_new(
 	const SearchWork *work,
 	HtmxRequest      *request,
 	const Found      *found,
 	AxisWebNotice    *placed
 ){
-	HtmxSection *group = htmx_section_new();
 	HtmxDiv *grid = htmx_div_new();
-	guint total = found->answer.titles != NULL ? found->answer.titles->len : 0;
 	guint i;
 
-	htmx_element_add_class(HTMX_ELEMENT(group), "title-group");
-	if (work->tab == TAB_ALL) {
-		HtmxHeading *heading = htmx_h2_new();
-
-		add_label_and_count(heading, found->kind == AXIS_META_KIND_FILM ? "Movies" :
-			found->kind == AXIS_META_KIND_BOOK ? "Books" : "TV", total, TRUE);
-		ADD(group, heading);
-	}
 	htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
 	for (i = 0; i < found->shown; i++) {
 		const AxisMetaTitle *title = g_ptr_array_index(found->answer.titles, i);
@@ -834,6 +1011,7 @@ group_new(
 		/* Its page and its Add come back to this card, with the notice in it. */
 		g_autofree gchar *href = title->id > 0 ? axis_web_back_title_href(request, title->id) : NULL;
 		g_autofree gchar *place = g_strdup_printf("title-%" G_GINT64_FORMAT, title->id);
+		g_autofree gchar *line = NULL;
 		HtmxNode *extra = NULL;
 		HtmxNode *card;
 
@@ -841,22 +1019,36 @@ group_new(
 			extra = HTMX_NODE(htmx_div_new());
 			axis_web_notice_put(placed, extra, place);
 		}
-		/* Whose book it is: two books of one title are told apart by it. */
-		if (title->kind == AXIS_META_KIND_BOOK) {
-			HtmxNode *lines = axis_web_meta_book_lines(title);
+		/* Whose book or album it is: two of one title are told apart by it. */
+		if (title->kind == AXIS_META_KIND_BOOK || title->kind == AXIS_META_KIND_ALBUM) {
+			HtmxNode *lines = title->kind == AXIS_META_KIND_BOOK ? axis_web_meta_book_lines(title) :
+				album_lines(title);
 
 			if (extra == NULL)
 				extra = lines;
 			else if (lines != NULL)
 				ADD(extra, lines);
 		}
+		if (title->kind == AXIS_META_KIND_ALBUM)
+			line = album_line(title);
 		card = axis_web_meta_card_new_full(title, poster, axis_web_actions_render(work->actions, request,
-			AXIS_WEB_ACTION_CARD, title), FALSE, href, NULL, extra);
+			AXIS_WEB_ACTION_CARD, title), FALSE, href, line, extra);
 		if (title->id > 0)
 			htmx_element_set_id(HTMX_ELEMENT(card), place);
 		ADD(grid, card);
 	}
-	ADD(group, grid);
+	return HTMX_NODE(grid);
+}
+
+/* "Show all 23 movies", or "Show more", when not every title is shown. */
+static void
+add_more(
+	const SearchWork *work,
+	const Found      *found,
+	HtmxNode         *group
+){
+	guint total = found->answer.titles != NULL ? found->answer.titles->len : 0;
+
 	if (found->shown < total) {
 		g_autofree gchar *text = NULL;
 		g_autofree gchar *href = NULL;
@@ -872,6 +1064,120 @@ group_new(
 		htmx_element_add_class(HTMX_ELEMENT(more), "more");
 		ADD(more, region_link(text, href));
 		ADD(group, more);
+	}
+}
+
+static HtmxNode *
+group_new(
+	const SearchWork *work,
+	HtmxRequest      *request,
+	const Found      *found,
+	AxisWebNotice    *placed
+){
+	HtmxSection *group = htmx_section_new();
+	guint total = found->answer.titles != NULL ? found->answer.titles->len : 0;
+
+	htmx_element_add_class(HTMX_ELEMENT(group), "title-group");
+	if (work->tab == TAB_ALL) {
+		HtmxHeading *heading = htmx_h2_new();
+
+		add_label_and_count(heading, kind_heading(found->kind), total, TRUE);
+		ADD(group, heading);
+	}
+	ADD(group, cards_new(work, request, found, placed));
+	add_more(work, found, HTMX_NODE(group));
+	return HTMX_NODE(group);
+}
+
+/* An artist found: its name, linking to its page in Music, and what tells it
+ * from another of its name. */
+static HtmxNode *
+artist_item(const AxisMetaMusicArtist *artist)
+{
+	HtmxLi *item = htmx_li_new();
+	HtmxBdi *words = htmx_bdi_new();
+	g_autofree gchar *href = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist->id);
+	HtmxA *link = htmx_a_new_with_href(href);
+
+	htmx_node_set_text_content(HTMX_NODE(words), artist->name);
+	ADD(link, words);
+	ADD(item, link);
+	if (artist->disambiguation != NULL) {
+		g_autofree gchar *text = g_strdup_printf(" (%s)", artist->disambiguation);
+		HtmxSpan *note = htmx_span_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(note), "help");
+		htmx_node_set_text_content(HTMX_NODE(note), text);
+		ADD(item, note);
+	}
+	return HTMX_NODE(item);
+}
+
+/*
+ * Music's results: the artists, then the albums.  An administrator is told
+ * what was not asked (a search typed and not yet sent asks MusicBrainz
+ * nothing) and where albums are found by their title (Add music).
+ */
+static HtmxNode *
+music_group_new(
+	const SearchWork *work,
+	HtmxRequest      *request,
+	const Found      *found,
+	AxisWebNotice    *placed
+){
+	HtmxSection *group = htmx_section_new();
+	guint artists = found->artists != NULL ? found->artists->len : 0;
+	gboolean admin = axis_web_request_is_admin(request);
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(group), "search-music");
+	htmx_element_add_class(HTMX_ELEMENT(group), "title-group");
+	if (work->tab == TAB_ALL) {
+		HtmxHeading *heading = htmx_h2_new();
+
+		add_label_and_count(heading, "Music", music_count(found), TRUE);
+		ADD(group, heading);
+	}
+	if (admin && !found->asked && found->problem == NULL)
+		ADD(group, axis_web_storage_text("help", "These are the artists and albums Axis has stored. Press Enter to "
+			"look for artists on MusicBrainz too."));
+	if (artists > 0) {
+		HtmxHeading *heading = htmx_h3_new();
+		HtmxUl *list = htmx_ul_new();
+
+		htmx_node_set_text_content(HTMX_NODE(heading), "Artists");
+		ADD(group, heading);
+		htmx_element_add_class(HTMX_ELEMENT(list), "music-artists");
+		for (i = 0; i < artists; i++) {
+			const AxisMetaMusicArtist *artist = g_ptr_array_index(found->artists, i);
+
+			if (artist->id > 0 && artist->name != NULL)
+				ADD(list, artist_item(artist));
+		}
+		ADD(group, list);
+	}
+	if (found->shown > 0) {
+		HtmxHeading *heading = htmx_h3_new();
+
+		htmx_node_set_text_content(HTMX_NODE(heading), "Albums");
+		ADD(group, heading);
+		ADD(group, cards_new(work, request, found, placed));
+		add_more(work, found, HTMX_NODE(group));
+	} else if (artists == 0) {
+		/* (Only on Music's own tab: "All" leaves Music out when it found
+		 * nothing.) */
+		ADD(group, axis_web_storage_text("no-results", "No artist or album of that name."));
+	}
+	if (admin) {
+		g_autofree gchar *q = g_uri_escape_string(work->query, NULL, FALSE);
+		g_autofree gchar *href = g_strdup_printf("/music/add?q=%s", q);
+		g_autofree gchar *text = g_strdup_printf("Find \"%s\" on Add music", work->query);
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(line), "help");
+		htmx_node_set_text_content(HTMX_NODE(line), "Add music looks for albums on MusicBrainz by their title too. ");
+		ADD(line, axis_web_browser_link(href, text));
+		ADD(group, line);
 	}
 	return HTMX_NODE(group);
 }
@@ -915,14 +1221,20 @@ pending_new(
 	htmx_element_set_attribute(HTMX_ELEMENT(group), "hx-get", path);
 	htmx_element_set_attribute(HTMX_ELEMENT(group), "hx-trigger", "load");
 	htmx_element_set_attribute(HTMX_ELEMENT(group), "hx-swap", "outerHTML");
-	add_label_and_count(heading, found->kind == AXIS_META_KIND_BOOK ? "Books" : found->kind == AXIS_META_KIND_FILM ?
-		"Movies" : "TV", 0, FALSE);
+	add_label_and_count(heading, kind_heading(found->kind), 0, FALSE);
 	ADD(group, heading);
 	htmx_element_add_class(HTMX_ELEMENT(line), "help");
 	htmx_node_set_text_content(HTMX_NODE(line), text);
 	ADD(line, region_link("Open the tab", tab));
 	ADD(group, line);
 	return HTMX_NODE(group);
+}
+
+/* Whether anything of @found is shown: a card, or an artist. */
+static gboolean
+shows_any(const Found *found)
+{
+	return found->shown > 0 || (found->artists != NULL && found->artists->len > 0);
 }
 
 static HtmxNode *
@@ -970,7 +1282,8 @@ results_new(
 		if (found->provider != NULL && found->answer.saved)
 			any_saved = TRUE;
 		has_deferred = has_deferred || found->deferred;
-		total += found->answer.titles != NULL ? found->answer.titles->len : 0;
+		total += found->kind == AXIS_META_KIND_ALBUM ? music_count(found) : found->answer.titles != NULL ?
+			found->answer.titles->len : 0;
 	}
 	saved_notices(work, HTMX_NODE(region));
 	ADD(region, tabs_new(work));
@@ -987,8 +1300,9 @@ results_new(
 			axis_web_notice_put(placed, bar, axis_web_actions_bar_place(work->found[i].kind));
 		ADD(region, bar);
 	}
-	/* Nothing shown because nothing could be asked is not "nothing matches". */
-	if (total == 0 && !any_saved && !has_deferred) {
+	/* Nothing shown because nothing could be asked is not "nothing matches";
+	 * on Music's own tab, its part says it. */
+	if (total == 0 && !any_saved && !has_deferred && work->tab != TAB_MUSIC) {
 		g_autofree gchar *text = g_strdup_printf("Nothing matches \"%s\". Check the spelling, or try a shorter "
 			"name.", work->query);
 
@@ -997,10 +1311,15 @@ results_new(
 	for (i = 0; i < N_KINDS; i++) {
 		const Found *found = &work->found[i];
 
-		if (found->shown > 0)
+		/* Music's part: when it found something, and on its own tab. */
+		if (found->kind == AXIS_META_KIND_ALBUM) {
+			if (found->provider != NULL && found->waited && (music_count(found) > 0 || work->tab == TAB_MUSIC))
+				ADD(region, music_group_new(work, request, found, placed));
+		} else if (found->shown > 0) {
 			ADD(region, group_new(work, request, found, placed));
-		else if (found->deferred)
+		} else if (found->deferred) {
 			ADD(region, pending_new(work, found, total == 0 && !any_saved));
+		}
 	}
 	/* Whoever supplied what is shown is named, as its terms require. */
 	for (i = 0; i < N_KINDS; i++) {
@@ -1009,11 +1328,11 @@ results_new(
 		gboolean named = FALSE;
 		guint j;
 
-		if (found->provider == NULL || found->shown == 0)
+		if (found->provider == NULL || !shows_any(&work->found[i]))
 			continue;
 		/* Once per provider, not once per kind. */
 		for (j = 0; j < i; j++)
-			named = named || (work->found[j].shown > 0 && work->found[j].provider == found->provider);
+			named = named || (shows_any(&work->found[j]) && work->found[j].provider == found->provider);
 		if (named)
 			continue;
 		ADD(region, axis_web_meta_attribution(found->provider));
@@ -1031,7 +1350,7 @@ search_done(
 	g_autoptr(HtmxNode) region = NULL;
 	g_autoptr(HtmxDiv) content = NULL;
 	g_autofree gchar *page_title = work->query != NULL ? g_strdup_printf("Search for \"%s\"", work->query) :
-		g_strdup(work->books ? "Search movies, TV and books" : "Search movies and TV");
+		g_strdup(page_heading(work->books, work->music));
 	HtmxResponse *response;
 
 	if (work->error != NULL)
@@ -1041,7 +1360,7 @@ search_done(
 		 * the old one.  A tab chose another kind: the box's select follows,
 		 * so what is typed next keeps it. */
 		g_autoptr(HtmxFragment) both = htmx_fragment_new();
-		HtmxNode *select = kind_select_new(tab_value(work->tab), work->books);
+		HtmxNode *select = kind_select_new(tab_value(work->tab), work->books, work->music);
 
 		region = results_new(work, request, NULL);
 		htmx_element_set_attribute(HTMX_ELEMENT(select), "hx-swap-oob", "true");
@@ -1054,8 +1373,7 @@ search_done(
 
 		content = htmx_div_new();
 		htmx_element_add_class(HTMX_ELEMENT(content), "search-page");
-		htmx_node_set_text_content(HTMX_NODE(title), work->books ? "Search movies, TV and books" :
-			"Search movies and TV");
+		htmx_node_set_text_content(HTMX_NODE(title), page_heading(work->books, work->music));
 		ADD(content, title);
 		/* An Add came back to a result's card: its notice there. */
 		axis_web_notice_begin(&placed, request, FALSE, done_text(work, request), HTMX_NODE(content));
@@ -1087,6 +1405,7 @@ handle_search(
 	work->web = axis_web_from_request(request);
 	work->asker = axis_web_request_is_admin(request) ? 0 : axis_web_request_get_user_id(request);
 	work->books = books_on(request);
+	work->music = music_on(request);
 	work->tab = TAB_ALL;
 	if (g_strcmp0(kind, "film") == 0)
 		work->tab = TAB_FILMS;
@@ -1094,6 +1413,13 @@ handle_search(
 		work->tab = TAB_SERIES;
 	else if (g_strcmp0(kind, "book") == 0 && work->books)
 		work->tab = TAB_BOOKS;
+	else if (g_strcmp0(kind, "music") == 0 && work->music)
+		work->tab = TAB_MUSIC;
+	/* MusicBrainz is asked for an administrator's search that was sent, not
+	 * for what htmx sends while the box is typed in (its trigger the box). */
+	work->music_asks = work->music && work->asker == 0 && axis_web_request_is_admin(request) &&
+		!(headers != NULL && htmx_request_is_htmx(request) &&
+		  g_strcmp0(htmx_request_headers_get_trigger_id(headers), "search-q") == 0);
 	work->page = 1;
 	if (page != NULL && page[0] >= '1' && page[0] < '1' + MAX_PAGES && page[1] == '\0')
 		work->page = (guint)(page[0] - '0');

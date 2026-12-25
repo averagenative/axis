@@ -6,7 +6,10 @@ administrator, approve or decline what they ask for. Allow about 15 minutes.
 
 Books can be requested while the **Books** module is on, in Axis's own pages
 and in the request portal. While the module is off, neither of them speaks of
-books. Music can't be requested yet: neither of them speaks of albums.
+books. Music can't be requested yet: neither of them speaks of albums. A
+person who isn't an administrator can find the artists and albums that Axis
+has stored with the search box while the **Music** module is on, and Axis
+asks MusicBrainz nothing for them.
 
 A request is a person, a title, and for a series a list of seasons. A person
 never types anything into a request, and never chooses a library folder or a

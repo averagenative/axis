@@ -699,3 +699,43 @@ axis_meta_music_credit_line(const GPtrArray *credits)
 	}
 	return g_string_free(line, FALSE);
 }
+
+static gboolean
+has_type(
+	const GPtrArray *types,
+	const gchar     *type
+){
+	guint i;
+
+	for (i = 0; types != NULL && i < types->len; i++) {
+		if (g_strcmp0(g_ptr_array_index(types, i), type) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+const gchar *
+axis_meta_music_type_words(
+	const gchar     *primary,
+	const GPtrArray *secondary
+){
+	if (has_type(secondary, "live"))
+		return "Live album";
+	if (has_type(secondary, "compilation"))
+		return "Compilation";
+	if (has_type(secondary, "soundtrack"))
+		return "Soundtrack";
+	if (has_type(secondary, "remix") || has_type(secondary, "dj-mix"))
+		return "Remixes";
+	if (has_type(secondary, "demo"))
+		return "Demo";
+	if (secondary != NULL && secondary->len > 0)
+		return "Other";
+	if (g_strcmp0(primary, "album") == 0)
+		return "Album";
+	if (g_strcmp0(primary, "ep") == 0)
+		return "EP";
+	if (g_strcmp0(primary, "single") == 0)
+		return "Single";
+	return "Other";
+}

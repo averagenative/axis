@@ -498,6 +498,16 @@ axis_meta_music_split_query(
 gchar *
 axis_meta_music_credit_line(const GPtrArray *credits);
 
+/* An album's kind in a line, from its types: a secondary type says more
+ * than the primary one ("Live album" before "Album"): "Album", "EP",
+ * "Single", "Live album", "Compilation", "Soundtrack", "Remixes", "Demo" or
+ * "Other".  Static. */
+const gchar *
+axis_meta_music_type_words(
+	const gchar     *primary,
+	const GPtrArray *secondary
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_MUSIC_H */

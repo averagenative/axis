@@ -1,8 +1,9 @@
 # Find and add music
 
 This page shows you how to switch the Music module on, choose how Axis
-names albums, give MusicBrainz a contact, find an artist or an album, and
-add albums to the list of music that Axis looks after. It also shows you
+names albums, give MusicBrainz a contact, find an artist or an album, from
+**Add music** or from the search box at the top of every page, and add
+albums to the list of music that Axis looks after. It also shows you
 how to read an album's page, choose the edition whose songs count, stop
 looking for an album, and remove one. The example artist is Bo Sample and
 the example album is "Copperfen Nights". Allow about 10 minutes.
@@ -35,7 +36,8 @@ one.
 **Media** now has a **Music** section with the pages **All**, **Artists**,
 **Wanted** and **History**, and **Add music**, **Format profiles** and
 **Music settings** for administrators. The search box at the top of every
-page doesn't search music yet: use **Add music**.
+page gets a **Music** choice in **Search in**, and its results a **Music**
+tab.
 
 While the module is off, Axis asks MusicBrainz nothing, and the albums that
 you added stay with their history until you switch it on again.
@@ -118,6 +120,41 @@ itself when they come. You can also reload the page.
 An album that Axis manages already shows its state on its card instead of
 **Add**, and its card opens its page. Adding it again is refused, with a
 link to its page.
+
+## Find music from the search box
+
+The search box at the top of every page finds artists and albums too, while
+the Music module is on.
+
+1. Type `Bo Sample` in the search box, and press Enter. To look for music
+   only, choose **Music** in **Search in** first, or open the **Music** tab
+   of the results.
+
+   The **Music** section, or the **Music** tab, lists the **Artists** of
+   that name, each with the words that tell artists of one name apart, and
+   the **Albums** that Axis has stored whose title or artist matches, each
+   with its type, its year and its artist.
+
+2. Select an artist's name to open its page in Music, where you can add its
+   albums, or an album to open its page.
+
+MusicBrainz takes one request a second from the whole installation, so the
+search box asks it little:
+
+- When an administrator presses Enter, or chooses a tab or a kind, Axis
+  asks MusicBrainz once, for the artists of that name. The albums are those
+  that Axis has stored already. To look for an album by its title on
+  MusicBrainz, select **Find "Bo Sample" on Add music** below the results.
+- While you type, the results that appear after each pause ask MusicBrainz
+  nothing: they show the artists and albums that Axis has stored, and an
+  administrator sees "Press Enter to look for artists on MusicBrainz too."
+- Someone who isn't an administrator sees what Axis has stored, and Axis
+  asks MusicBrainz nothing for them.
+- The **Music** results appear in **All** and in the **Music** tab only.
+  Axis doesn't look for music while another tab is open.
+
+When MusicBrainz doesn't answer, the results say "MusicBrainz did not
+answer: ..." and show the artists that Axis has stored instead.
 
 ## Add an artist's albums
 
@@ -274,7 +311,9 @@ it.
 ## What Axis doesn't do for music yet
 
 - Search indexers for albums, download them, or import their files.
-- Find music in the search box at the top of the page.
+- Find an album by its title on MusicBrainz from the search box at the
+  top of the page: the search box asks MusicBrainz for artists, and shows
+  the albums that Axis has stored. Use **Add music** for the rest.
 - Follow an artist, so that Axis adds its new albums.
 - Change a format profile or make a new one.
 - Show a cover for a release that has none at the Cover Art Archive.
@@ -286,6 +325,8 @@ it.
 | What you see | Why | What to do |
 | --- | --- | --- |
 | **Music** is missing from **Media** | The Music module is off. | Switch it on under **System**, then **General**, then **Modules**. |
+| The search box shows no album that you know exists | The search box shows only the albums that Axis has stored, and asks MusicBrainz for artists alone. | Select **Find "..." on Add music** below the results, or open the artist's page. |
+| "Press Enter to look for artists on MusicBrainz too." | The results were the ones that appear as you type, which ask MusicBrainz nothing. | Press Enter. |
 | "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
 | "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about a second. |
 | "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |
@@ -310,6 +351,11 @@ it.
   to another album, the **Artists** list after a removal and a new credit,
   an artist's page adding only its own albums, and the refused posts are
   covered by the same tests on 2026-12-25.
+- The search box's **Music** results are covered by the same tests on
+  2026-12-25: two artists of one name, the one request to MusicBrainz for
+  an administrator's search that was sent, none while typing or for
+  someone who isn't an administrator, the stored albums, MusicBrainz not
+  answering, and the module off.
 - How Axis reads MusicBrainz's answers, its pace, and the covers are covered
   by `tests/test-meta-musicbrainz.c` against the same kind of stand-in.
 - Barely run against the real MusicBrainz, and not against the Cover Art

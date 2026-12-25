@@ -496,6 +496,90 @@ axis_meta_music_store_artist_albums(
 	return TRUE;
 }
 
+/* @words as a pattern of ILIKE that finds them anywhere: its own % and _
+ * and the escape character escaped. */
+static gchar *
+contains_pattern(const gchar *words)
+{
+	GString *pattern = g_string_new("%");
+	const gchar *p;
+
+	for (p = words; *p != '\0'; p++) {
+		if (*p == '%' || *p == '_' || *p == '\\')
+			g_string_append_c(pattern, '\\');
+		g_string_append_c(pattern, *p);
+	}
+	g_string_append_c(pattern, '%');
+	return g_string_free(pattern, FALSE);
+}
+
+/* The first column of @result's rows, as ids. */
+static GArray *
+ids_of(AxisDbResult *result)
+{
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint i;
+
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = result_int(result, i, 0);
+
+		g_array_append_val(ids, id);
+	}
+	return ids;
+}
+
+gboolean
+axis_meta_music_store_find_artists(
+	AxisDbConn   *conn,
+	const gchar  *words,
+	guint         most,
+	GArray      **artist_ids,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = contains_pattern(words);
+	g_autofree gchar *limit = int_text(most);
+	const gchar *params[3];
+
+	*artist_ids = NULL;
+	params[0] = pattern;
+	params[1] = words;
+	params[2] = limit;
+	if (!axis_db_conn_exec(conn, "SELECT id FROM meta_music_artist WHERE name ILIKE $1 ESCAPE '\\'"
+	        " OR sort_name ILIKE $1 ESCAPE '\\' ORDER BY lower(name) = lower($2) DESC, name, id LIMIT $3::integer", 3,
+	        params, &result, error))
+		return FALSE;
+	*artist_ids = ids_of(result);
+	return TRUE;
+}
+
+gboolean
+axis_meta_music_store_find_albums(
+	AxisDbConn   *conn,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = contains_pattern(words);
+	g_autofree gchar *limit = int_text(most);
+	const gchar *params[3];
+
+	*title_ids = NULL;
+	params[0] = pattern;
+	params[1] = words;
+	params[2] = limit;
+	if (!axis_db_conn_exec(conn, "SELECT t.id FROM meta_title t WHERE t.kind = 'album' AND (t.title ILIKE $1 ESCAPE '\\'"
+	        " OR EXISTS (SELECT 1 FROM meta_music_credit c JOIN meta_music_artist a ON a.id = c.artist_id"
+	        "  WHERE c.title_id = t.id AND (a.name ILIKE $1 ESCAPE '\\' OR c.credited ILIKE $1 ESCAPE '\\')))"
+	        " ORDER BY lower(t.title) = lower($2) DESC, t.release_date DESC NULLS LAST, t.title, t.id"
+	        " LIMIT $3::integer", 3, params, &result, error))
+		return FALSE;
+	*title_ids = ids_of(result);
+	return TRUE;
+}
+
 /* ── An album's part ────────────────────────────────────────────── */
 
 /* The album's cover: its reference release's front when the Cover Art

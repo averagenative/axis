@@ -1135,7 +1135,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 ### Music
 
 - Stage 1a of `add-music-module` only. Axis keeps the list of albums and their states (Not out yet, Wanted, Needs attention, Not wanted), with their releases, media, tracks and credits from MusicBrainz; it searches no indexer for an album, downloads nothing and imports nothing. The states Searching, Downloading, To import, Waiting for you, Partly in library and In library are worked out from facts that no stage writes yet.
-- The header's search has no Music tab (task 1.1's last part, and its test 1.57): an album or an artist is found on **Add music** alone.
+- The header's search finds music with one request to MusicBrainz at most, for the artists, and only for an administrator's search that was sent (Enter, a tab or a kind chosen; not what htmx sends while the box is typed in): its albums are those the store has, found by title or by an artist's name, and an album is found by its title on MusicBrainz on **Add music** alone. Anyone who is not an administrator sees what is stored. A 503 with Retry-After is sent once more by the provider, as for every call of MusicBrainz (A1).
 - The format profiles "Lossless" and "MP3 for players" come with the migration and cannot be changed or added to until stage 1b.
 - Covers only of the releases that the Cover Art Archive has a front for, else of the release group's; none otherwise.
 - An artist's albums are added only from its page, which a person reviews; no artist is followed, and nothing adds a later album by itself (question 2).
