@@ -364,6 +364,54 @@ as it does from converted ones, once there are five results of the kind. If
 the corrected estimate of a file saves less than the profile's minimum
 saving, the list leaves the file out as "Would not shrink enough".
 
+## When a track is already damaged in the original
+
+Some files have a track that was damaged before they reached Axis: bytes
+inside a few of its packets are wrong, so its decoder cannot read them. A
+player may skip a moment of sound there. A conversion copies such a track
+unchanged, so check 5, **The converted file decodes whole**, finds the same
+decode errors in the converted file.
+
+Axis neither skips such a file nor counts it as a failure. It converts the
+file, and check 5 looks again:
+
+1. It decodes the converted file without its copied tracks. The picture and
+   every track that the conversion made anew must decode cleanly.
+2. It decodes each copied track alone in the converted file.
+3. For each copied track that fails, it decodes the same track of the
+   original in the same way. That track must fail in the same way, and the
+   converted file must have its packets bit for bit (the same SHA-256 of
+   their data in both files).
+
+When all of that holds, check 5 passes and says which track, for example
+"Sound track 2 (E-AC-3) has the same decode errors in the original; it was
+copied unchanged." The other nine checks are made as for any file, and a
+replacement takes the original's place as any other does. The same holds
+for a copied track whose timestamps go back, when the original's track has
+that fault at least as often.
+
+Check 5 still rejects the file when any of these is true:
+
+- The picture, or a track that the conversion made anew, does not decode
+  cleanly.
+- The original's track decodes cleanly. The conversion damaged it.
+- The copied track fails in another way than the original's, or its packets
+  are not the original's.
+
+Axis does not repair the track. To see which files were converted this way:
+
+- The conversion's page shows **Damaged in the original** on the card
+  **Request, state and sizes**, with the track. Check 5 says what was
+  compared.
+- On the run page, the card **Converted with a track already damaged in the
+  original** counts such files, with a link to their list. Each file there
+  shows the track and links to its conversion. The card **Files finished
+  last** shows the same words beside each file.
+
+Such files are done, not failed. They do not count toward **Pause a
+conversion run after failures in a row**, so three of them in a row do not
+pause the run.
+
 ## Convert files that Axis keeps
 
 Axis keeps a file when you select **Keep it by hand** on it, and for a file
@@ -681,6 +729,9 @@ Axis stops a run by itself in a few cases and says why on the run page:
 - When a file would not have been smaller, the run skips it and goes on.
   This does not count as a failure. See
   [When a file would not have been smaller](#when-a-file-would-not-have-been-smaller).
+- When a track that a conversion copied is already damaged in the original,
+  the file is converted, and the run counts it as done and goes on. See
+  [When a track is already damaged in the original](#when-a-track-is-already-damaged-in-the-original).
 - The run looks at its files about once a minute. When a conversion ends,
   including one that fails, the run asks for its next file within about a
   minute. If the worker went away during the encode, Axis finds that the
@@ -724,6 +775,7 @@ is done or paused.
 | "This run replaces originals: adding the files Axis keeps replaces their originals too" | The run replaces originals, and you did not tick the box. Read the warning on the row, tick **I understand: the originals will be deleted**, and select **Add these N files to the run** again. |
 | "The files Axis keeps were not added, and the run is as it was" | The job that adds them stopped. The run and its list did not change, and the choice is off again. Read the rest of the message, and then select **Add these N files to the run** again. |
 | A file of the run says "Not converted: the result would not have been smaller than the file." | Nothing to do: the file is as it was. The run does not try it again with this version of the profile. See [When a file would not have been smaller](#when-a-file-would-not-have-been-smaller). |
+| The run page shows **Converted with a track already damaged in the original** | Nothing to do. Those files were converted, and each has its damaged track as the original had it. See [When a track is already damaged in the original](#when-a-track-is-already-damaged-in-the-original). |
 | A file of the run says "Skipped: 2 files of this season with the same kind of picture ..." | The run expects the file to end the same way as those files. To try it anyway, open the file and convert it from its page. |
 | "Choose one of the orders offered." | Select one of the three choices in **Order of the list**, and select **Make the list** again. |
 | A disk's row in **Space on each disk** says "Not known while it is away" | The disk is offline or not recognized. Look at it under **Storage**. Its files wait, and the run goes on with the other disks. |
@@ -754,6 +806,10 @@ is done or paused.
   conversions. Those have passed trials of real movies, and have not
   replaced an original in a real library
   ([Prove a conversion profile with trials](09-prove-a-profile-with-trials.md)).
+- Converting a file whose copied track is already damaged in the original
+  has run in the tests only, on generated clips with bytes damaged inside
+  their E-AC-3 packets. Three such files in a row in a run were tested with
+  the tests standing in for the worker's results.
 - Converting kept files has run in the tests only: one kept movie file
   replaced by a real encode on a generated clip, the claim, the last check
   and the placement of a kept file with a stand-in output, and runs on
