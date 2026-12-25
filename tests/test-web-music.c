@@ -135,7 +135,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->tv = axis_tv_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage,
 		fx->quality);
 	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, NULL, NULL, fx->t->storage);
-	fx->music = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+	fx->music = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
 	fx->ready_ui = axis_web_ready_new(fx->meta, fx->indexers, fx->downloads, fx->t->storage);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, NULL);
 
@@ -969,12 +969,25 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(ids->len, ==, 7);
 	g_assert_cmpint(title_of(fx, AXIS_TEST_MB_B7), >, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
-	/* Its one kind of job fetches an album's releases; none adds one, and
-	 * nothing is scheduled. */
+	/* Its jobs fetch an album's releases, search for an album, follow the
+	 * downloads and choose the albums to search for (stage 1b); none adds
+	 * an album, and the schedule queues searches only. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[1].kind);
-	g_assert_null(axis_music_get_module()->job_schedules);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[2].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[3].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[4].kind);
+	g_assert_nonnull(axis_music_get_module()->job_schedules);
+	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
+	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
+	g_assert_null(axis_music_get_module()->job_schedules[2].kind);
+	{
+		AxisMusicScheduleReport schedule;
+
+		g_assert_true(axis_music_run_schedule(fx->music, &schedule, &error));
+		g_assert_no_error(error);
+	}
 	settle_releases(fx);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
 	/* Its page shows the new one, not ticked by anything but the list's
@@ -1201,8 +1214,9 @@ test_checklist_item(Fixture *fx, gconstpointer data)
 /*
  * Spec (web-shell): An album's actions.  The row holds Album settings first,
  * the switch, and Remove last, of the danger look, which opens a page that
- * says what removing does (Search now and Search by hand come with the
- * searches, in stage 1b).  And Album settings saved, and Remove confirmed.
+ * says what removing does (Search now and Search by hand are there once the
+ * album has a Music folder: /web/music/album-search).  And Album settings
+ * saved, and Remove confirmed.
  */
 static void
 test_album_actions(Fixture *fx, gconstpointer data)
@@ -1936,6 +1950,234 @@ test_artist_add_own_only(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
 }
 
+/* Copperfen Nights added with a Music folder, and its releases fetched: the
+ * album's id. */
+static gint64
+add_copperfen_with_folder(Fixture *fx)
+{
+	gint64 root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	const gchar *location;
+	gint64 title = find_copperfen(fx);
+	gint64 album;
+
+	form = g_strdup_printf("profile=0&root=%" G_GINT64_FORMAT "&title=%" G_GINT64_FORMAT, root, title);
+	reply = post_as(fx, fx->admin, "/music/add", "/music/albums", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	album = g_ascii_strtoll(location + strlen("/music/albums/"), NULL, 10);
+	g_assert_cmpint(album, >, 0);
+	axis_test_reply_clear(&reply);
+	settle_releases(fx);
+	/* The jobs stop here: a search asked for stays queued, to be seen. */
+	axis_job_queue_stop(fx->jobs, 10000);
+	g_assert_true(axis_job_queue_wait_threads(fx->jobs, AXIS_TEST_WAIT_MS));
+	g_clear_object(&fx->jobs);
+	return album;
+}
+
+/*
+ * Task 2.4 (stage 1b): an album's search on its page.  The row of actions
+ * holds Album settings, then Search now (the card's one filled button) and
+ * Search by hand, the switch, and Remove last; the Search card says it was
+ * not searched yet, and the Blocklist card is empty.  Search now queues one
+ * search at a person's priority and says so; again, it says one is in hand.
+ * Search by hand opens its page.  What a search found is listed with its
+ * verdicts, an indexer's words escaped; a release on the blocklist is taken
+ * off it, and the history says so.  A viewer sees the Search card, no
+ * action and no blocklist.
+ */
+static void
+test_album_search(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *search = NULL;
+	g_autofree gchar *manual = NULL;
+	g_autofree gchar *key = NULL;
+	const gchar *row;
+	const gchar *settings;
+	const gchar *now;
+	const gchar *hand;
+	const gchar *stop;
+	const gchar *danger;
+	gint64 album;
+	gint64 entry;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen_with_folder(fx);
+	/* Nothing is searched at the add. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"), ==, 0);
+	page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+	search = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/search", album);
+	manual = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/manual", album);
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	row = strstr(reply.body, "class=\"actions");
+	g_assert_nonnull(row);
+	settings = strstr(row, ">Album settings</a>");
+	now = strstr(row, ">Search now</button>");
+	hand = strstr(row, ">Search by hand</button>");
+	stop = strstr(row, ">Stop looking</button>");
+	danger = strstr(row, ">Remove</a>");
+	g_assert_nonnull(settings);
+	g_assert_nonnull(now);
+	g_assert_nonnull(hand);
+	g_assert_nonnull(stop);
+	g_assert_nonnull(danger);
+	g_assert_true(settings < now && now < hand && hand < stop && stop < danger);
+	{
+		g_autofree gchar *action = g_strdup_printf("action=\"%s\"", search);
+		g_autofree gchar *by_hand = g_strdup_printf("action=\"%s\"", manual);
+
+		assert_contains(row, action);
+		assert_contains(row, by_hand);
+	}
+	/* One filled button in the row: Search now. */
+	{
+		g_autofree gchar *part = g_strndup(row, (gsize)(danger - row));
+		const gchar *first = strstr(part, "button-primary");
+
+		g_assert_nonnull(first);
+		g_assert_true(first < part + (now - row));
+		g_assert_null(strstr(first + 1, "button-primary"));
+	}
+	assert_contains(reply.body, "id=\"search\"");
+	assert_contains(reply.body, "Not searched yet.");
+	assert_contains(reply.body, "id=\"blocklist\"");
+	assert_contains(reply.body, "No release of this album is on the blocklist.");
+	assert_csp_clean(reply.body);
+	save_page("album-search.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Search now: queued at a person's priority, and said. */
+	reply = post_as(fx, fx->admin, page, search, "");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=search-queued");
+	assert_contains(axis_test_reply_header(&reply, "Location"), "#search");
+	axis_test_reply_clear(&reply);
+	key = g_strdup_printf("SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "' AND dedupe_key ="
+		" '" AXIS_MUSIC_SEARCH_KEY_PREFIX "%" G_GINT64_FORMAT "' AND priority = 10 AND state = 'queued'", album);
+	g_assert_cmpint(query_int(fx, key), ==, 1);
+	{
+		g_autofree gchar *done = g_strdup_printf("%s?done=search-queued", page);
+
+		reply = get_as(fx, fx->admin, done);
+		assert_contains(reply.body, "Axis is searching the indexers for this album.");
+		assert_contains(reply.body, ">Searching</span>");
+		save_page("album-searching.html", reply.body);
+		axis_test_reply_clear(&reply);
+	}
+	/* Again: one is in hand, nothing new. */
+	reply = post_as(fx, fx->admin, page, search, "");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=search-in-hand");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"), ==, 1);
+	{
+		g_autofree gchar *done = g_strdup_printf("%s?done=search-in-hand", page);
+
+		reply = get_as(fx, fx->admin, done);
+		assert_contains(reply.body, "A search of this album is queued or running already");
+		axis_test_reply_clear(&reply);
+	}
+	axis_test_db_exec(fx->t->db, "DELETE FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'");
+
+	/* Search by hand: its page. */
+	reply = post_as(fx, fx->admin, page, manual, "level=album&item=0");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"
+		" AND dedupe_key LIKE '%:list'"), ==, 1);
+	{
+		g_autofree gchar *path = g_strdup_printf("%s?level=album&item=0", manual);
+
+		reply = get_as(fx, fx->admin, path);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Copperfen Nights by Bo Sample");
+		assert_csp_clean(reply.body);
+		save_page("album-manual.html", reply.body);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* What a search found, with an indexer's hostile words. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("WITH s AS (INSERT INTO music_search (album_id, cause, finished_at,"
+			" outcome, outcome_text, n_sources, n_found) VALUES (%" G_GINT64_FORMAT ", 'scheduled', now(),"
+			" 'none_acceptable', 'Nothing acceptable was found.', 1, 1) RETURNING id)"
+			" INSERT INTO music_candidate (search_id, position, release_id, source_id, name, protocol, size_bytes,"
+			" indexer, name_key, quality, match, match_text, accepted, safety) SELECT s.id, 0, 1, 1,"
+			" '<b>Bo Sample</b> - Copperfen Nights (2019) [FLAC]', 'usenet', 300000000, 'NewsOwl',"
+			" 'bo sample copperfen nights 2019 flac', 'FLAC', 'none', 'it is not this album <i>made up</i>', false,"
+			" true FROM s", album);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Nothing acceptable was found.");
+	assert_contains(reply.body, "&lt;b&gt;Bo Sample&lt;/b&gt; - Copperfen Nights (2019) [FLAC]");
+	assert_contains(reply.body, "it is not this album &lt;i&gt;made up&lt;/i&gt;");
+	assert_lacks(reply.body, "<b>Bo Sample</b>");
+	assert_lacks(reply.body, "<i>made up</i>");
+	assert_contains(reply.body, ">FLAC</td>");
+	save_page("album-found.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A release on the blocklist, taken off it. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO music_blocklist (album_id, key, name_key, release_name,"
+			" reason, created_by) VALUES (%" G_GINT64_FORMAT ", 'name:bo sample copperfen nights 2019 mp3 v0',"
+			" 'bo sample copperfen nights 2019 mp3 v0', 'Bo Sample - Copperfen Nights (2019) [MP3 V0]', 'blocked',"
+			" 'root')", album);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	entry = query_int(fx, "SELECT id FROM music_blocklist");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Bo Sample - Copperfen Nights (2019) [MP3 V0]");
+	assert_contains(reply.body, ">Take it off the blocklist</button>");
+	{
+		g_autofree gchar *action = g_strdup_printf("action=\"/music/albums/%" G_GINT64_FORMAT "/blocklist/%"
+			G_GINT64_FORMAT "/remove\"", album, entry);
+
+		assert_contains(reply.body, action);
+	}
+	save_page("album-blocklist.html", reply.body);
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/blocklist/%" G_GINT64_FORMAT
+			"/remove", album, entry);
+		g_autofree gchar *again = NULL;
+
+		reply = post_as(fx, fx->admin, page, action, "");
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=unblocked");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'unblocked' AND by_user = 'root'"),
+			==, 1);
+		again = g_strdup_printf("%s?done=unblocked", page);
+		reply = get_as(fx, fx->admin, again);
+		assert_contains(reply.body, "Taken off the blocklist: a search may take that release again.");
+		axis_test_reply_clear(&reply);
+		/* Twice: not on it any more. */
+		reply = post_as(fx, fx->admin, page, action, "");
+		g_assert_cmpuint(reply.status, ==, 404);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* A viewer: the Search card, no action, no blocklist. */
+	reply = album_page(fx, fx->viewer, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"search\"");
+	assert_lacks(reply.body, "id=\"blocklist\"");
+	assert_lacks(reply.body, "Search now");
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+}
+
 /* @pattern with its "{id}" replaced by @id. */
 static gchar *
 with_id(
@@ -1961,6 +2203,14 @@ static const struct
 	{ "/music/albums/{id}/fetch", "", FALSE },
 	{ "/music/artists/{id}/add", "profile=0&root=0&album-1=yes", TRUE },
 	{ "/music/artists/{id}/fetch", "", TRUE },
+	/* Stage 1b: Search now, the blocklist, and Search by hand with its grab
+	 * by hand, by force and its Block this release. */
+	{ "/music/albums/{id}/search", "", FALSE },
+	{ "/music/albums/{id}/blocklist/1/remove", "", FALSE },
+	{ "/music/albums/{id}/manual", "level=album&item=0", FALSE },
+	{ "/music/albums/{id}/manual/grab", "level=album&item=0&candidate=1", FALSE },
+	{ "/music/albums/{id}/manual/force", "level=album&item=0&candidate=1", FALSE },
+	{ "/music/albums/{id}/manual/block", "level=album&item=0&candidate=1", FALSE },
 };
 
 /*
@@ -2034,6 +2284,7 @@ test_refusals(Fixture *fx, gconstpointer data)
 		" AND profile_id = (SELECT id FROM music_profile WHERE name = 'Lossless')"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event"), ==, 1);
 	g_assert_cmpint(query_int(fx, RELEASES_PENDING), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"), ==, 0);
 	/* The pages, with an id that is not one. */
 	for (j = 0; bad[j] != NULL; j++) {
 		static const gchar *const pages[] = { "/music/albums/{id}", "/music/albums/{id}/remove",
@@ -2439,6 +2690,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/artists-settled", Fixture, NULL, test_artists_settled);
 	AXIS_TEST_ADD_DB_CASE("/web/music/artist-add-own-only", Fixture, NULL, test_artist_add_own_only);
 	AXIS_TEST_ADD_DB_CASE("/web/music/refusals", Fixture, NULL, test_refusals);
+	AXIS_TEST_ADD_DB_CASE("/web/music/album-search", Fixture, NULL, test_album_search);
 	AXIS_TEST_ADD_DB_CASE("/web/music/header-two-artists", Fixture, NULL, test_header_two_artists);
 	AXIS_TEST_ADD_DB_CASE("/web/music/header-search-asks-once", Fixture, NULL, test_header_search_asks_once);
 	AXIS_TEST_ADD_DB_CASE("/web/music/profiles-change", Fixture, NULL, test_profiles_change);

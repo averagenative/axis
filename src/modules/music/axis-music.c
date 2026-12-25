@@ -18,6 +18,7 @@
 #include "acquire/axis-acquire.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
+#include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-context.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
@@ -48,6 +49,13 @@ static const gchar *const naming_examples[] = {
 	NULL
 };
 
+/* The kinds of source in their order (axis_acquire_kind_order_read()):
+ * Usenet, then torrent by default (design.md, decision 19). */
+static const gchar *const protocol_choices[] = { "usenet-torrent", "torrent-usenet", NULL };
+
+/* The words the Settings page shows for the values above, in the same order. */
+static const gchar *const protocol_labels[] = { "Usenet, then torrent", "Torrent, then Usenet", NULL };
+
 static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_NAMING, AXIS_SETTING_CHOICE, "How albums are named",
 	  "How Axis names an album's folder and its files in a Music folder. The choice applies to what Axis files from "
@@ -59,6 +67,27 @@ static const AxisSettingInfo settings_table[] = {
 	  "An e-mail address or a web page by which MusicBrainz can reach the person who runs this Axis. Axis names it "
 	  "in each request to MusicBrainz, as MusicBrainz's rules for programs ask; without one it names the Axis "
 	  "project's address. It goes nowhere else.", 0, "", 0, 100, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_PER_RUN, AXIS_SETTING_INTEGER, "Album searches per 15-minute run",
+	  "At most this many albums are searched for each time the scheduler runs (every 15 minutes), the least "
+	  "recently searched first, so that the indexers are not hammered. An album you add is searched at the next run, "
+	  "not at once.", 0, "5", 1, 100, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_FLOOR, AXIS_SETTING_DURATION, "Shortest time between two searches of an album",
+	  "The scheduler does not search one album again sooner than this. Each search that grabs nothing doubles it, "
+	  "up to the limit below. An album searched 20 times without an acceptable release needs attention and is "
+	  "searched once a week.", 0, "6h", 3600, 7 * 86400, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_FLOOR_MAX, AXIS_SETTING_DURATION, "Longest time between two searches of an album",
+	  "Where the doubling stops.", 0, "7d", 3600, 90 * 86400, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_GIVE_UP, AXIS_SETTING_DURATION, "Give up on a stalled album download after",
+	  "A download that has not grown for this long is put on the album's blocklist, removed from its download client "
+	  "with its data, and the next best release is sought. (The download client's own stall mark comes earlier.)", 0,
+	  "6h", 600, 30 * 86400, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_PROTOCOL, AXIS_SETTING_CHOICE, "Prefer album releases from",
+	  "Between two releases the format profile ranks equal (the same format, every disc named or not), the one from "
+	  "the kind of source that comes first here is taken. It never makes Axis take a lower format.", 0,
+	  "usenet-torrent", 0, 0, 0, 0, protocol_choices },
+	{ AXIS_MUSIC_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for album searches, in days",
+	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
+	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -78,6 +107,7 @@ const AxisSettingInfo *
 axis_music_setting_table(void)
 {
 	axis_setting_set_choice_labels(AXIS_MUSIC_SETTING_NAMING, naming_labels);
+	axis_setting_set_choice_labels(AXIS_MUSIC_SETTING_PROTOCOL, protocol_labels);
 	return settings_table;
 }
 
@@ -191,6 +221,7 @@ axis_album_facts_free(AxisAlbumFacts *facts)
 	g_free(facts->root);
 	g_free(facts->added_how);
 	g_free(facts->added_by);
+	g_free(facts->grab_release);
 	g_free(facts);
 }
 
@@ -245,6 +276,16 @@ axis_album_derive(
 	if (facts->tracks > 0 && facts->songs >= facts->tracks) {
 		state = AXIS_ALBUM_IN_LIBRARY;
 		why = g_strdup("Every song of its release is in the library.");
+	} else if (facts->grab_id != 0 && facts->grab_completed) {
+		/* (Stage 1c imports it.) */
+		state = AXIS_ALBUM_TO_IMPORT;
+		why = g_strdup_printf("%s finished downloading. It stays where the download client put it: this version of "
+			"Axis does not import music yet, and searches for nothing else of this album meanwhile.",
+			facts->grab_release != NULL ? facts->grab_release : "Its release");
+	} else if (facts->grab_id != 0) {
+		state = AXIS_ALBUM_DOWNLOADING;
+		why = g_strdup_printf("%s is downloading.", facts->grab_release != NULL ? facts->grab_release :
+			"A release of it");
 	} else if (!facts->get_missing) {
 		state = facts->songs > 0 ? AXIS_ALBUM_PARTLY : AXIS_ALBUM_NOT_WANTED;
 		why = g_strdup_printf("Axis does not look for it: %s starts it again.", axis_album_switch_label(facts));
@@ -262,11 +303,24 @@ axis_album_derive(
 		state = AXIS_ALBUM_NOT_OUT_YET;
 		why = g_strdup_printf("It comes out %s %s: Axis looks for it from then.",
 			facts->precision == AXIS_META_DATE_DAY ? "on" : "in", when != NULL ? when : "later");
+	} else if (facts->searching) {
+		state = AXIS_ALBUM_SEARCHING;
+		why = g_strdup("Axis is searching the indexers for it.");
+	} else if (facts->searches_unfound >= AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION && facts->root_id != 0) {
+		state = AXIS_ALBUM_ATTENTION;
+		why = g_strdup_printf("Searched %d times without an acceptable release. Search by hand lists what the "
+			"indexers have, with why each was refused; another format profile may take one. Axis searches for it "
+			"once a week from now on.", facts->searches_unfound);
 	} else {
+		g_autofree gchar *songs = facts->tracks > 0 ? g_strdup_printf("Axis is to get its %d songs. ", facts->tracks) :
+			g_strdup("");
+
 		state = AXIS_ALBUM_WANTED;
-		why = facts->tracks > 0 ? g_strdup_printf("Axis is to get its %d songs. This version of Axis does not "
-			"search for music yet: it finds and keeps the albums you want.", facts->tracks) :
-			g_strdup("This version of Axis does not search for music yet: it finds and keeps the albums you want.");
+		/* (It may wait without a Music folder: it is searched for once it has
+		 * one.) */
+		why = g_strdup_printf("%s%s", songs, facts->root_id == 0 ? "It has no Music folder yet: Axis searches for it "
+			"once one is chosen for it." : "Axis searches the indexers for it, a few albums at a "
+			"time.");
 	}
 	if (reason != NULL)
 		*reason = why;
@@ -380,10 +434,12 @@ music_failure_free(MusicFailure *failure);
 
 AxisMusic *
 axis_music_new(
-	AxisDbPool   *pool,
-	AxisSettings *settings,
-	AxisMeta     *meta,
-	AxisStorage  *storage
+	AxisDbPool    *pool,
+	AxisSettings  *settings,
+	AxisMeta      *meta,
+	AxisIndexers  *indexers,
+	AxisDownloads *downloads,
+	AxisStorage   *storage
 ){
 	AxisMusic *self;
 
@@ -399,6 +455,11 @@ axis_music_new(
 	g_mutex_init(&self->lock);
 	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)music_failure_free);
 	self->retry_wait_us = (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
+	/* The searches: only with indexers and download clients to search and
+	 * send with. */
+	if (indexers != NULL && downloads != NULL)
+		self->acquire = axis_acquire_new(pool, settings, indexers, downloads, storage, axis_music_acquire_info(),
+			self);
 	/* Off until it is started: MusicBrainz is asked nothing. */
 	axis_meta_set_kind_enabled(meta, AXIS_META_KIND_ALBUM, FALSE);
 	/* The albums are kept fresh, and their covers kept. */
@@ -420,6 +481,7 @@ axis_music_unref(AxisMusic *self)
 {
 	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
 		return;
+	g_clear_pointer(&self->acquire, axis_acquire_free);
 	axis_meta_unref(self->meta);
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)
@@ -627,13 +689,107 @@ releases_handler(
 	return axis_music_fetch_releases(user_data, title_id, axis_job_context_get_cancellable(context), error);
 }
 
-/* The only kind of job of the module: none adds an album by itself. */
+static const gchar *
+payload_text(
+	JsonObject  *payload,
+	const gchar *name
+){
+	JsonNode *node = payload != NULL ? json_object_get_member(payload, name) : NULL;
+
+	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING)
+		return NULL;
+	return json_node_get_string(node);
+}
+
+/* One search of an album (stage 1b). */
+static gboolean
+search_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisMusic *self = user_data;
+	JsonObject *payload = axis_job_context_get_payload(context);
+	gint64 album_id = payload_int(payload, "album");
+	const gchar *cause = payload_text(payload, "cause");
+	const gchar *user = payload_text(payload, "user");
+	AxisAcquireSearchReport report;
+
+	if (album_id <= 0 || !axis_acquire_cause_valid(cause)) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "the job does not name an album and a "
+			"cause");
+		return FALSE;
+	}
+	if (self->acquire == NULL) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "this Axis does not search for music");
+		return FALSE;
+	}
+	if (user != NULL && (strlen(user) > 200 || !g_utf8_validate(user, -1, NULL)))
+		user = NULL;
+	if (!axis_music_run_search(self, album_id, cause, user, axis_job_context_get_cancellable(context), &report,
+	        error))
+		return FALSE;
+	if (report.skipped != NULL)
+		axis_job_context_set_progress(context, 1.0, report.skipped);
+	else if (report.outcome != NULL)
+		axis_job_context_set_progress(context, 1.0, report.outcome);
+	return TRUE;
+}
+
+static gboolean
+follow_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisAcquireFollowReport report;
+
+	(void)context;
+	memset(&report, 0, sizeof(report));
+	if (!axis_music_run_follow(user_data, &report, error))
+		return FALSE;
+	if (report.failed + report.settled + report.completed > 0)
+		g_info("music: %u grabs dealt with after a failure, %u claims settled, %u completions recorded, %u searches "
+			"for the next best", report.failed, report.settled, report.completed, report.retries);
+	return TRUE;
+}
+
+static gboolean
+schedule_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisMusicScheduleReport report;
+
+	(void)context;
+	if (!axis_music_run_schedule(user_data, &report, error))
+		return FALSE;
+	if (report.queued > 0)
+		g_info("music: %u album searches queued of %u due", report.queued, report.due);
+	return TRUE;
+}
+
+/* None adds an album by itself. */
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the metadata layer's queue, beside its refresh: it is a fetch of
 	 * details, in MusicBrainz's background lane. */
 	{ AXIS_MUSIC_RELEASES_KIND, AXIS_META_QUEUE, AXIS_MUSIC_RELEASES_ATTEMPTS, releases_handler,
 	  "Getting an album's releases from MusicBrainz", AXIS_JOB_CLASS_WORK },
+	/* On the downloads queue, beside the films', the series' and the books'. */
+	{ AXIS_MUSIC_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
+	  "Searching for an album", AXIS_JOB_CLASS_WORK },
+	{ AXIS_MUSIC_FOLLOW_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, follow_handler,
+	  "Following the albums' downloads", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_MUSIC_SCHEDULE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, schedule_handler,
+	  "Choosing albums to search for", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
+};
+
+static const AxisJobScheduleInfo schedules[] = {
+	{ AXIS_MUSIC_FOLLOW_SCHEDULE, AXIS_MUSIC_FOLLOW_KIND, NULL, AXIS_MUSIC_FOLLOW_INTERVAL_S },
+	{ AXIS_MUSIC_SCHEDULE_SCHEDULE, AXIS_MUSIC_SCHEDULE_KIND, NULL, AXIS_MUSIC_SCHEDULE_INTERVAL_S },
+	{ NULL, NULL, NULL, 0 }
 };
 
 /* Media's third row, after Books' (150 to 185). */
@@ -666,12 +822,14 @@ axis_music_get_module(void)
 		info.nav_entries = nav_entries;
 		info.description = "The albums Axis looks after: find an artist or an album, with details from MusicBrainz "
 			"and covers from the Cover Art Archive, add an album, or add an artist's albums from a list you review. "
-			"Each album has one switch, Get this album, and Axis adds no album by itself. This version finds and "
-			"keeps the albums you want; searching, downloading and importing them come in a later version.";
+			"Each album has one switch, Get this album, and Axis adds no album by itself. Axis searches the indexers "
+			"for the albums you want, a few at a time, and sends the release the album's format profile takes to a "
+			"download client; importing the downloaded files comes in a later version.";
 		info.settings = axis_music_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
 		info.job_handlers = handlers;
+		info.job_schedules = schedules;
 	}
 	return &info;
 }
@@ -906,13 +1064,19 @@ axis_music_folders(
 	" CASE WHEN rr.title_id = g.title_id THEN rr.id ELSE 0 END, coalesce(cr.track_count, 0)," \
 	" coalesce(mr.track_count, 0), coalesce(rr.track_count, 0), a.added_how, a.added_by," \
 	" floor(extract(epoch FROM a.added_at))::bigint, coalesce(t.poster_provider, t.provider)," \
-	" g.releases_fetched_at IS NOT NULL, coalesce(cr.title_id <> a.title_id, false)" \
+	" g.releases_fetched_at IS NOT NULL, coalesce(cr.title_id <> a.title_id, false)," \
+	" EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_MUSIC_SEARCH_KEY_PREFIX "' || a.id::text" \
+	"  AND j.state IN ('queued', 'running'))," \
+	" coalesce(og.id, 0), og.completed_at IS NOT NULL, og.release_name, a.searches_unfound," \
+	" coalesce(floor(extract(epoch FROM a.last_search_at))::bigint, 0)," \
+	" coalesce(floor(extract(epoch FROM a.next_search_at))::bigint, 0)" \
 	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN music_profile p ON p.id = a.profile_id" \
 	" LEFT JOIN meta_music_group g ON g.title_id = t.id" \
 	" LEFT JOIN library_root r ON r.id = a.root_id" \
 	" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id" \
 	" LEFT JOIN meta_music_release mr ON mr.id = a.matched_release_id" \
-	" LEFT JOIN meta_music_release rr ON rr.id = g.reference_release_id"
+	" LEFT JOIN meta_music_release rr ON rr.id = g.reference_release_id" \
+	" LEFT JOIN music_grab og ON og.album_id = a.id AND og.closed_at IS NULL"
 /* (A release that MusicBrainz moved to another album is that album's now,
  * its row with it: one chosen here is as gone, and one matched or the
  * reference is no release of this album's.) */
@@ -959,6 +1123,13 @@ facts_of(
 	facts->added_by = text_at(result, row, 26);
 	facts->added_us = int_at(result, row, 27) * G_USEC_PER_SEC;
 	facts->provider = text_at(result, row, 28);
+	facts->searching = bool_at(result, row, 31);
+	facts->grab_id = int_at(result, row, 32);
+	facts->grab_completed = bool_at(result, row, 33);
+	facts->grab_release = text_at(result, row, 34);
+	facts->searches_unfound = (gint)int_at(result, row, 35);
+	facts->last_search_us = int_at(result, row, 36) * G_USEC_PER_SEC;
+	facts->next_search_us = int_at(result, row, 37) * G_USEC_PER_SEC;
 	return facts;
 }
 
@@ -1232,9 +1403,8 @@ user_of(const gchar *user)
 	return user != NULL && user[0] != '\0' && strlen(user) <= 200 && g_utf8_validate(user, -1, NULL) ? user : NULL;
 }
 
-/* "Copperfen Nights by Bo Sample", for the history. */
-static gchar *
-label_of(
+gchar *
+axis_music_label_of(
 	AxisDbConn  *conn,
 	gint64       title_id,
 	GError     **error
@@ -1257,7 +1427,40 @@ label_of(
 		g_strdup(axis_db_result_get_text(result, 0, 0));
 }
 
-/* One entry of an album's history, in the open transaction. */
+gboolean
+axis_music_store_event(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *kind,
+	const gchar  *text,
+	const gchar  *user,
+	gint64        search_id,
+	gint64        grab_id,
+	GError      **error
+){
+	g_autofree gchar *album = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
+	g_autofree gchar *title = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autofree gchar *search = g_strdup_printf("%" G_GINT64_FORMAT, search_id);
+	g_autofree gchar *grab = g_strdup_printf("%" G_GINT64_FORMAT, grab_id);
+	g_autofree gchar *name = g_utf8_substring(label, 0, MIN(g_utf8_strlen(label, -1), 600));
+	g_autofree gchar *said = g_utf8_substring(text, 0, MIN(g_utf8_strlen(text, -1), 4000));
+	const gchar *params[8];
+
+	params[0] = album;
+	params[1] = title;
+	params[2] = name;
+	params[3] = kind;
+	params[4] = said;
+	params[5] = user_of(user);
+	params[6] = search;
+	params[7] = grab;
+	return axis_db_conn_exec(conn, "INSERT INTO music_event (album_id, title_id, title_label, kind, text, by_user,"
+		" search_id, grab_id) VALUES (nullif($1::bigint, 0), nullif($2::bigint, 0), $3, $4, $5, $6,"
+		" nullif($7::bigint, 0), nullif($8::bigint, 0))", 8, params, NULL, error);
+}
+
 static gboolean
 store_event(
 	AxisDbConn   *conn,
@@ -1269,20 +1472,7 @@ store_event(
 	const gchar  *user,
 	GError      **error
 ){
-	g_autofree gchar *album = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
-	g_autofree gchar *title = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
-	g_autofree gchar *name = g_utf8_substring(label, 0, MIN(g_utf8_strlen(label, -1), 600));
-	g_autofree gchar *said = g_utf8_substring(text, 0, MIN(g_utf8_strlen(text, -1), 4000));
-	const gchar *params[6];
-
-	params[0] = album;
-	params[1] = title;
-	params[2] = name;
-	params[3] = kind;
-	params[4] = said;
-	params[5] = user_of(user);
-	return axis_db_conn_exec(conn, "INSERT INTO music_event (album_id, title_id, title_label, kind, text, by_user)"
-		" VALUES (nullif($1::bigint, 0), nullif($2::bigint, 0), $3, $4, $5, $6)", 6, params, NULL, error);
+	return axis_music_store_event(conn, album_id, title_id, label, kind, text, user, 0, 0, error);
 }
 
 /* The profile and the folder an album may have: *@profile_id becomes the
@@ -1517,7 +1707,7 @@ add_on(
 		if (axis_db_result_get_n_rows(never) > 0 && !queue_releases_on(conn, add->title_id, error))
 			goto failed;
 	}
-	label = label_of(conn, add->title_id, error);
+	label = axis_music_label_of(conn, add->title_id, error);
 	if (label == NULL)
 		goto failed;
 	text = g_strcmp0(how, "artist_list") == 0 ? "Added from the artist's list, to get the whole album." :
@@ -1726,7 +1916,7 @@ album_locked(
 	if (axis_db_result_get_n_rows(result) == 0)
 		return not_found(error);
 	*title_id = int_at(result, 0, 0);
-	*label = label_of(conn, *title_id, error);
+	*label = axis_music_label_of(conn, *title_id, error);
 	return *label != NULL;
 }
 
@@ -1835,7 +2025,12 @@ change_on(
 		profile = g_strdup_printf("%" G_GINT64_FORMAT, profile_id);
 		params[1] = profile;
 		params[2] = root;
-		if (!axis_db_conn_exec(conn, "UPDATE music_album SET profile_id = $2::bigint,"
+		/* Another format profile may take what the last searches refused:
+		 * the count of searches without an acceptable release starts over,
+		 * and the album is due at the next run. */
+		if (!axis_db_conn_exec(conn, "UPDATE music_album SET searches_unfound = 0, next_search_at = NULL"
+		        " WHERE id = $1::bigint AND profile_id <> $2::bigint", 2, params, NULL, error) ||
+		    !axis_db_conn_exec(conn, "UPDATE music_album SET profile_id = $2::bigint,"
 		        " root_id = nullif($3::bigint, 0), updated_at = now() WHERE id = $1::bigint", 3, params, NULL, error))
 			return FALSE;
 		text = g_strdup("Its format profile and library folder were saved.");

@@ -7,7 +7,8 @@
  * "Getting started" card, the notice at the top of a wanted title's page and
  * the note in the Add form:
  *
- *   metadata     a provider of films (and series) with its key
+ *   metadata     a provider of films (and series) with its key; of books
+ *                and of albums (MusicBrainz, no key) when asked for them
  *   indexer      an indexer source switched on, not known to be failing
  *   client       a download client switched on, not known to be failing,
  *                and which protocols the working ones take
