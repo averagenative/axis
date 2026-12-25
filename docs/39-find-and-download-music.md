@@ -491,9 +491,10 @@ Windows keeps for a device, such as `CON`, gets `_` after it.
 When the album's own folder is in your library already with songs that
 Axis didn't file, such as your own copy of the album, Axis files nothing
 into it and the download waits for you: see [When a download waits for
-you](#when-a-download-waits-for-you). An empty folder, or one with no
-audio file in it, is filed into. Axis knows only the songs that a scan of
-the library has seen.
+you](#when-a-download-waits-for-you). Axis looks in the folder itself
+before it files anything, so this holds even for a Music folder that
+hasn't been scanned yet. An empty folder, or one with no audio file in it,
+is filed into.
 
 The album's folder gets `cover.jpg`, the cover that its page shows, when
 the folder has no cover of its own: a `cover`, `folder`, `front` or
@@ -716,7 +717,7 @@ it.
 | **Waiting for you** | The download brings part of the album, or fits it only in part. | Answer on the album's page: see [When a download waits for you](#when-a-download-waits-for-you). |
 | A download was refused and the album is searched again | The download had a file that doesn't decode, a name that claims another format, mixed formats, an archive, a cue sheet image, or another artist's files. | Read the reason in the album's **Blocklist** card or its **History**. |
 | A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder, in the same or other capital letters. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
-| "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that a scan found and Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
+| "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
 | **Partly imported** | An import that was tried again filed some songs earlier, and would file nothing more now. | Read the reason on the import's page, put it right, and retry the import. |
 
 ## Verified
@@ -793,7 +794,11 @@ it.
   capital letters or another Unicode form, `cover.jpg` written, kept in any
   capital letters and beside a `folder.png`, a cover's temporary name left
   by a stopped run, a release of two discs, an import whose grab was
-  closed, and a refusal and a removal that change no file of the library.
+  closed, and a refusal and a removal that change no file of the library;
+  and on the same day the album's folder with songs that no scan has seen
+  yet, a link in it that isn't followed, and an import from a download on
+  one disk into a Music folder on another: verified copies, a name that is
+  taken, and a copy that fails part-way.
   **Retry the import**, **File these songs beside them**, a question that
   changed since its page was shown, and a download that filed songs are
   covered by `tests/test-web-music.c` (`/music/notices/held`).

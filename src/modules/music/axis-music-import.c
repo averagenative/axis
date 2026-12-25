@@ -651,6 +651,22 @@ resolve(
 		}
 	}
 	target->album_cover = read_cover(self, axis_db_result_get_text(row, 0, 12), axis_db_result_get_text(row, 0, 13));
+	/* The album's own songs, by inode: the run reads the album's folder on
+	 * disk and holds the import for any other audio file in it. */
+	{
+		g_autoptr(AxisDbResult) own = NULL;
+
+		params[0] = album_text;
+		if (!axis_db_conn_exec(conn, "SELECT lf.inode FROM music_file m JOIN library_file lf ON lf.id = m.file_id"
+		        " WHERE m.album_id = $1::bigint AND lf.inode IS NOT NULL", 1, params, &own, error))
+			return FALSE;
+		target->album_own_inodes = g_array_new(FALSE, FALSE, sizeof(guint64));
+		for (i = 0; i < axis_db_result_get_n_rows(own); i++) {
+			guint64 inode = (guint64)row_int(own, i, 0);
+
+			g_array_append_val(target->album_own_inodes, inode);
+		}
+	}
 	*target_out = g_steal_pointer(&target);
 	return TRUE;
 }

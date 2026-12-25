@@ -187,6 +187,7 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->book_stem);
 	g_free(target->book_handed);
 	g_clear_pointer(&target->album_cover, g_bytes_unref);
+	g_clear_pointer(&target->album_own_inodes, g_array_unref);
 	if (target->owner_free != NULL && target->owner_data != NULL)
 		target->owner_free(target->owner_data);
 	g_free(target);

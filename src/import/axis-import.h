@@ -454,6 +454,13 @@ typedef struct
 	 * writes as cover.jpg into the album's folder once its songs are filed,
 	 * when that folder has no file of that name; never over one. */
 	GBytes             *album_cover;
+	/* (nullable) An album's: the inodes (guint64) of the files that are the
+	 * album's own songs in the library.  Before the run files anything into
+	 * the album's folder it reads that folder on disk, and holds the import
+	 * ("music_folder_songs") when the folder or a folder in it holds an
+	 * audio file of another inode, a person's own, unless a person said to
+	 * file beside them: whether the library's index has seen it or not. */
+	GArray             *album_own_inodes;
 } AxisImportTarget;
 
 /**
