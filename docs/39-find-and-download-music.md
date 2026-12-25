@@ -559,7 +559,7 @@ disk.
 
 To file songs as they come, without Axis's tags:
 
-1. Select **Media**, then **Music**, then **Music settings**.
+1. Open **Media**, then **Music**, then **Music settings**.
 2. In the **Tags** card, clear **Write tags at import**.
 3. Select **Save the tags setting**.
 
@@ -782,7 +782,7 @@ it.
 | A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder, in the same or other capital letters. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
 | "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
 | **Partly imported** | An import that was tried again filed some songs earlier, and would file nothing more now. | Read the reason on the import's page, put it right, and retry the import. |
-| "Filed without tags: ... ffmpeg is not installed, or not where its setting says" | Axis can't find ffmpeg or ffprobe. | Install ffmpeg, or set its path under **System**, **Settings**, in the conversion settings. The container image ships it. |
+| "Filed without tags: ... ffmpeg is not installed, or not where its setting says" | Axis can't find ffmpeg or ffprobe. | Install ffmpeg, which the container image ships, or set the settings **ffmpeg for checking converted files** and **ffprobe for reading files** to where they are. |
 | "Filed without tags: ... the written file's audio is not the download's" | The file that ffmpeg wrote failed Axis's check, so the download's file was filed as it came. | Nothing is lost. Tag the songs with a tagger of your own if you need to. |
 | "Filed without tags: ... ffmpeg would lose tags it cannot write into this file" | The file has tags that ffmpeg can't keep, such as an M4A file's own MusicBrainz ids. | Nothing is lost: the file keeps its own tags. |
 

@@ -43,7 +43,9 @@
 #include "acquire/axis-acquire.h"
 #include "library/axis-library-hand.h"
 #include "library/axis-library-name.h"
+#include "probe/axis-probe.h"
 #include "release/axis-release-music.h"
+#include "transcode/axis-conversion.h"
 
 /* ── What resolve() gathers ─────────────────────────────────────── */
 
@@ -1643,8 +1645,8 @@ album_tag(
 		tools.timeout_ms = self->tag_timeout_ms;
 		tools.sandbox_read = (const gchar *const *)self->tag_sandbox_read;
 	} else {
-		ffmpeg = tool_path(self, "convert.ffmpeg_path", "ffmpeg");
-		ffprobe = tool_path(self, "probe.ffprobe_path", "ffprobe");
+		ffmpeg = tool_path(self, AXIS_CONVERSION_SETTING_FFMPEG, "ffmpeg");
+		ffprobe = tool_path(self, AXIS_PROBE_SETTING_PATH, "ffprobe");
 		ffmpeg_argv[0] = ffmpeg;
 		ffprobe_argv[0] = ffprobe;
 		tools.ffmpeg = ffmpeg != NULL ? ffmpeg_argv : NULL;
