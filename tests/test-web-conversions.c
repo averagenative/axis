@@ -847,7 +847,27 @@ test_checks_and_proving(Fixture *fx, gconstpointer data)
 	}
 	assert_lacks(reply.body, fx->dir);
 	assert_lacks(reply.body, "Not run");
+	assert_lacks(reply.body, "Damaged in the original");
 	axis_test_reply_clear(&reply);
+
+	/* Accepted with a copied track that is damaged in the original too
+	 * (check 5's second look): said beside the result (review of
+	 * convert-source-already-damaged). */
+	{
+		g_autofree gchar *statement = g_strdup_printf("UPDATE conversion SET damaged_in_original = 'Sound track 2 "
+			"(E-AC-3) has the same decode errors in the original; it was copied unchanged.' WHERE id = %"
+			G_GINT64_FORMAT, passed[1]);
+
+		axis_test_db_exec(fx->db, statement);
+		g_free(path);
+		path = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, passed[1]);
+		reply = page(fx, path, "conversion-damaged");
+		assert_contains(reply.body, "Damaged in the original");
+		assert_contains(reply.body, "Accepted with a track that is already damaged in the original. Sound track 2 "
+			"(E-AC-3) has the same decode errors in the original; it was copied unchanged. Check 5 says how this was "
+			"compared.");
+		axis_test_reply_clear(&reply);
+	}
 
 	g_free(path);
 	path = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, rejected);
@@ -926,9 +946,12 @@ test_checks_and_proving(Fixture *fx, gconstpointer data)
 	 * since counts neither way, and a pass by a rule found too lenient since
 	 * not towards proving; the pages say so, with the reason. */
 	{
+		/* Before the version after this build's: of every conversion
+		 * judged by it. */
 		static const AxisConversionMark marks[] = {
-			{ 8, AXIS_CONVERSION_MARK_STRICT, 2, "it compared the wrong frames of clips cut short" },
-			{ 5, AXIS_CONVERSION_MARK_LENIENT, 2, "it did not decode the last sound track" }
+			{ 8, AXIS_CONVERSION_MARK_STRICT, AXIS_CONVERSION_CHECKS_VERSION + 1,
+			  "it compared the wrong frames of clips cut short" },
+			{ 5, AXIS_CONVERSION_MARK_LENIENT, AXIS_CONVERSION_CHECKS_VERSION + 1, "it did not decode the last sound track" }
 		};
 		g_autofree gchar *passed_page = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, passed[1]);
 

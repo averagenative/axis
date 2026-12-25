@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "api/axis-worker-proto.h"
+#include "axis-test-media.h"
 #include "storage/axis-file-check.h"
 #include "transcode/axis-verify.h"
 
@@ -886,6 +887,735 @@ test_protocol(void)
 	plan_clear(&p);
 }
 
+/* ── Check 5's second look at copied tracks ─────────────────────── */
+
+/* What a decoder says of a damaged sound packet (made-up addresses), and
+ * the null muxer's complaint about a timestamp that went back. */
+#define AAC_SAID(address, stream) \
+	"[aac @ 0x" address "] Number of bands (63) exceeds limit (51).\n" \
+	"[aist#0:" stream "/aac @ 0x" address "] [dec:aac @ 0x" address "] Error submitting packet to decoder: " \
+	"Invalid data found when processing input\n"
+#define BACK_SAID(address, stream, from, to) \
+	"[null @ 0x" address "] Application provided invalid, non monotonically increasing dts to muxer in stream " \
+	stream ": " from " >= " to "\n"
+
+/* A track decoded alone that ended as @status, @code, saying @text. */
+static void
+alone_saying(
+	AxisVerifyAlone    *alone,
+	AxisProbeRunStatus  status,
+	gint                code,
+	const gchar        *text
+){
+	axis_verify_alone_clear(alone);
+	alone->measured = TRUE;
+	alone->run.status = status;
+	alone->run.code = code;
+	axis_verify_alone_said(alone, (const guint8 *)text, text != NULL ? strlen(text) : 0, AXIS_VERIFY_ERROR_CAP, TRUE);
+}
+
+/* The same decoder's words in a decode to the end, which goes on past
+ * each fault and says only what the decoder says. */
+#define AAC_WHOLE(address) "[aac @ 0x" address "] Number of bands (63) exceeds limit (51).\n"
+
+/* @alone's packets listed: @packets of them on a clock of @num/@den, their
+ * sizes and CRCs signed @content. */
+static void
+listed(
+	AxisVerifyAlone *alone,
+	guint64          packets,
+	gint             num,
+	gint             den,
+	gchar            content
+){
+	alone->listed = TRUE;
+	alone->packets = packets;
+	alone->time_base_num = num;
+	alone->time_base_den = den;
+	g_free(alone->content);
+	alone->content = hex_of(content);
+}
+
+/* The full decode of @e ended as @status, @code, saying @text: its run and
+ * its signature, as axis_verify_measure_decode() keeps them. */
+static void
+decode_saying(
+	AxisVerifyEvidence *e,
+	AxisProbeRunStatus  status,
+	gint                code,
+	const gchar        *text
+){
+	set_run(&e->decode, status, code, text);
+	g_clear_pointer(&e->decode_signature, g_free);
+	if (text != NULL)
+		e->decode_signature = axis_verify_decode_signature((const guint8 *)text, strlen(text), AXIS_VERIFY_ERROR_CAP,
+			TRUE);
+}
+
+/* A converted file's track decoded alone up to its first error, ending as
+ * @status, @code, saying @text, signed as the full decode is. */
+static void
+first_saying(
+	AxisVerifyAlone    *first,
+	AxisProbeRunStatus  status,
+	gint                code,
+	const gchar        *text
+){
+	alone_saying(first, status, code, text);
+	g_clear_pointer(&first->signature, g_free);
+	if (text != NULL)
+		first->signature = axis_verify_decode_signature((const guint8 *)text, strlen(text), AXIS_VERIFY_ERROR_CAP,
+			TRUE);
+}
+
+static gboolean
+dts_line(const gchar *line)
+{
+	return axis_verify_dts_line(line, strlen(line));
+}
+
+/* Spec (conversion-execution, check 5's second look): a track's faults are
+ * compared by what its decode says with the addresses, stream numbers and
+ * timestamps taken out; standard error that was cut is not compared. */
+static void
+test_alone_said(void)
+{
+	AxisVerifyAlone a;
+	AxisVerifyAlone b;
+	g_autofree gchar *long_text = NULL;
+
+	memset(&a, 0, sizeof(a));
+	memset(&b, 0, sizeof(b));
+
+	/* A timestamp that did not increase, by any step; not one that did. */
+	g_assert_true(dts_line("[null @ 0x55d0c0ffee00] Application provided invalid, non monotonically increasing dts to "
+		"muxer in stream 1: 75008 >= 63328"));
+	g_assert_true(dts_line(EQ_HEAD "0: 5 >= 5"));
+	g_assert_true(dts_line(EQ_HEAD "0: 5 >= -7"));
+	g_assert_false(dts_line(EQ_HEAD "0: 5 >= 6"));
+	g_assert_false(dts_line(EQ_HEAD "0: 5 >= 4 and more"));
+	g_assert_false(dts_line("[h264 @ 0x55d0c0ffee00] error while decoding MB 6 0, bytestream 651"));
+
+	/* The same fault at other addresses and stream numbers: the same
+	 * signature; another fault: another. */
+	alone_saying(&a, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "1"));
+	alone_saying(&b, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("7f00ee120000", "3"));
+	g_assert_nonnull(a.signature);
+	g_assert_cmpuint(strlen(a.signature), ==, 64);
+	g_assert_cmpstr(a.signature, ==, b.signature);
+	g_assert_cmpuint(a.dts, ==, 0);
+	g_assert_cmpuint(a.other_bytes, ==, strlen(AAC_SAID("55d0c0a1b2c0", "1")));
+	g_assert_cmpuint(a.run.error_bytes, ==, a.other_bytes);
+	g_assert_nonnull(a.run.said);
+	alone_saying(&b, AXIS_PROBE_RUN_EXITED, 183, "[aac @ 0x55d0c0a1b2c0] Number of bands (62) exceeds limit (51).\n");
+	g_assert_cmpstr(a.signature, !=, b.signature);
+	/* A last line without its newline is not the same as one with it. */
+	alone_saying(&b, AXIS_PROBE_RUN_EXITED, 183, "[aac @ 0x1] Number of bands (63) exceeds limit (51).");
+	alone_saying(&a, AXIS_PROBE_RUN_EXITED, 183, "[aac @ 0x2] Number of bands (63) exceeds limit (51).\n");
+	g_assert_cmpstr(a.signature, !=, b.signature);
+
+	/* Timestamps that went back: counted, the same signature for as many
+	 * lines whatever their numbers, another for more of them. */
+	alone_saying(&a, AXIS_PROBE_RUN_OK, 0, BACK_SAID("55d0c0a1", "1", "75008", "63328") BACK_SAID("55d0c0a1", "1",
+		"98336", "86656"));
+	alone_saying(&b, AXIS_PROBE_RUN_OK, 0, BACK_SAID("7f00", "4", "12", "3") BACK_SAID("7f00", "4", "40", "40"));
+	g_assert_cmpuint(a.dts, ==, 2);
+	g_assert_cmpuint(a.other_bytes, ==, 0);
+	g_assert_cmpstr(a.signature, ==, b.signature);
+	alone_saying(&b, AXIS_PROBE_RUN_OK, 0, BACK_SAID("7f00", "4", "12", "3") BACK_SAID("7f00", "4", "40", "40")
+		BACK_SAID("7f00", "4", "41", "41"));
+	g_assert_cmpuint(b.dts, ==, 3);
+	g_assert_cmpstr(a.signature, !=, b.signature);
+
+	/* Nothing said, said past the cap, or not read to its end: no
+	 * signature, nothing counted. */
+	alone_saying(&a, AXIS_PROBE_RUN_OK, 0, NULL);
+	g_assert_null(a.signature);
+	g_assert_cmpuint(a.run.error_bytes, ==, 0);
+	long_text = g_strnfill(AXIS_VERIFY_ERROR_CAP, 'x');
+	axis_verify_alone_clear(&a);
+	a.measured = TRUE;
+	a.run.status = AXIS_PROBE_RUN_EXITED;
+	axis_verify_alone_said(&a, (const guint8 *)long_text, strlen(long_text), AXIS_VERIFY_ERROR_CAP, TRUE);
+	g_assert_null(a.signature);
+	g_assert_cmpuint(a.other_bytes, ==, AXIS_VERIFY_ERROR_CAP);
+	axis_verify_alone_said(&a, (const guint8 *)BACK_SAID("1", "1", "5", "4"), strlen(BACK_SAID("1", "1", "5", "4")),
+		AXIS_VERIFY_ERROR_CAP, FALSE);
+	g_assert_null(a.signature);
+	g_assert_cmpuint(a.dts, ==, 0);
+	axis_verify_alone_clear(&a);
+	axis_verify_alone_clear(&b);
+
+	/* The full decode's signature keeps the stream numbers: the same words
+	 * of the same track at other addresses are the same; of another track,
+	 * or with a line more, they are not. */
+	{
+		g_autofree gchar *one = NULL;
+		g_autofree gchar *again = NULL;
+		g_autofree gchar *other = NULL;
+		g_autofree gchar *more = NULL;
+		const gchar *more_text;
+		const gchar *cut_text;
+
+		one = axis_verify_decode_signature((const guint8 *)AAC_SAID("55d0c0a1b2c0", "1"),
+			strlen(AAC_SAID("55d0c0a1b2c0", "1")), AXIS_VERIFY_ERROR_CAP, TRUE);
+		again = axis_verify_decode_signature((const guint8 *)AAC_SAID("7f00ee120000", "1"),
+			strlen(AAC_SAID("7f00ee120000", "1")), AXIS_VERIFY_ERROR_CAP, TRUE);
+		other = axis_verify_decode_signature((const guint8 *)AAC_SAID("7f00ee120000", "3"),
+			strlen(AAC_SAID("7f00ee120000", "3")), AXIS_VERIFY_ERROR_CAP, TRUE);
+		more_text = AAC_SAID("7f00ee120000", "1") "[null @ 0x1] Too many packets buffered for output stream 0:1.\n";
+		more = axis_verify_decode_signature((const guint8 *)more_text, strlen(more_text), AXIS_VERIFY_ERROR_CAP, TRUE);
+		g_assert_nonnull(one);
+		g_assert_cmpstr(one, ==, again);
+		g_assert_cmpstr(one, !=, other);
+		g_assert_cmpstr(one, !=, more);
+		cut_text = AAC_SAID("1", "1");
+		g_assert_null(axis_verify_decode_signature((const guint8 *)cut_text, strlen(cut_text), strlen(cut_text), TRUE));
+		g_assert_null(axis_verify_decode_signature((const guint8 *)cut_text, strlen(cut_text), AXIS_VERIFY_ERROR_CAP,
+			FALSE));
+		g_assert_null(axis_verify_decode_signature(NULL, 0, AXIS_VERIFY_ERROR_CAP, TRUE));
+	}
+}
+
+/* The converted file's copied AAC track and the original's listed, alike:
+ * 94 packets, the sizes and CRCs the same, the times on Matroska's clock
+ * and an MP4's, two thirds of a millisecond apart at most. */
+static void
+listed_alike(AxisVerifyEvidence *e)
+{
+	listed(&e->output_alone[0], 94, 1, 1000, '5');
+	listed(&e->source_alone[0], 94, 1, 48000, '5');
+	e->times[0].compared = TRUE;
+	e->times[0].largest_ns = 666667;
+	e->times[0].unmatched = 0;
+}
+
+/* The original's AAC track as damaged_evidence() has it. */
+static void
+source_damaged(AxisVerifyEvidence *e)
+{
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_OK, 0, AAC_WHOLE("7f00ee120000"));
+	listed_alike(e);
+}
+
+/* Evidence of plan_init()'s plan (the AAC 1 -> 1 and the subtitle 3 -> 2
+ * copied) whose decode stopped at a fault of the copied AAC track, with the
+ * second look made: decoded without the copied tracks it ends cleanly; the
+ * AAC track decoded to its end fails, as the original's does, its packets
+ * listed as the original's and their data the original's, and decoded to
+ * its first error it says what the full decode said; the subtitle alone is
+ * clean. */
+static AxisVerifyEvidence *
+damaged_evidence(void)
+{
+	AxisVerifyEvidence *e = good_evidence();
+
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "1"));
+	e->copied = TRUE;
+	e->n_alone = 2;
+	e->output_alone = g_new0(AxisVerifyAlone, 2);
+	e->source_alone = g_new0(AxisVerifyAlone, 2);
+	e->output_first = g_new0(AxisVerifyAlone, 2);
+	e->times = g_new0(AxisVerifyTimes, 2);
+	set_run(&e->rest, AXIS_PROBE_RUN_OK, 0, NULL);
+	alone_saying(&e->output_alone[0], AXIS_PROBE_RUN_OK, 0, AAC_WHOLE("55d0c0a1b2c0"));
+	alone_saying(&e->output_alone[1], AXIS_PROBE_RUN_OK, 0, NULL);
+	listed(&e->output_alone[1], 2, 1, 1000, '6');
+	source_damaged(e);
+	first_saying(&e->output_first[0], AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("0123456789ab", "1"));
+	set_run(&e->tracks, AXIS_PROBE_RUN_OK, 0, NULL);
+	return e;
+}
+
+/* The judge of check 5 with its second look, on @e; TRUE when it passed. */
+static gboolean
+judged(
+	const AxisVerifyEvidence  *e,
+	const AxisVerifyPlan      *checks,
+	const AxisConvertPlan     *plan,
+	gchar                    **detail,
+	gchar                    **damaged
+){
+	g_clear_pointer(detail, g_free);
+	g_clear_pointer(damaged, g_free);
+	return axis_verify_judge_whole_copied(e, checks, plan, detail, damaged);
+}
+
+/* Fails, with @why in its detail and no note. */
+static void
+assert_not_excused(
+	const AxisVerifyEvidence *e,
+	const AxisVerifyPlan     *checks,
+	const AxisConvertPlan    *plan,
+	const gchar              *why
+){
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *damaged = NULL;
+
+	if (judged(e, checks, plan, &detail, &damaged))
+		g_error("excused: %s", detail);
+	g_assert_null(damaged);
+	g_assert_nonnull(detail);
+	g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: "));
+	if (strstr(detail, why) == NULL)
+		g_error("\"%s\" is not in: %s", why, detail);
+}
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged): check 5 passes, with a note, only when
+ * every fault is a copied sound track's, the original's same track decoded
+ * to its end fails the same way, its packets are the original's bit for bit
+ * with the same times, and the full decode said what that track says up to
+ * its first error; a fault of the picture or of a track made anew, a copied
+ * track that differs, one clean in the original, a run stopped by a limit,
+ * or a look not made is a rejection as before. */
+static void
+test_judge_copied(void)
+{
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autoptr(AxisVerifyEvidence) e = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *damaged = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *plain = NULL;
+	Plan p;
+
+	plan_init(&p);
+	checks = axis_verify_plan_make(&p.plan, 4000, 2, 60000);
+	g_assert_cmpuint(checks->n_tracks, ==, 2);
+
+	/* Passed by the second look: the detail says so, and the note names
+	 * the track by its number in the original. */
+	e = damaged_evidence();
+	if (!axis_verify_evidence_fits(e, checks, 600, 1200, &problem))
+		g_error("refused: %s", problem);
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+	g_assert_cmpstr(damaged, ==, "Sound track 2 (AAC) has the same decode errors in the original; it was copied "
+		"unchanged.");
+	g_assert_true(g_str_has_prefix(detail, "The picture and the tracks made anew decode from start to end without an "
+		"error. Sound track 2 (AAC) has the same decode errors in the original; it was copied unchanged. What the "
+		"decode says of it, the same in the original: Sound track 2 (AAC): [aac @ 0x55d0c0a1b2c0] Number of bands"));
+	g_assert_nonnull(strstr(detail, "(SHA-256 of its packets aaaaaaaaaaaa... in both files)."));
+	/* Without the second look, the sentence check 5 always wrote. */
+	g_assert_false(axis_verify_judge_whole(e, &plain));
+	g_assert_true(g_str_has_prefix(plain, "A complete decode of the picture and the sound did not end cleanly: "));
+
+	/* Its packets not the original's. */
+	g_free(e->source_hashes[0]);
+	e->source_hashes[0] = hex_of('f');
+	assert_not_excused(e, checks, &p.plan, "and its packets are not the original's (SHA-256 aaaaaaaaaaaa... in the "
+		"converted file, ffffffffffff... in the original), so it is not shown to be no worse.");
+	g_clear_pointer(&e->source_hashes, g_strfreev);
+	assert_not_excused(e, checks, &p.plan, "its packets could not be compared with the original's");
+	e->source_hashes = g_strdupv(e->output_hashes);
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* The original's track decodes cleanly: the conversion's fault. */
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_OK, 0, NULL);
+	assert_not_excused(e, checks, &p.plan, "the same track of the original decodes without an error, so the fault is "
+		"the conversion's");
+	/* It fails another way, or with another code, or was not decoded. */
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_OK, 0, "[aac @ 0x7f00] Reserved bit set.\n");
+	listed_alike(e);
+	assert_not_excused(e, checks, &p.plan, "the same track of the original does not fail the same way (it says: "
+		"[aac @ 0x7f00] Reserved bit set.)");
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_EXITED, 1, AAC_WHOLE("7f00ee120000"));
+	assert_not_excused(e, checks, &p.plan, "does not fail the same way");
+	axis_verify_alone_clear(&e->source_alone[0]);
+	assert_not_excused(e, checks, &p.plan, "the same track of the original could not be decoded to compare");
+	source_damaged(e);
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* The picture or a track made anew fails too. */
+	set_run(&e->rest, AXIS_PROBE_RUN_EXITED, 183, "[h264 @ 0x1] error while decoding MB 6 0, bytestream 651");
+	assert_not_excused(e, checks, &p.plan, "Decoded again without its copied tracks, the picture and the tracks made "
+		"anew did not end cleanly either: [h264 @ 0x1] error while decoding MB 6 0");
+	set_run(&e->rest, AXIS_PROBE_RUN_OK, 0, NULL);
+	/* What the full decode said names the picture's decoder, or it was
+	 * stopped by a limit: no excuse, whatever a worker says it found. */
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, "[vist#0:0/h264 @ 0x1] [dec:h264 @ 0x2] corrupt decoded frame");
+	g_assert_false(judged(e, checks, &p.plan, &detail, &damaged));
+	g_assert_null(damaged);
+	g_clear_pointer(&plain, g_free);
+	g_assert_false(axis_verify_judge_whole(e, &plain));
+	g_assert_cmpstr(detail, ==, plain);
+	decode_saying(e, AXIS_PROBE_RUN_TIMEOUT, 0, AAC_SAID("55d0c0a1b2c0", "1"));
+	g_assert_false(judged(e, checks, &p.plan, &detail, &damaged));
+	g_assert_null(damaged);
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "1"));
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* Every copied track clean alone: the fault is not the original's. */
+	alone_saying(&e->output_alone[0], AXIS_PROBE_RUN_OK, 0, NULL);
+	axis_verify_alone_clear(&e->source_alone[0]);
+	assert_not_excused(e, checks, &p.plan, "each copied track end cleanly, so what failed is not a track of the "
+		"original");
+	axis_verify_alone_clear(&e->output_alone[0]);
+	assert_not_excused(e, checks, &p.plan, "Its copied tracks could not all be decoded apart");
+
+	/* Timestamps that went back in the copied track, as often or more
+	 * often in the original, at the original's times: excused, and said
+	 * so; more often in the converted file, or at other times: not. */
+	alone_saying(&e->output_alone[0], AXIS_PROBE_RUN_OK, 0, BACK_SAID("55d0", "0", "75008", "63328")
+		BACK_SAID("55d0", "0", "98336", "86656"));
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_OK, 0, BACK_SAID("7f00", "1", "75008", "63328")
+		BACK_SAID("7f00", "1", "98336", "86656") BACK_SAID("7f00", "1", "99000", "99000"));
+	listed_alike(e);
+	decode_saying(e, AXIS_PROBE_RUN_OK, 0, BACK_SAID("55d0", "1", "75008", "63328") BACK_SAID("55d0", "1", "98336",
+		"86656"));
+	first_saying(&e->output_first[0], AXIS_PROBE_RUN_OK, 0, BACK_SAID("aa", "0", "75008", "63328") BACK_SAID("aa",
+		"0", "98336", "86656"));
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+	g_assert_cmpstr(damaged, ==, "Sound track 2 (AAC) has timestamps that do not increase in the original too (3 "
+		"times there, 2 in the converted file); it was copied unchanged.");
+	/* The same lines, but the packets' times are not the original's (the
+	 * review's case: a timestamp put back part-way): not excused. */
+	e->times[0].largest_ns = G_GUINT64_CONSTANT(3000000000);
+	assert_not_excused(e, checks, &p.plan, "its packets' times are not the original's: a timestamp or a duration, "
+		"from the track's first packet, differs by up to 3000 ms, more than the 1 ms that putting it on a "
+		"container's clock explains");
+	e->times[0].largest_ns = 666667;
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_OK, 0, BACK_SAID("7f00", "1", "75008", "63328"));
+	listed_alike(e);
+	assert_not_excused(e, checks, &p.plan, "does not fail the same way");
+	/* Timestamps and another complaint: compared as any fault. */
+	alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_OK, 0, BACK_SAID("7f00", "1", "75008", "63328")
+		BACK_SAID("7f00", "1", "98336", "86656") "[aac @ 0x1] Reserved bit set.\n");
+	listed_alike(e);
+	assert_not_excused(e, checks, &p.plan, "does not fail the same way");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+
+	/* Without the second look (a worker of an earlier release): check 5
+	 * as it always was. */
+	e = damaged_evidence();
+	axis_verify_evidence_drop_copied(e);
+	g_assert_false(e->copied);
+	g_assert_null(e->output_hashes);
+	g_assert_false(judged(e, checks, &p.plan, &detail, &damaged));
+	g_assert_null(damaged);
+	g_clear_pointer(&plain, g_free);
+	g_assert_false(axis_verify_judge_whole(e, &plain));
+	g_assert_cmpstr(detail, ==, plain);
+	g_clear_pointer(&e, axis_verify_evidence_free);
+
+	/* A copied picture that fails is not excused, whatever is said of it. */
+	{
+		Plan q;
+		g_autoptr(AxisVerifyPlan) copy_checks = NULL;
+
+		plan_init(&q);
+		q.streams[0].action = AXIS_CONVERT_COPY;
+		q.streams[0].codec = (gchar *)"h264";
+		copy_checks = axis_verify_plan_make(&q.plan, 4000, 2, 60000);
+		g_assert_cmpuint(copy_checks->n_tracks, ==, 3);
+		g_assert_cmpuint(copy_checks->tracks[0].output, ==, 0);
+		e = good_evidence();
+		g_strfreev(e->output_hashes);
+		e->output_hashes = g_new0(gchar *, 4);
+		e->output_hashes[0] = hex_of('a');
+		e->output_hashes[1] = hex_of('b');
+		e->output_hashes[2] = hex_of('9');
+		g_strfreev(e->source_hashes);
+		e->source_hashes = g_strdupv(e->output_hashes);
+		set_run(&e->decode, AXIS_PROBE_RUN_EXITED, 183, "[h264 @ 0x1] error while decoding MB 6 0, bytestream 651");
+		e->copied = TRUE;
+		e->n_alone = 3;
+		e->output_alone = g_new0(AxisVerifyAlone, 3);
+		e->source_alone = g_new0(AxisVerifyAlone, 3);
+		e->output_first = g_new0(AxisVerifyAlone, 3);
+		e->times = g_new0(AxisVerifyTimes, 3);
+		set_run(&e->rest, AXIS_PROBE_RUN_OK, 0, NULL);
+		alone_saying(&e->output_alone[0], AXIS_PROBE_RUN_EXITED, 183, "[h264 @ 0x1] error while decoding MB 6 0\n");
+		alone_saying(&e->source_alone[0], AXIS_PROBE_RUN_EXITED, 183, "[h264 @ 0x2] error while decoding MB 6 0\n");
+		alone_saying(&e->output_alone[1], AXIS_PROBE_RUN_OK, 0, NULL);
+		alone_saying(&e->output_alone[2], AXIS_PROBE_RUN_OK, 0, NULL);
+		assert_not_excused(e, copy_checks, &q.plan, "the copied picture track 1 (H264) does not");
+		assert_not_excused(e, copy_checks, &q.plan, "a picture track that does not decode cleanly is not excused");
+		g_clear_pointer(&e, axis_verify_evidence_free);
+		plan_clear(&q);
+	}
+
+	/* What a worker may not say of the second look. */
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	set_run(&e->decode, AXIS_PROBE_RUN_OK, 0, NULL);
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "there is a second look at the decode where it was not to be made");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	alone_saying(&e->source_alone[1], AXIS_PROBE_RUN_OK, 0, NULL);
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "a track was decoded alone where it was not to be");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	set_run(&e->rest, AXIS_PROBE_RUN_EXITED, 1, "x");
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	e->hashed = FALSE;
+	g_clear_pointer(&e->source_hashes, g_strfreev);
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_nonnull(problem);
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	e->output_alone[0].dts = 1000;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "a track decoded alone has figures that do not agree");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	e->n_alone = 1;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	e->n_alone = 2;
+	g_clear_pointer(&e, axis_verify_evidence_free);
+
+	/* In the protocol: written and read back the same; a result without
+	 * it is read as before; one that says too much is refused. */
+	{
+		g_autoptr(AxisVerifyResult) result = g_new0(AxisVerifyResult, 1);
+		g_autoptr(AxisVerifyResult) read = NULL;
+		g_autofree gchar *json = NULL;
+		g_autofree gchar *again = NULL;
+		static const struct
+		{
+			const gchar *from;
+			const gchar *to;
+		} changes[] = {
+			{ "\"copied\":{\"rest\"", "\"copied\":{\"more\":1,\"rest\"" },
+			{ "\"tracks\":[{\"output\"", "\"tracks\":[{\"extra\":null,\"output\"" },
+			{ "\"dts\":0", "\"dts\":-1" },
+			{ "\"other_bytes\":", "\"other_bytes\":\"x\",\"y\":" },
+			{ "\"signature\":\"", "\"signature\":\"Z" },
+			{ "\"tracks\":[{", "\"tracks\":[],\"x\":[{" },
+			{ "\"decode\":\"", "\"decode\":\"Z" },
+			{ "\"packets\":94", "\"packets\":null" },
+			{ "\"time_base\":[1,", "\"time_base\":[0," },
+			{ "\"time_base\":[1,1000]", "\"time_base\":[1,1000,1]" },
+			{ "\"content\":\"", "\"content\":\"Z" },
+			{ "\"times\":{", "\"times\":{\"x\":1," },
+			{ "\"largest_ns\":", "\"largest_ns\":-" },
+			{ "\"first\":{", "\"first\":{\"y\":1," }
+		};
+		guint i;
+
+		result->output = g_strdup("41-1.tmp");
+		result->output_size = 600;
+		result->evidence = damaged_evidence();
+		set_run(&result->evidence->points[0].run, AXIS_PROBE_RUN_OK, 0, NULL);
+		json = axis_verify_result_to_json(result);
+		g_assert_nonnull(json);
+		g_assert_nonnull(strstr(json, "\"copied\":{\"rest\":"));
+		read = axis_verify_result_parse(json, strlen(json), &problem);
+		if (read == NULL)
+			g_error("%s: %s", json, problem);
+		again = axis_verify_result_to_json(read);
+		g_assert_cmpstr(again, ==, json);
+		g_assert_true(read->evidence->copied);
+		g_assert_cmpuint(read->evidence->n_alone, ==, 2);
+		g_assert_cmpstr(read->evidence->output_alone[0].signature, ==, result->evidence->output_alone[0].signature);
+		g_assert_false(read->evidence->source_alone[1].measured);
+		g_assert_cmpstr(read->evidence->decode_signature, ==, result->evidence->decode_signature);
+		g_assert_true(read->evidence->output_alone[0].listed);
+		g_assert_cmpuint(read->evidence->output_alone[0].packets, ==, 94);
+		g_assert_cmpint(read->evidence->source_alone[0].time_base_den, ==, 48000);
+		g_assert_cmpstr(read->evidence->source_alone[0].content, ==, result->evidence->source_alone[0].content);
+		g_assert_true(read->evidence->times[0].compared);
+		g_assert_cmpuint(read->evidence->times[0].largest_ns, ==, 666667);
+		g_assert_false(read->evidence->times[1].compared);
+		g_assert_cmpstr(read->evidence->output_first[0].signature, ==, result->evidence->output_first[0].signature);
+		g_assert_false(read->evidence->output_first[1].measured);
+		g_assert_true(axis_verify_evidence_fits(read->evidence, checks, 600, 1200, NULL));
+		g_assert_true(judged(read->evidence, checks, &p.plan, &detail, &damaged));
+		for (i = 0; i < G_N_ELEMENTS(changes); i++) {
+			g_autofree gchar *bad = NULL;
+			const gchar *at = strstr(json, changes[i].from);
+			g_autoptr(AxisVerifyResult) refused = NULL;
+			g_autofree gchar *why = NULL;
+
+			if (at == NULL)
+				g_error("not in the result: %s", changes[i].from);
+			bad = g_strdup_printf("%.*s%s%s", (gint)(at - json), json, changes[i].to, at + strlen(changes[i].from));
+			refused = axis_verify_result_parse(bad, strlen(bad), &why);
+			if (refused != NULL)
+				g_error("accepted: %s", bad);
+			g_assert_nonnull(why);
+		}
+		/* The worker's answer to a daemon that refuses it: the same result
+		 * without the second look, as workers before it wrote it. */
+		axis_verify_evidence_drop_copied(result->evidence);
+		g_clear_pointer(&json, g_free);
+		json = axis_verify_result_to_json(result);
+		g_assert_nonnull(json);
+		g_assert_null(strstr(json, "copied"));
+		g_assert_nonnull(strstr(json, "\"},\"hashes\":null},\"packets\""));
+	}
+	plan_clear(&p);
+}
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged, items 1 to 4): the pass is tied to what
+ * the full decode said, and covers the copied track's packets and times:
+ * a copied subtitle that fails too, a full decode that said more or other
+ * than the excused track says up to its first error (or could not be read
+ * whole), a track whose list has other packets, other contents, times that
+ * do not match or a clock too coarse, and a run of the look stopped by a
+ * limit are rejections; times within one tick of the coarser clock pass. */
+static void
+test_judge_copied_tied(void)
+{
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autoptr(AxisVerifyEvidence) e = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *damaged = NULL;
+	g_autofree gchar *problem = NULL;
+	Plan p;
+
+	plan_init(&p);
+	checks = axis_verify_plan_make(&p.plan, 4000, 2, 60000);
+
+	/* A copied subtitle that fails alone, as it does in the original,
+	 * beside the sound track damaged in the original: not excused. */
+	e = damaged_evidence();
+	alone_saying(&e->output_alone[1], AXIS_PROBE_RUN_OK, 0, BACK_SAID("55d0", "0", "4000", "3000"));
+	listed(&e->output_alone[1], 2, 1, 1000, '6');
+	alone_saying(&e->source_alone[1], AXIS_PROBE_RUN_OK, 0, BACK_SAID("7f00", "0", "4000", "3000"));
+	listed(&e->source_alone[1], 2, 1, 1000, '6');
+	e->times[1].compared = TRUE;
+	first_saying(&e->output_first[1], AXIS_PROBE_RUN_OK, 0, BACK_SAID("55d0", "0", "4000", "3000"));
+	if (!axis_verify_evidence_fits(e, checks, 600, 1200, &problem))
+		g_error("refused: %s", problem);
+	assert_not_excused(e, checks, &p.plan, "the copied subtitle track 4 (SUBRIP) does not ([null @ 0x55d0] "
+		"Application provided invalid");
+	assert_not_excused(e, checks, &p.plan, "only a copied sound track is excused, since the full decode reads only "
+		"the picture and the sound");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+
+	/* The full decode said more than the excused track says up to its
+	 * first error (the tracks read together): not excused; nor where it
+	 * said the same of another track, could not be read whole, ended
+	 * otherwise, or the track was not decoded to its first error. */
+	e = damaged_evidence();
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "1") "[vost#0:1/null @ 0x1] Too many "
+		"packets buffered for output stream 0:1.\n");
+	assert_not_excused(e, checks, &p.plan, "but the full decode did not say what one of them says decoded alone up to "
+		"its first error, so not every fault it found is shown to be the original's.");
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "3"));
+	assert_not_excused(e, checks, &p.plan, "but the full decode did not say what one of them says");
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 1, AAC_SAID("55d0c0a1b2c0", "1"));
+	assert_not_excused(e, checks, &p.plan, "but the full decode did not say what one of them says");
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "1"));
+	g_clear_pointer(&e->decode_signature, g_free);
+	assert_not_excused(e, checks, &p.plan, "but what the full decode said could not be read whole, so it is not shown "
+		"to be only their faults.");
+	decode_saying(e, AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("55d0c0a1b2c0", "1"));
+	axis_verify_alone_clear(&e->output_first[0]);
+	assert_not_excused(e, checks, &p.plan, "but the full decode did not say what one of them says");
+	first_saying(&e->output_first[0], AXIS_PROBE_RUN_TIMEOUT, 0, AAC_SAID("0123456789ab", "1"));
+	assert_not_excused(e, checks, &p.plan, "but the full decode did not say what one of them says");
+	first_saying(&e->output_first[0], AXIS_PROBE_RUN_EXITED, 183, AAC_SAID("0123456789ab", "1"));
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* The packets: as many, the same sizes and CRCs, listed whole in both
+	 * files and compared. */
+	e->output_alone[0].packets = 80;
+	assert_not_excused(e, checks, &p.plan, "it has 80 packets and the same track of the original 94");
+	e->output_alone[0].packets = 94;
+	g_free(e->output_alone[0].content);
+	e->output_alone[0].content = hex_of('7');
+	assert_not_excused(e, checks, &p.plan, "its packets are not the original's (their sizes or CRCs differ, packet by "
+		"packet)");
+	listed_alike(e);
+	e->output_alone[0].listed = FALSE;
+	assert_not_excused(e, checks, &p.plan, "its packets could not be listed whole in both files to compare them with "
+		"the original's");
+	listed_alike(e);
+	e->times[0].compared = FALSE;
+	assert_not_excused(e, checks, &p.plan, "could not be listed whole");
+	listed_alike(e);
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* The times: within one tick of the coarser clock (Matroska's
+	 * millisecond here), every one known in both files, on a clock fine
+	 * enough. */
+	e->times[0].largest_ns = 1000000;
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+	e->times[0].largest_ns = 1000001;
+	assert_not_excused(e, checks, &p.plan, "differs by up to 1.000001 ms, more than the 1 ms that putting it on a "
+		"container's clock explains");
+	e->times[0].largest_ns = 666667;
+	e->times[0].unmatched = 2;
+	assert_not_excused(e, checks, &p.plan, "2 of its packets' timestamps or durations are known in one file and not in "
+		"the other");
+	e->times[0].unmatched = 0;
+	e->source_alone[0].time_base_num = 1;
+	e->source_alone[0].time_base_den = 5;
+	assert_not_excused(e, checks, &p.plan, "its packets' times are kept on a clock that ticks only every 200 ms, too "
+		"coarse to compare them with the original's");
+	listed_alike(e);
+	/* Two MP4 clocks, finer: a millisecond is too far apart. */
+	listed(&e->output_alone[0], 94, 1, 48000, '5');
+	e->times[0].largest_ns = 1000000;
+	assert_not_excused(e, checks, &p.plan, "differs by up to 1 ms, more than the 0.020834 ms");
+	listed_alike(e);
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* A run of the look stopped by a limit: the converted file's track
+	 * decoded to its end, or the original's. */
+	e->output_alone[0].run.status = AXIS_PROBE_RUN_TIMEOUT;
+	assert_not_excused(e, checks, &p.plan, "its decode to the end did not finish in time and was stopped, so it could "
+		"not be compared");
+	e->output_alone[0].run.status = AXIS_PROBE_RUN_TOO_MUCH;
+	assert_not_excused(e, checks, &p.plan, "its decode to the end wrote more output than is accepted and was stopped");
+	e->output_alone[0].run.status = AXIS_PROBE_RUN_OK;
+	e->source_alone[0].run.status = AXIS_PROBE_RUN_TIMEOUT;
+	assert_not_excused(e, checks, &p.plan, "the decode to the end of the same track of the original did not finish "
+		"in time and was stopped, so it could not be compared");
+	e->source_alone[0].run.status = AXIS_PROBE_RUN_OK;
+	g_assert_true(judged(e, checks, &p.plan, &detail, &damaged));
+
+	/* What a worker may not say of the lists and the times. */
+	g_clear_pointer(&problem, g_free);
+	e->output_first[0].listed = TRUE;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "a track's packet list has figures that do not agree");
+	e->output_first[0].listed = FALSE;
+	g_clear_pointer(&problem, g_free);
+	e->output_alone[0].listed = FALSE;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "a track's packet list has figures that do not agree");
+	listed_alike(e);
+	g_clear_pointer(&problem, g_free);
+	e->times[1].largest_ns = 5;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "a track's packet times were compared where they could not be");
+	e->times[1].largest_ns = 0;
+	g_clear_pointer(&problem, g_free);
+	axis_verify_alone_clear(&e->source_alone[0]);
+	e->times[0].compared = FALSE;
+	e->times[0].largest_ns = 0;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "a track was decoded alone where it was not to be");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	e = damaged_evidence();
+	g_clear_pointer(&problem, g_free);
+	g_free(e->decode_signature);
+	e->decode_signature = hex_of('1');
+	g_free(e->decode.said);
+	e->decode.said = NULL;
+	e->decode.error_bytes = 0;
+	e->decode.status = AXIS_PROBE_RUN_EXITED;
+	g_assert_false(axis_verify_evidence_fits(e, checks, 600, 1200, &problem));
+	g_assert_cmpstr(problem, ==, "the decode's signature does not agree with what it said");
+	g_clear_pointer(&e, axis_verify_evidence_free);
+	plan_clear(&p);
+}
+
 /* ── The whole file's digest ────────────────────────────────────── */
 
 static gchar *
@@ -1076,6 +1806,590 @@ test_measure(void)
 	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* @from converted as Axis plans it here: the picture made anew, the sound
+ * copied; then, where @stream is not NULL, @count packets of it damaged
+ * from @first (axis_test_media_damage()). */
+static void
+converted_from(
+	const gchar *from,
+	const gchar *to,
+	const gchar *stream,
+	guint        first,
+	guint        count
+){
+	const gchar *argv[] = {
+		"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", from, "-map", "0:0", "-map", "0:1", "-c:v", "libx264",
+		"-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", to, NULL
+	};
+
+	g_assert_true(run(argv));
+	if (stream != NULL)
+		g_assert_true(axis_test_media_damage(to, stream, first, count, 1));
+}
+
+/* @from converted the same way, with a fault of the conversion in its copied
+ * sound track made by the bitstream filter @filter (a muxing fault's stand-in:
+ * timestamps moved part-way, packets dropped). */
+static void
+converted_with(
+	const gchar *from,
+	const gchar *to,
+	const gchar *filter
+){
+	const gchar *argv[] = {
+		"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", from, "-map", "0:0", "-map", "0:1", "-c:v", "libx264",
+		"-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "copy", "-bsf:a", filter, to, NULL
+	};
+
+	g_assert_true(run(argv));
+}
+
+/* Check 5 and its second look measured on @out against @src, judged. */
+static gboolean
+copied_judged(
+	const AxisVerifyTools  *tools,
+	const AxisVerifyPlan   *checks,
+	const AxisConvertPlan  *plan,
+	const gchar            *src_path,
+	const gchar            *out_path,
+	AxisVerifyEvidence    **evidence,
+	gchar                 **detail,
+	gchar                 **damaged
+){
+	gint src = open(src_path, O_RDONLY | O_CLOEXEC);
+	gint out = open(out_path, O_RDONLY | O_CLOEXEC);
+	gboolean passed;
+
+	g_assert_cmpint(src, >=, 0);
+	g_assert_cmpint(out, >=, 0);
+	g_clear_pointer(evidence, axis_verify_evidence_free);
+	g_clear_pointer(detail, g_free);
+	g_clear_pointer(damaged, g_free);
+	*evidence = axis_verify_evidence_new();
+	axis_verify_measure_decode(tools, checks, out, *evidence);
+	axis_verify_measure_copied(tools, checks, out, src, *evidence);
+	if (!(*evidence)->hashed)
+		axis_verify_measure_tracks(tools, checks, src, *evidence);
+	passed = axis_verify_judge_whole_copied(*evidence, checks, plan, detail, damaged);
+	close(src);
+	close(out);
+	return passed;
+}
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged), for real: an E-AC-3 track damaged in the
+ * original and copied passes check 5 with the note; the same damage made
+ * by the conversion (a clean original), more damage than the original's,
+ * and a damaged picture are rejections. */
+static void
+test_measure_copied(void)
+{
+	g_autofree gchar *found = g_find_program_in_path("ffmpeg");
+	g_autofree gchar *found_probe = g_find_program_in_path("ffprobe");
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *clean = NULL;
+	g_autofree gchar *damaged_src = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *damaged = NULL;
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autoptr(AxisVerifyEvidence) e = NULL;
+	AxisConvertStream streams[2];
+	AxisConvertPlan plan;
+	const gchar *programs[2];
+	const gchar *probe_programs[2];
+	AxisVerifyTools tools;
+
+	if (found == NULL || found_probe == NULL) {
+		g_test_skip("ffmpeg is not installed");
+		return;
+	}
+	dir = g_dir_make_tmp("axis-verify-XXXXXX", NULL);
+	clean = g_build_filename(dir, "clean.mkv", NULL);
+	damaged_src = g_build_filename(dir, "damaged.mkv", NULL);
+	out = g_build_filename(dir, "out.mkv", NULL);
+	{
+		const gchar *argv[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=4",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a",
+			"eac3", "-b:a", "192k", clean, NULL
+		};
+		const gchar *copy[] = { "cp", clean, damaged_src, NULL };
+
+		g_assert_true(run(argv));
+		g_assert_true(run(copy));
+	}
+	/* The original's sound damaged a second and a half in. */
+	g_assert_true(axis_test_media_damage(damaged_src, "a:0", 40, 3, 0));
+
+	/* The picture 0 -> 0 made anew, the E-AC-3 1 -> 1 copied. */
+	memset(streams, 0, sizeof(streams));
+	streams[0].position = 0;
+	streams[0].source = 0;
+	streams[0].kind = AXIS_STREAM_VIDEO;
+	streams[0].action = AXIS_CONVERT_ENCODE;
+	streams[0].codec = (gchar *)"h264";
+	streams[1].position = 1;
+	streams[1].source = 1;
+	streams[1].kind = AXIS_STREAM_AUDIO;
+	streams[1].action = AXIS_CONVERT_COPY;
+	streams[1].codec = (gchar *)"eac3";
+	memset(&plan, 0, sizeof(plan));
+	plan.streams = g_ptr_array_new();
+	g_ptr_array_add(plan.streams, &streams[0]);
+	g_ptr_array_add(plan.streams, &streams[1]);
+	checks = axis_verify_plan_make(&plan, 4000, 2, 120000);
+	g_assert_cmpuint(checks->n_tracks, ==, 1);
+	programs[0] = found;
+	programs[1] = NULL;
+	probe_programs[0] = found_probe;
+	probe_programs[1] = NULL;
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = programs;
+	tools.ffprobe = probe_programs;
+	tools.scratch = dir;
+	tools.threads = 1;
+
+	/* Damaged in the original, copied unchanged: passed, with the note;
+	 * the converted file's track hashed by the look and equal to the
+	 * original's; and the same through the protocol, as a worker reports
+	 * it. */
+	converted_from(damaged_src, out, NULL, 0, 0);
+	if (!copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged))
+		g_error("rejected: %s", detail);
+	g_assert_true(e->copied);
+	g_assert_cmpint(e->decode.status, ==, AXIS_PROBE_RUN_EXITED);
+	g_assert_cmpint(e->rest.status, ==, AXIS_PROBE_RUN_OK);
+	/* Decoded to its end, past every fault: it ends well, and says more
+	 * than the full decode, which stopped at the first. */
+	g_assert_cmpint(e->output_alone[0].run.status, ==, AXIS_PROBE_RUN_OK);
+	g_assert_cmpuint(e->output_alone[0].run.error_bytes, >, 0);
+	g_assert_cmpstr(e->output_alone[0].signature, ==, e->source_alone[0].signature);
+	g_assert_cmpstr(e->output_hashes[0], ==, e->source_hashes[0]);
+	/* Its packets listed in both files, alike, at the same times. */
+	g_assert_true(e->output_alone[0].listed);
+	g_assert_true(e->source_alone[0].listed);
+	g_assert_cmpuint(e->output_alone[0].packets, >, 100);
+	g_assert_cmpuint(e->output_alone[0].packets, ==, e->source_alone[0].packets);
+	g_assert_cmpstr(e->output_alone[0].content, ==, e->source_alone[0].content);
+	g_assert_cmpint(e->output_alone[0].time_base_den, ==, 1000);
+	g_assert_true(e->times[0].compared);
+	g_assert_cmpuint(e->times[0].unmatched, ==, 0);
+	g_assert_cmpuint(e->times[0].largest_ns, <=, 1000000);
+	g_test_message("honest copy: times %" G_GUINT64_FORMAT " ns apart at most", e->times[0].largest_ns);
+	/* Decoded to its first error, it says what the full decode said. */
+	g_assert_cmpint(e->output_first[0].run.status, ==, AXIS_PROBE_RUN_EXITED);
+	g_assert_nonnull(e->decode_signature);
+	g_assert_cmpstr(e->output_first[0].signature, ==, e->decode_signature);
+	g_assert_cmpstr(damaged, ==, "Sound track 2 (E-AC-3) has the same decode errors in the original; it was copied "
+		"unchanged.");
+	{
+		g_autoptr(AxisVerifyResult) result = g_new0(AxisVerifyResult, 1);
+		g_autoptr(AxisVerifyResult) read = NULL;
+		g_autofree gchar *json = NULL;
+		g_autofree gchar *problem = NULL;
+		g_autofree gchar *again = NULL;
+		g_autofree gchar *note = NULL;
+		guint k;
+
+		result->output = g_strdup("41-1.tmp");
+		result->output_size = 600;
+		result->evidence = g_steal_pointer(&e);
+		/* The digests a worker reads of the files, made up. */
+		result->evidence->output_digest = hex_of('c');
+		result->evidence->output_sample = hex_of('d');
+		result->evidence->source_sample = hex_of('e');
+		{
+			gint src = open(damaged_src, O_RDONLY | O_CLOEXEC);
+			gint o = open(out, O_RDONLY | O_CLOEXEC);
+
+			axis_verify_measure_packets(&tools, checks, src, o, result->evidence);
+			for (k = 0; k < checks->n_points; k++)
+				axis_verify_measure_point(&tools, checks, k, src, o, result->evidence);
+			close(src);
+			close(o);
+		}
+		json = axis_verify_result_to_json(result);
+		g_assert_nonnull(json);
+		read = axis_verify_result_parse(json, strlen(json), &problem);
+		if (read == NULL)
+			g_error("%s: %s", json, problem);
+		{
+			GStatBuf src_stat;
+			GStatBuf out_stat;
+
+			g_assert_cmpint(g_stat(damaged_src, &src_stat), ==, 0);
+			g_assert_cmpint(g_stat(out, &out_stat), ==, 0);
+			if (!axis_verify_evidence_fits(read->evidence, checks, out_stat.st_size, src_stat.st_size, &problem))
+				g_error("refused: %s", problem);
+		}
+		g_assert_true(axis_verify_judge_whole_copied(read->evidence, checks, &plan, &again, &note));
+		g_assert_cmpstr(again, ==, detail);
+		g_assert_cmpstr(note, ==, damaged);
+	}
+
+	/* A clean original whose conversion damaged the same packets: the
+	 * conversion's fault. */
+	converted_from(clean, out, "a:0", 40, 3);
+	g_assert_false(copied_judged(&tools, checks, &plan, clean, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_assert_nonnull(strstr(detail, "the same track of the original decodes without an error, so the fault is the "
+		"conversion's"));
+
+	/* Damaged in the original and more in the conversion. */
+	converted_from(damaged_src, out, "a:0", 20, 2);
+	g_assert_false(copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_test_message("more damage: %s", detail);
+	/* More after the original's fault: decoded to its end the track says
+	 * more, and its packets are not the original's either. */
+	converted_from(damaged_src, out, "a:0", 80, 2);
+	g_assert_false(copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_assert_nonnull(strstr(detail, "the same track of the original does not fail the same way"));
+	g_assert_cmpuint(e->output_alone[0].packets, ==, e->source_alone[0].packets);
+	g_assert_cmpstr(e->output_alone[0].content, !=, e->source_alone[0].content);
+	g_assert_cmpstr(e->output_hashes[0], !=, e->source_hashes[0]);
+
+	/* The picture damaged after the sound's fault: found by the decode
+	 * without the copied track. */
+	converted_from(damaged_src, out, "v:0", 80, 3);
+	g_assert_false(copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_assert_nonnull(strstr(detail, "the picture and the tracks made anew did not end cleanly either"));
+
+	/* The review's case: the conversion puts the copied track's timestamps
+	 * a second back from packet 60, after the original's fault (the muxer
+	 * puts those packets on one timestamp, and the sound runs early from
+	 * there); its packets are the original's.  Decoded to its end, it says
+	 * so, and the original does not. */
+	converted_with(damaged_src, out, "setts=ts=if(gte(N\\,60)\\,TS-1000\\,TS)");
+	g_assert_false(copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_assert_cmpstr(e->output_hashes[0], ==, e->source_hashes[0]);
+	g_assert_cmpstr(e->output_alone[0].content, ==, e->source_alone[0].content);
+	g_assert_cmpuint(e->output_alone[0].dts, >, 0);
+	if (strstr(detail, "the same track of the original does not fail the same way") == NULL)
+		g_error("timestamps put back: %s", detail);
+	/* The same a second forward: nothing more is said, the packets are the
+	 * original's, only their times are not. */
+	converted_with(damaged_src, out, "setts=ts=if(gte(N\\,60)\\,TS+1000\\,TS)");
+	g_assert_false(copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_assert_cmpstr(e->output_alone[0].signature, ==, e->source_alone[0].signature);
+	g_assert_cmpstr(e->output_hashes[0], ==, e->source_hashes[0]);
+	if (strstr(detail, "its packets' times are not the original's: a timestamp or a duration, from the track's first "
+	           "packet, differs by up to 1000 ms") == NULL)
+		g_error("timestamps put forward: %s", detail);
+	/* The copied track cut short after the original's fault: as damaged, but
+	 * not all of it. */
+	converted_with(damaged_src, out, "noise=drop=gte(n\\,100)");
+	g_assert_false(copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged));
+	g_assert_null(damaged);
+	g_assert_cmpstr(e->output_alone[0].signature, ==, e->source_alone[0].signature);
+	if (strstr(detail, "it has 100 packets and the same track of the original") == NULL)
+		g_error("cut short: %s", detail);
+
+	/* An honest copy onto another container's clock: from an MP4 into a
+	 * Matroska file, and from a Matroska file into an MP4. The times move
+	 * by less than a millisecond, Matroska's tick: passed. */
+	{
+		g_autofree gchar *src_mp4 = g_build_filename(dir, "damaged.mp4", NULL);
+		g_autofree gchar *out_mp4 = g_build_filename(dir, "out.mp4", NULL);
+		const gchar *remux[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", damaged_src, "-map", "0", "-c", "copy", src_mp4, NULL
+		};
+
+		g_assert_true(run(remux));
+		converted_from(src_mp4, out, NULL, 0, 0);
+		if (!copied_judged(&tools, checks, &plan, src_mp4, out, &e, &detail, &damaged))
+			g_error("MP4 into Matroska rejected: %s", detail);
+		g_assert_true(e->times[0].compared);
+		g_assert_cmpint(e->source_alone[0].time_base_den, !=, 1000);
+		g_assert_cmpuint(e->times[0].largest_ns, >, 0);
+		g_assert_cmpuint(e->times[0].largest_ns, <=, 1000000);
+		g_test_message("MP4 into Matroska: times %" G_GUINT64_FORMAT " ns apart at most", e->times[0].largest_ns);
+		converted_from(damaged_src, out_mp4, NULL, 0, 0);
+		if (!copied_judged(&tools, checks, &plan, damaged_src, out_mp4, &e, &detail, &damaged))
+			g_error("Matroska into MP4 rejected: %s", detail);
+		g_assert_true(e->times[0].compared);
+		g_assert_cmpuint(e->times[0].largest_ns, <=, 1000000);
+		g_test_message("Matroska into MP4: times %" G_GUINT64_FORMAT " ns apart at most", e->times[0].largest_ns);
+		/* The same, a second forward from packet 60: rejected there too. */
+		converted_with(src_mp4, out, "setts=ts=if(gte(N\\,60)\\,TS+1000\\,TS)");
+		g_assert_false(copied_judged(&tools, checks, &plan, src_mp4, out, &e, &detail, &damaged));
+		if (strstr(detail, "its packets' times are not the original's") == NULL)
+			g_error("MP4 put forward: %s", detail);
+		g_assert_cmpint(g_unlink(src_mp4), ==, 0);
+		g_assert_cmpint(g_unlink(out_mp4), ==, 0);
+	}
+
+	g_ptr_array_unref(plan.streams);
+	g_assert_cmpint(g_unlink(clean), ==, 0);
+	g_assert_cmpint(g_unlink(damaged_src), ==, 0);
+	g_assert_cmpint(g_unlink(out), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* What the stand-in for ffmpeg of test_measure_copied_limits() does: the
+ * full decode fails on a copied track, the decode without it ends cleanly,
+ * the hashes are the same in both files; a decode to the end lists two
+ * packets and says one line (@whole), a decode to the first error says what
+ * the full decode said (@first). */
+#define STAND_IN_HASH "0,a,SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+#define STAND_IN_SAID "[eac3 @ 0x1] expacc 125 is out-of-range"
+#define STAND_IN_LIST "#tb 0: 1/1000\n0,          0,          0,       32,      768, 0x12345678\n" \
+	"0,         32,         32,       32,      768, 0x12345679\n"
+#define STAND_IN_WHOLE "printf '" STAND_IN_LIST "'; printf '%s\\n' '" STAND_IN_SAID "' >&2; exit 0"
+#define STAND_IN_FIRST "printf '%s\\n' '" STAND_IN_SAID "' >&2; exit 183"
+
+/* Check 5 and its second look measured and judged with a stand-in for
+ * ffmpeg whose decode to the end does @whole and whose decode to the first
+ * error does @first (shell commands), each run limited to @timeout_ms. */
+static gboolean
+stand_in_judged(
+	const gchar         *dir,
+	const gchar         *whole,
+	const gchar         *first,
+	guint                timeout_ms,
+	AxisVerifyEvidence **evidence,
+	gchar              **detail
+){
+	g_autofree gchar *path = g_build_filename(dir, "fake-ffmpeg", NULL);
+	g_autofree gchar *script = g_strdup_printf("#!/bin/sh\ncase \"$*\" in\n"
+		"*framecrc*) %s ;;\n"
+		"*\"-map -0:\"*) printf '%%s\\n' '" STAND_IN_HASH "'; exit 0 ;;\n"
+		"*-xerror*streamhash*) printf '%%s\\n' '" STAND_IN_SAID "' >&2; exit 183 ;;\n"
+		"*streamhash*) printf '%%s\\n' '" STAND_IN_HASH "'; exit 0 ;;\n"
+		"*) %s ;;\nesac\n", whole, first);
+	g_autoptr(AxisVerifyPlan) checks = axis_verify_plan_new();
+	AxisConvertStream streams[2];
+	AxisConvertPlan plan;
+	const gchar *programs[2];
+	AxisVerifyTools tools;
+	gboolean passed;
+	gint in;
+
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	programs[0] = path;
+	programs[1] = NULL;
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = programs;
+	tools.ffprobe = programs;
+	tools.scratch = dir;
+	checks->picture_source = 0;
+	checks->picture_output = 0;
+	axis_verify_plan_add_track(checks, 1, 1, FALSE);
+	checks->timeout_ms = timeout_ms;
+	memset(streams, 0, sizeof(streams));
+	streams[0].position = 0;
+	streams[0].kind = AXIS_STREAM_VIDEO;
+	streams[0].action = AXIS_CONVERT_ENCODE;
+	streams[0].codec = (gchar *)"h264";
+	streams[1].position = 1;
+	streams[1].source = 1;
+	streams[1].kind = AXIS_STREAM_AUDIO;
+	streams[1].action = AXIS_CONVERT_COPY;
+	streams[1].codec = (gchar *)"eac3";
+	memset(&plan, 0, sizeof(plan));
+	plan.streams = g_ptr_array_new();
+	g_ptr_array_add(plan.streams, &streams[0]);
+	g_ptr_array_add(plan.streams, &streams[1]);
+	in = open(path, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(in, >=, 0);
+	g_clear_pointer(evidence, axis_verify_evidence_free);
+	g_clear_pointer(detail, g_free);
+	*evidence = axis_verify_evidence_new();
+	axis_verify_measure_decode(&tools, checks, in, *evidence);
+	axis_verify_measure_copied(&tools, checks, in, in, *evidence);
+	if (!(*evidence)->hashed)
+		axis_verify_measure_tracks(&tools, checks, in, *evidence);
+	passed = axis_verify_judge_whole_copied(*evidence, checks, &plan, detail, NULL);
+	close(in);
+	g_ptr_array_unref(plan.streams);
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	return passed;
+}
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged, item 4): a run of the second look stopped
+ * by its time limit, or by the output cap, or whose standard error is more
+ * than Axis keeps, ends in a rejection, measured for real by the runner;
+ * the same runs ending well pass. */
+static void
+test_measure_copied_limits(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("axis-verify-limits-XXXXXX", NULL);
+	g_autoptr(AxisVerifyEvidence) e = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *loud = NULL;
+	g_autofree gchar *flood = NULL;
+
+	g_assert_nonnull(dir);
+
+	/* The stand-in as it should be: passed, its two packets alike. */
+	if (!stand_in_judged(dir, STAND_IN_WHOLE, STAND_IN_FIRST, 30000, &e, &detail))
+		g_error("rejected: %s", detail);
+	g_assert_true(e->output_alone[0].listed);
+	g_assert_cmpuint(e->output_alone[0].packets, ==, 2);
+	g_assert_true(e->times[0].compared);
+	g_assert_cmpuint(e->times[0].largest_ns, ==, 0);
+
+	/* The decode to the end runs past its time limit: stopped there, the
+	 * original not decoded, a rejection. */
+	g_assert_false(stand_in_judged(dir, "while :; do :; done", STAND_IN_FIRST, 1000, &e, &detail));
+	g_assert_cmpint(e->output_alone[0].run.status, ==, AXIS_PROBE_RUN_TIMEOUT);
+	g_assert_false(e->output_alone[0].listed);
+	g_assert_false(e->source_alone[0].measured);
+	g_assert_false(e->output_first[0].measured);
+	if (strstr(detail, "its decode to the end did not finish in time and was stopped, so it could not be compared") ==
+	    NULL)
+		g_error("timed out: %s", detail);
+
+	/* It says more than Axis keeps of a track decoded to its end: no
+	 * signature in either file, a rejection. */
+	loud = g_strdup("i=0; while [ $i -lt 4000 ]; do printf '%s\\n' '" STAND_IN_SAID " and words enough to make a long "
+		"line'; i=$((i+1)); done >&2; printf '" STAND_IN_LIST "'; exit 0");
+	g_assert_false(stand_in_judged(dir, loud, STAND_IN_FIRST, 30000, &e, &detail));
+	g_assert_cmpuint(e->output_alone[0].run.error_bytes, ==, AXIS_VERIFY_ALONE_ERROR_CAP);
+	g_assert_null(e->output_alone[0].signature);
+	g_assert_null(e->source_alone[0].signature);
+	if (strstr(detail, "the same track of the original does not fail the same way") == NULL)
+		g_error("cut: %s", detail);
+
+	/* The decode to the first error writes more than the output cap: it is
+	 * stopped, and what the full decode said is not tied to the track. */
+	flood = g_strdup("i=0; while [ $i -lt 40000 ]; do printf '%s\\n' 'a line of output, written again and again'; "
+		"i=$((i+1)); done; " STAND_IN_FIRST);
+	g_assert_false(stand_in_judged(dir, STAND_IN_WHOLE, flood, 30000, &e, &detail));
+	g_assert_cmpint(e->output_first[0].run.status, ==, AXIS_PROBE_RUN_TOO_MUCH);
+	if (strstr(detail, "but the full decode did not say what one of them says decoded alone up to its first error") ==
+	    NULL)
+		g_error("too much: %s", detail);
+
+	/* A list that is not one ffmpeg writes: not listed, a rejection. */
+	g_assert_false(stand_in_judged(dir, "printf '#tb 0: 1/1000\\n0, 0, 0\\n'; printf '%s\\n' '" STAND_IN_SAID "' >&2; "
+		"exit 0", STAND_IN_FIRST, 30000, &e, &detail));
+	g_assert_false(e->output_alone[0].listed);
+	if (strstr(detail, "its packets could not be listed whole in both files") == NULL)
+		g_error("not a list: %s", detail);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* Spec (conversion-execution, check 5's second look): a track's packet list
+ * as ffmpeg's framecrc muxer writes it is read in any pieces, its packets'
+ * sizes and CRCs signed and its times compared with another list's from
+ * each track's first packet, on each list's clock; a list Axis does not
+ * read whole is not listed and not compared. */
+static void
+test_list(void)
+{
+	static const gchar *const mkv =
+		"#software: Lavf63.1.103\n#tb 0: 1/1000\n#media_type 0: audio\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557, S=1, Skip Samples,       10, 0x00090001\n"
+		"0,         29,         29,       34,      836, 0x1912938a\n"
+		"0,         64,         64,       34,      836, 0x3281882b\n";
+	/* The same track in an MP4, at 44.1 kHz, its first packet's flags
+	 * another. */
+	static const gchar *const mp4 =
+		"#tb 0: 1/44100\n"
+		"0,       -265,       -265,     1536,      834, 0x6e079557, F=0x5\n"
+		"0,       1279,       1279,     1536,      836, 0x1912938a\n"
+		"0,       2822,       2822,     1536,      836, 0x3281882b\n";
+	/* Its third packet a second late. */
+	static const gchar *const late =
+		"#tb 0: 1/1000\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557\n"
+		"0,         29,         29,       34,      836, 0x1912938a\n"
+		"0,       1064,       1064,       34,      836, 0x3281882b\n";
+	static const gchar *const unknown =
+		"#tb 0: 1/1000\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557\n"
+		"0, -9223372036854775808, -9223372036854775808,        0,      836, 0x1912938a\n"
+		"0,         64,         64,       34,      836, 0x3281882b\n";
+	static const gchar *const bad[] = {
+		"0,          0,          0,       34,      834, 0x6e079557\n",	/* no clock */
+		"#tb 0: 1/1000\n#tb 1: 1/1000\n0, 0, 0, 34, 834, 0x6e079557\n",	/* another stream */
+		"#tb 0: 1/1000\n1, 0, 0, 34, 834, 0x6e079557\n",
+		"#tb 0: 1/1000\n0, 0, 0, 34, 834, 0x6e07955\n",
+		"#tb 0: 1/1000\n0, 0, 0, -34, 834, 0x6e079557\n",
+		"#tb 0: 1/1000\n0, 0, 0, 34, 834, 0x6e079557",	/* unfinished */
+		"#tb 0: 0/1000\n0, 0, 0, 34, 834, 0x6e079557\n",
+		"#tb 0: 1/1000\n0, x, 0, 34, 834, 0x6e079557\n",
+		"#tb 0: 1/1000\n",	/* no packet */
+		"#tb 0: 1/1000\n0, 99999999999999999999, 0, 34, 834, 0x6e079557\n"
+	};
+	AxisVerifyAlone a;
+	AxisVerifyAlone b;
+	AxisVerifyTimes times;
+	guint i;
+
+	memset(&a, 0, sizeof(a));
+	memset(&b, 0, sizeof(b));
+	/* The Matroska list, fed a byte at a time; the MP4's against it. */
+	{
+		g_autoptr(AxisVerifyList) one = axis_verify_list_new(NULL);
+		g_autoptr(AxisVerifyList) two = NULL;
+		gsize k;
+
+		for (k = 0; mkv[k] != '\0'; k++)
+			axis_verify_list_feed(one, (const guint8 *)mkv + k, 1);
+		g_assert_true(axis_verify_list_finish(one, &a, NULL));
+		g_assert_true(a.listed);
+		g_assert_cmpuint(a.packets, ==, 3);
+		g_assert_cmpint(a.time_base_num, ==, 1);
+		g_assert_cmpint(a.time_base_den, ==, 1000);
+		g_assert_cmpuint(strlen(a.content), ==, 64);
+		two = axis_verify_list_new(one);
+		axis_verify_list_feed(two, (const guint8 *)mp4, strlen(mp4));
+		g_assert_true(axis_verify_list_finish(two, &b, &times));
+		g_assert_cmpstr(a.content, ==, b.content);
+		g_assert_true(times.compared);
+		g_assert_cmpuint(times.unmatched, ==, 0);
+		/* The durations most: 34 ms against 1536/44100 s (34.83 ms). */
+		g_assert_cmpuint(times.largest_ns, >, 820000);
+		g_assert_cmpuint(times.largest_ns, <, 840000);
+	}
+	/* A packet a second late; one with no timestamps and no duration. */
+	{
+		g_autoptr(AxisVerifyList) one = axis_verify_list_new(NULL);
+		g_autoptr(AxisVerifyList) two = NULL;
+
+		axis_verify_list_feed(one, (const guint8 *)mkv, strlen(mkv));
+		g_assert_true(axis_verify_list_finish(one, &a, NULL));
+		two = axis_verify_list_new(one);
+		axis_verify_list_feed(two, (const guint8 *)late, strlen(late));
+		g_assert_true(axis_verify_list_finish(two, &b, &times));
+		g_assert_cmpstr(a.content, ==, b.content);
+		g_assert_cmpuint(times.largest_ns, ==, 1000000000);
+		g_clear_pointer(&two, axis_verify_list_free);
+		two = axis_verify_list_new(one);
+		axis_verify_list_feed(two, (const guint8 *)unknown, strlen(unknown));
+		g_assert_true(axis_verify_list_finish(two, &b, &times));
+		g_assert_cmpuint(times.unmatched, ==, 3);
+		g_assert_cmpuint(times.largest_ns, ==, 0);
+	}
+	/* Lists that are not whole: not listed, and nothing compared with
+	 * one. */
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autoptr(AxisVerifyList) one = axis_verify_list_new(NULL);
+		g_autoptr(AxisVerifyList) two = NULL;
+
+		axis_verify_list_feed(one, (const guint8 *)bad[i], strlen(bad[i]));
+		if (axis_verify_list_finish(one, &a, NULL))
+			g_error("read whole: %s", bad[i]);
+		g_assert_false(a.listed);
+		g_assert_null(a.content);
+		two = axis_verify_list_new(one);
+		axis_verify_list_feed(two, (const guint8 *)mkv, strlen(mkv));
+		g_assert_true(axis_verify_list_finish(two, &b, &times));
+		g_assert_false(times.compared);
+	}
+	axis_verify_alone_clear(&a);
+	axis_verify_alone_clear(&b);
+}
+
 /* The full decode measured with a stand-in for ffmpeg that writes @text on
  * its standard error and ends well, as a DVD title's check 3 measures it
  * (@said_others) or a conversion's check 5. */
@@ -1198,8 +2512,14 @@ main(int argc, char **argv)
 	g_test_add_func("/verify/equal-dts", test_equal_dts);
 	g_test_add_func("/verify/fits", test_fits);
 	g_test_add_func("/verify/protocol", test_protocol);
+	g_test_add_func("/verify/alone-said", test_alone_said);
+	g_test_add_func("/verify/judge-copied", test_judge_copied);
+	g_test_add_func("/verify/judge-copied-tied", test_judge_copied_tied);
+	g_test_add_func("/verify/list", test_list);
 	g_test_add_func("/verify/whole-digest", test_whole_digest);
 	g_test_add_func("/verify/measure", test_measure);
 	g_test_add_func("/verify/measure-said", test_measure_said);
+	g_test_add_func("/verify/measure-copied", test_measure_copied);
+	g_test_add_func("/verify/measure-copied-limits", test_measure_copied_limits);
 	return g_test_run();
 }

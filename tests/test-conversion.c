@@ -35,6 +35,7 @@
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
+#include "axis-test-media.h"
 #include "axis-test-plugin.h"
 #include "axis-test-storage.h"
 #include "axis-test-worker.h"
@@ -164,6 +165,28 @@ make_clips(const gchar *dir)
 	};
 
 	return run(movie_argv) && run(hdr10_argv) && run(full_argv) && run(raw_argv) && run(untagged_argv);
+}
+
+/* The same picture with an E-AC-3 sound track, and the same file with that
+ * track damaged a second and a half in (bytes inside three of its packets
+ * overwritten, as a file damaged before it reached Axis may be): its
+ * decoder stops there, its packets are all there. */
+static gboolean
+make_damaged_clips(const gchar *dir)
+{
+	g_autofree gchar *clean = g_build_filename(dir, "eac3.mkv", NULL);
+	g_autofree gchar *damaged = g_build_filename(dir, "eac3-damaged.mkv", NULL);
+	const gchar *argv[] = {
+		"ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=4",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-vf",
+		"setparams=field_mode=prog:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+		"-c:v", "libx264", "-b:v", "4M", "-pix_fmt", "yuv420p", "-x264-params",
+		"colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-c:a", "eac3", "-b:a", "192k",
+		"-metadata:s:a:0", "language=eng", clean, NULL
+	};
+	const gchar *copy[] = { "cp", clean, damaged, NULL };
+
+	return run(argv) && run(copy) && axis_test_media_damage(damaged, "a:0", 40, 3, 0);
 }
 
 #define SUBTITLE "1\n00:00:00,500 --> 00:00:01,500\nHello\n\n2\n00:00:02,000 --> 00:00:03,000\nGoodbye\n"
@@ -2131,6 +2154,153 @@ test_copied_tracks(Fixture *fx, gconstpointer data)
 
 			g_assert_false(exists(path));
 		}
+	}
+}
+
+static void assert_record(Fixture *fx, gint64 id, const gchar *column, const gchar *expected);
+
+/* A request of a new movie from @clip, encoded as planned, then (with
+ * @stream) @count packets of @stream of the converted file damaged from
+ * @first, reported and finished: the conversion. */
+static gint64
+damaged_case(
+	Fixture               *fx,
+	const gchar           *clip,
+	AxisConversionOutcome  outcome,
+	const gchar           *stream,
+	guint                  first,
+	guint                  count,
+	const gchar           *filter,
+	guint                 *number
+){
+	g_autofree gchar *out = NULL;
+	AxisWorkerJob *job;
+	gint64 id;
+
+	id = requested_and_claimed(fx, clip, "space_saver", outcome, number, &job);
+	out = work_path(fx, job->convert->output);
+	g_assert_true(encode_with(fx, job->convert, job->convert->args, job->convert->output));
+	if (stream != NULL)
+		g_assert_true(axis_test_media_damage(out, stream, first, count, 1));
+	/* A muxing fault's stand-in: the output copied again with the sound's
+	 * packets put through a bitstream filter. */
+	if (filter != NULL) {
+		g_autofree gchar *again = g_strconcat(out, ".again.mkv", NULL);
+		const gchar *argv[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", out, "-map", "0", "-c", "copy", "-bsf:a", filter, again,
+			NULL
+		};
+
+		g_assert_true(run(argv));
+		g_assert_cmpint(g_rename(again, out), ==, 0);
+	}
+	g_assert_cmpuint(complete(fx, job, job->convert->output, size_of(out)), ==, 200);
+	axis_worker_job_free(job);
+	finish_ok(fx, id);
+	return id;
+}
+
+static gchar *
+check_detail(
+	Fixture *fx,
+	gint64   id,
+	guint    number
+){
+	return axis_test_library_q(fx->t, "SELECT detail FROM conversion_check WHERE number = %u AND conversion_id = %"
+		G_GINT64_FORMAT, number, id);
+}
+
+#define DAMAGED_NOTE "Sound track 2 (E-AC-3) has the same decode errors in the original; it was copied unchanged."
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged): a file whose copied sound track is
+ * damaged in the original is converted and replaces it, check 5 passing
+ * with a note that the conversion keeps; a clean original whose conversion
+ * damaged the copied track, a copied track that is not the original's, a
+ * damaged picture, a copied track a second late part-way and one cut short
+ * are rejected by check 5, the original as it was. */
+static void
+test_damaged_in_original(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *clip;
+		const gchar *stream;
+		guint        first;
+		guint        count;
+		const gchar *filter;
+		const gchar *said;
+	} bad[] = {
+		{ "eac3.mkv", "a:0", 40, 3, NULL, "the same track of the original decodes without an error, so the fault is "
+		  "the conversion's" },
+		{ "eac3-damaged.mkv", "a:0", 80, 2, NULL, "the same track of the original does not fail the same way" },
+		{ "eac3-damaged.mkv", "v:0", 80, 3, NULL, "the picture and the tracks made anew did not end cleanly either" },
+		/* The review's cases: the sound a second late from packet 60, and
+		 * cut short after packet 100, its packets the original's. */
+		{ "eac3-damaged.mkv", NULL, 0, 0, "setts=ts=if(gte(N\\,60)\\,TS+1000\\,TS)", "its packets' times are "
+		  "not the original's" },
+		{ "eac3-damaged.mkv", NULL, 0, 0, "noise=drop=gte(n\\,100)", "it has 100 packets and the same track of the "
+		  "original" }
+	};
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *detail = NULL;
+	guint number;
+	gint64 id;
+	guint i;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+	prove_on_devices(fx, revision_of(fx, "space_saver"));
+
+	/* Damaged in the original and copied unchanged: every check passes,
+	 * check 5 by its second look and saying so, and the converted file
+	 * takes the original's place. */
+	id = damaged_case(fx, "eac3-damaged.mkv", AXIS_CONVERSION_REPLACE, NULL, 0, 0, NULL, &number);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	detail = check_detail(fx, id, 5);
+	if (!g_str_has_prefix(detail, "The picture and the tracks made anew decode from start to end without an error. "
+	                      DAMAGED_NOTE " What the decode says of it, the same in the original: Sound track 2 (E-AC-3): "
+	                      "[eac3 @ 0x") || strstr(detail, " in both files).") == NULL)
+		g_error("check 5 says: %s", detail);
+	g_free(detail);
+	detail = check_detail(fx, id, 7);
+	g_assert_cmpstr(detail, ==, "Bit for bit the original's (every packet's data, in order): 1 sound track.");
+	assert_record(fx, id, "damaged_in_original", DAMAGED_NOTE);
+	assert_record(fx, id, "checks_version", G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION));
+	path = movie_path(fx, number, "mkv");
+	g_assert_cmpint(inode_of(path), ==, axis_test_library_n(fx->t, "SELECT output_inode FROM conversion WHERE id = %"
+		G_GINT64_FORMAT, id));
+	{
+		g_autoptr(AxisConversionRecord) record = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_conversions_get(fx->conv, id, &record, NULL, &error));
+		g_assert_cmpstr(record->damaged_in_original, ==, DAMAGED_NOTE);
+	}
+
+	/* The rejections: the original as it was, no note. */
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autofree gchar *mine = NULL;
+		g_autofree gchar *clip = g_build_filename(clips, bad[i].clip, NULL);
+		g_autofree gchar *a = NULL;
+		g_autofree gchar *b = NULL;
+		gsize a_length = 0;
+		gsize b_length = 0;
+
+		g_test_message("damaged case %u", i);
+		id = damaged_case(fx, bad[i].clip, AXIS_CONVERSION_REPLACE, bad[i].stream, bad[i].first, bad[i].count,
+			bad[i].filter, &number);
+		assert_rejected_by(fx, id, 5);
+		g_clear_pointer(&detail, g_free);
+		detail = check_detail(fx, id, 5);
+		if (strstr(detail, bad[i].said) == NULL)
+			g_error("case %u: check 5 says: %s", i, detail);
+		assert_record(fx, id, "damaged_in_original", "");
+		mine = movie_path(fx, number, "mkv");
+		g_assert_true(g_file_get_contents(mine, &a, &a_length, NULL));
+		g_assert_true(g_file_get_contents(clip, &b, &b_length, NULL));
+		g_assert_cmpmem(a, a_length, b, b_length);
 	}
 }
 
@@ -5683,8 +5853,12 @@ measure_as_worker(
 	g_assert_cmpint(src, >=, 0);
 	g_assert_cmpint(out, >=, 0);
 	axis_verify_measure_decode(&tools, work->plan, out, e);
+	/* As the worker measures: check 5's second look where its decode did
+	 * not end cleanly, the original's tracks hashed once. */
+	axis_verify_measure_copied(&tools, work->plan, out, src, e);
 	axis_verify_measure_packets(&tools, work->plan, src, out, e);
-	axis_verify_measure_tracks(&tools, work->plan, src, e);
+	if (!e->hashed)
+		axis_verify_measure_tracks(&tools, work->plan, src, e);
 	for (k = 0; k < work->plan->n_points; k++)
 		axis_verify_measure_point(&tools, work->plan, k, src, out, e);
 	g_assert_true(axis_file_whole_digest(out, work->output_size, NULL, &e->output_digest, NULL));
@@ -5727,14 +5901,15 @@ complete_checks(
  * turn: checks 1 to 4 made here and the rest handed to a worker; the check
  * job in *@checks. */
 static gint64
-handed_out(
+handed_out_clip(
 	Fixture               *fx,
+	const gchar           *clip,
 	AxisConversionOutcome  outcome,
 	guint                 *number,
 	gint64                *checks
 ){
 	AxisWorkerJob *job = NULL;
-	gint64 id = requested_and_claimed(fx, "movie.mkv", "space_saver", outcome, number, &job);
+	gint64 id = requested_and_claimed(fx, clip, "space_saver", outcome, number, &job);
 	guint k;
 
 	encode_and_report(fx, job, NULL);
@@ -5756,6 +5931,16 @@ handed_out(
 		" AND handed_inode IS NOT NULL", id);
 	g_assert_cmpint(*checks, >, 0);
 	return id;
+}
+
+static gint64
+handed_out(
+	Fixture               *fx,
+	AxisConversionOutcome  outcome,
+	guint                 *number,
+	gint64                *checks
+){
+	return handed_out_clip(fx, "movie.mkv", outcome, number, checks);
 }
 
 static gchar *
@@ -5853,6 +6038,90 @@ test_checks_on_worker(Fixture *fx, gconstpointer data)
 	/* A trial: the library as it was. */
 	after = axis_test_storage_digest(movies);
 	g_assert_cmpstr(before, ==, after);
+}
+
+/* Spec (conversion-execution, check 5's second look; worker-protocol; review
+ * of convert-source-already-damaged): a worker measures the second look as
+ * this daemon does and reports it, and the daemon judges it the same: a
+ * copied track damaged in the original passes check 5 with the note; the
+ * same measurements without the second look, as a worker of an earlier
+ * release reports them, are a rejection by check 5, as they always were. */
+static void
+test_damaged_checks_on_worker(Fixture *fx, gconstpointer data)
+{
+	guint c;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	do_register(fx);
+	for (c = 0; c < 2; c++) {
+		g_autoptr(AxisVerifyResult) result = NULL;
+		AxisWorkerJob *job;
+		guint number;
+		gint64 checks;
+		gint64 id;
+
+		id = handed_out_clip(fx, "eac3-damaged.mkv", AXIS_CONVERSION_TRIAL, &number, &checks);
+		job = claim_checks(fx, fx->token);
+		g_assert_cmpint(job->id, ==, checks);
+		result = measure_as_worker(fx, job);
+		g_assert_true(result->evidence->copied);
+		if (c == 1)
+			axis_verify_evidence_drop_copied(result->evidence);
+		g_assert_cmpuint(complete_checks(fx, fx->token, job, result), ==, 200);
+		axis_worker_job_free(job);
+		finish_ok(fx, id);
+		assert_record(fx, id, "checked_where", "worker");
+		if (c == 0) {
+			g_autofree gchar *detail = check_detail(fx, id, 5);
+
+			assert_state(fx, id, "done");
+			assert_all_passed(fx, id);
+			assert_record(fx, id, "damaged_in_original", DAMAGED_NOTE);
+			assert_says(detail, DAMAGED_NOTE);
+		} else {
+			g_autofree gchar *detail = check_detail(fx, id, 5);
+
+			assert_rejected_by(fx, id, 5);
+			assert_record(fx, id, "damaged_in_original", "");
+			g_assert_true(g_str_has_prefix(detail, "A complete decode of the picture and the sound did not end cleanly: "));
+			g_assert_null(strstr(detail, "Decoded apart"));
+		}
+	}
+}
+
+/* Spec (conversion-execution, check 5's second look): a real worker that
+ * converts and checks a file whose copied track is damaged in the original
+ * makes the second look, and the conversion passes with the note. */
+static void
+test_damaged_real_worker(Fixture *fx, gconstpointer data)
+{
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	w = start_worker(fx);
+	file = add_movie(fx, "eac3-damaged.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	{
+		g_autofree gchar *statement = g_strdup_printf("SELECT (evidence IS NOT NULL)::text FROM conversion WHERE id = %"
+			G_GINT64_FORMAT, id);
+
+		if (!axis_test_wait_query(fx->t->db, statement, "true", LONG_WAIT_MS))
+			g_error("the worker did not measure the checks; its log:\n%s", axis_test_worker_get_log(w));
+	}
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	assert_record(fx, id, "verifier", "garage");
+	assert_record(fx, id, "checked_where", "worker");
+	assert_record(fx, id, "damaged_in_original", DAMAGED_NOTE);
+	stop_worker(fx, w);
 }
 
 /* Spec (conversion-execution): a worker's measurements that are not of the
@@ -7714,7 +7983,7 @@ main(int argc, char **argv)
 	have_ffmpeg = axis_test_worker_seed_caps(FALSE);
 	if (have_ffmpeg) {
 		clips = axis_test_storage_dir_new();
-		if (!make_clips(clips) || !make_track_clips(clips))
+		if (!make_clips(clips) || !make_track_clips(clips) || !make_damaged_clips(clips))
 			g_error("the clips could not be made");
 	}
 	g_test_add_func("/conversion/migration-0049", test_migration_0049);
@@ -7727,6 +7996,7 @@ main(int argc, char **argv)
 	ADD("replace-untagged-known-sdr", test_replace_untagged_known_sdr);
 	ADD("colour-changed", test_colour_changed);
 	ADD("copied-tracks", test_copied_tracks);
+	ADD("damaged-in-original", test_damaged_in_original);
 	ADD("path-trickery", test_path_trickery);
 	ADD("gates-at-request", test_gates_at_request);
 	ADD("lock-order", test_lock_order);
@@ -7781,6 +8051,8 @@ main(int argc, char **argv)
 	ADD("held-after-start", test_held_after_start);
 	ADD("checks-prefer-other", test_checks_prefer_other);
 	ADD("checks-real-worker", test_checks_real_worker);
+	ADD("damaged-checks-on-worker", test_damaged_checks_on_worker);
+	ADD("damaged-real-worker", test_damaged_real_worker);
 	ADD("checks-crash-pauses", test_checks_crash_pauses);
 	ADD("checks-threads", test_checks_threads);
 	ADD("checks-on-worker-retried", test_checks_on_worker_retried);

@@ -1044,6 +1044,30 @@ not_measured(
 	return TRUE;
 }
 
+/* The same for the runs of check 5's second look. */
+static gboolean
+not_measured_copied(
+	AxisWorkerRunJob         *job,
+	const AxisVerifyEvidence *evidence
+){
+	guint k;
+
+	if (not_measured(job, &evidence->rest, "the decode without the copied tracks"))
+		return TRUE;
+	for (k = 0; k < evidence->n_alone; k++) {
+		if ((evidence->output_alone[k].measured &&
+		     not_measured(job, &evidence->output_alone[k].run, "a copied track of the converted file")) ||
+		    (evidence->source_alone[k].measured &&
+		     not_measured(job, &evidence->source_alone[k].run, "a copied track of the original")) ||
+		    (evidence->output_first[k].measured &&
+		     not_measured(job, &evidence->output_first[k].run, "a copied track to its first error")))
+			return TRUE;
+	}
+	if (evidence->hashed && not_measured(job, &evidence->tracks, "the original's tracks"))
+		return TRUE;
+	return FALSE;
+}
+
 static void
 run_verify(AxisWorkerRunJob *job)
 {
@@ -1206,11 +1230,17 @@ run_verify(AxisWorkerRunJob *job)
 		reader = g_thread_new("axis-verify-digest", whole_read_thread, &whole);
 		watcher = g_thread_new("axis-verify-watch", watch_thread, &watch);
 		axis_verify_measure_decode(&tools, work->plan, out, evidence);
+		/* Where it does not end cleanly, the copied tracks apart, and each
+		 * that fails alone in the original too (check 5's second look,
+		 * as the daemon makes it where it measures). */
+		if (!cancelled(job))
+			axis_verify_measure_copied(&tools, work->plan, out, src, evidence);
 		g_atomic_int_set(&watch.stop, 1);
 		g_thread_join(watcher);
 		(void)g_thread_join(reader);
 		g_cancellable_disconnect(job->cancel, handler);
-		if (not_measured(job, &evidence->decode, "the decode")) {
+		if (not_measured(job, &evidence->decode, "the decode") ||
+		    (evidence->copied && not_measured_copied(job, evidence))) {
 			g_free(whole.hex);
 			goto done;
 		}
@@ -1239,7 +1269,9 @@ run_verify(AxisWorkerRunJob *job)
 	    not_measured(job, &evidence->output_packets.run, "the converted file's packets"))
 		goto done;
 	say(job, 0.7, "checking: hashing the original's copied tracks");
-	axis_verify_measure_tracks(&tools, work->plan, src, evidence);
+	/* Once: check 5's second look may have hashed them. */
+	if (!evidence->hashed)
+		axis_verify_measure_tracks(&tools, work->plan, src, evidence);
 	if (not_measured(job, &evidence->tracks, "the original's tracks"))
 		goto done;
 	for (k = 0; k < work->plan->n_points; k++) {

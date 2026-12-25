@@ -46,7 +46,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   - `estimate` (integer): Its estimated size after, in bytes.
   - `state` (word): waiting, asked, done, skipped, failed or removed (taken out).
   - `conversion_id` (identifier, or null): Its conversion, once asked for.
-  - `reason` (text, or null): Why it was skipped, failed or taken out, in Axis's words.
+  - `reason` (text, or null): Why it was skipped, failed or taken out, in Axis's words. For a file done, null, or which track it copied is damaged in the original too (it was converted all the same).
 - `more` (boolean): Others follow: ask again with after set to the last position.
 
 ```json

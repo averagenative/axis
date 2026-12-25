@@ -4174,7 +4174,7 @@
               "string",
               "null"
             ],
-            "description" : "Why it was skipped, failed or taken out, in Axis's words."
+            "description" : "Why it was skipped, failed or taken out, in Axis's words. For a file done, null, or which track it copied is damaged in the original too (it was converted all the same)."
           }
         }
       },

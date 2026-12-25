@@ -25,10 +25,18 @@
 #include "probe/axis-probe-model.h"
 
 #define ERROR_CAP        AXIS_VERIFY_ERROR_CAP
+#define ALONE_ERROR_CAP  AXIS_VERIFY_ALONE_ERROR_CAP
 #define PACKETS_CAP      (G_GUINT64_CONSTANT(64) * 1024 * 1024)
 #define SIMILARITY_CAP   (1024 * 1024)
 #define HASH_CAP         (1024 * 1024)
 #define MEMORY_LIMIT     (G_GUINT64_CONSTANT(8) * 1024 * 1024 * 1024)
+/* A track's packet list (framecrc), read as it is written and not kept:
+ * the most it may write (about 60 bytes a packet, more with side data: some
+ * 17 million packets, four hours of TrueHD), the most of it kept as times
+ * (a few bytes a packet), and the longest line. */
+#define LIST_CAP         ((gsize)MIN((guint64)G_MAXSIZE, G_GUINT64_CONSTANT(1) << 30))
+#define LIST_KEEP_CAP    (64 * 1024 * 1024)
+#define LIST_LINE_MAX    4096
 
 /* ── Commands ───────────────────────────────────────────────────── */
 
@@ -180,6 +188,114 @@ axis_verify_decode_argv(
 }
 
 gchar **
+axis_verify_rest_argv(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan
+){
+	GPtrArray *argv = command(tools->ffmpeg);
+	guint k;
+
+	/* The full decode's command, its copied tracks left out of the decode
+	 * (a negative map takes a stream out of those mapped before it) and
+	 * hashed in the same reading. */
+	add_quiet(argv, TRUE);
+	g_ptr_array_add(argv, g_strdup("-xerror"));
+	add_filter_threads(argv, tools, "-filter_threads");
+	add_input(argv, tools, "3", NULL, NULL);
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup("0:v?"));
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup("0:a?"));
+	for (k = 0; k < plan->n_tracks; k++) {
+		g_ptr_array_add(argv, g_strdup("-map"));
+		g_ptr_array_add(argv, g_strdup_printf("-0:%u", plan->tracks[k].output));
+	}
+	g_ptr_array_add(argv, g_strdup("-f"));
+	g_ptr_array_add(argv, g_strdup("null"));
+	g_ptr_array_add(argv, g_strdup("-"));
+	if (plan->n_tracks > 0)
+		add_hash_output(argv, plan, FALSE);
+	return finish_argv(argv);
+}
+
+gchar **
+axis_verify_alone_argv(
+	const AxisVerifyTools *tools,
+	gint                   index
+){
+	GPtrArray *argv = command(tools->ffmpeg);
+
+	add_quiet(argv, TRUE);
+	g_ptr_array_add(argv, g_strdup("-xerror"));
+	add_filter_threads(argv, tools, "-filter_threads");
+	add_input(argv, tools, "3", NULL, NULL);
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup_printf("0:%d", index));
+	/* The full decode decodes pictures and sound only: a subtitle or data
+	 * track is passed through, not decoded (the null muxer has no encoder
+	 * for one). */
+	g_ptr_array_add(argv, g_strdup("-c:s"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-c:d"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-f"));
+	g_ptr_array_add(argv, g_strdup("null"));
+	g_ptr_array_add(argv, g_strdup("-"));
+	return finish_argv(argv);
+}
+
+gchar **
+axis_verify_whole_argv(
+	const AxisVerifyTools *tools,
+	gint                   index,
+	gboolean               aac
+){
+	GPtrArray *argv = command(tools->ffmpeg);
+
+	/* No -xerror: the track is decoded to its end, so that every fault it
+	 * has is in what it says (review of convert-source-already-damaged:
+	 * with -xerror both files stopped at the original's first fault, and
+	 * what came after went unseen). */
+	add_quiet(argv, TRUE);
+	add_filter_threads(argv, tools, "-filter_threads");
+	add_input(argv, tools, "3", NULL, NULL);
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup_printf("0:%d", index));
+	g_ptr_array_add(argv, g_strdup("-c:s"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-c:d"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-f"));
+	g_ptr_array_add(argv, g_strdup("null"));
+	g_ptr_array_add(argv, g_strdup("-"));
+	/*
+	 * The same reading lists its packets: copied, every packet (the first
+	 * ones too), as a conversion copies a track, to the framecrc muxer,
+	 * which writes each packet's timestamps, duration, size and CRC.  The
+	 * copy is ffmpeg's own: where an original's timestamp goes back, it is
+	 * put on the one before it, and an MPEG-TS's discontinuity is joined,
+	 * as the conversion's copy did; a converted file's copied track cannot
+	 * have such a timestamp (the decode without its copied tracks copies
+	 * them with -xerror, which stops at one).  AAC is brought to one
+	 * framing first, as for its hash, so that ADTS and raw AAC list the
+	 * same sizes and CRCs.
+	 */
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup_printf("0:%d", index));
+	g_ptr_array_add(argv, g_strdup("-c"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-copyinkf"));
+	if (aac) {
+		g_ptr_array_add(argv, g_strdup("-bsf:0"));
+		g_ptr_array_add(argv, g_strdup("aac_adtstoasc"));
+	}
+	g_ptr_array_add(argv, g_strdup("-f"));
+	g_ptr_array_add(argv, g_strdup("framecrc"));
+	g_ptr_array_add(argv, g_strdup("-"));
+	return finish_argv(argv);
+}
+
+gchar **
 axis_verify_packets_argv(
 	const AxisVerifyTools *tools,
 	gint                   index
@@ -257,7 +373,21 @@ axis_verify_point_argv(
 /* ── Running ────────────────────────────────────────────────────── */
 
 /* Runs @argv with @in as descriptor 3 and @second (or -1) as 4, which is
- * read only (the child may write no file). */
+ * read only (the child may write no file); with @list, its standard output
+ * is fed to it as it is read and not kept, and its standard error is kept
+ * up to the alone cap. */
+static void
+run_tool_list(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gchar                **argv,
+	gint                   in,
+	gint                   second,
+	guint64                output_cap,
+	AxisVerifyList        *list,
+	AxisProbeRunResult    *result
+);
+
 static void
 run_tool(
 	const AxisVerifyTools *tools,
@@ -266,6 +396,29 @@ run_tool(
 	gint                   in,
 	gint                   second,
 	guint64                output_cap,
+	AxisProbeRunResult    *result
+){
+	run_tool_list(tools, plan, argv, in, second, output_cap, NULL, result);
+}
+
+static void
+on_list_output(
+	const guint8 *data,
+	gsize         length,
+	gpointer      user_data
+){
+	axis_verify_list_feed(user_data, data, length);
+}
+
+static void
+run_tool_list(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gchar                **argv,
+	gint                   in,
+	gint                   second,
+	guint64                output_cap,
+	AxisVerifyList        *list,
 	AxisProbeRunResult    *result
 ){
 	g_autoptr(GPtrArray) own = axis_sandbox_command_join(tools->ffmpeg, tools->ffprobe);
@@ -289,7 +442,12 @@ run_tool(
 	spec.file_size_limit = 0;
 	spec.timeout_ms = plan->timeout_ms;
 	spec.output_cap = (gsize)output_cap;
-	spec.error_cap = ERROR_CAP;
+	spec.error_cap = list != NULL ? ALONE_ERROR_CAP : ERROR_CAP;
+	if (list != NULL) {
+		spec.discard_output = TRUE;
+		spec.output_func = on_list_output;
+		spec.output_data = list;
+	}
 	spec.cancellable = tools->cancellable;
 	spec.memory_limit = MEMORY_LIMIT;
 	spec.working_directory = tools->scratch;
@@ -434,11 +592,711 @@ axis_verify_measure_decode(
 	if (result.errors != NULL)
 		axis_verify_run_said(&evidence->decode, result.errors->data, result.errors->len, result.errors_ended,
 			tools->said_others);
+	/* All of what it said, signed, for check 5's second look to tie to a
+	 * copied track (what @decode keeps of it is cut). */
+	g_clear_pointer(&evidence->decode_signature, g_free);
+	if (result.errors != NULL)
+		evidence->decode_signature = axis_verify_decode_signature(result.errors->data, result.errors->len, ERROR_CAP,
+			result.errors_ended);
 	g_clear_pointer(&evidence->output_hashes, g_strfreev);
 	if (plan->n_tracks > 0 && result.status == AXIS_PROBE_RUN_OK && result.errors->len == 0)
 		evidence->output_hashes = parse_hashes(result.output, plan->n_tracks);
 	evidence->decoded = TRUE;
 	axis_probe_run_result_clear(&result);
+}
+
+/* ── 5 again: the copied tracks apart ───────────────────────────── */
+
+static gboolean
+run_clean(const AxisVerifyRun *run)
+{
+	return run->status == AXIS_PROBE_RUN_OK && run->error_bytes == 0;
+}
+
+/* A run that ended by itself: what it said is a measurement of the file
+ * (not a time limit, too much output, a crash or a cancellation). */
+static gboolean
+ended_by_itself(const AxisVerifyRun *run)
+{
+	return run->status == AXIS_PROBE_RUN_OK || run->status == AXIS_PROBE_RUN_EXITED;
+}
+
+/* Appends @line (@length bytes) to @out with its addresses and the numbers
+ * of a timestamp line taken out, and its stream numbers unless
+ * @keep_streams. */
+static void
+normalise_line(
+	GString     *out,
+	const gchar *line,
+	gsize        length,
+	gboolean     keep_streams
+){
+	gsize i = 0;
+
+	if (axis_verify_dts_line(line, length)) {
+		g_string_append(out, "dts");
+		return;
+	}
+	while (i < length) {
+		if (line[i] == '0' && i + 2 < length && line[i + 1] == 'x' && g_ascii_isxdigit(line[i + 2])) {
+			g_string_append(out, "0x");
+			for (i += 2; i < length && g_ascii_isxdigit(line[i]); i++)
+				;
+			continue;
+		}
+		if (keep_streams) {
+			g_string_append_c(out, line[i]);
+			i++;
+			continue;
+		}
+		/* "#0:1" (an input or output stream), "stream 1". */
+		if (line[i] == '#' && i + 1 < length && g_ascii_isdigit(line[i + 1])) {
+			g_string_append_c(out, '#');
+			for (i++; i < length && (g_ascii_isdigit(line[i]) || line[i] == ':'); i++)
+				;
+			continue;
+		}
+		if (i + 7 <= length && memcmp(line + i, "stream ", 7) == 0 && i + 7 < length &&
+		    g_ascii_isdigit(line[i + 7])) {
+			g_string_append(out, "stream ");
+			for (i += 7; i < length && g_ascii_isdigit(line[i]); i++)
+				;
+			continue;
+		}
+		g_string_append_c(out, line[i]);
+		i++;
+	}
+}
+
+/* The SHA-256 of @data's lines normalised (normalise_line()), each with its
+ * newline or, unfinished, "$"; *@dts and *@other_bytes (optional) its
+ * timestamp lines counted and the bytes of the others.  %NULL when it is
+ * empty, cut at @cap or not read to its end. */
+static gchar *
+sign_said(
+	const guint8 *data,
+	gsize         length,
+	gsize         cap,
+	gboolean      ended,
+	gboolean      keep_streams,
+	guint        *dts,
+	guint64      *other_bytes
+){
+	g_autoptr(GChecksum) checksum = NULL;
+	g_autoptr(GString) normal = NULL;
+	gsize at = 0;
+
+	if (dts != NULL)
+		*dts = 0;
+	if (other_bytes != NULL)
+		*other_bytes = length;
+	if (data == NULL || length == 0 || !ended || length >= cap)
+		return NULL;
+	if (other_bytes != NULL)
+		*other_bytes = 0;
+	checksum = g_checksum_new(G_CHECKSUM_SHA256);
+	normal = g_string_new(NULL);
+	while (at < length) {
+		const guint8 *newline = memchr(data + at, '\n', length - at);
+		gsize line = newline != NULL ? (gsize)(newline - (data + at)) : length - at;
+		gsize taken = newline != NULL ? line + 1 : line;
+
+		/* A last line without its newline was not finished. */
+		if (newline != NULL && axis_verify_dts_line((const gchar *)data + at, line)) {
+			if (dts != NULL)
+				(*dts)++;
+		} else if (other_bytes != NULL) {
+			*other_bytes += taken;
+		}
+		g_string_truncate(normal, 0);
+		normalise_line(normal, (const gchar *)data + at, line, keep_streams);
+		g_string_append_c(normal, newline != NULL ? '\n' : '$');
+		g_checksum_update(checksum, (const guchar *)normal->str, (gssize)normal->len);
+		at += taken;
+	}
+	return g_strdup(g_checksum_get_string(checksum));
+}
+
+void
+axis_verify_alone_said(
+	AxisVerifyAlone *alone,
+	const guint8    *data,
+	gsize            length,
+	gsize            cap,
+	gboolean         ended
+){
+	g_return_if_fail(alone != NULL);
+
+	keep_said(&alone->run, data, length);
+	g_clear_pointer(&alone->signature, g_free);
+	alone->signature = sign_said(data, length, cap, ended, FALSE, &alone->dts, &alone->other_bytes);
+	if (alone->signature == NULL) {
+		alone->dts = 0;
+		alone->other_bytes = alone->run.error_bytes;
+	}
+}
+
+gchar *
+axis_verify_decode_signature(
+	const guint8 *data,
+	gsize         length,
+	gsize         cap,
+	gboolean      ended
+){
+	return sign_said(data, length, cap, ended, TRUE, NULL, NULL);
+}
+
+/* ── A track's packets, listed ──────────────────────────────────── */
+
+/* The largest timestamp a list may name (NOPTS aside): every difference of
+ * two fits in a gint64. */
+#define LIST_VALUE_MAX (G_GINT64_CONSTANT(1) << 60)
+
+struct _AxisVerifyList
+{
+	const AxisVerifyList *against;
+	GString              *line;
+	gboolean              bad;
+	gboolean              whole;	/* finished, and whole */
+	gboolean              clock;
+	gint                  num;
+	gint                  den;
+	guint64               packets;
+	gint64                ref;	/* the first packet's dts (or pts) */
+	GChecksum            *content;
+	/* Without @against: each packet's times, relative to @ref, encoded:
+	 * a flags byte (1 dts, 2 pts), the dts's step from the last dts, the
+	 * pts's from the dts (or the last dts), the duration, as zig-zag
+	 * varints. */
+	GByteArray           *kept;
+	/* With @against: where its kept times are read, and the figures. */
+	gsize                 at;
+	gint64                against_last;
+	gdouble               largest;
+	guint64               unmatched;
+	gint64                last;	/* this list's last dts, relative */
+};
+
+AxisVerifyList *
+axis_verify_list_new(const AxisVerifyList *against)
+{
+	AxisVerifyList *list = g_new0(AxisVerifyList, 1);
+
+	list->against = against;
+	list->line = g_string_new(NULL);
+	list->content = g_checksum_new(G_CHECKSUM_SHA256);
+	if (against == NULL)
+		list->kept = g_byte_array_new();
+	return list;
+}
+
+void
+axis_verify_list_free(AxisVerifyList *list)
+{
+	if (list == NULL)
+		return;
+	g_string_free(list->line, TRUE);
+	g_checksum_free(list->content);
+	if (list->kept != NULL)
+		g_byte_array_unref(list->kept);
+	g_free(list);
+}
+
+static void
+put_varint(
+	GByteArray *into,
+	guint64     value
+){
+	guint8 bytes[10];
+	guint n = 0;
+
+	do {
+		bytes[n] = (guint8)(value & 0x7f);
+		value >>= 7;
+		if (value != 0)
+			bytes[n] |= 0x80;
+		n++;
+	} while (value != 0);
+	g_byte_array_append(into, bytes, n);
+}
+
+static void
+put_signed(
+	GByteArray *into,
+	gint64      value
+){
+	put_varint(into, ((guint64)value << 1) ^ (guint64)(value >> 63));
+}
+
+static gboolean
+get_varint(
+	const GByteArray *from,
+	gsize            *at,
+	guint64          *value
+){
+	guint shift = 0;
+
+	*value = 0;
+	while (*at < from->len && shift < 64) {
+		guint8 b = from->data[(*at)++];
+
+		*value |= (guint64)(b & 0x7f) << shift;
+		if ((b & 0x80) == 0)
+			return TRUE;
+		shift += 7;
+	}
+	return FALSE;
+}
+
+static gboolean
+get_signed(
+	const GByteArray *from,
+	gsize            *at,
+	gint64           *value
+){
+	guint64 v = 0;
+
+	if (!get_varint(from, at, &v))
+		return FALSE;
+	*value = (gint64)(v >> 1) ^ -(gint64)(v & 1);
+	return TRUE;
+}
+
+/* One field of a packet line: spaces, a whole number as ffmpeg writes one
+ * ("-9223372036854775808" is AV_NOPTS_VALUE: *@known FALSE), spaces, and a
+ * comma. */
+static gboolean
+take_list_number(
+	const gchar **at,
+	const gchar  *end,
+	gboolean     *known,
+	gint64       *value
+){
+	const gchar *p = *at;
+	gboolean minus = FALSE;
+	guint64 magnitude = 0;
+	guint digits = 0;
+
+	while (p < end && *p == ' ')
+		p++;
+	if (p < end && *p == '-') {
+		minus = TRUE;
+		p++;
+	}
+	while (p < end && g_ascii_isdigit(*p)) {
+		if (++digits > 19)
+			return FALSE;
+		magnitude = magnitude * 10 + (guint64)(*p - '0');
+		p++;
+	}
+	if (digits == 0 || p >= end || *p != ',')
+		return FALSE;
+	*at = p + 1;
+	if (minus && magnitude == (G_GUINT64_CONSTANT(1) << 63)) {
+		*known = FALSE;
+		*value = 0;
+		return TRUE;
+	}
+	if (magnitude > (guint64)LIST_VALUE_MAX)
+		return FALSE;
+	*known = TRUE;
+	*value = minus ? -(gint64)magnitude : (gint64)magnitude;
+	return TRUE;
+}
+
+/* How far apart @mine (in this list's clock) and @theirs (in @against's)
+ * are; the largest kept. */
+static void
+note_difference(
+	AxisVerifyList *list,
+	gint64          mine,
+	gint64          theirs
+){
+	gdouble a = (gdouble)mine * list->num / list->den;
+	gdouble b = (gdouble)theirs * list->against->num / list->against->den;
+	gdouble d = fabs(a - b);
+
+	if (d > list->largest)
+		list->largest = d;
+}
+
+/* Packet @list->packets of @against, read from its kept times, compared with
+ * this list's (relative to its own first packet). */
+static void
+compare_packet(
+	AxisVerifyList *list,
+	gboolean        has_dts,
+	gint64          dts,
+	gboolean        has_pts,
+	gint64          pts,
+	gint64          duration
+){
+	const AxisVerifyList *o = list->against;
+	gint64 o_dts = 0;
+	gint64 o_pts = 0;
+	gint64 o_duration = 0;
+	gint64 step = 0;
+	guint8 flags;
+
+	if (o == NULL || !o->whole || o->kept == NULL || list->packets >= o->packets || list->at >= o->kept->len)
+		return;
+	flags = o->kept->data[list->at++];
+	if ((flags & 1) != 0) {
+		if (!get_signed(o->kept, &list->at, &step))
+			return;
+		list->against_last += step;
+		o_dts = list->against_last;
+	}
+	if ((flags & 2) != 0) {
+		if (!get_signed(o->kept, &list->at, &step))
+			return;
+		o_pts = ((flags & 1) != 0 ? o_dts : list->against_last) + step;
+	}
+	if (!get_signed(o->kept, &list->at, &o_duration))
+		return;
+	if (has_dts != ((flags & 1) != 0))
+		list->unmatched++;
+	else if (has_dts)
+		note_difference(list, dts, o_dts);
+	if (has_pts != ((flags & 2) != 0))
+		list->unmatched++;
+	else if (has_pts)
+		note_difference(list, pts, o_pts);
+	if ((duration == 0) != (o_duration == 0))
+		list->unmatched++;
+	else if (duration != 0)
+		note_difference(list, duration, o_duration);
+}
+
+/* "0, dts, pts, duration, size, 0xCRC[, ...]" */
+static gboolean
+list_packet(
+	AxisVerifyList *list,
+	const gchar    *line,
+	gsize           length
+){
+	const gchar *at = line + 2;
+	const gchar *end = line + length;
+	gboolean has_dts = FALSE;
+	gboolean has_pts = FALSE;
+	gboolean known = FALSE;
+	gint64 dts = 0;
+	gint64 pts = 0;
+	gint64 duration = 0;
+	gint64 size = 0;
+	guint32 crc = 0;
+	gchar text[32];
+	guint i;
+
+	if (length < 2 || line[0] != '0' || line[1] != ',' || !list->clock)
+		return FALSE;
+	if (!take_list_number(&at, end, &has_dts, &dts) || !take_list_number(&at, end, &has_pts, &pts) ||
+	    !take_list_number(&at, end, &known, &duration) || !known || duration < 0 ||
+	    !take_list_number(&at, end, &known, &size) || !known || size < 0 || size > G_MAXINT32)
+		return FALSE;
+	while (at < end && *at == ' ')
+		at++;
+	if (end - at < 10 || at[0] != '0' || at[1] != 'x')
+		return FALSE;
+	for (i = 2; i < 10; i++) {
+		if (!g_ascii_isxdigit(at[i]))
+			return FALSE;
+		crc = (crc << 4) | (guint32)g_ascii_xdigit_value(at[i]);
+	}
+	/* The flags and the side data after it are not compared: a remux may
+	 * change them (an MP4's discard flag, an MPEG-TS's stream id). */
+	if (at + 10 != end && at[10] != ',')
+		return FALSE;
+	if (list->packets == 0) {
+		if (!has_dts && !has_pts)
+			return FALSE;
+		list->ref = has_dts ? dts : pts;
+	}
+	dts = has_dts ? dts - list->ref : 0;
+	pts = has_pts ? pts - list->ref : 0;
+	g_snprintf(text, sizeof(text), "%" G_GINT64_FORMAT ",%08x\n", size, crc);
+	g_checksum_update(list->content, (const guchar *)text, -1);
+	if (list->kept != NULL) {
+		guint8 flags = (guint8)((has_dts ? 1 : 0) | (has_pts ? 2 : 0));
+
+		g_byte_array_append(list->kept, &flags, 1);
+		if (has_dts)
+			put_signed(list->kept, dts - list->last);
+		if (has_pts)
+			put_signed(list->kept, pts - (has_dts ? dts : list->last));
+		put_signed(list->kept, duration);
+		if (list->kept->len > LIST_KEEP_CAP) {
+			g_clear_pointer(&list->kept, g_byte_array_unref);
+			return FALSE;
+		}
+	} else {
+		compare_packet(list, has_dts, dts, has_pts, pts, duration);
+	}
+	if (has_dts)
+		list->last = dts;
+	list->packets++;
+	return TRUE;
+}
+
+/* "#tb 0: N/D" */
+static gboolean
+list_clock(
+	AxisVerifyList *list,
+	const gchar    *line,
+	gsize           length
+){
+	const gchar *at = line + strlen("#tb 0: ");
+	const gchar *end = line + length;
+	guint64 parts[2] = { 0, 0 };
+	guint k;
+
+	if (list->clock || list->packets > 0)
+		return FALSE;
+	for (k = 0; k < 2; k++) {
+		guint digits = 0;
+
+		while (at < end && g_ascii_isdigit(*at)) {
+			if (++digits > 10)
+				return FALSE;
+			parts[k] = parts[k] * 10 + (guint64)(*at - '0');
+			at++;
+		}
+		if (digits == 0 || parts[k] == 0 || parts[k] > G_MAXINT32)
+			return FALSE;
+		if (k == 0) {
+			if (at >= end || *at != '/')
+				return FALSE;
+			at++;
+		}
+	}
+	if (at != end)
+		return FALSE;
+	list->clock = TRUE;
+	list->num = (gint)parts[0];
+	list->den = (gint)parts[1];
+	return TRUE;
+}
+
+static gboolean
+list_line(
+	AxisVerifyList *list,
+	const gchar    *line,
+	gsize           length
+){
+	if (length >= strlen("#tb ") && memcmp(line, "#tb ", strlen("#tb ")) == 0)
+		return length > strlen("#tb 0: ") && memcmp(line, "#tb 0: ", strlen("#tb 0: ")) == 0 &&
+			list_clock(list, line, length);
+	/* The muxer's other headers: its version, the codec, the rate. */
+	if (length > 0 && line[0] == '#')
+		return TRUE;
+	return list_packet(list, line, length);
+}
+
+void
+axis_verify_list_feed(
+	AxisVerifyList *list,
+	const guint8   *data,
+	gsize           length
+){
+	gsize at = 0;
+
+	g_return_if_fail(list != NULL);
+
+	while (!list->bad && at < length) {
+		const guint8 *newline = memchr(data + at, '\n', length - at);
+		gsize piece = newline != NULL ? (gsize)(newline - (data + at)) : length - at;
+
+		if (list->line->len + piece > LIST_LINE_MAX) {
+			list->bad = TRUE;
+			return;
+		}
+		g_string_append_len(list->line, (const gchar *)data + at, (gssize)piece);
+		at += piece;
+		if (newline == NULL)
+			return;
+		at++;
+		if (memchr(list->line->str, '\0', list->line->len) != NULL ||
+		    !list_line(list, list->line->str, list->line->len))
+			list->bad = TRUE;
+		g_string_truncate(list->line, 0);
+	}
+}
+
+gboolean
+axis_verify_list_finish(
+	AxisVerifyList  *list,
+	AxisVerifyAlone *alone,
+	AxisVerifyTimes *times
+){
+	g_return_val_if_fail(list != NULL && alone != NULL, FALSE);
+
+	list->whole = !list->bad && list->line->len == 0 && list->clock && list->packets > 0 &&
+		(list->against != NULL || list->kept != NULL);
+	g_clear_pointer(&alone->content, g_free);
+	alone->listed = list->whole;
+	alone->packets = list->whole ? list->packets : 0;
+	alone->time_base_num = list->whole ? list->num : 0;
+	alone->time_base_den = list->whole ? list->den : 0;
+	if (list->whole)
+		alone->content = g_strdup(g_checksum_get_string(list->content));
+	if (times != NULL) {
+		memset(times, 0, sizeof(*times));
+		if (list->whole && list->against != NULL && list->against->whole) {
+			/* To the nearest nanosecond: a double's error on the times of a
+			 * track hours long is far below one, and a whole second must not
+			 * read as a nanosecond more. */
+			gdouble ns = round(list->largest * 1e9);
+
+			times->compared = TRUE;
+			times->largest_ns = ns >= (gdouble)AXIS_VERIFY_MAX_COUNT ? (guint64)AXIS_VERIFY_MAX_COUNT : (guint64)ns;
+			times->unmatched = MIN(list->unmatched, (guint64)AXIS_VERIFY_MAX_COUNT);
+		}
+	}
+	return list->whole;
+}
+
+/* One track (@index of the file at @fd) decoded alone to its end, its
+ * packets listed into @list in the same reading; with @times, the list's
+ * comparison (a list made against the converted file's). */
+static void
+measure_whole(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gint                   fd,
+	gint                   index,
+	gboolean               aac,
+	AxisVerifyList        *list,
+	AxisVerifyAlone       *alone,
+	AxisVerifyTimes       *times
+){
+	g_auto(GStrv) argv = axis_verify_whole_argv(tools, index, aac);
+	AxisProbeRunResult result;
+
+	axis_verify_alone_clear(alone);
+	if (times != NULL)
+		memset(times, 0, sizeof(*times));
+	run_tool_list(tools, plan, argv, fd, -1, LIST_CAP, list, &result);
+	keep_run(&result, &alone->run);
+	alone->measured = TRUE;
+	if (result.errors != NULL)
+		axis_verify_alone_said(alone, result.errors->data, result.errors->len, ALONE_ERROR_CAP, result.errors_ended);
+	/* A list is whole only from a run that ended well: one stopped by a
+	 * limit, or that failed, may have listed only part of the track. */
+	if (result.status == AXIS_PROBE_RUN_OK)
+		axis_verify_list_finish(list, alone, times);
+	axis_probe_run_result_clear(&result);
+}
+
+/* One track of the converted file decoded alone as the full decode decodes
+ * it, stopping at its first error: what it says is signed as the full
+ * decode's is (axis_verify_decode_signature()). */
+static void
+measure_first(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gint                   fd,
+	gint                   index,
+	AxisVerifyAlone       *alone
+){
+	g_auto(GStrv) argv = axis_verify_alone_argv(tools, index);
+	AxisProbeRunResult result;
+
+	axis_verify_alone_clear(alone);
+	run_tool(tools, plan, argv, fd, -1, HASH_CAP, &result);
+	keep_run(&result, &alone->run);
+	alone->measured = TRUE;
+	if (result.errors != NULL) {
+		axis_verify_alone_said(alone, result.errors->data, result.errors->len, ERROR_CAP, result.errors_ended);
+		g_clear_pointer(&alone->signature, g_free);
+		alone->signature = axis_verify_decode_signature(result.errors->data, result.errors->len, ERROR_CAP,
+			result.errors_ended);
+	}
+	axis_probe_run_result_clear(&result);
+}
+
+static gboolean
+tools_cancelled(const AxisVerifyTools *tools)
+{
+	return tools->cancellable != NULL && g_cancellable_is_cancelled(tools->cancellable);
+}
+
+void
+axis_verify_measure_copied(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gint                   out_fd,
+	gint                   src_fd,
+	AxisVerifyEvidence    *evidence
+){
+	g_auto(GStrv) argv = NULL;
+	AxisProbeRunResult result;
+	gboolean any = FALSE;
+	guint k;
+
+	g_return_if_fail(tools != NULL && plan != NULL && evidence != NULL);
+
+	axis_verify_evidence_drop_copied(evidence);
+	/* Only a decode that ended by itself, not cleanly, of a plan that copies
+	 * tracks, with nothing said of the picture's decoder. */
+	if (!evidence->decoded || plan->n_tracks == 0 || run_clean(&evidence->decode) ||
+	    !ended_by_itself(&evidence->decode) || axis_verify_said_names_picture(&evidence->decode, plan->picture_output) ||
+	    tools_cancelled(tools))
+		return;
+	evidence->copied = TRUE;
+	evidence->n_alone = plan->n_tracks;
+	evidence->output_alone = g_new0(AxisVerifyAlone, plan->n_tracks);
+	evidence->source_alone = g_new0(AxisVerifyAlone, plan->n_tracks);
+	evidence->output_first = g_new0(AxisVerifyAlone, plan->n_tracks);
+	evidence->times = g_new0(AxisVerifyTimes, plan->n_tracks);
+
+	/* The picture and the tracks made anew, whole; the copied tracks hashed
+	 * in the same reading (the full decode stopped before it hashed them). */
+	argv = axis_verify_rest_argv(tools, plan);
+	run_tool(tools, plan, argv, out_fd, -1, HASH_CAP, &result);
+	keep_run(&result, &evidence->rest);
+	if (result.status == AXIS_PROBE_RUN_OK && result.errors != NULL && result.errors->len == 0)
+		evidence->output_hashes = parse_hashes(result.output, plan->n_tracks);
+	axis_probe_run_result_clear(&result);
+	if (!run_clean(&evidence->rest))
+		return;	/* the picture's fault, or a track made anew: as before */
+
+	/*
+	 * Each copied track alone in the converted file, to its end, its packets
+	 * listed; where it does not end cleanly, the same track of the original
+	 * the same way, its list compared with the converted file's as it is
+	 * read, and the converted file's track again as the full decode decodes
+	 * it.  A run that did not end by itself ends the look (nothing it says
+	 * can be compared).
+	 */
+	for (k = 0; k < plan->n_tracks; k++) {
+		const AxisVerifyTrack *track = &plan->tracks[k];
+		g_autoptr(AxisVerifyList) out_list = NULL;
+		g_autoptr(AxisVerifyList) src_list = NULL;
+
+		if (tools_cancelled(tools))
+			return;
+		out_list = axis_verify_list_new(NULL);
+		measure_whole(tools, plan, out_fd, (gint)track->output, track->aac, out_list, &evidence->output_alone[k], NULL);
+		if (!ended_by_itself(&evidence->output_alone[k].run))
+			return;
+		if (run_clean(&evidence->output_alone[k].run))
+			continue;
+		if (tools_cancelled(tools))
+			return;
+		src_list = axis_verify_list_new(out_list);
+		measure_whole(tools, plan, src_fd, track->source, track->aac, src_list, &evidence->source_alone[k],
+			&evidence->times[k]);
+		any = TRUE;
+		if (!ended_by_itself(&evidence->source_alone[k].run) || tools_cancelled(tools))
+			return;
+		measure_first(tools, plan, out_fd, (gint)track->output, &evidence->output_first[k]);
+		if (!ended_by_itself(&evidence->output_first[k].run))
+			return;
+	}
+	/* Check 7's hashes of the original, made once, here: the comparison of
+	 * the data of a track that is damaged in both. */
+	if (any && !evidence->hashed && !tools_cancelled(tools))
+		axis_verify_measure_tracks(tools, plan, src_fd, evidence);
 }
 
 /* ── 6: the packets ─────────────────────────────────────────────── */

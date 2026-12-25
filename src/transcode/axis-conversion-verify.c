@@ -83,6 +83,7 @@ typedef struct
 	gchar                     *not_judged;	/* check 3: the plan cannot be made as it was given */
 	gchar                     *output_sample;	/* the daemon's digest of samples of the output */
 	gchar                     *output_digest;	/* JUDGE, confirmed whole: its SHA-256 */
+	gchar                     *damaged;	/* check 5 passed by its second look: the note of the tracks */
 } Verify;
 
 /* The measurements checks 5 to 8 are judged on. */
@@ -630,8 +631,13 @@ check_whole(
 		/* The same reading of the file hashes its copied tracks for check
 		 * 7: the converted file is read once for both. */
 		axis_verify_measure_decode(&tools, v->checks, v->out_fd, v->measured);
+		/* When it does not end cleanly, the copied tracks apart, and each
+		 * that fails alone in the original too (a worker makes the same
+		 * second look where it measures). */
+		axis_verify_measure_copied(&tools, v->checks, v->out_fd, v->src_fd, v->measured);
 	}
-	return axis_verify_judge_whole(evidence_of(v), detail);
+	g_clear_pointer(&v->damaged, g_free);
+	return axis_verify_judge_whole_copied(evidence_of(v), v->checks, v->plan, detail, &v->damaged);
 }
 
 /* ── 6: time ────────────────────────────────────────────────────── */
@@ -863,8 +869,9 @@ check_copied(
 			*detail = g_strdup("The converted file's copied tracks could not be read for the comparison.");
 			return FALSE;
 		}
-		/* The original is read only when the converted file's tracks were. */
-		if (v->mode == AXIS_CONVERSION_CHECK_ALL && v->measured->output_hashes != NULL) {
+		/* The original is read only when the converted file's tracks were,
+		 * and once (check 5's second look may have read it). */
+		if (v->mode == AXIS_CONVERSION_CHECK_ALL && v->measured->output_hashes != NULL && !v->measured->hashed) {
 			AxisVerifyTools tools;
 
 			tools_of(v, &tools);
@@ -1279,6 +1286,7 @@ verify_clear(Verify *v)
 	g_free(v->not_judged);
 	g_free(v->output_sample);
 	g_free(v->output_digest);
+	g_free(v->damaged);
 }
 
 void
@@ -1293,6 +1301,7 @@ axis_conversion_verify_clear(AxisConversionVerify *found)
 	g_free(found->output_sample);
 	g_free(found->output_digest);
 	g_free(found->settle_digest);
+	g_free(found->damaged);
 	found->plan = NULL;
 	found->source_sample = NULL;
 	found->unbound = NULL;
@@ -1300,6 +1309,7 @@ axis_conversion_verify_clear(AxisConversionVerify *found)
 	found->output_sample = NULL;
 	found->output_digest = NULL;
 	found->settle_digest = NULL;
+	found->damaged = NULL;
 }
 
 /*
@@ -1677,6 +1687,7 @@ axis_conversion_verify(
 	found->picture_seconds = v.picture_seconds;
 	found->output_sample = g_steal_pointer(&v.output_sample);
 	found->output_digest = g_steal_pointer(&v.output_digest);
+	found->damaged = g_steal_pointer(&v.damaged);
 	/* Recorded once, when the checks were made. */
 	if (mode != AXIS_CONVERSION_CHECK_AGAIN)
 		record_sample(&v);

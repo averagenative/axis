@@ -1190,6 +1190,74 @@ test_failures_pause(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (conversion-runs, review of convert-source-already-damaged): files
+ * converted with a copied track damaged in the original are done, not
+ * failures: three in a row do not pause the run, which goes on by itself;
+ * each is listed with the note that says which track, apart from the
+ * skips, and counts in neither row.
+ */
+static void
+test_damaged_in_original_goes_on(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const titles[] = {
+		"Lantern Hill (2001)", "Copper Road (2002)", "Glass Orchard (2003)", "Paper Tide (2004)"
+	};
+	g_autoptr(GPtrArray) skips = NULL;
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean more = TRUE;
+	gint64 run;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(titles); i++)
+		movie(fx, titles[i], 12 + (gint)i);
+	settle(fx);
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	for (i = 0; i < 3; i++) {
+		gint64 conversion;
+
+		step(fx);
+		conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+			" AND state = 'asked' ORDER BY position LIMIT 1", run);
+		g_assert_cmpint(conversion, >, 0);
+		end_conversion(fx, conversion, "done", 0, 0.4);
+		sql(fx, "UPDATE conversion SET damaged_in_original = 'Sound track 2 (E-AC-3) has the same decode errors in "
+			"the original; it was copied unchanged.' WHERE id = %" G_GINT64_FORMAT, conversion);
+	}
+	step(fx);
+	assert_state(fx, run, "running");
+	g_assert_cmpint(N(fx, "SELECT failed_in_row FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, 0);
+	g_assert_cmpint(N(fx, "SELECT refused_in_row FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'done' AND reason_code = 'damaged_in_original' AND reason_text = 'Sound track 2 (E-AC-3) has the "
+		"same decode errors in the original; it was copied unchanged.'", run), ==, 3);
+	/* The fourth was asked for: the run did not stop. */
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run), ==, 1);
+
+	/* Listed as the skips are, by their own code; and the files. */
+	g_assert_true(axis_conversion_runs_skips(fx->runs, run, &skips, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(skips->len, ==, 1);
+	g_assert_cmpstr(((AxisConversionRunReason *)g_ptr_array_index(skips, 0))->reason, ==, "damaged_in_original");
+	g_assert_cmpint(((AxisConversionRunReason *)g_ptr_array_index(skips, 0))->files, ==, 3);
+	g_assert_true(axis_conversion_runs_skipped(fx->runs, run, "damaged_in_original", 0, 10, &listed, &more, NULL,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(listed->len, ==, 3);
+	g_assert_false(more);
+	g_assert_cmpstr(((AxisConversionRunEntry *)g_ptr_array_index(listed, 0))->state, ==, "done");
+	{
+		g_autofree gchar *label = axis_conversion_run_skip_label("damaged_in_original");
+		g_autofree gchar *help = axis_conversion_run_skip_help("damaged_in_original");
+
+		g_assert_cmpstr(label, ==, "Converted with a track already damaged in the original");
+		g_assert_true(g_str_has_prefix(help, "Not skipped: converted like any other file."));
+	}
+}
+
+/*
  * Spec (conversion-runs): An encoder crash pauses the run.  The worker
  * paused itself after its encoder died on the run's file: the run pauses
  * too, naming the worker and the file.
@@ -6143,6 +6211,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/series-started-first", Fixture, NULL, test_series_started_first);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/ask/skips", Fixture, NULL, test_skips);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/failures", Fixture, NULL, test_failures_pause);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/damaged-in-original-goes-on", Fixture, NULL,
+		test_damaged_in_original_goes_on);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/refusals", Fixture, NULL, test_refusals_pause);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/crash", Fixture, NULL, test_crash_pause);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/pause/verdict", Fixture, NULL, test_verdict_pause);
