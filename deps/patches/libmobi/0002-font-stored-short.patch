@@ -1,0 +1,33 @@
+0002-font-stored-short.patch - libmobi's reading of a font kept without compression
+SPDX-License-Identifier: LGPL-3.0-or-later (a change of libmobi's src/util.c)
+
+Axis's change to mobi_decode_font_resource() (books design, section 6e,
+"Patches"; found by fuzz-book-convert), applied with `patch -p1` to the
+build's copy of libmobi v0.12, never to the submodule:
+
+- A font kept without compression whose data in its record is shorter
+  than the size its FONT header declares returns MOBI_DATA_CORRUPT, as one
+  whose data is longer does and as a compressed one of another size does,
+  so that libmobi leaves the font out of the book.  libmobi made a font of
+  the declared size, up to 50 MiB, of which only the record's data was
+  written: the rest was what the memory held before, and went into the
+  EPUB as the font's bytes.
+
+--- a/src/util.c
++++ b/src/util.c
+@@ -2600,6 +2600,15 @@
+             debug_print("Font size in record (%lu) larger then declared (%zu)\n", encoded_size, *decoded_size);
+             return MOBI_DATA_CORRUPT;
+         }
++        if (*decoded_size > encoded_size) {
++            /* the bytes of the font after the record's data would be what
++             the memory held before: the font is refused, as a compressed
++             one of another size is (Axis, books design 6e) */
++            mobi_buffer_free(buf);
++            free(*decoded_font);
++            debug_print("Font size in record (%lu) smaller than declared (%zu)\n", encoded_size, *decoded_size);
++            return MOBI_DATA_CORRUPT;
++        }
+         memcpy(*decoded_font, encoded_font, encoded_size);
+     }
+ 
