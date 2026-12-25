@@ -8,7 +8,10 @@
  * thread (the refresh, adding an artist's albums) or a page's that says it
  * waits (the Add page's search, the reviewed list).  Every request still
  * takes the provider's one token at a time, a person's first
- * (AxisMetaFetch.first).
+ * (AxisMetaFetch.first), and a person's waits for it at most
+ * AXIS_META_MUSIC_PERSON_WAIT_MS, never for a long pause the provider asked
+ * for; one that a person who is not an administrator causes is within their
+ * share of the provider (meta/axis-meta-share.h), one share for music.
  */
 
 #include "meta/axis-meta-private.h"
@@ -31,6 +34,15 @@ static guint
 background_ms(AxisMeta *self)
 {
 	return self->tuning.background_ms != 0 ? self->tuning.background_ms : AXIS_META_BACKGROUND_MS;
+}
+
+/* How long one request of @fetch may wait for its turn: a person's a few
+ * seconds, the background's its minute. */
+static gint64
+request_deadline(AxisMetaFetch *fetch)
+{
+	return g_get_monotonic_time() + (gint64)(fetch->first ? AXIS_META_MUSIC_PERSON_WAIT_MS :
+		background_ms(fetch->meta)) * 1000;
 }
 
 /* The provider of music, with its fetch handle filled in. */
@@ -67,17 +79,44 @@ music_provider(
 	fetch->meta = self;
 	fetch->provider = entry;
 	fetch->cancellable = cancellable != NULL ? cancellable : self->cancel;
-	fetch->deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
 	fetch->found_total = -1;
 	fetch->first = person;
+	fetch->deadline_us = request_deadline(fetch);
 	return entry;
 }
 
-/* Each request is sent within the background's time, each one. */
+/* One request that @asker (the account of a person who is not an
+ * administrator; 0: anyone else) causes is within their share of the
+ * provider of music, or it is not sent: %AXIS_META_ERROR_SHARE says how
+ * long until it may be. */
+static gboolean
+take_share(
+	AxisMeta  *self,
+	gint64     asker,
+	GError   **error
+){
+	g_autofree gchar *words = NULL;
+	gint64 wait;
+
+	if (asker == 0)
+		return TRUE;
+	g_mutex_lock(&self->lock);
+	wait = axis_meta_share_take(self->music_share, asker, AXIS_META_SHARE_OTHER, self->share_clock_us != 0 ?
+		self->share_clock_us : g_get_monotonic_time(), self->share_clock_us != 0 ? self->share_clock_us :
+		g_get_real_time());
+	g_mutex_unlock(&self->lock);
+	if (wait <= 0)
+		return TRUE;
+	words = axis_meta_share_words_of(wait, "music");
+	g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_SHARE, words);
+	return FALSE;
+}
+
+/* Each request is sent within its own time (request_deadline()). */
 static void
 next_request(AxisMetaFetch *fetch)
 {
-	fetch->deadline_us = g_get_monotonic_time() + (gint64)background_ms(fetch->meta) * 1000;
+	fetch->deadline_us = request_deadline(fetch);
 }
 
 /* After the provider answered (@ok) or not: whether its answer could be
@@ -137,11 +176,12 @@ stored(
 
 /* ── Artists ────────────────────────────────────────────────────── */
 
-gboolean
-axis_meta_music_find_artists(
+static gboolean
+find_artists(
 	AxisMeta           *self,
 	const gchar        *text,
 	gboolean            person,
+	gint64              asker,
 	GCancellable       *cancellable,
 	GPtrArray         **artists,
 	AxisMetaMusicRead  *read,
@@ -167,7 +207,7 @@ axis_meta_music_find_artists(
 		return FALSE;
 	}
 	entry = music_provider(self, person, cancellable, &fetch, error);
-	if (entry == NULL)
+	if (entry == NULL || !take_share(self, asker, error))
 		return FALSE;
 	ok = entry->info->music->artists(entry->info, &fetch, words, &answer, &local);
 	if (!finish(&fetch, ok, local, read, error))
@@ -186,6 +226,32 @@ axis_meta_music_find_artists(
 		return FALSE;
 	*artists = g_steal_pointer(&answer);
 	return TRUE;
+}
+
+gboolean
+axis_meta_music_find_artists(
+	AxisMeta           *self,
+	const gchar        *text,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GPtrArray         **artists,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	return find_artists(self, text, person, 0, cancellable, artists, read, error);
+}
+
+gboolean
+axis_meta_music_find_artists_for(
+	AxisMeta           *self,
+	gint64              asker,
+	const gchar        *text,
+	GCancellable       *cancellable,
+	GPtrArray         **artists,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	return find_artists(self, text, TRUE, asker, cancellable, artists, read, error);
 }
 
 gboolean
@@ -412,8 +478,155 @@ axis_meta_music_fetch_artist_albums(
 
 /* ── Releases ───────────────────────────────────────────────────── */
 
+/*
+ * The fetch of one album's releases under way (AxisMeta.release_flights).
+ * Its list is read page by page and stored a group at a time, then what it
+ * did not name is marked gone: two fetches of one album at once would store
+ * their groups between each other's, and an older list ended last could
+ * mark a newer release gone.  So an album has one fetch at a time, and a
+ * second caller waits for the first and takes its outcome, asking nothing
+ * itself.  Nothing of the title lock is held meanwhile.
+ */
+typedef struct
+{
+	gint64    title_id;	/* the key */
+	gint      refs;		/* (meta lock) the fetch's and each waiter's */
+	guint     waiters;	/* (meta lock) */
+	gboolean  done;		/* (meta lock) */
+	gboolean  ok;		/* (meta lock) written before done */
+	GError   *error;
+	guint     left_out;
+	gchar    *why;
+	gboolean  whole;
+} ReleasesFlight;
+
+/* (meta lock) */
+static void
+flight_unref(ReleasesFlight *flight)
+{
+	if (--flight->refs > 0)
+		return;
+	g_clear_error(&flight->error);
+	g_free(flight->why);
+	g_free(flight);
+}
+
+/* What @flight came to, into the caller's @read and @error (meta lock). */
+static gboolean
+flight_outcome(
+	const ReleasesFlight  *flight,
+	AxisMetaMusicRead     *read,
+	GError               **error
+){
+	if (read != NULL) {
+		axis_meta_music_read_clear(read);
+		read->left_out = flight->left_out;
+		read->why = g_strdup(flight->why);
+		read->whole = flight->whole;
+	}
+	if (!flight->ok && flight->error != NULL)
+		g_propagate_error(error, g_error_copy(flight->error));
+	return flight->ok;
+}
+
+guint
+axis_meta_music_release_waiters(
+	AxisMeta *self,
+	gint64    title_id
+){
+	ReleasesFlight *flight;
+	guint waiters;
+
+	g_mutex_lock(&self->lock);
+	flight = g_hash_table_lookup(self->release_flights, &title_id);
+	waiters = flight != NULL ? flight->waiters : 0;
+	g_mutex_unlock(&self->lock);
+	return waiters;
+}
+
+static gboolean
+fetch_releases_now(
+	AxisMeta           *self,
+	gint64              title_id,
+	gboolean            person,
+	GCancellable       *cancellable,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
 gboolean
 axis_meta_music_fetch_releases(
+	AxisMeta           *self,
+	gint64              title_id,
+	gboolean            person,
+	GCancellable       *cancellable,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	AxisMetaMusicRead mine;
+	ReleasesFlight *flight;
+	GError *local = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (read != NULL)
+		axis_meta_music_read_clear(read);
+	g_mutex_lock(&self->lock);
+	flight = g_hash_table_lookup(self->release_flights, &title_id);
+	if (flight != NULL) {
+		/* Its fetch is under way: waited for, and its outcome taken.  The
+		 * waiter looks at its own cancellable and at the stop now and
+		 * then. */
+		flight->refs++;
+		flight->waiters++;
+		while (!flight->done && !g_atomic_int_get(&self->stopped) &&
+		       (cancellable == NULL || !g_cancellable_is_cancelled(cancellable)))
+			g_cond_wait_until(&self->flight_done, &self->lock, g_get_monotonic_time() + 100 * 1000);
+		flight->waiters--;
+		if (flight->done) {
+			ok = flight_outcome(flight, read, error);
+		} else {
+			ok = FALSE;
+			g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, g_atomic_int_get(&self->stopped) ?
+				"the daemon is stopping" : "the fetch was cancelled");
+		}
+		flight_unref(flight);
+		g_mutex_unlock(&self->lock);
+		return ok;
+	}
+	flight = g_new0(ReleasesFlight, 1);
+	flight->title_id = title_id;
+	flight->refs = 1;
+	g_hash_table_insert(self->release_flights, &flight->title_id, flight);
+	g_mutex_unlock(&self->lock);
+
+	memset(&mine, 0, sizeof(mine));
+	ok = fetch_releases_now(self, title_id, person, cancellable, &mine, &local);
+
+	g_mutex_lock(&self->lock);
+	flight->ok = ok;
+	flight->error = local != NULL ? g_error_copy(local) : NULL;
+	flight->left_out = mine.left_out;
+	flight->why = g_strdup(mine.why);
+	flight->whole = mine.whole;
+	flight->done = TRUE;
+	g_hash_table_remove(self->release_flights, &flight->title_id);
+	g_cond_broadcast(&self->flight_done);
+	flight_unref(flight);
+	g_mutex_unlock(&self->lock);
+
+	if (read != NULL)
+		*read = mine;
+	else
+		axis_meta_music_read_clear(&mine);
+	if (local != NULL)
+		g_propagate_error(error, local);
+	return ok;
+}
+
+static gboolean
+fetch_releases_now(
 	AxisMeta           *self,
 	gint64              title_id,
 	gboolean            person,
@@ -431,6 +644,7 @@ axis_meta_music_fetch_releases(
 	gint64 count = -1;
 	gboolean whole = FALSE;
 	gboolean ok;
+	guint past = 0;
 	guint i;
 
 	g_return_val_if_fail(self != NULL, FALSE);
@@ -457,15 +671,14 @@ axis_meta_music_fetch_releases(
 	/* Each release once: a page that repeats one (the list changed while
 	 * it was read) does not store it twice, and the list is then whole
 	 * only if the distinct ones still reach the count. */
-	for (i = 0; i < all->len; i++) {
-		const AxisMetaMusicRelease *release = g_ptr_array_index(all, i);
-		guint j;
+	{
+		g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
 
-		for (j = 0; j < i; j++) {
-			if (strcmp(((const AxisMetaMusicRelease *)g_ptr_array_index(all, j))->mbid, release->mbid) == 0) {
+		for (i = 0; i < all->len; i++) {
+			const AxisMetaMusicRelease *release = g_ptr_array_index(all, i);
+
+			if (!g_hash_table_add(seen, release->mbid))
 				g_ptr_array_remove_index(all, i--);
-				break;
-			}
 		}
 	}
 	whole = whole && fetch.left_out == 0 && (count < 0 || (gint64)all->len >= count);
@@ -473,11 +686,19 @@ axis_meta_music_fetch_releases(
 	conn = acquire(self, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_meta_music_store_releases(conn, title->id, all, TRUE, whole, region, &whole, &local);
+	ok = axis_meta_music_store_releases(conn, title->id, all, TRUE, whole, region, &whole, &past, &local);
 	if (!stored(self, conn, ok, local, error))
 		return FALSE;
-	if (read != NULL)
+	if (read != NULL) {
 		read->whole = whole;
+		/* Past the most tracks Axis keeps of one album. */
+		if (past > 0) {
+			read->left_out += past;
+			if (read->why == NULL)
+				read->why = g_strdup_printf("%u release%s past the most tracks Axis keeps of one album (%u)", past,
+					past == 1 ? "" : "s", (guint)AXIS_META_MUSIC_MAX_ALBUM_TRACKS);
+		}
+	}
 	return TRUE;
 }
 
@@ -526,7 +747,7 @@ axis_meta_music_fetch_release(
 		return FALSE;
 	g_ptr_array_add(one, release);
 	ok = axis_meta_store_title(conn, group, &stored_id, &local) &&
-		axis_meta_music_store_releases(conn, stored_id, one, FALSE, FALSE, region, NULL, &local);
+		axis_meta_music_store_releases(conn, stored_id, one, FALSE, FALSE, region, NULL, NULL, &local);
 	if (!stored(self, conn, ok, local, error))
 		return FALSE;
 	if (title_id != NULL)

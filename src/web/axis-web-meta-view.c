@@ -197,7 +197,7 @@ static HtmxNode *
 card_line(const AxisMetaTitle *title)
 {
 	const gchar *kind = title->kind == AXIS_META_KIND_SERIES ? "TV series" : title->kind == AXIS_META_KIND_BOOK ?
-		"Book" : "Movie";
+		"Book" : title->kind == AXIS_META_KIND_ALBUM ? "Album" : "Movie";
 	g_autofree gchar *text = title->year > 0 ? g_strdup_printf("%s, %d", kind, title->year) : g_strdup(kind);
 
 	return axis_web_storage_text("title-card-line", text);

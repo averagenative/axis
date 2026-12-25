@@ -136,8 +136,15 @@ Each item links to its page in the [user guide](docs/README.md).
   [get books from IRC](docs/38-get-books-from-irc.md),
   [read a book, download it, or send it to a Kindle](docs/31-read-or-download-a-book.md))
 
-Planned and not built: music, the rest of books, audiobooks, games, moving
-files between disks, audio conversion and subtitles. The roadmap is in
+- **Keep a list of music.** The Music module, off until you switch it on,
+  finds an artist or an album in MusicBrainz, adds an album or the albums
+  of an artist that you tick, with its cover from the Cover Art Archive,
+  and counts its songs against the release you choose. It doesn't search
+  for albums or download them yet.
+  ([Find and add music](docs/39-find-and-add-music.md))
+
+Planned and not built: downloading music, the rest of books, audiobooks,
+games, moving files between disks, audio conversion and subtitles. The roadmap is in
 [`openspec/project.md`](openspec/project.md).
 
 ## Status

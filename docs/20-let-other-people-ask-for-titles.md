@@ -6,7 +6,7 @@ administrator, approve or decline what they ask for. Allow about 15 minutes.
 
 Books can be requested while the **Books** module is on, in Axis's own pages
 and in the request portal. While the module is off, neither of them speaks of
-books.
+books. Music can't be requested yet: neither of them speaks of albums.
 
 A request is a person, a title, and for a series a list of seasons. A person
 never types anything into a request, and never chooses a library folder or a

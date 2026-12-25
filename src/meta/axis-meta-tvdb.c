@@ -390,7 +390,8 @@ static const AxisMetaProviderInfo tvdb_info = {
 	NULL,
 	FALSE,
 	0.0,
-	0
+	0,
+	FALSE
 };
 
 const AxisMetaProviderInfo *

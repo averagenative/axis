@@ -879,7 +879,8 @@ axis_meta_get_title(
 /* As axis_meta_get_title(), for a person: @asker as for
  * axis_meta_search_page_for() (a book's record that must be asked for counts
  * in their share).  A book that a person who is not an administrator opens
- * does not count as viewed. */
+ * does not count as viewed.  An album that such a person opens is what is
+ * stored: no provider is asked, and it does not count as viewed. */
 gboolean
 axis_meta_get_title_for(
 	AxisMeta             *self,
@@ -1388,8 +1389,14 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read);
  * hold %AXIS_META_KIND_ALBUM; MusicBrainz) on the calling thread, which it
  * blocks, through its one queue at its rate: with @person (a person waits
  * for the answer, as on the Add page), its requests go before the
- * background's.  What it reads is stored; pages read the store with the
- * loads at the end.  It fails as axis_meta_search() does, with
+ * background's, and each waits for its turn a few seconds at most
+ * (%AXIS_META_DEFAULT_WAIT_MS), so that a long pause the provider asked for
+ * fails it at once rather than holding the page.  They are for an
+ * administrator's pages and for jobs; what a person who is not an
+ * administrator causes goes through a function that names them
+ * (axis_meta_music_find_artists_for()), within their share of the
+ * provider.  What it reads is stored; pages read the store with the loads
+ * at the end.  It fails as axis_meta_search() does, with
  * %AXIS_META_ERROR_UNREADABLE for an answer whose frame cannot be read (the
  * store then stays as it was, and the provider's status counts it). */
 
@@ -1400,6 +1407,21 @@ axis_meta_music_find_artists(
 	AxisMeta           *self,
 	const gchar        *text,
 	gboolean            person,
+	GCancellable       *cancellable,
+	GPtrArray         **artists,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/* axis_meta_music_find_artists() for @asker, a person who waits for the
+ * answer: the account of one who is not an administrator, whose share of
+ * the provider of music (meta/axis-meta-share.h) the request takes, or
+ * fails with %AXIS_META_ERROR_SHARE; 0 for an administrator. */
+gboolean
+axis_meta_music_find_artists_for(
+	AxisMeta           *self,
+	gint64              asker,
+	const gchar        *text,
 	GCancellable       *cancellable,
 	GPtrArray         **artists,
 	AxisMetaMusicRead  *read,
@@ -1446,9 +1468,17 @@ axis_meta_music_fetch_artist_albums(
  *
  * The releases of the stored album @title_id, page by page to the count the
  * answer gives (at most %AXIS_META_MUSIC_MAX_RELEASES), each with its media,
- * tracks, recordings and credits, stored in one transaction with the album's
- * reference release (axis_meta_music_reference(), for the region setting)
- * and its cover.  A whole list marks the releases it no longer names gone.
+ * tracks, recordings and credits, stored a group of releases in each
+ * transaction to %AXIS_META_MUSIC_MAX_ALBUM_TRACKS tracks in all (those past
+ * it are left out, and counted in @read), then the album's reference
+ * release (axis_meta_music_reference(), for the region setting) and its
+ * cover.  A whole list marks the releases it no longer names gone.
+ *
+ * An album has one such fetch at a time: a call while another for the same
+ * album is under way asks nothing, waits for it (until @cancellable or the
+ * stop ends the wait, %AXIS_META_ERROR_CANCELLED) and returns its outcome,
+ * so that no two lists of one album are stored between each other and an
+ * older one cannot mark a newer release gone.
  */
 gboolean
 axis_meta_music_fetch_releases(

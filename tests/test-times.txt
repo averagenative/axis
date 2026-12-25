@@ -65,7 +65,7 @@ test-convert-caps 19
 test-convert-plan 0
 test-convert-real 9
 test-crash 0
-test-daemon 289
+test-daemon 420
 test-daemon-lock 102
 test-daemon-stop 20
 test-data-dir 0
@@ -196,6 +196,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
+test-web-music 60
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0

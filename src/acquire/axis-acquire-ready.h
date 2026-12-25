@@ -15,6 +15,7 @@
  *                writable (asked for with AXIS_READY_FILMS)
  *   series root  the same for series (AXIS_READY_SERIES)
  *   books root   the same for books (AXIS_READY_BOOKS)
+ *   music root   the same for music (AXIS_READY_MUSIC)
  *   writable     storage.read_only off: imports may write to the library
  *
  * The first four decide whether anything can be searched for and sent; the
@@ -45,6 +46,7 @@ typedef enum
 	AXIS_READY_FILMS_ROOT,
 	AXIS_READY_SERIES_ROOT,
 	AXIS_READY_BOOKS_ROOT,
+	AXIS_READY_MUSIC_ROOT,
 	AXIS_READY_WRITABLE
 } AxisReadyItem;
 
@@ -54,6 +56,7 @@ typedef enum
 #define AXIS_READY_FILMS  (1u << 0)
 #define AXIS_READY_SERIES (1u << 1)
 #define AXIS_READY_BOOKS  (1u << 2)
+#define AXIS_READY_MUSIC  (1u << 3)
 
 /**
  * AxisReadyCheck:
@@ -90,7 +93,8 @@ axis_readiness_clear(AxisReadiness *ready);
 /**
  * axis_acquire_check_ready:
  * @meta, @indexers, @downloads, @storage: the layers asked
- * @kinds: %AXIS_READY_FILMS, %AXIS_READY_SERIES and %AXIS_READY_BOOKS: which
+ * @kinds: %AXIS_READY_FILMS, %AXIS_READY_SERIES, %AXIS_READY_BOOKS and
+ *   %AXIS_READY_MUSIC: which
  *   roots to look for
  * @ready: (out caller-allocates): the answer; clear it with
  *   axis_readiness_clear()

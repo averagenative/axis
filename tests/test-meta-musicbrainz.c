@@ -29,6 +29,7 @@
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
 #include "meta/axis-meta-private.h"
+#include "probe/axis-probe-json.h"
 
 #define WAIT 5000
 
@@ -650,7 +651,8 @@ test_declaration(void)
 	g_assert_cmpstr(info->contact_setting, ==, "music.contact");
 	g_assert_cmpstr(info->contact_default, ==, REPOSITORY);
 	g_assert_true(info->contact_spaced);
-	g_assert_cmpuint(info->max_answer_bytes, ==, 8 * 1024 * 1024);
+	g_assert_cmpuint(info->max_answer_bytes, ==, 4 * 1000 * 1000);
+	g_assert_true(info->contact_web);
 	g_assert_nonnull(info->music);
 	g_assert_null(info->season);
 	g_assert_cmpstr(info->image_hosts[0], ==, "archive.org");
@@ -695,6 +697,10 @@ typedef struct
 	gint                  merged;		/* B9 was merged into B1 */
 	GMutex                lock;
 	GQueue                queued;		/* (lock) Queued answers, first asked first */
+	/* B1's releases are held until the gate opens. */
+	gboolean              gated;		/* (lock) */
+	gint                  gate_waiting;	/* atomic: requests held */
+	GCond                 gate;		/* (lock) */
 } Fixture;
 
 /* An answer the stand-in gives to the next request for @path, before any
@@ -798,6 +804,16 @@ handle(
 	gboolean retry;
 	gint oversize;
 
+	/* Held, while the gate is shut. */
+	if (strcmp(path, "/ws/2/release") == 0 && strstr(query, "release-group=" B1) != NULL) {
+		g_mutex_lock(&fx->lock);
+		if (fx->gated) {
+			g_atomic_int_inc(&fx->gate_waiting);
+			while (fx->gated)
+				g_cond_wait(&fx->gate, &fx->lock);
+		}
+		g_mutex_unlock(&fx->lock);
+	}
 	/* The 503 of the real service's shape (recorded/), with Retry-After or
 	 * without it. */
 	/* An answer queued for the path. */
@@ -899,6 +915,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 
 	memset(fx, 0, sizeof(*fx));
 	g_mutex_init(&fx->lock);
+	g_cond_init(&fx->gate);
 	g_queue_init(&fx->queued);
 	axis_test_log_init();
 	axis_test_log_reset();
@@ -958,6 +975,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_test_plex_free(fx->site);
 	g_queue_clear_full(&fx->queued, queued_free);
 	g_mutex_clear(&fx->lock);
+	g_cond_clear(&fx->gate);
 	g_clear_object(&fx->anchors);
 	g_free(fx->api_origin);
 	g_free(fx->image_origin);
@@ -1255,6 +1273,118 @@ test_merged_id(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE poster_ref = '/release/" C1 "'"), ==, 1);
 }
 
+/*
+ * Review of pull request 190, finding 4: one fetch of an album's releases
+ * at a time.  A second, asked while the first is under way, waits for it
+ * and shares its outcome, asking nothing itself; one whose cancellable is
+ * cancelled stops waiting; and no list of the album is stored between
+ * another's groups.
+ */
+typedef struct
+{
+	Fixture      *fx;
+	gint64        title;
+	GCancellable *cancellable;
+	gboolean      ok;
+	GError       *error;
+} ReleasesAsk;
+
+static gpointer
+releases_ask(gpointer data)
+{
+	ReleasesAsk *ask = data;
+	AxisMetaMusicRead read;
+
+	memset(&read, 0, sizeof(read));
+	ask->ok = axis_meta_music_fetch_releases(ask->fx->meta, ask->title, FALSE, ask->cancellable, &read, &ask->error);
+	if (ask->ok)
+		g_assert_true(read.whole);
+	axis_meta_music_read_clear(&read);
+	return NULL;
+}
+
+static void
+wait_for(
+	gboolean   (*done)(gpointer data),
+	gpointer     data
+){
+	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	while (!done(data)) {
+		if (g_get_monotonic_time() > deadline)
+			g_error("waited 10 s in vain");
+		g_usleep(5 * 1000);
+	}
+}
+
+static gboolean
+one_held(gpointer data)
+{
+	return g_atomic_int_get(&((Fixture *)data)->gate_waiting) == 1;
+}
+
+static gboolean
+one_waits(gpointer data)
+{
+	ReleasesAsk *ask = data;
+
+	return axis_meta_music_release_waiters(ask->fx->meta, ask->title) == 1;
+}
+
+static void
+test_one_fetch_an_album(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	ReleasesAsk first;
+	ReleasesAsk quitter;
+	ReleasesAsk second;
+	GThread *threads[3];
+	gint64 title = add_album(fx, B1);
+	guint before = requests_with(fx, "GET /ws/2/release?");
+
+	memset(&first, 0, sizeof(first));
+	first.fx = fx;
+	first.title = title;
+	quitter = first;
+	quitter.cancellable = cancel;
+	second = first;
+
+	g_mutex_lock(&fx->lock);
+	fx->gated = TRUE;
+	g_mutex_unlock(&fx->lock);
+	threads[0] = g_thread_new("first", releases_ask, &first);
+	wait_for(one_held, fx);
+	/* One that gives up: its wait ends, the first's fetch goes on. */
+	threads[1] = g_thread_new("quitter", releases_ask, &quitter);
+	wait_for(one_waits, &quitter);
+	g_cancellable_cancel(cancel);
+	g_thread_join(threads[1]);
+	g_assert_false(quitter.ok);
+	g_assert_error(quitter.error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED);
+	g_clear_error(&quitter.error);
+	/* One that waits, and shares the first's outcome. */
+	threads[2] = g_thread_new("second", releases_ask, &second);
+	wait_for(one_waits, &second);
+	g_mutex_lock(&fx->lock);
+	fx->gated = FALSE;
+	g_cond_broadcast(&fx->gate);
+	g_mutex_unlock(&fx->lock);
+	g_thread_join(threads[0]);
+	g_thread_join(threads[2]);
+	g_assert_no_error(first.error);
+	g_assert_no_error(second.error);
+	g_assert_true(first.ok);
+	g_assert_true(second.ok);
+	/* One request of the releases, not one each. */
+	g_assert_cmpuint(requests_with(fx, "GET /ws/2/release?"), ==, before + 1);
+	g_assert_cmpuint(axis_meta_music_release_waiters(fx->meta, title), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release WHERE NOT gone"), ==, 3);
+	/* Over: the next fetch asks again. */
+	(void)releases_ask(&second);
+	g_assert_no_error(second.error);
+	g_assert_cmpuint(requests_with(fx, "GET /ws/2/release?"), ==, before + 2);
+}
+
 /* Spec (metadata): A burst of look-ups.  Ten asked within a second are
  * sent one a second; a person's, asked while the background's wait, goes
  * next, after at most the next free second. */
@@ -1405,7 +1535,19 @@ test_retry_after(Fixture *fx, gconstpointer data)
 	axis_meta_provider_status(fx->meta, 0, &status);
 	g_assert_cmpint(status.limit.backoff_until_us, >, 0);
 	axis_meta_provider_status_clear(&status);
-	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, TRUE, NULL, &id, &error));
+	/* A person's look-up does not wait out the five seconds on the page's
+	 * thread: it fails at once, and nothing is sent (task 1.73). */
+	{
+		gint64 before = g_get_monotonic_time();
+
+		g_assert_false(axis_meta_music_fetch_artist(fx->meta, A1, TRUE, NULL, &id, &error));
+		g_assert_nonnull(error);
+		g_clear_error(&error);
+		g_assert_cmpint(g_get_monotonic_time() - before, <, 1000 * 1000);
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
+	}
+	/* The background's waits for it. */
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
 	g_clear_pointer(&times, g_array_unref);
 	times = axis_test_plex_request_times(fx->api);
 	g_assert_cmpuint(times->len, ==, 3);
@@ -1492,22 +1634,48 @@ test_other_shape(Fixture *fx, gconstpointer data)
 	}
 }
 
-/* Spec (metadata): Too large.  An answer over 8 MiB is not read, and the
- * look-up says so; one of 6 MiB (more than other providers may send) is. */
+/* Spec (metadata): Too large.  An answer over 4 MB is not read, and the
+ * look-up says so; one of 3 MiB (more than other providers may send) is. */
 static void
 test_too_large(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
 	gint64 id = add_album(fx, B1);
 
-	g_atomic_int_set(&fx->oversize, 8 * 1024 * 1024 + 1);
+	g_atomic_int_set(&fx->oversize, AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES + 1);
 	g_assert_false(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
 	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
 	g_assert_nonnull(strstr(error->message, "larger than the limit"));
 	g_clear_error(&error);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release"), ==, 0);
 
-	g_atomic_int_set(&fx->oversize, 6 * 1024 * 1024);
+	g_atomic_int_set(&fx->oversize, 3 * 1024 * 1024);
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+}
+
+/* An answer just within the size limit whose values are as dense as an
+ * honest answer's can be (12 bytes each) is read: the JSON reader's most
+ * values (AXIS_JSON_MAX_NODES) are not reached first (task 1.74). */
+static void
+test_dense_answer(Fixture *fx, gconstpointer data)
+{
+	static const gchar head[] = "{\"release-count\": 0, \"release-offset\": 0, \"releases\": [], \"pad\": [";
+	static const gchar value[] = "\"xxxxxxxxx\",";
+	g_autoptr(GError) error = NULL;
+	gint64 id = add_album(fx, B1);
+	gsize most = AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES;
+	GString *body = g_string_sized_new(most);
+	guint values = 0;
+
+	g_string_append(body, head);
+	while (body->len + strlen(value) + 16 < most) {
+		g_string_append(body, value);
+		values++;
+	}
+	g_string_append(body, "0]}");
+	g_assert_cmpuint(body->len, <=, most);
+	g_assert_cmpuint(values, >, AXIS_JSON_MAX_NODES / 2);
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_string_free(body, FALSE));
 	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
 }
 
@@ -2120,6 +2288,305 @@ test_track_credit(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit WHERE track_id IS NOT NULL"), ==, 0);
 }
 
+/* A track credited to another artist of the same name as its release's
+ * (the synth duo Bo Sample on a record of the singer Bo Sample) keeps a
+ * credit of its own: credits are told apart by their artists' ids, not by
+ * their words (task 1.72). */
+static void
+test_track_credit_same_name(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *bo = g_strdup_printf(BO_SAMPLE, "");
+	g_autofree gchar *duo = g_strdup("[{\"name\": \"Bo Sample\", \"joinphrase\": \"\", \"artist\": {\"id\": \"" A2 "\","
+		" \"name\": \"Bo Sample\", \"disambiguation\": \"made-up synth duo\"}}]");
+	gint64 id = add_album(fx, B2);
+
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_strdup_printf("{\"release-count\": 1, \"release-offset\": 0,"
+		" \"releases\": [{\"id\": \"" C8 "\", \"title\": \"Tidewater Almanac\", \"status\": \"Official\","
+		" \"date\": \"2020-03-01\", \"artist-credit\": [%s], \"media\": [{\"position\": 1, \"format\": \"Digital Media\","
+		" \"track-count\": 2, \"tracks\": [{\"id\": \"" T1 "\", \"position\": 1, \"number\": \"1\","
+		" \"title\": \"Saltmere Road\", \"length\": 200000, \"artist-credit\": [%s], \"recording\": {\"id\":"
+		" \"e8000000-0000-4000-8000-000000000001\", \"title\": \"Saltmere Road\", \"length\": 200000}},"
+		" {\"id\": \"" T2 "\", \"position\": 2, \"number\": \"2\", \"title\": \"Lantern Weather\", \"length\": 210000,"
+		" \"artist-credit\": %s, \"recording\": {\"id\": \"e8000000-0000-4000-8000-000000000002\","
+		" \"title\": \"Lantern Weather\", \"length\": 210000}}]}]}]}", bo, bo, duo));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit WHERE track_id IS NOT NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit c JOIN meta_music_track t ON t.id = c.track_id"
+		" JOIN meta_music_artist a ON a.id = c.artist_id WHERE t.mbid = '" T2 "' AND a.mbid = '" A2 "'"), ==, 1);
+}
+
+/* A person's look-up that MusicBrainz asks to wait six seconds for is not
+ * held on the page's thread for them: it fails within a second, and the
+ * request is not sent again (task 1.73). */
+static void
+test_person_short_wait(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 before;
+
+	queue_answer(fx, "/ws/2/artist", 503, "6", read_fixture("recorded/artist-search-503.json", NULL));
+	before = g_get_monotonic_time();
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_cmpint(g_get_monotonic_time() - before, <, 1500 * 1000);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 1);
+	g_assert_null(artists);
+}
+
+/* A person who is not an administrator is held to their share of
+ * MusicBrainz, for artists and for albums: nine requests at once, then
+ * "Axis cannot look up more music for you right now"; an administrator is
+ * not held by it (task 1.73). */
+static void
+test_person_share(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaSearchAnswer answer;
+	guint i;
+
+	axis_meta_share_set_clock(fx->meta, (gint64)1800000000 * G_USEC_PER_SEC);
+	for (i = 0; i < AXIS_META_SHARE_PERSON_AT_ONCE; i++) {
+		g_autoptr(GPtrArray) artists = NULL;
+		g_autofree gchar *words = g_strdup_printf("Bo Sample %u", i);
+
+		ASSERT_OK(axis_meta_music_find_artists_for(fx->meta, 7, words, NULL, &artists, NULL, &error));
+	}
+	{
+		g_autoptr(GPtrArray) artists = NULL;
+
+		g_assert_false(axis_meta_music_find_artists_for(fx->meta, 7, "Bo Sample", NULL, &artists, NULL, &error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_SHARE);
+		g_assert_nonnull(strstr(error->message, "more music for you"));
+		g_clear_error(&error);
+	}
+	/* A search of albums answers from the store, held. */
+	ASSERT_OK(axis_meta_search_page_for(fx->meta, 7, AXIS_META_MUSICBRAINZ_NAME, AXIS_META_KIND_ALBUM,
+		"Copperfen Nights", 0, 1, WAIT, &answer, &error));
+	g_assert_true(answer.held);
+	g_assert_nonnull(strstr(answer.problem, "more music for you"));
+	axis_meta_search_answer_clear(&answer);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, AXIS_META_SHARE_PERSON_AT_ONCE);
+	{
+		g_autoptr(GPtrArray) artists = NULL;
+		g_autoptr(GPtrArray) again = NULL;
+
+		/* An administrator is not held to it; another person is, by
+		 * everyone's share together (nine at once too). */
+		ASSERT_OK(axis_meta_music_find_artists_for(fx->meta, 0, "Bo Sample", NULL, &artists, NULL, &error));
+		g_assert_false(axis_meta_music_find_artists_for(fx->meta, 8, "Bo Sample", NULL, &again, NULL, &error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_SHARE);
+		g_clear_error(&error);
+	}
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, AXIS_META_SHARE_PERSON_AT_ONCE + 1);
+}
+
+/* A web address set as music.contact is named in the User-Agent, as
+ * MusicBrainz's rules allow; one that is not a web address is not (task
+ * 1.75). */
+static void
+test_web_contact(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *agent = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	g_assert_true(axis_meta_contact_web_valid("https://music.example.org/axis"));
+	g_assert_false(axis_meta_contact_web_valid("https://"));
+	g_assert_false(axis_meta_contact_web_valid("https://music.example.org/a b"));
+	g_assert_false(axis_meta_contact_web_valid("ftp://music.example.org"));
+	g_assert_false(axis_meta_contact_web_valid("https://music.example.org/(axis)"));
+
+	g_assert_true(axis_settings_set(fx->settings, "music.contact", "https://music.example.org/axis", &error));
+	g_assert_no_error(error);
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
+	agent = axis_test_plex_last_header(fx->api, "/ws/2/artist/" A1, "User-Agent");
+	g_assert_cmpstr(agent, ==, "Axis/" AXIS_VERSION " ( https://music.example.org/axis )");
+
+	g_assert_true(axis_settings_set(fx->settings, "music.contact", "music.example.org/axis", &error));
+	g_assert_no_error(error);
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
+	g_free(agent);
+	agent = axis_test_plex_last_header(fx->api, "/ws/2/artist/" A1, "User-Agent");
+	g_assert_cmpstr(agent, ==, "Axis/" AXIS_VERSION " ( " REPOSITORY " )");
+}
+
+/* ── Storing many releases ──────────────────────────────────────── */
+
+/* A made-up id of the kind @letter ('c' a release, 'd' a track, 'e' a
+ * recording): @a and @b in its first and last parts. */
+static gchar *
+made_up_id(
+	gchar letter,
+	guint a,
+	guint b
+){
+	return g_strdup_printf("%c%07x-0000-4000-8000-%012x", letter, a, b);
+}
+
+/* Release @n of an album, of @tracks tracks on one medium, credited to Bo
+ * Sample, each track a recording of its own. */
+static AxisMetaMusicRelease *
+made_up_release(
+	guint n,
+	guint tracks
+){
+	AxisMetaMusicRelease *release = axis_meta_music_release_new();
+	AxisMetaMusicMedium *medium = axis_meta_music_medium_new();
+	AxisMetaMusicCredit *credit = g_new0(AxisMetaMusicCredit, 1);
+	guint i;
+
+	release->mbid = made_up_id('c', n + 1, 0);
+	release->title = g_strdup("Copperfen Nights");
+	release->status = g_strdup("official");
+	release->date = g_strdup_printf("%04u-01-01", 2019 + n % 5);
+	release->precision = AXIS_META_DATE_DAY;
+	credit->artist_mbid = g_strdup(A1);
+	credit->artist_name = g_strdup("Bo Sample");
+	release->credits = axis_meta_music_credits_new();
+	g_ptr_array_add(release->credits, credit);
+	medium->position = 1;
+	medium->format = g_strdup("Digital Media");
+	medium->track_count = (gint)tracks;
+	medium->tracks = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_track_free);
+	for (i = 0; i < tracks; i++) {
+		AxisMetaMusicTrack *track = axis_meta_music_track_new();
+
+		track->mbid = made_up_id('d', n + 1, i + 1);
+		track->position = (gint)i + 1;
+		track->number = g_strdup_printf("%u", i + 1);
+		track->title = g_strdup_printf("Example Light %u", i + 1);
+		track->length_ms = 200000 + i;
+		track->recording_mbid = made_up_id('e', n + 1, i + 1);
+		track->recording_title = g_strdup(track->title);
+		track->recording_length_ms = track->length_ms;
+		track->isrcs = g_ptr_array_new_with_free_func(g_free);
+		g_ptr_array_add(medium->tracks, track);
+	}
+	g_ptr_array_add(release->media, medium);
+	return release;
+}
+
+typedef struct
+{
+	Fixture  *fx;
+	gint      done;		/* atomic */
+	gint64    longest_us;
+	guint     taken;
+} LockWatch;
+
+/* Takes the title lock in a transaction of its own, again and again, as a
+ * movie's record would, and remembers the longest wait. */
+static gpointer
+watch_lock(gpointer data)
+{
+	LockWatch *watch = data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = g_strdup_printf("%" G_GINT64_FORMAT, (gint64)AXIS_META_TITLE_LOCK);
+	const gchar *params[1];
+	AxisDbConn *conn = axis_db_pool_acquire(watch->fx->pool, &error);
+
+	g_assert_no_error(error);
+	params[0] = key;
+	while (!g_atomic_int_get(&watch->done)) {
+		gint64 before = g_get_monotonic_time();
+
+		g_assert_true(axis_db_conn_begin(conn, &error));
+		g_assert_true(axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock($1::bigint)", 1, params, NULL, &error));
+		g_assert_true(axis_db_conn_commit(conn, &error));
+		watch->longest_us = MAX(watch->longest_us, g_get_monotonic_time() - before);
+		watch->taken++;
+		g_usleep(5 * 1000);
+	}
+	axis_db_pool_release(watch->fx->pool, conn);
+	return NULL;
+}
+
+/* An album of 100 releases of 100 tracks is stored whole, a group of
+ * releases at a time: the title lock, which every movie's, series' and
+ * book's record takes, is never held for the whole store (task 1.71; one
+ * transaction held it for 4.8 seconds). */
+static void
+test_releases_in_groups(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) releases = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_release_free);
+	g_autoptr(GError) error = NULL;
+	gint64 id = add_album(fx, B1);
+	gboolean whole = FALSE;
+	guint left = 1;
+	gint64 began;
+	gint64 took;
+	LockWatch watch;
+	GThread *thread;
+	AxisDbConn *conn;
+	guint i;
+
+	for (i = 0; i < 100; i++)
+		g_ptr_array_add(releases, made_up_release(i, 100));
+	memset(&watch, 0, sizeof(watch));
+	watch.fx = fx;
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	thread = g_thread_new("lock", watch_lock, &watch);
+	began = g_get_monotonic_time();
+	ASSERT_OK(axis_meta_music_store_releases(conn, id, releases, TRUE, TRUE, "GB", &whole, &left, &error));
+	took = g_get_monotonic_time() - began;
+	g_atomic_int_set(&watch.done, 1);
+	g_thread_join(thread);
+	axis_db_pool_release(fx->pool, conn);
+	g_test_message("stored in %" G_GINT64_FORMAT " ms; the lock was taken %u times meanwhile, waited for at most %"
+		G_GINT64_FORMAT " ms", took / 1000, watch.taken, watch.longest_us / 1000);
+	g_assert_true(whole);
+	g_assert_cmpuint(left, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release WHERE NOT gone"), ==, 100);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_track"), ==, 10000);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_recording"), ==, 10000);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit WHERE release_id IS NOT NULL"), ==, 100);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit WHERE track_id IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_group WHERE reference_release_id IS NOT NULL"
+		" AND releases_whole"), ==, 1);
+	/* Others took the lock while it was stored, and none waited for more
+	 * than a group. */
+	g_assert_cmpuint(watch.taken, >, 1);
+	g_assert_cmpint(watch.longest_us, <, 2 * G_USEC_PER_SEC);
+	if (took > 4 * G_USEC_PER_SEC)
+		g_assert_cmpint(watch.longest_us, <, took / 2);
+}
+
+/* Past the most tracks Axis keeps of one album, the releases are left out
+ * and counted, and the list is not whole: nothing is marked gone (task
+ * 1.71). */
+static void
+test_releases_past_the_track_cap(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) releases = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_release_free);
+	g_autoptr(GError) error = NULL;
+	gint64 id = add_album(fx, B1);
+	guint per = AXIS_META_MUSIC_MAX_TRACKS;
+	guint fit = AXIS_META_MUSIC_MAX_ALBUM_TRACKS / per;
+	gboolean whole = TRUE;
+	guint left = 0;
+	AxisDbConn *conn;
+	guint i;
+
+	axis_test_db_exec(fx->db, "INSERT INTO meta_music_release (mbid, title_id, title)"
+		" SELECT 'cf000000-0000-4000-8000-000000000001', id, 'Copperfen Nights' FROM meta_title"
+		" WHERE provider_id = '" B1 "'");
+	for (i = 0; i < fit + 1; i++)
+		g_ptr_array_add(releases, made_up_release(i, per));
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	ASSERT_OK(axis_meta_music_store_releases(conn, id, releases, TRUE, TRUE, "GB", &whole, &left, &error));
+	axis_db_pool_release(fx->pool, conn);
+	g_assert_false(whole);
+	g_assert_cmpuint(left, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release WHERE mbid LIKE 'c%'"
+		" AND mbid <> 'cf000000-0000-4000-8000-000000000001'"), ==, fit);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_track"), ==, AXIS_META_MUSIC_MAX_ALBUM_TRACKS);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release WHERE gone"), ==, 0);
+}
+
 /* ── Covers ─────────────────────────────────────────────────────── */
 
 #define FRONT "/release/" C1 "/front-500"
@@ -2337,7 +2804,16 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/retry-after-ceiling", Fixture, NULL, test_retry_after_ceiling);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/second-503", Fixture, NULL, test_second_503);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/tracks-change-places", Fixture, NULL, test_tracks_change_places);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/one-fetch-an-album", Fixture, NULL, test_one_fetch_an_album);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit", Fixture, NULL, test_track_credit);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit-same-name", Fixture, NULL, test_track_credit_same_name);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/dense-answer", Fixture, NULL, test_dense_answer);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-short-wait", Fixture, NULL, test_person_short_wait);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-share", Fixture, NULL, test_person_share);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/web-contact", Fixture, NULL, test_web_contact);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/releases-in-groups", Fixture, NULL, test_releases_in_groups);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/releases-past-the-track-cap", Fixture, NULL,
+		test_releases_past_the_track_cap);
 	AXIS_TEST_ADD_DB_CASE("/meta/coverart/two-redirects", Fixture, NULL, test_cover_two_redirects);
 	AXIS_TEST_ADD_DB_CASE("/meta/coverart/other-host", Fixture, NULL, test_cover_other_host);
 	AXIS_TEST_ADD_DB_CASE("/meta/coverart/third-redirect", Fixture, NULL, test_cover_third_redirect);

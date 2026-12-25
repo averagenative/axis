@@ -93,6 +93,13 @@ axis_meta_share_wait(
 gchar *
 axis_meta_share_words(gint64 wait_us);
 
+/* The same of @what, "books" or "music" (a word that reads after "more"). */
+gchar *
+axis_meta_share_words_of(
+	gint64       wait_us,
+	const gchar *what
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_SHARE_H */

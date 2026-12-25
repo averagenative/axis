@@ -307,6 +307,9 @@ axis_meta_new(
 	self->inflight = g_hash_table_new(g_str_hash, g_str_equal);
 	self->answered = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->share = axis_meta_share_new();
+	self->music_share = axis_meta_share_new();
+	self->release_flights = g_hash_table_new(g_int64_hash, g_int64_equal);
+	g_cond_init(&self->flight_done);
 	return self;
 }
 
@@ -364,6 +367,8 @@ axis_meta_stop(AxisMeta *self)
 	g_mutex_lock(&self->lock);
 	g_hash_table_foreach_remove(self->inflight, drop_pending, self);
 	g_cond_broadcast(&self->done);
+	/* Who waits for a fetch of an album's releases looks at stopped. */
+	g_cond_broadcast(&self->flight_done);
 	g_mutex_unlock(&self->lock);
 }
 
@@ -377,9 +382,13 @@ axis_meta_unref(AxisMeta *self)
 	g_ptr_array_unref(self->references);
 	g_hash_table_unref(self->inflight);
 	axis_meta_share_free(self->share);
+	axis_meta_share_free(self->music_share);
 	g_hash_table_unref(self->answered);
+	/* (Empty: each flight is its fetch's, which holds a reference.) */
+	g_hash_table_unref(self->release_flights);
 	g_mutex_clear(&self->lock);
 	g_cond_clear(&self->done);
+	g_cond_clear(&self->flight_done);
 	g_object_unref(self->cancel);
 	if (self->settings != NULL)
 		axis_settings_unref(self->settings);
@@ -1330,15 +1339,22 @@ axis_meta_get_title_for(
 		return FALSE;
 	}
 	entry = axis_meta_entry_find(self, stored->provider);
-	if (entry == NULL) {
-		/* Its provider is gone from this version: what is stored is all. */
+	/* An album that a person who is not an administrator opens is what is
+	 * stored, nothing more: only an administrator's actions ask the provider
+	 * of music (add-music-module, design.md section 2), and it is not marked
+	 * as viewed, so that the refresh job does not ask about it either. */
+	if (entry == NULL || (asker != 0 && stored->kind == AXIS_META_KIND_ALBUM)) {
+		/* (Or its provider is gone from this version: what is stored is
+		 * all.) */
 		conn = axis_db_pool_acquire(self->pool, error);
 		if (conn == NULL)
 			return FALSE;
 		ok = axis_meta_store_load_title(conn, title_id, TRUE, &answer->title, error) &&
-			((asker != 0 && stored->kind == AXIS_META_KIND_BOOK) ||
+			((asker != 0 && (stored->kind == AXIS_META_KIND_BOOK || stored->kind == AXIS_META_KIND_ALBUM)) ||
 			 axis_meta_store_mark_viewed(conn, title_id, error));
 		axis_db_pool_release(self->pool, conn);
+		if (entry != NULL)
+			answer->provider = entry->info;
 		if (ok && answer->title != NULL)
 			answer->fetched_us = answer->title->fetched_us;
 		return ok;

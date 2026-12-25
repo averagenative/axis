@@ -21,18 +21,22 @@ Axis manages each kind of media in a module. An administrator switches a
 module on or off under **System**, then **General**, then **Modules**. This
 table lists each module, what it manages, the pages that cover it, and what
 it does not do yet. A page that lists what Axis can do for "movies and
-series" says what it does for books, and where it does nothing for them.
+series" says what it does for books and music, and where it does nothing for
+them.
 
 | Module | What it manages | Guide pages | Not supported yet |
 | --- | --- | --- | --- |
 | Movies (`movies`) | Movies: finding, downloading, importing, and replacing nothing without your word | [Find and download a movie](04-find-and-download-a-movie.md) | None that the guide knows of. See each page's **Verified** note. |
 | TV (`tv`) | Series, seasons and episodes, and the calendar | [Add a series](07-add-a-series.md) | None that the guide knows of. See the **Verified** note of that page. |
 | Books (`books`) | Ebooks: finding by title, author or ISBN, downloading, filing in a folder that Axis keeps or handing to Calibre-Web-Automated, filing the ebook files that you put into an import folder, recognizing the books already in a Books folder or a Calibre library, following a series or an author so that Axis adds their books, searching a site for books and fetching them from it without an indexer (a direct source: Project Gutenberg, Standard Ebooks, Library Genesis, or one from a file), asking a channel of an IRC network for books, listing two files of one book on Duplicates, requests of other people for a book, in Axis's own pages and in the request portal, reading in the browser, sending a book to a Kindle by mail, also when it arrives or when a followed series or author has a new book, and an EPUB copy of each MOBI, AZW or AZW3 book for reading, downloading and sending, while the book's own file stays as it is | [Find and download a book](29-find-and-download-a-book.md), [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md), [Put books into an import folder](33-put-books-into-an-import-folder.md), [Recognize the books you already have](34-recognize-the-books-you-already-have.md), [Follow a book series](35-follow-a-book-series.md), [Follow an author](36-follow-an-author.md), [Get books from a direct source](37-get-books-from-a-direct-source.md), [Get books from IRC](38-get-books-from-irc.md), [Read a book, download it, or send it to a Kindle](31-read-or-download-a-book.md) | Reading, downloading or sending a book in the request portal, sending through a Gmail sign-in instead of an app password, sending to an address that is not a Kindle's, following a series or an author that only Open Library knows, reading or downloading a book from a Calibre library, converting PDF or other formats, and taking a book from an archive in an IRC channel |
+| Music (`music`) | Albums: finding an artist or an album in MusicBrainz, adding an album or the albums of an artist that you tick, choosing the release whose songs count, and the album's state | [Find and add music](39-find-and-add-music.md) | Searching indexers for albums, downloading them, importing their files, recognizing the music already on disk, following an artist, requests for an album, the search box at the top of the page, and changing a format profile |
 | YouTube | Single videos from YouTube, in a library folder of their own | [Download a video from YouTube](17-download-from-youtube.md) | |
 
-Music, audiobooks and games are planned and have no module yet. A library
-folder can already be added for **Music** and **Audiobooks**, and Axis scans
-it, but it finds and downloads nothing for them.
+Audiobooks and games are planned and have no module yet. A library folder
+can already be added for **Audiobooks**, and Axis scans it, but it finds
+and downloads nothing for it. A **Music** library folder is where albums go
+once Axis downloads them, and Axis scans it, but in this version it finds
+and downloads nothing for it.
 
 ## Start here
 
@@ -75,6 +79,8 @@ it, but it finds and downloads nothing for them.
 | Send a book to my Kindle by mail, now or when it arrives | [Send a book to your Kindle](31-read-or-download-a-book.md#send-a-book-to-your-kindle) |
 | Set up the mail server that sends books to a Kindle | [Set up sending books to a Kindle](31-read-or-download-a-book.md#set-up-sending-books-to-a-kindle) |
 | Let a user read and download books | [Let a user read and download books](31-read-or-download-a-book.md#let-a-user-read-and-download-books) |
+| Keep a list of the albums I want, found by artist or title in MusicBrainz, or ticked on an artist's list | [Find and add music](39-find-and-add-music.md) |
+| Choose which edition of an album its songs are counted against | [Choose the release whose songs count](39-find-and-add-music.md#choose-the-release-whose-songs-count) |
 | Fetch the definitions of other torrent sites from Jackett's repository, update them, and put an earlier version back | [Fetch site definitions from Jackett](18-fetch-site-definitions-from-jackett.md) |
 
 ## Save space

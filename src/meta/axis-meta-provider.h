@@ -437,6 +437,8 @@ typedef struct
  *   installation); 0: the layer's maximum
  * @max_answer_bytes: the most bytes of an answer read (not of an image);
  *   0: %AXIS_META_MAX_ANSWER_BYTES
+ * @contact_web: with @contact_setting, the contact may also be a web
+ *   address (axis_meta_contact_web_valid()), as MusicBrainz's rules allow
  *
  * The fields for books (add-books-module): a provider whose @kinds hold
  * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
@@ -521,12 +523,19 @@ struct _AxisMetaProviderInfo
 	gboolean     contact_spaced;
 	gdouble      max_rate;
 	gsize        max_answer_bytes;
+	gboolean     contact_web;
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII
  * characters with an "@", none of them a space or one of ()<>;,"\. */
 gboolean
 axis_meta_contact_valid(const gchar *contact);
+
+/* A web address that may go in a User-Agent as a contact: "http://" or
+ * "https://" and a host, 3 to 100 printable ASCII characters in all, none of
+ * them a space or one of ()<>;,"\. */
+gboolean
+axis_meta_contact_web_valid(const gchar *contact);
 
 /* The User-Agent of a request to a service that asks programs whom to
  * contact: "Axis/<version> (<contact>)", for a valid one (transfer full). */

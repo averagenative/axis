@@ -20,7 +20,9 @@ addresses, which wait again.
 A user sees the book series and authors that Axis follows, and only an
 administrator can follow one or stop following it. While the Books module is
 on, a user can ask for a book as for a movie, and so can a requester, in the
-request portal.
+request portal. While the Music module is on, a user sees the albums, the
+artists and their states, and only an administrator can add, change or
+remove an album; nobody can ask for an album yet.
 
 ## Before you begin
 

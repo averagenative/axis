@@ -61,6 +61,7 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tmdb.h"
 #include "meta/axis-meta-hardcover.h"
+#include "meta/axis-meta-musicbrainz.h"
 #include "meta/axis-meta-openlibrary.h"
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
@@ -69,6 +70,7 @@
 #include "modules/books/axis-books-mail.h"
 #include "modules/books/axis-books-read.h"
 #include "modules/books/axis-books-source.h"
+#include "modules/music/axis-music.h"
 #include "modules/tv/axis-tv.h"
 #include "plugin/axis-fault-guard.h"
 #include "plugin/axis-plugin-manager.h"
@@ -177,6 +179,7 @@ static AxisWebQuality   *quality_ui_left_open;
 static AxisMovies       *movies_left_open;
 static AxisTv           *tv_left_open;
 static AxisBooks        *books_left_open;
+static AxisMusic        *music_left_open;
 static AxisImport       *import_left_open;
 static AxisWebImports   *imports_ui_left_open;
 static AxisIdentify     *identify_left_open;
@@ -1481,6 +1484,7 @@ serve(
 	g_autoptr(AxisMovies) movies = NULL;	/* after @web */
 	g_autoptr(AxisTv) tv = NULL;	/* after @web */
 	g_autoptr(AxisBooks) books = NULL;	/* after @web */
+	g_autoptr(AxisMusic) music = NULL;	/* after @web */
 	g_autoptr(AxisWebReady) ready_ui = NULL;	/* after @web */
 	g_autoptr(AxisWebSetup) setup_ui = NULL;	/* after @web */
 	g_autoptr(AxisWebIdentify) identify_ui = NULL;	/* after @web */
@@ -1697,12 +1701,15 @@ serve(
 	 * the details of books once a person signs Axis in to it on the Book
 	 * details page, so it comes before Open Library, which gives the covers
 	 * and answers for books without a sign-in; both are asked only while the
-	 * Books module is on. */
+	 * Books module is on.  MusicBrainz gives the details of albums and the
+	 * Cover Art Archive their covers, asked only while the Music module is
+	 * on. */
 	meta = axis_meta_new(pool, settings, data, error);
 	if (meta == NULL || !axis_meta_add_provider(meta, axis_meta_tmdb_get_info(), error) ||
 	    !axis_meta_add_provider(meta, axis_meta_tvdb_get_info(), error) ||
 	    !axis_meta_add_provider(meta, axis_meta_hardcover_get_info(), error) ||
-	    !axis_meta_add_provider(meta, axis_meta_openlibrary_get_info(), error))
+	    !axis_meta_add_provider(meta, axis_meta_openlibrary_get_info(), error) ||
+	    !axis_meta_add_provider(meta, axis_meta_musicbrainz_get_info(), error))
 		return 1;
 	add_plugin_kinds(plugins, NULL, NULL, meta);
 	meta_ui = axis_web_meta_new(meta);
@@ -1820,6 +1827,12 @@ serve(
 	 * cap, through the volume guard. */
 	axis_books_set_preview(books, preview);
 	if (!axis_module_registry_register(registry, axis_books_get_module(), books, error))
+		return 1;
+	/* Music: the fourth media module, after Books and off until an
+	 * administrator switches it on.  In this version it finds and keeps the
+	 * albums a person wants, with their releases from MusicBrainz. */
+	music = axis_music_new(pool, settings, meta, storage);
+	if (!axis_module_registry_register(registry, axis_music_get_module(), music, error))
 		return 1;
 	/* The Library's folders of a films or series root show the title each
 	 * holds; the pages' work is awaited (axis_web_browser_stop()) before
@@ -2349,6 +2362,7 @@ serve(
 	axis_movies_stop(movies);
 	axis_tv_stop(tv);
 	axis_books_stop(books);
+	axis_music_stop(music);
 	/* What is left of the grace period that began when the daemon began to
 	 * stop (axis_job_queue_stop_begin() above). */
 	*pool_in_use = !axis_job_queue_stop(jobs, axis_config_get_jobs_grace_period(config) * 1000);
@@ -2396,6 +2410,7 @@ serve(
 		movies_left_open = g_steal_pointer(&movies);
 		tv_left_open = g_steal_pointer(&tv);
 		books_left_open = g_steal_pointer(&books);
+		music_left_open = g_steal_pointer(&music);
 		imports_ui_left_open = g_steal_pointer(&imports_ui);
 		import_left_open = g_steal_pointer(&import);
 		quality_ui_left_open = g_steal_pointer(&quality_ui);

@@ -183,12 +183,20 @@ axis_meta_share_take(
 }
 
 gchar *
-axis_meta_share_words(gint64 wait_us)
-{
+axis_meta_share_words_of(
+	gint64       wait_us,
+	const gchar *what
+){
 	gint64 seconds = MAX((wait_us + G_USEC_PER_SEC - 1) / G_USEC_PER_SEC, 1);
 
 	if (seconds > 60)
-		return g_strdup("Axis cannot look up more books for you today. Try again tomorrow");
-	return g_strdup_printf("Axis cannot look up more books for you right now. Try again in %" G_GINT64_FORMAT " second%s",
-		seconds, seconds == 1 ? "" : "s");
+		return g_strdup_printf("Axis cannot look up more %s for you today. Try again tomorrow", what);
+	return g_strdup_printf("Axis cannot look up more %s for you right now. Try again in %" G_GINT64_FORMAT " second%s",
+		what, seconds, seconds == 1 ? "" : "s");
+}
+
+gchar *
+axis_meta_share_words(gint64 wait_us)
+{
+	return axis_meta_share_words_of(wait_us, "books");
 }

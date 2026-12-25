@@ -11,7 +11,8 @@ fullest disk instead. A series is kept together so that it finishes as a
 whole. Axis converts one file at a time by default, and each file is an
 ordinary conversion with its ten checks. A run you keep standing goes on
 after its list is done, and converts the files that arrive later, once each
-has settled.
+has settled. A run converts movies and series only: no book, and no music,
+which Axis doesn't download yet.
 
 ## Before you begin
 

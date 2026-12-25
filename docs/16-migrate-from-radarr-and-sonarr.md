@@ -7,7 +7,9 @@ large library.
 
 Axis migrates movies from Radarr and series from Sonarr. It doesn't migrate
 books: it doesn't read Readarr, so add your books by hand
-([Find and download a book](29-find-and-download-a-book.md)). The steps are
+([Find and download a book](29-find-and-download-a-book.md)). It doesn't
+migrate music either: it doesn't read Lidarr, so add your albums by hand
+([Find and add music](39-find-and-add-music.md)). The steps are
 the same for both. This page describes them for Radarr first. For what
 differs for series, see [Migrate series from Sonarr](#migrate-series-from-sonarr).
 

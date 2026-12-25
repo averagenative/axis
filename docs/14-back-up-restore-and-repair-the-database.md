@@ -24,7 +24,7 @@ The following table says what you lose without a backup, and what Axis can rebui
 | --- | --- |
 | Accounts, sessions, and settings | No. You create them again. |
 | Indexers, download clients, the direct sources of books with their hosts, the nickname at IRC and the servers trusted there, path maps, and workers | No. You add them again, with their keys and passwords. |
-| Movies, series and books you added, the book series and authors you follow, quality profiles and format profiles, and blocklists | No. The files stay on your disks. |
+| Movies, series, books and albums you added, the book series and authors you follow, quality profiles and format profiles, and blocklists | No. The files stay on your disks. |
 | Identification reviews, conversion profiles, and the trials that proved them | No. |
 | Which plugins are on and approved, their settings, and what they kept | No. The plugins' files and your scripts are in their own folder, and a database backup does not hold them. A backup holds the events of the last 24 hours that were delivered to plugins, with the titles, paths, names and login addresses they carry, and the last 7 days of scripts' runs with what they wrote. |
 | The history of downloads, imports, and conversions, and the files marked as not worth converting | No. |
@@ -184,7 +184,7 @@ Each run deletes a limited number of records at a time, in short steps, so that 
 
 Each search for a movie or an episode keeps every release it found and why Axis took or left each one: the list you see when you open what a search found. These records are the largest, so Axis keeps them for a week by default. The follow-up of movies and of series deletes older ones once an hour, at most 10,000 for each a time, and the log says how many went.
 
-This setting is for movies and series. Axis doesn't delete the searches of books.
+This setting is for movies and series. Axis doesn't delete the searches of books. Axis doesn't search for albums yet.
 
 To change the time, set **Keep the searches of movies and series, with every release they considered, for** on the **History settings** card, then select **Save History settings**. It takes `1d` to `365d`, or `0` to keep searches forever, which a large library pays for in space. The **Keep history for** buttons don't change it.
 
