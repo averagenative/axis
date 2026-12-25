@@ -277,13 +277,42 @@ in a library, so nothing is deleted. Its details stay known, and
 ## Format profiles
 
 **Format profiles** lists what an album may be fetched as. Axis comes with
-two, which you can't change yet:
+two:
 
 - **Lossless**: FLAC, FLAC 24-bit, ALAC and ALAC 24-bit preferred, and
   MP3 320 or MP3 V0 accepted after a wait of 7 days. New albums take it.
-- **MP3 for players**: MP3 320, MP3 V0 and MP3 V2.
+- **MP3 for players**: MP3 320, MP3 V0 and MP3 V2, all preferred.
 
-To give new albums the other one, open **Music settings**, choose it in
+Each format of a profile has a place. A preferred format is taken as soon
+as a search finds it. A format that the profile accepts but doesn't prefer
+is taken only after the album has been searched for the profile's wait
+without a preferred one. 16-bit comes before 24-bit, which is larger for
+little gain. Axis never replaces a file that it has with a better release
+by itself, so the wait is the one chance that a better format gets.
+
+Each profile also says what its files are **Kept as**. In this version
+both built-in profiles keep what is fetched. Converting at import, such as
+a lossless release kept as MP3 V0, comes in a later version.
+
+### Change a profile's wait and words
+
+You can change two things of each profile: the wait, and the words that it
+never accepts in a release's name. Which formats a profile takes, and in
+what order, stay as they are.
+
+1. Open **Media**, then **Music**, then **Format profiles**.
+2. In the profile's card, set **Wait before one not preferred (days)**, from
+   0 to 365. A profile whose formats are all preferred has no wait to set.
+3. In **Words never accepted**, type one word or phrase on each line, such
+   as `karaoke`. A release whose name holds one as a word of its own, in any
+   case and whatever separates its words, is never taken. A profile can
+   have up to 50, of up to 50 characters each.
+4. Select **Save the profile**.
+
+The next search of each album decides by the new rules. A release already
+chosen stays chosen.
+
+To give new albums the other profile, open **Music settings**, choose it in
 **New albums**, and select **Save the profile**.
 
 ## The checklist on the dashboard
@@ -315,7 +344,8 @@ it.
   top of the page: the search box asks MusicBrainz for artists, and shows
   the albums that Axis has stored. Use **Add music** for the rest.
 - Follow an artist, so that Axis adds its new albums.
-- Change a format profile or make a new one.
+- Change which formats a format profile takes, or make a new profile.
+- Convert a lossless release to MP3 or Opus at import.
 - Show a cover for a release that has none at the Cover Art Archive.
 - Take a request for an album, in Axis's own pages or in the request
   portal.
@@ -336,6 +366,8 @@ it.
 | "Its songs are listed once MusicBrainz lists a release of it." | Axis has no release of the album yet. | When **Releases** says that its releases have not been asked of MusicBrainz yet, open the album's page as an administrator. When MusicBrainz lists none, Axis asks again when it refreshes the album's details. |
 | A cover is missing | The album has no cover at the Cover Art Archive, or Axis couldn't fetch it yet. | Open the page again later. |
 | "Busy" | Axis is answering many pages at once, or is stopping. | Try again in a few seconds. |
+| "Not saved: the wait is a whole number of days from 0 to 365." | The wait typed on **Format profiles** is not a number of days, or is more than 365. | Type a whole number from 0 to 365, and select **Save the profile** again. |
+| "Not saved: there are more than 50 words." | A profile can refuse up to 50 words. | Remove some lines, and save again. |
 
 ## Verified
 
@@ -356,6 +388,13 @@ it.
   an administrator's search that was sent, none while typing or for
   someone who isn't an administrator, the stored albums, MusicBrainz not
   answering, and the module off.
+- Changing a format profile's wait and words, and the refusals, are covered
+  by the same tests on 2026-12-25 (`/web/music/profiles-change`). How a
+  profile decides on one release (its formats' order, the wait, a release
+  that names no format, the words it refuses and the size checks) is
+  covered by `tests/test-music-unit.c`, and how Axis reads a music
+  release's name by `tests/test-release.c` and a fuzz target. No search
+  uses them yet.
 - How Axis reads MusicBrainz's answers, its pace, and the covers are covered
   by `tests/test-meta-musicbrainz.c` against the same kind of stand-in.
 - Barely run against the real MusicBrainz, and not against the Cover Art

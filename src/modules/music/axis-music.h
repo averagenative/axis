@@ -327,6 +327,7 @@ typedef struct
 	gint64     id;
 	gchar     *name;
 	GPtrArray *formats;	/* utf8, in order */
+	GPtrArray *kept_as;	/* utf8: what each format is kept as ("fetched") */
 	guint      preferred;	/* the leading formats preferred */
 	gint       wait_days;
 	gboolean   unstated_ok;
@@ -337,12 +338,46 @@ typedef struct
 void
 axis_music_profile_free(AxisMusicProfile *profile);
 
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicProfile, axis_music_profile_free)
+
 /* The format profiles, the built-in ones first. */
 gboolean
 axis_music_profiles(
 	AxisMusic   *self,
 	GPtrArray  **profiles,
 	GError     **error
+);
+
+/* The format profile @id (its formats, the words it refuses and its wait),
+ * or *@profile %NULL for none. */
+gboolean
+axis_music_profile_get(
+	AxisMusic         *self,
+	gint64             id,
+	AxisMusicProfile **profile,
+	GError           **error
+);
+
+/**
+ * axis_music_profile_change:
+ * @wait_days: the days to wait for a preferred format, 0 to 365; -1 keeps it
+ * @words: (element-type utf8): the words it refuses, as
+ *   axis_music_refused_words_read() gives them
+ * @found: (out): whether there is a profile @id
+ *
+ * What an administrator may change of a format profile, built in or not:
+ * its wait and the words it refuses.  What it accepts and in what order
+ * stay.  The releases already chosen stay chosen: the next search decides
+ * by the new rules.
+ */
+gboolean
+axis_music_profile_change(
+	AxisMusic        *self,
+	gint64            id,
+	gint              wait_days,
+	const GPtrArray  *words,
+	gboolean         *found,
+	GError          **error
 );
 
 /* The default profile's id: music.default_profile when it names one, else

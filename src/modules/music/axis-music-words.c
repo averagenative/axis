@@ -1,0 +1,417 @@
+/*
+ * axis-music-words.c - when two titles or two artists of music are one
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The rules of design.md section 5, "Words, titles and artists".  Folding
+ * is the release layer's (axis_release_title_words()), so that a name and
+ * a title are folded alike.
+ */
+
+#include "modules/music/axis-music-words.h"
+
+#include <string.h>
+
+#include "release/axis-release.h"
+
+/* Longer text is not compared. */
+#define MAX_TEXT 4096
+
+/* The marks a censored title writes for a letter. */
+#define CENSOR_MARKS "*%#@"
+
+typedef struct
+{
+	GRegex *other;		/* names another recording: kept */
+	GRegex *noise;		/* a part in brackets that names none */
+	GRegex *suffix;		/* a " - suffix" that names none */
+	GRegex *featured;	/* a trailing "feat. ..." */
+	GRegex *censor;
+} Patterns;
+
+static gpointer
+patterns_new(gpointer unused)
+{
+	Patterns *p = g_new0(Patterns, 1);
+	GRegexCompileFlags flags = G_REGEX_CASELESS | G_REGEX_OPTIMIZE;
+
+	p->other = g_regex_new("\\b(?:live|acoustic|remix|remixed|mix|instrumental|demo|unplugged|session|sessions|"
+		"a\\s+cappella|acapella|karaoke|reprise|rehearsal)\\b", flags, 0, NULL);
+	p->noise = g_regex_new("^\\s*(?:(?:feat\\.?|ft\\.?|featuring|with)\\s.*|.*\\bremaster(?:ed)?\\b.*|"
+		"explicit(?:\\s+version)?|clean(?:\\s+version)?|radio\\s+(?:edit|version|mix)|(?:single|album)\\s+"
+		"(?:version|edit)|mono(?:\\s+version)?|stereo(?:\\s+version)?|from\\s.*|.*\\bsoundtrack\\b.*|o\\.?s\\.?t\\.?|"
+		"bonus(?:\\s+tracks?)?(?:\\s+version)?|(?:(?:\\d{1,3}(?:st|nd|rd|th)\\s+)?anniversary|super\\s+deluxe|deluxe|"
+		"expanded|special|collector'?s|limited|legacy|definitive)(?:\\s+(?:edition|version))?(?:\\s+\\d{4})?|"
+		"\\d{4}\\s+(?:edition|version|reissue)|reissue)\\s*$", flags, 0, NULL);
+	p->suffix = g_regex_new("^\\s*(?:(?:\\d{4}\\s+)?(?:digital\\s+)?remaster(?:ed)?(?:\\s+version)?(?:\\s+\\d{4})?|"
+		"mono|stereo|(?:mono|stereo)\\s+version|radio\\s+(?:edit|version)|(?:single|album)\\s+(?:version|edit)|"
+		"explicit|clean|edit|from\\s.*|(?:deluxe|expanded|special|anniversary)(?:\\s+(?:edition|version))?|"
+		"bonus\\s+tracks?)\\s*$", flags, 0, NULL);
+	p->featured = g_regex_new("\\s+(?:feat\\.?|ft\\.|featuring)\\s+.*$", flags, 0, NULL);
+	return p;
+}
+
+static const Patterns *
+patterns(void)
+{
+	static GOnce once = G_ONCE_INIT;
+
+	return g_once(&once, patterns_new, NULL);
+}
+
+static gboolean
+readable(const gchar *text)
+{
+	return text != NULL && strlen(text) <= MAX_TEXT && g_utf8_validate(text, -1, NULL);
+}
+
+/* @text with runs of spaces made one and none at either end; "" for none. */
+static gchar *
+squeeze(const gchar *text)
+{
+	GString *out = g_string_new(NULL);
+	gboolean space = FALSE;
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p++) {
+		if (*p == ' ' || *p == '\t') {
+			space = out->len > 0;
+			continue;
+		}
+		if (space)
+			g_string_append_c(out, ' ');
+		space = FALSE;
+		g_string_append_c(out, *p);
+	}
+	return g_string_free(out, FALSE);
+}
+
+gchar *
+axis_music_fold(const gchar *text)
+{
+	if (!readable(text))
+		return NULL;
+	return axis_release_title_words(text, NULL);
+}
+
+/* @text without the parts in brackets that @keep says to drop (all of them
+ * when @all). */
+static gchar *
+drop_brackets(
+	const gchar *text,
+	gboolean     all
+){
+	const Patterns *p = patterns();
+	GString *out = g_string_new(NULL);
+	const gchar *at = text;
+
+	while (*at != '\0') {
+		gchar close = *at == '(' ? ')' : *at == '[' ? ']' : '\0';
+		const gchar *end = close != '\0' ? strchr(at + 1, close) : NULL;
+
+		if (end == NULL) {
+			g_string_append_c(out, *at);
+			at++;
+			continue;
+		}
+		{
+			g_autofree gchar *inside = g_strndup(at + 1, (gsize)(end - at - 1));
+
+			if (all || (!g_regex_match(p->other, inside, 0, NULL) && g_regex_match(p->noise, inside, 0, NULL)))
+				g_string_append_c(out, ' ');
+			else
+				g_string_append_len(out, at, (gssize)(end - at + 1));
+		}
+		at = end + 1;
+	}
+	{
+		gchar *squeezed = squeeze(out->str);
+
+		g_string_free(out, TRUE);
+		return squeezed;
+	}
+}
+
+/* Where the last " - " (or a dash with spaces about it) is in @text, and
+ * how long it is; %NULL for none. */
+static const gchar *
+last_dash(
+	const gchar *text,
+	gsize       *length
+){
+	const gchar *found = NULL;
+	const gchar *at;
+
+	for (at = text; *at != '\0'; at++) {
+		if (at[0] == ' ' && at[1] == '-' && at[2] == ' ') {
+			found = at;
+			*length = 3;
+		} else if (at[0] == ' ' && (guchar)at[1] == 0xe2 && (guchar)at[2] == 0x80 &&
+		           ((guchar)at[3] == 0x93 || (guchar)at[3] == 0x94) && at[4] == ' ') {
+			found = at;
+			*length = 5;
+		}
+	}
+	return found;
+}
+
+gchar *
+axis_music_clean_title(const gchar *text)
+{
+	const Patterns *p = patterns();
+	g_autofree gchar *kept = NULL;
+	const gchar *dash;
+	gsize dash_length = 0;
+	gchar *out;
+
+	if (!readable(text))
+		return NULL;
+	kept = drop_brackets(text, FALSE);
+	/* A " - suffix" of noise, unless it names another recording. */
+	dash = last_dash(kept, &dash_length);
+	if (dash != NULL && dash != kept) {
+		const gchar *suffix = dash + dash_length;
+
+		if (!g_regex_match(p->other, suffix, 0, NULL) && g_regex_match(p->suffix, suffix, 0, NULL))
+			kept[dash - kept] = '\0';
+	}
+	/* A trailing "feat. ...". */
+	{
+		g_autoptr(GMatchInfo) match = NULL;
+		gint start = 0;
+		gint end = 0;
+
+		if (g_regex_match(p->featured, kept, 0, &match) && g_match_info_fetch_pos(match, 0, &start, &end) &&
+		    start > 0)
+			kept[start] = '\0';
+	}
+	out = squeeze(kept);
+	return out;
+}
+
+gchar *
+axis_music_core_title(const gchar *text)
+{
+	g_autofree gchar *clean = axis_music_clean_title(text);
+
+	if (clean == NULL)
+		return NULL;
+	return drop_brackets(clean, TRUE);
+}
+
+/* Whether two words are one: equal, or a censoring mark for a letter, or
+ * "goin" for "going". */
+static gboolean
+words_same(
+	const gchar *a,
+	const gchar *b
+){
+	gsize la = strlen(a);
+	gsize lb = strlen(b);
+	gsize i;
+
+	if (strcmp(a, b) == 0)
+		return TRUE;
+	if (la == lb) {
+		gboolean censored = FALSE;
+
+		for (i = 0; i < la; i++) {
+			gboolean mark = strchr(CENSOR_MARKS, a[i]) != NULL || strchr(CENSOR_MARKS, b[i]) != NULL;
+
+			if (a[i] != b[i] && !mark)
+				break;
+			censored = censored || mark;
+		}
+		if (i == la && censored)
+			return TRUE;
+	}
+	if (la + 1 == lb && la >= 4 && g_str_has_suffix(a, "in") && strncmp(a, b, la) == 0 && b[la] == 'g')
+		return TRUE;
+	if (lb + 1 == la && lb >= 4 && g_str_has_suffix(b, "in") && strncmp(a, b, lb) == 0 && a[lb] == 'g')
+		return TRUE;
+	return FALSE;
+}
+
+gboolean
+axis_music_titles_same(
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *clean_a = axis_music_clean_title(a);
+	g_autofree gchar *clean_b = axis_music_clean_title(b);
+	g_autofree gchar *fold_a = clean_a != NULL ? axis_release_title_words(clean_a, NULL) : NULL;
+	g_autofree gchar *fold_b = clean_b != NULL ? axis_release_title_words(clean_b, NULL) : NULL;
+	g_autofree gchar *marked_a = NULL;
+	g_autofree gchar *marked_b = NULL;
+	g_auto(GStrv) words_a = NULL;
+	g_auto(GStrv) words_b = NULL;
+	guint i;
+
+	if (fold_a == NULL || fold_b == NULL || fold_a[0] == '\0' || fold_b[0] == '\0')
+		return FALSE;
+	if (strcmp(fold_a, fold_b) == 0)
+		return TRUE;
+	marked_a = axis_release_title_words(clean_a, CENSOR_MARKS);
+	marked_b = axis_release_title_words(clean_b, CENSOR_MARKS);
+	if (marked_a == NULL || marked_b == NULL)
+		return FALSE;
+	words_a = g_strsplit(marked_a, " ", -1);
+	words_b = g_strsplit(marked_b, " ", -1);
+	if (g_strv_length(words_a) != g_strv_length(words_b))
+		return FALSE;
+	for (i = 0; words_a[i] != NULL; i++) {
+		if (!words_same(words_a[i], words_b[i]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_music_is_various(const gchar *text)
+{
+	g_autofree gchar *folded = NULL;
+
+	if (!readable(text))
+		return FALSE;
+	folded = axis_release_title_words(text, NULL);
+	return folded != NULL && (strcmp(folded, "various artists") == 0 || strcmp(folded, "va") == 0 ||
+		strcmp(folded, "v a") == 0 || strcmp(folded, "various") == 0);
+}
+
+/* The folded @text without a leading "the" (and a trailing one, when
+ * @trailing). */
+static gchar *
+without_the(
+	gchar    *folded,
+	gboolean  trailing
+){
+	gsize length;
+
+	if (g_str_has_prefix(folded, "the ") && folded[4] != '\0')
+		memmove(folded, folded + 4, strlen(folded + 4) + 1);
+	length = strlen(folded);
+	if (trailing && length > 4 && g_str_has_suffix(folded, " the"))
+		folded[length - 4] = '\0';
+	return folded;
+}
+
+gchar *
+axis_music_artist_key(const gchar *text)
+{
+	g_autoptr(GRegex) comma_the = NULL;
+	gchar *folded;
+	gboolean trailing;
+
+	if (!readable(text))
+		return NULL;
+	if (axis_music_is_various(text))
+		return g_strdup("various artists");
+	folded = axis_release_title_words(text, NULL);
+	if (folded == NULL)
+		return NULL;
+	comma_the = g_regex_new(",\\s*the\\s*$", G_REGEX_CASELESS, 0, NULL);
+	trailing = g_regex_match(comma_the, text, 0, NULL);
+	return without_the(folded, trailing);
+}
+
+/* Whether @needle's words are in @hay's, together and in order. */
+static gboolean
+held(
+	const gchar *needle,
+	const gchar *hay
+){
+	g_autofree gchar *n = g_strdup_printf(" %s ", needle);
+	g_autofree gchar *h = g_strdup_printf(" %s ", hay);
+
+	return needle[0] != '\0' && strstr(h, n) != NULL;
+}
+
+/* The names of a credit: split at commas, then at the words that join two
+ * names. */
+static GPtrArray *
+names_of(const gchar *text)
+{
+	static const gchar *const joins[] = { "and", "x", "with", "vs", "feat", "ft", "featuring" };
+	GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+	g_auto(GStrv) pieces = g_strsplit(text, ",", 32);
+	guint i;
+
+	for (i = 0; pieces[i] != NULL; i++) {
+		g_autofree gchar *folded = axis_release_title_words(pieces[i], NULL);
+		g_auto(GStrv) words = NULL;
+		GString *name = g_string_new(NULL);
+		guint k;
+
+		if (folded == NULL) {
+			g_string_free(name, TRUE);
+			continue;
+		}
+		words = g_strsplit(folded, " ", -1);
+		for (k = 0; ; k++) {
+			gboolean join = FALSE;
+			guint j;
+
+			for (j = 0; words[k] != NULL && j < G_N_ELEMENTS(joins); j++)
+				join = join || strcmp(words[k], joins[j]) == 0;
+			if (words[k] == NULL || join) {
+				if (name->len > 0)
+					g_ptr_array_add(names, without_the(g_strdup(name->str), FALSE));
+				g_string_truncate(name, 0);
+				if (words[k] == NULL)
+					break;
+				continue;
+			}
+			g_string_append_printf(name, "%s%s", name->len > 0 ? " " : "", words[k]);
+		}
+		g_string_free(name, TRUE);
+	}
+	return names;
+}
+
+/* The key of what comes before the first comma of @text. */
+static gchar *
+first_credited(const gchar *text)
+{
+	const gchar *comma = strchr(text, ',');
+	g_autofree gchar *first = comma != NULL ? g_strndup(text, (gsize)(comma - text)) : g_strdup(text);
+	gchar *folded = axis_release_title_words(first, NULL);
+
+	return folded != NULL ? without_the(folded, FALSE) : NULL;
+}
+
+gboolean
+axis_music_artists_same(
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *key_a = NULL;
+	g_autofree gchar *key_b = NULL;
+	g_autofree gchar *first_a = NULL;
+	g_autofree gchar *first_b = NULL;
+	g_autoptr(GPtrArray) names_a = NULL;
+	g_autoptr(GPtrArray) names_b = NULL;
+	guint i;
+	guint k;
+
+	if (!readable(a) || !readable(b))
+		return FALSE;
+	if (axis_music_is_various(a) || axis_music_is_various(b))
+		return axis_music_is_various(a) && axis_music_is_various(b);
+	key_a = axis_music_artist_key(a);
+	key_b = axis_music_artist_key(b);
+	first_a = first_credited(a);
+	first_b = first_credited(b);
+	if (key_a == NULL || key_b == NULL || first_a == NULL || first_b == NULL || key_a[0] == '\0' ||
+	    key_b[0] == '\0')
+		return FALSE;
+	if (strcmp(key_a, key_b) == 0 || held(first_a, key_b) || held(first_b, key_a))
+		return TRUE;
+	names_a = names_of(a);
+	names_b = names_of(b);
+	for (i = 0; i < names_a->len; i++) {
+		for (k = 0; k < names_b->len; k++) {
+			if (strcmp(g_ptr_array_index(names_a, i), g_ptr_array_index(names_b, k)) == 0)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
