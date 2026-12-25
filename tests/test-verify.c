@@ -3295,7 +3295,9 @@ test_measure_spans(void)
 		y = axis_verify_span_find(e->output_spans, e->n_output_spans, 1);
 		g_assert_nonnull(x);
 		g_assert_nonnull(y);
-		g_assert_cmpint(x->last_ns, <, y->last_ns);
+		/* (An older ffmpeg writes the original's last packet with the
+		 * frame's duration already: then the two are equal.) */
+		g_assert_cmpint(x->last_ns, <=, y->last_ns);
 		g_assert_cmpint(y->last_ns, ==, y->common_ns);
 	}
 
