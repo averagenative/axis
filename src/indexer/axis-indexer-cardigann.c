@@ -88,6 +88,8 @@ tell_caps(
 		caps.modes |= AXIS_INDEXER_CAN_TV;
 	if (def->covers_books)
 		caps.modes |= AXIS_INDEXER_CAN_BOOK;
+	if (def->covers_music)
+		caps.modes |= AXIS_INDEXER_CAN_MUSIC;
 	if (def->movie_params & AXIS_DEF_PARAM_IMDB)
 		caps.movie_ids |= AXIS_INDEXER_IDS_IMDB;
 	if (def->tv_params & AXIS_DEF_PARAM_IMDB)
@@ -393,7 +395,8 @@ cardigann_search(
 	if ((film && !running.def->covers_movies && !running.def->general) ||
 	    ((request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON ||
 	      (request->anime && !film)) && !running.def->covers_tv && !running.def->general) ||
-	    (request->kind == AXIS_INDEXER_QUERY_BOOK && !running.def->covers_books)) {
+	    (request->kind == AXIS_INDEXER_QUERY_BOOK && !running.def->covers_books) ||
+	    (request->kind == AXIS_INDEXER_QUERY_MUSIC && !running.def->covers_music)) {
 		running_clear(&running);
 		axis_indexer_outcome_nothing_here(outcome, request);
 		return TRUE;

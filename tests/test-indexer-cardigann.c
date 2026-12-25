@@ -540,6 +540,110 @@ test_a_books_only_definition(Fixture *fx, gconstpointer data)
 	g_assert_true((source->caps.modes & (AXIS_INDEXER_CAN_MOVIE | AXIS_INDEXER_CAN_TV)) == 0);
 }
 
+/* add-music-module, task 2.48 (A definition for music only): a definition
+ * whose categories are lossless music and audiobooks and whose only search
+ * mode is a music search is usable for albums only: it is asked for an album
+ * in its lossless category by "artist album", with Query.Artist and
+ * Query.Album, and keeps what is in music's categories, and is never asked
+ * for a film, an episode or a book */
+static void
+test_a_music_only_definition(Fixture *fx, gconstpointer data)
+{
+	static const gchar feed[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<rss version=\"2.0\" xmlns:torznab=\"http://torznab.com/schemas/2015/feed\"><channel><title>Example Music"
+		"</title><item><title>Bo Sample - Copperfen Nights (2019) [FLAC]</title><link>/item/1</link>"
+		"<category>Lossless</category><enclosure url=\"/get/1.torrent\" length=\"1\""
+		" type=\"application/x-bittorrent\"/>"
+		"<torznab:attr name=\"size\" value=\"350000000\"/><torznab:attr name=\"seeders\" value=\"5\"/>"
+		"<torznab:attr name=\"peers\" value=\"1\"/>"
+		"<pubDate>Wed, 01 Nov 2023 12:00:00 GMT</pubDate></item>"
+		"<item><title>Bo Sample - Copperfen Nights Audiobook MP3</title><link>/item/2</link>"
+		"<category>Audiobook</category>"
+		"<enclosure url=\"/get/2.torrent\" length=\"1\" type=\"application/x-bittorrent\"/>"
+		"<torznab:attr name=\"size\" value=\"300000000\"/><torznab:attr name=\"seeders\" value=\"3\"/>"
+		"<torznab:attr name=\"peers\" value=\"1\"/>"
+		"<pubDate>Wed, 01 Nov 2023 13:00:00 GMT</pubDate></item></channel></rss>\n";
+	g_autofree gchar *rss_text = fixture("example-rss.yml");
+	g_autofree gchar *step1 = replaced(rss_text, "id: example-rss", "id: example-music");
+	g_autofree gchar *step2 = replaced(step1, "name: Example RSS", "name: Example Music");
+	g_autofree gchar *step3 = replaced(step2, "    - {id: tv, cat: TV, desc: \"Television\"}\n"
+		"    - {id: tvhd, cat: TV/HD, desc: \"Television in HD\"}\n",
+		"    - {id: flac, cat: Audio/Lossless, desc: \"Lossless\"}\n"
+		"    - {id: abook, cat: Audio/Audiobook, desc: \"Audiobooks\"}\n");
+	g_autofree gchar *step4 = replaced(step3, "    search: [q]\n    tv-search: [q, season, ep]\n",
+		"    music-search: [q, artist, album]\n");
+	g_autofree gchar *step5 = replaced(step4, "categories: [tv, tvhd]", "categories: [flac, abook]");
+	g_autofree gchar *step6 = replaced(step5, "\":contains(\\\"HD\\\")\": tvhd",
+		"\":contains(\\\"Audiobook\\\")\": abook");
+	g_autofree gchar *step7 = replaced(step6, "    q: \"{{ .Keywords }}\"\n", "    q: \"{{ .Keywords }}\"\n"
+		"    artist: \"{{ .Query.Artist }}\"\n    album: \"{{ .Query.Album }}\"\n");
+	g_autofree gchar *music_text = replaced(step7, "\"*\": tv\n", "\"*\": flac\n");
+	g_autoptr(AxisIndexerSearchResult) film = NULL;
+	g_autoptr(AxisIndexerSearchResult) episode = NULL;
+	g_autoptr(AxisIndexerSearchResult) book = NULL;
+	g_autoptr(AxisIndexerSearchResult) album = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *transcript = NULL;
+	const AxisIndexerRelease *release;
+	AxisIndexerRequest request;
+	gint64 id;
+
+	g_assert_null(strstr(music_text, "tvhd"));
+	g_assert_null(strstr(music_text, "tv-search"));
+	g_assert_nonnull(strstr(music_text, "Query.Album"));
+	id = add_indexer(fx, install(fx, music_text), fx->site, NULL);
+	route(fx->site, "/rss/search.xml", "application/rss+xml", feed);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_no_error(error);
+
+	/* Never asked for a film, an episode or a book. */
+	movie(&request, "Hearth", 1995);
+	g_assert_true(axis_indexers_search(fx->indexers, id, &request, NULL, &film, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(film->releases->len, ==, 0);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_EPISODE);
+	request.title = "The Show";
+	request.season = 1;
+	request.episode = 2;
+	g_assert_true(axis_indexers_search(fx->indexers, id, &request, NULL, &episode, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(episode->releases->len, ==, 0);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_BOOK);
+	request.title = "The Saltmere Ledger";
+	request.author = "Ann Example";
+	g_assert_true(axis_indexers_search(fx->indexers, id, &request, NULL, &book, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(book->releases->len, ==, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
+
+	/* An album: asked in its lossless category, not audiobooks; the
+	 * audiobook in the answer is left out. */
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+	request.title = "Copperfen Nights";
+	request.artist = "Bo Sample";
+	if (!axis_indexers_search(fx->indexers, id, &request, NULL, &album, &error))
+		g_error("the album's search failed: %s", error->message);
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 1);
+	transcript = axis_test_plex_transcript(fx->site);
+	if (strstr(transcript, "GET /rss/search.xml?q=Bo+Sample+Copperfen+Nights&artist=Bo+Sample&album=Copperfen+Nights"
+	    "&c[]=flac\n") == NULL)
+		g_error("the album was asked otherwise: %s", transcript);
+	g_assert_cmpuint(album->releases->len, ==, 1);
+	release = release_named(album, "Bo Sample - Copperfen Nights (2019) [FLAC]");
+	g_assert_cmpuint(release->n_categories, ==, 1);
+	g_assert_cmpint(release->categories[0], ==, AXIS_INDEXER_CATEGORY_LOSSLESS);
+
+	/* Its capabilities say music, and neither films, TV nor books. */
+	route(fx->site, "/rss/latest.xml", "application/rss+xml", feed);
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_clear_pointer(&source, axis_indexer_source_info_free);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_true((source->caps.modes & AXIS_INDEXER_CAN_MUSIC) != 0);
+	g_assert_true((source->caps.modes & (AXIS_INDEXER_CAN_MOVIE | AXIS_INDEXER_CAN_TV | AXIS_INDEXER_CAN_BOOK)) == 0);
+}
+
 /* ── Elsewhere ──────────────────────────────────────────────────── */
 
 /* Spec: Elsewhere: a definition or a page that would lead to another
@@ -797,6 +901,7 @@ main(int argc, char **argv)
 	ADD("replaced-by-unusable", test_replaced_by_unusable);
 	ADD("challenge", test_challenge);
 	AXIS_TEST_ADD_DB_CASE("/indexer/cardigann/books-only-definition", Fixture, NULL, test_a_books_only_definition);
+	AXIS_TEST_ADD_DB_CASE("/indexer/cardigann/music-only-definition", Fixture, NULL, test_a_music_only_definition);
 #undef ADD
 	return g_test_run();
 }

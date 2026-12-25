@@ -131,6 +131,9 @@ axis_sites_eztv_path(
 #define AXIS_SITES_TPB_VIDEO_CATEGORY   "200"
 /* And for a book (add-books-module, 1b): E-books. */
 #define AXIS_SITES_TPB_BOOK_CATEGORY    "601"
+/* And for an album (add-music-module, 1b): Music and FLAC, without audio
+ * books, sound clips and Other. */
+#define AXIS_SITES_TPB_MUSIC_CATEGORIES "101,104"
 
 /**
  * axis_sites_tpb_path:
@@ -138,7 +141,9 @@ axis_sites_eztv_path(
  * "/q.php?q=Hearth%201995&cat=201,202,207,209,211": the words as a person would
  * type them ("Hearth 1995", "The Show S01E02", "The Show S01") with the
  * categories of what is looked for (all of Video for words as typed; for a
- * book, "author title" in E-books).  %NULL when the request has no title.
+ * book, "author title" in E-books; for an album, "artist album" in Music and
+ * FLAC, the album alone for a compilation of Various Artists).  %NULL when
+ * the request has no title.
  */
 gchar *
 axis_sites_tpb_path(const AxisIndexerRequest *request);
@@ -158,9 +163,10 @@ axis_sites_tpb_imdb_path(const AxisIndexerRequest *request);
  * @text: (nullable): The Pirate Bay's category of a result ("207")
  *
  * Its Newznab number: 2000 for movies (2040 HD, 2045 UHD, 2060 3D, 2070 DVD,
- * 2030 CAM), 5000 for TV (5040 HD, 5045 UHD), 3000 audio (music videos
- * too), 4000 applications, 1000 games, 6000 adult, 7000 e-books and comics,
- * 8000 other; 0 for text that is not one of the site's categories.
+ * 2030 CAM), 5000 for TV (5040 HD, 5045 UHD), 3000 audio (3040 FLAC, 3030
+ * audio books, 3020 music videos), 4000 applications, 1000 games, 6000
+ * adult, 7000 e-books and comics, 8000 other; 0 for text that is not one of
+ * the site's categories.
  */
 gint
 axis_sites_tpb_category(const gchar *text);
@@ -256,9 +262,22 @@ axis_sites_parse_tpb(
 
 /* The same for a book's search: only what is in a book's category
  * (axis_indexer_category_is_book()) is kept, everything else left out
- * (counted in @read's n_not_video). */
+ * (counted in @read's n_not_video).  axis_sites_parse_tpb_music() is the
+ * same for an album's search, which keeps only music's categories
+ * (axis_indexer_category_is_music()). */
 gboolean
 axis_sites_parse_tpb_books(
+	const gchar         *data,
+	gsize                length,
+	gint64               now_us,
+	GHashTable          *seen,
+	AxisIndexerOutcome  *outcome,
+	AxisSitesRead       *read,
+	gchar              **problem
+);
+
+gboolean
+axis_sites_parse_tpb_music(
 	const gchar         *data,
 	gsize                length,
 	gint64               now_us,

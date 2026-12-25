@@ -166,7 +166,7 @@ read_answer(
 	GHashTable                *seen,
 	AxisIndexerOutcome        *outcome,
 	AxisSitesRead             *read,
-	gboolean                   books,
+	AxisIndexerQueryKind       keep,
 	GError                   **error
 ){
 	g_autofree gchar *problem = NULL;
@@ -183,9 +183,14 @@ read_answer(
 		ok = axis_sites_parse_eztv(data, length, now_us, seen, outcome, read, &problem);
 		break;
 	default:
-		/* A book's search keeps only what is in a book's category. */
-		ok = books ? axis_sites_parse_tpb_books(data, length, now_us, seen, outcome, read, &problem) :
-			axis_sites_parse_tpb(data, length, now_us, seen, outcome, read, &problem);
+		/* A book's search keeps only what is in a book's category, an
+		 * album's only what is in music's. */
+		if (keep == AXIS_INDEXER_QUERY_BOOK)
+			ok = axis_sites_parse_tpb_books(data, length, now_us, seen, outcome, read, &problem);
+		else if (keep == AXIS_INDEXER_QUERY_MUSIC)
+			ok = axis_sites_parse_tpb_music(data, length, now_us, seen, outcome, read, &problem);
+		else
+			ok = axis_sites_parse_tpb(data, length, now_us, seen, outcome, read, &problem);
 		break;
 	}
 	if (!ok)
@@ -206,8 +211,9 @@ invalid(
 	return FALSE;
 }
 
-/* One request and its answer, read into @outcome (for a book's search with
- * @books). */
+/* One request and its answer, read into @outcome, keeping what a search of
+ * the kind @keep keeps (a book's or an album's its own categories only,
+ * any other video only). */
 static gboolean
 ask_for(
 	const AxisIndexerKindInfo *self,
@@ -216,12 +222,12 @@ ask_for(
 	GHashTable                *seen,
 	AxisIndexerOutcome        *outcome,
 	AxisSitesRead             *read,
-	gboolean                   books,
+	AxisIndexerQueryKind       keep,
 	GError                   **error
 ){
 	g_autoptr(GBytes) body = NULL;
 
-	return get_json(conn, path, &body, error) && read_answer(self, conn, body, seen, outcome, read, books, error);
+	return get_json(conn, path, &body, error) && read_answer(self, conn, body, seen, outcome, read, keep, error);
 }
 
 static gboolean
@@ -234,7 +240,7 @@ ask(
 	AxisSitesRead             *read,
 	GError                   **error
 ){
-	return ask_for(self, conn, path, seen, outcome, read, FALSE, error);
+	return ask_for(self, conn, path, seen, outcome, read, AXIS_INDEXER_QUERY_TEXT, error);
 }
 
 /*
@@ -267,7 +273,7 @@ search_tpb(
 		outcome->mode = AXIS_INDEXER_BY_TEXT;
 		outcome->fell_back = TRUE;
 	}
-	return ask_for(self, conn, by_words, NULL, outcome, &read, request->kind == AXIS_INDEXER_QUERY_BOOK, error);
+	return ask_for(self, conn, by_words, NULL, outcome, &read, request->kind, error);
 }
 
 /* EZTV's list, a page at a time up to the cap: a later page that cannot be
@@ -333,7 +339,8 @@ site_search(
 		/* Movies only: a search for TV finds nothing here. */
 		/* (Words asked for an anime series are a series' too.) */
 		if (request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON ||
-		    request->kind == AXIS_INDEXER_QUERY_BOOK || (request->anime && request->kind != AXIS_INDEXER_QUERY_FILM)) {
+		    request->kind == AXIS_INDEXER_QUERY_BOOK || request->kind == AXIS_INDEXER_QUERY_MUSIC ||
+		    (request->anime && request->kind != AXIS_INDEXER_QUERY_FILM)) {
 			axis_indexer_outcome_nothing_here(outcome, request);
 			return TRUE;
 		}
@@ -348,7 +355,8 @@ site_search(
 		break;
 	case SITE_EZTV:
 		/* TV only, and only by IMDb identifier. */
-		if (request->kind == AXIS_INDEXER_QUERY_FILM || request->kind == AXIS_INDEXER_QUERY_BOOK) {
+		if (request->kind == AXIS_INDEXER_QUERY_FILM || request->kind == AXIS_INDEXER_QUERY_BOOK ||
+		    request->kind == AXIS_INDEXER_QUERY_MUSIC) {
 			axis_indexer_outcome_nothing_here(outcome, request);
 			return TRUE;
 		}

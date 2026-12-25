@@ -310,6 +310,8 @@ axis_indexer_conn_get_definition(AxisIndexerConn *conn);
  * @tv_categories, @n_tv_categories: and for TV
  * @book_categories, @n_book_categories: and for a book, when its
  *   capabilities cannot be read (axis_indexer_caps_book_categories())
+ * @music_categories, @n_music_categories: and for an album, when its
+ *   capabilities cannot be read (axis_indexer_caps_music_categories())
  * @files_origin: (nullable): the other origin accepted for its files
  * @priority: its priority (lower first)
  *
@@ -327,6 +329,8 @@ typedef struct
 	gint                   priority;
 	const gint            *book_categories;
 	guint                  n_book_categories;
+	const gint            *music_categories;
+	guint                  n_music_categories;
 } AxisIndexerNative;
 
 /* For a native indexer's kind: what is known of it; %NULL for a source. */

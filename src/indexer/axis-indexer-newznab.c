@@ -380,6 +380,18 @@ native_search(
 			axis_indexer_outcome_nothing_here(outcome, request);
 			return TRUE;
 		}
+	} else if (n_categories == 0 && request->kind == AXIS_INDEXER_QUERY_MUSIC) {
+		/* An album: the music categories its capabilities list (without
+		 * music videos and audiobooks), else the source's own; an indexer
+		 * that lists categories and none of music has none, and is not
+		 * asked. */
+		n_categories = axis_indexer_caps_music_categories(native->caps, native->music_categories,
+			native->n_music_categories, with_anime);
+		categories = with_anime;
+		if (n_categories == 0) {
+			axis_indexer_outcome_nothing_here(outcome, request);
+			return TRUE;
+		}
 	} else if (n_categories == 0) {
 		if (request->kind == AXIS_INDEXER_QUERY_FILM) {
 			categories = native->movie_categories;

@@ -221,6 +221,13 @@ axis_sites_tpb_path(const AxisIndexerRequest *request)
 		categories = AXIS_SITES_TPB_BOOK_CATEGORY;
 		break;
 	}
+	case AXIS_INDEXER_QUERY_MUSIC: {
+		g_autofree gchar *artist = axis_indexer_text_clean(request->artist, AXIS_INDEXER_TITLE_MAX_CHARS);
+
+		words = artist != NULL ? g_strdup_printf("%s %s", artist, title) : g_strdup(title);
+		categories = AXIS_SITES_TPB_MUSIC_CATEGORIES;
+		break;
+	}
 	default:
 		words = g_strdup(title);
 		categories = AXIS_SITES_TPB_VIDEO_CATEGORY;
@@ -260,6 +267,12 @@ axis_sites_tpb_category(const gchar *text)
 		return 2000;
 	case 202:
 		return 2070;
+	case 102:
+		/* Audio books: not music, and not an ebook. */
+		return 3030;
+	case 104:
+		/* FLAC (add-music-module, 1b). */
+		return 3040;
 	case 203:
 		/* Music videos: music. */
 		return 3020;
@@ -824,7 +837,7 @@ parse_tpb(
 	AxisIndexerOutcome  *outcome,
 	AxisSitesRead       *read,
 	gchar              **problem,
-	gboolean             books
+	AxisIndexerQueryKind keep
 ){
 	g_autoptr(AxisJsonDoc) doc = NULL;
 	const AxisJsonNode *root;
@@ -875,8 +888,11 @@ parse_tpb(
 		}
 		category = axis_sites_tpb_category(axis_json_string(axis_json_member(entry, "category")));
 		/* Software, music, books and games are no release of a film or an
-		 * episode; for a book's search, only a book's category is kept. */
-		if (books ? !axis_indexer_category_is_book(category) : axis_sites_category_not_video(category)) {
+		 * episode; for a book's search, only a book's category is kept, and
+		 * for an album's only music's. */
+		if (keep == AXIS_INDEXER_QUERY_BOOK ? !axis_indexer_category_is_book(category) :
+		    keep == AXIS_INDEXER_QUERY_MUSIC ? !axis_indexer_category_is_music(category) :
+		    axis_sites_category_not_video(category)) {
 			sink.scanned++;
 			if (read != NULL)
 				read->n_not_video++;
@@ -916,7 +932,7 @@ axis_sites_parse_tpb(
 	AxisSitesRead       *read,
 	gchar              **problem
 ){
-	return parse_tpb(data, length, now_us, seen, outcome, read, problem, FALSE);
+	return parse_tpb(data, length, now_us, seen, outcome, read, problem, AXIS_INDEXER_QUERY_TEXT);
 }
 
 gboolean
@@ -929,5 +945,18 @@ axis_sites_parse_tpb_books(
 	AxisSitesRead       *read,
 	gchar              **problem
 ){
-	return parse_tpb(data, length, now_us, seen, outcome, read, problem, TRUE);
+	return parse_tpb(data, length, now_us, seen, outcome, read, problem, AXIS_INDEXER_QUERY_BOOK);
+}
+
+gboolean
+axis_sites_parse_tpb_music(
+	const gchar         *data,
+	gsize                length,
+	gint64               now_us,
+	GHashTable          *seen,
+	AxisIndexerOutcome  *outcome,
+	AxisSitesRead       *read,
+	gchar              **problem
+){
+	return parse_tpb(data, length, now_us, seen, outcome, read, problem, AXIS_INDEXER_QUERY_MUSIC);
 }
