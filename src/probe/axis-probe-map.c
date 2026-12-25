@@ -148,6 +148,271 @@ set_first(
 		g_free(value);
 }
 
+/* ── The values of a music file's tags (add-music-module) ───────── */
+
+/* A value of a music tag: valid UTF-8 of at most
+ * AXIS_PROBE_MUSIC_VALUE_BYTES (a longer one is left out, not cut), each
+ * control or direction-changing character a space, trimmed; %NULL when it
+ * breaks the bound or is empty. */
+static gchar *
+music_text(const gchar *text)
+{
+	gchar *clean;
+
+	if (text == NULL || strlen(text) > AXIS_PROBE_MUSIC_VALUE_BYTES || !g_utf8_validate(text, -1, NULL))
+		return NULL;
+	clean = axis_library_text_clean(text, AXIS_PROBE_MUSIC_VALUE_BYTES);
+	if (clean != NULL) {
+		g_strstrip(clean);
+		if (clean[0] == '\0')
+			g_clear_pointer(&clean, g_free);
+	}
+	return clean;
+}
+
+/* A whole number of @n bytes at @text, digits only, from 1 to
+ * AXIS_PROBE_MUSIC_NUMBER_MAX; else AXIS_PROBE_UNKNOWN. */
+static gint
+music_number_of(
+	const gchar *text,
+	gsize        n
+){
+	gint value = 0;
+	gsize i;
+
+	while (n > 0 && *text == ' ') {
+		text++;
+		n--;
+	}
+	while (n > 0 && text[n - 1] == ' ')
+		n--;
+	if (n == 0 || n > 6)
+		return AXIS_PROBE_UNKNOWN;
+	for (i = 0; i < n; i++) {
+		if (!g_ascii_isdigit(text[i]))
+			return AXIS_PROBE_UNKNOWN;
+		value = value * 10 + (text[i] - '0');
+	}
+	return value >= 1 && value <= AXIS_PROBE_MUSIC_NUMBER_MAX ? value : AXIS_PROBE_UNKNOWN;
+}
+
+/* "4", "04" or "4/9": the number, and the total when it is given.  Neither
+ * is kept unless the whole value reads. */
+static void
+music_numbers(
+	const gchar *text,
+	gint        *number,
+	gint        *total
+){
+	const gchar *slash;
+	gint n;
+	gint t = AXIS_PROBE_UNKNOWN;
+
+	if (text == NULL || strlen(text) > 16)
+		return;
+	slash = strchr(text, '/');
+	n = music_number_of(text, slash != NULL ? (gsize)(slash - text) : strlen(text));
+	if (slash != NULL) {
+		t = music_number_of(slash + 1, strlen(slash + 1));
+		if (t == AXIS_PROBE_UNKNOWN)
+			return;
+	}
+	if (n == AXIS_PROBE_UNKNOWN)
+		return;
+	if (*number == AXIS_PROBE_UNKNOWN)
+		*number = n;
+	if (t != AXIS_PROBE_UNKNOWN && *total == AXIS_PROBE_UNKNOWN)
+		*total = t;
+}
+
+static void
+music_total(
+	const gchar *text,
+	gint        *total
+){
+	gint t;
+
+	if (text == NULL || strlen(text) > 16)
+		return;
+	t = music_number_of(text, strlen(text));
+	if (t != AXIS_PROBE_UNKNOWN && *total == AXIS_PROBE_UNKNOWN)
+		*total = t;
+}
+
+/* "YYYY", "YYYY-MM" or "YYYY-MM-DD" (a time after it, "T..." or " ...", is
+ * dropped); %NULL for anything else. */
+static gchar *
+music_date(const gchar *text)
+{
+	gsize n;
+	gsize i;
+
+	if (text == NULL)
+		return NULL;
+	n = strlen(text);
+	if (n > 10 && (text[10] == 'T' || text[10] == ' ') && n <= 40)
+		n = 10;
+	if (n != 4 && n != 7 && n != 10)
+		return NULL;
+	for (i = 0; i < n; i++) {
+		if (i == 4 || i == 7) {
+			if (text[i] != '-')
+				return NULL;
+		} else if (!g_ascii_isdigit(text[i])) {
+			return NULL;
+		}
+	}
+	if (n >= 7) {
+		gint month = (text[5] - '0') * 10 + (text[6] - '0');
+
+		if (month < 1 || month > 12)
+			return NULL;
+	}
+	if (n == 10) {
+		gint day = (text[8] - '0') * 10 + (text[9] - '0');
+
+		if (day < 1 || day > 31)
+			return NULL;
+	}
+	return g_strndup(text, n);
+}
+
+/* Twelve letters and digits, hyphens dropped, in capitals; %NULL else. */
+static gchar *
+music_isrc(const gchar *text)
+{
+	gchar out[13];
+	guint n = 0;
+	const gchar *p;
+
+	if (text == NULL || strlen(text) > 32)
+		return NULL;
+	for (p = text; *p != '\0'; p++) {
+		if (*p == '-')
+			continue;
+		if (!g_ascii_isalnum(*p) || n == 12)
+			return NULL;
+		out[n++] = g_ascii_toupper(*p);
+	}
+	if (n != 12)
+		return NULL;
+	out[12] = '\0';
+	return g_strdup(out);
+}
+
+/* Whether @n bytes at @text are a UUID, 8-4-4-4-12 hexadecimal digits. */
+static gboolean
+music_uuid_at(
+	const gchar *text,
+	gsize        n
+){
+	gsize i;
+
+	if (n != 36)
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		if (i == 8 || i == 13 || i == 18 || i == 23) {
+			if (text[i] != '-')
+				return FALSE;
+		} else if (!g_ascii_isxdigit(text[i])) {
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* A MusicBrainz id in lower case; with @list, the first of ids parted by
+ * ";", "/" or "," (with spaces), when every one is a UUID.  %NULL else. */
+static gchar *
+music_id(
+	const gchar *text,
+	gboolean     list
+){
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	if (text == NULL || strlen(text) > AXIS_PROBE_MUSIC_VALUE_BYTES)
+		return NULL;
+	if (!list)
+		return music_uuid_at(text, strlen(text)) ? g_ascii_strdown(text, -1) : NULL;
+	parts = g_regex_split_simple("\\s*[;/,]\\s*", text, 0, 0);
+	if (parts == NULL || parts[0] == NULL)
+		return NULL;
+	for (i = 0; parts[i] != NULL; i++) {
+		if (!music_uuid_at(parts[i], strlen(parts[i])))
+			return NULL;
+	}
+	return g_ascii_strdown(parts[0], -1);
+}
+
+static void
+music_set(
+	gchar **slot,
+	gchar  *value
+){
+	if (*slot == NULL)
+		*slot = value;
+	else
+		g_free(value);
+}
+
+/* One tag of @name (in lower case) for the music values: the first value
+ * that keeps its bound is kept. */
+static void
+scan_music(
+	AxisMediaMusicTags *music,
+	const gchar        *name,
+	const gchar        *text
+){
+	/* An ID3 TXXX frame, or an MP4 freeform atom, written with its frame. */
+	if (g_str_has_prefix(name, "txxx:"))
+		name += 5;
+	else if (g_str_has_prefix(name, "----:com.apple.itunes:"))
+		name += 22;
+
+	if (strcmp(name, "track") == 0 || strcmp(name, "tracknumber") == 0 || strcmp(name, "track_number") == 0 ||
+	    strcmp(name, "trck") == 0)
+		music_numbers(text, &music->track, &music->track_total);
+	else if (strcmp(name, "tracktotal") == 0 || strcmp(name, "totaltracks") == 0 || strcmp(name, "track_total") == 0)
+		music_total(text, &music->track_total);
+	else if (strcmp(name, "disc") == 0 || strcmp(name, "discnumber") == 0 || strcmp(name, "disk") == 0 ||
+	         strcmp(name, "disc_number") == 0 || strcmp(name, "tpos") == 0)
+		music_numbers(text, &music->disc, &music->disc_total);
+	else if (strcmp(name, "disctotal") == 0 || strcmp(name, "totaldiscs") == 0 || strcmp(name, "disc_total") == 0)
+		music_total(text, &music->disc_total);
+	else if (strcmp(name, "title") == 0)
+		music_set(&music->title, music_text(text));
+	else if (strcmp(name, "artist") == 0)
+		music_set(&music->artist, music_text(text));
+	else if (strcmp(name, "album_artist") == 0 || strcmp(name, "albumartist") == 0 ||
+	         strcmp(name, "album artist") == 0)
+		music_set(&music->album_artist, music_text(text));
+	else if (strcmp(name, "album") == 0)
+		music_set(&music->album, music_text(text));
+	else if (strcmp(name, "date") == 0 || strcmp(name, "year") == 0 || strcmp(name, "tdrc") == 0 ||
+	         strcmp(name, "tyer") == 0)
+		music_set(&music->date, music_date(text));
+	else if (strcmp(name, "originaldate") == 0 || strcmp(name, "original_date") == 0 ||
+	         strcmp(name, "originalyear") == 0 || strcmp(name, "tdor") == 0 || strcmp(name, "tory") == 0)
+		music_set(&music->original_date, music_date(text));
+	else if (strcmp(name, "isrc") == 0 || strcmp(name, "tsrc") == 0)
+		music_set(&music->isrc, music_isrc(text));
+	else if (strcmp(name, "musicbrainz_albumid") == 0 || strcmp(name, "musicbrainz album id") == 0)
+		music_set(&music->release_id, music_id(text, FALSE));
+	else if (strcmp(name, "musicbrainz_releasegroupid") == 0 || strcmp(name, "musicbrainz release group id") == 0)
+		music_set(&music->release_group_id, music_id(text, FALSE));
+	/* The trap of the formats: in Vorbis comments and MP4, the "track id"
+	 * is the recording's. */
+	else if (strcmp(name, "musicbrainz_trackid") == 0 || strcmp(name, "musicbrainz track id") == 0)
+		music_set(&music->recording_id, music_id(text, FALSE));
+	else if (strcmp(name, "musicbrainz_releasetrackid") == 0 || strcmp(name, "musicbrainz release track id") == 0)
+		music_set(&music->release_track_id, music_id(text, FALSE));
+	else if (strcmp(name, "musicbrainz_artistid") == 0 || strcmp(name, "musicbrainz artist id") == 0)
+		music_set(&music->artist_id, music_id(text, TRUE));
+	else if (strcmp(name, "musicbrainz_albumartistid") == 0 || strcmp(name, "musicbrainz album artist id") == 0)
+		music_set(&music->album_artist_id, music_id(text, TRUE));
+}
+
 /* Tags of the container and of audio streams, for the facts music needs.
  * Names are matched without regard to case; the first to give a value
  * wins, container tags before stream tags. */
@@ -168,6 +433,7 @@ scan_tags(
 
 		if (!has_text)
 			continue;
+		scan_music(&info->music, name, text);
 		if (strcmp(name, "title") == 0) {
 			set_first(&info->tag_title, read_text(value, AXIS_PROBE_TAG_CHARS));
 		} else if (strcmp(name, "artist") == 0) {

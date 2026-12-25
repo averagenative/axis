@@ -204,6 +204,7 @@ axis_media_info_new(void)
 	info->audio_bitrate_total = AXIS_PROBE_UNKNOWN;
 	info->art_width = AXIS_PROBE_UNKNOWN;
 	info->art_height = AXIS_PROBE_UNKNOWN;
+	axis_media_music_tags_init(&info->music);
 	/* Until axis_probe_map_frames() reads one. */
 	info->frames_unavailable = TRUE;
 
@@ -227,9 +228,39 @@ axis_media_info_free(AxisMediaInfo *info)
 	g_free(info->tag_title);
 	g_free(info->tag_artist);
 	g_free(info->tag_album);
+	axis_media_music_tags_clear(&info->music);
 	g_free(info->album_key);
 	g_free(info->hdr_note_owned);
 	g_free(info);
+}
+
+void
+axis_media_music_tags_init(AxisMediaMusicTags *tags)
+{
+	memset(tags, 0, sizeof(*tags));
+	tags->track = AXIS_PROBE_UNKNOWN;
+	tags->track_total = AXIS_PROBE_UNKNOWN;
+	tags->disc = AXIS_PROBE_UNKNOWN;
+	tags->disc_total = AXIS_PROBE_UNKNOWN;
+}
+
+void
+axis_media_music_tags_clear(AxisMediaMusicTags *tags)
+{
+	g_free(tags->title);
+	g_free(tags->artist);
+	g_free(tags->album_artist);
+	g_free(tags->album);
+	g_free(tags->date);
+	g_free(tags->original_date);
+	g_free(tags->isrc);
+	g_free(tags->release_id);
+	g_free(tags->release_group_id);
+	g_free(tags->recording_id);
+	g_free(tags->release_track_id);
+	g_free(tags->artist_id);
+	g_free(tags->album_artist_id);
+	axis_media_music_tags_init(tags);
 }
 
 /* ── Resolution ─────────────────────────────────────────────────── */

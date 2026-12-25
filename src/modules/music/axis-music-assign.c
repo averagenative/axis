@@ -1,0 +1,636 @@
+/*
+ * axis-music-assign.c - which file of a download is which track of a
+ * release, and how far the files are from the release
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-music-module, stage 1c; design.md section 6.)  See
+ * axis-music-assign.h for the rules.  The work for one candidate release is
+ * bounded: each file's and each track's folded title and artist are made
+ * once (with the forms that axis_music_titles_same() compares), a pair's
+ * titles are compared by those forms and a bit-parallel edit distance of at
+ * most 64 bytes, and two credits are compared once each.
+ */
+
+#include "modules/music/axis-music-assign.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "modules/music/axis-music-words.h"
+
+/* The longest file name read for its facts, in bytes. */
+#define NAME_MAX_BYTES 255
+
+gint64
+axis_music_grace_ms(AxisMusicSource source)
+{
+	switch (source) {
+	case AXIS_MUSIC_SOURCE_VINYL:
+	case AXIS_MUSIC_SOURCE_LP:
+	case AXIS_MUSIC_SOURCE_VLS:
+		return AXIS_MUSIC_GRACE_LONG_MS;
+	default:
+		return axis_music_source_live(source) ? AXIS_MUSIC_GRACE_LONG_MS : AXIS_MUSIC_GRACE_MS;
+	}
+}
+
+/* ── A distance ─────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gdouble raw;
+	gdouble max;
+} Distance;
+
+static void
+add(
+	Distance *d,
+	gdouble   weight,
+	gdouble   penalty
+){
+	if (!(penalty >= 0.0))
+		penalty = 1.0;
+	d->raw += weight * MIN(penalty, 1.0);
+	d->max += weight;
+}
+
+static gdouble
+value_of(const Distance *d)
+{
+	return d->max > 0.0 ? d->raw / d->max : 0.0;
+}
+
+/* ── The edit distance ──────────────────────────────────────────── */
+
+guint
+axis_music_edit_distance(
+	const gchar *a,
+	gsize        a_length,
+	const gchar *b,
+	gsize        b_length
+){
+	guint64 peq[256];
+	guint64 pv;
+	guint64 mv = 0;
+	guint64 last;
+	guint score;
+	gsize m = MIN(a_length, (gsize)64);
+	gsize n = MIN(b_length, (gsize)64);
+	gsize i;
+
+	if (m == 0)
+		return (guint)n;
+	if (n == 0)
+		return (guint)m;
+	/* Myers' bit-vector algorithm, in Hyyro's form for the distance of the
+	 * whole of @a to the whole of @b: one 64-bit word holds @a. */
+	memset(peq, 0, sizeof(peq));
+	for (i = 0; i < m; i++)
+		peq[(guchar)a[i]] |= G_GUINT64_CONSTANT(1) << i;
+	pv = m == 64 ? ~G_GUINT64_CONSTANT(0) : (G_GUINT64_CONSTANT(1) << m) - 1;
+	last = G_GUINT64_CONSTANT(1) << (m - 1);
+	score = (guint)m;
+	for (i = 0; i < n; i++) {
+		guint64 eq = peq[(guchar)b[i]];
+		guint64 xv = eq | mv;
+		guint64 xh = (((eq & pv) + pv) ^ pv) | eq;
+		guint64 ph = mv | ~(xh | pv);
+		guint64 mh = pv & xh;
+
+		if (ph & last)
+			score++;
+		else if (mh & last)
+			score--;
+		ph = (ph << 1) | 1;
+		mh = mh << 1;
+		pv = mh | ~(xv | ph);
+		mv = ph & xv;
+	}
+	return score;
+}
+
+/* Two folded keys' distance, 0 to 1, by their first 64 bytes. */
+static gdouble
+key_distance(
+	const gchar *a,
+	const gchar *b
+){
+	gsize la;
+	gsize lb;
+	gsize longest;
+
+	if (a == NULL || b == NULL || a[0] == '\0' || b[0] == '\0')
+		return 1.0;
+	if (strcmp(a, b) == 0)
+		return 0.0;
+	la = MIN(strlen(a), (gsize)AXIS_MUSIC_TITLE_COMPARE_BYTES);
+	lb = MIN(strlen(b), (gsize)AXIS_MUSIC_TITLE_COMPARE_BYTES);
+	longest = MAX(la, lb);
+	return MIN(1.0, (gdouble)axis_music_edit_distance(a, la, b, lb) / (gdouble)longest);
+}
+
+/* The distance of two titles from their forms: 0 when they are one title,
+ * else their folded forms' edit distance over the longer's length. */
+static gdouble
+titles_apart(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b,
+	gboolean                 *same
+){
+	*same = axis_music_title_forms_same(a, b);
+	if (*same)
+		return 0.0;
+	if (a == NULL || b == NULL)
+		return 1.0;
+	return key_distance(axis_music_title_form_folded(a), axis_music_title_form_folded(b));
+}
+
+gdouble
+axis_music_title_distance(
+	const gchar *a,
+	const gchar *b
+){
+	g_autoptr(AxisMusicTitleForm) fa = axis_music_title_form_new(a);
+	g_autoptr(AxisMusicTitleForm) fb = axis_music_title_form_new(b);
+	gboolean same = FALSE;
+
+	return titles_apart(fa, fb, &same);
+}
+
+gdouble
+axis_music_artist_distance(
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *ka = NULL;
+	g_autofree gchar *kb = NULL;
+
+	if (a == NULL || b == NULL)
+		return 1.0;
+	if (axis_music_artists_same(a, b))
+		return 0.0;
+	ka = axis_music_artist_key(a);
+	kb = axis_music_artist_key(b);
+	return key_distance(ka, kb);
+}
+
+/* ── The Hungarian algorithm ────────────────────────────────────── */
+
+/* @n rows to @m columns, n <= m, @a row by row (n x m). */
+static void
+hungarian_wide(
+	const gdouble *a,
+	guint          n,
+	guint          m,
+	gint          *row_to_col
+){
+	g_autofree gdouble *u = g_new0(gdouble, n + 1);
+	g_autofree gdouble *v = g_new0(gdouble, m + 1);
+	g_autofree gdouble *minv = g_new(gdouble, m + 1);
+	g_autofree guint *p = g_new0(guint, m + 1);
+	g_autofree guint *way = g_new0(guint, m + 1);
+	g_autofree gboolean *used = g_new(gboolean, m + 1);
+	guint i;
+	guint j;
+
+	/* The classic form with potentials, rows and columns counted from 1,
+	 * column 0 the start of each augmenting path. */
+	for (i = 1; i <= n; i++) {
+		guint j0 = 0;
+
+		p[0] = i;
+		for (j = 0; j <= m; j++) {
+			minv[j] = G_MAXDOUBLE;
+			used[j] = FALSE;
+		}
+		do {
+			guint i0 = p[j0];
+			guint j1 = 0;
+			gdouble delta = G_MAXDOUBLE;
+
+			used[j0] = TRUE;
+			for (j = 1; j <= m; j++) {
+				gdouble cur;
+
+				if (used[j])
+					continue;
+				cur = a[(gsize)(i0 - 1) * m + (j - 1)] - u[i0] - v[j];
+				if (cur < minv[j]) {
+					minv[j] = cur;
+					way[j] = j0;
+				}
+				if (minv[j] < delta) {
+					delta = minv[j];
+					j1 = j;
+				}
+			}
+			for (j = 0; j <= m; j++) {
+				if (used[j]) {
+					u[p[j]] += delta;
+					v[j] -= delta;
+				} else {
+					minv[j] -= delta;
+				}
+			}
+			j0 = j1;
+		} while (p[j0] != 0);
+		do {
+			guint j1 = way[j0];
+
+			p[j0] = p[j1];
+			j0 = j1;
+		} while (j0 != 0);
+	}
+	for (i = 0; i < n; i++)
+		row_to_col[i] = -1;
+	for (j = 1; j <= m; j++) {
+		if (p[j] != 0)
+			row_to_col[p[j] - 1] = (gint)(j - 1);
+	}
+}
+
+void
+axis_music_hungarian(
+	const gdouble *cost,
+	guint          rows,
+	guint          cols,
+	gint          *row_to_col
+){
+	g_autofree gdouble *t = NULL;
+	g_autofree gint *col_to_row = NULL;
+	guint i;
+	guint j;
+
+	if (rows == 0)
+		return;
+	if (cols == 0) {
+		for (i = 0; i < rows; i++)
+			row_to_col[i] = -1;
+		return;
+	}
+	if (rows <= cols) {
+		hungarian_wide(cost, rows, cols, row_to_col);
+		return;
+	}
+	/* More rows than columns: each column gets a row. */
+	t = g_new(gdouble, (gsize)rows * cols);
+	for (i = 0; i < rows; i++) {
+		for (j = 0; j < cols; j++)
+			t[(gsize)j * rows + i] = cost[(gsize)i * cols + j];
+	}
+	col_to_row = g_new(gint, cols);
+	hungarian_wide(t, cols, rows, col_to_row);
+	for (i = 0; i < rows; i++)
+		row_to_col[i] = -1;
+	for (j = 0; j < cols; j++) {
+		if (col_to_row[j] >= 0)
+			row_to_col[col_to_row[j]] = (gint)j;
+	}
+}
+
+/* ── A file and a track ─────────────────────────────────────────── */
+
+/* What is made once of a file or a track for its pairs. */
+typedef struct
+{
+	AxisMusicTitleForm *title;
+	gchar              *artist_key;
+} Keys;
+
+static void
+keys_clear(Keys *keys)
+{
+	g_clear_pointer(&keys->title, axis_music_title_form_free);
+	g_free(keys->artist_key);
+}
+
+/* Two credits compared once, by their keys. */
+typedef struct
+{
+	GHashTable *artists;	/* "a\x1fb" -> 1 same, 2 apart (as pointers) */
+} Memo;
+
+static gdouble
+memo_artist_distance(
+	Memo        *memo,
+	const gchar *a,
+	const gchar *a_key,
+	const gchar *b,
+	const gchar *b_key
+){
+	g_autofree gchar *key = NULL;
+	gpointer seen;
+
+	if (a_key == NULL || b_key == NULL)
+		return 1.0;
+	if (strcmp(a_key, b_key) == 0)
+		return 0.0;
+	if (memo == NULL)
+		return axis_music_artists_same(a, b) ? 0.0 : key_distance(a_key, b_key);
+	key = g_strconcat(a_key, "\x1f", b_key, NULL);
+	seen = g_hash_table_lookup(memo->artists, key);
+	if (seen == NULL) {
+		seen = GINT_TO_POINTER(axis_music_artists_same(a, b) ? 1 : 2);
+		g_hash_table_insert(memo->artists, g_steal_pointer(&key), seen);
+	}
+	return GPOINTER_TO_INT(seen) == 1 ? 0.0 : key_distance(a_key, b_key);
+}
+
+static gdouble
+pair_distance(
+	const AxisMusicFileFacts  *file,
+	const Keys                *fk,
+	const AxisMusicTrackFacts *track,
+	const Keys                *tk,
+	gint64                     grace_ms,
+	Memo                      *memo,
+	AxisMusicPair             *pair
+){
+	Distance d = { 0.0, 0.0 };
+	gboolean same = FALSE;
+
+	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, titles_apart(fk->title, tk->title, &same));
+	if (pair != NULL) {
+		pair->title_fits = same;
+		pair->length_fits = TRUE;
+		pair->length_near = TRUE;
+	}
+	if (file->length_ms >= 0 && track->length_ms >= 0) {
+		gint64 diff = ABS(file->length_ms - track->length_ms);
+		gdouble penalty = 0.0;
+
+		if (diff > grace_ms)
+			penalty = (gdouble)(diff - grace_ms) / (gdouble)MAX(AXIS_MUSIC_LENGTH_FULL_MS - grace_ms, 1);
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_LENGTH, penalty);
+		if (pair != NULL) {
+			pair->length_fits = diff <= grace_ms;
+			pair->length_near = diff <= 2 * grace_ms;
+		}
+	}
+	if (file->number > 0) {
+		gboolean fits = (file->number == track->position && (file->disc <= 0 || file->disc == track->medium)) ||
+			(file->disc <= 0 && file->number == track->index);
+
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, fits ? 0.0 : 1.0);
+	}
+	if (file->artist != NULL && track->artist != NULL)
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_ARTIST, memo_artist_distance(memo, file->artist, fk->artist_key,
+			track->artist, tk->artist_key));
+	if (file->recording_id != NULL && track->recording_id != NULL)
+		add(&d, AXIS_MUSIC_WEIGHT_RECORDING, g_ascii_strcasecmp(file->recording_id, track->recording_id) == 0 ? 0.0 :
+			1.0);
+	if (pair != NULL)
+		pair->distance = value_of(&d);
+	return value_of(&d);
+}
+
+static void
+keys_of(
+	Keys        *keys,
+	const gchar *title,
+	const gchar *artist
+){
+	keys->title = axis_music_title_form_new(title);
+	keys->artist_key = artist != NULL ? axis_music_artist_key(artist) : NULL;
+}
+
+gdouble
+axis_music_track_distance(
+	const AxisMusicFileFacts  *file,
+	const AxisMusicTrackFacts *track,
+	gint64                     grace_ms,
+	AxisMusicPair             *pair
+){
+	Keys fk = { NULL, NULL };
+	Keys tk = { NULL, NULL };
+	gdouble d;
+
+	keys_of(&fk, file->title, file->artist);
+	keys_of(&tk, track->title, track->artist);
+	d = pair_distance(file, &fk, track, &tk, grace_ms, NULL, pair);
+	keys_clear(&fk);
+	keys_clear(&tk);
+	return d;
+}
+
+/* ── The album ──────────────────────────────────────────────────── */
+
+void
+axis_music_assignment_clear(AxisMusicAssignment *assignment)
+{
+	g_free(assignment->pairs);
+	g_free(assignment->file_of);
+	memset(assignment, 0, sizeof(*assignment));
+	assignment->worst_file = -1;
+}
+
+gboolean
+axis_music_assign(
+	const AxisMusicFolderFacts  *folder,
+	const AxisMusicFileFacts    *files,
+	guint                        n_files,
+	const AxisMusicReleaseFacts *release,
+	gint64                       grace_ms,
+	AxisMusicAssignment         *out
+){
+	g_autoptr(GHashTable) artists = NULL;
+	g_autofree Keys *fkeys = NULL;
+	g_autofree Keys *tkeys = NULL;
+	g_autofree gdouble *cost = NULL;
+	g_autofree gint *row_to_col = NULL;
+	Distance d = { 0.0, 0.0 };
+	Memo memo;
+	guint n_tracks = release->n_tracks;
+	guint i;
+	guint j;
+
+	memset(out, 0, sizeof(*out));
+	out->worst_file = -1;
+	if (n_files == 0 || n_tracks == 0 || n_files > AXIS_MUSIC_ASSIGN_MAX_FILES ||
+	    n_tracks > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
+		return FALSE;
+	artists = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	memo.artists = artists;
+	fkeys = g_new0(Keys, n_files);
+	tkeys = g_new0(Keys, n_tracks);
+	for (i = 0; i < n_files; i++)
+		keys_of(&fkeys[i], files[i].title, files[i].artist);
+	for (j = 0; j < n_tracks; j++)
+		keys_of(&tkeys[j], release->tracks[j].title, release->tracks[j].artist);
+
+	cost = g_new(gdouble, (gsize)n_files * n_tracks);
+	for (i = 0; i < n_files; i++) {
+		for (j = 0; j < n_tracks; j++)
+			cost[(gsize)i * n_tracks + j] = pair_distance(&files[i], &fkeys[i], &release->tracks[j], &tkeys[j],
+				grace_ms, &memo, NULL);
+	}
+	row_to_col = g_new(gint, n_files);
+	axis_music_hungarian(cost, n_files, n_tracks, row_to_col);
+
+	out->n_files = n_files;
+	out->n_tracks = n_tracks;
+	out->pairs = g_new0(AxisMusicPair, n_files);
+	out->file_of = g_new(gint, n_tracks);
+	for (j = 0; j < n_tracks; j++)
+		out->file_of[j] = -1;
+	for (i = 0; i < n_files; i++) {
+		AxisMusicPair *pair = &out->pairs[i];
+
+		pair->track = row_to_col[i];
+		if (pair->track < 0) {
+			out->unmatched++;
+			continue;
+		}
+		(void)pair_distance(&files[i], &fkeys[i], &release->tracks[pair->track], &tkeys[pair->track], grace_ms,
+			&memo, pair);
+		out->file_of[pair->track] = (gint)i;
+		out->matched++;
+		if (out->worst_file < 0 || pair->distance > out->worst) {
+			out->worst = pair->distance;
+			out->worst_file = (gint)i;
+		}
+	}
+	out->missing = n_tracks - out->matched;
+
+	/* The album's evidence, where the folder gives it. */
+	if (folder != NULL && (folder->artist != NULL || folder->various)) {
+		gdouble penalty;
+
+		if (release->various)
+			penalty = folder->various || axis_music_is_various(folder->artist) ? 0.0 : 1.0;
+		else if (folder->artist == NULL)
+			penalty = 1.0;
+		else
+			penalty = axis_music_artist_distance(folder->artist, release->artist);
+		add(&d, AXIS_MUSIC_WEIGHT_ARTIST, penalty);
+	}
+	if (folder != NULL && folder->album != NULL)
+		add(&d, AXIS_MUSIC_WEIGHT_ALBUM, MIN(axis_music_title_distance(folder->album, release->title),
+			axis_music_title_distance(folder->album, release->group_title)));
+	if (folder != NULL && folder->release_id != NULL && release->release_id != NULL)
+		add(&d, AXIS_MUSIC_WEIGHT_RELEASE, g_ascii_strcasecmp(folder->release_id, release->release_id) == 0 ? 0.0 :
+			1.0);
+	if (folder != NULL && folder->year > 0 && (release->year > 0 || release->first_year > 0))
+		add(&d, AXIS_MUSIC_WEIGHT_YEAR, folder->year == release->year || folder->year == release->first_year ? 0.0 :
+			1.0);
+	if (folder != NULL && folder->media > 0 && release->media > 0)
+		add(&d, AXIS_MUSIC_WEIGHT_MEDIA, folder->media == release->media ? 0.0 : 1.0);
+	for (i = 0; i < n_files; i++) {
+		if (out->pairs[i].track >= 0)
+			add(&d, AXIS_MUSIC_WEIGHT_TRACKS, out->pairs[i].distance);
+		else
+			add(&d, AXIS_MUSIC_WEIGHT_UNMATCHED, 1.0);
+	}
+	for (j = 0; j < out->missing; j++)
+		add(&d, AXIS_MUSIC_WEIGHT_MISSING, 1.0);
+	out->distance = value_of(&d);
+
+	for (i = 0; i < n_files; i++)
+		keys_clear(&fkeys[i]);
+	for (j = 0; j < n_tracks; j++)
+		keys_clear(&tkeys[j]);
+	return TRUE;
+}
+
+/* ── What a file's name says ────────────────────────────────────── */
+
+/* Skips the separators between a number and a title: spaces, ".", "-",
+ * "_" and ")". */
+static const gchar *
+skip_separators(const gchar *p)
+{
+	while (*p == ' ' || *p == '.' || *p == '-' || *p == '_' || *p == ')')
+		p++;
+	return p;
+}
+
+/* @p without "<artist> - " at its start when that is @artist. */
+static const gchar *
+skip_artist(
+	const gchar *p,
+	const gchar *artist
+){
+	const gchar *dash;
+	g_autofree gchar *head = NULL;
+
+	if (artist == NULL || (dash = strstr(p, " - ")) == NULL || dash == p)
+		return p;
+	head = g_strndup(p, dash - p);
+	return axis_music_artists_same(head, artist) ? dash + 3 : p;
+}
+
+void
+axis_music_name_facts(
+	const gchar  *name,
+	const gchar  *artist,
+	gint         *number,
+	gint         *disc,
+	gchar       **title
+){
+	g_autofree gchar *base = NULL;
+	const gchar *p;
+	const gchar *dot;
+	gint first = 0;
+	guint digits = 0;
+
+	*number = -1;
+	*disc = -1;
+	*title = NULL;
+	if (name == NULL || strlen(name) > NAME_MAX_BYTES || !g_utf8_validate(name, -1, NULL))
+		return;
+	/* Without its extension (at most five letters or digits). */
+	dot = strrchr(name, '.');
+	if (dot != NULL && dot != name && strlen(dot + 1) >= 1 && strlen(dot + 1) <= 5) {
+		const gchar *e;
+		gboolean plain = TRUE;
+
+		for (e = dot + 1; *e != '\0'; e++)
+			plain = plain && g_ascii_isalnum(*e);
+		if (plain)
+			base = g_strndup(name, dot - name);
+	}
+	if (base == NULL)
+		base = g_strdup(name);
+	g_strdelimit(base, "_", ' ');
+	g_strstrip(base);
+	p = skip_artist(base, artist);
+
+	/* "1-03", "1.03": a disc and a number; "03": a number; "A1": a side's,
+	 * which is no position, left out. */
+	while (g_ascii_isdigit(p[digits]) && digits < 4)
+		digits++;
+	if (digits > 0 && digits <= 2 && (p[digits] == '-' || p[digits] == '.') && g_ascii_isdigit(p[digits + 1]) &&
+	    g_ascii_isdigit(p[digits + 2]) && !g_ascii_isdigit(p[digits + 3])) {
+		gint d = (gint)g_ascii_strtoll(p, NULL, 10);
+		gint n = (gint)((p[digits + 1] - '0') * 10 + (p[digits + 2] - '0'));
+
+		if (d >= 1 && n >= 1) {
+			*disc = d;
+			*number = n;
+		}
+		p += digits + 3;
+	} else if (digits > 0 && digits <= 3) {
+		first = (gint)g_ascii_strtoll(p, NULL, 10);
+		if (first >= 1)
+			*number = first;
+		p += digits;
+	} else if (digits == 0 && p[0] >= 'A' && p[0] <= 'H' && g_ascii_isdigit(p[1]) &&
+	           (p[2] == ' ' || p[2] == '.' || p[2] == '-' || (g_ascii_isdigit(p[2]) && (p[3] == ' ' || p[3] == '.')))) {
+		p += g_ascii_isdigit(p[2]) ? 3 : 2;
+	} else {
+		/* No number: the name is the title, an artist before it left out. */
+		*title = p[0] != '\0' ? g_strdup(p) : NULL;
+		return;
+	}
+	p = skip_separators(p);
+	p = skip_artist(p, artist);
+	if (p[0] != '\0') {
+		gchar *rest = g_strdup(p);
+
+		g_strstrip(rest);
+		if (rest[0] == '\0')
+			g_free(rest);
+		else
+			*title = rest;
+	}
+}

@@ -231,38 +231,74 @@ words_same(
 	return FALSE;
 }
 
+struct _AxisMusicTitleForm
+{
+	gchar  *folded;	/* the folded, cleaned title */
+	gchar **words;	/* its words, censoring marks kept */
+};
+
+AxisMusicTitleForm *
+axis_music_title_form_new(const gchar *text)
+{
+	g_autofree gchar *clean = axis_music_clean_title(text);
+	g_autofree gchar *folded = clean != NULL ? axis_release_title_words(clean, NULL) : NULL;
+	g_autofree gchar *marked = NULL;
+	AxisMusicTitleForm *form;
+
+	if (folded == NULL || folded[0] == '\0')
+		return NULL;
+	form = g_new0(AxisMusicTitleForm, 1);
+	marked = axis_release_title_words(clean, CENSOR_MARKS);
+	form->folded = g_steal_pointer(&folded);
+	form->words = marked != NULL ? g_strsplit(marked, " ", -1) : NULL;
+	return form;
+}
+
+void
+axis_music_title_form_free(AxisMusicTitleForm *form)
+{
+	if (form == NULL)
+		return;
+	g_free(form->folded);
+	g_strfreev(form->words);
+	g_free(form);
+}
+
+const gchar *
+axis_music_title_form_folded(const AxisMusicTitleForm *form)
+{
+	return form != NULL ? form->folded : NULL;
+}
+
+gboolean
+axis_music_title_forms_same(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+){
+	guint i;
+
+	if (a == NULL || b == NULL)
+		return FALSE;
+	if (strcmp(a->folded, b->folded) == 0)
+		return TRUE;
+	if (a->words == NULL || b->words == NULL || g_strv_length(a->words) != g_strv_length(b->words))
+		return FALSE;
+	for (i = 0; a->words[i] != NULL; i++) {
+		if (!words_same(a->words[i], b->words[i]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 gboolean
 axis_music_titles_same(
 	const gchar *a,
 	const gchar *b
 ){
-	g_autofree gchar *clean_a = axis_music_clean_title(a);
-	g_autofree gchar *clean_b = axis_music_clean_title(b);
-	g_autofree gchar *fold_a = clean_a != NULL ? axis_release_title_words(clean_a, NULL) : NULL;
-	g_autofree gchar *fold_b = clean_b != NULL ? axis_release_title_words(clean_b, NULL) : NULL;
-	g_autofree gchar *marked_a = NULL;
-	g_autofree gchar *marked_b = NULL;
-	g_auto(GStrv) words_a = NULL;
-	g_auto(GStrv) words_b = NULL;
-	guint i;
+	g_autoptr(AxisMusicTitleForm) form_a = axis_music_title_form_new(a);
+	g_autoptr(AxisMusicTitleForm) form_b = form_a != NULL ? axis_music_title_form_new(b) : NULL;
 
-	if (fold_a == NULL || fold_b == NULL || fold_a[0] == '\0' || fold_b[0] == '\0')
-		return FALSE;
-	if (strcmp(fold_a, fold_b) == 0)
-		return TRUE;
-	marked_a = axis_release_title_words(clean_a, CENSOR_MARKS);
-	marked_b = axis_release_title_words(clean_b, CENSOR_MARKS);
-	if (marked_a == NULL || marked_b == NULL)
-		return FALSE;
-	words_a = g_strsplit(marked_a, " ", -1);
-	words_b = g_strsplit(marked_b, " ", -1);
-	if (g_strv_length(words_a) != g_strv_length(words_b))
-		return FALSE;
-	for (i = 0; words_a[i] != NULL; i++) {
-		if (!words_same(words_a[i], words_b[i]))
-			return FALSE;
-	}
-	return TRUE;
+	return axis_music_title_forms_same(form_a, form_b);
 }
 
 gboolean
