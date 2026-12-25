@@ -2029,9 +2029,10 @@ change_on(
 		params[2] = root;
 		/* Another format profile may take what the last searches refused:
 		 * the count of searches without an acceptable release starts over,
-		 * and the album is due at the next run. */
-		if (!axis_db_conn_exec(conn, "UPDATE music_album SET searches_unfound = 0, next_search_at = NULL"
-		        " WHERE id = $1::bigint AND profile_id <> $2::bigint", 2, params, NULL, error) ||
+		 * the album is due at the next run, and the new profile's wait for a
+		 * preferred format starts with its first search that has an answer. */
+		if (!axis_db_conn_exec(conn, "UPDATE music_album SET searches_unfound = 0, next_search_at = NULL,"
+		        " waiting_since = NULL WHERE id = $1::bigint AND profile_id <> $2::bigint", 2, params, NULL, error) ||
 		    !axis_db_conn_exec(conn, "UPDATE music_album SET profile_id = $2::bigint,"
 		        " root_id = nullif($3::bigint, 0), updated_at = now() WHERE id = $1::bigint", 3, params, NULL, error))
 			return FALSE;

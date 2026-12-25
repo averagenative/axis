@@ -120,6 +120,28 @@ typedef enum
 	AXIS_INDEXER_QUERY_MUSIC
 } AxisIndexerQueryKind;
 
+/**
+ * AxisIndexerWordsOf:
+ * @AXIS_INDEXER_WORDS_ANY: words of nothing in particular (a person's, a
+ *   test's): every source that searches by words is asked
+ * @AXIS_INDEXER_WORDS_FILM: a film's
+ * @AXIS_INDEXER_WORDS_SERIES: a series' (a whole series, for its packs)
+ * @AXIS_INDEXER_WORDS_BOOK: a book's
+ * @AXIS_INDEXER_WORDS_MUSIC: an album's
+ *
+ * What a search by words (%AXIS_INDEXER_QUERY_TEXT) is for, as the module
+ * that asks knows it: a site's definition whose categories cover none of it
+ * is not asked, since it could not answer.
+ */
+typedef enum
+{
+	AXIS_INDEXER_WORDS_ANY,
+	AXIS_INDEXER_WORDS_FILM,
+	AXIS_INDEXER_WORDS_SERIES,
+	AXIS_INDEXER_WORDS_BOOK,
+	AXIS_INDEXER_WORDS_MUSIC
+} AxisIndexerWordsOf;
+
 const gchar *
 axis_indexer_query_kind_to_string(AxisIndexerQueryKind kind);
 
@@ -161,6 +183,11 @@ axis_indexer_query_kind_from_string(
  *   Only an album's search has one, and only then is it part of the
  *   request's key; an album of Various Artists has none (it is asked by its
  *   title alone)
+ * @words_of: with %AXIS_INDEXER_QUERY_TEXT, what the words are of: a site's
+ *   definition that covers none of it is not asked.  %AXIS_INDEXER_WORDS_ANY
+ *   (the default) asks every one, as before; set, it is part of the
+ *   request's key.  Ignored for every other kind, which says what it is of
+ *   itself
  *
  * What to find, as the modules know it.  A source uses the identifiers where
  * its indexers accept them and the words otherwise; the result says which.
@@ -184,6 +211,7 @@ typedef struct
 	gboolean              anime;
 	const gchar          *author;
 	const gchar          *artist;
+	AxisIndexerWordsOf    words_of;
 } AxisIndexerRequest;
 
 typedef struct _AxisIndexerRelease AxisIndexerRelease;
@@ -224,7 +252,9 @@ gboolean
 axis_indexer_category_is_music(gint category);
 
 /* Whether a release found for an album is kept: it has no category, or one
- * of them is music's (axis_indexer_category_is_music()). */
+ * of them is music's (axis_indexer_category_is_music()) and none is music
+ * videos (3020) or audiobooks (3030), which are decisive: an item filed
+ * under 3000 and 3030 is an audiobook. */
 gboolean
 axis_indexer_release_is_music(const AxisIndexerRelease *release);
 

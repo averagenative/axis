@@ -379,6 +379,8 @@ cardigann_search(
 	g_autofree gchar *problem = NULL;
 	Running running;
 	gboolean film;
+	gboolean tv;
+	gboolean text;
 	guint i;
 
 	axis_indexer_outcome_init(outcome);
@@ -390,13 +392,20 @@ cardigann_search(
 	}
 	if (native->caps->read_us == 0)
 		tell_caps(conn, running.def);
-	/* What its categories do not cover is not asked. */
-	film = request->kind == AXIS_INDEXER_QUERY_FILM;
+	/* What its categories do not cover is not asked, words included when
+	 * the module that asks says what they are of (a whole series' name):
+	 * a definition of music or books only has nothing of a series. */
+	text = request->kind == AXIS_INDEXER_QUERY_TEXT;
+	film = request->kind == AXIS_INDEXER_QUERY_FILM || (text && request->words_of == AXIS_INDEXER_WORDS_FILM);
+	tv = request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON ||
+		(request->anime && request->kind != AXIS_INDEXER_QUERY_FILM) ||
+		(text && request->words_of == AXIS_INDEXER_WORDS_SERIES);
 	if ((film && !running.def->covers_movies && !running.def->general) ||
-	    ((request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON ||
-	      (request->anime && !film)) && !running.def->covers_tv && !running.def->general) ||
-	    (request->kind == AXIS_INDEXER_QUERY_BOOK && !running.def->covers_books) ||
-	    (request->kind == AXIS_INDEXER_QUERY_MUSIC && !running.def->covers_music)) {
+	    (tv && !running.def->covers_tv && !running.def->general) ||
+	    ((request->kind == AXIS_INDEXER_QUERY_BOOK || (text && request->words_of == AXIS_INDEXER_WORDS_BOOK)) &&
+	     !running.def->covers_books) ||
+	    ((request->kind == AXIS_INDEXER_QUERY_MUSIC || (text && request->words_of == AXIS_INDEXER_WORDS_MUSIC)) &&
+	     !running.def->covers_music)) {
 		running_clear(&running);
 		axis_indexer_outcome_nothing_here(outcome, request);
 		return TRUE;

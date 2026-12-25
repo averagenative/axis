@@ -250,8 +250,10 @@ album searches nothing at once: the next run of the scheduler takes it.
 Each search of one album that grabs nothing doubles the wait before the
 next, from 6 hours up to 7 days. After 20 searches in a row without a
 release that its format profile accepts, the album reads **Needs
-attention** and is searched once a week. A grab, or a change of its format
-profile, starts the count over.
+attention** and is searched once a week. **Needs attention** then has one
+notice that names the album, says why, and links to its page. Its weekly
+searches don't tell you again, and a grab of the album ends the notice. A
+grab, or a change of its format profile, starts the count over.
 
 A search asks MusicBrainz nothing: Axis searches with the artist and the
 title that it stored when you added the album. It asks only the indexers
@@ -290,8 +292,10 @@ search take it again.
 
 When the download finishes, the album reads **To import**. The files stay
 where the download client put it, and the download client keeps the
-download as its own settings say. This version of Axis doesn't move,
-rename or tag them, and doesn't search for another release of the album
+download as its own settings say: until Axis imports music, a finished
+torrent keeps seeding for as long as the download client's settings let
+it, and Axis doesn't remove it. This version of Axis doesn't move, rename
+or tag the files, and doesn't search for another release of the album
 meanwhile. A later version imports them into the album's library folder.
 
 These settings are in the **Music settings** card under **System**, then
@@ -361,10 +365,13 @@ These rules hold whatever the format profile says:
 | "it could be more than one album (it fits Copperfen Nights (2023) as well, another album of that title by Bo Sample) ..." | Another album fits the name as well. You can grab it by force. |
 | "it is another kind of release: its name marks a single, and Copperfen Nights is an album" | The name marks another kind than the album's type. You can grab it by force. |
 | "its name gives the year 2015, before the album first came out, in 2019" | A release of an album can't be older than the album. You can grab it by force. |
-| "its indexer files it as an audiobook", "its indexer files it as a music video" or "its indexer does not file it under music" | The indexer gave it another category. You can grab it by force. |
+| "its indexer files it as an audiobook", "its indexer files it as a music video" or "its indexer does not file it under music" | The indexer gave it another category. A release filed under Audiobook or Music videos counts as that even when it's filed under Audio as well. You can grab it by force. |
 | "its name says it is a discography, many albums, not this album" | The release holds many albums. |
 | "it is an image of each disc with a cue sheet, which Axis does not split into songs" | Axis takes one file for each song. |
 | "the name ends in a program's extension (.exe and the like)" | It isn't music. |
+| "its name cannot be read as an album's ..." | The name is longer than 512 bytes, or holds a character that Axis can't read, so Axis can't tell what it is. |
+
+No one can grab a release by force that one of the last four rules refuses.
 
 ### What the format profile decides
 
@@ -384,8 +391,11 @@ A format profile refuses a release when:
 A format that the profile accepts but doesn't prefer, such as FLAC under
 **MP3 first** or MP3 V0 under **Lossless**, waits: its verdict says
 "accepted from" the day that the wait ends. The wait counts from the
-album's first search, and Axis searches the album again when the wait
-ends.
+album's first search that an indexer answered. A search that was skipped,
+such as one of an album that isn't out yet, or one that met only the
+indexers' errors, doesn't start it. A change of the album's format profile
+starts the wait over, from the next search. Axis searches the album again
+when the wait ends.
 
 The profile ranks the releases it accepts:
 
@@ -453,9 +463,14 @@ To remove it:
 2. Read what removing does, then select **Remove**.
 
 Axis stops looking after the album. In this version an album has no files
-in a library, so nothing is deleted, and a download that a search sent stays
-at its download client. Its details stay known, and
+in a library, so nothing is deleted. Its details stay known, and
 **History** keeps its name. You can add it again later.
+
+When a download of the album was sent, or has finished and waits **To
+import**, the confirmation page names it. The download stays at its
+download client, and Axis no longer follows it or imports anything of it.
+If you add the album again later, Axis searches for it and downloads it
+again. To remove the download too, remove it at the download client.
 
 ## Format profiles
 
@@ -463,7 +478,7 @@ at its download client. Its details stay known, and
 three:
 
 - **MP3 first**: MP3 V0 and MP3 320 preferred, in that order, and FLAC,
-  FLAC 24-bit or MP3 V2 accepted after a wait of 7 days. New albums take
+  FLAC 24-bit or MP3 V2 accepted after a wait of 2 days. New albums take
   it. MP3 plays on every player, so nothing needs converting, and a
   lossless release is taken only when no such MP3 is found within the
   wait.
@@ -532,8 +547,8 @@ it.
 - Take an album's MusicBrainz id from an indexer's answer: a release is
   matched by its name alone.
 - Recognize the music already on disk.
-- List an album that needs attention on **Needs attention**, or tell a
-  plugin or a notice that a release of an album was grabbed.
+- Tell a plugin or a notice that a release of an album was grabbed. Only
+  an album that needs attention is told, through **Needs attention**.
 - Find an album by its title on MusicBrainz from the search box at the
   top of the page: the search box asks MusicBrainz for artists, and shows
   the albums that Axis has stored. Use **Add music** for the rest.
@@ -603,6 +618,14 @@ it.
   kind of indexer is asked for an album is covered by the indexer tests. A
   stalled download is covered by the tests of the books and the movies,
   which share that code, and not for an album.
+- The review of the search on 2026-12-25 added tests in
+  `tests/test-music.c`: a wait that a skipped search, an indexers' error or
+  a change of profile doesn't start, an audiobook filed under Audio as
+  well, the refusals by force, a failed download and the next best, a
+  blocked release passed over, and a grab by hand while one is in flight.
+  The notice of an album that needs attention and the removal of an album
+  with a download are covered by `tests/test-web-music.c`
+  (`/web/music/unfound-notice`, `/web/music/remove-with-download`).
 - Not run against a real indexer or download client.
 - How Axis reads MusicBrainz's answers, its pace, and the covers are covered
   by `tests/test-meta-musicbrainz.c` against the same kind of stand-in.

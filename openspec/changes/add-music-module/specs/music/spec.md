@@ -103,7 +103,7 @@ An album SHALL be judged by its format profile: its formats in order, each accep
 - **THEN** the MP3 V0 release is grabbed, and the FLAC release is listed as waiting for a preferred format
 
 #### Scenario: FLAC when it is all there is
-- **WHEN** an album of the profile "MP3 first" has been searched for 7 days and only a FLAC release was found
+- **WHEN** an album of the profile "MP3 first" has been searched for 2 days and only a FLAC release was found
 - **THEN** the FLAC release is grabbed, and an MP3 V0 release found after it is not taken
 
 #### Scenario: A size that does not fit the format
@@ -130,7 +130,7 @@ A release SHALL match an album only when its artist fits the album's credit, its
 - **THEN** it is a match
 
 ### Requirement: Searches for albums are paced
-Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minutes, least recently searched first, with the time between searches of one album growing from 6 hours to 7 days while nothing acceptable is found. A new album SHALL be searched within the next run, never at the moment it is added. An album searched 20 times without an acceptable release SHALL need attention, say so, and be searched weekly from then on. A search SHALL NOT ask MusicBrainz.
+Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minutes, least recently searched first, with the time between searches of one album growing from 6 hours to 7 days while nothing acceptable is found. A new album SHALL be searched within the next run, never at the moment it is added. An album searched 20 times without an acceptable release SHALL need attention, say so, and be searched weekly from then on; the Needs attention page SHALL have one notice of it that names it and links to its page, which its weekly searches SHALL NOT raise again. A grab SHALL NOT be a notice. The wait of a profile SHALL count from the album's first search that an indexer answered, and a change of the album's profile SHALL start it over. A search SHALL NOT ask MusicBrainz.
 
 #### Scenario: Pacing
 - **WHEN** a person adds 30 albums at once
@@ -138,7 +138,11 @@ Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minut
 
 #### Scenario: Twenty searches
 - **WHEN** an album has been searched 20 times without an acceptable release
-- **THEN** its state is Needs attention with the reason, and it is searched once a week
+- **THEN** its state is Needs attention with the reason, it is searched once a week, and Needs attention has one notice of it that links to its page
+
+#### Scenario: A skipped search starts no wait
+- **WHEN** a search of an album of the profile "MP3 first" is skipped because the album is not out yet, or ends in the indexers' errors alone
+- **THEN** the album's wait for a preferred format has not started
 
 ### Requirement: The order of sources breaks ties
 `music.protocol` SHALL be an ordered list of the kinds of source for music, Usenet then torrent by default, to which later stages add Soulseek and YouTube. It SHALL decide only between releases that the profile ranks equal and SHALL NOT make Axis take a lower format.

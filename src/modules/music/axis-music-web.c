@@ -1775,10 +1775,24 @@ confirm_done(
 	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", work->id);
 	ADD(content, heading(1, "Remove this album?"));
 	/* (Stage 1c adds the files: they stay where they are, or a second
-	 * button moves them to the recycle folder.) */
-	outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. It has no files in a library, "
-		"so nothing is deleted. Its details stay known, and its history keeps its name. You can add it again later.",
-		work->facts->title);
+	 * button moves them to the recycle folder.)  A download sent for it
+	 * stays at its client, unfollowed: the page names it, and says that
+	 * adding the album again downloads it again, since nothing then ties
+	 * that download to the album. */
+	if (work->facts->grab_id != 0) {
+		const gchar *release = work->facts->grab_release != NULL ? work->facts->grab_release : "its release";
+
+		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. Its download, %s, %s, and "
+			"Axis no longer follows it or imports anything of it. If you add the album again later, Axis searches for "
+			"it and downloads it again. It has no files in a library, so nothing is deleted. Its details stay known, "
+			"and its history keeps its name.", work->facts->title, release, work->facts->grab_completed ?
+			"has finished and stays where its download client put it" : "was sent already and stays at its "
+			"download client");
+	} else {
+		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. It has no files in a "
+			"library, so nothing is deleted. Its details stay known, and its history keeps its name. You can add it "
+			"again later.", work->facts->title);
+	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	form = post_form(request, action);
 	ADD(form, hidden("confirm", "yes"));
@@ -3515,6 +3529,109 @@ dash_render(
 	(void)user_data;
 }
 
+/* The albums that need attention, at most. */
+#define ATTENTION_ALBUMS 100
+
+/*
+ * The albums that need a person, for "Needs attention" (stage 1b): one
+ * notice for each album and each reason, "Waiting for you", naming it and
+ * linking to its page, where Search by hand and Album settings are (never to
+ * the Music list); no notice for a grab.  The reasons are the states the
+ * album's page calls Needs attention (axis_album_derive()): the release
+ * chosen for it gone from MusicBrainz or another album's now
+ * (music.chosen_release), and %AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION
+ * automatic searches in a row without an acceptable release
+ * (music.unfound).  The second does not read whether a search is queued or
+ * running: its weekly search leaves the notice standing, so that it is told
+ * once, not again at each search.  Its "newest" is the album's latest
+ * 'attention' event, so that needing attention again later (after another
+ * profile started the count over) is a new occurrence.  One statement over
+ * the albums.
+ */
+static gboolean
+albums_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisMusic *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *limit = g_strdup_printf("%d", AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION);
+	g_autofree gchar *sql = NULL;
+	guint i;
+
+	/* Off, the album's page answers 404: no notice links there. */
+	if (self->pool == NULL || axis_music_provider(self) == NULL)
+		return TRUE;
+	sql = g_strdup_printf("SELECT a.id, t.title,"
+		" (SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)"
+		"   FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = t.id),"
+		" coalesce(cr.gone OR cr.title_id <> a.title_id, false), coalesce(cr.title_id <> a.title_id, false),"
+		" coalesce(a.chosen_release_id, 0),"
+		" a.searches_unfound >= %s AND a.root_id IS NOT NULL AND NOT coalesce(t.release_date > current_date, false),"
+		" coalesce(e.id, 0), coalesce((extract(epoch FROM e.created_at) * 1000000)::bigint, 0)"
+		" FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+		" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id"
+		" LEFT JOIN LATERAL (SELECT x.id, x.created_at FROM music_event x WHERE x.album_id = a.id"
+		"  AND x.kind = 'attention' ORDER BY x.id DESC LIMIT 1) e ON true"
+		" WHERE a.get_missing AND NOT EXISTS (SELECT 1 FROM music_grab g WHERE g.album_id = a.id AND g.closed_at IS NULL)"
+		"  AND (coalesce(cr.gone OR cr.title_id <> a.title_id, false) OR (a.searches_unfound >= %s"
+		"   AND a.root_id IS NOT NULL AND NOT coalesce(t.release_date > current_date, false)))"
+		" ORDER BY a.id LIMIT " G_STRINGIFY(ATTENTION_ALBUMS), limit, limit);
+	if (!axis_db_pool_query_bounded(self->pool, sql, reading->deadline_ms, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *title = axis_db_result_get_text(result, i, 1);
+		const gchar *artist = axis_db_result_get_text(result, i, 2);
+		g_autofree gchar *name = artist != NULL ? g_strdup_printf("%s by %s", title, artist) : g_strdup(title);
+		g_autofree gchar *subject = NULL;
+		g_autofree gchar *href = NULL;
+		gboolean gone = FALSE;
+		gboolean elsewhere = FALSE;
+		gboolean unfound = FALSE;
+		gint64 album = 0;
+		gint64 chosen = 0;
+		gint64 event = 0;
+		gint64 since = 0;
+
+		axis_db_result_get_int64(result, i, 0, &album);
+		axis_db_result_get_boolean(result, i, 3, &gone);
+		axis_db_result_get_boolean(result, i, 4, &elsewhere);
+		axis_db_result_get_int64(result, i, 5, &chosen);
+		axis_db_result_get_boolean(result, i, 6, &unfound);
+		axis_db_result_get_int64(result, i, 7, &event);
+		axis_db_result_get_int64(result, i, 8, &since);
+		subject = g_strdup_printf("%" G_GINT64_FORMAT, album);
+		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+		/* As the album's page puts it: the chosen release first. */
+		if (gone) {
+			AxisAttentionItem *item = axis_attention_item_new("music.chosen_release", subject, AXIS_ATTENTION_WAITING,
+				1, chosen);
+
+			axis_attention_item_say(item, "The album ", name, elsewhere ? " needs attention: MusicBrainz lists the "
+				"release chosen for it under another album now. Choose another release, or count its songs against "
+				"the reference release." : " needs attention: MusicBrainz no longer lists the release chosen for it. "
+				"Choose another release, or count its songs against the reference release.");
+			axis_attention_item_link(item, href, "Open the album");
+			g_ptr_array_add(items, item);
+		} else if (unfound) {
+			g_autofree gchar *tail = g_strdup_printf(" needs attention: it was searched %d times in a row without an "
+				"acceptable release. Search by hand lists what the indexers have, with why each was refused; another "
+				"format profile may take one. Axis searches for it once a week meanwhile.",
+				AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION);
+			AxisAttentionItem *item = axis_attention_item_new("music.unfound", subject, AXIS_ATTENTION_WAITING, 1,
+				event);
+
+			axis_attention_item_say(item, "The album ", name, tail);
+			axis_attention_item_link(item, href, "Open the album");
+			item->since_us = since;
+			g_ptr_array_add(items, item);
+		}
+	}
+	return TRUE;
+}
+
 /* ── The routes ─────────────────────────────────────────────────── */
 
 void
@@ -3523,6 +3640,7 @@ axis_music_web_register(
 	AxisWeb   *web
 ){
 	axis_web_add_attention_source(web, "the music provider's answers", unreadable_source, self);
+	axis_web_add_attention_source(web, "the albums", albums_source, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the ones with a parameter in their place. */
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);

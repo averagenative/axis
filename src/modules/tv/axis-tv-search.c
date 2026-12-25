@@ -537,6 +537,7 @@ anime_asks(
 	request->anime = TRUE;
 	axis_indexer_request_init(&words, AXIS_INDEXER_QUERY_TEXT);
 	words.anime = TRUE;
+	words.words_of = AXIS_INDEXER_WORDS_SERIES;
 	if (w->scope == AXIS_TV_SCOPE_EPISODE) {
 		const gchar *second = axis_tv_anime_second_name(record);
 		guint digits = axis_tv_absolute_digits(w->anime.read.absolute, w->episodes->len);
@@ -644,8 +645,11 @@ prepare(
 		request->season = w->season;
 		break;
 	default:
-		/* The whole series: its name, for packs of several seasons. */
+		/* The whole series: its name, for packs of several seasons, at the
+		 * sources that have series (a site's definition of music or books
+		 * only is not asked). */
 		axis_indexer_request_init(request, AXIS_INDEXER_QUERY_TEXT);
+		request->words_of = AXIS_INDEXER_WORDS_SERIES;
 		break;
 	}
 	request->title = record->title;

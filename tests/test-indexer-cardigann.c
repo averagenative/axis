@@ -615,6 +615,19 @@ test_a_music_only_definition(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_indexers_search(fx->indexers, id, &request, NULL, &book, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(book->releases->len, ==, 0);
+	/* Nor for the words of a whole series (a TV search by the series'
+	 * name, for its packs): a definition of music only has no series. */
+	{
+		g_autoptr(AxisIndexerSearchResult) series = NULL;
+
+		axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_TEXT);
+		request.title = "The Show";
+		request.words_of = AXIS_INDEXER_WORDS_SERIES;
+		request.automatic = TRUE;
+		g_assert_true(axis_indexers_search(fx->indexers, id, &request, NULL, &series, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(series->releases->len, ==, 0);
+	}
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
 
 	/* An album: asked in its lossless category, not audiobooks; the
@@ -642,6 +655,85 @@ test_a_music_only_definition(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
 	g_assert_true((source->caps.modes & AXIS_INDEXER_CAN_MUSIC) != 0);
 	g_assert_true((source->caps.modes & (AXIS_INDEXER_CAN_MOVIE | AXIS_INDEXER_CAN_TV | AXIS_INDEXER_CAN_BOOK)) == 0);
+}
+
+/* (F2 of the review of stage 1b of the Music module.)  A search by words
+ * goes to a definition only when the definition covers what the words are
+ * of, as the module that asks says it: a definition of films only is not
+ * asked for an album's words or a series', and is asked for a film's; words
+ * of nothing in particular (a person's, a test's) go to it as before. */
+static void
+test_words_by_what_they_are_of(Fixture *fx, gconstpointer data)
+{
+	static const gchar feed[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<rss version=\"2.0\" xmlns:torznab=\"http://torznab.com/schemas/2015/feed\"><channel><title>Example Films"
+		"</title><item><title>Hearth 1995 1080p BluRay x264-GRP</title><link>/item/1</link>"
+		"<category>Movies HD</category><enclosure url=\"/get/1.torrent\" length=\"1\""
+		" type=\"application/x-bittorrent\"/>"
+		"<torznab:attr name=\"size\" value=\"9000000000\"/><torznab:attr name=\"seeders\" value=\"5\"/>"
+		"<torznab:attr name=\"peers\" value=\"1\"/>"
+		"<pubDate>Wed, 01 Nov 2023 12:00:00 GMT</pubDate></item></channel></rss>\n";
+	static const struct
+	{
+		AxisIndexerWordsOf words_of;
+		const gchar       *title;
+		guint              asked;
+	} cases[] = {
+		{ AXIS_INDEXER_WORDS_MUSIC, "Copperfen Nights", 0 },
+		{ AXIS_INDEXER_WORDS_SERIES, "The Show", 0 },
+		{ AXIS_INDEXER_WORDS_BOOK, "The Saltmere Ledger", 0 },
+		{ AXIS_INDEXER_WORDS_FILM, "Hearth", 1 },
+		{ AXIS_INDEXER_WORDS_ANY, "Hearth 1995", 1 }
+	};
+	g_autofree gchar *rss_text = fixture("example-rss.yml");
+	g_autofree gchar *step1 = replaced(rss_text, "id: example-rss", "id: example-films");
+	g_autofree gchar *step2 = replaced(step1, "name: Example RSS", "name: Example Films");
+	g_autofree gchar *step3 = replaced(step2, "    - {id: tv, cat: TV, desc: \"Television\"}\n"
+		"    - {id: tvhd, cat: TV/HD, desc: \"Television in HD\"}\n",
+		"    - {id: films, cat: Movies, desc: \"Films\"}\n"
+		"    - {id: filmshd, cat: Movies/HD, desc: \"Films in HD\"}\n");
+	g_autofree gchar *step4 = replaced(step3, "tv-search: [q, season, ep]", "movie-search: [q]");
+	g_autofree gchar *step5 = replaced(step4, "categories: [tv, tvhd]", "categories: [films, filmshd]");
+	g_autofree gchar *step6 = replaced(step5, "\":contains(\\\"HD\\\")\": tvhd", "\":contains(\\\"HD\\\")\": filmshd");
+	g_autofree gchar *films_text = replaced(step6, "\"*\": tv\n", "\"*\": films\n");
+	g_autoptr(GError) error = NULL;
+	AxisIndexerRequest request;
+	guint asked = 0;
+	gint64 id;
+	guint i;
+
+	(void)data;
+	g_assert_null(strstr(films_text, "tvhd"));
+	g_assert_null(strstr(films_text, "tv-search"));
+	id = add_indexer(fx, install(fx, films_text), fx->site, NULL);
+	route(fx->site, "/rss/search.xml", "application/rss+xml", feed);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisIndexerSearchResult) result = NULL;
+
+		axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_TEXT);
+		request.title = cases[i].title;
+		request.words_of = cases[i].words_of;
+		if (!axis_indexers_search(fx->indexers, id, &request, NULL, &result, &error))
+			g_error("the search by \"%s\" failed: %s", cases[i].title, error->message);
+		asked += cases[i].asked;
+		if (axis_test_plex_n_requests(fx->site) != asked)
+			g_error("the words \"%s\" (of %d) made %u requests in all, not %u", cases[i].title,
+				(gint)cases[i].words_of, axis_test_plex_n_requests(fx->site), asked);
+		if (cases[i].asked == 0)
+			g_assert_cmpuint(result->releases->len, ==, 0);
+	}
+	/* An album's own search does not go to it either. */
+	{
+		g_autoptr(AxisIndexerSearchResult) album = NULL;
+
+		axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+		request.title = "Copperfen Nights";
+		request.artist = "Bo Sample";
+		g_assert_true(axis_indexers_search(fx->indexers, id, &request, NULL, &album, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(album->releases->len, ==, 0);
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, asked);
+	}
 }
 
 /* ── Elsewhere ──────────────────────────────────────────────────── */
@@ -902,6 +994,8 @@ main(int argc, char **argv)
 	ADD("challenge", test_challenge);
 	AXIS_TEST_ADD_DB_CASE("/indexer/cardigann/books-only-definition", Fixture, NULL, test_a_books_only_definition);
 	AXIS_TEST_ADD_DB_CASE("/indexer/cardigann/music-only-definition", Fixture, NULL, test_a_music_only_definition);
+	AXIS_TEST_ADD_DB_CASE("/indexer/cardigann/words-by-what-they-are-of", Fixture, NULL,
+		test_words_by_what_they_are_of);
 #undef ADD
 	return g_test_run();
 }

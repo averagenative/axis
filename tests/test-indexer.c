@@ -774,7 +774,75 @@ test_request_music(void)
 	g_assert_false(axis_indexer_release_is_music(release));
 	release->categories[1] = 3040;
 	g_assert_true(axis_indexer_release_is_music(release));
+	/* Filed under the parent and the child (as many Newznab indexers file
+	 * an item): an audiobook's or a music video's child is decisive. */
+	release->categories[0] = 3000;
+	release->categories[1] = 3030;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->categories[1] = 3020;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->categories[0] = 3040;
+	release->categories[1] = 3030;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->n_categories = 1;
+	release->categories[0] = 3000;
+	g_assert_true(axis_indexer_release_is_music(release));
 	axis_indexer_release_free(release);
+	/* The same of what Prowlarr returns: it keeps every category it is
+	 * given. */
+	{
+		static const gchar answer[] = "[{\"title\":\"Bo Sample - Copperfen Nights (2019) [MP3 V0]\",\"size\":90000000,"
+			"\"protocol\":\"usenet\",\"downloadUrl\":\"http://127.0.0.1:4242/3/download?apikey=k&n=1\","
+			"\"categories\":[{\"id\":3000,\"name\":\"Audio\"},{\"id\":3030,\"name\":\"Audio/Audiobook\"}]},"
+			"{\"title\":\"Bo Sample - Copperfen Nights (2019) [FLAC]\",\"size\":300000000,\"protocol\":\"usenet\","
+			"\"downloadUrl\":\"http://127.0.0.1:4242/3/download?apikey=k&n=2\","
+			"\"categories\":[{\"id\":3000,\"name\":\"Audio\"},{\"id\":3040,\"name\":\"Audio/Lossless\"}]}]";
+		AxisHttpOrigin origin;
+		AxisIndexerOutcome outcome;
+		const AxisIndexerFound *book;
+		const AxisIndexerFound *album;
+
+		g_assert_true(axis_http_origin_parse("http://127.0.0.1:4242", &origin, NULL));
+		g_assert_true(axis_prowlarr_parse_search(answer, strlen(answer), &origin, "", 0, &outcome, NULL));
+		g_assert_cmpuint(outcome.items->len, ==, 2);
+		book = found_named(&outcome, "Bo Sample - Copperfen Nights (2019) [MP3 V0]");
+		album = found_named(&outcome, "Bo Sample - Copperfen Nights (2019) [FLAC]");
+		g_assert_nonnull(book);
+		g_assert_nonnull(album);
+		g_assert_cmpuint(book->release->n_categories, ==, 2);
+		g_assert_false(axis_indexer_release_is_music(book->release));
+		g_assert_true(axis_indexer_release_is_music(album->release));
+		axis_indexer_outcome_clear(&outcome);
+		axis_http_origin_clear(&origin);
+	}
+
+	/* What a search by words is of: none (anyone's words) keeps the key it
+	 * had; a series' is another request; and one that is not known is
+	 * refused. */
+	{
+		g_autofree gchar *plain = NULL;
+		g_autofree gchar *series = NULL;
+		g_autofree gchar *music = NULL;
+
+		axis_indexer_request_init(&r, AXIS_INDEXER_QUERY_TEXT);
+		r.title = "Copperfen Nights";
+		g_assert_cmpint(r.words_of, ==, AXIS_INDEXER_WORDS_ANY);
+		plain = axis_indexer_request_key(&r);
+		g_clear_pointer(&was, g_free);
+		was = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "v1|3||0|0|copperfen nights|0|-1|-1||", -1);
+		g_assert_cmpstr(plain, ==, was);
+		r.words_of = AXIS_INDEXER_WORDS_SERIES;
+		g_assert_true(axis_indexer_request_check(&r, NULL));
+		series = axis_indexer_request_key(&r);
+		g_assert_cmpstr(series, !=, plain);
+		r.words_of = AXIS_INDEXER_WORDS_MUSIC;
+		music = axis_indexer_request_key(&r);
+		g_assert_cmpstr(music, !=, series);
+		g_assert_cmpstr(music, !=, plain);
+		r.words_of = (AxisIndexerWordsOf)(AXIS_INDEXER_WORDS_MUSIC + 1);
+		g_assert_false(axis_indexer_request_check(&r, &problem));
+		g_assert_nonnull(strstr(problem, "what the words are of"));
+	}
 
 	/* Prowlarr: its music type, "artist album", in 3000, 3010 and 3040; a
 	 * compilation by its album alone; the request's own categories when it

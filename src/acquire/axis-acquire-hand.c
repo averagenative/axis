@@ -373,7 +373,8 @@ axis_acquire_grab_by_hand(
  * album came out, or that its indexer files outside music
  * (add-music-module, design.md section 5): a person who has looked can tell
  * it is the album.  A discography and an image with a cue sheet stay: the
- * import of an album cannot take them.
+ * import of an album cannot take them; so does a name the music reader
+ * refuses ("music_unreadable"), of which those rules cannot be read.
  */
 static const gchar *const force_codes[] = { "ambiguous", "no_match", "no_title", "book_pack", "music_kind",
 	"music_year", "music_category", NULL };

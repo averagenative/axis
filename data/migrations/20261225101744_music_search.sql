@@ -25,8 +25,9 @@
 --    besides "fetched" (stage 7 converts; nothing does yet).
 --  - music_profile.new_albums and the built-in profile "MP3 first" (the
 --    owner's decision of 2026-12-25): MP3 V0 and MP3 320 preferred, FLAC
---    and FLAC 24-bit, then MP3 V2, taken only after its wait of 7 days
---    without a preferred one.  New albums take it when the setting
+--    and FLAC 24-bit, then MP3 V2, taken only after its wait of 2 days
+--    without a preferred one (the owner shortened it from 7 on the same
+--    day).  New albums take it when the setting
 --    music.default_profile names no profile; "Lossless" stays a choice.
 --  - indexer_source.music_categories: the categories an album is asked in
 --    at a native indexer whose capabilities cannot be read (3000, 3010 and
@@ -39,13 +40,20 @@
 -- acceptable release: music_album.searches_unfound (migration music_module)
 -- says so, and the album's state reads it; no column is added.
 --
--- Safe on a live database: new tables; a column with a constant default
--- (kept in the catalogue, no rewrite); checks dropped and added NOT VALID,
--- then validated (a read of each table under a lock that lets reads and
--- writes go on).  The new tables' foreign keys take a SHARE ROW EXCLUSIVE
--- lock on music_album and download for the moment they are created.  The
--- index of the profile new albums take is built on music_profile, a table
--- of three rows that only the Format profiles page writes, in a moment.
+-- Safe on a live database, though not without locks.  The file runs in one
+-- transaction (src/db/axis-db-migrate.c), so every lock below is held until
+-- it commits, and migrations run with lock_timeout off: a lock waits behind
+-- any longer transaction that holds the table.  ADD COLUMN, DROP CONSTRAINT
+-- and ADD CONSTRAINT take an ACCESS EXCLUSIVE lock on indexer_source,
+-- music_profile and music_event (adding a check NOT VALID and validating it
+-- after saves nothing here, since the stronger lock is held to the end
+-- anyway).  The new tables' foreign keys take a SHARE ROW EXCLUSIVE lock on
+-- music_album and download, and the index of the profile new albums take a
+-- SHARE lock on music_profile.  Nothing is rewritten: the new column's
+-- default is a constant, kept in the catalogue.  The tables are small
+-- (indexer_source and music_profile hold a few rows, and music_event only
+-- what the Music module wrote since stage 1a), so the locks are held for
+-- moments.
 
 -- ── Indexers ────────────────────────────────────────────────────────
 
@@ -95,7 +103,7 @@ CREATE UNIQUE INDEX music_profile_new_albums ON music_profile (new_albums) WHERE
 -- after it, as "MP3 for players" places it.
 INSERT INTO music_profile (name, formats, preferred, kept_as, wait_days, built_in, new_albums) VALUES
 	('MP3 first', ARRAY['MP3 V0', 'MP3 320', 'FLAC', 'FLAC 24-bit', 'MP3 V2'], 2,
-	 ARRAY['fetched', 'fetched', 'fetched', 'fetched', 'fetched'], 7, true, true);
+	 ARRAY['fetched', 'fetched', 'fetched', 'fetched', 'fetched'], 2, true, true);
 
 -- ── An album's searches ─────────────────────────────────────────────
 

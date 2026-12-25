@@ -843,6 +843,21 @@ test_chosen_release(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Needs attention");
 	assert_contains(reply.body, "MusicBrainz no longer lists the release chosen for it");
 	axis_test_reply_clear(&reply);
+	/* (The owner's decision of 2026-12-25.)  "Needs attention" has one
+	 * notice of it, which names it and links to its page. */
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> needs attention: "
+		"MusicBrainz no longer lists the release chosen for it. Choose another release, or count its songs against "
+		"the reference release.");
+	{
+		g_autofree gchar *href = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "\"", album);
+
+		assert_contains(reply.body, href);
+	}
+	assert_contains(reply.body, "Open the album");
+	axis_test_reply_clear(&reply);
 }
 
 /*
@@ -1283,6 +1298,8 @@ test_album_actions(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Copperfen Nights is removed from Music: Axis stops looking after it. It has no files "
 		"in a library, so nothing is deleted.");
+	assert_contains(reply.body, "You can add it again later.");
+	assert_lacks(reply.body, "Its download,");
 	assert_contains(reply.body, "button-danger");
 	save_page("remove.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -1701,6 +1718,11 @@ test_chosen_moved(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_ATTENTION);
 	g_assert_cmpint(axis_album_counted_release(facts), ==, release_of(fx, AXIS_TEST_MB_C1));
 	g_assert_cmpint(facts->tracks, ==, 12);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> needs attention: "
+		"MusicBrainz lists the release chosen for it under another album now.");
+	axis_test_reply_clear(&reply);
 	reply = album_page(fx, fx->admin, album);
 	assert_contains(reply.body, "Needs attention");
 	assert_contains(reply.body, "MusicBrainz lists the release chosen for it under another album now");
@@ -2666,6 +2688,136 @@ test_profiles_change(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT wait_days FROM music_profile WHERE name = 'Lossless'"), ==, 3);
 }
 
+/*
+ * Review of pull request 195, M1: removing an album whose download was sent
+ * or has finished.  The confirmation names the download, says that it stays
+ * at its download client and that Axis no longer follows it, and that adding
+ * the album again searches and downloads it again; the removal is still
+ * allowed.
+ */
+static void
+test_remove_with_download(Fixture *fx, gconstpointer data)
+{
+	static const gchar release[] = "Bo Sample - Copperfen Nights (2019) [FLAC]";
+	g_autofree gchar *remove = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	sql = g_strdup_printf("INSERT INTO music_grab (album_id, release_name, protocol, name_key) VALUES (%"
+		G_GINT64_FORMAT ", '%s', 'usenet', 'bo sample copperfen nights 2019 flac')", album, release);
+	axis_test_db_exec(fx->t->db, sql);
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+
+	/* In flight. */
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights is removed from Music: Axis stops looking after it. Its download, "
+		"Bo Sample - Copperfen Nights (2019) [FLAC], was sent already and stays at its download client, and Axis no "
+		"longer follows it or imports anything of it. If you add the album again later, Axis searches for it and "
+		"downloads it again.");
+	assert_lacks(reply.body, "You can add it again later.");
+	assert_contains(reply.body, "button-danger");
+	axis_test_reply_clear(&reply);
+
+	/* Finished, To import. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET completed_at = now()");
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Its download, Bo Sample - Copperfen Nights (2019) [FLAC], has finished and stays "
+		"where its download client put it, and Axis no longer follows it or imports anything of it. If you add the "
+		"album again later, Axis searches for it and downloads it again.");
+	save_page("remove-to-import.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Still allowed. */
+	reply = post_as(fx, fx->admin, remove, remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+}
+
+/*
+ * The owner's decision of 2026-12-25 (D2): an album searched 20 times in a
+ * row without an acceptable release has one notice on "Needs attention",
+ * which names it and links to its page; its weekly search, queued, leaves
+ * the notice standing (so that it is told once, not at each search); a
+ * grab ends it, and a grab is no notice of its own.
+ */
+static void
+test_unfound_notice(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *search = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen_with_folder(fx);
+	href = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "\"", album);
+	page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+	search = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/search", album);
+	/* Nineteen: no notice. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET searches_unfound = 19");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi>");
+	axis_test_reply_clear(&reply);
+
+	/* Twenty: one notice, with its reason and the album's page. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET searches_unfound = 20");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> needs attention: it "
+		"was searched 20 times in a row without an acceptable release. Search by hand lists what the indexers have, "
+		"with why each was refused; another format profile may take one. Axis searches for it once a week "
+		"meanwhile.");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, "Open the album");
+	save_page("attention-album.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Its weekly search, queued: the album is Searching, and the notice
+	 * stands. */
+	reply = post_as(fx, fx->admin, page, search, "");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"
+		" AND state = 'queued'"), ==, 1);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi><span> needs attention: it was searched 20 "
+		"times in a row");
+	axis_test_reply_clear(&reply);
+
+	/* The module off: its page answers 404, and no notice links there. */
+	switch_music(fx, FALSE);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi>");
+	axis_test_reply_clear(&reply);
+	switch_music(fx, TRUE);
+
+	/* A grab of it ends the notice, and is none of its own. */
+	sql = g_strdup_printf("INSERT INTO music_grab (album_id, release_name, protocol, name_key) VALUES (%"
+		G_GINT64_FORMAT ", 'Bo Sample - Copperfen Nights (2019) [FLAC]', 'usenet', 'bo sample copperfen nights')",
+		album);
+	axis_test_db_exec(fx->t->db, sql);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi>");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2700,5 +2852,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/header-two-artists", Fixture, NULL, test_header_two_artists);
 	AXIS_TEST_ADD_DB_CASE("/web/music/header-search-asks-once", Fixture, NULL, test_header_search_asks_once);
 	AXIS_TEST_ADD_DB_CASE("/web/music/profiles-change", Fixture, NULL, test_profiles_change);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-with-download", Fixture, NULL, test_remove_with_download);
+	AXIS_TEST_ADD_DB_CASE("/web/music/unfound-notice", Fixture, NULL, test_unfound_notice);
 	return g_test_run();
 }

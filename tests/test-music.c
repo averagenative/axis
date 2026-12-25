@@ -703,14 +703,14 @@ test_mp3_first(Fixture *fx, gconstpointer data)
 	c = release_named(found, FLAC);
 	g_assert_false(c->accepted);
 	g_assert_false(c->safety);
-	g_assert_true(has_reason(c, "wait", "waits 7 days for MP3 V0, MP3 320"));
+	g_assert_true(has_reason(c, "wait", "waits 2 days for MP3 V0, MP3 320"));
 	grab = grabbed(fx, album);
 	g_assert_cmpstr(grab, ==, MP3_V0 "|MP3 V0|usenet");
 }
 
 /*
- * "MP3 first" with a FLAC release alone: it waits for the profile's wait,
- * and then the FLAC release is grabbed.  Once it has finished, an MP3 V0
+ * "MP3 first" with a FLAC release alone: it waits for the profile's wait of
+ * 2 days, and then the FLAC release is grabbed.  Once it has finished, an MP3 V0
  * release found later is not taken, by the scheduler or by Search now:
  * nothing Axis has is replaced.
  */
@@ -734,8 +734,12 @@ test_mp3_first_flac_after_wait(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(report.outcome, ==, "waiting");
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
 	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_WANTED);
-	/* Seven days on, still no MP3: the FLAC one. */
-	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '7 days 1 hour',"
+	/* Its wait of 2 days (the owner, 2026-12-25), and its next search no
+	 * later than the wait's end. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE next_search_at <= waiting_since"
+		" + interval '2 days'"), ==, 1);
+	/* Two days on, still no MP3: the FLAC one. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '2 days 1 hour',"
 		" next_search_at = NULL");
 	report = search(fx, album, "scheduled");
 	g_assert_cmpstr(report.outcome, ==, "grabbed");
@@ -1124,6 +1128,378 @@ test_format_before_source(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(grab, ==, TORRENT_FLAC "|FLAC|torrent");
 }
 
+/* -- The profile's wait starts with a search that asked (review of pull
+ * request 195, M2) -- */
+
+/* Whether the album's wait for a preferred format has started. */
+static gboolean
+wait_started(Fixture *fx)
+{
+	return query_int(fx, "SELECT count(*) FROM music_album WHERE waiting_since IS NOT NULL") == 1;
+}
+
+#define COPPERFEN_WHERE "kind = 'album' AND provider_id = '" AXIS_TEST_MB_B1 "'"
+
+/*
+ * A Search now that is skipped starts no wait.  An album of "MP3 first" that
+ * is not out yet, then one with no Music folder, is skipped without asking
+ * an indexer, and its wait is not started; once it is out and has its
+ * folder, a month later, its first search that asks waits for its 2 days
+ * before it takes the FLAC release, as any first search does.
+ */
+static void
+test_wait_not_started_by_skip(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flac = nzb_item(FLAC, "f1", 3, 3040, FLAC_BYTES);
+	g_autofree gchar *sql = NULL;
+	AxisAcquireSearchReport report;
+	guint asked;
+	gint64 album;
+
+	(void)data;
+	album = copperfen_as(fx, 0);
+	usenet(fx, flac);
+	/* (The indexer's test at its setup counts as one.) */
+	asked = axis_test_newznab_n_searches(fx->nzb);
+	/* Not out yet. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = current_date + 30 WHERE " COPPERFEN_WHERE);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_NOT_OUT_YET);
+	report = search(fx, album, "manual");
+	g_assert_cmpstr(report.skipped, ==, "it is not out yet");
+	g_assert_false(report.answered);
+	g_assert_false(wait_started(fx));
+	/* Out, and no Music folder. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = current_date - 1 WHERE " COPPERFEN_WHERE);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET root_id = NULL");
+	report = search(fx, album, "manual");
+	g_assert_nonnull(report.skipped);
+	g_assert_nonnull(strstr(report.skipped, "it has no Music folder"));
+	g_assert_false(report.answered);
+	g_assert_false(wait_started(fx));
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, asked);
+	/* With its folder: the first search that asks starts the wait, and the
+	 * FLAC release waits for it. */
+	sql = g_strdup_printf("UPDATE music_album SET root_id = %" G_GINT64_FORMAT ", next_search_at = NULL",
+		fx->root_id);
+	axis_test_db_exec(fx->t->db, sql);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_true(report.answered);
+	g_assert_true(wait_started(fx));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE waiting_since > now() - interval '1 hour'"),
+		==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+}
+
+/*
+ * A search that ended only in the indexers' errors starts no wait: what it
+ * would have found was not judged.
+ */
+static void
+test_wait_not_started_by_errors(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flac = nzb_item(FLAC, "f1", 3, 3040, FLAC_BYTES);
+	AxisAcquireSearchReport report;
+	gint64 album;
+
+	(void)data;
+	album = copperfen_as(fx, 0);
+	usenet(fx, flac);
+	axis_test_newznab_set_mode(fx->nzb, AXIS_TEST_NEWZNAB_BROKEN);
+	report = search(fx, album, "manual");
+	g_assert_cmpstr(report.outcome, ==, "indexer_error");
+	g_assert_false(report.answered);
+	g_assert_false(wait_started(fx));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+}
+
+/*
+ * Another format profile waits from its own first search.  An album of
+ * "MP3 first" whose wait began a month ago (as a search of it would have
+ * begun it) is given "Lossless" in Album settings: the wait is cleared, and
+ * its MP3 V0 release, which Lossless takes only after 7 days, waits from
+ * the next search instead of being taken at once on the old date.
+ */
+static void
+test_wait_new_profile(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *v0 = nzb_item(MP3_V0, "v1", 3, 3010, V0_BYTES);
+	g_autoptr(GError) error = NULL;
+	AxisAcquireSearchReport report;
+	gint64 album;
+
+	(void)data;
+	album = copperfen_as(fx, 0);
+	usenet(fx, v0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '30 days'");
+	g_assert_true(axis_music_edit(fx->music, album, query_int(fx, "SELECT id FROM music_profile WHERE name ="
+		" 'Lossless'"), fx->root_id, "root", &error));
+	g_assert_no_error(error);
+	g_assert_false(wait_started(fx));
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE waiting_since > now() - interval '1 hour'"),
+		==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	/* (Its own profile again changes nothing.) */
+	g_assert_true(axis_music_edit(fx->music, album, query_int(fx, "SELECT id FROM music_profile WHERE name ="
+		" 'Lossless'"), fx->root_id, "root", &error));
+	g_assert_true(wait_started(fx));
+}
+
+/* -- Categories, refusals by force, failures (review of pull request 195)
+ * -- */
+
+/* One release's <item> for Usenet in two categories, as many indexers file
+ * an item: the parent and a child. */
+static gchar *
+nzb_item_in_two(
+	const gchar *title,
+	const gchar *guid,
+	gint         parent,
+	gint         child,
+	gint64       size
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+	g_autoptr(GDateTime) then = g_date_time_add_hours(now, -1);
+	g_autofree gchar *date = g_date_time_format(then, "%a, %d %b %Y %H:%M:%S +0000");
+
+	return g_strdup_printf("<item><title>%s</title><guid isPermaLink=\"true\">@ORIGIN@/details/%s</guid>"
+		"<link>@FILES@@BASE@/api?t=get&amp;id=%s&amp;apikey=@KEY@</link><pubDate>%s</pubDate>"
+		"<enclosure url=\"@FILES@@BASE@/api?t=get&amp;id=%s&amp;apikey=@KEY@\" length=\"%" G_GINT64_FORMAT "\""
+		" type=\"application/x-nzb\"/><newznab:attr name=\"category\" value=\"%d\"/>"
+		"<newznab:attr name=\"category\" value=\"%d\"/>"
+		"<newznab:attr name=\"size\" value=\"%" G_GINT64_FORMAT "\"/></item>", title, guid, guid, date, guid, size,
+		parent, child, size);
+}
+
+/*
+ * F1: an item filed under Audio (3000) and Audiobook (3030) is an audiobook,
+ * whatever the parent says: refused by its category, and not grabbed.
+ */
+static void
+test_audiobook_under_parent(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *items = nzb_item_in_two(MP3_V0, "a1", 3000, 3030, V0_BYTES);
+	g_autoptr(GPtrArray) found = NULL;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *c;
+	gint64 album;
+
+	(void)data;
+	album = copperfen_as(fx, 0);
+	usenet(fx, items);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, album, FALSE);
+	c = release_named(found, MP3_V0);
+	g_assert_false(c->accepted);
+	g_assert_true(c->safety);
+	g_assert_true(has_reason(c, "music_category", "its indexer files it as an audiobook"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+}
+
+/*
+ * Grab by force is refused for a discography, an image of each disc with a
+ * cue sheet, a name that ends in a program's extension and (F5) a name the
+ * music reader cannot read, here one longer than 512 bytes: each by a fixed
+ * rule no one sets aside, which the confirmation says, and nothing is sent.
+ */
+static void
+test_force_refused(Fixture *fx, gconstpointer data)
+{
+	static const gchar discography[] = "Bo Sample - Discography 2010-2020 [FLAC]";
+	static const gchar image[] = "(Folk) [CD] Bo Sample - Copperfen Nights - 2019, FLAC (image+.cue), lossless";
+	static const gchar program[] = "Bo Sample - Copperfen Nights (2019) [FLAC].exe";
+	g_autoptr(GString) long_name = g_string_new("Bo Sample - Copperfen Nights (2019) [FLAC] ");
+	g_autoptr(GString) items = g_string_new(NULL);
+	g_autoptr(GPtrArray) listed = NULL;
+	AxisAcquireSearchReport report;
+	const gchar *names[4];
+	const gchar *codes[] = { "music_discography", "music_image", "executable", "music_unreadable" };
+	gint64 album;
+	guint i;
+
+	(void)data;
+	/* Two hundred characters, over 512 bytes: a made-up three-byte letter
+	 * repeated. */
+	while (long_name->len <= 520)
+		g_string_append(long_name, "\xe3\x83\x8e");
+	g_assert_cmpuint(g_utf8_strlen(long_name->str, -1), <, 300);
+	names[0] = discography;
+	names[1] = image;
+	names[2] = program;
+	names[3] = long_name->str;
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_autofree gchar *guid = g_strdup_printf("x%u", i);
+		g_autofree gchar *item = nzb_item(names[i], guid, (gint)i + 1, 3040, FLAC_BYTES);
+
+		g_string_append(items, item);
+	}
+	album = copperfen(fx);
+	usenet(fx, items->str);
+	report = search(fx, album, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	listed = releases(fx, album, TRUE);
+	g_assert_cmpuint(listed->len, ==, G_N_ELEMENTS(names));
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		const AxisAcquireCandidate *c = release_named(listed, names[i]);
+		g_autoptr(AxisAcquireHandPreview) preview = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *kept = NULL;
+		AxisAcquireForceTicks ticks;
+		AxisAcquireHandGrabbed done;
+
+		g_test_message("%s: %s", names[i], codes[i]);
+		g_assert_false(c->accepted);
+		g_assert_true(c->safety);
+		g_assert_true(has_reason(c, codes[i], NULL));
+		g_assert_false(axis_acquire_force_allowed(c, &kept));
+		g_assert_nonnull(kept);
+		g_assert_true(axis_music_force_preview(fx->music, album, c->id, &preview, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(preview->refused);
+		g_assert_nonnull(strstr(preview->refused, "no one may grab it"));
+		memset(&ticks, 0, sizeof(ticks));
+		ticks.checked = TRUE;
+		ticks.digest = preview->digest;
+		memset(&done, 0, sizeof(done));
+		g_assert_false(axis_music_grab_by_force(fx->music, album, c->id, &ticks, "root", &done, NULL, &error));
+		g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 0);
+}
+
+#define FLAC_OTHER "Bo.Sample.Copperfen.Nights.2019.FLAC-GRP"
+
+/* Two FLAC releases on Usenet, FLAC the newer (ranked first). */
+static void
+two_flacs(Fixture *fx)
+{
+	g_autofree gchar *one = nzb_item(FLAC, "f1", 1, 3040, FLAC_BYTES);
+	g_autofree gchar *two = nzb_item(FLAC_OTHER, "f2", 30, 3040, FLAC_BYTES);
+	g_autofree gchar *items = g_strconcat(one, two, NULL);
+
+	usenet(fx, items);
+}
+
+/*
+ * A failed download: its grab is closed, its release blocklisted, and a
+ * search queued for the next best, which takes the other release and passes
+ * over the blocklisted one.
+ */
+static void
+test_failed_next_best(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *grab = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autofree gchar *blocked = NULL;
+	AxisAcquireSearchReport report;
+	AxisAcquireFollowReport follow;
+	AxisDownloadPollReport poll;
+	gint64 album;
+
+	(void)data;
+	album = copperfen(fx);
+	two_flacs(fx);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = grabbed(fx, album);
+	g_assert_cmpstr(grab, ==, FLAC "|FLAC|usenet");
+	ref = q(fx, "SELECT d.client_ref FROM music_grab g JOIN download d ON d.id = g.download_id"
+		" WHERE g.closed_at IS NULL");
+	g_assert_nonnull(ref);
+	axis_test_download_fake_set(fx->fake, ref, "failed", 100, NULL, "Out of disk space");
+	g_assert_true(axis_downloads_poll_client(fx->downloads, fx->nzb_client, NULL, &poll, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_run_follow(fx->music, &follow, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(follow.failed, ==, 1);
+	g_assert_cmpuint(follow.retries, ==, 1);
+	blocked = q(fx, "SELECT reason || '|' || release_name FROM music_blocklist");
+	g_assert_cmpstr(blocked, ==, "failed|" FLAC);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"
+		" AND state = 'queued' AND payload->>'cause' = 'retry'"), ==, 1);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_SEARCHING);
+	/* The search queued for the next best. */
+	report = search(fx, album, "retry");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_clear_pointer(&grab, g_free);
+	grab = grabbed(fx, album);
+	g_assert_cmpstr(grab, ==, FLAC_OTHER "|FLAC|usenet");
+	found = releases(fx, album, FALSE);
+	g_assert_true(release_named(found, FLAC)->blocklisted);
+	g_assert_false(release_named(found, FLAC_OTHER)->blocklisted);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 2);
+}
+
+/*
+ * A release a person put on the blocklist is not taken by the automatic
+ * search: it takes the next best.
+ */
+static void
+test_blocklisted_passed_over(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *grab = NULL;
+	AxisAcquireSearchReport report;
+	gint64 album;
+
+	(void)data;
+	album = copperfen(fx);
+	two_flacs(fx);
+	report = search(fx, album, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	listed = releases(fx, album, TRUE);
+	g_assert_true(axis_music_block_candidate(fx->music, album, release_named(listed, FLAC)->id, "root", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 1);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = grabbed(fx, album);
+	g_assert_cmpstr(grab, ==, FLAC_OTHER "|FLAC|usenet");
+	found = releases(fx, album, FALSE);
+	g_assert_true(release_named(found, FLAC)->blocklisted);
+}
+
+/*
+ * A grab by hand is refused while a grab of the album is in flight: nothing
+ * Axis has is replaced, and only one download of an album is sent.
+ */
+static void
+test_hand_grab_in_flight(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SENT;
+	AxisAcquireSearchReport report;
+	AxisAcquireHandTicks ticks;
+	AxisAcquireHandGrabbed done;
+	gint64 album;
+
+	(void)data;
+	album = copperfen(fx);
+	two_flacs(fx);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	report = search(fx, album, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	listed = releases(fx, album, TRUE);
+	memset(&ticks, 0, sizeof(ticks));
+	memset(&done, 0, sizeof(done));
+	g_assert_false(axis_music_grab_by_hand(fx->music, album, release_named(listed, FLAC_OTHER)->id, &ticks, "root",
+		&done, &result, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT);
+	g_assert_cmpint(result, ==, AXIS_ACQUIRE_GRAB_IN_FLIGHT);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 1);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1140,5 +1516,13 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/schedule/twenty-searches", Fixture, NULL, test_twenty_searches);
 	AXIS_TEST_ADD_DB_CASE("/music/sources/usenet-first", Fixture, NULL, test_usenet_first);
 	AXIS_TEST_ADD_DB_CASE("/music/sources/format-before-source", Fixture, NULL, test_format_before_source);
+	AXIS_TEST_ADD_DB_CASE("/music/wait/not-started-by-skip", Fixture, NULL, test_wait_not_started_by_skip);
+	AXIS_TEST_ADD_DB_CASE("/music/wait/not-started-by-errors", Fixture, NULL, test_wait_not_started_by_errors);
+	AXIS_TEST_ADD_DB_CASE("/music/wait/new-profile", Fixture, NULL, test_wait_new_profile);
+	AXIS_TEST_ADD_DB_CASE("/music/match/audiobook-under-parent", Fixture, NULL, test_audiobook_under_parent);
+	AXIS_TEST_ADD_DB_CASE("/music/force/refused", Fixture, NULL, test_force_refused);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/failed-next-best", Fixture, NULL, test_failed_next_best);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/blocklisted-passed-over", Fixture, NULL, test_blocklisted_passed_over);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/by-hand-in-flight", Fixture, NULL, test_hand_grab_in_flight);
 	return g_test_run();
 }

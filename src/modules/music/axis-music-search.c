@@ -676,8 +676,17 @@ own_decide(
 	guint i;
 
 	(void)data;
-	/* The fixed rules: what the name says it is. */
-	if (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS) {
+	/* The fixed rules: what the name says it is.  A name the music reader
+	 * refuses (too long, or with a control character) says nothing of what
+	 * it is: not this album by a rule no one sets aside, since the rules of
+	 * a discography and of an image with a cue sheet cannot be read from it
+	 * either. */
+	if (read != NULL && read->name != NULL && read->name->refused != NULL) {
+		g_autofree gchar *text = g_strdup_printf("its name cannot be read as an album's (%s): Axis cannot tell what "
+			"it is, and never takes it, by force either", read->name->refused);
+
+		axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_SAFETY, "music_unreadable", text);
+	} else if (c->match == AXIS_RELEASE_MATCH_AMBIGUOUS) {
 		g_autofree gchar *text = g_strdup_printf("it could be more than one album (%s); an ambiguous match is never "
 			"taken", c->match_text != NULL ? c->match_text : "another album fits as well");
 
@@ -1140,16 +1149,29 @@ axis_music_run_search(
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_UNUSABLE, "this Axis does not search for music");
 		return FALSE;
 	}
-	/* The first search starts the profile's wait for a preferred format. */
 	params[0] = id;
-	if (!axis_db_pool_exec(self->pool, "UPDATE music_album SET waiting_since = now() WHERE id = $1::bigint"
-	        " AND waiting_since IS NULL", 1, params, NULL, error))
-		return FALSE;
 	memset(&target, 0, sizeof(target));
 	target.owner_id = album_id;
 	target.person = g_strcmp0(cause, "manual") == 0 || g_strcmp0(cause, "list") == 0;
 	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
 		return FALSE;
+	/* The first search that asked the indexers and had an answer starts the
+	 * profile's wait for a preferred format (it judged its releases as if
+	 * the wait began with it).  A search skipped (the album not out yet, no
+	 * Music folder, every song there) or settled before asking anyone, and
+	 * one that ended only in the indexers' errors, start nothing: else the
+	 * wait could be over before the first real search.  Only for the profile
+	 * the search read: one chosen meanwhile waits from its own first search. */
+	if (report.answered) {
+		g_autofree gchar *profile = g_strdup_printf("%" G_GINT64_FORMAT, report.profile_id);
+		const gchar *stamp[2];
+
+		stamp[0] = id;
+		stamp[1] = profile;
+		if (!axis_db_pool_exec(self->pool, "UPDATE music_album SET waiting_since = now() WHERE id = $1::bigint"
+		        " AND waiting_since IS NULL AND profile_id = $2::bigint", 2, stamp, NULL, error))
+			return FALSE;
+	}
 	/* A release that waits for the profile's wait: the next search comes no
 	 * later than the wait's end (the floor alone could be a week after it). */
 	if (report.searched && g_strcmp0(report.outcome, "waiting") == 0 && g_strcmp0(cause, "list") != 0 &&
