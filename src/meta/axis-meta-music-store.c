@@ -105,25 +105,32 @@ in_transaction(
 
 /* ── Artists ────────────────────────────────────────────────────── */
 
-/* The stored artist of @mbid (its own or a former id), or 0. */
+/* The stored artist of @mbid (its own or a former id), or 0; @former
+ * (nullable): whether @mbid is only one of its former ids. */
 static gboolean
 artist_find(
 	AxisDbConn   *conn,
 	const gchar  *mbid,
 	gint64       *id,
+	gboolean     *former,
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[1];
 
 	*id = 0;
+	if (former != NULL)
+		*former = FALSE;
 	params[0] = mbid;
 	/* Containment, which the index meta_music_artist_former answers. */
-	if (!axis_db_conn_exec(conn, "SELECT id FROM meta_music_artist WHERE mbid = $1 OR former_mbids @> ARRAY[$1::text]"
-	        " ORDER BY mbid = $1 DESC, id LIMIT 1", 1, params, &result, error))
+	if (!axis_db_conn_exec(conn, "SELECT id, mbid <> $1 FROM meta_music_artist WHERE mbid = $1"
+	        " OR former_mbids @> ARRAY[$1::text] ORDER BY mbid = $1 DESC, id LIMIT 1", 1, params, &result, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(result) > 0)
+	if (axis_db_result_get_n_rows(result) > 0) {
 		*id = result_int(result, 0, 0);
+		if (former != NULL)
+			*former = result_bool(result, 0, 1);
+	}
 	return TRUE;
 }
 
@@ -139,9 +146,15 @@ credit_artist(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *id_text = NULL;
 	const gchar *params[5];
+	gboolean former = FALSE;
 
-	if (!artist_find(conn, credit->artist_mbid, id, error))
+	if (!artist_find(conn, credit->artist_mbid, id, &former, error))
 		return FALSE;
+	/* A credit that names the artist by an id MusicBrainz merged away (an
+	 * answer of a search whose index lags) is of an older record: the
+	 * artist is as it was (task 1.77). */
+	if (former)
+		return TRUE;
 	params[0] = credit->artist_mbid;
 	params[1] = credit->artist_name;
 	params[2] = credit->artist_sort_name;
@@ -263,13 +276,21 @@ store_artist_body(
 	g_autofree gchar *other = NULL;
 	const gchar *params[10];
 	gint64 asked_id = 0;
+	gboolean former = FALSE;
 
-	if (!artist_find(conn, artist->mbid, &store->id, error))
+	if (!artist_find(conn, artist->mbid, &store->id, &former, error))
 		return FALSE;
+	/* An answer that names the artist by an id MusicBrainz merged away (a
+	 * search's, while its index lags): the artist keeps its newer id, its
+	 * former ids and what it has, and nothing is taken from the older
+	 * record (task 1.77).  A merge is never undone, so a former id is
+	 * never the artist's again. */
+	if (former && (store->asked == NULL || strcmp(store->asked, artist->mbid) == 0))
+		return TRUE;
 	/* Asked for an id MusicBrainz merged into this one: the artist stored
 	 * under the old id is this one, and keeps it among its former ids. */
 	if (store->asked != NULL && strcmp(store->asked, artist->mbid) != 0) {
-		if (!artist_find(conn, store->asked, &asked_id, error))
+		if (!artist_find(conn, store->asked, &asked_id, NULL, error))
 			return FALSE;
 		if (store->id == 0)
 			store->id = asked_id;
@@ -472,6 +493,90 @@ axis_meta_music_store_artist_albums(
 		g_array_append_val(ids, id);
 	}
 	*title_ids = ids;
+	return TRUE;
+}
+
+/* @words as a pattern of ILIKE that finds them anywhere: its own % and _
+ * and the escape character escaped. */
+static gchar *
+contains_pattern(const gchar *words)
+{
+	GString *pattern = g_string_new("%");
+	const gchar *p;
+
+	for (p = words; *p != '\0'; p++) {
+		if (*p == '%' || *p == '_' || *p == '\\')
+			g_string_append_c(pattern, '\\');
+		g_string_append_c(pattern, *p);
+	}
+	g_string_append_c(pattern, '%');
+	return g_string_free(pattern, FALSE);
+}
+
+/* The first column of @result's rows, as ids. */
+static GArray *
+ids_of(AxisDbResult *result)
+{
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint i;
+
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = result_int(result, i, 0);
+
+		g_array_append_val(ids, id);
+	}
+	return ids;
+}
+
+gboolean
+axis_meta_music_store_find_artists(
+	AxisDbConn   *conn,
+	const gchar  *words,
+	guint         most,
+	GArray      **artist_ids,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = contains_pattern(words);
+	g_autofree gchar *limit = int_text(most);
+	const gchar *params[3];
+
+	*artist_ids = NULL;
+	params[0] = pattern;
+	params[1] = words;
+	params[2] = limit;
+	if (!axis_db_conn_exec(conn, "SELECT id FROM meta_music_artist WHERE name ILIKE $1 ESCAPE '\\'"
+	        " OR sort_name ILIKE $1 ESCAPE '\\' ORDER BY lower(name) = lower($2) DESC, name, id LIMIT $3::integer", 3,
+	        params, &result, error))
+		return FALSE;
+	*artist_ids = ids_of(result);
+	return TRUE;
+}
+
+gboolean
+axis_meta_music_store_find_albums(
+	AxisDbConn   *conn,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = contains_pattern(words);
+	g_autofree gchar *limit = int_text(most);
+	const gchar *params[3];
+
+	*title_ids = NULL;
+	params[0] = pattern;
+	params[1] = words;
+	params[2] = limit;
+	if (!axis_db_conn_exec(conn, "SELECT t.id FROM meta_title t WHERE t.kind = 'album' AND (t.title ILIKE $1 ESCAPE '\\'"
+	        " OR EXISTS (SELECT 1 FROM meta_music_credit c JOIN meta_music_artist a ON a.id = c.artist_id"
+	        "  WHERE c.title_id = t.id AND (a.name ILIKE $1 ESCAPE '\\' OR c.credited ILIKE $1 ESCAPE '\\')))"
+	        " ORDER BY lower(t.title) = lower($2) DESC, t.release_date DESC NULLS LAST, t.title, t.id"
+	        " LIMIT $3::integer", 3, params, &result, error))
+		return FALSE;
+	*title_ids = ids_of(result);
 	return TRUE;
 }
 

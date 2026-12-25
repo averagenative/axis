@@ -519,34 +519,14 @@ length_words(gint64 ms)
 	return g_strdup_printf("%" G_GINT64_FORMAT ":%02d", s / 60, (gint)(s % 60));
 }
 
-/* "Album", "EP", "Live album, 2022": an album's kind for a line. */
+/* "Album", "EP", "Live album, 2022": an album's kind for a line, in the
+ * words the header's search uses too. */
 static const gchar *
 type_words(
 	const gchar     *primary,
 	const GPtrArray *secondary
 ){
-	AxisMusicGroup group = axis_music_group_of(primary, secondary);
-
-	switch (group) {
-	case AXIS_MUSIC_GROUP_ALBUMS:
-		return "Album";
-	case AXIS_MUSIC_GROUP_EPS:
-		return "EP";
-	case AXIS_MUSIC_GROUP_SINGLES:
-		return "Single";
-	case AXIS_MUSIC_GROUP_LIVE:
-		return "Live album";
-	case AXIS_MUSIC_GROUP_COMPILATIONS:
-		return "Compilation";
-	case AXIS_MUSIC_GROUP_SOUNDTRACKS:
-		return "Soundtrack";
-	case AXIS_MUSIC_GROUP_REMIXES:
-		return "Remixes";
-	case AXIS_MUSIC_GROUP_DEMOS:
-		return "Demo";
-	default:
-		return "Other";
-	}
+	return axis_meta_music_type_words(primary, secondary);
 }
 
 /* ── The lists ──────────────────────────────────────────────────── */

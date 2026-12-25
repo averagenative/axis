@@ -1,0 +1,127 @@
+{
+ "created": "2026-12-25T00:00:00.000Z",
+ "count": 3,
+ "offset": 0,
+ "artists": [
+  {
+   "id": "a7000000-0000-4000-8000-000000000001",
+   "type": "Person",
+   "type-id": "a7100000-0000-4000-8000-000000000001",
+   "score": 100,
+   "gender-id": "a7200000-0000-4000-8000-000000000001",
+   "name": "Bo Sample",
+   "sort-name": "Sample, Bo",
+   "gender": "female",
+   "country": "GB",
+   "area": {
+    "id": "a7300000-0000-4000-8000-000000000001",
+    "type": "Country",
+    "type-id": "a7400000-0000-4000-8000-000000000001",
+    "name": "Example Country",
+    "sort-name": "Example Country",
+    "life-span": {
+     "ended": null
+    }
+   },
+   "begin-area": {
+    "id": "a7300000-0000-4000-8000-000000000002",
+    "type": "City",
+    "type-id": "a7400000-0000-4000-8000-000000000002",
+    "name": "Example Bay",
+    "sort-name": "Example Bay",
+    "life-span": {
+     "ended": null
+    }
+   },
+   "isnis": [
+    "0000000000000001"
+   ],
+   "life-span": {
+    "begin": "1970-01-01",
+    "ended": null
+   },
+   "aliases": [
+    {
+     "sort-name": "Sampel, Bo",
+     "type-id": "a7500000-0000-4000-8000-000000000001",
+     "name": "Bo Sampel",
+     "locale": null,
+     "type": "Search hint",
+     "primary": null,
+     "begin-date": null,
+     "end-date": null
+    }
+   ],
+   "tags": [
+    {
+     "count": 1,
+     "name": "made-up genre"
+    }
+   ]
+  },
+  {
+   "id": "a7000000-0000-4000-8000-000000000002",
+   "type": "Group",
+   "type-id": "a7100000-0000-4000-8000-000000000002",
+   "score": 86,
+   "name": "Bo Sample and The Placeholders",
+   "sort-name": "Sample, Bo and The Placeholders",
+   "country": "GB",
+   "area": {
+    "id": "a7300000-0000-4000-8000-000000000001",
+    "type": "Country",
+    "type-id": "a7400000-0000-4000-8000-000000000001",
+    "name": "Example Country",
+    "sort-name": "Example Country",
+    "life-span": {
+     "ended": null
+    }
+   },
+   "begin-area": {
+    "id": "a7300000-0000-4000-8000-000000000003",
+    "type": "City",
+    "type-id": "a7400000-0000-4000-8000-000000000002",
+    "name": "Example Harbour",
+    "sort-name": "Example Harbour",
+    "life-span": {
+     "ended": null
+    }
+   },
+   "isnis": [
+    "0000000000000002"
+   ],
+   "life-span": {
+    "begin": "1980",
+    "ended": null
+   },
+   "aliases": [
+    {
+     "sort-name": "Bo Sample & The Placeholders",
+     "name": "Bo Sample & The Placeholders",
+     "locale": null,
+     "type": null,
+     "primary": null,
+     "begin-date": null,
+     "end-date": null
+    }
+   ],
+   "tags": [
+    {
+     "count": 1,
+     "name": "made-up genre"
+    }
+   ]
+  },
+  {
+   "id": "a7000000-0000-4000-8000-000000000003",
+   "type": "Group",
+   "type-id": "a7100000-0000-4000-8000-000000000002",
+   "score": 79,
+   "name": "The Bo Samples",
+   "sort-name": "Bo Samples, The",
+   "life-span": {
+    "ended": null
+   }
+  }
+ ]
+}

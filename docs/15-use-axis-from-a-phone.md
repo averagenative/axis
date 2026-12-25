@@ -45,8 +45,10 @@ history, has **First**, **Previous** and **Next** only.
 To add a book, follow the same steps with the results of **Books**: see
 [Find and download a book](29-find-and-download-a-book.md). The search box
 offers **Books** only while an administrator has switched the Books module
-on. The search box doesn't find music yet: to add an album, open **Media**,
-**Music**, then **Add music** ([Find and add music](39-find-and-add-music.md)).
+on, and **Music** only while the Music module is on: it finds artists and
+the albums that Axis has stored. To find an album by its title on
+MusicBrainz, open **Media**, **Music**, then **Add music**
+([Find and add music](39-find-and-add-music.md)).
 
 1. Tap the search box at the top and type part of the title, for example
    `lantern`. The results appear as you type. To look for one kind only,

@@ -843,6 +843,66 @@ axis_meta_music_load_artist_albums(
 }
 
 gboolean
+axis_meta_music_find_stored_artists(
+	AxisMeta     *self,
+	const gchar  *text,
+	guint         most,
+	GPtrArray   **artists,
+	GError      **error
+){
+	g_autoptr(GArray) ids = NULL;
+	g_autofree gchar *words = NULL;
+	GError *local = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && artists != NULL, FALSE);
+
+	*artists = NULL;
+	words = axis_meta_query_clean(text);
+	if (words == NULL) {
+		*artists = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_artist_free);
+		return TRUE;
+	}
+	conn = acquire(self, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_meta_music_store_find_artists(conn, words, CLAMP(most, 1, 100), &ids, &local) &&
+		axis_meta_music_store_load_artists(conn, ids, artists, &local);
+	return stored(self, conn, ok, local, error);
+}
+
+gboolean
+axis_meta_music_find_stored_albums(
+	AxisMeta     *self,
+	const gchar  *text,
+	guint         most,
+	GPtrArray   **titles,
+	GError      **error
+){
+	g_autoptr(GArray) ids = NULL;
+	g_autofree gchar *words = NULL;
+	GError *local = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && titles != NULL, FALSE);
+
+	*titles = NULL;
+	words = axis_meta_query_clean(text);
+	if (words == NULL) {
+		*titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+		return TRUE;
+	}
+	conn = acquire(self, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_meta_music_store_find_albums(conn, words, CLAMP(most, 1, 100), &ids, &local) &&
+		axis_meta_store_load_titles(conn, ids, titles, &local);
+	return stored(self, conn, ok, local, error);
+}
+
+gboolean
 axis_meta_music_load_releases(
 	AxisMeta    *self,
 	gint64       title_id,

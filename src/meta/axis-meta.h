@@ -1537,6 +1537,32 @@ axis_meta_music_load_artist_albums(
 	GError     **error
 );
 
+/* The stored artists whose name contains @text (case aside), those of
+ * that name first, at most @most (1 to 100): the store alone is read, and no
+ * provider is asked or queued.  For a page that must not ask, such as a
+ * viewer's search or one typed and not yet sent. */
+gboolean
+axis_meta_music_find_stored_artists(
+	AxisMeta     *self,
+	const gchar  *text,
+	guint         most,
+	GPtrArray   **artists,
+	GError      **error
+);
+
+/* The stored albums whose title contains @text (case aside), or whose
+ * credit names an artist whose name does, those of that title first and
+ * then the latest, at most @most (1 to 100), as brief records with their
+ * album part: the store alone is read, as above. */
+gboolean
+axis_meta_music_find_stored_albums(
+	AxisMeta     *self,
+	const gchar  *text,
+	guint         most,
+	GPtrArray   **titles,
+	GError      **error
+);
+
 /* The stored releases of the album @title_id, its reference release first
  * and then the earliest, each with its media and, with @tracks, its tracks
  * and credits. */
