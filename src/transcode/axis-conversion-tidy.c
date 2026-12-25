@@ -291,7 +291,11 @@ record_passed(
 	g_autofree gchar *mn = axis_conversion_int_text((gint64)st->st_mtim.tv_nsec);
 	g_autofree gchar *cs = axis_conversion_int_text((gint64)st->st_ctim.tv_sec);
 	g_autofree gchar *cn = axis_conversion_int_text((gint64)st->st_ctim.tv_nsec);
-	const gchar *params[10];
+	/* The rules it was judged by: version 2's check 6 where the tracks were
+	 * not measured (found->checks_version). */
+	g_autofree gchar *version = axis_conversion_int_text(found->checks_version > 0 ? found->checks_version :
+		AXIS_CONVERSION_CHECKS_VERSION);
+	const gchar *params[11];
 
 	if (found->output_sample == NULL) {
 		g_set_error_literal(error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_BUSY,
@@ -310,12 +314,12 @@ record_passed(
 	/* Check 5 passed by its second look: which copied tracks are damaged in
 	 * the original too, for the conversion's page and its run's. */
 	params[9] = found->damaged;
+	params[10] = version;
 	if (!axis_db_pool_exec(self->pool, "UPDATE conversion SET passed_at = now(), passed_inode = $2::bigint,"
 	        " passed_size = $3::bigint, passed_mtime_sec = $4::bigint, passed_mtime_nsec = $5::integer,"
 	        " passed_ctime_sec = $6::bigint, passed_ctime_nsec = $7::integer, passed_sample = $8, passed_digest = $9,"
-	        " damaged_in_original = left($10, 2000),"
-	        " checks_version = " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION) ", updated_at = now() WHERE id = $1::bigint",
-	        10, params, NULL, error))
+	        " damaged_in_original = left($10, 2000), checks_version = $11::integer, updated_at = now()"
+	        " WHERE id = $1::bigint", 11, params, NULL, error))
 		return FALSE;
 	row->passed = TRUE;
 	return TRUE;

@@ -6250,8 +6250,10 @@ handed_out_with(
  * them, and the daemon rejects a copied track moved by 100 ms, from a
  * damaged original and from a clean one; the same measurements without
  * them, as a worker of an earlier release reports them, are judged as
- * check 6 always judged them, and its sentence says that they were not
- * measured. */
+ * check 6 always judged them, its sentence says that they were not
+ * measured, and the pass is recorded as one by version 2 of the checks'
+ * rules, so that the trial proves nothing (review of pull request 200,
+ * item 2). */
 static void
 test_track_moved_on_worker(Fixture *fx, gconstpointer data)
 {
@@ -6287,10 +6289,142 @@ test_track_moved_on_worker(Fixture *fx, gconstpointer data)
 		} else {
 			g_autofree gchar *sixth = check_of(fx, id, 6);
 
+			g_autofree gchar *counted = axis_conversion_passed_trial_sql();
+
 			g_assert_cmpstr(sixth, ==, "passed");
-			assert_says(detail, "; each track's start and own length not measured (a worker of an earlier release).");
+			assert_says(detail, "; each track's start and own length not measured (a worker of an earlier release), so "
+				"this pass counts as one by version 2 of the checks' rules.");
+			assert_state(fx, id, "done");
+			assert_record(fx, id, "checks_version", G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED));
+			g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion c WHERE c.id = %" G_GINT64_FORMAT
+				" AND %s", id, counted), ==, 0);
 		}
 	}
+}
+
+/* A daemon in front of this one that refuses a check result carrying each
+ * track's figures ("spans"): as a daemon of release 1.1.0 refuses a member
+ * it does not know, or (@content) as a daemon that reads the member refuses
+ * figures that do not fit, word for word.  It counts the check results that
+ * came with the member and without it. */
+typedef struct
+{
+	gboolean content;
+	guint    with;
+	guint    without;
+} SpansDaemon;
+
+static void
+refuse_spans(
+	HtmxContext        *context,
+	HtmxMiddlewareNext  next,
+	gpointer            next_data,
+	gpointer            user_data
+){
+	HtmxRequest *request = htmx_context_get_request(context);
+	SpansDaemon *daemon = user_data;
+	GBytes *body = g_str_has_suffix(htmx_request_get_path(request), "/complete") ?
+		htmx_request_get_body_bytes(request) : NULL;
+	gsize length = 0;
+	const gchar *data = body != NULL ? g_bytes_get_data(body, &length) : NULL;
+	g_autofree gchar *text = data != NULL ? g_strndup(data, length) : NULL;
+
+	if (text != NULL && strstr(text, "\"" AXIS_WORKER_KIND_VERIFY "\"") != NULL) {
+		if (strstr(text, "\"spans\":") != NULL) {
+			HtmxResponse *response = htmx_response_new();
+			g_autofree gchar *json = axis_worker_error_to_json("malformed", daemon->content ?
+				"the measurements do not fit the plan of the checks: a stream's packet figures do not agree" :
+				"the measurements has a member it may not have, or one twice");
+
+			daemon->with++;
+			htmx_response_set_status(response, 400);
+			htmx_response_set_content(response, json);
+			htmx_response_set_content_type(response, "application/json");
+			htmx_context_set_response(context, response);
+			return;
+		}
+		daemon->without++;
+	}
+	next(context, next_data);
+}
+
+/*
+ * Spec (worker-protocol, Each track's packets in a check result; review of
+ * pull request 200, items 1 and 2): a real worker whose check result with
+ * the tracks' figures is refused by a daemon that does not know the member
+ * reports it again without them, once, and that result is judged by check 6
+ * as before, recorded as a pass by version 2 of the checks' rules.
+ */
+static void
+test_spans_earlier_daemon(Fixture *fx, gconstpointer data)
+{
+	SpansDaemon daemon = { FALSE, 0, 0 };
+	g_autofree gchar *detail = NULL;
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	htmx_server_use(fx->d->server, refuse_spans, &daemon, NULL);
+	w = start_worker(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	{
+		g_autofree gchar *statement = g_strdup_printf("SELECT (evidence IS NOT NULL)::text FROM conversion WHERE id = %"
+			G_GINT64_FORMAT, id);
+
+		if (!axis_test_wait_query(fx->t->db, statement, "true", LONG_WAIT_MS))
+			g_error("the worker did not report the checks; its log:\n%s", axis_test_worker_get_log(w));
+	}
+	g_assert_cmpuint(daemon.with, ==, 1);
+	g_assert_cmpuint(daemon.without, ==, 1);
+	assert_says(axis_test_worker_get_log(w), "the daemon does not read each track's start and length");
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	detail = check_detail(fx, id, 6);
+	assert_says(detail, "each track's start and own length not measured (a worker of an earlier release)");
+	assert_record(fx, id, "checks_version", G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED));
+	stop_worker(fx, w);
+}
+
+/*
+ * Spec (worker-protocol, Each track's packets in a check result; review of
+ * pull request 200, item 1): a real worker whose check result with the
+ * tracks' figures is refused by a daemon that reads them, for what they say,
+ * does not report it again without them: nothing is judged by check 6's
+ * earlier rule, and the job is left to its lease.
+ */
+static void
+test_spans_refused_by_this_daemon(Fixture *fx, gconstpointer data)
+{
+	SpansDaemon daemon = { TRUE, 0, 0 };
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	htmx_server_use(fx->d->server, refuse_spans, &daemon, NULL);
+	w = start_worker(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	if (!axis_test_worker_wait_log(w, "the daemon read the checks' measurements and refused them", LONG_WAIT_MS))
+		g_error("the worker did not say the checks were refused; its log:\n%s", axis_test_worker_get_log(w));
+	g_assert_cmpuint(daemon.with, ==, 1);
+	g_assert_cmpuint(daemon.without, ==, 0);
+	g_assert_null(strstr(axis_test_worker_get_log(w), "the daemon does not read each track's start and length"));
+	assert_state(fx, id, "verifying");
+	assert_record(fx, id, "evidence", "");
+	stop_worker(fx, w);
+	g_assert_cmpuint(daemon.without, ==, 0);
 }
 
 /* Spec (conversion-execution): a worker's measurements that are not of the
@@ -8224,6 +8358,8 @@ main(int argc, char **argv)
 	ADD("damaged-real-worker", test_damaged_real_worker);
 	ADD("track-moved", test_track_moved);
 	ADD("track-moved-on-worker", test_track_moved_on_worker);
+	ADD("spans-earlier-daemon", test_spans_earlier_daemon);
+	ADD("spans-refused-by-this-daemon", test_spans_refused_by_this_daemon);
 	ADD("checks-crash-pauses", test_checks_crash_pauses);
 	ADD("checks-threads", test_checks_threads);
 	ADD("checks-on-worker-retried", test_checks_on_worker_retried);

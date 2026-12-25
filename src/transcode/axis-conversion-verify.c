@@ -84,6 +84,7 @@ typedef struct
 	gchar                     *output_sample;	/* the daemon's digest of samples of the output */
 	gchar                     *output_digest;	/* JUDGE, confirmed whole: its SHA-256 */
 	gchar                     *damaged;	/* check 5 passed by its second look: the note of the tracks */
+	gint                       checks_version;	/* the rules' version the checks were judged by */
 } Verify;
 
 /* The measurements checks 5 to 8 are judged on. */
@@ -743,13 +744,19 @@ check_time(
 		v->picture_seconds = (gdouble)(out != NULL && out->duration_ms > 0 ? out->duration_ms :
 			v->output->duration_ms) / 1000.0;
 	}
-	if (tracks != NULL)
+	if (tracks != NULL) {
 		*detail = g_strdup_printf("Every stream's length within tolerance of its source's; %" G_GUINT64_FORMAT " picture "
 			"packets in both; %s.", out_packets, tracks);
-	else
+	} else {
+		/* Passed by the rule of version 2: recorded so, so that the lenient
+		 * mark of check 6 before 3 checks it again from the start where it is
+		 * not placed yet, and a trial so passed proves nothing. */
+		v->checks_version = AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED;
 		*detail = g_strdup_printf("Every stream's length within tolerance of its source's; %" G_GUINT64_FORMAT " picture "
-			"packets in both; each track's start and own length not measured (a worker of an earlier release).",
-			out_packets);
+			"packets in both; each track's start and own length not measured (a worker of an earlier release), so "
+			"this pass counts as one by version %d of the checks' rules.", out_packets,
+			AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED);
+	}
 	return TRUE;
 }
 
@@ -1459,6 +1466,7 @@ axis_conversion_verify(
 	v.out_fd = -1;
 	v.src_fd = -1;
 	v.mode = mode;
+	v.checks_version = AXIS_CONVERSION_CHECKS_VERSION;
 	v.given = evidence;
 	v.measured = axis_verify_evidence_new();
 	v.threads = (guint)CLAMP(axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_CHECK_THREADS, 2), 1,
@@ -1701,6 +1709,7 @@ axis_conversion_verify(
 	found->output_sample = g_steal_pointer(&v.output_sample);
 	found->output_digest = g_steal_pointer(&v.output_digest);
 	found->damaged = g_steal_pointer(&v.damaged);
+	found->checks_version = v.checks_version;
 	/* Recorded once, when the checks were made. */
 	if (mode != AXIS_CONVERSION_CHECK_AGAIN)
 		record_sample(&v);

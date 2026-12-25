@@ -427,8 +427,12 @@ copied_fits(
 	return TRUE;
 }
 
-/* Whether one file's spans agree with themselves and with its picture's
- * count, read in the same listing. */
+/* Whether one file's spans fit what a listing gives and its picture's count,
+ * read in the same listing: each stream once, its counts, its clock, its
+ * figures within their bounds and, without a timed packet, none.  How its
+ * times lie against each other is judged with the streams check 6 measures
+ * (axis_verify_judge_spans()), within the rounding of each figure: a stream
+ * the conversion does not keep is not judged, so its times refuse nothing. */
 static gboolean
 spans_fit(
 	const AxisVerifySpan   *spans,
@@ -457,11 +461,10 @@ spans_fit(
 			if (s->start_ns != 0 || s->latest_ns != 0 || s->end_ns != 0 || s->last_ns != 0 || s->common_ns != 0 ||
 			    s->largest_ns != 0)
 				return refuse(problem, "a stream's packet figures do not agree");
-		} else if (s->start_ns > s->latest_ns || s->latest_ns > s->end_ns || s->last_ns < 0 || s->common_ns < 0 ||
-		           s->last_ns > s->largest_ns || s->common_ns > s->largest_ns ||
-		           s->largest_ns > (gint64)AXIS_VERIFY_MAX_COUNT || s->start_ns < -(gint64)AXIS_VERIFY_MAX_COUNT ||
-		           s->end_ns > (gint64)AXIS_VERIFY_MAX_COUNT ||
-		           s->end_ns - s->last_ns < s->start_ns) {
+		} else if (s->last_ns < 0 || s->common_ns < 0 || s->largest_ns > (gint64)AXIS_VERIFY_MAX_COUNT ||
+		           s->start_ns < -(gint64)AXIS_VERIFY_MAX_COUNT || s->latest_ns < -(gint64)AXIS_VERIFY_MAX_COUNT ||
+		           s->latest_ns > (gint64)AXIS_VERIFY_MAX_COUNT || s->end_ns < -(gint64)AXIS_VERIFY_MAX_COUNT ||
+		           s->end_ns > (gint64)AXIS_VERIFY_MAX_COUNT) {
 			return refuse(problem, "a stream's packet figures do not agree");
 		}
 		if (picture >= 0 && s->index == (guint)picture) {
@@ -1344,6 +1347,38 @@ span_tick(const AxisVerifySpan *span)
 	return (gint64)ceil((gdouble)span->time_base_num * 1e9 / (gdouble)span->time_base_den);
 }
 
+/* Whether a timed span's figures lie as a listing gives them: its first
+ * start before its latest start, that before its largest end, its last and
+ * its common durations no longer than its largest, and its last packet
+ * starting at or after its first.  Each figure is its own rounding of a
+ * whole number of ticks to the nanosecond, so a relation of three of them
+ * may be a nanosecond off (an end of 3906250 ns, a last packet of 976563 ns
+ * and a start of 2929688 ns, on a clock of 1/1024): each is compared within a
+ * tick of the stream's clock, and at least 2 ns. */
+static gboolean
+span_agrees(const AxisVerifySpan *s)
+{
+	gint64 slack = MAX(span_tick(s), 2);
+
+	return s->start_ns <= s->latest_ns + slack && s->latest_ns <= s->end_ns + slack &&
+		s->last_ns <= s->largest_ns + slack && s->common_ns <= s->largest_ns + slack &&
+		s->end_ns - s->last_ns + slack >= s->start_ns;
+}
+
+/* A frame of the original's picture: the duration most of its packets have;
+ * where its packets carry none, the mean step between its first and its
+ * latest start.  The original's only, so that a converted file cannot widen
+ * its own tolerance by the durations it writes. */
+static gint64
+picture_frame(const AxisVerifySpan *original)
+{
+	if (original->common_ns > 0)
+		return original->common_ns;
+	if (original->timed > 1 && original->latest_ns > original->start_ns)
+		return (original->latest_ns - original->start_ns) / (gint64)(original->timed - 1);
+	return 0;
+}
+
 /* "the picture", "copied sound track 2 (E-AC-3)", "sound track made anew
  * from track 2 (AAC)": a kept stream, in the check's sentences. */
 static gchar *
@@ -1392,11 +1427,19 @@ axis_verify_judge_spans(
 			"against it.");
 		return FALSE;
 	}
+	if (!span_agrees(p) || !span_agrees(q)) {
+		*detail = g_strdup_printf("The picture's packet figures in %s do not agree with each other, so its tracks "
+			"cannot be measured against it.", !span_agrees(p) ? "the original" : "the converted file");
+		return FALSE;
+	}
 	picture_stream = stream_at(plan, checks->picture_output);
 	picture_anew = picture_stream == NULL || picture_stream->action != AXIS_CONVERT_COPY;
-	/* A frame of the picture: the encoder puts the first one on its own
-	 * grid, up to half a frame from where it was. */
-	frame = MAX(p->common_ns, q->common_ns);
+	/* A frame of the original's picture.  The encoder puts the first frame
+	 * on its own grid, up to half a frame from where it was; where the input
+	 * starts off that grid (ffmpeg 7.1 moves the whole output by the input's
+	 * start, as AAC's priming sets it), that half frame is the honest
+	 * difference itself, so a whole frame is allowed: as much room again. */
+	frame = picture_frame(p);
 	for (i = 0; plan->streams != NULL && i < plan->streams->len; i++) {
 		const AxisConvertStream *s = g_ptr_array_index(plan->streams, i);
 		const AxisVerifySpan *x;
@@ -1423,6 +1466,11 @@ axis_verify_judge_spans(
 				x == NULL || x->timed == 0 ? "the converted file" : "the original");
 			return FALSE;
 		}
+		if (!reference && (!span_agrees(x) || !span_agrees(y))) {
+			*detail = g_strdup_printf("The %s (output stream %u) has packet figures in %s that do not agree with each "
+				"other.", name, s->position, !span_agrees(x) ? "the original" : "the converted file");
+			return FALSE;
+		}
 		measured++;
 		/* The coarsest clock of the four the two differences are read on:
 		 * each time is on its container's clock, up to a tick from where it
@@ -1437,7 +1485,7 @@ axis_verify_judge_spans(
 			gint64 there = x->start_ns - p->start_ns;
 
 			apart = here - there;
-			allowed = MIN(2 * tick + (picture_anew ? frame / 2 : 0) + made, AXIS_VERIFY_SPAN_MAX_NS);
+			allowed = MIN(2 * tick + (picture_anew ? frame : 0) + made, AXIS_VERIFY_SPAN_MAX_NS);
 			if (ABS(apart) > allowed) {
 				g_autofree gchar *by = plain_ms(apart);
 				g_autofree gchar *at_here = signed_ms(here);

@@ -2802,6 +2802,21 @@ read_spans(
 	return TRUE;
 }
 
+/* What read_result() calls a check result in its refusals, as every release
+ * since protocol 3 has: a worker tells a daemon that does not know a member
+ * by it (axis_verify_result_member_unknown()). */
+#define RESULT_WHAT "the measurements"
+
+gboolean
+axis_verify_result_member_unknown(
+	const gchar *word,
+	const gchar *message
+){
+	return g_strcmp0(word, "malformed") == 0 && message != NULL &&
+		(strcmp(message, RESULT_WHAT " has a member it may not have") == 0 ||
+		 strcmp(message, RESULT_WHAT " has a member it may not have, or one twice") == 0);
+}
+
 static AxisVerifyResult *
 read_result(
 	const AxisJsonNode  *node,
@@ -2826,7 +2841,7 @@ read_result(
 
 	self->evidence = axis_verify_evidence_new();
 	e = self->evidence;
-	if (!only_members(node, "the measurements", members, problem) ||
+	if (!only_members(node, RESULT_WHAT, members, problem) ||
 	    !get_string(node, "output", 32, TRUE, FALSE, &output, problem) ||
 	    !get_int(node, "output_size", 1, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->output_size, problem) ||
 	    !get_string(node, "output_digest", 64, TRUE, FALSE, &digest, problem) ||

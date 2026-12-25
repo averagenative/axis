@@ -2592,9 +2592,10 @@ assert_says(
 }
 
 /* Spec (conversion-execution, check 6's tracks; review of
- * convert-source-already-damaged, item 1): every stream kept starts against
- * the picture, and lasts by its own packets, as its source does, within the
- * clocks' ticks, half a frame of a picture made anew and a packet of a track
+ * convert-source-already-damaged, item 1; review of pull request 200, items
+ * 3 and 4): every stream kept starts against the picture, and lasts by its
+ * own packets, as its source does, within the clocks' ticks, a frame of the
+ * original's picture where the picture is made anew and a packet of a track
  * made anew, never more than 49 ms; a track moved or cut by 100 ms is a
  * rejection whatever the clocks; a short last packet that a copy writes at
  * the frame's duration is the original's. */
@@ -2626,18 +2627,57 @@ test_judge_spans(void)
 	g_assert_false(spans_judged(e, checks, &p, &detail));
 	g_assert_cmpstr(detail, ==, "The copied sound track 2 (AAC) (output stream 1) starts 100 ms later against the "
 		"picture than in the original (at +77 ms from the picture's first packet; -23 ms in the original), more than "
-		"the 23 ms allowed.");
+		"the 44 ms allowed.");
 	move_span(&e->output_spans[1], -200);
 	g_assert_false(spans_judged(e, checks, &p, &detail));
 	assert_says(detail, "starts 100 ms earlier against the picture");
 	move_span(&e->output_spans[1], 3100);
 	g_assert_false(spans_judged(e, checks, &p, &detail));
 	assert_says(detail, "starts 3000 ms later");
-	/* Within half a frame of the picture made anew (its first frame put on
-	 * the encoder's grid) and two ticks: as the original. */
-	move_span(&e->output_spans[1], -3000 + 21);
+	/* Within a frame of the picture made anew (its first frame put on the
+	 * encoder's grid, up to half a frame from where it was, and as much room
+	 * again) and two ticks: as the original.  A tick more is not. */
+	move_span(&e->output_spans[1], -3000 + 44);
 	if (!spans_judged(e, checks, &p, &detail))
-		g_error("half a frame: %s", detail);
+		g_error("a frame: %s", detail);
+	move_span(&e->output_spans[1], -88);
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("a frame earlier: %s", detail);
+	move_span(&e->output_spans[1], -1);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "starts 45 ms earlier against the picture than in the original (at -68 ms from the picture's "
+		"first packet; -23 ms in the original), more than the 44 ms allowed.");
+	axis_verify_evidence_free(e);
+
+	/* The frame is the original's picture's: a converted picture whose
+	 * packets say they last longer widens neither tolerance. */
+	e = spanned_evidence();
+	e->output_spans[0].common_ns = 100000000;
+	e->output_spans[0].largest_ns = 100000000;
+	e->output_spans[0].last_ns = 100000000;
+	e->output_spans[0].end_ns += 58000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "The picture (output stream 0) lasts 4058 ms by its own packets, and 4000 ms in the original: "
+		"58 ms longer, more than the 44 ms allowed.");
+	e->output_spans[0].end_ns -= 58000000;
+	move_span(&e->output_spans[1], 45);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "more than the 44 ms allowed.");
+	axis_verify_evidence_free(e);
+	/* An original whose picture's packets carry no duration: a frame is the
+	 * mean step of its starts (3958 ms over 95 steps, 41.663 ms). */
+	e = spanned_evidence();
+	e->source_spans[0].common_ns = 0;
+	e->source_spans[0].largest_ns = 0;
+	e->source_spans[0].last_ns = 0;
+	e->source_spans[0].end_ns = e->source_spans[0].latest_ns;
+	e->output_spans[0].end_ns = e->output_spans[0].latest_ns;
+	move_span(&e->output_spans[1], 43.663);
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("the mean step: %s", detail);
+	move_span(&e->output_spans[1], 0.01);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "more than the 43.663 ms allowed.");
 	axis_verify_evidence_free(e);
 
 	/* The picture moved instead: every track is then early against it. */
@@ -2657,7 +2697,7 @@ test_judge_spans(void)
 	g_assert_false(spans_judged(e, checks, &p, &detail));
 	g_assert_cmpstr(detail, ==, "The sound track made anew from track 2 (AAC) (output stream 3) starts 102 ms later "
 		"against the picture than in the original (at +79 ms from the picture's first packet; -23 ms in the "
-		"original), more than the 44 ms allowed.");
+		"original), more than the 49 ms allowed.");
 	move_span(&e->output_spans[3], -100);
 	e->output_spans[3].end_ns -= 100000000;
 	e->output_spans[3].latest_ns -= 100000000;
@@ -2737,6 +2777,62 @@ test_judge_spans(void)
 	axis_verify_evidence_drop_spans(e);
 	g_assert_false(spans_judged(e, checks, &p, &detail));
 	g_assert_cmpstr(detail, ==, "Each track's start and length were not measured.");
+	axis_verify_evidence_free(e);
+
+	/* Figures each rounded to the nanosecond on their own, as a listing gives
+	 * them: an original's one-packet stream at 3 ticks of 1/1024, lasting one,
+	 * whose last packet then starts a nanosecond before its first.  Within a
+	 * tick of its clock they agree; a stream the conversion does not keep is
+	 * not judged at all, nor refused; the picture's figures, or a kept
+	 * stream's, out of order by more fail the check (review of pull request
+	 * 200, item 1). */
+	e = spanned_evidence();
+	e->source_spans = g_renew(AxisVerifySpan, e->source_spans, 4);
+	e->n_source_spans = 4;
+	memset(&e->source_spans[3], 0, sizeof(e->source_spans[3]));
+	e->source_spans[3].index = 2;
+	e->source_spans[3].packets = 1;
+	e->source_spans[3].timed = 1;
+	e->source_spans[3].time_base_num = 1;
+	e->source_spans[3].time_base_den = 1024;
+	e->source_spans[3].start_ns = 2929688;
+	e->source_spans[3].latest_ns = 2929688;
+	e->source_spans[3].end_ns = 3906250;
+	e->source_spans[3].last_ns = 976563;
+	e->source_spans[3].common_ns = 976563;
+	e->source_spans[3].largest_ns = 976563;
+	g_assert_true(axis_verify_evidence_fits(e, checks, 600, 1200, NULL));
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("an unmapped stream rounded: %s", detail);
+	e->source_spans[3].latest_ns = 0;
+	e->source_spans[3].last_ns = 5000000;
+	g_assert_true(axis_verify_evidence_fits(e, checks, 600, 1200, NULL));
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("an unmapped stream out of order: %s", detail);
+	/* The same rounding on a kept stream: its last packet a nanosecond
+	 * before its first, on the picture's clock and on its own. */
+	e->source_spans[1].last_ns = e->source_spans[1].end_ns - e->source_spans[1].start_ns + 1;
+	e->source_spans[1].largest_ns = e->source_spans[1].last_ns;
+	e->output_spans[1].last_ns = e->output_spans[1].end_ns - e->output_spans[1].start_ns + 1;
+	e->output_spans[1].largest_ns = e->output_spans[1].last_ns;
+	e->output_spans[1].common_ns = e->output_spans[1].last_ns;
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("a kept stream rounded: %s", detail);
+	e->output_spans[1].latest_ns = e->output_spans[1].start_ns - 2000000;
+	g_assert_true(axis_verify_evidence_fits(e, checks, 600, 1200, NULL));
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "The copied sound track 2 (AAC) (output stream 1) has packet figures in the converted "
+		"file that do not agree with each other.");
+	axis_verify_evidence_free(e);
+	e = spanned_evidence();
+	e->source_spans[0].latest_ns = e->source_spans[0].end_ns + 1000001;
+	g_assert_true(axis_verify_evidence_fits(e, checks, 600, 1200, NULL));
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "The picture's packet figures in the original do not agree with each other, so its "
+		"tracks cannot be measured against it.");
+	e->source_spans[0].latest_ns = e->source_spans[0].end_ns + 1000000;
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("the picture within a tick: %s", detail);
 	axis_verify_evidence_free(e);
 
 	/* However coarse the clocks (an AVI's sound ticks every 26 ms, its
@@ -2941,7 +3037,10 @@ test_spans_protocol(void)
 			g_assert_nonnull(why);
 		}
 	}
-	/* Read, but not plausible: refused before judging. */
+	/* Read, but not what a listing gives: refused before judging.  How a
+	 * stream's times lie against each other is judged with the streams the
+	 * conversion keeps (test_judge_spans()), so that a stream it does not
+	 * keep refuses nothing. */
 	{
 		static const struct
 		{
@@ -2949,9 +3048,9 @@ test_spans_protocol(void)
 			const gchar *to;
 		} implausible[] = {
 			{ "[0,96,96,1,1000,0,", "[0,95,95,1,1000,0," },	/* not the picture's count */
-			{ "[0,96,96,1,1000,0,3958000000", "[0,96,96,1,1000,3959000000,3958000000" },
 			{ "[0,96,96,1,1000,0,", "[0,96,97,1,1000,0," },
-			{ "[0,96,96,1,1000,0,", "[0,96,96,0,1000,0," }
+			{ "[0,96,96,1,1000,0,", "[0,96,96,0,1000,0," },
+			{ "[3,2,2,1,1000,", "[0,2,2,1,1000," }	/* stream 0 twice */
 		};
 
 		for (i = 0; i < G_N_ELEMENTS(implausible); i++) {

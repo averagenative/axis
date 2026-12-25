@@ -447,21 +447,33 @@ The tolerance depends on what the conversion did to the track:
 
 | Track | Start may differ by | Length may differ by |
 | --- | --- | --- |
-| Copied sound track or subtitle | Two ticks of the coarsest clock (2 ms in Matroska), and half a frame where the picture is made anew | Two ticks (for a subtitle, from its first line to its last) |
-| Sound track made anew | Two ticks, half a frame and one of its own packets (the encoder's delay) | Two ticks and two of its own packets |
+| Copied sound track or subtitle | Two ticks of the coarsest clock (2 ms in Matroska), and one frame of the original's picture where the picture is made anew | Two ticks (for a subtitle, from its first line to its last) |
+| Sound track made anew | Two ticks, one frame and one of its own packets (the encoder's delay) | Two ticks and two of its own packets |
+
+A frame is the original picture's, for example 41 ms at 23.976 frames a
+second in Matroska. The encoder puts the converted picture's first frame on
+its own grid, up to half a frame from where it was, and ffmpeg 7.1 does
+that to almost every file whose sound starts before the picture. A whole
+frame leaves as much room again: in the tests, honest conversions on ffmpeg
+7.1 and 9 came out at most 21 ms apart where 43 ms are allowed. The other
+side of it is that a copied track moved by less than that, such as 40 ms,
+passes.
 
 No sound track or subtitle may differ by more than 49 ms in its start or
-its length, so a track moved or cut short by 100 ms or more is always
-rejected. The picture is what the other tracks are measured against: its
-packets must be as many as the original's, and its length may differ by two
-ticks and, when it is made anew, one frame. A subtitle that the conversion
-made anew (**text_only**), a cover picture and other attachments are not
-measured this way.
+its length, so a track moved or cut short by 100 ms or more is rejected.
+The picture is what the other tracks are measured against: its packets must
+be as many as the original's, and its length may differ by two ticks and,
+when it is made anew, one frame of the original's picture. A subtitle that
+the conversion made anew (**text_only**), a cover picture and other
+attachments are not measured this way. Where the whole file starts is not
+compared either: a conversion moves every track by the original's own
+start, such as an MPEG-TS recording whose clock started at 101 s, and the
+check sees that every track moved alike.
 
 When the check fails, it names the track and both figures, for example "The
 copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms later against
 the picture than in the original (at 79 ms from the picture's first packet;
--21 ms in the original), more than the 22.5 ms allowed." The original is
+-21 ms in the original), more than the 43 ms allowed." The original is
 kept, as for any other check.
 
 A few honest conversions cannot be told apart from a track moved by 100 ms,
@@ -471,9 +483,13 @@ and check 6 rejects them too:
   46 ms at 22.05 kHz) while the picture is made anew.
 - A sound track made anew at 11 kHz or 8 kHz.
 - A picture at fewer than about 10 frames a second.
+- An MPEG-TS recording whose clock jumps by 10 seconds or more. ffmpeg
+  removes the jump, so every track is shorter (or longer) by it. Axis
+  rejected most of these files before this rule too, by the stated length.
+- A raw video stream without times, such as an `.h264` file.
 
-Such sources are rare in a film library. Choose a profile that copies the
-sound for them.
+Such sources are rare in a film library. For the first two, choose a
+profile that copies the sound. Leave the others as they are.
 
 ### After an upgrade to this rule
 
@@ -487,6 +503,12 @@ as too lenient before it, so after an upgrade:
 - Trials that passed by the earlier rules no longer count toward proving a
   profile version. A version that is already proven stays proven.
 - Files that a conversion already replaced are not checked again.
+- A worker of the earlier release does not measure each track. A file it
+  checks passes check 6 by the earlier rule, which its sentence says, and
+  counts as passed by version 2. A replacement is still put in place, but a
+  trial no longer counts toward proving a version. Update the workers with
+  Axis, or check on this server, to have every file measured. See
+  [Run conversions on a worker](11-run-conversions-on-a-worker.md).
 
 ## Convert files that Axis keeps
 
@@ -892,10 +914,10 @@ is done or paused.
   44.1 kHz.
 - Check 6's measure of each track's start and length is tested on generated
   clips only: honest conversions by each profile from Matroska, MP4,
-  MPEG-TS, AVI and MPEG-PS, and conversions with a sound track moved by
-  100 ms or 3 s, or cut short, measured on this server and by the worker's
-  measurement code. The tolerances come from those clips. It has not
-  checked a real movie yet.
+  MPEG-TS, AVI and MPEG-PS, encoded with ffmpeg 7.1 and 9, and conversions
+  with a sound track moved by 45 ms, 100 ms or 3 s, or cut short, measured
+  on this server and by the worker's measurement code. The tolerances come
+  from those clips. It has not checked a real movie yet.
 - Converting kept files has run in the tests only: one kept movie file
   replaced by a real encode on a generated clip, the claim, the last check
   and the placement of a kept file with a stand-in output, and runs on

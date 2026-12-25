@@ -67,8 +67,10 @@ G_BEGIN_DECLS
  * against the picture, or a sound or subtitle track's own length, may
  * differ from the original's, whatever the clocks and the codecs (49 ms).
  * Below half of 100 ms, so that a track moved or cut by 100 ms or more is
- * always a rejection: an honest difference of at most this much and a
- * fault of 100 ms are at least 51 ms apart. */
+ * a rejection: a fault of 100 ms measures at least 100 ms less the
+ * picture's snap (half a frame) and two ticks, which is more than 49 ms
+ * for a picture of 11 frames a second or more on clocks of a millisecond
+ * or finer. */
 #define AXIS_VERIFY_SPAN_MAX_NS     G_GINT64_CONSTANT(49000000)
 /* The highest stream index a packet list may name. */
 #define AXIS_VERIFY_MAX_STREAM_INDEX 65535
@@ -931,26 +933,37 @@ axis_verify_judge_packets(
  *
  *  - its start, from the picture's (@checks' picture in each file), within
  *    two ticks of the coarsest of the four clocks (the stream's and the
- *    picture's, in both files), plus half a frame of the picture when the
- *    picture is made anew (the encoder puts its first frame on its own
- *    grid), plus the largest packet of the converted track when the track is
- *    made anew (the encoders' priming differs), at most
+ *    picture's, in both files), plus a frame of the original's picture when
+ *    the picture is made anew (the encoder puts its first frame on its own
+ *    grid, up to half a frame from where it was: a whole frame leaves as
+ *    much room again), plus the largest packet of the converted track when
+ *    the track is made anew (the encoders' priming differs), at most
  *    AXIS_VERIFY_SPAN_MAX_NS; the picture's own start is the reference;
  *  - its length, from its first packet's time to its last one's end (a
  *    subtitle's, to its last one's time: a subtitle's duration may be the
  *    container's), within two ticks, plus, for a track made anew, two of its
  *    largest packets, at most AXIS_VERIFY_SPAN_MAX_NS; for the picture, two
- *    ticks plus a frame when it is made anew; a copied track whose last
- *    packet lasts in the converted file the duration most of its packets
- *    have there, and less in the original (a muxer that keeps a short last
- *    packet's duration, copied by one that writes the frame's), is measured
- *    with the original's last duration.
+ *    ticks plus a frame of the original's picture when it is made anew; a
+ *    copied track whose last packet lasts in the converted file the duration
+ *    most of its packets have there, and less in the original (a muxer that
+ *    keeps a short last packet's duration, copied by one that writes the
+ *    frame's), is measured with the original's last duration.
+ *
+ * A frame of the original's picture is the duration most of its packets
+ * have, or, where they carry none, the mean step between its first and its
+ * latest start: never the converted file's, which cannot widen its own
+ * tolerance so.  The file's own start (where its first picture packet is)
+ * is not compared: an honest conversion moves every track by the original's
+ * start (an MPEG-TS clock at 1.48 s or 101.4 s starts at 0 in Matroska), and
+ * the starts against the picture show that every track moved alike.
  *
  * A stream with no timed packet in either file is not measured; one with
- * timed packets in one file only fails.  @plan is the conversion's, for the
- * kinds and how each stream is made.  On success *@detail is the clause the
- * check's sentence adds (the largest differences); on failure the check's
- * sentence.
+ * timed packets in one file only fails, and so does the picture or a stream
+ * measured whose figures do not lie as a listing gives them (within a tick of
+ * its clock: each figure is rounded to the nanosecond on its own).  @plan is
+ * the conversion's, for the kinds and how each stream is made.  On success
+ * *@detail is the clause the check's sentence adds (the largest
+ * differences); on failure the check's sentence.
  */
 gboolean
 axis_verify_judge_spans(

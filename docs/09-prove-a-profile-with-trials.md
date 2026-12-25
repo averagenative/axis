@@ -117,6 +117,9 @@ that load again by itself. Downloads, imports and scans go on.
    starts against the picture and lasts, by its own packets, as in the
    original: at most 21 ms and 18 ms apart". See
    [When a track starts or ends elsewhere](10-convert-a-whole-library.md#when-a-track-starts-or-ends-elsewhere).
+   A trial whose checks a worker of an earlier release measured passes
+   check 6 by the earlier rule, without each track measured, and does not
+   count toward proving the version: its page says why.
 
    When the output would not have been smaller than the original, the
    worker stops the encode when its output reaches the original's size, and
@@ -252,8 +255,9 @@ Keep in mind:
   on a real `axis-worker`.
 - Check 6's measure of each track's start and length has run in the tests
   and on generated clips only: honest conversions by each profile from
-  Matroska, MP4, MPEG-TS, AVI and MPEG-PS, and conversions with a sound track
-  moved by 100 ms or 3 s or cut short. It has not checked a real movie yet.
+  Matroska, MP4, MPEG-TS, AVI and MPEG-PS, encoded with ffmpeg 7.1 and 9,
+  and conversions with a sound track moved by 45 ms, 100 ms or 3 s or cut
+  short. It has not checked a real movie yet.
 - Proving a version, replacing an original and the recycle folder have
   run in the tests only. No original in a real library has been replaced.
 - Playing a file or a trial (ranges, HEAD, the links for a media player,

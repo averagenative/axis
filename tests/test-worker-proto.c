@@ -1598,33 +1598,55 @@ test_verify_spans(void)
 	g_assert_cmpstr(again, ==, json);
 
 	/* Refused: an entry of ten numbers, a fraction, a member it does not
-	 * have, spans without the picture's counts. */
+	 * have, spans without the picture's counts.  Only a member of the result
+	 * the daemon does not know (the last) is refused with the sentence that
+	 * makes a worker report it again without "spans"; a refusal of what a
+	 * known member says never is (review of pull request 200, item 1). */
 	{
 		static const struct
 		{
 			const gchar *from;
 			const gchar *to;
+			gboolean     unknown;
 		} changes[] = {
-			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000," },
-			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000,0.5," },
-			{ "\"spans\":{\"source\"", "\"spans\":{\"files\":[],\"source\"" },
-			{ "\"count\":96,\"bytes\":1000", "\"count\":null,\"bytes\":null" },
-			{ "\"spans\":{", "\"spans_v2\":{" }
+			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000,", FALSE },
+			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000,0.5,", FALSE },
+			{ "\"spans\":{\"source\"", "\"spans\":{\"files\":[],\"source\"", FALSE },
+			{ "\"count\":96,\"bytes\":1000", "\"count\":null,\"bytes\":null", FALSE },
+			{ "\"spans\":{", "\"spans_v2\":{", TRUE },
+			{ "\"spans\":{", "\"spans_v2\":[],\"spans\":{", TRUE }
 		};
 		guint i;
 
 		for (i = 0; i < G_N_ELEMENTS(changes); i++) {
 			const gchar *at = strstr(json, changes[i].from);
 			g_autofree gchar *bad = NULL;
+			g_autofree gchar *problem = NULL;
 			AxisWorkerComplete *refused;
 
 			g_assert_nonnull(at);
 			bad = g_strdup_printf("%.*s%s%s", (gint)(at - json), json, changes[i].to, at + strlen(changes[i].from));
-			refused = axis_worker_complete_parse(bad, strlen(bad), NULL);
+			refused = axis_worker_complete_parse(bad, strlen(bad), &problem);
 			if (refused != NULL)
 				g_error("accepted: %s", bad);
+			g_assert_nonnull(problem);
+			if (axis_verify_result_member_unknown("malformed", problem) != changes[i].unknown)
+				g_error("%s: \"%s\" is %s", bad, problem, changes[i].unknown ? "not the unknown member's refusal" :
+					"taken for an unknown member's refusal");
 		}
 	}
+	/* As a daemon of release 1.1.0 refuses a result with "spans" or
+	 * "copied", word for word; never the daemon's refusal of the figures, nor
+	 * another word. */
+	g_assert_true(axis_verify_result_member_unknown("malformed", "the measurements has a member it may not have"));
+	g_assert_true(axis_verify_result_member_unknown("malformed", "the measurements has a member it may not have, or "
+		"one twice"));
+	g_assert_false(axis_verify_result_member_unknown("malformed", "the measurements do not fit the plan of the checks: "
+		"a stream's packet figures do not agree"));
+	g_assert_false(axis_verify_result_member_unknown("malformed", "the tracks' packets has a member it may not have"));
+	g_assert_false(axis_verify_result_member_unknown("internal", "the measurements has a member it may not have"));
+	g_assert_false(axis_verify_result_member_unknown("malformed", NULL));
+	g_assert_false(axis_verify_result_member_unknown(NULL, "the measurements has a member it may not have"));
 
 	/* Without them: no member, read as a worker of an earlier release's. */
 	axis_verify_evidence_drop_spans(e);
