@@ -301,6 +301,16 @@ merge(
 		/* A work's editions are the kept work's; its people are the kept
 		 * record's own (the other's go with it). */
 		"UPDATE meta_book_edition SET title_id = $1::bigint WHERE title_id = $2::bigint",
+		/* An album's releases are the kept album's, and its facts where the
+		 * kept album has none (add-music-module). */
+		"UPDATE meta_music_release SET title_id = $1::bigint WHERE title_id = $2::bigint",
+		"INSERT INTO meta_music_group (title_id, primary_type, secondary_types, disambiguation, reference_release_id,"
+		" reference_official, releases_fetched_at, releases_whole) SELECT $1::bigint, primary_type, secondary_types,"
+		" disambiguation, reference_release_id, reference_official, releases_fetched_at, releases_whole"
+		" FROM meta_music_group WHERE title_id = $2::bigint ON CONFLICT (title_id) DO NOTHING",
+		"UPDATE meta_music_group k SET reference_release_id = o.reference_release_id,"
+		" reference_official = o.reference_official FROM meta_music_group o"
+		" WHERE k.title_id = $1::bigint AND o.title_id = $2::bigint AND k.reference_release_id IS NULL",
 		/* Its places in series too, where the kept work has none in that
 		 * series (the rest go with the other). */
 		"UPDATE meta_book_series_member SET title_id = $1::bigint WHERE title_id = $2::bigint"
@@ -807,6 +817,13 @@ store_title_in_transaction(
 		g_ptr_array_add(schemes, id->scheme);
 		g_ptr_array_add(values, id->value);
 	}
+	/* An album asked for by an id that MusicBrainz merged into another: the
+	 * album stored under the old id is this one, and keeps that id beside
+	 * the new (add-music-module, A5). */
+	if (title->kind == AXIS_META_KIND_ALBUM && title->album != NULL && title->album->merged_from != NULL) {
+		g_ptr_array_add(schemes, (gpointer)AXIS_META_MUSICBRAINZ_SCHEME);
+		g_ptr_array_add(values, title->album->merged_from);
+	}
 	scheme_array = axis_meta_sql_text_array(schemes);
 	value_array = axis_meta_sql_text_array(values);
 
@@ -972,10 +989,12 @@ store_title_in_transaction(
 		ids[3] = value_array;
 		ids[4] = exempt;
 		ids[5] = record ? "true" : "false";
+		/* An album's MusicBrainz ids are all kept: a merge's old id stays
+		 * beside the new one. */
 		if (record && !axis_db_conn_exec(conn, "DELETE FROM meta_external_id WHERE title_id = $1::bigint"
 		        " AND scheme = ANY ($3::text[]) AND scheme <> $5"
 		        " AND (scheme, value) NOT IN (SELECT s, v FROM unnest($3::text[], $4::text[]) AS u (s, v))"
-		        " AND $2 = kind AND $6::boolean", 6, ids, NULL, error))
+		        " AND $2 = kind AND $6::boolean AND $2 <> 'album'", 6, ids, NULL, error))
 			return FALSE;
 		/* One identifier a scheme: the record's replace those stored (but
 		 * in the exempt scheme); another provider's only fill a scheme the
@@ -1092,6 +1111,8 @@ store_title_in_transaction(
 	}
 
 	if (title->kind == AXIS_META_KIND_BOOK && !store_book(conn, id_text, title, record, error))
+		return FALSE;
+	if (title->kind == AXIS_META_KIND_ALBUM && !axis_meta_music_store_album(conn, id_text, title, record, error))
 		return FALSE;
 	/* A work whose record has no cover takes another provider's: Open
 	 * Library's covers for works Hardcover's record made (add-books-module).
@@ -1441,6 +1462,8 @@ axis_meta_store_load_title(
 	} else if (!load_first_authors(conn, one, error)) {
 		return FALSE;
 	}
+	if (!axis_meta_music_store_load_albums(conn, one, error))
+		return FALSE;
 	*title_out = g_ptr_array_steal_index(one, 0);
 	return TRUE;
 }
@@ -1468,7 +1491,8 @@ axis_meta_store_load_titles(
 			return FALSE;
 		for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 			g_ptr_array_add(loaded, title_from_row(result, i));
-		if (!load_ids(conn, loaded, error) || !load_first_authors(conn, loaded, error))
+		if (!load_ids(conn, loaded, error) || !load_first_authors(conn, loaded, error) ||
+		    !axis_meta_music_store_load_albums(conn, loaded, error))
 			return FALSE;
 	}
 	ordered = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);

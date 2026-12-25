@@ -1,0 +1,114 @@
+/*
+ * axis-meta-musicbrainz.h - MusicBrainz as the details provider of music,
+ * with covers from the Cover Art Archive
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * add-music-module, stage 1a.  MusicBrainz's web service (/ws/2/, fmt=json)
+ * answers without a key: a search of artists, of release groups and of
+ * recordings, an artist, a release group, an artist's release groups by
+ * browse, a release group's releases with their media and tracks, and a
+ * release (design.md section 2, "The calls").  An album is a release group
+ * (AXIS_META_KIND_ALBUM), whose MusicBrainz id is its own id in the scheme
+ * "musicbrainz".
+ *
+ * MusicBrainz allows one request a second from one address: the provider's
+ * rate is 1 with no burst, and its rate setting cannot be raised above it
+ * (AxisMetaProviderInfo.max_rate).  It asks every application to name
+ * itself, its version and a contact in its User-Agent, as
+ * "Axis/<version> ( <contact> )": the contact is the setting music.contact
+ * (the Music module's), and the project's repository address while it is
+ * not set.  Nothing else about the installation is sent.
+ *
+ * Covers come from the Cover Art Archive's own host, which answers with a
+ * redirect to the Internet Archive: a front is asked for by a release
+ * group's id (/release-group/<id>) or a release's (/release/<id>), at 250,
+ * 500 or 1200 pixels, and followed at most twice, over HTTPS, to
+ * archive.org and its subdomains only (AxisMetaProviderInfo.image_hosts).
+ */
+
+#ifndef AXIS_META_MUSICBRAINZ_H
+#define AXIS_META_MUSICBRAINZ_H
+
+#include "meta/axis-meta-musicbrainz-parse.h"
+#include "meta/axis-meta-provider.h"
+
+G_BEGIN_DECLS
+
+#define AXIS_META_MUSICBRAINZ_API_ORIGIN   "https://musicbrainz.org"
+#define AXIS_META_MUSICBRAINZ_IMAGE_ORIGIN "https://coverartarchive.org"
+
+/* The setting whose address goes in the User-Agent (the Music module's). */
+#define AXIS_META_MUSICBRAINZ_CONTACT_SETTING "music.contact"
+
+/* The contact named while music.contact is not set: the project's public
+ * repository, never anything of the installation. */
+#define AXIS_META_MUSICBRAINZ_CONTACT_DEFAULT "https://github.com/averagenative/axis"
+
+/* One request a second for the whole installation, whatever the setting. */
+#define AXIS_META_MUSICBRAINZ_RATE 1.0
+
+/* The most bytes of one answer read (design.md section 2). */
+#define AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES (8 * 1024 * 1024)
+
+/* A page of a browse holds at most this many entries. */
+#define AXIS_META_MUSICBRAINZ_PAGE AXIS_META_MUSIC_PAGE
+
+/* A search of artists asks for this many; one of albums or of recordings
+ * for this many a page. */
+#define AXIS_META_MUSICBRAINZ_ARTIST_RESULTS 10
+#define AXIS_META_MUSICBRAINZ_GROUP_RESULTS  25
+
+#define AXIS_META_MUSICBRAINZ_ATTRIBUTION \
+	"Music details from MusicBrainz; covers from the Cover Art Archive."
+#define AXIS_META_MUSICBRAINZ_ATTRIBUTION_URL "https://musicbrainz.org"
+
+/* MusicBrainz's pages for people: where its rules for the web service are,
+ * and an entity's own page ("release-group", "artist", "release"). */
+#define AXIS_META_MUSICBRAINZ_RULES_URL "https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting"
+#define AXIS_META_COVERART_URL          "https://coverartarchive.org"
+
+const AxisMetaProviderInfo *
+axis_meta_musicbrainz_get_info(void);
+
+/* The path on the image origin of cover @ref ("/release-group/<id>" or
+ * "/release/<id>") at @size: its front at 250, 500 or 1200 pixels; %NULL for
+ * a reference of another form. */
+gchar *
+axis_meta_musicbrainz_image_path(
+	const gchar     *ref,
+	AxisMetaArtSize  size
+);
+
+/* The address of @mbid's page at MusicBrainz, for an entity of @type
+ * ("artist", "release-group", "release"); %NULL for an id that is not one. */
+gchar *
+axis_meta_musicbrainz_page_url(
+	const gchar *type,
+	const gchar *mbid
+);
+
+/**
+ * axis_meta_musicbrainz_query:
+ * @field: the search's field ("artist", "releasegroup", "recording")
+ * @words: what a person typed
+ * @artist: (nullable): an artist's name to add ("AND artist:")
+ *
+ * The query MusicBrainz's search is sent, before it is escaped for the
+ * address: each field's words between double quotes, escaped
+ * (axis_meta_music_query_words()), the whole query at most
+ * %AXIS_META_MUSIC_QUERY_MAX_BYTES bytes (spec: "Syntax in the words"); an
+ * artist's name takes at most half of what the words may take.
+ *
+ * Returns: (transfer full) (nullable): the query, %NULL when no words are
+ *   left
+ */
+gchar *
+axis_meta_musicbrainz_query(
+	const gchar *field,
+	const gchar *words,
+	const gchar *artist
+);
+
+G_END_DECLS
+
+#endif /* AXIS_META_MUSICBRAINZ_H */

@@ -1,0 +1,36 @@
+{
+ "created": "2026-12-24T00:00:00.000Z",
+ "count": 1,
+ "offset": 0,
+ "recordings": [
+  {
+   "id": "e1000000-0000-4000-8000-000000000005",
+   "score": 100,
+   "title": "Harbour Clerk",
+   "length": 185000,
+   "video": null,
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    }
+   ],
+   "first-release-date": "2019-02-01",
+   "isrcs": [
+    "XXA001900005"
+   ],
+   "releases": [
+    {
+     "id": "c1000000-0000-4000-8000-000000000001",
+     "title": "Copperfen Nights"
+    }
+   ]
+  }
+ ]
+}

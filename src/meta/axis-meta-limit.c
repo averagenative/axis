@@ -25,6 +25,7 @@ struct _AxisMetaLimiter
 	gint64  last_request_real;	/* (lock) */
 	gchar  *last_error;		/* (lock) */
 	gint64  last_error_real;	/* (lock) */
+	guint   first_waiting;		/* (lock) callers with a person waiting */
 };
 
 gint64
@@ -127,6 +128,18 @@ axis_meta_limiter_acquire_full(
 	GCancellable    *cancellable,
 	gint64          *until_us
 ){
+	return axis_meta_limiter_acquire_first(self, FALSE, spare_until_us, deadline_us, cancellable, until_us);
+}
+
+AxisMetaLimitResult
+axis_meta_limiter_acquire_first(
+	AxisMetaLimiter *self,
+	gboolean         first,
+	gint64           spare_until_us,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+){
 	AxisMetaLimitResult result;
 	gulong handler = 0;
 
@@ -135,6 +148,8 @@ axis_meta_limiter_acquire_full(
 	if (cancellable != NULL)
 		handler = g_cancellable_connect(cancellable, G_CALLBACK(on_cancel), self, NULL);
 	g_mutex_lock(&self->lock);
+	if (first)
+		self->first_waiting++;
 	for (;;) {
 		gint64 now = g_get_monotonic_time();
 		gint64 held = MAX(self->paused_until, self->backoff_until);
@@ -156,6 +171,16 @@ axis_meta_limiter_acquire_full(
 			g_cond_wait_until(&self->changed, &self->lock, held);
 			continue;
 		}
+		/* A person's request waits: this one waits behind it, until it took
+		 * its token (which wakes every waiter) or this one's deadline. */
+		if (!first && self->first_waiting > 0) {
+			if (deadline_us <= now) {
+				result = AXIS_META_LIMIT_DEADLINE;
+				break;
+			}
+			g_cond_wait_until(&self->changed, &self->lock, MIN(deadline_us, now + G_USEC_PER_SEC));
+			continue;
+		}
 		/* (A smaller bucket of the same tokens: what it leaves is half of
 		 * the burst.) */
 		earliest = axis_meta_gcra(&self->tat, now, self->interval_us, spare ? self->burst - self->burst / 2 : self->burst,
@@ -174,6 +199,10 @@ axis_meta_limiter_acquire_full(
 			break;
 		}
 		g_cond_wait_until(&self->changed, &self->lock, earliest);
+	}
+	if (first) {
+		self->first_waiting--;
+		g_cond_broadcast(&self->changed);
 	}
 	g_mutex_unlock(&self->lock);
 	if (handler != 0)

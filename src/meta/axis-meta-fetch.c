@@ -112,16 +112,22 @@ contact_of(
 }
 
 /* The User-Agent: Axis and its version, and the provider's contact when it
- * asks for one and one is set. */
+ * asks for one and one is set, else its default contact (MusicBrainz's:
+ * the project's repository address), in the form the provider asks for. */
 gchar *
 axis_meta_fetch_user_agent(
 	AxisMeta                    *self,
 	const AxisMetaProviderEntry *provider
 ){
 	g_autofree gchar *contact = contact_of(self, provider);
+	const gchar *named = contact != NULL ? contact : provider->info->contact_default;
 
-	if (contact == NULL)
+	if (named == NULL)
 		return g_strdup(USER_AGENT);
+	if (provider->info->contact_spaced)
+		return g_strdup_printf(USER_AGENT " ( %s )", named);
+	if (contact == NULL)
+		return g_strdup_printf(USER_AGENT " (%s)", named);
 	return axis_meta_contact_agent(contact);
 }
 
@@ -142,6 +148,9 @@ axis_meta_provider_rate(
 		if (contact == NULL)
 			rate = MIN(rate, provider->info->rate_without_contact);
 	}
+	/* Never faster than the provider allows the whole installation. */
+	if (provider->info->max_rate > 0)
+		rate = MIN(rate, provider->info->max_rate);
 	return rate;
 }
 
@@ -208,8 +217,8 @@ take_token(
 	gint64 until = 0;
 
 	apply_rate(fetch->meta, fetch->provider);
-	switch (axis_meta_limiter_acquire_full(fetch->provider->limiter, spare_until_us, fetch->deadline_us,
-	        fetch->cancellable, &until)) {
+	switch (axis_meta_limiter_acquire_first(fetch->provider->limiter, fetch->first && spare_until_us == 0,
+	        spare_until_us, fetch->deadline_us, fetch->cancellable, &until)) {
 	case AXIS_META_LIMIT_OK:
 		return TRUE;
 	case AXIS_META_LIMIT_CANCELLED:
@@ -315,7 +324,8 @@ axis_meta_fetch_config(
 	config.token = secret;
 	config.timeout_ms = fetch->meta->tuning.request_timeout_ms != 0 ? fetch->meta->tuning.request_timeout_ms :
 		AXIS_META_REQUEST_TIMEOUT_MS;
-	config.max_bytes = image ? AXIS_META_ART_MAX_BYTES : AXIS_META_MAX_ANSWER_BYTES;
+	config.max_bytes = image ? AXIS_META_ART_MAX_BYTES : info->max_answer_bytes != 0 ? info->max_answer_bytes :
+		AXIS_META_MAX_ANSWER_BYTES;
 	config.cancellable = fetch->cancellable;
 	config.peer = info->label;
 	config.secret_name = "key";
@@ -1053,8 +1063,11 @@ run_title(
 	if (ok) {
 		if (title != NULL)
 			title->detail = TRUE;
+		/* (An album asked for by an id MusicBrainz merged into another is
+		 * answered with that one, which names the id asked for: A5.) */
 		if (title == NULL || !axis_meta_title_check(title, info->name, &problem) ||
-		    title->kind != pending->kind || g_strcmp0(title->provider_id, pending->text) != 0) {
+		    title->kind != pending->kind || (g_strcmp0(title->provider_id, pending->text) != 0 &&
+		    (title->album == NULL || g_strcmp0(title->album->merged_from, pending->text) != 0))) {
 			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s",
 				problem != NULL ? problem : "it is about another title");
 			return FALSE;
@@ -1067,7 +1080,8 @@ run_title(
 		const gchar *overview;
 
 		axis_plugin_ask("metadata.title", &decision, "title", title->title, "title_kind", pending->kind == AXIS_META_KIND_SERIES ?
-			"series" : pending->kind == AXIS_META_KIND_BOOK ? "book" : "movie", "year", year, "overview", title->overview, "provider", info->name, NULL);
+			"series" : pending->kind == AXIS_META_KIND_BOOK ? "book" : pending->kind == AXIS_META_KIND_ALBUM ? "album" :
+			"movie", "year", year, "overview", title->overview, "provider", info->name, NULL);
 		overview = decision.set != NULL ? g_hash_table_lookup(decision.set, "overview") : NULL;
 		if (overview != NULL) {
 			g_autofree gchar *before = title->overview;
@@ -1398,6 +1412,7 @@ run_ask(
 	fetch.cancellable = cancellable;
 	fetch.deadline_us = g_get_monotonic_time() + (gint64)budget_ms * 1000;
 	fetch.found_total = -1;
+	fetch.first = pending->first;
 	ok = ask_with(self, &fetch, pending, error);
 	if (ok && fetch.partly > 0) {
 		pending->partly = fetch.partly;
@@ -1637,6 +1652,10 @@ axis_meta_ask_partly(
 				return FALSE;
 			}
 		}
+		/* A person waits for it: its requests go before the background's
+		 * at a provider that keeps one queue (AxisMetaFetch.first). */
+		if (wait_ms > 0 && pending->ask != AXIS_META_ASK_ART)
+			pending->first = TRUE;
 		/* The thread's reference; the table borrows it. */
 		g_atomic_int_inc(&pending->refs);
 		g_hash_table_insert(self->inflight, pending->key, pending);

@@ -48,20 +48,22 @@ G_BEGIN_DECLS
  * @AXIS_META_KIND_SERIES: a series, with seasons and episodes
  * @AXIS_META_KIND_BOOK: a book: one work, never an edition, with its books
  *   part (AxisMetaTitle.book; meta/axis-meta-book.h)
- *
- * Music adds its own later.
+ * @AXIS_META_KIND_ALBUM: an album: one MusicBrainz release group, never a
+ *   release, with its music part (AxisMetaTitle.album; meta/axis-meta-music.h)
+ *   (add-music-module)
  */
 typedef enum
 {
 	AXIS_META_KIND_FILM = 1,
 	AXIS_META_KIND_SERIES = 2,
-	AXIS_META_KIND_BOOK = 3
+	AXIS_META_KIND_BOOK = 3,
+	AXIS_META_KIND_ALBUM = 4
 } AxisMetaKind;
 
 /* The bit of @kind in a provider's set of kinds. */
 #define AXIS_META_KIND_BIT(kind) (1u << (guint)(kind))
 
-/* "film", "series", "book"; %NULL for anything else. */
+/* "film", "series", "book", "album"; %NULL for anything else. */
 const gchar *
 axis_meta_kind_to_string(AxisMetaKind kind);
 
@@ -174,6 +176,10 @@ typedef struct
  *   editions and its own facts; %NULL for a film or a series, and for a book
  *   whose answer said nothing of them.  A book's first publication is
  *   @release_date (at @book's precision) and its year @year
+ * @album: (nullable): an album's part (meta/axis-meta-music.h): its types,
+ *   its artist credit and what the store knows of its releases; %NULL for
+ *   another kind.  An album's first release is @release_date (at @album's
+ *   precision) and its year @year
  * @poster_provider: (nullable): from the store only: a book's cover that
  *   another provider than its record's gave (Open Library's for a work
  *   Hardcover's record made), the name of that provider; %NULL: @poster_ref
@@ -215,6 +221,7 @@ typedef struct
 	gboolean        adult_known;
 	struct _AxisMetaBook *book;
 	gchar          *poster_provider;
+	struct _AxisMetaAlbum *album;
 } AxisMetaTitle;
 
 AxisMetaTitle *
@@ -460,12 +467,20 @@ axis_meta_source_valid(const gchar *source);
 gchar *
 axis_meta_source_provider(const gchar *source);
 
+/* The identifier scheme of MusicBrainz's ids (its provider's name). */
+#define AXIS_META_MUSICBRAINZ_SCHEME "musicbrainz"
+
+/* A MusicBrainz id: a UUID as MusicBrainz writes it, 36 characters of lower-
+ * case hexadecimal digits with hyphens after the 8th, 12th, 16th and 20th. */
+gboolean
+axis_meta_mbid_valid(const gchar *mbid);
+
 /**
  * axis_meta_id_valid:
  *
  * imdb: "tt" and 7 to 10 digits; tmdb and tvdb: 1 to 12 digits, not
- * starting with 0; another provider's own scheme: 1 to 24 letters and
- * digits.
+ * starting with 0; musicbrainz: a MusicBrainz id (axis_meta_mbid_valid());
+ * another provider's own scheme: 1 to 24 letters and digits.
  *
  * Returns: %TRUE if @value is an identifier in @scheme
  */

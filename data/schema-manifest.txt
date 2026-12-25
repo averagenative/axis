@@ -1952,6 +1952,76 @@ column	meta_id_claim.provider	type=text	null=no	default=	identity=	generated=
 column	meta_id_claim.scheme	type=text	null=no	default=	identity=	generated=
 column	meta_id_claim.title_id	type=bigint	null=no	default=	identity=	generated=
 column	meta_id_claim.value	type=text	null=no	default=	identity=	generated=
+column	meta_music_artist.country	type=text	null=yes	default=	identity=	generated=
+column	meta_music_artist.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_music_artist.detail_fetched_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	meta_music_artist.disambiguation	type=text	null=yes	default=	identity=	generated=
+column	meta_music_artist.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_music_artist.former_mbids	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	meta_music_artist.groups_fetched_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	meta_music_artist.groups_whole	type=boolean	null=no	default=false	identity=	generated=
+column	meta_music_artist.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_music_artist.mbid	type=text	null=no	default=	identity=	generated=
+column	meta_music_artist.name	type=text	null=no	default=	identity=	generated=
+column	meta_music_artist.sort_name	type=text	null=yes	default=	identity=	generated=
+column	meta_music_artist.type	type=text	null=yes	default=	identity=	generated=
+column	meta_music_credit.artist_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_music_credit.credited	type=text	null=yes	default=	identity=	generated=
+column	meta_music_credit.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_music_credit.join_phrase	type=text	null=yes	default=	identity=	generated=
+column	meta_music_credit.position	type=integer	null=no	default=	identity=	generated=
+column	meta_music_credit.recording_id	type=bigint	null=yes	default=	identity=	generated=
+column	meta_music_credit.release_id	type=bigint	null=yes	default=	identity=	generated=
+column	meta_music_credit.title_id	type=bigint	null=yes	default=	identity=	generated=
+column	meta_music_credit.track_id	type=bigint	null=yes	default=	identity=	generated=
+column	meta_music_group.disambiguation	type=text	null=yes	default=	identity=	generated=
+column	meta_music_group.primary_type	type=text	null=yes	default=	identity=	generated=
+column	meta_music_group.reference_official	type=boolean	null=no	default=false	identity=	generated=
+column	meta_music_group.reference_release_id	type=bigint	null=yes	default=	identity=	generated=
+column	meta_music_group.releases_fetched_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	meta_music_group.releases_whole	type=boolean	null=no	default=false	identity=	generated=
+column	meta_music_group.secondary_types	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	meta_music_group.title_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_music_medium.data_tracks	type=boolean	null=no	default=false	identity=	generated=
+column	meta_music_medium.format	type=text	null=yes	default=	identity=	generated=
+column	meta_music_medium.name	type=text	null=yes	default=	identity=	generated=
+column	meta_music_medium.position	type=integer	null=no	default=	identity=	generated=
+column	meta_music_medium.release_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_music_medium.track_count	type=integer	null=no	default=0	identity=	generated=
+column	meta_music_recording.disambiguation	type=text	null=yes	default=	identity=	generated=
+column	meta_music_recording.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_music_recording.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_music_recording.isrcs	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	meta_music_recording.length_ms	type=integer	null=yes	default=	identity=	generated=
+column	meta_music_recording.mbid	type=text	null=no	default=	identity=	generated=
+column	meta_music_recording.title	type=text	null=no	default=	identity=	generated=
+column	meta_music_release.audio_only	type=boolean	null=no	default=true	identity=	generated=
+column	meta_music_release.barcode	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.catalogue	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.country	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.date_precision	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.disambiguation	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_music_release.gone	type=boolean	null=no	default=false	identity=	generated=
+column	meta_music_release.has_front	type=boolean	null=no	default=false	identity=	generated=
+column	meta_music_release.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_music_release.label	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.mbid	type=text	null=no	default=	identity=	generated=
+column	meta_music_release.media_count	type=integer	null=no	default=0	identity=	generated=
+column	meta_music_release.release_date	type=date	null=yes	default=	identity=	generated=
+column	meta_music_release.status	type=text	null=yes	default=	identity=	generated=
+column	meta_music_release.title	type=text	null=no	default=	identity=	generated=
+column	meta_music_release.title_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_music_release.track_count	type=integer	null=no	default=0	identity=	generated=
+column	meta_music_track.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_music_track.length_ms	type=integer	null=yes	default=	identity=	generated=
+column	meta_music_track.mbid	type=text	null=no	default=	identity=	generated=
+column	meta_music_track.medium	type=integer	null=no	default=	identity=	generated=
+column	meta_music_track.number	type=text	null=yes	default=	identity=	generated=
+column	meta_music_track.position	type=integer	null=no	default=	identity=	generated=
+column	meta_music_track.recording_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_music_track.release_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_music_track.title	type=text	null=no	default=	identity=	generated=
 column	meta_search.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	meta_search.kind	type=text	null=no	default=	identity=	generated=
 column	meta_search.lookup	type=text	null=no	default=	identity=	generated=
@@ -3368,16 +3438,67 @@ constraint	meta_episode.meta_episode_pkey	type=primary key	columns=title_id, sea
 constraint	meta_episode.meta_episode_provider_id	type=check	definition=CHECK provider_id IS NULL OR provider_id ~ '^[A-Za-z0-9]{1,24}$'::text	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_runtime	type=check	definition=CHECK runtime_minutes IS NULL OR runtime_minutes >= 1 AND runtime_minutes <= 10000	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_season	type=foreign key	columns=title_id, season_number, source	references=meta_season (title_id, number, source)	on update=cascade	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	meta_external_id.meta_external_id_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
+constraint	meta_external_id.meta_external_id_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text, 'album'::text]	deferrable=no	valid=yes
 constraint	meta_external_id.meta_external_id_pkey	type=primary key	columns=kind, scheme, value	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_external_id.meta_external_id_scheme	type=check	definition=CHECK scheme ~ '^[a-z][a-z0-9]{1,15}$'::text	deferrable=no	valid=yes
 constraint	meta_external_id.meta_external_id_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	meta_external_id.meta_external_id_value	type=check	definition=CHECK value ~ '^[A-Za-z0-9]{1,24}$'::text	deferrable=no	valid=yes
-constraint	meta_id_claim.meta_id_claim_form	type=check	definition=CHECK provider ~ '^[a-z][a-z0-9]{0,15}$'::text AND scheme ~ '^[a-z][a-z0-9]{1,15}$'::text AND value ~ '^[A-Za-z0-9]{1,24}$'::text AND held_by <> title_id	deferrable=no	valid=yes
+constraint	meta_external_id.meta_external_id_value	type=check	definition=CHECK value ~ '^[A-Za-z0-9]{1,24}$'::text OR scheme = 'musicbrainz'::text AND value ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text	deferrable=no	valid=yes
+constraint	meta_id_claim.meta_id_claim_form	type=check	definition=CHECK provider ~ '^[a-z][a-z0-9]{0,15}$'::text AND scheme ~ '^[a-z][a-z0-9]{1,15}$'::text AND value ~ '^[A-Za-z0-9]{1,24}$'::text OR scheme = 'musicbrainz'::text AND value ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text AND held_by <> title_id	deferrable=no	valid=yes
 constraint	meta_id_claim.meta_id_claim_held_by_fkey	type=foreign key	columns=held_by	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	meta_id_claim.meta_id_claim_pkey	type=primary key	columns=title_id, provider, scheme	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_id_claim.meta_id_claim_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	meta_search.meta_search_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_country	type=check	definition=CHECK country IS NULL OR country ~ '^[A-Z]{2}$'::text	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_former	type=check	definition=CHECK cardinalityformer_mbids <= 16	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_mbid	type=check	definition=CHECK mbid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_mbid_key	type=unique	columns=mbid	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_texts	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 500 AND sort_name IS NULL OR char_lengthsort_name >= 1 AND char_lengthsort_name <= 500 AND disambiguation IS NULL OR char_lengthdisambiguation >= 1 AND char_lengthdisambiguation <= 500	deferrable=no	valid=yes
+constraint	meta_music_artist.meta_music_artist_type	type=check	definition=CHECK type IS NULL OR type = ANY ARRAY['person'::text, 'group'::text, 'orchestra'::text, 'choir'::text, 'character'::text, 'other'::text]	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_artist_id_fkey	type=foreign key	columns=artist_id	references=meta_music_artist (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_owner	type=check	definition=CHECK num_nonnullstitle_id, release_id, track_id, recording_id = 1	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_position	type=check	definition=CHECK "position" >= 0 AND "position" <= 19	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_recording_id_fkey	type=foreign key	columns=recording_id	references=meta_music_recording (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_release_id_fkey	type=foreign key	columns=release_id	references=meta_music_release (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_texts	type=check	definition=CHECK credited IS NULL OR char_lengthcredited >= 1 AND char_lengthcredited <= 500 AND join_phrase IS NULL OR octet_lengthjoin_phrase >= 1 AND octet_lengthjoin_phrase <= 64	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_credit.meta_music_credit_track_id_fkey	type=foreign key	columns=track_id	references=meta_music_track (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_pkey	type=primary key	columns=title_id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_primary	type=check	definition=CHECK primary_type IS NULL OR primary_type = ANY ARRAY['album'::text, 'single'::text, 'ep'::text, 'broadcast'::text, 'other'::text]	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_reference	type=foreign key	columns=reference_release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_secondary	type=check	definition=CHECK cardinalitysecondary_types <= 12 AND secondary_types <@ ARRAY['compilation'::text, 'soundtrack'::text, 'spokenword'::text, 'interview'::text, 'audiobook'::text, 'audio drama'::text, 'live'::text, 'remix'::text, 'dj-mix'::text, 'mixtape/street'::text, 'demo'::text, 'field recording'::text]	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_texts	type=check	definition=CHECK disambiguation IS NULL OR char_lengthdisambiguation >= 1 AND char_lengthdisambiguation <= 500	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_medium.meta_music_medium_pkey	type=primary key	columns=release_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_medium.meta_music_medium_position	type=check	definition=CHECK "position" >= 1 AND "position" <= 999	deferrable=no	valid=yes
+constraint	meta_music_medium.meta_music_medium_release_id_fkey	type=foreign key	columns=release_id	references=meta_music_release (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_medium.meta_music_medium_texts	type=check	definition=CHECK format IS NULL OR char_lengthformat >= 1 AND char_lengthformat <= 64 AND name IS NULL OR char_lengthname >= 1 AND char_lengthname <= 500	deferrable=no	valid=yes
+constraint	meta_music_medium.meta_music_medium_tracks	type=check	definition=CHECK track_count >= 0 AND track_count <= 1000	deferrable=no	valid=yes
+constraint	meta_music_recording.meta_music_recording_isrcs	type=check	definition=CHECK cardinalityisrcs <= 16	deferrable=no	valid=yes
+constraint	meta_music_recording.meta_music_recording_length	type=check	definition=CHECK length_ms IS NULL OR length_ms >= 1 AND length_ms <= 86399999	deferrable=no	valid=yes
+constraint	meta_music_recording.meta_music_recording_mbid	type=check	definition=CHECK mbid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text	deferrable=no	valid=yes
+constraint	meta_music_recording.meta_music_recording_mbid_key	type=unique	columns=mbid	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_recording.meta_music_recording_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_recording.meta_music_recording_texts	type=check	definition=CHECK char_lengthtitle >= 1 AND char_lengthtitle <= 500 AND disambiguation IS NULL OR char_lengthdisambiguation >= 1 AND char_lengthdisambiguation <= 500	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_country	type=check	definition=CHECK country IS NULL OR country ~ '^[A-Z]{2}$'::text	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_counts	type=check	definition=CHECK media_count >= 0 AND media_count <= 100 AND track_count >= 0 AND track_count <= 1000	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_date	type=check	definition=CHECK release_date IS NULL = date_precision IS NULL AND date_precision IS NULL OR date_precision = ANY ARRAY['day'::text, 'month'::text, 'year'::text]	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_mbid	type=check	definition=CHECK mbid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_mbid_key	type=unique	columns=mbid	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_status	type=check	definition=CHECK status IS NULL OR status = ANY ARRAY['official'::text, 'promotion'::text, 'bootleg'::text, 'pseudo-release'::text, 'withdrawn'::text, 'expunged'::text, 'cancelled'::text]	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_texts	type=check	definition=CHECK char_lengthtitle >= 1 AND char_lengthtitle <= 500 AND barcode IS NULL OR char_lengthbarcode >= 1 AND char_lengthbarcode <= 64 AND label IS NULL OR char_lengthlabel >= 1 AND char_lengthlabel <= 500 AND catalogue IS NULL OR char_lengthcatalogue >= 1 AND char_lengthcatalogue <= 64 AND disambiguation IS NULL OR char_lengthdisambiguation >= 1 AND char_lengthdisambiguation <= 500	deferrable=no	valid=yes
+constraint	meta_music_release.meta_music_release_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_length	type=check	definition=CHECK length_ms IS NULL OR length_ms >= 1 AND length_ms <= 86399999	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_mbid	type=check	definition=CHECK mbid ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_mbid_key	type=unique	columns=mbid	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_place	type=unique	columns=release_id, medium, position	nulls=distinct	deferrable=initially deferred	valid=yes
+constraint	meta_music_track.meta_music_track_position	type=check	definition=CHECK "position" >= 1 AND "position" <= 1000	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_recording_id_fkey	type=foreign key	columns=recording_id	references=meta_music_recording (id)	on update=no action	on delete=no action	match=simple	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_release_id_medium_fkey	type=foreign key	columns=release_id, medium	references=meta_music_medium (release_id, position)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_music_track.meta_music_track_texts	type=check	definition=CHECK char_lengthtitle >= 1 AND char_lengthtitle <= 500 AND number IS NULL OR char_lengthnumber >= 1 AND char_lengthnumber <= 16	deferrable=no	valid=yes
+constraint	meta_search.meta_search_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text, 'album'::text]	deferrable=no	valid=yes
 constraint	meta_search.meta_search_lookup	type=check	definition=CHECK lookup = ANY ARRAY['search'::text, 'find'::text, 'title'::text] OR lookup ~ '^search[2-9]|[1-9][0-9]|100$'::text	deferrable=no	valid=yes
 constraint	meta_search.meta_search_pkey	type=primary key	columns=provider, kind, lookup, query, year	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_search.meta_search_query	type=check	definition=CHECK char_lengthquery >= 1 AND char_lengthquery <= 300	deferrable=no	valid=yes
@@ -3394,7 +3515,7 @@ constraint	meta_signin.meta_signin_ended	type=check	definition=CHECK ended_at IS
 constraint	meta_signin.meta_signin_pkey	type=primary key	columns=provider	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_signin.meta_signin_provider	type=check	definition=CHECK provider ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	meta_title.meta_title_book_facts	type=check	definition=CHECK subtitle IS NULL OR char_lengthsubtitle >= 1 AND char_lengthsubtitle <= 500 AND date_precision IS NULL OR date_precision = ANY ARRAY['day'::text, 'month'::text, 'year'::text]	deferrable=no	valid=yes
-constraint	meta_title.meta_title_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
+constraint	meta_title.meta_title_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text, 'album'::text]	deferrable=no	valid=yes
 constraint	meta_title.meta_title_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_title.meta_title_poster_provider	type=check	definition=CHECK poster_provider IS NULL OR poster_provider ~ '^[a-z][a-z0-9]{0,15}$'::text AND kind = 'book'::text AND poster_ref IS NOT NULL	deferrable=no	valid=yes
 constraint	meta_title.meta_title_provider_form	type=check	definition=CHECK provider ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
@@ -4018,6 +4139,15 @@ index	meta_book_series_member.meta_book_series_member_title	unique=no	definition
 index	meta_episode.meta_episode_air_date	unique=no	definition=USING btree (title_id, air_date, source) WHERE (air_date IS NOT NULL)	valid=yes
 index	meta_external_id.meta_external_id_title	unique=no	definition=USING btree (title_id)	valid=yes
 index	meta_id_claim.meta_id_claim_held_by	unique=no	definition=USING btree (held_by)	valid=yes
+index	meta_music_artist.meta_music_artist_former	unique=no	definition=USING gin (former_mbids)	valid=yes
+index	meta_music_credit.meta_music_credit_artist	unique=no	definition=USING btree (artist_id)	valid=yes
+index	meta_music_credit.meta_music_credit_of_recording	unique=yes	definition=USING btree (recording_id, "position") WHERE (recording_id IS NOT NULL)	valid=yes
+index	meta_music_credit.meta_music_credit_of_release	unique=yes	definition=USING btree (release_id, "position") WHERE (release_id IS NOT NULL)	valid=yes
+index	meta_music_credit.meta_music_credit_of_title	unique=yes	definition=USING btree (title_id, "position") WHERE (title_id IS NOT NULL)	valid=yes
+index	meta_music_credit.meta_music_credit_of_track	unique=yes	definition=USING btree (track_id, "position") WHERE (track_id IS NOT NULL)	valid=yes
+index	meta_music_group.meta_music_group_reference	unique=no	definition=USING btree (reference_release_id)	valid=yes
+index	meta_music_release.meta_music_release_title	unique=no	definition=USING btree (title_id)	valid=yes
+index	meta_music_track.meta_music_track_recording	unique=no	definition=USING btree (recording_id)	valid=yes
 index	meta_search.meta_search_fetched	unique=no	definition=USING btree (fetched_at)	valid=yes
 index	meta_title.meta_title_by_name	unique=no	definition=USING btree (lower(title), COALESCE(year, 0), id)	valid=yes
 index	meta_title.meta_title_by_year	unique=no	definition=USING btree (((- COALESCE(year, 0))), lower(title), id)	valid=yes
@@ -4177,6 +4307,11 @@ sequence	library_scan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854
 sequence	meta_book_author.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	meta_book_edition.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	meta_book_series.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_music_artist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_music_credit.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_music_recording.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_music_release.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_music_track.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	meta_title.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	movie.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	movie_blocklist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4338,6 +4473,13 @@ table	meta_book_series_member
 table	meta_episode
 table	meta_external_id
 table	meta_id_claim
+table	meta_music_artist
+table	meta_music_credit
+table	meta_music_group
+table	meta_music_medium
+table	meta_music_recording
+table	meta_music_release
+table	meta_music_track
 table	meta_search
 table	meta_season
 table	meta_signin

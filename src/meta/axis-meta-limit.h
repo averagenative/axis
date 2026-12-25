@@ -99,6 +99,27 @@ axis_meta_limiter_acquire_full(
 	gint64          *until_us
 );
 
+/**
+ * axis_meta_limiter_acquire_first:
+ * @first: whether a person waits for the request (a search from a page)
+ *
+ * As axis_meta_limiter_acquire_full(), with a person's requests first: while
+ * a caller with @first waits for a token, no caller without it takes one,
+ * so that a person's search waits at most for the next free slot however
+ * much the background has queued (add-music-module, MusicBrainz's one
+ * request a second).  A caller without @first waits behind it, as long as
+ * its deadline allows.
+ */
+AxisMetaLimitResult
+axis_meta_limiter_acquire_first(
+	AxisMetaLimiter *self,
+	gboolean         first,
+	gint64           spare_until_us,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+);
+
 /* The provider asked to be left alone for @seconds (negative: it did not
  * say how long, so AXIS_META_LIMIT_DEFAULT_PAUSE_S); @message (nullable,
  * already safe to show) is kept as the last error. */

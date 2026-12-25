@@ -583,7 +583,14 @@ static const AxisMetaProviderInfo hardcover_info = {
 	hc_series_works,
 	hc_author_works,
 	/* (Its question asks for "users_count:desc".) */
-	TRUE
+	TRUE,
+	/* Not a provider of music; its own contact rule, its rate setting's
+	 * maximum and the layer's limit of an answer. */
+	NULL,
+	NULL,
+	FALSE,
+	0.0,
+	0
 };
 
 const AxisMetaProviderInfo *

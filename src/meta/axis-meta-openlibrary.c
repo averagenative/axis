@@ -330,7 +330,14 @@ static const AxisMetaProviderInfo openlibrary_info = {
 	/* No series' or authors' works. */
 	NULL,
 	NULL,
-	FALSE
+	FALSE,
+	/* Not a provider of music; its own contact rule, its rate setting's
+	 * maximum and the layer's limit of an answer. */
+	NULL,
+	NULL,
+	FALSE,
+	0.0,
+	0
 };
 
 const AxisMetaProviderInfo *

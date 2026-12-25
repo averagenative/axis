@@ -157,6 +157,9 @@ typedef struct
 	 * written before finished is, read after it (meta lock). */
 	guint                  partly;
 	gchar                 *partly_why;
+	/* A person waits for the answer (axis_meta_ask_partly() with a wait):
+	 * set before it is queued, read by its thread only. */
+	gboolean               first;
 } AxisMetaPending;
 
 struct _AxisMetaFetch
@@ -186,6 +189,9 @@ struct _AxisMetaFetch
 	 * lookup is then not whole, and is not kept as a fresh one. */
 	guint                  partly;
 	gchar                 *partly_why;
+	/* A person waits for this request: its token goes before the
+	 * background's (axis_meta_limiter_acquire_first()). */
+	gboolean               first;
 };
 
 /* Wipes and frees a provider's token state (axis-meta.c's entry_free()). */
@@ -373,6 +379,106 @@ AxisMetaProviderEntry *
 axis_meta_entry_find(
 	AxisMeta    *self,
 	const gchar *name
+);
+
+/* ── The music catalogue (axis-meta-music-store.c) ─────────────── */
+
+/* An album's part of @title (stored as the title @id_text in the same
+ * transaction): its types and credit when @record, and its cover. */
+gboolean
+axis_meta_music_store_album(
+	AxisDbConn           *conn,
+	const gchar          *id_text,
+	const AxisMetaTitle  *title,
+	gboolean              record,
+	GError              **error
+);
+
+/* The album parts of the albums among @titles (stored ones), loaded. */
+gboolean
+axis_meta_music_store_load_albums(
+	AxisDbConn  *conn,
+	GPtrArray   *titles,
+	GError     **error
+);
+
+/* @artist stored in its own transaction: found by its id (or, when @asked
+ * names another id, the one MusicBrainz merged into it, kept among its
+ * former ids) and updated, or added. */
+gboolean
+axis_meta_music_store_artist(
+	AxisDbConn                 *conn,
+	const AxisMetaMusicArtist  *artist,
+	const gchar                *asked,
+	gint64                     *id,
+	GError                    **error
+);
+
+/* The artist's release groups were just read, the whole list or not. */
+gboolean
+axis_meta_music_store_artist_groups(
+	AxisDbConn   *conn,
+	gint64        artist_id,
+	gboolean      whole,
+	GError      **error
+);
+
+/* The artist @id, else the one of @mbid (its own or a former id). */
+gboolean
+axis_meta_music_store_load_artist(
+	AxisDbConn            *conn,
+	gint64                 id,
+	const gchar           *mbid,
+	AxisMetaMusicArtist  **artist,
+	GError               **error
+);
+
+/* The artists @ids, in that order (missing ones left out). */
+gboolean
+axis_meta_music_store_load_artists(
+	AxisDbConn  *conn,
+	GArray      *ids,
+	GPtrArray  **artists,
+	GError     **error
+);
+
+/* The albums whose credit names the artist. */
+gboolean
+axis_meta_music_store_artist_albums(
+	AxisDbConn  *conn,
+	gint64       artist_id,
+	GArray     **title_ids,
+	GError     **error
+);
+
+/* @releases of the album @title_id stored in one transaction with their
+ * media, tracks, recordings and credits; when @listing (a list of the
+ * album's releases), the time it was read and whether it was @whole, which
+ * alone marks the releases it did not name gone (an empty list is not whole
+ * while the album has releases stored); then the album's reference release
+ * for @region, and its cover.  *@taken_whole (nullable) is whether the list
+ * was taken as whole. */
+gboolean
+axis_meta_music_store_releases(
+	AxisDbConn       *conn,
+	gint64            title_id,
+	const GPtrArray  *releases,
+	gboolean          listing,
+	gboolean          whole,
+	const gchar      *region,
+	gboolean         *taken_whole,
+	GError          **error
+);
+
+/* The stored releases of the album @title_id, with their media and, with
+ * @tracks, their tracks and credits. */
+gboolean
+axis_meta_music_store_load_releases(
+	AxisDbConn   *conn,
+	gint64        title_id,
+	gboolean      tracks,
+	GPtrArray   **releases,
+	GError      **error
 );
 
 /* ── The store (axis-meta-store.c) ──────────────────────────────── */
