@@ -84,6 +84,18 @@
 	" WHERE g.album_id = a.id AND g.closed_at IS NULL) THEN 'grabbed' WHEN NOT a.get_missing THEN 'off'" \
 	" ELSE 'other' END FROM music_album a JOIN meta_title t ON t.id = a.title_id WHERE a.id = $1::bigint"
 
+/* An album whose download's import waited for a person (the Music module,
+ * stage 1c), by the album's id: its name, and what became of its latest
+ * grab ("held" while it still waits; "imported", "deleted" or
+ * "not_imported" once closed so), or "off" or "other". */
+#define PROBE_ALBUM_HELD "SELECT t.title || coalesce(' by ' || (SELECT string_agg(coalesce(c.credited, ar.name)" \
+	" || coalesce(c.join_phrase, ''), '' ORDER BY c.position) FROM meta_music_credit c JOIN meta_music_artist ar" \
+	" ON ar.id = c.artist_id WHERE c.title_id = t.id), ''), coalesce((SELECT CASE WHEN g.closed_at IS NULL" \
+	" THEN 'held' WHEN g.close_reason IN ('imported', 'deleted', 'not_imported') THEN g.close_reason END" \
+	" FROM music_grab g WHERE g.album_id = a.id ORDER BY g.id DESC LIMIT 1), CASE WHEN NOT a.get_missing" \
+	" THEN 'off' ELSE 'other' END) FROM music_album a JOIN meta_title t ON t.id = a.title_id" \
+	" WHERE a.id = $1::bigint"
+
 /* A file of an import folder of Books (stage 3), by its row's id: its path
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
@@ -413,6 +425,29 @@ music_album(
 	if (state_is(end, "off"))
 		return say("Axis no longer looks for %s.", album);
 	return say("%s no longer needs attention.", album);
+}
+
+/* An album whose download waited for a person (stage 1c): its songs filed,
+ * the download deleted or refused, Axis no longer looking for it, or
+ * anything else that ended it. */
+static gchar *
+music_held(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *album = thing(end, "album", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", album);
+	if (state_is(end, "imported"))
+		return say("The songs of the download that %s waited on were filed.", album);
+	if (state_is(end, "deleted"))
+		return say("The download that %s waited on was deleted.", album);
+	if (state_is(end, "not_imported"))
+		return say("The download that %s waited on was refused.", album);
+	if (state_is(end, "off"))
+		return say("Axis no longer looks for %s.", album);
+	return say("%s no longer waits for you.", album);
 }
 
 /* A book's file handed to an ingest folder and not taken (stage 2): taken
@@ -1162,6 +1197,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer counts the movies whose release chosen by hand failed", NULL, NULL },
 	{ { "music.chosen_release", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether the release chosen for %s is one of its own", "album", NULL },
+	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,
+	  "Axis no longer checks whether %s waits for you", "album", NULL },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether %s needs attention", "album", NULL },
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,

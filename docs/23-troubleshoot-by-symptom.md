@@ -50,7 +50,7 @@ sources that are switched on. When one of those doesn't answer, see
 or, for the IRC channel, [Get books from IRC](38-get-books-from-irc.md#troubleshooting).
 For an album, Axis asks only indexers that offer music, and only for an
 album that has a library folder: see
-[Troubleshooting](39-find-and-add-music.md#troubleshooting) on the music
+[Troubleshooting](39-find-and-download-music.md#troubleshooting) on the music
 page.
 
 | What you see | Why | What to read |

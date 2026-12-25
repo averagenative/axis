@@ -61,7 +61,7 @@ Build:
 - [x] 1.7 `src/modules/music/`: the module (off by default, after Books, depending on meta, indexers, downloads and quality), its settings (`music.contact`, `music.naming`, `music.default_profile`), add, edit and remove, the state worked out from facts, the switch "Get the missing songs" with its three labels, Add music, the album's page, the artist's page with its reviewed list (question 2), All, Artists, Wanted, History, Format profiles (read only until stage 1b), Music settings with the naming choice asked first, the dashboard part and the checklist item "A library folder for Music".
 - [x] 1.8 Registration in `src/axisd/main.c`; Music in Media's second row after Books; Music's row in the modules table of `docs/README.md`.
 - [x] 1.9 Attribution: an album's and an artist's page say that the details come from MusicBrainz, with a link to the entity, and that the cover comes from the Cover Art Archive; Music settings links to MusicBrainz's rules for its web service beside the contact.
-- [x] 1.10 The guide page "Find and add music" (`docs/39-find-and-add-music.md`): Music settings and the naming choice, the Add page, an artist's list, what an album's page says, marked as not yet downloading. Known limits: no downloads yet; covers only of releases that have one.
+- [x] 1.10 The guide page "Find and add music" (`docs/39-find-and-download-music.md`): Music settings and the naming choice, the Add page, an artist's list, what an album's page says, marked as not yet downloading. Known limits: no downloads yet; covers only of releases that have one.
 
 Tests, `music`:
 
@@ -143,7 +143,7 @@ Build:
 - [x] 2.4 The acquire owner of music (`axis-music-search.c`): `prepare` builds the music query, a compilation by its album alone; `judge` decides by the format profile and the matching rules of section 5; the owner's reader and matcher of names in place of the film reader; a MusicBrainz id stated by an indexer as a stated identifier; the schedule and its pacing; `music.protocol` with Usenet and torrent; a manual search with every verdict and a grab by force. Built (`src/modules/music/axis-music-search.c`), but for a MusicBrainz id stated by an indexer, which is not read: a release is matched by its name alone; the owner deferred it on 2026-12-25, not wanted now (`design.md`, departures of stage 1b's second part). Search now and Search by hand are on the album's row of actions once it has a Music folder; a finished download stays at its client and the album is To import until stage 1c.
 - [x] 2.5 The format profiles of section 4 decide (question 3): order, accepted, preferred, the wait, a release that names no format, words never accepted, the size checks; the Format profiles page lets an administrator change the built-in profiles' wait and words. The decision on one release is `axis_music_judge()` (`src/modules/music/axis-music-judge.c`), built in the first part of stage 1b and called by the search with 2.4; a word refused is matched by folded words, whatever separates them in the name. The page changes the wait and the words (`POST /music/profiles/:id`, `/web/music/profiles-change`). What each format is kept as is read and shown; that a format can be kept as a conversion target needs the check of `music_profile.kept_as` widened, which migration `music_search` (2.3) does.
 - [x] 2.6 Readiness: a Music folder and MusicBrainz in `axis-acquire-ready.c`. Music folder readiness existed; MusicBrainz is counted for albums.
-- [x] 2.7 The guide page gains "Why Axis chose a release" for music, with each refusal's words. `docs/39-find-and-add-music.md`, "Search for an album and download it" and "Read why Axis chose a release".
+- [x] 2.7 The guide page gains "Why Axis chose a release" for music, with each refusal's words. `docs/39-find-and-download-music.md`, "Search for an album and download it" and "Read why Axis chose a release".
 
 Tests, `music`:
 
@@ -205,49 +205,49 @@ Build:
 - [ ] 3.2 `clients/music-tag/`: the helper, linking TagLib's C binding, under the helpers' sandbox with the probe profile and the limits of the helper-sandbox delta; its self-test; TagLib in the image from Debian's package or a pinned submodule (A18); TagLib's licence texts and notice in the image, on Helper programs and in `COPYRIGHT`. Its fuzz target `tests/fuzz/fuzz-music-tag.c`, with seeds of MP3, FLAC, M4A, Ogg and Opus files made by the tests; `make check-music-tag-sanitizers`, as `make check-book-convert-sanitizers` is for the book converter; the build's check that `axisd` and `axis-worker` do not link TagLib.
 - [x] 3.3 `src/probe/axis-probe-map.c`: the values of section 8 kept for audio files, under each format's names, within the bounds of the media-probe delta (A11 checked). Built: `AxisMediaInfo.music` (in memory, not stored), read from the recordings of `tests/fixtures/probe/record-music.sh` (five made-up tones) and seeded into `fuzz-probe-map`. A11: ffprobe shows no UFID frame, so an MP3's recording id is not read (`design.md` section 8).
 - [ ] 3.4 The daemon's side of a write (`src/modules/music/axis-music-tag.c`): the copy in the volume's work area, the fields and the picture, the helper's run, the probe of its result, the check of the audio (the FLAC MD5, or a hash of the audio packets by a stream copy in the sandbox, A14 and A15), the gapless frame (A16), the rename into place through the volume write layer, the recycle folder for a replaced file, the tags' state; the job `music.tag-check`; the one notice when the helper cannot run.
-- [ ] 3.5 The import's fourth kind of run (`src/import/`): the owner says which file kinds it takes (audio), its folder kind (Music), its names and its checks; a run takes many files; the places that filter on video or on one file ask the owner. Migration `music_import`: `music_file`, `music_hold`; `music` in the checks of `import_file.kind` and `import_file.role`; the registry of each module's tables.
+- [ ] 3.5 The import's fourth kind of run (`src/import/`): the owner says which file kinds it takes (audio), its folder kind (Music), its names and its checks; a run takes many files; the places that filter on video or on one file ask the owner. Migration `music_import`: `music_file`, `music_hold`; `music` in the checks of `import_file.kind` and `import_file.role`; the registry of each module's tables. Built but for the registry (3.6): migration `20261225150140_music_import` with `music_file`, `music_album.folder`, the kind `audio` and the role `track` (not `music`), and no `music_hold`, as a hold is the import's own block (`design.md` section 6, as built); the run of an album is `album_decide()` and `src/import/axis-import-album.c`.
 - [ ] 3.6 The registry of each module's tables (`design.md` decision 17) for history's retention, the plugin triggers and the facts that notices read, with the rows of movies, TV, Books and Music; the statements for movies, TV and Books made from it give the same results, which their existing tests check; the plugin triggers on `music_grab` and `music_file`; the title kind `album` with its artist in the events, so that notices outside Axis tell of an album.
 - [x] 3.7 `src/modules/music/axis-music-assign.c`: the cost of a file and a track, the Hungarian algorithm of Axis's own, within 200 files, 200 tracks and 50 candidates; the distance with the weights of section 6 and its grace. Built for one candidate at a time, with a file's number and title read from its name when its tags have none; narrowing to 50 candidates is the import owner's (3.8). Its readings of section 6 are written there.
-- [ ] 3.8 The import owner of music (`axis-music-import.c`): the walk to three levels and 500 files without links or archives; the probe's checks; grouping with disc folders; the candidates, refreshed when older than 7 days; the decision (take, hold, refuse) with its reasons; only what the album lacks; the matched release recorded; a grab by hand for an album In library refused.
-- [ ] 3.9 The hold and its question (`axis-music-ask.c`): the reasons `part`, `near`, `other_album` and `tags_say_other`; the answers "File these songs", "It is another album" and "Refuse this download", each with its confirmation that states the outcome; one notice for each hold, linking to it; a hold never blocks another import.
-- [ ] 3.10 Names and folders (`axis-music-names.c`): the four naming choices, disc folders, the safe names of section 7, an artist's folder that exists, a name that is taken, `cover.jpg` when the folder has none. The names are built (the four choices, disc folders and the safe names, tested by `/music/names/choices`, `parts`, `safe` and `never-leave`); an artist's folder that exists, a name that is taken and `cover.jpg` come with the import (3.8).
+- [ ] 3.8 The import owner of music (`axis-music-import.c`): the walk to three levels and 500 files without links or archives; the probe's checks; grouping with disc folders; the candidates, refreshed when older than 7 days; the decision (take, hold, refuse) with its reasons; only what the album lacks; the matched release recorded; a grab by hand for an album In library refused. Built but for the walk's bounds (the shared walk's, four levels and 200 files), the candidates' refresh when older than 7 days, and the grouping of a folder with two album tags or of two formats (refused as mixed formats); see `design.md` section 6, as built.
+- [ ] 3.9 The hold and its question (`axis-music-ask.c`): the reasons `part`, `near`, `other_album` and `tags_say_other`; the answers "File these songs", "It is another album" and "Refuse this download", each with its confirmation that states the outcome; one notice for each hold, linking to it; a hold never blocks another import. Built in `axis-music-import.c` and the album's page but for `other_album` and "It is another album": the reasons `music_part`, `music_near` and `music_tags_say_other`; File these songs (its own confirmation) and Refuse this download (the import's Delete this download, blocking the release); the notice `music.held`.
+- [x] 3.10 Names and folders (`axis-music-names.c`): the four naming choices, disc folders, the safe names of section 7, an artist's folder that exists, a name that is taken, `cover.jpg` when the folder has none. The names are built (the four choices, disc folders and the safe names, tested by `/music/names/choices`, `parts`, `safe` and `never-leave`); an artist's folder that exists, a name that is taken and `cover.jpg` come with the import (3.8), and are built (`cover.jpg` from the cover the album's page shows, untested).
 - [ ] 3.11 Tagging at import: every file filed from a download is tagged from MusicBrainz and the matched release through 3.4; files already in a library are not written.
 - [ ] 3.12 Removing an album: Remove keeps the files; the second button of the danger kind moves them to the recycle folder, each with its confirmation.
-- [ ] 3.15 A grab that waits **To import** closes when its download is removed at the download client or its files are lost, and the album is searched again (review of pull request 195, finding 3): until then such an album stays To import.
-- [ ] 3.16 The scheduler leaves out an album whose every song is in the library, as the owner's `load()` does (review of pull request 195, finding 7): in stage 1b no album has a song in a library, so its query does not ask; with `music_file` it must, with a test that an album whose every song is filed is not searched or grabbed.
-- [ ] 3.13 The test audio: a generator in `tests/tools/` that makes made-up albums as short tones with ffmpeg, in each format, with the tags a case needs, for the tests and the fuzz seeds.
-- [ ] 3.14 The guide page "Find and download music" (`docs/39-find-and-download-music.md`) replaces stage 1a's, with its **Verified** note: what a download goes through, what a held download asks, why a download is refused, how albums are named, what Axis writes into the tags it writes. Known limits: no image with a cue sheet; no archive; Fix tags not yet; a release of more than 200 tracks is held.
+- [x] 3.15 A grab that waits **To import** closes when its download is removed at the download client or its files are lost, and the album is searched again (review of pull request 195, finding 3): until then such an album stays To import. Built: the follow-up closes a completed grab whose download its client removed or lost before an import was opened (`/music/follow/download-removed`); one whose import was opened ends by the shared rule of files gone.
+- [x] 3.16 The scheduler leaves out an album whose every song is in the library, as the owner's `load()` does (review of pull request 195, finding 7): in stage 1b no album has a song in a library, so its query does not ask; with `music_file` it must, with a test that an album whose every song is filed is not searched or grabbed. Built (`/music/schedule/leaves-whole`).
+- [ ] 3.13 The test audio: a generator in `tests/tools/` that makes made-up albums as short tones with ffmpeg, in each format, with the tags a case needs, for the tests and the fuzz seeds. Built for the tests (`tests/tools/make-music-album.sh`: silence in FLAC, MP3, M4A, Ogg and Opus); the fuzz seeds come with the helper (3.2).
+- [ ] 3.14 The guide page "Find and download music" (`docs/39-find-and-download-music.md`) replaces stage 1a's, with its **Verified** note: what a download goes through, what a held download asks, why a download is refused, how albums are named, what Axis writes into the tags it writes. Known limits: no image with a cue sheet; no archive; Fix tags not yet; a release of more than 200 tracks is held. Written for the import without tags (renamed from `docs/39-find-and-add-music.md`, with the shared pages); what Axis writes into tags comes with 3.11.
 
 Tests, `music`:
 
-- [ ] 3.20 `/music/import/complete`: A complete album.
-- [ ] 3.21 `/music/import/other-edition`: Another edition.
-- [ ] 3.22 `/music/import/does-not-decode`: A file that does not decode.
-- [ ] 3.23 `/music/import/lossless-claim`: A lossless claim over a lossy stream.
-- [ ] 3.24 `/music/import/cue-image`: An image with a cue sheet.
-- [ ] 3.25 `/music/import/archive`: An archive.
-- [ ] 3.26 `/music/import/only-what-lacks`: An album with some songs.
-- [ ] 3.27 `/music/import/every-song-already`: Every song already.
-- [ ] 3.28 `/music/hold/part`: Part of an album.
-- [ ] 3.29 `/music/hold/file-these`: File these songs.
-- [ ] 3.30 `/music/hold/refuse`: Refuse this download.
+- [x] 3.20 `/music/import/complete`: A complete album.
+- [x] 3.21 `/music/import/other-edition`: Another edition.
+- [x] 3.22 `/music/import/does-not-decode`: A file that does not decode.
+- [x] 3.23 `/music/import/lossless-claim`: A lossless claim over a lossy stream.
+- [x] 3.24 `/music/import/cue-image`: An image with a cue sheet.
+- [x] 3.25 `/music/import/archive`: An archive.
+- [x] 3.26 `/music/import/only-what-lacks`: An album with some songs. In `/music/hold/part`.
+- [x] 3.27 `/music/import/every-song-already`: Every song already.
+- [x] 3.28 `/music/hold/part`: Part of an album.
+- [x] 3.29 `/music/hold/file-these`: File these songs. In `/music/hold/part`.
+- [x] 3.30 `/music/hold/refuse`: Refuse this download.
 - [ ] 3.31 `/music/hold/other-work-goes-on`: Other work goes on.
-- [ ] 3.32 `/music/names/one-disc`: One disc.
+- [x] 3.32 `/music/names/one-disc`: One disc. In `/music/import/complete`.
 - [ ] 3.33 `/music/names/two-discs`: Two discs.
 - [ ] 3.34 `/music/names/unsafe-characters`: Characters a file system refuses.
-- [ ] 3.35 `/music/names/taken`: A name that is taken.
-- [ ] 3.36 `/music/names/artist-folder`: An artist's folder that exists.
+- [x] 3.35 `/music/names/taken`: A name that is taken.
+- [x] 3.36 `/music/names/artist-folder`: An artist's folder that exists.
 - [ ] 3.37 `/music/setup/naming-changed`: The choice changed.
-- [ ] 3.38 `/music/state/partly-quiet`: Partly in library is quiet.
-- [ ] 3.39 `/music/state/in-library`: In library.
-- [ ] 3.40 `/music/import/chosen-release-only`: A chosen release (an import matches only the chosen release).
+- [x] 3.38 `/music/state/partly-quiet`: Partly in library is quiet. In `/music/hold/part`.
+- [x] 3.39 `/music/state/in-library`: In library. In `/music/import/complete`.
+- [x] 3.40 `/music/import/chosen-release-only`: A chosen release (an import matches only the chosen release).
 - [ ] 3.41 `/web/music/remove-keeps-files`: Removing an album with files.
 - [ ] 3.42 `/web/music/remove-and-files`: Removing an album and its files.
 - [ ] 3.43 `/music/tags/downloaded`: A downloaded album is tagged.
 - [ ] 3.44 `/music/tags/audio-changed`: A result whose audio changed.
 - [ ] 3.45 `/music/tags/helper-cannot-run`: The helper cannot run.
 - [ ] 3.46 `/music/tags/library-files-untouched`: Files already in a library.
-- [ ] 3.47 `/music/notices/held`: A held download.
+- [x] 3.47 `/music/notices/held`: A held download.
 - [ ] 3.48 `/music/notices/refused-none`: A refused download.
 - [ ] 3.49 `/music/import/table`: the tables of made-up albums, each with its expected decision: a missing track, an extra track, two discs, a deluxe edition, a vinyl rip with long gaps, files numbered wrongly, two album tags in one folder, a FLAC folder beside an MP3 folder, tags that name another album, a live album of the same name.
 - [x] 3.50 `/music/assign/distance`: the assignment and the distance against hand-worked cases, with the grace for CD and vinyl.

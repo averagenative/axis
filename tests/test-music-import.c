@@ -998,7 +998,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import/archive", Fixture, NULL, test_archive);
 	AXIS_TEST_ADD_DB_CASE("/music/import/every-song-already", Fixture, NULL, test_every_song_already);
 	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-release-only", Fixture, NULL, test_chosen_release_only);
-	AXIS_TEST_ADD_DB_CASE("/music/hold/part-file-these-and-the-rest", Fixture, NULL, test_part_then_rest);
+	AXIS_TEST_ADD_DB_CASE("/music/hold/part", Fixture, NULL, test_part_then_rest);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/refuse", Fixture, NULL, test_refuse_held);
 	AXIS_TEST_ADD_DB_CASE("/music/names/taken", Fixture, NULL, test_name_taken);
 	AXIS_TEST_ADD_DB_CASE("/music/names/artist-folder", Fixture, NULL, test_artist_folder);

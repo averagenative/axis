@@ -2239,6 +2239,8 @@ static const struct
 	{ "/music/albums/{id}/manual/grab", "level=album&item=0&candidate=1", FALSE },
 	{ "/music/albums/{id}/manual/force", "level=album&item=0&candidate=1", FALSE },
 	{ "/music/albums/{id}/manual/block", "level=album&item=0&candidate=1", FALSE },
+	/* Stage 1c: File these songs, a held download's answer. */
+	{ "/music/albums/{id}/file-held", "confirm=yes&import=1", FALSE },
 };
 
 /*
@@ -2822,6 +2824,159 @@ test_unfound_notice(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+#define HELD_TEXT "The download brings 9 of the 12 songs Copperfen Nights lacks. File these songs, and Axis keeps " \
+	"looking for the other 3; or refuse this download."
+
+/*
+ * Spec (music): A held download (task 3.47), and the question's page (3.9).
+ * The album's download waits for a person: the album is Waiting for you,
+ * its page says what the import asks in a card of its own (#hold), with
+ * File these songs (the card's one filled button) and Refuse this download
+ * (the warning kind, last); a viewer reads the question without the
+ * buttons.  File these songs opens a page that says what it does; its post
+ * names the import the page showed, and one that is not the album's
+ * question any more is refused.  "Needs attention" has one notice for the
+ * album, which names it and links to its question, and the notice of
+ * blocked imports leaves it out.  A question Axis cannot answer so has no
+ * File these songs.
+ */
+static void
+test_hold(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *download = NULL;
+	g_autofree gchar *import = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *file_held = NULL;
+	g_autofree gchar *refuse = NULL;
+	g_autofree gchar *hold_link = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	const gchar *card;
+	const gchar *file_button;
+	const gchar *refuse_button;
+	gint64 album;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	sql = g_strdup_printf("INSERT INTO download (client_name, client_ref, protocol, source, release_name, module,"
+		" state, size_bytes, done_bytes, client_path, volume_id, rel_path, sent_at, completed_at) VALUES ('Usenet',"
+		" 'ref-held', 'usenet', 'file', 'Bo Sample - Copperfen Nights (2019) [FLAC]', 'music', 'completed', 1000,"
+		" 1000, '/data/downloads/held', %" G_GINT64_FORMAT ", 'downloads/held', now(), now()) RETURNING id",
+		fx->volume_id);
+	download = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(download);
+	g_free(sql);
+	sql = g_strdup_printf("INSERT INTO music_grab (album_id, release_name, protocol, name_key, download_id, sent_at,"
+		" completed_at) VALUES (%" G_GINT64_FORMAT ", 'Bo Sample - Copperfen Nights (2019) [FLAC]', 'usenet',"
+		" 'bo sample copperfen nights', %s, now(), now()) RETURNING id", album, download);
+	g_free(axis_test_db_query(fx->t->db, sql));
+	g_free(sql);
+	sql = g_strdup_printf("INSERT INTO import (module, owner_id, title_id, title_label, source_path, state, reason,"
+		" reason_text, blockers, download_id, release_name) SELECT 'music', a.id, a.title_id, 'Copperfen Nights',"
+		" 'downloads/held', 'blocked', 'music_part', '%s', '[{\"c\": \"music_part\", \"t\": \"%s\", \"o\": true}]',"
+		" %s, 'Bo Sample - Copperfen Nights (2019) [FLAC]' FROM music_album a WHERE a.id = %" G_GINT64_FORMAT
+		" RETURNING id", HELD_TEXT, HELD_TEXT, download, album);
+	import = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(import);
+	file_held = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/file-held", album);
+	refuse = g_strdup_printf("href=\"/imports/%s/delete-download?block=yes\"", import);
+	hold_link = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "#hold\"", album);
+
+	/* The album's page. */
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Waiting for you");
+	card = strstr(reply.body, "id=\"hold\"");
+	g_assert_nonnull(card);
+	assert_contains(card, HELD_TEXT);
+	file_button = strstr(card, ">File these songs</a>");
+	refuse_button = strstr(card, ">Refuse this download</a>");
+	g_assert_nonnull(file_button);
+	g_assert_nonnull(refuse_button);
+	g_assert_true(file_button < refuse_button);
+	assert_contains(card, refuse);
+	{
+		g_autofree gchar *href = g_strdup_printf("href=\"%s\"", file_held);
+
+		assert_contains(card, href);
+	}
+	assert_csp_clean(reply.body);
+	save_page("album-held.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->viewer, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, HELD_TEXT);
+	assert_lacks(reply.body, "File these songs</a>");
+	assert_lacks(reply.body, "Refuse this download</a>");
+	axis_test_reply_clear(&reply);
+
+	/* File these songs: its page, then its post. */
+	reply = get_as(fx, fx->admin, file_held);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "File these songs?");
+	assert_contains(reply.body, "It replaces no file, and the release is not put on the blocklist.");
+	assert_contains(reply.body, "Keep it waiting, and go back to the album");
+	{
+		g_autofree gchar *field = input_named(reply.body, "import");
+		g_autofree gchar *value = g_strdup_printf("value=\"%s\"", import);
+
+		g_assert_nonnull(field);
+		assert_contains(field, value);
+	}
+	assert_csp_clean(reply.body);
+	save_page("album-file-held.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, file_held);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, file_held, file_held, "import=1");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("confirm=yes&import=%" G_GINT64_FORMAT, g_ascii_strtoll(import, NULL, 10) + 1);
+	reply = post_as(fx, fx->admin, file_held, file_held, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "That download of the album does not wait for you any more.");
+	axis_test_reply_clear(&reply);
+	/* (This server runs no imports: the one it showed is not filed here.) */
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&import=%s", import);
+	reply = post_as(fx, fx->admin, file_held, file_held, form);
+	g_assert_cmpuint(reply.status, ==, 503);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE state = 'blocked'"), ==, 1);
+
+	/* One notice, naming the album and linking to its question. */
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> waits for you: its "
+		"download brings part of what it lacks, or fits it only in part.");
+	assert_contains(reply.body, hold_link);
+	assert_lacks(reply.body, "import is blocked");
+	save_page("attention-held.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A question Axis cannot answer so: Refuse this download only. */
+	axis_test_db_exec(fx->t->db, "UPDATE import SET reason = 'music_too_many', blockers = '[]'");
+	reply = album_page(fx, fx->admin, album);
+	card = strstr(reply.body, "id=\"hold\"");
+	g_assert_nonnull(card);
+	assert_lacks(card, ">File these songs</a>");
+	assert_contains(card, ">Refuse this download</a>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, file_held);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Nothing to file");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "waits for you: its download cannot be filed as it is. Refuse it, and Axis searches "
+		"again.");
+	axis_test_reply_clear(&reply);
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -2858,5 +3013,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/profiles-change", Fixture, NULL, test_profiles_change);
 	AXIS_TEST_ADD_DB_CASE("/web/music/remove-with-download", Fixture, NULL, test_remove_with_download);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unfound-notice", Fixture, NULL, test_unfound_notice);
+	AXIS_TEST_ADD_DB_CASE("/music/notices/held", Fixture, NULL, test_hold);
 	return g_test_run();
 }

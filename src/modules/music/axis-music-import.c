@@ -1569,10 +1569,6 @@ axis_music_file_held(
 	g_autoptr(AxisAlbumFacts) facts = NULL;
 	g_autoptr(GError) local = NULL;
 
-	if (self->import == NULL) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_UNUSABLE, "imports do not run in this Axis");
-		return FALSE;
-	}
 	if (!axis_music_get(self, album_id, &facts, error))
 		return FALSE;
 	if (facts == NULL) {
@@ -1587,6 +1583,10 @@ axis_music_file_held(
 	if (!axis_music_hold_answerable(facts->import_reason)) {
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "Axis cannot file this download as it "
 			"is: refuse it, and Axis searches again");
+		return FALSE;
+	}
+	if (self->import == NULL) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_UNUSABLE, "imports do not run in this Axis");
 		return FALSE;
 	}
 	if (axis_import_act(self->import, import_id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, user, NULL, &local))

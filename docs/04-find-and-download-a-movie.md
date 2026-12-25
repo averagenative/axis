@@ -67,7 +67,7 @@ Library, which can be slower. Music, when the Music module is on, shows the
 artists and albums that Axis has stored, and asks MusicBrainz for artists
 only when an administrator presses Enter or chooses **All** or **Music**:
 it is never asked in the background, nor while you type. See
-[Find and add music](39-find-and-add-music.md).
+[Find and download music](39-find-and-download-music.md).
 
 - **Movies**, **TV** or **Books** in **Search in**, or the matching tab:
   Axis waits for that kind alone and shows it as soon as it answers. It

@@ -532,6 +532,18 @@ An album that has songs already takes from a download only the songs it lacks, a
 
 A download for an album that has every song can only come from a person's grab by hand. Its import is blocked with "Copperfen Nights has every song already", as a book's second download is. Replacing an album's files by hand is left to a later task (stage 6, "Replace this album's files").
 
+### As built in stage 1c, without tags
+
+The import of an album was built before the tag helper (tasks 3.5, 3.8 to 3.10, 3.15 and 3.16), with these readings and departures:
+
+- **The run.** An owner with `album_decide()` gets the run of an album (`src/import/axis-import-album.c`): its audio files (by extension, the kind `audio`) are probed in the probe's sandbox, the owner is shown every file with its probe, and it answers take (a unit for each file it files, with the album's folders and the file's name), hold, refuse or block. The files are placed by the placing of a series' episodes, which never replaces a file and is safe at a crash; the role of a filed file is `track`. The run keeps the shared walk's bounds, four levels and 200 files, not three and 500.
+- **A hold is the import's own block**, not a `music_hold` row: its code is `music_part`, `music_near` or `music_tags_say_other`, overridable, so that File these songs is the import's Import anyway with the code in its overrides (`axis_music_file_held()`, which checks that the import is still the album's question) and Refuse this download is the import's Delete this download with the release blocked, on the confirmation page Imports has. The album's page shows the hold's sentence, and the import's page its files with their reasons; the track-by-track view of the design is that page. A block that no answer lifts (`music_too_many`, `music_no_release`) offers Refuse this download only. "It is another album" and `other_album` are not built. While a hold waits, the grab stays open, so that the album's own searches wait for the answer; other albums' imports and searches go on. One notice of the album (`music.held`) links to its question, and the shared notice of blocked imports leaves music out.
+- **A refusal** ends the import dismissed with the reason `refused`, filing nothing; the acquisition layer's follow-up (`handle_refused()`) closes the grab as not imported, puts the release on the album's blocklist with the reason `refused` and the import's words, removes the download from its client with its files, and searches again. A refusal makes no notice. A download that brings none of the songs the album lacks is refused; one for an album that has every song is blocked with nothing wanted and its grab closed.
+- **The candidates** are the group's releases as the store has them, not fetched again when older than 7 days. The profile's formats are compared by family (FLAC, ALAC, WavPack, Monkey's Audio, WAV, MP3, AAC, Opus, Vorbis). A folder of two formats is refused as mixed formats, and two album tags in one folder are not told apart yet (task 3.49).
+- **Names and folders.** The artist's folder is the one recorded for the artist in that Music folder (`music_artist_folder`), else a folder at the top of the Music folder of the artist's name in any case that the index has seen, else the safe name of the credit; the album's folder, once filed, is kept in `music_album.folder`, and later songs of the album go there whatever the naming choice says by then. `cover.jpg` is the cover the album's page shows (the group's front from the Cover Art Archive), written only when it is a JPEG the artwork store has and the folder has no `cover.jpg`.
+- **A run taken up again.** In the move mode of Usenet, files that an earlier run moved into the library are not probed again; the owner's decision is made on the files still in the download, and one that it would refuse then is blocked with the reason `refused` for a person to look at.
+- **Not built:** the registry of module tables (task 3.6), so music's events and grabs are not yet in history's retention or the plugin triggers; the second button of Remove (task 3.12); tags (3.11).
+
 ## 7. Names and folders
 
 ### The naming choices
@@ -571,7 +583,7 @@ MusicBrainz is edited by anyone, so its text is untrusted. Every part is made a 
 - An artist that has a folder in the library folder already (`music_artist_folder`, from Axis's own filing or from stage 4) gets its new albums in that folder, whatever the choice writes for an artist. A library whose artist folders are named otherwise keeps them.
 - An album that has songs already gets its missing songs in the folder of its songs, named by the choice inside that folder.
 - A name that is taken is never written over. The import of that song is refused with "A file of that name is there already", and the album's page shows both paths.
-- `cover.jpg` is written in the album's folder from the matched release's front when the folder has none. A `cover.jpg` that is there is never replaced.
+- `cover.jpg` is written in the album's folder from the matched release's front when the folder has none. A `cover.jpg` that is there is never replaced. (As built in stage 1c: from the group's front that the album's page shows, section 6.)
 
 The writes go through the volume write layer: the work area of the volume, a check, and a rename into place, never over a name.
 
