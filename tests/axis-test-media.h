@@ -12,7 +12,8 @@
  * pq-bare.mkv (PQ without it), unsig10.mkv (10-bit with no colour
  * signalling), tone1.flac and tone2.flac (tagged, one with cover art),
  * tone.mp3, short.mp4, other.ts (AAC at 12000 Hz, distinct from the rest)
- * and cover.png.
+ * and cover.png.  axis_test_media_damage() damages packets of any file, of
+ * these or a test's own.
  */
 
 #ifndef AXIS_TEST_MEDIA_H
@@ -30,6 +31,23 @@ axis_test_media_available(void);
  * axis_test_media_available() said yes */
 gchar *
 axis_test_media_path(const gchar *name);
+
+/*
+ * Damages the file at @path in place: the bytes inside @count packets of
+ * @stream (an ffprobe stream specifier, "a:0"), from its packet @first
+ * (counted from 0), are overwritten with a pattern of @seed; each packet's
+ * first and last 20 bytes are kept, so that the container still reads
+ * packets of the same sizes and only their decoder finds the fault.  Uses
+ * ffprobe; FALSE when it could not, or the stream has too few packets.
+ */
+gboolean
+axis_test_media_damage(
+	const gchar *path,
+	const gchar *stream,
+	guint        first,
+	guint        count,
+	guint        seed
+);
 
 G_END_DECLS
 

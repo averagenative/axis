@@ -118,3 +118,60 @@ axis_test_media_path(const gchar *name)
 
 	return g_build_filename(cache_dir, name, NULL);
 }
+
+gboolean
+axis_test_media_damage(
+	const gchar *path,
+	const gchar *stream,
+	guint        first,
+	guint        count,
+	guint        seed
+){
+	const gchar *argv[] = {
+		"ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "packet=size,pos", "-of", "csv=p=0", path,
+		NULL
+	};
+	g_autofree gchar *standard_output = NULL;
+	g_autofree gchar *data = NULL;
+	g_auto(GStrv) lines = NULL;
+	gsize length = 0;
+	gint status = 0;
+	guint damaged = 0;
+	guint n = 0;
+	guint i;
+
+	g_return_val_if_fail(path != NULL && stream != NULL, FALSE);
+
+	if (!g_spawn_sync(NULL, (gchar **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL,
+	                  &standard_output, NULL, &status, NULL) || !g_spawn_check_wait_status(status, NULL))
+		return FALSE;
+	if (!g_file_get_contents(path, &data, &length, NULL))
+		return FALSE;
+	lines = g_strsplit(standard_output, "\n", -1);
+	for (i = 0; lines[i] != NULL; i++) {
+		guint64 size;
+		guint64 pos;
+		gchar *end = NULL;
+		guint64 k;
+
+		/* "size,pos", sometimes with a comma after. */
+		if (lines[i][0] == '\0')
+			continue;
+		size = g_ascii_strtoull(lines[i], &end, 10);
+		if (end == lines[i] || *end != ',')
+			return FALSE;
+		pos = g_ascii_strtoull(end + 1, NULL, 10);
+		if (n++ < first || damaged >= count)
+			continue;
+		/* The packet's inside: its first and last bytes kept, so that
+		 * the container still reads it as a packet of its size. */
+		if (size <= 40 || pos + size > length)
+			return FALSE;
+		for (k = pos + 20; k < pos + size - 20; k++)
+			data[k] = (gchar)((k * 37 + 11 + seed * 101) & 0xff);
+		damaged++;
+	}
+	if (damaged < count)
+		return FALSE;
+	return g_file_set_contents(path, data, (gssize)length, NULL);
+}

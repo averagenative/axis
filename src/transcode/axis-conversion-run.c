@@ -175,6 +175,8 @@ axis_conversion_run_skip_label(const gchar *code)
 		return g_strdup("Would not have been smaller");
 	if (g_strcmp0(code, "alike_not_smaller") == 0)
 		return g_strdup("Like files that would not have been smaller");
+	if (g_strcmp0(code, "damaged_in_original") == 0)
+		return g_strdup("Converted with a track already damaged in the original");
 	if (code != NULL && g_str_has_prefix(code, "check_") &&
 	    g_ascii_string_to_signed(code + 6, 10, 1, AXIS_CONVERSION_N_CHECKS, &check, NULL))
 		return g_strdup_printf("Rejected by check %d, \"%s\"", (gint)check, axis_conversion_check_label((guint)check));
@@ -201,6 +203,11 @@ axis_conversion_run_skip_help(const gchar *code)
 			"spend an encode on it. The file is as it was. It is not remembered, so to try it anyway, convert it "
 			"from its page; a run with this version skips it again, and a new version tries it.",
 			AXIS_CONVERSION_RUN_ALIKE_FLOOR);
+	if (g_strcmp0(code, "damaged_in_original") == 0)
+		return g_strdup("Not skipped: converted like any other file. A track the conversion copied does not decode "
+			"cleanly, and the same track of the original fails the same way, so the fault was there before Axis "
+			"converted it. The converted file has that track bit for bit as the original has it, so it is no worse; "
+			"every other check passed. Each file's line says which track.");
 	if (g_strcmp0(code, "check_9") == 0)
 		return g_strdup("The converted file was smaller, but not by the profile's minimum saving: it was removed, and "
 			"the file is remembered as not worth it with this version.");

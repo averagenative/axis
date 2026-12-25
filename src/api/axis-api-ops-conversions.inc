@@ -265,7 +265,8 @@ static const AxisApiMember run_file_members[] = {
 		"out)." },
 	{ "conversion_id", AXIS_API_TYPE_ID, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Its conversion, once asked for." },
 	{ "reason", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Why it was skipped, failed or taken "
-		"out, in Axis's words." },
+		"out, in Axis's words. For a file done, null, or which track it copied is damaged in the original too (it "
+		"was converted all the same)." },
 	{ NULL }
 };
 

@@ -2000,6 +2000,64 @@ kept_notice(
 	return HTMX_NODE(box);
 }
 
+/* The code of the files a run converted with a copied track that is
+ * damaged in the original too: listed with the skips, shown apart. */
+static gboolean
+damaged_code(const gchar *code)
+{
+	return g_strcmp0(code, "damaged_in_original") == 0;
+}
+
+/* Whether @skips holds anything but those files. */
+static gboolean
+skips_any(GPtrArray *skips)
+{
+	guint i;
+
+	for (i = 0; skips != NULL && i < skips->len; i++) {
+		if (!damaged_code(((const AxisConversionRunReason *)g_ptr_array_index(skips, i))->reason))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The files the run converted with a copied track that is damaged in the
+ * original too: how many, and a link to them, so that a person sees which
+ * files were accepted so.  NULL when there are none. */
+static HtmxNode *
+damaged_card(
+	const AxisConversionRunInfo *info,
+	GPtrArray                   *skips
+){
+	const AxisConversionRunReason *r = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *help = NULL;
+	g_autofree gchar *size = NULL;
+	HtmxNode *card;
+	HtmxP *p;
+	guint i;
+
+	for (i = 0; skips != NULL && i < skips->len; i++) {
+		if (damaged_code(((const AxisConversionRunReason *)g_ptr_array_index(skips, i))->reason))
+			r = g_ptr_array_index(skips, i);
+	}
+	if (r == NULL)
+		return NULL;
+	card = axis_web_storage_card("Converted with a track already damaged in the original");
+	htmx_element_set_id(HTMX_ELEMENT(card), "run-damaged");
+	help = axis_conversion_run_skip_help(r->reason);
+	ADD(card, axis_web_storage_text("help", help));
+	href = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "/skipped?reason=%s", info->id, r->reason);
+	size = axis_size_format((guint64)MAX(r->bytes, 0));
+	text = g_strdup_printf("%" G_GINT64_FORMAT " file%s (%s before) converted with a track already damaged in the "
+		"original: which track of each", r->files, r->files == 1 ? "" : "s", size);
+	p = htmx_p_new();
+	ADD(p, link_text(href, text));
+	ADD(card, p);
+	return card;
+}
+
 /* The files of the list skipped as the run went, by their reason, each
  * reason a link to its files. */
 static HtmxNode *
@@ -2032,6 +2090,9 @@ skips_card(
 		g_autofree gchar *help = axis_conversion_run_skip_help(r->reason);
 		HtmxTr *row = htmx_tr_new();
 
+		/* Converted, not skipped: a card of its own (damaged_card()). */
+		if (damaged_code(r->reason))
+			continue;
 		ADD(row, cell_node(link_text(href, label)));
 		ADD(row, cell_count(r->files));
 		ADD(row, cell_size(r->bytes));
@@ -2498,13 +2559,20 @@ run_done(
 		ADD(content, controls_card(self, request, info, &placed));
 	ADD(content, units_card(request, info, work->units, work->more, work->after, &placed));
 	ADD(content, reasons_card(self, request, info, work->reasons, &placed));
-	if (work->skips != NULL && work->skips->len > 0)
+	if (skips_any(work->skips))
 		ADD(content, skips_card(info, work->skips));
+	{
+		HtmxNode *damaged = damaged_card(info, work->skips);
+
+		if (damaged != NULL)
+			ADD(content, damaged);
+	}
 	if (work->recent != NULL && work->recent->len > 0) {
 		HtmxNode *card = axis_web_storage_card("Files finished last");
 
-		ADD(card, axis_web_storage_text("help", "The files whose conversion ended last, newest first: done, skipped (not "
-			"eligible any more, changed, not worth it, would not have been smaller) or failed, each with why."));
+		ADD(card, axis_web_storage_text("help", "The files whose conversion ended last, newest first: done (with a note "
+			"when a track it copied is damaged in the original too), skipped (not eligible any more, changed, not worth "
+			"it, would not have been smaller) or failed, each with why."));
 		ADD(card, entries_table(request, info, work->recent, "conversion-run-entries", FALSE, NULL));
 		ADD(content, card);
 	}
@@ -2989,7 +3057,9 @@ skipped_table(
 		if (on != NULL)
 			ADD(found, on);
 		ADD(row, cell_node(HTMX_NODE(found)));
-		if (e->file_id > 0 && !skip_remembered(e->reason_code)) {
+		if (damaged_code(e->reason_code)) {
+			ADD(row, cell_text("Converted: its conversion says what each check found."));
+		} else if (e->file_id > 0 && !skip_remembered(e->reason_code)) {
 			HtmxForm *form = htmx_form_new();
 			g_autofree gchar *file = g_strdup_printf("%" G_GINT64_FORMAT, e->file_id);
 
@@ -3032,13 +3102,20 @@ skipped_done(
 		return axis_web_internal_error(request, work->error);
 	what = axis_conversion_run_skip_label(work->reason);
 	help = axis_conversion_run_skip_help(work->reason);
-	title = g_strdup_printf("Files skipped by conversion run %" G_GINT64_FORMAT ": %s", work->id, what);
+	/* Files converted with a track damaged in the original too are listed
+	 * as the skips are, and are not skipped. */
+	if (damaged_code(work->reason))
+		title = g_strdup_printf("Files converted by conversion run %" G_GINT64_FORMAT " with a track already damaged in "
+			"the original", work->id);
+	else
+		title = g_strdup_printf("Files skipped by conversion run %" G_GINT64_FORMAT ": %s", work->id, what);
 	ADD(content, crumbs(work->id));
 	ADD(content, heading(1, title));
 	ADD(content, axis_web_page_intro(help));
-	card = axis_web_storage_card("Files skipped for this reason");
+	card = axis_web_storage_card(damaged_code(work->reason) ? "Files converted so" : "Files skipped for this reason");
 	if (work->entries->len == 0)
-		ADD(card, axis_web_storage_text("help", "There is no file skipped for this reason."));
+		ADD(card, axis_web_storage_text("help", damaged_code(work->reason) ? "There is no file converted so." :
+			"There is no file skipped for this reason."));
 	else
 		ADD(card, skipped_table(work->info, work->entries, work->evidence));
 	{

@@ -929,7 +929,8 @@ reasons_read(
 	params[2] = skips != NULL ? "t" : "f";
 	if (!exec(self, "SELECT 0, reason, files, bytes FROM conversion_run_reason WHERE run_id = $1::bigint AND $2::boolean"
 	        " UNION ALL SELECT 1, coalesce(reason_code, 'other'), count(*), coalesce(sum(size), 0)::bigint"
-	        " FROM conversion_run_entry WHERE run_id = $1::bigint AND state = 'skipped' AND $3::boolean GROUP BY 2"
+	        " FROM conversion_run_entry WHERE run_id = $1::bigint AND $3::boolean"
+	        "  AND (state = 'skipped' OR (state = 'done' AND reason_code = 'damaged_in_original')) GROUP BY 2"
 	        " ORDER BY 1, 3 DESC, 2", 3, params, &result, error))
 		return FALSE;
 	if (left != NULL)
@@ -999,7 +1000,11 @@ axis_conversion_runs_skipped(
 	params[1] = reason;
 	params[2] = from;
 	params[3] = n;
-	if (!entries_where(self, "WHERE e.run_id = $1::bigint AND e.state = 'skipped'"
+	/* The files of one skip reason; and the files converted with a copied
+	 * track damaged in the original too, which the run's page lists the
+	 * same way. */
+	if (!entries_where(self, "WHERE e.run_id = $1::bigint"
+	        " AND (e.state = 'skipped' OR (e.state = 'done' AND e.reason_code = 'damaged_in_original'))"
 	        " AND coalesce(e.reason_code, 'other') = $2 AND e.position > $3::integer ORDER BY e.position LIMIT $4::integer",
 	        4, params, CLAMP(limit, 1, 1000), entries, more, error))
 		return FALSE;

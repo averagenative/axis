@@ -88,6 +88,25 @@ that load again by itself. Downloads, imports and scans go on.
    The first check that fails rejects the file, removes it and leaves the
    original as it was. The state then says **Rejected by a check**.
 
+   Check 5 decodes the whole converted file. A track that the conversion
+   copied unchanged, such as a sound track, may be damaged in the original
+   already, before the file reached Axis. Axis converts such a file all the
+   same. When the decode fails only in copied tracks, Axis decodes each
+   copied track alone, in the converted file and in the original. Check 5
+   passes when the track is a sound track, the same track of the original
+   fails in the same way, the converted file has its packets bit for bit at
+   the same times, and the full decode found nothing else. The check then
+   says which
+   track, for example "Sound track 2 (E-AC-3) has the same decode errors in
+   the original; it was copied unchanged.", and the card **Request, state
+   and sizes** shows **Damaged in the original**. The other nine checks are
+   made as for any file. Check 5 still rejects the file when the picture,
+   or a track that the conversion made anew, does not decode cleanly, when
+   the original's track decodes cleanly, when the copied track is not the
+   original's, or when a decode of that second look could not be finished
+   and compared. See
+   [When a track is already damaged in the original](10-convert-a-whole-library.md#when-a-track-is-already-damaged-in-the-original).
+
    When the output would not have been smaller than the original, the
    worker stops the encode when its output reaches the original's size, and
    check 9 rejects it with
@@ -193,6 +212,8 @@ Keep in mind:
 | "The file is gone" | The file is not on the disk any more. For a trial, it was removed or its time ran out; convert the film again for a new trial. |
 | **Refused: a condition did not hold** | Read the conditions on the conversion's page. A common one is the playback verdict not being safe. The link under the refusal opens **Playback verdicts**, which names the devices behind it. If the verdict stays **Unknown**, an administrator can accept it there ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)). |
 | **Rejected by a check** | Open the conversion and read the failed check and "What was found". Nothing was changed. |
+| **Done**, and the conversion shows **Damaged in the original** | A track that the conversion copied was already damaged in the original. The converted file has that track as the original had it, so it is no worse, and every other check passed. Axis does not repair the track. |
+| A trial was rejected by check 5 before you updated Axis, for a copied track that is damaged in its original | Earlier versions of Axis rejected such files, and that rejection still counts against the profile. Set the trial aside with that reason, or convert the file again: this version converts it. |
 | "Not converted: the result would not have been smaller than the file." | The file is already small for its picture. Nothing was changed, and its job succeeded. Try the profile on another file. |
 | "Kept by hand: Axis does not replace this file." | You keep the file by hand. To convert it and leave it kept, tick **Also convert files Axis keeps** on the confirmation. To stop keeping it, select **Stop keeping it by hand** or **Let Axis upgrade it again** on its page. |
 | **Failed**, "Not judged: ..." | Axis changed between the encode and the checks, so it could not judge the file against the plan it gave. Nothing was changed, and the profile can still be proven. Convert the file again. |
@@ -213,6 +234,11 @@ Keep in mind:
   range is limited range) and the check messages name what differed.
 - The stop of an encode whose output would not have been smaller has run in
   the tests only, with a real `axis-worker` and a stand-in for ffmpeg.
+- On a real server, files whose copied sound track was damaged before they
+  reached Axis were rejected by check 5. Converting such files, with check
+  5's second look, has run in the tests only: real encodes of generated
+  clips with bytes damaged inside their E-AC-3 packets, on this server and
+  on a real `axis-worker`.
 - Proving a version, replacing an original and the recycle folder have
   run in the tests only. No original in a real library has been replaced.
 - Playing a file or a trial (ranges, HEAD, the links for a media player,
