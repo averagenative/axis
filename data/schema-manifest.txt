@@ -1521,6 +1521,7 @@ column	indexer_source.last_checked_at	type=timestamp with time zone	null=yes	def
 column	indexer_source.last_contact_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	indexer_source.limits_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	indexer_source.movie_categories	type=integer[]	null=no	default='{2000}'::integer[]	identity=	generated=
+column	indexer_source.music_categories	type=integer[]	null=no	default='{3000,3010,3040}'::integer[]	identity=	generated=
 column	indexer_source.name	type=text	null=no	default=	identity=	generated=
 column	indexer_source.not_working_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	indexer_source.priority	type=integer	null=no	default=25	identity=	generated=
@@ -2230,14 +2231,83 @@ column	music_artist_folder.created_at	type=timestamp with time zone	null=no	defa
 column	music_artist_folder.folder	type=text	null=no	default=	identity=	generated=
 column	music_artist_folder.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_artist_folder.root_id	type=bigint	null=no	default=	identity=	generated=
+column	music_blocklist.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_blocklist.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_blocklist.created_by	type=text	null=yes	default=	identity=	generated=
+column	music_blocklist.grab_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_blocklist.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_blocklist.indexer	type=text	null=yes	default=	identity=	generated=
+column	music_blocklist.info_hash	type=text	null=yes	default=	identity=	generated=
+column	music_blocklist.key	type=text	null=no	default=	identity=	generated=
+column	music_blocklist.name_key	type=text	null=no	default=	identity=	generated=
+column	music_blocklist.reason	type=text	null=no	default=	identity=	generated=
+column	music_blocklist.reason_text	type=text	null=yes	default=	identity=	generated=
+column	music_blocklist.release_name	type=text	null=no	default=	identity=	generated=
+column	music_candidate.accepted	type=boolean	null=no	default=	identity=	generated=
+column	music_candidate.blocklisted	type=boolean	null=no	default=false	identity=	generated=
+column	music_candidate.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_candidate.indexer	type=text	null=yes	default=	identity=	generated=
+column	music_candidate.indexer_id	type=bigint	null=no	default=0	identity=	generated=
+column	music_candidate.info_hash	type=text	null=yes	default=	identity=	generated=
+column	music_candidate.match	type=text	null=no	default=	identity=	generated=
+column	music_candidate.match_text	type=text	null=yes	default=	identity=	generated=
+column	music_candidate.name	type=text	null=no	default=	identity=	generated=
+column	music_candidate.name_key	type=text	null=no	default=	identity=	generated=
+column	music_candidate.note	type=text	null=yes	default=	identity=	generated=
+column	music_candidate.position	type=integer	null=no	default=	identity=	generated=
+column	music_candidate.protocol	type=text	null=no	default=	identity=	generated=
+column	music_candidate.published_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_candidate.quality	type=text	null=no	default=	identity=	generated=
+column	music_candidate.rank	type=integer	null=no	default=0	identity=	generated=
+column	music_candidate.reasons	type=jsonb	null=no	default='[]'::jsonb	identity=	generated=
+column	music_candidate.release_id	type=bigint	null=no	default=	identity=	generated=
+column	music_candidate.safety	type=boolean	null=no	default=	identity=	generated=
+column	music_candidate.score	type=integer	null=no	default=0	identity=	generated=
+column	music_candidate.search_id	type=bigint	null=no	default=	identity=	generated=
+column	music_candidate.seeders	type=integer	null=yes	default=	identity=	generated=
+column	music_candidate.size_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	music_candidate.source_id	type=bigint	null=no	default=	identity=	generated=
 column	music_event.album_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_event.by_user	type=text	null=yes	default=	identity=	generated=
 column	music_event.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_event.grab_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_event.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_event.kind	type=text	null=no	default=	identity=	generated=
+column	music_event.search_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_event.text	type=text	null=no	default=	identity=	generated=
 column	music_event.title_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_event.title_label	type=text	null=no	default=	identity=	generated=
+column	music_grab.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_grab.bound	type=boolean	null=no	default=false	identity=	generated=
+column	music_grab.candidate_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_grab.close_reason	type=text	null=yes	default=	identity=	generated=
+column	music_grab.close_text	type=text	null=yes	default=	identity=	generated=
+column	music_grab.closed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_grab.completed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_grab.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_grab.download_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_grab.forced	type=jsonb	null=no	default='[]'::jsonb	identity=	generated=
+column	music_grab.grabbed_by	type=text	null=yes	default=	identity=	generated=
+column	music_grab.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_grab.indexer	type=text	null=yes	default=	identity=	generated=
+column	music_grab.indexer_id	type=bigint	null=no	default=0	identity=	generated=
+column	music_grab.info_hash	type=text	null=yes	default=	identity=	generated=
+column	music_grab.manual	type=boolean	null=no	default=false	identity=	generated=
+column	music_grab.name_key	type=text	null=no	default=	identity=	generated=
+column	music_grab.numbering_ok	type=boolean	null=no	default=false	identity=	generated=
+column	music_grab.protocol	type=text	null=no	default=	identity=	generated=
+column	music_grab.quality	type=text	null=yes	default=	identity=	generated=
+column	music_grab.release_name	type=text	null=no	default=	identity=	generated=
+column	music_grab.removal	type=text	null=yes	default=	identity=	generated=
+column	music_grab.removal_text	type=text	null=yes	default=	identity=	generated=
+column	music_grab.replaces_files	type=jsonb	null=no	default='[]'::jsonb	identity=	generated=
+column	music_grab.retry_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_grab.search_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_grab.sent_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_grab.set_aside	type=text	null=yes	default=	identity=	generated=
+column	music_grab.size_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	music_grab.source_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_grab.why	type=text	null=yes	default=	identity=	generated=
 column	music_profile.built_in	type=boolean	null=no	default=false	identity=	generated=
 column	music_profile.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_profile.formats	type=text[]	null=no	default=	identity=	generated=
@@ -2248,6 +2318,19 @@ column	music_profile.preferred	type=integer	null=no	default=	identity=	generated
 column	music_profile.refused_words	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	music_profile.unstated_ok	type=boolean	null=no	default=false	identity=	generated=
 column	music_profile.wait_days	type=integer	null=no	default=0	identity=	generated=
+column	music_search.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_search.cause	type=text	null=no	default=	identity=	generated=
+column	music_search.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_search.how	type=text	null=yes	default=	identity=	generated=
+column	music_search.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_search.n_accepted	type=integer	null=no	default=0	identity=	generated=
+column	music_search.n_compared	type=integer	null=no	default=0	identity=	generated=
+column	music_search.n_found	type=integer	null=no	default=0	identity=	generated=
+column	music_search.n_sources	type=integer	null=no	default=0	identity=	generated=
+column	music_search.outcome	type=text	null=yes	default=	identity=	generated=
+column	music_search.outcome_text	type=text	null=yes	default=	identity=	generated=
+column	music_search.requested_by	type=text	null=yes	default=	identity=	generated=
+column	music_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	plugin.about	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
 column	plugin.approved_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	plugin.approved_by	type=text	null=yes	default=	identity=	generated=
@@ -3285,9 +3368,10 @@ constraint	indexer_source.indexer_source_book_categories	type=check	definition=C
 constraint	indexer_source.indexer_source_definition	type=check	definition=CHECK kind = 'cardigann'::text = definition_id IS NOT NULL	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_definition_id_fkey	type=foreign key	columns=definition_id	references=indexer_definition (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_kind_form	type=check	definition=CHECK kind ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
+constraint	indexer_source.indexer_source_music_categories	type=check	definition=CHECK cardinalitymusic_categories >= 0 AND cardinalitymusic_categories <= 16	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_name_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 64 AND name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_name_unique	type=unique	columns=name	nulls=distinct	deferrable=no	valid=yes
-constraint	indexer_source.indexer_source_native_form	type=check	definition=CHECK priority >= 1 AND priority <= 50 AND cardinalitymovie_categories >= 0 AND cardinalitymovie_categories <= 16 AND cardinalitytv_categories >= 0 AND cardinalitytv_categories <= 16 AND files_origin IS NULL OR char_lengthfiles_origin >= 8 AND char_lengthfiles_origin <= 255 AND files_origin ~ '^https?://[^/?#@\s]+$'::text AND files_origin_seen IS NULL OR char_lengthfiles_origin_seen >= 8 AND char_lengthfiles_origin_seen <= 255 AND files_origin_seen ~ '^https?://[^/?#@\s]+$'::text AND caps_problem IS NULL OR char_lengthcaps_problem >= 1 AND char_lengthcaps_problem <= 300 AND caps_problem !~ '[\x01-\x1f\x7f]'::text AND caps_modes >= 0 AND caps_modes <= 127 AND caps_movie_ids >= 0 AND caps_movie_ids <= 7 AND caps_tv_ids >= 0 AND caps_tv_ids <= 7 AND caps_limit_max IS NULL OR caps_limit_max >= 1 AND caps_limit_max <= 100000 AND caps_limit_default IS NULL OR caps_limit_default >= 1 AND caps_limit_default <= 100000 AND cardinalitycaps_categories <= 100 AND api_used IS NULL OR api_used >= 0 AND api_max IS NULL OR api_max >= 0 AND grab_used IS NULL OR grab_used >= 0 AND grab_max IS NULL OR grab_max >= 0 AND hold_message IS NULL OR char_lengthhold_message >= 1 AND char_lengthhold_message <= 300 AND hold_message !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	indexer_source.indexer_source_native_form	type=check	definition=CHECK priority >= 1 AND priority <= 50 AND cardinalitymovie_categories >= 0 AND cardinalitymovie_categories <= 16 AND cardinalitytv_categories >= 0 AND cardinalitytv_categories <= 16 AND files_origin IS NULL OR char_lengthfiles_origin >= 8 AND char_lengthfiles_origin <= 255 AND files_origin ~ '^https?://[^/?#@\s]+$'::text AND files_origin_seen IS NULL OR char_lengthfiles_origin_seen >= 8 AND char_lengthfiles_origin_seen <= 255 AND files_origin_seen ~ '^https?://[^/?#@\s]+$'::text AND caps_problem IS NULL OR char_lengthcaps_problem >= 1 AND char_lengthcaps_problem <= 300 AND caps_problem !~ '[\x01-\x1f\x7f]'::text AND caps_modes >= 0 AND caps_modes <= 2047 AND caps_movie_ids >= 0 AND caps_movie_ids <= 7 AND caps_tv_ids >= 0 AND caps_tv_ids <= 7 AND caps_limit_max IS NULL OR caps_limit_max >= 1 AND caps_limit_max <= 100000 AND caps_limit_default IS NULL OR caps_limit_default >= 1 AND caps_limit_default <= 100000 AND cardinalitycaps_categories <= 100 AND api_used IS NULL OR api_used >= 0 AND api_max IS NULL OR api_max >= 0 AND grab_used IS NULL OR grab_used >= 0 AND grab_max IS NULL OR grab_max >= 0 AND hold_message IS NULL OR char_lengthhold_message >= 1 AND char_lengthhold_message <= 300 AND hold_message !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_native_protocol	type=check	definition=CHECK kind = 'newznab'::text AND protocol = 'usenet'::text OR kind = ANY ARRAY['torznab'::text, 'yts'::text, 'eztv'::text, 'piratebay'::text, 'cardigann'::text] AND protocol = 'torrent'::text OR kind <> ALL ARRAY['newznab'::text, 'torznab'::text, 'yts'::text, 'eztv'::text, 'piratebay'::text, 'cardigann'::text] AND protocol IS NULL	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	indexer_source.indexer_source_state	type=check	definition=CHECK state = ANY ARRAY['unchecked'::text, 'ok'::text, 'unreachable'::text, 'refused'::text, 'failing'::text]	deferrable=no	valid=yes
@@ -3647,19 +3731,47 @@ constraint	music_artist_folder.music_artist_folder_name	type=check	definition=CH
 constraint	music_artist_folder.music_artist_folder_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_artist_folder.music_artist_folder_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_artist_folder.music_artist_folder_unique	type=unique	columns=artist_id, root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_blocklist.music_blocklist_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_blocklist.music_blocklist_form	type=check	definition=CHECK key ~ '^hash:[0-9a-f]{40}$'::text OR key ~~ 'name:%'::text AND char_lengthkey <= 410 AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND reason = ANY ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'unfetchable'::text, 'refused'::text, 'given_up'::text, 'blocked'::text, 'fake'::text] AND reason_text IS NULL OR char_lengthreason_text <= 1000 AND created_by IS NULL OR char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200	deferrable=no	valid=yes
+constraint	music_blocklist.music_blocklist_grab_id_fkey	type=foreign key	columns=grab_id	references=music_grab (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_blocklist.music_blocklist_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_blocklist.music_blocklist_unique	type=unique	columns=album_id, key	nulls=distinct	deferrable=no	valid=yes
+constraint	music_candidate.music_candidate_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND match = ANY ARRAY['match'::text, 'none'::text, 'ambiguous'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND indexer IS NULL OR char_lengthindexer <= 100 AND match_text IS NULL OR char_lengthmatch_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND jsonb_typeofreasons = 'array'::text AND rank >= 0 AND size_bytes IS NULL OR size_bytes >= 0 AND seeders IS NULL OR seeders >= 0	deferrable=no	valid=yes
+constraint	music_candidate.music_candidate_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_candidate.music_candidate_position	type=unique	columns=search_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	music_candidate.music_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'FLAC'::text, 'FLAC 24-bit'::text, 'ALAC'::text, 'ALAC 24-bit'::text, 'WavPack'::text, 'APE'::text, 'WAV'::text, 'MP3 320'::text, 'MP3 V0'::text, 'MP3 V2'::text, 'MP3 256'::text, 'MP3 192'::text, 'AAC'::text, 'Opus'::text, 'Vorbis'::text, 'lossless'::text, 'MP3'::text, 'other'::text]	deferrable=no	valid=yes
+constraint	music_candidate.music_candidate_search_id_fkey	type=foreign key	columns=search_id	references=music_search (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_event.music_event_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'release_chosen'::text]	deferrable=no	valid=yes
+constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'release_chosen'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text]	deferrable=no	valid=yes
 constraint	music_event.music_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_event.music_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	music_event.music_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_grab.music_grab_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_grab.music_grab_candidate_id_fkey	type=foreign key	columns=candidate_id	references=music_candidate (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_grab.music_grab_close	type=check	definition=CHECK closed_at IS NULL = close_reason IS NULL	deferrable=no	valid=yes
+constraint	music_grab.music_grab_close_reason	type=check	definition=CHECK close_reason IS NULL OR close_reason = ANY ARRAY['not_sent'::text, 'failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'removed'::text, 'abandoned'::text, 'given_up'::text, 'imported'::text, 'dismissed'::text, 'files_gone'::text, 'not_imported'::text, 'deleted'::text, 'replaced'::text, 'fake'::text]	deferrable=no	valid=yes
+constraint	music_grab.music_grab_download_id_fkey	type=foreign key	columns=download_id	references=download (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_grab.music_grab_forced	type=check	definition=CHECK jsonb_typeofforced = 'array'::text AND jsonb_array_lengthforced = 0 OR set_aside = 'hand'::text AND bound	deferrable=no	valid=yes
+constraint	music_grab.music_grab_form	type=check	definition=CHECK char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND grabbed_by IS NULL OR char_lengthgrabbed_by >= 1 AND char_lengthgrabbed_by <= 200 AND why IS NULL OR char_lengthwhy <= 2000 AND close_text IS NULL OR char_lengthclose_text <= 1000 AND removal_text IS NULL OR char_lengthremoval_text <= 1000	deferrable=no	valid=yes
+constraint	music_grab.music_grab_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_grab.music_grab_removal	type=check	definition=CHECK removal IS NULL OR removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text]	deferrable=no	valid=yes
+constraint	music_grab.music_grab_search_id_fkey	type=foreign key	columns=search_id	references=music_search (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_grab.music_grab_set_aside	type=check	definition=CHECK set_aside IS NULL OR set_aside = ANY ARRAY['anyway'::text, 'hand'::text] AND jsonb_typeofreplaces_files = 'array'::text	deferrable=no	valid=yes
 constraint	music_profile.music_profile_formats	type=check	definition=CHECK cardinalityformats >= 1 AND cardinalityformats <= 16 AND formats <@ ARRAY['FLAC'::text, 'FLAC 24-bit'::text, 'ALAC'::text, 'ALAC 24-bit'::text, 'WavPack'::text, 'APE'::text, 'WAV'::text, 'MP3 320'::text, 'MP3 V0'::text, 'MP3 V2'::text, 'MP3 256'::text, 'MP3 192'::text, 'AAC'::text, 'Opus'::text, 'Vorbis'::text]	deferrable=no	valid=yes
-constraint	music_profile.music_profile_kept_as	type=check	definition=CHECK cardinalitykept_as = cardinalityformats AND kept_as <@ ARRAY['fetched'::text]	deferrable=no	valid=yes
+constraint	music_profile.music_profile_kept_as	type=check	definition=CHECK cardinalitykept_as = cardinalityformats AND kept_as <@ ARRAY['fetched'::text, 'MP3 V0'::text, 'MP3 320'::text, 'Opus 128'::text, 'FLAC 16-bit'::text]	deferrable=no	valid=yes
 constraint	music_profile.music_profile_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 100	deferrable=no	valid=yes
 constraint	music_profile.music_profile_name_unique	type=unique	columns=name	nulls=distinct	deferrable=no	valid=yes
 constraint	music_profile.music_profile_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_profile.music_profile_preferred	type=check	definition=CHECK preferred >= 1 AND preferred <= cardinalityformats	deferrable=no	valid=yes
 constraint	music_profile.music_profile_wait	type=check	definition=CHECK wait_days >= 0 AND wait_days <= 365	deferrable=no	valid=yes
 constraint	music_profile.music_profile_words	type=check	definition=CHECK cardinalityrefused_words <= 50	deferrable=no	valid=yes
+constraint	music_search.music_search_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_search.music_search_cause	type=check	definition=CHECK cause = ANY ARRAY['added'::text, 'manual'::text, 'scheduled'::text, 'retry'::text, 'profile'::text, 'list'::text, 'arrived'::text]	deferrable=no	valid=yes
+constraint	music_search.music_search_counts	type=check	definition=CHECK n_sources >= 0 AND n_found >= 0 AND n_accepted >= 0 AND n_compared >= 0	deferrable=no	valid=yes
+constraint	music_search.music_search_finished	type=check	definition=CHECK finished_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
+constraint	music_search.music_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
+constraint	music_search.music_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_search.music_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
 constraint	plugin.plugin_enabled_approved	type=check	definition=CHECK NOT enabled OR sha256 IS NOT NULL	deferrable=no	valid=yes
 constraint	plugin.plugin_id_form	type=check	definition=CHECK id ~ '^[a-z][a-z0-9-]{0,39}$'::text	deferrable=no	valid=yes
 constraint	plugin.plugin_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -4266,9 +4378,20 @@ index	music_album.music_album_root	unique=no	definition=USING btree (root_id)	va
 index	music_artist.music_artist_profile	unique=no	definition=USING btree (profile_id)	valid=yes
 index	music_artist.music_artist_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	music_artist_folder.music_artist_folder_root	unique=no	definition=USING btree (root_id)	valid=yes
+index	music_blocklist.music_blocklist_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
 index	music_event.music_event_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
 index	music_event.music_event_created	unique=no	definition=USING btree (created_at DESC)	valid=yes
+index	music_event.music_event_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
 index	music_event.music_event_title	unique=no	definition=USING btree (title_id)	valid=yes
+index	music_grab.music_grab_age	unique=no	definition=USING btree (closed_at, id) WHERE (closed_at IS NOT NULL)	valid=yes
+index	music_grab.music_grab_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
+index	music_grab.music_grab_candidate	unique=no	definition=USING btree (candidate_id) WHERE (candidate_id IS NOT NULL)	valid=yes
+index	music_grab.music_grab_download	unique=no	definition=USING btree (download_id) WHERE (download_id IS NOT NULL)	valid=yes
+index	music_grab.music_grab_hand_failed	unique=no	definition=USING btree (album_id, id) WHERE ((set_aside = 'hand'::text) AND (close_reason = ANY (ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'fake'::text])))	valid=yes
+index	music_grab.music_grab_one_open	unique=yes	definition=USING btree (album_id) WHERE (closed_at IS NULL)	valid=yes
+index	music_grab.music_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
+index	music_search.music_search_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
+index	music_search.music_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	plugin_delivery.plugin_delivery_event	unique=no	definition=USING btree (event_id)	valid=yes
 index	plugin_delivery.plugin_delivery_next	unique=no	definition=USING btree (plugin_id, run_at, id) WHERE (state = 'waiting'::text)	valid=yes
 index	plugin_delivery.plugin_delivery_parked	unique=no	definition=USING btree (finished_at) WHERE (state = 'parked'::text)	valid=yes
@@ -4415,8 +4538,12 @@ sequence	movie_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854
 sequence	music_album.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_artist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_artist_folder.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_blocklist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_candidate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	plugin_delivery.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	plugin_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	plugin_hold.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4593,8 +4720,12 @@ table	movie_search
 table	music_album
 table	music_artist
 table	music_artist_folder
+table	music_blocklist
+table	music_candidate
 table	music_event
+table	music_grab
 table	music_profile
+table	music_search
 table	plugin
 table	plugin_data
 table	plugin_delivery
