@@ -6171,10 +6171,10 @@ test_track_moved(Fixture *fx, gconstpointer data)
 		const gchar        *said;
 		const gchar        *also;
 	} cases[] = {
-		{ "eac3.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms "
-		  "later against the picture than in the original", NULL },
-		{ "eac3-damaged.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts "
-		  "100 ms later against the picture than in the original", NULL },
+		{ "eac3.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts ",
+		  "ms later against the picture than in the original" },
+		{ "eac3-damaged.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts ",
+		  "ms later against the picture than in the original" },
 		{ "eac3.mkv", "balanced", anew_earlier, "The sound track made anew from track 2 (AAC) (output stream 2) starts ",
 		  "ms earlier against the picture than in the original" },
 		{ "eac3-damaged.mkv", "balanced", anew_earlier, "The sound track made anew from track 2 (AAC) (output stream 2) "
@@ -6284,8 +6284,10 @@ test_track_moved_on_worker(Fixture *fx, gconstpointer data)
 		detail = check_detail(fx, id, 6);
 		if (c < 2) {
 			assert_rejected_by(fx, id, 6);
-			assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms later against the "
-				"picture than in the original");
+			/* (About 100 ms: where the original's sound starts depends on
+			 * the ffmpeg that wrote the clip.) */
+			assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) starts ");
+			assert_says(detail, "ms later against the picture than in the original");
 		} else {
 			g_autofree gchar *sixth = check_of(fx, id, 6);
 
