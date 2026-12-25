@@ -644,6 +644,29 @@ gchar *
 axis_release_title_key(const gchar *text);
 
 /**
+ * axis_release_title_words:
+ * @text: (nullable): a title
+ * @keep: (nullable): ASCII characters kept as letters ("*%#@": the marks a
+ *   censored title writes for a letter)
+ *
+ * The folding of axis_release_title_key() with the words kept apart:
+ * decomposed, case-folded, marks removed, the letters that do not decompose
+ * written plain, apostrophes dropped, "&" read as the word "and", and every
+ * run of what is not a letter, a digit or a character of @keep made one
+ * space, with none at either end.  No roman numeral is read.  "Harbor's
+ * Song & Co" is "harbors song and co".
+ *
+ * Returns: (transfer full) (nullable): the words ("" when nothing is left),
+ *   or %NULL for %NULL, text that is not valid UTF-8, or text longer than
+ *   4 KiB
+ */
+gchar *
+axis_release_title_words(
+	const gchar *text,
+	const gchar *keep
+);
+
+/**
  * axis_release_match:
  * @release: what was read from a name
  * @candidates: (array length=n): the titles it might be: every title the

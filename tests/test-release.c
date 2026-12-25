@@ -22,8 +22,14 @@
  *   Hostile input; Another name; Two candidates; Same-named titles of other
  *   years; A same-named title with no year, a year off
  *
+ * Spec scenarios (release-parsing, add-music-module): A scene name; A
+ *   tracker name; Two discs; Various Artists; A discography; A bitrate
+ *   alone; Too long; Not UTF-8; and every row of the table of made-up names
+ *   in design.md section 5 (/release/music/table).
+ *
  * The parser and the matcher are fuzzed (tests/fuzz/fuzz-release-parse.c,
- * tests/fuzz/fuzz-release-match.c).
+ * tests/fuzz/fuzz-release-match.c), and so is the music reader
+ * (tests/fuzz/fuzz-release-music.c).
  */
 
 #include <glib.h>
@@ -33,6 +39,8 @@
 #include "axis-test-release.h"
 #include "release/axis-release.h"
 #include "release/axis-release-book.h"
+#include "release/axis-release-music.h"
+#include "modules/music/axis-music-format.h"
 
 #define DIR "tests/fixtures/release/"
 
@@ -1975,6 +1983,361 @@ test_book_formats(void)
 	g_assert_false(axis_book_format_from_name("", NULL));
 }
 
+
+/* ── A music release's name (add-music-module, stage 1b) ───────── */
+
+static void
+test_music_scene(void)
+{
+	g_autoptr(AxisReleaseMusic) music = axis_release_music_parse("Bo_Sample-Copperfen_Nights-WEB-2019-GRP");
+	g_autofree gchar *said = axis_release_music_describe(music);
+
+	g_test_message("%s", said);
+	g_assert_null(music->refused);
+	g_assert_true(music->scene);
+	g_assert_cmpstr(music->artist, ==, "Bo Sample");
+	g_assert_cmpstr(music->album, ==, "Copperfen Nights");
+	g_assert_cmpint(music->source, ==, AXIS_MUSIC_SOURCE_WEB);
+	g_assert_cmpint(music->year, ==, 2019);
+	g_assert_cmpstr(music->group, ==, "GRP");
+	/* The format is not stated: nothing is inferred by the reader. */
+	g_assert_cmpint(music->codec, ==, AXIS_MUSIC_CODEC_NONE);
+	g_assert_cmpint(music->bitrate, ==, 0);
+	g_assert_cmpint(music->lame, ==, -1);
+	g_assert_cmpint(music->bit_depth, ==, 0);
+	g_assert_cmpuint(music->marks, ==, 0);
+	g_assert_cmpuint(music->unknown->len, ==, 0);
+	/* Without a category it is no format either; in MP3's, the scene's
+	 * rule makes a WEB release 320 kbit/s. */
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_ANY, NULL), ==, AXIS_MUSIC_FORMAT_NONE);
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_MP3, NULL), ==, AXIS_MUSIC_FORMAT_MP3_320);
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_LOSSLESS, NULL), ==,
+		AXIS_MUSIC_FORMAT_LOSSLESS);
+}
+
+static void
+test_music_tracker(void)
+{
+	g_autoptr(AxisReleaseMusic) music = axis_release_music_parse("Bo Sample - Copperfen Nights (2019) [FLAC 24-96]");
+
+	g_assert_null(music->refused);
+	g_assert_false(music->scene);
+	g_assert_cmpstr(music->artist, ==, "Bo Sample");
+	g_assert_cmpstr(music->album, ==, "Copperfen Nights");
+	g_assert_null(music->album_whole);
+	g_assert_cmpint(music->year, ==, 2019);
+	g_assert_cmpint(music->codec, ==, AXIS_MUSIC_CODEC_FLAC);
+	g_assert_cmpint(music->bit_depth, ==, 24);
+	g_assert_cmpint(music->sample_rate, ==, 96000);
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_ANY, NULL), ==, AXIS_MUSIC_FORMAT_FLAC_24);
+	g_assert_cmpuint(music->unknown->len, ==, 0);
+}
+
+static void
+test_music_two_discs(void)
+{
+	g_autoptr(AxisReleaseMusic) music = axis_release_music_parse("The Saltmere Lights - Example Harbour (2CD) (2018) "
+		"[MP3 320]");
+
+	g_assert_cmpstr(music->artist, ==, "The Saltmere Lights");
+	g_assert_cmpstr(music->album, ==, "Example Harbour");
+	g_assert_cmpint(music->discs, ==, 2);
+	g_assert_cmpint(music->year, ==, 2018);
+	g_assert_cmpint(music->codec, ==, AXIS_MUSIC_CODEC_MP3);
+	g_assert_cmpint(music->bitrate, ==, 320);
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_ANY, NULL), ==, AXIS_MUSIC_FORMAT_MP3_320);
+}
+
+static void
+test_music_various_artists(void)
+{
+	g_autoptr(AxisReleaseMusic) scene = axis_release_music_parse("VA-Sample_Harbour_Vol_3-2CD-2020-GRP");
+	g_autoptr(AxisReleaseMusic) tracker = axis_release_music_parse("Various Artists - Sample Harbour Vol 3 (2020) "
+		"[FLAC]");
+	g_autoptr(AxisReleaseMusic) dotted = axis_release_music_parse("V.A. - Sample Harbour Vol 3 [MP3 V0]");
+
+	g_assert_true((scene->marks & AXIS_MUSIC_MARK_VA) != 0);
+	g_assert_cmpstr(scene->artist, ==, "Various Artists");
+	g_assert_cmpstr(scene->album, ==, "Sample Harbour Vol 3");
+	g_assert_cmpint(scene->discs, ==, 2);
+	g_assert_cmpint(scene->year, ==, 2020);
+	g_assert_true((tracker->marks & AXIS_MUSIC_MARK_VA) != 0);
+	g_assert_cmpstr(tracker->artist, ==, "Various Artists");
+	g_assert_cmpstr(tracker->album, ==, "Sample Harbour Vol 3");
+	g_assert_true((dotted->marks & AXIS_MUSIC_MARK_VA) != 0);
+	g_assert_cmpint(dotted->lame, ==, 0);
+}
+
+static void
+test_music_discography(void)
+{
+	g_autoptr(AxisReleaseMusic) music = axis_release_music_parse("Bo Sample - Discography 2010-2020 [FLAC]");
+	g_autoptr(AxisReleaseMusic) scene = axis_release_music_parse("Bo_Sample-Discography-WEB-FLAC-2021-GRP");
+	g_autoptr(AxisReleaseMusic) one = axis_release_music_parse("Bo Sample - Copperfen Nights (2019) [FLAC]");
+
+	g_assert_true((music->marks & AXIS_MUSIC_MARK_DISCOGRAPHY) != 0);
+	g_assert_null(music->album);
+	g_assert_null(music->album_whole);
+	g_assert_cmpstr(music->artist, ==, "Bo Sample");
+	g_assert_cmpint(music->year, ==, 2010);
+	g_assert_cmpint(music->year_last, ==, 2020);
+	g_assert_cmpint(music->codec, ==, AXIS_MUSIC_CODEC_FLAC);
+	g_assert_true((scene->marks & AXIS_MUSIC_MARK_DISCOGRAPHY) != 0);
+	g_assert_null(scene->album);
+	g_assert_false((one->marks & AXIS_MUSIC_MARK_DISCOGRAPHY) != 0);
+}
+
+static void
+test_music_bitrate_alone(void)
+{
+	g_autoptr(AxisReleaseMusic) music = axis_release_music_parse("Bo Sample - Copperfen Nights (2019) [320]");
+	g_autoptr(AxisReleaseMusic) unit = axis_release_music_parse("Bo Sample - Copperfen Nights [2019] [256 kbps]");
+	g_autoptr(AxisReleaseMusic) aac = axis_release_music_parse("Bo Sample - Copperfen Nights (2019) [AAC 256]");
+
+	g_assert_cmpint(music->codec, ==, AXIS_MUSIC_CODEC_MP3);
+	g_assert_cmpint(music->bitrate, ==, 320);
+	g_assert_cmpstr(music->album, ==, "Copperfen Nights");
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_ANY, NULL), ==, AXIS_MUSIC_FORMAT_MP3_320);
+	g_assert_cmpint(axis_music_format_of(unit, AXIS_MUSIC_CATEGORY_ANY, NULL), ==, AXIS_MUSIC_FORMAT_MP3_256);
+	/* A bitrate beside another codec is that codec's. */
+	g_assert_cmpint(aac->codec, ==, AXIS_MUSIC_CODEC_AAC);
+	g_assert_cmpint(axis_music_format_of(aac, AXIS_MUSIC_CATEGORY_ANY, NULL), ==, AXIS_MUSIC_FORMAT_AAC);
+}
+
+static void
+test_music_too_long(void)
+{
+	g_autofree gchar *name = g_strnfill(600, 'a');
+	g_autoptr(AxisReleaseMusic) music = NULL;
+	g_autofree gchar *at_limit = g_strnfill(AXIS_RELEASE_NAME_MAX - 7, 'b');
+	g_autofree gchar *limit_name = g_strconcat("Bo - ", at_limit, " [FLAC]", NULL);
+	g_autoptr(AxisReleaseMusic) edge = NULL;
+
+	/* 600 bytes, and words that would be read in a shorter name. */
+	memcpy(name, "Bo Sample - Copperfen Nights (2019) [FLAC] ", 43);
+	music = axis_release_music_parse(name);
+	g_assert_cmpstr(music->refused, ==, "it is longer than 512 bytes");
+	g_assert_null(music->artist);
+	g_assert_null(music->album);
+	g_assert_cmpint(music->codec, ==, AXIS_MUSIC_CODEC_NONE);
+	g_assert_cmpint(music->year, ==, 0);
+	g_assert_cmpuint(music->marks, ==, 0);
+	g_assert_cmpint(axis_music_format_of(music, AXIS_MUSIC_CATEGORY_MP3, NULL), ==, AXIS_MUSIC_FORMAT_NONE);
+	/* For the wanted artist too. */
+	g_clear_pointer(&music, axis_release_music_free);
+	music = axis_release_music_parse_for(name, "Bo Sample");
+	g_assert_nonnull(music->refused);
+	g_assert_null(music->album);
+	/* 512 bytes are read. */
+	g_assert_cmpuint(strlen(limit_name), ==, AXIS_RELEASE_NAME_MAX + 5);
+	limit_name[AXIS_RELEASE_NAME_MAX] = '\0';
+	edge = axis_release_music_parse(limit_name);
+	g_assert_null(edge->refused);
+}
+
+static void
+test_music_not_utf8(void)
+{
+	g_autoptr(AxisReleaseMusic) bad = axis_release_music_parse("Bo Sample - Copperfen \xff Nights (2019) [FLAC]");
+	g_autoptr(AxisReleaseMusic) control = axis_release_music_parse("Bo Sample\t- Copperfen Nights [FLAC]");
+	g_autoptr(AxisReleaseMusic) none = axis_release_music_parse(NULL);
+	g_autoptr(AxisReleaseMusic) empty = axis_release_music_parse("");
+
+	g_assert_cmpstr(bad->refused, ==, "it is not text");
+	g_assert_null(bad->artist);
+	g_assert_null(bad->album);
+	g_assert_cmpint(bad->codec, ==, AXIS_MUSIC_CODEC_NONE);
+	g_assert_cmpint(bad->year, ==, 0);
+	g_assert_cmpstr(control->refused, ==, "it is not text");
+	g_assert_null(control->album);
+	g_assert_nonnull(none->refused);
+	g_assert_nonnull(empty->refused);
+}
+
+/*
+ * The table of made-up names of design.md section 5, row by row: what the
+ * reader reads, and the format (axis_music_format_of()) in the category the
+ * table names, MP3's (3010) where it names none.
+ */
+typedef struct
+{
+	const gchar     *name;
+	const gchar     *wanted;	/* the artist looked for, or NULL */
+	const gchar     *artist;
+	const gchar     *album;		/* NULL: none (a discography) */
+	gint             year;
+	const gchar     *date;
+	AxisMusicFormat  format;
+	AxisMusicCategory category;
+	AxisMusicSource  source;
+	guint            marks;		/* must all be set */
+	gint             discs;
+	gint             depth;
+	gint             rate;
+	const gchar     *catalogue;
+	const gchar     *fix;
+	gboolean         image_cue;
+	const gchar     *group;
+} MusicRow;
+
+static void
+test_music_table(void)
+{
+	static const MusicRow rows[] = {
+		/* 1 */ { "The_Saltmere_Lights-Copperfen_Nights-2019-GRP", NULL, "The Saltmere Lights", "Copperfen Nights",
+			2019, NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_NONE, 0, 0, 0, 0, NULL,
+			NULL, FALSE, "GRP" },
+		/* 2 */ { "The_Saltmere_Lights-Copperfen_Nights-WEB-2019-GRP", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_MP3_320, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_WEB,
+			0, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 3 */ { "The_Saltmere_Lights-Copperfen_Nights-(PLC042)-2CD-2019-GRP", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_CD,
+			0, 2, 0, 0, "PLC042", NULL, FALSE, "GRP" },
+		/* 4 */ { "The_Saltmere_Lights-Example_Light-SINGLE-WEB-2020-GRP", NULL, "The Saltmere Lights",
+			"Example Light", 2020, NULL, AXIS_MUSIC_FORMAT_MP3_320, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_WEB,
+			AXIS_MUSIC_MARK_SINGLE, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 5 */ { "The_Saltmere_Lights-Example_Light-CDM-2020-GRP", NULL, "The Saltmere Lights", "Example Light",
+			2020, NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_CDM,
+			AXIS_MUSIC_MARK_SINGLE, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 6 */ { "The_Saltmere_Lights-Copperfen_Nights-16BIT-WEB-FLAC-2019-GRP", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_FLAC, AXIS_MUSIC_CATEGORY_LOSSLESS,
+			AXIS_MUSIC_SOURCE_WEB, 0, 0, 16, 0, NULL, NULL, FALSE, "GRP" },
+		/* 7 */ { "The_Saltmere_Lights-Copperfen_Nights-REMASTERED-24BIT-96KHZ-WEB-FLAC-2024-GRP", NULL,
+			"The Saltmere Lights", "Copperfen Nights", 2024, NULL, AXIS_MUSIC_FORMAT_FLAC_24,
+			AXIS_MUSIC_CATEGORY_LOSSLESS, AXIS_MUSIC_SOURCE_WEB, AXIS_MUSIC_MARK_REMASTERED | AXIS_MUSIC_MARK_EDITION,
+			0, 24, 96000, NULL, NULL, FALSE, "GRP" },
+		/* 8 */ { "The_Saltmere_Lights-Copperfen_Nights-VINYL-FLAC-2019-GRP", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_FLAC, AXIS_MUSIC_CATEGORY_LOSSLESS,
+			AXIS_MUSIC_SOURCE_VINYL, 0, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 9 */ { "The_Saltmere_Lights-Live_at_the_Example_Hall-BOOTLEG-AUD-2018-GRP", NULL, "The Saltmere Lights",
+			"Live at the Example Hall", 2018, NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3,
+			AXIS_MUSIC_SOURCE_AUD, AXIS_MUSIC_MARK_BOOTLEG | AXIS_MUSIC_MARK_LIVE, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 10 */ { "The_Saltmere_Lights-Live_on_Radio_Placeholder-FM-06-14-2018-GRP", NULL, "The Saltmere Lights",
+			"Live on Radio Placeholder", 2018, "2018-06-14", AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3,
+			AXIS_MUSIC_SOURCE_FM, AXIS_MUSIC_MARK_LIVE, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 11 */ { "VA-Sample_Harbour_Vol_3-2CD-2021-GRP", NULL, "Various Artists", "Sample Harbour Vol 3", 2021,
+			NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_CD, AXIS_MUSIC_MARK_VA, 2, 0,
+			0, NULL, NULL, FALSE, "GRP" },
+		/* 12 */ { "Bo_Sample-Example_Score-OST-WEB-2022-GRP", NULL, "Bo Sample", "Example Score", 2022, NULL,
+			AXIS_MUSIC_FORMAT_MP3_320, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_WEB, AXIS_MUSIC_MARK_OST, 0, 0, 0,
+			NULL, NULL, FALSE, "GRP" },
+		/* 13 */ { "The Saltmere Lights - Copperfen Nights (2019) [FLAC]", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_FLAC, AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_NONE,
+			0, 0, 0, 0, NULL, NULL, FALSE, NULL },
+		/* 14 */ { "The Saltmere Lights - Copperfen Nights (2019) [FLAC 24-96] {Deluxe Edition}", NULL,
+			"The Saltmere Lights", "Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_FLAC_24, AXIS_MUSIC_CATEGORY_ANY,
+			AXIS_MUSIC_SOURCE_NONE, AXIS_MUSIC_MARK_DELUXE | AXIS_MUSIC_MARK_EDITION, 0, 24, 96000, NULL, NULL,
+			FALSE, NULL },
+		/* 15 */ { "The Saltmere Lights - Copperfen Nights (2019) [MP3 V0]", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_NONE,
+			0, 0, 0, 0, NULL, NULL, FALSE, NULL },
+		/* 16 */ { "The Saltmere Lights - Copperfen Nights [2019] [320 kbps]", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_MP3_320, AXIS_MUSIC_CATEGORY_ANY,
+			AXIS_MUSIC_SOURCE_NONE, 0, 0, 0, 0, NULL, NULL, FALSE, NULL },
+		/* 17 */ { "The Saltmere Lights - Copperfen Nights (2019) [AAC 256]", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_AAC, AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_NONE, 0,
+			0, 0, 0, NULL, NULL, FALSE, NULL },
+		/* 18 */ { "The Saltmere Lights - Discography (2009-2021) [FLAC]", NULL, "The Saltmere Lights", NULL, 2009,
+			NULL, AXIS_MUSIC_FORMAT_FLAC, AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_NONE, AXIS_MUSIC_MARK_DISCOGRAPHY,
+			0, 0, 0, NULL, NULL, FALSE, NULL },
+		/* 19 */ { "(Indie Rock) [CD] The Saltmere Lights - Copperfen Nights - 2019, FLAC (image+.cue), lossless",
+			NULL, "The Saltmere Lights", "Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_FLAC,
+			AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_CD, 0, 0, 0, 0, NULL, NULL, TRUE, NULL },
+		/* 20 */ { "The.Saltmere.Lights.Copperfen.Nights.2019.FLAC-GRP", "The Saltmere Lights", "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_FLAC, AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_NONE,
+			0, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+		/* 21 */ { "The_Saltmere_Lights-Copperfen_Nights-DIRFIX-2019-GRP", NULL, "The Saltmere Lights",
+			"Copperfen Nights", 2019, NULL, AXIS_MUSIC_FORMAT_MP3_V0, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_NONE,
+			0, 0, 0, 0, NULL, "DIRFIX", FALSE, "GRP" },
+		/* 22 */ { "Ann Example - Example Lanterns EP (2017) [MP3 320]", NULL, "Ann Example", "Example Lanterns",
+			2017, NULL, AXIS_MUSIC_FORMAT_MP3_320, AXIS_MUSIC_CATEGORY_ANY, AXIS_MUSIC_SOURCE_NONE,
+			AXIS_MUSIC_MARK_EP, 0, 0, 0, NULL, NULL, FALSE, NULL },
+		/* 23 */ { "Kestrel-Example-Copperfen_Road-WEB-2016-GRP", "Kestrel-Example", "Kestrel-Example",
+			"Copperfen Road", 2016, NULL, AXIS_MUSIC_FORMAT_MP3_320, AXIS_MUSIC_CATEGORY_MP3, AXIS_MUSIC_SOURCE_WEB,
+			0, 0, 0, 0, NULL, NULL, FALSE, "GRP" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		const MusicRow *row = &rows[i];
+		g_autoptr(AxisReleaseMusic) music = axis_release_music_parse_for(row->name, row->wanted);
+		g_autofree gchar *said = axis_release_music_describe(music);
+		AxisMusicFormat format = axis_music_format_of(music, row->category, NULL);
+
+		g_test_message("row %u: %s -> %s, %s", i + 1, row->name, said, axis_music_format_name(format));
+		if (g_strcmp0(music->artist, row->artist) != 0 || g_strcmp0(music->album, row->album) != 0 ||
+		    music->year != row->year || g_strcmp0(music->date, row->date) != 0 || format != row->format ||
+		    music->source != row->source || (music->marks & row->marks) != row->marks || music->discs != row->discs ||
+		    music->bit_depth != row->depth || music->sample_rate != row->rate ||
+		    g_strcmp0(music->catalogue, row->catalogue) != 0 || g_strcmp0(music->fix, row->fix) != 0 ||
+		    music->image_cue != row->image_cue || g_strcmp0(music->group, row->group) != 0)
+			g_error("row %u of the table, \"%s\", was read as: %s (format %s)", i + 1, row->name, said,
+				axis_music_format_name(format));
+	}
+	/* Row 22's mark is the title's last word: the title is kept whole beside
+	 * it, for an album whose title holds it. */
+	{
+		g_autoptr(AxisReleaseMusic) ep = axis_release_music_parse(rows[21].name);
+
+		g_assert_cmpstr(ep->album_whole, ==, "Example Lanterns EP");
+		g_assert_true((ep->title_marks & AXIS_MUSIC_MARK_EP) != 0);
+	}
+	/* Row 23 without the artist: the hyphen cannot be told apart. */
+	{
+		g_autoptr(AxisReleaseMusic) hyphen = axis_release_music_parse(rows[22].name);
+
+		g_assert_cmpstr(hyphen->artist, ==, "Kestrel");
+		g_assert_cmpstr(hyphen->album, ==, "Example");
+	}
+	/* Row 20 without the artist: one text of both. */
+	{
+		g_autoptr(AxisReleaseMusic) dotted = axis_release_music_parse(rows[19].name);
+
+		g_assert_true(dotted->joined);
+		g_assert_null(dotted->artist);
+		g_assert_cmpstr(dotted->album, ==, "The Saltmere Lights Copperfen Nights");
+	}
+	/* Row 21 is the same release as row 1. */
+	{
+		g_autoptr(AxisReleaseMusic) one = axis_release_music_parse(rows[0].name);
+		g_autoptr(AxisReleaseMusic) fix = axis_release_music_parse(rows[20].name);
+
+		g_assert_cmpstr(one->album, ==, fix->album);
+		g_assert_cmpint(axis_music_format_of(one, AXIS_MUSIC_CATEGORY_MP3, NULL), ==,
+			axis_music_format_of(fix, AXIS_MUSIC_CATEGORY_MP3, NULL));
+	}
+	/* Row 19's genre is no field: it is reported as not understood. */
+	{
+		g_autoptr(AxisReleaseMusic) genre = axis_release_music_parse(rows[18].name);
+
+		g_assert_cmpuint(genre->unknown->len, ==, 1);
+		g_assert_cmpstr(g_ptr_array_index(genre->unknown, 0), ==, "Indie Rock");
+	}
+}
+
+/* A word that is a mark may be a title's: "Live" at the end of a title stays
+ * in it, and what is read off the end is kept whole beside it. */
+static void
+test_music_title_words(void)
+{
+	g_autoptr(AxisReleaseMusic) live = axis_release_music_parse("Bo Sample - Copperfen Nights Live (2021) [FLAC]");
+	g_autoptr(AxisReleaseMusic) wires = axis_release_music_parse("Bo Sample - Live Wires (2015) [MP3 320]");
+	g_autoptr(AxisReleaseMusic) year = axis_release_music_parse("Bo Sample - Summer of 1999 [FLAC]");
+	g_autoptr(AxisReleaseMusic) marked = axis_release_music_parse("Bo Sample - Copperfen Nights (Live) [FLAC]");
+	g_autoptr(AxisReleaseMusic) single = axis_release_music_parse("Bo Sample - Example Light (Single) (2020) [MP3 320]");
+
+	g_assert_cmpstr(live->album, ==, "Copperfen Nights Live");
+	g_assert_false((live->marks & AXIS_MUSIC_MARK_LIVE) != 0);
+	g_assert_cmpstr(wires->album, ==, "Live Wires");
+	g_assert_cmpuint(wires->marks, ==, 0);
+	g_assert_cmpstr(year->album, ==, "Summer of");
+	g_assert_cmpstr(year->album_whole, ==, "Summer of 1999");
+	g_assert_cmpstr(marked->album, ==, "Copperfen Nights");
+	g_assert_true((marked->marks & AXIS_MUSIC_MARK_LIVE) != 0);
+	g_assert_true((single->marks & AXIS_MUSIC_MARK_SINGLE) != 0);
+	g_assert_cmpstr(single->album, ==, "Example Light");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2014,6 +2377,16 @@ main(int argc, char **argv)
 	g_test_add_func("/release/book/summary", test_book_summary);
 	g_test_add_func("/release/book/too-long", test_book_too_long);
 	g_test_add_func("/release/book/formats", test_book_formats);
+	g_test_add_func("/release/music/scene", test_music_scene);
+	g_test_add_func("/release/music/tracker", test_music_tracker);
+	g_test_add_func("/release/music/two-discs", test_music_two_discs);
+	g_test_add_func("/release/music/various-artists", test_music_various_artists);
+	g_test_add_func("/release/music/discography", test_music_discography);
+	g_test_add_func("/release/music/bitrate-alone", test_music_bitrate_alone);
+	g_test_add_func("/release/music/too-long", test_music_too_long);
+	g_test_add_func("/release/music/not-utf8", test_music_not_utf8);
+	g_test_add_func("/release/music/table", test_music_table);
+	g_test_add_func("/release/music/title-words", test_music_title_words);
 
 	return g_test_run();
 }

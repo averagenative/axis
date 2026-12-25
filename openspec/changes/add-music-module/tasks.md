@@ -137,20 +137,20 @@ From the review of the second part (pull request 190), fixed in it:
 
 Build:
 
-- [ ] 2.1 `src/release/axis-release-music.c`: the music name reader of `design.md` section 5 (the scene and the tracker forms, artists, album, edition's note, year, format with bitrate, LAME quality, bit depth and sample rate, source, discs, marks of a kind, discography, image with a cue sheet, catalogue number, group), sharing the title key's folding, `axis_release_music_parse_for()` for a reading with the wanted artist; at most 512 bytes of valid UTF-8. Its fuzz target `tests/fuzz/fuzz-release-music.c`, with a seed of each row of the table in section 5.
-- [ ] 2.2 `src/modules/music/axis-music-words.c`: the rules of words for artists and titles (an article, "&" and "and", "feat.", Various Artists, an edition's note).
+- [x] 2.1 `src/release/axis-release-music.c`: the music name reader of `design.md` section 5 (the scene and the tracker forms, artists, album, edition's note, year, format with bitrate, LAME quality, bit depth and sample rate, source, discs, marks of a kind, discography, image with a cue sheet, catalogue number, group), sharing the title key's folding, `axis_release_music_parse_for()` for a reading with the wanted artist; at most 512 bytes of valid UTF-8. Its fuzz target `tests/fuzz/fuzz-release-music.c`, with a seed of each row of the table in section 5. Built in the first part of stage 1b. The reader reads; the format that a profile places (the scene's rule of a name with no codec, by its category) is `axis_music_format_of()` in `src/modules/music/axis-music-format.c`, not the reader. A scene name's fields after the album that are not understood are joined with spaces, not " - ", so that no text is longer than the name.
+- [x] 2.2 `src/modules/music/axis-music-words.c`: the rules of words for artists and titles (an article, "&" and "and", "feat.", Various Artists, an edition's note). Built in the first part of stage 1b. Folding is the release layer's, `axis_release_title_words()` beside the title key, which keeps the words apart; tested by tables in `tests/test-music-unit.c` (`/music/words/...`).
 - [ ] 2.3 `src/indexer/`: the query kind `music` with artist and album; `music-search` and `audio-search` and their `supportedParams` read from the capabilities; Migration `music_search` adds `music_categories` to each source (3000, 3010 and 3040 by default) and the tables `music_search`, `music_candidate`, `music_grab` and `music_blocklist`; Prowlarr's `music` type; the filter keeps music for an album's search and leaves it out of every other; a site definition whose only search mode is a music search is usable for music only. Assumptions A9 and A10 checked against the pages of Newznab, Torznab and Prowlarr.
 - [ ] 2.4 The acquire owner of music (`axis-music-search.c`): `prepare` builds the music query, a compilation by its album alone; `judge` decides by the format profile and the matching rules of section 5; the owner's reader and matcher of names in place of the film reader; a MusicBrainz id stated by an indexer as a stated identifier; the schedule and its pacing; `music.protocol` with Usenet and torrent; a manual search with every verdict and a grab by force.
-- [ ] 2.5 The format profiles of section 4 decide (question 3): order, accepted, preferred, the wait, a release that names no format, words never accepted, the size checks; the Format profiles page lets an administrator change the built-in profiles' wait and words.
+- [x] 2.5 The format profiles of section 4 decide (question 3): order, accepted, preferred, the wait, a release that names no format, words never accepted, the size checks; the Format profiles page lets an administrator change the built-in profiles' wait and words. The decision on one release is `axis_music_judge()` (`src/modules/music/axis-music-judge.c`), built in the first part of stage 1b and called by the search with 2.4; a word refused is matched by folded words, whatever separates them in the name. The page changes the wait and the words (`POST /music/profiles/:id`, `/web/music/profiles-change`). What each format is kept as is read and shown; that a format can be kept as a conversion target needs the check of `music_profile.kept_as` widened, which migration `music_search` (2.3) does.
 - [ ] 2.6 Readiness: a Music folder and MusicBrainz in `axis-acquire-ready.c`.
 - [ ] 2.7 The guide page gains "Why Axis chose a release" for music, with each refusal's words.
 
 Tests, `music`:
 
-- [ ] 2.10 `/music/profile/flac-before-mp3`: FLAC before MP3.
-- [ ] 2.11 `/music/profile/lower-after-wait`: A lower format after the wait.
-- [ ] 2.12 `/music/profile/size-check`: A size that does not fit the format.
-- [ ] 2.13 `/music/profile/discography`: A discography.
+- [ ] 2.10 `/music/profile/flac-before-mp3`: FLAC before MP3. The decision is tested in `tests/test-music-unit.c` (first part of stage 1b); the grab comes with 2.4.
+- [ ] 2.11 `/music/profile/lower-after-wait`: A lower format after the wait. The decision is tested in `tests/test-music-unit.c` (first part of stage 1b); the grab comes with 2.4.
+- [x] 2.12 `/music/profile/size-check`: A size that does not fit the format. (The decision, in `tests/test-music-unit.c`.)
+- [x] 2.13 `/music/profile/discography`: A discography. (The decision, in `tests/test-music-unit.c`.)
 - [ ] 2.14 `/music/match/other-album-same-artist`: Another album of the same artist.
 - [ ] 2.15 `/music/match/single`: A single in an album's search.
 - [ ] 2.16 `/music/match/remaster`: A remaster.
@@ -161,15 +161,15 @@ Tests, `music`:
 
 Tests, `release-parsing`:
 
-- [ ] 2.30 `/release/music/scene`: A scene name.
-- [ ] 2.31 `/release/music/tracker`: A tracker name.
-- [ ] 2.32 `/release/music/two-discs`: Two discs.
-- [ ] 2.33 `/release/music/various-artists`: Various Artists.
-- [ ] 2.34 `/release/music/discography`: A discography.
-- [ ] 2.35 `/release/music/bitrate-alone`: A bitrate alone.
-- [ ] 2.36 `/release/music/too-long`: Too long.
-- [ ] 2.37 `/release/music/not-utf8`: Not UTF-8.
-- [ ] 2.38 `/release/music/table`: every row of the table in `design.md` section 5, read as the table says.
+- [x] 2.30 `/release/music/scene`: A scene name.
+- [x] 2.31 `/release/music/tracker`: A tracker name.
+- [x] 2.32 `/release/music/two-discs`: Two discs.
+- [x] 2.33 `/release/music/various-artists`: Various Artists.
+- [x] 2.34 `/release/music/discography`: A discography.
+- [x] 2.35 `/release/music/bitrate-alone`: A bitrate alone.
+- [x] 2.36 `/release/music/too-long`: Too long.
+- [x] 2.37 `/release/music/not-utf8`: Not UTF-8.
+- [x] 2.38 `/release/music/table`: every row of the table in `design.md` section 5, read as the table says.
 
 Tests, `indexers`:
 

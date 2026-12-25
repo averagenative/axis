@@ -685,6 +685,7 @@ axis_music_profile_free(AxisMusicProfile *profile)
 		return;
 	g_free(profile->name);
 	g_clear_pointer(&profile->formats, g_ptr_array_unref);
+	g_clear_pointer(&profile->kept_as, g_ptr_array_unref);
 	g_clear_pointer(&profile->refused_words, g_ptr_array_unref);
 	g_free(profile);
 }
@@ -742,6 +743,29 @@ text_at(
 	return g_strdup(axis_db_result_get_text(result, row, column));
 }
 
+#define PROFILE_COLUMNS \
+	"SELECT id, name, array_to_string(formats, E'\\n'), preferred, wait_days, unstated_ok," \
+	" array_to_string(refused_words, E'\\n'), built_in, array_to_string(kept_as, E'\\n') FROM music_profile"
+
+static AxisMusicProfile *
+profile_at(
+	AxisDbResult *result,
+	guint         row
+){
+	AxisMusicProfile *profile = g_new0(AxisMusicProfile, 1);
+
+	profile->id = int_at(result, row, 0);
+	profile->name = text_at(result, row, 1);
+	profile->formats = lines_of(axis_db_result_get_text(result, row, 2));
+	profile->preferred = (guint)int_at(result, row, 3);
+	profile->wait_days = (gint)int_at(result, row, 4);
+	profile->unstated_ok = bool_at(result, row, 5);
+	profile->refused_words = lines_of(axis_db_result_get_text(result, row, 6));
+	profile->built_in = bool_at(result, row, 7);
+	profile->kept_as = lines_of(axis_db_result_get_text(result, row, 8));
+	return profile;
+}
+
 gboolean
 axis_music_profiles(
 	AxisMusic   *self,
@@ -752,24 +776,61 @@ axis_music_profiles(
 	guint i;
 
 	*profiles = NULL;
-	if (!axis_db_pool_exec(self->pool, "SELECT id, name, array_to_string(formats, E'\\n'), preferred, wait_days,"
-	        " unstated_ok, array_to_string(refused_words, E'\\n'), built_in FROM music_profile"
-	        " ORDER BY built_in DESC, id", 0, NULL, &result, error))
+	if (!axis_db_pool_exec(self->pool, PROFILE_COLUMNS " ORDER BY built_in DESC, id", 0, NULL, &result, error))
 		return FALSE;
 	*profiles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_profile_free);
-	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		AxisMusicProfile *profile = g_new0(AxisMusicProfile, 1);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++)
+		g_ptr_array_add(*profiles, profile_at(result, i));
+	return TRUE;
+}
 
-		profile->id = int_at(result, i, 0);
-		profile->name = text_at(result, i, 1);
-		profile->formats = lines_of(axis_db_result_get_text(result, i, 2));
-		profile->preferred = (guint)int_at(result, i, 3);
-		profile->wait_days = (gint)int_at(result, i, 4);
-		profile->unstated_ok = bool_at(result, i, 5);
-		profile->refused_words = lines_of(axis_db_result_get_text(result, i, 6));
-		profile->built_in = bool_at(result, i, 7);
-		g_ptr_array_add(*profiles, profile);
-	}
+gboolean
+axis_music_profile_get(
+	AxisMusic         *self,
+	gint64             id,
+	AxisMusicProfile **profile,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	const gchar *params[1];
+
+	*profile = NULL;
+	params[0] = text;
+	if (!axis_db_pool_exec(self->pool, PROFILE_COLUMNS " WHERE id = $1::bigint", 1, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1)
+		*profile = profile_at(result, 0);
+	return TRUE;
+}
+
+gboolean
+axis_music_profile_change(
+	AxisMusic        *self,
+	gint64            id,
+	gint              wait_days,
+	const GPtrArray  *words,
+	gboolean         *found,
+	GError          **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GString) joined = g_string_new(NULL);
+	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	g_autofree gchar *wait = g_strdup_printf("%d", wait_days);
+	const gchar *params[3];
+	guint i;
+
+	*found = FALSE;
+	for (i = 0; words != NULL && i < words->len; i++)
+		g_string_append_printf(joined, "%s%s", i > 0 ? "\n" : "", (const gchar *)g_ptr_array_index(words, i));
+	params[0] = text;
+	params[1] = wait;
+	params[2] = joined->str;
+	if (!axis_db_pool_exec(self->pool, "UPDATE music_profile SET wait_days = CASE WHEN $2::integer < 0 THEN wait_days"
+	        " ELSE $2::integer END, refused_words = string_to_array($3::text, E'\\n') WHERE id = $1::bigint"
+	        " RETURNING id", 3, params, &result, error))
+		return FALSE;
+	*found = axis_db_result_get_n_rows(result) == 1;
 	return TRUE;
 }
 

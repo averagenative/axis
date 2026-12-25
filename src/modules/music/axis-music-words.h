@@ -1,0 +1,120 @@
+/*
+ * axis-music-words.h - when two titles or two artists of music are one
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-music-module, stage 1b; design.md section 5, "Words, titles and
+ * artists".)  One file of rules, which the matcher of release names uses,
+ * and later the import's fit of titles, recognition on disk and the ranking
+ * of other sources' files.  Pure: no I/O.  Every function takes text from
+ * outside and bounds it: text that is not valid UTF-8, or is longer than
+ * 4 KiB, is no title (%NULL, or %FALSE).
+ */
+
+#ifndef AXIS_MUSIC_WORDS_H
+#define AXIS_MUSIC_WORDS_H
+
+#include <glib.h>
+
+G_BEGIN_DECLS
+
+/* The name a compilation's artist goes by. */
+#define AXIS_MUSIC_VARIOUS_ARTISTS "Various Artists"
+
+/**
+ * axis_music_fold:
+ * @text: (nullable): a title or an artist
+ *
+ * Folded to ASCII where it can be, lower case, apostrophes dropped, "&"
+ * read as "and", and every run of what is not a letter or a digit made one
+ * space: "Harbor's Song" is "harbors song".
+ *
+ * Returns: (transfer full) (nullable): the words, %NULL for no text
+ */
+gchar *
+axis_music_fold(const gchar *text);
+
+/**
+ * axis_music_clean_title:
+ * @text: (nullable): a title of a song or an album as written
+ *
+ * The title without what does not name another recording or album: a part
+ * in brackets that names a featured artist, a remaster, explicit or clean,
+ * a radio edit, a single or an album version, a soundtrack or "from ...",
+ * an edition's note ("Deluxe Edition", "Expanded", "30th Anniversary
+ * Edition") or "Bonus Track"; a " - suffix" that is such noise ("Remastered
+ * 2009", "Mono", "Radio Edit") unless it names another recording (live,
+ * acoustic, remix, instrumental, demo, unplugged, session); a trailing
+ * "feat. ..." .  A note that changes the recording stays: "(Extended
+ * Version)", "(Live)".  As written, not folded.
+ *
+ * Returns: (transfer full) (nullable): the cleaned title
+ */
+gchar *
+axis_music_clean_title(const gchar *text);
+
+/**
+ * axis_music_core_title:
+ * @text: (nullable): a title as written
+ *
+ * The cleaned title without any part in brackets: the words a file's name
+ * must hold.
+ *
+ * Returns: (transfer full) (nullable): the core title
+ */
+gchar *
+axis_music_core_title(const gchar *text);
+
+/**
+ * axis_music_titles_same:
+ *
+ * Whether two titles are one: their folded, cleaned forms are equal; or
+ * they have as many words, and each pair of words is equal where a
+ * censoring mark ("*", "%", "#", "@") stands for one letter, or where a
+ * word of four letters or more that ends in "in" is the same word ending in
+ * "ing" ("Goin'" and "Going").  "Example Light (Live Bonus Track)" is not
+ * "Example Light", and "Sin" is not "Sing".
+ */
+gboolean
+axis_music_titles_same(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
+ * axis_music_artist_key:
+ * @text: (nullable): an artist as written
+ *
+ * The folded artist without a leading "The" or a trailing ", The" ("The
+ * Saltmere Lights" and "Saltmere Lights, The" are "saltmere lights"), and
+ * "various artists" for Various Artists however it is written ("VA",
+ * "V.A.", "Various").
+ *
+ * Returns: (transfer full) (nullable): the key
+ */
+gchar *
+axis_music_artist_key(const gchar *text);
+
+/* Whether @text names Various Artists ("Various Artists", "VA", "V.A.",
+ * "Various", in any case). */
+gboolean
+axis_music_is_various(const gchar *text);
+
+/**
+ * axis_music_artists_same:
+ *
+ * Whether two artist credits are one: the first credited artist of either
+ * (what comes before a comma; "Ann Example & The Placeholders" stays whole)
+ * is held, as whole words, in the other; or the two share a name once each
+ * is split on ",", "&", "x", "and", "with", "vs" and "feat".  "Ann Example
+ * & Bo Sample" is "Bo Sample & Ann Example"; "Ann Example" is not "Ann
+ * Sample"; a duo "Example & Sample" is not "Tom Sample".
+ */
+gboolean
+axis_music_artists_same(
+	const gchar *a,
+	const gchar *b
+);
+
+G_END_DECLS
+
+#endif /* AXIS_MUSIC_WORDS_H */

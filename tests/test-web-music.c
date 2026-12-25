@@ -11,7 +11,9 @@
  * (metadata) An album's page; Without a contact; (web-shell) Four media
  * types; A checklist item; An album's actions.  And the pages as a viewer
  * sees them, removing an album from its confirmation page, and the notice
- * of answers that cannot be read.  Every album, artist and id is made up.
+ * of answers that cannot be read; (stage 1b) the Format profiles page
+ * changing a profile's wait and words.  Every album, artist and id is made
+ * up.
  *
  * With AXIS_TEST_MUSIC_PAGES set to a directory, the pages are also saved
  * there, for looking at in a browser.
@@ -2285,6 +2287,128 @@ test_header_search_asks_once(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
 }
 
+/*
+ * Task 2.5 (stage 1b): the Format profiles page changes a built-in
+ * profile's wait and the words it never accepts, and refuses what is not
+ * a wait or a list of words, saying why and keeping what was typed; a
+ * profile whose formats are all preferred has no wait to change; a viewer's
+ * post, an administrator's without the page's token and a profile that is
+ * not one change nothing.  The formats and their order stay.
+ */
+static void
+test_profiles_change(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bad[] = { "abc", "0", "-1", "999999", NULL };
+	gint64 lossless;
+	gint64 players;
+	g_autofree gchar *lossless_path = NULL;
+	g_autofree gchar *players_path = NULL;
+	g_autofree gchar *wait_id = NULL;
+	g_autofree gchar *players_wait = NULL;
+	g_autoptr(GString) many = g_string_new("words=");
+	AxisTestReply reply;
+	const gchar *location;
+	guint i;
+
+	switch_music(fx, TRUE);
+	lossless = query_int(fx, "SELECT id FROM music_profile WHERE name = 'Lossless'");
+	players = query_int(fx, "SELECT id FROM music_profile WHERE name = 'MP3 for players'");
+	lossless_path = g_strdup_printf("/music/profiles/%" G_GINT64_FORMAT, lossless);
+	players_path = g_strdup_printf("/music/profiles/%" G_GINT64_FORMAT, players);
+	wait_id = g_strdup_printf("id=\"music-profile-%" G_GINT64_FORMAT "-wait\"", lossless);
+	players_wait = g_strdup_printf("id=\"music-profile-%" G_GINT64_FORMAT "-wait\"", players);
+
+	/* The page: each profile's facts and its form. */
+	reply = get_as(fx, fx->admin, "/music/profiles");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Kept as");
+	assert_contains(reply.body, "As fetched");
+	assert_contains(reply.body, "Words never accepted");
+	assert_contains(reply.body, wait_id);
+	/* Every format of "MP3 for players" is preferred: no wait to set. */
+	assert_lacks(reply.body, players_wait);
+	{
+		g_autofree gchar *action = g_strdup_printf("action=\"%s\"", lossless_path);
+
+		assert_contains(reply.body, action);
+	}
+	assert_csp_clean(reply.body);
+	save_page("profiles.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Saved: the wait, and the words without repeats or empty lines. */
+	reply = post_as(fx, fx->admin, "/music/profiles", lossless_path,
+		"wait=3&words=karaoke%0D%0Atribute%0D%0A%0D%0AKaraoke%0D%0A++live+at+the+example+hall++");
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	g_assert_nonnull(location);
+	g_assert_true(g_str_has_prefix(location, "/music/profiles?done=saved"));
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT wait_days FROM music_profile WHERE name = 'Lossless'"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_profile WHERE name = 'Lossless'"
+		" AND refused_words = ARRAY['karaoke', 'tribute', 'live at the example hall']"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_profile WHERE name = 'Lossless' AND formats ="
+		" ARRAY['FLAC', 'FLAC 24-bit', 'ALAC', 'ALAC 24-bit', 'MP3 320', 'MP3 V0'] AND preferred = 4"), ==, 1);
+	reply = get_as(fx, fx->admin, "/music/profiles?done=saved");
+	assert_contains(reply.body, "Saved.");
+	assert_contains(reply.body, "karaoke, tribute, live at the example hall");
+	assert_contains(reply.body, "3 days");
+	axis_test_reply_clear(&reply);
+
+	/* Refused: a wait out of range, with the words typed kept. */
+	reply = post_as(fx, fx->admin, "/music/profiles", lossless_path, "wait=400&words=example+word");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Not saved: the wait is a whole number of days from 0 to 365.");
+	assert_contains(reply.body, "example word");
+	assert_contains(reply.body, "value=\"400\"");
+	axis_test_reply_clear(&reply);
+	/* A character that is not text, and too many words. */
+	reply = post_as(fx, fx->admin, "/music/profiles", lossless_path, "wait=3&words=a%09b");
+	assert_contains(reply.body, "Not saved: the words hold a character that is not text, such as a tab.");
+	axis_test_reply_clear(&reply);
+	for (i = 0; i < 51; i++)
+		g_string_append_printf(many, "word%u%%0A", i);
+	g_string_append(many, "&wait=3");
+	reply = post_as(fx, fx->admin, "/music/profiles", lossless_path, many->str);
+	assert_contains(reply.body, "Not saved: there are more than 50 words.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_profile WHERE name = 'Lossless' AND wait_days = 3"
+		" AND cardinality(refused_words) = 3"), ==, 1);
+
+	/* A profile without a wait to set keeps its wait. */
+	reply = post_as(fx, fx->admin, "/music/profiles", players_path, "words=tribute");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_profile WHERE name = 'MP3 for players' AND wait_days = 0"
+		" AND refused_words = ARRAY['tribute']"), ==, 1);
+	/* No words: none refused. */
+	reply = post_as(fx, fx->admin, "/music/profiles", players_path, "words=");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT cardinality(refused_words) FROM music_profile WHERE name ="
+		" 'MP3 for players'"), ==, 0);
+
+	/* What changes nothing. */
+	reply = post_as(fx, fx->viewer, "/music", lossless_path, "wait=9&words=");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, NULL, lossless_path, "wait=9&words=");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	for (i = 0; bad[i] != NULL; i++) {
+		g_autofree gchar *path = g_strdup_printf("/music/profiles/%s", bad[i]);
+
+		reply = post_as(fx, fx->admin, "/music/profiles", path, "wait=9&words=");
+		if (reply.status != 404)
+			g_error("POST %s: %u", path, reply.status);
+		axis_test_reply_clear(&reply);
+	}
+	reply = get_as(fx, fx->viewer, "/music/profiles");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT wait_days FROM music_profile WHERE name = 'Lossless'"), ==, 3);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2317,5 +2441,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/refusals", Fixture, NULL, test_refusals);
 	AXIS_TEST_ADD_DB_CASE("/web/music/header-two-artists", Fixture, NULL, test_header_two_artists);
 	AXIS_TEST_ADD_DB_CASE("/web/music/header-search-asks-once", Fixture, NULL, test_header_search_asks_once);
+	AXIS_TEST_ADD_DB_CASE("/web/music/profiles-change", Fixture, NULL, test_profiles_change);
 	return g_test_run();
 }

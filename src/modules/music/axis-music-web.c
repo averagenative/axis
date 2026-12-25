@@ -31,6 +31,8 @@
  *                                    (album-<id>=yes)
  *   POST /music/artists/:id/fetch    Try again: its list asked for now
  *   POST /music/settings             naming=, profile=, contact=
+ *   POST /music/profiles/:id         a profile's wait (wait=, days) and the
+ *                                    words it refuses (words=, one a line)
  *
  * Anyone logged in sees the albums and their states; every action is an
  * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
@@ -52,6 +54,7 @@
 #include "acquire/axis-acquire-ready.h"
 #include "core/axis-error.h"
 #include "library/axis-library-name.h"
+#include "modules/music/axis-music-format.h"
 #include "web/axis-web-action-row.h"
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
@@ -2144,6 +2147,13 @@ typedef struct
 {
 	GPtrArray *profiles;
 	gint64     default_id;
+	/* What a form posted. */
+	gboolean   saving;
+	gint64     id;
+	gchar     *wait;	/* nullable: the form had no wait */
+	gchar     *words;
+	gboolean   found;
+	gchar     *refused;	/* why the form was not saved */
 	GError    *error;
 } ProfilesWork;
 
@@ -2153,8 +2163,24 @@ profiles_work_free(gpointer data)
 	ProfilesWork *work = data;
 
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_free(work->wait);
+	g_free(work->words);
+	g_free(work->refused);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* The days of a wait typed in a form: 0 to 365, else -1. */
+static gint
+wait_of(const gchar *text)
+{
+	guint64 value = 0;
+	g_autofree gchar *typed = text != NULL ? g_strstrip(g_strdup(text)) : NULL;
+
+	if (typed == NULL || typed[0] == '\0' || strlen(typed) > 3 ||
+	    !g_ascii_string_to_unsigned(typed, 10, 0, 365, &value, NULL))
+		return -1;
+	return (gint)value;
 }
 
 static void
@@ -2164,6 +2190,23 @@ profiles_run(
 ){
 	ProfilesWork *work = data;
 
+	if (work->saving) {
+		g_autoptr(AxisMusicProfile) profile = NULL;
+		g_autoptr(GPtrArray) words = NULL;
+		gint wait = -1;
+
+		if (!axis_music_profile_get(self, work->id, &profile, &work->error))
+			return;
+		work->found = profile != NULL;
+		if (profile == NULL)
+			return;
+		if (work->wait != NULL && (wait = wait_of(work->wait)) < 0)
+			work->refused = g_strdup("the wait is a whole number of days from 0 to 365");
+		else if (!axis_music_refused_words_read(work->words, &words, &work->refused))
+			;
+		else if (!axis_music_profile_change(self, work->id, wait, words, &work->found, &work->error))
+			return;
+	}
 	if (axis_music_profiles(self, &work->profiles, &work->error))
 		work->default_id = axis_music_default_profile(self, &work->error);
 }
@@ -2183,6 +2226,75 @@ formats_text(
 	return g_string_free(g_steal_pointer(&text), FALSE);
 }
 
+/* The words a profile refuses, one a line. */
+static gchar *
+lines_text(const GPtrArray *words)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; words != NULL && i < words->len; i++)
+		g_string_append_printf(text, "%s%s", i > 0 ? "\n" : "", (const gchar *)g_ptr_array_index(words, i));
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* A profile's form: its wait, when it has a format it does not prefer, and
+ * the words it refuses; what was typed again when it was refused. */
+static HtmxNode *
+profile_form(
+	HtmxRequest            *request,
+	const ProfilesWork     *work,
+	const AxisMusicProfile *profile
+){
+	g_autofree gchar *action = g_strdup_printf("/music/profiles/%" G_GINT64_FORMAT, profile->id);
+	g_autofree gchar *wait_id = g_strdup_printf("music-profile-%" G_GINT64_FORMAT "-wait", profile->id);
+	g_autofree gchar *words_id = g_strdup_printf("music-profile-%" G_GINT64_FORMAT "-words", profile->id);
+	gboolean typed = work->refused != NULL && work->id == profile->id;
+	g_autofree gchar *wait = typed && work->wait != NULL ? g_strdup(work->wait) : g_strdup_printf("%d",
+		profile->wait_days);
+	g_autofree gchar *words = typed ? g_strdup(work->words != NULL ? work->words : "") :
+		lines_text(profile->refused_words);
+	HtmxForm *form = post_form(request, action);
+	HtmxDiv *field = htmx_div_new();
+	HtmxLabel *label = htmx_label_new_for(words_id);
+	HtmxTextarea *area = htmx_textarea_new_with_name("words");
+
+	htmx_element_add_class(HTMX_ELEMENT(form), "form");
+	if (profile->preferred < profile->formats->len) {
+		HtmxDiv *wait_field = htmx_div_new();
+		HtmxLabel *wait_label = htmx_label_new_for(wait_id);
+		HtmxInput *input = htmx_input_new(HTMX_INPUT_NUMBER);
+
+		htmx_element_add_class(HTMX_ELEMENT(wait_field), "field");
+		htmx_node_set_text_content(HTMX_NODE(wait_label), "Wait before one not preferred (days)");
+		htmx_element_set_id(HTMX_ELEMENT(input), wait_id);
+		htmx_input_set_name(input, "wait");
+		htmx_input_set_value(input, wait);
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "min", "0");
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "max", "365");
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "required", "required");
+		ADD(wait_field, wait_label);
+		ADD(wait_field, input);
+		ADD(wait_field, axis_web_storage_text("help", "0 to 365. Counted from the album's first search. Until then "
+			"Axis takes only a preferred format; after it, the best format it finds. 0 takes the best found at once."));
+		ADD(form, wait_field);
+	}
+	htmx_element_add_class(HTMX_ELEMENT(field), "field");
+	htmx_node_set_text_content(HTMX_NODE(label), "Words never accepted");
+	htmx_element_set_id(HTMX_ELEMENT(area), words_id);
+	htmx_textarea_set_rows(area, 3);
+	htmx_element_set_attribute(HTMX_ELEMENT(area), "spellcheck", "false");
+	if (words[0] != '\0')
+		htmx_node_set_text_content(HTMX_NODE(area), words);
+	ADD(field, label);
+	ADD(field, area);
+	ADD(field, axis_web_storage_text("help", "A word or a phrase a line, such as karaoke. A release whose name holds "
+		"one as a word of its own, in any case, is never taken. At most 50, of up to 50 characters each."));
+	ADD(form, field);
+	ADD(form, submit_button("Save the profile", "button-primary"));
+	return HTMX_NODE(form);
+}
+
 static HtmxResponse *
 profiles_done(
 	AxisMusic   *self,
@@ -2195,11 +2307,26 @@ profiles_done(
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
+	if (work->saving && !work->found)
+		return axis_web_error_respond(request, 404, "Not found", "There is no format profile at this address.");
+	if (work->saving && work->refused == NULL) {
+		g_autofree gchar *place = g_strdup_printf("music-profile-%" G_GINT64_FORMAT, work->id);
+
+		return axis_web_place_redirect(request, "/music/profiles", "saved", place);
+	}
 	ADD(content, heading(1, "Format profiles"));
 	ADD(content, axis_web_page_intro("What an album may be fetched as. The formats a profile prefers are taken first; "
 		"one it accepts but does not prefer is taken only after the album has been searched for the profile's wait "
-		"without a preferred one. Axis never replaces a file by itself. These profiles come with Axis; changing them "
-		"comes in a later version, with the searches."));
+		"without a preferred one. Axis never replaces a file by itself. These profiles come with Axis: you can change "
+		"each one's wait and the words it never accepts. Which formats each takes, and in what order, is fixed."));
+	if (work->refused != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
+
+		ADD(content, axis_web_storage_text("notice notice-warning", text));
+	}
+	if (g_strcmp0(htmx_request_get_query_param(request, "done"), "saved") == 0)
+		ADD(content, axis_web_storage_text("notice notice-ok", "Saved. The next search of each album decides by it; "
+			"a release already chosen stays chosen."));
 	for (i = 0; i < work->profiles->len; i++) {
 		const AxisMusicProfile *profile = g_ptr_array_index(work->profiles, i);
 		g_autofree gchar *preferred = formats_text(profile->formats, 0, profile->preferred);
@@ -2207,17 +2334,26 @@ profiles_done(
 		g_autofree gchar *wait = g_strdup_printf("%d %s", profile->wait_days, profile->wait_days == 1 ? "day" : "days");
 		g_autofree gchar *title = g_strdup_printf("%s%s", profile->name, profile->id == work->default_id ?
 			" (new albums take it)" : "");
+		g_autofree gchar *kept = axis_music_kept_text(profile->formats, profile->kept_as);
+		g_autofree gchar *place = g_strdup_printf("music-profile-%" G_GINT64_FORMAT, profile->id);
+		g_autofree gchar *words = formats_text(profile->refused_words, 0, profile->refused_words->len);
 		HtmxNode *card = card_new(title);
 		HtmxNode *facts = axis_web_browser_facts_new();
 
+		htmx_element_set_id(HTMX_ELEMENT(card), place);
 		axis_web_browser_fact(facts, "Preferred, in order", preferred);
 		axis_web_browser_fact(facts, "Also accepted", accepted[0] != '\0' ? accepted : "Nothing else");
 		if (accepted[0] != '\0')
 			axis_web_browser_fact(facts, "Wait before one not preferred", wait);
-		axis_web_browser_fact(facts, "Kept as", "As fetched");
+		axis_web_browser_fact(facts, "Kept as", kept);
 		axis_web_browser_fact(facts, "A release that names no format", profile->unstated_ok ? "Accepted" :
 			"Not accepted");
+		axis_web_browser_fact(facts, "Words never accepted", words[0] != '\0' ? words : "None");
 		ADD(card, facts);
+		if (axis_music_kept_converts(profile->kept_as))
+			ADD(card, axis_web_storage_text("help", "Converting at import comes in a later version of Axis. Until "
+				"then, the files of a format to be converted are kept as fetched."));
+		ADD(card, profile_form(request, work, profile));
 		ADD(content, card);
 	}
 	return axis_web_page_respond(request, "Format profiles", HTMX_NODE(content));
@@ -2228,6 +2364,24 @@ handle_profiles(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return axis_music_web_dispatch(user_data, request, profiles_run, profiles_done, g_new0(ProfilesWork, 1),
 		profiles_work_free);
+}
+
+static HtmxResponse *
+handle_profile_save(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	ProfilesWork *work;
+	gint64 id = param_id(params);
+	const gchar *wait = htmx_request_get_form_value(request, "wait");
+	const gchar *words = htmx_request_get_form_value(request, "words");
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(ProfilesWork, 1);
+	work->saving = TRUE;
+	work->id = id;
+	work->wait = wait != NULL ? g_strdup(wait) : NULL;
+	work->words = g_strdup(words != NULL ? words : "");
+	return axis_music_web_dispatch(user_data, request, profiles_run, profiles_done, work, profiles_work_free);
 }
 
 /* ── Music settings ─────────────────────────────────────────────── */
@@ -2966,6 +3120,8 @@ axis_music_web_register(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/add", AXIS_WEB_ROUTE_ADMIN, handle_add_page, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/profiles", AXIS_WEB_ROUTE_ADMIN, handle_profiles, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/profiles/:id", AXIS_WEB_ROUTE_ADMIN, handle_profile_save,
+		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/settings", AXIS_WEB_ROUTE_ADMIN, handle_settings, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/settings", AXIS_WEB_ROUTE_ADMIN, handle_settings_save, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums", AXIS_WEB_ROUTE_ADMIN, handle_add, self);

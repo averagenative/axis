@@ -184,6 +184,76 @@ axis_release_title_key(const gchar *text)
 	return g_string_free(out, FALSE);
 }
 
+gchar *
+axis_release_title_words(
+	const gchar *text,
+	const gchar *keep
+){
+	gchar *decomposed;
+	gchar *folded;
+	gchar *again;
+	GString *out;
+	const gchar *p;
+	gboolean space = FALSE;
+	gsize length;
+
+	if (text == NULL)
+		return NULL;
+	length = strlen(text);
+	if (length > KEY_MAX_INPUT || !g_utf8_validate(text, (gssize)length, NULL))
+		return NULL;
+	decomposed = g_utf8_normalize(text, -1, G_NORMALIZE_NFKD);
+	if (decomposed == NULL)
+		return NULL;
+	folded = g_utf8_casefold(decomposed, -1);
+	g_free(decomposed);
+	again = g_utf8_normalize(folded, -1, G_NORMALIZE_NFKD);
+	g_free(folded);
+	if (again == NULL)
+		return NULL;
+	out = g_string_new(NULL);
+	for (p = again; *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_unichar_tolower(g_utf8_get_char(p));
+		const gchar *plain = plain_letters(c);
+
+		if (plain == NULL) {
+			switch (g_unichar_type(c)) {
+			case G_UNICODE_NON_SPACING_MARK:
+			case G_UNICODE_ENCLOSING_MARK:
+			case G_UNICODE_SPACING_MARK:
+				continue;
+			default:
+				break;
+			}
+			if (apostrophe(c))
+				continue;
+		}
+		if (c == '&') {
+			/* "and", a word of its own. */
+			while (strncmp(p + 1, "amp;", 4) == 0)
+				p += 4;
+			if (out->len > 0)
+				g_string_append_c(out, ' ');
+			g_string_append(out, "and");
+			space = TRUE;
+			continue;
+		}
+		if (plain == NULL && !g_unichar_isalnum(c) && (c >= 0x80 || keep == NULL || strchr(keep, (gchar)c) == NULL)) {
+			space = out->len > 0;
+			continue;
+		}
+		if (space)
+			g_string_append_c(out, ' ');
+		space = FALSE;
+		if (plain != NULL)
+			g_string_append(out, plain);
+		else
+			g_string_append_unichar(out, c);
+	}
+	g_free(again);
+	return g_string_free(out, FALSE);
+}
+
 /* ── Matching ───────────────────────────────────────────────────── */
 
 typedef enum
