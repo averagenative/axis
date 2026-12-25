@@ -200,7 +200,8 @@ check_caps(
 
 	switch (axis_newznab_parse_caps(text, length, &caps, &allowance, &version, &document, &problem)) {
 	case AXIS_NEWZNAB_READ_OK:
-		if (problem != NULL || caps.modes > 7 || caps.movie_ids > 7 || caps.tv_ids > 7 || caps.limit_max < 0 ||
+		if (problem != NULL || caps.modes > AXIS_INDEXER_MODES_ALL || caps.movie_ids > 7 || caps.tv_ids > 7 ||
+		    caps.limit_max < 0 ||
 		    caps.limit_max > 100000 || caps.limit_default < 0 || caps.limit_default > 100000)
 			abort();
 		if (version != NULL && !clean_text(version, 64))
@@ -265,14 +266,15 @@ check_date(
 }
 
 /* A request from lines: kind, title, IMDb identifier, numbers; then the
- * capabilities' bits. */
+ * capabilities' bits (those of the book and the music searches from bit 24
+ * on); then an artist, which is also the author. */
 static void
 check_request(
 	const gchar *text,
 	gsize        length
 ){
 	gchar *copy = g_strndup(text, length);
-	gchar **lines = g_strsplit(copy, "\n", 10);
+	gchar **lines = g_strsplit(copy, "\n", 11);
 	AxisIndexerRequest request;
 	AxisIndexerCaps caps;
 	guint count = g_strv_length(lines);
@@ -281,9 +283,11 @@ check_request(
 	guint i;
 
 	axis_indexer_request_init(&request, (AxisIndexerQueryKind)(count > 0 && lines[0][0] != '\0' ?
-		(guint)(lines[0][0] - '0') % 5 : 0));
+		(guint)(lines[0][0] - '0') % (AXIS_INDEXER_QUERY_MUSIC + 1) : 0));
 	request.title = count > 1 ? lines[1] : NULL;
 	request.imdb_id = count > 2 && lines[2][0] != '\0' ? lines[2] : NULL;
+	request.artist = count > 10 ? lines[10] : NULL;
+	request.author = request.artist;
 	for (i = 3; i < count && i < 10; i++)
 		numbers[i - 3] = g_ascii_strtoll(lines[i], NULL, 10);
 	request.year = (gint)numbers[0];
@@ -293,7 +297,7 @@ check_request(
 	request.episode = (gint)numbers[4];
 	memset(&caps, 0, sizeof(caps));
 	caps.read_us = numbers[5] != 0 ? 1 : 0;
-	caps.modes = (guint)(numbers[6] & 7);
+	caps.modes = (guint)(numbers[6] & 7) | ((guint)((numbers[6] >> 24) & 0xff) << 3);
 	caps.movie_ids = (guint)((numbers[6] >> 3) & 7);
 	caps.tv_ids = (guint)((numbers[6] >> 6) & 7);
 	caps.movie_text = (numbers[6] & 512) != 0;
