@@ -2152,7 +2152,12 @@ test_list_offer(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state || ' ' || tries FROM book_irc_search", one->state, WAIT));
 	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, one->taken ? 1 : 0);
 	g_assert_cmpuint(axis_test_irc_file_received(fx->irc), ==, 0);
-	assert_q(fx, one->offered_by, "SELECT offered_by FROM book_irc");
+	/* (Who offered is written after the line was read, and the answer to
+	 * the PING above does not wait for that write.) */
+	if (one->offered_by != NULL)
+		g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT offered_by FROM book_irc", one->offered_by, WAIT));
+	else
+		assert_q(fx, NULL, "SELECT offered_by FROM book_irc");
 	if (g_str_has_prefix(one->state, "waiting"))
 		assert_q(fx, "15 The search bot offered a list that Axis does not take: it is larger than 4 MiB.",
 			"SELECT round(extract(epoch FROM not_before - now()) / 60) || ' ' || message FROM book_irc_search");
