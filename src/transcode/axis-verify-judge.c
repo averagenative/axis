@@ -215,6 +215,33 @@ axis_verify_evidence_drop_copied(AxisVerifyEvidence *evidence)
 }
 
 void
+axis_verify_evidence_drop_spans(AxisVerifyEvidence *evidence)
+{
+	g_return_if_fail(evidence != NULL);
+
+	g_clear_pointer(&evidence->source_spans, g_free);
+	g_clear_pointer(&evidence->output_spans, g_free);
+	evidence->n_source_spans = 0;
+	evidence->n_output_spans = 0;
+	evidence->spanned = FALSE;
+}
+
+const AxisVerifySpan *
+axis_verify_span_find(
+	const AxisVerifySpan *spans,
+	guint                 n,
+	guint                 index
+){
+	guint i;
+
+	for (i = 0; spans != NULL && i < n; i++) {
+		if (spans[i].index == index)
+			return &spans[i];
+	}
+	return NULL;
+}
+
+void
 axis_verify_evidence_free(AxisVerifyEvidence *evidence)
 {
 	guint k;
@@ -232,6 +259,7 @@ axis_verify_evidence_free(AxisVerifyEvidence *evidence)
 	g_free(evidence->decode_signature);
 	axis_verify_run_clear(&evidence->source_packets.run);
 	axis_verify_run_clear(&evidence->output_packets.run);
+	axis_verify_evidence_drop_spans(evidence);
 	axis_verify_run_clear(&evidence->tracks);
 	g_strfreev(evidence->source_hashes);
 	for (k = 0; k < AXIS_VERIFY_MAX_POINTS; k++)
@@ -286,6 +314,12 @@ axis_verify_evidence_complete(
 		if (!axis_verify_run_reportable(&evidence->points[k].run))
 			return FALSE;
 	}
+	if (evidence->spanned &&
+	    (!evidence->source_packets.read || !evidence->output_packets.read ||
+	     evidence->n_source_spans > AXIS_VERIFY_MAX_TRACKS || evidence->n_output_spans > AXIS_VERIFY_MAX_TRACKS ||
+	     (evidence->n_source_spans > 0 && evidence->source_spans == NULL) ||
+	     (evidence->n_output_spans > 0 && evidence->output_spans == NULL)))
+		return FALSE;
 	if (evidence->copied) {
 		if (!axis_verify_run_reportable(&evidence->rest) || evidence->n_alone != plan->n_tracks ||
 		    (evidence->n_alone > 0 && (evidence->output_alone == NULL || evidence->source_alone == NULL ||
@@ -393,6 +427,54 @@ copied_fits(
 	return TRUE;
 }
 
+/* Whether one file's spans agree with themselves and with its picture's
+ * count, read in the same listing. */
+static gboolean
+spans_fit(
+	const AxisVerifySpan   *spans,
+	guint                   n,
+	gint                    picture,
+	const AxisVerifyCount  *count,
+	gchar                 **problem
+){
+	gboolean picture_seen = FALSE;
+	guint i;
+	guint j;
+
+	for (i = 0; i < n; i++) {
+		const AxisVerifySpan *s = &spans[i];
+		gboolean clock = s->time_base_num > 0 && s->time_base_den > 0;
+
+		for (j = 0; j < i; j++) {
+			if (spans[j].index == s->index)
+				return refuse(problem, "a stream's packets are measured twice");
+		}
+		if (s->index > AXIS_VERIFY_MAX_STREAM_INDEX || s->packets > (guint64)AXIS_VERIFY_MAX_COUNT ||
+		    s->timed > s->packets || (!clock && (s->time_base_num != 0 || s->time_base_den != 0)) ||
+		    (s->timed > 0 && !clock))
+			return refuse(problem, "a stream's packet figures do not agree");
+		if (s->timed == 0) {
+			if (s->start_ns != 0 || s->latest_ns != 0 || s->end_ns != 0 || s->last_ns != 0 || s->common_ns != 0 ||
+			    s->largest_ns != 0)
+				return refuse(problem, "a stream's packet figures do not agree");
+		} else if (s->start_ns > s->latest_ns || s->latest_ns > s->end_ns || s->last_ns < 0 || s->common_ns < 0 ||
+		           s->last_ns > s->largest_ns || s->common_ns > s->largest_ns ||
+		           s->largest_ns > (gint64)AXIS_VERIFY_MAX_COUNT || s->start_ns < -(gint64)AXIS_VERIFY_MAX_COUNT ||
+		           s->end_ns > (gint64)AXIS_VERIFY_MAX_COUNT ||
+		           s->end_ns - s->last_ns < s->start_ns) {
+			return refuse(problem, "a stream's packet figures do not agree");
+		}
+		if (picture >= 0 && s->index == (guint)picture) {
+			picture_seen = TRUE;
+			if (s->packets != count->count)
+				return refuse(problem, "the picture's packets are counted otherwise in the same listing");
+		}
+	}
+	if (!picture_seen && count->count != 0)
+		return refuse(problem, "the picture's packets are counted otherwise in the same listing");
+	return TRUE;
+}
+
 static gboolean
 hashes_fit(
 	gchar      **hashes,
@@ -458,6 +540,12 @@ axis_verify_evidence_fits(
 	if (evidence->output_packets.read && (evidence->output_packets.run.status != AXIS_PROBE_RUN_OK ||
 	                                      evidence->output_packets.bytes > (guint64)MAX(output_size, 0)))
 		return refuse(problem, "the converted file's packet count is not plausible");
+	if (evidence->spanned &&
+	    (!spans_fit(evidence->source_spans, evidence->n_source_spans, plan->picture_source, &evidence->source_packets,
+	                problem) ||
+	     !spans_fit(evidence->output_spans, evidence->n_output_spans, (gint)plan->picture_output,
+	                &evidence->output_packets, problem)))
+		return FALSE;
 	for (k = 0; k < evidence->n_points; k++) {
 		const AxisVerifyPicture *p = &evidence->points[k];
 
@@ -1216,6 +1304,209 @@ kind_word(AxisStreamKind kind)
 	default:
 		return "data";
 	}
+}
+
+/* 6: the tracks */
+
+/* Nanoseconds in milliseconds to three places, its sign written: "+100",
+ * "-0.333", "0". */
+static gchar *
+signed_ms(gint64 ns)
+{
+	gchar buffer[G_ASCII_DTOSTR_BUF_SIZE];
+	g_autofree gchar *text = g_strdup(g_ascii_formatd(buffer, sizeof(buffer), "%.3f", (gdouble)ns / 1e6));
+	gsize n = strlen(text);
+
+	while (n > 0 && text[n - 1] == '0')
+		text[--n] = '\0';
+	if (n > 0 && text[n - 1] == '.')
+		text[--n] = '\0';
+	if (strcmp(text, "-0") == 0)
+		return g_strdup("0");
+	return ns > 0 && strcmp(text, "0") != 0 ? g_strconcat("+", text, NULL) : g_steal_pointer(&text);
+}
+
+/* The same without its sign. */
+static gchar *
+plain_ms(gint64 ns)
+{
+	g_autofree gchar *text = signed_ms(ns < 0 ? -ns : ns);
+
+	return g_strdup(text[0] == '+' ? text + 1 : text);
+}
+
+/* One tick of a span's clock in nanoseconds (0 without one). */
+static gint64
+span_tick(const AxisVerifySpan *span)
+{
+	if (span == NULL || span->time_base_num <= 0 || span->time_base_den <= 0)
+		return 0;
+	return (gint64)ceil((gdouble)span->time_base_num * 1e9 / (gdouble)span->time_base_den);
+}
+
+/* "the picture", "copied sound track 2 (E-AC-3)", "sound track made anew
+ * from track 2 (AAC)": a kept stream, in the check's sentences. */
+static gchar *
+kept_name(
+	const AxisConvertStream *s,
+	gboolean                 picture
+){
+	g_autofree gchar *codec = codec_word(s->codec);
+	const gchar *kind = kind_word(s->kind);
+
+	if (picture)
+		return g_strdup("picture");
+	if (s->action == AXIS_CONVERT_COPY)
+		return g_strdup_printf("copied %s track %d (%s)", kind, s->source + 1, codec);
+	return g_strdup_printf("%s track made anew from track %d (%s)", kind, s->source + 1, codec);
+}
+
+gboolean
+axis_verify_judge_spans(
+	const AxisVerifyEvidence  *evidence,
+	const AxisVerifyPlan      *checks,
+	const AxisConvertPlan     *plan,
+	gchar                    **detail
+){
+	const AxisVerifySpan *p;
+	const AxisVerifySpan *q;
+	const AxisConvertStream *picture_stream;
+	gboolean picture_anew;
+	gint64 frame;
+	gint64 widest_start = 0;
+	gint64 widest_length = 0;
+	guint measured = 0;
+	guint i;
+
+	g_return_val_if_fail(evidence != NULL && checks != NULL && plan != NULL && detail != NULL, FALSE);
+
+	*detail = NULL;
+	if (!evidence->spanned) {
+		*detail = g_strdup("Each track's start and length were not measured.");
+		return FALSE;
+	}
+	p = axis_verify_span_find(evidence->source_spans, evidence->n_source_spans, (guint)MAX(checks->picture_source, 0));
+	q = axis_verify_span_find(evidence->output_spans, evidence->n_output_spans, checks->picture_output);
+	if (checks->picture_source < 0 || p == NULL || q == NULL || p->timed == 0 || q->timed == 0) {
+		*detail = g_strdup("The picture's packets have no times in one of the files, so its tracks cannot be measured "
+			"against it.");
+		return FALSE;
+	}
+	picture_stream = stream_at(plan, checks->picture_output);
+	picture_anew = picture_stream == NULL || picture_stream->action != AXIS_CONVERT_COPY;
+	/* A frame of the picture: the encoder puts the first one on its own
+	 * grid, up to half a frame from where it was. */
+	frame = MAX(p->common_ns, q->common_ns);
+	for (i = 0; plan->streams != NULL && i < plan->streams->len; i++) {
+		const AxisConvertStream *s = g_ptr_array_index(plan->streams, i);
+		const AxisVerifySpan *x;
+		const AxisVerifySpan *y;
+		gboolean reference = s->position == checks->picture_output;
+		gboolean anew = s->action != AXIS_CONVERT_COPY;
+		g_autofree gchar *name = NULL;
+		gint64 tick;
+		gint64 made;
+		gint64 allowed;
+		gint64 apart;
+
+		if (s->source < 0 || s->attached_pic ||
+		    (s->kind != AXIS_STREAM_VIDEO && s->kind != AXIS_STREAM_AUDIO && s->kind != AXIS_STREAM_SUBTITLE) ||
+		    (s->kind == AXIS_STREAM_SUBTITLE && anew))
+			continue;
+		x = axis_verify_span_find(evidence->source_spans, evidence->n_source_spans, (guint)s->source);
+		y = axis_verify_span_find(evidence->output_spans, evidence->n_output_spans, s->position);
+		if ((x == NULL || x->timed == 0) && (y == NULL || y->timed == 0))
+			continue;
+		name = kept_name(s, reference);
+		if (x == NULL || x->timed == 0 || y == NULL || y->timed == 0) {
+			*detail = g_strdup_printf("The %s (output stream %u) has packets with a time in %s only.", name, s->position,
+				x == NULL || x->timed == 0 ? "the converted file" : "the original");
+			return FALSE;
+		}
+		measured++;
+		/* The coarsest clock of the four the two differences are read on:
+		 * each time is on its container's clock, up to a tick from where it
+		 * was (an AVI's sound ticks a frame at a time). */
+		tick = MAX(MAX(span_tick(x), span_tick(y)), MAX(span_tick(p), span_tick(q)));
+		/* A track made anew starts with its encoder's priming, not its
+		 * source's: up to a packet of it apart. */
+		made = anew && !reference ? y->largest_ns : 0;
+
+		if (!reference) {
+			gint64 here = y->start_ns - q->start_ns;
+			gint64 there = x->start_ns - p->start_ns;
+
+			apart = here - there;
+			allowed = MIN(2 * tick + (picture_anew ? frame / 2 : 0) + made, AXIS_VERIFY_SPAN_MAX_NS);
+			if (ABS(apart) > allowed) {
+				g_autofree gchar *by = plain_ms(apart);
+				g_autofree gchar *at_here = signed_ms(here);
+				g_autofree gchar *at_there = signed_ms(there);
+				g_autofree gchar *limit = plain_ms(allowed);
+
+				*detail = g_strdup_printf("The %s (output stream %u) starts %s ms %s against the picture than in the "
+					"original (at %s ms from the picture's first packet; %s ms in the original), more than the %s ms "
+					"allowed.", name, s->position, by, apart > 0 ? "later" : "earlier", at_here, at_there, limit);
+				return FALSE;
+			}
+			widest_start = MAX(widest_start, ABS(apart));
+		}
+
+		if (s->kind == AXIS_STREAM_SUBTITLE) {
+			/* A subtitle's duration may be the container's: from its first
+			 * packet's time to its last one's. */
+			gint64 here = y->latest_ns - y->start_ns;
+			gint64 there = x->latest_ns - x->start_ns;
+
+			apart = here - there;
+			allowed = MIN(2 * tick, AXIS_VERIFY_SPAN_MAX_NS);
+			if (ABS(apart) > allowed) {
+				g_autofree gchar *by = plain_ms(apart);
+				g_autofree gchar *a = plain_ms(here);
+				g_autofree gchar *b = plain_ms(there);
+				g_autofree gchar *limit = plain_ms(allowed);
+
+				*detail = g_strdup_printf("The %s (output stream %u) has its last packet %s ms after its first, and %s ms "
+					"in the original: %s ms %s, more than the %s ms allowed.", name, s->position, a, b, by,
+					apart > 0 ? "longer" : "shorter", limit);
+				return FALSE;
+			}
+		} else {
+			gint64 here = y->end_ns - y->start_ns;
+			gint64 there = x->end_ns - x->start_ns;
+
+			/* A short last packet in the original that the copy writes at
+			 * the frame's own duration: its packet, measured with the
+			 * original's duration. */
+			if (!anew && y->last_ns == y->common_ns && x->last_ns < y->last_ns)
+				here -= y->last_ns - x->last_ns;
+			apart = here - there;
+			if (reference)
+				allowed = 2 * tick + (picture_anew ? frame : 0);
+			else
+				allowed = MIN(2 * tick + 2 * made, AXIS_VERIFY_SPAN_MAX_NS);
+			if (ABS(apart) > allowed) {
+				g_autofree gchar *by = plain_ms(apart);
+				g_autofree gchar *a = plain_ms(here);
+				g_autofree gchar *b = plain_ms(there);
+				g_autofree gchar *limit = plain_ms(allowed);
+
+				*detail = g_strdup_printf("The %s (output stream %u) lasts %s ms by its own packets, and %s ms in the "
+					"original: %s ms %s, more than the %s ms allowed.", name, s->position, a, b, by,
+					apart > 0 ? "longer" : "shorter", limit);
+				return FALSE;
+			}
+		}
+		widest_length = MAX(widest_length, ABS(apart));
+	}
+	{
+		g_autofree gchar *a = plain_ms(widest_start);
+		g_autofree gchar *b = plain_ms(widest_length);
+
+		*detail = g_strdup_printf("each stream kept (%u) starts against the picture and lasts, by its own packets, as "
+			"in the original: at most %s ms and %s ms apart", measured, a, b);
+	}
+	return TRUE;
 }
 
 gboolean

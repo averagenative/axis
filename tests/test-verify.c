@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <math.h>
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
@@ -191,7 +192,7 @@ test_commands(void)
 	decode = axis_verify_decode_argv(&tools, plan);
 	point = axis_verify_point_argv(&tools, plan, 1);
 	tracks = axis_verify_tracks_argv(&tools, plan);
-	packets = axis_verify_packets_argv(&tools, 0);
+	packets = axis_verify_packets_argv(&tools);
 
 	/* The decode: two threads for its input, before the input; two for its
 	 * filters; its copied tracks hashed in the same reading. */
@@ -2502,6 +2503,929 @@ test_measure_said(void)
 	g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
+/* ── Check 6's tracks ───────────────────────────────────────────── */
+
+/* A span, its times in milliseconds. */
+static void
+set_span(
+	AxisVerifySpan *s,
+	guint           index,
+	guint64         packets,
+	gint            num,
+	gint            den,
+	gdouble         start_ms,
+	gdouble         latest_ms,
+	gdouble         end_ms,
+	gdouble         last_ms,
+	gdouble         common_ms,
+	gdouble         largest_ms
+){
+	memset(s, 0, sizeof(*s));
+	s->index = index;
+	s->packets = packets;
+	s->timed = packets;
+	s->time_base_num = num;
+	s->time_base_den = den;
+	s->start_ns = (gint64)llround(start_ms * 1e6);
+	s->latest_ns = (gint64)llround(latest_ms * 1e6);
+	s->end_ns = (gint64)llround(end_ms * 1e6);
+	s->last_ns = (gint64)llround(last_ms * 1e6);
+	s->common_ns = (gint64)llround(common_ms * 1e6);
+	s->largest_ns = (gint64)llround(largest_ms * 1e6);
+}
+
+/* Moves a span by @ms. */
+static void
+move_span(
+	AxisVerifySpan *s,
+	gdouble         ms
+){
+	gint64 by = (gint64)llround(ms * 1e6);
+
+	s->start_ns += by;
+	s->latest_ns += by;
+	s->end_ns += by;
+}
+
+/* good_evidence() with the spans of plan_init()'s plan, as a Matroska
+ * conversion lists them: the picture (24 frames a second), the AAC copied,
+ * the subtitle copied (3 -> 2), the stereo AAC made anew (1 -> 3). */
+static AxisVerifyEvidence *
+spanned_evidence(void)
+{
+	AxisVerifyEvidence *e = good_evidence();
+
+	e->spanned = TRUE;
+	e->n_source_spans = 3;
+	e->source_spans = g_new0(AxisVerifySpan, 3);
+	set_span(&e->source_spans[0], 0, 96, 1, 1000, 0, 3958, 4000, 42, 42, 42);
+	set_span(&e->source_spans[1], 1, 174, 1, 1000, -23, 3970, 3993, 23, 23, 23);
+	set_span(&e->source_spans[2], 3, 2, 1, 1000, 500, 2000, 3000, 1000, 1000, 1000);
+	e->n_output_spans = 4;
+	e->output_spans = g_new0(AxisVerifySpan, 4);
+	set_span(&e->output_spans[0], 0, 96, 1, 1000, 0, 3958, 4000, 42, 42, 42);
+	set_span(&e->output_spans[1], 1, 174, 1, 1000, -23, 3970, 3993, 23, 23, 23);
+	set_span(&e->output_spans[2], 2, 2, 1, 1000, 500, 2000, 3000, 1000, 1000, 1000);
+	set_span(&e->output_spans[3], 3, 190, 1, 1000, -21, 3989, 4010, 21, 21, 21);
+	return e;
+}
+
+/* Judged: whether it passed; *@detail the sentence. */
+static gboolean
+spans_judged(
+	const AxisVerifyEvidence  *e,
+	const AxisVerifyPlan      *checks,
+	const Plan                *p,
+	gchar                    **detail
+){
+	g_clear_pointer(detail, g_free);
+	return axis_verify_judge_spans(e, checks, &p->plan, detail);
+}
+
+static void
+assert_says(
+	const gchar *detail,
+	const gchar *part
+){
+	if (detail == NULL || strstr(detail, part) == NULL)
+		g_error("expected \"%s\" in: %s", part, detail != NULL ? detail : "(nothing)");
+}
+
+/* Spec (conversion-execution, check 6's tracks; review of
+ * convert-source-already-damaged, item 1): every stream kept starts against
+ * the picture, and lasts by its own packets, as its source does, within the
+ * clocks' ticks, half a frame of a picture made anew and a packet of a track
+ * made anew, never more than 49 ms; a track moved or cut by 100 ms is a
+ * rejection whatever the clocks; a short last packet that a copy writes at
+ * the frame's duration is the original's. */
+static void
+test_judge_spans(void)
+{
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autofree gchar *detail = NULL;
+	AxisVerifyEvidence *e;
+	Plan p;
+
+	plan_init(&p);
+	checks = axis_verify_plan_make(&p.plan, 4000, 2, 60000);
+
+	/* As the original: the made-anew track 2 ms later (its priming), 15 ms
+	 * longer. */
+	e = spanned_evidence();
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("rejected: %s", detail);
+	g_assert_cmpstr(detail, ==, "each stream kept (4) starts against the picture and lasts, by its own packets, as in "
+		"the original: at most 2 ms and 15 ms apart");
+	g_assert_true(axis_verify_evidence_fits(e, checks, 600, 1200, NULL));
+	axis_verify_evidence_free(e);
+
+	/* The copied track moved as a whole, by 100 ms either way and by 3 s:
+	 * its packets' own times, from its first, are the original's. */
+	e = spanned_evidence();
+	move_span(&e->output_spans[1], 100);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "The copied sound track 2 (AAC) (output stream 1) starts 100 ms later against the "
+		"picture than in the original (at +77 ms from the picture's first packet; -23 ms in the original), more than "
+		"the 23 ms allowed.");
+	move_span(&e->output_spans[1], -200);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "starts 100 ms earlier against the picture");
+	move_span(&e->output_spans[1], 3100);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "starts 3000 ms later");
+	/* Within half a frame of the picture made anew (its first frame put on
+	 * the encoder's grid) and two ticks: as the original. */
+	move_span(&e->output_spans[1], -3000 + 21);
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("half a frame: %s", detail);
+	axis_verify_evidence_free(e);
+
+	/* The picture moved instead: every track is then early against it. */
+	e = spanned_evidence();
+	move_span(&e->output_spans[0], 100);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "starts 100 ms earlier against the picture");
+	axis_verify_evidence_free(e);
+
+	/* The track made anew: its priming apart is allowed (a packet), 100 ms
+	 * is not, nor 100 ms less of it. */
+	e = spanned_evidence();
+	move_span(&e->output_spans[3], 40);
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("priming: %s", detail);
+	move_span(&e->output_spans[3], 60);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "The sound track made anew from track 2 (AAC) (output stream 3) starts 102 ms later "
+		"against the picture than in the original (at +79 ms from the picture's first packet; -23 ms in the "
+		"original), more than the 44 ms allowed.");
+	move_span(&e->output_spans[3], -100);
+	e->output_spans[3].end_ns -= 100000000;
+	e->output_spans[3].latest_ns -= 100000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "The sound track made anew from track 2 (AAC) (output stream 3) lasts 3931 ms by its "
+		"own packets, and 4016 ms in the original: 85 ms shorter, more than the 44 ms allowed.");
+	axis_verify_evidence_free(e);
+
+	/* The copied track cut short at its end, the file's duration as it was:
+	 * by its own length. */
+	e = spanned_evidence();
+	e->output_spans[1].end_ns -= 100000000;
+	e->output_spans[1].latest_ns -= 100000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "The copied sound track 2 (AAC) (output stream 1) lasts 3916 ms by its own packets, "
+		"and 4016 ms in the original: 100 ms shorter, more than the 2 ms allowed.");
+	axis_verify_evidence_free(e);
+
+	/* A short last packet in the original, written at the frame's duration
+	 * by the copy: the original's.  Not when the copy's last is not the
+	 * duration its packets have, nor when the original's is the longer. */
+	e = spanned_evidence();
+	e->source_spans[1].end_ns = 3983000000;
+	e->source_spans[1].last_ns = 13000000;
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("short last packet: %s", detail);
+	e->output_spans[1].common_ns = 22000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "10 ms longer, more than the 2 ms allowed");
+	axis_verify_evidence_free(e);
+	e = spanned_evidence();
+	e->output_spans[1].end_ns = 3983000000;
+	e->output_spans[1].last_ns = 13000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "10 ms shorter");
+	axis_verify_evidence_free(e);
+
+	/* The copied subtitle: its start, and its last packet's time. */
+	e = spanned_evidence();
+	move_span(&e->output_spans[2], 100);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "The copied subtitle track 4 (SUBRIP) (output stream 2) starts 100 ms later");
+	move_span(&e->output_spans[2], -100);
+	e->output_spans[2].latest_ns -= 100000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "has its last packet 1400 ms after its first, and 1500 ms in the original");
+	axis_verify_evidence_free(e);
+
+	/* The picture's own length: a frame and two ticks. */
+	e = spanned_evidence();
+	e->output_spans[0].end_ns += 44000000;
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("a frame: %s", detail);
+	e->output_spans[0].end_ns += 1000000;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "The picture (output stream 0) lasts 4045 ms by its own packets");
+	axis_verify_evidence_free(e);
+
+	/* Times in one file only; no picture times; not measured. */
+	e = spanned_evidence();
+	set_span(&e->output_spans[1], 1, 174, 1, 1000, 0, 0, 0, 0, 0, 0);
+	e->output_spans[1].timed = 0;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "has packets with a time in the original only");
+	set_span(&e->source_spans[1], 1, 174, 1, 1000, 0, 0, 0, 0, 0, 0);
+	e->source_spans[1].timed = 0;
+	/* The track made anew from it has times, its source none. */
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "(output stream 3) has packets with a time in the converted file only");
+	set_span(&e->output_spans[3], 3, 190, 1, 1000, 0, 0, 0, 0, 0, 0);
+	e->output_spans[3].timed = 0;
+	if (!spans_judged(e, checks, &p, &detail))
+		g_error("untimed in both: %s", detail);
+	e->output_spans[0].index = 9;
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	assert_says(detail, "The picture's packets have no times in one of the files");
+	axis_verify_evidence_drop_spans(e);
+	g_assert_false(spans_judged(e, checks, &p, &detail));
+	g_assert_cmpstr(detail, ==, "Each track's start and length were not measured.");
+	axis_verify_evidence_free(e);
+
+	/* However coarse the clocks (an AVI's sound ticks every 26 ms, its
+	 * picture every frame; here every 100 ms), at most 49 ms: a track 100
+	 * ms off is a rejection. */
+	{
+		static const gint clocks[][2] = { { 1, 90000 }, { 32, 1225 }, { 1, 24 }, { 1, 10 } };
+		guint c;
+
+		for (c = 0; c < G_N_ELEMENTS(clocks); c++) {
+			guint k;
+
+			e = spanned_evidence();
+			for (k = 0; k < e->n_source_spans; k++) {
+				e->source_spans[k].time_base_num = clocks[c][0];
+				e->source_spans[k].time_base_den = clocks[c][1];
+			}
+			for (k = 0; k < e->n_output_spans; k++) {
+				e->output_spans[k].time_base_num = clocks[c][0];
+				e->output_spans[k].time_base_den = clocks[c][1];
+			}
+			if (!spans_judged(e, checks, &p, &detail))
+				g_error("clock %d/%d: %s", clocks[c][0], clocks[c][1], detail);
+			move_span(&e->output_spans[1], 100);
+			g_assert_false(spans_judged(e, checks, &p, &detail));
+			move_span(&e->output_spans[1], -100);
+			move_span(&e->output_spans[3], -100);
+			g_assert_false(spans_judged(e, checks, &p, &detail));
+			move_span(&e->output_spans[3], 100);
+			e->output_spans[1].end_ns -= 100000000;
+			g_assert_false(spans_judged(e, checks, &p, &detail));
+			axis_verify_evidence_free(e);
+		}
+	}
+	g_clear_pointer(&detail, g_free);
+	plan_clear(&p);
+}
+
+/* Spec (conversion-execution, check 6's tracks): ffprobe's list of every
+ * packet and stream is read in any pieces; a packet without a presentation
+ * time counts the decoder's delay after its decoding time; a program's lines
+ * and side data are passed over; anything else is not read. */
+static void
+test_span_list(void)
+{
+	/* A picture of 25 frames a second whose decoder holds one back, two of
+	 * its packets with a decoding time only; 48 kHz sound; an attachment. */
+	static const gchar *const list =
+		"packet,0,N/A,0,1,100\n"
+		"packet,1,0,0,1152,50\n"
+		"packet,0,2,1,1,100\n"
+		"packet,0,1,N/A,1,100,\n"
+		"packet,1,1152,1152,1152,50,\n"
+		"packet,0,N/A,3,1,100\n"
+		"packet,2,N/A,N/A,N/A,7\n"
+		"program,stream,0,video,1,1/25stream,1,audio,1/48000\n"
+		"stream,0,video,1,1/25,\n"
+		"stream,1,audio,1/48000\n"
+		"stream,2,data,1/1000\n"
+		"stream,3,attachment,1/1000\n"
+		"stream,0,video,1,1/25\n";
+	static const gchar *const bad[] = {
+		"packet,0,0,0,1\nstream,0,video,0,1/25\n",	/* no size */
+		"packet,0,x,0,1,1\nstream,0,video,0,1/25\n",
+		"packet,0,0,0,-1,1\nstream,0,video,0,1/25\n",
+		"packet,5,0,0,1,1\nstream,0,video,0,1/25\n",	/* a stream not described */
+		"packet,0,0,0,1,1\nstream,0,video,0,1/25",	/* unfinished */
+		"packet,0,0,0,1,1\nframe,0,0\nstream,0,video,0,1/25\n",
+		"packet,0,0,0,1,1\nstream,0,video,0,1/25\nstream,0,video,1,1/25\n",	/* said otherwise */
+		"packet,0,0,0,1,1\nstream,0,video,0,1/x\n",
+		"packet,0,99999999999999999999,0,1,1\nstream,0,video,0,1/25\n",
+		"packet,0,0,0,1,1\nstream,0,video,0,1/25\r\n",
+		"packet,0,1152921504606846976,0,1,1\nstream,0,video,0,1/1\n"	/* past the bound, in nanoseconds */
+	};
+	AxisVerifyCount count;
+	AxisVerifySpan *spans = NULL;
+	guint n = 0;
+	guint i;
+
+	memset(&count, 0, sizeof(count));
+	{
+		g_autoptr(AxisVerifySpanList) spans_list = axis_verify_span_list_new();
+		GString *program = g_string_new("program,");
+		gsize k;
+
+		/* A long program line first: passed over. */
+		for (k = 0; k < 600; k++)
+			g_string_append(program, "stream,0,video,1,1/25");
+		g_string_append_c(program, '\n');
+		axis_verify_span_list_feed(spans_list, (const guint8 *)program->str, program->len);
+		g_string_free(program, TRUE);
+		for (k = 0; list[k] != '\0'; k++)
+			axis_verify_span_list_feed(spans_list, (const guint8 *)list + k, 1);
+		g_assert_true(axis_verify_span_list_finish(spans_list, 0, &count, &spans, &n));
+	}
+	g_assert_true(count.read);
+	g_assert_cmpuint(count.count, ==, 4);
+	g_assert_cmpuint(count.bytes, ==, 400);
+	g_assert_cmpuint(n, ==, 3);
+	/* The picture: presented at 1 and 2, and (decoded at 0 and 3, a frame
+	 * later) at 1 and 4: from 40 ms to 160 ms, ending at 200. */
+	g_assert_cmpuint(spans[0].index, ==, 0);
+	g_assert_cmpuint(spans[0].packets, ==, 4);
+	g_assert_cmpuint(spans[0].timed, ==, 4);
+	g_assert_cmpint(spans[0].time_base_num, ==, 1);
+	g_assert_cmpint(spans[0].time_base_den, ==, 25);
+	g_assert_cmpint(spans[0].start_ns, ==, 40000000);
+	g_assert_cmpint(spans[0].latest_ns, ==, 160000000);
+	g_assert_cmpint(spans[0].end_ns, ==, 200000000);
+	g_assert_cmpint(spans[0].last_ns, ==, 40000000);
+	g_assert_cmpint(spans[0].common_ns, ==, 40000000);
+	g_assert_cmpint(spans[0].largest_ns, ==, 40000000);
+	g_assert_cmpuint(spans[1].index, ==, 1);
+	g_assert_cmpint(spans[1].start_ns, ==, 0);
+	g_assert_cmpint(spans[1].latest_ns, ==, 24000000);
+	g_assert_cmpint(spans[1].end_ns, ==, 48000000);
+	g_assert_cmpint(spans[1].last_ns, ==, 24000000);
+	/* The data stream's packet has no time. */
+	g_assert_cmpuint(spans[2].index, ==, 2);
+	g_assert_cmpuint(spans[2].packets, ==, 1);
+	g_assert_cmpuint(spans[2].timed, ==, 0);
+	g_assert_cmpint(spans[2].start_ns, ==, 0);
+	g_assert_cmpint(spans[2].end_ns, ==, 0);
+	g_assert_true(axis_verify_span_find(spans, n, 1) == &spans[1]);
+	g_assert_null(axis_verify_span_find(spans, n, 3));
+	g_free(spans);
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autoptr(AxisVerifySpanList) one = axis_verify_span_list_new();
+
+		axis_verify_span_list_feed(one, (const guint8 *)bad[i], strlen(bad[i]));
+		spans = NULL;
+		if (axis_verify_span_list_finish(one, 0, &count, &spans, &n))
+			g_error("read whole: %s", bad[i]);
+		g_assert_false(count.read);
+		g_assert_null(spans);
+		g_assert_cmpuint(n, ==, 0);
+	}
+}
+
+/* Spec (worker-protocol; conversion-execution, check 6's tracks): the spans
+ * travel in the optional member spans, read back as written; a result
+ * without it is a worker of an earlier release's, judged as before; spans
+ * that do not agree with themselves or with the picture's count are
+ * refused. */
+static void
+test_spans_protocol(void)
+{
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autoptr(AxisVerifyResult) result = g_new0(AxisVerifyResult, 1);
+	g_autoptr(AxisVerifyResult) read = NULL;
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *problem = NULL;
+	Plan p;
+	guint i;
+
+	plan_init(&p);
+	checks = axis_verify_plan_make(&p.plan, 4000, 2, 60000);
+	result->output = g_strdup("41-1.tmp");
+	result->output_size = 600;
+	result->evidence = spanned_evidence();
+	json = axis_verify_result_to_json(result);
+	g_assert_nonnull(json);
+	assert_says(json, ",\"spans\":{\"source\":[[0,96,96,1,1000,0,3958000000,4000000000,42000000,42000000,42000000],"
+		"[1,174,174,1,1000,-23000000,");
+	read = axis_verify_result_parse(json, strlen(json), &problem);
+	if (read == NULL)
+		g_error("%s: %s", json, problem);
+	g_assert_true(read->evidence->spanned);
+	g_assert_cmpuint(read->evidence->n_output_spans, ==, 4);
+	g_assert_cmpint(read->evidence->output_spans[3].start_ns, ==, -21000000);
+	again = axis_verify_result_to_json(read);
+	g_assert_cmpstr(again, ==, json);
+	g_assert_true(axis_verify_evidence_fits(read->evidence, checks, 600, 1200, NULL));
+
+	/* What may not be said of them. */
+	{
+		static const struct
+		{
+			const gchar *from;
+			const gchar *to;
+		} changes[] = {
+			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000," },
+			{ "[0,96,96,1,1000,0,", "[70000,96,96,1,1000,0," },
+			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000,0.5," },
+			{ "\"spans\":{\"source\"", "\"spans\":{\"extra\":[],\"source\"" },
+			{ "\"count\":96,\"bytes\":1000", "\"count\":null,\"bytes\":null" }
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(changes); i++) {
+			g_autofree gchar *bad = NULL;
+			const gchar *at = strstr(json, changes[i].from);
+			g_autoptr(AxisVerifyResult) refused = NULL;
+			g_autofree gchar *why = NULL;
+
+			g_assert_nonnull(at);
+			bad = g_strdup_printf("%.*s%s%s", (gint)(at - json), json, changes[i].to, at + strlen(changes[i].from));
+			refused = axis_verify_result_parse(bad, strlen(bad), &why);
+			if (refused != NULL)
+				g_error("accepted: %s", bad);
+			g_assert_nonnull(why);
+		}
+	}
+	/* Read, but not plausible: refused before judging. */
+	{
+		static const struct
+		{
+			const gchar *from;
+			const gchar *to;
+		} implausible[] = {
+			{ "[0,96,96,1,1000,0,", "[0,95,95,1,1000,0," },	/* not the picture's count */
+			{ "[0,96,96,1,1000,0,3958000000", "[0,96,96,1,1000,3959000000,3958000000" },
+			{ "[0,96,96,1,1000,0,", "[0,96,97,1,1000,0," },
+			{ "[0,96,96,1,1000,0,", "[0,96,96,0,1000,0," }
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(implausible); i++) {
+			g_autofree gchar *bad = NULL;
+			const gchar *at = strstr(json, implausible[i].from);
+			g_autoptr(AxisVerifyResult) taken = NULL;
+			g_autofree gchar *why = NULL;
+
+			g_assert_nonnull(at);
+			bad = g_strdup_printf("%.*s%s%s", (gint)(at - json), json, implausible[i].to,
+				at + strlen(implausible[i].from));
+			taken = axis_verify_result_parse(bad, strlen(bad), &why);
+			if (taken == NULL)
+				g_error("%s: %s", bad, why);
+			if (axis_verify_evidence_fits(taken->evidence, checks, 600, 1200, &why))
+				g_error("plausible: %s", bad);
+		}
+	}
+
+	/* Without them, as a worker of an earlier release reports it. */
+	axis_verify_evidence_drop_spans(result->evidence);
+	g_clear_pointer(&json, g_free);
+	json = axis_verify_result_to_json(result);
+	g_assert_null(strstr(json, "\"spans\""));
+	g_clear_pointer(&read, axis_verify_result_free);
+	read = axis_verify_result_parse(json, strlen(json), &problem);
+	g_assert_nonnull(read);
+	g_assert_false(read->evidence->spanned);
+	g_assert_true(axis_verify_evidence_fits(read->evidence, checks, 600, 1200, NULL));
+	plan_clear(&p);
+}
+
+/* The original (picture and sound track 1) converted the way the checks
+ * below plan it: the picture made anew, sound track 1 copied as output
+ * stream 1, a stereo AAC made anew from it as stream 2; @extra (nullable)
+ * before the output. */
+static void
+converted_spans(
+	const gchar        *from,
+	const gchar        *to,
+	const gchar *const *extra
+){
+	g_autoptr(GPtrArray) argv = g_ptr_array_new();
+	static const gchar *const head[] = {
+		"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", NULL, "-map", "0:0", "-map", "0:1", "-map", "0:1", "-c:v",
+		"libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p", "-c:a:0", "copy", "-c:a:1", "aac",
+		"-ac:a:1", "2", "-b:a:1", "128k"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(head); i++)
+		g_ptr_array_add(argv, (gpointer)(head[i] != NULL ? head[i] : from));
+	for (i = 0; extra != NULL && extra[i] != NULL; i++)
+		g_ptr_array_add(argv, (gpointer)extra[i]);
+	g_ptr_array_add(argv, (gpointer)to);
+	g_ptr_array_add(argv, NULL);
+	g_assert_true(run((const gchar *const *)argv->pdata));
+}
+
+/* Check 6's packets measured on @out against @src and its tracks judged. */
+static gboolean
+spans_measured(
+	const AxisVerifyTools  *tools,
+	const AxisVerifyPlan   *checks,
+	const AxisConvertPlan  *plan,
+	const gchar            *src_path,
+	const gchar            *out_path,
+	AxisVerifyEvidence    **evidence,
+	gchar                 **detail
+){
+	gint src = open(src_path, O_RDONLY | O_CLOEXEC);
+	gint out = open(out_path, O_RDONLY | O_CLOEXEC);
+	guint64 packets = 0;
+	gboolean passed;
+
+	g_assert_cmpint(src, >=, 0);
+	g_assert_cmpint(out, >=, 0);
+	g_clear_pointer(evidence, axis_verify_evidence_free);
+	g_clear_pointer(detail, g_free);
+	*evidence = axis_verify_evidence_new();
+	axis_verify_measure_packets(tools, checks, src, out, *evidence);
+	close(src);
+	close(out);
+	g_assert_true((*evidence)->spanned);
+	g_assert_true(axis_verify_judge_packets(*evidence, &packets, detail));
+	g_clear_pointer(detail, g_free);
+	passed = axis_verify_judge_spans(*evidence, checks, plan, detail);
+	g_test_message("%s: %s", out_path, *detail);
+	return passed;
+}
+
+/* Spec (conversion-execution, check 6's tracks; review of
+ * convert-source-already-damaged, item 1), for real: a copied sound track
+ * and one made anew, each moved as a whole by 100 ms either way or by 3 s,
+ * or cut short at its end while the file lasts as long, are rejections, from
+ * a clean original and from one whose copied track is damaged; the honest
+ * conversion passes; and an honest copy of an original whose last sound
+ * packet is short (ffmpeg's Matroska muxer keeps 13 ms of an E-AC-3 frame)
+ * passes. */
+static void
+test_measure_spans(void)
+{
+	g_autofree gchar *found = g_find_program_in_path("ffmpeg");
+	g_autofree gchar *found_probe = g_find_program_in_path("ffprobe");
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *clean = NULL;
+	g_autofree gchar *damaged = NULL;
+	g_autofree gchar *longer = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autoptr(AxisVerifyEvidence) e = NULL;
+	AxisConvertStream streams[3];
+	AxisConvertPlan plan;
+	const gchar *programs[2];
+	const gchar *probe_programs[2];
+	AxisVerifyTools tools;
+	guint o;
+
+	if (found == NULL || found_probe == NULL) {
+		g_test_skip("ffmpeg is not installed");
+		return;
+	}
+	dir = g_dir_make_tmp("axis-verify-spans-XXXXXX", NULL);
+	clean = g_build_filename(dir, "clean.mkv", NULL);
+	damaged = g_build_filename(dir, "damaged.mkv", NULL);
+	longer = g_build_filename(dir, "longer.mkv", NULL);
+	out = g_build_filename(dir, "out.mkv", NULL);
+	{
+		const gchar *argv[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=4",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt",
+			"yuv420p", "-c:a", "eac3", "-b:a", "192k", clean, NULL
+		};
+		const gchar *copy[] = { "cp", clean, damaged, NULL };
+
+		g_assert_true(run(argv));
+		g_assert_true(run(copy));
+		g_assert_true(axis_test_media_damage(damaged, "a:0", 40, 3, 0));
+	}
+	memset(streams, 0, sizeof(streams));
+	streams[0].position = 0;
+	streams[0].source = 0;
+	streams[0].kind = AXIS_STREAM_VIDEO;
+	streams[0].action = AXIS_CONVERT_ENCODE;
+	streams[0].codec = (gchar *)"h264";
+	streams[1].position = 1;
+	streams[1].source = 1;
+	streams[1].kind = AXIS_STREAM_AUDIO;
+	streams[1].action = AXIS_CONVERT_COPY;
+	streams[1].codec = (gchar *)"eac3";
+	streams[2].position = 2;
+	streams[2].source = 1;
+	streams[2].kind = AXIS_STREAM_AUDIO;
+	streams[2].action = AXIS_CONVERT_STEREO;
+	streams[2].codec = (gchar *)"aac";
+	memset(&plan, 0, sizeof(plan));
+	plan.streams = g_ptr_array_new();
+	for (o = 0; o < G_N_ELEMENTS(streams); o++)
+		g_ptr_array_add(plan.streams, &streams[o]);
+	checks = axis_verify_plan_make(&plan, 4000, 2, 120000);
+	programs[0] = found;
+	programs[1] = NULL;
+	probe_programs[0] = found_probe;
+	probe_programs[1] = NULL;
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = programs;
+	tools.ffprobe = probe_programs;
+	tools.scratch = dir;
+	tools.threads = 1;
+
+	for (o = 0; o < 2; o++) {
+		const gchar *src = o == 0 ? clean : damaged;
+		static const gchar *const copied_later[] = { "-bsf:a:0", "setts=ts=TS+0.1/TB", NULL };
+		static const gchar *const copied_earlier[] = { "-bsf:a:0", "setts=ts=TS-0.1/TB", NULL };
+		static const gchar *const copied_seconds[] = { "-bsf:a:0", "setts=ts=TS+3/TB", NULL };
+		static const gchar *const anew_later[] = { "-filter:a:1", "asetpts=PTS+0.1/TB", NULL };
+		static const gchar *const anew_earlier[] = { "-filter:a:1", "asetpts=PTS-0.1/TB", NULL };
+		static const gchar *const anew_cut[] = { "-filter:a:1", "atrim=end=3.6", NULL };
+		const gchar *copied_cut[] = { "-bsf:a:0", NULL, NULL };
+		g_autofree gchar *drop = NULL;
+		const AxisVerifySpan *x;
+
+		g_test_message("%s original", o == 0 ? "clean" : "damaged");
+		converted_spans(src, out, NULL);
+		if (!spans_measured(&tools, checks, &plan, src, out, &e, &detail))
+			g_error("honest conversion rejected: %s", detail);
+		x = axis_verify_span_find(e->source_spans, e->n_source_spans, 1);
+		g_assert_nonnull(x);
+		g_assert_cmpuint(x->packets, >, 100);
+		drop = g_strdup_printf("noise=drop=gte(n\\,%" G_GUINT64_FORMAT ")", x->packets - 10);
+		copied_cut[1] = drop;
+
+		converted_spans(src, out, copied_later);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms later against the "
+			"picture than in the original");
+		converted_spans(src, out, copied_earlier);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms earlier");
+		converted_spans(src, out, copied_seconds);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "starts 3000 ms later");
+		converted_spans(src, out, anew_later);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "The sound track made anew from track 2 (AAC) (output stream 2) starts");
+		assert_says(detail, "later against the picture");
+		converted_spans(src, out, anew_earlier);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "The sound track made anew from track 2 (AAC) (output stream 2) starts");
+		assert_says(detail, "earlier against the picture");
+		/* Cut short, the picture as long as it was: the file lasts as long. */
+		converted_spans(src, out, copied_cut);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) lasts");
+		assert_says(detail, "ms shorter");
+		converted_spans(src, out, anew_cut);
+		g_assert_false(spans_measured(&tools, checks, &plan, src, out, &e, &detail));
+		assert_says(detail, "The sound track made anew from track 2 (AAC) (output stream 2) lasts");
+		assert_says(detail, "ms shorter");
+	}
+
+	/* Twenty seconds at 44.1 kHz: the original's last E-AC-3 packet lasts
+	 * 13 ms, the copy's 34 ms, the frame's: passed. */
+	{
+		const gchar *argv[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=20",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt",
+			"yuv420p", "-c:a", "eac3", "-b:a", "192k", longer, NULL
+		};
+		const AxisVerifySpan *x;
+		const AxisVerifySpan *y;
+
+		g_assert_true(run(argv));
+		converted_spans(longer, out, NULL);
+		if (!spans_measured(&tools, checks, &plan, longer, out, &e, &detail))
+			g_error("short last packet rejected: %s", detail);
+		x = axis_verify_span_find(e->source_spans, e->n_source_spans, 1);
+		y = axis_verify_span_find(e->output_spans, e->n_output_spans, 1);
+		g_assert_nonnull(x);
+		g_assert_nonnull(y);
+		g_assert_cmpint(x->last_ns, <, y->last_ns);
+		g_assert_cmpint(y->last_ns, ==, y->common_ns);
+	}
+
+	g_ptr_array_unref(plan.streams);
+	g_assert_cmpint(g_unlink(clean), ==, 0);
+	g_assert_cmpint(g_unlink(damaged), ==, 0);
+	g_assert_cmpint(g_unlink(longer), ==, 0);
+	g_assert_cmpint(g_unlink(out), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* Check 6's packets measured with a stand-in for ffprobe that runs @script
+ * (a shell command), with the time limit @timeout_ms. */
+static AxisVerifyEvidence *
+spans_stand_in(
+	const gchar *dir,
+	const gchar *script,
+	guint        timeout_ms
+){
+	g_autofree gchar *path = g_build_filename(dir, "fake-ffprobe", NULL);
+	g_autofree gchar *text = g_strdup_printf("#!/bin/sh\n%s\n", script);
+	g_autoptr(AxisVerifyPlan) checks = axis_verify_plan_new();
+	AxisVerifyEvidence *e = axis_verify_evidence_new();
+	const gchar *programs[2];
+	AxisVerifyTools tools;
+	gint in;
+
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	programs[0] = path;
+	programs[1] = NULL;
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = programs;
+	tools.ffprobe = programs;
+	tools.scratch = dir;
+	checks->timeout_ms = timeout_ms;
+	in = open(path, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(in, >=, 0);
+	axis_verify_measure_packets(&tools, checks, in, in, e);
+	close(in);
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	return e;
+}
+
+/* Spec (conversion-execution, check 6's tracks): the listing stopped by its
+ * time limit, or one that is not ffprobe's, is not read, and check 6 rejects
+ * the file; the same listing ending well is read. */
+static void
+test_measure_spans_limits(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("axis-verify-spans-limits-XXXXXX", NULL);
+	g_autofree gchar *detail = NULL;
+	AxisVerifyEvidence *e;
+	guint64 packets = 0;
+
+	g_assert_nonnull(dir);
+	e = spans_stand_in(dir, "printf 'packet,0,0,0,1,10\\npacket,0,1,1,1,10\\nstream,0,video,0,1/24\\n'; exit 0", 30000);
+	g_assert_true(e->spanned);
+	g_assert_true(axis_verify_judge_packets(e, &packets, &detail));
+	g_assert_cmpuint(packets, ==, 2);
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+
+	/* Past its time limit: stopped, not read, a rejection. */
+	e = spans_stand_in(dir, "printf 'packet,0,0,0,1,10\\n'; while :; do :; done", 1000);
+	g_assert_cmpint(e->source_packets.run.status, ==, AXIS_PROBE_RUN_TIMEOUT);
+	g_assert_false(e->source_packets.read);
+	g_assert_false(e->spanned);
+	g_assert_null(e->source_spans);
+	g_assert_false(axis_verify_judge_packets(e, &packets, &detail));
+	assert_says(detail, "The picture's packets cannot be counted");
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+
+	/* Not ffprobe's list: not read. */
+	e = spans_stand_in(dir, "printf 'packet,0,0,0,1\\nstream,0,video,0,1/24\\n'; exit 0", 30000);
+	g_assert_cmpint(e->source_packets.run.status, ==, AXIS_PROBE_RUN_OK);
+	g_assert_false(e->source_packets.read);
+	g_assert_false(e->spanned);
+	g_assert_false(axis_verify_judge_packets(e, &packets, &detail));
+	assert_says(detail, "ffprobe's packet list is not one it writes");
+	g_clear_pointer(&detail, g_free);
+	axis_verify_evidence_free(e);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged, item 2): a copied track whose last packet
+ * is short in the original and the frame's own duration in the converted
+ * file, the duration most of its packets have there, is not shown to have
+ * other times; any other last duration that differs is. */
+static void
+test_list_last_packet(void)
+{
+	static const gchar *const original =
+		"#tb 0: 1/1000\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557\n"
+		"0,         29,         29,       34,      836, 0x1912938a\n"
+		"0,         64,         64,       13,      836, 0x3281882b\n";
+	static const gchar *const copied =
+		"#tb 0: 1/1000\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557\n"
+		"0,         29,         29,       34,      836, 0x1912938a\n"
+		"0,         64,         64,       34,      836, 0x3281882b\n";
+	/* Its last packet longer than the others. */
+	static const gchar *const longer =
+		"#tb 0: 1/1000\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557\n"
+		"0,         29,         29,       34,      836, 0x1912938a\n"
+		"0,         64,         64,       40,      836, 0x3281882b\n";
+	/* A middle packet's duration changed. */
+	static const gchar *const middle =
+		"#tb 0: 1/1000\n"
+		"0,         -6,         -6,       34,      834, 0x6e079557\n"
+		"0,         29,         29,       13,      836, 0x1912938a\n"
+		"0,         64,         64,       13,      836, 0x3281882b\n";
+	static const struct
+	{
+		const gchar *converted;
+		const gchar *source;
+		guint64      largest_ns;
+	} cases[] = {
+		{ copied, original, 0 },
+		{ longer, original, 27000000 },
+		{ original, copied, 21000000 },	/* the converted file's the shorter */
+		{ copied, middle, 21000000 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisVerifyList) converted = axis_verify_list_new(NULL);
+		g_autoptr(AxisVerifyList) source = NULL;
+		AxisVerifyAlone a;
+		AxisVerifyAlone b;
+		AxisVerifyTimes times;
+
+		memset(&a, 0, sizeof(a));
+		memset(&b, 0, sizeof(b));
+		axis_verify_list_feed(converted, (const guint8 *)cases[i].converted, strlen(cases[i].converted));
+		g_assert_true(axis_verify_list_finish(converted, &a, NULL));
+		source = axis_verify_list_new(converted);
+		axis_verify_list_feed(source, (const guint8 *)cases[i].source, strlen(cases[i].source));
+		g_assert_true(axis_verify_list_finish(source, &b, &times));
+		g_assert_true(times.compared);
+		g_assert_cmpuint(times.unmatched, ==, 0);
+		if (times.largest_ns != cases[i].largest_ns)
+			g_error("case %u: %" G_GUINT64_FORMAT " ns apart", i, times.largest_ns);
+		axis_verify_alone_clear(&a);
+		axis_verify_alone_clear(&b);
+	}
+}
+
+/* Spec (conversion-execution, check 5's second look; review of
+ * convert-source-already-damaged, item 2), for real: an original of twenty
+ * seconds whose copied E-AC-3 track is damaged and ends on a short packet
+ * (13 ms, which the copy writes as the frame's 34 ms) passes check 5 by its
+ * second look. */
+static void
+test_measure_copied_last_packet(void)
+{
+	g_autofree gchar *found = g_find_program_in_path("ffmpeg");
+	g_autofree gchar *found_probe = g_find_program_in_path("ffprobe");
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *damaged_src = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *detail = NULL;
+	g_autofree gchar *damaged = NULL;
+	g_autoptr(AxisVerifyPlan) checks = NULL;
+	g_autoptr(AxisVerifyEvidence) e = NULL;
+	AxisConvertStream streams[2];
+	AxisConvertPlan plan;
+	const gchar *programs[2];
+	const gchar *probe_programs[2];
+	AxisVerifyTools tools;
+
+	if (found == NULL || found_probe == NULL) {
+		g_test_skip("ffmpeg is not installed");
+		return;
+	}
+	dir = g_dir_make_tmp("axis-verify-XXXXXX", NULL);
+	damaged_src = g_build_filename(dir, "damaged.mkv", NULL);
+	out = g_build_filename(dir, "out.mkv", NULL);
+	{
+		const gchar *argv[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=20",
+			"-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt",
+			"yuv420p", "-c:a", "eac3", "-b:a", "192k", damaged_src, NULL
+		};
+
+		g_assert_true(run(argv));
+	}
+	g_assert_true(axis_test_media_damage(damaged_src, "a:0", 40, 3, 0));
+	memset(streams, 0, sizeof(streams));
+	streams[0].position = 0;
+	streams[0].source = 0;
+	streams[0].kind = AXIS_STREAM_VIDEO;
+	streams[0].action = AXIS_CONVERT_ENCODE;
+	streams[0].codec = (gchar *)"h264";
+	streams[1].position = 1;
+	streams[1].source = 1;
+	streams[1].kind = AXIS_STREAM_AUDIO;
+	streams[1].action = AXIS_CONVERT_COPY;
+	streams[1].codec = (gchar *)"eac3";
+	memset(&plan, 0, sizeof(plan));
+	plan.streams = g_ptr_array_new();
+	g_ptr_array_add(plan.streams, &streams[0]);
+	g_ptr_array_add(plan.streams, &streams[1]);
+	checks = axis_verify_plan_make(&plan, 20000, 2, 120000);
+	programs[0] = found;
+	programs[1] = NULL;
+	probe_programs[0] = found_probe;
+	probe_programs[1] = NULL;
+	memset(&tools, 0, sizeof(tools));
+	tools.ffmpeg = programs;
+	tools.ffprobe = probe_programs;
+	tools.scratch = dir;
+	tools.threads = 1;
+
+	converted_from(damaged_src, out, NULL, 0, 0);
+	if (!copied_judged(&tools, checks, &plan, damaged_src, out, &e, &detail, &damaged))
+		g_error("rejected: %s", detail);
+	g_assert_true(e->copied);
+	g_assert_true(e->times[0].compared);
+	g_assert_cmpuint(e->times[0].largest_ns, <=, 1000000);
+	g_assert_cmpstr(damaged, ==, "Sound track 2 (E-AC-3) has the same decode errors in the original; it was copied "
+		"unchanged.");
+	g_ptr_array_unref(plan.streams);
+	g_assert_cmpint(g_unlink(damaged_src), ==, 0);
+	g_assert_cmpint(g_unlink(out), ==, 0);
+	g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2521,5 +3445,12 @@ main(int argc, char **argv)
 	g_test_add_func("/verify/measure-said", test_measure_said);
 	g_test_add_func("/verify/measure-copied", test_measure_copied);
 	g_test_add_func("/verify/measure-copied-limits", test_measure_copied_limits);
+	g_test_add_func("/verify/judge-spans", test_judge_spans);
+	g_test_add_func("/verify/span-list", test_span_list);
+	g_test_add_func("/verify/spans-protocol", test_spans_protocol);
+	g_test_add_func("/verify/measure-spans", test_measure_spans);
+	g_test_add_func("/verify/measure-spans-limits", test_measure_spans_limits);
+	g_test_add_func("/verify/list-last-packet", test_list_last_packet);
+	g_test_add_func("/verify/measure-copied-last-packet", test_measure_copied_last_packet);
 	return g_test_run();
 }

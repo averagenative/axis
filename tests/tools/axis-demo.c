@@ -2686,7 +2686,8 @@ make_trial(Demo *d)
 		"2 streams in the planned order, with the planned codecs, flags, languages and titles; 12 chapters.",
 		"1920x800, 10 bits; colour as planned: primaries BT.709, transfer BT.709, matrix BT.709, range limited; SDR.",
 		"The picture and every sound track decode from start to end without an error.",
-		"Every stream's length within tolerance of its source's; 174240 picture packets in both.",
+		"Every stream's length within tolerance of its source's; 174240 picture packets in both; each stream kept (2) "
+		"starts against the picture and lasts, by its own packets, as in the original: at most 0.5 ms and 1 ms apart.",
 		"Bit for bit the original's (every packet's data, in order): 1 sound track.",
 		"The lowest SSIM at each of 5 points (picture and colour): 0.981, 0.976, 0.984, 0.979, 0.982; at least 0.950 "
 		"needed.",
@@ -2708,13 +2709,13 @@ make_trial(Demo *d)
 		" container, revision_id, outcome, state, requested_by, requested_at, verdict, src_size, src_mtime_sec,"
 		" src_mtime_nsec, src_ctime_sec, src_ctime_nsec, src_inode, src_nlink, source_quality, estimate_bytes,"
 		" attempt, worker, machine, encoder, output_name, output_reported, output_size, trial_name,"
-		" trial_remove_after, trial_state, result_text, finished_at, checked_where, verifier)"
+		" trial_remove_after, trial_state, result_text, finished_at, checked_where, verifier, checks_version)"
 		" SELECT f.id, f.volume_id, f.root_id, 'Movies', f.rel_path, f.rel_path, 'mkv',"
 		" p.current_revision_id, 'trial', 'done', '" ADMIN_NAME "', now() - interval '2 hours', 'safe', f.size,"
 		" f.mtime_sec, f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, f.nlink, 'bluray_1080p', 2700000000,"
 		" 1, 'desk', '%s', 'hevc_nvenc', '1-0.tmp', 2598000000, 2598000000, 'trial-1.mkv',"
 		" now() + interval '14 days', 'kept', 'The trial passed every check and is kept aside to be played.',"
-		" now() - interval '1 hour', 'server', NULL"
+		" now() - interval '1 hour', 'server', NULL, " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION)
 		" FROM library_file f, conversion_profile p WHERE f.id = %s AND p.slug = 'space_saver' RETURNING id",
 		machine, file);
 	if (conversion == NULL)

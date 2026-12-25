@@ -1263,7 +1263,7 @@ run_verify(AxisWorkerRunJob *job)
 	evidence->source_sample = g_steal_pointer(&source_digest);
 
 	/* 6, 7 and 8. */
-	say(job, 0.6, "checking: counting the picture's packets");
+	say(job, 0.6, "checking: listing the packets of every track");
 	axis_verify_measure_packets(&tools, work->plan, src, out, evidence);
 	if (not_measured(job, &evidence->source_packets.run, "the original's packets") ||
 	    not_measured(job, &evidence->output_packets.run, "the converted file's packets"))

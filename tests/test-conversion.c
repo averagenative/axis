@@ -6124,6 +6124,175 @@ test_damaged_real_worker(Fixture *fx, gconstpointer data)
 	stop_worker(fx, w);
 }
 
+/* A request of a new movie from @clip with @slug, encoded as planned with
+ * @extra (nullable) before the output's format (a muxing fault's stand-in),
+ * reported; the job's output in *@output (nullable). */
+static gint64
+encoded_with_extra(
+	Fixture            *fx,
+	const gchar        *clip,
+	const gchar        *slug,
+	const gchar *const *extra,
+	guint              *number
+){
+	g_auto(GStrv) args = NULL;
+	AxisWorkerJob *job = NULL;
+	gint64 id;
+
+	id = requested_and_claimed(fx, clip, slug, AXIS_CONVERSION_TRIAL, number, &job);
+	args = extra != NULL ? args_insert(job->convert, extra) : g_strdupv(job->convert->args);
+	encode_and_report(fx, job, args);
+	axis_worker_job_free(job);
+	return id;
+}
+
+static const gchar *const copied_later[] = { "-bsf:a:0", "setts=ts=TS+0.1/TB", NULL };
+static const gchar *const anew_earlier[] = { "-bsf:a:1", "setts=ts=TS-0.1/TB", NULL };
+/* The last ten of the copied E-AC-3 track's 116 packets dropped: 348 ms,
+ * within the 500 ms by which check 6 compares the streams' durations. */
+static const gchar *const copied_cut[] = { "-bsf:a:0", "noise=drop=gte(n\\,106)", NULL };
+
+/* Spec (conversion-execution, check 6's tracks; review of
+ * convert-source-already-damaged, item 1): measured here, a copied sound
+ * track moved as a whole by 100 ms against the picture, and a sound track
+ * made anew moved the same way, from a clean original and from one whose
+ * copied track is damaged (check 5 passing by its second look), are rejected
+ * by check 6, and so is a copied track cut short at its end while the file
+ * lasts as long; the honest conversions pass check 6, which says how far
+ * apart the tracks are. */
+static void
+test_track_moved(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar        *clip;
+		const gchar        *slug;
+		const gchar *const *extra;
+		const gchar        *said;
+		const gchar        *also;
+	} cases[] = {
+		{ "eac3.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms "
+		  "later against the picture than in the original", NULL },
+		{ "eac3-damaged.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts "
+		  "100 ms later against the picture than in the original", NULL },
+		{ "eac3.mkv", "balanced", anew_earlier, "The sound track made anew from track 2 (AAC) (output stream 2) starts ",
+		  "ms earlier against the picture than in the original" },
+		{ "eac3-damaged.mkv", "balanced", anew_earlier, "The sound track made anew from track 2 (AAC) (output stream 2) "
+		  "starts ", "ms earlier against the picture than in the original" },
+		{ "eac3.mkv", "space_saver", copied_cut, "The copied sound track 2 (E-AC-3) (output stream 1) lasts ",
+		  "ms shorter, more than the 2 ms allowed" }
+	};
+	guint number;
+	gint64 id;
+	guint i;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+
+	/* Honest: check 6 passes, saying so. */
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *detail = NULL;
+		g_autofree gchar *sixth = NULL;
+
+		id = encoded_with_extra(fx, cases[i].clip, cases[i].slug, NULL, &number);
+		finish_ok(fx, id);
+		sixth = check_of(fx, id, 6);
+		detail = check_detail(fx, id, 6);
+		if (g_strcmp0(sixth, "passed") != 0)
+			g_error("honest %s by %s: check 6 %s: %s", cases[i].clip, cases[i].slug, sixth, detail);
+		assert_says(detail, i < 2 ? "; each stream kept (2) starts against the picture and lasts, by its own packets, "
+			"as in the original: at most " : "; each stream kept (3) starts against the picture");
+	}
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *detail = NULL;
+
+		g_test_message("moved case %u", i);
+		id = encoded_with_extra(fx, cases[i].clip, cases[i].slug, cases[i].extra, &number);
+		finish_ok(fx, id);
+		assert_rejected_by(fx, id, 6);
+		detail = check_detail(fx, id, 6);
+		assert_says(detail, cases[i].said);
+		if (cases[i].also != NULL)
+			assert_says(detail, cases[i].also);
+		/* Check 5 passed by its second look where the original's track is
+		 * damaged. */
+		if (strstr(cases[i].clip, "damaged") != NULL) {
+			g_autofree gchar *fifth = check_detail(fx, id, 5);
+
+			assert_says(fifth, DAMAGED_NOTE);
+		}
+	}
+}
+
+/* A new movie from @clip converted with @extra before the output's format
+ * by "garage", then the finish job's first turn: checks 1 to 4 made here,
+ * the rest handed to a worker; the check job in *@checks. */
+static gint64
+handed_out_with(
+	Fixture            *fx,
+	const gchar        *clip,
+	const gchar *const *extra,
+	guint              *number,
+	gint64             *checks
+){
+	gint64 id = encoded_with_extra(fx, clip, "space_saver", extra, number);
+
+	finish_ok(fx, id);
+	assert_state(fx, id, "verifying");
+	*checks = axis_test_library_n(fx->t, "SELECT coalesce(verify_job_id, 0) FROM conversion WHERE id = %"
+		G_GINT64_FORMAT " AND checked_where = 'worker'", id);
+	g_assert_cmpint(*checks, >, 0);
+	return id;
+}
+
+/* Spec (conversion-execution, check 6's tracks; worker-protocol): a worker
+ * measures each track's start and length as this daemon does and reports
+ * them, and the daemon rejects a copied track moved by 100 ms, from a
+ * damaged original and from a clean one; the same measurements without
+ * them, as a worker of an earlier release reports them, are judged as
+ * check 6 always judged them, and its sentence says that they were not
+ * measured. */
+static void
+test_track_moved_on_worker(Fixture *fx, gconstpointer data)
+{
+	guint c;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	do_register(fx);
+	for (c = 0; c < 3; c++) {
+		g_autoptr(AxisVerifyResult) result = NULL;
+		g_autofree gchar *detail = NULL;
+		AxisWorkerJob *job;
+		guint number;
+		gint64 checks;
+		gint64 id;
+
+		id = handed_out_with(fx, c == 0 ? "eac3-damaged.mkv" : "eac3.mkv", copied_later, &number, &checks);
+		job = claim_checks(fx, fx->token);
+		g_assert_cmpint(job->id, ==, checks);
+		result = measure_as_worker(fx, job);
+		g_assert_true(result->evidence->spanned);
+		if (c == 2)
+			axis_verify_evidence_drop_spans(result->evidence);
+		g_assert_cmpuint(complete_checks(fx, fx->token, job, result), ==, 200);
+		axis_worker_job_free(job);
+		finish_ok(fx, id);
+		assert_record(fx, id, "checked_where", "worker");
+		detail = check_detail(fx, id, 6);
+		if (c < 2) {
+			assert_rejected_by(fx, id, 6);
+			assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms later against the "
+				"picture than in the original");
+		} else {
+			g_autofree gchar *sixth = check_of(fx, id, 6);
+
+			g_assert_cmpstr(sixth, ==, "passed");
+			assert_says(detail, "; each track's start and own length not measured (a worker of an earlier release).");
+		}
+	}
+}
+
 /* Spec (conversion-execution): a worker's measurements that are not of the
  * files on this disk are not used: nothing is placed, the output goes and
  * the original stays; with convert.confirm_whole_file off, only the stamp
@@ -8053,6 +8222,8 @@ main(int argc, char **argv)
 	ADD("checks-real-worker", test_checks_real_worker);
 	ADD("damaged-checks-on-worker", test_damaged_checks_on_worker);
 	ADD("damaged-real-worker", test_damaged_real_worker);
+	ADD("track-moved", test_track_moved);
+	ADD("track-moved-on-worker", test_track_moved_on_worker);
 	ADD("checks-crash-pauses", test_checks_crash_pauses);
 	ADD("checks-threads", test_checks_threads);
 	ADD("checks-on-worker-retried", test_checks_on_worker_retried);

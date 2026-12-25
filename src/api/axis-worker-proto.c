@@ -2172,6 +2172,42 @@ write_count(
 	w_close(w, '}');
 }
 
+/* One stream's span: [index, packets, timed, num, den, start_ns, latest_ns,
+ * end_ns, last_ns, common_ns, largest_ns]. */
+static void
+write_span(
+	Writer               *w,
+	const AxisVerifySpan *span
+){
+	w_open(w, '[');
+	w_uint(w, span->index);
+	w_uint(w, span->packets);
+	w_uint(w, span->timed);
+	w_int(w, span->time_base_num);
+	w_int(w, span->time_base_den);
+	w_int(w, span->start_ns);
+	w_int(w, span->latest_ns);
+	w_int(w, span->end_ns);
+	w_int(w, span->last_ns);
+	w_int(w, span->common_ns);
+	w_int(w, span->largest_ns);
+	w_close(w, ']');
+}
+
+static void
+write_spans(
+	Writer               *w,
+	const AxisVerifySpan *spans,
+	guint                 n
+){
+	guint i;
+
+	w_open(w, '[');
+	for (i = 0; i < n; i++)
+		write_span(w, &spans[i]);
+	w_close(w, ']');
+}
+
 /* A track decoded alone whose figures can be written. */
 static gboolean
 alone_writable(const AxisVerifyAlone *alone)
@@ -2201,6 +2237,10 @@ result_writable(const AxisVerifyResult *self)
 		if (!axis_verify_run_reportable(&e->points[k].run))
 			return FALSE;
 	}
+	if (e->spanned && (e->n_source_spans > AXIS_VERIFY_MAX_TRACKS || e->n_output_spans > AXIS_VERIFY_MAX_TRACKS ||
+	                   (e->n_source_spans > 0 && e->source_spans == NULL) ||
+	                   (e->n_output_spans > 0 && e->output_spans == NULL)))
+		return FALSE;
 	if (e->copied) {
 		if (!axis_verify_run_reportable(&e->rest) || e->n_alone > AXIS_VERIFY_MAX_TRACKS ||
 		    (e->n_alone > 0 && (e->output_alone == NULL || e->source_alone == NULL || e->output_first == NULL ||
@@ -2365,6 +2405,18 @@ write_result(
 			w_close(w, '}');
 		}
 		w_close(w, ']');
+		w_close(w, '}');
+	}
+	/* Check 6's tracks, only where every stream's packets were listed: a
+	 * daemon before this one refuses the member, and the worker then sends
+	 * the result without it. */
+	if (e->spanned) {
+		w_key(w, "spans");
+		w_open(w, '{');
+		w_key(w, "source");
+		write_spans(w, e->source_spans, e->n_source_spans);
+		w_key(w, "output");
+		write_spans(w, e->output_spans, e->n_output_spans);
 		w_close(w, '}');
 	}
 	w_close(w, '}');
@@ -2664,6 +2716,92 @@ read_copied(
 	return TRUE;
 }
 
+/* One file's spans: a list of at most AXIS_VERIFY_MAX_TRACKS entries of
+ * eleven whole numbers each (write_span()'s). */
+static gboolean
+read_span_list(
+	const AxisJsonNode  *object,
+	const gchar         *name,
+	AxisVerifySpan     **spans,
+	guint               *n_spans,
+	gchar              **problem
+){
+	static const struct
+	{
+		gint64 minimum;
+		gint64 maximum;
+	} bounds[] = {
+		{ 0, AXIS_VERIFY_MAX_STREAM_INDEX },
+		{ 0, AXIS_VERIFY_MAX_COUNT },
+		{ 0, AXIS_VERIFY_MAX_COUNT },
+		{ 0, G_MAXINT32 },
+		{ 0, G_MAXINT32 },
+		{ -AXIS_VERIFY_MAX_COUNT, AXIS_VERIFY_MAX_COUNT },
+		{ -AXIS_VERIFY_MAX_COUNT, AXIS_VERIFY_MAX_COUNT },
+		{ -AXIS_VERIFY_MAX_COUNT, AXIS_VERIFY_MAX_COUNT },
+		{ 0, AXIS_VERIFY_MAX_COUNT },
+		{ 0, AXIS_VERIFY_MAX_COUNT },
+		{ 0, AXIS_VERIFY_MAX_COUNT }
+	};
+	const AxisJsonNode *list = NULL;
+	guint i;
+
+	if (!get_array(object, name, 0, AXIS_VERIFY_MAX_TRACKS, &list, problem))
+		return FALSE;
+	*n_spans = axis_json_length(list);
+	*spans = *n_spans > 0 ? g_new0(AxisVerifySpan, *n_spans) : NULL;
+	for (i = 0; i < *n_spans; i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		gint64 v[G_N_ELEMENTS(bounds)];
+		guint k;
+
+		if (axis_json_type(entry) != AXIS_JSON_ARRAY || axis_json_length(entry) != G_N_ELEMENTS(bounds))
+			return refuse_member(problem, name, "has an entry that is not eleven whole numbers");
+		for (k = 0; k < G_N_ELEMENTS(bounds); k++) {
+			const AxisJsonNode *part = axis_json_element(entry, k);
+
+			if (axis_json_type(part) != AXIS_JSON_NUMBER ||
+			    !axis_json_get_integer(part, bounds[k].minimum, bounds[k].maximum, &v[k]))
+				return refuse_member(problem, name, "has an entry that is not eleven whole numbers within their ranges");
+		}
+		(*spans)[i].index = (guint)v[0];
+		(*spans)[i].packets = (guint64)v[1];
+		(*spans)[i].timed = (guint64)v[2];
+		(*spans)[i].time_base_num = (gint)v[3];
+		(*spans)[i].time_base_den = (gint)v[4];
+		(*spans)[i].start_ns = v[5];
+		(*spans)[i].latest_ns = v[6];
+		(*spans)[i].end_ns = v[7];
+		(*spans)[i].last_ns = v[8];
+		(*spans)[i].common_ns = v[9];
+		(*spans)[i].largest_ns = v[10];
+	}
+	return TRUE;
+}
+
+/* Check 6's tracks (absent: not measured, a worker of an earlier release). */
+static gboolean
+read_spans(
+	const AxisJsonNode  *object,
+	AxisVerifyEvidence  *e,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "source", "output", NULL };
+	const AxisJsonNode *node = axis_json_member(object, "spans");
+
+	if (node == NULL)
+		return TRUE;
+	if (!only_members(node, "the tracks' packets", members, problem) ||
+	    !read_span_list(node, "source", &e->source_spans, &e->n_source_spans, problem) ||
+	    !read_span_list(node, "output", &e->output_spans, &e->n_output_spans, problem))
+		return FALSE;
+	/* Listed in the same reading as the packet counts, so only with them. */
+	if (!e->source_packets.read || !e->output_packets.read)
+		return refuse(problem, "the tracks' packets are there without the picture's packet counts");
+	e->spanned = TRUE;
+	return TRUE;
+}
+
 static AxisVerifyResult *
 read_result(
 	const AxisJsonNode  *node,
@@ -2671,7 +2809,7 @@ read_result(
 ){
 	static const gchar *const members[] = {
 		"output", "output_size", "output_digest", "output_sample", "source_sample", "decode", "packets", "tracks",
-		"points", "copied", NULL
+		"points", "copied", "spans", NULL
 	};
 	static const gchar *const run_hash_members[] = { "run", "hashes", NULL };
 	static const gchar *const packets_members[] = { "source", "output", NULL };
@@ -2749,7 +2887,7 @@ read_result(
 			return NULL;
 		}
 	}
-	if (!read_copied(node, e, problem))
+	if (!read_copied(node, e, problem) || !read_spans(node, e, problem))
 		return NULL;
 	e->n_points = axis_json_length(points);
 	e->decoded = TRUE;

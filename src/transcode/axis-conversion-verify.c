@@ -676,6 +676,7 @@ check_time(
 	const AxisMediaInfo *source = v->facts.full;
 	const AxisConvertStream *picture;
 	g_autofree gchar *why = NULL;
+	g_autofree gchar *tracks = NULL;
 	guint64 out_packets = 0;
 	guint i;
 
@@ -727,6 +728,13 @@ check_time(
 		*detail = g_steal_pointer(&why);
 		return FALSE;
 	}
+	/* Each track kept, by its own packets: its start against the picture,
+	 * and its length.  Measurements of a worker of an earlier release have
+	 * none: judged as before, and the sentence says so. */
+	if (evidence_of(v)->spanned && !axis_verify_judge_spans(evidence_of(v), v->checks, v->plan, &tracks)) {
+		*detail = g_steal_pointer(&tracks);
+		return FALSE;
+	}
 	v->picture_bytes = evidence_of(v)->output_packets.bytes;
 	{
 		const AxisMediaStream *out = picture->position < v->output->streams->len ?
@@ -735,8 +743,13 @@ check_time(
 		v->picture_seconds = (gdouble)(out != NULL && out->duration_ms > 0 ? out->duration_ms :
 			v->output->duration_ms) / 1000.0;
 	}
-	*detail = g_strdup_printf("Every stream's length within tolerance of its source's; %" G_GUINT64_FORMAT " picture "
-		"packets in both.", out_packets);
+	if (tracks != NULL)
+		*detail = g_strdup_printf("Every stream's length within tolerance of its source's; %" G_GUINT64_FORMAT " picture "
+			"packets in both; %s.", out_packets, tracks);
+	else
+		*detail = g_strdup_printf("Every stream's length within tolerance of its source's; %" G_GUINT64_FORMAT " picture "
+			"packets in both; each track's start and own length not measured (a worker of an earlier release).",
+			out_packets);
 	return TRUE;
 }
 

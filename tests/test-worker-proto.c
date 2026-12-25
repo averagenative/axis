@@ -1521,6 +1521,123 @@ test_release_versions(void)
 	g_assert_false(axis_worker_version_is_valid("0.1.0-rc1 ", AXIS_WORKER_VERSION_MAX));
 }
 
+/* Spec (worker-protocol, check 6's tracks): a convert.verify result carries
+ * every stream's span in the optional member "spans", read back as written;
+ * one without it is what workers before it sent, read as before; an entry
+ * that is not eleven whole numbers, or a member "spans" does not have, is
+ * refused, as a daemon of an earlier release refuses "spans" itself. */
+static void
+test_verify_spans(void)
+{
+	g_autoptr(AxisVerifyResult) result = g_new0(AxisVerifyResult, 1);
+	g_autoptr(AxisWorkerComplete) back = NULL;
+	AxisVerifyEvidence *e;
+	AxisWorkerComplete complete;
+	g_autofree gchar *json = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *without = NULL;
+	guint k;
+
+	e = axis_verify_evidence_new();
+	e->decoded = TRUE;
+	e->counted = TRUE;
+	e->source_packets.read = TRUE;
+	e->source_packets.count = 96;
+	e->source_packets.bytes = 1000;
+	e->output_packets.read = TRUE;
+	e->output_packets.count = 96;
+	e->output_packets.bytes = 500;
+	e->hashed = TRUE;
+	e->output_digest = g_strdup(DIGEST);
+	e->output_sample = g_strdup(SAMPLE);
+	e->source_sample = g_strdup(SAMPLE);
+	e->spanned = TRUE;
+	e->n_source_spans = 2;
+	e->source_spans = g_new0(AxisVerifySpan, 2);
+	e->n_output_spans = 2;
+	e->output_spans = g_new0(AxisVerifySpan, 2);
+	for (k = 0; k < 2; k++) {
+		AxisVerifySpan *spans[2] = { &e->source_spans[k], &e->output_spans[k] };
+		guint f;
+
+		for (f = 0; f < 2; f++) {
+			spans[f]->index = k;
+			spans[f]->packets = k == 0 ? 96 : 174;
+			spans[f]->timed = spans[f]->packets;
+			spans[f]->time_base_num = 1;
+			spans[f]->time_base_den = k == 0 ? 1000 : 48000;
+			spans[f]->start_ns = k == 0 ? 0 : -21333333;
+			spans[f]->latest_ns = 3958000000;
+			spans[f]->end_ns = 4000000000;
+			spans[f]->last_ns = 42000000;
+			spans[f]->common_ns = 42000000;
+			spans[f]->largest_ns = 42000000;
+		}
+	}
+	result->output = g_strdup("41-1.tmp");
+	result->output_size = 600;
+	result->evidence = e;
+	memset(&complete, 0, sizeof(complete));
+	complete.job = 5;
+	complete.lease_token = (gchar *)TOKEN_A;
+	complete.kind = (gchar *)AXIS_WORKER_KIND_VERIFY;
+	complete.verify = result;
+	json = axis_worker_complete_to_json(&complete);
+	g_assert_nonnull(json);
+	g_assert_nonnull(strstr(json, "\"spans\":{\"source\":[[0,96,96,1,1000,0,3958000000,4000000000,42000000,42000000,"
+		"42000000],[1,174,174,1,48000,-21333333,"));
+	back = axis_worker_complete_parse(json, strlen(json), NULL);
+	g_assert_nonnull(back);
+	g_assert_nonnull(back->verify);
+	g_assert_true(back->verify->evidence->spanned);
+	g_assert_cmpuint(back->verify->evidence->n_source_spans, ==, 2);
+	g_assert_cmpint(back->verify->evidence->source_spans[1].start_ns, ==, -21333333);
+	g_assert_cmpint(back->verify->evidence->output_spans[1].time_base_den, ==, 48000);
+	complete.verify = back->verify;
+	again = axis_worker_complete_to_json(&complete);
+	g_assert_cmpstr(again, ==, json);
+
+	/* Refused: an entry of ten numbers, a fraction, a member it does not
+	 * have, spans without the picture's counts. */
+	{
+		static const struct
+		{
+			const gchar *from;
+			const gchar *to;
+		} changes[] = {
+			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000," },
+			{ "[0,96,96,1,1000,0,", "[0,96,96,1,1000,0.5," },
+			{ "\"spans\":{\"source\"", "\"spans\":{\"files\":[],\"source\"" },
+			{ "\"count\":96,\"bytes\":1000", "\"count\":null,\"bytes\":null" },
+			{ "\"spans\":{", "\"spans_v2\":{" }
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(changes); i++) {
+			const gchar *at = strstr(json, changes[i].from);
+			g_autofree gchar *bad = NULL;
+			AxisWorkerComplete *refused;
+
+			g_assert_nonnull(at);
+			bad = g_strdup_printf("%.*s%s%s", (gint)(at - json), json, changes[i].to, at + strlen(changes[i].from));
+			refused = axis_worker_complete_parse(bad, strlen(bad), NULL);
+			if (refused != NULL)
+				g_error("accepted: %s", bad);
+		}
+	}
+
+	/* Without them: no member, read as a worker of an earlier release's. */
+	axis_verify_evidence_drop_spans(e);
+	complete.verify = result;
+	without = axis_worker_complete_to_json(&complete);
+	g_assert_null(strstr(without, "spans"));
+	g_clear_pointer(&back, axis_worker_complete_free);
+	back = axis_worker_complete_parse(without, strlen(without), NULL);
+	g_assert_nonnull(back);
+	g_assert_false(back->verify->evidence->spanned);
+	g_assert_true(back->verify->evidence->source_packets.read);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1541,6 +1658,7 @@ main(int argc, char **argv)
 	g_test_add_func("/worker/proto/claim-pause", test_claim_pause);
 	g_test_add_func("/worker/proto/versions", test_versions);
 	g_test_add_func("/worker/proto/release-versions", test_release_versions);
+	g_test_add_func("/worker/proto/verify-spans", test_verify_spans);
 	g_test_add_func("/worker/file-check/stamp", test_file_stamp);
 	g_test_add_func("/worker/file-check/samples", test_file_samples);
 	g_test_add("/worker/proof/markers", ProofFixture, NULL, proof_setup, test_proof_markers, proof_teardown);

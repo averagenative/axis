@@ -675,7 +675,8 @@ axis_verify_work_check(
  *  "copied": {"rest": RUN, "decode": hex | null,
  *             "tracks": [{"output": ALONE | null, "source": ALONE | null,
  *                         "times": TIMES | null, "first": ALONE | null},
- *                        ...]}}
+ *                        ...]},
+ *  "spans": {"source": [SPAN, ...], "output": [SPAN, ...]}}
  * RUN = {"status": "ok" | "exited" | "signalled" | "timeout" | "too-much",
  *        "code": n, "error_bytes": n, "said": null | text}
  * COUNT = {"run": RUN, "count": n | null, "bytes": n | null}
@@ -683,6 +684,8 @@ axis_verify_work_check(
  *          "packets": n | null, "time_base": [num, den] | null,
  *          "content": hex | null}
  * TIMES = {"largest_ns": n, "unmatched": n}
+ * SPAN = [index, packets, timed, num, den, start_ns, latest_ns, end_ns,
+ *         last_ns, common_ns, largest_ns] (AxisVerifySpan, in that order)
  * In "copied", "decode" is the full decode's signature, "output" and
  * "source" the track decoded to its end in each file with its packets
  * listed, "times" their comparison, and "first" the converted file's track
@@ -693,6 +696,13 @@ axis_verify_work_check(
  * worker then reports the result without it (its decode judged as that
  * daemon always judged it); a worker of an earlier release never sends it,
  * and this daemon judges its decode as before.
+ * "spans" is check 6's measurement of every stream of both files by its own
+ * packets (axis_verify_measure_packets()), present only where both lists
+ * were read whole, and added the same way: a daemon of an earlier release
+ * refuses a result with it, and the worker then reports the result without
+ * it (first without "spans", then, refused again, without "copied"); a
+ * worker of an earlier release never sends it, and this daemon judges
+ * check 6 as before, saying so.
  * A run that was cancelled, could not start or crashed is not a
  * measurement and cannot be written here.  No verdict.
  */

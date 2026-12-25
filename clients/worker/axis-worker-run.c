@@ -511,6 +511,25 @@ copied_refused(Job *job)
 	return was;
 }
 
+/* A result of checks with check 6's tracks that the daemon refused: the
+ * tracks are dropped and the result sent as workers before them sent theirs
+ * (once).  TRUE when it was.  Tried before the second look, which a daemon of
+ * the release before this one reads. */
+static gboolean
+spans_refused(Job *job)
+{
+	AxisWorkerRunJob *run = job->run;
+	gboolean was = FALSE;
+
+	g_mutex_lock(&run->lock);
+	if (run->verify_result != NULL && run->verify_result->evidence != NULL && run->verify_result->evidence->spanned) {
+		axis_verify_evidence_drop_spans(run->verify_result->evidence);
+		was = TRUE;
+	}
+	g_mutex_unlock(&run->lock);
+	return was;
+}
+
 static void
 on_reported(
 	GObject      *source,
@@ -570,6 +589,15 @@ on_reported(
 			 * ends as it did then rather than with its lease. */
 			g_message("job %" G_GINT64_FORMAT ": the daemon does not take an encode stopped as not smaller as a "
 				"result (%s); reporting it failed, as workers before this release did. Update the daemon first, "
+				"then its workers", job->run->job->id, message != NULL ? message : "");
+			report(job);
+			return;
+		} else if (status == 400 && spans_refused(job)) {
+			/* Check 6's measurement of each track's start and length, which a
+			 * daemon of an earlier release does not read: reported without
+			 * it, so that it judges check 6 as it always did. */
+			g_message("job %" G_GINT64_FORMAT ": the daemon does not read each track's start and length (%s); "
+				"reporting the checks without them, as workers before this release did. Update the daemon first, "
 				"then its workers", job->run->job->id, message != NULL ? message : "");
 			report(job);
 			return;
