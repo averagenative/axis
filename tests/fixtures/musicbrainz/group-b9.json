@@ -1,0 +1,22 @@
+{
+ "id": "b1000000-0000-4000-8000-000000000009",
+ "title": "Copperfen Nights",
+ "primary-type": "Album",
+ "primary-type-id": "f3000000-0000-4000-8000-000000000001",
+ "secondary-types": [],
+ "secondary-type-ids": [],
+ "first-release-date": "2019-04-12",
+ "disambiguation": "entered twice",
+ "artist-credit": [
+  {
+   "name": "Bo Sample",
+   "joinphrase": "",
+   "artist": {
+    "id": "a1000000-0000-4000-8000-000000000001",
+    "name": "Bo Sample",
+    "sort-name": "Sample, Bo",
+    "disambiguation": "folk singer from Example Bay"
+   }
+  }
+ ]
+}

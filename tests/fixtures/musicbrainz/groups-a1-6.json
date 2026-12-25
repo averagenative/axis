@@ -1,0 +1,38 @@
+{
+ "release-group-count": 7,
+ "release-group-offset": 6,
+ "release-groups": [
+  {
+   "id": "b1000000-0000-4000-8000-000000000007",
+   "title": "Orchard Lanterns",
+   "primary-type": "Album",
+   "primary-type-id": "f3000000-0000-4000-8000-000000000001",
+   "secondary-types": [],
+   "secondary-type-ids": [],
+   "first-release-date": "2024-09-13",
+   "disambiguation": "",
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": " & ",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    },
+    {
+     "name": "The Placeholders",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "The Placeholders",
+      "sort-name": "Placeholders, The",
+      "disambiguation": ""
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -46,18 +46,18 @@ Every stage also does these, which are not repeated below:
 ## 0. Before stage 1a
 
 - [ ] 0.1 The owner's answers to questions 1, 2, 3, 7 and 8 of `design.md`, recorded at the end of `design.md` with their date. A question not answered keeps its default only once the owner says so.
-- [ ] 0.2 The rows of "Where shared code assumes a film, a series or a book" (`design.md`) that are not marked "read" are read against the code, and the table is corrected in this change's first revision.
+- [x] 0.2 The rows of "Where shared code assumes a film, a series or a book" (`design.md`) that are not marked "read" are read against the code, and the table is corrected in this change's first revision.
 
 ## 1. Stage 1a: the module, MusicBrainz, the Cover Art Archive and adding albums (hard)
 
 Build:
 
-- [ ] 1.1 `AxisMetaKind` gains `album` (`src/meta/axis-meta-model.h`, where the comment says "Music adds its own later"); the provider's validation accepts a music provider (no `season`, no `find_by_external` by an outside scheme other than MusicBrainz's, a cover for `image_path`) and a music part of the provider table (an artist search, an artist, an artist's release groups, a release group search, a release group's releases with media and tracks, a release, a recording search); the branches on film, series or book in `src/meta/` answer for albums; the header's search gains a Music tab of artists and albums.
-- [ ] 1.2 Migration `music_catalogue`: the kind `album` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_music_group`, `meta_music_artist`, `meta_music_credit`, `meta_music_release`, `meta_music_medium`, `meta_music_track`, `meta_music_recording`; `music_artist`, `music_artist_folder`, `music_album`, `music_event`; `music_profile` with "Lossless" and "MP3 for players".
-- [ ] 1.3 `src/meta/axis-meta-musicbrainz.c`: the calls of `design.md` section 2, strict and bounded (8 MiB an answer, 1,000 bytes a string, UUIDs checked, an entry of another shape left out); browsing an artist's release groups page by page to the count the answer gives; the merged id; one queue at one request a second for the installation, a person's look-ups first; the User-Agent with `music.contact` or the project's repository address; `Retry-After` and a 503's back-off; a query cut to 200 bytes with the search syntax escaped. Its fuzz target `tests/fuzz/fuzz-meta-musicbrainz.c`, with seeds of each call's answer.
-- [ ] 1.4 The Cover Art Archive: the front of the reference release at 500 and 1200 pixels, or the group's front; its host in the provider's `image_hosts` and `archive.org` with its subdomains as the redirect hosts, at most `AXIS_HTTP_MAX_IMAGE_REDIRECTS` (two) redirects; JPEG or PNG of at most 4 MiB; served from the artwork cache. MusicBrainz's and the Cover Art Archive's hosts are added to `NAMED_HOSTS`.
-- [ ] 1.5 The reference release by the rules of `design.md` section 2 (question 1), and a release chosen by a person.
-- [ ] 1.6 A scripted session against the real MusicBrainz and the Cover Art Archive, at one request a second with the project's contact, for the calls of section 2 and the points that assumptions A1 to A8 name; its answers kept as recordings of their shape only, every value replaced by a made-up one, in `tests/fixtures/musicbrainz/recorded/`, and what each of assumptions A1 to A8 came to in `src/meta/axis-meta-musicbrainz-assumed.h` and in `design.md`.
+- [ ] 1.1 `AxisMetaKind` gains `album` (`src/meta/axis-meta-model.h`, where the comment says "Music adds its own later"); the provider's validation accepts a music provider (no `season`, no `find_by_external` by an outside scheme other than MusicBrainz's, a cover for `image_path`) and a music part of the provider table (an artist search, an artist, an artist's release groups, a release group search, a release group's releases with media and tracks, a release, a recording search); the branches on film, series or book in `src/meta/` answer for albums; the header's search gains a Music tab of artists and albums. First part done (the kind, the provider's validation and table part, the branches in `src/meta/`); the header's Music tab remains, with the module.
+- [ ] 1.2 Migration `music_catalogue`: the kind `album` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_music_group`, `meta_music_artist`, `meta_music_credit`, `meta_music_release`, `meta_music_medium`, `meta_music_track`, `meta_music_recording`; `music_artist`, `music_artist_folder`, `music_album`, `music_event`; `music_profile` with "Lossless" and "MP3 for players". First part done: migration `music_catalogue` holds the kind's checks and the seven `meta_music_*` tables; the module's tables and profiles remain, in a migration of their own.
+- [x] 1.3 `src/meta/axis-meta-musicbrainz.c`: the calls of `design.md` section 2, strict and bounded (8 MiB an answer, 1,000 bytes a string, UUIDs checked, an entry of another shape left out); browsing an artist's release groups page by page to the count the answer gives; the merged id; one queue at one request a second for the installation, a person's look-ups first; the User-Agent with `music.contact` or the project's repository address; `Retry-After` and a 503's back-off; a query cut to 200 bytes with the search syntax escaped. Its fuzz target `tests/fuzz/fuzz-meta-musicbrainz.c`, with seeds of each call's answer.
+- [x] 1.4 The Cover Art Archive: the front of the reference release at 500 and 1200 pixels, or the group's front; its host in the provider's `image_hosts` and `archive.org` with its subdomains as the redirect hosts, at most `AXIS_HTTP_MAX_IMAGE_REDIRECTS` (two) redirects; JPEG or PNG of at most 4 MiB; served from the artwork cache. MusicBrainz's and the Cover Art Archive's hosts are added to `NAMED_HOSTS`.
+- [ ] 1.5 The reference release by the rules of `design.md` section 2 (question 1), and a release chosen by a person. The rule is done (`axis_meta_music_reference()`, `axis_meta_music_counted_release()`); keeping a person's chosen release remains, with the module.
+- [x] 1.6 A scripted session against the real MusicBrainz and the Cover Art Archive, at one request a second with the project's contact, for the calls of section 2 and the points that assumptions A1 to A8 name; its answers kept as recordings of their shape only, every value replaced by a made-up one, in `tests/fixtures/musicbrainz/recorded/`, and what each of assumptions A1 to A8 came to in `src/meta/axis-meta-musicbrainz-assumed.h` and in `design.md`. Stopped at its first request, which MusicBrainz answered 503 (A1 confirmed, the rest still assumed: `design.md`, "Assumptions to verify").
 - [ ] 1.7 `src/modules/music/`: the module (off by default, after Books, depending on meta, indexers, downloads and quality), its settings (`music.contact`, `music.naming`, `music.default_profile`), add, edit and remove, the state worked out from facts, the switch "Get the missing songs" with its three labels, Add music, the album's page, the artist's page with its reviewed list (question 2), All, Artists, Wanted, History, Format profiles (read only until stage 1b), Music settings with the naming choice asked first, the dashboard part and the checklist item "A library folder for Music".
 - [ ] 1.8 Registration in `src/axisd/main.c`; Music in Media's second row after Books; Music's row in the modules table of `docs/README.md`.
 - [ ] 1.9 Attribution: an album's and an artist's page say that the details come from MusicBrainz, with a link to the entity, and that the cover comes from the Cover Art Archive; Music settings links to MusicBrainz's rules for its web service beside the contact.
@@ -79,24 +79,26 @@ Tests, `music`:
 
 Tests, `metadata`:
 
-- [ ] 1.40 `/meta/musicbrainz/artist-release-groups`: An artist's release groups.
-- [ ] 1.41 `/meta/musicbrainz/group-releases`: A release group's releases.
-- [ ] 1.42 `/meta/musicbrainz/merged-id`: A merged id.
-- [ ] 1.43 `/meta/musicbrainz/burst`: A burst of look-ups.
-- [ ] 1.44 `/meta/musicbrainz/without-contact`: Without a contact.
-- [ ] 1.45 `/meta/musicbrainz/retry-after`: Asked to slow down.
-- [ ] 1.46 `/meta/musicbrainz/query-escaped`: Syntax in the words.
-- [ ] 1.47 `/meta/musicbrainz/other-shape`: An answer of another shape.
-- [ ] 1.48 `/meta/musicbrainz/too-large`: Too large.
-- [ ] 1.49 `/meta/musicbrainz/three-unreadable`: Three answers that cannot be read.
-- [ ] 1.50 `/meta/musicbrainz/reference-standard`: A standard and a deluxe edition.
-- [ ] 1.51 `/meta/musicbrainz/reference-not-video`: A release on video.
-- [ ] 1.52 `/meta/coverart/two-redirects`: A cover behind two redirects.
-- [ ] 1.53 `/meta/coverart/other-host`: A redirect to another host.
-- [ ] 1.54 `/meta/coverart/third-redirect`: A third redirect.
-- [ ] 1.55 `/meta/coverart/not-an-image`: Not an image.
+- [x] 1.40 `/meta/musicbrainz/artist-release-groups`: An artist's release groups.
+- [x] 1.41 `/meta/musicbrainz/group-releases`: A release group's releases.
+- [x] 1.42 `/meta/musicbrainz/merged-id`: A merged id.
+- [x] 1.43 `/meta/musicbrainz/burst`: A burst of look-ups.
+- [x] 1.44 `/meta/musicbrainz/without-contact`: Without a contact.
+- [x] 1.45 `/meta/musicbrainz/retry-after`: Asked to slow down.
+- [x] 1.46 `/meta/musicbrainz/query-escaped`: Syntax in the words.
+- [x] 1.47 `/meta/musicbrainz/other-shape`: An answer of another shape.
+- [x] 1.48 `/meta/musicbrainz/too-large`: Too large.
+- [x] 1.49 `/meta/musicbrainz/three-unreadable`: Three answers that cannot be read.
+- [x] 1.50 `/meta/musicbrainz/reference-standard`: A standard and a deluxe edition.
+- [x] 1.51 `/meta/musicbrainz/reference-not-video`: A release on video.
+- [x] 1.52 `/meta/coverart/two-redirects`: A cover behind two redirects.
+- [x] 1.53 `/meta/coverart/other-host`: A redirect to another host.
+- [x] 1.54 `/meta/coverart/third-redirect`: A third redirect.
+- [x] 1.55 `/meta/coverart/not-an-image`: Not an image.
 - [ ] 1.56 `/web/music/attribution`: An album's page.
 - [ ] 1.57 `/web/music/header-two-artists`: Two artists of one name.
+
+The first part of stage 1a ticks 1.40, 1.41, 1.44, 1.47 and 1.49 for the metadata layer (`tests/test-meta-musicbrainz.c`). The pages, Music settings and the notice that their scenarios also name come with the module in the second part, which tests them there.
 
 Tests, `web-shell`:
 

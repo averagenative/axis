@@ -149,7 +149,7 @@ build_table(AxisMeta *self)
 			table[n].help = g_intern_string(help);
 			table[n].default_value = g_intern_string(rate);
 			table[n].minimum_decimal = 0.05;
-			table[n].maximum_decimal = 50.0;
+			table[n].maximum_decimal = info->max_rate > 0.0 ? info->max_rate : 50.0;
 			n++;
 			for (j = 0; info->settings != NULL && j < info->n_settings; j++)
 				table[n++] = info->settings[j];
@@ -438,7 +438,8 @@ axis_meta_set_switched_off(
 
 	g_set_error(error, AXIS_META_ERROR, code, "%s is not asked while the %s module is off", entry->info->label,
 		(kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_FILM)) != 0 ? "Movies" :
-		(kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0 ? "TV" : "Books");
+		(kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0 ? "TV" :
+		(kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0 ? "Books" : "Music");
 }
 
 gboolean
@@ -467,6 +468,8 @@ axis_meta_add_provider(
 	const AxisMetaProviderInfo  *info,
 	GError                     **error
 ){
+#define KNOWN_KINDS (AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) | AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES) | \
+	AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK) | AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM))
 	AxisMetaProviderEntry *entry;
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *key = NULL;
@@ -475,12 +478,20 @@ axis_meta_add_provider(
 	g_return_val_if_fail(self != NULL && info != NULL, FALSE);
 
 	if (!axis_meta_provider_name_valid(info->name) || info->label == NULL || info->attribution == NULL ||
-	    (info->kinds & (AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) | AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES) |
-	                    AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK))) == 0 ||
-	    (info->kinds & ~(AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) | AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES) |
-	                     AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK))) != 0 ||
+	    (info->kinds & KNOWN_KINDS) == 0 || (info->kinds & ~KNOWN_KINDS) != 0 ||
 	    info->search == NULL || info->title == NULL || info->find_by_external == NULL || info->image_path == NULL ||
 	    ((info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0 && info->season == NULL) ||
+	    /* A provider of music serves albums alone, with its own calls, no
+	     * seasons, no lists, and finds an album by its own ids only
+	     * (add-music-module); no other provider has the music part. */
+	    ((info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM)) != 0 &&
+	     (info->kinds != AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM) || info->music == NULL || info->season != NULL ||
+	      info->list != NULL || info->order != NULL || info->signin != NULL || info->music->artists == NULL ||
+	      info->music->artist == NULL || info->music->artist_groups == NULL || info->music->group_releases == NULL ||
+	      info->music->release == NULL || info->music->recordings == NULL)) ||
+	    (info->music != NULL && info->kinds != AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM)) ||
+	    (info->contact_default != NULL && info->contact_setting == NULL) || info->max_rate < 0.0 ||
+	    (info->max_rate > 0.0 && info->default_rate > info->max_rate) ||
 	    !(info->default_rate > 0.0) ||
 	    /* A login sends a key, and its token goes in the key's header. */
 	    (info->login != NULL && info->key_header == NULL) ||
@@ -558,6 +569,7 @@ axis_meta_add_provider(
 	axis_meta_fetch_init_provider(self, entry);
 	g_ptr_array_add(self->providers, entry);
 	return TRUE;
+#undef KNOWN_KINDS
 }
 
 AxisMetaProviderEntry *
@@ -844,7 +856,8 @@ provider_for(
 	}
 	if (axis_meta_kind_to_string(kind) == NULL || (entry->info->kinds & AXIS_META_KIND_BIT(kind)) == 0) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "%s does not know about %s", entry->info->label,
-			kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "books" : "movies");
+			kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "books" :
+			kind == AXIS_META_KIND_ALBUM ? "albums" : "movies");
 		return NULL;
 	}
 	if (axis_meta_provider_switched_off(self, entry)) {

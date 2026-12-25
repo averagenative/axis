@@ -33,6 +33,7 @@
 #include "core/axis-setting.h"
 #include "meta/axis-meta-book.h"
 #include "meta/axis-meta-model.h"
+#include "meta/axis-meta-music.h"
 
 G_BEGIN_DECLS
 
@@ -292,6 +293,47 @@ typedef struct
 typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
 
 /**
+ * AxisMetaMusicPart:
+ * @artists: the artists whose name matches @name, at most
+ *   %AXIS_META_MAX_RESULTS, each with its score, best first
+ * @artist: the artist @mbid (detail %TRUE); MusicBrainz may answer with the
+ *   artist it was merged into, under its own id
+ * @artist_groups: one page of the release groups credited to the artist
+ *   @artist_mbid, from @offset, as brief records of the kind album with their
+ *   types and credit; *@count is how many the whole list holds (-1 when the
+ *   answer does not say) and *@listed how many the page held, those left out
+ *   (axis_meta_fetch_note_left_out()) among them
+ * @group_releases: one page of the releases of the release group
+ *   @group_mbid, from @offset, each with its media, tracks, recordings and
+ *   credits; @count and @listed as for @artist_groups
+ * @release: the release @mbid with its media and tracks, and in *@group
+ *   (nullable) the brief record of its release group
+ * @recordings: the recordings of the title @title (and the artist @artist,
+ *   nullable), at most %AXIS_META_MAX_RESULTS
+ *
+ * What a provider of music offers besides its table's @search (a search of
+ * release groups, "artist - album" for both), @title (a release group's full
+ * record) and @find_by_external (a release group by its id in the
+ * provider's own scheme) (add-music-module).  Each function, as the table's,
+ * asks only with axis_meta_fetch_get() and fails as it does.
+ */
+typedef struct
+{
+	gboolean (*artists)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *name,
+	                    GPtrArray **artists, GError **error);
+	gboolean (*artist)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *mbid,
+	                   AxisMetaMusicArtist **artist, GError **error);
+	gboolean (*artist_groups)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *artist_mbid,
+	                          guint offset, GPtrArray **titles, gint64 *count, guint *listed, GError **error);
+	gboolean (*group_releases)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *group_mbid,
+	                           guint offset, GPtrArray **releases, gint64 *count, guint *listed, GError **error);
+	gboolean (*release)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *mbid,
+	                    AxisMetaMusicRelease **release, AxisMetaTitle **group, GError **error);
+	gboolean (*recordings)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *title,
+	                       const gchar *artist, GPtrArray **recordings, GError **error);
+} AxisMetaMusicPart;
+
+/**
  * AxisMetaProviderInfo:
  * @name: 1 to 16 lower-case letters and digits; also the scheme of its own
  *   identifiers, and part of its settings' keys
@@ -382,12 +424,31 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  *   follow of an author)
  * @most_read_first: its @search gives the titles that most people have
  *   first, so that of two entries of one book the first is the one to take
+ * @music: (nullable): a provider of music's own calls (AxisMetaMusicPart);
+ *   required of a provider whose @kinds hold %AXIS_META_KIND_ALBUM
+ * @contact_default: (nullable): with @contact_setting, the contact named
+ *   while the setting is not set (MusicBrainz: the project's repository
+ *   address, never anything of the installation's); %NULL: none is named
+ * @contact_spaced: the User-Agent's contact is written with spaces inside
+ *   the brackets, "Axis/<version> ( <contact> )", the form MusicBrainz asks
+ *   for
+ * @max_rate: the most requests a second, whatever the rate setting says,
+ *   and the setting's own maximum (MusicBrainz: one a second for the whole
+ *   installation); 0: the layer's maximum
+ * @max_answer_bytes: the most bytes of an answer read (not of an image);
+ *   0: %AXIS_META_MAX_ANSWER_BYTES
  *
  * The fields for books (add-books-module): a provider whose @kinds hold
  * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
  * gives a work with its books part (AxisMetaTitle.book), and its
  * @find_by_external answers the scheme %AXIS_META_ISBN_SCHEME with the work
  * of that edition, the edition among the work's editions.
+ *
+ * The fields for music (add-music-module): a provider whose @kinds hold
+ * %AXIS_META_KIND_ALBUM serves that kind alone and has @search, @title,
+ * @find_by_external (by its own scheme only), @image_path (a cover) and
+ * @music, and no @season; its titles carry their album part
+ * (AxisMetaTitle.album).
  *
  * Everything a provider function returns has been through
  * axis_meta_title_check(), axis_meta_season_check(),
@@ -454,6 +515,12 @@ struct _AxisMetaProviderInfo
 	                         GPtrArray **titles, gboolean *more, GError **error);
 
 	gboolean     most_read_first;
+
+	const AxisMetaMusicPart *music;
+	const gchar *contact_default;
+	gboolean     contact_spaced;
+	gdouble      max_rate;
+	gsize        max_answer_bytes;
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII

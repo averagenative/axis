@@ -1,0 +1,420 @@
+{
+ "release-count": 3,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "c1000000-0000-4000-8000-000000000004",
+   "title": "Tidewater Almanac",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2021-05-07",
+   "country": "US",
+   "barcode": null,
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": true,
+    "count": 1,
+    "front": true,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2021-05-07",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 004",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "Digital Media",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 2,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d4000000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "The Saltmere Road",
+       "length": 228000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000048",
+        "title": "The Saltmere Road",
+        "length": 228000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d4000000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "A Quiet Orchard",
+       "length": 229000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000049",
+        "title": "A Quiet Orchard",
+        "length": 229000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "not-a-uuid",
+   "title": "Tidewater Almanac",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2021",
+   "country": "US",
+   "barcode": null,
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": false,
+    "count": 0,
+    "front": false,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2021",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 006",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 2,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d6000000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "Almanac",
+       "length": 240000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000060",
+        "title": "Almanac",
+        "length": 240000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d6000000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "Copperfen Nights",
+       "length": 241000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000061",
+        "title": "Copperfen Nights",
+        "length": 241000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "c1000000-0000-4000-8000-000000000005",
+   "title": "Tidewater Almanac",
+   "status": "Promotion",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2021",
+   "country": "US",
+   "barcode": null,
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": false,
+    "count": 0,
+    "front": false,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2021",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 005",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "Digital Media",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 2,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d5000000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "Harbour Clerk",
+       "length": 230000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000050",
+        "title": "Harbour Clerk",
+        "length": 230000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d5000000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "Tidewater",
+       "length": 231000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000051",
+        "title": "Tidewater",
+        "length": 231000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

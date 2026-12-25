@@ -9,6 +9,7 @@
 
 #include "library/axis-library-name.h"
 #include "meta/axis-meta-book.h"
+#include "meta/axis-meta-music.h"
 #include "meta/axis-meta-provider.h"
 
 G_DEFINE_QUARK(axis-meta-error-quark, axis_meta_error)
@@ -40,6 +41,8 @@ axis_meta_kind_to_string(AxisMetaKind kind)
 		return "series";
 	case AXIS_META_KIND_BOOK:
 		return "book";
+	case AXIS_META_KIND_ALBUM:
+		return "album";
 	default:
 		return NULL;
 	}
@@ -60,6 +63,10 @@ axis_meta_kind_from_string(
 	}
 	if (g_strcmp0(text, "book") == 0) {
 		*kind = AXIS_META_KIND_BOOK;
+		return TRUE;
+	}
+	if (g_strcmp0(text, "album") == 0) {
+		*kind = AXIS_META_KIND_ALBUM;
 		return TRUE;
 	}
 	return FALSE;
@@ -204,6 +211,7 @@ axis_meta_title_free(AxisMetaTitle *title)
 	if (title->sources != NULL)
 		g_ptr_array_unref(title->sources);
 	axis_meta_book_free(title->book);
+	axis_meta_album_free(title->album);
 	g_free(title->poster_provider);
 	g_free(title);
 }
@@ -418,6 +426,26 @@ all_digits(
 }
 
 gboolean
+axis_meta_mbid_valid(const gchar *mbid)
+{
+	guint i;
+
+	if (mbid == NULL || strlen(mbid) != 36)
+		return FALSE;
+	for (i = 0; i < 36; i++) {
+		gchar c = mbid[i];
+
+		if (i == 8 || i == 13 || i == 18 || i == 23) {
+			if (c != '-')
+				return FALSE;
+		} else if (!g_ascii_isdigit(c) && !(c >= 'a' && c <= 'f')) {
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+gboolean
 axis_meta_id_valid(
 	const gchar *scheme,
 	const gchar *value
@@ -433,6 +461,8 @@ axis_meta_id_valid(
 		return value[0] == 't' && value[1] == 't' && all_digits(value + 2, 7, 10);
 	if (strcmp(scheme, "tmdb") == 0 || strcmp(scheme, "tvdb") == 0)
 		return value[0] != '0' && all_digits(value, 1, 12);
+	if (strcmp(scheme, AXIS_META_MUSICBRAINZ_SCHEME) == 0)
+		return axis_meta_mbid_valid(value);
 	n = strlen(value);
 	if (n < 1 || n > 24)
 		return FALSE;
@@ -568,7 +598,7 @@ axis_meta_title_check(
 	guint j;
 
 	if (title == NULL || axis_meta_kind_to_string(title->kind) == NULL)
-		return refuse(problem, "it is neither a movie, a series nor a book");
+		return refuse(problem, "it is neither a movie, a series, a book nor an album");
 	if (!text_is_clean(title->title, AXIS_META_TITLE_MAX_CHARS))
 		return refuse(problem, "it has no title");
 	if (!axis_meta_provider_name_valid(provider) || g_strcmp0(title->provider, provider) != 0)
@@ -657,6 +687,12 @@ axis_meta_title_check(
 		if (title->kind != AXIS_META_KIND_BOOK)
 			return refuse(problem, "a movie or a series has a book's part");
 		if (!axis_meta_book_check(title->book, provider, problem))
+			return FALSE;
+	}
+	if (title->album != NULL) {
+		if (title->kind != AXIS_META_KIND_ALBUM)
+			return refuse(problem, "a title that is not an album has an album's part");
+		if (!axis_meta_album_check(title->album, problem))
 			return FALSE;
 	}
 	if (title->sources != NULL) {

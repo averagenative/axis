@@ -136,6 +136,9 @@ NAMED_HOSTS = (
     # Open Library's covers are served from; hardcover.app is where an
     # administrator approves the project's Hardcover client.
     "openlibrary.org", "archive.org", "hardcover.app",
+    # The details provider of music and its covers (add-music-module): MusicBrainz
+    # and the Cover Art Archive, whose covers are served from archive.org too.
+    "musicbrainz.org", "coverartarchive.org",
     # The status page that the card of Library Genesis links to: it shows which
     # addresses answer, so that the project names none.
     "open-slum.org",

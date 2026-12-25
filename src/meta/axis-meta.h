@@ -1353,6 +1353,168 @@ axis_meta_load_figures(
 const gchar *
 axis_meta_get_data_dir_path(AxisMeta *self);
 
+/* ── Music (add-music-module) ───────────────────────────────────── */
+
+/* The most pages of one artist's release groups, or of one album's
+ * releases, read in one go (100 each). */
+#define AXIS_META_MUSIC_MAX_PAGES 20
+
+/**
+ * AxisMetaMusicRead:
+ * @left_out: how many entries the answers held that were left out (of a
+ *   shape Axis does not read)
+ * @why: (nullable): why the first was, with its id, safe to show
+ * @whole: the list was read to its end, the count the answer gives reached
+ *   (or a page short of a full one), and none of it left out: only then is
+ *   anything stored taken as gone from it
+ *
+ * What a fetch of the music part read, for its page.
+ */
+typedef struct
+{
+	guint     left_out;
+	gchar    *why;
+	gboolean  whole;
+} AxisMetaMusicRead;
+
+void
+axis_meta_music_read_clear(AxisMetaMusicRead *read);
+
+/* Each function below asks the provider of music (the provider whose kinds
+ * hold %AXIS_META_KIND_ALBUM; MusicBrainz) on the calling thread, which it
+ * blocks, through its one queue at its rate: with @person (a person waits
+ * for the answer, as on the Add page), its requests go before the
+ * background's.  What it reads is stored; pages read the store with the
+ * loads at the end.  It fails as axis_meta_search() does, with
+ * %AXIS_META_ERROR_UNREADABLE for an answer whose frame cannot be read (the
+ * store then stays as it was, and the provider's status counts it). */
+
+/* The artists whose name matches @text, best first, stored, each with its
+ * store id and its score. */
+gboolean
+axis_meta_music_find_artists(
+	AxisMeta           *self,
+	const gchar        *text,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GPtrArray         **artists,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/* The artist @mbid looked up and stored (one merged into another is that
+ * one, keeping the old id); *@artist_id is its store id. */
+gboolean
+axis_meta_music_fetch_artist(
+	AxisMeta      *self,
+	const gchar   *mbid,
+	gboolean       person,
+	GCancellable  *cancellable,
+	gint64        *artist_id,
+	GError       **error
+);
+
+/**
+ * axis_meta_music_fetch_artist_albums:
+ * @title_ids: (out) (transfer full): the albums read, as stored, in the
+ *   answers' order
+ *
+ * Every release group credited to the stored artist @artist_id, page by page
+ * until the count the answer gives is reached (at most
+ * %AXIS_META_MUSIC_MAX_PAGES), each stored as an album with its types and
+ * credit; every page is read before anything is stored, so that a failure
+ * stores nothing.  The artist keeps when its list was read and whether it
+ * was whole.
+ */
+gboolean
+axis_meta_music_fetch_artist_albums(
+	AxisMeta           *self,
+	gint64              artist_id,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/**
+ * axis_meta_music_fetch_releases:
+ *
+ * The releases of the stored album @title_id, page by page to the count the
+ * answer gives, each with its media, tracks, recordings and credits, stored
+ * in one transaction with the album's reference release
+ * (axis_meta_music_reference(), for the region setting) and its cover.  A
+ * whole list marks the releases it no longer names gone.
+ */
+gboolean
+axis_meta_music_fetch_releases(
+	AxisMeta           *self,
+	gint64              title_id,
+	gboolean            person,
+	GCancellable       *cancellable,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/* The release @mbid with its album, both stored; *@title_id is the album's
+ * store id. */
+gboolean
+axis_meta_music_fetch_release(
+	AxisMeta      *self,
+	const gchar   *mbid,
+	gboolean       person,
+	GCancellable  *cancellable,
+	gint64        *title_id,
+	GError       **error
+);
+
+/* The recordings of the title @title (by @artist, nullable), not stored
+ * (stage 9 takes them). */
+gboolean
+axis_meta_music_find_recordings(
+	AxisMeta           *self,
+	const gchar        *title,
+	const gchar        *artist,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GPtrArray         **recordings,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/* The stored artist @artist_id, else the one of @mbid (nullable); *@artist
+ * %NULL when there is none. */
+gboolean
+axis_meta_music_load_artist(
+	AxisMeta              *self,
+	gint64                 artist_id,
+	const gchar           *mbid,
+	AxisMetaMusicArtist  **artist,
+	GError               **error
+);
+
+/* The stored albums whose credit names the artist @artist_id, the first out
+ * first, as brief records with their album part. */
+gboolean
+axis_meta_music_load_artist_albums(
+	AxisMeta    *self,
+	gint64       artist_id,
+	GPtrArray  **titles,
+	GError     **error
+);
+
+/* The stored releases of the album @title_id, its reference release first
+ * and then the earliest, each with its media and, with @tracks, its tracks
+ * and credits. */
+gboolean
+axis_meta_music_load_releases(
+	AxisMeta    *self,
+	gint64       title_id,
+	gboolean     tracks,
+	GPtrArray  **releases,
+	GError     **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_H */

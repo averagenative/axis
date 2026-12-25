@@ -1,0 +1,38 @@
+0{
+ "created": "2026-12-24T00:00:00.000Z",
+ "count": 3,
+ "offset": 0,
+ "artists": [
+  {
+   "id": "a1000000-0000-4000-8000-000000000001",
+   "name": "Bo Sample",
+   "sort-name": "Sample, Bo",
+   "disambiguation": "folk singer from Example Bay",
+   "type": "Person",
+   "type-id": "f1000000-0000-4000-8000-000000000001",
+   "score": 100,
+   "country": "GB",
+   "life-span": {
+    "begin": "1990",
+    "ended": null
+   }
+  },
+  {
+   "id": "a1000000-0000-4000-8000-000000000002",
+   "name": "Bo Sample",
+   "sort-name": "Sample, Bo",
+   "disambiguation": "made-up synth duo",
+   "type": "Group",
+   "type-id": "f1000000-0000-4000-8000-000000000002",
+   "score": 96,
+   "country": null
+  },
+  {
+   "id": "not-a-uuid",
+   "type": "Person",
+   "score": 40,
+   "name": "Bo Sampler",
+   "sort-name": "Sampler, Bo"
+  }
+ ]
+}
