@@ -414,7 +414,8 @@ test_version_and_self_test(Fixture *fx, gconstpointer data)
 	at = strstr(pin_text, "\ncommit ");
 	g_assert_nonnull(at);
 	commit = g_strndup(at + 8, 40);
-	want = g_strdup_printf("axis-book-convert %s (%s) converter %s libmobi 0.12 (%s) patches 0001-cp1252-to-utf8.patch\n",
+	want = g_strdup_printf("axis-book-convert %s (%s) converter %s libmobi 0.12 (%s) patches "
+	                       "0001-cp1252-to-utf8.patch,0002-font-stored-short.patch,0003-lz77-distance-zero.patch\n",
 	                       AXIS_VERSION, AXIS_GIT_SHA, AXIS_BOOK_CONVERTER_VERSION, commit);
 
 	axis_book_helper_run_init(&run, AXIS_BOOK_HELPER_CONVERT, HELPERS, "--version", -1, -1, -1, 0);
@@ -512,7 +513,7 @@ test_seeds(Fixture *fx, gconstpointer data)
 		out = file_bytes(fx, out_name);
 		if (g_str_has_prefix(name, "ok-") || g_str_equal(name, "patch-cp1252-undefined-byte") ||
 		    g_str_equal(name, "patch-cp1252-nul-at-end") || g_str_equal(name, "hostile-boundary-nowhere") ||
-		    g_str_equal(name, "hostile-exth-record-too-long"))
+		    g_str_equal(name, "hostile-exth-record-too-long") || g_str_equal(name, "patch-font-data-short"))
 			want = AXIS_BOOK_EXIT_DONE;
 		else if (g_str_has_prefix(name, "locked-"))
 			want = AXIS_BOOK_EXIT_LOCKED;
@@ -917,6 +918,97 @@ test_cp1252(Fixture *fx, gconstpointer data)
 	g_assert_true(holds(end_out, "</body></html>"));
 	g_assert_cmpint(convert_here(quotes, FALSE, &quotes_out), ==, AXIS_BOOK_EXIT_DONE);
 	g_assert_true(holds(quotes_out, "quay\342\200\231s \342\200\234edge\342\200\235,"));
+}
+
+/* /book-convert/helper/font-data-short: the patch 0002.  A font that its
+ * FONT record keeps without compression is kept whole, its bytes as the
+ * record has them; one whose record holds less data than its header
+ * declares (216 bytes of 8,192) is left out, and the book converts without
+ * it.  libmobi made a font of the declared size whose bytes after the
+ * record's data were what the memory held before. */
+static void
+test_font_data_short(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) whole = seed("ok-v6-font");
+	g_autoptr(GBytes) short_font = seed("patch-font-data-short");
+	g_autoptr(GBytes) out = NULL;
+	g_autoptr(GBytes) short_out = NULL;
+
+	g_assert_cmpint(convert_here(whole, FALSE, &out), ==, AXIS_BOOK_EXIT_DONE);
+	g_assert_true(holds(out, "OEBPS/resource00001.ttf"));
+	g_assert_true(holds(out, "Made-up glyphs of a made-up font"));
+	g_assert_true(epub_opens(out));
+	g_assert_cmpint(convert_here(short_font, FALSE, &short_out), ==, AXIS_BOOK_EXIT_DONE);
+	g_assert_true(holds(short_out, "OEBPS/resource00000.gif"));
+	g_assert_true(holds(short_out, "The lamplighter of Saltmere counted short font lanterns"));
+	g_assert_false(holds(short_out, ".ttf"));
+	g_assert_false(holds(short_out, "Made-up glyphs"));
+	g_assert_true(epub_opens(short_out));
+}
+
+/* /book-convert/helper/lz77-distance-zero: the patch 0003.  A PalmDOC pair
+ * whose distance is 0 names the byte about to be written, not one written
+ * before it: libmobi refuses the text, so the converter exits 12 and writes
+ * nothing.  libmobi copied three bytes of the text record's buffer that it
+ * had not written into the text, and the book converted. */
+static void
+test_lz77_distance_zero(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) book = seed("patch-lz77-distance-zero");
+	g_autoptr(GString) log = g_string_new(NULL);
+	AxisBookConvertOptions options;
+	GByteArray *raw = NULL;
+	const guint8 *bytes;
+	gsize length = 0;
+
+	/* The pair is in the text, where the letters QQQ were; the rest of the
+	 * text is literals. */
+	bytes = g_bytes_get_data(book, &length);
+	g_assert_nonnull(memmem(bytes, length, "counted \200\000 lanterns", 18));
+	g_assert_false(holds(book, "QQQ"));
+
+	memset(&options, 0, sizeof(options));
+	g_assert_cmpint(axis_book_convert_bytes(bytes, length, &options, &raw, log), ==, AXIS_BOOK_EXIT_UNREADABLE);
+	g_assert_null(raw);
+	g_assert_nonnull(strstr(log->str, "unreadable: libmobi refused the file (parse"));
+	g_assert_cmpint(convert_here(book, FALSE, NULL), ==, AXIS_BOOK_EXIT_UNREADABLE);
+}
+
+/* /book-convert/helper/found-font-short-distance-zero: the input that
+ * fuzz-book-convert found, on which two conversions of the same bytes gave
+ * two EPUBs (the seed patch-found-font-short-distance-zero).  Its FONT
+ * record declares 71,424 bytes of a font kept without compression and
+ * holds 921, and its text record ends in the first bytes of a GIF, which
+ * read as PalmDOC hold the pair 0x80 0x00, of distance 0.  With the patches
+ * the text is refused: exit 12 each time, nothing written. */
+static void
+test_found_font_short_distance_zero(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) book = seed("patch-found-font-short-distance-zero");
+	GByteArray *raw = NULL;
+	const guint8 *bytes;
+	gsize length = 0;
+	guint32 header[4];
+	guint32 at;
+	guint i;
+
+	/* Record 3 begins at entry 3 of the record list: the FONT header's
+	 * declared size, its flags (neither compressed nor obfuscated) and
+	 * where its data begins, the data running to the end of the file. */
+	bytes = g_bytes_get_data(book, &length);
+	g_assert_cmpuint(length, ==, 1998);
+	memcpy(&at, bytes + 78 + 8 * 3, 4);
+	at = GUINT32_FROM_BE(at);
+	g_assert_cmpuint(at + 24, <, length);
+	g_assert_cmpmem(bytes + at, 4, "FONT", 4);
+	memcpy(header, bytes + at + 4, sizeof(header));
+	g_assert_cmpuint(GUINT32_FROM_BE(header[0]), ==, 71424);
+	g_assert_cmphex(GUINT32_FROM_BE(header[1]) & 3, ==, 0);
+	g_assert_cmpuint(length - at - GUINT32_FROM_BE(header[2]), ==, 921);
+	for (i = 0; i < 2; i++) {
+		g_assert_cmpint(axis_book_convert_bytes(bytes, length, NULL, &raw, NULL), ==, AXIS_BOOK_EXIT_UNREADABLE);
+		g_assert_null(raw);
+	}
 }
 
 /* ── Bounds, input and output ───────────────────────────────────── */
@@ -1488,6 +1580,9 @@ main(int argc, char **argv)
 	ADD("/book-convert/helper/not-epub", test_not_epub);
 	ADD("/book-convert/helper/not-convertible", test_not_convertible);
 	ADD("/book-convert/helper/cp1252", test_cp1252);
+	ADD("/book-convert/helper/font-data-short", test_font_data_short);
+	ADD("/book-convert/helper/lz77-distance-zero", test_lz77_distance_zero);
+	ADD("/book-convert/helper/found-font-short-distance-zero", test_found_font_short_distance_zero);
 	ADD("/book-convert/helper/input-output-errors", test_input_output_errors);
 	ADD("/book-convert/helper/normaliser-reads-fail", test_normaliser_reads_fail);
 	ADD("/book-convert/helper/too-large", test_too_many_entries);

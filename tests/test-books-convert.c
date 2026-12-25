@@ -886,6 +886,10 @@ test_outcome_book(Fixture *fx, gconstpointer data)
 		{ "locked-kf8-record-too-short", NULL, NULL, "failed locked", "", "convert", "10" },
 		{ "notconvertible-kfx", NULL, NULL, "failed not_convertible", "", "convert", "11" },
 		{ "hostile-cut-short", NULL, NULL, "failed unreadable", "", "convert", "12" },
+		/* A PalmDOC pair of distance 0, which libmobi refuses with the
+		 * patch 0003 (found by fuzz-book-convert with a font that holds
+		 * less data than it declares, patch 0002). */
+		{ "patch-found-font-short-distance-zero", NULL, NULL, "failed unreadable", "", "convert", "12" },
 		{ BOOK_SEED, "hostile-dot-dot", NULL, "failed not_epub", "", "normalise", "20" },
 		{ BOOK_SEED, "hostile-zip-bomb-lying", NULL, "failed not_epub", "", "normalise", "20" },
 		{ BOOK_SEED, "hostile-zip-bomb-stated", NULL, "failed cannot_normalise", "past_bound", "normalise", "24" },

@@ -1,0 +1,31 @@
+0003-lz77-distance-zero.patch - libmobi's PalmDOC decompression of a pair of distance 0
+SPDX-License-Identifier: LGPL-3.0-or-later (a change of libmobi's src/compression.c)
+
+Axis's change to mobi_decompress_lz77() (books design, section 6e,
+"Patches"; found by fuzz-book-convert), applied with `patch -p1` to the
+build's copy of libmobi v0.12, never to the submodule:
+
+- A length and distance pair (0x80 to 0xBF and the byte after it) whose
+  distance is 0 returns MOBI_DATA_CORRUPT.  A distance of 0 names the byte
+  about to be written, not one written before it: libmobi copied that byte
+  onto itself 3 to 10 times, so what the text record's buffer held there
+  before went into the text.
+
+--- a/src/compression.c
++++ b/src/compression.c
+@@ -55,6 +55,15 @@
+             uint8_t next = mobi_buffer_get8(buf_in);
+             uint16_t distance = ((((byte << 8) | ((uint8_t)next)) >> 3) & 0x7ff);
+             uint8_t length = (next & 0x7) + 3;
++            if (distance == 0) {
++                /* a distance of 0 names the byte about to be written, not
++                 one written before it, and copying it would put what the
++                 memory held there into the text: the text is refused
++                 (Axis, books design 6e) */
++                debug_print("%s", "LZ77 distance of 0\n");
++                ret = MOBI_DATA_CORRUPT;
++                break;
++            }
+             while (length--) {
+                 mobi_buffer_move(buf_out, -distance, 1);
+             }

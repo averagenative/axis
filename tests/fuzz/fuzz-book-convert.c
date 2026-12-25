@@ -22,10 +22,14 @@
  * and KF8 and a hybrid, in UTF-8 and windows-1252, with images and
  * compression; locked forms (each encryption field, a hybrid locked in its
  * KF8 part alone); KFX and a print replica; the hostile forms of section
- * 6e; the seeds of the patch to mobi_cp1252_to_utf8(); and an input that
- * this target found, kept as it was (locked-kf8-record-too-short: a KF8
- * record 0 too short to hold its field, which the import read as locked
- * and the converter converted).
+ * 6e; the seeds of the patches to mobi_cp1252_to_utf8(),
+ * mobi_decode_font_resource() and mobi_decompress_lz77(); and two inputs
+ * that this target found, kept as they were (locked-kf8-record-too-short: a
+ * KF8 record 0 too short to hold its field, which the import read as locked
+ * and the converter converted; patch-found-font-short-distance-zero: a font
+ * with less data than it declares and a PalmDOC pair of distance 0, on
+ * which libmobi put memory that it had not written into the EPUB, so that
+ * two conversions of the same bytes differed).
  */
 
 #include <glib.h>

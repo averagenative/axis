@@ -18,9 +18,12 @@
 #       first bytes of a KFX container), the patch's seeds (an undefined byte
 #       of windows-1252, a NUL inside the text, NULs at its end), and hostile
 #       forms (records out of the file, a text length past its records, a
-#       broken compression, a KF8 boundary that points nowhere); and one
-#       input that fuzz-book-convert made of them, kept as it was found (a
-#       KF8 record 0 too short to hold its own encryption field)
+#       broken compression, a KF8 boundary that points nowhere); a font
+#       kept without compression, whole and with less data than it declares
+#       (patch 0002), and a PalmDOC pair of distance 0 (patch 0003); and two
+#       inputs that fuzz-book-convert made of them, kept as they were found
+#       (a KF8 record 0 too short to hold its own encryption field; a font
+#       with less data than it declares and a pair of distance 0)
 #   tests/fixtures/books/mobi/too-many-resources.mobi   10,001 resources
 #       (the converter's bound of 10,000 entries: exit 13)
 #   clients/book-convert/axis-book-convert-selftest.h   the two files the
@@ -299,6 +302,70 @@ FOUND_KF8_RECORD_TOO_SHORT = base64.b64decode(
     "LXVwIHBhcnQgb2YgdGhlIG1hZGUtdXAgYm9vay48L3A+PC9ib2R5PjwvaHRtbD7pjg0K")
 
 
+# A second input that fuzz-book-convert made of the seeds below, kept as it
+# was found on 2026-12-25 (only their made-up words are in it), on which two
+# conversions of the same bytes gave two EPUBs.  Its record 3 is a FONT
+# record that keeps its font without compression and declares 71,424 bytes
+# of it, with 921 bytes of data in the record: libmobi made a font of the
+# declared size from what the memory held after those 921 bytes (patch
+# 0002).  Its text record ends in the first bytes of a GIF, which read as
+# PalmDOC hold the pair 0x80 0x00, whose distance is 0: libmobi copied three
+# bytes that it had not written into the text (patch 0003).  With the
+# patches the converter refuses the text and exits 12.
+FOUND_FONT_SHORT_DISTANCE_ZERO = base64.b64decode(
+    "VGhlX1NhbHRtZXJlX0xlZGdlcgAAAAAAAAAAAAAAAAAAAAAAXwAAAF8AAAAAAAAAAAAAAAAAAAAAAAAAQk9PS01PQkkAAAAQ"
+    "AAAAAAAEAAAAcAAAAAAAAAHCAAAAAgAAA70AAAAEAAAD6AAAAAYAAAACAAAAAAH6AAEQAAAAAABNT0JJAAAA6AAAAAIAAP3p"
+    "AMD/7gAAAAb/////////////////////////////////////////////////////AAAAAgAAATwAAAATAAAACQAAAAAAAAAA"
+    "AAAABgAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////8AAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAABAAEAAAAB/////wAAAAH/////AAAAAQAAAAAAAAAA/////wAAAAD//////////wAAAAD/////"
+    "RVhUSAAAAEQAAAADAAAAZAAAABNBbm4gRXhhbXBsZQAAAfcAAAAbVGhlIFNhbHRtZXJlIExlZGdlcgAAAgwAAAAKZW5UaGUg"
+    "U2FsdG1lcmUgTGVkZ2VyAAAAPGh0bWw+PGhlYWQ+PGd1aWRlPjxyZWZlcmVuY2UgdHlwZT0idG9jIiB0aXRsZT0iQ29udGVu"
+    "dHMiIGZpbGVwb3M9MDAwMDAwMDEwMCAvPjwvZ3VpZGU+PC9oZWFkPjxib2R5PjxoMT5DaGFwdGVyIE9uZTwvaDE+PHA+VGhl"
+    "IGxhbXBsaWdodGVyIG9mIFNhbHRtZXJlIGNvdW50ZWQgZWxldmVuIAjDqXTDqSBsYW50ZXJucyBhbG9uZyB0aGUgcXVheSwg"
+    "YW5kIG5vbmUgb2YgdGhlbSB3YXMgbGl0LjwvcD48bWJwOnBhZ2VicmVhay8+PGgxPkNoYXB0ZXIgVHdvPC9oMXBsZSBmb3Vu"
+    "ZCB0aGUgbGVkZ2VyIHVuZGVyIGEgbG9vc2UgYm9hcmQuPGJyPkl0IGhlbGQgdGhyZWUgY29sdW1ucyBvZiBudW1iZXJzIGFu"
+    "ZCBhIGRyYXdpbmc6PC9wPjxwPjxpbWcgcmVjaW5kZXg9IjAwMDAxIiBhbHQ9IkEgbWFkZS11cCBkcmF3aW5nIG9mIGEgcXVh"
+    "eSI+PC9wPjxQPkJhY2sgdG8gPGEgZmlsZXBvcz0wMDAwMDAwMTAwPnRoZSBmaXJzdCBjaGFwdGVyPC9hPi48L1A+PC9ib2R5"
+    "PjwvaHRtbD5HSUY4OWEBAAEAgAAAAAAA////IfkEAQAAAAAsAAAAAAEAAQAAAgJEAQA7Qk9VTkRBUlkAAQAAAEZPTlQAARcA"
+    "ARAAAAAAAE1PQkkAAAEIAAAA+v//AukAwP/uAAAACP////////////////////////////////////////////////////8A"
+    "AAACAAABXAAAABMAAAAJAAAAAAAAAAAAAAAI/////wAAAAAAAAAAAAAAAAAAAAAAAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAAH/////AAAAAf////8AAAABAAAAAAAAAAD/"
+    "////AAAAAP//////////AAAAAP///////////////////////////////////wEAfF0pQ2yJ////////////RVhUSAAAAEQA"
+    "AAADAAAAZAAAABNBbm4gRXhhbXBsZQAAAfcAAAAbVGhlIFNhbHRtZXJlIExlZGdlcgAAAgwAAAAKZW5UaGUgU2FsdG1lcmUg"
+    "TGVkZ2VyAAAAPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0idXRmLTgiPz48aHRtbCB4bWtpbmRsZTplWVlZWVlZWVlZ"
+    "WVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZbWJlZDpsbnM9Imh0dHA6Ly93d3cudzMu"
+    "b3JnLzE5OTkveGh0bWwiPjxoZWFkPjx0aXRsZT5UaGUgU2FsdG1lcmUgTGVkZ2VyPC90aXRsZT48L2hlYWQ+PGJvZHk+PGgx"
+    "Pk9uZTwvaDE+PHA+VGhlIHRpZGUgY2FtZSBpbiB0d2ljZSB0aGF0IG1vcm5pbmcsIHNhaWQgS0Y4LVBBUlQuPC9wPjxoMj5U"
+    "d288L2gyPjxwPkEgc2Vjb25kIG1hZGUtdXAgcGFydCBvZiB0aGUgbWFkZS11cCBib28+PHA+V3JlbiBFeGFtcGxlIGZvdW5k"
+    "IHRoZSBsZWRnZXIgdW5kZXIgYSBsb29zZSBib2FyZC48YnI+SXQgaGVsZCB0aHJlZSBjb2x1bW5zIG9mIG51bWJlcnMgYW5k"
+    "IGEgZHJhd2luZzo8L3A+PHA+PGltZyByZWNpbmRleD0iMDAwMDEiIGFsdD0iQSBtYWRlLXVwIGRyYXdpbmcgb2YgYSBxdWF5"
+    "Ij48L3A+PFA+QmFjayB0byA8YSBmaWxlcG9zPTAwMDAwMDAxMDA+dGhlIGZpcnN0IGNoYXB0ZXI8L2E+LjwvUD48L2JvZHk+"
+    "PC9odG1sPkdJRjg5YQEAAQCAAAAAAAD///8h+QQBAAAAACwAAAAAAQABAAACAkQBADvpjg0K")
+
+
+# A made-up font: a TrueType file's first four bytes, then made-up words.
+FONT_DATA = b"\x00\x01\x00\x00" + b"Made-up glyphs of a made-up font for a made-up book. " * 4
+
+
+def font_record(data, declared=None):
+    """A FONT record that keeps DATA without compression or obfuscation
+    (flags 0, the data after the 24 bytes of its header); its header
+    declares DECLARED bytes, the length of DATA when None."""
+    return b"FONT" + struct.pack(">IIIII", len(data) if declared is None else declared, 0, 24, 0, 0) + data
+
+
+def lz77_distance_zero():
+    """A Mobipocket 6 book whose PalmDOC text holds the pair 0x80 0x00 in
+    place of the three letters QQQ: its distance is 0, which names the byte
+    about to be written, not one written before it.  The text's length is
+    the same either way."""
+    text = old_markup("QQQ").encode("utf-8")
+    packed = palmdoc_compress(text)
+    assert len(text) <= 4096 and packed.count(b"QQQ") == 1
+    r0 = record0(text, 1, 6, 65001, "The Saltmere Ledger", first_image=2, compression=2)
+    return palmdb("The_Saltmere_Ledger", [r0, packed.replace(b"QQQ", b"\x80\x00"), GIF, EOF_RECORD])
+
+
 def seeds():
     """name -> bytes of every seed."""
     s = {}
@@ -364,6 +431,13 @@ def seeds():
                                            boundary_shift=40)
     s["hostile-cut-short"] = ok[:len(ok) // 2]
     s["locked-kf8-record-too-short"] = FOUND_KF8_RECORD_TOO_SHORT
+    # A font kept without compression, whole (libmobi keeps it), and with
+    # less data than its header declares (patch 0002: libmobi leaves it out).
+    s["ok-v6-font"] = mobi6("The Saltmere Ledger", old_markup("font"), images=[GIF, font_record(FONT_DATA)])
+    s["patch-font-data-short"] = mobi6("The Saltmere Ledger", old_markup("short font"),
+                                       images=[GIF, font_record(FONT_DATA, declared=8192)])
+    s["patch-lz77-distance-zero"] = lz77_distance_zero()
+    s["patch-found-font-short-distance-zero"] = FOUND_FONT_SHORT_DISTANCE_ZERO
     return s
 
 
