@@ -2098,8 +2098,8 @@ test_former_ids_indexed(Fixture *fx, gconstpointer data)
 	before = query_int(fx, "SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'meta_music_artist_former'");
 
 	/* Stored as found by a former id: an answer that names the artist by
-	 * it (a search's, say) makes it the artist's id, and the id the row
-	 * had is kept among its former ids. */
+	 * it (a search's, say) is the artist, which keeps its newer id and its
+	 * former ids (task 1.77). */
 	artist->mbid = g_strdup(A1);
 	artist->name = g_strdup("Bo Sample");
 	ASSERT_OK(axis_meta_music_store_artist(conn, artist, NULL, &id, &error));
@@ -2110,10 +2110,71 @@ test_former_ids_indexed(Fixture *fx, gconstpointer data)
 	ASSERT_OK(axis_db_conn_exec(conn, "RESET enable_seqscan", 0, NULL, NULL, &error));
 	axis_db_pool_release(fx->pool, conn);
 	{
-		g_autofree gchar *formers = former_ids(fx, A1);
+		g_autofree gchar *formers = former_ids(fx, A9);
 
-		g_assert_cmpstr(formers, ==, A9);
+		g_assert_cmpstr(formers, ==, A1);
 	}
+}
+
+/* Task 1.77: an answer that names an artist by an id MusicBrainz merged
+ * away (a search's, while its index lags) is that artist, and changes
+ * nothing of it: it keeps its newer id, its former ids, its name and its
+ * look-up, and no second row is made; a credit that names the old id is
+ * the artist's too, and does not change its name. */
+static void
+test_former_id_stays_former(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(AxisMetaMusicArtist) found = NULL;
+	g_autofree gchar *formers = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisMetaMusicRead read;
+	gint64 album;
+	gint64 id = 0;
+	guint i;
+	gboolean seen = FALSE;
+
+	/* MusicBrainz merged A1 into A9: its look-up says so. */
+	queue_answer(fx, "/ws/2/artist/" A1, 200, NULL, g_strdup_printf("{\"id\": \"%s\", \"name\": \"Bo Sample\","
+		" \"sort-name\": \"Sample, Bo\", \"type\": \"Person\", \"disambiguation\": \"folk singer from Example Bay\"}",
+		A9));
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, TRUE, NULL, &id, &error));
+	formers = former_ids(fx, A9);
+	g_assert_cmpstr(formers, ==, A1);
+	axis_test_db_exec(fx->db, "UPDATE meta_music_artist SET name = 'Bo Sample (newer)' WHERE mbid = '" A9 "'");
+
+	/* The search's index lags: its answer names A1 (artist-search.json). */
+	memset(&read, 0, sizeof(read));
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, &read, &error));
+	axis_meta_music_read_clear(&read);
+	for (i = 0; i < artists->len; i++) {
+		const AxisMetaMusicArtist *artist = g_ptr_array_index(artists, i);
+
+		if (g_strcmp0(artist->mbid, A1) == 0) {
+			g_assert_cmpint(artist->id, ==, id);
+			seen = TRUE;
+		}
+	}
+	g_assert_true(seen);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist WHERE mbid = '" A1 "'"), ==, 0);
+	g_free(formers);
+	formers = former_ids(fx, A9);
+	g_assert_cmpstr(formers, ==, A1);
+	ASSERT_OK(axis_meta_music_load_artist(fx->meta, id, NULL, &found, &error));
+	g_assert_nonnull(found);
+	g_assert_cmpstr(found->mbid, ==, A9);
+	g_assert_cmpstr(found->name, ==, "Bo Sample (newer)");
+	g_assert_true(found->detail);
+
+	/* Credits that name A1 (the album's and its releases'): the artist's. */
+	album = add_album(fx, B1);
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, album, FALSE, NULL, NULL, &error));
+	sql = g_strdup_printf("SELECT count(*) FROM meta_music_credit WHERE artist_id = %" G_GINT64_FORMAT, id);
+	g_assert_cmpint(query_int(fx, sql), ==, 4);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist WHERE mbid = '" A1 "'"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist WHERE mbid = '" A9 "'"
+		" AND name = 'Bo Sample (newer)'"), ==, 1);
 }
 
 /* A search's answer, a brief record, gives Copperfen Nights' year alone:
@@ -2837,6 +2898,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/artists-past-the-cap", Fixture, NULL, test_artists_past_the_cap);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/artist-merge", Fixture, NULL, test_artist_merge);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/former-ids-indexed", Fixture, NULL, test_former_ids_indexed);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/former-id-stays-former", Fixture, NULL, test_former_id_stays_former);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/date-precision", Fixture, NULL, test_date_precision);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/answer-429", Fixture, NULL, test_answer_429);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/retry-after-ceiling", Fixture, NULL, test_retry_after_ceiling);

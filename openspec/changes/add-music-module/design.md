@@ -1121,7 +1121,7 @@ What stage 1a's sessions found (task 1.6). Both ran in the foreground with the U
 Departures of stage 1a's first part from this design, each recorded where the code has it:
 
 - The browse of an artist's release groups asks for each group's credit (`inc=artist-credits`). An artist's albums are read from the stored credits, so an album of two artists is listed under each whatever A4 comes to, with no table of membership.
-- An artist merged into another keeps its old ids in `meta_music_artist.former_mbids`, as an album keeps its old id in `meta_external_id`.
+- An artist merged into another keeps its old ids in `meta_music_artist.former_mbids`, as an album keeps its old id in `meta_external_id`. An answer that names the artist by an old id (a search's, while its index lags), or a credit that does, is that artist and changes nothing of it: a merge is never undone (task 1.77).
 - A track's credit is stored only when it differs from its release's.
 - A search of artists is not cached in `meta_search`: it is a person's, and it is asked for once a page.
 - The 200 bytes of a query hold the whole query, its field, quotes and the artist's part included, so that the query sent is at most 200 bytes. The artist's name takes at most half.

@@ -80,7 +80,9 @@
  * asked for is taken as such a merge: the album takes the new id and keeps
  * the old one beside it, and two stored albums become one
  * (axis-meta-musicbrainz.c, mb_title(); axis-meta-store.c).  An artist's
- * merge is handled the same way (meta_music_artist.former_mbids). */
+ * merge is handled the same way (meta_music_artist.former_mbids), and an
+ * answer that names an artist by a former id changes nothing of it
+ * (axis-meta-music-store.c, task 1.77). */
 
 /* A6. MusicBrainz's core data is released under CC0.  STILL ASSUMED; nothing
  * in the code depends on it: every page that shows its details names
