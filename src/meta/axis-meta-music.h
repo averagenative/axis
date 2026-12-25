@@ -39,6 +39,11 @@ G_BEGIN_DECLS
 #define AXIS_META_MUSIC_MAX_ISRCS       16
 /* The most releases of one album stored (a popular album has a few hundred). */
 #define AXIS_META_MUSIC_MAX_RELEASES    1000
+/* The most tracks of one album's releases stored, all of them together (a
+ * popular album's few hundred releases have a few thousand): the releases
+ * past them are left out, and the list is not whole.  This bounds the time
+ * one album's store takes. */
+#define AXIS_META_MUSIC_MAX_ALBUM_TRACKS 20000
 /* The most release groups of one artist stored. */
 #define AXIS_META_MUSIC_MAX_GROUPS      2000
 /* A page of a list (an artist's release groups, an album's releases) holds

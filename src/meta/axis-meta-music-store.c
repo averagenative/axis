@@ -7,7 +7,10 @@
  * (add-music-module, stage 1a; migration music_catalogue.)  Every write
  * takes the store's title lock (AXIS_META_TITLE_LOCK) in its transaction, as
  * a title's does, so that two answers about one album or one artist are
- * stored one after the other.
+ * stored one after the other.  An album's releases are stored a group at a
+ * time, a transaction each, so that the lock is never held for long, and
+ * each kind of row of a release (its media, recordings, tracks, credits) in
+ * one statement.
  */
 
 #include "meta/axis-meta-private.h"
@@ -156,11 +159,46 @@ credit_artist(
 	return TRUE;
 }
 
-/* @credits as the credit of the one owner @column = @owner: those stored
- * replaced. */
+/* The artists the credits of one transaction name, each found or added once
+ * (credit_artist()): MusicBrainz id (borrowed from the answer) -> store id
+ * (boxed).  Never kept past its transaction, whose title lock keeps the
+ * rows it names from being merged away meanwhile. */
+static GHashTable *
+artist_ids_new(void)
+{
+	return g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+}
+
+static gboolean
+artist_id_of(
+	AxisDbConn                 *conn,
+	GHashTable                 *artists,
+	const AxisMetaMusicCredit  *credit,
+	gint64                     *id,
+	GError                    **error
+){
+	const gint64 *known = g_hash_table_lookup(artists, credit->artist_mbid);
+	gint64 *boxed;
+
+	if (known != NULL) {
+		*id = *known;
+		return TRUE;
+	}
+	if (!credit_artist(conn, credit, id, error))
+		return FALSE;
+	boxed = g_new(gint64, 1);
+	*boxed = *id;
+	g_hash_table_insert(artists, credit->artist_mbid, boxed);
+	return TRUE;
+}
+
+/* @credits as the credit of the one owner @column = @owner, in one
+ * statement: those stored replaced.  @artists: the transaction's artists
+ * (nullable: this call's own). */
 static gboolean
 store_credits(
 	AxisDbConn       *conn,
+	GHashTable       *artists,
 	const gchar      *column,
 	const gchar      *owner,
 	const GPtrArray  *credits,
@@ -168,30 +206,41 @@ store_credits(
 ){
 	g_autofree gchar *drop = g_strdup_printf("DELETE FROM meta_music_credit WHERE %s = $1::bigint", column);
 	g_autofree gchar *add = g_strdup_printf("INSERT INTO meta_music_credit (%s, position, artist_id, credited,"
-		" join_phrase) VALUES ($1::bigint, $2::integer, $3::bigint, $4, $5)", column);
-	const gchar *params[5];
+		" join_phrase) SELECT $1::bigint, u.n - 1, u.artist, u.credited, u.join_phrase"
+		" FROM unnest($2::bigint[], $3::text[], $4::text[]) WITH ORDINALITY AS u(artist, credited, join_phrase, n)",
+		column);
+	g_autoptr(GHashTable) own = artists == NULL ? artist_ids_new() : NULL;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GPtrArray) credited = g_ptr_array_new();
+	g_autoptr(GPtrArray) joins = g_ptr_array_new();
+	g_autofree gchar *id_array = NULL;
+	g_autofree gchar *credited_array = NULL;
+	g_autofree gchar *join_array = NULL;
+	const gchar *params[4];
 	guint i;
 
 	params[0] = owner;
 	if (!axis_db_conn_exec(conn, drop, 1, params, NULL, error))
 		return FALSE;
-	for (i = 0; credits != NULL && i < credits->len; i++) {
+	if (credits == NULL || credits->len == 0)
+		return TRUE;
+	for (i = 0; i < credits->len; i++) {
 		const AxisMetaMusicCredit *credit = g_ptr_array_index(credits, i);
-		g_autofree gchar *position = int_text(i);
-		g_autofree gchar *artist = NULL;
 		gint64 artist_id = 0;
 
-		if (!credit_artist(conn, credit, &artist_id, error))
+		if (!artist_id_of(conn, artists != NULL ? artists : own, credit, &artist_id, error))
 			return FALSE;
-		artist = int_text(artist_id);
-		params[1] = position;
-		params[2] = artist;
-		params[3] = credit->credited;
-		params[4] = credit->join;
-		if (!axis_db_conn_exec(conn, add, 5, params, NULL, error))
-			return FALSE;
+		g_array_append_val(ids, artist_id);
+		g_ptr_array_add(credited, credit->credited);
+		g_ptr_array_add(joins, credit->join);
 	}
-	return TRUE;
+	id_array = axis_meta_sql_int_array(ids);
+	credited_array = axis_meta_sql_text_array(credited);
+	join_array = axis_meta_sql_text_array(joins);
+	params[1] = id_array;
+	params[2] = credited_array;
+	params[3] = join_array;
+	return axis_db_conn_exec(conn, add, 4, params, NULL, error);
 }
 
 typedef struct
@@ -485,7 +534,7 @@ axis_meta_music_store_album(
 			        " AND ($3::boolean OR detail_fetched_at IS NULL)", 3, precision, NULL, error))
 				return FALSE;
 		}
-		if (album->credits != NULL && !store_credits(conn, "title_id", id_text, album->credits, error))
+		if (album->credits != NULL && !store_credits(conn, NULL, "title_id", id_text, album->credits, error))
 			return FALSE;
 	} else {
 		const gchar *params[1];
@@ -500,63 +549,349 @@ axis_meta_music_store_album(
 
 /* ── Releases ───────────────────────────────────────────────────── */
 
-static gboolean
-store_recording(
-	AxisDbConn                *conn,
-	const AxisMetaMusicTrack  *track,
-	gint64                    *id,
-	GError                   **error
-){
-	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *length = length_text(track->recording_length_ms);
-	g_autofree gchar *isrcs = track->isrcs != NULL ? axis_meta_sql_text_array(track->isrcs) : NULL;
-	const gchar *params[4];
+/* An album's releases are stored a group at a time, each group in a
+ * transaction of its own that holds the title lock for as long as its
+ * statements take: a movie's, a series' or a book's record waits for one
+ * group at most, not for an album of a thousand releases.  A group ends at
+ * this many releases or tracks, whichever comes first; a release of more
+ * tracks is a group of its own. */
+#define GROUP_RELEASES 20
+#define GROUP_TRACKS   500
 
-	params[0] = track->recording_mbid;
-	params[1] = track->recording_title;
-	params[2] = length;
-	params[3] = isrcs;
-	if (!axis_db_conn_exec(conn, "INSERT INTO meta_music_recording (mbid, title, length_ms, isrcs)"
-	        " VALUES ($1, $2, $3::integer, coalesce($4::text[], '{}'))"
-	        " ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title,"
-	        " length_ms = coalesce(EXCLUDED.length_ms, meta_music_recording.length_ms),"
-	        " isrcs = coalesce($4::text[], meta_music_recording.isrcs), fetched_at = now() RETURNING id", 4, params,
-	        &result, error))
-		return FALSE;
-	*id = result_int(result, 0, 0);
-	return TRUE;
-}
-
-/* Whether two credits read the same. */
+/* Whether two credits name the same artists in the same order, each as
+ * credited and joined alike: the same words for two artists of one name
+ * are two credits. */
 static gboolean
 same_credit(
 	const GPtrArray *a,
 	const GPtrArray *b
 ){
-	g_autofree gchar *one = axis_meta_music_credit_line(a);
-	g_autofree gchar *two = axis_meta_music_credit_line(b);
+	guint n = a != NULL ? a->len : 0;
+	guint i;
 
-	return g_strcmp0(one, two) == 0;
+	if (n != (b != NULL ? b->len : 0))
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		const AxisMetaMusicCredit *one = g_ptr_array_index(a, i);
+		const AxisMetaMusicCredit *two = g_ptr_array_index(b, i);
+
+		if (g_strcmp0(one->artist_mbid, two->artist_mbid) != 0 ||
+		    g_strcmp0(one->credited != NULL ? one->credited : one->artist_name,
+		              two->credited != NULL ? two->credited : two->artist_name) != 0 ||
+		    g_strcmp0(one->join, two->join) != 0)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The tracks of @release as listed, each medium's in order. */
+static guint
+listed_tracks(const AxisMetaMusicRelease *release)
+{
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < release->media->len; i++) {
+		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
+
+		n += medium->tracks != NULL ? medium->tracks->len : 0;
+	}
+	return n;
+}
+
+/* The release's media in one statement; a medium no longer listed goes,
+ * with its tracks. */
+static gboolean
+store_media(
+	AxisDbConn                  *conn,
+	const gchar                 *release_id,
+	const AxisMetaMusicRelease  *release,
+	GError                     **error
+){
+	g_autoptr(GPtrArray) positions = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) formats = g_ptr_array_new();
+	g_autoptr(GPtrArray) names = g_ptr_array_new();
+	g_autoptr(GPtrArray) counts = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) data = g_ptr_array_new();
+	g_autofree gchar *position_array = NULL;
+	g_autofree gchar *format_array = NULL;
+	g_autofree gchar *name_array = NULL;
+	g_autofree gchar *count_array = NULL;
+	g_autofree gchar *data_array = NULL;
+	const gchar *params[6];
+	guint i;
+
+	for (i = 0; i < release->media->len; i++) {
+		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
+
+		g_ptr_array_add(positions, int_text(medium->position));
+		g_ptr_array_add(formats, medium->format);
+		g_ptr_array_add(names, medium->name);
+		g_ptr_array_add(counts, int_text(medium->tracks != NULL ? (gint)medium->tracks->len : medium->track_count));
+		g_ptr_array_add(data, (gpointer)(medium->data_tracks ? "true" : "false"));
+	}
+	position_array = axis_meta_sql_text_array(positions);
+	format_array = axis_meta_sql_text_array(formats);
+	name_array = axis_meta_sql_text_array(names);
+	count_array = axis_meta_sql_text_array(counts);
+	data_array = axis_meta_sql_text_array(data);
+	params[0] = release_id;
+	params[1] = position_array;
+	params[2] = format_array;
+	params[3] = name_array;
+	params[4] = count_array;
+	params[5] = data_array;
+	if (release->media->len > 0 && !axis_db_conn_exec(conn, "INSERT INTO meta_music_medium (release_id, position,"
+	        " format, name, track_count, data_tracks) SELECT $1::bigint, u.position, u.format, u.name, u.track_count,"
+	        " u.data_tracks FROM unnest($2::integer[], $3::text[], $4::text[], $5::integer[], $6::boolean[])"
+	        " AS u(position, format, name, track_count, data_tracks)"
+	        " ON CONFLICT (release_id, position) DO UPDATE SET format = EXCLUDED.format, name = EXCLUDED.name,"
+	        " track_count = EXCLUDED.track_count, data_tracks = EXCLUDED.data_tracks", 6, params, NULL, error))
+		return FALSE;
+	return axis_db_conn_exec(conn, "DELETE FROM meta_music_medium WHERE release_id = $1::bigint"
+		" AND position <> ALL ($2::integer[])", 2, params, NULL, error);
+}
+
+/* "GBAAA2400001,GBAAA2400002" for the stored array, %NULL when the answer
+ * did not say (the stored ones are kept).  An ISRC holds no comma
+ * (axis_meta_music_isrc_valid()). */
+static gchar *
+isrc_list(const GPtrArray *isrcs)
+{
+	GString *text;
+	guint i;
+
+	if (isrcs == NULL)
+		return NULL;
+	text = g_string_new(NULL);
+	for (i = 0; i < isrcs->len; i++)
+		g_string_append_printf(text, "%s%s", i > 0 ? "," : "", (const gchar *)g_ptr_array_index(isrcs, i));
+	return g_string_free(text, FALSE);
+}
+
+/* The columns of the rows one release's tracks make, for unnest(). */
+typedef struct
+{
+	GPtrArray *recording_mbids;
+	GPtrArray *recording_titles;
+	GPtrArray *recording_lengths;	/* owned */
+	GPtrArray *recording_isrcs;	/* owned */
+	GPtrArray *mbids;
+	GPtrArray *media;		/* owned */
+	GPtrArray *positions;		/* owned */
+	GPtrArray *numbers;
+	GPtrArray *titles;
+	GPtrArray *lengths;		/* owned */
+	GPtrArray *recordings;
+	GPtrArray *credit_tracks;
+	GPtrArray *credit_positions;	/* owned */
+	GPtrArray *credit_artists;	/* owned */
+	GPtrArray *credit_names;
+	GPtrArray *credit_joins;
+} TrackRows;
+
+static void
+track_rows_init(TrackRows *rows)
+{
+	rows->recording_mbids = g_ptr_array_new();
+	rows->recording_titles = g_ptr_array_new();
+	rows->recording_lengths = g_ptr_array_new_with_free_func(g_free);
+	rows->recording_isrcs = g_ptr_array_new_with_free_func(g_free);
+	rows->mbids = g_ptr_array_new();
+	rows->media = g_ptr_array_new_with_free_func(g_free);
+	rows->positions = g_ptr_array_new_with_free_func(g_free);
+	rows->numbers = g_ptr_array_new();
+	rows->titles = g_ptr_array_new();
+	rows->lengths = g_ptr_array_new_with_free_func(g_free);
+	rows->recordings = g_ptr_array_new();
+	rows->credit_tracks = g_ptr_array_new();
+	rows->credit_positions = g_ptr_array_new_with_free_func(g_free);
+	rows->credit_artists = g_ptr_array_new_with_free_func(g_free);
+	rows->credit_names = g_ptr_array_new();
+	rows->credit_joins = g_ptr_array_new();
+}
+
+static void
+track_rows_clear(TrackRows *rows)
+{
+	g_ptr_array_unref(rows->recording_mbids);
+	g_ptr_array_unref(rows->recording_titles);
+	g_ptr_array_unref(rows->recording_lengths);
+	g_ptr_array_unref(rows->recording_isrcs);
+	g_ptr_array_unref(rows->mbids);
+	g_ptr_array_unref(rows->media);
+	g_ptr_array_unref(rows->positions);
+	g_ptr_array_unref(rows->numbers);
+	g_ptr_array_unref(rows->titles);
+	g_ptr_array_unref(rows->lengths);
+	g_ptr_array_unref(rows->recordings);
+	g_ptr_array_unref(rows->credit_tracks);
+	g_ptr_array_unref(rows->credit_positions);
+	g_ptr_array_unref(rows->credit_artists);
+	g_ptr_array_unref(rows->credit_names);
+	g_ptr_array_unref(rows->credit_joins);
+}
+
+/* The rows of @release's tracks: each recording once (two tracks of one
+ * recording are one), each track once; a track's credit when it is not the
+ * release's. */
+static gboolean
+track_rows_fill(
+	TrackRows                   *rows,
+	AxisDbConn                  *conn,
+	GHashTable                  *artists,
+	const AxisMetaMusicRelease  *release,
+	GError                     **error
+){
+	g_autoptr(GHashTable) recordings = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autoptr(GHashTable) tracks = g_hash_table_new(g_str_hash, g_str_equal);
+	guint i;
+	guint j;
+	guint k;
+
+	for (i = 0; i < release->media->len; i++) {
+		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
+
+		for (j = 0; medium->tracks != NULL && j < medium->tracks->len; j++) {
+			const AxisMetaMusicTrack *track = g_ptr_array_index(medium->tracks, j);
+
+			if (!g_hash_table_add(tracks, track->mbid))
+				continue;
+			if (g_hash_table_add(recordings, track->recording_mbid)) {
+				g_ptr_array_add(rows->recording_mbids, track->recording_mbid);
+				g_ptr_array_add(rows->recording_titles, track->recording_title);
+				g_ptr_array_add(rows->recording_lengths, length_text(track->recording_length_ms));
+				g_ptr_array_add(rows->recording_isrcs, isrc_list(track->isrcs));
+			}
+			g_ptr_array_add(rows->mbids, track->mbid);
+			g_ptr_array_add(rows->media, int_text(medium->position));
+			g_ptr_array_add(rows->positions, int_text(track->position));
+			g_ptr_array_add(rows->numbers, track->number);
+			g_ptr_array_add(rows->titles, track->title);
+			g_ptr_array_add(rows->lengths, length_text(track->length_ms));
+			g_ptr_array_add(rows->recordings, track->recording_mbid);
+			if (track->credits == NULL || same_credit(track->credits, release->credits))
+				continue;
+			for (k = 0; k < track->credits->len; k++) {
+				const AxisMetaMusicCredit *credit = g_ptr_array_index(track->credits, k);
+				gint64 artist_id = 0;
+
+				if (!artist_id_of(conn, artists, credit, &artist_id, error))
+					return FALSE;
+				g_ptr_array_add(rows->credit_tracks, track->mbid);
+				g_ptr_array_add(rows->credit_positions, int_text(k));
+				g_ptr_array_add(rows->credit_artists, int_text(artist_id));
+				g_ptr_array_add(rows->credit_names, credit->credited);
+				g_ptr_array_add(rows->credit_joins, credit->join);
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* Runs @sql with @release_id (nullable: none) as $1 and the arrays of
+ * @columns (NULL-ended) after it. */
+static gboolean
+exec_arrays(
+	AxisDbConn   *conn,
+	const gchar  *sql,
+	const gchar  *release_id,
+	GPtrArray   **columns,
+	GError      **error
+){
+	g_autoptr(GPtrArray) texts = g_ptr_array_new_with_free_func(g_free);
+	const gchar *params[10];
+	guint n = 0;
+
+	if (release_id != NULL)
+		params[n++] = release_id;
+	for (; *columns != NULL && n < G_N_ELEMENTS(params); columns++) {
+		gchar *text = axis_meta_sql_text_array(*columns);
+
+		g_ptr_array_add(texts, text);
+		params[n++] = text;
+	}
+	return axis_db_conn_exec(conn, sql, (gint)n, params, NULL, error);
+}
+
+/* The release's tracks and their recordings and credits, a statement for
+ * each kind of row; a track no longer listed goes. */
+static gboolean
+store_tracks(
+	AxisDbConn                  *conn,
+	GHashTable                  *artists,
+	const gchar                 *release_id,
+	const AxisMetaMusicRelease  *release,
+	GError                     **error
+){
+	TrackRows rows;
+	gboolean ok;
+
+	track_rows_init(&rows);
+	ok = track_rows_fill(&rows, conn, artists, release, error);
+	if (ok && rows.mbids->len > 0) {
+		GPtrArray *recordings[] = { rows.recording_mbids, rows.recording_titles, rows.recording_lengths,
+			rows.recording_isrcs, NULL };
+		GPtrArray *tracks[] = { rows.mbids, rows.media, rows.positions, rows.numbers, rows.titles, rows.lengths,
+			rows.recordings, NULL };
+
+		/* Recordings are written under the title lock alone, so an update
+		 * and then an insert of those it did not find is the whole of an
+		 * upsert that keeps the stored ISRCs when the answer gave none. */
+		ok = exec_arrays(conn, "WITH u AS (SELECT * FROM unnest($1::text[], $2::text[], $3::integer[], $4::text[])"
+		        " AS u(mbid, title, length_ms, isrcs)),"
+		        " up AS (UPDATE meta_music_recording r SET title = u.title,"
+		        "  length_ms = coalesce(u.length_ms, r.length_ms),"
+		        "  isrcs = coalesce(string_to_array(u.isrcs, ','), r.isrcs), fetched_at = now()"
+		        "  FROM u WHERE r.mbid = u.mbid RETURNING r.mbid)"
+		        " INSERT INTO meta_music_recording (mbid, title, length_ms, isrcs)"
+		        " SELECT u.mbid, u.title, u.length_ms, coalesce(string_to_array(u.isrcs, ','), '{}'::text[]) FROM u"
+		        " WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.mbid = u.mbid)"
+		        " ON CONFLICT (mbid) DO NOTHING", NULL, recordings, error) &&
+		     exec_arrays(conn, "INSERT INTO meta_music_track (mbid, release_id, medium, position, number, title,"
+		        " length_ms, recording_id) SELECT u.mbid, $1::bigint, u.medium, u.position, u.number, u.title,"
+		        " u.length_ms, c.id FROM unnest($2::text[], $3::integer[], $4::integer[], $5::text[], $6::text[],"
+		        " $7::integer[], $8::text[]) AS u(mbid, medium, position, number, title, length_ms, recording)"
+		        " JOIN meta_music_recording c ON c.mbid = u.recording"
+		        " ON CONFLICT (mbid) DO UPDATE SET release_id = EXCLUDED.release_id, medium = EXCLUDED.medium,"
+		        " position = EXCLUDED.position, number = EXCLUDED.number, title = EXCLUDED.title,"
+		        " length_ms = EXCLUDED.length_ms, recording_id = EXCLUDED.recording_id", release_id, tracks, error);
+	}
+	if (ok) {
+		GPtrArray *listed[] = { rows.mbids, NULL };
+
+		ok = exec_arrays(conn, "DELETE FROM meta_music_track WHERE release_id = $1::bigint"
+		        " AND mbid <> ALL ($2::text[])", release_id, listed, error) &&
+		     exec_arrays(conn, "DELETE FROM meta_music_credit c USING meta_music_track t WHERE c.track_id = t.id"
+		        " AND t.release_id = $1::bigint", release_id, listed + 1, error);
+	}
+	if (ok && rows.credit_tracks->len > 0) {
+		GPtrArray *credits[] = { rows.credit_tracks, rows.credit_positions, rows.credit_artists, rows.credit_names,
+			rows.credit_joins, NULL };
+
+		ok = exec_arrays(conn, "INSERT INTO meta_music_credit (track_id, position, artist_id, credited, join_phrase)"
+		        " SELECT t.id, u.position, u.artist, u.credited, u.join_phrase"
+		        " FROM unnest($2::text[], $3::integer[], $4::bigint[], $5::text[], $6::text[])"
+		        " AS u(track, position, artist, credited, join_phrase)"
+		        " JOIN meta_music_track t ON t.mbid = u.track AND t.release_id = $1::bigint", release_id, credits, error);
+	}
+	track_rows_clear(&rows);
+	return ok;
 }
 
 static gboolean
 store_release(
 	AxisDbConn                  *conn,
+	GHashTable                  *artists,
 	const gchar                 *title_id,
 	const AxisMetaMusicRelease  *release,
 	GError                     **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
-	g_autoptr(GPtrArray) positions = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GPtrArray) track_ids = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *release_id = NULL;
 	g_autofree gchar *media = int_text(release->media->len);
 	g_autofree gchar *tracks = int_text(axis_meta_music_release_tracks(release));
-	g_autofree gchar *position_array = NULL;
-	g_autofree gchar *track_array = NULL;
-	const gchar *params[17];
-	guint i;
-	guint j;
+	const gchar *params[15];
 
 	params[0] = release->mbid;
 	params[1] = title_id;
@@ -586,87 +921,79 @@ store_release(
 	        " RETURNING id", 15, params, &result, error))
 		return FALSE;
 	release_id = int_text(result_int(result, 0, 0));
-	if (release->credits != NULL && !store_credits(conn, "release_id", release_id, release->credits, error))
+	if (release->credits != NULL && !store_credits(conn, artists, "release_id", release_id, release->credits, error))
 		return FALSE;
+	/* Its media, then their tracks. */
+	return store_media(conn, release_id, release, error) && store_tracks(conn, artists, release_id, release, error);
+}
 
-	/* Its media, then their tracks; a medium or a track no longer listed
-	 * goes. */
-	for (i = 0; i < release->media->len; i++) {
-		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
-		g_autofree gchar *position = int_text(medium->position);
-		g_autofree gchar *count = int_text(medium->tracks != NULL ? (gint)medium->tracks->len : medium->track_count);
+/* An entry of load_releases()'s map of media: the release's id and the
+ * medium's place (1 to 999, the check meta_music_medium_position) as one
+ * number. */
+static gint64
+medium_key(
+	gint64 release_id,
+	gint   position
+){
+	return release_id * 1000 + position;
+}
 
-		params[0] = release_id;
-		params[1] = position;
-		params[2] = medium->format;
-		params[3] = medium->name;
-		params[4] = count;
-		params[5] = medium->data_tracks ? "true" : "false";
-		if (!axis_db_conn_exec(conn, "INSERT INTO meta_music_medium (release_id, position, format, name, track_count,"
-		        " data_tracks) VALUES ($1::bigint, $2::integer, $3, $4, $5::integer, $6::boolean)"
-		        " ON CONFLICT (release_id, position) DO UPDATE SET format = EXCLUDED.format, name = EXCLUDED.name,"
-		        " track_count = EXCLUDED.track_count, data_tracks = EXCLUDED.data_tracks", 6, params, NULL, error))
-			return FALSE;
-		g_ptr_array_add(positions, g_steal_pointer(&position));
+static AxisMetaMusicRelease *
+release_from_row(
+	AxisDbResult *releases,
+	guint         i
+){
+	AxisMetaMusicRelease *release = axis_meta_music_release_new();
+
+	release->id = result_int(releases, i, 0);
+	release->mbid = result_text(releases, i, 1);
+	release->title = result_text(releases, i, 2);
+	release->status = result_text(releases, i, 3);
+	release->date = result_text(releases, i, 4);
+	release->precision = axis_meta_date_precision_from_string(axis_db_result_get_text(releases, i, 5));
+	release->country = result_text(releases, i, 6);
+	release->barcode = result_text(releases, i, 7);
+	release->label = result_text(releases, i, 8);
+	release->catalogue = result_text(releases, i, 9);
+	release->disambiguation = result_text(releases, i, 10);
+	release->has_front = result_bool(releases, i, 11);
+	release->gone = result_bool(releases, i, 12);
+	return release;
+}
+
+static AxisMetaMusicTrack *
+track_from_row(
+	AxisDbResult *rows,
+	guint         i
+){
+	AxisMetaMusicTrack *track = axis_meta_music_track_new();
+	const gchar *codes;
+
+	track->id = result_int(rows, i, 2);
+	track->mbid = result_text(rows, i, 3);
+	track->position = (gint)result_int(rows, i, 4);
+	track->number = result_text(rows, i, 5);
+	track->title = result_text(rows, i, 6);
+	track->length_ms = result_int(rows, i, 7);
+	track->recording_mbid = result_text(rows, i, 8);
+	track->recording_title = result_text(rows, i, 9);
+	track->recording_length_ms = result_int(rows, i, 10);
+	codes = axis_db_result_get_text(rows, i, 11);
+	track->isrcs = g_ptr_array_new_with_free_func(g_free);
+	if (codes != NULL && codes[0] != '\0') {
+		g_auto(GStrv) parts = g_strsplit(codes, ",", -1);
+		guint k;
+
+		for (k = 0; parts[k] != NULL; k++)
+			g_ptr_array_add(track->isrcs, g_strdup(parts[k]));
 	}
-	position_array = axis_meta_sql_text_array(positions);
-	params[0] = release_id;
-	params[1] = position_array;
-	if (!axis_db_conn_exec(conn, "DELETE FROM meta_music_medium WHERE release_id = $1::bigint"
-	        " AND position <> ALL ($2::integer[])", 2, params, NULL, error))
-		return FALSE;
-	for (i = 0; i < release->media->len; i++) {
-		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
-		g_autofree gchar *medium_position = int_text(medium->position);
-
-		for (j = 0; medium->tracks != NULL && j < medium->tracks->len; j++) {
-			const AxisMetaMusicTrack *track = g_ptr_array_index(medium->tracks, j);
-			g_autoptr(AxisDbResult) stored = NULL;
-			g_autofree gchar *recording = NULL;
-			g_autofree gchar *position = int_text(track->position);
-			g_autofree gchar *length = length_text(track->length_ms);
-			g_autofree gchar *track_id = NULL;
-			gint64 recording_id = 0;
-
-			if (!store_recording(conn, track, &recording_id, error))
-				return FALSE;
-			recording = int_text(recording_id);
-			params[0] = track->mbid;
-			params[1] = release_id;
-			params[2] = medium_position;
-			params[3] = position;
-			params[4] = track->number;
-			params[5] = track->title;
-			params[6] = length;
-			params[7] = recording;
-			if (!axis_db_conn_exec(conn, "INSERT INTO meta_music_track (mbid, release_id, medium, position, number, title,"
-			        " length_ms, recording_id) VALUES ($1, $2::bigint, $3::integer, $4::integer, $5, $6, $7::integer,"
-			        " $8::bigint) ON CONFLICT (mbid) DO UPDATE SET release_id = EXCLUDED.release_id,"
-			        " medium = EXCLUDED.medium, position = EXCLUDED.position, number = EXCLUDED.number,"
-			        " title = EXCLUDED.title, length_ms = EXCLUDED.length_ms, recording_id = EXCLUDED.recording_id"
-			        " RETURNING id", 8, params, &stored, error))
-				return FALSE;
-			track_id = int_text(result_int(stored, 0, 0));
-			/* A track's credit is stored when it is not the release's. */
-			if (track->credits != NULL && !same_credit(track->credits, release->credits)) {
-				if (!store_credits(conn, "track_id", track_id, track->credits, error))
-					return FALSE;
-			} else if (!store_credits(conn, "track_id", track_id, NULL, error)) {
-				return FALSE;
-			}
-			g_ptr_array_add(track_ids, g_steal_pointer(&track_id));
-		}
-	}
-	track_array = axis_meta_sql_text_array(track_ids);
-	params[0] = release_id;
-	params[1] = track_array;
-	return axis_db_conn_exec(conn, "DELETE FROM meta_music_track WHERE release_id = $1::bigint"
-		" AND id <> ALL ($2::bigint[])", 2, params, NULL, error);
+	return track;
 }
 
 /* The stored releases of the album @title_id, the reference release first
  * and then the earliest, with their media (and, with @tracks, their tracks
- * and credits). */
+ * and credits); each row is put in its place by maps of the releases,
+ * media and tracks by id. */
 static gboolean
 load_releases(
 	AxisDbConn   *conn,
@@ -680,9 +1007,11 @@ load_releases(
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(AxisDbResult) credits = NULL;
 	g_autoptr(GPtrArray) result = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_release_free);
+	g_autoptr(GHashTable) by_id = g_hash_table_new(g_int64_hash, g_int64_equal);
+	g_autoptr(GHashTable) by_medium = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	g_autoptr(GHashTable) by_track = g_hash_table_new(g_int64_hash, g_int64_equal);
 	const gchar *params[1];
 	guint i;
-	guint j;
 
 	*out = NULL;
 	params[0] = title_id;
@@ -696,32 +1025,18 @@ load_releases(
 	        " ORDER BY m.release_id, m.position", 1, params, &media, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(releases); i++) {
-		AxisMetaMusicRelease *release = axis_meta_music_release_new();
+		AxisMetaMusicRelease *release = release_from_row(releases, i);
 
-		release->id = result_int(releases, i, 0);
-		release->mbid = result_text(releases, i, 1);
-		release->title = result_text(releases, i, 2);
-		release->status = result_text(releases, i, 3);
-		release->date = result_text(releases, i, 4);
-		release->precision = axis_meta_date_precision_from_string(axis_db_result_get_text(releases, i, 5));
-		release->country = result_text(releases, i, 6);
-		release->barcode = result_text(releases, i, 7);
-		release->label = result_text(releases, i, 8);
-		release->catalogue = result_text(releases, i, 9);
-		release->disambiguation = result_text(releases, i, 10);
-		release->has_front = result_bool(releases, i, 11);
-		release->gone = result_bool(releases, i, 12);
 		g_ptr_array_add(result, release);
+		g_hash_table_insert(by_id, &release->id, release);
 	}
 	for (i = 0; i < axis_db_result_get_n_rows(media); i++) {
 		gint64 release_id = result_int(media, i, 0);
+		AxisMetaMusicRelease *release = g_hash_table_lookup(by_id, &release_id);
 		AxisMetaMusicMedium *medium;
+		gint64 *key;
 
-		for (j = 0; j < result->len; j++) {
-			if (((AxisMetaMusicRelease *)g_ptr_array_index(result, j))->id == release_id)
-				break;
-		}
-		if (j == result->len)
+		if (release == NULL)
 			continue;
 		medium = axis_meta_music_medium_new();
 		medium->position = (gint)result_int(media, i, 1);
@@ -729,107 +1044,68 @@ load_releases(
 		medium->name = result_text(media, i, 3);
 		medium->track_count = (gint)result_int(media, i, 4);
 		medium->data_tracks = result_bool(media, i, 5);
-		g_ptr_array_add(((AxisMetaMusicRelease *)g_ptr_array_index(result, j))->media, medium);
+		g_ptr_array_add(release->media, medium);
+		key = g_new(gint64, 1);
+		*key = medium_key(release_id, medium->position);
+		g_hash_table_insert(by_medium, key, medium);
 	}
-	if (tracks) {
-		if (!axis_db_conn_exec(conn, "SELECT t.release_id, t.medium, t.id, t.mbid, t.position, t.number, t.title,"
-		        " coalesce(t.length_ms, 0), c.mbid, c.title, coalesce(c.length_ms, 0), array_to_string(c.isrcs, ',')"
-		        " FROM meta_music_track t JOIN meta_music_release r ON r.id = t.release_id"
-		        " JOIN meta_music_recording c ON c.id = t.recording_id WHERE r.title_id = $1::bigint"
-		        " ORDER BY t.release_id, t.medium, t.position", 1, params, &rows, error) ||
-		    !axis_db_conn_exec(conn, "SELECT coalesce(c.release_id, t.release_id), c.track_id, a.mbid, a.name,"
-		        " a.sort_name, a.disambiguation, c.credited, c.join_phrase FROM meta_music_credit c"
-		        " JOIN meta_music_artist a ON a.id = c.artist_id"
-		        " LEFT JOIN meta_music_track t ON t.id = c.track_id"
-		        " JOIN meta_music_release r ON r.id = coalesce(c.release_id, t.release_id)"
-		        " WHERE r.title_id = $1::bigint ORDER BY c.release_id, c.track_id, c.position", 1, params, &credits,
-		        error))
-			return FALSE;
-		for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-			gint64 release_id = result_int(rows, i, 0);
-			gint medium_position = (gint)result_int(rows, i, 1);
-			AxisMetaMusicRelease *release = NULL;
-			AxisMetaMusicMedium *medium = NULL;
-			AxisMetaMusicTrack *track;
-			const gchar *codes;
+	if (!tracks) {
+		*out = g_steal_pointer(&result);
+		return TRUE;
+	}
+	if (!axis_db_conn_exec(conn, "SELECT t.release_id, t.medium, t.id, t.mbid, t.position, t.number, t.title,"
+	        " coalesce(t.length_ms, 0), c.mbid, c.title, coalesce(c.length_ms, 0), array_to_string(c.isrcs, ',')"
+	        " FROM meta_music_track t JOIN meta_music_release r ON r.id = t.release_id"
+	        " JOIN meta_music_recording c ON c.id = t.recording_id WHERE r.title_id = $1::bigint"
+	        " ORDER BY t.release_id, t.medium, t.position", 1, params, &rows, error) ||
+	    !axis_db_conn_exec(conn, "SELECT coalesce(c.release_id, t.release_id), c.track_id, a.mbid, a.name,"
+	        " a.sort_name, a.disambiguation, c.credited, c.join_phrase FROM meta_music_credit c"
+	        " JOIN meta_music_artist a ON a.id = c.artist_id"
+	        " LEFT JOIN meta_music_track t ON t.id = c.track_id"
+	        " JOIN meta_music_release r ON r.id = coalesce(c.release_id, t.release_id)"
+	        " WHERE r.title_id = $1::bigint ORDER BY c.release_id, c.track_id, c.position", 1, params, &credits,
+	        error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 key = medium_key(result_int(rows, i, 0), (gint)result_int(rows, i, 1));
+		AxisMetaMusicMedium *medium = g_hash_table_lookup(by_medium, &key);
+		AxisMetaMusicTrack *track;
 
-			for (j = 0; j < result->len && release == NULL; j++) {
-				if (((AxisMetaMusicRelease *)g_ptr_array_index(result, j))->id == release_id)
-					release = g_ptr_array_index(result, j);
-			}
-			for (j = 0; release != NULL && j < release->media->len && medium == NULL; j++) {
-				if (((AxisMetaMusicMedium *)g_ptr_array_index(release->media, j))->position == medium_position)
-					medium = g_ptr_array_index(release->media, j);
-			}
-			if (medium == NULL)
+		if (medium == NULL)
+			continue;
+		if (medium->tracks == NULL)
+			medium->tracks = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_track_free);
+		track = track_from_row(rows, i);
+		g_ptr_array_add(medium->tracks, track);
+		g_hash_table_insert(by_track, &track->id, track);
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(credits); i++) {
+		gint64 release_id = result_int(credits, i, 0);
+		AxisMetaMusicRelease *release = g_hash_table_lookup(by_id, &release_id);
+		AxisMetaMusicCredit *credit;
+		GPtrArray **owner;
+
+		if (release == NULL)
+			continue;
+		owner = &release->credits;
+		if (!axis_db_result_is_null(credits, i, 1)) {
+			gint64 track_id = result_int(credits, i, 1);
+			AxisMetaMusicTrack *track = g_hash_table_lookup(by_track, &track_id);
+
+			if (track == NULL)
 				continue;
-			if (medium->tracks == NULL)
-				medium->tracks = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_music_track_free);
-			track = axis_meta_music_track_new();
-			track->id = result_int(rows, i, 2);
-			track->mbid = result_text(rows, i, 3);
-			track->position = (gint)result_int(rows, i, 4);
-			track->number = result_text(rows, i, 5);
-			track->title = result_text(rows, i, 6);
-			track->length_ms = result_int(rows, i, 7);
-			track->recording_mbid = result_text(rows, i, 8);
-			track->recording_title = result_text(rows, i, 9);
-			track->recording_length_ms = result_int(rows, i, 10);
-			codes = axis_db_result_get_text(rows, i, 11);
-			track->isrcs = g_ptr_array_new_with_free_func(g_free);
-			if (codes != NULL && codes[0] != '\0') {
-				g_auto(GStrv) parts = g_strsplit(codes, ",", -1);
-				guint k;
-
-				for (k = 0; parts[k] != NULL; k++)
-					g_ptr_array_add(track->isrcs, g_strdup(parts[k]));
-			}
-			g_ptr_array_add(medium->tracks, track);
+			owner = &track->credits;
 		}
-		for (i = 0; i < axis_db_result_get_n_rows(credits); i++) {
-			gint64 release_id = result_int(credits, i, 0);
-			gboolean of_track = !axis_db_result_is_null(credits, i, 1);
-			AxisMetaMusicRelease *release = NULL;
-			AxisMetaMusicCredit *credit;
-			GPtrArray **owner = NULL;
-
-			for (j = 0; j < result->len && release == NULL; j++) {
-				if (((AxisMetaMusicRelease *)g_ptr_array_index(result, j))->id == release_id)
-					release = g_ptr_array_index(result, j);
-			}
-			if (release == NULL)
-				continue;
-			owner = &release->credits;
-			if (of_track) {
-				gint64 track_id = result_int(credits, i, 1);
-				guint m;
-				guint t;
-
-				owner = NULL;
-				for (m = 0; m < release->media->len && owner == NULL; m++) {
-					const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, m);
-
-					for (t = 0; medium->tracks != NULL && t < medium->tracks->len && owner == NULL; t++) {
-						AxisMetaMusicTrack *track = g_ptr_array_index(medium->tracks, t);
-
-						if (track->id == track_id)
-							owner = &track->credits;
-					}
-				}
-				if (owner == NULL)
-					continue;
-			}
-			if (*owner == NULL)
-				*owner = axis_meta_music_credits_new();
-			credit = g_new0(AxisMetaMusicCredit, 1);
-			credit->artist_mbid = result_text(credits, i, 2);
-			credit->artist_name = result_text(credits, i, 3);
-			credit->artist_sort_name = result_text(credits, i, 4);
-			credit->artist_disambiguation = result_text(credits, i, 5);
-			credit->credited = result_text(credits, i, 6);
-			credit->join = result_text(credits, i, 7);
-			g_ptr_array_add(*owner, credit);
-		}
+		if (*owner == NULL)
+			*owner = axis_meta_music_credits_new();
+		credit = g_new0(AxisMetaMusicCredit, 1);
+		credit->artist_mbid = result_text(credits, i, 2);
+		credit->artist_name = result_text(credits, i, 3);
+		credit->artist_sort_name = result_text(credits, i, 4);
+		credit->artist_disambiguation = result_text(credits, i, 5);
+		credit->credited = result_text(credits, i, 6);
+		credit->join = result_text(credits, i, 7);
+		g_ptr_array_add(*owner, credit);
 	}
 	*out = g_steal_pointer(&result);
 	return TRUE;
@@ -865,23 +1141,51 @@ store_reference(
 	return store_cover(conn, title_id, error);
 }
 
+/* One group of an album's releases: @releases[@from] to before [@to]. */
 typedef struct
 {
-	gint64           title_id;
+	const gchar     *title_id;
 	const GPtrArray *releases;
+	guint            from;
+	guint            to;
+} ReleaseGroup;
+
+static gboolean
+store_group_body(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	ReleaseGroup *group = data;
+	g_autoptr(GHashTable) artists = artist_ids_new();
+	guint i;
+
+	for (i = group->from; i < group->to; i++) {
+		if (!store_release(conn, artists, group->title_id, g_ptr_array_index(group->releases, i), error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+typedef struct
+{
+	const gchar     *title_id;
+	const GPtrArray *releases;
+	guint            stored;	/* the first so many of them */
 	gboolean         whole;
 	gboolean         listing;
 	const gchar     *region;
 } ReleasesStore;
 
+/* After the groups: what the list says of the releases it did not name, of
+ * when it was read, and the reference release. */
 static gboolean
-store_releases_body(
+store_releases_end(
 	AxisDbConn  *conn,
 	gpointer     data,
 	GError     **error
 ){
 	ReleasesStore *store = data;
-	g_autofree gchar *title_id = int_text(store->title_id);
 	g_autoptr(GPtrArray) mbids = g_ptr_array_new();
 	g_autofree gchar *mbid_array = NULL;
 	const gchar *params[3];
@@ -893,22 +1197,17 @@ store_releases_body(
 	if (store->listing && store->whole && store->releases->len == 0) {
 		g_autoptr(AxisDbResult) result = NULL;
 
-		params[0] = title_id;
+		params[0] = store->title_id;
 		if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM meta_music_release WHERE title_id = $1::bigint"
 		        " AND NOT gone)", 1, params, &result, error))
 			return FALSE;
 		if (result_bool(result, 0, 0))
 			store->whole = FALSE;
 	}
-	for (i = 0; i < store->releases->len; i++) {
-		const AxisMetaMusicRelease *release = g_ptr_array_index(store->releases, i);
-
-		if (!store_release(conn, title_id, release, error))
-			return FALSE;
-		g_ptr_array_add(mbids, release->mbid);
-	}
+	for (i = 0; i < store->stored; i++)
+		g_ptr_array_add(mbids, ((const AxisMetaMusicRelease *)g_ptr_array_index(store->releases, i))->mbid);
 	mbid_array = axis_meta_sql_text_array(mbids);
-	params[0] = title_id;
+	params[0] = store->title_id;
 	params[1] = mbid_array;
 	params[2] = store->whole ? "true" : "false";
 	/* Only a whole list says a release is gone; one with an entry left out
@@ -921,7 +1220,7 @@ store_releases_body(
 	        " releases_whole) VALUES ($1::bigint, now(), $2::boolean) ON CONFLICT (title_id) DO UPDATE SET"
 	        " releases_fetched_at = now(), releases_whole = $2::boolean", 2, params, NULL, error))
 		return FALSE;
-	return store_reference(conn, title_id, store->region, error);
+	return store_reference(conn, store->title_id, store->region, error);
 }
 
 gboolean
@@ -933,18 +1232,54 @@ axis_meta_music_store_releases(
 	gboolean          whole,
 	const gchar      *region,
 	gboolean         *taken_whole,
+	guint            *left_out,
 	GError          **error
 ){
+	g_autofree gchar *id_text = int_text(title_id);
 	ReleasesStore store;
+	ReleaseGroup group;
+	guint total = 0;
+	guint next = 0;
 
 	if (taken_whole != NULL)
 		*taken_whole = FALSE;
-	store.title_id = title_id;
+	if (left_out != NULL)
+		*left_out = 0;
+	group.title_id = id_text;
+	group.releases = releases;
+	/* A group at a time, each in its own transaction, until the most
+	 * tracks Axis keeps of one album: the releases past them are left out,
+	 * and the list is then not whole. */
+	while (next < releases->len) {
+		guint tracks = 0;
+		guint end = next;
+
+		while (end < releases->len && end - next < GROUP_RELEASES) {
+			guint n = listed_tracks(g_ptr_array_index(releases, end));
+
+			if (total + n > AXIS_META_MUSIC_MAX_ALBUM_TRACKS || (end > next && tracks + n > GROUP_TRACKS))
+				break;
+			tracks += n;
+			total += n;
+			end++;
+		}
+		if (end == next)
+			break;
+		group.from = next;
+		group.to = end;
+		if (!in_transaction(conn, store_group_body, &group, error))
+			return FALSE;
+		next = end;
+	}
+	if (left_out != NULL)
+		*left_out = releases->len - next;
+	store.title_id = id_text;
 	store.releases = releases;
-	store.whole = whole && listing;
+	store.stored = next;
+	store.whole = whole && listing && next == releases->len;
 	store.listing = listing;
 	store.region = region;
-	if (!in_transaction(conn, store_releases_body, &store, error))
+	if (!in_transaction(conn, store_releases_end, &store, error))
 		return FALSE;
 	if (taken_whole != NULL)
 		*taken_whole = store.whole;

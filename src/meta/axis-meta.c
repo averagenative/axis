@@ -307,6 +307,7 @@ axis_meta_new(
 	self->inflight = g_hash_table_new(g_str_hash, g_str_equal);
 	self->answered = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->share = axis_meta_share_new();
+	self->music_share = axis_meta_share_new();
 	return self;
 }
 
@@ -377,6 +378,7 @@ axis_meta_unref(AxisMeta *self)
 	g_ptr_array_unref(self->references);
 	g_hash_table_unref(self->inflight);
 	axis_meta_share_free(self->share);
+	axis_meta_share_free(self->music_share);
 	g_hash_table_unref(self->answered);
 	g_mutex_clear(&self->lock);
 	g_cond_clear(&self->done);

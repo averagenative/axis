@@ -8,6 +8,14 @@
 
 #include <string.h>
 
+#include "probe/axis-probe-json.h"
+
+/* An answer as large as the most read, at the density of an honest one (at
+ * least 10 bytes a value), stays within the JSON reader's most values
+ * (task 1.74): an answer is refused for its size before its values run
+ * out. */
+G_STATIC_ASSERT(AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES / AXIS_JSON_MAX_NODES <= 10);
+
 /* Where a cover of coverartarchive.org is redirected to: the Internet
  * Archive's download host, then one of its storage hosts (A7). */
 static const gchar *const image_hosts[] = {
@@ -544,7 +552,9 @@ static const AxisMetaProviderInfo musicbrainz_info = {
 	AXIS_META_MUSICBRAINZ_CONTACT_DEFAULT,
 	TRUE,
 	AXIS_META_MUSICBRAINZ_RATE,
-	AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES
+	AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES,
+	/* MusicBrainz takes a web address as the contact too. */
+	TRUE
 };
 
 const AxisMetaProviderInfo *

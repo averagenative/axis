@@ -17,6 +17,12 @@ G_BEGIN_DECLS
 /* A fetch nobody waits for may wait this long for its provider's budget. */
 #define AXIS_META_BACKGROUND_MS 60000
 
+/* A person's look-up of the music part, which a page waits for, waits at
+ * most this long for each request's turn at the provider; a pause the
+ * provider asked for that lasts longer fails it at once, and is not waited
+ * out on the page's thread (stage 1a's review, task 1.73). */
+#define AXIS_META_MUSIC_PERSON_WAIT_MS AXIS_META_DEFAULT_WAIT_MS
+
 /* How many empty answers, on refreshes spread over a day, make an emptied
  * season a real one (0058_empty_seasons.sql). */
 #define AXIS_META_EMPTY_ANSWERS 3
@@ -102,6 +108,7 @@ struct _AxisMeta
 	GHashTable    *inflight;	/* (lock) key -> AxisMetaPending */
 	GHashTable    *answered;	/* (lock) key -> when it was last answered (monotonic us, boxed) */
 	AxisMetaShare *share;		/* (lock) what people who are not administrators may ask about books */
+	AxisMetaShare *music_share;	/* (lock) and about music, of the provider of music */
 	gint64         share_clock_us;	/* (lock) tests: where the share's clocks stand; 0: they run */
 };
 
@@ -451,13 +458,18 @@ axis_meta_music_store_artist_albums(
 	GError     **error
 );
 
-/* @releases of the album @title_id stored in one transaction with their
- * media, tracks, recordings and credits; when @listing (a list of the
- * album's releases), the time it was read and whether it was @whole, which
- * alone marks the releases it did not name gone (an empty list is not whole
- * while the album has releases stored); then the album's reference release
- * for @region, and its cover.  *@taken_whole (nullable) is whether the list
- * was taken as whole. */
+/* @releases of the album @title_id stored with their media, tracks,
+ * recordings and credits, a group of them in each transaction (so that the
+ * title lock is held for one group at a time), until
+ * %AXIS_META_MUSIC_MAX_ALBUM_TRACKS tracks: the releases past them are left
+ * out (*@left_out, nullable), and the list is then not whole.  Then, in a
+ * transaction of its own: when @listing (a list of the album's releases),
+ * the time it was read and whether it was @whole, which alone marks the
+ * releases it did not name gone (an empty list is not whole while the album
+ * has releases stored); the album's reference release for @region, and its
+ * cover.  *@taken_whole (nullable) is whether the list was taken as whole.
+ * A failure part of the way keeps the groups stored before it, and the time
+ * the list was read stays as it was. */
 gboolean
 axis_meta_music_store_releases(
 	AxisDbConn       *conn,
@@ -467,6 +479,7 @@ axis_meta_music_store_releases(
 	gboolean          whole,
 	const gchar      *region,
 	gboolean         *taken_whole,
+	guint            *left_out,
 	GError          **error
 );
 

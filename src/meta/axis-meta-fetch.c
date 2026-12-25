@@ -85,6 +85,33 @@ axis_meta_contact_valid(const gchar *contact)
 	return TRUE;
 }
 
+gboolean
+axis_meta_contact_web_valid(const gchar *contact)
+{
+	const gchar *host;
+	gsize n;
+	gsize i;
+
+	if (contact == NULL)
+		return FALSE;
+	if (g_str_has_prefix(contact, "https://"))
+		host = contact + strlen("https://");
+	else if (g_str_has_prefix(contact, "http://"))
+		host = contact + strlen("http://");
+	else
+		return FALSE;
+	n = strlen(contact);
+	if (n > 100 || host[0] == '\0' || host[0] == '/' || host[0] == '.')
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		guchar c = (guchar)contact[i];
+
+		if (c <= 0x20 || c >= 0x7f || strchr("()<>;,\"\\", c) != NULL)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 gchar *
 axis_meta_contact_agent(const gchar *contact)
 {
@@ -94,7 +121,8 @@ axis_meta_contact_agent(const gchar *contact)
 }
 
 /* The provider's contact (AxisMetaProviderInfo.contact_setting), when one
- * is set and valid. */
+ * is set and valid: an address, or a web address where the provider takes
+ * one (AxisMetaProviderInfo.contact_web). */
 static gchar *
 contact_of(
 	AxisMeta                    *self,
@@ -106,7 +134,7 @@ contact_of(
 	if (key == NULL || self->settings == NULL || axis_settings_lookup(self->settings, key, NULL) == NULL)
 		return NULL;
 	contact = axis_settings_get_string(self->settings, key);
-	if (!axis_meta_contact_valid(contact))
+	if (!axis_meta_contact_valid(contact) && !(provider->info->contact_web && axis_meta_contact_web_valid(contact)))
 		g_clear_pointer(&contact, g_free);
 	return contact;
 }
@@ -1635,16 +1663,19 @@ axis_meta_ask_partly(
 		pending = existing;
 		g_atomic_int_inc(&pending->refs);
 	} else {
-		/* About to be sent: a question about a book that a person who is
-		 * not an administrator causes is within their share, or it is not
-		 * sent (add-books-module, stage 7). */
-		if (pending->asker != 0 && pending->kind == AXIS_META_KIND_BOOK) {
-			gint64 wait = axis_meta_share_take(self->share, pending->asker, pending->ask == AXIS_META_ASK_SEARCH ?
-				AXIS_META_SHARE_SEARCH : AXIS_META_SHARE_OTHER, self->share_clock_us != 0 ? self->share_clock_us :
-				g_get_monotonic_time(), self->share_clock_us != 0 ? self->share_clock_us : g_get_real_time());
+		/* About to be sent: a question about a book or an album that a
+		 * person who is not an administrator causes is within their share,
+		 * or it is not sent (add-books-module, stage 7; add-music-module,
+		 * stage 1a).  A search of albums is one request. */
+		if (pending->asker != 0 && (pending->kind == AXIS_META_KIND_BOOK || pending->kind == AXIS_META_KIND_ALBUM)) {
+			gboolean music = pending->kind == AXIS_META_KIND_ALBUM;
+			gint64 wait = axis_meta_share_take(music ? self->music_share : self->share, pending->asker,
+				pending->ask == AXIS_META_ASK_SEARCH && !music ? AXIS_META_SHARE_SEARCH : AXIS_META_SHARE_OTHER,
+				self->share_clock_us != 0 ? self->share_clock_us : g_get_monotonic_time(),
+				self->share_clock_us != 0 ? self->share_clock_us : g_get_real_time());
 
 			if (wait > 0) {
-				g_autofree gchar *words = axis_meta_share_words(wait);
+				g_autofree gchar *words = axis_meta_share_words_of(wait, music ? "music" : "books");
 
 				g_mutex_unlock(&self->lock);
 				axis_meta_pending_unref(self, pending);
