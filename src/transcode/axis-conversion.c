@@ -1745,11 +1745,26 @@ axis_conversion_trial_revision_free(AxisConversionTrialRevision *row)
  * track the conversion damaged).  A trial rejected before 2 for a track
  * damaged in its original is set aside by an administrator, or the file is
  * converted again; nothing that passed before is judged otherwise, so there
- * is no lenient mark either. */
+ * is no lenient mark either.
+ *
+ * Version 3 (convert-track-start) rejects by check 6 a file whose kept track
+ * starts elsewhere against the picture than in the original, or lasts
+ * otherwise by its own packets: before it, a sound track moved as a whole
+ * passed checks 5 to 8, and so did one cut short within the 500 ms by which
+ * check 6 compares the streams' durations (in Matroska, the file's).  Check
+ * 6 was too lenient: the lenient mark.  A trial that passed before 3 no
+ * longer counts towards proving its revision (a proof already recorded
+ * stays), and a conversion that passed before 3 but was not placed is
+ * checked again from the start, never placed on that pass.  Version 3 also
+ * passes by check 5's second look a copied track whose only difference is a
+ * short last packet that the copy writes at the frame's duration; a strict
+ * mark for it would clear every rejection by check 5 judged before 3, almost
+ * all of them still right, so there is none (as for version 2). */
 static const AxisConversionMark build_marks[] = {
-	{ 0, AXIS_CONVERSION_MARK_STRICT, 0, NULL }
+	{ 6, AXIS_CONVERSION_MARK_LENIENT, 3, "it did not measure each track's start against the picture or its own "
+	  "length, so a sound track moved as a whole, or cut short at its end, could pass" }
 };
-static const guint n_build_marks = 0;
+static const guint n_build_marks = G_N_ELEMENTS(build_marks);
 
 static const AxisConversionMark *test_marks;
 static guint n_test_marks;

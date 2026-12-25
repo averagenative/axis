@@ -385,7 +385,11 @@ file, and check 5 looks again:
    file must have its packets bit for bit (the same SHA-256 of their data in
    both files). A copy onto another container's clock, such as from an MP4
    into a Matroska file, may move a time by up to one tick of the coarser
-   clock (a millisecond for Matroska), and no more.
+   clock (a millisecond for Matroska), and no more. The last packet may
+   differ in one way: a Matroska file can end on a sound packet that is
+   shorter than the others, such as 13 ms where the others are 34 ms, and a
+   copy writes it at the usual length. That is taken for the original's
+   packet.
 4. It decodes that track of the converted file alone up to its first error,
    as the full decode does. The full decode must have said the same, and
    nothing more, so that every fault it found is the original's.
@@ -423,6 +427,66 @@ Axis does not repair the track. To see which files were converted this way:
 Such files are done, not failed. They do not count toward **Pause a
 conversion run after failures in a row**, so three of them in a row do not
 pause the run.
+
+## When a track starts or ends elsewhere
+
+A conversion can keep every packet of a sound track and still put it in the
+wrong place: the whole track a few seconds after the picture, or its end
+missing. Such a file decodes cleanly, and its copied track is bit for bit
+the original's. Check 6, **The converted file is as long as the original**,
+catches it. It reads every packet of both files and, for each track that
+the conversion keeps (the picture, every sound track and every copied
+subtitle), compares two figures with the original's:
+
+- Where the track starts, counted from the file's first picture packet.
+- How long the track lasts by its own packets, from its first packet's start
+  to its last packet's end. A Matroska file states one length for the whole
+  file, so this is what shows a track cut short.
+
+The tolerance depends on what the conversion did to the track:
+
+| Track | Start may differ by | Length may differ by |
+| --- | --- | --- |
+| Copied sound track or subtitle | Two ticks of the coarsest clock (2 ms in Matroska), and half a frame where the picture is made anew | Two ticks (for a subtitle, from its first line to its last) |
+| Sound track made anew | Two ticks, half a frame and one of its own packets (the encoder's delay) | Two ticks and two of its own packets |
+
+No sound track or subtitle may differ by more than 49 ms in its start or
+its length, so a track moved or cut short by 100 ms or more is always
+rejected. The picture is what the other tracks are measured against: its
+packets must be as many as the original's, and its length may differ by two
+ticks and, when it is made anew, one frame. A subtitle that the conversion
+made anew (**text_only**), a cover picture and other attachments are not
+measured this way.
+
+When the check fails, it names the track and both figures, for example "The
+copied sound track 2 (E-AC-3) (output stream 1) starts 100 ms later against
+the picture than in the original (at 79 ms from the picture's first packet;
+-21 ms in the original), more than the 22.5 ms allowed." The original is
+kept, as for any other check.
+
+A few honest conversions cannot be told apart from a track moved by 100 ms,
+and check 6 rejects them too:
+
+- A sound track made anew from sound below about 40 kHz (AAC's delay is
+  46 ms at 22.05 kHz) while the picture is made anew.
+- A sound track made anew at 11 kHz or 8 kHz.
+- A picture at fewer than about 10 frames a second.
+
+Such sources are rare in a film library. Choose a profile that copies the
+sound for them.
+
+### After an upgrade to this rule
+
+The rule came with version 3 of the checks' rules. Version 3 marks check 6
+as too lenient before it, so after an upgrade:
+
+- A run in progress goes on with its next file.
+- A converted file whose checks passed by the earlier rules, but that is not
+  in place yet, is measured and checked again from the start before Axis
+  puts it in place.
+- Trials that passed by the earlier rules no longer count toward proving a
+  profile version. A version that is already proven stays proven.
+- Files that a conversion already replaced are not checked again.
 
 ## Convert files that Axis keeps
 
@@ -823,7 +887,15 @@ is done or paused.
   their E-AC-3 packets, copied into Matroska and, in the measurement's own
   tests, between Matroska and MP4. Copies onto an MPEG-TS clock and from
   other containers are not tested. Three such files in a row in a run were
-  tested with the tests standing in for the worker's results.
+  tested with the tests standing in for the worker's results. The short
+  last packet is tested on a generated Matroska clip with E-AC-3 at
+  44.1 kHz.
+- Check 6's measure of each track's start and length is tested on generated
+  clips only: honest conversions by each profile from Matroska, MP4,
+  MPEG-TS, AVI and MPEG-PS, and conversions with a sound track moved by
+  100 ms or 3 s, or cut short, measured on this server and by the worker's
+  measurement code. The tolerances come from those clips. It has not
+  checked a real movie yet.
 - Converting kept files has run in the tests only: one kept movie file
   replaced by a real encode on a generated clip, the claim, the last check
   and the placement of a kept file with a stand-in output, and runs on

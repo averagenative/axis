@@ -177,9 +177,14 @@ typedef enum
  *
  * The versions: 1, the first recorded; 2, check 5's second look at copied
  * tracks that are damaged in the original too (convert-source-already-
- * damaged; no mark, axis-conversion.c says why).
+ * damaged; no mark, axis-conversion.c says why); 3, check 6 measures each
+ * track kept by its own packets, its start against the picture and its
+ * length, and check 5's second look takes a copied track's short last
+ * packet, written at the frame's duration, as the original's
+ * (convert-track-start; a lenient mark of check 6, axis-conversion.c says
+ * why).
  */
-#define AXIS_CONVERSION_CHECKS_VERSION    2
+#define AXIS_CONVERSION_CHECKS_VERSION    3
 
 typedef enum
 {

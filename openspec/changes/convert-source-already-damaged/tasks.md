@@ -43,4 +43,4 @@
 - [x] 7.2 The packets' count, sizes, CRCs and times compared with the original's, within one tick of the coarser clock; the timestamp lines' path compared the same way.
 - [x] 7.3 The pass tied to the full decode: its signature equal to that of an excused track decoded up to its first error; only a copied sound track excused.
 - [x] 7.4 Tests: a limit in the second look, a list not read whole, a track cut short, timestamps moved forward and back, a failing subtitle beside a damaged sound track, a full decode that said more, and honest copies between Matroska and MP4.
-- [ ] 7.5 Follow-up, not in this change: check 6 measures every stream of a Matroska file by the container's duration, so it does not see a copied track that is shorter than the others. Measure each track's own duration.
+- [x] 7.5 Follow-up, done by the change `convert-track-start`: check 6 measured every stream of a Matroska file by the container's duration, so it did not see a copied track that is shorter than the others; it now measures each kept track's own length and its start against the picture by its packets.

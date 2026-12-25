@@ -381,6 +381,8 @@ The ones you meet most:
 | A conversion waits, and its page says "This server's own worker is off" | Turn **Convert on this server** on, or attach a worker. |
 | A conversion fails with "the encoder was stopped: its output would have been larger than the source", and the worker's log says "Update the daemon first, then its workers" | The worker is of a newer release than Axis. It reports such a file as a failure, as workers of the earlier release did. Update Axis, and then the worker: Axis then skips such a file, saying why ([When a file would not have been smaller](10-convert-a-whole-library.md#when-a-file-would-not-have-been-smaller)). |
 | Check 5 rejects a file whose copied track is damaged in the original too, and the worker's log says "the daemon does not read the second look" and "Update the daemon first, then its workers" | The worker is of a newer release than Axis. It reported the checks as workers of the earlier release did, so check 5 rejects the file as it did then. Update Axis, and then the worker. A worker of an earlier release with this version of Axis makes no second look either: update it too ([When a track is already damaged in the original](10-convert-a-whole-library.md#when-a-track-is-already-damaged-in-the-original)). |
+| Check 6 passes, saying "each track's start and own length not measured (a worker of an earlier release)" | The worker that measured the checks is of an earlier release. It does not measure where each track starts and how long it lasts, so check 6 compared only the streams' lengths and the picture's packets, as it did before. Update the worker ([When a track starts or ends elsewhere](10-convert-a-whole-library.md#when-a-track-starts-or-ends-elsewhere)). |
+| The worker's log says "the daemon does not read each track's start and length" and "Update the daemon first, then its workers" | The worker is of a newer release than Axis. It reported the checks without those figures, as workers of the earlier release did, and Axis judged check 6 as it did then. Update Axis, and then the worker. |
 | A worker speaks another protocol | Run the worker image of the same version as Axis. The guide's text names that image. |
 | **Sandbox of its ffmpeg** says a required layer is missing | The worker's kernel has no Landlock, or its container runtime refuses the Landlock calls. The card and the worker's log say which. See [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). With `enforce`, the worker converts nothing until it is fixed. |
 | A GPU encoder that worked is now not usable, and the reason names a file or device | The sandbox may keep the driver from something it needs. Set `AXIS_WORKER_SANDBOX=off` on that worker and restart it: if the encoder is usable again, the sandbox was the cause. Report what the driver needed, and set the worker back. |
@@ -421,6 +423,11 @@ The ones you meet most:
   `axis-worker` on a generated clip whose sound track is damaged. The
   worker's report without it, to a daemon of the earlier release, is not
   tested with such a daemon.
+- Check 6's measure of each track's start and length on a worker is tested
+  with the worker's measurement code on generated clips, a copied sound
+  track moved by 100 ms among them, and with the figures left out, as a
+  worker of an earlier release reports. The worker's report without them,
+  to a daemon of the earlier release, is not tested with such a daemon.
 - The worker survives its server or mount going away. A real crash found
   this, and a stand-in for a dead mount reproduces it in the tests.
 - `ffmpeg_threads` and `decode_on_gpu` are tested with a real `axis-worker`

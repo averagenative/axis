@@ -107,6 +107,17 @@ that load again by itself. Downloads, imports and scans go on.
    and compared. See
    [When a track is already damaged in the original](10-convert-a-whole-library.md#when-a-track-is-already-damaged-in-the-original).
 
+   Check 6 compares each stream's length with the original's and counts the
+   picture's packets in both files. It also reads every packet of both
+   files. Each track that the conversion keeps must start at the same place
+   against the picture as in the original, and last as long by its own
+   packets. A sound track moved by 100 ms, or cut short at its end, is
+   rejected even when the file lasts as long as the original. The check
+   says how far apart the tracks are, for example "each stream kept (3)
+   starts against the picture and lasts, by its own packets, as in the
+   original: at most 21 ms and 18 ms apart". See
+   [When a track starts or ends elsewhere](10-convert-a-whole-library.md#when-a-track-starts-or-ends-elsewhere).
+
    When the output would not have been smaller than the original, the
    worker stops the encode when its output reaches the original's size, and
    check 9 rejects it with
@@ -239,6 +250,10 @@ Keep in mind:
   5's second look, has run in the tests only: real encodes of generated
   clips with bytes damaged inside their E-AC-3 packets, on this server and
   on a real `axis-worker`.
+- Check 6's measure of each track's start and length has run in the tests
+  and on generated clips only: honest conversions by each profile from
+  Matroska, MP4, MPEG-TS, AVI and MPEG-PS, and conversions with a sound track
+  moved by 100 ms or 3 s or cut short. It has not checked a real movie yet.
 - Proving a version, replacing an original and the recycle folder have
   run in the tests only. No original in a real library has been replaced.
 - Playing a file or a trial (ranges, HEAD, the links for a media player,
