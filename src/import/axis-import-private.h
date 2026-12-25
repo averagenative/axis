@@ -304,6 +304,10 @@ typedef struct
 	AxisBookFormat       book_format;
 	AxisBookFile        *book;
 	gchar               *book_sha256;
+
+	/* The run of an album (axis-import-album.c): what the probe read of an
+	 * audio file, its tags among it (%NULL when it was not probed). */
+	AxisMediaInfo       *media;
 } AxisImportFound;
 
 void
@@ -820,10 +824,48 @@ typedef struct
 	gchar       *summary;
 	const gchar *code;
 	guint        left;
+	/* The run of an album: its owner refused the download (@summary says
+	 * why), and @record, what the match was (nullable). */
+	gboolean     refused;
+	gchar       *record;
 } AxisImportUnitsVerdict;
 
 void
 axis_import_units_verdict_clear(AxisImportUnitsVerdict *verdict);
+
+/**
+ * axis_import_album_decide:
+ *
+ * The run of an album (an owner with album_decide()): its owner's decision
+ * on the whole download, as plans of the files it takes (each with a unit
+ * that names its folders and its name), a block (a hold a person may
+ * override, or nothing to import), or a refusal (@verdict's @refused).
+ * Every audio file of @found is given its role and its reasons.  Pure (the
+ * owner's album_decide() is pure too).
+ */
+void
+axis_import_album_decide(
+	const AxisImportExpect *expect,
+	GPtrArray              *found,
+	AxisImportUnitsVerdict *verdict
+);
+
+/* The run of an album: every file of @found whose name is an audio file's
+ * (axis_import_audio_extension()) becomes %AXIS_IMPORT_FILE_AUDIO. */
+void
+axis_import_album_kinds(GPtrArray *found);
+
+/* The run of an album: the probe of its audio files (at most
+ * AXIS_IMPORT_MAX_FILES), each found's @media; as axis_import_probe_found()
+ * otherwise. */
+gboolean
+axis_import_probe_audio(
+	AxisProbe        *probe,
+	AxisVolumeGuard  *guard,
+	const gchar      *source_path,
+	GPtrArray        *found,
+	GError          **error
+);
 
 /* File by file: every file's decision, and the import's.  Pure (the owner's
  * match() is pure too). */

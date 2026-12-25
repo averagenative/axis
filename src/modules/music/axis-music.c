@@ -222,6 +222,9 @@ axis_album_facts_free(AxisAlbumFacts *facts)
 	g_free(facts->added_how);
 	g_free(facts->added_by);
 	g_free(facts->grab_release);
+	g_free(facts->import_state);
+	g_free(facts->import_reason);
+	g_free(facts->import_text);
 	g_free(facts);
 }
 
@@ -276,12 +279,18 @@ axis_album_derive(
 	if (facts->tracks > 0 && facts->songs >= facts->tracks) {
 		state = AXIS_ALBUM_IN_LIBRARY;
 		why = g_strdup("Every song of its release is in the library.");
+	} else if (facts->grab_id != 0 && facts->grab_completed && g_strcmp0(facts->import_state, "blocked") == 0) {
+		/* Its import is held for a person (axis-music-import.c): the
+		 * question is on the album's page. */
+		state = AXIS_ALBUM_WAITING;
+		why = g_strdup_printf("%s finished downloading, and its import waits for you: %s",
+			facts->grab_release != NULL ? facts->grab_release : "Its release", facts->import_text != NULL ?
+			facts->import_text : "see the question below.");
 	} else if (facts->grab_id != 0 && facts->grab_completed) {
-		/* (Stage 1c imports it.) */
 		state = AXIS_ALBUM_TO_IMPORT;
-		why = g_strdup_printf("%s finished downloading. It stays where the download client put it: this version of "
-			"Axis does not import music yet, and searches for nothing else of this album meanwhile.",
-			facts->grab_release != NULL ? facts->grab_release : "Its release");
+		why = g_strdup_printf("%s finished downloading. Axis checks its files and files the songs the album lacks; "
+			"nothing else of this album is searched for meanwhile.", facts->grab_release != NULL ? facts->grab_release :
+			"Its release");
 	} else if (facts->grab_id != 0) {
 		state = AXIS_ALBUM_DOWNLOADING;
 		why = g_strdup_printf("%s is downloading.", facts->grab_release != NULL ? facts->grab_release :
@@ -312,8 +321,9 @@ axis_album_derive(
 			"indexers have, with why each was refused; another format profile may take one. Axis searches for it "
 			"once a week from now on.", facts->searches_unfound);
 	} else {
-		g_autofree gchar *songs = facts->tracks > 0 ? g_strdup_printf("Axis is to get its %d songs. ", facts->tracks) :
-			g_strdup("");
+		g_autofree gchar *songs = facts->tracks > 0 && facts->songs > 0 ? g_strdup_printf("It has %d of its %d songs; "
+			"Axis is to get the other %d. ", facts->songs, facts->tracks, facts->tracks - facts->songs) :
+			facts->tracks > 0 ? g_strdup_printf("Axis is to get its %d songs. ", facts->tracks) : g_strdup("");
 
 		state = AXIS_ALBUM_WANTED;
 		/* (It may wait without a Music folder: it is searched for once it has
@@ -1071,14 +1081,17 @@ axis_music_folders(
 	"  AND j.state IN ('queued', 'running'))," \
 	" coalesce(og.id, 0), og.completed_at IS NOT NULL, og.release_name, a.searches_unfound," \
 	" coalesce(floor(extract(epoch FROM a.last_search_at))::bigint, 0)," \
-	" coalesce(floor(extract(epoch FROM a.next_search_at))::bigint, 0)" \
+	" coalesce(floor(extract(epoch FROM a.next_search_at))::bigint, 0)," \
+	" " AXIS_MUSIC_SONGS_SQL ", coalesce(oi.id, 0), oi.state, oi.reason, oi.reason_text" \
 	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN music_profile p ON p.id = a.profile_id" \
 	" LEFT JOIN meta_music_group g ON g.title_id = t.id" \
 	" LEFT JOIN library_root r ON r.id = a.root_id" \
 	" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id" \
 	" LEFT JOIN meta_music_release mr ON mr.id = a.matched_release_id" \
 	" LEFT JOIN meta_music_release rr ON rr.id = g.reference_release_id" \
-	" LEFT JOIN music_grab og ON og.album_id = a.id AND og.closed_at IS NULL"
+	" LEFT JOIN music_grab og ON og.album_id = a.id AND og.closed_at IS NULL" \
+	" LEFT JOIN LATERAL (SELECT i.id, i.state, i.reason, i.reason_text FROM import i" \
+	"  WHERE i.download_id = og.download_id AND og.completed_at IS NOT NULL ORDER BY i.id DESC LIMIT 1) oi ON true"
 /* (A release that MusicBrainz moved to another album is that album's now,
  * its row with it: one chosen here is as gone, and one matched or the
  * reference is no release of this album's.) */
@@ -1132,6 +1145,11 @@ facts_of(
 	facts->searches_unfound = (gint)int_at(result, row, 35);
 	facts->last_search_us = int_at(result, row, 36) * G_USEC_PER_SEC;
 	facts->next_search_us = int_at(result, row, 37) * G_USEC_PER_SEC;
+	facts->songs = (gint)MIN(int_at(result, row, 38), G_MAXINT);
+	facts->import_id = int_at(result, row, 39);
+	facts->import_state = text_at(result, row, 40);
+	facts->import_reason = text_at(result, row, 41);
+	facts->import_text = text_at(result, row, 42);
 	return facts;
 }
 

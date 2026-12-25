@@ -1539,6 +1539,7 @@ axis_import_units_verdict_clear(AxisImportUnitsVerdict *verdict)
 	g_clear_pointer(&verdict->plans, g_ptr_array_unref);
 	g_clear_pointer(&verdict->blockers, g_ptr_array_unref);
 	g_clear_pointer(&verdict->summary, g_free);
+	g_clear_pointer(&verdict->record, g_free);
 	memset(verdict, 0, sizeof(*verdict));
 }
 

@@ -245,6 +245,10 @@ typedef struct
 	 * anything, with no probe.  Taken up after the file was given its name,
 	 * what that file says, read again (@book_reread, and its SHA-256). */
 	gboolean         book;
+	/* The run of an album (an owner with album_decide(), axis-import-
+	 * album.c): its audio files probed, the owner's decision on them all,
+	 * and the files it takes placed file by file, as a series' are. */
+	gboolean         album;
 	AxisBookFile    *book_reread;
 	gchar           *book_reread_sha;
 	/* A book handed to an ingest folder (stage 2, hand_over()): its
@@ -801,6 +805,8 @@ kind_name(const AxisImportFound *f)
 		return "archive";
 	case AXIS_IMPORT_FILE_BOOK:
 		return "book";
+	case AXIS_IMPORT_FILE_AUDIO:
+		return "audio";
 	default:
 		return "other";
 	}
@@ -6234,6 +6240,7 @@ note_row(
 
 /* What the files are decided to be; %TRUE with *@go %FALSE when the import
  * waits or is blocked (recorded). */
+static gboolean album_refused(Run *run, GError **error);
 static gboolean disc_go(Run *run, gint disc_index, guint title, gboolean *placed, GError **error);
 static gboolean disc_next_unplaced(Run *run, gint *disc_index, guint *title, gboolean *gone);
 static gboolean program_after_decision(Run *run, gboolean blocked, const gchar *code, gboolean resume,
@@ -6281,7 +6288,8 @@ decide_units(
 			resume = TRUE;
 		/* Kept is what a run really placed: with files assigned by hand, a
 		 * file given the role and not placed is decided again, by its row. */
-		if (g_strcmp0(p->role, "episode") == 0 && p->path != NULL && (run->assigned == NULL || p->library_file_id > 0))
+		if ((g_strcmp0(p->role, "episode") == 0 || g_strcmp0(p->role, "track") == 0) && p->path != NULL &&
+		    (run->assigned == NULL || p->library_file_id > 0))
 			g_hash_table_add(run->kept, g_strdup(p->path));
 	}
 	if (!resume)
@@ -6306,7 +6314,17 @@ decide_units(
 	expect.assigned = run->assigned;
 	expect.discs = run->discs;
 	expect.disc_rows = run->disc_rows;
-	axis_import_decide_units(&expect, run->found, resume ? AXIS_IMPORT_PROBE_ATTEMPTS : run->attempts, &run->units);
+	if (run->album)
+		axis_import_album_decide(&expect, run->found, &run->units);
+	else
+		axis_import_decide_units(&expect, run->found, resume ? AXIS_IMPORT_PROBE_ATTEMPTS : run->attempts, &run->units);
+	/* An album its owner refused (nothing of it placed by an earlier run):
+	 * the import ends so, and the follow-up gives up on the release. */
+	if (run->units.refused && !resume) {
+		if (!store_found(run, error))
+			return FALSE;
+		return album_refused(run, error);
+	}
 	{
 		gboolean ended = FALSE;
 
@@ -6383,6 +6401,13 @@ decide_units(
 	if (run->units.retry_probe)
 		return wait_for(run, run->units.code, run->units.summary, (gint64)PROBE_RETRY_S * (run->attempts + 1), TRUE,
 			error);
+	/* An album taken up again that its owner would refuse now: what an
+	 * earlier run placed stays, and a person looks. */
+	if (run->units.refused)
+		return block_one(run, "refused", FALSE, run->units.summary, error);
+	/* What the album's match was, in its record. */
+	if (run->units.record != NULL)
+		note(run, "%s", run->units.record);
 	*go = TRUE;
 	return TRUE;
 	}
@@ -6427,6 +6452,40 @@ name_unit(
 	g_autofree gchar *ext = axis_import_extension(f->name, strlen(f->name));
 	AxisImportNaming naming;
 	const gchar *problem = NULL;
+
+	/* An album's track: at the names its owner made (axis-import-album.c),
+	 * each one name, checked once more here. */
+	if (run->album) {
+		const AxisImportUnit *u = plan->unit;
+		const gchar *parts[4];
+		guint i;
+
+		parts[0] = u->album_artist;
+		parts[1] = u->album_folder;
+		parts[2] = u->album_disc;
+		parts[3] = u->album_file;
+		for (i = 0; i < G_N_ELEMENTS(parts); i++) {
+			if (i == 2 && parts[i] == NULL)
+				continue;
+			if (parts[i] == NULL || parts[i][0] == '\0' || strchr(parts[i], '/') != NULL ||
+			    strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0 || strlen(parts[i]) > 255) {
+				g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: a part of "
+					"its name is not one name.");
+				return FALSE;
+			}
+		}
+		name->folder = g_strdup(u->album_artist);
+		name->season_folder = u->album_disc != NULL ? g_strconcat(u->album_folder, "/", u->album_disc, NULL) :
+			g_strdup(u->album_folder);
+		name->file = g_strdup(u->album_file);
+		{
+			const gchar *dot = strrchr(u->album_file, '.');
+
+			name->stem = dot != NULL && dot != u->album_file ? g_strndup(u->album_file,
+				(gsize)(dot - u->album_file)) : g_strdup(u->album_file);
+		}
+		return TRUE;
+	}
 
 	memset(&naming, 0, sizeof(naming));
 	naming.rename = run->settings.rename;
@@ -6525,10 +6584,33 @@ place_unit(
 	series_fd = folder(run, run->root_fd, name->folder, &series_stored, &local);
 	if (series_fd < 0)
 		goto fail;
-	season_fd = folder(run, series_fd, name->season_folder, &season_stored, &local);
-	close(series_fd);
-	if (season_fd < 0)
-		goto fail;
+	if (run->album) {
+		/* An album's: its folder in the artist's, and the disc's in that
+		 * (each one name: name_unit()). */
+		g_auto(GStrv) parts = g_strsplit(name->season_folder, "/", 2);
+		g_autofree gchar *album_stored = NULL;
+		g_autofree gchar *disc_stored = NULL;
+		gint album_fd = folder(run, series_fd, parts[0], &album_stored, &local);
+
+		close(series_fd);
+		if (album_fd < 0)
+			goto fail;
+		if (parts[1] != NULL) {
+			season_fd = folder(run, album_fd, parts[1], &disc_stored, &local);
+			close(album_fd);
+			if (season_fd < 0)
+				goto fail;
+			season_stored = g_strconcat(album_stored, "/", disc_stored, NULL);
+		} else {
+			season_fd = album_fd;
+			season_stored = g_steal_pointer(&album_stored);
+		}
+	} else {
+		season_fd = folder(run, series_fd, name->season_folder, &season_stored, &local);
+		close(series_fd);
+		if (season_fd < 0)
+			goto fail;
+	}
 	{
 		g_autofree gchar *file_stored = stored_of(name->file);
 
@@ -6620,6 +6702,11 @@ link_unit(
 	{
 		const gchar *slash = strchr(dest_dir, '/');
 
+		/* (An album's: the artist's folder and the album's in it.) */
+		if (run->album && slash != NULL && strchr(slash + 1, '/') != NULL)
+			slash = strchr(slash + 1, '/');
+		else if (run->album)
+			slash = NULL;
 		series_dir = slash != NULL ? g_strndup(dest_dir, (gsize)(slash - dest_dir)) : g_strdup(dest_dir);
 	}
 	*library_id = 0;
@@ -6914,7 +7001,7 @@ ask_plugins(
 	AxisPluginGuard guard;
 
 	guard = axis_plugin_guard_let("import.decide", entity, run->target->label, (const gchar *const *)let->pdata, &who, &reason,
-		"title", run->target->title, "title_id", title, "title_kind", run->owner->info->match != NULL ? "series" : "movie",
+		"title", run->target->title, "title_id", title, "title_kind", run->owner->info->match != NULL ? "series" : run->album ? "album" : "movie",
 		"import_id", id, "download_id", download, "release", run->release_name, "quality", run->target->grab_release,
 		"download_path", run->source_path, "library", run->root->name, NULL);
 	return guarded(run, guard, "import", who, reason, go, error);
@@ -7042,11 +7129,58 @@ ask_again(
 
 /* The file-by-file import, from the decision on (the gate passed, the
  * guards taken, recover() done). */
+/* An album's folder (stored, relative to the root) from the folder a track
+ * went to ("Artist/Album" or "Artist/Album/Disc 2"). */
+static gchar *
+album_dir_of(const gchar *dest_dir)
+{
+	const gchar *slash = dest_dir != NULL ? strchr(dest_dir, '/') : NULL;
+
+	if (slash == NULL)
+		return NULL;
+	slash = strchr(slash + 1, '/');
+	return slash != NULL ? g_strndup(dest_dir, (gsize)(slash - dest_dir)) : g_strdup(dest_dir);
+}
+
+/* An album's cover.jpg, once its songs are filed: the front of the release
+ * it was matched to (the target's), in the album's folder, when no file of
+ * that name is there; never over one, and an import never waits or fails
+ * for it. */
+static void
+album_cover(
+	Run         *run,
+	const gchar *album_dest
+){
+	GBytes *cover = run->target->album_cover;
+	g_autofree gchar *temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GINT64_FORMAT, run->import_id);
+	GError *local = NULL;
+	gsize size = 0;
+	const guint8 *data = g_bytes_get_data(cover, &size);
+	gint dir;
+
+	if (size == 0)
+		return;
+	dir = open_dest_dir(run, album_dest, &local);
+	if (dir < 0) {
+		g_debug("import %" G_GINT64_FORMAT ": no cover.jpg: %s", run->import_id, local->message);
+		g_error_free(local);
+		return;
+	}
+	if (!axis_volume_write_new_file(run->dest, dir, temp, "cover.jpg", data, size, 0644, &local)) {
+		/* (One that is there already stays as it is, whoever made it.) */
+		if (!g_error_matches(local, G_IO_ERROR, G_IO_ERROR_EXISTS))
+			note(run, "The album's cover.jpg was not written: %s", local->message);
+		g_error_free(local);
+	}
+	close(dir);
+}
+
 static gboolean
 run_units(
 	Run     *run,
 	GError **error
 ){
+	g_autofree gchar *album_dest = NULL;
 	g_autoptr(GPtrArray) placed = NULL;
 	g_autoptr(GString) failures = g_string_new(NULL);
 	gboolean go = FALSE;
@@ -7143,6 +7277,8 @@ run_units(
 				close(dir);
 			g_clear_error(&local);
 			placed_unit(run, plan->unit);
+			if (run->album && album_dest == NULL)
+				album_dest = album_dir_of(p->dest_dir);
 			done++;
 			continue;
 		}
@@ -7245,8 +7381,13 @@ run_units(
 		close(dir);
 		note_row(run, plan->found->row_id, NULL);
 		placed_unit(run, plan->unit);
+		if (run->album && album_dest == NULL)
+			album_dest = album_dir_of(dest_dir);
 		done++;
 	}
+	/* An album's cover, beside its songs. */
+	if (run->album && done > 0 && album_dest != NULL && run->target->album_cover != NULL)
+		album_cover(run, album_dest);
 	/* The old files that also hold an episode of another unit: retired now,
 	 * when every episode they hold has its new file. */
 	if (!retire_deferred(run, error))
@@ -8385,6 +8526,57 @@ fake_release(
 	return TRUE;
 }
 
+/*
+ * The run of an album whose owner refused the download (axis-import-
+ * album.c): nothing of it is filed, and the import ends dismissed with the
+ * reason "refused" and the owner's words, in the one statement that ends it
+ * (running and held by this run, nothing of it placed or moved), as a fake
+ * release's does.  Nothing waits for a person: the follow-up of the album's
+ * module puts the release on its blocklist, closes the grab and looks for
+ * the next best (axis-acquire-follow.c, handle_refused()).  One with
+ * nothing to give up on (no grab of Axis's) is blocked instead.
+ */
+static gboolean
+album_refused(
+	Run     *run,
+	GError **error
+){
+	g_autoptr(AxisDbResult) ended = NULL;
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *cut = NULL;
+	const gchar *said = run->units.summary != NULL ? run->units.summary : "The download is not this album.";
+	const gchar *params[2];
+
+	if (run->download_id <= 0 || run->target == NULL || run->target->grab_id <= 0) {
+		text = g_strdup_printf("%s No search of Axis's grabbed it, so there is no release to put on a blocklist: "
+			"delete it, or dismiss this import.", said);
+		return block_one(run, "refused", FALSE, text, error);
+	}
+	if (!step(run, "refused", 0, error))
+		return FALSE;
+	text = g_strdup_printf("Refused: %s Axis filed nothing from it, puts the release on the blocklist, and searches "
+		"again.", said);
+	cut = axis_import_text_cut(text, 2000);
+	params[0] = id;
+	params[1] = cut;
+	if (!axis_db_pool_exec(run->self->pool, "UPDATE import i SET state = 'dismissed', reason = 'refused',"
+	        " reason_text = $2, blockers = '[]', retry_after = NULL, finished_at = now(), updated_at = now()"
+	        " WHERE i.id = $1::bigint AND i.state = 'running'"
+	        " AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND (f.step IS NOT NULL"
+	        "  OR f.library_file_id IS NOT NULL OR f.source_state IS NOT NULL))"
+	        " RETURNING i.id", 2, params, &ended, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(ended) == 0)
+		return block_one(run, "refused", FALSE, text, error);
+	g_message("import %" G_GINT64_FORMAT ": refused by its owner: %s", run->import_id, said);
+	if (run->report != NULL) {
+		run->report->state = "dismissed";
+		run->report->reason = "refused";
+	}
+	return TRUE;
+}
+
 /* The walk and the probe of the source; %TRUE with *@go %FALSE when the
  * import waits, is blocked or ended as a fake release (recorded). */
 static gboolean
@@ -8471,6 +8663,30 @@ read_source(
 	/* A book's: no disc folder, and nothing probed (axis-import-book.c reads
 	 * the one file it takes). */
 	if (run->book) {
+		*go = TRUE;
+		return TRUE;
+	}
+	/* An album's: no disc folder either, and its audio files probed. */
+	if (run->album) {
+		axis_import_album_kinds(run->found);
+		if (!axis_import_probe_audio(run->self->probe, run->source, run->source_path, run->found, &local)) {
+			if (g_error_matches(local, AXIS_PROBE_ERROR, AXIS_PROBE_ERROR_TOOL)) {
+				g_autofree gchar *text = g_strdup_printf("The probe cannot run, so the download's audio files cannot be "
+					"checked: %s", local->message);
+
+				g_error_free(local);
+				return wait_for(run, "probe_tool", text, PROBE_RETRY_S, FALSE, error);
+			}
+			if (local->domain == AXIS_STORAGE_ERROR || g_error_matches(local, AXIS_PROBE_ERROR,
+			    AXIS_PROBE_ERROR_UNAVAILABLE)) {
+				g_autofree gchar *text = g_strdup_printf("The download could not be read: %s", local->message);
+
+				g_error_free(local);
+				return wait_for(run, "source_offline", text, 60, FALSE, error);
+			}
+			g_propagate_error(error, local);
+			return FALSE;
+		}
 		*go = TRUE;
 		return TRUE;
 	}
@@ -9901,6 +10117,7 @@ axis_import_run(
 		goto out;
 	}
 	run.book = run.owner->info->book_judge != NULL;
+	run.album = !run.book && run.owner->info->album_decide != NULL;
 	{
 		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 
@@ -10096,8 +10313,8 @@ axis_import_run(
 		goto out;
 	}
 
-	/* File by file (a series): its own path from here on. */
-	if (run.owner->info->match != NULL) {
+	/* File by file (a series, an album): its own path from here on. */
+	if (run.owner->info->match != NULL || run.album) {
 		if (!run_units(&run, error))
 			goto out;
 		if (report == NULL || g_strcmp0(report->state, "imported") == 0) {

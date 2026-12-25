@@ -35,8 +35,9 @@
  *    length), and the Usenet retention; the ranking keys: the format's
  *    place, every disc named, the order of sources (music.protocol), the
  *    most seeders (a torrent) or the youngest (Usenet), the newest.
- *  - A completed download stays open, To import, until the import of music
- *    (stage 1c): no follow_more().
+ *  - follow_more(): an import for each completed download (stage 1c,
+ *    axis-music-import.c), and a completed grab whose download its client
+ *    no longer has closed.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -957,8 +958,18 @@ monitored(
 	return TRUE;
 }
 
-/* A grab by hand fills the album and replaces nothing; in this version its
- * download stays at its client (stage 1c imports). */
+/* The follow-up's part: an import for each completed download. */
+static gboolean
+follow_more(
+	gpointer                  data,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+){
+	return axis_music_request_imports(data, report, error);
+}
+
+/* A grab by hand fills the album and replaces nothing: an album that has
+ * every song is refused one (stage 1c files only what an album lacks). */
 static gboolean
 hand_preview(
 	gpointer                    data,
@@ -976,17 +987,18 @@ hand_preview(
 	if (!axis_music_get(data, want->owner_id, &facts, error))
 		return FALSE;
 	whole = facts != NULL && facts->tracks > 0 && facts->songs >= facts->tracks;
-	if (!whole)
-		g_ptr_array_add(preview->fills, g_strdup("the album"));
+	if (whole) {
+		g_free(preview->refused);
+		preview->refused = g_strdup_printf("%s has every song already.", facts->title != NULL ? facts->title :
+			"The album");
+		return TRUE;
+	}
+	g_ptr_array_add(preview->fills, g_strdup(facts != NULL && facts->songs > 0 ? "the songs the album lacks" :
+		"the album"));
 	g_free(preview->import_text);
-	if (whole)
-		preview->import_text = g_strdup("The album has every song in the library already, and Axis never replaces "
-			"an album's files: once this has downloaded, it stays where the download client put it. The format "
-			"profile is set aside.");
-	else
-		preview->import_text = g_strdup("Once it has downloaded, it stays where the download client put it: this "
-			"version of Axis does not import music yet, and the album's page says it is to import. The format "
-			"profile is set aside.");
+	preview->import_text = g_strdup("Once it has downloaded, Axis checks its files, matches them to a release of the "
+		"album and files the songs the album lacks in its Music folder; a download that brings only part of them "
+		"waits for you. The format profile is set aside.");
 	return TRUE;
 }
 
@@ -1020,7 +1032,7 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	NULL,
 	event,
 	retry,
-	NULL,	/* follow_more: the import of music is stage 1c's; a completed grab stays open */
+	follow_more,
 	monitored,
 	hand_preview,
 	TRUE,	/* force: Grab it by force is offered (another kind, a name that does not fit) */
@@ -1239,6 +1251,8 @@ axis_music_run_schedule(
 		" AND NOT EXISTS (SELECT 1 FROM music_grab g WHERE g.album_id = a.id AND g.closed_at IS NULL)"
 		" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_MUSIC_SEARCH_KEY_PREFIX "' || a.id::text"
 		"  AND j.state IN ('queued', 'running'))"
+		/* (Task 3.16.)  One whose every song is filed, as load() skips it. */
+		" AND NOT " AXIS_MUSIC_WHOLE_SQL
 		" ORDER BY a.last_search_at ASC NULLS FIRST, a.added_at, a.id LIMIT 500", 0, NULL, &rows, error);
 	for (i = 0; ok && i < axis_db_result_get_n_rows(rows); i++) {
 		AxisVolumeState state = AXIS_VOLUME_OFFLINE;

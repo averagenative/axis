@@ -186,6 +186,7 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->book_title);
 	g_free(target->book_stem);
 	g_free(target->book_handed);
+	g_clear_pointer(&target->album_cover, g_bytes_unref);
 	if (target->owner_free != NULL && target->owner_data != NULL)
 		target->owner_free(target->owner_data);
 	g_free(target);
@@ -222,6 +223,10 @@ axis_import_unit_free(AxisImportUnit *unit)
 	g_clear_pointer(&unit->existing, g_ptr_array_unref);
 	if (unit->owner_free != NULL && unit->owner_data != NULL)
 		unit->owner_free(unit->owner_data);
+	g_free(unit->album_artist);
+	g_free(unit->album_folder);
+	g_free(unit->album_disc);
+	g_free(unit->album_file);
 	g_free(unit);
 }
 

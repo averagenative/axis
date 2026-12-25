@@ -278,6 +278,9 @@ axis_import_folder_kind(
  * @AXIS_IMPORT_FILE_BOOK: a book's file (.epub, .kepub, .azw3, .azw, .mobi,
  *   .pdf), in the run of a book's import only: axis_import_file_kind() never
  *   gives it, and the run of a film or a series sees these as OTHER
+ * @AXIS_IMPORT_FILE_AUDIO: an audio file (axis_import_audio_extension()),
+ *   in the run of an album's import only: axis_import_file_kind() never gives
+ *   it either, and the other runs see these as OTHER
  */
 typedef enum
 {
@@ -286,7 +289,8 @@ typedef enum
 	AXIS_IMPORT_FILE_SUBTITLE,
 	AXIS_IMPORT_FILE_ARCHIVE,
 	AXIS_IMPORT_FILE_OTHER,
-	AXIS_IMPORT_FILE_BOOK
+	AXIS_IMPORT_FILE_BOOK,
+	AXIS_IMPORT_FILE_AUDIO
 } AxisImportFileKind;
 
 AxisImportFileKind

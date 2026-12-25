@@ -1275,6 +1275,62 @@ fail:
 /* ── Final names ────────────────────────────────────────────────── */
 
 gboolean
+axis_volume_write_new_file(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	const gchar      *final_name,
+	const guint8     *data,
+	gsize             size,
+	guint             mode,
+	GError          **error
+){
+	struct stat st;
+	gsize done = 0;
+	gint fd;
+
+	if (!may_write(guard, dir, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !component_valid(final_name) ||
+	    axis_volume_write_temp_name_valid(final_name) || final_name[0] == '.')
+		return invalid(error, "A final name is not allowed.");
+	fd = openat(dir, temp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, mode & 0777);
+	if (fd < 0)
+		return system_error(error, errno, "Cannot make the file");
+	while (done < size) {
+		ssize_t n = write(fd, data + done, size - done);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			gint err = n < 0 ? errno : EIO;
+
+			close(fd);
+			unlinkat(dir, temp_name, 0);
+			return system_error(error, err, "Cannot write the file");
+		}
+		done += (gsize)n;
+	}
+	if (fsync(fd) != 0 || fstat(fd, &st) != 0) {
+		gint err = errno;
+
+		close(fd);
+		unlinkat(dir, temp_name, 0);
+		return system_error(error, err, "Cannot write the file to the disk");
+	}
+	close(fd);
+	if (!axis_volume_write_publish(guard, dir, temp_name, (guint64)st.st_ino, final_name, error)) {
+		struct stat now;
+
+		/* (Only the very file made here.) */
+		if (look(dir, temp_name, &now) && S_ISREG(now.st_mode) && now.st_ino == st.st_ino)
+			unlinkat(dir, temp_name, 0);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
 axis_volume_write_publish(
 	AxisVolumeGuard  *guard,
 	gint              dir,

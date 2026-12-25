@@ -1831,8 +1831,11 @@ serve(
 	/* Music: the fourth media module, after Books and off until an
 	 * administrator switches it on.  It finds and keeps the albums a person
 	 * wants, with their releases from MusicBrainz, and searches for them on
-	 * the same acquisition layer as the films and the books. */
+	 * the same acquisition layer as the films and the books; its imports
+	 * check each download's audio files, match them to a release and file
+	 * the songs an album lacks in its Music folder (stage 1c). */
 	music = axis_music_new(pool, settings, meta, indexers, downloads, storage);
+	axis_music_set_import(music, import);
 	if (!axis_module_registry_register(registry, axis_music_get_module(), music, error))
 		return 1;
 	/* The Library's folders of a films or series root show the title each

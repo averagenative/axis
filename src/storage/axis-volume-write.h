@@ -489,6 +489,35 @@ axis_volume_write_direct_create(
 );
 
 /**
+ * axis_volume_write_new_file:
+ * @dir: the directory the file is made in, on the guard's filesystem
+ * @temp_name: a temporary name (axis_volume_write_temp_name_valid())
+ * @final_name: the name the file gets (one component, not a temporary one)
+ * @data: (array length=size): what it holds
+ * @mode: its mode (umask aside)
+ *
+ * (add-music-module, stage 1c: an album's cover.jpg.)  Makes a new file of
+ * @data under @temp_name (never over an existing name), flushes it to the
+ * disk, and gives it @final_name with axis_volume_write_publish(), never
+ * over a file: %G_IO_ERROR_EXISTS when @final_name is taken.  On any
+ * failure the temporary name is removed, and nothing else exists; a crash
+ * leaves at most the temporary name.
+ *
+ * Returns: %TRUE when the file has its name
+ */
+gboolean
+axis_volume_write_new_file(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	const gchar      *final_name,
+	const guint8     *data,
+	gsize             size,
+	guint             mode,
+	GError          **error
+);
+
+/**
  * axis_volume_write_publish:
  * @dir: the directory both names are in
  * @temp_name: the temporary name

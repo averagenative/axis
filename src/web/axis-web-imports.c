@@ -163,6 +163,10 @@ axis_web_imports_volume_warnings(const GPtrArray *warnings)
  * ("import.read_only"), a second statement (waiting_source() below) run only
  * while the setting is on.
  *
+ * A blocked import of music is the album's notice ("music.held",
+ * axis-music-web.c), which names it and links to its question; partly done
+ * imports of music are told on the album's page.
+ *
  * An import blocked by the audio check alone (add-region-rule) is a notice
  * of its own, "import.audio", that names its title and links to it, up to
  * AXIS_ATTENTION_MAX_OF_A_KIND of them, else one with their number; it is
@@ -245,7 +249,7 @@ attention_source(
 
 	if (!axis_db_pool_query_bounded(axis_import_get_pool(self->import),
 	        "SELECT count(*) FILTER (WHERE state = 'blocked'), count(*) FILTER (WHERE state = 'partial'),"
-	        " coalesce(max(id), 0) FROM import WHERE state IN ('blocked', 'partial') AND module <> 'books'"
+	        " coalesce(max(id), 0) FROM import WHERE state IN ('blocked', 'partial') AND module NOT IN ('books', 'music')"
 	        " AND NOT (state = 'blocked' AND reason IS NOT DISTINCT FROM 'audio_language')",
 	        reading->deadline_ms, &result,
 	        error))

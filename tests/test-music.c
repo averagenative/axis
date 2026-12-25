@@ -595,7 +595,7 @@ test_flac_before_mp3(Fixture *fx, gconstpointer data)
 	 * download at its client. */
 	ref = finish_grab(fx, album, FLAC, FLAC_BYTES);
 	g_assert_cmpint(state_of(fx, album, &reason), ==, AXIS_ALBUM_TO_IMPORT);
-	g_assert_nonnull(strstr(reason, "finished downloading. It stays where the download client put it"));
+	g_assert_nonnull(strstr(reason, "finished downloading. Axis checks its files"));
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL AND completed_at IS NOT"
 		" NULL"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM download WHERE module = 'music' AND state = 'completed'"), ==,
@@ -891,7 +891,7 @@ test_single(Fixture *fx, gconstpointer data)
 		g_assert_null(preview->refused);
 		g_assert_nonnull(preview->import_text);
 		g_test_message("import: %s", preview->import_text);
-		g_assert_nonnull(strstr(preview->import_text, "it stays where the download client put it"));
+		g_assert_nonnull(strstr(preview->import_text, "files the songs the album lacks"));
 		memset(&ticks, 0, sizeof(ticks));
 		ticks.checked = TRUE;
 		ticks.digest = preview->digest;

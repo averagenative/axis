@@ -449,6 +449,11 @@ typedef struct
 	 * second record of a book handed over twice). */
 	gchar              *book_handed;
 	gboolean            book_handed_taken;
+	/* (nullable) An album's (an owner with album_decide(); add-music-module):
+	 * the front cover of the release it is matched to, a JPEG, which the run
+	 * writes as cover.jpg into the album's folder once its songs are filed,
+	 * when that folder has no file of that name; never over one. */
+	GBytes             *album_cover;
 } AxisImportTarget;
 
 /**
@@ -532,6 +537,16 @@ typedef struct
 	gchar          *beside;
 	gpointer        owner_data;
 	GDestroyNotify  owner_free;
+	/* An album's track (an owner with album_decide(); add-music-module): the
+	 * folders it is filed in, each one name the owner made safe from the
+	 * album's metadata, never from the download (@album_artist in the
+	 * album's Music folder, @album_folder in it, and (nullable) @album_disc
+	 * in that), and its file's name with its extension (@album_file).  The
+	 * core places the file at exactly these names, never over a file. */
+	gchar          *album_artist;
+	gchar          *album_folder;
+	gchar          *album_disc;
+	gchar          *album_file;
 } AxisImportUnit;
 
 AxisImportUnit *
@@ -594,6 +609,109 @@ typedef struct
 	guint64               handed_inode;
 	guint64               handed_size;
 } AxisImportLinked;
+
+/**
+ * AxisImportAlbumFile:
+ * @position: its place among the download's files, as the import's rows
+ *   number them
+ * @kind: %AXIS_IMPORT_FILE_AUDIO for an audio file; the others as the walk
+ *   gives them (an archive, a cue sheet among OTHER)
+ * @dir, @name: (not nullable): the folder it is in (relative to the
+ *   download, "" for its top) and its name, as text for reading only: the
+ *   owner never builds a path or a name from them
+ * @size: its size in bytes
+ * @probed, @probe_ok, @probe_text: an audio file's probe: whether it was
+ *   asked (at most %AXIS_IMPORT_MAX_FILES of them are), whether it read the
+ *   file, and the probe's error when it did not
+ * @media: (nullable): what the probe read of it, its tags among it
+ *
+ * One file of a download as the run of an album shows it to its owner's
+ * album_decide(): borrowed, for the call only.
+ */
+typedef struct
+{
+	gint                  position;
+	AxisImportFileKind    kind;
+	const gchar          *dir;
+	const gchar          *name;
+	guint64               size;
+	gboolean              probed;
+	gboolean              probe_ok;
+	const gchar          *probe_text;
+	const AxisMediaInfo  *media;
+} AxisImportAlbumFile;
+
+/**
+ * AxisImportAlbumOutcome:
+ * @AXIS_IMPORT_ALBUM_TAKE: the files of the verdict's @tracks are filed
+ * @AXIS_IMPORT_ALBUM_HOLD: a person decides: the import is blocked with the
+ *   verdict's @code, which "Import anyway" overrides (the owner is asked
+ *   again with it among the overrides), and its @text
+ * @AXIS_IMPORT_ALBUM_REFUSE: nothing is filed, and the import ends
+ *   dismissed with the reason "refused" and the verdict's @text; the
+ *   acquisition layer's follow-up puts the grab's release on the album's
+ *   blocklist, closes the grab and looks for the next best
+ *   (axis-acquire-follow.c, handle_refused())
+ * @AXIS_IMPORT_ALBUM_BLOCK: nothing can be filed, and nothing can be
+ *   imported anyway: blocked with @code and @text for a person to dismiss
+ */
+typedef enum
+{
+	AXIS_IMPORT_ALBUM_TAKE,
+	AXIS_IMPORT_ALBUM_HOLD,
+	AXIS_IMPORT_ALBUM_REFUSE,
+	AXIS_IMPORT_ALBUM_BLOCK
+} AxisImportAlbumOutcome;
+
+/* One file to file: the file's @position, and (owned) what it is: its label
+ * ("03 Example Light"), its names (the unit's album_* members), and the
+ * owner's own (its track) for link(); (nullable) its format in words
+ * ("FLAC"), the import's quality text. */
+typedef struct
+{
+	gint            position;
+	AxisImportUnit *unit;
+	gchar          *quality_text;
+} AxisImportAlbumTrack;
+
+void
+axis_import_album_track_free(AxisImportAlbumTrack *track);
+
+/**
+ * AxisImportAlbumVerdict:
+ * @outcome: what becomes of the download
+ * @code: (nullable): static: the block's code (a hold's is overridable)
+ * @text: (nullable): what the import says, in sentences
+ * @record: (nullable): with %AXIS_IMPORT_ALBUM_TAKE, what the match was,
+ *   in one sentence for the import's record ("Matched to the release of
+ *   2019 on CD (12 tracks) ...")
+ * @tracks: (element-type AxisImportAlbumTrack): with
+ *   %AXIS_IMPORT_ALBUM_TAKE, the files to file, at least one
+ * @left: audio files left in the download (songs the album has already)
+ */
+typedef struct
+{
+	AxisImportAlbumOutcome  outcome;
+	const gchar            *code;
+	gchar                  *text;
+	gchar                  *record;
+	GPtrArray              *tracks;
+	guint                   left;
+} AxisImportAlbumVerdict;
+
+void
+axis_import_album_verdict_init(AxisImportAlbumVerdict *verdict);
+
+void
+axis_import_album_verdict_clear(AxisImportAlbumVerdict *verdict);
+
+/* Whether @name (bytes) has the extension of an audio file the run of an
+ * album reads (.flac .mp3 .m4a .ogg .opus ...). */
+gboolean
+axis_import_audio_extension(
+	const gchar *name,
+	gsize        length
+);
 
 /* One title a person can choose, for a manual import or "assign to another". */
 typedef struct
@@ -893,6 +1011,19 @@ typedef struct
 	 * @has_grab is set by the caller).  Reads only. */
 	gboolean   (*block_state)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target,
 	                          AxisImportBlockState *state, GError **error);
+	/* (nullable; the last member, so that an owner that does not name it has
+	 * none; add-music-module) An owner whose titles are albums: its imports
+	 * are runs of an album (axis-import-album.c).  The run walks the download
+	 * as every run does, without following links or unpacking archives,
+	 * probes its audio files (at most %AXIS_IMPORT_MAX_FILES), and asks this
+	 * what becomes of them, the whole download at once: @files, @n_files of
+	 * them, and @overrides, the codes a person overrode (nullable).  The
+	 * files it takes are placed file by file as a series' are, each in its
+	 * folders at its names (#AxisImportUnit), through the volume write layer
+	 * and never over another file, and handed to link() one by one;
+	 * finished() ends it.  Pure: no database, no file. */
+	void       (*album_decide)(gpointer data, const AxisImportTarget *target, const AxisImportAlbumFile *files,
+	                           guint n_files, gchar **overrides, AxisImportAlbumVerdict *verdict);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
