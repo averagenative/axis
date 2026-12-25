@@ -48,6 +48,20 @@ G_BEGIN_DECLS
 /* How long a page waits for MusicBrainz. */
 #define AXIS_MUSIC_META_WAIT_MS           4000
 
+/* The job that fetches an album's releases in the background, after it is
+ * added (or when an administrator's visit finds them never fetched): on the
+ * metadata layer's queue, asking MusicBrainz in its background lane.  Its
+ * de-duplication key is the prefix and the album's title id, so that an
+ * album has at most one queued or running.  Its payload is {"title": id}. */
+#define AXIS_MUSIC_RELEASES_KIND          "music.releases"
+#define AXIS_MUSIC_RELEASES_KEY_PREFIX    AXIS_MUSIC_RELEASES_KIND ":"
+#define AXIS_MUSIC_RELEASES_ATTEMPTS      3
+
+/* How long a failed ask of MusicBrainz, for an album's releases or for an
+ * artist's albums, is remembered: an administrator's visit does not ask
+ * again before then, but Try again on the page does. */
+#define AXIS_MUSIC_RETRY_WAIT_S           (5 * 60)
+
 #define AXIS_MUSIC_ERROR (axis_music_error_quark())
 
 typedef enum
@@ -156,9 +170,15 @@ axis_album_state_label(AxisAlbumState state);
  * @mbid: (nullable): its MusicBrainz id
  * @get_missing: its switch
  * @chosen_release_id: the release a person chose, 0 for none
- * @chosen_gone: MusicBrainz no longer lists that release
+ * @chosen_gone: MusicBrainz no longer lists that release as this album's
+ *   (it is gone, or @chosen_elsewhere)
+ * @chosen_elsewhere: that release is another album's now (MusicBrainz moved
+ *   it): the songs are not counted against it
  * @matched_release_id: the release its files were matched to, 0 for none
+ *   (and for one that is another album's now)
  * @reference_release_id: its reference release, 0 for none yet
+ * @releases_fetched: its releases were fetched from MusicBrainz at least
+ *   once (none may be listed)
  * @tracks: the counted release's tracks, 0 when no release is known
  * @songs: its songs in the library (stage 1c; 0 until then)
  * @added_how: "by_hand", "artist_list", "follow", "request" or "song"
@@ -187,8 +207,10 @@ typedef struct
 	gchar                 *root;
 	gint64                 chosen_release_id;
 	gboolean               chosen_gone;
+	gboolean               chosen_elsewhere;
 	gint64                 matched_release_id;
 	gint64                 reference_release_id;
+	gboolean               releases_fetched;
 	gint                   tracks;
 	gint                   songs;
 	gchar                 *added_how;
@@ -282,9 +304,14 @@ axis_music_unref(AxisMusic *self);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusic, axis_music_unref)
 
-/* Waits for the pages' work in flight (main loop). */
+/* Cancels what the pages ask MusicBrainz (an artist's list, a search), then
+ * waits for the pages' work in flight (main loop). */
 void
 axis_music_stop(AxisMusic *self);
+
+/* What the pages' asks of MusicBrainz are cancelled by (axis_music_stop()). */
+GCancellable *
+axis_music_get_cancellable(AxisMusic *self);
 
 const AxisModuleInfo *
 axis_music_get_module(void);
@@ -360,18 +387,11 @@ typedef struct
 	const gchar *how;
 } AxisMusicAdd;
 
-/* The album's releases fetched when they never were, for a person who
- * waits (an administrator's page): what fails is said in the log and the
- * album is added without them.  Blocks. */
-void
-axis_music_add_prepare(
-	AxisMusic *self,
-	gint64     title_id
-);
-
 /* Adds the album, with the switch on, in one transaction; refused with
  * %AXIS_MUSIC_ERROR_EXISTS (and *@album_id the one managed) when Axis
- * manages it already.  Blocks. */
+ * manages it already.  Its releases, when they were never fetched, are
+ * fetched afterwards by a job (%AXIS_MUSIC_RELEASES_KIND) queued in the same
+ * transaction: nothing here asks MusicBrainz.  Blocks. */
 gboolean
 axis_music_add(
 	AxisMusic           *self,
@@ -382,16 +402,99 @@ axis_music_add(
 );
 
 /* Adds each album of @title_ids (element-type gint64) that Axis does not
- * manage, as from an artist's list; *@added how many were.  Blocks. */
+ * manage, as from the list of the stored artist @artist_id, in one
+ * transaction; *@added how many were.  Refused with
+ * %AXIS_MUSIC_ERROR_INVALID, adding none, when one of them is not an album
+ * whose credit names that artist.  Their releases are fetched afterwards, as
+ * axis_music_add() says.  Blocks. */
 gboolean
 axis_music_add_many(
 	AxisMusic     *self,
+	gint64         artist_id,
 	const GArray  *title_ids,
 	gint64         profile_id,
 	gint64         root_id,
 	const gchar   *user,
 	guint         *added,
 	GError       **error
+);
+
+/* ── An album's releases, in the background ─────────────────────── */
+
+/* Queues the job that fetches the releases of the stored album @title_id
+ * (one queued or running at most), and forgets a failure remembered of it.
+ * Blocks. */
+gboolean
+axis_music_queue_releases(
+	AxisMusic  *self,
+	gint64      title_id,
+	GError    **error
+);
+
+/* Whether that job is queued or running for @title_id.  Blocks. */
+gboolean
+axis_music_releases_pending(
+	AxisMusic  *self,
+	gint64      title_id,
+	gboolean   *pending,
+	GError    **error
+);
+
+/* The job's work: the releases of the album @title_id fetched in the
+ * background lane, unless they were fetched since it was queued or the
+ * album is not in Music any more.  A failure that is MusicBrainz's is
+ * remembered (axis_music_recent_failure()).  Blocks. */
+gboolean
+axis_music_fetch_releases(
+	AxisMusic     *self,
+	gint64         title_id,
+	GCancellable  *cancellable,
+	GError       **error
+);
+
+/* What failed to be fetched: an album's releases, or an artist's list. */
+typedef enum
+{
+	AXIS_MUSIC_FAILED_RELEASES,
+	AXIS_MUSIC_FAILED_ARTIST
+} AxisMusicFailed;
+
+/* Remembers that asking MusicBrainz for @what of @id (a title id, or a
+ * stored artist's id) failed now, with @why (shown on the page). */
+void
+axis_music_remember_failure(
+	AxisMusic       *self,
+	AxisMusicFailed  what,
+	gint64           id,
+	const gchar     *why
+);
+
+void
+axis_music_forget_failure(
+	AxisMusic       *self,
+	AxisMusicFailed  what,
+	gint64           id
+);
+
+/* Whether such a failure is remembered of @id and less than
+ * %AXIS_MUSIC_RETRY_WAIT_S old: when it was (*@at_us, real time), when the
+ * wait ends (*@until_us, real time) and why (*@why, free it). */
+gboolean
+axis_music_recent_failure(
+	AxisMusic        *self,
+	AxisMusicFailed   what,
+	gint64            id,
+	gint64           *at_us,
+	gint64           *until_us,
+	gchar           **why
+);
+
+/* For tests: how long a failure is remembered, in milliseconds (0: the
+ * default). */
+void
+axis_music_set_retry_wait_ms(
+	AxisMusic *self,
+	guint      ms
 );
 
 /* Its format profile and folder (0: none yet). */
@@ -478,7 +581,7 @@ axis_music_count(
 
 typedef struct
 {
-	gint64  id;		/* music_artist */
+	gint64  id;		/* music_artist, 0 while it has no row yet */
 	gint64  artist_id;	/* meta_music_artist */
 	gchar  *name;
 	gchar  *disambiguation;
@@ -489,7 +592,10 @@ typedef struct
 void
 axis_music_artist_row_free(AxisMusicArtistRow *row);
 
-/* The artists that have albums in Axis, by name. */
+/* The artists that have albums in Axis, by name, as the albums' credits
+ * are now: none with no album, and the first credited of an album even
+ * before its row is made (a refresh moved the credit to it).  Adding and
+ * removing albums keeps the rows in step. */
 gboolean
 axis_music_artists(
 	AxisMusic   *self,

@@ -26,6 +26,14 @@ struct _AxisMusic
 	AxisStorage  *storage;
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
+	/* What the pages ask MusicBrainz is cancelled by this, before
+	 * axis_music_stop() waits for their work. */
+	GCancellable *cancel;
+	GMutex        lock;
+	/* The asks of MusicBrainz that failed, remembered for a while:
+	 * "releases:<title id>", "artist:<id>" -> MusicFailure. */
+	GHashTable   *failures;		/* (lock) */
+	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */

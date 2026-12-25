@@ -13,9 +13,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <json-glib/json-glib.h>
+
 #include "acquire/axis-acquire.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
+#include "jobs/axis-job-context.h"
+#include "jobs/axis-job-error.h"
+#include "jobs/axis-job-lifecycle.h"
+#include "jobs/axis-job-registry.h"
 #include "meta/axis-meta-book.h"
 #include "quality/axis-quality-store.h"
 
@@ -218,8 +224,10 @@ date_text(
 gint64
 axis_album_counted_release(const AxisAlbumFacts *facts)
 {
-	return axis_meta_music_counted_release(facts->chosen_release_id, facts->matched_release_id,
-		facts->reference_release_id);
+	/* A chosen release that is another album's now is not one of this
+	 * album's: its songs are not counted against it. */
+	return axis_meta_music_counted_release(facts->chosen_elsewhere ? 0 : facts->chosen_release_id,
+		facts->matched_release_id, facts->reference_release_id);
 }
 
 AxisAlbumState
@@ -240,6 +248,10 @@ axis_album_derive(
 	} else if (!facts->get_missing) {
 		state = facts->songs > 0 ? AXIS_ALBUM_PARTLY : AXIS_ALBUM_NOT_WANTED;
 		why = g_strdup_printf("Axis does not look for it: %s starts it again.", axis_album_switch_label(facts));
+	} else if (facts->chosen_elsewhere) {
+		state = AXIS_ALBUM_ATTENTION;
+		why = g_strdup("MusicBrainz lists the release chosen for it under another album now: choose another "
+			"release, or count its songs against the reference release.");
 	} else if (facts->chosen_gone) {
 		state = AXIS_ALBUM_ATTENTION;
 		why = g_strdup("MusicBrainz no longer lists the release chosen for it: choose another release, or count "
@@ -360,6 +372,12 @@ axis_music_group_unticked_why(AxisMusicGroup group)
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
 
+/* A failed ask of MusicBrainz, remembered (below). */
+typedef struct _MusicFailure MusicFailure;
+
+static void
+music_failure_free(MusicFailure *failure);
+
 AxisMusic *
 axis_music_new(
 	AxisDbPool   *pool,
@@ -377,6 +395,10 @@ axis_music_new(
 	self->settings = settings != NULL ? axis_settings_ref(settings) : NULL;
 	self->meta = axis_meta_ref(meta);
 	self->storage = axis_storage_ref(storage);
+	self->cancel = g_cancellable_new();
+	g_mutex_init(&self->lock);
+	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)music_failure_free);
+	self->retry_wait_us = (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
 	/* Off until it is started: MusicBrainz is asked nothing. */
 	axis_meta_set_kind_enabled(meta, AXIS_META_KIND_ALBUM, FALSE);
 	/* The albums are kept fresh, and their covers kept. */
@@ -402,6 +424,9 @@ axis_music_unref(AxisMusic *self)
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)
 		axis_settings_unref(self->settings);
+	g_object_unref(self->cancel);
+	g_hash_table_unref(self->failures);
+	g_mutex_clear(&self->lock);
 	g_free(self);
 }
 
@@ -411,8 +436,129 @@ axis_music_stop(AxisMusic *self)
 	if (self == NULL)
 		return;
 	self->stopping = TRUE;
+	/* An artist's list or a search that a page waits for ends now, rather
+	 * than when its requests' time runs out: the metadata layer stops after
+	 * the modules (src/axisd/main.c). */
+	g_cancellable_cancel(self->cancel);
 	while (self->pending > 0)
 		g_main_context_iteration(NULL, TRUE);
+}
+
+GCancellable *
+axis_music_get_cancellable(AxisMusic *self)
+{
+	return self->cancel;
+}
+
+/* ── What failed, remembered ────────────────────────────────────── */
+
+struct _MusicFailure
+{
+	gint64  at_mono_us;
+	gint64  at_us;
+	gchar  *why;
+};
+
+static void
+music_failure_free(MusicFailure *failure)
+{
+	if (failure == NULL)
+		return;
+	g_free(failure->why);
+	g_free(failure);
+}
+
+static gchar *
+failure_key(
+	AxisMusicFailed what,
+	gint64          id
+){
+	return g_strdup_printf("%s:%" G_GINT64_FORMAT, what == AXIS_MUSIC_FAILED_ARTIST ? "artist" : "releases", id);
+}
+
+void
+axis_music_remember_failure(
+	AxisMusic       *self,
+	AxisMusicFailed  what,
+	gint64           id,
+	const gchar     *why
+){
+	MusicFailure *failure = g_new0(MusicFailure, 1);
+
+	failure->at_mono_us = g_get_monotonic_time();
+	failure->at_us = g_get_real_time();
+	failure->why = g_strdup(why != NULL ? why : "it did not answer");
+	g_mutex_lock(&self->lock);
+	/* At most one an album or an artist; a table that grew past many is
+	 * emptied of what is past its wait. */
+	if (g_hash_table_size(self->failures) >= 1000) {
+		GHashTableIter iter;
+		gpointer value;
+
+		g_hash_table_iter_init(&iter, self->failures);
+		while (g_hash_table_iter_next(&iter, NULL, &value)) {
+			if (failure->at_mono_us - ((MusicFailure *)value)->at_mono_us >= self->retry_wait_us)
+				g_hash_table_iter_remove(&iter);
+		}
+	}
+	g_hash_table_replace(self->failures, failure_key(what, id), failure);
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_music_forget_failure(
+	AxisMusic       *self,
+	AxisMusicFailed  what,
+	gint64           id
+){
+	g_autofree gchar *key = failure_key(what, id);
+
+	g_mutex_lock(&self->lock);
+	g_hash_table_remove(self->failures, key);
+	g_mutex_unlock(&self->lock);
+}
+
+gboolean
+axis_music_recent_failure(
+	AxisMusic        *self,
+	AxisMusicFailed   what,
+	gint64            id,
+	gint64           *at_us,
+	gint64           *until_us,
+	gchar           **why
+){
+	g_autofree gchar *key = failure_key(what, id);
+	MusicFailure *failure;
+	gboolean recent = FALSE;
+	gint64 now = g_get_monotonic_time();
+
+	if (why != NULL)
+		*why = NULL;
+	g_mutex_lock(&self->lock);
+	failure = g_hash_table_lookup(self->failures, key);
+	if (failure != NULL && now - failure->at_mono_us < self->retry_wait_us) {
+		recent = TRUE;
+		if (at_us != NULL)
+			*at_us = failure->at_us;
+		if (until_us != NULL)
+			*until_us = failure->at_us + self->retry_wait_us;
+		if (why != NULL)
+			*why = g_strdup(failure->why);
+	} else if (failure != NULL) {
+		g_hash_table_remove(self->failures, key);
+	}
+	g_mutex_unlock(&self->lock);
+	return recent;
+}
+
+void
+axis_music_set_retry_wait_ms(
+	AxisMusic *self,
+	guint      ms
+){
+	g_mutex_lock(&self->lock);
+	self->retry_wait_us = ms > 0 ? (gint64)ms * 1000 : (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
+	g_mutex_unlock(&self->lock);
 }
 
 const AxisMetaProviderInfo *
@@ -451,6 +597,45 @@ register_routes(
 	axis_music_web_register(user_data, web);
 }
 
+/* ── Jobs ───────────────────────────────────────────────────────── */
+
+static gint64
+payload_int(
+	JsonObject  *payload,
+	const gchar *name
+){
+	JsonNode *node = payload != NULL ? json_object_get_member(payload, name) : NULL;
+
+	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64)
+		return 0;
+	return json_node_get_int(node);
+}
+
+/* An album's releases, fetched after it was added (axis_music_add()). */
+static gboolean
+releases_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	gint64 title_id = payload_int(axis_job_context_get_payload(context), "title");
+
+	if (title_id <= 0) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "the job names no album");
+		return FALSE;
+	}
+	return axis_music_fetch_releases(user_data, title_id, axis_job_context_get_cancellable(context), error);
+}
+
+/* The only kind of job of the module: none adds an album by itself. */
+static const AxisJobHandlerInfo handlers[] = {
+	/* On the metadata layer's queue, beside its refresh: it is a fetch of
+	 * details, in MusicBrainz's background lane. */
+	{ AXIS_MUSIC_RELEASES_KIND, AXIS_META_QUEUE, AXIS_MUSIC_RELEASES_ATTEMPTS, releases_handler,
+	  "Getting an album's releases from MusicBrainz", AXIS_JOB_CLASS_WORK },
+	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
+};
+
 /* Media's third row, after Books' (150 to 185). */
 static const AxisNavEntry nav_entries[] = {
 	{ "All", "/music", 190, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
@@ -486,6 +671,7 @@ axis_music_get_module(void)
 		info.settings = axis_music_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
+		info.job_handlers = handlers;
 	}
 	return &info;
 }
@@ -653,16 +839,22 @@ axis_music_folders(
 	" coalesce((SELECT c.artist_id FROM meta_music_credit c WHERE c.title_id = t.id ORDER BY c.position LIMIT 1), 0)," \
 	" t.year, t.release_date::text, t.date_precision, coalesce(t.release_date > current_date, false)," \
 	" g.primary_type, t.provider, t.provider_id, t.poster_ref, a.get_missing, a.profile_id, p.name," \
-	" coalesce(a.root_id, 0), r.name, coalesce(a.chosen_release_id, 0), coalesce(cr.gone, false)," \
-	" coalesce(a.matched_release_id, 0), coalesce(g.reference_release_id, 0), coalesce(cr.track_count, 0)," \
+	" coalesce(a.root_id, 0), r.name, coalesce(a.chosen_release_id, 0)," \
+	" coalesce(cr.gone OR cr.title_id <> a.title_id, false)," \
+	" CASE WHEN mr.title_id = a.title_id THEN mr.id ELSE 0 END," \
+	" CASE WHEN rr.title_id = g.title_id THEN rr.id ELSE 0 END, coalesce(cr.track_count, 0)," \
 	" coalesce(mr.track_count, 0), coalesce(rr.track_count, 0), a.added_how, a.added_by," \
-	" floor(extract(epoch FROM a.added_at))::bigint, coalesce(t.poster_provider, t.provider)" \
+	" floor(extract(epoch FROM a.added_at))::bigint, coalesce(t.poster_provider, t.provider)," \
+	" g.releases_fetched_at IS NOT NULL, coalesce(cr.title_id <> a.title_id, false)" \
 	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN music_profile p ON p.id = a.profile_id" \
 	" LEFT JOIN meta_music_group g ON g.title_id = t.id" \
 	" LEFT JOIN library_root r ON r.id = a.root_id" \
 	" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id" \
 	" LEFT JOIN meta_music_release mr ON mr.id = a.matched_release_id" \
 	" LEFT JOIN meta_music_release rr ON rr.id = g.reference_release_id"
+/* (A release that MusicBrainz moved to another album is that album's now,
+ * its row with it: one chosen here is as gone, and one matched or the
+ * reference is no release of this album's.) */
 
 static AxisAlbumFacts *
 facts_of(
@@ -695,8 +887,10 @@ facts_of(
 	facts->root = text_at(result, row, 17);
 	facts->chosen_release_id = int_at(result, row, 18);
 	facts->chosen_gone = bool_at(result, row, 19);
+	facts->chosen_elsewhere = bool_at(result, row, 30);
 	facts->matched_release_id = int_at(result, row, 20);
 	facts->reference_release_id = int_at(result, row, 21);
+	facts->releases_fetched = bool_at(result, row, 29);
 	counted = axis_album_counted_release(facts);
 	facts->tracks = (gint)(counted == 0 ? 0 : counted == facts->chosen_release_id ? int_at(result, row, 22) :
 		counted == facts->matched_release_id ? int_at(result, row, 23) : int_at(result, row, 24));
@@ -820,6 +1014,33 @@ axis_music_count(
 	return TRUE;
 }
 
+/* Each album in Music with the artist it is by: its first credited one,
+ * never Various Artists (album_id, artist_id, added_at, profile_id,
+ * root_id). */
+#define FIRST_CREDITS \
+	"SELECT DISTINCT ON (a.id) a.id AS album_id, c.artist_id, a.added_at, a.profile_id, a.root_id" \
+	" FROM music_album a JOIN meta_music_credit c ON c.title_id = a.title_id" \
+	" JOIN meta_music_artist ar ON ar.id = c.artist_id" \
+	" WHERE ar.mbid <> '" AXIS_META_MUSIC_VARIOUS_ARTISTS "' ORDER BY a.id, c.position"
+
+/* The artists' rows as the albums' credits are now, in the open
+ * transaction: an artist that the first credit of an album in Music names
+ * has one (its first album's choices for its next ones), and one that no
+ * album in Music credits any more has none: its last album was removed, or
+ * a refresh moved the credit to another artist. */
+static gboolean
+artists_settle(
+	AxisDbConn  *conn,
+	GError     **error
+){
+	return axis_db_conn_exec(conn, "INSERT INTO music_artist (artist_id, profile_id, root_id)"
+	        " SELECT DISTINCT ON (f.artist_id) f.artist_id, f.profile_id, f.root_id FROM (" FIRST_CREDITS ") f"
+	        " ORDER BY f.artist_id, f.added_at, f.album_id ON CONFLICT (artist_id) DO NOTHING", 0, NULL, NULL, error) &&
+		axis_db_conn_exec(conn, "DELETE FROM music_artist m WHERE NOT EXISTS (SELECT 1 FROM music_album a"
+	        " JOIN meta_music_credit c ON c.title_id = a.title_id WHERE c.artist_id = m.artist_id)", 0, NULL, NULL,
+	        error);
+}
+
 void
 axis_music_artist_row_free(AxisMusicArtistRow *row)
 {
@@ -840,11 +1061,22 @@ axis_music_artists(
 	guint i;
 
 	*artists = NULL;
-	if (!axis_db_pool_exec(self->pool, "SELECT m.id, m.artist_id, ar.name, ar.disambiguation,"
-	        " (SELECT count(DISTINCT a.id) FROM music_album a JOIN meta_music_credit c ON c.title_id = a.title_id"
-	        "  WHERE c.artist_id = m.artist_id), floor(extract(epoch FROM m.added_at))::bigint"
-	        " FROM music_artist m JOIN meta_music_artist ar ON ar.id = m.artist_id"
-	        " ORDER BY lower(coalesce(ar.sort_name, ar.name)), m.id", 0, NULL, &result, error))
+	/* The artists of the albums in Music as their credits name them now:
+	 * each with a row of its own, and each that is the first credited of
+	 * one (a refresh may have moved a credit to an artist that has no row
+	 * yet), with at least one album; since its row was made, or its first
+	 * album added. */
+	if (!axis_db_pool_exec(self->pool, "WITH firsts AS (" FIRST_CREDITS "),"
+	        " listed AS (SELECT artist_id FROM music_artist UNION SELECT artist_id FROM firsts)"
+	        " SELECT * FROM (SELECT coalesce(m.id, 0), l.artist_id, ar.name, ar.disambiguation,"
+	        "  (SELECT count(DISTINCT a.id) FROM music_album a JOIN meta_music_credit c ON c.title_id = a.title_id"
+	        "   WHERE c.artist_id = l.artist_id) AS albums,"
+	        "  floor(extract(epoch FROM coalesce(m.added_at,"
+	        "   (SELECT min(f.added_at) FROM firsts f WHERE f.artist_id = l.artist_id))))::bigint,"
+	        "  lower(coalesce(ar.sort_name, ar.name)) AS sort"
+	        "  FROM listed l JOIN meta_music_artist ar ON ar.id = l.artist_id"
+	        "  LEFT JOIN music_artist m ON m.artist_id = l.artist_id) x"
+	        " WHERE x.albums > 0 ORDER BY x.sort, 2", 0, NULL, &result, error))
 		return FALSE;
 	*artists = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_artist_row_free);
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
@@ -1029,31 +1261,125 @@ check_choices(
 	return TRUE;
 }
 
-void
-axis_music_add_prepare(
-	AxisMusic *self,
-	gint64     title_id
+/* ── An album's releases, in the background ─────────────────────── */
+
+static gchar *
+releases_key(gint64 title_id)
+{
+	return g_strdup_printf(AXIS_MUSIC_RELEASES_KEY_PREFIX "%" G_GINT64_FORMAT, title_id);
+}
+
+/* The job that fetches @title_id's releases, queued on @conn (in its open
+ * transaction, when there is one). */
+static gboolean
+queue_releases_on(
+	AxisDbConn  *conn,
+	gint64       title_id,
+	GError     **error
 ){
-	g_autoptr(GError) local = NULL;
+	g_autoptr(JsonObject) payload = json_object_new();
+	g_autofree gchar *key = releases_key(title_id);
+	AxisJobSpec spec;
+
+	json_object_set_int_member(payload, "title", title_id);
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_MUSIC_RELEASES_KIND;
+	spec.queue = AXIS_META_QUEUE;
+	spec.payload = payload;
+	/* Before the refresh of what is stored (10): a person waits for it. */
+	spec.priority = 20;
+	spec.dedupe_key = key;
+	spec.max_attempts = AXIS_MUSIC_RELEASES_ATTEMPTS;
+	return axis_job_enqueue(conn, &spec, NULL, NULL, error);
+}
+
+gboolean
+axis_music_queue_releases(
+	AxisMusic  *self,
+	gint64      title_id,
+	GError    **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	axis_music_forget_failure(self, AXIS_MUSIC_FAILED_RELEASES, title_id);
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = queue_releases_on(conn, title_id, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_music_releases_pending(
+	AxisMusic  *self,
+	gint64      title_id,
+	gboolean   *pending,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *key = releases_key(title_id);
+	const gchar *params[1];
+
+	*pending = FALSE;
+	params[0] = key;
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM job WHERE dedupe_key = $1 AND state IN ('queued', 'running')", 1,
+	        params, &result, error))
+		return FALSE;
+	*pending = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
+gboolean
+axis_music_fetch_releases(
+	AxisMusic     *self,
+	gint64         title_id,
+	GCancellable  *cancellable,
+	GError       **error
+){
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autoptr(GError) local = NULL;
 	const gchar *params[1];
 	AxisMetaMusicRead read;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL, FALSE);
 
 	params[0] = id;
-	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM meta_title t LEFT JOIN meta_music_group g ON g.title_id = t.id"
-	        " WHERE t.id = $1::bigint AND t.kind = 'album' AND g.releases_fetched_at IS NULL", 1, params, &result,
-	        &local)) {
-		g_debug("music: whether album %" G_GINT64_FORMAT "'s releases were fetched is not known: %s", title_id,
-			local->message);
-		return;
-	}
+	/* Only an album in Music whose releases were never fetched: one that
+	 * was is the refresh's (and an administrator's Try again queues the
+	 * job only for one that was not). */
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+	        " LEFT JOIN meta_music_group g ON g.title_id = t.id"
+	        " WHERE a.title_id = $1::bigint AND t.kind = 'album' AND g.releases_fetched_at IS NULL", 1, params, &result,
+	        error))
+		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
-		return;
+		return TRUE;
 	memset(&read, 0, sizeof(read));
-	if (!axis_meta_music_fetch_releases(self->meta, title_id, TRUE, NULL, &read, &local))
-		g_message("music: the releases of album %" G_GINT64_FORMAT " were not fetched: %s", title_id, local->message);
+	/* In the background lane: a person's look-ups go first. */
+	ok = axis_meta_music_fetch_releases(self->meta, title_id, FALSE, cancellable, &read, &local);
 	axis_meta_music_read_clear(&read);
+	if (ok) {
+		axis_music_forget_failure(self, AXIS_MUSIC_FAILED_RELEASES, title_id);
+		return TRUE;
+	}
+	if ((cancellable != NULL && g_cancellable_is_cancelled(cancellable)) ||
+	    g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED)) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_CANCELLED, "the daemon is stopping");
+		return FALSE;
+	}
+	/* Remembered whatever failed, so that the album's page shows it and
+	 * does not queue the job again at once. */
+	axis_music_remember_failure(self, AXIS_MUSIC_FAILED_RELEASES, title_id, local->domain == AXIS_META_ERROR ?
+		local->message : "Axis could not store them");
+	g_message("music: the releases of album %" G_GINT64_FORMAT " were not fetched: %s", title_id, local->message);
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
 }
 
 /* Adds one album in the open transaction; refused when it is managed
@@ -1119,6 +1445,17 @@ add_on(
 	        " WHERE c.title_id = $1::bigint AND ar.mbid <> '" AXIS_META_MUSIC_VARIOUS_ARTISTS "'"
 	        " ORDER BY c.position LIMIT 1 ON CONFLICT (artist_id) DO NOTHING", 4, params, NULL, error))
 		goto failed;
+	/* Its releases, when they were never fetched, by a job: nothing here
+	 * waits for MusicBrainz. */
+	{
+		g_autoptr(AxisDbResult) never = NULL;
+
+		if (!axis_db_conn_exec(conn, "SELECT 1 FROM meta_title t LEFT JOIN meta_music_group g ON g.title_id = t.id"
+		        " WHERE t.id = $1::bigint AND g.releases_fetched_at IS NULL", 1, params, &never, error))
+			goto failed;
+		if (axis_db_result_get_n_rows(never) > 0 && !queue_releases_on(conn, add->title_id, error))
+			goto failed;
+	}
 	label = label_of(conn, add->title_id, error);
 	if (label == NULL)
 		goto failed;
@@ -1170,7 +1507,7 @@ add_one(
 ){
 	AddOne *one = data;
 
-	return add_on(self, conn, one->add, one->user, &one->album_id, error);
+	return add_on(self, conn, one->add, one->user, &one->album_id, error) && artists_settle(conn, error);
 }
 
 gboolean
@@ -1197,9 +1534,77 @@ axis_music_add(
 	return ok;
 }
 
+typedef struct
+{
+	gint64        artist_id;
+	const GArray *title_ids;
+	gint64        profile_id;
+	gint64        root_id;
+	const gchar  *user;
+	guint         added;
+} AddMany;
+
+static gboolean
+add_many_on(
+	AxisMusic   *self,
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	AddMany *many = data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autofree gchar *artist = g_strdup_printf("%" G_GINT64_FORMAT, many->artist_id);
+	const gchar *params[2];
+	gint64 found = 0;
+	gint64 asked = 0;
+	guint i;
+
+	for (i = 0; i < many->title_ids->len; i++)
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(many->title_ids, gint64, i));
+	g_string_append_c(ids, '}');
+	params[0] = artist;
+	params[1] = ids->str;
+	/* Only the artist's own albums, as its page lists them: every pick an
+	 * album whose credit names the artist, or none is added. */
+	if (!axis_db_conn_exec(conn, "SELECT (SELECT count(DISTINCT c.title_id) FROM meta_music_credit c"
+	        "  JOIN meta_title t ON t.id = c.title_id"
+	        "  WHERE c.artist_id = $1::bigint AND t.kind = 'album' AND c.title_id = ANY($2::bigint[])),"
+	        " (SELECT count(DISTINCT x) FROM unnest($2::bigint[]) x)", 2, params, &result, error))
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &found);
+	axis_db_result_get_int64(result, 0, 1, &asked);
+	if (found != asked)
+		return invalid(error, "an album ticked is not one of this artist's");
+	many->added = 0;
+	for (i = 0; i < many->title_ids->len; i++) {
+		g_autoptr(GError) local = NULL;
+		AxisMusicAdd add;
+		gint64 album_id = 0;
+
+		memset(&add, 0, sizeof(add));
+		add.title_id = g_array_index(many->title_ids, gint64, i);
+		add.profile_id = many->profile_id;
+		add.root_id = many->root_id;
+		add.how = "artist_list";
+		if (add_on(self, conn, &add, many->user, &album_id, &local)) {
+			many->added++;
+			continue;
+		}
+		/* One that Axis manages already is passed over (nothing of the
+		 * transaction failed: its insert did nothing). */
+		if (g_error_matches(local, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXISTS))
+			continue;
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	return artists_settle(conn, error);
+}
+
 gboolean
 axis_music_add_many(
 	AxisMusic     *self,
+	gint64         artist_id,
 	const GArray  *title_ids,
 	gint64         profile_id,
 	gint64         root_id,
@@ -1207,33 +1612,25 @@ axis_music_add_many(
 	guint         *added,
 	GError       **error
 ){
-	guint i;
+	AddMany many;
+	gboolean ok;
 
 	g_return_val_if_fail(self != NULL && title_ids != NULL && added != NULL, FALSE);
 
 	*added = 0;
-	for (i = 0; i < title_ids->len; i++) {
-		g_autoptr(GError) local = NULL;
-		AxisMusicAdd add;
-		gint64 album_id = 0;
-
-		memset(&add, 0, sizeof(add));
-		add.title_id = g_array_index(title_ids, gint64, i);
-		add.profile_id = profile_id;
-		add.root_id = root_id;
-		add.how = "artist_list";
-		axis_music_add_prepare(self, add.title_id);
-		if (axis_music_add(self, &add, user, &album_id, &local)) {
-			(*added)++;
-			continue;
-		}
-		/* One that Axis manages already is passed over. */
-		if (g_error_matches(local, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXISTS))
-			continue;
-		g_propagate_error(error, g_steal_pointer(&local));
-		return FALSE;
+	memset(&many, 0, sizeof(many));
+	many.artist_id = artist_id;
+	many.title_ids = title_ids;
+	many.profile_id = profile_id;
+	many.root_id = root_id;
+	many.user = user;
+	ok = in_transaction(self, add_many_on, &many, error);
+	if (ok) {
+		*added = many.added;
+		g_message("music: %u albums of artist %" G_GINT64_FORMAT " added by %s", many.added, artist_id,
+			user_of(user) != NULL ? user : "Axis");
 	}
-	return TRUE;
+	return ok;
 }
 
 typedef struct
@@ -1330,7 +1727,8 @@ change_on(
 		return FALSE;
 	params[0] = id;
 	if (change->remove) {
-		if (!axis_db_conn_exec(conn, "DELETE FROM music_album WHERE id = $1::bigint", 1, params, NULL, error))
+		if (!axis_db_conn_exec(conn, "DELETE FROM music_album WHERE id = $1::bigint", 1, params, NULL, error) ||
+		    !artists_settle(conn, error))
 			return FALSE;
 		/* (The album's events keep its name; this one no longer names it.) */
 		return store_event(conn, 0, title_id, label, "removed", "Removed from Music. Its details stay known.",

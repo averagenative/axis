@@ -64,6 +64,14 @@ handle(
 	const gchar *query = request->query != NULL ? request->query : "";
 
 	g_atomic_int_inc(&self->requests);
+	if (take_one(&self->hanging)) {
+		answer->hang = TRUE;
+		return;
+	}
+	if (take_one(&self->failing)) {
+		answer_text(answer, 500, "{\"error\": \"a made-up failure\"}");
+		return;
+	}
 	if (take_one(&self->unreadable)) {
 		answer_text(answer, 200, "{\"id\": 5, \"name\": []}");
 		return;
@@ -148,4 +156,20 @@ axis_test_musicbrainz_unreadable(
 	gint                 n
 ){
 	g_atomic_int_set(&self->unreadable, n);
+}
+
+void
+axis_test_musicbrainz_failing(
+	AxisTestMusicBrainz *self,
+	gint                 n
+){
+	g_atomic_int_set(&self->failing, n);
+}
+
+void
+axis_test_musicbrainz_hanging(
+	AxisTestMusicBrainz *self,
+	gint                 n
+){
+	g_atomic_int_set(&self->hanging, n);
 }

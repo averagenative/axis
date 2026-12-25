@@ -37,14 +37,14 @@ Every request to MusicBrainz SHALL be paced at one a second on average for the w
 - **THEN** the query sent holds the words escaped and is at most 200 bytes, and it finds what the words find
 
 ### Requirement: MusicBrainz's answers are read strictly and within bounds
-The provider SHALL read an answer of at most 4 MiB with the bounded JSON reader, SHALL keep a string of at most 1,000 bytes of valid UTF-8 without control or bidirectional characters, SHALL keep an id only when it is a UUID, and SHALL leave out an entry of another shape while it keeps the others. Three answers in a row that cannot be read SHALL make one notice "Worth a look" that links to Music settings, which shows the last answer that could not be read and why.
+The provider SHALL read an answer of at most 4 MB (4,000,000 bytes) with the bounded JSON reader, SHALL keep a string of at most 1,000 bytes of valid UTF-8 without control or bidirectional characters, SHALL keep an id only when it is a UUID, and SHALL leave out an entry of another shape while it keeps the others. Three answers in a row that cannot be read SHALL make one notice "Worth a look" that links to Music settings, which shows the last answer that could not be read and why.
 
 #### Scenario: An answer of another shape
 - **WHEN** an answer lists a release whose `id` is not a UUID and two releases that are well formed
 - **THEN** the two are stored, the third is left out, and the album's page shows the two
 
 #### Scenario: Too large
-- **WHEN** an answer is larger than 4 MiB
+- **WHEN** an answer is larger than 4 MB
 - **THEN** it is not read, and the look-up fails with that reason
 
 #### Scenario: Three answers that cannot be read

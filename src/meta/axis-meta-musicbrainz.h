@@ -47,14 +47,15 @@ G_BEGIN_DECLS
 /* One request a second for the whole installation, whatever the setting. */
 #define AXIS_META_MUSICBRAINZ_RATE 1.0
 
-/* The most bytes of one answer read (design.md section 2).  An honest
- * answer of MusicBrainz's spends 15 to 21 bytes a value written compactly
- * (the fixtures), so one of this size holds well below the JSON reader's
- * most values (AXIS_JSON_MAX_NODES, 400,000): the size is the limit an
- * honest answer meets first, and the assertion in axis-meta-musicbrainz.c
- * keeps the two in step.  The largest page MusicBrainz sends, of releases
- * with their tracks, is about a megabyte. */
-#define AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES (4 * 1024 * 1024)
+/* The most bytes of one answer read (design.md section 2): 4 MB, 4,000,000
+ * bytes.  An honest answer of MusicBrainz's spends 15 to 21 bytes a value
+ * written compactly (the fixtures), and at least 10, so one of this size
+ * holds at most the JSON reader's most values (AXIS_JSON_MAX_NODES,
+ * 400,000): the size is the limit an honest answer meets first, and the
+ * assertion in axis-meta-musicbrainz.c (bytes <= 10 x values) keeps the two
+ * in step.  The largest page MusicBrainz sends, of releases with their
+ * tracks, is about a megabyte. */
+#define AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES (4 * 1000 * 1000)
 
 /* A page of a browse holds at most this many entries. */
 #define AXIS_META_MUSICBRAINZ_PAGE AXIS_META_MUSIC_PAGE

@@ -43,7 +43,14 @@
 --
 -- Safe on a live database: new tables and two triggers on tables of the
 -- metadata layer, which take a SHARE ROW EXCLUSIVE lock on meta_external_id
--- and meta_music_credit for the moment the triggers are created.
+-- and meta_music_credit for the moment the triggers are created.  The new
+-- tables' foreign keys take the same lock on the tables they reference: on
+-- meta_title (music_album and music_event), meta_music_artist
+-- (music_artist), meta_music_release (music_album's chosen and matched
+-- releases) and library_root (music_artist, music_artist_folder and
+-- music_album).  Each of these locks blocks writes to its table, not reads,
+-- and is held until the migration's one transaction commits, a moment: the
+-- tables are new, so no row is checked.
 
 CREATE TABLE music_profile (
 	id            bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -110,7 +110,20 @@ struct _AxisMeta
 	AxisMetaShare *share;		/* (lock) what people who are not administrators may ask about books */
 	AxisMetaShare *music_share;	/* (lock) and about music, of the provider of music */
 	gint64         share_clock_us;	/* (lock) tests: where the share's clocks stand; 0: they run */
+	/* The fetches of an album's releases under way, one an album
+	 * (axis_meta_music_fetch_releases()): title id (gint64 *, the flight's
+	 * own) -> its flight, which a second caller waits for and shares. */
+	GHashTable    *release_flights;	/* (lock) */
+	GCond          flight_done;	/* (lock) a fetch of an album's releases ended */
 };
+
+/* For tests: how many callers wait for the fetch of @title_id's releases
+ * under way (axis_meta_music_fetch_releases()), 0 when none is. */
+guint
+axis_meta_music_release_waiters(
+	AxisMeta *self,
+	gint64    title_id
+);
 
 /* Whether every kind @entry serves is switched off
  * (axis_meta_set_kind_enabled()): it is then not asked at all. */

@@ -12,6 +12,8 @@
  *                                    releases and songs, settings, history
  *   GET  /music/albums/:id/remove    what removing it does, and the button
  *                                    (administrators)
+ *   GET  /music/albums/:id/fetching  the part of its page that htmx asks for
+ *                                    while its releases are got
  *   GET  /music/artists/:id          an artist (meta_music_artist) and its
  *                                    albums by type, the ones to add ticked
  *   GET  /music/profiles             the format profiles (administrators)
@@ -24,15 +26,22 @@
  *   POST /music/albums/:id/release   the release a person chose (release=,
  *                                    0 for none)
  *   POST /music/albums/:id/remove    stop managing it (confirm=yes)
- *   POST /music/artists/:id/add      add the ticked albums (album-<id>=yes)
+ *   POST /music/albums/:id/fetch     Try again: its releases asked for now
+ *   POST /music/artists/:id/add      add the ticked albums of that artist
+ *                                    (album-<id>=yes)
+ *   POST /music/artists/:id/fetch    Try again: its list asked for now
  *   POST /music/settings             naming=, profile=, contact=
  *
  * Anyone logged in sees the albums and their states; every action is an
  * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
  * recorded in the album's history with the user.  Only an administrator's
- * pages ask MusicBrainz anything: an artist's page that a person who is not
- * an administrator opens shows what is stored.  While the module is off the
- * shell answers 404 for all of these.  No page has a script of its own.
+ * pages ask MusicBrainz anything: an artist's or an album's page that a
+ * person who is not an administrator opens shows what is stored.  An
+ * album's releases are got by a job, after the page that added it or found
+ * them never fetched answered; an ask that failed is not made again on a
+ * visit for a while (AXIS_MUSIC_RETRY_WAIT_S).  An address whose id is not
+ * one is not found.  While the module is off the shell answers 404 for all
+ * of these.  No page has a script of its own.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -68,7 +77,10 @@
 #define MAX_QUERY_BYTES   AXIS_META_MUSIC_QUERY_MAX_BYTES
 
 /* The most albums one Add these albums takes. */
-#define MAX_PICKS         AXIS_META_MUSIC_MAX_GROUPS
+/* The most albums one "Add these albums" adds: more than one artist's
+ * list of albums has (the largest, of a prolific artist, holds a few
+ * hundred), and few enough that their one transaction is short. */
+#define MAX_PICKS         500
 
 /* A notice that MusicBrainz's answers cannot be read only after this many
  * in a row, as for the books' providers. */
@@ -431,6 +443,8 @@ done_notice(HtmxRequest *request)
 
 	if (g_strcmp0(done, "added") == 0)
 		text = "Added to Music. Its state below says where it stands.";
+	else if (g_strcmp0(done, "asking") == 0)
+		text = "Axis is asking MusicBrainz again.";
 	else if (g_strcmp0(done, "added-many") == 0)
 		text = "The albums you left ticked are in Music now; their states below say where they stand.";
 	else if (g_strcmp0(done, "saved") == 0)
@@ -1025,6 +1039,10 @@ typedef struct
 	GPtrArray      *events;
 	GPtrArray      *profiles;
 	GPtrArray      *folders;
+	gboolean        fragment;	/* the part that is polled while its releases are fetched */
+	gboolean        fetching;	/* the job that fetches its releases is queued or running */
+	gchar          *failed;		/* (nullable) why MusicBrainz did not give them, a while ago */
+	gint64          retry_us;	/* when an administrator's visit asks again */
 	GError         *error;
 } AlbumWork;
 
@@ -1040,8 +1058,37 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->events, g_ptr_array_unref);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
 	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_free(work->failed);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* Whether the album's releases are being fetched, or failed to be a while
+ * ago; for an administrator, when they were never fetched and nothing
+ * failed of late, the job that fetches them is queued (it asks MusicBrainz
+ * after the page is answered).  A person who is not an administrator sees
+ * what is stored, and asks nothing. */
+static gboolean
+releases_state(
+	AxisMusic  *self,
+	AlbumWork  *work,
+	gboolean    queue
+){
+	if (work->facts->releases_fetched)
+		return TRUE;
+	if (!axis_music_releases_pending(self, work->facts->title_id, &work->fetching, &work->error))
+		return FALSE;
+	if (work->fetching)
+		return TRUE;
+	if (axis_music_recent_failure(self, AXIS_MUSIC_FAILED_RELEASES, work->facts->title_id, NULL, &work->retry_us,
+	        &work->failed))
+		return TRUE;
+	if (!queue || !work->admin)
+		return TRUE;
+	if (!axis_music_queue_releases(self, work->facts->title_id, &work->error))
+		return FALSE;
+	work->fetching = TRUE;
+	return TRUE;
 }
 
 static void
@@ -1055,14 +1102,9 @@ album_run(
 
 	if (!axis_music_get(self, work->id, &work->facts, &work->error) || work->facts == NULL)
 		return;
-	/* Its releases, for an administrator, when they were never fetched
-	 * (MusicBrainz did not answer when it was added). */
-	if (work->admin && work->facts->reference_release_id == 0) {
-		axis_music_add_prepare(self, work->facts->title_id);
-		g_clear_pointer(&work->facts, axis_album_facts_free);
-		if (!axis_music_get(self, work->id, &work->facts, &work->error) || work->facts == NULL)
-			return;
-	}
+	/* The part that is polled: only whether they are being fetched. */
+	if (!releases_state(self, work, !work->fragment) || work->fragment)
+		return;
 	g_array_append_val(ids, work->facts->title_id);
 	if (!axis_meta_load_titles(self->meta, ids, &titles, &work->error) ||
 	    !axis_meta_music_load_releases(self->meta, work->facts->title_id, TRUE, &work->releases, &work->error) ||
@@ -1110,6 +1152,26 @@ media_words(const AxisMetaMusicRelease *release)
 	return g_string_free(g_steal_pointer(&text), FALSE);
 }
 
+/* "Getting its releases": the part of the album's page that htmx asks for
+ * every 3 seconds (no script of the page's own) while the job that fetches
+ * them is queued or running; when it ends, the page is drawn again with
+ * them. */
+static HtmxNode *
+fetching_block(AlbumWork *work)
+{
+	HtmxDiv *block = htmx_div_new();
+	g_autofree gchar *href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/fetching", work->id);
+
+	htmx_element_set_id(HTMX_ELEMENT(block), "album-fetching");
+	htmx_element_add_class(HTMX_ELEMENT(block), "music-fetching");
+	htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-get", href);
+	htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-trigger", "every 3s");
+	htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-swap", "outerHTML");
+	ADD(block, axis_web_storage_text("help", "Getting its releases from MusicBrainz. This part of the page fills in "
+		"by itself when they come; you can also reload the page."));
+	return HTMX_NODE(block);
+}
+
 static HtmxNode *
 releases_card(
 	HtmxRequest *request,
@@ -1129,9 +1191,36 @@ releases_card(
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "releases");
+	if (work->fetching) {
+		ADD(card, fetching_block(work));
+		return card;
+	}
+	if (work->failed != NULL) {
+		g_autofree gchar *when = axis_web_storage_format_time(work->retry_us, "");
+		g_autofree gchar *text = g_strdup_printf("MusicBrainz did not answer when Axis asked for its releases: %s. "
+			"%s", work->failed, work->admin ? "" : "Axis asks again when an administrator opens this page later.");
+
+		ADD(card, axis_web_storage_text("notice notice-warning", g_strstrip(text)));
+		if (work->admin) {
+			g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/fetch", work->id);
+			g_autofree gchar *after = g_strdup_printf("An administrator's visit asks again after %s; Try again asks "
+				"now.", when);
+			HtmxForm *form = post_form(request, action);
+
+			ADD(card, axis_web_storage_text("help", after));
+			ADD(form, submit_button("Try again", "button-primary"));
+			ADD(card, form);
+		}
+		return card;
+	}
+	if (!work->facts->releases_fetched) {
+		ADD(card, axis_web_storage_text("help", "Its releases have not been asked of MusicBrainz yet: Axis asks "
+			"when an administrator opens this page."));
+		return card;
+	}
 	if (work->releases == NULL || work->releases->len == 0) {
-		ADD(card, axis_web_storage_text("help", "MusicBrainz has listed no release of it yet, or did not answer "
-			"when it was added. An administrator's visit to this page asks again."));
+		ADD(card, axis_web_storage_text("help", "MusicBrainz lists no release of it yet. Axis asks again when it "
+			"refreshes the album's details."));
 		return card;
 	}
 	ADD(card, axis_web_storage_text("help", "Each release is one edition of the album. Its songs are counted against "
@@ -1285,8 +1374,33 @@ album_done(
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
+	if (work->facts == NULL && work->fragment) {
+		/* Removed while its page was open: the page is drawn again, and
+		 * says so, rather than asked for every 3 seconds in vain. */
+		HtmxResponse *response = htmx_response_new();
+
+		htmx_response_set_content(response, "");
+		htmx_response_set_content_type(response, "text/html; charset=utf-8");
+		htmx_response_add_header(response, "Vary", "HX-Request, HX-History-Restore-Request");
+		htmx_response_add_header(response, "HX-Refresh", "true");
+		return response;
+	}
 	if (work->facts == NULL)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such album in Music.");
+	if (work->fragment) {
+		HtmxNode *block = fetching_block(work);
+		HtmxResponse *response = htmx_response_new();
+		g_autofree gchar *markup = htmx_element_render(HTMX_ELEMENT(block));
+
+		htmx_response_set_content(response, markup);
+		htmx_response_set_content_type(response, "text/html; charset=utf-8");
+		htmx_response_add_header(response, "Vary", "HX-Request, HX-History-Restore-Request");
+		/* The fetch ended: the page is drawn again, with what came. */
+		if (!work->fetching)
+			htmx_response_add_header(response, "HX-Refresh", "true");
+		g_object_unref(block);
+		return response;
+	}
 	state = axis_album_derive(work->facts, &reason);
 	counted = counted_of(work);
 
@@ -1431,6 +1545,23 @@ handle_album(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return axis_music_web_dispatch(user_data, request, album_run, album_done, work, album_work_free);
 }
 
+/* The part polled while its releases are fetched: what is stored, nothing
+ * queued or asked, whoever asks. */
+static HtmxResponse *
+handle_album_fetching(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	AlbumWork *work;
+	gint64 id = param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(AlbumWork, 1);
+	work->id = id;
+	work->admin = FALSE;
+	work->fragment = TRUE;
+	return axis_music_web_dispatch(user_data, request, album_run, album_done, work, album_work_free);
+}
+
 /* ── Removing an album: what it does, first ─────────────────────── */
 
 static void
@@ -1549,6 +1680,22 @@ ask_failed(
 	return FALSE;
 }
 
+/* As ask_failed(), and a failure that is MusicBrainz's (not the stop's) is
+ * remembered for a while: a visit does not ask again before then. */
+static gboolean
+ask_failed_remember(
+	AxisMusic        *self,
+	AxisMusicFailed   what,
+	gint64            id,
+	GError          **local,
+	gchar           **problem,
+	GError          **error
+){
+	if ((*local)->domain == AXIS_META_ERROR && (*local)->code != AXIS_META_ERROR_CANCELLED)
+		axis_music_remember_failure(self, what, id, (*local)->message);
+	return ask_failed(local, problem, error);
+}
+
 static void
 add_run(
 	AxisMusic *self,
@@ -1573,8 +1720,8 @@ add_run(
 	 * of both. */
 	axis_meta_music_split_query(work->query, &artist, &album);
 	memset(&read, 0, sizeof(read));
-	if (!axis_meta_music_find_artists(self->meta, artist != NULL ? artist : work->query, TRUE, NULL, &work->artists,
-	        &read, &local) && !ask_failed(&local, &work->artists_problem, &work->error)) {
+	if (!axis_meta_music_find_artists(self->meta, artist != NULL ? artist : work->query, TRUE, self->cancel,
+	        &work->artists, &read, &local) && !ask_failed(&local, &work->artists_problem, &work->error)) {
 		axis_meta_music_read_clear(&read);
 		return;
 	}
@@ -1785,6 +1932,8 @@ typedef struct
 	GPtrArray           *profiles;
 	GPtrArray           *folders;
 	gchar               *problem;	/* MusicBrainz did not answer */
+	gboolean             can_retry;	/* ... when its list was asked for: Try again */
+	gint64               retry_us;	/* when a visit asks again */
 	gboolean             whole;
 	GError              *error;
 } ArtistWork;
@@ -1817,24 +1966,37 @@ artist_run(
 	    work->artist == NULL)
 		return;
 	/* Its list from MusicBrainz, for an administrator, when it was never
-	 * read; a person who is not one sees what is stored. */
+	 * read and did not fail to be of late; a person who is not one sees
+	 * what is stored. */
 	if (work->admin && work->artist->groups_fetched_us == 0) {
 		g_autoptr(GError) local = NULL;
 		g_autoptr(GArray) read_ids = NULL;
+		g_autofree gchar *why = NULL;
 		AxisMetaMusicRead read;
 
+		if (axis_music_recent_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id, NULL, &work->retry_us, &why)) {
+			work->problem = g_strdup_printf("MusicBrainz did not answer: %s.", why);
+			work->can_retry = TRUE;
+			goto stored;
+		}
 		memset(&read, 0, sizeof(read));
-		if (!axis_meta_music_fetch_artist_albums(self->meta, work->id, TRUE, NULL, &read_ids, &read, &local) &&
-		    !ask_failed(&local, &work->problem, &work->error)) {
+		if (!axis_meta_music_fetch_artist_albums(self->meta, work->id, TRUE, self->cancel, &read_ids, &read,
+		        &local)) {
 			axis_meta_music_read_clear(&read);
-			return;
+			if (!ask_failed_remember(self, AXIS_MUSIC_FAILED_ARTIST, work->id, &local, &work->problem, &work->error))
+				return;
+			work->can_retry = axis_music_recent_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id, NULL,
+				&work->retry_us, NULL);
+			goto stored;
 		}
 		axis_meta_music_read_clear(&read);
+		axis_music_forget_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id);
 		g_clear_pointer(&work->artist, axis_meta_music_artist_free);
 		if (!axis_meta_music_load_artist(self->meta, work->id, NULL, &work->artist, &work->error) ||
 		    work->artist == NULL)
 			return;
 	}
+stored:
 	work->whole = work->artist->groups_whole;
 	if (!axis_meta_music_load_artist_albums(self->meta, work->id, &work->titles, &work->error))
 		return;
@@ -1887,6 +2049,18 @@ artist_done(
 		"artist by itself." : "The artist's albums as MusicBrainz lists them, by type."));
 	if (work->problem != NULL)
 		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
+	if (work->can_retry) {
+		g_autofree gchar *when = axis_web_storage_format_time(work->retry_us, "");
+		g_autofree gchar *after = g_strdup_printf("A visit to this page asks again after %s; Try again asks now.",
+			when);
+		g_autofree gchar *again = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/fetch", work->id);
+		HtmxForm *retry = post_form(request, again);
+
+		htmx_element_set_id(HTMX_ELEMENT(retry), "artist-retry");
+		ADD(content, axis_web_storage_text("help", after));
+		ADD(retry, submit_button("Try again", NULL));
+		ADD(content, retry);
+	}
 	if (work->titles->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", work->admin ? "MusicBrainz lists no album of this artist." :
 			"No album of this artist is known yet."));
@@ -2348,7 +2522,9 @@ typedef enum
 	ACT_EDIT,
 	ACT_SWITCH,
 	ACT_RELEASE,
-	ACT_REMOVE
+	ACT_REMOVE,
+	ACT_FETCH,		/* an album's releases: Try again */
+	ACT_ARTIST_FETCH	/* an artist's list: Try again */
 } Act;
 
 typedef struct
@@ -2405,13 +2581,43 @@ act_run(
 			add.title_id = work->title_id;
 			add.profile_id = work->profile_id;
 			add.root_id = work->root_id;
-			axis_music_add_prepare(self, work->title_id);
+			/* (Its releases are fetched by a job, after the answer.) */
 			(void)axis_music_add(self, &add, work->user, &work->album_id, &work->error);
 		}
 		break;
 	case ACT_ADD_MANY:
-		(void)axis_music_add_many(self, work->picks, work->profile_id, work->root_id, work->user, &work->added,
-			&work->error);
+		(void)axis_music_add_many(self, work->id, work->picks, work->profile_id, work->root_id, work->user,
+			&work->added, &work->error);
+		break;
+	case ACT_FETCH:
+		{
+			g_autoptr(AxisAlbumFacts) facts = NULL;
+
+			if (!axis_music_get(self, work->id, &facts, &work->error))
+				break;
+			if (facts == NULL) {
+				g_set_error_literal(&work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND,
+					"there is no such album in Music");
+				break;
+			}
+			/* (Fetched since: nothing to ask; the page shows them.) */
+			if (!facts->releases_fetched)
+				(void)axis_music_queue_releases(self, facts->title_id, &work->error);
+		}
+		break;
+	case ACT_ARTIST_FETCH:
+		{
+			g_autoptr(AxisMetaMusicArtist) artist = NULL;
+
+			if (!axis_meta_music_load_artist(self->meta, work->id, NULL, &artist, &work->error))
+				break;
+			if (artist == NULL) {
+				g_set_error_literal(&work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "there is no such artist");
+				break;
+			}
+			/* Its page asks again, as the failure is forgotten. */
+			axis_music_forget_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id);
+		}
 		break;
 	case ACT_EDIT:
 		(void)axis_music_edit(self, work->id, work->profile_id, work->root_id, work->user, &work->error);
@@ -2436,7 +2642,8 @@ act_done(
 ){
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
-	const gchar *headings[] = { "Not added", "Not added", "Not saved", "Not saved", "Not saved", "Not removed" };
+	const gchar *headings[] = { "Not added", "Not added", "Not saved", "Not saved", "Not saved", "Not removed",
+		"Not asked", "Not asked" };
 
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
@@ -2485,6 +2692,14 @@ act_done(
 		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " release chosen", work->id);
 		location = album_href(work->id);
 		return axis_web_place_redirect(request, location, "release", "releases");
+	case ACT_FETCH:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT ": its releases asked for again", work->id);
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, "asking", "releases");
+	case ACT_ARTIST_FETCH:
+		axis_web_storage_audit(request, "artist %" G_GINT64_FORMAT ": its albums asked for again", work->id);
+		location = artist_href(work->id);
+		return axis_web_place_redirect(request, location, "asking", NULL);
 	default:
 		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " removed", work->id);
 		return axis_web_place_redirect(request, "/music", "removed", NULL);
@@ -2537,6 +2752,11 @@ start_act(
 	work->root_given = root != NULL;
 	work->root_id = number_of(root);
 	work->id = param_id(params);
+	/* An address whose id is not one names nothing. */
+	if (act != ACT_ADD && work->id <= 0) {
+		act_work_free(work);
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	}
 	switch (act) {
 	case ACT_ADD:
 		work->title_id = number_of(htmx_request_get_form_value(request, "title"));
@@ -2546,37 +2766,36 @@ start_act(
 		}
 		break;
 	case ACT_ADD_MANY:
-		if (work->id <= 0 || !form_ids(request, "album-", &work->picks) || work->picks->len == 0) {
+		if (!form_ids(request, "album-", &work->picks) || work->picks->len == 0) {
 			act_work_free(work);
 			return axis_web_error_respond(request, 400, "Not added", "Tick the albums to add.");
 		}
 		break;
 	case ACT_EDIT:
-		if (work->id <= 0 || work->profile_id <= 0) {
+		if (work->profile_id <= 0) {
 			act_work_free(work);
 			return axis_web_error_respond(request, 400, "Not saved", "Choose a format profile.");
 		}
 		break;
 	case ACT_SWITCH:
 		work->on = axis_web_storage_form_yes(request, "on");
-		if (work->id <= 0) {
-			act_work_free(work);
-			return axis_web_error_respond(request, 404, "Not found", "There is no such album in Music.");
-		}
 		break;
 	case ACT_RELEASE:
 		{
 			const gchar *release = htmx_request_get_form_value(request, "release");
 
 			work->release_id = number_of(release);
-			if (work->id <= 0 || release == NULL || (work->release_id == 0 && g_strcmp0(release, "0") != 0)) {
+			if (release == NULL || (work->release_id == 0 && g_strcmp0(release, "0") != 0)) {
 				act_work_free(work);
 				return axis_web_error_respond(request, 400, "Not saved", "Choose a release of the album.");
 			}
 		}
 		break;
+	case ACT_FETCH:
+	case ACT_ARTIST_FETCH:
+		break;
 	default:
-		if (work->id <= 0 || !axis_web_storage_form_yes(request, "confirm")) {
+		if (!axis_web_storage_form_yes(request, "confirm")) {
 			act_work_free(work);
 			return axis_web_error_respond(request, 400, "Not removed", "Removing an album is confirmed on the page "
 				"that says what it does.");
@@ -2620,6 +2839,18 @@ static HtmxResponse *
 handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return start_act(request, params, user_data, ACT_REMOVE);
+}
+
+static HtmxResponse *
+handle_album_fetch(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_FETCH);
+}
+
+static HtmxResponse *
+handle_artist_fetch(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_ARTIST_FETCH);
 }
 
 /* ── Needs attention ────────────────────────────────────────────── */
@@ -2766,7 +2997,13 @@ axis_music_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/release", AXIS_WEB_ROUTE_ADMIN, handle_release,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/albums/:id/fetching", AXIS_WEB_ROUTE_DEFAULT,
+		handle_album_fetching, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/fetch", AXIS_WEB_ROUTE_ADMIN, handle_album_fetch,
+		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/artists/:id", AXIS_WEB_ROUTE_DEFAULT, handle_artist, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/artists/:id/add", AXIS_WEB_ROUTE_ADMIN, handle_add_many,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/artists/:id/fetch", AXIS_WEB_ROUTE_ADMIN, handle_artist_fetch,
 		self);
 }

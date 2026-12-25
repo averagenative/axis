@@ -651,7 +651,7 @@ test_declaration(void)
 	g_assert_cmpstr(info->contact_setting, ==, "music.contact");
 	g_assert_cmpstr(info->contact_default, ==, REPOSITORY);
 	g_assert_true(info->contact_spaced);
-	g_assert_cmpuint(info->max_answer_bytes, ==, 4 * 1024 * 1024);
+	g_assert_cmpuint(info->max_answer_bytes, ==, 4 * 1000 * 1000);
 	g_assert_true(info->contact_web);
 	g_assert_nonnull(info->music);
 	g_assert_null(info->season);
@@ -697,6 +697,10 @@ typedef struct
 	gint                  merged;		/* B9 was merged into B1 */
 	GMutex                lock;
 	GQueue                queued;		/* (lock) Queued answers, first asked first */
+	/* B1's releases are held until the gate opens. */
+	gboolean              gated;		/* (lock) */
+	gint                  gate_waiting;	/* atomic: requests held */
+	GCond                 gate;		/* (lock) */
 } Fixture;
 
 /* An answer the stand-in gives to the next request for @path, before any
@@ -800,6 +804,16 @@ handle(
 	gboolean retry;
 	gint oversize;
 
+	/* Held, while the gate is shut. */
+	if (strcmp(path, "/ws/2/release") == 0 && strstr(query, "release-group=" B1) != NULL) {
+		g_mutex_lock(&fx->lock);
+		if (fx->gated) {
+			g_atomic_int_inc(&fx->gate_waiting);
+			while (fx->gated)
+				g_cond_wait(&fx->gate, &fx->lock);
+		}
+		g_mutex_unlock(&fx->lock);
+	}
 	/* The 503 of the real service's shape (recorded/), with Retry-After or
 	 * without it. */
 	/* An answer queued for the path. */
@@ -901,6 +915,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 
 	memset(fx, 0, sizeof(*fx));
 	g_mutex_init(&fx->lock);
+	g_cond_init(&fx->gate);
 	g_queue_init(&fx->queued);
 	axis_test_log_init();
 	axis_test_log_reset();
@@ -960,6 +975,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_test_plex_free(fx->site);
 	g_queue_clear_full(&fx->queued, queued_free);
 	g_mutex_clear(&fx->lock);
+	g_cond_clear(&fx->gate);
 	g_clear_object(&fx->anchors);
 	g_free(fx->api_origin);
 	g_free(fx->image_origin);
@@ -1257,6 +1273,118 @@ test_merged_id(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE poster_ref = '/release/" C1 "'"), ==, 1);
 }
 
+/*
+ * Review of pull request 190, finding 4: one fetch of an album's releases
+ * at a time.  A second, asked while the first is under way, waits for it
+ * and shares its outcome, asking nothing itself; one whose cancellable is
+ * cancelled stops waiting; and no list of the album is stored between
+ * another's groups.
+ */
+typedef struct
+{
+	Fixture      *fx;
+	gint64        title;
+	GCancellable *cancellable;
+	gboolean      ok;
+	GError       *error;
+} ReleasesAsk;
+
+static gpointer
+releases_ask(gpointer data)
+{
+	ReleasesAsk *ask = data;
+	AxisMetaMusicRead read;
+
+	memset(&read, 0, sizeof(read));
+	ask->ok = axis_meta_music_fetch_releases(ask->fx->meta, ask->title, FALSE, ask->cancellable, &read, &ask->error);
+	if (ask->ok)
+		g_assert_true(read.whole);
+	axis_meta_music_read_clear(&read);
+	return NULL;
+}
+
+static void
+wait_for(
+	gboolean   (*done)(gpointer data),
+	gpointer     data
+){
+	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	while (!done(data)) {
+		if (g_get_monotonic_time() > deadline)
+			g_error("waited 10 s in vain");
+		g_usleep(5 * 1000);
+	}
+}
+
+static gboolean
+one_held(gpointer data)
+{
+	return g_atomic_int_get(&((Fixture *)data)->gate_waiting) == 1;
+}
+
+static gboolean
+one_waits(gpointer data)
+{
+	ReleasesAsk *ask = data;
+
+	return axis_meta_music_release_waiters(ask->fx->meta, ask->title) == 1;
+}
+
+static void
+test_one_fetch_an_album(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	ReleasesAsk first;
+	ReleasesAsk quitter;
+	ReleasesAsk second;
+	GThread *threads[3];
+	gint64 title = add_album(fx, B1);
+	guint before = requests_with(fx, "GET /ws/2/release?");
+
+	memset(&first, 0, sizeof(first));
+	first.fx = fx;
+	first.title = title;
+	quitter = first;
+	quitter.cancellable = cancel;
+	second = first;
+
+	g_mutex_lock(&fx->lock);
+	fx->gated = TRUE;
+	g_mutex_unlock(&fx->lock);
+	threads[0] = g_thread_new("first", releases_ask, &first);
+	wait_for(one_held, fx);
+	/* One that gives up: its wait ends, the first's fetch goes on. */
+	threads[1] = g_thread_new("quitter", releases_ask, &quitter);
+	wait_for(one_waits, &quitter);
+	g_cancellable_cancel(cancel);
+	g_thread_join(threads[1]);
+	g_assert_false(quitter.ok);
+	g_assert_error(quitter.error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED);
+	g_clear_error(&quitter.error);
+	/* One that waits, and shares the first's outcome. */
+	threads[2] = g_thread_new("second", releases_ask, &second);
+	wait_for(one_waits, &second);
+	g_mutex_lock(&fx->lock);
+	fx->gated = FALSE;
+	g_cond_broadcast(&fx->gate);
+	g_mutex_unlock(&fx->lock);
+	g_thread_join(threads[0]);
+	g_thread_join(threads[2]);
+	g_assert_no_error(first.error);
+	g_assert_no_error(second.error);
+	g_assert_true(first.ok);
+	g_assert_true(second.ok);
+	/* One request of the releases, not one each. */
+	g_assert_cmpuint(requests_with(fx, "GET /ws/2/release?"), ==, before + 1);
+	g_assert_cmpuint(axis_meta_music_release_waiters(fx->meta, title), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release WHERE NOT gone"), ==, 3);
+	/* Over: the next fetch asks again. */
+	(void)releases_ask(&second);
+	g_assert_no_error(second.error);
+	g_assert_cmpuint(requests_with(fx, "GET /ws/2/release?"), ==, before + 2);
+}
+
 /* Spec (metadata): A burst of look-ups.  Ten asked within a second are
  * sent one a second; a person's, asked while the background's wait, goes
  * next, after at most the next free second. */
@@ -1506,7 +1634,7 @@ test_other_shape(Fixture *fx, gconstpointer data)
 	}
 }
 
-/* Spec (metadata): Too large.  An answer over 4 MiB is not read, and the
+/* Spec (metadata): Too large.  An answer over 4 MB is not read, and the
  * look-up says so; one of 3 MiB (more than other providers may send) is. */
 static void
 test_too_large(Fixture *fx, gconstpointer data)
@@ -2676,6 +2804,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/retry-after-ceiling", Fixture, NULL, test_retry_after_ceiling);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/second-503", Fixture, NULL, test_second_503);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/tracks-change-places", Fixture, NULL, test_tracks_change_places);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/one-fetch-an-album", Fixture, NULL, test_one_fetch_an_album);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit", Fixture, NULL, test_track_credit);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit-same-name", Fixture, NULL, test_track_credit_same_name);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/dense-answer", Fixture, NULL, test_dense_answer);

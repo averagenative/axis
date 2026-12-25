@@ -32,6 +32,7 @@ G_BEGIN_DECLS
 #define AXIS_TEST_MB_B5 "b1000000-0000-4000-8000-000000000005"	/* Ledger Songs 2015-2020, a compilation */
 #define AXIS_TEST_MB_B6 "b1000000-0000-4000-8000-000000000006"	/* Harbour Clerk, a single */
 #define AXIS_TEST_MB_B7 "b1000000-0000-4000-8000-000000000007"	/* Orchard Lanterns */
+#define AXIS_TEST_MB_B8 "b1000000-0000-4000-8000-000000000008"	/* Copperfen Nights (Remixes), the duo's */
 #define AXIS_TEST_MB_C1 "c1000000-0000-4000-8000-000000000001"	/* Copperfen Nights, 12 tracks */
 #define AXIS_TEST_MB_C2 "c1000000-0000-4000-8000-000000000002"	/* its deluxe edition, 15 tracks */
 
@@ -45,6 +46,8 @@ typedef struct
 	AxisMetaProviderInfo  info;	/* the real one, pointed at the stand-ins, at 50 a second */
 	gint                  requests;	/* atomic: requests to the API */
 	gint                  unreadable;	/* atomic: answers that cannot be read, to come */
+	gint                  failing;	/* atomic: answers of 500, to come */
+	gint                  hanging;	/* atomic: requests never answered, to come */
 } AxisTestMusicBrainz;
 
 AxisTestMusicBrainz *
@@ -60,6 +63,20 @@ axis_test_musicbrainz_requests(AxisTestMusicBrainz *self);
 /* The next @n answers are of a shape Axis does not read. */
 void
 axis_test_musicbrainz_unreadable(
+	AxisTestMusicBrainz *self,
+	gint                 n
+);
+
+/* The next @n answers are a 500 of the service's. */
+void
+axis_test_musicbrainz_failing(
+	AxisTestMusicBrainz *self,
+	gint                 n
+);
+
+/* The next @n requests are never answered. */
+void
+axis_test_musicbrainz_hanging(
 	AxisTestMusicBrainz *self,
 	gint                 n
 );

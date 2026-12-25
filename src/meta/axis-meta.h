@@ -879,7 +879,8 @@ axis_meta_get_title(
 /* As axis_meta_get_title(), for a person: @asker as for
  * axis_meta_search_page_for() (a book's record that must be asked for counts
  * in their share).  A book that a person who is not an administrator opens
- * does not count as viewed. */
+ * does not count as viewed.  An album that such a person opens is what is
+ * stored: no provider is asked, and it does not count as viewed. */
 gboolean
 axis_meta_get_title_for(
 	AxisMeta             *self,
@@ -1472,6 +1473,12 @@ axis_meta_music_fetch_artist_albums(
  * it are left out, and counted in @read), then the album's reference
  * release (axis_meta_music_reference(), for the region setting) and its
  * cover.  A whole list marks the releases it no longer names gone.
+ *
+ * An album has one such fetch at a time: a call while another for the same
+ * album is under way asks nothing, waits for it (until @cancellable or the
+ * stop ends the wait, %AXIS_META_ERROR_CANCELLED) and returns its outcome,
+ * so that no two lists of one album are stored between each other and an
+ * older one cannot mark a newer release gone.
  */
 gboolean
 axis_meta_music_fetch_releases(

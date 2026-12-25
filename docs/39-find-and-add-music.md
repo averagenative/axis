@@ -106,9 +106,14 @@ MusicBrainz says before it asks again.
    library folder for Music, it is chosen for you.
 5. Select **Add** on the album's card.
 
-The album's page opens and says "Added to Music." An album is the album
-itself, whatever its edition: Axis stores every edition that MusicBrainz
-lists, and you can choose one on the album's page.
+The album's page opens at once and says "Added to Music." An album is the
+album itself, whatever its edition: Axis stores every edition that
+MusicBrainz lists, and you can choose one on the album's page.
+
+Axis gets the album's releases from MusicBrainz after the page opens, in
+the background, at most one request a second. Until they come, **Releases**
+says "Getting its releases from MusicBrainz", and the page fills in by
+itself when they come. You can also reload the page.
 
 An album that Axis manages already shows its state on its card instead of
 **Add**, and its card opens its page. Adding it again is refused, with a
@@ -128,15 +133,27 @@ link to its page.
 3. Choose a **Format profile** and a **Library folder**.
 4. Select **Add these albums**.
 
-Axis adds only the albums that you left ticked. It doesn't add a later
-album of the artist by itself: to add one, open the artist's page again.
-An album that Axis manages already shows its state, with a link to its page,
-and has no box to tick.
+Axis adds only the albums that you left ticked, all at once, and gets their
+releases afterwards in the background, as for one album: twelve albums take
+about twelve seconds. It doesn't add a later album of the artist by itself:
+to add one, open the artist's page again. An album that Axis manages
+already shows its state, with a link to its page, and has no box to tick.
+Only the artist's own albums can be added from its page.
 
 The first time that an administrator opens an artist's page, Axis asks
 MusicBrainz for the artist's albums. When someone who isn't an
 administrator opens it, Axis shows what it has stored and asks MusicBrainz
-nothing. **Artists** lists the artists that have albums in Axis.
+nothing. The same holds for an album's page: only an administrator's visit
+asks MusicBrainz, or queues the work that does.
+
+When MusicBrainz didn't answer, the page says so and has a **Try again**
+button. Axis doesn't ask again on each visit: it waits five minutes before
+an administrator's visit asks again. **Try again** asks now.
+
+**Artists** lists the artists that have albums in Axis, as MusicBrainz
+credits the albums now. An artist whose last album you remove leaves the
+list. When MusicBrainz credits an album to another artist, the list follows
+it when Axis refreshes the album's details.
 
 ## Read an album's page
 
@@ -167,7 +184,7 @@ An album's state is one of these in this version:
 | **Wanted** | Axis is to get the album's songs. This version doesn't search for them yet. |
 | **Not out yet** | The album comes out later. The page says when: Axis looks for it from then. |
 | **Not wanted** | Its switch is off: Axis doesn't look for it. |
-| **Needs attention** | MusicBrainz no longer lists the release that you chose for it. Choose another, or use the reference release. |
+| **Needs attention** | MusicBrainz no longer lists the release that you chose for it, or lists it under another album now. Choose another, or use the reference release. |
 
 The states **Searching**, **Downloading**, **To import**, **Waiting for
 you**, **Partly in library** and **In library** come with the version that
@@ -191,8 +208,10 @@ album. To go back to the reference release, select **Use the reference
 release**.
 
 When MusicBrainz no longer lists the release that you chose, it's marked
-**No longer listed**, and the album needs attention. Choose another, or use
-the reference release.
+**No longer listed**, and the album needs attention. When MusicBrainz moves
+that release to another album, the album needs attention too, and its songs
+are counted against the reference release until you choose. Choose another,
+or use the reference release. A release of another album can't be chosen.
 
 ## Stop looking for an album
 
@@ -267,11 +286,13 @@ it.
 | What you see | Why | What to do |
 | --- | --- | --- |
 | **Music** is missing from **Media** | The Music module is off. | Switch it on under **System**, then **General**, then **Modules**. |
-| "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Try again in a minute. |
+| "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
+| "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about a second. |
+| "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |
 | "No provider of music details is set up, so nothing can be found." | The module was switched off while the page was open. | Switch it on, and open **Add music** again. |
 | "Axis manages that album already." | The album is in Music. | Follow **Open the album**. |
 | "MusicBrainz's list was not read to its end" on an artist's page | MusicBrainz didn't answer for a later page of the list, or the artist has more albums than Axis keeps of one list. | Open the page again later. |
-| "Its songs are listed once MusicBrainz lists a release of it." | Axis has no release of the album yet. | Open the album's page as an administrator, which asks MusicBrainz again. |
+| "Its songs are listed once MusicBrainz lists a release of it." | Axis has no release of the album yet. | When **Releases** says that its releases have not been asked of MusicBrainz yet, open the album's page as an administrator. When MusicBrainz lists none, Axis asks again when it refreshes the album's details. |
 | A cover is missing | The album has no cover at the Cover Art Archive, or Axis couldn't fetch it yet. | Open the page again later. |
 | "Busy" | Axis is answering many pages at once, or is stopping. | Try again in a few seconds. |
 
@@ -284,6 +305,11 @@ it.
   checklist item, and the notice of answers that can't be read are covered
   by the test suite on 2026-12-24 (`tests/test-web-music.c`), against a
   stand-in MusicBrainz that answers with made-up artists and albums.
+- Getting the releases in the background, the part of the page that fills
+  in, **Try again** and the five-minute wait, a chosen release that moves
+  to another album, the **Artists** list after a removal and a new credit,
+  an artist's page adding only its own albums, and the refused posts are
+  covered by the same tests on 2026-12-25.
 - How Axis reads MusicBrainz's answers, its pace, and the covers are covered
   by `tests/test-meta-musicbrainz.c` against the same kind of stand-in.
 - Not run against the real MusicBrainz or the Cover Art Archive: the
