@@ -2306,8 +2306,8 @@ test_progress(Fixture *fx, gconstpointer data)
 	sql(fx, "INSERT INTO conversion_check (conversion_id, number, result, detail) SELECT %" G_GINT64_FORMAT ", n,"
 		" 'passed', 'as planned' FROM generate_series(1, 10) n", conversion);
 	sql(fx, "UPDATE conversion SET state = 'done', finished_at = now(), output_size = src_size / 2,"
-		" output_reported = src_size / 2, trial_name = 'trial-1.mkv', trial_state = 'kept' WHERE id = %" G_GINT64_FORMAT,
-		conversion);
+		" output_reported = src_size / 2, trial_name = 'trial-1.mkv', trial_state = 'kept', checks_version = "
+		G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION) " WHERE id = %" G_GINT64_FORMAT, conversion);
 	reply = get_as(fx, fx->admin, progress);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "id=\"conversion-progress\"");
@@ -2414,7 +2414,8 @@ test_kept_replacing(Fixture *fx, gconstpointer data)
 	sql(fx, "INSERT INTO conversion_check (conversion_id, number, result, detail) SELECT c.id, n, 'passed', 'as planned'"
 		" FROM conversion c, generate_series(1, 10) n WHERE c.run_id = %" G_GINT64_FORMAT, run);
 	sql(fx, "UPDATE conversion SET state = 'done', finished_at = now(), output_size = src_size / 2,"
-		" output_reported = src_size / 2 WHERE run_id = %" G_GINT64_FORMAT, run);
+		" output_reported = src_size / 2, checks_version = " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION) " WHERE run_id = %"
+		G_GINT64_FORMAT, run);
 	step(fx);
 	g_assert_cmpstr(Q(fx, "SELECT state || ' ' || outcome FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run), ==,
 		"paused replace");
@@ -2617,9 +2618,10 @@ add_trial(
 	g_autofree gchar *check = failed_check > 0 ? g_strdup_printf("%d", failed_check) : g_strdup("NULL");
 	gint64 id = N(fx, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path,"
 		" container, revision_id, outcome, state, requested_by, verdict, src_size, src_mtime_sec, src_mtime_nsec,"
-		" src_ctime_sec, src_ctime_nsec, src_inode, src_nlink, failed_check, finished_at) SELECT f.id, f.volume_id,"
-		" f.root_id, 'Movies', f.rel_path, f.rel_path, 'mkv', %" G_GINT64_FORMAT ", 'trial', '%s', 'root', 'safe',"
-		" f.size, 0, 0, 0, 0, f.inode, 1, %s, now() FROM library_file f WHERE f.root_id = %" G_GINT64_FORMAT
+		" src_ctime_sec, src_ctime_nsec, src_inode, src_nlink, failed_check, finished_at, checks_version) SELECT f.id,"
+		" f.volume_id, f.root_id, 'Movies', f.rel_path, f.rel_path, 'mkv', %" G_GINT64_FORMAT ", 'trial', '%s', 'root',"
+		" 'safe', f.size, 0, 0, 0, 0, f.inode, 1, %s, now(), " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION)
+		" FROM library_file f WHERE f.root_id = %" G_GINT64_FORMAT
 		" AND f.rel_path = '%s' RETURNING id", fx->space_saver, state, check, fx->movies, rel);
 
 	if (g_strcmp0(state, "done") == 0)
@@ -2700,7 +2702,8 @@ finish_asked(
 	sql(fx, "INSERT INTO conversion_check (conversion_id, number, result, detail) SELECT c.id, n, 'passed', 'as planned'"
 		" FROM conversion c, generate_series(1, 10) n WHERE c.run_id = %" G_GINT64_FORMAT " AND c.state = 'queued'", run);
 	sql(fx, "UPDATE conversion SET state = 'done', finished_at = now(), output_size = src_size / 2,"
-		" output_reported = src_size / 2 WHERE run_id = %" G_GINT64_FORMAT " AND state = 'queued'", run);
+		" output_reported = src_size / 2, checks_version = " G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION) " WHERE run_id = %"
+		G_GINT64_FORMAT " AND state = 'queued'", run);
 	step(fx);
 }
 

@@ -26,7 +26,6 @@
 
 #define ERROR_CAP        AXIS_VERIFY_ERROR_CAP
 #define ALONE_ERROR_CAP  AXIS_VERIFY_ALONE_ERROR_CAP
-#define PACKETS_CAP      (G_GUINT64_CONSTANT(64) * 1024 * 1024)
 #define SIMILARITY_CAP   (1024 * 1024)
 #define HASH_CAP         (1024 * 1024)
 #define MEMORY_LIMIT     (G_GUINT64_CONSTANT(8) * 1024 * 1024 * 1024)
@@ -296,10 +295,8 @@ axis_verify_whole_argv(
 }
 
 gchar **
-axis_verify_packets_argv(
-	const AxisVerifyTools *tools,
-	gint                   index
-){
+axis_verify_packets_argv(const AxisVerifyTools *tools)
+{
 	GPtrArray *argv = command(tools->ffprobe);
 
 	g_ptr_array_add(argv, g_strdup("-v"));
@@ -311,12 +308,13 @@ axis_verify_packets_argv(
 	g_ptr_array_add(argv, g_strdup(axis_probe_format_whitelist()));
 	g_ptr_array_add(argv, g_strdup("-fd"));
 	g_ptr_array_add(argv, g_strdup("3"));
-	g_ptr_array_add(argv, g_strdup("-select_streams"));
-	g_ptr_array_add(argv, g_strdup_printf("%d", index));
+	/* Every stream's packets (check 6 measures each track by its own), and
+	 * every stream's kind, decoder delay and clock, printed after them. */
 	g_ptr_array_add(argv, g_strdup("-show_entries"));
-	g_ptr_array_add(argv, g_strdup("packet=size"));
+	g_ptr_array_add(argv, g_strdup("packet=stream_index,pts,dts,duration,size:stream=index,codec_type,has_b_frames,"
+		"time_base"));
 	g_ptr_array_add(argv, g_strdup("-of"));
-	g_ptr_array_add(argv, g_strdup("csv=p=0"));
+	g_ptr_array_add(argv, g_strdup("csv"));
 	g_ptr_array_add(argv, g_strdup("-i"));
 	g_ptr_array_add(argv, g_strdup("fd:"));
 	return finish_argv(argv);
@@ -410,6 +408,22 @@ on_list_output(
 	axis_verify_list_feed(user_data, data, length);
 }
 
+/* Runs @argv as run_tool() does, its standard output given to @func as it is
+ * read and not kept, its standard error kept up to @error_cap. */
+static void
+run_tool_feed(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gchar                **argv,
+	gint                   in,
+	gint                   second,
+	guint64                output_cap,
+	void                 (*func)(const guint8 *data, gsize length, gpointer user_data),
+	gpointer               data,
+	gsize                  error_cap,
+	AxisProbeRunResult    *result
+);
+
 static void
 run_tool_list(
 	const AxisVerifyTools *tools,
@@ -419,6 +433,23 @@ run_tool_list(
 	gint                   second,
 	guint64                output_cap,
 	AxisVerifyList        *list,
+	AxisProbeRunResult    *result
+){
+	run_tool_feed(tools, plan, argv, in, second, output_cap, list != NULL ? on_list_output : NULL, list,
+		list != NULL ? ALONE_ERROR_CAP : ERROR_CAP, result);
+}
+
+static void
+run_tool_feed(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gchar                **argv,
+	gint                   in,
+	gint                   second,
+	guint64                output_cap,
+	void                 (*func)(const guint8 *data, gsize length, gpointer user_data),
+	gpointer               data,
+	gsize                  error_cap,
 	AxisProbeRunResult    *result
 ){
 	g_autoptr(GPtrArray) own = axis_sandbox_command_join(tools->ffmpeg, tools->ffprobe);
@@ -442,11 +473,11 @@ run_tool_list(
 	spec.file_size_limit = 0;
 	spec.timeout_ms = plan->timeout_ms;
 	spec.output_cap = (gsize)output_cap;
-	spec.error_cap = list != NULL ? ALONE_ERROR_CAP : ERROR_CAP;
-	if (list != NULL) {
+	spec.error_cap = error_cap;
+	if (func != NULL) {
 		spec.discard_output = TRUE;
-		spec.output_func = on_list_output;
-		spec.output_data = list;
+		spec.output_func = func;
+		spec.output_data = data;
 	}
 	spec.cancellable = tools->cancellable;
 	spec.memory_limit = MEMORY_LIMIT;
@@ -751,6 +782,8 @@ axis_verify_decode_signature(
 /* The largest timestamp a list may name (NOPTS aside): every difference of
  * two fits in a gint64. */
 #define LIST_VALUE_MAX (G_GINT64_CONSTANT(1) << 60)
+/* How many different durations of a list's packets are counted. */
+#define LIST_DURATIONS 16
 
 struct _AxisVerifyList
 {
@@ -775,7 +808,71 @@ struct _AxisVerifyList
 	gdouble               largest;
 	guint64               unmatched;
 	gint64                last;	/* this list's last dts, relative */
+	/* Without @against: how often each of the first LIST_DURATIONS
+	 * durations was seen, the last packet's, and (when finished) the one
+	 * most packets but the last have, @common, if any (@has_common). */
+	gint64                durations[LIST_DURATIONS];
+	guint64               duration_counts[LIST_DURATIONS];
+	guint                 n_durations;
+	gint64                last_duration;
+	gboolean              has_common;
+	gint64                common;
+	/* With @against: the last packet's two durations, weighed when the list
+	 * ends (list_last_weighed()). */
+	gboolean              pending;
+	gint64                pending_mine;
+	gint64                pending_theirs;
 };
+
+/* A duration of a kept list's packet, counted. */
+static void
+count_duration(
+	gint64    *durations,
+	guint64   *counts,
+	guint     *n,
+	guint      max,
+	gint64     duration
+){
+	guint i;
+
+	for (i = 0; i < *n; i++) {
+		if (durations[i] == duration) {
+			counts[i]++;
+			return;
+		}
+	}
+	if (*n < max) {
+		durations[*n] = duration;
+		counts[*n] = 1;
+		(*n)++;
+	}
+}
+
+/* The duration most often counted (the earliest counted of two as often),
+ * not counting one packet of @minus (the last one), or FALSE when none is
+ * left. */
+static gboolean
+common_duration(
+	const gint64  *durations,
+	const guint64 *counts,
+	guint          n,
+	gboolean       less_one,
+	gint64         minus,
+	gint64        *common
+){
+	guint64 best = 0;
+	guint i;
+
+	for (i = 0; i < n; i++) {
+		guint64 c = counts[i] - (less_one && durations[i] == minus && counts[i] > 0 ? 1 : 0);
+
+		if (c > best) {
+			best = c;
+			*common = durations[i];
+		}
+	}
+	return best > 0;
+}
 
 AxisVerifyList *
 axis_verify_list_new(const AxisVerifyList *against)
@@ -962,10 +1059,41 @@ compare_packet(
 		list->unmatched++;
 	else if (has_pts)
 		note_difference(list, pts, o_pts);
-	if ((duration == 0) != (o_duration == 0))
+	if ((duration == 0) != (o_duration == 0)) {
 		list->unmatched++;
-	else if (duration != 0)
-		note_difference(list, duration, o_duration);
+	} else if (duration != 0) {
+		/* The converted file's last packet: weighed when the list ends. */
+		if (list->packets + 1 == o->packets) {
+			list->pending = TRUE;
+			list->pending_mine = duration;
+			list->pending_theirs = o_duration;
+		} else {
+			note_difference(list, duration, o_duration);
+		}
+	}
+}
+
+/*
+ * The last packet's durations, weighed: their difference counts unless the
+ * converted file's is the one most of its packets have and the original's is
+ * shorter.  A muxer that keeps a short last packet's duration (ffmpeg's
+ * Matroska muxer: 13 ms of an E-AC-3 frame of 34.83) is copied by one that
+ * writes the frame's own (34 ms); the packet, its data and its time are the
+ * original's.
+ */
+static void
+list_last_weighed(AxisVerifyList *list)
+{
+	const AxisVerifyList *o = list->against;
+
+	if (!list->pending)
+		return;
+	list->pending = FALSE;
+	if (o != NULL && o->has_common && list->pending_theirs == o->common && list->packets == o->packets &&
+	    (gdouble)list->pending_mine * list->num / list->den <
+	    (gdouble)list->pending_theirs * o->num / o->den)
+		return;
+	note_difference(list, list->pending_mine, list->pending_theirs);
 }
 
 /* "0, dts, pts, duration, size, 0xCRC[, ...]" */
@@ -1025,6 +1153,8 @@ list_packet(
 		if (has_pts)
 			put_signed(list->kept, pts - (has_dts ? dts : list->last));
 		put_signed(list->kept, duration);
+		count_duration(list->durations, list->duration_counts, &list->n_durations, LIST_DURATIONS, duration);
+		list->last_duration = duration;
 		if (list->kept->len > LIST_KEEP_CAP) {
 			g_clear_pointer(&list->kept, g_byte_array_unref);
 			return FALSE;
@@ -1132,6 +1262,11 @@ axis_verify_list_finish(
 
 	list->whole = !list->bad && list->line->len == 0 && list->clock && list->packets > 0 &&
 		(list->against != NULL || list->kept != NULL);
+	if (list->whole && list->kept != NULL)
+		list->has_common = common_duration(list->durations, list->duration_counts, list->n_durations, TRUE,
+			list->last_duration, &list->common);
+	if (list->whole)
+		list_last_weighed(list);
 	g_clear_pointer(&alone->content, g_free);
 	alone->listed = list->whole;
 	alone->packets = list->whole ? list->packets : 0;
@@ -1301,49 +1436,516 @@ axis_verify_measure_copied(
 
 /* ── 6: the packets ─────────────────────────────────────────────── */
 
-static void
-count_packets(
-	const AxisVerifyTools *tools,
-	const AxisVerifyPlan  *plan,
-	gint                   fd,
-	gint                   index,
-	AxisVerifyCount       *count
+/* Every stream's packets listed, as text: at most 4 GiB of it, read as it is
+ * written (a three-hour film with two TrueHD tracks of 1200 packets a second
+ * lists about 1 GiB). */
+#define SPANS_CAP       ((gsize)MIN((guint64)G_MAXSIZE, G_GUINT64_CONSTANT(4) << 30))
+#define SPAN_LINE_MAX   4096
+#define SPAN_DURATIONS  16
+/* The longest decoder delay believed (has_b_frames): H.264 allows 16. */
+#define SPAN_DELAY_MAX  64
+
+typedef struct
+{
+	gboolean any;
+	gint64   min;
+	gint64   max;
+	gint64   end;
+	gint64   end_duration;
+} SpanTimes;
+
+typedef struct
+{
+	guint    index;
+	gboolean described;
+	gboolean attachment;
+	gint     delay;
+	gint     num;
+	gint     den;
+	guint64  packets;
+	guint64  timed;
+	guint64  bytes;
+	SpanTimes pts;	/* packets with a presentation time */
+	SpanTimes dts;	/* packets with a decoding time only */
+	gint64   durations[SPAN_DURATIONS];
+	guint64  duration_counts[SPAN_DURATIONS];
+	guint    n_durations;
+	gint64   largest;
+} SpanStream;
+
+struct _AxisVerifySpanList
+{
+	GString    *line;
+	gboolean    bad;
+	gboolean    skipping;	/* a line of another section, passed over */
+	GArray     *streams;	/* SpanStream */
+	GHashTable *positions;	/* index -> position in @streams, plus 1 */
+	guint       last;	/* the last packet's stream's position, plus 1 */
+};
+
+AxisVerifySpanList *
+axis_verify_span_list_new(void)
+{
+	AxisVerifySpanList *list = g_new0(AxisVerifySpanList, 1);
+
+	list->line = g_string_new(NULL);
+	list->streams = g_array_new(FALSE, TRUE, sizeof(SpanStream));
+	list->positions = g_hash_table_new(g_direct_hash, g_direct_equal);
+	return list;
+}
+
+void
+axis_verify_span_list_free(AxisVerifySpanList *list)
+{
+	if (list == NULL)
+		return;
+	g_string_free(list->line, TRUE);
+	g_array_unref(list->streams);
+	g_hash_table_unref(list->positions);
+	g_free(list);
+}
+
+/* Stream @index's figures, made when first named. */
+static SpanStream *
+span_stream(
+	AxisVerifySpanList *list,
+	guint               index
 ){
-	g_auto(GStrv) argv = axis_verify_packets_argv(tools, index);
-	g_auto(GStrv) lines = NULL;
-	g_autofree gchar *text = NULL;
-	AxisProbeRunResult result;
+	guint at;
+
+	if (list->last > 0 && g_array_index(list->streams, SpanStream, list->last - 1).index == index)
+		return &g_array_index(list->streams, SpanStream, list->last - 1);
+	at = GPOINTER_TO_UINT(g_hash_table_lookup(list->positions, GUINT_TO_POINTER(index + 1)));
+	if (at == 0) {
+		SpanStream fresh;
+
+		/* More streams than a probe reads (attachments aside) is not a
+		 * file Axis converts. */
+		if (list->streams->len >= 2 * AXIS_VERIFY_MAX_TRACKS)
+			return NULL;
+		memset(&fresh, 0, sizeof(fresh));
+		fresh.index = index;
+		g_array_append_val(list->streams, fresh);
+		at = list->streams->len;
+		g_hash_table_insert(list->positions, GUINT_TO_POINTER(index + 1), GUINT_TO_POINTER(at));
+	}
+	list->last = at;
+	return &g_array_index(list->streams, SpanStream, at - 1);
+}
+
+/* One CSV field: a whole number as ffprobe writes one (*@known TRUE), or
+ * "N/A" (*@known FALSE), ended by a comma or the line's end (*@at past the
+ * comma, or at the end). */
+static gboolean
+take_span_number(
+	const gchar **at,
+	const gchar  *end,
+	gboolean     *known,
+	gint64       *value
+){
+	const gchar *p = *at;
+	gboolean minus = FALSE;
+	guint64 magnitude = 0;
+	guint digits = 0;
+
+	if (end - p >= 3 && memcmp(p, "N/A", 3) == 0) {
+		p += 3;
+		*known = FALSE;
+		*value = 0;
+	} else {
+		if (p < end && *p == '-') {
+			minus = TRUE;
+			p++;
+		}
+		while (p < end && g_ascii_isdigit(*p)) {
+			if (++digits > 19)
+				return FALSE;
+			magnitude = magnitude * 10 + (guint64)(*p - '0');
+			p++;
+		}
+		if (digits == 0 || magnitude > (guint64)LIST_VALUE_MAX)
+			return FALSE;
+		*known = TRUE;
+		*value = minus ? -(gint64)magnitude : (gint64)magnitude;
+	}
+	if (p < end) {
+		if (*p != ',')
+			return FALSE;
+		p++;
+	}
+	*at = p;
+	return TRUE;
+}
+
+/* A packet's time (@t, its duration @duration) into @times. */
+static void
+span_time(
+	SpanTimes *times,
+	gint64     t,
+	gint64     duration
+){
+	if (!times->any) {
+		times->any = TRUE;
+		times->min = t;
+		times->max = t;
+		times->end = t + duration;
+		times->end_duration = duration;
+		return;
+	}
+	times->min = MIN(times->min, t);
+	times->max = MAX(times->max, t);
+	if (t + duration > times->end) {
+		times->end = t + duration;
+		times->end_duration = duration;
+	}
+}
+
+/* "packet,STREAM,PTS,DTS,DURATION,SIZE[,...]" */
+static gboolean
+span_packet(
+	AxisVerifySpanList *list,
+	const gchar        *line,
+	gsize               length
+){
+	const gchar *at = line + strlen("packet,");
+	const gchar *end = line + length;
+	gboolean known = FALSE;
+	gboolean has_pts = FALSE;
+	gboolean has_dts = FALSE;
+	gint64 index = 0;
+	gint64 pts = 0;
+	gint64 dts = 0;
+	gint64 duration = 0;
+	gint64 size = 0;
+	SpanStream *stream;
+
+	if (!take_span_number(&at, end, &known, &index) || !known || index < 0 || index > AXIS_VERIFY_MAX_STREAM_INDEX ||
+	    !take_span_number(&at, end, &has_pts, &pts) || !take_span_number(&at, end, &has_dts, &dts) ||
+	    !take_span_number(&at, end, &known, &duration) || (known && duration < 0))
+		return FALSE;
+	/* What follows the size, after a comma, is side data: passed over. */
+	if (at >= end || !take_span_number(&at, end, &known, &size) || !known || size < 0 || size > G_MAXINT32)
+		return FALSE;
+	stream = span_stream(list, (guint)index);
+	if (stream == NULL)
+		return FALSE;
+	stream->packets++;
+	stream->bytes += (guint64)size;
+	count_duration(stream->durations, stream->duration_counts, &stream->n_durations, SPAN_DURATIONS, duration);
+	stream->largest = MAX(stream->largest, duration);
+	if (has_pts)
+		span_time(&stream->pts, pts, duration);
+	else if (has_dts)
+		span_time(&stream->dts, dts, duration);
+	stream->timed += has_pts || has_dts ? 1 : 0;
+	return TRUE;
+}
+
+/* "N/D", ended by a comma or the line's end. */
+static gboolean
+take_span_clock(
+	const gchar **at,
+	const gchar  *end,
+	gint         *num,
+	gint         *den
+){
+	const gchar *p = *at;
+	guint64 parts[2] = { 0, 0 };
+	guint k;
+
+	for (k = 0; k < 2; k++) {
+		guint digits = 0;
+
+		while (p < end && g_ascii_isdigit(*p)) {
+			if (++digits > 10)
+				return FALSE;
+			parts[k] = parts[k] * 10 + (guint64)(*p - '0');
+			p++;
+		}
+		if (digits == 0 || parts[k] > G_MAXINT32)
+			return FALSE;
+		if (k == 0) {
+			if (p >= end || *p != '/')
+				return FALSE;
+			p++;
+		}
+	}
+	if (p < end) {
+		if (*p != ',')
+			return FALSE;
+		p++;
+	}
+	*at = p;
+	/* "0/0": no clock. */
+	*num = parts[0] > 0 && parts[1] > 0 ? (gint)parts[0] : 0;
+	*den = parts[0] > 0 && parts[1] > 0 ? (gint)parts[1] : 0;
+	return TRUE;
+}
+
+/* "stream,INDEX,KIND[,DELAY],N/D[,...]" */
+static gboolean
+span_description(
+	AxisVerifySpanList *list,
+	const gchar        *line,
+	gsize               length
+){
+	const gchar *at = line + strlen("stream,");
+	const gchar *end = line + length;
+	const gchar *kind;
+	gsize kind_length;
+	gboolean known = FALSE;
+	gint64 index = 0;
+	gint64 delay = 0;
+	gint num = 0;
+	gint den = 0;
+	SpanStream *stream;
+
+	if (!take_span_number(&at, end, &known, &index) || !known || index < 0 || index > AXIS_VERIFY_MAX_STREAM_INDEX)
+		return FALSE;
+	kind = at;
+	while (at < end && (g_ascii_isalpha(*at) || *at == '_'))
+		at++;
+	kind_length = (gsize)(at - kind);
+	if (kind_length == 0 || at >= end || *at != ',')
+		return FALSE;
+	at++;
+	if (kind_length == strlen("video") && memcmp(kind, "video", kind_length) == 0) {
+		if (!take_span_number(&at, end, &known, &delay) || (known && (delay < 0 || delay > SPAN_DELAY_MAX)))
+			return FALSE;
+	}
+	if (!take_span_clock(&at, end, &num, &den))
+		return FALSE;
+	stream = span_stream(list, (guint)index);
+	if (stream == NULL)
+		return FALSE;
+	/* Listed twice (a program's streams, where they are written as lines of
+	 * their own): the same each time. */
+	if (stream->described)
+		return stream->delay == (gint)delay && stream->num == num && stream->den == den;
+	stream->described = TRUE;
+	stream->attachment = kind_length == strlen("attachment") && memcmp(kind, "attachment", kind_length) == 0;
+	stream->delay = (gint)delay;
+	stream->num = num;
+	stream->den = den;
+	return TRUE;
+}
+
+static gboolean
+span_line(
+	AxisVerifySpanList *list,
+	const gchar        *line,
+	gsize               length
+){
+	if (length >= strlen("packet,") && memcmp(line, "packet,", strlen("packet,")) == 0)
+		return span_packet(list, line, length);
+	if (length >= strlen("stream,") && memcmp(line, "stream,", strlen("stream,")) == 0)
+		return span_description(list, line, length);
+	/* A program's lines (its streams joined to it), and nothing else. */
+	return length >= strlen("program,") && memcmp(line, "program,", strlen("program,")) == 0;
+}
+
+/* Whether the line begun in @line is one of a section passed over. */
+static gboolean
+span_line_passed_over(const GString *line)
+{
+	return line->len >= strlen("program,") && memcmp(line->str, "program,", strlen("program,")) == 0;
+}
+
+void
+axis_verify_span_list_feed(
+	AxisVerifySpanList *list,
+	const guint8       *data,
+	gsize               length
+){
+	gsize at = 0;
+
+	g_return_if_fail(list != NULL);
+
+	while (!list->bad && at < length) {
+		const guint8 *newline = memchr(data + at, '\n', length - at);
+		gsize piece = newline != NULL ? (gsize)(newline - (data + at)) : length - at;
+
+		if (!list->skipping) {
+			if (list->line->len + piece > SPAN_LINE_MAX) {
+				/* A program's line names every stream: passed over, however
+				 * long; any other this long is not ffprobe's. */
+				g_string_append_len(list->line, (const gchar *)data + at,
+					(gssize)MIN(piece, (gsize)strlen("program,")));
+				if (!span_line_passed_over(list->line)) {
+					list->bad = TRUE;
+					return;
+				}
+				list->skipping = TRUE;
+				g_string_truncate(list->line, 0);
+			} else {
+				g_string_append_len(list->line, (const gchar *)data + at, (gssize)piece);
+			}
+		}
+		at += piece;
+		if (newline == NULL)
+			return;
+		at++;
+		if (list->skipping) {
+			list->skipping = FALSE;
+		} else {
+			/* A carriage return before the newline is not ffprobe's. */
+			if (memchr(list->line->str, '\0', list->line->len) != NULL ||
+			    !span_line(list, list->line->str, list->line->len))
+				list->bad = TRUE;
+		}
+		g_string_truncate(list->line, 0);
+	}
+}
+
+/* @value ticks of @num/@den, in nanoseconds, into *@ns: FALSE beyond
+ * AXIS_VERIFY_MAX_COUNT.  To the nearest nanosecond: a double's error on the
+ * times of a file hours long is far below one. */
+static gboolean
+span_ns(
+	gint64  value,
+	gint    num,
+	gint    den,
+	gint64 *ns
+){
+	gdouble v = round((gdouble)value * (gdouble)num * 1e9 / (gdouble)den);
+
+	if (!(fabs(v) <= (gdouble)AXIS_VERIFY_MAX_COUNT))
+		return FALSE;
+	*ns = (gint64)v;
+	return TRUE;
+}
+
+/* One stream's figures into @span: FALSE when a time is beyond the bound. */
+static gboolean
+span_made(
+	const SpanStream *stream,
+	AxisVerifySpan   *span
+){
+	gint64 common = 0;
+	gint64 offset = 0;
+	gint64 start = 0;
+	gint64 latest = 0;
+	gint64 end = 0;
+	gint64 last = 0;
+	gboolean any = FALSE;
+	guint k;
+
+	memset(span, 0, sizeof(*span));
+	span->index = stream->index;
+	span->packets = stream->packets;
+	span->time_base_num = stream->num;
+	span->time_base_den = stream->den;
+	/* No clock, or no time: nothing timed. */
+	if (stream->den <= 0 || stream->num <= 0 || (!stream->pts.any && !stream->dts.any))
+		return TRUE;
+	(void)common_duration(stream->durations, stream->duration_counts, stream->n_durations, FALSE, 0, &common);
+	/* A packet with no presentation time (an AVI's picture, an MPEG program
+	 * stream's frames between the ones that carry one) is shown the decoder's
+	 * delay after it is decoded: as many frames as it holds back. */
+	offset = (gint64)stream->delay * common;
+	for (k = 0; k < 2; k++) {
+		const SpanTimes *t = k == 0 ? &stream->pts : &stream->dts;
+		gint64 shift = k == 0 ? 0 : offset;
+
+		if (!t->any)
+			continue;
+		if (!any || t->min + shift < start)
+			start = t->min + shift;
+		if (!any || t->max + shift > latest)
+			latest = t->max + shift;
+		if (!any || t->end + shift > end) {
+			end = t->end + shift;
+			last = t->end_duration;
+		}
+		any = TRUE;
+	}
+	span->timed = stream->timed;
+	return span_ns(start, stream->num, stream->den, &span->start_ns) &&
+		span_ns(latest, stream->num, stream->den, &span->latest_ns) &&
+		span_ns(end, stream->num, stream->den, &span->end_ns) &&
+		span_ns(last, stream->num, stream->den, &span->last_ns) &&
+		span_ns(common, stream->num, stream->den, &span->common_ns) &&
+		span_ns(stream->largest, stream->num, stream->den, &span->largest_ns);
+}
+
+gboolean
+axis_verify_span_list_finish(
+	AxisVerifySpanList  *list,
+	gint                 picture,
+	AxisVerifyCount     *count,
+	AxisVerifySpan     **spans,
+	guint               *n_spans
+){
+	g_autofree AxisVerifySpan *made = NULL;
+	guint n = 0;
 	guint i;
 
-	run_tool(tools, plan, argv, fd, -1, PACKETS_CAP, &result);
+	g_return_val_if_fail(list != NULL && count != NULL && spans != NULL && n_spans != NULL, FALSE);
+
+	*spans = NULL;
+	*n_spans = 0;
+	count->read = FALSE;
+	count->count = 0;
+	count->bytes = 0;
+	if (list->bad || list->skipping || list->line->len != 0)
+		return FALSE;
+	made = g_new0(AxisVerifySpan, MAX(list->streams->len, 1));
+	for (i = 0; i < list->streams->len; i++) {
+		const SpanStream *stream = &g_array_index(list->streams, SpanStream, i);
+
+		/* A packet of a stream the list does not describe is not ffprobe's. */
+		if (!stream->described)
+			return FALSE;
+		if (stream->attachment && stream->packets == 0)
+			continue;
+		if (n >= AXIS_VERIFY_MAX_TRACKS || !span_made(stream, &made[n]))
+			return FALSE;
+		if (picture >= 0 && stream->index == (guint)picture) {
+			count->count = stream->packets;
+			count->bytes = stream->bytes;
+		}
+		n++;
+	}
+	count->read = TRUE;
+	*n_spans = n;
+	*spans = n > 0 ? g_steal_pointer(&made) : NULL;
+	return TRUE;
+}
+
+static void
+on_span_output(
+	const guint8 *data,
+	gsize         length,
+	gpointer      user_data
+){
+	axis_verify_span_list_feed(user_data, data, length);
+}
+
+/* The packets of every stream of the file at @fd listed, @index's counted. */
+static void
+span_packets(
+	const AxisVerifyTools  *tools,
+	const AxisVerifyPlan   *plan,
+	gint                    fd,
+	gint                    index,
+	AxisVerifyCount        *count,
+	AxisVerifySpan        **spans,
+	guint                  *n_spans
+){
+	g_auto(GStrv) argv = axis_verify_packets_argv(tools);
+	g_autoptr(AxisVerifySpanList) list = axis_verify_span_list_new();
+	AxisProbeRunResult result;
+
+	run_tool_feed(tools, plan, argv, fd, -1, SPANS_CAP, on_span_output, list, ERROR_CAP, &result);
 	keep_run(&result, &count->run);
 	count->read = FALSE;
 	count->count = 0;
 	count->bytes = 0;
-	if (result.status != AXIS_PROBE_RUN_OK) {
-		axis_probe_run_result_clear(&result);
-		return;
-	}
-	text = output_text(result.output);
+	*spans = NULL;
+	*n_spans = 0;
+	if (result.status == AXIS_PROBE_RUN_OK)
+		(void)axis_verify_span_list_finish(list, index, count, spans, n_spans);
 	axis_probe_run_result_clear(&result);
-	lines = g_strsplit(text, "\n", -1);
-	for (i = 0; lines[i] != NULL; i++) {
-		gchar *end = NULL;
-		guint64 n;
-
-		g_strstrip(lines[i]);
-		if (lines[i][0] == '\0')
-			continue;
-		n = g_ascii_strtoull(lines[i], &end, 10);
-		if (end == lines[i] || (*end != '\0' && *end != ',')) {
-			count->count = 0;
-			count->bytes = 0;
-			return;
-		}
-		count->count++;
-		count->bytes += n;
-	}
-	count->read = TRUE;
 }
 
 void
@@ -1354,9 +1956,15 @@ axis_verify_measure_packets(
 	gint                   out_fd,
 	AxisVerifyEvidence    *evidence
 ){
-	count_packets(tools, plan, src_fd, plan->picture_source, &evidence->source_packets);
-	count_packets(tools, plan, out_fd, (gint)plan->picture_output, &evidence->output_packets);
+	axis_verify_evidence_drop_spans(evidence);
+	span_packets(tools, plan, src_fd, plan->picture_source, &evidence->source_packets, &evidence->source_spans,
+		&evidence->n_source_spans);
+	span_packets(tools, plan, out_fd, (gint)plan->picture_output, &evidence->output_packets, &evidence->output_spans,
+		&evidence->n_output_spans);
 	evidence->counted = TRUE;
+	evidence->spanned = evidence->source_packets.read && evidence->output_packets.read;
+	if (!evidence->spanned)
+		axis_verify_evidence_drop_spans(evidence);
 }
 
 /* ── 7: the original's tracks ───────────────────────────────────── */

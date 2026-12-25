@@ -511,10 +511,11 @@ end_conversion(
 	if (g_strcmp0(state, "done") == 0) {
 		sql(fx, "INSERT INTO conversion_check (conversion_id, number, result, detail) SELECT %" G_GINT64_FORMAT ", n,"
 			" 'passed', 'as planned' FROM generate_series(1, 10) n", conversion);
+		/* Passed by this build's rules, as a conversion's checks record it. */
 		sql(fx, "UPDATE conversion SET state = 'done', finished_at = now(), output_size = (src_size * %f)::bigint,"
 			" output_reported = (src_size * %f)::bigint, trial_name = CASE WHEN outcome = 'trial' THEN 'trial-' || id || '.mkv'"
-			" END, trial_state = CASE WHEN outcome = 'trial' THEN 'kept' END WHERE id = %" G_GINT64_FORMAT, ratio, ratio,
-			conversion);
+			" END, trial_state = CASE WHEN outcome = 'trial' THEN 'kept' END, checks_version = %d WHERE id = %"
+			G_GINT64_FORMAT, ratio, ratio, AXIS_CONVERSION_CHECKS_VERSION, conversion);
 	} else if (g_strcmp0(state, "rejected") == 0) {
 		sql(fx, "UPDATE conversion SET state = 'rejected', failed_check = %d, finished_at = now(),"
 			" result_text = 'Rejected by check %d in this test.' WHERE id = %" G_GINT64_FORMAT, check, check, conversion);
@@ -2469,11 +2470,17 @@ test_marks(Fixture *fx, gconstpointer data)
 
 	/* Passes: too lenient before version 2.  One judged before (here
 	 * recorded before versions) is no trial towards proving; one judged by
-	 * version 2 is. */
+	 * version 2 is.  Judged by this build's rules, it is one. */
 	glass = asked_conversion(fx, run, "Glass Orchard (2003).mkv");
 	end_conversion(fx, glass, "done", 0, 0.4);
 	g_assert_true(axis_conversions_proving(fx->conv, fx->space_saver, &proving, &error));
 	g_assert_cmpuint(proving->trials->len, ==, 1);
+	g_clear_pointer(&proving, axis_conversion_proving_free);
+	/* Recorded before versions, the build's own mark (check 6 too lenient
+	 * before version 3, convert-track-start) takes it out. */
+	sql(fx, "UPDATE conversion SET checks_version = NULL WHERE id = %" G_GINT64_FORMAT, glass);
+	g_assert_true(axis_conversions_proving(fx->conv, fx->space_saver, &proving, &error));
+	g_assert_cmpuint(proving->trials->len, ==, 0);
 	g_clear_pointer(&proving, axis_conversion_proving_free);
 	axis_conversion_marks_set_for_test(lenient, G_N_ELEMENTS(lenient));
 	g_assert_true(axis_conversions_proving(fx->conv, fx->space_saver, &proving, &error));

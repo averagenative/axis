@@ -675,7 +675,8 @@ axis_verify_work_check(
  *  "copied": {"rest": RUN, "decode": hex | null,
  *             "tracks": [{"output": ALONE | null, "source": ALONE | null,
  *                         "times": TIMES | null, "first": ALONE | null},
- *                        ...]}}
+ *                        ...]},
+ *  "spans": {"source": [SPAN, ...], "output": [SPAN, ...]}}
  * RUN = {"status": "ok" | "exited" | "signalled" | "timeout" | "too-much",
  *        "code": n, "error_bytes": n, "said": null | text}
  * COUNT = {"run": RUN, "count": n | null, "bytes": n | null}
@@ -683,16 +684,30 @@ axis_verify_work_check(
  *          "packets": n | null, "time_base": [num, den] | null,
  *          "content": hex | null}
  * TIMES = {"largest_ns": n, "unmatched": n}
+ * SPAN = [index, packets, timed, num, den, start_ns, latest_ns, end_ns,
+ *         last_ns, common_ns, largest_ns] (AxisVerifySpan, in that order)
  * In "copied", "decode" is the full decode's signature, "output" and
  * "source" the track decoded to its end in each file with its packets
  * listed, "times" their comparison, and "first" the converted file's track
  * decoded to its first error (AxisVerifyEvidence).
  * "copied" is check 5's second look (axis_verify_measure_copied()), present
  * only where it was made, and added without a new protocol version: a daemon
- * of an earlier release refuses a result with it as malformed, and the
- * worker then reports the result without it (its decode judged as that
- * daemon always judged it); a worker of an earlier release never sends it,
- * and this daemon judges its decode as before.
+ * of an earlier release refuses a result with it as a member it does not
+ * know (axis_verify_result_member_unknown()), and the worker then reports
+ * the result without it (its decode judged as that daemon always judged
+ * it); a worker of an earlier release never sends it, and this daemon
+ * judges its decode as before.
+ * "spans" is check 6's measurement of every stream of both files by its own
+ * packets (axis_verify_measure_packets()), present only where both lists
+ * were read whole, and added the same way: a daemon of an earlier release
+ * refuses a result with it as a member it does not know, and the worker
+ * then reports the result without it (first without "spans", then, refused
+ * so again, without "copied"); a worker of an earlier release never sends
+ * it, and this daemon judges check 6 as before, saying so.  A daemon that
+ * knows a member and refuses what it says (its form, or figures that do not
+ * fit the plan) refuses it otherwise: the worker then sends nothing without
+ * it, and the job is tried again when its lease runs out, so that a result
+ * is never judged by an earlier rule because its figures were refused.
  * A run that was cancelled, could not start or crashed is not a
  * measurement and cannot be written here.  No verdict.
  */
@@ -718,6 +733,22 @@ axis_verify_result_parse(
 	const gchar  *data,
 	gsize         length,
 	gchar       **problem
+);
+
+/*
+ * Whether an error answer (its @word and @message, as
+ * axis_worker_error_parse() reads them) is a daemon's refusal of a check
+ * result for a member the daemon does not know: "malformed", with the
+ * sentence its reader writes then, "the measurements has a member it may not
+ * have" (", or one twice" when the result has more members than it knows), as
+ * every release since protocol 3 writes it.  Only that answer makes a worker
+ * report a result again without an optional member ("spans", then
+ * "copied"); no other refusal of a result says that sentence.
+ */
+gboolean
+axis_verify_result_member_unknown(
+	const gchar *word,
+	const gchar *message
 );
 
 /* ── disc.assemble ──────────────────────────────────────────────── */

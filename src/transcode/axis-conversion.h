@@ -177,9 +177,25 @@ typedef enum
  *
  * The versions: 1, the first recorded; 2, check 5's second look at copied
  * tracks that are damaged in the original too (convert-source-already-
- * damaged; no mark, axis-conversion.c says why).
+ * damaged; no mark, axis-conversion.c says why); 3, check 6 measures each
+ * track kept by its own packets, its start against the picture and its
+ * length, and check 5's second look takes a copied track's short last
+ * packet, written at the frame's duration, as the original's
+ * (convert-track-start; a lenient mark of check 6, axis-conversion.c says
+ * why).
+ *
+ * AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED is the version a pass is recorded
+ * with when check 6 passed without each track's figures: measured by a
+ * worker of an earlier release (or stored before the upgrade), it was judged
+ * by version 2's rule of check 6, so the lenient mark of check 6 before 3
+ * holds for it.  Such a pass is placed as before in the turn that judged it;
+ * one not placed then is checked again from the start, and a trial so
+ * passed counts towards proving nothing.  A rejection is recorded with
+ * AXIS_CONVERSION_CHECKS_VERSION whatever measured it: version 3's check 6
+ * rejects whatever version 2's did.
  */
-#define AXIS_CONVERSION_CHECKS_VERSION    2
+#define AXIS_CONVERSION_CHECKS_VERSION    3
+#define AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED 2
 
 typedef enum
 {

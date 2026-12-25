@@ -581,6 +581,10 @@ typedef enum
  *   track that does not decode cleanly fails the same way in the original
  *   and is the original's bit for bit; the note of those tracks, which the
  *   conversion keeps (conversion.damaged_in_original)
+ * @checks_version: ALL, JUDGE: the version of the checks' rules the pass was
+ *   judged by: AXIS_CONVERSION_CHECKS_VERSION, or
+ *   AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED where check 6 passed without
+ *   each track's figures (conversion.checks_version)
  *
  * What the checks found, for the placement.
  */
@@ -600,6 +604,7 @@ typedef struct
 	gchar          *output_digest;
 	gchar          *settle_digest;
 	gchar          *damaged;
+	gint            checks_version;
 } AxisConversionVerify;
 
 void

@@ -6124,6 +6124,311 @@ test_damaged_real_worker(Fixture *fx, gconstpointer data)
 	stop_worker(fx, w);
 }
 
+/* A request of a new movie from @clip with @slug, encoded as planned with
+ * @extra (nullable) before the output's format (a muxing fault's stand-in),
+ * reported; the job's output in *@output (nullable). */
+static gint64
+encoded_with_extra(
+	Fixture            *fx,
+	const gchar        *clip,
+	const gchar        *slug,
+	const gchar *const *extra,
+	guint              *number
+){
+	g_auto(GStrv) args = NULL;
+	AxisWorkerJob *job = NULL;
+	gint64 id;
+
+	id = requested_and_claimed(fx, clip, slug, AXIS_CONVERSION_TRIAL, number, &job);
+	args = extra != NULL ? args_insert(job->convert, extra) : g_strdupv(job->convert->args);
+	encode_and_report(fx, job, args);
+	axis_worker_job_free(job);
+	return id;
+}
+
+static const gchar *const copied_later[] = { "-bsf:a:0", "setts=ts=TS+0.1/TB", NULL };
+static const gchar *const anew_earlier[] = { "-bsf:a:1", "setts=ts=TS-0.1/TB", NULL };
+/* The last ten of the copied E-AC-3 track's 116 packets dropped: 348 ms,
+ * within the 500 ms by which check 6 compares the streams' durations. */
+static const gchar *const copied_cut[] = { "-bsf:a:0", "noise=drop=gte(n\\,106)", NULL };
+
+/* Spec (conversion-execution, check 6's tracks; review of
+ * convert-source-already-damaged, item 1): measured here, a copied sound
+ * track moved as a whole by 100 ms against the picture, and a sound track
+ * made anew moved the same way, from a clean original and from one whose
+ * copied track is damaged (check 5 passing by its second look), are rejected
+ * by check 6, and so is a copied track cut short at its end while the file
+ * lasts as long; the honest conversions pass check 6, which says how far
+ * apart the tracks are. */
+static void
+test_track_moved(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar        *clip;
+		const gchar        *slug;
+		const gchar *const *extra;
+		const gchar        *said;
+		const gchar        *also;
+	} cases[] = {
+		{ "eac3.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts ",
+		  "ms later against the picture than in the original" },
+		{ "eac3-damaged.mkv", "space_saver", copied_later, "The copied sound track 2 (E-AC-3) (output stream 1) starts ",
+		  "ms later against the picture than in the original" },
+		{ "eac3.mkv", "balanced", anew_earlier, "The sound track made anew from track 2 (AAC) (output stream 2) starts ",
+		  "ms earlier against the picture than in the original" },
+		{ "eac3-damaged.mkv", "balanced", anew_earlier, "The sound track made anew from track 2 (AAC) (output stream 2) "
+		  "starts ", "ms earlier against the picture than in the original" },
+		{ "eac3.mkv", "space_saver", copied_cut, "The copied sound track 2 (E-AC-3) (output stream 1) lasts ",
+		  "ms shorter, more than the 2 ms allowed" }
+	};
+	guint number;
+	gint64 id;
+	guint i;
+
+	SKIP_UNLESS_READY(fx);
+	do_register(fx);
+
+	/* Honest: check 6 passes, saying so. */
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *detail = NULL;
+		g_autofree gchar *sixth = NULL;
+
+		id = encoded_with_extra(fx, cases[i].clip, cases[i].slug, NULL, &number);
+		finish_ok(fx, id);
+		sixth = check_of(fx, id, 6);
+		detail = check_detail(fx, id, 6);
+		if (g_strcmp0(sixth, "passed") != 0)
+			g_error("honest %s by %s: check 6 %s: %s", cases[i].clip, cases[i].slug, sixth, detail);
+		assert_says(detail, i < 2 ? "; each stream kept (2) starts against the picture and lasts, by its own packets, "
+			"as in the original: at most " : "; each stream kept (3) starts against the picture");
+	}
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *detail = NULL;
+
+		g_test_message("moved case %u", i);
+		id = encoded_with_extra(fx, cases[i].clip, cases[i].slug, cases[i].extra, &number);
+		finish_ok(fx, id);
+		assert_rejected_by(fx, id, 6);
+		detail = check_detail(fx, id, 6);
+		assert_says(detail, cases[i].said);
+		if (cases[i].also != NULL)
+			assert_says(detail, cases[i].also);
+		/* Check 5 passed by its second look where the original's track is
+		 * damaged. */
+		if (strstr(cases[i].clip, "damaged") != NULL) {
+			g_autofree gchar *fifth = check_detail(fx, id, 5);
+
+			assert_says(fifth, DAMAGED_NOTE);
+		}
+	}
+}
+
+/* A new movie from @clip converted with @extra before the output's format
+ * by "garage", then the finish job's first turn: checks 1 to 4 made here,
+ * the rest handed to a worker; the check job in *@checks. */
+static gint64
+handed_out_with(
+	Fixture            *fx,
+	const gchar        *clip,
+	const gchar *const *extra,
+	guint              *number,
+	gint64             *checks
+){
+	gint64 id = encoded_with_extra(fx, clip, "space_saver", extra, number);
+
+	finish_ok(fx, id);
+	assert_state(fx, id, "verifying");
+	*checks = axis_test_library_n(fx->t, "SELECT coalesce(verify_job_id, 0) FROM conversion WHERE id = %"
+		G_GINT64_FORMAT " AND checked_where = 'worker'", id);
+	g_assert_cmpint(*checks, >, 0);
+	return id;
+}
+
+/* Spec (conversion-execution, check 6's tracks; worker-protocol): a worker
+ * measures each track's start and length as this daemon does and reports
+ * them, and the daemon rejects a copied track moved by 100 ms, from a
+ * damaged original and from a clean one; the same measurements without
+ * them, as a worker of an earlier release reports them, are judged as
+ * check 6 always judged them, its sentence says that they were not
+ * measured, and the pass is recorded as one by version 2 of the checks'
+ * rules, so that the trial proves nothing (review of pull request 200,
+ * item 2). */
+static void
+test_track_moved_on_worker(Fixture *fx, gconstpointer data)
+{
+	guint c;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	do_register(fx);
+	for (c = 0; c < 3; c++) {
+		g_autoptr(AxisVerifyResult) result = NULL;
+		g_autofree gchar *detail = NULL;
+		AxisWorkerJob *job;
+		guint number;
+		gint64 checks;
+		gint64 id;
+
+		id = handed_out_with(fx, c == 0 ? "eac3-damaged.mkv" : "eac3.mkv", copied_later, &number, &checks);
+		job = claim_checks(fx, fx->token);
+		g_assert_cmpint(job->id, ==, checks);
+		result = measure_as_worker(fx, job);
+		g_assert_true(result->evidence->spanned);
+		if (c == 2)
+			axis_verify_evidence_drop_spans(result->evidence);
+		g_assert_cmpuint(complete_checks(fx, fx->token, job, result), ==, 200);
+		axis_worker_job_free(job);
+		finish_ok(fx, id);
+		assert_record(fx, id, "checked_where", "worker");
+		detail = check_detail(fx, id, 6);
+		if (c < 2) {
+			assert_rejected_by(fx, id, 6);
+			/* (About 100 ms: where the original's sound starts depends on
+			 * the ffmpeg that wrote the clip.) */
+			assert_says(detail, "The copied sound track 2 (E-AC-3) (output stream 1) starts ");
+			assert_says(detail, "ms later against the picture than in the original");
+		} else {
+			g_autofree gchar *sixth = check_of(fx, id, 6);
+
+			g_autofree gchar *counted = axis_conversion_passed_trial_sql();
+
+			g_assert_cmpstr(sixth, ==, "passed");
+			assert_says(detail, "; each track's start and own length not measured (a worker of an earlier release), so "
+				"this pass counts as one by version 2 of the checks' rules.");
+			assert_state(fx, id, "done");
+			assert_record(fx, id, "checks_version", G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED));
+			g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion c WHERE c.id = %" G_GINT64_FORMAT
+				" AND %s", id, counted), ==, 0);
+		}
+	}
+}
+
+/* A daemon in front of this one that refuses a check result carrying each
+ * track's figures ("spans"): as a daemon of release 1.1.0 refuses a member
+ * it does not know, or (@content) as a daemon that reads the member refuses
+ * figures that do not fit, word for word.  It counts the check results that
+ * came with the member and without it. */
+typedef struct
+{
+	gboolean content;
+	guint    with;
+	guint    without;
+} SpansDaemon;
+
+static void
+refuse_spans(
+	HtmxContext        *context,
+	HtmxMiddlewareNext  next,
+	gpointer            next_data,
+	gpointer            user_data
+){
+	HtmxRequest *request = htmx_context_get_request(context);
+	SpansDaemon *daemon = user_data;
+	GBytes *body = g_str_has_suffix(htmx_request_get_path(request), "/complete") ?
+		htmx_request_get_body_bytes(request) : NULL;
+	gsize length = 0;
+	const gchar *data = body != NULL ? g_bytes_get_data(body, &length) : NULL;
+	g_autofree gchar *text = data != NULL ? g_strndup(data, length) : NULL;
+
+	if (text != NULL && strstr(text, "\"" AXIS_WORKER_KIND_VERIFY "\"") != NULL) {
+		if (strstr(text, "\"spans\":") != NULL) {
+			HtmxResponse *response = htmx_response_new();
+			g_autofree gchar *json = axis_worker_error_to_json("malformed", daemon->content ?
+				"the measurements do not fit the plan of the checks: a stream's packet figures do not agree" :
+				"the measurements has a member it may not have, or one twice");
+
+			daemon->with++;
+			htmx_response_set_status(response, 400);
+			htmx_response_set_content(response, json);
+			htmx_response_set_content_type(response, "application/json");
+			htmx_context_set_response(context, response);
+			return;
+		}
+		daemon->without++;
+	}
+	next(context, next_data);
+}
+
+/*
+ * Spec (worker-protocol, Each track's packets in a check result; review of
+ * pull request 200, items 1 and 2): a real worker whose check result with
+ * the tracks' figures is refused by a daemon that does not know the member
+ * reports it again without them, once, and that result is judged by check 6
+ * as before, recorded as a pass by version 2 of the checks' rules.
+ */
+static void
+test_spans_earlier_daemon(Fixture *fx, gconstpointer data)
+{
+	SpansDaemon daemon = { FALSE, 0, 0 };
+	g_autofree gchar *detail = NULL;
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	htmx_server_use(fx->d->server, refuse_spans, &daemon, NULL);
+	w = start_worker(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	{
+		g_autofree gchar *statement = g_strdup_printf("SELECT (evidence IS NOT NULL)::text FROM conversion WHERE id = %"
+			G_GINT64_FORMAT, id);
+
+		if (!axis_test_wait_query(fx->t->db, statement, "true", LONG_WAIT_MS))
+			g_error("the worker did not report the checks; its log:\n%s", axis_test_worker_get_log(w));
+	}
+	g_assert_cmpuint(daemon.with, ==, 1);
+	g_assert_cmpuint(daemon.without, ==, 1);
+	assert_says(axis_test_worker_get_log(w), "the daemon does not read each track's start and length");
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	detail = check_detail(fx, id, 6);
+	assert_says(detail, "each track's start and own length not measured (a worker of an earlier release)");
+	assert_record(fx, id, "checks_version", G_STRINGIFY(AXIS_CONVERSION_CHECKS_VERSION_UNSPANNED));
+	stop_worker(fx, w);
+}
+
+/*
+ * Spec (worker-protocol, Each track's packets in a check result; review of
+ * pull request 200, item 1): a real worker whose check result with the
+ * tracks' figures is refused by a daemon that reads them, for what they say,
+ * does not report it again without them: nothing is judged by check 6's
+ * earlier rule, and the job is left to its lease.
+ */
+static void
+test_spans_refused_by_this_daemon(Fixture *fx, gconstpointer data)
+{
+	SpansDaemon daemon = { TRUE, 0, 0 };
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	set(fx, AXIS_CONVERSION_SETTING_CHECKS_WHERE, "worker");
+	htmx_server_use(fx->d->server, refuse_spans, &daemon, NULL);
+	w = start_worker(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	if (!axis_test_worker_wait_log(w, "the daemon read the checks' measurements and refused them", LONG_WAIT_MS))
+		g_error("the worker did not say the checks were refused; its log:\n%s", axis_test_worker_get_log(w));
+	g_assert_cmpuint(daemon.with, ==, 1);
+	g_assert_cmpuint(daemon.without, ==, 0);
+	g_assert_null(strstr(axis_test_worker_get_log(w), "the daemon does not read each track's start and length"));
+	assert_state(fx, id, "verifying");
+	assert_record(fx, id, "evidence", "");
+	stop_worker(fx, w);
+	g_assert_cmpuint(daemon.without, ==, 0);
+}
+
 /* Spec (conversion-execution): a worker's measurements that are not of the
  * files on this disk are not used: nothing is placed, the output goes and
  * the original stays; with convert.confirm_whole_file off, only the stamp
@@ -8053,6 +8358,10 @@ main(int argc, char **argv)
 	ADD("checks-real-worker", test_checks_real_worker);
 	ADD("damaged-checks-on-worker", test_damaged_checks_on_worker);
 	ADD("damaged-real-worker", test_damaged_real_worker);
+	ADD("track-moved", test_track_moved);
+	ADD("track-moved-on-worker", test_track_moved_on_worker);
+	ADD("spans-earlier-daemon", test_spans_earlier_daemon);
+	ADD("spans-refused-by-this-daemon", test_spans_refused_by_this_daemon);
 	ADD("checks-crash-pauses", test_checks_crash_pauses);
 	ADD("checks-threads", test_checks_threads);
 	ADD("checks-on-worker-retried", test_checks_on_worker_retried);

@@ -63,6 +63,17 @@ G_BEGIN_DECLS
  * numbers of twenty characters. */
 #define AXIS_VERIFY_EQUAL_DTS_LINE_MIN 105
 #define AXIS_VERIFY_EQUAL_DTS_LINE_MAX 160
+/* Check 6's tracks (axis_verify_judge_spans()): the most a track's start
+ * against the picture, or a sound or subtitle track's own length, may
+ * differ from the original's, whatever the clocks and the codecs (49 ms).
+ * Below half of 100 ms, so that a track moved or cut by 100 ms or more is
+ * a rejection: a fault of 100 ms measures at least 100 ms less the
+ * picture's snap (half a frame) and two ticks, which is more than 49 ms
+ * for a picture of 11 frames a second or more on clocks of a millisecond
+ * or finer. */
+#define AXIS_VERIFY_SPAN_MAX_NS     G_GINT64_CONSTANT(49000000)
+/* The highest stream index a packet list may name. */
+#define AXIS_VERIFY_MAX_STREAM_INDEX 65535
 
 /* ── The plan ───────────────────────────────────────────────────── */
 
@@ -210,6 +221,46 @@ typedef struct
 } AxisVerifyCount;
 
 /**
+ * AxisVerifySpan:
+ * @index: the stream's index in its file
+ * @packets: its packets
+ * @timed: those of them with a timestamp: a presentation time, or failing
+ *   that a decoding time (an AVI's or an MPEG program stream's picture), which
+ *   is then counted as presented the decoder's delay later (the stream's
+ *   has_b_frames packets of its most common duration)
+ * @time_base_num, @time_base_den: its clock, or 0 and 0 when ffprobe gave none
+ *   (then nothing is timed)
+ * @start_ns: the earliest time of a packet, in nanoseconds, as the file
+ *   counts them (0 when @timed is 0, as are the others)
+ * @latest_ns: the latest time of a packet
+ * @end_ns: the latest end of a packet: its time plus its duration
+ * @last_ns: the duration of the packet that ends at @end_ns (the first one
+ *   read, when several do)
+ * @common_ns: the duration most of its packets have (of the first sixteen
+ *   durations seen; the earliest seen, of two as common)
+ * @largest_ns: the largest duration of a packet
+ *
+ * Check 6's figures of one stream of a file, read from its packets as
+ * ffprobe lists them (not from the container's header, which gives every
+ * stream of a Matroska file the file's duration).  Durations ffprobe does not
+ * know count as 0.
+ */
+typedef struct
+{
+	guint   index;
+	guint64 packets;
+	guint64 timed;
+	gint    time_base_num;
+	gint    time_base_den;
+	gint64  start_ns;
+	gint64  latest_ns;
+	gint64  end_ns;
+	gint64  last_ns;
+	gint64  common_ns;
+	gint64  largest_ns;
+} AxisVerifySpan;
+
+/**
  * AxisVerifyPicture:
  * @run: the comparison's run
  * @read: its statistics were read and had frames to count
@@ -310,6 +361,12 @@ typedef struct
  *   measured then)
  * @counted: check 6's packets were measured: @source_packets,
  *   @output_packets
+ * @spanned: with @counted, every stream's packets were listed in the same
+ *   reading, in both files and whole: @source_spans and @output_spans
+ *   (@n_source_spans and @n_output_spans of them, the file's streams of
+ *   pictures, sound, subtitles and data in the order ffprobe lists them;
+ *   at most AXIS_VERIFY_MAX_TRACKS each).  A worker of an earlier release
+ *   reports none: check 6 is then judged as it was before
  * @hashed: check 7's tracks were measured: @tracks, and @source_hashes
  *   (%NULL when they could not be read)
  * @n_points: how many points of check 8 were measured, in order
@@ -333,6 +390,11 @@ typedef struct
 	gboolean           counted;
 	AxisVerifyCount    source_packets;
 	AxisVerifyCount    output_packets;
+	gboolean           spanned;
+	guint              n_source_spans;
+	AxisVerifySpan    *source_spans;
+	guint              n_output_spans;
+	AxisVerifySpan    *output_spans;
 	gboolean           hashed;
 	AxisVerifyRun      tracks;
 	gchar            **source_hashes;
@@ -359,6 +421,20 @@ axis_verify_alone_clear(AxisVerifyAlone *alone);
  * reported it (to a daemon that does not read the second look). */
 void
 axis_verify_evidence_drop_copied(AxisVerifyEvidence *evidence);
+
+/* Check 6's tracks forgotten (@spanned FALSE, the spans freed), the packet
+ * counts kept: the result as a worker of an earlier release reports it, for
+ * a daemon that does not read them. */
+void
+axis_verify_evidence_drop_spans(AxisVerifyEvidence *evidence);
+
+/* The span of stream @index among @n @spans, or NULL. */
+const AxisVerifySpan *
+axis_verify_span_find(
+	const AxisVerifySpan *spans,
+	guint                 n,
+	guint                 index
+);
 
 /* Whether the run died of a signal nobody here sent it (as
  * axis_probe_run_crashed() says of the runner's result). */
@@ -426,11 +502,10 @@ axis_verify_decode_argv(
 	const AxisVerifyPlan  *plan
 );
 
+/* Check 6's: every packet of every stream listed, and every stream's index,
+ * kind, decoder delay and clock (ffprobe, demuxing only). */
 gchar **
-axis_verify_packets_argv(
-	const AxisVerifyTools *tools,
-	gint                   index
-);
+axis_verify_packets_argv(const AxisVerifyTools *tools);
 
 gchar **
 axis_verify_tracks_argv(
@@ -512,7 +587,15 @@ axis_verify_measure_copied(
 	AxisVerifyEvidence    *evidence
 );
 
-/* Check 6's: the picture's packets in both files. */
+/*
+ * Check 6's: every packet of both files listed (axis_verify_packets_argv()),
+ * each file in one reading, as ffprobe writes the list: the picture's packets
+ * counted, with their bytes (@source_packets, @output_packets), and every
+ * stream's span (axis_verify_span_list_finish()).  Each run has the plan's
+ * time limit and the runner's limits, and its list is read as it is written,
+ * not kept; one stopped by a limit, or a list that is not one ffprobe writes,
+ * is not read (check 6 rejects the file).
+ */
 void
 axis_verify_measure_packets(
 	const AxisVerifyTools *tools,
@@ -660,6 +743,52 @@ axis_verify_list_finish(
 );
 
 /*
+ * ffprobe's list of every packet and every stream of a file, as
+ * axis_verify_packets_argv() asks for it, in CSV: one line a packet,
+ * "packet,STREAM,PTS,DTS,DURATION,SIZE" (PTS, DTS and DURATION may be "N/A"),
+ * one line a stream, "stream,INDEX,KIND,N/D", a picture's with its decoder
+ * delay before its clock ("stream,0,video,2,1/1000"), either followed by a
+ * comma and anything (side data); a program's lines (an MPEG transport
+ * stream's) are passed over.  Fed in pieces as the tool writes it, nothing of
+ * it kept but each stream's figures.
+ */
+typedef struct _AxisVerifySpanList AxisVerifySpanList;
+
+AxisVerifySpanList *
+axis_verify_span_list_new(void);
+
+void
+axis_verify_span_list_free(AxisVerifySpanList *list);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVerifySpanList, axis_verify_span_list_free)
+
+void
+axis_verify_span_list_feed(
+	AxisVerifySpanList *list,
+	const guint8       *data,
+	gsize               length
+);
+
+/*
+ * The list's end: TRUE when it was a whole list (every line finished and
+ * understood, every stream with packets described, at most
+ * AXIS_VERIFY_MAX_TRACKS streams of pictures, sound, subtitles and data,
+ * every time within AXIS_VERIFY_MAX_COUNT nanoseconds), with @count read
+ * (stream @picture's packets and their bytes; none when the file has no such
+ * stream) and *@spans (*@n_spans of them, freed with g_free()) every
+ * stream's; FALSE with @count not read and no spans.  Attachments, which have
+ * no packets, have no span.  @count's run is left as it is.
+ */
+gboolean
+axis_verify_span_list_finish(
+	AxisVerifySpanList  *list,
+	gint                 picture,
+	AxisVerifyCount     *count,
+	AxisVerifySpan     **spans,
+	guint               *n_spans
+);
+
+/*
  * Whether @said (a run's text as AxisVerifyRun.said keeps it: cleaned, its
  * newlines spaces, cut) begins as the null muxer's line about a timestamp
  * equal to the one before (or one step earlier) does: "[null @ 0x", then
@@ -791,6 +920,56 @@ gboolean
 axis_verify_judge_packets(
 	const AxisVerifyEvidence  *evidence,
 	guint64                   *packets,
+	gchar                    **detail
+);
+
+/*
+ * Check 6's tracks, from @evidence's spans (@spanned; the caller judges
+ * check 6 as before without them): every stream the conversion keeps, copied
+ * or made anew (@plan's: pictures, sound, copied subtitles; not a subtitle
+ * made anew, an attachment, an attached picture or data), starts against the
+ * picture where its source starts against the original's picture, and lasts
+ * as long, by its own packets:
+ *
+ *  - its start, from the picture's (@checks' picture in each file), within
+ *    two ticks of the coarsest of the four clocks (the stream's and the
+ *    picture's, in both files), plus a frame of the original's picture when
+ *    the picture is made anew (the encoder puts its first frame on its own
+ *    grid, up to half a frame from where it was: a whole frame leaves as
+ *    much room again), plus the largest packet of the converted track when
+ *    the track is made anew (the encoders' priming differs), at most
+ *    AXIS_VERIFY_SPAN_MAX_NS; the picture's own start is the reference;
+ *  - its length, from its first packet's time to its last one's end (a
+ *    subtitle's, to its last one's time: a subtitle's duration may be the
+ *    container's), within two ticks, plus, for a track made anew, two of its
+ *    largest packets, at most AXIS_VERIFY_SPAN_MAX_NS; for the picture, two
+ *    ticks plus a frame of the original's picture when it is made anew; a
+ *    copied track whose last packet lasts in the converted file the duration
+ *    most of its packets have there, and less in the original (a muxer that
+ *    keeps a short last packet's duration, copied by one that writes the
+ *    frame's), is measured with the original's last duration.
+ *
+ * A frame of the original's picture is the duration most of its packets
+ * have, or, where they carry none, the mean step between its first and its
+ * latest start: never the converted file's, which cannot widen its own
+ * tolerance so.  The file's own start (where its first picture packet is)
+ * is not compared: an honest conversion moves every track by the original's
+ * start (an MPEG-TS clock at 1.48 s or 101.4 s starts at 0 in Matroska), and
+ * the starts against the picture show that every track moved alike.
+ *
+ * A stream with no timed packet in either file is not measured; one with
+ * timed packets in one file only fails, and so does the picture or a stream
+ * measured whose figures do not lie as a listing gives them (within a tick of
+ * its clock: each figure is rounded to the nanosecond on its own).  @plan is
+ * the conversion's, for the kinds and how each stream is made.  On success
+ * *@detail is the clause the check's sentence adds (the largest
+ * differences); on failure the check's sentence.
+ */
+gboolean
+axis_verify_judge_spans(
+	const AxisVerifyEvidence  *evidence,
+	const AxisVerifyPlan      *checks,
+	const AxisConvertPlan     *plan,
 	gchar                    **detail
 );
 

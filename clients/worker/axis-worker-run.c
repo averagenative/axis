@@ -492,10 +492,12 @@ not_smaller_refused(Job *job)
 	return was;
 }
 
-/* A result of checks measured with check 5's second look that the daemon
- * refused: the second look is dropped and the result sent as workers before
- * it sent theirs (once: one without it is not changed again).  TRUE when it
- * was. */
+/* A result of checks measured with check 5's second look that a daemon of
+ * an earlier release refused as a member it does not know: the second look
+ * is dropped and the result sent as workers before it sent theirs (once: one
+ * without it is not changed again).  TRUE when it was.  The caller asks only
+ * after such a refusal (axis_verify_result_member_unknown()): a daemon that
+ * reads the look and refuses what it says is not answered without it. */
 static gboolean
 copied_refused(Job *job)
 {
@@ -505,6 +507,28 @@ copied_refused(Job *job)
 	g_mutex_lock(&run->lock);
 	if (run->verify_result != NULL && run->verify_result->evidence != NULL && run->verify_result->evidence->copied) {
 		axis_verify_evidence_drop_copied(run->verify_result->evidence);
+		was = TRUE;
+	}
+	g_mutex_unlock(&run->lock);
+	return was;
+}
+
+/* A result of checks with check 6's tracks that a daemon of an earlier
+ * release refused as a member it does not know: the tracks are dropped and
+ * the result sent as workers before them sent theirs (once).  TRUE when it
+ * was.  Tried before the second look, which a daemon of the release before
+ * this one reads.  Never after any other refusal: a daemon that reads the
+ * tracks and refuses their figures would otherwise judge check 6 by its
+ * earlier rule, without them. */
+static gboolean
+spans_refused(Job *job)
+{
+	AxisWorkerRunJob *run = job->run;
+	gboolean was = FALSE;
+
+	g_mutex_lock(&run->lock);
+	if (run->verify_result != NULL && run->verify_result->evidence != NULL && run->verify_result->evidence->spanned) {
+		axis_verify_evidence_drop_spans(run->verify_result->evidence);
 		was = TRUE;
 	}
 	g_mutex_unlock(&run->lock);
@@ -573,7 +597,16 @@ on_reported(
 				"then its workers", job->run->job->id, message != NULL ? message : "");
 			report(job);
 			return;
-		} else if (status == 400 && copied_refused(job)) {
+		} else if (status == 400 && axis_verify_result_member_unknown(word, message) && spans_refused(job)) {
+			/* Check 6's measurement of each track's start and length, which a
+			 * daemon of an earlier release does not read: reported without
+			 * it, so that it judges check 6 as it always did. */
+			g_message("job %" G_GINT64_FORMAT ": the daemon does not read each track's start and length (%s); "
+				"reporting the checks without them, as workers before this release did. Update the daemon first, "
+				"then its workers", job->run->job->id, message != NULL ? message : "");
+			report(job);
+			return;
+		} else if (status == 400 && axis_verify_result_member_unknown(word, message) && copied_refused(job)) {
 			/* Checks measured with the second look at a decode that failed,
 			 * which a daemon of an earlier release does not read: reported
 			 * without it, so that it judges the decode as it always did. */
@@ -594,11 +627,20 @@ on_reported(
 			 * here. */
 			if (status == 400) {
 				guint counted = 0;
+				gboolean checks = FALSE;
 
 				g_mutex_lock(&job->run->lock);
 				if (job->run->disc_result != NULL && job->run->disc_result->evidence != NULL)
 					counted = job->run->disc_result->evidence->decode.equal_dts;
+				checks = job->run->verify_result != NULL;
 				g_mutex_unlock(&job->run->lock);
+				/* Measurements a daemon that reads them refused: never sent
+				 * again without a member, which that daemon would judge by an
+				 * earlier rule. */
+				if (checks)
+					g_warning("job %" G_GINT64_FORMAT ": the daemon read the checks' measurements and refused them; "
+						"they are not reported again without some of them; when the job's lease runs out, the daemon tries "
+						"it again or, after its last attempt, fails it", job->run->job->id);
 				if (counted > 0)
 					g_warning("job %" G_GINT64_FORMAT ": the result counts %u frames whose timestamp is the same as "
 						"the one before or one step earlier in the DVD title's decode; a daemon of an earlier release "
