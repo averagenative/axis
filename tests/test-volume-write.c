@@ -1589,6 +1589,114 @@ test_copy_source_changed(Fixture *fx, gconstpointer data)
 	close(folder);
 }
 
+/* A writer of the music's tags, in miniature: "TAGGED " and the source's
+ * bytes; with @data "no", it refuses; with "half", it writes half and
+ * refuses; with "chmod", it changes the source's mode first. */
+static gboolean
+tag_writer(
+	gpointer   data,
+	gint       source,
+	gint       out,
+	gchar    **why
+){
+	const gchar *how = data;
+	gchar buffer[64];
+	gssize n;
+
+	if (g_strcmp0(how, "no") == 0) {
+		*why = g_strdup("the audio is not the download's");
+		return FALSE;
+	}
+	if (g_strcmp0(how, "chmod") == 0)
+		g_assert_cmpint(fchmod(source, 0600), ==, 0);
+	n = read(source, buffer, sizeof(buffer));
+	g_assert_cmpint(n, >, 0);
+	if (g_strcmp0(how, "half") == 0) {
+		g_assert_cmpint(write(out, buffer, (gsize)n / 2), ==, n / 2);
+		*why = g_strdup("ffmpeg stopped");
+		return FALSE;
+	}
+	g_assert_cmpint(write(out, "TAGGED ", 7), ==, 7);
+	g_assert_cmpint(write(out, buffer, (gsize)n), ==, n);
+	return TRUE;
+}
+
+/*
+ * The music's tags (add-music-module 3.4): a file written anew from the
+ * download's under a temporary name, read back and its checksum taken, the
+ * download's file untouched; a writer that refuses, or writes part and
+ * refuses, leaves no temporary file and says why without an error; a
+ * download's file changed meanwhile is refused as a copy's is.
+ */
+static void
+test_written_temp(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *checksum = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autofree gchar *temp = NULL;
+	g_autofree gchar *content = NULL;
+	g_autofree gchar *source_text = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *sum = NULL;
+	AxisVolumeSourceId copied;
+	guint64 ino = 0;
+	guint64 written = 0;
+	gint folder;
+	gint source;
+
+	(void)data;
+	if (fx->t == NULL)
+		return;
+	temp = g_build_filename(fx->disk, FOLDER, AXIS_VOLUME_TEMP_PREFIX "14", NULL);
+	guard = guard_of(fx);
+	folder = open_dir(guard, FOLDER);
+	source_text = axis_test_storage_read(fx->source);
+	source = open(fx->source, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(source, >=, 0);
+
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"no", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the audio is not the download's");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"half", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "ffmpeg stopped");
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+
+	g_assert_true(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, NULL, &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_null(refused);
+	expected = g_strconcat("TAGGED ", source_text, NULL);
+	content = axis_test_storage_read(temp);
+	g_assert_cmpstr(content, ==, expected);
+	g_assert_cmpuint(written, ==, strlen(expected));
+	sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, expected, -1);
+	g_assert_cmpstr(checksum, ==, sum);
+	g_assert_cmpuint(inode_of(temp), ==, ino);
+	g_clear_pointer(&content, g_free);
+	content = axis_test_storage_read(fx->source);
+	g_assert_cmpstr(content, ==, source_text);
+	g_assert_cmpint(g_unlink(temp), ==, 0);
+	g_clear_pointer(&checksum, g_free);
+
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"chmod", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	g_assert_null(refused);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	close(source);
+	close(folder);
+}
+
 #define CHANGED_FILE "Changed.Job.2006.mkv"
 #define CHANGED_SIZE (64 * 1024)
 
@@ -2246,6 +2354,7 @@ main(int argc, char **argv)
 	ADD("move-temp", test_move_temp);
 	ADD("remove-moved", test_remove_moved);
 	ADD("copy-source-changed", test_copy_source_changed);
+	ADD("written-temp", test_written_temp);
 	ADD("copy-changed-during-read-back", test_copy_changed_during_read_back);
 	ADD("unlink-beside", test_unlink_beside);
 	ADD("rename-and-restore", test_rename_and_restore);

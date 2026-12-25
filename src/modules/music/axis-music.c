@@ -88,6 +88,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for album searches, in days",
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, AXIS_SETTING_BOOLEAN, "Write tags at import",
+	  "On: each song an import files gets its tags from MusicBrainz and the release it matched (titles, artists, "
+	  "numbers, dates and MusicBrainz's ids), written by ffmpeg into a new file whose audio is checked to be the "
+	  "download's before it is filed; a song that fails the check is filed as it came, and the album's page says why. "
+	  "Off: songs are filed as they came. Files already in a library are never written either way.", 0, "true", 0, 0,
+	  0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -159,6 +165,31 @@ axis_music_naming_get(AxisMusic *self)
 			return (AxisMusicNaming)i;
 	}
 	return AXIS_MUSIC_NAMING_ALBUM_YEAR;
+}
+
+gboolean
+axis_music_tags_at_import(AxisMusic *self)
+{
+	return !declared(self, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT) ||
+		axis_settings_get_boolean(self->settings, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT);
+}
+
+void
+axis_music_set_tag_tools_for_test(
+	AxisMusic          *self,
+	const gchar *const *ffmpeg,
+	const gchar *const *ffprobe,
+	guint               timeout_ms,
+	const gchar *const *sandbox_read
+){
+	g_strfreev(self->tag_ffmpeg);
+	g_strfreev(self->tag_ffprobe);
+	g_strfreev(self->tag_sandbox_read);
+	self->tag_ffmpeg = g_strdupv((gchar **)ffmpeg);
+	self->tag_ffprobe = g_strdupv((gchar **)ffprobe);
+	self->tag_sandbox_read = g_strdupv((gchar **)sandbox_read);
+	self->tag_timeout_ms = timeout_ms;
+	self->tag_tools_set = TRUE;
 }
 
 /* ── States ─────────────────────────────────────────────────────── */
@@ -499,6 +530,9 @@ axis_music_unref(AxisMusic *self)
 	g_object_unref(self->cancel);
 	g_hash_table_unref(self->failures);
 	g_mutex_clear(&self->lock);
+	g_strfreev(self->tag_ffmpeg);
+	g_strfreev(self->tag_ffprobe);
+	g_strfreev(self->tag_sandbox_read);
 	g_free(self);
 }
 

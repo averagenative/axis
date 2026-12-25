@@ -3120,6 +3120,138 @@ test_hold(Fixture *fx, gconstpointer data)
 }
 
 
+/* The <input> of id @id in @body, or NULL. */
+static gchar *
+input_tag(
+	const gchar *body,
+	const gchar *id
+){
+	g_autofree gchar *pattern = g_strdup_printf("<input[^>]*id=\"%s\"[^>]*>", id);
+	g_autoptr(GRegex) regex = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+
+	if (!g_regex_match(regex, body, 0, &match))
+		return NULL;
+	return g_match_info_fetch(match, 0);
+}
+
+#define NO_FFMPEG "ffmpeg is not installed, or not where its setting says"
+
+/*
+ * Spec (music): ffmpeg cannot run; The setting off (tasks 3.44 to 3.46).
+ * The Tags card of Music settings, on by default, turned off and on again.
+ * An album whose last import filed its songs without tags (every one, for
+ * a reason): its page says "Filed without tags:" with how many and why,
+ * and "Needs attention" has one notice for it, "Worth a look", naming it
+ * and linking to its page; once one of them has Axis's tags, the line
+ * counts the others and the notice ends.
+ */
+static void
+test_tags(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *import = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *tag = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	switch_music(fx, TRUE);
+
+	/* The setting. */
+	reply = get_as(fx, fx->admin, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"tags\"");
+	assert_contains(reply.body, "Write tags at import");
+	assert_contains(reply.body, "Files already in your library are never written.");
+	assert_contains(reply.body, ">Save the tags setting</button>");
+	tag = input_tag(reply.body, "music-tags");
+	g_assert_nonnull(tag);
+	assert_contains(tag, "checked");
+	g_clear_pointer(&tag, g_free);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "tags_form=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_tags_at_import(fx->music));
+	reply = get_as(fx, fx->admin, "/music/settings?done=saved");
+	tag = input_tag(reply.body, "music-tags");
+	g_assert_nonnull(tag);
+	assert_lacks(tag, "checked");
+	g_clear_pointer(&tag, g_free);
+	assert_contains(reply.body, "Saved.");
+	save_page("settings-tags-off.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "tags_form=yes&tags=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_music_tags_at_import(fx->music));
+	reply = get_as(fx, fx->viewer, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* Two songs of the album filed without tags by its import. */
+	album = add_copperfen(fx);
+	href = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "\"", album);
+	sql = g_strdup_printf("INSERT INTO import (module, owner_id, title_id, title_label, source_path, state,"
+		" release_name, finished_at) SELECT 'music', a.id, a.title_id, 'Copperfen Nights', 'downloads/untagged',"
+		" 'imported', 'Bo Sample - Copperfen Nights (2019) [FLAC]', now() FROM music_album a WHERE a.id = %"
+		G_GINT64_FORMAT " RETURNING id", album);
+	import = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(import);
+	for (i = 1; i <= 2; i++) {
+		g_autofree gchar *file = NULL;
+
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec,"
+			" mtime_nsec, ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state,"
+			" first_seen_generation, last_seen_generation, changed_generation, changed) SELECT r.id, r.volume_id,"
+			" 'Bo Sample/Copperfen Nights (2019)/0%u - Song.flac', 'audio', 1, 1, 0, 1, 0, %u, 1, false, false,"
+			" false, 'present', 1, 1, 1, false FROM library_root r ORDER BY r.id LIMIT 1 RETURNING id", i,
+			987660 + i);
+		file = axis_test_db_query(fx->t->db, sql);
+		g_assert_nonnull(file);
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO music_file (album_id, file_id, format, tags, tags_note, import_id) VALUES"
+			" (%" G_GINT64_FORMAT ", %s, 'FLAC', 'own', '" NO_FFMPEG "', %s)", album, file, import);
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Filed without tags: 2 songs, filed as they came. Why: " NO_FFMPEG ".");
+	assert_csp_clean(reply.body);
+	save_page("album-untagged.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> was filed without "
+		"tags: its songs are in the library as they came, because " NO_FFMPEG ".");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, "Open the album");
+	save_page("attention-untagged.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* One of them with Axis's tags: the line counts the other; no notice. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL WHERE id = (SELECT min(id)"
+		" FROM music_file)");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Filed without tags: 1 song, filed as it came. Why: " NO_FFMPEG ".");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+
+	/* Every song with its tags: no line. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL");
+	reply = album_page(fx, fx->admin, album);
+	assert_lacks(reply.body, "Filed without tags");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3157,5 +3289,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/remove-with-download", Fixture, NULL, test_remove_with_download);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unfound-notice", Fixture, NULL, test_unfound_notice);
 	AXIS_TEST_ADD_DB_CASE("/music/notices/held", Fixture, NULL, test_hold);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tags", Fixture, NULL, test_tags);
 	return g_test_run();
 }

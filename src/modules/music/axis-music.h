@@ -67,6 +67,10 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SETTING_PROTOCOL       "music.protocol"
 #define AXIS_MUSIC_SETTING_RETENTION      "music.usenet_retention"
 
+/* (Stage 1c.)  Whether an import writes the tags of the songs it files
+ * (design.md section 8): on by default. */
+#define AXIS_MUSIC_SETTING_TAGS_AT_IMPORT "music.tags_at_import"
+
 /* An album's search: on the acquisition layer's queue, beside the films',
  * the series' and the books'.  Its de-duplication key is the prefix and the
  * album's id (":list" after it for a manual search).  Its payload is
@@ -396,6 +400,23 @@ void
 axis_music_set_import(
 	AxisMusic  *self,
 	AxisImport *import
+);
+
+/* Whether imports write the tags of the songs they file (the setting). */
+gboolean
+axis_music_tags_at_import(AxisMusic *self);
+
+/* Tests only: the programs the tag writer runs (each a command ended by
+ * %NULL; %NULL for one that is not installed), its time limit (0: as
+ * built), and more files a stand-in may read, instead of the settings' and
+ * the PATH's.  Copied. */
+void
+axis_music_set_tag_tools_for_test(
+	AxisMusic          *self,
+	const gchar *const *ffmpeg,
+	const gchar *const *ffprobe,
+	guint               timeout_ms,
+	const gchar *const *sandbox_read
 );
 
 /* (Stage 1c, axis-music-import.c.)  Whether the album's download's import

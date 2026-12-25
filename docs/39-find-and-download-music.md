@@ -6,7 +6,8 @@ names albums, give MusicBrainz a contact, find an artist or an album, from
 albums to the list of music that Axis looks after. It also shows you
 how to read an album's page, how Axis searches your indexers for an album
 and downloads it, why it chose a release, how Axis files an album into
-your Music folder, what to do when a download waits for you, how to choose
+your Music folder and writes its tags, what to do when a download waits
+for you, how to choose
 the edition whose songs count, stop looking for an album, and remove one.
 The example artist is Bo Sample and the example album is "Copperfen
 Nights". Allow about 10 minutes.
@@ -14,8 +15,8 @@ Nights". Allow about 10 minutes.
 Axis searches your indexers for the albums that you want, sends the best
 release to a download client, and imports the finished download: it
 checks every audio file, matches the files to a release of the album, and
-files the songs that the album lacks in its Music folder. This version
-doesn't write tags into the files yet.
+files the songs that the album lacks in its Music folder, with tags from
+MusicBrainz.
 
 ## Before you begin
 
@@ -504,6 +505,68 @@ After the import, the download is removed from its download client as
 after the import of a movie: a Usenet download always, and a torrent as
 the import settings say.
 
+## How Axis writes an album's tags
+
+When **Write tags at import** is on, which is the default, each song that
+an import files gets its tags from MusicBrainz and the release that its
+files matched:
+
+- the song's title and artist, the album's title and album artist, and
+  the track and disc numbers with their totals;
+- the release's date, and the year that the album first came out;
+- in MP3, FLAC, Ogg and Opus files, MusicBrainz's ids of the release, the
+  album, the recording, the track and the artists, and the release's type,
+  status, medium, barcode, catalogue number and label. MP3 files get ID3
+  version 2.3 tags, which most players read.
+
+An M4A file gets the titles, artists, numbers and date, but no
+MusicBrainz id, because ffmpeg can't write those into an M4A file. A
+player or a tagger that needs the ids, such as MusicBrainz Picard, can add
+them.
+
+Axis writes the tags with ffmpeg, the same program that it uses for
+conversions, into a new file beside the album's folder, and copies the
+audio as it is. Before the new file takes the song's name, Axis checks it
+with ffprobe and ffmpeg: its audio must be the download's packet for
+packet, it must decode, it must start at the same point and last as long,
+and every tag that Axis doesn't write, such as ReplayGain, must still be
+there. The cover inside the file stays. A song whose new file fails any
+check is filed as it came from the download, with its own tags, and the
+album's page says **Filed without tags**, with how many songs and why. When
+every song of an import is filed without tags, for example because ffmpeg
+isn't installed, **Needs attention** has a notice for the album that links
+to its page.
+
+Some files are always filed as they came, with the reason on the album's
+page:
+
+- an Ogg or Opus file with a picture inside it, because ffmpeg would drop
+  the picture;
+- an M4A file with tags that ffmpeg can't write back, such as its own
+  MusicBrainz ids or iTunes' gapless information;
+- a file that holds a stream that is neither audio nor a picture.
+
+Axis writes only the songs that the import is filing. It never writes a
+file that is in your library already, your own songs in an album's folder
+included, and it never writes the download's files: a download that is
+seeded stays as it is.
+
+Writing tags costs a full copy of each song and five runs of ffmpeg and
+ffprobe, about a second for each song of a usual album. When a download
+is moved, the song is written into the library as a new file and the
+download's file is deleted after the import, as after a move to another
+disk.
+
+To file songs as they come, without Axis's tags:
+
+1. Select **Media**, then **Music**, then **Music settings**.
+2. In the **Tags** card, clear **Write tags at import**.
+3. Select **Save the tags setting**.
+
+The choice applies to the next import. Songs filed before keep the tags
+that they have, and Axis doesn't write tags into files that are in your
+library already.
+
 ## When a download waits for you
 
 A download waits for you when:
@@ -672,8 +735,8 @@ it.
 
 ## What Axis doesn't do for music yet
 
-- Write tags into the files that it files, or fix the tags of files in
-  the library.
+- Fix the tags of files that are in the library already, or write
+  MusicBrainz's ids into M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
 - Move the files of a removed album to the recycle folder.
@@ -719,6 +782,9 @@ it.
 | A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder, in the same or other capital letters. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
 | "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
 | **Partly imported** | An import that was tried again filed some songs earlier, and would file nothing more now. | Read the reason on the import's page, put it right, and retry the import. |
+| "Filed without tags: ... ffmpeg is not installed, or not where its setting says" | Axis can't find ffmpeg or ffprobe. | Install ffmpeg, or set its path under **System**, **Settings**, in the conversion settings. The container image ships it. |
+| "Filed without tags: ... the written file's audio is not the download's" | The file that ffmpeg wrote failed Axis's check, so the download's file was filed as it came. | Nothing is lost. Tag the songs with a tagger of your own if you need to. |
+| "Filed without tags: ... ffmpeg would lose tags it cannot write into this file" | The file has tags that ffmpeg can't keep, such as an M4A file's own MusicBrainz ids. | Nothing is lost: the file keeps its own tags. |
 
 ## Verified
 
@@ -802,7 +868,22 @@ it.
   **Retry the import**, **File these songs beside them**, a question that
   changed since its page was shown, and a download that filed songs are
   covered by `tests/test-web-music.c` (`/music/notices/held`).
-- Not run against a real download of music, and not with M4A, Ogg or Opus
-  files. The music wording of the confirmation page of **Refuse this
+- Writing tags is covered by `tests/test-music-tag.c` on 2026-12-25, with
+  silent MP3, FLAC, Ogg, Opus and M4A files made with ffmpeg 9.0.3 and
+  checked by the same ffmpeg: the tags of each container, ReplayGain and
+  the cover kept, an MP3 with and without LAME's gapless frame, an Ogg file
+  with a picture, an M4A file with a tag that ffmpeg can't write, a WAV
+  file, a stand-in ffmpeg that changes the audio, one that never ends, one
+  that writes too much, and no ffmpeg; and with hostile words in every
+  field, and a fuzz target. The import's part is covered by
+  `tests/test-music-import.c` (`/music/tags/...`): an album tagged, the
+  audio changed, a run stopped while a song was written and as the write
+  began, no ffmpeg, a person's songs in the album's folder, and the setting
+  off. The album's line, the notice and the setting's card are covered by
+  `tests/test-web-music.c` (`/web/music/tags`). What ffmpeg keeps and
+  loses was measured with ffmpeg 7.1.6, the container image's, and 9.0.3.
+- Not run against a real download of music. The import with M4A, Ogg or
+  Opus files is covered by the tests of the tag writer, not of the
+  import. The music wording of the confirmation page of **Refuse this
   download** isn't covered by a test of the page.
 - Not tried in a browser.

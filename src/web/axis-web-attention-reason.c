@@ -1204,6 +1204,8 @@ static const Kind catalogue[] = {
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,
 	  "Axis can read MusicBrainz's answers again.",
 	  "Axis no longer checks whether it can read MusicBrainz's answers", NULL, NULL },
+	{ { "music.untagged", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
+	  "Axis no longer checks whether %s was filed without tags", "album", NULL },
 	{ { "outbound.down", "the outbound interface", NULL, ALONE }, outbound_down, NULL,
 	  "Axis no longer checks the outbound interface", NULL, NULL },
 	{ { "plugins.held", "the plugins", NULL, ALONE }, NULL, "No action is held for a plugin's answer now%s.",

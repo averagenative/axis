@@ -1305,6 +1305,149 @@ fail:
 	return FALSE;
 }
 
+gboolean
+axis_volume_write_written_temp(
+	AxisVolumeGuard      *guard,
+	gint                  source,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               size,
+	gint                  dst_dir,
+	const gchar          *temp_name,
+	AxisVolumeCopyStep    step,
+	gpointer              step_data,
+	AxisVolumeWriteFunc   write_func,
+	gpointer              write_data,
+	guint64              *ino_out,
+	guint64              *written_out,
+	AxisVolumeSourceId   *copied,
+	gchar               **checksum_out,
+	gchar               **refused,
+	GError              **error
+){
+	g_autoptr(GChecksum) read_sum = NULL;
+	g_autofree guchar *buffer = NULL;
+	struct stat before;
+	struct stat after;
+	struct stat st;
+	guint64 offset = 0;
+	guint64 ino;
+	gint err = 0;
+	gint fd;
+
+	*ino_out = 0;
+	*written_out = 0;
+	*checksum_out = NULL;
+	*refused = NULL;
+	if (copied != NULL)
+		memset(copied, 0, sizeof(*copied));
+	if (!may_write(guard, dst_dir, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name))
+		return invalid(error, "A temporary name is not allowed.");
+	if (fstat(source, &before) != 0)
+		return system_error(error, errno, "Cannot read the download's file");
+	if (!S_ISREG(before.st_mode) || (guint64)before.st_size != size)
+		return not_contained(error, "The download's file is not the one that was checked.");
+
+	fd = openat(dst_dir, temp_name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		if (errno == EEXIST) {
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS, "The temporary name is taken already.");
+			return FALSE;
+		}
+		return system_error(error, errno, "Cannot make the temporary file");
+	}
+	if (fstat(fd, &st) != 0) {
+		err = errno;
+		close(fd);
+		if (unlinkat(dst_dir, temp_name, 0) != 0)
+			g_warning("storage: a temporary file could not be removed: %s", g_strerror(errno));
+		return system_error(error, err, "Cannot read the temporary file");
+	}
+	ino = (guint64)st.st_ino;
+	*ino_out = ino;
+	if (step != NULL && !step(step_data, ino, 0, error))
+		goto fail;
+	if (!axis_volume_guard_writable(guard, error))
+		goto fail;
+	if (lseek(source, 0, SEEK_SET) != 0) {
+		system_error(error, errno, "Cannot read the download's file");
+		goto fail;
+	}
+	if (!write_func(write_data, source, fd, refused)) {
+		if (*refused == NULL)
+			*refused = g_strdup("it could not be written");
+		goto fail;
+	}
+	/* The same file throughout, to the nanosecond of both its times. */
+	if (fstat(source, &after) != 0 || !same_source(&before, &after, src_dir, src_name)) {
+		not_contained(error, "The download's file changed while it was written anew.");
+		goto fail;
+	}
+	if (!axis_volume_guard_check(guard, error))
+		goto fail;
+	if (fsync(fd) != 0) {
+		system_error(error, errno, "Cannot flush the written file to the disk");
+		goto fail;
+	}
+	(void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	if (fstat(fd, &st) != 0 || (guint64)st.st_ino != ino || !S_ISREG(st.st_mode)) {
+		not_contained(error, "The written file could not be read back.");
+		goto fail;
+	}
+	if (step != NULL && !step(step_data, ino, (guint64)st.st_size, error))
+		goto fail;
+	close(fd);
+	fd = -1;
+
+	/* Read back what was written, from the start, on a descriptor of its
+	 * own. */
+	fd = openat(dst_dir, temp_name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0 || fstat(fd, &st) != 0 || (guint64)st.st_ino != ino) {
+		not_contained(error, "The written file could not be read back.");
+		goto fail;
+	}
+	(void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	buffer = g_malloc(COPY_CHUNK);
+	read_sum = g_checksum_new(G_CHECKSUM_SHA256);
+	for (;;) {
+		gssize n = read(fd, buffer, COPY_CHUNK);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0) {
+			system_error(error, errno, "Cannot read the written file back");
+			goto fail;
+		}
+		if (n == 0)
+			break;
+		g_checksum_update(read_sum, buffer, n);
+		offset += (guint64)n;
+	}
+	close(fd);
+	fd = -1;
+	if (offset != (guint64)st.st_size) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The written file read back is not of its size.");
+		goto fail;
+	}
+	*written_out = offset;
+	*checksum_out = g_strdup(g_checksum_get_string(read_sum));
+	if (copied != NULL) {
+		copied->ino = (guint64)before.st_ino;
+		copied->size = (guint64)before.st_size;
+		copied->mtime_ns = (gint64)before.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + before.st_mtim.tv_nsec;
+		copied->ctime_ns = (gint64)before.st_ctim.tv_sec * G_GINT64_CONSTANT(1000000000) + before.st_ctim.tv_nsec;
+	}
+	return TRUE;
+
+fail:
+	if (fd >= 0)
+		close(fd);
+	drop_copy(dst_dir, temp_name, ino);
+	return FALSE;
+}
+
 /* ── Final names ────────────────────────────────────────────────── */
 
 gboolean

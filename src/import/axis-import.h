@@ -554,6 +554,11 @@ typedef struct
 	gchar          *album_folder;
 	gchar          *album_disc;
 	gchar          *album_file;
+	/* The owner writes this track's tags as it is placed (its album_tag();
+	 * add-music-module, stage 1c's tags): the file placed is then the one
+	 * album_tag() wrote, a copy, when it says yes, and the download's file as
+	 * it came when it says no. */
+	gboolean        album_tags;
 } AxisImportUnit;
 
 AxisImportUnit *
@@ -615,6 +620,12 @@ typedef struct
 	const gchar          *handed_folder_name;
 	guint64               handed_inode;
 	guint64               handed_size;
+	/* An album's track whose tags its unit asked for (@unit's album_tags):
+	 * whether the file placed is the one album_tag() wrote (@tagged), else
+	 * (nullable) why the download's file was placed as it came (@untagged,
+	 * a sentence). */
+	gboolean              tagged;
+	const gchar          *untagged;
 } AxisImportLinked;
 
 /**
@@ -1031,6 +1042,17 @@ typedef struct
 	 * finished() ends it.  Pure: no database, no file. */
 	void       (*album_decide)(gpointer data, const AxisImportTarget *target, const AxisImportAlbumFile *files,
 	                           guint n_files, gchar **overrides, AxisImportAlbumVerdict *verdict);
+	/* (nullable; the last member; add-music-module, stage 1c's tags) For a
+	 * unit whose @album_tags is set: writes its track anew with the owner's
+	 * tags, reading @source (the download's file, open for reading, at its
+	 * start) and writing @out (the track's temporary file in its folder in the
+	 * library, new and empty, open for reading and writing), and proves what
+	 * it wrote.  %TRUE: @out is the file to place.  %FALSE with *@why (a
+	 * sentence): the download's file is placed as it came, and @why is told
+	 * to link().  Never writes anything but @out, never the database.  Blocks
+	 * (it runs programs): called on the import's own thread. */
+	gboolean   (*album_tag)(gpointer data, const AxisImportTarget *target, const AxisImportUnit *unit, gint source,
+	                        gint out, gchar **why);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -3638,8 +3660,10 @@ typedef enum
 /**
  * AxisImportHook:
  * @step: "decided", "folder", "temp", "copying", "copied", "published",
- *   "linked", "retired", "recorded"; "fake_release" once the files of a
- *   download that holds a program are recorded, before the import ends
+ *   "linked", "retired", "recorded"; "tagging" and "tagged" before and after
+ *   the owner writes a file's tags into its temporary copy (album units
+ *   with @album_tags); "fake_release" once the files of a download that
+ *   holds a program are recorded, before the import ends
  * @import_id: the import
  * @file_id: the import_file being placed, 0 for none
  *

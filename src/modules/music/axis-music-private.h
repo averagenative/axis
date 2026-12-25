@@ -38,6 +38,13 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
+	/* Tests only (axis_music_set_tag_tools_for_test()): the tag writer's
+	 * programs, its time limit and its stand-ins' files. */
+	gboolean      tag_tools_set;
+	gchar       **tag_ffmpeg;
+	gchar       **tag_ffprobe;
+	guint         tag_timeout_ms;
+	gchar       **tag_sandbox_read;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */

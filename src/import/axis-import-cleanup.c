@@ -1418,7 +1418,8 @@ axis_import_moved_sources(
 	 * (a torrent let go of it before the copy; a Usenet job's removal is
 	 * made, or it never will be). */
 	if (!axis_db_pool_exec(self->pool, "SELECT f.id, i.source_volume_id, i.source_path, f.path, f.inode, f.size,"
-	        " f.dest_dir, f.dest_name, f.dest_inode, r.volume_id, r.rel_path, f.source_mtime_ns, f.source_ctime_ns"
+	        " f.dest_dir, f.dest_name, f.dest_inode, r.volume_id, r.rel_path, f.source_mtime_ns, f.source_ctime_ns,"
+	        " coalesce(f.dest_size, f.size)"
 	        " FROM import_file f JOIN import i ON i.id = f.import_id JOIN library_root r ON r.id = i.root_id"
 	        " WHERE f.source_state = 'pending' AND f.step = 'published' AND i.state IN ('imported', 'partial')"
 	        " AND coalesce(i.client_removal, '') NOT IN ('pending', 'failed')"
@@ -1443,6 +1444,7 @@ axis_import_moved_sources(
 		gint64 size = 0;
 		gint64 dest_inode = 0;
 		gint64 dest_volume = 0;
+		gint64 dest_size = 0;
 		gint64 mtime = 0;
 		gint64 ctime = 0;
 		gint present;
@@ -1458,6 +1460,9 @@ axis_import_moved_sources(
 			axis_db_result_get_int64(rows, i, 11, &mtime);
 		if (!axis_db_result_is_null(rows, i, 12))
 			axis_db_result_get_int64(rows, i, 12, &ctime);
+		/* (The library's file is the download's, or the one written from it
+		 * with tags, of its own size: add-music-module.) */
+		axis_db_result_get_int64(rows, i, 13, &dest_size);
 		row_text = axis_import_int_text(row);
 		if (source_path == NULL || path == NULL || !axis_library_name_decode(path, &bytes) ||
 		    memchr(bytes->str, '\0', bytes->len) != NULL || inode <= 0)
@@ -1465,7 +1470,7 @@ axis_import_moved_sources(
 		/* The library's copy first: the download's file may be the one copy
 		 * left. */
 		present = library_has(self, dest_volume, axis_db_result_get_text(rows, i, 10),
-			axis_db_result_get_text(rows, i, 6), axis_db_result_get_text(rows, i, 7), dest_inode, size);
+			axis_db_result_get_text(rows, i, 6), axis_db_result_get_text(rows, i, 7), dest_inode, dest_size);
 		if (present < 0)
 			continue;
 		if (present == 0) {

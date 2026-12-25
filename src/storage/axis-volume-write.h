@@ -486,6 +486,71 @@ axis_volume_write_copy_temp(
 );
 
 /**
+ * AxisVolumeWriteFunc:
+ * @data: the caller's
+ * @source: the file read, at its start
+ * @out: the new, empty file to write, open for reading and writing, at its
+ *   start
+ * @why: (out) (transfer full): when it wrote nothing usable, why, in a
+ *   sentence
+ *
+ * Writes @out from @source (a program of the caller's, given both as
+ * descriptors).  Returns: %TRUE when @out holds the file, proven as the
+ * caller proves it; %FALSE with *@why otherwise
+ */
+typedef gboolean (*AxisVolumeWriteFunc)(
+	gpointer   data,
+	gint       source,
+	gint       out,
+	gchar    **why
+);
+
+/**
+ * axis_volume_write_written_temp:
+ * @source, @src_dir, @src_name, @size, @dst_dir, @temp_name, @step,
+ *   @step_data, @copied: as axis_volume_write_copy_temp()'s; @step is called
+ *   once the file exists (with 0) and once it is written and flushed (with
+ *   its size), before it is read back
+ * @write: makes the file's content (an import's song written with its tags,
+ *   add-music-module stage 1c)
+ * @ino: (out): the temporary file's inode
+ * @written: (out): its size
+ * @checksum: (out) (transfer full): its SHA-256, in hexadecimal
+ * @refused: (out) (transfer full): when @write said no, its reason (the
+ *   function then returns %FALSE without @error)
+ *
+ * As axis_volume_write_copy_temp(), with the copy made by @write rather than
+ * byte for byte: @temp_name is made with O_EXCL, @source is looked at on its
+ * descriptor before @write and again after (the same file throughout, or
+ * the file is refused), the file is flushed, dropped from the cache and read
+ * back from the start, its SHA-256 computed from what was read.  On any
+ * failure, and when @write says no, the temporary file is removed and
+ * nothing else exists.
+ *
+ * Returns: %TRUE when the file is written and read back
+ */
+gboolean
+axis_volume_write_written_temp(
+	AxisVolumeGuard      *guard,
+	gint                  source,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               size,
+	gint                  dst_dir,
+	const gchar          *temp_name,
+	AxisVolumeCopyStep    step,
+	gpointer              step_data,
+	AxisVolumeWriteFunc   write,
+	gpointer              write_data,
+	guint64              *ino,
+	guint64              *written,
+	AxisVolumeSourceId   *copied,
+	gchar               **checksum,
+	gchar               **refused,
+	GError              **error
+);
+
+/**
  * axis_volume_write_direct_create:
  * @dir: a direct source's folder in the work area
  *   (axis_volume_write_direct_name_valid()), on the guard's filesystem
