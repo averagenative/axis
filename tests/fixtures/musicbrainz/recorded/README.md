@@ -1,6 +1,6 @@
 # What the real MusicBrainz answered, in shape
 
-Task 1.6 of `add-music-module` ran two scripted sessions against the real
+Task 1.6 of `add-music-module` ran three scripted sessions against the real
 MusicBrainz web service, in the foreground, with the User-Agent
 `Axis/1.1.0 ( https://github.com/averagenative/axis )` and nothing else of
 the machine they ran on. Every answer is kept here in shape only, every
@@ -68,3 +68,70 @@ What the answers settle:
   A search's answer gives an artist's aliases without being asked for them.
   Axis's reader read every artist of the real answer and left none out;
   `/meta/musicbrainz/parse/recorded-artists` reads this file the same way.
+
+## The third session, 2026-12-25
+
+At no more than one request every 3 seconds, with the same limits and the
+same rule for a 503 or a 429, and a wait of 10 minutes once before it gave
+up, it ran to its end with no 503 and no 429. It made 13 requests to
+musicbrainz.org (11 calls of the web service and two pages of its
+documentation), 4 to coverartarchive.org, and 4 to archive.org's hosts,
+following the redirects of two covers one at a time. It asked for one
+well-known artist of about 600 release groups, one of its albums of about 40
+releases, and a release group of two artists.
+
+| Request | Answers |
+|---|---|
+| The search of the artist by name (call 1) | 200 |
+| The look-up of the artist (call 2), without and with `inc=aliases` (A42) | 200, 200 |
+| The browse of its release groups with no type and `inc=artist-credits` (call 3), offsets 0 and 100 | 200, 200 |
+| The browse of one album's releases with `inc=recordings+media+artist-credits+labels` (call 4), offsets 0 and 31 | 200 (31 of 39 releases at `limit=100`), 200 (the other 8) |
+| The look-up of one release with its group and ISRCs (call 4) | 200 |
+| The search of a release group by album and artist (call 5) | 200 |
+| The browse of the release groups of an artist of that group's credit, `type=album` (A4) | 200 |
+| The search of a recording by title and artist (call 6) | 200 |
+| The pages of MusicBrainz's data licence (A6) and of the Cover Art Archive's API (A8) | 200, 200 |
+| The JSON listings of a release group's and a release's covers | 307 to an `index.json` at archive.org, not followed |
+| A release group's `front-500` and a release's `front-1200` (A7) | 307 to archive.org, 302 to a storage host under `.archive.org`, 200 `image/jpeg` |
+
+| File | Holds |
+|---|---|
+| `artist.json` | The look-up of an artist with `inc=aliases`: a group with an empty `disambiguation`, its areas, `life-span` and two aliases. |
+| `groups-browse.json` | A page of a browse of release groups: an album, a remix single credited to two artists with the browsed one second, a group with a null `primary-type` and an empty `first-release-date`, and a live compilation. |
+| `releases-browse.json` | A page of a browse of releases that lists fewer than its `release-count`: a CD release and a vinyl release, with media, tracks, recordings, labels, events and `cover-art-archive`. |
+| `release.json` | The look-up of one release with its `release-group` and each recording's `isrcs`. |
+
+What the answers settle, each in `src/meta/axis-meta-musicbrainz-assumed.h`:
+
+- **A browse with no type gives every type** (A2): Album, Single, EP,
+  Broadcast, Other, and groups with no primary type at all (null), with the
+  secondary types Compilation, Live, Remix, Soundtrack, Demo and Interview.
+- **The counts and offsets** are `release-group-count` and
+  `release-group-offset`, `release-count` and `release-offset` (A3), each a
+  whole number. A page of releases with recordings holds fewer releases
+  than asked for (31 at `limit=100`, 483 tracks), so the next offset is the
+  number of releases the page gave.
+- **A group is listed under every artist of its credit** (A4): the browse
+  of an artist listed groups that credit it second. A duo kept by
+  MusicBrainz as an artist of its own is one credit, not two.
+- **The core data is CC0** (A6), by MusicBrainz's page of the data's
+  licence.
+- **Two redirects reach a cover** (A7): a 307 from coverartarchive.org to
+  archive.org, a 302 to a storage host under `.archive.org`, all over HTTPS.
+- **A group's front is one of its releases' fronts** (A8), chosen by the
+  community. The Cover Art Archive's page still says both that it has no
+  rate limit and that a rate exceeded is 503, and its answers carried no
+  rate-limit header.
+- **An artist's look-up takes `inc=aliases`** (A42). Its aliases name
+  their dates `begin`, `end` and `ended`, where a search's name them
+  `begin-date` and `end-date`.
+- **Empty texts:** in a look-up and a browse, `disambiguation` is always
+  there, as the empty text when there is none, and so is a medium's
+  `title`; a release's `barcode` is the empty text or null. A search leaves
+  an empty `disambiguation` out. Axis reads an empty text as none.
+- **A track's title and length are its own**, and may differ from its
+  recording's (a track of an edit, a length measured from another source).
+  A record's track numbers are printed as `A1`, `B1`; the position is a
+  number.
+
+A merged id (A5) was not tried: the session knew none to ask for.

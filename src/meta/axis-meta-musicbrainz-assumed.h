@@ -6,8 +6,8 @@
  *
  * The items are assumptions A1 to A8 and A42 of add-music-module
  * (design.md, "Assumptions to verify").  Task 1.6, the scripted session
- * against the real MusicBrainz, ran twice with the project's address as its
- * contact, and each time MusicBrainz's own load stopped it early:
+ * against the real MusicBrainz, ran three times with the project's address
+ * as its contact.  MusicBrainz's own load stopped the first two early:
  *
  *   2026-12-24, at one request a second: its first request was answered
  *   503, and it stopped there (nothing tried again, the Cover Art Archive
@@ -17,14 +17,23 @@
  *   coverartarchive.org.  The search of artists was answered 503, then 200;
  *   the look-up of an artist 503 three times, and the session stopped.
  *
- * So A1 is CONFIRMED, the shape of the search of artists (design.md
- * section 2, call 1) is CONFIRMED and read as Axis reads it, and every
- * other item is STILL ASSUMED; the next session tries them and marks each
- * CONFIRMED, WRONG (and what changed) or STILL ASSUMED, as
- * axis-meta-tvdb-assumed.h does for TheTVDB.  The stand-in of
- * tests/test-meta-musicbrainz.c answers as these items say, so the tests
- * prove Axis follows them, not that MusicBrainz does.  What the sessions
- * recorded, in shape only, is in tests/fixtures/musicbrainz/recorded/.
+ * The third, on 2026-12-25 (stage 1c's start), at one request every 3
+ * seconds, ran to its end with no 503: 13 requests to musicbrainz.org (11
+ * calls of the web service and two pages of its documentation), 4 to
+ * coverartarchive.org and 4 to archive.org's hosts, the redirects of two
+ * covers followed by hand.  It asked an artist of about 600 release groups,
+ * an album of about 40 releases, and a release group credited to two
+ * artists.
+ *
+ * So A1, A2, A3, A4, A6, A7 and A42 are CONFIRMED, the shapes of every call
+ * of design.md section 2 are CONFIRMED and read as Axis reads them, A8 is
+ * CONFIRMED as far as the session could see and its rate limit is still
+ * contradictory, and A5 is STILL ASSUMED (no merged id was known to the
+ * session, and the web service lists none).  Nothing that the session saw
+ * changed the code.  The stand-in of tests/test-meta-musicbrainz.c answers
+ * as these items say, and the recorded shapes in
+ * tests/fixtures/musicbrainz/recorded/ are read by its tests
+ * (/meta/musicbrainz/parse/recorded-...).
  *
  * Read (not assumptions): the web service at https://musicbrainz.org/ws/2/
  * with fmt=json; one request a second on average for each client, and a
@@ -54,12 +63,22 @@
 #define AXIS_META_MUSICBRAINZ_RETRIES_AFTER_WAIT 1
 
 /* A2. A browse of release groups by artist with no type gives every primary
- * and secondary type.  STILL ASSUMED.  The browse asks for no type, so that
- * the reviewed list can show singles and live albums unticked. */
+ * and secondary type.  CONFIRMED (2026-12-25): its first two pages gave the
+ * primary types Album, Single, EP, Broadcast and Other, groups with no
+ * primary type at all (null, with a null "primary-type-id"), and the
+ * secondary types Compilation, Live, Remix, Soundtrack, Demo and Interview.
+ * The browse asks for no type, so that the reviewed list can show singles
+ * and live albums unticked.  A group with no primary type is read with none
+ * (axis-meta-musicbrainz-parse.c, word()), and its "first-release-date" may
+ * be the empty text, read as no date. */
 
 /* A3. The count of a browse is named "release-group-count" (and its offset
  * "release-group-offset"); of a browse of releases, "release-count" and
- * "release-offset".  STILL ASSUMED: read in other software.  Without a count
+ * "release-offset".  CONFIRMED (2026-12-25), each a whole number, and the
+ * page's list "release-groups" or "releases".  A page of releases with
+ * inc=recordings holds fewer than asked for: the real one held 31 of 39
+ * releases at limit=100, 483 tracks, so that the next offset is the
+ * releases the page gave, as read_pages() advances it.  Without a count
  * the pages are read until one is short of a full page or brings nothing,
  * and at most AXIS_META_MUSIC_MAX_PAGES of them (axis-meta-music-fetch.c,
  * read_pages()). */
@@ -69,47 +88,93 @@
 #define AXIS_META_MUSICBRAINZ_RELEASES_OFFSET "release-offset"
 
 /* A4. A browse of release groups by artist lists a group under every artist
- * of its credit.  STILL ASSUMED.  The browse asks for each group's credit
+ * of its credit.  CONFIRMED (2026-12-25): the browse of one artist listed
+ * groups whose credit names it second ("<other> vs. <it>", "<other> feat.
+ * <it>") as well as first, and listed none whose credit does not name it.
+ * A duo that MusicBrainz keeps as an artist of its own ("A | B") is one
+ * credit of that artist, not two.  The browse asks for each group's credit
  * (inc=artist-credits), which design.md section 2 did not name: the credit
  * is stored, and an artist's albums are read from the credits, so an album
  * of two artists is each one's whatever the browse of the other gives. */
 #define AXIS_META_MUSICBRAINZ_BROWSE_INC "artist-credits"
 
 /* A5. A look-up of a merged id answers with the entity it was merged into,
- * under that entity's id.  STILL ASSUMED.  An answer whose id is not the one
- * asked for is taken as such a merge: the album takes the new id and keeps
- * the old one beside it, and two stored albums become one
+ * under that entity's id.  STILL ASSUMED: the session of 2026-12-25 knew
+ * no merged id to ask for, and the web service lists none.  An answer
+ * whose id is not the one asked for is taken as such a merge: the album
+ * takes the new id and keeps the old one beside it, and two stored albums
+ * become one
  * (axis-meta-musicbrainz.c, mb_title(); axis-meta-store.c).  An artist's
  * merge is handled the same way (meta_music_artist.former_mbids), and an
  * answer that names an artist by a former id changes nothing of it
  * (axis-meta-music-store.c, task 1.77). */
 
-/* A6. MusicBrainz's core data is released under CC0.  STILL ASSUMED; nothing
- * in the code depends on it: every page that shows its details names
+/* A6. MusicBrainz's core data is released under CC0.  CONFIRMED (2026-12-25)
+ * by its page of the data's licence (musicbrainz.org/doc/About/Data_License):
+ * the core data under CC0, the rest of the database (supplementary data)
+ * under a Creative Commons licence that forbids commercial use.  Nothing in
+ * the code depends on it: every page that shows its details names
  * MusicBrainz and links to the entity there. */
 
 /* A7. Two redirects reach every image of the Cover Art Archive: from
  * coverartarchive.org to archive.org's download host, then to one of its
- * storage hosts.  STILL ASSUMED.  Only these hosts are followed, over
- * HTTPS, at most AXIS_HTTP_MAX_IMAGE_REDIRECTS times, with nothing of the
- * installation sent. */
+ * storage hosts.  CONFIRMED (2026-12-25) for a release group's front-500
+ * and a release's front-1200: a 307 from coverartarchive.org to
+ * https://archive.org/download/..., a 302 from there to a storage host
+ * under .archive.org, over HTTPS, then 200 with image/jpeg.  A JSON
+ * listing (/release/<mbid>/, /release-group/<mbid>/), which Axis does not
+ * ask for, is a 307 to an index.json at archive.org.  Only these hosts are
+ * followed, over HTTPS, at most AXIS_HTTP_MAX_IMAGE_REDIRECTS times, with
+ * nothing of the installation sent. */
 #define AXIS_META_COVERART_REDIRECT_HOST       "archive.org"
 #define AXIS_META_COVERART_REDIRECT_SUBDOMAINS ".archive.org"
 
 /* A8. How the Cover Art Archive chooses a release group's front beyond "the
  * community", and its rate limit, about which its page says both that there
- * is none and that a rate exceeded is 503.  STILL ASSUMED.  Axis asks for
- * the reference release's front when the release says it has one, else the
- * group's; covers take the same limiter as MusicBrainz's answers (one a
- * second), and a 503 pauses both. */
+ * is none and that a rate exceeded is 503.  CONFIRMED as far as could be
+ * seen (2026-12-25): a group's front is the front of one of its releases,
+ * which the community chose ("the image that is most suitable to be called
+ * the front", intentionally vague); the session's group's front came from
+ * a release other than the first official one of the browse.  Its page
+ * still says both "no rate limiting rules in place" and "503 if the user
+ * has exceeded their rate limit", and its answers carried no X-RateLimit
+ * header, so the limit stays unknown.  Axis asks for the reference
+ * release's front when the release says it has one ("cover-art-archive"
+ * with "front": true in the release's answer), else the group's; covers
+ * take the same limiter as MusicBrainz's answers (one a second), and a 503
+ * pauses both. */
 
-/* A42. An artist's look-up takes inc=aliases.  STILL ASSUMED, and not used:
- * the look-up asks for no inc.  The session of 2026-12-25 stopped at that
- * look-up.  A search of artists gives each artist's aliases without being
- * asked (each with name, sort-name, type, locale, primary, begin-date and
- * end-date), which Axis does not read yet. */
+/* A42. An artist's look-up takes inc=aliases.  CONFIRMED (2026-12-25), and
+ * not used: the look-up asks for no inc.  Asked with it, the answer has
+ * "aliases", each with name, sort-name, type, type-id, locale, primary,
+ * begin, end and ended; a search of artists gives them without being asked
+ * and names the dates begin-date and end-date instead.  Axis reads neither
+ * yet. */
 
-/* The search of artists (design.md section 2, call 1).  CONFIRMED
+/* The other calls of design.md section 2.  CONFIRMED (2026-12-25) as
+ * axis-meta-musicbrainz-parse.c reads them, with no entry left out:
+ *
+ *   The look-up of an artist: its members as the search's but no score,
+ *   and "disambiguation" always there, the empty text when there is none
+ *   (read as none), as in a browse's and a release's answers.
+ *   A browse of release groups: each group's "id", "title",
+ *   "disambiguation", "first-release-date" (YYYY, YYYY-MM, YYYY-MM-DD or
+ *   empty), "primary-type", "secondary-types" and, asked for,
+ *   "artist-credit" (each "name", "joinphrase", "artist").
+ *   A browse of releases and the look-up of one: each release's "status",
+ *   "date", "country" (or null), "barcode" (the empty text or null),
+ *   "label-info" (each "catalog-number" and "label"), "release-events",
+ *   "cover-art-archive" ("front" true or false), and "media", each with
+ *   "position", "format", "title" (often empty), "track-count",
+ *   "track-offset" and "tracks": each track's "id", "position" (a number),
+ *   "number" (a text, "A1" on a record), "title" and "length" (a whole
+ *   number of milliseconds), which may differ from its recording's, and
+ *   its "recording" with "id", "title", "length" and, in a look-up asked
+ *   with isrcs, "isrcs" (a list); the look-up adds "release-group".
+ *   A search of release groups and of recordings: "count", "offset" and
+ *   their lists, each entry with a "score".
+ *
+ * The search of artists (design.md section 2, call 1).  CONFIRMED
  * (2026-12-25) as axis-meta-musicbrainz-parse.c reads it: the members
  * "count", "offset" and "artists"; each artist's "id", "name", "sort-name",
  * "type" ("Person", "Group") and "score", a whole number from 0 to 100, not
