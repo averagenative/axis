@@ -1002,6 +1002,34 @@ open_manual(
 	GError                    **error
 );
 
+gchar *
+axis_import_question_token(
+	const gchar *reason,
+	const gchar *reason_text
+){
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	const gchar *digest;
+
+	g_checksum_update(sum, (const guchar *)(reason != NULL ? reason : ""), -1);
+	g_checksum_update(sum, (const guchar *)"\n", 1);
+	g_checksum_update(sum, (const guchar *)(reason_text != NULL ? reason_text : ""), -1);
+	digest = g_checksum_get_string(sum);
+	return g_strndup(digest, 32);
+}
+
+static gboolean
+act(
+	AxisImport        *self,
+	gint64             import_id,
+	AxisImportAction   action,
+	gint               position,
+	gint64             owner_id,
+	const gchar       *question,
+	const gchar       *user,
+	gint64            *new_import,
+	GError           **error
+);
+
 gboolean
 axis_import_act(
 	AxisImport        *self,
@@ -1009,6 +1037,34 @@ axis_import_act(
 	AxisImportAction   action,
 	gint               position,
 	gint64             owner_id,
+	const gchar       *user,
+	gint64            *new_import,
+	GError           **error
+){
+	return act(self, import_id, action, position, owner_id, NULL, user, new_import, error);
+}
+
+gboolean
+axis_import_act_on_question(
+	AxisImport        *self,
+	gint64             import_id,
+	AxisImportAction   action,
+	const gchar       *question,
+	const gchar       *user,
+	GError           **error
+){
+	g_return_val_if_fail(question != NULL, FALSE);
+	return act(self, import_id, action, -1, 0, question, user, NULL, error);
+}
+
+static gboolean
+act(
+	AxisImport        *self,
+	gint64             import_id,
+	AxisImportAction   action,
+	gint               position,
+	gint64             owner_id,
+	const gchar       *question,
 	const gchar       *user,
 	gint64            *new_import,
 	GError           **error
@@ -1040,13 +1096,26 @@ axis_import_act(
 	params[0] = id;
 	ok = axis_db_conn_begin(conn, error) &&
 		axis_db_conn_exec(conn, "SELECT state, module, download_id, owner_id, blockers::text, override_codes::text,"
-			" title_label FROM import WHERE id = $1::bigint FOR UPDATE", 1, params, &row, error);
+			" title_label, reason, reason_text FROM import WHERE id = $1::bigint FOR UPDATE", 1, params, &row, error);
 	if (!ok)
 		goto out;
 	if (axis_db_result_get_n_rows(row) == 0) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_NOT_FOUND, "There is no such import.");
 		ok = FALSE;
 		goto out;
+	}
+	/* The question a page showed, under the row's lock: one that is not the
+	 * import's any more is answered by nothing. */
+	if (question != NULL) {
+		g_autofree gchar *now = axis_import_question_token(axis_db_result_get_text(row, 0, 7),
+			axis_db_result_get_text(row, 0, 8));
+
+		if (strcmp(now, question) != 0) {
+			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_CHANGED, "The import's question changed "
+				"since the page was shown.");
+			ok = FALSE;
+			goto out;
+		}
 	}
 	state = axis_db_result_get_text(row, 0, 0);
 	owner = axis_import_find_owner(self, axis_db_result_get_text(row, 0, 1));

@@ -206,6 +206,25 @@ axis_volume_write_listed_name(
 	gint         fd
 );
 
+/**
+ * axis_volume_write_folded_entry:
+ * @dir: a directory
+ * @name: a name of one component
+ *
+ * (add-music-module, stage 1c.)  An entry of @dir that is @name in other
+ * letters or another Unicode form ("01 - title.flac" beside "01 - Title.flac",
+ * a name in NFD beside the same in NFC), and is not @name itself: on a disk
+ * that keeps case the two would be two files, which a player or a share that
+ * ignores case takes for one.  Reads only.
+ *
+ * Returns: (transfer full) (nullable): the entry's name, or %NULL for none
+ */
+gchar *
+axis_volume_write_folded_entry(
+	gint         dir,
+	const gchar *name
+);
+
 /* Tests: while @on, making a folder acts as on a disk that ignores case: a
  * folder whose name differs from the one asked for only by the case of
  * ASCII letters is the one found and opened. */

@@ -1082,7 +1082,9 @@ axis_music_folders(
 	" coalesce(og.id, 0), og.completed_at IS NOT NULL, og.release_name, a.searches_unfound," \
 	" coalesce(floor(extract(epoch FROM a.last_search_at))::bigint, 0)," \
 	" coalesce(floor(extract(epoch FROM a.next_search_at))::bigint, 0)," \
-	" " AXIS_MUSIC_SONGS_SQL ", coalesce(oi.id, 0), oi.state, oi.reason, oi.reason_text" \
+	" " AXIS_MUSIC_SONGS_SQL ", coalesce(oi.id, 0), oi.state, oi.reason, oi.reason_text," \
+	" coalesce(oi.id > 0 AND EXISTS (SELECT 1 FROM import j JOIN import_file f ON f.import_id = j.id" \
+	"  WHERE j.download_id = og.download_id AND f.library_file_id IS NOT NULL), false)" \
 	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN music_profile p ON p.id = a.profile_id" \
 	" LEFT JOIN meta_music_group g ON g.title_id = t.id" \
 	" LEFT JOIN library_root r ON r.id = a.root_id" \
@@ -1150,6 +1152,7 @@ facts_of(
 	facts->import_state = text_at(result, row, 40);
 	facts->import_reason = text_at(result, row, 41);
 	facts->import_text = text_at(result, row, 42);
+	facts->import_filed = bool_at(result, row, 43);
 	return facts;
 }
 

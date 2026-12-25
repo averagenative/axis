@@ -97,6 +97,11 @@ typedef struct
 	AxisMusicFormat  formats[AXIS_MUSIC_MAX_FORMATS];
 	guint            n_formats;
 	AxisMusicSource  source;
+	/* The album's folder as the library index has it (load_unknown()):
+	 * how many audio files are in it that Axis did not file (no music_file
+	 * row), and the folder in words ("Artist/Album", nullable). */
+	guint            unknown_songs;
+	gchar           *unknown_folder;
 	/* Set by the decision that took files: the release matched, and the
 	 * folders' names (bytes). */
 	gint64           matched;
@@ -154,6 +159,7 @@ album_free(Album *album)
 	g_clear_pointer(&album->counted_songs, g_array_unref);
 	g_free(album->filed_artist);
 	g_free(album->filed_album);
+	g_free(album->unknown_folder);
 	g_free(album);
 }
 
@@ -352,6 +358,118 @@ load_folders(
 	return TRUE;
 }
 
+/* Whether @a and @b (bytes) are one name, in other letters or another
+ * Unicode form as well (a disk that ignores case, a Mac's NFD). */
+static gboolean
+same_folded(
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *da = NULL;
+	g_autofree gchar *db = NULL;
+	g_autofree gchar *fa = NULL;
+	g_autofree gchar *fb = NULL;
+
+	if (strcmp(a, b) == 0)
+		return TRUE;
+	if (!g_utf8_validate(a, -1, NULL) || !g_utf8_validate(b, -1, NULL))
+		return FALSE;
+	da = g_utf8_normalize(a, -1, G_NORMALIZE_NFD);
+	db = g_utf8_normalize(b, -1, G_NORMALIZE_NFD);
+	if (da == NULL || db == NULL)
+		return FALSE;
+	fa = g_utf8_casefold(da, -1);
+	fb = g_utf8_casefold(db, -1);
+	return strcmp(fa, fb) == 0;
+}
+
+/*
+ * The album's folder as the library index has it, and the audio files in it
+ * (and in the folders below it, a disc's) that Axis did not file: no
+ * music_file row names them.  The folder is the one the decision files into
+ * (its own, else the names Axis gives, in the artist's folder), found in
+ * any letters and Unicode form.  Until Axis recognises a collection it is
+ * brought (a later stage), such a folder is a person's own copy of the
+ * album, and the import asks before it files anything beside it
+ * (album_decide(), "music_folder_songs").  An empty folder, or one with
+ * only other files, is filed into as before.
+ */
+static gboolean
+load_unknown(
+	AxisDbConn   *conn,
+	Album        *album,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) artists = NULL;
+	g_autoptr(AxisDbResult) albums = NULL;
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autofree gchar *root = int_text(album->root_id);
+	g_autofree gchar *artist_dir = album->artist_dir != NULL ? g_strdup(album->artist_dir) :
+		axis_music_name_artist(album->artist, album->various);
+	g_autofree gchar *album_dir = album->album_dir != NULL ? g_strdup(album->album_dir) :
+		axis_music_name_album(album->naming, artist_dir, album->year, album->title);
+	g_autofree gchar *artist_stored = NULL;
+	const gchar *params[2];
+	guint found = 0;
+	guint i;
+
+	if (album->root_id <= 0 || artist_dir == NULL || album_dir == NULL)
+		return TRUE;
+	artist_stored = bytes_stored(artist_dir);
+	params[0] = root;
+	params[1] = artist_stored;
+	/* (library_dir.name is of the C collation, whose lower() is ASCII's only:
+	 * a name with other letters is read and compared here.) */
+	if (!axis_db_conn_exec(conn, "SELECT d.id, d.name FROM library_dir d JOIN library_dir top ON top.id = d.parent_id"
+	        " AND top.root_id = d.root_id AND top.path = '' WHERE d.root_id = $1::bigint"
+	        " AND (lower(d.name) = lower($2) OR d.name !~ '^[ -~]*$') ORDER BY d.id LIMIT 1000", 2, params, &artists,
+	        error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(artists); i++) {
+		g_autofree gchar *name = stored_bytes(axis_db_result_get_text(artists, i, 1));
+
+		if (name == NULL || !same_folded(name, artist_dir))
+			continue;
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, found > 0 ? "," : "", row_int(artists, i, 0));
+		found++;
+	}
+	g_string_append_c(ids, '}');
+	if (found == 0)
+		return TRUE;
+	params[0] = ids->str;
+	if (!axis_db_conn_exec(conn, "SELECT d.name, d.path FROM library_dir d WHERE d.parent_id = ANY ($1::bigint[])"
+	        " ORDER BY d.id LIMIT 5000", 1, params, &albums, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(albums); i++) {
+		g_autoptr(AxisDbResult) files = NULL;
+		g_autofree gchar *name = stored_bytes(axis_db_result_get_text(albums, i, 0));
+		const gchar *path = axis_db_result_get_text(albums, i, 1);
+		guint unknown = 0;
+		guint f;
+
+		if (name == NULL || path == NULL || !same_folded(name, album_dir))
+			continue;
+		params[0] = root;
+		params[1] = path;
+		if (!axis_db_conn_exec(conn, "SELECT f.base_name FROM library_dir d JOIN library_file f"
+		        " ON f.root_id = d.root_id AND f.dir_hash = d.path_hash"
+		        " WHERE d.root_id = $1::bigint AND (d.path = $2 OR left(d.path, length($2) + 1) = $2 || '/')"
+		        " AND f.state = 'present' AND NOT EXISTS (SELECT 1 FROM music_file m WHERE m.file_id = f.id)"
+		        " LIMIT 5000", 2, params, &files, error))
+			return FALSE;
+		for (f = 0; f < axis_db_result_get_n_rows(files); f++) {
+			const gchar *base = axis_db_result_get_text(files, f, 0);
+
+			if (base != NULL && axis_import_audio_extension(base, strlen(base)))
+				unknown++;
+		}
+		if (unknown > 0 && album->unknown_folder == NULL)
+			album->unknown_folder = axis_library_name_display(path);
+		album->unknown_songs += unknown;
+	}
+	return TRUE;
+}
+
 /* The words of a text[] as array_to_string(..., E'\x1f') gives them. */
 static void
 read_formats(
@@ -499,7 +617,8 @@ resolve(
 	if (target->label == NULL)
 		return FALSE;
 	if (!load_releases(conn, album, error) ||
-	    !load_folders(conn, album, axis_db_result_get_text(row, 0, 6), error))
+	    !load_folders(conn, album, axis_db_result_get_text(row, 0, 6), error) ||
+	    !load_unknown(conn, album, error))
 		return FALSE;
 
 	/* Its songs: by recording, of its present files; those this download
@@ -854,6 +973,79 @@ file_facts(
 	facts->recording_id = tags != NULL ? tags->recording_id : NULL;
 }
 
+/*
+ * Whether the album's format profile takes its files of @family, as exactly
+ * as it takes a release at the search: a lossless format by its depth (FLAC
+ * at 16 bits is "FLAC", at more "FLAC 24-bit"; a depth the probe does not
+ * give is either), and a lossy one by the album's bitrate (each file's
+ * weighted by its length) against the least of design.md section 4 of each
+ * of the profile's formats of that codec (MP3 V2 from 140 kbit/s, MP3 320
+ * from 280: axis_music_format_rates()); a bitrate the probe does not give
+ * is taken, as a name that states none is at the search.  *@words: the
+ * files in words, for the refusal.
+ */
+static gboolean
+profile_takes(
+	const Album                *album,
+	const AxisImportAlbumFile  *files,
+	GArray                     *audio,
+	Family                      family,
+	gchar                     **words
+){
+	gdouble bits = 0;
+	gdouble ms = 0;
+	gint depth = 0;
+	gint kbps = 0;
+	gint lowest = 0;
+	gboolean any = FALSE;
+	guint i;
+
+	*words = NULL;
+	for (i = 0; i < audio->len; i++) {
+		const AxisMediaInfo *media = files[g_array_index(audio, guint, i)].media;
+
+		depth = MAX(depth, media->audio_bit_depth);
+		if (media->audio_bitrate_total > 0 && media->duration_ms > 0) {
+			bits += (gdouble)media->audio_bitrate_total * (gdouble)media->duration_ms;
+			ms += (gdouble)media->duration_ms;
+		}
+	}
+	kbps = ms > 0 ? (gint)(bits / ms / 1000.0 + 0.5) : 0;
+	for (i = 0; i < album->n_formats; i++) {
+		AxisMusicFormat format = album->formats[i];
+		gint floor_kbps = 0;
+
+		if (family_of_format(format) != family)
+			continue;
+		any = TRUE;
+		if (family == FAMILY_FLAC || family == FAMILY_ALAC) {
+			gboolean deep = format == AXIS_MUSIC_FORMAT_FLAC_24 || format == AXIS_MUSIC_FORMAT_ALAC_24;
+
+			if (depth <= 0 || (depth > 16) == deep)
+				return TRUE;
+			continue;
+		}
+		if (family_lossless(family) || kbps <= 0)
+			return TRUE;
+		axis_music_format_rates(format, 0, &floor_kbps, NULL);
+		if (kbps >= floor_kbps)
+			return TRUE;
+		lowest = lowest == 0 ? floor_kbps : MIN(lowest, floor_kbps);
+	}
+	if (!any)
+		*words = g_strdup(family_names[family]);
+	else if (lowest > 0)
+		*words = g_strdup_printf("%s at %d kbit/s, less than the %d kbit/s it takes of %s", family_names[family], kbps,
+			lowest, family_names[family]);
+	else if ((family == FAMILY_FLAC || family == FAMILY_ALAC) && depth > 16)
+		*words = g_strdup_printf("%s at %d bits", family_names[family], depth);
+	else if (family == FAMILY_FLAC || family == FAMILY_ALAC)
+		*words = g_strdup_printf("%s at 16 bits", family_names[family]);
+	else
+		*words = g_strdup(family_names[family]);
+	return FALSE;
+}
+
 static void
 album_decide(
 	gpointer                    data,
@@ -947,13 +1139,13 @@ album_decide(
 		refuse(verdict, "It is one long file with a cue sheet: Axis does not split an image into tracks.");
 		return;
 	}
-	if (album->n_formats > 0) {
-		gboolean taken = FALSE;
+	/* The format profile, unless a person set it aside at the grab (Grab it
+	 * anyway, Grab this one): what was set aside then stays so. */
+	if (album->n_formats > 0 && !target->grab_set_aside) {
+		g_autofree gchar *words = NULL;
 
-		for (i = 0; i < album->n_formats && !taken; i++)
-			taken = family_of_format(album->formats[i]) == family;
-		if (!taken) {
-			refuse(verdict, "Its files are %s, which the format profile %s does not take.", family_names[family],
+		if (!profile_takes(album, files, audio, family, &words)) {
+			refuse(verdict, "Its files are %s, which the format profile %s does not take.", words,
 				album->profile != NULL ? album->profile : "of the album");
 			return;
 		}
@@ -1057,44 +1249,70 @@ album_decide(
 		}
 	}
 	if (best_release == NULL) {
+		/* (A person's grab is never refused for what its files are matched
+		 * to: they are asked.) */
+		if (target->grab_set_aside) {
+			hold(verdict, "music_no_match", g_strdup("No release of the album has tracks its files can be matched "
+				"to. You grabbed this release yourself, so Axis does not refuse it by itself: refuse it, or retry the "
+				"import once the album's releases list it."));
+			verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
+			return;
+		}
 		refuse(verdict, "No release of the album has tracks its files can be matched to.");
 		return;
 	}
 
-	/* Refused: files of no track, or far off; another album by its tags. */
+	/* Refused: files of no track, or far off; another album by its tags.  A
+	 * person's grab (the profile set aside) is held instead, for them to
+	 * say: what they chose is never deleted by a match Axis doubts. */
 	{
 		const gchar *group = most_said(group_ids);
 		gboolean lengths_fit = TRUE;
+		gboolean person = target->grab_set_aside;
 
 		for (i = 0; i < audio->len; i++) {
 			if (best.pairs[i].track >= 0 && !best.pairs[i].length_fits)
 				lengths_fit = FALSE;
 		}
-		if (best.unmatched > 0) {
+		if (best.unmatched > 0 && !(person && overridden(overrides, "music_far"))) {
 			g_autofree gchar *words = release_words(best_release);
 
-			refuse(verdict, "%u of its %u audio files are no track of any release of the album (the nearest is %s).",
-				best.unmatched, audio->len, words);
+			if (person)
+				hold(verdict, "music_far", g_strdup_printf("%u of its %u audio files are no track of any release of the "
+					"album (the nearest is %s). You grabbed this release yourself: File these songs files those that "
+					"are tracks of it and leaves the others in the download; or refuse this download.", best.unmatched,
+					audio->len, words));
+			else
+				refuse(verdict, "%u of its %u audio files are no track of any release of the album (the nearest is "
+					"%s).", best.unmatched, audio->len, words);
 			axis_music_assignment_clear(&best);
 			return;
 		}
-		if (best.distance >= AXIS_MUSIC_TRACK_DISTANCE_MAX) {
+		if (best.distance >= AXIS_MUSIC_TRACK_DISTANCE_MAX && !(person && overridden(overrides, "music_far"))) {
 			g_autofree gchar *words = release_words(best_release);
 
-			refuse(verdict, "Its files are far off the album: its nearest release is %s, at a distance of %.2f.",
-				words, best.distance);
+			if (person)
+				hold(verdict, "music_far", g_strdup_printf("Its files are far off the album: its nearest release is %s, "
+					"at a distance of %.2f. You grabbed this release yourself: File these songs if they are the "
+					"album's, or refuse this download.", words, best.distance));
+			else
+				refuse(verdict, "Its files are far off the album: its nearest release is %s, at a distance of %.2f.",
+					words, best.distance);
 			axis_music_assignment_clear(&best);
 			return;
 		}
 		if (group != NULL && album->group_mbid != NULL && g_ascii_strcasecmp(group, album->group_mbid) != 0 &&
 		    !overridden(overrides, "music_tags_say_other")) {
-			if (!lengths_fit) {
+			if (!lengths_fit && !person) {
 				refuse(verdict, "Its tags name another album of MusicBrainz's, and its tracks do not fit this one's.");
 				axis_music_assignment_clear(&best);
 				return;
 			}
-			hold(verdict, "music_tags_say_other", g_strdup_printf("Its tracks fit %s, but its tags name another album "
-				"of MusicBrainz's. File these songs if they are this album's.", album->title));
+			hold(verdict, "music_tags_say_other", lengths_fit ? g_strdup_printf("Its tracks fit %s, but its tags name "
+				"another album of MusicBrainz's. File these songs if they are this album's.", album->title) :
+				g_strdup_printf("Its tags name another album of MusicBrainz's, and its tracks do not fit %s's. You "
+				"grabbed this release yourself: File these songs if they are this album's, or refuse this download.",
+				album->title));
 			axis_music_assignment_clear(&best);
 			return;
 		}
@@ -1127,9 +1345,16 @@ album_decide(
 				lacking++;
 		}
 		/* (One that brings none of them is of no use: refused, and the
-		 * next looked for.) */
+		 * next looked for; a person's grab is left as it is, with nothing
+		 * filed, not refused.) */
 		if (lacks > 0 && lacking == lacks) {
-			refuse(verdict, "It brings none of the %u songs %s lacks.", lacks, album->title);
+			if (target->grab_set_aside) {
+				hold(verdict, "nothing_wanted", g_strdup_printf("It brings none of the %u songs %s lacks.", lacks,
+					album->title));
+				verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
+			} else {
+				refuse(verdict, "It brings none of the %u songs %s lacks.", lacks, album->title);
+			}
 			axis_music_assignment_clear(&best);
 			return;
 		}
@@ -1141,7 +1366,7 @@ album_decide(
 			return;
 		}
 		if ((bad > 0 || best.distance >= AXIS_MUSIC_ALBUM_DISTANCE_MAX || best.worst >= AXIS_MUSIC_TRACK_DISTANCE_MAX) &&
-		    !overridden(overrides, "music_near")) {
+		    !overridden(overrides, "music_near") && !overridden(overrides, "music_far")) {
 			const AxisImportAlbumFile *worst = best.worst_file >= 0 ?
 				&files[g_array_index(audio, guint, best.worst_file)] : NULL;
 
@@ -1230,6 +1455,19 @@ album_decide(
 			g_free(verdict->text);
 			verdict->text = g_strdup_printf("%s has every song of this download already: Axis replaces no file.",
 				album->title);
+			axis_music_assignment_clear(&best);
+			return;
+		}
+		/* Held: the album's folder in the library holds songs Axis did not
+		 * file, a person's own copy (load_unknown()).  Nothing is filed
+		 * beside them unless a person says so; a file of a name that is
+		 * taken is never replaced either way. */
+		if (album->unknown_songs > 0 && !overridden(overrides, "music_folder_songs")) {
+			g_ptr_array_set_size(verdict->tracks, 0);
+			verdict->left = 0;
+			hold(verdict, "music_folder_songs", g_strdup_printf("Your library already has a folder for this album "
+				"with songs Axis did not file: %s. Axis has not touched it.", album->unknown_folder != NULL ?
+				album->unknown_folder : "its folder"));
 			axis_music_assignment_clear(&best);
 			return;
 		}
@@ -1543,7 +1781,8 @@ axis_music_set_import(
 /* The codes of a hold (album_decide()): a question "File these songs"
  * answers.  The other blocks of an album's import are not overridden: its
  * download can only be refused. */
-static const gchar *const hold_codes[] = { "music_part", "music_near", "music_tags_say_other", NULL };
+static const gchar *const hold_codes[] = { "music_part", "music_near", "music_tags_say_other", "music_far",
+	"music_folder_songs", NULL };
 
 gboolean
 axis_music_hold_answerable(const gchar *code)
@@ -1558,8 +1797,104 @@ axis_music_album_held(const AxisAlbumFacts *facts)
 		g_strcmp0(facts->import_state, "blocked") == 0;
 }
 
+/* The album's hold @import_id, or an error that says why it is not. */
+static gboolean
+held_import(
+	AxisMusic        *self,
+	gint64            album_id,
+	gint64            import_id,
+	AxisAlbumFacts  **facts,
+	GError          **error
+){
+	*facts = NULL;
+	if (!axis_music_get(self, album_id, facts, error))
+		return FALSE;
+	if (*facts == NULL) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "there is no such album in Music");
+		return FALSE;
+	}
+	if (!axis_music_album_held(*facts) || (*facts)->import_id != import_id) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "that download of the album does not "
+			"wait for you any more");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* Whether this Axis runs imports. */
+static gboolean
+imports_run(
+	AxisMusic  *self,
+	GError    **error
+){
+	if (self->import != NULL)
+		return TRUE;
+	g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_UNUSABLE, "imports do not run in this Axis");
+	return FALSE;
+}
+
+/* An error of axis_import_act() as the Music module's. */
+static void
+import_error(
+	GError  *local,
+	GError **error
+){
+	if (local->domain != AXIS_IMPORT_ERROR) {
+		g_propagate_error(error, local);
+		return;
+	}
+	g_set_error(error, AXIS_MUSIC_ERROR, local->code == AXIS_IMPORT_ERROR_NOT_FOUND ? AXIS_MUSIC_ERROR_NOT_FOUND :
+		local->code == AXIS_IMPORT_ERROR_IN_HAND ? AXIS_MUSIC_ERROR_IN_FLIGHT :
+		local->code == AXIS_IMPORT_ERROR_CHANGED ? AXIS_MUSIC_ERROR_EXPIRED : AXIS_MUSIC_ERROR_REFUSED, "%s",
+		local->code == AXIS_IMPORT_ERROR_CHANGED ? "the download's question changed since the page was shown: read "
+		"it again" : local->message);
+	g_error_free(local);
+}
+
 gboolean
 axis_music_file_held(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        import_id,
+	const gchar  *question,
+	const gchar  *user,
+	GError      **error
+){
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	GError *local = NULL;
+
+	if (!held_import(self, album_id, import_id, &facts, error))
+		return FALSE;
+	if (!axis_music_hold_answerable(facts->import_reason)) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "Axis cannot file this download as it "
+			"is: retry its import once what it says is put right, or refuse it");
+		return FALSE;
+	}
+	if (question == NULL || question[0] == '\0') {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_INVALID, "the question answered is not named");
+		return FALSE;
+	}
+	/* (Looked at here as the album reads now, and again by the import under
+	 * the row's lock.) */
+	{
+		g_autofree gchar *now = axis_import_question_token(facts->import_reason, facts->import_text);
+
+		if (strcmp(now, question) != 0) {
+			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "the download's question changed "
+				"since the page was shown: read it again");
+			return FALSE;
+		}
+	}
+	if (!imports_run(self, error))
+		return FALSE;
+	if (axis_import_act_on_question(self->import, import_id, AXIS_IMPORT_ACT_ANYWAY, question, user, &local))
+		return TRUE;
+	import_error(local, error);
+	return FALSE;
+}
+
+gboolean
+axis_music_retry_held(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        import_id,
@@ -1567,37 +1902,13 @@ axis_music_file_held(
 	GError      **error
 ){
 	g_autoptr(AxisAlbumFacts) facts = NULL;
-	g_autoptr(GError) local = NULL;
+	GError *local = NULL;
 
-	if (!axis_music_get(self, album_id, &facts, error))
+	if (!held_import(self, album_id, import_id, &facts, error) || !imports_run(self, error))
 		return FALSE;
-	if (facts == NULL) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "there is no such album in Music");
-		return FALSE;
-	}
-	if (!axis_music_album_held(facts) || facts->import_id != import_id) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "that download of the album does not "
-			"wait for you any more");
-		return FALSE;
-	}
-	if (!axis_music_hold_answerable(facts->import_reason)) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "Axis cannot file this download as it "
-			"is: refuse it, and Axis searches again");
-		return FALSE;
-	}
-	if (self->import == NULL) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_UNUSABLE, "imports do not run in this Axis");
-		return FALSE;
-	}
-	if (axis_import_act(self->import, import_id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, user, NULL, &local))
+	if (axis_import_act(self->import, import_id, AXIS_IMPORT_ACT_RETRY, -1, 0, user, NULL, &local))
 		return TRUE;
-	if (local->domain != AXIS_IMPORT_ERROR) {
-		g_propagate_error(error, g_steal_pointer(&local));
-		return FALSE;
-	}
-	g_set_error(error, AXIS_MUSIC_ERROR, local->code == AXIS_IMPORT_ERROR_NOT_FOUND ? AXIS_MUSIC_ERROR_NOT_FOUND :
-		local->code == AXIS_IMPORT_ERROR_IN_HAND ? AXIS_MUSIC_ERROR_IN_FLIGHT : AXIS_MUSIC_ERROR_REFUSED, "%s",
-		local->message);
+	import_error(local, error);
 	return FALSE;
 }
 
@@ -1681,6 +1992,30 @@ axis_music_request_imports(
 			ok = axis_db_conn_commit(conn, error);
 		else
 			axis_db_conn_rollback(conn, NULL);
+	}
+	/* A blocked import of an album's download whose every grab is closed
+	 * (its download gone, given up, or left by a stage before this one):
+	 * nothing waits for it, and while it is open no later import of the
+	 * album can begin (one import of an album at a time: set_owner() of
+	 * src/import/).  It ends dismissed, its files placed staying, as a
+	 * person's Dismiss ends one, unless a run places it now or a file of it
+	 * is half placed (a temporary name, a file moved and not yet in the
+	 * index), which stays for a person on the Imports page. */
+	if (ok) {
+		ok = axis_db_conn_exec(conn, "UPDATE import i SET state = 'dismissed', finished_at = now(), updated_at = now(),"
+			" reason = 'grab_closed', reason_text = left('Its grab was closed (' || coalesce((SELECT"
+			"  rtrim(g.close_text, '.') FROM music_grab g WHERE g.download_id = i.download_id ORDER BY g.id DESC LIMIT 1),"
+			"  'the download is done with')"
+			"  || '), so nothing waits for this import any more; what it filed stays in the library, the download"
+			" was left with its client, and its release is not put on the blocklist.', 2000), blockers = '[]',"
+			" retry_after = NULL"
+			" WHERE i.module = '" AXIS_MUSIC_MODULE_ID "' AND i.state = 'blocked' AND i.download_id IS NOT NULL"
+			" AND EXISTS (SELECT 1 FROM music_grab g WHERE g.download_id = i.download_id)"
+			" AND NOT EXISTS (SELECT 1 FROM music_grab g WHERE g.download_id = i.download_id AND g.closed_at IS NULL)"
+			" AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND f.library_file_id IS NULL"
+			"  AND (f.step IS NOT NULL OR f.source_state IS NOT NULL))"
+			" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_IMPORT_KEY_PREFIX "' || i.id::text"
+			"  AND j.state = 'running')", 0, NULL, NULL, error);
 	}
 	axis_db_pool_release(self->pool, conn);
 	return ok;

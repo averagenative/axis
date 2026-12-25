@@ -61,6 +61,39 @@ trim_end(GString *text)
 		g_string_truncate(text, text->len - 1);
 }
 
+/* Leading dots and spaces trimmed: a name that starts with a dot is hidden
+ * from a media server's walk and from most players. */
+static void
+trim_start(GString *text)
+{
+	gsize n = 0;
+
+	while (n < text->len && (text->str[n] == ' ' || text->str[n] == '.'))
+		n++;
+	g_string_erase(text, 0, (gssize)n);
+}
+
+/* A name Windows keeps for a device (CON, PRN, AUX, NUL, COM0 to COM9, LPT0
+ * to LPT9), in any case, as the part before the first dot: a library shared
+ * over SMB cannot hold a file or folder of that name.  "_" goes after it. */
+static void
+avoid_device(GString *text)
+{
+	static const gchar *const devices[] = { "CON", "PRN", "AUX", "NUL" };
+	const gchar *dot = strchr(text->str, '.');
+	gsize base = dot != NULL ? (gsize)(dot - text->str) : text->len;
+	gboolean device = FALSE;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(devices) && !device; i++)
+		device = base == 3 && g_ascii_strncasecmp(text->str, devices[i], 3) == 0;
+	if (!device && base == 4 && (g_ascii_strncasecmp(text->str, "COM", 3) == 0 ||
+	    g_ascii_strncasecmp(text->str, "LPT", 3) == 0) && g_ascii_isdigit(text->str[3]))
+		device = TRUE;
+	if (device)
+		g_string_insert_c(text, (gssize)base, '_');
+}
+
 gchar *
 axis_music_name_safe(
 	const gchar *text,
@@ -116,8 +149,10 @@ axis_music_name_safe(
 	trim_end(out);
 	for (p = out->str; *p != '\0' && dots_only; p++)
 		dots_only = *p == '.';
+	trim_start(out);
 	if (out->len == 0 || dots_only)
 		g_string_assign(out, AXIS_MUSIC_NAME_UNTITLED);
+	avoid_device(out);
 	/* The part with its extension fits; the extension is kept whole. */
 	room = AXIS_MUSIC_NAME_PART_BYTES - (ext != NULL ? strlen(ext) + 1 : 0);
 	if (out->len > room) {

@@ -30,6 +30,8 @@
 
 #include <string.h>
 
+#include <json-glib/json-glib.h>
+
 /* The extensions of the audio files the run of an album reads. */
 static const gchar *const audio_extensions[] = {
 	".flac", ".mp3", ".m4a", ".aac", ".alac", ".ogg", ".oga", ".opus", ".wav", ".wv", ".ape", ".aif", ".aiff",
@@ -82,6 +84,158 @@ axis_import_album_verdict_clear(AxisImportAlbumVerdict *verdict)
 	g_clear_pointer(&verdict->text, g_free);
 	g_clear_pointer(&verdict->record, g_free);
 	memset(verdict, 0, sizeof(*verdict));
+}
+
+/* What the probe read, kept with the file's row. */
+
+/* The texts of the tags the owner reads, by their names in the row. */
+typedef struct
+{
+	const gchar *name;
+	gsize        offset;
+} TagText;
+
+static const TagText tag_texts[] = {
+	{ "title", G_STRUCT_OFFSET(AxisMediaMusicTags, title) },
+	{ "artist", G_STRUCT_OFFSET(AxisMediaMusicTags, artist) },
+	{ "album_artist", G_STRUCT_OFFSET(AxisMediaMusicTags, album_artist) },
+	{ "album", G_STRUCT_OFFSET(AxisMediaMusicTags, album) },
+	{ "date", G_STRUCT_OFFSET(AxisMediaMusicTags, date) },
+	{ "original_date", G_STRUCT_OFFSET(AxisMediaMusicTags, original_date) },
+	{ "isrc", G_STRUCT_OFFSET(AxisMediaMusicTags, isrc) },
+	{ "release_id", G_STRUCT_OFFSET(AxisMediaMusicTags, release_id) },
+	{ "release_group_id", G_STRUCT_OFFSET(AxisMediaMusicTags, release_group_id) },
+	{ "recording_id", G_STRUCT_OFFSET(AxisMediaMusicTags, recording_id) },
+	{ "release_track_id", G_STRUCT_OFFSET(AxisMediaMusicTags, release_track_id) },
+	{ "artist_id", G_STRUCT_OFFSET(AxisMediaMusicTags, artist_id) },
+	{ "album_artist_id", G_STRUCT_OFFSET(AxisMediaMusicTags, album_artist_id) }
+};
+
+#define TAG_TEXT(tags, i) (*(gchar **)(gpointer)((guint8 *)(tags) + tag_texts[i].offset))
+
+gchar *
+axis_import_album_media_json(const AxisMediaInfo *media)
+{
+	g_autoptr(JsonBuilder) builder = NULL;
+	g_autoptr(JsonGenerator) generator = NULL;
+	g_autoptr(JsonNode) root = NULL;
+	const AxisMediaMusicTags *tags;
+	guint i;
+
+	if (media == NULL || g_strcmp0(media->status, "ok") != 0)
+		return NULL;
+	tags = &media->music;
+	builder = json_builder_new();
+	json_builder_begin_object(builder);
+#define NUMBER(key, value) \
+	G_STMT_START { json_builder_set_member_name(builder, key); json_builder_add_int_value(builder, value); } G_STMT_END
+	NUMBER("duration_ms", media->duration_ms);
+	NUMBER("audio_streams", media->audio_streams);
+	NUMBER("channels", media->audio_channels);
+	NUMBER("sample_rate", media->audio_sample_rate);
+	NUMBER("bit_depth", media->audio_bit_depth);
+	NUMBER("lossless", media->audio_lossless);
+	NUMBER("bitrate", media->audio_bitrate_total);
+	NUMBER("track", tags->track);
+	NUMBER("track_total", tags->track_total);
+	NUMBER("disc", tags->disc);
+	NUMBER("disc_total", tags->disc_total);
+#undef NUMBER
+	if (media->audio_codec != NULL && strlen(media->audio_codec) <= 60) {
+		json_builder_set_member_name(builder, "codec");
+		json_builder_add_string_value(builder, media->audio_codec);
+	}
+	for (i = 0; i < G_N_ELEMENTS(tag_texts); i++) {
+		const gchar *value = TAG_TEXT(tags, i);
+
+		if (value == NULL || strlen(value) > AXIS_PROBE_MUSIC_VALUE_BYTES || !g_utf8_validate(value, -1, NULL))
+			continue;
+		json_builder_set_member_name(builder, tag_texts[i].name);
+		json_builder_add_string_value(builder, value);
+	}
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	generator = json_generator_new();
+	json_generator_set_root(generator, root);
+	return json_generator_to_data(generator, NULL);
+}
+
+/* A number of @object, or @otherwise when it has none in [@low, @high]. */
+static gint64
+json_number(
+	JsonObject  *object,
+	const gchar *key,
+	gint64       low,
+	gint64       high,
+	gint64       otherwise
+){
+	JsonNode *node = json_object_get_member(object, key);
+	gint64 value;
+
+	if (node == NULL || json_node_get_value_type(node) != G_TYPE_INT64)
+		return otherwise;
+	value = json_node_get_int(node);
+	return value >= low && value <= high ? value : otherwise;
+}
+
+/* A text of @object, or %NULL when it has none that keeps the probe's
+ * bounds. */
+static gchar *
+json_text(
+	JsonObject  *object,
+	const gchar *key,
+	gsize        max
+){
+	JsonNode *node = json_object_get_member(object, key);
+	const gchar *value;
+
+	if (node == NULL || json_node_get_value_type(node) != G_TYPE_STRING)
+		return NULL;
+	value = json_node_get_string(node);
+	if (value == NULL || strlen(value) > max || !g_utf8_validate(value, -1, NULL))
+		return NULL;
+	return g_strdup(value);
+}
+
+AxisMediaInfo *
+axis_import_album_media_read(const gchar *json)
+{
+	g_autoptr(JsonParser) parser = NULL;
+	AxisMediaInfo *media;
+	AxisMediaMusicTags *tags;
+	JsonObject *object;
+	JsonNode *root;
+	guint i;
+
+	if (json == NULL || json[0] == '\0')
+		return NULL;
+	parser = json_parser_new();
+	if (!json_parser_load_from_data(parser, json, -1, NULL))
+		return NULL;
+	root = json_parser_get_root(parser);
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+		return NULL;
+	object = json_node_get_object(root);
+	media = axis_media_info_new();
+	tags = &media->music;
+	media->status = g_strdup("ok");
+	media->duration_ms = json_number(object, "duration_ms", -1, G_MAXINT64, -1);
+	media->audio_streams = (gint)json_number(object, "audio_streams", 0, 10000, 0);
+	media->audio_channels = (gint)json_number(object, "channels", 0, 1000, 0);
+	media->audio_sample_rate = (gint)json_number(object, "sample_rate", 0, 100000000, 0);
+	media->audio_bit_depth = (gint)json_number(object, "bit_depth", 0, 64, 0);
+	media->audio_lossless = (gint)json_number(object, "lossless", -1, 1, -1);
+	media->audio_bitrate_total = json_number(object, "bitrate", -1, G_MAXINT64, -1);
+	media->audio_codec = json_text(object, "codec", 60);
+	tags->track = (gint)json_number(object, "track", AXIS_PROBE_UNKNOWN, AXIS_PROBE_MUSIC_NUMBER_MAX, AXIS_PROBE_UNKNOWN);
+	tags->track_total = (gint)json_number(object, "track_total", AXIS_PROBE_UNKNOWN, AXIS_PROBE_MUSIC_NUMBER_MAX,
+		AXIS_PROBE_UNKNOWN);
+	tags->disc = (gint)json_number(object, "disc", AXIS_PROBE_UNKNOWN, AXIS_PROBE_MUSIC_NUMBER_MAX, AXIS_PROBE_UNKNOWN);
+	tags->disc_total = (gint)json_number(object, "disc_total", AXIS_PROBE_UNKNOWN, AXIS_PROBE_MUSIC_NUMBER_MAX,
+		AXIS_PROBE_UNKNOWN);
+	for (i = 0; i < G_N_ELEMENTS(tag_texts); i++)
+		TAG_TEXT(tags, i) = json_text(object, tag_texts[i].name, AXIS_PROBE_MUSIC_VALUE_BYTES);
+	return media;
 }
 
 void

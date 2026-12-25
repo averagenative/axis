@@ -23,7 +23,11 @@
 --    import recorded it (the stored form of "Artist/Album"): the songs it
 --    lacks go there too, whatever the naming choice says now.
 --  - import_file: 'audio' among the kinds of a download's files, and
---    'track' among the roles of the files an import takes.
+--    'track' among the roles of the files an import takes; and, for an
+--    audio file, what the probe read of it (audio: its codec, rates, length
+--    and tags, as the run of an album shows them to the Music module), so
+--    that a run taken up after files were moved out of the download decides
+--    on the download as it was, as the walk found it then.
 --  - music_event: the kinds the import writes in an album's history.
 --
 -- A download held for a person (part of an album, a track that fits only
@@ -31,17 +35,23 @@
 -- the import's row, as a book's and a film's are: no table of its own
 -- (design.md section 6 says so).
 --
--- Safe on a live database, though not without locks.  The file runs in one
--- transaction, so every lock is held until it commits, and migrations run
--- with lock_timeout off.  The new table's foreign keys take a SHARE ROW
--- EXCLUSIVE lock on music_album, meta_music_track, meta_music_recording,
--- library_file, music_grab and import.  ADD COLUMN takes an ACCESS EXCLUSIVE
--- lock on music_album, and replacing a check one on import_file and
--- music_event; the checks are added NOT VALID and validated after, which
--- reads import_file once while the lock is held (as
--- 20261216154032_books_import.sql did).  Nothing is rewritten: the new
--- column has no default.  import_file holds a row for each file of each
--- import, so its scan takes as long as reading that table once.
+-- On a live database: the file runs in one transaction, so every lock a
+-- statement takes is held until it commits, and migrations run with
+-- lock_timeout off.  ADD COLUMN and the changes of the checks hold an ACCESS
+-- EXCLUSIVE lock (no reads, no writes) on import_file and music_event, and
+-- ADD COLUMN one on music_album, from the first statement on each table to
+-- the commit.  Each VALIDATE, and the check of the new audio column, reads
+-- its whole table while that lock is held; NOT VALID before VALIDATE does
+-- not shorten the lock here, as both are in the one transaction (the form
+-- of 20261216154032_books_import.sql).  import_file has a row for each file
+-- of each import, so the lock lasts about as long as reading import_file
+-- from start to end three times (two VALIDATEs and the new check), which
+-- grows with the imports Axis has kept.  The new table's
+-- foreign keys hold writes to music_album, meta_music_track,
+-- meta_music_recording, library_file, music_grab and import until the
+-- commit too (SHARE ROW EXCLUSIVE).  Nothing is rewritten: no new column
+-- has a default.  Axis runs its migrations at its start, before it serves
+-- or imports, so only another program reading these tables waits.
 
 -- ── An album's files ────────────────────────────────────────────────
 
@@ -102,6 +112,10 @@ ALTER TABLE import_file DROP CONSTRAINT import_file_role;
 ALTER TABLE import_file ADD CONSTRAINT import_file_role CHECK (role IS NULL OR role IN ('film', 'subtitle', 'extra',
 	'episode', 'book', 'track')) NOT VALID;
 ALTER TABLE import_file VALIDATE CONSTRAINT import_file_role;
+-- (Written by the run of an album only, from the probe's answer: an object
+-- of at most 17 tags of 1,000 bytes each and a few numbers.)
+ALTER TABLE import_file ADD COLUMN audio jsonb CONSTRAINT import_file_audio CHECK (audio IS NULL
+	OR (jsonb_typeof(audio) = 'object' AND octet_length(audio::text) <= 40000));
 
 -- ── The album's history ─────────────────────────────────────────────
 

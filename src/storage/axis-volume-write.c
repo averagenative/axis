@@ -418,6 +418,39 @@ fold_key(const gchar *text)
 }
 
 gchar *
+axis_volume_write_folded_entry(
+	gint         dir,
+	const gchar *name
+){
+	g_autofree gchar *key = fold_key(name);
+	struct dirent *entry;
+	gchar *found = NULL;
+	gint copy;
+	DIR *listing;
+
+	if (key == NULL)
+		return NULL;
+	copy = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	listing = copy >= 0 ? fdopendir(copy) : NULL;
+	if (listing == NULL) {
+		if (copy >= 0)
+			close(copy);
+		return NULL;
+	}
+	while (found == NULL && (entry = readdir(listing)) != NULL) {
+		g_autofree gchar *other = NULL;
+
+		if (strcmp(entry->d_name, name) == 0 || strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		other = fold_key(entry->d_name);
+		if (other != NULL && strcmp(other, key) == 0)
+			found = g_strdup(entry->d_name);
+	}
+	closedir(listing);
+	return found;
+}
+
+gchar *
 axis_volume_write_listed_name(
 	gint         parent,
 	const gchar *name,

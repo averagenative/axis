@@ -867,6 +867,17 @@ store_found(
 			ok = axis_db_conn_exec(conn, "UPDATE import_file SET probe_text = $2 WHERE id = $1::bigint", 2, more, NULL,
 				error);
 		}
+		/* An album's song: what the probe read of it, for a run taken up
+		 * after it was moved out of the download (align_found()). */
+		if (ok && run->album && f->kind == AXIS_IMPORT_FILE_AUDIO && f->media != NULL) {
+			g_autofree gchar *audio = axis_import_album_media_json(f->media);
+			const gchar *more[2];
+
+			more[0] = axis_db_result_get_text(inserted, 0, 0);
+			more[1] = audio;
+			ok = audio == NULL || axis_db_conn_exec(conn, "UPDATE import_file SET audio = $2::jsonb WHERE id = $1::bigint",
+				2, more, NULL, error);
+		}
 		/* The row's id names the file's temporary name. */
 		if (ok)
 			axis_db_result_get_int64(inserted, 0, 0, &f->row_id);
@@ -1877,7 +1888,7 @@ align_found(
 		run->found = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_found_free);
 	params[0] = id;
 	if (!axis_db_pool_exec(run->self->pool, "SELECT id, position, path, size, inode, duration_ms, width, height,"
-	        " video_codec, role, accepted, mode = 'move' AND source_state = 'moved' FROM import_file"
+	        " video_codec, role, accepted, mode = 'move' AND source_state = 'moved', audio::text FROM import_file"
 	        " WHERE import_id = $1::bigint ORDER BY position", 1, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
@@ -1947,7 +1958,19 @@ align_found(
 		value = 0;
 		axis_db_result_get_int64(rows, i, 4, &value);
 		f->inode = (guint64)MAX(value, 0);
-		if (!axis_db_result_is_null(rows, i, 5)) {
+		if (run->album) {
+			/* An album's song, as the first run's probe read it: the decision
+			 * is made on the download as it was (store_found()).  One whose
+			 * row keeps nothing is not taken for a song that decodes. */
+			if (f->kind == AXIS_IMPORT_FILE_OTHER && axis_import_audio_extension(f->name, strlen(f->name)))
+				f->kind = AXIS_IMPORT_FILE_AUDIO;
+			if (f->kind == AXIS_IMPORT_FILE_AUDIO) {
+				f->media = axis_import_album_media_read(axis_db_result_get_text(rows, i, 12));
+				f->probed = f->media != NULL;
+				f->probe_ok = f->media != NULL;
+				f->duration_ms = f->media != NULL ? f->media->duration_ms : 0;
+			}
+		} else if (!axis_db_result_is_null(rows, i, 5)) {
 			gint64 number = 0;
 
 			f->probed = TRUE;
@@ -6241,6 +6264,8 @@ note_row(
 /* What the files are decided to be; %TRUE with *@go %FALSE when the import
  * waits or is blocked (recorded). */
 static gboolean album_refused(Run *run, GError **error);
+static gboolean album_left(Run *run, gboolean settled, GError **error);
+static gboolean album_resumed_end(Run *run, GError **error);
 static gboolean disc_go(Run *run, gint disc_index, guint title, gboolean *placed, GError **error);
 static gboolean disc_next_unplaced(Run *run, gint *disc_index, guint *title, gboolean *gone);
 static gboolean program_after_decision(Run *run, gboolean blocked, const gchar *code, gboolean resume,
@@ -6325,6 +6350,20 @@ decide_units(
 			return FALSE;
 		return album_refused(run, error);
 	}
+	/* An album with nothing to file from the download (every song of it
+	 * there already): the import ends, so that no later import of the album
+	 * waits for it; the download stays with its client. */
+	if (run->album && !resume && run->units.blocked && g_strcmp0(run->units.code, "nothing_wanted") == 0) {
+		if (!store_found(run, error))
+			return FALSE;
+		return album_left(run, FALSE, error);
+	}
+	/* An album taken up again that its owner would refuse now, or that has
+	 * nothing more to file: what an earlier run filed stays, and the import
+	 * ends partly imported; the release is never refused for it. */
+	if (run->album && resume && (run->units.refused || (run->units.blocked &&
+	    g_strcmp0(run->units.code, "nothing_wanted") == 0)))
+		return album_resumed_end(run, error);
 	{
 		gboolean ended = FALSE;
 
@@ -6401,8 +6440,7 @@ decide_units(
 	if (run->units.retry_probe)
 		return wait_for(run, run->units.code, run->units.summary, (gint64)PROBE_RETRY_S * (run->attempts + 1), TRUE,
 			error);
-	/* An album taken up again that its owner would refuse now: what an
-	 * earlier run placed stays, and a person looks. */
+	/* (Refused, of an album taken up again: album_resumed_end() above.) */
 	if (run->units.refused)
 		return block_one(run, "refused", FALSE, run->units.summary, error);
 	/* What the album's match was, in its record. */
@@ -6616,6 +6654,20 @@ place_unit(
 
 		*dest_dir = g_strconcat(series_stored, "/", season_stored, NULL);
 		rel = g_strconcat(*dest_dir, "/", file_stored, NULL);
+	}
+	/* An album's song is never filed beside a file of its name in other
+	 * letters or another Unicode form: a player, or a share that ignores
+	 * case, takes the two for one. */
+	if (run->album) {
+		g_autofree gchar *other = axis_volume_write_folded_entry(season_fd, name->file);
+
+		if (other != NULL) {
+			g_autofree gchar *shown = g_utf8_make_valid(other, -1);
+
+			g_set_error(&local, G_IO_ERROR, G_IO_ERROR_EXISTS, "%s is in its folder, the same name in other letters "
+				"or another Unicode form", shown);
+			goto fail;
+		}
 	}
 	if (!step(run, "folder", f->row_id, &local))
 		goto fail;
@@ -6897,8 +6949,9 @@ finish_units(
 			run->root->name, run->mode_text != NULL ? run->mode_text : run->mode, run->recycled > 0 ?
 			" The files they replaced are in the recycle folder of their disk." : "",
 			run->units.left == 0 ? "" : run->assigned != NULL ? " The files were assigned by hand; those that were not "
-			"assigned were left in the download." : " Files that hold no wanted episode were left in the download, each "
-			"with its reason.", said[0] != '\0' ? " " : "", said);
+			"assigned were left in the download." : run->album ? " Files of songs the album has already, and files of "
+			"no song of it, were left in the download, each with its reason." : " Files that hold no wanted episode were "
+			"left in the download, each with its reason.", said[0] != '\0' ? " " : "", said);
 	else
 		text = g_strdup_printf("Partly imported: %u of %u files are in the library; %s Retry the import once that is "
 			"put right.%s%s", done, total, failures, said[0] != '\0' ? " " : "", said);
@@ -7142,17 +7195,63 @@ album_dir_of(const gchar *dest_dir)
 	return slash != NULL ? g_strndup(dest_dir, (gsize)(slash - dest_dir)) : g_strdup(dest_dir);
 }
 
+/* Whether @dir holds a picture a player takes for the album's cover:
+ * cover, folder, front or albumart, as .jpg, .jpeg or .png, in any case
+ * (a person's "Cover.jpg" or "folder.jpg" is the album's cover too). */
+static gboolean
+has_cover(gint dir)
+{
+	static const gchar *const stems[] = { "cover", "folder", "front", "albumart" };
+	static const gchar *const exts[] = { ".jpg", ".jpeg", ".png" };
+	gint copy = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	DIR *listing = copy >= 0 ? fdopendir(copy) : NULL;
+	struct dirent *entry;
+	gboolean found = FALSE;
+
+	if (listing == NULL) {
+		if (copy >= 0)
+			close(copy);
+		/* (Unreadable: as if one were there; nothing is written.) */
+		return TRUE;
+	}
+	while (!found && (entry = readdir(listing)) != NULL) {
+		guint s;
+		guint e;
+
+		for (s = 0; s < G_N_ELEMENTS(stems) && !found; s++) {
+			gsize n = strlen(stems[s]);
+
+			if (g_ascii_strncasecmp(entry->d_name, stems[s], n) != 0)
+				continue;
+			for (e = 0; e < G_N_ELEMENTS(exts) && !found; e++)
+				found = g_ascii_strcasecmp(entry->d_name + n, exts[e]) == 0;
+		}
+	}
+	closedir(listing);
+	return found;
+}
+
+/* The temporary name of an import's cover.jpg: twenty digits, a "1" before
+ * the import's id in nineteen, so that it is never the temporary name of a
+ * placed file, which is a row's id in nineteen digits at most. */
+static gchar *
+cover_temp_name(gint64 import_id)
+{
+	return g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "1%019" G_GINT64_FORMAT, MAX(import_id, 0));
+}
+
 /* An album's cover.jpg, once its songs are filed: the front of the release
- * it was matched to (the target's), in the album's folder, when no file of
- * that name is there; never over one, and an import never waits or fails
- * for it. */
+ * it was matched to (the target's), in the album's folder, when no cover of
+ * any of the names players read is there (has_cover()); never over a file,
+ * and an import never waits or fails for it.  A temporary name a run that
+ * died left for it is removed first. */
 static void
 album_cover(
 	Run         *run,
 	const gchar *album_dest
 ){
 	GBytes *cover = run->target->album_cover;
-	g_autofree gchar *temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GINT64_FORMAT, run->import_id);
+	g_autofree gchar *temp = cover_temp_name(run->import_id);
 	GError *local = NULL;
 	gsize size = 0;
 	const guint8 *data = g_bytes_get_data(cover, &size);
@@ -7164,6 +7263,17 @@ album_cover(
 	if (dir < 0) {
 		g_debug("import %" G_GINT64_FORMAT ": no cover.jpg: %s", run->import_id, local->message);
 		g_error_free(local);
+		return;
+	}
+	if (!axis_volume_write_unlink_temp(run->dest, dir, temp, 0, TRUE, NULL, &local)) {
+		g_debug("import %" G_GINT64_FORMAT ": an earlier cover's temporary name stays: %s", run->import_id,
+			local->message);
+		g_clear_error(&local);
+		close(dir);
+		return;
+	}
+	if (has_cover(dir)) {
+		close(dir);
 		return;
 	}
 	if (!axis_volume_write_new_file(run->dest, dir, temp, "cover.jpg", data, size, 0644, &local)) {
@@ -8534,7 +8644,10 @@ fake_release(
  * release's does.  Nothing waits for a person: the follow-up of the album's
  * module puts the release on its blocklist, closes the grab and looks for
  * the next best (axis-acquire-follow.c, handle_refused()).  One with
- * nothing to give up on (no grab of Axis's) is blocked instead.
+ * nothing to give up on (no grab of Axis's) is blocked instead; so is one
+ * whose download gave the library a file by an import before this one, which
+ * is never refused (its release is not put on a blocklist for it, nor its
+ * download deleted).
  */
 static gboolean
 album_refused(
@@ -8555,8 +8668,8 @@ album_refused(
 	}
 	if (!step(run, "refused", 0, error))
 		return FALSE;
-	text = g_strdup_printf("Refused: %s Axis filed nothing from it, puts the release on the blocklist, and searches "
-		"again.", said);
+	text = g_strdup_printf("Refused: %s Axis filed nothing from it, puts the release on the album's blocklist, "
+		"removes the download from its client with its files, and searches again.", said);
 	cut = axis_import_text_cut(text, 2000);
 	params[0] = id;
 	params[1] = cut;
@@ -8565,16 +8678,160 @@ album_refused(
 	        " WHERE i.id = $1::bigint AND i.state = 'running'"
 	        " AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND (f.step IS NOT NULL"
 	        "  OR f.library_file_id IS NOT NULL OR f.source_state IS NOT NULL))"
+	        " AND NOT EXISTS (SELECT 1 FROM import j JOIN import_file f ON f.import_id = j.id"
+	        "  WHERE j.download_id = i.download_id AND f.library_file_id IS NOT NULL)"
 	        " RETURNING i.id", 2, params, &ended, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(ended) == 0)
+	if (axis_db_result_get_n_rows(ended) == 0) {
+		g_free(text);
+		text = g_strdup_printf("%s Files of this download are in the library already, so Axis neither refuses it nor "
+			"puts its release on the blocklist: retry the import once that is put right, or dismiss it.", said);
 		return block_one(run, "refused", FALSE, text, error);
+	}
 	g_message("import %" G_GINT64_FORMAT ": refused by its owner: %s", run->import_id, said);
 	if (run->report != NULL) {
 		run->report->state = "dismissed";
 		run->report->reason = "refused";
 	}
 	return TRUE;
+}
+
+/*
+ * The run of an album with nothing to file (every song the download brings
+ * is the album's already): the import ends dismissed with the reason
+ * nothing_wanted, in the one statement that ends it (running and held by
+ * this run, nothing of it placed or moved), and its grab is let go (the
+ * owner's stuck()) in the same transaction.  The download is left with its
+ * client, and its release is not put on a blocklist: it is not at fault.
+ * Nothing waits for a person, and no later import of the album waits for
+ * this one (set_owner()).  One that something of it was placed for is
+ * blocked instead, as before; with @settled (a run taken up again, whose
+ * steps recover() settled and that filed nothing), only a file in the
+ * library keeps it from ending.
+ */
+static gboolean
+album_left(
+	Run      *run,
+	gboolean  settled,
+	GError  **error
+){
+	g_autoptr(AxisDbResult) ended = NULL;
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *cut = NULL;
+	const gchar *said = run->units.summary != NULL ? run->units.summary : "The download brings no song the album lacks.";
+	const gchar *params[3];
+	AxisDbConn *conn;
+	gboolean ok;
+
+	text = g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is not put on "
+		"the blocklist.", said);
+	cut = axis_import_text_cut(text, 2000);
+	params[0] = id;
+	params[1] = cut;
+	params[2] = settled ? "t" : "f";
+	conn = axis_db_pool_acquire(run->self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) &&
+		axis_db_conn_exec(conn, "UPDATE import i SET state = 'dismissed', reason = 'nothing_wanted',"
+			" reason_text = $2, blockers = '[]', retry_after = NULL, finished_at = now(), updated_at = now()"
+			" WHERE i.id = $1::bigint AND i.state = 'running'"
+			" AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND (f.library_file_id IS NOT NULL"
+			"  OR (NOT $3::boolean AND (f.step IS NOT NULL OR f.source_state IS NOT NULL))))"
+			" RETURNING i.id", 3, params, &ended, error);
+	if (ok && axis_db_result_get_n_rows(ended) > 0 && run->target != NULL && run->owner->info->stuck != NULL)
+		ok = run->owner->info->stuck(run->owner->data, conn, run->target, "nothing_wanted", cut, error);
+	ok = ok && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(run->self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (axis_db_result_get_n_rows(ended) == 0)
+		return block_with(run, run->units.code, run->units.summary, run->units.blockers, error);
+	history(run, "import_blocked", text);
+	if (run->report != NULL) {
+		run->report->state = "dismissed";
+		run->report->reason = "nothing_wanted";
+	}
+	return TRUE;
+}
+
+/*
+ * The run of an album taken up again (an earlier run of it placed files)
+ * whose owner would refuse the download now, or finds nothing more in it to
+ * file: what was filed stays, and the import ends partly imported (its grab
+ * closed so by the owner's finished()), so that nothing offers to put the
+ * release on a blocklist or to delete a download that filed songs.  One with
+ * a file left half placed by a run that died is blocked for a person to look
+ * at, its grab left open so that the album's notice links to it.
+ */
+static gboolean
+album_resumed_end(
+	Run     *run,
+	GError **error
+){
+	g_autoptr(GPtrArray) placed = load_placed(run, error);
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autofree gchar *retention = axis_import_int_text(run->settings.retention_s);
+	g_autofree gchar *text = NULL;
+	const gchar *said = run->units.summary != NULL ? run->units.summary : "The download is not this album.";
+	const gchar *params[2];
+	guint filed = 0;
+	guint half = 0;
+	guint i;
+	Finish f;
+
+	if (placed == NULL)
+		return FALSE;
+	for (i = 0; i < placed->len; i++) {
+		const Placed *p = g_ptr_array_index(placed, i);
+		static const gchar *const placing[] = { "temp", "copying", "copied", "verifying", "published", NULL };
+
+		if (p->library_file_id > 0)
+			filed++;
+		else if (p->step != NULL && g_strv_contains(placing, p->step))
+			half++;
+	}
+	/* A file left between its copy and its name, or named and not yet
+	 * recorded (recover() settled what it could): blocked with the grab
+	 * left open, never as nothing wanted, which closes it, so that the
+	 * album's notice links to the import, which waits for a person to retry
+	 * it or to dismiss it, which settles that file. */
+	if (half > 0) {
+		g_autofree gchar *words = g_strdup_printf("%s An earlier run of this import left a file half placed: retry the "
+			"import, or dismiss it on its page, which settles that file.", said);
+
+		return block_one(run, run->units.refused ? "refused" : "half_placed", FALSE, words, error);
+	}
+	/* Nothing filed: refused, a person looks, as before; nothing more to
+	 * file, it ends as any download that brings nothing. */
+	if (filed == 0)
+		return run->units.refused ? block_one(run, "refused", FALSE, said, error) : album_left(run, TRUE, error);
+	text = g_strdup_printf("Partly imported: %u %s of this download %s in the library. Axis files nothing more from it "
+		"now: %s The download was left with its client, and its release is not put on the blocklist. Retry the import "
+		"once that is put right.", filed, filed == 1 ? "song" : "songs", filed == 1 ? "is" : "are", said);
+	params[0] = id;
+	params[1] = text;
+	memset(&f, 0, sizeof(f));
+	f.run = run;
+	f.sql = "UPDATE import SET state = 'partial', finished_at = now(), updated_at = now(), reason = 'partly_imported',"
+		" reason_text = left($2, 2000), blockers = '[]', retry_after = NULL"
+		" WHERE id = $1::bigint AND state = 'running' RETURNING id";
+	f.n_params = 2;
+	f.params = params;
+	f.retention = retention;
+	f.complete = FALSE;
+	f.finished = TRUE;
+	f.kind = "import_blocked";
+	f.text = text;
+	if (!axis_db_pool_transact(run->self->pool, "recording an import", finish_work, &f, error))
+		return FALSE;
+	if (run->report != NULL) {
+		run->report->state = "partial";
+		run->report->reason = "partly_imported";
+	}
+	return step(run, "recorded", 0, error);
 }
 
 /* The walk and the probe of the source; %TRUE with *@go %FALSE when the

@@ -855,6 +855,18 @@ axis_import_album_decide(
 void
 axis_import_album_kinds(GPtrArray *found);
 
+/* What the probe read of an audio file, as its import_file row keeps it
+ * (column audio): the numbers and tags the owner's album_decide() reads,
+ * so that a run taken up after the file was moved out of the download
+ * decides on it as the first run did.  %NULL for a probe that failed. */
+gchar *
+axis_import_album_media_json(const AxisMediaInfo *media);
+
+/* The facts axis_import_album_media_json() kept, as a probe's answer
+ * (status "ok"), or %NULL when @json is not such an object. */
+AxisMediaInfo *
+axis_import_album_media_read(const gchar *json);
+
 /* The run of an album: the probe of its audio files (at most
  * AXIS_IMPORT_MAX_FILES), each found's @media; as axis_import_probe_found()
  * otherwise. */

@@ -1620,6 +1620,36 @@ axis_import_act(
 	GError           **error
 );
 
+/* (add-music-module, stage 1c.)  The token of an import's question, its
+ * reason and its words as a page shows them: what a confirmation posts back
+ * to axis_import_act_on_question().  32 hexadecimal digits. */
+gchar *
+axis_import_question_token(
+	const gchar *reason,
+	const gchar *reason_text
+);
+
+/**
+ * axis_import_act_on_question:
+ * @question: the token of the question the person saw
+ *   (axis_import_question_token())
+ *
+ * axis_import_act() of @action (without a position or an owner), only while
+ * the import's reason and words are still those of @question, which is
+ * looked at under the row's lock: otherwise nothing is written and the call
+ * fails with %AXIS_IMPORT_ERROR_CHANGED.  A person's yes to one question
+ * never answers another that came since.
+ */
+gboolean
+axis_import_act_on_question(
+	AxisImport        *self,
+	gint64             import_id,
+	AxisImportAction   action,
+	const gchar       *question,
+	const gchar       *user,
+	GError           **error
+);
+
 /* ── Delete this download ───────────────────────────────────────── */
 
 /**

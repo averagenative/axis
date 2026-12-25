@@ -241,6 +241,8 @@ axis_album_state_label(AxisAlbumState state);
  * @import_id, @import_state, @import_reason, @import_text: (nullable) the
  *   latest import of that grab's download once it finished (0 and %NULL
  *   for none): a blocked one is the album's hold, Waiting for you
+ * @import_filed: an import of that download gave the library a file: its
+ *   release is not refused for it, nor its download deleted
  * @searches_unfound: automatic searches in a row without an acceptable
  *   release
  * @last_search_us, @next_search_us: the schedule's, 0 for none
@@ -289,6 +291,7 @@ typedef struct
 	gchar                 *import_state;
 	gchar                 *import_reason;
 	gchar                 *import_text;
+	gboolean               import_filed;
 } AxisAlbumFacts;
 
 void
@@ -405,10 +408,28 @@ gboolean
 axis_music_hold_answerable(const gchar *code);
 
 /* "File these songs": the import @import_id, the album's question, imports
- * anyway, overriding it.  %AXIS_MUSIC_ERROR_REFUSED when it is not the
- * album's question any more, or not one a person can answer so. */
+ * anyway, overriding it.  @question: the token of the question the page
+ * showed (axis_import_question_token() of its reason and words).
+ * %AXIS_MUSIC_ERROR_REFUSED when the import is not the album's hold any
+ * more, or its question is not one a person can answer so;
+ * %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the question is another
+ * than the one shown (the page is shown again). */
 gboolean
 axis_music_file_held(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        import_id,
+	const gchar  *question,
+	const gchar  *user,
+	GError      **error
+);
+
+/* "Retry the import": the album's hold @import_id, of a question that
+ * "File these songs" does not answer (a Music folder missing, a disk, a
+ * name), run again.  %AXIS_MUSIC_ERROR_REFUSED when it is not the album's
+ * hold any more. */
+gboolean
+axis_music_retry_held(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        import_id,

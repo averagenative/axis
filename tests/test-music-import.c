@@ -12,7 +12,12 @@
  * Part of an album; File these songs; Refuse this download; One disc; A
  * name that is taken; An artist's folder that exists; Partly in library is
  * quiet; In library; A chosen release; and the grab of a download removed
- * at its client (task 3.15) and the scheduler's rule (3.16).
+ * at its client (task 3.15) and the scheduler's rule (3.16).  And what the
+ * review of stage 1c asked for: a run taken up again, a grab set aside by
+ * a person, the album's folder with a person's songs in it, an import held
+ * whose grab was closed, names taken in other letters or Unicode forms, the
+ * cover, two discs, and a refusal and a removal that touch no file of the
+ * library.
  *
  * The album is "Copperfen Nights" by Bo Sample from the stand-in
  * MusicBrainz (tests/axis-test-musicbrainz.h): its standard edition of 12
@@ -483,6 +488,81 @@ in_music(
 	return g_file_test(path, G_FILE_TEST_IS_REGULAR);
 }
 
+/* The token of import @import_id's question, as the album's page shows it
+ * and posts it back. */
+static gchar *
+question_of(
+	Fixture *fx,
+	gint64   import_id
+){
+	g_autofree gchar *reason = q(fx, "SELECT coalesce(reason, '') FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	g_autofree gchar *text = q(fx, "SELECT coalesce(reason_text, '') FROM import WHERE id = %" G_GINT64_FORMAT,
+		import_id);
+
+	return axis_import_question_token(reason, text);
+}
+
+/* The contents of @rel under the Music folder, or NULL. */
+static gchar *
+music_text(
+	Fixture     *fx,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(fx->music_dir, rel, NULL);
+	gchar *text = NULL;
+
+	if (!g_file_get_contents(path, &text, NULL, NULL))
+		return NULL;
+	return text;
+}
+
+/* Every file under the Music folder, its path and its size, sorted: what a
+ * test compares before and after to see that nothing in it changed. */
+static void
+list_tree(
+	GString     *out,
+	const gchar *root,
+	const gchar *rel
+){
+	g_autofree gchar *path = rel[0] != '\0' ? g_build_filename(root, rel, NULL) : g_strdup(root);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	GDir *dir = g_dir_open(path, 0, NULL);
+	const gchar *name;
+	guint i;
+
+	if (dir == NULL)
+		return;
+	while ((name = g_dir_read_name(dir)) != NULL)
+		g_ptr_array_add(names, g_strdup(name));
+	g_dir_close(dir);
+	g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
+	for (i = 0; i < names->len; i++) {
+		g_autofree gchar *sub = rel[0] != '\0' ? g_build_filename(rel, g_ptr_array_index(names, i), NULL) :
+			g_strdup(g_ptr_array_index(names, i));
+		g_autofree gchar *full = g_build_filename(root, sub, NULL);
+		GStatBuf st;
+
+		if (g_lstat(full, &st) != 0)
+			continue;
+		if (S_ISDIR(st.st_mode)) {
+			g_string_append_printf(out, "%s/\n", sub);
+			list_tree(out, root, sub);
+		} else {
+			g_string_append_printf(out, "%s %" G_GINT64_FORMAT " %" G_GUINT64_FORMAT "\n", sub, (gint64)st.st_size,
+				(guint64)st.st_ino);
+		}
+	}
+}
+
+static gchar *
+music_tree(Fixture *fx)
+{
+	GString *out = g_string_new(NULL);
+
+	list_tree(out, fx->music_dir, "");
+	return g_string_free(out, FALSE);
+}
+
 /* A download of the album's tracks @from to @to with @options, imported: the
  * import's state and why. */
 static gchar *
@@ -682,6 +762,273 @@ test_archive(Fixture *fx, gconstpointer data)
 	assert_refused(fx, album, said, "inside an archive (Copperfen Nights.zip)");
 }
 
+/*
+ * The format profile, at the import as at the grab: "MP3 for players" takes
+ * MP3 at 140 kbit/s and more (its lowest format, MP3 V2), so MP3 at 64
+ * kbit/s is refused, by its bit rate and not by its family.
+ */
+static void
+test_profile_bitrate(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const low[] = {
+		"-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", "-g", AXIS_TEST_MB_B1, "-y", "2019", NULL
+	};
+	g_autofree gchar *said = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+		" 'MP3 for players')");
+	said = import_tracks(fx, album, "Bo Sample - Copperfen Nights (2019) [MP3]", low, 1, 12, NULL);
+	assert_refused(fx, album, said, "Its files are MP3 at 64 kbit/s, less than the 140 kbit/s it takes of MP3,"
+		" which the format profile MP3 for players does not take.");
+}
+
+/*
+ * A person's Grab it anyway (the grab's set_aside): what the person set
+ * aside at the grab stays set aside at the import.  FLAC for an album whose
+ * profile is "MP3 for players" is filed, and its release is not put on the
+ * blocklist; a file that does not decode is still refused, which nobody
+ * can set aside.
+ */
+static void
+test_set_aside(Fixture *fx, gconstpointer data)
+{
+	const gchar *release = "Bo Sample - Copperfen Nights (2019) [FLAC] [Anyway]";
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *grab = NULL;
+	gint64 album;
+	gint64 download_id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+		" 'MP3 for players')");
+	{
+		g_autofree gchar *dir = download_dir(fx, release);
+
+		make_tracks(fx, dir, tagged, 1, 12);
+	}
+	download_id = download(fx, album, release);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET set_aside = 'anyway', manual = true, grabbed_by = 'root'");
+	said = run(fx, import_of(fx, download_id));
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	follow(fx);
+	grab = q(fx, "SELECT close_reason FROM music_grab");
+	g_assert_cmpstr(grab, ==, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+}
+
+static void
+test_set_aside_still_refuses(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = download_dir(fx, FLAC);
+	g_autofree gchar *bad = g_build_filename(dir, "05 - Harbour Clerk.flac", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 album;
+	gint64 download_id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	make_tracks(fx, dir, tagged, 1, 12);
+	g_assert_true(g_file_set_contents(bad, "fLaC but nothing after it", -1, &error));
+	download_id = download(fx, album, FLAC);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET set_aside = 'hand', manual = true, grabbed_by = 'root'");
+	said = run(fx, import_of(fx, download_id));
+	assert_starts(said, "dismissed refused: Refused: 05 - Harbour Clerk.flac does not decode");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	/* (Its release goes on the blocklist; a release chosen by hand is not
+	 * followed by a search of Axis's own.) */
+	follow(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE close_reason = 'not_imported'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 1);
+	g_assert_cmpint(state_of(fx, album, NULL), !=, AXIS_ALBUM_WAITING);
+}
+
+/*
+ * A release of two discs: each disc's songs in a folder of its own ("Disc 1",
+ * "Disc 2") under the album's folder, which the album records.
+ */
+static void
+test_two_discs(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *folder = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_release SET media_count = 2 WHERE mbid = '" AXIS_TEST_MB_C1 "'");
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_medium m SET track_count = 6 FROM meta_music_release r"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND m.release_id = r.id");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_medium (release_id, position, format, track_count)"
+		" SELECT id, 2, 'CD', 6 FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C1 "'");
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET medium = 2, position = t.position - 6"
+		" FROM meta_music_release r WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND t.release_id = r.id AND t.position > 6");
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_true(in_music(fx, ALBUM_DIR "/Disc 1/01 - Copperfen Nights.flac"));
+	g_assert_true(in_music(fx, ALBUM_DIR "/Disc 1/06 - Tidewater.flac"));
+	g_assert_true(in_music(fx, ALBUM_DIR "/Disc 2/01 - Low Fen Light.flac"));
+	g_assert_true(in_music(fx, ALBUM_DIR "/Disc 2/06 - Last Ferry.flac"));
+	g_assert_false(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
+	folder = q(fx, "SELECT folder FROM music_album WHERE id = %" G_GINT64_FORMAT, album);
+	g_assert_cmpstr(folder, ==, ALBUM_DIR);
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_IN_LIBRARY);
+}
+
+/* ── The cover (3.34) ───────────────────────────────────────────── */
+
+/* The album's front cover as the stand-in's artwork: a tiny made-up JPEG. */
+static void
+put_cover(Fixture *fx)
+{
+	static const guint8 jpeg[] = { 0xff, 0xd8, 0xff, 0xe0, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+		0xff, 0xd9 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *hash = g_compute_checksum_for_data(G_CHECKSUM_SHA256, jpeg, sizeof(jpeg));
+	g_autofree gchar *path = g_build_filename(fx->t->dir, "data", "artwork", hash, NULL);
+	g_autofree gchar *sql = NULL;
+
+	g_assert_true(g_file_set_contents(path, (const gchar *)jpeg, sizeof(jpeg), &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET poster_ref = '/test/front.jpg' WHERE provider_id = '"
+		AXIS_TEST_MB_B1 "'");
+	sql = g_strdup_printf("INSERT INTO meta_artwork (provider, source_ref, size, sha256, content_type, bytes, width,"
+		" height, fetched_at, last_used_at) SELECT provider, '/test/front.jpg', 'poster', '%s', 'image/jpeg', %u,"
+		" 1, 1, now(), now() FROM meta_title WHERE provider_id = '" AXIS_TEST_MB_B1 "'", hash, (guint)sizeof(jpeg));
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+/* No cover in the album's folder: cover.jpg is written, and no temporary
+ * name is left. */
+static void
+test_cover_written(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *tree = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	put_cover(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_true(in_music(fx, ALBUM_DIR "/cover.jpg"));
+	tree = music_tree(fx);
+	g_assert_null(strstr(tree, ".axis-partial-"));
+}
+
+/* No cover known: none is written. */
+static void
+test_cover_none(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_false(in_music(fx, ALBUM_DIR "/cover.jpg"));
+}
+
+/* A cover the person has stays as it is, whatever its case or name
+ * (cover.jpg, Cover.jpg, folder.png): no second one is written beside it. */
+static void
+cover_kept(
+	Fixture     *fx,
+	const gchar *theirs
+){
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autofree gchar *cover = g_build_filename(folder, theirs, NULL);
+	g_autofree gchar *rel = g_build_filename(ALBUM_DIR, theirs, NULL);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *now = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	put_cover(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(cover, "the person's cover", -1, &error));
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	now = music_text(fx, rel);
+	g_assert_cmpstr(now, ==, "the person's cover");
+	if (strcmp(theirs, "cover.jpg") != 0)
+		g_assert_false(in_music(fx, ALBUM_DIR "/cover.jpg"));
+}
+
+static void
+test_cover_kept(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	cover_kept(fx, "cover.jpg");
+}
+
+static void
+test_cover_kept_case(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	cover_kept(fx, "Cover.jpg");
+}
+
+static void
+test_cover_kept_folder(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	cover_kept(fx, "folder.png");
+}
+
+/* A temporary name of the cover an earlier run of the import left (it
+ * stopped between writing it and naming it): removed, and cover.jpg
+ * written. */
+static void
+test_cover_temp_left(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autofree gchar *dir = download_dir(fx, FLAC);
+	g_autofree gchar *temp = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 album;
+	gint64 import_id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	put_cover(fx);
+	make_tracks(fx, dir, tagged, 1, 12);
+	import_id = import_of(fx, download(fx, album, FLAC));
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	temp = g_strdup_printf("%s/.axis-partial-1%019" G_GINT64_FORMAT, folder, import_id);
+	g_assert_true(g_file_set_contents(temp, "half a cover", -1, &error));
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_assert_true(in_music(fx, ALBUM_DIR "/cover.jpg"));
+}
+
 /* ── Held (3.26 to 3.30, 3.38, 3.40) ────────────────────────────── */
 
 /*
@@ -703,6 +1050,7 @@ test_part_then_rest(Fixture *fx, gconstpointer data)
 	g_autofree gchar *first = NULL;
 	g_autofree gchar *before = NULL;
 	g_autofree gchar *after = NULL;
+	g_autofree gchar *question = NULL;
 	gint64 album;
 	gint64 import_id = 0;
 
@@ -718,10 +1066,18 @@ test_part_then_rest(Fixture *fx, gconstpointer data)
 	/* (It stays held: the grab is open, and no search starts.) */
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 1);
 
-	g_assert_false(axis_music_file_held(fx->music, album, import_id + 1, "root", &error));
+	question = question_of(fx, import_id);
+	g_assert_false(axis_music_file_held(fx->music, album, import_id + 1, question, "root", &error));
 	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
 	g_clear_error(&error);
-	g_assert_true(axis_music_file_held(fx->music, album, import_id, "root", &error));
+	/* A yes to another question (the page was older) answers nothing. */
+	g_assert_false(axis_music_file_held(fx->music, album, import_id, "0123456789abcdef0123456789abcdef", "root",
+		&error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED);
+	g_clear_error(&error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE state = 'blocked'"
+		" AND coalesce(cardinality(override_codes), 0) = 0"), ==, 1);
+	g_assert_true(axis_music_file_held(fx->music, album, import_id, question, "root", &error));
 	g_assert_no_error(error);
 	g_free(said);
 	said = run(fx, import_id);
@@ -831,18 +1187,26 @@ test_chosen_release_only(Fixture *fx, gconstpointer data)
 
 /*
  * Spec (music): Every song already.  A second download of an album that has
- * every song files nothing: the import is blocked with nothing wanted, its
- * grab is closed, and no file is replaced.  A grab by hand of it is
- * refused.
+ * every song files nothing: the import is closed (dismissed, nothing
+ * wanted), its grab is closed, its release is not put on the blocklist, the
+ * download is left with its client, and no file is replaced.  Nothing waits
+ * for a person.  When the album lacks songs again later (the person chose
+ * the deluxe edition), the next download's import runs: the closed one does
+ * not keep it waiting.
  */
 static void
 test_every_song_already(Fixture *fx, gconstpointer data)
 {
+	const gchar *second = "Bo Sample - Copperfen Nights (2019) [FLAC] [Again]";
+	g_autofree gchar *second_dir = download_dir(fx, second);
+	g_autoptr(GError) error = NULL;
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *again = NULL;
+	g_autofree gchar *third = NULL;
 	g_autofree gchar *before = NULL;
 	g_autofree gchar *after = NULL;
 	gint64 album;
+	gint64 deluxe;
 
 	(void)data;
 	if (!tools(fx))
@@ -851,20 +1215,75 @@ test_every_song_already(Fixture *fx, gconstpointer data)
 	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
 	assert_starts(said, "imported");
 	before = q(fx, "SELECT string_agg(file_id::text, ',' ORDER BY file_id) FROM music_file");
-	again = import_tracks(fx, album, "Bo Sample - Copperfen Nights (2019) [FLAC] [Again]", tagged, 1, 12, NULL);
-	assert_starts(again, "blocked nothing_wanted: Copperfen Nights has every song of this download already");
+	again = import_tracks(fx, album, second, tagged, 1, 12, NULL);
+	assert_starts(again, "dismissed nothing_wanted: Nothing filed: Copperfen Nights has every song of this download"
+		" already");
+	assert_contains(again, "The download was left with its client, and its release is not put on the blocklist.");
 	after = q(fx, "SELECT string_agg(file_id::text, ',' ORDER BY file_id) FROM music_file");
 	g_assert_cmpstr(before, ==, after);
+	follow(fx);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE removal IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+	g_assert_true(g_file_test(second_dir, G_FILE_TEST_IS_DIR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE state IN ('blocked', 'waiting')"), ==, 0);
 	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_IN_LIBRARY);
+
+	/* The album lacks 3 songs again: the next download is imported. */
+	deluxe = query_int(fx, "SELECT id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "'");
+	g_assert_true(axis_music_choose_release(fx->music, album, deluxe, "root", &error));
+	g_assert_no_error(error);
+	third = import_tracks(fx, album, "Bo Sample - Copperfen Nights (2019) [Deluxe] [FLAC]", tagged, 1, 15, NULL);
+	assert_starts(third, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 15);
+	g_assert_true(in_music(fx, ALBUM_DIR "/15 - Almanac.flac"));
+}
+
+/*
+ * An import held for a person whose grab was closed since (here by hand, as
+ * a removal at the client or a person would): nothing waits for it any
+ * more, so the follow-up closes it, saying why, and the album's next
+ * download is imported and does not wait behind it.
+ */
+static void
+test_held_grab_closed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *closed = NULL;
+	g_autofree gchar *next = NULL;
+	gint64 album;
+	gint64 import_id = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 9, &import_id);
+	assert_starts(said, "blocked music_part:");
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'removed',"
+		" close_text = 'The download was removed at its client.'");
+	follow(fx);
+	closed = q(fx, "SELECT state || ' ' || reason || ': ' || reason_text FROM import WHERE id = %" G_GINT64_FORMAT,
+		import_id);
+	assert_starts(closed, "dismissed grab_closed: Its grab was closed (The download was removed at its client), so"
+		" nothing waits for this import any more");
+	assert_contains(closed, "its release is not put on the blocklist");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+	g_assert_cmpint(state_of(fx, album, NULL), !=, AXIS_ALBUM_WAITING);
+	next = import_tracks(fx, album, "Bo Sample - Copperfen Nights (2019) [FLAC] [Next]", tagged, 1, 12, NULL);
+	assert_starts(next, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
 }
 
 /* ── Names and folders (3.35, 3.36) ─────────────────────────────── */
 
 /*
  * Spec (music): A name that is taken.  A file a person put at the name of
- * track 3 stays as it is; the other 11 are filed, and the import waits to
- * try the one again.
+ * track 3 stays as it is; the other 11 are filed (moved out of the Usenet
+ * download), and the import waits to try the one again.  Tried again while
+ * the name is still taken, it waits again: the 11 it filed count as filed,
+ * so it neither refuses the download nor puts its release on the
+ * blocklist.  Once the name is free, the next try files the twelfth.
  */
 static void
 test_name_taken(Fixture *fx, gconstpointer data)
@@ -873,8 +1292,11 @@ test_name_taken(Fixture *fx, gconstpointer data)
 	g_autofree gchar *theirs = g_build_filename(folder, "03 - The Saltmere Road.flac", NULL);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *said = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *last = NULL;
 	g_autofree gchar *now = NULL;
 	gint64 album;
+	gint64 import_id = 0;
 
 	(void)data;
 	if (!tools(fx))
@@ -882,7 +1304,7 @@ test_name_taken(Fixture *fx, gconstpointer data)
 	album = copperfen(fx);
 	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
 	g_assert_true(g_file_set_contents(theirs, "a person's own file", -1, &error));
-	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
 	/* (Tried again later, as any file that could not be placed, and then
 	 * partly done.) */
 	assert_starts(said, "waiting place_failed: 11 of 12 files are in the library");
@@ -891,6 +1313,294 @@ test_name_taken(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(now, ==, "a person's own file");
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 11);
 	g_assert_cmpint(songs_of(fx, album), ==, 11);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE source_state = 'moved'"), ==, 11);
+
+	/* Tried again, the name still taken. */
+	again = run(fx, import_id);
+	assert_starts(again, "waiting place_failed: 11 of 12 files are in the library");
+	g_free(now);
+	now = NULL;
+	g_assert_true(g_file_get_contents(theirs, &now, NULL, &error));
+	g_assert_cmpstr(now, ==, "a person's own file");
+	follow(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 11);
+
+	/* The person moved their file away: the twelfth is filed. */
+	g_assert_cmpint(g_unlink(theirs), ==, 0);
+	last = run(fx, import_id);
+	assert_starts(last, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 12);
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	g_assert_true(in_music(fx, ALBUM_DIR "/03 - The Saltmere Road.flac"));
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_IN_LIBRARY);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+}
+
+/*
+ * A run taken up again that refuses what is left (here the album's profile
+ * was changed between the runs, so it no longer takes FLAC): the 11 songs
+ * it filed stay, and the import ends partly imported, with its grab closed
+ * as imported; the release is not put on the blocklist and the download is
+ * not deleted.  And should an import of a download that filed songs ever be
+ * dismissed as refused (an older row, a hand), the follow-up neither puts
+ * its release on the blocklist nor asks its client to delete it.
+ */
+static void
+test_resumed_refusal(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autofree gchar *theirs = g_build_filename(folder, "03 - The Saltmere Road.flac", NULL);
+	g_autofree gchar *dir = download_dir(fx, FLAC);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *grab = NULL;
+	g_autofree gchar *tree = NULL;
+	g_autofree gchar *tree_after = NULL;
+	gint64 album;
+	gint64 import_id = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(theirs, "a person's own file", -1, &error));
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
+	assert_starts(said, "waiting place_failed: 11 of 12 files are in the library");
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+		" 'MP3 for players')");
+	again = run(fx, import_id);
+	assert_starts(again, "partial partly_imported: Partly imported: 11 songs of this download are in the library.");
+	assert_contains(again, "Its files are FLAC, which the format profile MP3 for players does not take.");
+	assert_contains(again, "its release is not put on the blocklist");
+	follow(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE removal IS NOT NULL"), ==, 0);
+	grab = q(fx, "SELECT close_reason FROM music_grab");
+	g_assert_cmpstr(grab, ==, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 11);
+	g_assert_true(g_file_test(dir, G_FILE_TEST_IS_DIR));
+
+	/* A refused import of a download that filed songs, its grab open. */
+	tree = music_tree(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = NULL, close_reason = NULL, close_text = NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE import SET state = 'dismissed', reason = 'refused',"
+		" reason_text = 'Refused: made up for the test.'");
+	follow(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE removal IS NOT NULL"), ==, 0);
+	grab = (g_free(grab), q(fx, "SELECT close_reason || ': ' || close_text FROM music_grab"));
+	assert_starts(grab, "not_imported: Its import refused the rest of it; files of it are in the library");
+	g_assert_true(g_file_test(dir, G_FILE_TEST_IS_DIR));
+	tree_after = music_tree(fx);
+	g_assert_cmpstr(tree, ==, tree_after);
+}
+
+/*
+ * A name taken in other letters ("03 - THE SALTMERE ROAD.flac") or in
+ * another Unicode form (the title with a precomposed letter, the person's
+ * file with a combining accent): neither is filed beside the person's file,
+ * which would look like the same name; both wait to be tried again, and the
+ * person's files stay as they are.
+ */
+static void
+test_name_taken_folded(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autofree gchar *upper = g_build_filename(folder, "03 - THE SALTMERE ROAD.flac", NULL);
+	/* "A Quiet Orch" + "a" + a combining acute + "rd": the NFD form. */
+	g_autofree gchar *decomposed = g_build_filename(folder, "04 - A Quiet Orcha\xcc\x81rd.flac", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 album;
+	gint64 import_id = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	/* (The release's title of track 4 with a precomposed a-acute.) */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = 'A Quiet Orch\xc3\xa1rd'"
+		" FROM meta_music_release r WHERE r.mbid IN ('" AXIS_TEST_MB_C1 "', '" AXIS_TEST_MB_C2 "')"
+		" AND t.release_id = r.id AND t.position = 4");
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(upper, "a person's own file", -1, &error));
+	g_assert_true(g_file_set_contents(decomposed, "another of the person's files", -1, &error));
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
+	if (g_str_has_prefix(said, "blocked music_near")) {
+		g_autofree gchar *question = question_of(fx, import_id);
+
+		g_assert_true(axis_music_file_held(fx->music, album, import_id, question, "root", &error));
+		g_assert_no_error(error);
+		g_free(said);
+		said = run(fx, import_id);
+	}
+	assert_starts(said, "waiting place_failed: 10 of 12 files are in the library");
+	assert_contains(said, "the same name in other letters or another Unicode form");
+	g_assert_false(in_music(fx, ALBUM_DIR "/03 - The Saltmere Road.flac"));
+	g_assert_false(in_music(fx, ALBUM_DIR "/04 - A Quiet Orch\xc3\xa1rd.flac"));
+	g_assert_true(g_file_get_contents(upper, &now, NULL, &error));
+	g_assert_cmpstr(now, ==, "a person's own file");
+	g_free(now);
+	now = NULL;
+	g_assert_true(g_file_get_contents(decomposed, &now, NULL, &error));
+	g_assert_cmpstr(now, ==, "another of the person's files");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 10);
+}
+
+/*
+ * The album's folder exists in the library, with the person's own copy of
+ * it at their own names, which Axis did not file (no song of it is the
+ * album's): the import is held and touches nothing.  File these songs
+ * beside them files the download's songs at the names Axis gives, beside
+ * the person's, which stay as they are.
+ */
+static void
+test_folder_with_songs(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *reason = NULL;
+	AxisScanResult *scan;
+	gint64 album;
+	gint64 import_id = 0;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	for (i = 0; i < 12; i++) {
+		g_autofree gchar *name = g_strdup_printf("%s/%02u. %s.flac", folder, i + 1, tracks[i].title);
+
+		g_assert_true(g_file_set_contents(name, "the person's own rip", -1, &error));
+	}
+	scan = axis_test_library_scan(fx->t, fx->root_id);
+	axis_scan_result_free(scan);
+	before = music_tree(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
+	assert_starts(said, "blocked music_folder_songs: Your library already has a folder for this album with songs Axis"
+		" did not file: " ALBUM_DIR ". Axis has not touched it.");
+	{
+		g_autofree gchar *after = music_tree(fx);
+
+		g_assert_cmpstr(before, ==, after);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	g_assert_cmpint(state_of(fx, album, &reason), ==, AXIS_ALBUM_WAITING);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 1);
+
+	question = question_of(fx, import_id);
+	g_assert_true(axis_music_file_held(fx->music, album, import_id, question, "root", &error));
+	g_assert_no_error(error);
+	g_free(said);
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	g_assert_true(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
+	for (i = 0; i < 12; i++) {
+		g_autofree gchar *rel = g_strdup_printf("%s/%02u. %s.flac", ALBUM_DIR, i + 1, tracks[i].title);
+		g_autofree gchar *now = music_text(fx, rel);
+
+		g_assert_cmpstr(now, ==, "the person's own rip");
+	}
+}
+
+/* The album's folder exists, empty or with no audio file in it (a note of
+ * the person's): it is filed into as any other, and the note stays. */
+static void
+test_folder_without_songs(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autofree gchar *note = g_build_filename(folder, "notes.txt", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *now = NULL;
+	AxisScanResult *scan;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(note, "a note of the person's", -1, &error));
+	scan = axis_test_library_scan(fx->t, fx->root_id);
+	axis_scan_result_free(scan);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	now = music_text(fx, ALBUM_DIR "/notes.txt");
+	g_assert_cmpstr(now, ==, "a note of the person's");
+}
+
+/*
+ * Refuse this download, and the album's removal, never touch a file of the
+ * library: the album has 9 songs filed; a second download, of 2 of the 3 it
+ * lacks, is held and refused (its release on the blocklist, the download
+ * deleted with its files); then the album is removed.  The Music folder is
+ * as it was at each step, file by file.
+ */
+static void
+test_refuse_and_remove_keep_library(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisImportDeletePreview) preview = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *removed = NULL;
+	AxisImportDeleteOutcome outcome;
+	gint64 album;
+	gint64 import_id = 0;
+	gint64 second_id = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 9, &import_id);
+	assert_starts(said, "blocked music_part:");
+	question = question_of(fx, import_id);
+	g_assert_true(axis_music_file_held(fx->music, album, import_id, question, "root", &error));
+	g_assert_no_error(error);
+	g_free(said);
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	follow(fx);
+	before = music_tree(fx);
+	g_assert_nonnull(strstr(before, "09 - Paper Boats.flac"));
+
+	second = import_tracks(fx, album, "Bo Sample - Copperfen Nights (2019) [FLAC] [Two]", tagged, 10, 11,
+		&second_id);
+	assert_starts(second, "blocked music_part: The download brings 2 of the 3 songs Copperfen Nights lacks.");
+	g_assert_true(axis_import_delete_preview(fx->import, second_id, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_true(preview->allowed);
+	g_assert_true(axis_import_delete_download(fx->import, second_id, preview->digest, TRUE, "root", &outcome,
+		&error));
+	g_assert_no_error(error);
+	follow(fx);
+	after = music_tree(fx);
+	g_assert_cmpstr(before, ==, after);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 9);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_blocklist"), ==, 1);
+
+	g_assert_true(axis_music_remove(fx->music, album, "root", &error));
+	g_assert_no_error(error);
+	follow(fx);
+	removed = music_tree(fx);
+	g_assert_cmpstr(before, ==, removed);
 }
 
 /*
@@ -1001,6 +1711,23 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/hold/part", Fixture, NULL, test_part_then_rest);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/refuse", Fixture, NULL, test_refuse_held);
 	AXIS_TEST_ADD_DB_CASE("/music/names/taken", Fixture, NULL, test_name_taken);
+	AXIS_TEST_ADD_DB_CASE("/music/names/taken-folded", Fixture, NULL, test_name_taken_folded);
+	AXIS_TEST_ADD_DB_CASE("/music/import/resumed-refusal", Fixture, NULL, test_resumed_refusal);
+	AXIS_TEST_ADD_DB_CASE("/music/folder/with-songs", Fixture, NULL, test_folder_with_songs);
+	AXIS_TEST_ADD_DB_CASE("/music/folder/without-songs", Fixture, NULL, test_folder_without_songs);
+	AXIS_TEST_ADD_DB_CASE("/music/hold/refuse-and-remove-keep-library", Fixture, NULL,
+		test_refuse_and_remove_keep_library);
+	AXIS_TEST_ADD_DB_CASE("/music/hold/grab-closed", Fixture, NULL, test_held_grab_closed);
+	AXIS_TEST_ADD_DB_CASE("/music/import/profile-bitrate", Fixture, NULL, test_profile_bitrate);
+	AXIS_TEST_ADD_DB_CASE("/music/import/set-aside", Fixture, NULL, test_set_aside);
+	AXIS_TEST_ADD_DB_CASE("/music/import/set-aside-still-refuses", Fixture, NULL, test_set_aside_still_refuses);
+	AXIS_TEST_ADD_DB_CASE("/music/names/two-discs", Fixture, NULL, test_two_discs);
+	AXIS_TEST_ADD_DB_CASE("/music/cover/written", Fixture, NULL, test_cover_written);
+	AXIS_TEST_ADD_DB_CASE("/music/cover/none", Fixture, NULL, test_cover_none);
+	AXIS_TEST_ADD_DB_CASE("/music/cover/kept", Fixture, NULL, test_cover_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/cover/kept-case", Fixture, NULL, test_cover_kept_case);
+	AXIS_TEST_ADD_DB_CASE("/music/cover/kept-folder", Fixture, NULL, test_cover_kept_folder);
+	AXIS_TEST_ADD_DB_CASE("/music/cover/temp-left", Fixture, NULL, test_cover_temp_left);
 	AXIS_TEST_ADD_DB_CASE("/music/names/artist-folder", Fixture, NULL, test_artist_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/download-removed", Fixture, NULL, test_download_removed);
 	AXIS_TEST_ADD_DB_CASE("/music/schedule/leaves-whole", Fixture, NULL, test_schedule_leaves_whole);

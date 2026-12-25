@@ -475,6 +475,8 @@ done_notice(HtmxRequest *request)
 	else if (g_strcmp0(done, "filing") == 0)
 		text = "Axis is filing the songs of that download that the album lacks. The History card below says when it "
 			"is done.";
+	else if (g_strcmp0(done, "retrying") == 0)
+		text = "Axis is trying that download's import again. The History card below says how it ends.";
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -1045,6 +1047,7 @@ typedef struct
 	AxisAcquireSearchInfo *search;	/* (nullable) its last automatic search */
 	GPtrArray      *candidates;	/* AxisAcquireCandidate: what it found */
 	GPtrArray      *blocks;		/* AxisAcquireBlock: its blocklist (an administrator's page) */
+	gboolean        changed;	/* File these songs: shown again, as its question changed */
 	GError         *error;
 } AlbumWork;
 
@@ -1528,11 +1531,23 @@ blocklist_card(
 	return card;
 }
 
+/* The label of "File these songs" for @code: beside a person's own copy,
+ * it says so. */
+static const gchar *
+file_held_label(const gchar *code)
+{
+	return g_strcmp0(code, "music_folder_songs") == 0 ? "File these songs beside them" : "File these songs";
+}
+
 /* (Stage 1c.)  The album's import waits for a person: what it asks, and
- * the answers.  "File these songs" (when the question is one a person can
- * answer so) and "Refuse this download" go to pages that say what each
- * does; the second is the shared confirmation of Imports, which says that
- * the release goes on the blocklist and that its files are deleted. */
+ * the answers.  A question a person answers by filing: "File these songs",
+ * the card's one filled button, to a page that says what it does.  One that
+ * filing does not answer (a Music folder missing, a disk, a name taken):
+ * "Retry the import", once what it says is put right.  "Refuse this
+ * download", last, goes to the shared confirmation of Imports, which says
+ * that the release goes on the blocklist and that its files are deleted;
+ * a download that gave the library a file is never refused so, and the
+ * card does not offer it. */
 static HtmxNode *
 hold_card(
 	HtmxRequest *request,
@@ -1547,19 +1562,35 @@ hold_card(
 	if (work->admin) {
 		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 		g_autofree gchar *file = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/file-held", work->id);
+		g_autofree gchar *retry = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/retry-held", work->id);
 		g_autofree gchar *import = g_strdup_printf("/imports/%" G_GINT64_FORMAT, facts->import_id);
 		g_autofree gchar *refuse = axis_web_imports_delete_path(facts->import_id, TRUE);
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, facts->import_id);
 		gboolean answerable = axis_music_hold_answerable(facts->import_reason);
+		const gchar *label = file_held_label(facts->import_reason);
+		g_autofree gchar *help = NULL;
+		const gchar *refusal = facts->import_filed ? " Files of this download are in the library already, so Axis "
+			"does not offer to refuse it." : answerable ? " Refuse this download puts its release on the album's "
+			"blocklist, deletes the download with its files, and searches again." : " Or refuse this download: that "
+			"puts its release on the album's blocklist, deletes the download with its files, and searches again.";
 
-		ADD(card, axis_web_storage_text("help", answerable ? "File these songs files the songs of this download that "
-			"the album lacks, and replaces no file. Refuse this download puts its release on the album's blocklist, "
-			"deletes the download with its files, and searches again." : "Axis cannot file this download as it is. "
-			"Refuse this download puts its release on the album's blocklist, deletes the download with its files, and "
-			"searches again."));
 		if (answerable)
-			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, file, "File these songs");
+			help = g_strdup_printf("%s files the songs of this download that the album lacks, and replaces no file.%s",
+				label, refusal);
+		else
+			help = g_strdup_printf("Axis cannot file this download as it is. Put right what it says, then retry the "
+				"import.%s", refusal);
+		ADD(card, axis_web_storage_text("help", help));
+		if (answerable) {
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, file, label);
+		} else {
+			HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, retry, "Retry the import");
+
+			ADD(form, hidden("import", id));
+		}
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, import, "Open the import");
-		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, refuse, "Refuse this download");
+		if (!facts->import_filed)
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, refuse, "Refuse this download");
 		ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
 	}
 	return card;
@@ -1866,6 +1897,10 @@ file_held_done(
 	g_autofree gchar *action = NULL;
 	g_autofree gchar *import = NULL;
 	g_autofree gchar *outcome = NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *title = NULL;
+	const gchar *label;
+	HtmxResponse *response;
 	HtmxForm *form;
 
 	(void)self;
@@ -1876,7 +1911,6 @@ file_held_done(
 	back = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#hold", work->id);
 	if (!axis_music_album_held(work->facts) || !axis_music_hold_answerable(work->facts->import_reason)) {
 		g_autoptr(HtmxDiv) gone = htmx_div_new();
-		HtmxResponse *response;
 		HtmxP *line = htmx_p_new();
 
 		ADD(gone, heading(1, "Nothing to file"));
@@ -1889,18 +1923,28 @@ file_held_done(
 	}
 	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/file-held", work->id);
 	import = g_strdup_printf("%" G_GINT64_FORMAT, work->facts->import_id);
-	ADD(content, heading(1, "File these songs?"));
+	question = axis_import_question_token(work->facts->import_reason, work->facts->import_text);
+	label = file_held_label(work->facts->import_reason);
+	title = g_strdup_printf("%s?", label);
+	ADD(content, heading(1, title));
+	/* (Shown again: the question changed between the page and the post.) */
+	if (work->changed)
+		ADD(content, axis_web_storage_text("notice", "The download's question changed since the page was shown. "
+			"Nothing was filed: read it again below."));
 	ADD(content, axis_web_storage_text(NULL, work->facts->import_text != NULL ? work->facts->import_text : ""));
-	outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library, at the "
+	outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library%s, at the "
 		"names the naming setting gives them, and records them on the album. It replaces no file, and the release is "
 		"not put on the blocklist. A file of a song the album has already stays with the download. Afterwards the "
 		"download is removed from its client as after any import. Axis keeps searching for the songs the album still "
-		"lacks.", work->facts->grab_release != NULL ? work->facts->grab_release : "the download", work->facts->title);
+		"lacks.", work->facts->grab_release != NULL ? work->facts->grab_release : "the download", work->facts->title,
+		g_strcmp0(work->facts->import_reason, "music_folder_songs") == 0 ? ", beside the songs that are there "
+		"already; a name that is taken stays as it is, and that song is not filed" : "");
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	form = post_form(request, action);
 	ADD(form, hidden("confirm", "yes"));
 	ADD(form, hidden("import", import));
-	ADD(form, submit_button("File these songs", NULL));
+	ADD(form, hidden("question", question));
+	ADD(form, submit_button(label, NULL));
 	ADD(content, form);
 	{
 		HtmxP *line = htmx_p_new();
@@ -1908,7 +1952,10 @@ file_held_done(
 		ADD(line, axis_web_browser_link(back, "Keep it waiting, and go back to the album"));
 		ADD(content, line);
 	}
-	return axis_web_page_respond(request, "File these songs?", HTMX_NODE(content));
+	response = axis_web_page_respond(request, title, HTMX_NODE(content));
+	if (work->changed)
+		htmx_response_set_status(response, 409);
+	return response;
 }
 
 static HtmxResponse *
@@ -2992,7 +3039,8 @@ typedef enum
 	ACT_ARTIST_FETCH,	/* an artist's list: Try again */
 	ACT_SEARCH,		/* Search now */
 	ACT_UNBLOCK,		/* a release off the blocklist */
-	ACT_FILE_HELD		/* File these songs: the album's import's question answered */
+	ACT_FILE_HELD,		/* File these songs: the album's import's question answered */
+	ACT_RETRY_HELD		/* Retry the import: the album's import, of a question filing does not answer */
 } Act;
 
 typedef struct
@@ -3006,7 +3054,9 @@ typedef struct
 	gboolean   on;
 	gint64     release_id;
 	gint64     entry_id;	/* unblock: the blocklist's entry */
-	gint64     import_id;	/* file held: the import the page showed */
+	gint64     import_id;	/* file held, retry held: the import the page showed */
+	gchar     *question;	/* file held: the token of the question it showed */
+	AxisAlbumFacts *facts;	/* out: file held, its question changed: the album as it is */
 	AxisMusicAsked asked;	/* out: search */
 	GArray    *picks;	/* add many: title ids */
 	gchar     *user;
@@ -3022,6 +3072,8 @@ act_work_free(gpointer data)
 
 	g_clear_pointer(&work->picks, g_array_unref);
 	g_free(work->user);
+	g_free(work->question);
+	g_clear_pointer(&work->facts, axis_album_facts_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -3106,7 +3158,13 @@ act_run(
 		(void)axis_music_unblock(self, work->id, work->entry_id, work->user, &work->error);
 		break;
 	case ACT_FILE_HELD:
-		(void)axis_music_file_held(self, work->id, work->import_id, work->user, &work->error);
+		/* A question that changed: the page again, as the album is now. */
+		if (!axis_music_file_held(self, work->id, work->import_id, work->question, work->user, &work->error) &&
+		    g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED))
+			(void)axis_music_get(self, work->id, &work->facts, NULL);
+		break;
+	case ACT_RETRY_HELD:
+		(void)axis_music_retry_held(self, work->id, work->import_id, work->user, &work->error);
 		break;
 	default:
 		(void)axis_music_remove(self, work->id, work->user, &work->error);
@@ -3123,7 +3181,7 @@ act_done(
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
 	const gchar *headings[] = { "Not added", "Not added", "Not saved", "Not saved", "Not saved", "Not removed",
-		"Not asked", "Not asked", "Not searched", "Not taken off", "Not filed" };
+		"Not asked", "Not asked", "Not searched", "Not taken off", "Not filed", "Not retried" };
 
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
@@ -3132,6 +3190,17 @@ act_done(
 		if (work->error->domain != AXIS_MUSIC_ERROR)
 			return axis_web_internal_error(request, work->error);
 		message = g_strdup_printf("%c%s.", g_ascii_toupper(work->error->message[0]), work->error->message + 1);
+		if (work->act == ACT_FILE_HELD && work->error->code == AXIS_MUSIC_ERROR_EXPIRED && work->facts != NULL) {
+			/* The question as it is now, to answer or not. */
+			AlbumWork shown;
+
+			memset(&shown, 0, sizeof(shown));
+			shown.id = work->id;
+			shown.admin = TRUE;
+			shown.facts = work->facts;
+			shown.changed = TRUE;
+			return file_held_done(self, request, &shown);
+		}
 		if (work->error->code == AXIS_MUSIC_ERROR_EXISTS && work->album_id > 0) {
 			/* Refused, with the way to the album that is managed. */
 			g_autoptr(HtmxDiv) content = htmx_div_new();
@@ -3196,6 +3265,11 @@ act_done(
 			work->id, work->import_id);
 		location = album_href(work->id);
 		return axis_web_place_redirect(request, location, "filing", "history");
+	case ACT_RETRY_HELD:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT ": import %" G_GINT64_FORMAT " retried", work->id,
+			work->import_id);
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, "retrying", "history");
 	default:
 		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " removed", work->id);
 		return axis_web_place_redirect(request, "/music", "removed", NULL);
@@ -3300,10 +3374,19 @@ start_act(
 		break;
 	case ACT_FILE_HELD:
 		work->import_id = number_of(htmx_request_get_form_value(request, "import"));
-		if (work->import_id <= 0 || !axis_web_storage_form_yes(request, "confirm")) {
+		work->question = g_strdup(htmx_request_get_form_value(request, "question"));
+		if (work->import_id <= 0 || !axis_web_storage_form_yes(request, "confirm") || work->question == NULL ||
+		    strlen(work->question) != 32) {
 			act_work_free(work);
 			return axis_web_error_respond(request, 400, "Not filed", "Filing a download that waits is confirmed on "
 				"the page that says what it does.");
+		}
+		break;
+	case ACT_RETRY_HELD:
+		work->import_id = number_of(htmx_request_get_form_value(request, "import"));
+		if (work->import_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not retried", "Retry the import from the album's page.");
 		}
 		break;
 	default:
@@ -3381,6 +3464,12 @@ static HtmxResponse *
 handle_file_held(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return start_act(request, params, user_data, ACT_FILE_HELD);
+}
+
+static HtmxResponse *
+handle_retry_held(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_RETRY_HELD);
 }
 
 /* ── A search by hand (web/axis-web-manual.c) ───────────────────── */
@@ -3733,10 +3822,14 @@ held_items(
 		subject = g_strdup_printf("%" G_GINT64_FORMAT, album);
 		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#hold", album);
 		item = axis_attention_item_new("music.held", subject, AXIS_ATTENTION_WAITING, 1, import);
-		axis_attention_item_say(item, "The album ", name, axis_music_hold_answerable(axis_db_result_get_text(result, i,
-			4)) ? " waits for you: its download brings part of what it lacks, or fits it only in part. File its "
-			"songs, or refuse the download." : " waits for you: its download cannot be filed as it is. Refuse it, and "
-			"Axis searches again.");
+		axis_attention_item_say(item, "The album ", name,
+			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_songs") == 0 ? " waits for you: your "
+			"library already has a folder for it with songs Axis did not file. Say whether to file the download's songs "
+			"beside them." :
+			axis_music_hold_answerable(axis_db_result_get_text(result, i, 4)) ? " waits for you: its download brings "
+			"part of what it lacks, or fits it only in part. File its songs, or refuse the download." :
+			" waits for you: its download cannot be filed as it is. Open the album to see why, and retry its import "
+			"once that is put right.");
 		axis_attention_item_link(item, href, "Open the album");
 		item->since_us = since;
 		g_ptr_array_add(items, item);
@@ -3855,6 +3948,8 @@ axis_music_web_register(
 		handle_file_held_page, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/file-held", AXIS_WEB_ROUTE_ADMIN, handle_file_held,
 		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/retry-held", AXIS_WEB_ROUTE_ADMIN,
+		handle_retry_held, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/albums/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove_page,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/edit", AXIS_WEB_ROUTE_ADMIN, handle_edit, self);

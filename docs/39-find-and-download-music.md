@@ -436,7 +436,9 @@ cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)):
    - a file's name says one format and its stream is another, such as an
      MP3 named `.flac`;
    - its files are of more than one format, or of a format that the
-     album's format profile doesn't take;
+     album's format profile doesn't take, judged as at the search: FLAC
+     by its bit depth, and MP3 and the other lossy formats by their bit
+     rate;
    - its audio is inside an archive, which Axis doesn't unpack, or it holds
      no audio at all;
    - it is one long file with a cue sheet, which Axis doesn't split;
@@ -451,7 +453,8 @@ cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)):
    matched to that release alone.
 4. It files the songs that the album lacks, and leaves any song that the
    album has already with the download. It never replaces a file: when a
-   file is already at a song's name, that song isn't filed and the import
+   file is already at a song's name, or at the same name in other capital
+   letters or another Unicode form, that song isn't filed and the import
    says so. The album's history says which release matched and how close.
 
 A refused download files nothing: Axis puts its release on the album's
@@ -460,6 +463,21 @@ with its files, and searches for the album again. No notice is made for
 it. A download that brings part of what the album lacks, or fits it only
 in part, waits for you instead.
 
+Axis never refuses a download that has filed songs already, for example
+when an import that was stopped is tried again: what was filed stays, the
+import ends **Partly imported**, the download stays with its download
+client, and its release isn't put on the blocklist. A download of an album
+that has every song already files nothing: its import is closed, the
+download stays with its download client, and its release isn't put on the
+blocklist.
+
+When you grabbed a release yourself, with **Grab this one** or **Grab it
+by force**, what you set aside at the grab stays set aside at the import:
+the format profile isn't asked, and a download that fits the album only
+far off waits for you instead of being refused. A file that doesn't decode,
+a name that claims another format, mixed formats, an archive, a cue sheet
+image and another artist's files are still refused.
+
 Albums are filed as the naming choice says, for example
 `Bo Sample/Copperfen Nights (2019)/01 - Copperfen Nights.flac`. A release
 of more than one disc has a folder for each disc, such as `Disc 1` and
@@ -467,8 +485,19 @@ of more than one disc has a folder for each disc, such as `Disc 1` and
 download's file names or tags, and characters that a file system refuses
 are replaced. When the Music folder already has a folder for the artist,
 in any case, such as `bo sample`, the album goes into it, and nothing that
-is there is moved or renamed. The album's folder gets `cover.jpg`, the
-cover that its page shows, when the folder has none.
+is there is moved or renamed. No name starts with a dot, and a name that
+Windows keeps for a device, such as `CON`, gets `_` after it.
+
+When the album's own folder is in your library already with songs that
+Axis didn't file, such as your own copy of the album, Axis files nothing
+into it and the download waits for you: see [When a download waits for
+you](#when-a-download-waits-for-you). An empty folder, or one with no
+audio file in it, is filed into. Axis knows only the songs that a scan of
+the library has seen.
+
+The album's folder gets `cover.jpg`, the cover that its page shows, when
+the folder has no cover of its own: a `cover`, `folder`, `front` or
+`albumart` picture in JPEG or PNG, in any capital letters.
 
 After the import, the download is removed from its download client as
 after the import of a movie: a Usenet download always, and a torrent as
@@ -483,6 +512,8 @@ A download waits for you when:
   other way;
 - its tracks fit the album, and its tags name another album at
   MusicBrainz;
+- the album's folder in your library has songs that Axis didn't file;
+- you grabbed it yourself, and it fits the album only far off;
 - it can't be filed as it is, for example because it has more files than
   Axis matches by itself.
 
@@ -497,13 +528,26 @@ the download brings:
 - **File these songs** opens a page that says what filing does. Select
   **File these songs** there: Axis files the songs that the album lacks,
   replaces no file, and doesn't put the release on the blocklist. It keeps
-  searching for the songs that the album still lacks. A download that
-  can't be filed as it is doesn't offer it.
+  searching for the songs that the album still lacks. When the album's
+  folder has songs that Axis didn't file, the button is **File these songs
+  beside them**: the download's songs are filed at Axis's names beside
+  yours, and a name that is taken stays as it is. Your answer is to the
+  question that the page showed: when the import asks something else by
+  the time you confirm, nothing is filed, and the page shows the new
+  question.
+- **Retry the import** is there instead when the download can't be filed
+  as it is. Put right what the card says, then select it.
 - **Refuse this download** opens the confirmation page of the import,
   which says that the release goes on the album's blocklist and that the
   download's files are deleted. Confirm it, and Axis searches for the album
-  again.
+  again. It isn't offered when songs of the download are in the library
+  already.
 - **Open the import** shows the import's files and their reasons.
+
+When the grab of a download that waits for you is closed, for example
+because the download was removed at its download client, nothing waits
+for the import any more: Axis closes it and says why on the **Imports**
+page, and the album's next download is imported.
 
 ## Choose the release whose songs count
 
@@ -671,7 +715,9 @@ it.
 | **To import** for a long time | The import waits for its turn, for a disk that is offline, or to try a file again. | Open **Activity**, **Imports**: the import says what it waits for. |
 | **Waiting for you** | The download brings part of the album, or fits it only in part. | Answer on the album's page: see [When a download waits for you](#when-a-download-waits-for-you). |
 | A download was refused and the album is searched again | The download had a file that doesn't decode, a name that claims another format, mixed formats, an archive, a cue sheet image, or another artist's files. | Read the reason in the album's **Blocklist** card or its **History**. |
-| A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
+| A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder, in the same or other capital letters. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
+| "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that a scan found and Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
+| **Partly imported** | An import that was tried again filed some songs earlier, and would file nothing more now. | Read the reason on the import's page, put it right, and retry the import. |
 
 ## Verified
 
@@ -739,8 +785,19 @@ it.
   client, and the scheduler leaving out an album with every song. The
   album's question, its confirmation page, its notice and the refused posts
   are covered by `tests/test-web-music.c` (`/music/notices/held`).
+- The review of the import on 2026-12-25 added tests in
+  `tests/test-music-import.c`: an import tried again with its name still
+  taken and then free, one tried again that would refuse the rest, a grab
+  set aside by hand, the bit rate that a profile takes, the album's folder
+  with songs that Axis didn't file and with none, a name taken in other
+  capital letters or another Unicode form, `cover.jpg` written, kept in any
+  capital letters and beside a `folder.png`, a cover's temporary name left
+  by a stopped run, a release of two discs, an import whose grab was
+  closed, and a refusal and a removal that change no file of the library.
+  **Retry the import**, **File these songs beside them**, a question that
+  changed since its page was shown, and a download that filed songs are
+  covered by `tests/test-web-music.c` (`/music/notices/held`).
 - Not run against a real download of music, and not with M4A, Ogg or Opus
-  files. `cover.jpg` and a release of more than one disc aren't covered by
-  an import test: the names of discs are covered by
-  `tests/test-music-unit.c`.
+  files. The music wording of the confirmation page of **Refuse this
+  download** isn't covered by a test of the page.
 - Not tried in a browser.

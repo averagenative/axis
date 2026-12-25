@@ -980,7 +980,10 @@ handle_fakes(
  * the import's words, the grab closes as not imported, the download is
  * removed from its client with its files, and the next best is looked for
  * as after a failed download.  No notice: nothing waits for a person.
- * Once: the grab is closed by it.
+ * Once: the grab is closed by it.  A download that gave the library a file
+ * by any import of it is never refused so (the run of an album does not end
+ * one so; this is the last line): the grab closes, the release is not put
+ * on the blocklist, and the download stays with its client.
  */
 static gboolean
 handle_refused(
@@ -989,7 +992,9 @@ handle_refused(
 	GError                  **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
-	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, i.reason_text FROM %G g"
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, i.reason_text,"
+		" EXISTS (SELECT 1 FROM import j JOIN import_file f ON f.import_id = j.id WHERE j.download_id = d.id"
+		"  AND f.library_file_id IS NOT NULL) FROM %G g"
 		" JOIN download d ON d.id = g.download_id"
 		" JOIN LATERAL (SELECT state, reason, reason_text FROM import WHERE download_id = d.id ORDER BY id DESC LIMIT 1)"
 		"  i ON true"
@@ -1000,15 +1005,18 @@ handle_refused(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gchar *said = axis_db_result_get_text(rows, i, 2);
+		gboolean filed = g_strcmp0(axis_db_result_get_text(rows, i, 3), "t") == 0;
 		AxisAcquireFailure failure;
 		gboolean handled = FALSE;
 		gboolean ok;
 
 		memset(&failure, 0, sizeof(failure));
 		failure.close_reason = "not_imported";
-		failure.block_reason = "refused";
-		failure.text = axis_acquire_text_cut(said != NULL ? said : "Its import refused it.", 900);
-		failure.remove = TRUE;
+		failure.block_reason = filed ? NULL : "refused";
+		failure.text = filed ? g_strdup("Its import refused the rest of it; files of it are in the library, so its "
+			"release is not put on the blocklist, and the download stays with its client.") :
+			axis_acquire_text_cut(said != NULL ? said : "Its import refused it.", 900);
+		failure.remove = !filed;
 		failure.retry = TRUE;
 		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
 			report, error);
