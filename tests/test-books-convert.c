@@ -881,6 +881,9 @@ test_outcome_book(Fixture *fx, gconstpointer data)
 	} cases[] = {
 		{ "locked-v6-encryption-1", NULL, NULL, "failed locked", "", "convert", "10" },
 		{ "locked-hybrid-exth-three-bytes", NULL, NULL, "failed locked", "", "convert", "10" },
+		/* Locked as the import reads it: a KF8 record 0 too short to hold
+		 * its field, read at its start + 12 (found by fuzz-book-convert). */
+		{ "locked-kf8-record-too-short", NULL, NULL, "failed locked", "", "convert", "10" },
 		{ "notconvertible-kfx", NULL, NULL, "failed not_convertible", "", "convert", "11" },
 		{ "hostile-cut-short", NULL, NULL, "failed unreadable", "", "convert", "12" },
 		{ BOOK_SEED, "hostile-dot-dot", NULL, "failed not_epub", "", "normalise", "20" },

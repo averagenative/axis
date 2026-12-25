@@ -110,6 +110,36 @@ encryption_field(
 	return (gint)be16(data + start + 12);
 }
 
+/* The encryption field of the KF8 record 0, record @n, read as the import
+ * reads it (read_mobi() in axis-book-file.c): the two bytes at offset 12
+ * from where the record list says that the record begins, whatever length
+ * the list gives the record, so also when they lie in the records after it;
+ * -1 when the list or the two bytes are not in the file.  Read within the
+ * record alone (encryption_field()), a record of under 14 bytes had no field
+ * and was left to libmobi, which converted the file when it did not take it
+ * for a hybrid, while the import read the bytes after it and refused the
+ * file as locked (found by fuzz-book-convert): a file that the import calls
+ * locked is not converted. */
+static gint
+kf8_encryption_field(
+	const guint8 *data,
+	gsize         length,
+	guint         n
+){
+	guint count;
+	guint64 at;
+
+	if (length < 78)
+		return -1;
+	count = be16(data + 76);
+	if (n >= count || 78 + 8 * (guint64)count > length)
+		return -1;
+	at = be32(data + 78 + 8 * (gsize)n);
+	if (at + 14 > length)
+		return -1;
+	return (gint)be16(data + at + 12);
+}
+
 /* The KF8 record 0 of a hybrid file: the value of the first record 0's
  * first EXTH record 121 (the KF8 boundary), read as libmobi reads it
  * (mobi_decode_exthvalue): up to 4 bytes of the record's data, big-endian,
@@ -166,9 +196,10 @@ kf8_record0(
 /*
  * The converter's own check, before libmobi reads a byte: the encryption
  * field of the first record 0, and of the KF8 record 0 that a hybrid file's
- * EXTH record 121 names.  Any value but 0 is locked.  A record that is not
- * in the file is left to libmobi (it refuses it, or ignores the boundary,
- * as the import does).
+ * EXTH record 121 names, read from where that record begins
+ * (kf8_encryption_field()), as the import reads it.  Any value but 0 is
+ * locked.  A record that is not in the file is left to libmobi (it refuses
+ * it, or ignores the boundary, as the import does).
  */
 static gboolean
 header_locked(
@@ -185,7 +216,7 @@ header_locked(
 	}
 	kf8 = kf8_record0(data, length);
 	if (kf8 > 0 && kf8 < 65536) {
-		field = encryption_field(data, length, kf8);
+		field = kf8_encryption_field(data, length, kf8);
 		if (field > 0) {
 			say(log, "locked: the encryption field of the KF8 record 0 (record %u) is %d", kf8, field);
 			return TRUE;

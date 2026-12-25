@@ -655,7 +655,11 @@ read_mobi(
 		}
 	}
 	/* A hybrid file's KF8 record 0 has an encryption field of its own
-	 * (add-books-module 6e, "Locked"): a file locked there alone is locked. */
+	 * (add-books-module 6e, "Locked"): a file locked there alone is locked.
+	 * It is read at offset 12 from where the record list says the record
+	 * begins, whatever length the list gives it, and the converter reads it
+	 * from the same place (kf8_encryption_field() in
+	 * clients/book-convert/axis-book-convert-run.c). */
 	if (kf8 > 0 && kf8 < n) {
 		guint8 entry[8];
 		guint8 kf8_head[16];
