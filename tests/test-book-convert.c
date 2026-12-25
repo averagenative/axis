@@ -611,6 +611,50 @@ test_locked(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* /book-convert/helper/kf8-record-too-short: the input that fuzz-book-convert
+ * found, the seed locked-kf8-record-too-short.  Its EXTH 121 names record 3,
+ * which the record list makes 8 bytes long, too short to hold an encryption
+ * field of its own; the two bytes at its start + 12 are in record 4 and are
+ * not 0.  The import reads them as that KF8 record 0's field and refuses the
+ * file as locked, so the converter reads the same two bytes and exits 10,
+ * writing nothing (it made an EPUB of the file when it read the field within
+ * the record alone). */
+static void
+test_kf8_record_too_short(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) book = seed("locked-kf8-record-too-short");
+	g_autoptr(AxisBookFile) file = NULL;
+	g_autoptr(GString) log = g_string_new(NULL);
+	AxisBookConvertOptions options;
+	GByteArray *raw = NULL;
+	const guint8 *bytes;
+	gsize length = 0;
+	guint32 at;
+	guint32 next;
+
+	/* Records 3 and 4 begin at the entries 3 and 4 of the record list. */
+	bytes = g_bytes_get_data(book, &length);
+	g_assert_cmpuint(length, >, 78 + 8 * 5);
+	g_assert_cmpuint(((guint)bytes[76] << 8) | bytes[77], >, 4);
+	memcpy(&at, bytes + 78 + 8 * 3, 4);
+	memcpy(&next, bytes + 78 + 8 * 4, 4);
+	at = GUINT32_FROM_BE(at);
+	next = GUINT32_FROM_BE(next);
+	g_assert_cmpuint(next, ==, at + 8);
+	g_assert_cmpuint(at + 14, <=, length);
+	g_assert_cmpuint(((guint)bytes[at + 12] << 8) | bytes[at + 13], !=, 0);
+
+	file = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_MOBI, bytes, length);
+	g_assert_cmpint(file->state, ==, AXIS_BOOK_FILE_LOCKED);
+	g_assert_nonnull(strstr(file->problem, "KF8 part"));
+
+	memset(&options, 0, sizeof(options));
+	g_assert_cmpint(axis_book_convert_bytes(bytes, length, &options, &raw, log), ==, AXIS_BOOK_EXIT_LOCKED);
+	g_assert_null(raw);
+	g_assert_nonnull(strstr(log->str, "the encryption field of the KF8 record 0 (record 3) is"));
+	g_assert_cmpint(convert_here(book, FALSE, NULL), ==, AXIS_BOOK_EXIT_LOCKED);
+}
+
 /* The hybrid file is converted through its KF8 part (13.38, the converter's
  * side; the normaliser keeping the parts is tested with it). */
 static void
@@ -1438,6 +1482,7 @@ main(int argc, char **argv)
 	ADD("/book-convert/helper/seeds", test_seeds);
 	ADD("/book-convert/helper/layout", test_layout);
 	ADD("/book-convert/helper/locked", test_locked);
+	ADD("/book-convert/helper/kf8-record-too-short", test_kf8_record_too_short);
 	ADD("/book-convert/helper/hybrid-kf8", test_hybrid_kf8);
 	ADD("/book-normalise/kf8-parts-kept", test_kf8_parts_kept);
 	ADD("/book-convert/helper/not-epub", test_not_epub);

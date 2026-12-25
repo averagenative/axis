@@ -18,7 +18,9 @@
 #       first bytes of a KFX container), the patch's seeds (an undefined byte
 #       of windows-1252, a NUL inside the text, NULs at its end), and hostile
 #       forms (records out of the file, a text length past its records, a
-#       broken compression, a KF8 boundary that points nowhere)
+#       broken compression, a KF8 boundary that points nowhere); and one
+#       input that fuzz-book-convert made of them, kept as it was found (a
+#       KF8 record 0 too short to hold its own encryption field)
 #   tests/fixtures/books/mobi/too-many-resources.mobi   10,001 resources
 #       (the converter's bound of 10,000 entries: exit 13)
 #   clients/book-convert/axis-book-convert-selftest.h   the two files the
@@ -27,6 +29,7 @@
 # Every title, author and word is made up.  The same run writes the same
 # bytes (fixed times and identifiers).
 
+import base64
 import os
 import struct
 import sys
@@ -250,6 +253,52 @@ def new_markup(marker, image=True):
                                  if image else ""))
 
 
+# An input that fuzz-book-convert made of the seeds below, kept as it was
+# found on 2026-12-25 (only their made-up words are in it).  Its EXTH 121
+# names record 3, which the record list makes 8 bytes long, and no BOUNDARY
+# record comes before it, so libmobi reads it as a Mobipocket file alone.
+# The import reads the encryption field of that KF8 record 0 at its start
+# + 12, which is in the record after it and not 0, and refuses the file as
+# locked; the converter reads the field from the same place and exits 10.
+FOUND_KF8_RECORD_TOO_SHORT = base64.b64decode(
+    "VGhlX1NhbHRtZXJlX0xlZGdlcgAAAAAAAAAAAAAAAAAAAAAAXwAAAF8AAAAAAAAAAAAAAAAAAAAAAAAAQk9PS01PQkkAAAAQ"
+    "AAAAAAAHAAAAiAAAAAAAAAHmAAAAAgAAA9wAAAAEAAAEBwAAAAYAAAQPAAAACAAABYEAAAAKAAAGmAAAAAwAAAABAAAAAAH2"
+    "AAEQAAAAAABNT0JJAAAA6AAAAAIAAP3pAMD/7gAAAAb/////////////////////////////////////////////////////"
+    "AAAAAgAAAUgAAAATAAAACQAAAAAAAAAAAAAABgAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAAAAAAAAABAAEAAAAB/////wAAAAH/////AAAAAQAAAAAAAAAA"
+    "/////wAAAAD//////////wAAAAD/////RVhUSAAAAFAAAAAEAAAAZAAAABNBbm4gRXhhbXBsZQAQAfcAAAAbVGhlIFNhbHRt"
+    "ZXJlIExlZGdlcgAAAgwAAAAKZW4AAAB5AAAADAAAAAMAAABkAAAAE0FubiBFeGFtcGxlAAAB9wAAABtUaGUgU2FsdG1lcmUg"
+    "TGVkZ2VyAAACDAAAAAplblRoZSBTYWx0bWVyZSBMZWRnZXIAAAA8aHRtbD48aGVhZD48Z3VpZGU+PHJlZmVyZW5jZSB0eXBl"
+    "PSJ0b2MiIHRpdGxlPSJDb250ZW50cyIgZo+Tmo9vcz0wMDAwMDAwMTAwIC8+PC9ndWlkZT48L2hlYWQ+PGJvZHk+PGgxPkNo"
+    "YXB0ZXIgT25lPC9oMT48cD5UaGUgbGFtcGxpZ2h0ZXIgb2YgU2FsdG1lcmUgY291bnRlZCBlbGV2ZW4gCMOpdMOpIGxhbnRl"
+    "cm5zIGFsb25nIHRoZSBxdWF5LCBhbmQgbm9uZSBvZiB0aGVtIHdhcyBsaXQuPC9wPjxtYnA6cGFnZWJyZWFrLz48aDE+Q2hh"
+    "cHRlciBUd288L2gxPjxwPldyZW4gRXhhbXBsZSBmb3VuZCB0aGUgbGVkZ2VyIHVuZGVyIGEgbG9vc2UgYm9hcmQuPGJyPmNp"
+    "bmRleD0iMDAwMDEiIGFsdD0iQSBtYWRlLXVw////////////////////////////////////////////////////////////"
+    "//////////8gZHJhd2luZyBvZiBhIHF1YXkiPjwvcD48UD5CYWNrIHRvIDxhIGZpbGVwb3M9MDAwMDAwMDEwMD50aGUgZmly"
+    "c3QgY2hhcHRlcjwvYT4uPC9QPjwvYm9keT48L2h0bWw+R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIC"
+    "RAEAO0JPVU5EQVJZAAEAAAAAARcAARAAAAIAAE1PQkkAAAEIAAAAAgAA/ekAwP/uAAAACP//////////////////////////"
+    "//////////////////////////8AAAACAAABXAAAABMAAAAJAAAAAAAAAAAAAAAI/////wAAAAAAAAAAAAAAAAAAAAAAAABQ"
+    "AAAAAAAAAAAAAAAAAAAAAP//AAAAAAAAAAAAAAAAAAD//////////wAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAAH/////"
+    "AAAAAf////8AAAABAAAAAAAAAAD/////AAAAAP//////////AAAAAP//////////////////////////////////////////"
+    "/////0VYVEgAAABEAAAAAwAAAGQAAAATQW5uIEV4YW1wbGUAAAH3AABCTQAbVGhlIFNhbHRtZXJlIExlZGdlcgAAAgwAAAAK"
+    "ZW5UaGUgU2FsdG1lAAAAAAAAAAAAXwAAAF8AAAAAAAAAAAAAAAAAAAAAAAAAQk9PS01PQkkAAAAQAAAAAAAEAAAAcAAAAAAA"
+    "AAHCAAAAAgAAA70AAAAEAAAD6AAAAAYAAAACAAAAAAH6AAEQAAAAAABNT0JJAAAA6AAAAAIAAP3pAMD/7gAAAAb/////////"
+    "////////////////////////////////////////////AAAAAgAAATwAAAATAAAACQAAAAAAAAAAAAAABgAAAAIAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//////////8AAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAABAAEAAAAB/////wAAAAH/////AAAAAQAAAAAAAAAA/////wAAAAD//////////wAAAAD/////RVhUSAAAAEQAAAADAAAA"
+    "ZAAAABNBbm4gRXhhbXBsZQAAAfcAAAAbVGhlIFNhbHRtZXJlIExlZGdlcgAAAgwAAAAKZW5UaGUgU2FsdG1lcmUgTGVkZ2Vy"
+    "AAAAPGh0bWw+PGhlYWQ+PGd1aWRlPjxyZWZlcmVuY2UgdHlwZT0idG9jIiB0aXRsZT0iQ29udGVudHMiIGaPk5qPb3M9MDAw"
+    "MDAwMDEwMCAvPjwvZ3VpZGU+PC9oZWFkPjxib2R5PjxoMT5DaGFwdGVyIE9uZTwvaDE+PHA+VGhlIGxhbXBsaWdodGVyIG9m"
+    "IFNhbHRtZXJlIGNvdW50ZWQgZWxldmVuIAjDqXTDqSBsYW50ZXJucyBhbG9uZyB0aGUgcXVheSwgYW5kIG5vbmUgb2YgdGhl"
+    "bSB3YXMgbGl0LjwvcD48bWJwOnBhZ2VicmVhay8+PGgxPkNoYXB0ZXIgVHdvPC9oMT48cD5XcmVuIEV4YW1wbGUgZm91bmQg"
+    "dGhlIGxlZGdlciB1bmRlciBhIGxvb3NlIGJvYXJkLjxicj5JdCBoZWxkIHRocmVlIGNvbHVtbnMgb2YgbnVtYmVycyBhbmQg"
+    "YSBkcmF3aW5nOjwvcD48cD48aW1nIHJlY2luZGV4PSIwMDAwMSIgYWx0PSJyZSBMZWRnZXIAAAA8P3htbCB2ZXJzaW9uPSIx"
+    "LjAiIGVuY29kaW5nPSJ1dGYtOCI/PjxodG1sIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hodG1sIj48aGVhZD48"
+    "dGl0bGU+VGhlIFNhbHRtZXJlIExlZGdlcjwvdGl0bGU+PC9oZWFkPjxib2R5PjxoMD5PbmU8L2gxPjxwPlRoZSB0aWRlIGNh"
+    "bWUgaW4gdHdpY2UgdGhhdCBtb3JuaW5nLCBzYWlkIEtGOC1QQVJULjwvcD48aDI+VHdvPC9oMj48cD5BIHNlY29uZCBtYWRl"
+    "LXVwIHBhcnQgb2YgdGhlIG1hZGUtdXAgYm9vay48L3A+PC9ib2R5PjwvaHRtbD7pjg0K")
+
+
 def seeds():
     """name -> bytes of every seed."""
     s = {}
@@ -314,6 +363,7 @@ def seeds():
     s["hostile-boundary-nowhere"] = hybrid("The Saltmere Ledger", old_markup("A"), new_markup("B", image=False),
                                            boundary_shift=40)
     s["hostile-cut-short"] = ok[:len(ok) // 2]
+    s["locked-kf8-record-too-short"] = FOUND_KF8_RECORD_TOO_SHORT
     return s
 
 
