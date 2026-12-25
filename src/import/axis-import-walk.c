@@ -51,6 +51,7 @@ axis_import_found_free(AxisImportFound *found)
 	g_free(found->dest_name);
 	g_clear_pointer(&found->book, axis_book_file_free);
 	g_free(found->book_sha256);
+	g_clear_pointer(&found->media, axis_media_info_free);
 	g_free(found);
 }
 
@@ -662,6 +663,79 @@ axis_import_probe_found(
 			return FALSE;
 		}
 		take_info(item, info);
+	}
+	return TRUE;
+}
+
+/* The probe of an audio file, for the run of an album: what it read kept
+ * whole, its tags among it (axis-import-album.c). */
+static void
+take_audio(
+	AxisImportFound *found,
+	AxisMediaInfo   *info
+){
+	found->probed = TRUE;
+	found->probe_ok = g_strcmp0(info->status, "ok") == 0;
+	if (!found->probe_ok) {
+		found->probe_text = g_strdup(info->error != NULL ? info->error : "ffprobe could not read the file.");
+		axis_media_info_free(info);
+		return;
+	}
+	found->duration_ms = info->duration_ms;
+	found->audio_codec = g_strdup(info->audio_codec);
+	found->audio_channels = info->audio_channels;
+	if (info->audio_streams == 0)
+		found->probe_text = g_strdup("ffprobe found no audio stream in it.");
+	else
+		found->probe_text = g_strdup_printf("%" G_GINT64_FORMAT " s, %s", (info->duration_ms + 500) / 1000,
+			info->audio_codec != NULL ? info->audio_codec : "audio");
+	found->media = info;
+}
+
+gboolean
+axis_import_probe_audio(
+	AxisProbe        *probe,
+	AxisVolumeGuard  *guard,
+	const gchar      *source_path,
+	GPtrArray        *found,
+	GError          **error
+){
+	guint probed = 0;
+	guint i;
+
+	for (i = 0; i < found->len && probed < AXIS_IMPORT_MAX_FILES; i++) {
+		AxisImportFound *item = g_ptr_array_index(found, i);
+		AxisMediaInfo *info = NULL;
+		GError *local = NULL;
+		gint dir = -1;
+		gint fd = -1;
+		gboolean ok;
+
+		if (item->type != AXIS_IMPORT_FOUND_FILE || item->kind != AXIS_IMPORT_FILE_AUDIO)
+			continue;
+		probed++;
+		g_clear_pointer(&item->media, axis_media_info_free);
+		g_clear_pointer(&item->probe_text, g_free);
+		g_clear_pointer(&item->audio_codec, g_free);
+		if (!axis_import_open_found(guard, source_path, item, &dir, &fd, &local)) {
+			if (!g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED)) {
+				g_propagate_error(error, local);
+				return FALSE;
+			}
+			item->probed = TRUE;
+			item->probe_ok = FALSE;
+			item->probe_text = g_strdup(local->message);
+			g_error_free(local);
+			continue;
+		}
+		ok = axis_probe_inspect_fd(probe, fd, (gint64)item->size, &info, &local);
+		close(fd);
+		close(dir);
+		if (!ok) {
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		take_audio(item, info);
 	}
 	return TRUE;
 }

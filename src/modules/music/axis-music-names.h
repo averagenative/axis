@@ -37,9 +37,12 @@ G_BEGIN_DECLS
  *
  * The part made safe: in Unicode's composed form (NFC); "< > \" / \\ | ? *"
  * and control characters a space, a colon " -"; bidirectional and other
- * format characters removed; runs of spaces one; leading spaces and
- * trailing dots and spaces trimmed; %AXIS_MUSIC_NAME_UNTITLED when nothing
- * is left or only dots; at most %AXIS_MUSIC_NAME_PART_BYTES with the
+ * format characters removed; runs of spaces one; leading and trailing dots
+ * and spaces trimmed (a name that starts with a dot is hidden from media
+ * servers and players); %AXIS_MUSIC_NAME_UNTITLED when nothing is left or
+ * only dots; a name Windows keeps for a device (CON, PRN, AUX, NUL, COM0 to
+ * COM9, LPT0 to LPT9, in any case, before the first dot) with "_" after
+ * it, for a library shared over SMB; at most %AXIS_MUSIC_NAME_PART_BYTES with the
  * extension, cut at a character's boundary.  Text that is not valid UTF-8
  * is %AXIS_MUSIC_NAME_UNTITLED.  An extension that is not one to five
  * letters and digits is left out.

@@ -36,6 +36,8 @@ struct _AxisMusic
 	 * "releases:<title id>", "artist:<id>" -> MusicFailure. */
 	GHashTable   *failures;		/* (lock) */
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
+	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
+	AxisImport   *import;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -52,6 +54,25 @@ axis_music_web_dispatch(
 	gpointer            data,
 	GDestroyNotify      free_data
 );
+
+/* (Stage 1c.)  In a statement on music_album a: the release an album's
+ * songs are counted against (axis_album_counted_release(): the chosen one
+ * while it is the album's, else the one matched, else the reference), its
+ * number of tracks, and how many of those tracks have a present file of
+ * the album, by recording.  An album whose every song is filed: WHOLE. */
+#define AXIS_MUSIC_COUNTED_SQL \
+	"coalesce((SELECT cr.id FROM meta_music_release cr WHERE cr.id = a.chosen_release_id" \
+	" AND cr.title_id = a.title_id), (SELECT mr.id FROM meta_music_release mr WHERE mr.id = a.matched_release_id" \
+	" AND mr.title_id = a.title_id), (SELECT rr.id FROM meta_music_group mg JOIN meta_music_release rr" \
+	" ON rr.id = mg.reference_release_id AND rr.title_id = mg.title_id WHERE mg.title_id = a.title_id))"
+#define AXIS_MUSIC_SONGS_SQL \
+	"(SELECT count(*) FROM meta_music_track st WHERE st.release_id = " AXIS_MUSIC_COUNTED_SQL \
+	" AND EXISTS (SELECT 1 FROM music_file sf JOIN library_file slf ON slf.id = sf.file_id" \
+	" WHERE sf.album_id = a.id AND sf.recording_id = st.recording_id AND slf.state = 'present'))"
+#define AXIS_MUSIC_TRACKS_SQL \
+	"coalesce((SELECT ct.track_count FROM meta_music_release ct WHERE ct.id = " AXIS_MUSIC_COUNTED_SQL "), 0)"
+#define AXIS_MUSIC_WHOLE_SQL \
+	"(" AXIS_MUSIC_TRACKS_SQL " > 0 AND " AXIS_MUSIC_SONGS_SQL " >= " AXIS_MUSIC_TRACKS_SQL ")"
 
 /* The module's settings. */
 const AxisSettingInfo *
@@ -91,6 +112,16 @@ axis_music_store_enqueue_search(
 	const gchar  *user,
 	gboolean     *created,
 	GError      **error
+);
+
+/* The follow-up's part (axis-music-import.c): an import for each completed
+ * download, another look at those that wait, and a grab whose download is
+ * gone before it was imported closed (task 3.15). */
+gboolean
+axis_music_request_imports(
+	AxisMusic                *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
 );
 
 /* The pages (axis-music-web.c). */

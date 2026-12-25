@@ -263,14 +263,16 @@ confirm_page(
 	card = axis_web_storage_card("What stays, and what else happens");
 	{
 		HtmxUl *list = htmx_ul_new();
+		/* (What is wanted again, in the module's words.) */
+		const gchar *again = tv ? "episodes it had not imported are" : g_strcmp0(p->module, "books") == 0 ? "book is" :
+			g_strcmp0(p->module, "music") == 0 ? "songs the album lacks are" : "movie is";
 		g_autofree gchar *wanted = mode == MODE_BLOCK ?
 			g_strdup_printf("The import is closed and its grab is closed. The %s wanted again, and a search for another "
-				"release starts now (only for a title that is monitored, and not after a release that was chosen by "
-				"hand).", tv ? "episodes it had not imported are" : p->module != NULL && strcmp(p->module, "books") == 0 ?
-				"book is" : "movie is") :
+				"release starts now (only for a title that Axis is to get, and not after a release that was chosen by "
+				"hand).", again) :
 			p->has_grab ?
 			g_strdup_printf("The import is closed and its grab is closed. The %s wanted again; no search is started "
-				"now, and the next scheduled search takes it up.", tv ? "episodes it had not imported are" : "movie is") :
+				"now, and the next scheduled search takes it up.", again) :
 			g_strdup("The import is closed. No grab is open for it, so there is none to close, and no search is "
 				"started.");
 

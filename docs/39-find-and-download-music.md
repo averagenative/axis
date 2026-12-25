@@ -1,19 +1,21 @@
-# Find and add music
+# Find and download music
 
 This page shows you how to switch the Music module on, choose how Axis
 names albums, give MusicBrainz a contact, find an artist or an album, from
 **Add music** or from the search box at the top of every page, and add
 albums to the list of music that Axis looks after. It also shows you
 how to read an album's page, how Axis searches your indexers for an album
-and downloads it, why it chose a release, how to choose the edition whose
-songs count, stop looking for an album, and remove one. The example artist
-is Bo Sample and the example album is "Copperfen Nights". Allow about 10
-minutes.
+and downloads it, why it chose a release, how Axis files an album into
+your Music folder, what to do when a download waits for you, how to choose
+the edition whose songs count, stop looking for an album, and remove one.
+The example artist is Bo Sample and the example album is "Copperfen
+Nights". Allow about 10 minutes.
 
-This version of Axis searches your indexers for the albums that you want
-and sends the best release to a download client. It doesn't import the
-files yet: a finished download stays where the download client put it, and
-the album reads **To import** until a later version imports it.
+Axis searches your indexers for the albums that you want, sends the best
+release to a download client, and imports the finished download: it
+checks every audio file, matches the files to a release of the album, and
+files the songs that the album lacks in its Music folder. This version
+doesn't write tags into the files yet.
 
 ## Before you begin
 
@@ -231,20 +233,24 @@ An album's state is one of these in this version:
 | **Wanted** | Axis is to get the album's songs, and searches the indexers for it a few albums at a time. Without a library folder, it waits until it has one. |
 | **Searching** | A search of the album is queued or running. |
 | **Downloading** | A release of it is at a download client. The page names the release. |
-| **To import** | The release finished downloading. It stays where the download client put it, because this version doesn't import music. Axis searches for nothing else of the album meanwhile. |
+| **To import** | The release finished downloading, and Axis is checking and filing its files. Axis searches for nothing else of the album meanwhile. |
+| **Waiting for you** | The download's import asks you a question, on the album's page: see [When a download waits for you](#when-a-download-waits-for-you). |
+| **In library** | Every song of the release that its songs are counted against is in the Music folder. Axis doesn't search for it. |
+| **Partly in library** | Some of its songs are in the Music folder, and its switch is off: Axis doesn't look for the others. With the switch on, the album is **Wanted**, and its page says how many songs it lacks. |
 | **Not out yet** | The album comes out later. The page says when: Axis looks for it from then. |
 | **Not wanted** | Its switch is off: Axis doesn't look for it. |
 | **Needs attention** | MusicBrainz no longer lists the release that you chose for it, or lists it under another album now: choose another, or use the reference release. Or Axis searched for it 20 times without finding a release that its format profile accepts: see [Search for an album and download it](#search-for-an-album-and-download-it). |
 
-The states **Waiting for you**, **Partly in library** and **In library**
-come with the version that imports music.
+An administrator who opens a **Waiting for you** album sees a **Waiting
+for you** card with the question and its answers.
 
 ## Search for an album and download it
 
 Axis searches for wanted albums by itself. Every 15 minutes, the scheduler
 takes at most five albums, those never searched first and then those
 searched least recently. It leaves out an album that is switched off, not
-out yet, has no library folder, or has a download in flight. Adding an
+out yet, has no library folder, has a download in flight, or has every
+song in the library. Adding an
 album searches nothing at once: the next run of the scheduler takes it.
 
 Each search of one album that grabs nothing doubles the wait before the
@@ -290,13 +296,10 @@ search takes again: one that failed to download, one you blocked, or one
 whose download stalled. Select **Take it off the blocklist** to let a
 search take it again.
 
-When the download finishes, the album reads **To import**. The files stay
-where the download client put it, and the download client keeps the
-download as its own settings say: until Axis imports music, a finished
-torrent keeps seeding for as long as the download client's settings let
-it, and Axis doesn't remove it. This version of Axis doesn't move, rename
-or tag the files, and doesn't search for another release of the album
-meanwhile. A later version imports them into the album's library folder.
+When the download finishes, the album reads **To import**, and Axis
+imports it: see [How Axis files an album](#how-axis-files-an-album). When
+the download client loses the download before it's imported, or someone
+removes it there, Axis closes the grab and searches for the album again.
 
 These settings are in the **Music settings** card under **System**, then
 **General**, then **Settings**:
@@ -419,6 +422,134 @@ Once a release is grabbed, the album's search stops until that download is
 gone. Under **MP3 first**, a FLAC release taken after the wait stays, even
 when an MP3 V0 release turns up later.
 
+## How Axis files an album
+
+Axis imports a finished download of an album as a whole, through the same
+import queue and settings as movies and books (see [Imports, leftovers and
+cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)):
+
+1. It looks at the download's files, up to four folders deep and 200
+   files. It reads every audio file from inside, in the same sandboxed
+   helper that reads videos, for its codec, its length and its tags.
+2. It checks the files. A download is refused when:
+   - a file doesn't decode;
+   - a file's name says one format and its stream is another, such as an
+     MP3 named `.flac`;
+   - its files are of more than one format, or of a format that the
+     album's format profile doesn't take, judged as at the search: FLAC
+     by its bit depth, and MP3 and the other lossy formats by their bit
+     rate;
+   - its audio is inside an archive, which Axis doesn't unpack, or it holds
+     no audio at all;
+   - it is one long file with a cue sheet, which Axis doesn't split;
+   - its tags name another artist;
+   - its files match no release of the album, or are far off the nearest
+     one.
+3. It matches the files to the releases of the album that MusicBrainz
+   lists, by their tags (the track and disc numbers, the titles, the
+   MusicBrainz ids) or by their names when they have no tags, and by their
+   lengths. A CD or vinyl rip is given a few seconds more for the gaps
+   between tracks. When you chose a release for the album, the files are
+   matched to that release alone.
+4. It files the songs that the album lacks, and leaves any song that the
+   album has already with the download. It never replaces a file: when a
+   file is already at a song's name, or at the same name in other capital
+   letters or another Unicode form, that song isn't filed and the import
+   says so. The album's history says which release matched and how close.
+
+A refused download files nothing: Axis puts its release on the album's
+blocklist with the reason, removes the download from its download client
+with its files, and searches for the album again. No notice is made for
+it. A download that brings part of what the album lacks, or fits it only
+in part, waits for you instead.
+
+Axis never refuses a download that has filed songs already, for example
+when an import that was stopped is tried again: what was filed stays, the
+import ends **Partly imported**, the download stays with its download
+client, and its release isn't put on the blocklist. A download of an album
+that has every song already files nothing: its import is closed, the
+download stays with its download client, and its release isn't put on the
+blocklist.
+
+When you grabbed a release yourself, with **Grab this one** or **Grab it
+by force**, what you set aside at the grab stays set aside at the import:
+the format profile isn't asked, and a download that fits the album only
+far off waits for you instead of being refused. A file that doesn't decode,
+a name that claims another format, mixed formats, an archive, a cue sheet
+image and another artist's files are still refused.
+
+Albums are filed as the naming choice says, for example
+`Bo Sample/Copperfen Nights (2019)/01 - Copperfen Nights.flac`. A release
+of more than one disc has a folder for each disc, such as `Disc 1` and
+`Disc 2`. The names are made from MusicBrainz's details only, never from the
+download's file names or tags, and characters that a file system refuses
+are replaced. When the Music folder already has a folder for the artist,
+in any case, such as `bo sample`, the album goes into it, and nothing that
+is there is moved or renamed. No name starts with a dot, and a name that
+Windows keeps for a device, such as `CON`, gets `_` after it.
+
+When the album's own folder is in your library already with songs that
+Axis didn't file, such as your own copy of the album, Axis files nothing
+into it and the download waits for you: see [When a download waits for
+you](#when-a-download-waits-for-you). Axis looks in the folder itself
+before it files anything, so this holds even for a Music folder that
+hasn't been scanned yet. An empty folder, or one with no audio file in it,
+is filed into.
+
+The album's folder gets `cover.jpg`, the cover that its page shows, when
+the folder has no cover of its own: a `cover`, `folder`, `front` or
+`albumart` picture in JPEG or PNG, in any capital letters.
+
+After the import, the download is removed from its download client as
+after the import of a movie: a Usenet download always, and a torrent as
+the import settings say.
+
+## When a download waits for you
+
+A download waits for you when:
+
+- it brings some of the songs that the album lacks and not the others;
+- some of its tracks fit the album by length and not by title, or the
+  other way;
+- its tracks fit the album, and its tags name another album at
+  MusicBrainz;
+- the album's folder in your library has songs that Axis didn't file;
+- you grabbed it yourself, and it fits the album only far off;
+- it can't be filed as it is, for example because it has more files than
+  Axis matches by itself.
+
+The album reads **Waiting for you**, and **Needs attention** has one
+notice that names the album and links to its question. Other albums'
+downloads and searches go on meanwhile; the album's own searches wait for
+your answer.
+
+To answer, open the album's page. The **Waiting for you** card says what
+the download brings:
+
+- **File these songs** opens a page that says what filing does. Select
+  **File these songs** there: Axis files the songs that the album lacks,
+  replaces no file, and doesn't put the release on the blocklist. It keeps
+  searching for the songs that the album still lacks. When the album's
+  folder has songs that Axis didn't file, the button is **File these songs
+  beside them**: the download's songs are filed at Axis's names beside
+  yours, and a name that is taken stays as it is. Your answer is to the
+  question that the page showed: when the import asks something else by
+  the time you confirm, nothing is filed, and the page shows the new
+  question.
+- **Retry the import** is there instead when the download can't be filed
+  as it is. Put right what the card says, then select it.
+- **Refuse this download** opens the confirmation page of the import,
+  which says that the release goes on the album's blocklist and that the
+  download's files are deleted. Confirm it, and Axis searches for the album
+  again. It isn't offered when songs of the download are in the library
+  already.
+- **Open the import** shows the import's files and their reasons.
+
+When the grab of a download that waits for you is closed, for example
+because the download was removed at its download client, nothing waits
+for the import any more: Axis closes it and says why on the **Imports**
+page, and the album's next download is imported.
+
 ## Choose the release whose songs count
 
 An album often has several releases: the first pressing, a deluxe edition
@@ -431,9 +562,8 @@ To count against another:
 1. On the album's page, find the release in **Releases**.
 2. Select **Choose** on its row.
 
-**Releases** marks it **Chosen**, and **Songs** lists its songs. When Axis
-imports music, only files that match the chosen release are taken for the
-album. To go back to the reference release, select **Use the reference
+**Releases** marks it **Chosen**, and **Songs** lists its songs. Axis
+matches a download's files to the chosen release alone. To go back to the reference release, select **Use the reference
 release**.
 
 When MusicBrainz no longer lists the release that you chose, it's marked
@@ -462,8 +592,8 @@ To remove it:
 1. On its page, select **Remove**.
 2. Read what removing does, then select **Remove**.
 
-Axis stops looking after the album. In this version an album has no files
-in a library, so nothing is deleted. Its details stay known, and
+Axis stops looking after the album. Its files in the Music folder stay
+where they are: nothing is deleted. Its details stay known, and
 **History** keeps its name. You can add it again later.
 
 When a download of the album was sent, or has finished and waits **To
@@ -542,8 +672,11 @@ it.
 
 ## What Axis doesn't do for music yet
 
-- Import an album's files from its download: a finished download stays
-  where the download client put it.
+- Write tags into the files that it files, or fix the tags of files in
+  the library.
+- Split one long file with a cue sheet into tracks, or unpack an archive.
+- Ask which album a download is when it is another album's.
+- Move the files of a removed album to the recycle folder.
 - Take an album's MusicBrainz id from an indexer's answer: a release is
   matched by its name alone.
 - Recognize the music already on disk.
@@ -580,7 +713,12 @@ it.
 | No **Search now** on an album's page | The album has no library folder. | Choose one in **Album settings**. |
 | "No release was found." with "no indexer answered" | No indexer offers music, or none answered. | Check on **Indexers** that an indexer lists music categories, and that it answers a test. |
 | An album stays **Wanted** with releases listed as refused | Each release has a reason in **Verdict**. | Read [What is never taken](#what-is-never-taken). Grab one by hand or by force from **Search by hand** when you know it's the album. |
-| **To import** for a long time | This version doesn't import music. | The files are at the download client. A later version imports them. |
+| **To import** for a long time | The import waits for its turn, for a disk that is offline, or to try a file again. | Open **Activity**, **Imports**: the import says what it waits for. |
+| **Waiting for you** | The download brings part of the album, or fits it only in part. | Answer on the album's page: see [When a download waits for you](#when-a-download-waits-for-you). |
+| A download was refused and the album is searched again | The download had a file that doesn't decode, a name that claims another format, mixed formats, an archive, a cue sheet image, or another artist's files. | Read the reason in the album's **Blocklist** card or its **History**. |
+| A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder, in the same or other capital letters. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
+| "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
+| **Partly imported** | An import that was tried again filed some songs earlier, and would file nothing more now. | Read the reason on the import's page, put it right, and retry the import. |
 
 ## Verified
 
@@ -637,4 +775,34 @@ it.
   the real ones. What Axis takes as given about MusicBrainz, and what each
   session confirmed, is listed in
   `src/meta/axis-meta-musicbrainz-assumed.h`.
+- The import of an album is covered by `tests/test-music-import.c` on
+  2026-12-25, with silent FLAC and MP3 files that
+  `tests/tools/make-music-album.sh` makes with ffmpeg and read by the real
+  ffprobe: a complete album, another edition, a file that doesn't decode,
+  an MP3 named `.flac`, a cue sheet image, an archive, every song already
+  there, a chosen release, part of an album held and filed, the rest of it
+  filed later without replacing a file, a held download refused, a name
+  that is taken, an artist's folder that exists, a download removed at its
+  client, and the scheduler leaving out an album with every song. The
+  album's question, its confirmation page, its notice and the refused posts
+  are covered by `tests/test-web-music.c` (`/music/notices/held`).
+- The review of the import on 2026-12-25 added tests in
+  `tests/test-music-import.c`: an import tried again with its name still
+  taken and then free, one tried again that would refuse the rest, a grab
+  set aside by hand, the bit rate that a profile takes, the album's folder
+  with songs that Axis didn't file and with none, a name taken in other
+  capital letters or another Unicode form, `cover.jpg` written, kept in any
+  capital letters and beside a `folder.png`, a cover's temporary name left
+  by a stopped run, a release of two discs, an import whose grab was
+  closed, and a refusal and a removal that change no file of the library;
+  and on the same day the album's folder with songs that no scan has seen
+  yet, a link in it that isn't followed, and an import from a download on
+  one disk into a Music folder on another: verified copies, a name that is
+  taken, and a copy that fails part-way.
+  **Retry the import**, **File these songs beside them**, a question that
+  changed since its page was shown, and a download that filed songs are
+  covered by `tests/test-web-music.c` (`/music/notices/held`).
+- Not run against a real download of music, and not with M4A, Ogg or Opus
+  files. The music wording of the confirmation page of **Refuse this
+  download** isn't covered by a test of the page.
 - Not tried in a browser.

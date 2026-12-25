@@ -15,8 +15,10 @@ sections below on assigning files by hand, series, discs, duplicates and
 replacing a file are about movies and episodes. A blocked book import
 offers **Import anyway**, **Retry this import** and **Dismiss this import**,
 and the **Duplicates** page lists books in a section of their own (see
-[Clean up duplicates](#clean-up-duplicates)). Axis imports no music yet, so
-nothing on this page applies to albums.
+[Clean up duplicates](#clean-up-duplicates)). An album's import runs
+through the same settings and the same page too, with its own checks and
+names: see [How Axis files an album](39-find-and-download-music.md#how-axis-files-an-album).
+A held album download is answered on the album's page.
 
 ## Before you begin
 

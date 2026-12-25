@@ -971,6 +971,64 @@ handle_fakes(
 	return TRUE;
 }
 
+/*
+ * A download its owner refused (add-music-module, stage 1c: an album whose
+ * files are not the album, do not decode, are of mixed formats, an archive,
+ * an image with a cue sheet): the latest import of an open grab's download
+ * ended so (dismissed, refused, by the run of an album), filing nothing.
+ * The release goes on the owner's blocklist with the reason "refused" and
+ * the import's words, the grab closes as not imported, the download is
+ * removed from its client with its files, and the next best is looked for
+ * as after a failed download.  No notice: nothing waits for a person.
+ * Once: the grab is closed by it.  A download that gave the library a file
+ * by any import of it is never refused so (the run of an album does not end
+ * one so; this is the last line): the grab closes, the release is not put
+ * on the blocklist, and the download stays with its client.
+ */
+static gboolean
+handle_refused(
+	AxisAcquire              *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, i.reason_text,"
+		" EXISTS (SELECT 1 FROM import j JOIN import_file f ON f.import_id = j.id WHERE j.download_id = d.id"
+		"  AND f.library_file_id IS NOT NULL) FROM %G g"
+		" JOIN download d ON d.id = g.download_id"
+		" JOIN LATERAL (SELECT state, reason, reason_text FROM import WHERE download_id = d.id ORDER BY id DESC LIMIT 1)"
+		"  i ON true"
+		" WHERE g.closed_at IS NULL AND i.state = 'dismissed' AND i.reason = 'refused' ORDER BY g.id LIMIT 200");
+	guint i;
+
+	if (!axis_db_pool_exec(self->pool, sql, 0, NULL, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		const gchar *said = axis_db_result_get_text(rows, i, 2);
+		gboolean filed = g_strcmp0(axis_db_result_get_text(rows, i, 3), "t") == 0;
+		AxisAcquireFailure failure;
+		gboolean handled = FALSE;
+		gboolean ok;
+
+		memset(&failure, 0, sizeof(failure));
+		failure.close_reason = "not_imported";
+		failure.block_reason = filed ? NULL : "refused";
+		failure.text = filed ? g_strdup("Its import refused the rest of it; files of it are in the library, so its "
+			"release is not put on the blocklist, and the download stays with its client.") :
+			axis_acquire_text_cut(said != NULL ? said : "Its import refused it.", 900);
+		failure.remove = !filed;
+		failure.retry = TRUE;
+		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
+			report, error);
+		if (ok && handled)
+			g_message("%s: grab %" G_GINT64_FORMAT ": %s", self->info->module, row_int(rows, i, 0), failure.text);
+		g_free(failure.text);
+		if (!ok)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* When a removal that failed is asked again: the wait grows by doubling from
  * a minute to an hour (AXIS_ACQUIRE_REMOVAL_RETRY_*). */
 typedef struct
@@ -1293,7 +1351,8 @@ axis_acquire_run_follow(
 	memset(&report, 0, sizeof(report));
 	ok = lift_setup_blocks(self, error) && finish_stale_searches(self, error) && settle_claims(self, &report, error) &&
 		handle_problems(self, &report, error) && handle_files_gone(self, &report, error) &&
-		handle_fakes(self, &report, error) && retry_removals(self, &report, error) &&
+		handle_fakes(self, &report, error) && handle_refused(self, &report, error) &&
+		retry_removals(self, &report, error) &&
 		record_completions(self, &report, error) &&
 		(self->info->follow_more == NULL || self->info->follow_more(self->data, &report, error)) &&
 		axis_acquire_prune_searches(self, FALSE, NULL, error);

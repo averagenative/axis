@@ -1,0 +1,107 @@
+#!/bin/sh
+# make-music-album.sh - makes a made-up album of silent tracks with ffmpeg,
+# with the tags a test needs (add-music-module, stage 1c, task 3.13)
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+#   sh tests/tools/make-music-album.sh [options] DIR TRACK...
+#
+# Each TRACK is NUMBER:SECONDS:TITLE, written to DIR as "NN - TITLE.EXT":
+# SECONDS of silence at 8 kHz, mono, which every codec below makes small
+# and fast.  Options, before DIR:
+#
+#   -f FORMAT   flac (the default), mp3, mp3-320, m4a, ogg or opus
+#   -e EXT      the files' extension instead of the format's (a name that
+#               claims what the stream is not)
+#   -a ARTIST   the artist and album artist tags
+#   -A ALBUM    the album tag
+#   -g ID       the MusicBrainz release group id tag
+#   -r PREFIX   the MusicBrainz recording id of track N is PREFIX followed
+#               by N in 12 digits (the stand-in's e1000000-0000-4000-8000-)
+#   -d DISC     the disc number tag
+#   -y YEAR     the date tag
+#   -n          no tags at all: a file is known by its name only
+#
+# Every value is made up by the test that asks for it; the tones are
+# silence, so no file holds music of anyone's.  The tests run it with the
+# ffmpeg of FFMPEG, or the one on PATH, and skip without one.
+
+set -eu
+
+ffmpeg=${FFMPEG:-ffmpeg}
+format=flac
+ext=
+artist=
+album=
+group=
+recording=
+disc=
+year=
+tags=yes
+
+while getopts f:e:a:A:g:r:d:y:n opt; do
+	case $opt in
+	f) format=$OPTARG ;;
+	e) ext=$OPTARG ;;
+	a) artist=$OPTARG ;;
+	A) album=$OPTARG ;;
+	g) group=$OPTARG ;;
+	r) recording=$OPTARG ;;
+	d) disc=$OPTARG ;;
+	y) year=$OPTARG ;;
+	n) tags=no ;;
+	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-r prefix] [-d disc] [-y year] [-n] DIR TRACK..." >&2
+	   exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+dir=${1:?directory}
+shift
+
+case $format in
+flac)    codec="-c:a flac"; own=flac ;;
+mp3)     codec="-c:a libmp3lame -b:a 64k -id3v2_version 3"; own=mp3 ;;
+mp3-320) codec="-c:a libmp3lame -b:a 320k -id3v2_version 3"; own=mp3 ;;
+m4a)     codec="-c:a aac -b:a 64k"; own=m4a ;;
+ogg)     codec="-c:a libvorbis -q:a 0"; own=ogg ;;
+opus)    codec="-c:a libopus -b:a 32k"; own=opus ;;
+*)       echo "$0: unknown format $format" >&2; exit 2 ;;
+esac
+ext=${ext:-$own}
+# (Opus is 48 kHz only.)
+rate=8000
+[ "$format" = opus ] && rate=48000
+
+mkdir -p "$dir"
+for track in "$@"; do
+	number=${track%%:*}
+	rest=${track#*:}
+	seconds=${rest%%:*}
+	title=${rest#*:}
+	name=$(printf '%02d - %s.%s' "$number" "$title" "$ext")
+	set -- -v error -y -f lavfi -i "anullsrc=r=$rate:cl=mono" -t "$seconds" -map_metadata -1
+	if [ "$tags" = yes ]; then
+		set -- "$@" -metadata "title=$title" -metadata "track=$number"
+		[ -n "$artist" ] && set -- "$@" -metadata "artist=$artist" -metadata "album_artist=$artist"
+		[ -n "$album" ] && set -- "$@" -metadata "album=$album"
+		[ -n "$disc" ] && set -- "$@" -metadata "disc=$disc"
+		[ -n "$year" ] && set -- "$@" -metadata "date=$year"
+		if [ -n "$group" ]; then
+			case $format in
+			flac|ogg|opus) set -- "$@" -metadata "MUSICBRAINZ_RELEASEGROUPID=$group" ;;
+			*) set -- "$@" -metadata "MusicBrainz Release Group Id=$group" ;;
+			esac
+		fi
+		if [ -n "$recording" ]; then
+			id=$(printf '%s%012d' "$recording" "$number")
+			case $format in
+			flac|ogg|opus) set -- "$@" -metadata "MUSICBRAINZ_TRACKID=$id" ;;
+			# (An MP3's recording id is in a UFID frame, which ffmpeg
+			# neither writes nor shows: A11.)
+			*) ;;
+			esac
+		fi
+	fi
+	# shellcheck disable=SC2086
+	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-320) echo mp3 ;; m4a) echo ipod ;; ogg|opus) echo ogg ;; *) echo flac ;; esac)" \
+		"$dir/$name"
+done

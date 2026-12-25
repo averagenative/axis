@@ -36,6 +36,7 @@
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
 #include "download/axis-download.h"
+#include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
@@ -228,7 +229,8 @@ axis_album_state_label(AxisAlbumState state);
  * @releases_fetched: its releases were fetched from MusicBrainz at least
  *   once (none may be listed)
  * @tracks: the counted release's tracks, 0 when no release is known
- * @songs: its songs in the library (stage 1c; 0 until then)
+ * @songs: its songs in the library: the counted release's tracks whose
+ *   recording has a present file of the album (stage 1c)
  * @added_how: "by_hand", "artist_list", "follow", "request" or "song"
  * @searching: its search (Search now or an automatic one) is queued or
  *   running
@@ -236,6 +238,11 @@ axis_album_state_label(AxisAlbumState state);
  * @grab_completed: that grab's download finished
  * @grab_release: (nullable): that grab's release name, as its indexer gave
  *   it (hostile text: escaped where it is shown)
+ * @import_id, @import_state, @import_reason, @import_text: (nullable) the
+ *   latest import of that grab's download once it finished (0 and %NULL
+ *   for none): a blocked one is the album's hold, Waiting for you
+ * @import_filed: an import of that download gave the library a file: its
+ *   release is not refused for it, nor its download deleted
  * @searches_unfound: automatic searches in a row without an acceptable
  *   release
  * @last_search_us, @next_search_us: the schedule's, 0 for none
@@ -280,6 +287,11 @@ typedef struct
 	gint                   searches_unfound;
 	gint64                 last_search_us;
 	gint64                 next_search_us;
+	gint64                 import_id;
+	gchar                 *import_state;
+	gchar                 *import_reason;
+	gchar                 *import_text;
+	gboolean               import_filed;
 } AxisAlbumFacts;
 
 void
@@ -376,6 +388,54 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusic, axis_music_unref)
  * waits for the pages' work in flight (main loop). */
 void
 axis_music_stop(AxisMusic *self);
+
+/* (Stage 1c.)  The import module: the Music module becomes the owner of
+ * the imports of music (axis-music-import.c), and its follow-up opens an
+ * import for each completed download.  Not owned. */
+void
+axis_music_set_import(
+	AxisMusic  *self,
+	AxisImport *import
+);
+
+/* (Stage 1c, axis-music-import.c.)  Whether the album's download's import
+ * waits for a person (Waiting for you, its page's #hold), and whether its
+ * question is one "File these songs" answers (its blocker's @code). */
+gboolean
+axis_music_album_held(const AxisAlbumFacts *facts);
+
+gboolean
+axis_music_hold_answerable(const gchar *code);
+
+/* "File these songs": the import @import_id, the album's question, imports
+ * anyway, overriding it.  @question: the token of the question the page
+ * showed (axis_import_question_token() of its reason and words).
+ * %AXIS_MUSIC_ERROR_REFUSED when the import is not the album's hold any
+ * more, or its question is not one a person can answer so;
+ * %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the question is another
+ * than the one shown (the page is shown again). */
+gboolean
+axis_music_file_held(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        import_id,
+	const gchar  *question,
+	const gchar  *user,
+	GError      **error
+);
+
+/* "Retry the import": the album's hold @import_id, of a question that
+ * "File these songs" does not answer (a Music folder missing, a disk, a
+ * name), run again.  %AXIS_MUSIC_ERROR_REFUSED when it is not the album's
+ * hold any more. */
+gboolean
+axis_music_retry_held(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        import_id,
+	const gchar  *user,
+	GError      **error
+);
 
 /* What the pages' asks of MusicBrainz are cancelled by (axis_music_stop()). */
 GCancellable *

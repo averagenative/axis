@@ -133,9 +133,10 @@ filesystem, whether or not that disk is online.
    uses **Movies** and **TV** library folders for finding, downloading and
    identifying today, and **Books** folders for finding, downloading and
    recognizing books.
-   A **Music** folder is where albums go once Axis downloads music, which
-   this version doesn't do yet: it is scanned, and you can choose it for an
-   album ([Find and add music](39-find-and-add-music.md)). An **Audiobooks**
+   A **Music** folder is where Axis files the albums it downloads, as
+   Artist/Album/NN - Title, into an artist's folder that is there already
+   when it has one; it never replaces a file in it
+   ([Find and download music](39-find-and-download-music.md)). An **Audiobooks**
    folder is scanned, and nothing is found or downloaded for it. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).

@@ -206,6 +206,25 @@ axis_volume_write_listed_name(
 	gint         fd
 );
 
+/**
+ * axis_volume_write_folded_entry:
+ * @dir: a directory
+ * @name: a name of one component
+ *
+ * (add-music-module, stage 1c.)  An entry of @dir that is @name in other
+ * letters or another Unicode form ("01 - title.flac" beside "01 - Title.flac",
+ * a name in NFD beside the same in NFC), and is not @name itself: on a disk
+ * that keeps case the two would be two files, which a player or a share that
+ * ignores case takes for one.  Reads only.
+ *
+ * Returns: (transfer full) (nullable): the entry's name, or %NULL for none
+ */
+gchar *
+axis_volume_write_folded_entry(
+	gint         dir,
+	const gchar *name
+);
+
 /* Tests: while @on, making a folder acts as on a disk that ignores case: a
  * folder whose name differs from the one asked for only by the case of
  * ASCII letters is the one found and opened. */
@@ -485,6 +504,35 @@ axis_volume_write_direct_create(
 	AxisVolumeGuard  *guard,
 	gint              dir,
 	const gchar      *temp_name,
+	GError          **error
+);
+
+/**
+ * axis_volume_write_new_file:
+ * @dir: the directory the file is made in, on the guard's filesystem
+ * @temp_name: a temporary name (axis_volume_write_temp_name_valid())
+ * @final_name: the name the file gets (one component, not a temporary one)
+ * @data: (array length=size): what it holds
+ * @mode: its mode (umask aside)
+ *
+ * (add-music-module, stage 1c: an album's cover.jpg.)  Makes a new file of
+ * @data under @temp_name (never over an existing name), flushes it to the
+ * disk, and gives it @final_name with axis_volume_write_publish(), never
+ * over a file: %G_IO_ERROR_EXISTS when @final_name is taken.  On any
+ * failure the temporary name is removed, and nothing else exists; a crash
+ * leaves at most the temporary name.
+ *
+ * Returns: %TRUE when the file has its name
+ */
+gboolean
+axis_volume_write_new_file(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	const gchar      *final_name,
+	const guint8     *data,
+	gsize             size,
+	guint             mode,
 	GError          **error
 );
 
