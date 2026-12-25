@@ -19,6 +19,8 @@
 
 #define RECORDED    "tests/fixtures/probe/recorded"
 #define CONSTRUCTED "tests/fixtures/probe/constructed"
+/* Made by record-music.sh (add-music-module, stage 1c). */
+#define RECORDED_MUSIC "tests/fixtures/probe/recorded-music"
 
 /* ── Helpers ────────────────────────────────────────────────────── */
 
@@ -1100,6 +1102,151 @@ test_audio_mp3(void)
 	g_assert_false(info->has_musicbrainz);
 }
 
+/* ── The values of a music file's tags (add-music-module) ───────── */
+
+/* Spec: The numbers of a track.  An MP3 whose TRCK is "4/9" and TPOS "1/2"
+ * (ID3v2.3), and an M4A's trkn and disk: 4 of 9, disc 1 of 2. */
+static void
+test_music_track_numbers(void)
+{
+	g_autoptr(AxisMediaInfo) mp3 = map_fixture(RECORDED_MUSIC, "music-id3v23-mp3", FALSE);
+	g_autoptr(AxisMediaInfo) m4a = map_fixture(RECORDED_MUSIC, "music-atoms-m4a", FALSE);
+	g_autoptr(AxisMediaInfo) opus = map_fixture(RECORDED_MUSIC, "music-stream-tags-opus", FALSE);
+
+	g_assert_cmpint(mp3->music.track, ==, 4);
+	g_assert_cmpint(mp3->music.track_total, ==, 9);
+	g_assert_cmpint(mp3->music.disc, ==, 1);
+	g_assert_cmpint(mp3->music.disc_total, ==, 2);
+	g_assert_cmpint(m4a->music.track, ==, 4);
+	g_assert_cmpint(m4a->music.track_total, ==, 9);
+	g_assert_cmpint(m4a->music.disc, ==, 1);
+	g_assert_cmpint(m4a->music.disc_total, ==, 2);
+	g_assert_cmpstr(m4a->music.album_artist, ==, "Ann Example");
+	g_assert_cmpstr(m4a->music.date, ==, "2019");
+	/* "03/12", in an Opus file's stream comments. */
+	g_assert_cmpint(opus->music.track, ==, 3);
+	g_assert_cmpint(opus->music.track_total, ==, 12);
+	g_assert_cmpstr(opus->music.title, ==, "Saltmere Road");
+	g_assert_cmpstr(opus->music.release_id, ==, "c7000000-0000-4000-8000-000000000001");
+}
+
+/* A11: ffprobe names an ID3 TXXX frame by its description ("MusicBrainz
+ * Album Id"), TSRC by its frame id; a list of two artists' ids keeps the
+ * first; the year of ID3v2.3 is the date, and "originalyear" the original
+ * date.  No UFID, so no recording id. */
+static void
+test_music_id3_names(void)
+{
+	g_autoptr(AxisMediaInfo) info = map_fixture(RECORDED_MUSIC, "music-id3v23-mp3", FALSE);
+	const AxisMediaMusicTags *m = &info->music;
+
+	g_assert_cmpstr(m->title, ==, "Example Light");
+	g_assert_cmpstr(m->artist, ==, "Ann Example feat. Bo Sample");
+	g_assert_cmpstr(m->album_artist, ==, "Ann Example");
+	g_assert_cmpstr(m->album, ==, "Copperfen Nights");
+	g_assert_cmpstr(m->release_id, ==, "c7000000-0000-4000-8000-000000000001");
+	g_assert_cmpstr(m->release_group_id, ==, "b7000000-0000-4000-8000-000000000001");
+	g_assert_cmpstr(m->artist_id, ==, "a7000000-0000-4000-8000-000000000011");
+	g_assert_cmpstr(m->album_artist_id, ==, "a7000000-0000-4000-8000-000000000011");
+	g_assert_cmpstr(m->release_track_id, ==, "d7100000-0000-4000-8000-000000000004");
+	g_assert_null(m->recording_id);
+	g_assert_cmpstr(m->isrc, ==, "XX0001900004");
+	g_assert_cmpstr(m->date, ==, "2019");
+	g_assert_cmpstr(m->original_date, ==, "2019");
+}
+
+/* Spec: MusicBrainz ids in Vorbis comments.  MUSICBRAINZ_ALBUMID is the
+ * release's id, MUSICBRAINZ_RELEASEGROUPID the group's, and
+ * MUSICBRAINZ_TRACKID the recording's (the trap of the format); the totals
+ * in comments of their own; an ISRC's hyphens dropped. */
+static void
+test_music_musicbrainz_vorbis(void)
+{
+	g_autoptr(AxisMediaInfo) info = map_fixture(RECORDED_MUSIC, "music-vorbis-flac", FALSE);
+	const AxisMediaMusicTags *m = &info->music;
+
+	g_assert_cmpstr(m->release_id, ==, "c7000000-0000-4000-8000-000000000001");
+	g_assert_cmpstr(m->release_group_id, ==, "b7000000-0000-4000-8000-000000000001");
+	g_assert_cmpstr(m->recording_id, ==, "e7000000-0000-4000-8000-000000000004");
+	g_assert_cmpstr(m->release_track_id, ==, "d7100000-0000-4000-8000-000000000004");
+	g_assert_cmpstr(m->artist_id, ==, "a7000000-0000-4000-8000-000000000011");
+	g_assert_cmpint(m->track, ==, 4);
+	g_assert_cmpint(m->track_total, ==, 9);
+	g_assert_cmpint(m->disc, ==, 1);
+	g_assert_cmpint(m->disc_total, ==, 2);
+	g_assert_cmpstr(m->isrc, ==, "XX0001900004");
+	g_assert_cmpstr(m->date, ==, "2019-05-03");
+	g_assert_cmpstr(m->original_date, ==, "2019-04-12");
+	g_assert_cmpstr(m->album_artist, ==, "Ann Example");
+}
+
+/* Spec: A value that breaks a bound.  An album of 5,000 bytes and a track
+ * number "abc" are not kept, nor a disc "1/two", a date of another form or
+ * an ISRC too short; the title, the artist and the release group's id are. */
+static void
+test_music_value_bounds(void)
+{
+	g_autoptr(AxisMediaInfo) info = map_fixture(RECORDED_MUSIC, "music-bounds-flac", FALSE);
+	const AxisMediaMusicTags *m = &info->music;
+
+	g_assert_null(m->album);
+	g_assert_cmpint(m->track, ==, AXIS_PROBE_UNKNOWN);
+	g_assert_cmpint(m->track_total, ==, AXIS_PROBE_UNKNOWN);
+	g_assert_cmpint(m->disc, ==, AXIS_PROBE_UNKNOWN);
+	g_assert_null(m->date);
+	g_assert_null(m->isrc);
+	g_assert_cmpstr(m->title, ==, "Example Light");
+	g_assert_cmpstr(m->artist, ==, "Ann Example");
+	g_assert_cmpstr(m->release_group_id, ==, "b7000000-0000-4000-8000-000000000001");
+}
+
+/* Spec: An id that is not a UUID.  "not-an-id" as the release's id is not
+ * kept; nor are numbers out of range, a list with one id that is not one,
+ * or a value of spaces only. */
+static void
+test_music_id_not_uuid(void)
+{
+	g_autoptr(AxisMediaInfo) info = map_fixture(RECORDED_MUSIC, "music-bounds-flac", FALSE);
+	g_autoptr(AxisMediaInfo) made = NULL;
+
+	g_assert_null(info->music.release_id);
+	made = map_text("{\"format\": {\"format_name\": \"flac\", \"tags\": {"
+		"\"MUSICBRAINZ_ALBUMID\": \"C7000000-0000-4000-8000-00000000000Z\","
+		"\"MUSICBRAINZ_ALBUMARTISTID\": \"a7000000-0000-4000-8000-000000000011; not-an-id\","
+		"\"MUSICBRAINZ_ARTISTID\": \"A7000000-0000-4000-8000-000000000011/a7000000-0000-4000-8000-000000000012\","
+		"\"MUSICBRAINZ_RELEASEGROUPID\": \"B7000000-0000-4000-8000-000000000001\","
+		"\"TRACKNUMBER\": \"0\", \"TRACKTOTAL\": \"1000\", \"DISCNUMBER\": \"2/999\","
+		"\"TXXX:MusicBrainz Release Track Id\": \"d7100000-0000-4000-8000-000000000004\","
+		"\"ALBUM\": \"\\u0007Copperfen\\u0007Nights \", \"title\": \" \"}},"
+		"\"streams\": [{\"codec_type\": \"audio\", \"codec_name\": \"flac\"}]}", NULL);
+	g_assert_null(made->music.release_id);
+	g_assert_null(made->music.album_artist_id);
+	/* A list whose every id is one: the first, in lower case. */
+	g_assert_cmpstr(made->music.artist_id, ==, "a7000000-0000-4000-8000-000000000011");
+	g_assert_cmpstr(made->music.release_group_id, ==, "b7000000-0000-4000-8000-000000000001");
+	g_assert_cmpstr(made->music.release_track_id, ==, "d7100000-0000-4000-8000-000000000004");
+	g_assert_cmpint(made->music.track, ==, AXIS_PROBE_UNKNOWN);
+	g_assert_cmpint(made->music.track_total, ==, AXIS_PROBE_UNKNOWN);
+	g_assert_cmpint(made->music.disc, ==, 2);
+	g_assert_cmpint(made->music.disc_total, ==, 999);
+	/* Control characters are spaces, trimmed. */
+	g_assert_cmpstr(made->music.album, ==, "Copperfen Nights");
+	g_assert_null(made->music.title);
+	g_clear_pointer(&made, axis_media_info_free);
+
+	/* An MP4 freeform atom, which ffmpeg cannot write (so no recording of
+	 * it): its name after the prefix, as MusicBrainz's tagger writes it. */
+	made = map_text("{\"format\": {\"format_name\": \"mov,mp4,m4a,3gp,3g2,mj2\", \"tags\": {"
+		"\"----:com.apple.iTunes:MusicBrainz Track Id\": \"E7000000-0000-4000-8000-000000000001\","
+		"\"----:com.apple.iTunes:MusicBrainz Album Id\": \"not-an-id\","
+		"\"track\": \"3/9\"}},"
+		"\"streams\": [{\"codec_type\": \"audio\", \"codec_name\": \"aac\"}]}", NULL);
+	g_assert_cmpstr(made->music.recording_id, ==, "e7000000-0000-4000-8000-000000000001");
+	g_assert_null(made->music.release_id);
+	g_assert_cmpint(made->music.track, ==, 3);
+	g_assert_cmpint(made->music.track_total, ==, 9);
+}
+
 static void
 test_audio_opus(void)
 {
@@ -1490,6 +1637,11 @@ main(int argc, char **argv)
 	g_test_add_func("/probe/hostile/text-is-cleaned", test_text_is_cleaned);
 	g_test_add_func("/probe/hostile/deterministic", test_mapping_is_deterministic);
 	g_test_add_func("/probe/audio/stream-tags", test_stream_tags_name_only_audio_files);
+	g_test_add_func("/probe/map/track-numbers", test_music_track_numbers);
+	g_test_add_func("/probe/map/music-id3-names", test_music_id3_names);
+	g_test_add_func("/probe/map/musicbrainz-vorbis", test_music_musicbrainz_vorbis);
+	g_test_add_func("/probe/map/value-bounds", test_music_value_bounds);
+	g_test_add_func("/probe/map/id-not-uuid", test_music_id_not_uuid);
 
 	g_test_add_func("/probe/derived/resolution-classes", test_resolution_classes);
 	g_test_add_func("/probe/derived/pixel-formats", test_pixel_format_depths);
