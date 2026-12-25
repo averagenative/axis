@@ -310,6 +310,67 @@ typedef struct
 void
 axis_media_stream_free(AxisMediaStream *stream);
 
+/* The longest value of a music tag kept, in bytes: a longer one is left
+ * out, not cut (media-probe delta of add-music-module). */
+#define AXIS_PROBE_MUSIC_VALUE_BYTES 1000
+
+/* The highest track or disc number, or total, kept. */
+#define AXIS_PROBE_MUSIC_NUMBER_MAX  999
+
+/**
+ * AxisMediaMusicTags:
+ * @track, @track_total, @disc, @disc_total: whole numbers from 1 to
+ *   %AXIS_PROBE_MUSIC_NUMBER_MAX, or %AXIS_PROBE_UNKNOWN: from "4/9" or "4"
+ *   and a total of its own ("TRACKTOTAL", "TOTALTRACKS", "DISCTOTAL",
+ *   "TOTALDISCS")
+ * @title, @artist, @album_artist, @album: as written, valid UTF-8 of at
+ *   most %AXIS_PROBE_MUSIC_VALUE_BYTES, control characters dropped
+ * @date, @original_date: "YYYY", "YYYY-MM" or "YYYY-MM-DD"
+ * @isrc: twelve capital letters and digits, without hyphens
+ * @release_id, @release_group_id, @recording_id, @release_track_id,
+ *   @artist_id, @album_artist_id: MusicBrainz ids, each a UUID in lower
+ *   case (of a list of artists' ids, the first, when every one is a UUID)
+ *
+ * The values of an audio file's tags, read under each format's names
+ * without regard to case: ID3v2 as ffprobe gives it (a TXXX frame by its
+ * description, "MusicBrainz Album Id", or with "TXXX:" before it; TSRC and
+ * TDOR by their frame ids), Vorbis comments ("MUSICBRAINZ_ALBUMID", where
+ * "MUSICBRAINZ_TRACKID" is the recording's id), and MP4 atoms (a freeform
+ * "----:com.apple.iTunes:" atom by its name).  Each is the first value
+ * that keeps its bound, the container's tags before an audio stream's; a
+ * value that breaks one is left out and the others kept.  ffprobe does not
+ * give an ID3 UFID frame, where MusicBrainz's tagger writes the recording's
+ * id of an MP3: an MP3 has no @recording_id unless a TXXX frame names it.
+ */
+typedef struct
+{
+	gint   track;
+	gint   track_total;
+	gint   disc;
+	gint   disc_total;
+	gchar *title;
+	gchar *artist;
+	gchar *album_artist;
+	gchar *album;
+	gchar *date;
+	gchar *original_date;
+	gchar *isrc;
+	gchar *release_id;
+	gchar *release_group_id;
+	gchar *recording_id;
+	gchar *release_track_id;
+	gchar *artist_id;
+	gchar *album_artist_id;
+} AxisMediaMusicTags;
+
+/* Sets every number of @tags unknown and every text %NULL. */
+void
+axis_media_music_tags_init(AxisMediaMusicTags *tags);
+
+/* Frees what @tags holds, and inits it. */
+void
+axis_media_music_tags_clear(AxisMediaMusicTags *tags);
+
 /**
  * AxisMediaInfo:
  *
@@ -373,6 +434,9 @@ typedef struct
 	gchar       *tag_title;
 	gchar       *tag_artist;
 	gchar       *tag_album;
+	/* The values of an audio file's tags that the import of music reads
+	 * (add-music-module stage 1c): kept in memory, not stored. */
+	AxisMediaMusicTags music;
 	gboolean     has_track;
 	gboolean     has_disc;
 	gboolean     has_musicbrainz;

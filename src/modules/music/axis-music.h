@@ -15,8 +15,15 @@
  * The module is off until an administrator switches it on.  While it is
  * off, the metadata layer asks MusicBrainz nothing (the kind album is
  * switched off), its pages answer 404, and what it manages stays.  Stage 1a
- * finds and adds albums; nothing is searched for, downloaded or imported
- * until stages 1b and 1c.
+ * finds and adds albums.  Stage 1b searches the indexers for a wanted album
+ * (axis-music-search.c: a format profile's decision and the rules of names
+ * of design.md section 5), on a schedule that searches a few albums at a
+ * time (music.searches_per_run every 15 minutes, each album again no sooner
+ * than its floor, which doubles while nothing acceptable is found), and
+ * grabs the release chosen through the download clients.  Nothing is
+ * imported until stage 1c: a finished download stays where its client put
+ * it, and the album is To import.  An album that has its songs is never
+ * searched for by itself: Axis replaces nothing.
  */
 
 #ifndef AXIS_MUSIC_H
@@ -24,9 +31,12 @@
 
 #include <glib.h>
 
+#include "acquire/axis-acquire.h"
 #include "core/axis-module.h"
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
@@ -44,6 +54,35 @@ G_BEGIN_DECLS
 /* The format profile an album takes when none is chosen (its id; 0: the
  * first built-in one). */
 #define AXIS_MUSIC_SETTING_DEFAULT_PROFILE "music.default_profile"
+
+/* The searches (stage 1b), as the books' are: how many albums the scheduler
+ * searches each run, the floor between two searches of one album and where
+ * its doubling stops, when a stalled download is given up, the order of the
+ * kinds of source, and the Usenet provider's retention. */
+#define AXIS_MUSIC_SETTING_PER_RUN        "music.searches_per_run"
+#define AXIS_MUSIC_SETTING_FLOOR          "music.search_floor"
+#define AXIS_MUSIC_SETTING_FLOOR_MAX      "music.search_floor_max"
+#define AXIS_MUSIC_SETTING_GIVE_UP        "music.give_up_after"
+#define AXIS_MUSIC_SETTING_PROTOCOL       "music.protocol"
+#define AXIS_MUSIC_SETTING_RETENTION      "music.usenet_retention"
+
+/* An album's search: on the acquisition layer's queue, beside the films',
+ * the series' and the books'.  Its de-duplication key is the prefix and the
+ * album's id (":list" after it for a manual search).  Its payload is
+ * {"album": id, "cause": ..., "user": ...}. */
+#define AXIS_MUSIC_SEARCH_KIND            "music.search"
+#define AXIS_MUSIC_SEARCH_KEY_PREFIX      AXIS_MUSIC_SEARCH_KIND ":"
+/* After the grab: failures, stalls and completions (every minute). */
+#define AXIS_MUSIC_FOLLOW_KIND            "music.follow"
+#define AXIS_MUSIC_FOLLOW_SCHEDULE        "music.follow"
+#define AXIS_MUSIC_FOLLOW_INTERVAL_S      60
+/* The scheduler of automatic searches (every 15 minutes). */
+#define AXIS_MUSIC_SCHEDULE_KIND          "music.schedule"
+#define AXIS_MUSIC_SCHEDULE_SCHEDULE      "music.schedule"
+#define AXIS_MUSIC_SCHEDULE_INTERVAL_S    900
+/* Automatic searches in a row without an acceptable release after which an
+ * album needs attention and is searched once a week. */
+#define AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION 20
 
 /* How long a page waits for MusicBrainz. */
 #define AXIS_MUSIC_META_WAIT_MS           4000
@@ -68,7 +107,14 @@ typedef enum
 {
 	AXIS_MUSIC_ERROR_NOT_FOUND,
 	AXIS_MUSIC_ERROR_EXISTS,
-	AXIS_MUSIC_ERROR_INVALID
+	AXIS_MUSIC_ERROR_INVALID,
+	/* A grab (stage 1b): refused by a rule or the blocklist, another in
+	 * flight, nothing to send it with, its search expired, or it failed. */
+	AXIS_MUSIC_ERROR_REFUSED,
+	AXIS_MUSIC_ERROR_IN_FLIGHT,
+	AXIS_MUSIC_ERROR_UNUSABLE,
+	AXIS_MUSIC_ERROR_EXPIRED,
+	AXIS_MUSIC_ERROR_FAILED
 } AxisMusicError;
 
 GQuark
@@ -118,9 +164,11 @@ axis_music_naming_get(AxisMusic *self);
  * AxisAlbumState:
  *
  * The states of design.md section 1, worked out from the facts and never
- * stored.  Stage 1a, without searches or files, has Not out yet, Wanted,
- * Needs attention (the chosen release is no longer listed) and Not wanted;
- * the others come with stages 1b and 1c.
+ * stored.  Stage 1b adds Searching, Downloading, To import (the download
+ * finished; it stays at its client until stage 1c imports) and Needs
+ * attention for an album searched %AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION
+ * times in a row without an acceptable release, or without a Music folder;
+ * Waiting for you, In library and Partly in library come with stage 1c.
  */
 typedef enum
 {
@@ -182,6 +230,15 @@ axis_album_state_label(AxisAlbumState state);
  * @tracks: the counted release's tracks, 0 when no release is known
  * @songs: its songs in the library (stage 1c; 0 until then)
  * @added_how: "by_hand", "artist_list", "follow", "request" or "song"
+ * @searching: its search (Search now or an automatic one) is queued or
+ *   running
+ * @grab_id: its open grab, 0 for none
+ * @grab_completed: that grab's download finished
+ * @grab_release: (nullable): that grab's release name, as its indexer gave
+ *   it (hostile text: escaped where it is shown)
+ * @searches_unfound: automatic searches in a row without an acceptable
+ *   release
+ * @last_search_us, @next_search_us: the schedule's, 0 for none
  *
  * What an album's state and pages are worked out from.
  */
@@ -216,6 +273,13 @@ typedef struct
 	gchar                 *added_how;
 	gchar                 *added_by;
 	gint64                 added_us;
+	gboolean               searching;
+	gint64                 grab_id;
+	gboolean               grab_completed;
+	gchar                 *grab_release;
+	gint                   searches_unfound;
+	gint64                 last_search_us;
+	gint64                 next_search_us;
 } AxisAlbumFacts;
 
 void
@@ -288,12 +352,16 @@ axis_music_group_unticked_why(AxisMusicGroup group);
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
 
+/* @indexers and @downloads (nullable both): without either, nothing is
+ * searched for (the pages say so). */
 AxisMusic *
 axis_music_new(
-	AxisDbPool   *pool,
-	AxisSettings *settings,
-	AxisMeta     *meta,
-	AxisStorage  *storage
+	AxisDbPool    *pool,
+	AxisSettings  *settings,
+	AxisMeta      *meta,
+	AxisIndexers  *indexers,
+	AxisDownloads *downloads,
+	AxisStorage   *storage
 );
 
 AxisMusic *
@@ -381,7 +449,8 @@ axis_music_profile_change(
 );
 
 /* The default profile's id: music.default_profile when it names one, else
- * the first built-in one. */
+ * the built-in one marked for new albums (MP3 first), else the first
+ * built-in one. */
 gint64
 axis_music_default_profile(
 	AxisMusic  *self,
@@ -662,6 +731,193 @@ axis_music_history(
 	guint        limit,
 	GPtrArray  **events,
 	GError     **error
+);
+
+/* ── Searches (stage 1b; axis-music-search.c) ───────────────────── */
+
+/* Whether this Axis searches for music (it has indexers and download
+ * clients to search and send with). */
+gboolean
+axis_music_searches(AxisMusic *self);
+
+/* The acquisition layer's owner of albums, and its decision's words for the
+ * shared pages of a manual search. */
+const AxisAcquireOwnerInfo *
+axis_music_acquire_info(void);
+
+const AxisAcquireOwnJudge *
+axis_music_judge_info(void);
+
+/* The layer for albums (%NULL when it does not search: no indexers or no
+ * download clients). */
+AxisAcquire *
+axis_music_get_acquire(AxisMusic *self);
+
+/**
+ * axis_music_run_search:
+ * @cause: "scheduled", "manual" (Search now), "list" (a manual search, which
+ *   grabs nothing), "retry" or "added"
+ *
+ * One search of an album, as the music.search job runs it.  Every one but a
+ * manual search counts: from the %AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION th in
+ * a row without an acceptable release the album needs attention and is
+ * searched once a week; a grab starts the count again.  The first search of
+ * an album starts its profile's wait for a preferred format.
+ */
+gboolean
+axis_music_run_search(
+	AxisMusic                *self,
+	gint64                    album_id,
+	const gchar              *cause,
+	const gchar              *user,
+	GCancellable             *cancellable,
+	AxisAcquireSearchReport  *report,
+	GError                  **error
+);
+
+/* What the music.follow job does: the acquisition layer's follow-up of the
+ * albums' grabs.  A completed download stays open, To import, until stage
+ * 1c. */
+gboolean
+axis_music_run_follow(
+	AxisMusic                *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+);
+
+/**
+ * AxisMusicScheduleReport:
+ * @due: the albums whose next search had come, on a usable volume
+ * @queued: the searches queued (at most music.searches_per_run)
+ */
+typedef struct
+{
+	guint due;
+	guint queued;
+} AxisMusicScheduleReport;
+
+/* The scheduler (music.schedule): of the wanted albums that are out, have
+ * a Music folder on a usable volume, nothing in flight and no search in
+ * hand, and whose next search has come, the never searched first, then the
+ * least recently searched; at most music.searches_per_run.  None is
+ * searched when it is added: it waits for the next run. */
+gboolean
+axis_music_run_schedule(
+	AxisMusic                *self,
+	AxisMusicScheduleReport  *report,
+	GError                  **error
+);
+
+/**
+ * AxisMusicAsked:
+ * @AXIS_MUSIC_ASKED_QUEUED: a search was queued
+ * @AXIS_MUSIC_ASKED_IN_HAND: one of its kind is queued or running already
+ * @AXIS_MUSIC_ASKED_RECENT: one of its kind ended less than
+ *   AXIS_ACQUIRE_SEARCH_AGAIN_S ago (nothing new)
+ */
+typedef enum
+{
+	AXIS_MUSIC_ASKED_QUEUED,
+	AXIS_MUSIC_ASKED_IN_HAND,
+	AXIS_MUSIC_ASKED_RECENT
+} AxisMusicAsked;
+
+/* An administrator's Search now (@list %FALSE) or manual search (%TRUE). */
+gboolean
+axis_music_ask_search(
+	AxisMusic       *self,
+	gint64           album_id,
+	gboolean         list,
+	const gchar     *user,
+	AxisMusicAsked  *asked,
+	GError         **error
+);
+
+/* The album's last search of a kind (@list: a manual search) with its
+ * releases and their verdicts, the blocklist as it is now; *@search %NULL
+ * when none; *@running whether one of the kind is queued or running. */
+gboolean
+axis_music_get_search(
+	AxisMusic              *self,
+	gint64                  album_id,
+	gboolean                list,
+	AxisAcquireSearchInfo **search,
+	GPtrArray             **candidates,
+	gboolean               *running,
+	GError                **error
+);
+
+/* The album's blocklist (AxisAcquireBlock), newest first. */
+gboolean
+axis_music_blocklist(
+	AxisMusic   *self,
+	gint64       album_id,
+	GPtrArray  **blocks,
+	GError     **error
+);
+
+/* Takes the entry @entry_id off the album's blocklist (Not found when it is
+ * not one of its). */
+gboolean
+axis_music_unblock(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        entry_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* A manual search's grab, grab by force and block (the shared pages',
+ * web/axis-web-manual.h), in the album's words. */
+gboolean
+axis_music_hand_preview(
+	AxisMusic                *self,
+	gint64                    album_id,
+	gint64                    candidate_id,
+	AxisAcquireHandPreview  **preview,
+	GError                  **error
+);
+
+gboolean
+axis_music_grab_by_hand(
+	AxisMusic                   *self,
+	gint64                       album_id,
+	gint64                       candidate_id,
+	const AxisAcquireHandTicks  *ticks,
+	const gchar                 *user,
+	AxisAcquireHandGrabbed      *grabbed,
+	AxisAcquireGrabResult       *result,
+	GError                     **error
+);
+
+gboolean
+axis_music_force_preview(
+	AxisMusic                *self,
+	gint64                    album_id,
+	gint64                    candidate_id,
+	AxisAcquireHandPreview  **preview,
+	GError                  **error
+);
+
+gboolean
+axis_music_grab_by_force(
+	AxisMusic                    *self,
+	gint64                        album_id,
+	gint64                        candidate_id,
+	const AxisAcquireForceTicks  *ticks,
+	const gchar                  *user,
+	AxisAcquireHandGrabbed       *grabbed,
+	AxisAcquireGrabResult        *result,
+	GError                      **error
+);
+
+gboolean
+axis_music_block_candidate(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        candidate_id,
+	const gchar  *user,
+	GError      **error
 );
 
 G_END_DECLS

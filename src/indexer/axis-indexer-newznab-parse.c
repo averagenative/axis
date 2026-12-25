@@ -425,6 +425,32 @@ book_fields(const gchar *list)
 	return fields;
 }
 
+/* The fields of a music search's supportedParams: words, artist, album
+ * (add-music-module, stage 1b).  The others it may list (label, track,
+ * year, genre) are not asked. */
+static guint
+music_fields(const gchar *list)
+{
+	g_auto(GStrv) words = NULL;
+	guint fields = 0;
+	guint i;
+
+	if (list == NULL || strlen(list) > 1024)
+		return AXIS_INDEXER_MUSIC_Q;
+	words = g_strsplit(list, ",", 64);
+	for (i = 0; words[i] != NULL; i++) {
+		g_autofree gchar *word = g_ascii_strdown(g_strstrip(words[i]), -1);
+
+		if (strcmp(word, "q") == 0)
+			fields |= AXIS_INDEXER_MUSIC_Q;
+		else if (strcmp(word, "artist") == 0)
+			fields |= AXIS_INDEXER_MUSIC_ARTIST;
+		else if (strcmp(word, "album") == 0)
+			fields |= AXIS_INDEXER_MUSIC_ALBUM;
+	}
+	return fields;
+}
+
 AxisNewznabRead
 axis_newznab_parse_caps(
 	const gchar          *data,
@@ -528,6 +554,11 @@ axis_newznab_parse_caps(
 			} else if (strcmp(local, "book-search") == 0) {
 				/* Torznab 1.3's, as Prowlarr writes it: "q,title,author". */
 				read.modes |= AXIS_INDEXER_CAN_BOOK | book_fields(params);
+			} else if (strcmp(local, "music-search") == 0 || strcmp(local, "audio-search") == 0) {
+				/* Torznab 1.3 and Prowlarr write "music-search", revisions of
+				 * the Newznab and Torznab pages "audio-search" (A9): one
+				 * search, read under either name. */
+				read.modes |= AXIS_INDEXER_CAN_MUSIC | music_fields(params);
 			}
 		} else if (in_categories && (depth == 3 || depth == 4) &&
 		           (strcmp(local, "category") == 0 || strcmp(local, "subcat") == 0)) {
@@ -1236,6 +1267,7 @@ axis_newznab_search_path(
 ){
 	g_autofree gchar *title = axis_indexer_text_clean(request->title, AXIS_INDEXER_TITLE_MAX_CHARS);
 	g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
+	g_autofree gchar *artist = axis_indexer_text_clean(request->artist, AXIS_INDEXER_TITLE_MAX_CHARS);
 	gboolean known = caps_known(caps);
 	gboolean tv = request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON;
 	GString *path = g_string_new("/api");
@@ -1251,6 +1283,20 @@ axis_newznab_search_path(
 			append_param(path, "title", title);
 		} else if (request->kind == AXIS_INDEXER_QUERY_BOOK) {
 			g_autofree gchar *query = author != NULL ? g_strdup_printf("%s %s", author, title) : g_strdup(title);
+
+			append_param(path, "t", "search");
+			append_param(path, "q", query);
+		} else if (request->kind == AXIS_INDEXER_QUERY_MUSIC && artist != NULL && axis_newznab_music_search(caps)) {
+			append_param(path, "t", "music");
+			append_param(path, "artist", artist);
+			append_param(path, "album", title);
+		} else if (request->kind == AXIS_INDEXER_QUERY_MUSIC && artist == NULL &&
+		           axis_newznab_music_album_search(caps)) {
+			/* A compilation of Various Artists: its album's title alone. */
+			append_param(path, "t", "music");
+			append_param(path, "album", title);
+		} else if (request->kind == AXIS_INDEXER_QUERY_MUSIC) {
+			g_autofree gchar *query = artist != NULL ? g_strdup_printf("%s %s", artist, title) : g_strdup(title);
 
 			append_param(path, "t", "search");
 			append_param(path, "q", query);
@@ -1326,6 +1372,22 @@ axis_newznab_book_search(const AxisIndexerCaps *caps)
 	guint both = AXIS_INDEXER_CAN_BOOK | AXIS_INDEXER_BOOK_AUTHOR | AXIS_INDEXER_BOOK_TITLE;
 
 	return caps_known(caps) && (caps->modes & both) == both;
+}
+
+gboolean
+axis_newznab_music_search(const AxisIndexerCaps *caps)
+{
+	guint both = AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_ARTIST | AXIS_INDEXER_MUSIC_ALBUM;
+
+	return caps_known(caps) && (caps->modes & both) == both;
+}
+
+gboolean
+axis_newznab_music_album_search(const AxisIndexerCaps *caps)
+{
+	guint album = AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_ALBUM;
+
+	return caps_known(caps) && (caps->modes & album) == album;
 }
 
 gchar *

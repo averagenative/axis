@@ -48,8 +48,10 @@ on the books page: Axis asks only indexers that offer books, and the direct
 sources that are switched on. When one of those doesn't answer, see
 [Get books from a direct source](37-get-books-from-a-direct-source.md#troubleshooting),
 or, for the IRC channel, [Get books from IRC](38-get-books-from-irc.md#troubleshooting).
-Axis doesn't search for albums yet: an album stays **Wanted** until the
-version that downloads music ([Find and add music](39-find-and-add-music.md)).
+For an album, Axis asks only indexers that offer music, and only for an
+album that has a library folder: see
+[Troubleshooting](39-find-and-add-music.md#troubleshooting) on the music
+page.
 
 | What you see | Why | What to read |
 | --- | --- | --- |

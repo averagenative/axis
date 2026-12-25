@@ -9,13 +9,19 @@
  * decision: spec scenarios FLAC before MP3, A lower format after the wait,
  * A size that does not fit the format and A discography
  * (/music/profile/...).  That the search grabs what is decided here is
- * tested with the search (task 2.4).
+ * tested with the search (task 2.4).  Task 3.7 of stage 1c (the assignment
+ * of files to tracks and the distance, axis-music-assign.c) against cases
+ * worked by hand, with the grace for CD and vinyl (/music/assign/...), and
+ * the names of task 3.10 (axis-music-names.c) by each choice and the safe
+ * name's rules (/music/names/...).
  */
 
 #include <glib.h>
 #include <string.h>
 
+#include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-format.h"
+#include "modules/music/axis-music-names.h"
 #include "modules/music/axis-music-words.h"
 #include "release/axis-release-music.h"
 
@@ -263,6 +269,17 @@ lossless_rules(AxisMusicRules *rules)
 	rules->name = "Lossless";
 }
 
+/* The built-in profile "MP3 first" of migration music_search, which new
+ * albums take, with its wait of 1 day (the owner, 2026-12-25). */
+static void
+mp3_first_rules(AxisMusicRules *rules)
+{
+	static const gchar *const formats[] = { "MP3 V0", "MP3 320", "FLAC", "FLAC 24-bit", "MP3 V2", NULL };
+
+	rules_of(rules, formats, NULL, 2, 1);
+	rules->name = "MP3 first";
+}
+
 static void
 test_rules_read(void)
 {
@@ -500,6 +517,68 @@ test_profile_lower_after_wait(void)
 	g_assert_nonnull(strstr(reason(other.verdict, 0)->text, "MP3 V2"));
 }
 
+/*
+ * "MP3 first": MP3 V0 and MP3 320 are preferred, V0 first; FLAC, then FLAC
+ * 24-bit, then MP3 V2 are taken only once the wait is over without a
+ * preferred one, and an MP3 V0 still ranks above a FLAC after it.
+ */
+static void
+test_profile_mp3_first(void)
+{
+	static const gchar v0_name[] = "Bo Sample - Copperfen Nights (2019) [MP3 V0]";
+	static const gchar flac_name[] = "Bo Sample - Copperfen Nights (2019) [FLAC]";
+	AxisMusicRules rules;
+	gint64 since = NOW_US - DAY_US;
+	g_auto(Judged) v0 = { NULL };
+	g_auto(Judged) mp3 = { NULL };
+	g_auto(Judged) flac = { NULL };
+	g_auto(Judged) flac_later = { NULL };
+	g_auto(Judged) depth_later = { NULL };
+	g_auto(Judged) v2_later = { NULL };
+	g_auto(Judged) v0_later = { NULL };
+
+	mp3_first_rules(&rules);
+	judge(&v0, &rules, v0_name, AXIS_MUSIC_CATEGORY_ANY, 100 * MIB, 0, NOW_US);
+	judge(&mp3, &rules, "Bo Sample - Copperfen Nights (2019) [MP3 320]", AXIS_MUSIC_CATEGORY_ANY, 105 * MIB, 0,
+		NOW_US);
+	judge(&flac, &rules, flac_name, AXIS_MUSIC_CATEGORY_ANY, 300 * MIB, 0, NOW_US);
+	/* Both MP3s are preferred, V0 first. */
+	g_assert_true(v0.verdict->accepted);
+	g_assert_true(v0.judged.preferred);
+	g_assert_cmpuint(v0.verdict->keys.tier, ==, 0);
+	g_assert_true(mp3.verdict->accepted);
+	g_assert_true(mp3.judged.preferred);
+	g_assert_cmpuint(mp3.verdict->keys.tier, ==, 1);
+	/* FLAC waits on the first search. */
+	g_assert_false(flac.verdict->accepted);
+	g_assert_false(flac.verdict->safety);
+	g_assert_false(flac.judged.preferred);
+	g_assert_cmpuint(flac.verdict->reasons->len, ==, 1);
+	g_assert_cmpstr(reason(flac.verdict, 0)->code, ==, "wait");
+	g_assert_nonnull(strstr(reason(flac.verdict, 0)->text, "waits 1 day for MP3 V0, MP3 320"));
+	g_assert_cmpint(flac.verdict->wait_until_us, ==, NOW_US + DAY_US);
+	g_assert_cmpuint(v0.verdict->keys.tier, <, flac.verdict->keys.tier);
+
+	/* The wait over: FLAC, FLAC 24-bit and MP3 V2 are accepted, in that
+	 * order, and an MP3 V0 still comes first. */
+	judge(&flac_later, &rules, flac_name, AXIS_MUSIC_CATEGORY_ANY, 300 * MIB, since, NOW_US);
+	judge(&depth_later, &rules, "Bo Sample - Copperfen Nights (2019) [FLAC 24-96]", AXIS_MUSIC_CATEGORY_ANY,
+		900 * MIB, since, NOW_US);
+	judge(&v2_later, &rules, "Bo Sample - Copperfen Nights (2019) [MP3 V2]", AXIS_MUSIC_CATEGORY_ANY, 70 * MIB, since,
+		NOW_US);
+	judge(&v0_later, &rules, v0_name, AXIS_MUSIC_CATEGORY_ANY, 100 * MIB, since, NOW_US);
+	g_assert_true(flac_later.verdict->accepted);
+	g_assert_cmpint(flac_later.verdict->wait_until_us, ==, 0);
+	g_assert_cmpuint(flac_later.verdict->keys.tier, ==, 2);
+	g_assert_true(depth_later.verdict->accepted);
+	g_assert_cmpuint(depth_later.verdict->keys.tier, ==, 3);
+	g_assert_true(v2_later.verdict->accepted);
+	g_assert_cmpuint(v2_later.verdict->keys.tier, ==, 4);
+	g_assert_true(v0_later.verdict->accepted);
+	g_assert_cmpuint(v0_later.verdict->keys.tier, <, flac_later.verdict->keys.tier);
+	g_assert_cmpint(axis_quality_keys_compare(&v0_later.verdict->keys, &flac_later.verdict->keys, NULL), <, 0);
+}
+
 static void
 test_profile_size_check(void)
 {
@@ -627,6 +706,554 @@ test_profile_all_discs(void)
 	g_assert_cmpint(unnamed->keys.score, ==, 0);
 }
 
+/* ── The assignment and the distance (stage 1c) ─────────────────── */
+
+/* The edit distance by the plain table, for the bit-parallel one. */
+static guint
+plain_edit_distance(
+	const gchar *a,
+	gsize        la,
+	const gchar *b,
+	gsize        lb
+){
+	g_autofree guint *row = g_new(guint, lb + 1);
+	gsize i;
+	gsize j;
+
+	for (j = 0; j <= lb; j++)
+		row[j] = (guint)j;
+	for (i = 1; i <= la; i++) {
+		guint diagonal = row[0];
+
+		row[0] = (guint)i;
+		for (j = 1; j <= lb; j++) {
+			guint above = row[j];
+			guint best = MIN(row[j] + 1, row[j - 1] + 1);
+
+			best = MIN(best, diagonal + (a[i - 1] == b[j - 1] ? 0u : 1u));
+			diagonal = above;
+			row[j] = best;
+		}
+	}
+	return row[lb];
+}
+
+static void
+test_assign_edit_distance(void)
+{
+	static const gchar letters[] = "abcde ";
+	g_autoptr(GRand) rand = g_rand_new_with_seed(20261225);
+	guint k;
+
+	g_assert_cmpuint(axis_music_edit_distance("kitten", 6, "sitting", 7), ==, 3);
+	g_assert_cmpuint(axis_music_edit_distance("", 0, "abc", 3), ==, 3);
+	g_assert_cmpuint(axis_music_edit_distance("abc", 3, "", 0), ==, 3);
+	g_assert_cmpuint(axis_music_edit_distance("example light", 13, "example night", 13), ==, 1);
+	for (k = 0; k < 2000; k++) {
+		gchar a[64];
+		gchar b[64];
+		gsize la = (gsize)g_rand_int_range(rand, 0, 65);
+		gsize lb = (gsize)g_rand_int_range(rand, 0, 65);
+		gsize i;
+
+		for (i = 0; i < la; i++)
+			a[i] = letters[g_rand_int_range(rand, 0, 6)];
+		for (i = 0; i < lb; i++)
+			b[i] = letters[g_rand_int_range(rand, 0, 6)];
+		g_assert_cmpuint(axis_music_edit_distance(a, la, b, lb), ==, plain_edit_distance(a, la, b, lb));
+	}
+}
+
+/* The least total cost, by trying every assignment of a small matrix: each
+ * row takes a column no other row took, and with more rows than columns,
+ * as many rows as are over are left without one. */
+static gdouble
+best_by_hand(
+	const gdouble *cost,
+	guint          rows,
+	guint          cols,
+	guint          row,
+	guint          used,
+	guint          left_out
+){
+	gdouble best = G_MAXDOUBLE;
+	guint j;
+
+	if (row == rows)
+		return 0.0;
+	for (j = 0; j < cols; j++) {
+		if (!(used & (1u << j)))
+			best = MIN(best, cost[row * cols + j] + best_by_hand(cost, rows, cols, row + 1, used | (1u << j),
+				left_out));
+	}
+	if (rows > cols && left_out < rows - cols)
+		best = MIN(best, best_by_hand(cost, rows, cols, row + 1, used, left_out + 1));
+	return best;
+}
+
+static void
+test_assign_hungarian(void)
+{
+	static const gdouble three[] = {
+		4, 1, 3,
+		2, 0, 5,
+		3, 2, 2,
+	};
+	g_autoptr(GRand) rand = g_rand_new_with_seed(25);
+	gint got[8];
+	guint k;
+
+	axis_music_hungarian(three, 3, 3, got);
+	g_assert_cmpint(got[0], ==, 1);
+	g_assert_cmpint(got[1], ==, 0);
+	g_assert_cmpint(got[2], ==, 2);
+	/* Random rectangular ones, each against every assignment. */
+	for (k = 0; k < 300; k++) {
+		guint rows = (guint)g_rand_int_range(rand, 1, 7);
+		guint cols = (guint)g_rand_int_range(rand, 1, 7);
+		gdouble cost[36];
+		gdouble total = 0.0;
+		guint taken = 0;
+		guint n = 0;
+		guint i;
+
+		for (i = 0; i < rows * cols; i++)
+			cost[i] = g_rand_double_range(rand, 0.0, 1.0);
+		axis_music_hungarian(cost, rows, cols, got);
+		for (i = 0; i < rows; i++) {
+			if (got[i] < 0)
+				continue;
+			g_assert_cmpint(got[i], <, (gint)cols);
+			g_assert_false(taken & (1u << got[i]));
+			taken |= 1u << got[i];
+			total += cost[i * cols + (guint)got[i]];
+			n++;
+		}
+		g_assert_cmpuint(n, ==, MIN(rows, cols));
+		g_assert_cmpfloat_with_epsilon(total, best_by_hand(cost, rows, cols, 0, 0, 0), 1e-9);
+	}
+}
+
+/* A made-up release of three tracks. */
+static const AxisMusicTrackFacts copperfen_tracks[] = {
+	{ 1, 1, 1, 241000, "Example Light", "Bo Sample", "e7000000-0000-4000-8000-000000000001" },
+	{ 1, 2, 2, 198000, "Copperfen Nights", "Bo Sample", "e7000000-0000-4000-8000-000000000002" },
+	{ 1, 3, 3, 305000, "Saltmere Road", "Bo Sample", "e7000000-0000-4000-8000-000000000003" },
+};
+
+static const AxisMusicReleaseFacts copperfen = {
+	"c7000000-0000-4000-8000-000000000001", "Bo Sample", FALSE, "Copperfen Nights", "Copperfen Nights", 2019, 2019, 1,
+	copperfen_tracks, 3
+};
+
+static const AxisMusicFolderFacts copperfen_folder = { "Bo Sample", "Copperfen Nights", NULL, -1, -1, FALSE };
+
+/* Spec 3.50: the assignment and the distance against cases worked by hand,
+ * with the grace for CD and vinyl. */
+static void
+test_assign_distance(void)
+{
+	/* The files out of order, each as its track says. */
+	AxisMusicFileFacts files[4] = {
+		{ 305000, 3, -1, "Saltmere Road", "Bo Sample", NULL },
+		{ 241000, 1, -1, "Example Light", "Bo Sample", NULL },
+		{ 198000, 2, -1, "Copperfen Nights", "Bo Sample", NULL },
+		{ 100000, 4, -1, "Bonus Demo", "Bo Sample", NULL },
+	};
+	AxisMusicAssignment a;
+	gdouble length_penalty;
+	gdouble pair;
+
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 2);
+	g_assert_cmpint(a.pairs[1].track, ==, 0);
+	g_assert_cmpint(a.pairs[2].track, ==, 1);
+	g_assert_cmpint(a.file_of[0], ==, 1);
+	g_assert_cmpuint(a.matched, ==, 3);
+	g_assert_cmpuint(a.unmatched, ==, 0);
+	g_assert_cmpuint(a.missing, ==, 0);
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
+	g_assert_cmpfloat_with_epsilon(a.worst, 0.0, 1e-12);
+	g_assert_true(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].length_fits);
+	axis_music_assignment_clear(&a);
+
+	/* One file 5 seconds long of its track on a CD: (5 - 3) / (40 - 3) of
+	 * the length's penalty; the pair's distance is that times 2 over the
+	 * weights of title, length, index and artist (3 + 2 + 1 + 2); the
+	 * album's, the pair's times 2 over artist, album and three tracks' 2
+	 * (3 + 3 + 6). */
+	files[1].length_ms = 246000;
+	length_penalty = 2000.0 / 37000.0;
+	pair = 2.0 * length_penalty / 8.0;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[1].track, ==, 0);
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, pair, 1e-9);
+	g_assert_false(a.pairs[1].length_fits);
+	g_assert_true(a.pairs[1].length_near);
+	g_assert_cmpfloat_with_epsilon(a.worst, pair, 1e-9);
+	g_assert_cmpint(a.worst_file, ==, 1);
+	g_assert_cmpfloat_with_epsilon(a.distance, 2.0 * pair / 12.0, 1e-9);
+	axis_music_assignment_clear(&a);
+	/* On vinyl, 5 seconds is within the grace of 10. */
+	g_assert_cmpint(axis_music_grace_ms(AXIS_MUSIC_SOURCE_VINYL), ==, AXIS_MUSIC_GRACE_LONG_MS);
+	g_assert_cmpint(axis_music_grace_ms(AXIS_MUSIC_SOURCE_SBD), ==, AXIS_MUSIC_GRACE_LONG_MS);
+	g_assert_cmpint(axis_music_grace_ms(AXIS_MUSIC_SOURCE_CD), ==, AXIS_MUSIC_GRACE_MS);
+	g_assert_cmpint(axis_music_grace_ms(AXIS_MUSIC_SOURCE_NONE), ==, AXIS_MUSIC_GRACE_MS);
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen,
+		axis_music_grace_ms(AXIS_MUSIC_SOURCE_VINYL), &a));
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
+	g_assert_true(a.pairs[1].length_fits);
+	axis_music_assignment_clear(&a);
+	files[1].length_ms = 241000;
+
+	/* A file more than the tracks: one left without a track, 0.9 over
+	 * 3 + 3 + 6 + 0.9. */
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 4, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[3].track, ==, -1);
+	g_assert_cmpuint(a.unmatched, ==, 1);
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.9 / 12.9, 1e-9);
+	axis_music_assignment_clear(&a);
+
+	/* A track without a file: 0.6 over 3 + 3 + 4 + 0.6. */
+	g_assert_true(axis_music_assign(&copperfen_folder, files + 1, 2, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpuint(a.missing, ==, 1);
+	g_assert_cmpint(a.file_of[2], ==, -1);
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.6 / 10.6, 1e-9);
+	axis_music_assignment_clear(&a);
+
+	/* A title one letter off: 1 of 13 letters, times 3 over 3 + 2 + 1 + 2. */
+	files[1].title = "Example Night";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_false(a.pairs[1].title_fits);
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 3.0 * (1.0 / 13.0) / 8.0, 1e-9);
+	axis_music_assignment_clear(&a);
+	/* A title with censoring marks is the track's own, by the rules of
+	 * the search's words, and so is one without its "g". */
+	files[1].title = "Ex*mple Light";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_true(a.pairs[1].title_fits);
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance("Goin' Down the Example Road",
+		"Going Down the Example Road"), 0.0, 1e-12);
+	/* "example light live" folded: 5 letters more of 18. */
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance("Example Light (Live)", "Example Light"), 5.0 / 18.0,
+		1e-9);
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance(NULL, "Example Light"), 1.0, 1e-12);
+	files[1].title = "Example Light";
+
+	/* A recording id that is another's weighs 10: over 3 + 2 + 1 + 2 + 10. */
+	files[1].recording_id = "e7000000-0000-4000-8000-000000000009";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 10.0 / 18.0, 1e-9);
+	g_assert_cmpfloat(a.worst, >, AXIS_MUSIC_TRACK_DISTANCE_MAX);
+	axis_music_assignment_clear(&a);
+	/* Its own recording id costs nothing. */
+	files[1].recording_id = "E7000000-0000-4000-8000-000000000001";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+	files[1].recording_id = NULL;
+
+	/* A file with no title of its own costs the title's whole penalty (3
+	 * over the title's and the artist's 3 + 2); one with no length or
+	 * number is not held to another. */
+	files[1].title = NULL;
+	files[1].length_ms = -1;
+	files[1].number = -1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[1].track, ==, 0);
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 3.0 / 5.0, 1e-9);
+	axis_music_assignment_clear(&a);
+}
+
+/* Another artist and another album, by the folder's tags: the album is
+ * farther off than a download is taken at, though every song fits; a
+ * compilation's folder says Various Artists. */
+static void
+test_assign_album_evidence(void)
+{
+	AxisMusicFileFacts files[3] = {
+		{ 241000, 1, -1, "Example Light", NULL, NULL },
+		{ 198000, 2, -1, "Copperfen Nights", NULL, NULL },
+		{ 305000, 3, -1, "Saltmere Road", NULL, NULL },
+	};
+	AxisMusicFolderFacts other = { "Ann Example", "Tidewater Almanac", NULL, 2019, 1, FALSE };
+	AxisMusicFolderFacts released = { "Bo Sample", "Copperfen Nights", "c7000000-0000-4000-8000-000000000009", 2021, 2,
+		FALSE };
+	AxisMusicReleaseFacts various = copperfen;
+	AxisMusicFolderFacts va = { "VA", "Copperfen Nights", NULL, -1, -1, FALSE };
+	AxisMusicAssignment a;
+
+	g_assert_true(axis_music_assign(&other, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpfloat(a.distance, >, AXIS_MUSIC_ALBUM_DISTANCE_MAX);
+	g_assert_cmpfloat_with_epsilon(a.worst, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+	/* Another release's id (5), a year that is neither (1), two discs for
+	 * one (1): 7 over 3 + 3 + 5 + 1 + 1 + 6. */
+	g_assert_true(axis_music_assign(&released, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpfloat_with_epsilon(a.distance, 7.0 / 19.0, 1e-9);
+	axis_music_assignment_clear(&a);
+	various.various = TRUE;
+	various.artist = AXIS_MUSIC_VARIOUS_ARTISTS;
+	g_assert_true(axis_music_assign(&va, files, 3, &various, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+	/* Nothing to assign, or more than Axis matches. */
+	g_assert_false(axis_music_assign(&va, files, 0, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_false(axis_music_assign(&va, files, AXIS_MUSIC_ASSIGN_MAX_FILES + 1, &copperfen, AXIS_MUSIC_GRACE_MS,
+		&a));
+	g_assert_null(a.pairs);
+}
+
+/* The largest case Axis matches by itself, 200 files to 200 tracks, each
+ * file's title another track's: the assignment finds each one's own. */
+static void
+test_assign_largest(void)
+{
+	g_autofree AxisMusicTrackFacts *tracks = g_new0(AxisMusicTrackFacts, AXIS_MUSIC_ASSIGN_MAX_TRACKS);
+	g_autofree AxisMusicFileFacts *files = g_new0(AxisMusicFileFacts, AXIS_MUSIC_ASSIGN_MAX_FILES);
+	g_autoptr(GPtrArray) titles = g_ptr_array_new_with_free_func(g_free);
+	AxisMusicReleaseFacts release = copperfen;
+	AxisMusicAssignment a;
+	guint i;
+
+	for (i = 0; i < AXIS_MUSIC_ASSIGN_MAX_TRACKS; i++) {
+		g_ptr_array_add(titles, g_strdup_printf("Made Up Song Number %u of a Long Example Box", i + 1));
+		tracks[i].medium = (gint)(i / 20) + 1;
+		tracks[i].position = (gint)(i % 20) + 1;
+		tracks[i].index = (gint)i + 1;
+		tracks[i].length_ms = 180000 + (gint64)i * 1000;
+		tracks[i].title = g_ptr_array_index(titles, i);
+		tracks[i].artist = "Bo Sample";
+	}
+	for (i = 0; i < AXIS_MUSIC_ASSIGN_MAX_FILES; i++) {
+		guint t = (i * 7) % AXIS_MUSIC_ASSIGN_MAX_TRACKS;
+
+		files[i].length_ms = tracks[t].length_ms;
+		files[i].number = tracks[t].position;
+		files[i].disc = tracks[t].medium;
+		files[i].title = tracks[t].title;
+		files[i].artist = "Bo Sample";
+	}
+	release.tracks = tracks;
+	release.n_tracks = AXIS_MUSIC_ASSIGN_MAX_TRACKS;
+	release.media = 10;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, AXIS_MUSIC_ASSIGN_MAX_FILES, &release,
+		AXIS_MUSIC_GRACE_MS, &a));
+	for (i = 0; i < AXIS_MUSIC_ASSIGN_MAX_FILES; i++)
+		g_assert_cmpint(a.pairs[i].track, ==, (gint)((i * 7) % AXIS_MUSIC_ASSIGN_MAX_TRACKS));
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+}
+
+static void
+test_assign_name_facts(void)
+{
+	static const struct {
+		const gchar *name;
+		gint         number;
+		gint         disc;
+		const gchar *title;
+	} rows[] = {
+		{ "03 - Example Light.flac", 3, -1, "Example Light" },
+		{ "03. Example Light.mp3", 3, -1, "Example Light" },
+		{ "03 Example Light.ogg", 3, -1, "Example Light" },
+		{ "1-03 Example Light.flac", 3, 1, "Example Light" },
+		{ "2.11 - Saltmere Road.flac", 11, 2, "Saltmere Road" },
+		{ "Bo Sample - 03 - Example Light.flac", 3, -1, "Example Light" },
+		{ "03 - Bo Sample - Example Light.flac", 3, -1, "Example Light" },
+		{ "03_example_light.mp3", 3, -1, "example light" },
+		{ "A1. Example Light.flac", -1, -1, "Example Light" },
+		{ "Example Light.flac", -1, -1, "Example Light" },
+		{ "2019 - Copperfen Nights.flac", -1, -1, "2019 - Copperfen Nights" },
+		{ "103 Example Light.flac", 103, -1, "Example Light" },
+		{ "03.flac", 3, -1, NULL },
+		{ "", -1, -1, NULL },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *title = NULL;
+		gint number = 0;
+		gint disc = 0;
+
+		axis_music_name_facts(rows[i].name, "Bo Sample", &number, &disc, &title);
+		g_assert_cmpint(number, ==, rows[i].number);
+		g_assert_cmpint(disc, ==, rows[i].disc);
+		g_assert_cmpstr(title, ==, rows[i].title);
+	}
+	{
+		g_autofree gchar *title = NULL;
+		g_autofree gchar *long_name = g_strnfill(300, 'x');
+		gint number = 0;
+		gint disc = 0;
+
+		axis_music_name_facts("03 - Bad \xff.flac", NULL, &number, &disc, &title);
+		g_assert_null(title);
+		g_assert_cmpint(number, ==, -1);
+		axis_music_name_facts(long_name, NULL, &number, &disc, &title);
+		g_assert_null(title);
+	}
+}
+
+/* ── Names (stage 1c) ───────────────────────────────────────────── */
+
+/* Each choice writes the example the settings page shows. */
+static void
+test_names_choices(void)
+{
+	guint i;
+
+	for (i = 0; i < AXIS_MUSIC_N_NAMINGS; i++) {
+		g_autofree gchar *artist = axis_music_name_artist("Bo Sample", FALSE);
+		g_autofree gchar *album = axis_music_name_album((AxisMusicNaming)i, artist, 2019, "Copperfen Nights");
+		g_autofree gchar *track = axis_music_name_track(1, 1, 3, 9, "Example Light", "FLAC");
+		g_autofree gchar *path = g_build_path("/", artist, album, track, NULL);
+
+		g_assert_cmpstr(path, ==, axis_music_naming_example((AxisMusicNaming)i));
+	}
+}
+
+/* No date drops the year and its marks; a compilation is Various Artists;
+ * discs have folders; three digits on a medium of 100 tracks. */
+static void
+test_names_parts(void)
+{
+	static const struct {
+		AxisMusicNaming naming;
+		const gchar    *want;
+	} undated[] = {
+		{ AXIS_MUSIC_NAMING_ALBUM_YEAR, "Copperfen Nights" },
+		{ AXIS_MUSIC_NAMING_ARTIST_YEAR_ALBUM, "Bo Sample - Copperfen Nights" },
+		{ AXIS_MUSIC_NAMING_YEAR_ALBUM, "Copperfen Nights" },
+		{ AXIS_MUSIC_NAMING_ALBUM, "Copperfen Nights" },
+	};
+	g_autofree gchar *various = axis_music_name_artist("Bo Sample", TRUE);
+	g_autofree gchar *nobody = axis_music_name_artist(NULL, FALSE);
+	g_autofree gchar *credit = axis_music_name_artist("Bo Sample & The Placeholders", FALSE);
+	g_autofree gchar *disc = axis_music_name_track(2, 2, 11, 12, "Saltmere Road", "mp3");
+	g_autofree gchar *long_medium = axis_music_name_track(1, 1, 7, 120, "Saltmere Road", "opus");
+	g_autofree gchar *untitled = axis_music_name_track(1, 1, 1, 9, NULL, "flac");
+	g_autofree gchar *odd_extension = axis_music_name_track(1, 1, 1, 9, "Example Light", "fl/ac");
+	g_autofree gchar *colon = axis_music_name_album(AXIS_MUSIC_NAMING_ALBUM_YEAR, NULL, 2019, "Act I: The Start");
+	g_autofree gchar *nameless = axis_music_name_album(AXIS_MUSIC_NAMING_ARTIST_YEAR_ALBUM, "Bo Sample", 2019, "..");
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(undated); i++) {
+		g_autofree gchar *album = axis_music_name_album(undated[i].naming, "Bo Sample", 0, "Copperfen Nights");
+
+		g_assert_cmpstr(album, ==, undated[i].want);
+	}
+	g_assert_cmpstr(various, ==, "Various Artists");
+	g_assert_cmpstr(nobody, ==, "Various Artists");
+	g_assert_cmpstr(credit, ==, "Bo Sample & The Placeholders");
+	g_assert_cmpstr(disc, ==, "Disc 2/11 - Saltmere Road.mp3");
+	g_assert_cmpstr(long_medium, ==, "007 - Saltmere Road.opus");
+	g_assert_cmpstr(untitled, ==, "01 - Untitled.flac");
+	g_assert_cmpstr(odd_extension, ==, "01 - Example Light");
+	g_assert_cmpstr(colon, ==, "Act I - The Start (2019)");
+	g_assert_cmpstr(nameless, ==, "Bo Sample -2019- Untitled");
+}
+
+/* The safe name's rules (design.md section 7, "Safe names"). */
+static void
+test_names_safe(void)
+{
+	static const struct {
+		const gchar *text;
+		const gchar *extension;
+		const gchar *want;
+	} rows[] = {
+		{ "Copperfen Nights", NULL, "Copperfen Nights" },
+		{ "a<b>c\"d/e\\f|g?h*i", NULL, "a b c d e f g h i" },
+		{ "Live: Example Hall", NULL, "Live - Example Hall" },
+		{ "  Saltmere   Road  ", NULL, "Saltmere Road" },
+		{ "Saltmere Road...", NULL, "Saltmere Road" },
+		{ "Saltmere Road. . ", NULL, "Saltmere Road" },
+		{ "...Ready", NULL, "...Ready" },
+		{ ".", NULL, "Untitled" },
+		{ "..", NULL, "Untitled" },
+		{ "....", NULL, "Untitled" },
+		{ "", NULL, "Untitled" },
+		{ NULL, "flac", "Untitled.flac" },
+		{ "///", NULL, "Untitled" },
+		{ "../../etc", NULL, ".. .. etc" },
+		{ "Tab\there\nand\rline", NULL, "Tab here and line" },
+		{ "Bad \xff byte", NULL, "Untitled" },
+		/* "e" and a combining acute become one character. */
+		{ "Cafe\xcc\x81 Example", NULL, "Caf\xc3\xa9 Example" },
+		/* A right-to-left override and a zero width space are removed. */
+		{ "Example\xe2\x80\xae Light\xe2\x80\x8b", NULL, "Example Light" },
+		{ "Example Light", "FLAC", "Example Light.flac" },
+		{ "Example Light", "toolongext", "Example Light" },
+		{ "Example Light", "", "Example Light" },
+		/* The spec's case: none of "? / : \"", nor the control. */
+		{ "What? / Why: \"Now\"\xe2\x80\x8f", NULL, "What Why - Now" },
+	};
+	g_autoptr(GString) long_text = g_string_new(NULL);
+	g_autofree gchar *cut = NULL;
+	g_autofree gchar *cut_ext = NULL;
+	g_autofree gchar *huge = g_strnfill(100000, 'y');
+	g_autofree gchar *huge_safe = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = axis_music_name_safe(rows[i].text, rows[i].extension);
+
+		g_assert_cmpstr(got, ==, rows[i].want);
+	}
+	/* 180 bytes at most, cut at a character's boundary, the extension
+	 * kept: "e" with an acute is two bytes. */
+	for (i = 0; i < 100; i++)
+		g_string_append(long_text, "\xc3\xa9");
+	cut = axis_music_name_safe(long_text->str, NULL);
+	g_assert_cmpuint(strlen(cut), ==, AXIS_MUSIC_NAME_PART_BYTES);
+	g_assert_true(g_utf8_validate(cut, -1, NULL));
+	g_string_prepend_c(long_text, 'x');
+	cut_ext = axis_music_name_safe(long_text->str, "flac");
+	g_assert_cmpuint(strlen(cut_ext), <=, AXIS_MUSIC_NAME_PART_BYTES);
+	g_assert_cmpuint(strlen(cut_ext), >=, AXIS_MUSIC_NAME_PART_BYTES - 1);
+	g_assert_true(g_str_has_suffix(cut_ext, ".flac"));
+	g_assert_true(g_utf8_validate(cut_ext, -1, NULL));
+	huge_safe = axis_music_name_safe(huge, NULL);
+	g_assert_cmpuint(strlen(huge_safe), ==, AXIS_MUSIC_NAME_PART_BYTES);
+}
+
+/* Made-up hostile text of every kind gives a name that is one part and
+ * neither "." nor "..". */
+static void
+test_names_never_leave(void)
+{
+	static const gchar pieces[][8] = { "/", "\\", ".", "..", " ", ":", "\xe2\x80\xae", "a", "\xc3\xa9", "\t", "*",
+		"\xcc\x81" };
+	g_autoptr(GRand) rand = g_rand_new_with_seed(1225);
+	guint k;
+
+	for (k = 0; k < 3000; k++) {
+		g_autoptr(GString) text = g_string_new(NULL);
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *track = NULL;
+		guint n = (guint)g_rand_int_range(rand, 0, 40);
+		guint i;
+
+		for (i = 0; i < n; i++)
+			g_string_append(text, pieces[g_rand_int_range(rand, 0, G_N_ELEMENTS(pieces))]);
+		name = axis_music_name_safe(text->str, NULL);
+		g_assert_null(strchr(name, '/'));
+		g_assert_null(strchr(name, '\\'));
+		g_assert_cmpstr(name, !=, ".");
+		g_assert_cmpstr(name, !=, "..");
+		g_assert_cmpuint(strlen(name), >, 0);
+		g_assert_cmpuint(strlen(name), <=, AXIS_MUSIC_NAME_PART_BYTES);
+		g_assert_true(g_utf8_validate(name, -1, NULL));
+		g_assert_false(name[strlen(name) - 1] == '.' || name[strlen(name) - 1] == ' ' || name[0] == ' ');
+		track = axis_music_name_track(1, 1, 1, 9, text->str, "flac");
+		g_assert_null(strchr(track, '/'));
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -640,9 +1267,20 @@ main(int argc, char **argv)
 	g_test_add_func("/music/format/kept-and-words", test_kept_and_words);
 	g_test_add_func("/music/profile/flac-before-mp3", test_profile_flac_before_mp3);
 	g_test_add_func("/music/profile/lower-after-wait", test_profile_lower_after_wait);
+	g_test_add_func("/music/profile/mp3-first", test_profile_mp3_first);
 	g_test_add_func("/music/profile/size-check", test_profile_size_check);
 	g_test_add_func("/music/profile/discography", test_profile_discography);
 	g_test_add_func("/music/profile/unstated-and-words", test_profile_unstated_and_words);
 	g_test_add_func("/music/profile/all-discs", test_profile_all_discs);
+	g_test_add_func("/music/assign/edit-distance", test_assign_edit_distance);
+	g_test_add_func("/music/assign/hungarian", test_assign_hungarian);
+	g_test_add_func("/music/assign/distance", test_assign_distance);
+	g_test_add_func("/music/assign/album-evidence", test_assign_album_evidence);
+	g_test_add_func("/music/assign/largest", test_assign_largest);
+	g_test_add_func("/music/assign/name-facts", test_assign_name_facts);
+	g_test_add_func("/music/names/choices", test_names_choices);
+	g_test_add_func("/music/names/parts", test_names_parts);
+	g_test_add_func("/music/names/safe", test_names_safe);
+	g_test_add_func("/music/names/never-leave", test_names_never_leave);
 	return g_test_run();
 }

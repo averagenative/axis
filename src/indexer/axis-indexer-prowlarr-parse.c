@@ -626,7 +626,8 @@ axis_prowlarr_search_path(
 	if (mode == AXIS_INDEXER_BY_TEXT) {
 		if (title == NULL)
 			return NULL;
-		type = request->kind == AXIS_INDEXER_QUERY_BOOK ? "book" : "search";
+		type = request->kind == AXIS_INDEXER_QUERY_BOOK ? "book" : request->kind == AXIS_INDEXER_QUERY_MUSIC ?
+			"music" : "search";
 		switch (request->kind) {
 		case AXIS_INDEXER_QUERY_BOOK: {
 			g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
@@ -634,6 +635,14 @@ axis_prowlarr_search_path(
 			/* Its book type, with the words "author title" (each of its
 			 * indexers is asked with its own book search). */
 			query = author != NULL ? g_strdup_printf("%s %s", author, title) : g_strdup(title);
+			break;
+		}
+		case AXIS_INDEXER_QUERY_MUSIC: {
+			g_autofree gchar *artist = axis_indexer_text_clean(request->artist, AXIS_INDEXER_TITLE_MAX_CHARS);
+
+			/* Its music type, with the words "artist album", or the album
+			 * alone for a compilation of Various Artists. */
+			query = artist != NULL ? g_strdup_printf("%s %s", artist, title) : g_strdup(title);
 			break;
 		}
 		case AXIS_INDEXER_QUERY_FILM:
@@ -695,6 +704,12 @@ axis_prowlarr_search_path(
 		/* Books and ebooks (add-books-module, 1b). */
 		append_param(path, "categories", "7000");
 		append_param(path, "categories", "7020");
+	} else if (request->kind == AXIS_INDEXER_QUERY_MUSIC) {
+		/* Audio, MP3 and lossless: a source's music categories when its
+		 * capabilities cannot be read (add-music-module, 1b). */
+		append_param(path, "categories", "3000");
+		append_param(path, "categories", "3010");
+		append_param(path, "categories", "3040");
 	} else if (request->anime) {
 		/* An anime series (add-anime-support, A3): TV and TV/Anime, for an
 		 * episode, a season and words alike. */

@@ -38,6 +38,7 @@ static const Word query_words[] = {
 	{ AXIS_INDEXER_QUERY_SEASON, "season", "Season" },
 	{ AXIS_INDEXER_QUERY_TEXT, "text", "Words" },
 	{ AXIS_INDEXER_QUERY_BOOK, "book", "Book" },
+	{ AXIS_INDEXER_QUERY_MUSIC, "music", "Album" },
 	{ -1, NULL, NULL }
 };
 
@@ -215,8 +216,14 @@ axis_indexer_request_check(
 		*problem = NULL;
 	if (request == NULL) {
 		why = "there is no request";
-	} else if ((guint)request->kind > AXIS_INDEXER_QUERY_BOOK) {
-		why = "the kind of search is not one of movie, episode, season, words or book";
+	} else if ((guint)request->kind > AXIS_INDEXER_QUERY_MUSIC) {
+		why = "the kind of search is not one of movie, episode, season, words, book or album";
+	} else if ((guint)request->words_of > AXIS_INDEXER_WORDS_MUSIC) {
+		why = "what the words are of is not one of anything, a movie, a series, a book or an album";
+	} else if (request->artist != NULL && (strlen(request->artist) > AXIS_INDEXER_TITLE_MAX_BYTES ||
+	           !g_utf8_validate(request->artist, -1, NULL) ||
+	           g_utf8_strlen(request->artist, -1) > AXIS_INDEXER_TITLE_MAX_CHARS)) {
+		why = "the artist is longer than 200 characters or 256 bytes, or is not text";
 	} else if (request->author != NULL && (strlen(request->author) > AXIS_INDEXER_TITLE_MAX_BYTES ||
 	           !g_utf8_validate(request->author, -1, NULL) ||
 	           g_utf8_strlen(request->author, -1) > AXIS_INDEXER_TITLE_MAX_CHARS)) {
@@ -262,6 +269,10 @@ axis_indexer_request_check(
 	case AXIS_INDEXER_QUERY_BOOK:
 		if (title == NULL)
 			why = "a book needs its title";
+		break;
+	case AXIS_INDEXER_QUERY_MUSIC:
+		if (title == NULL)
+			why = "an album needs its title";
 		break;
 	case AXIS_INDEXER_QUERY_FILM:
 		if (title == NULL && !has_id)
@@ -333,11 +344,19 @@ axis_indexer_request_key(const AxisIndexerRequest *request)
 	/* Only when set: every other request keeps the key it had. */
 	if (request->anime)
 		g_string_append(text, "|anime");
+	if (request->kind == AXIS_INDEXER_QUERY_TEXT && request->words_of != AXIS_INDEXER_WORDS_ANY)
+		g_string_append_printf(text, "|words:%d", (gint)request->words_of);
 	if (request->author != NULL) {
 		g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
 		g_autofree gchar *lower = author != NULL ? g_utf8_strdown(author, -1) : NULL;
 
 		g_string_append_printf(text, "|author:%s", lower != NULL ? lower : "");
+	}
+	if (request->artist != NULL) {
+		g_autofree gchar *artist = axis_indexer_text_clean(request->artist, AXIS_INDEXER_TITLE_MAX_CHARS);
+		g_autofree gchar *lower = artist != NULL ? g_utf8_strdown(artist, -1) : NULL;
+
+		g_string_append_printf(text, "|artist:%s", lower != NULL ? lower : "");
 	}
 	key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text->str, (gssize)text->len);
 	g_string_free(text, TRUE);
@@ -470,9 +489,14 @@ axis_indexer_outcome_nothing_here(
 	AxisIndexerOutcome       *outcome,
 	const AxisIndexerRequest *request
 ){
+	gboolean text = request->kind == AXIS_INDEXER_QUERY_TEXT;
+
 	g_free(outcome->not_asked);
-	outcome->not_asked = g_strdup(request->kind == AXIS_INDEXER_QUERY_FILM ? "it has no movies" :
-		request->kind == AXIS_INDEXER_QUERY_BOOK ? "it has no books" : "it has no TV");
+	outcome->not_asked = g_strdup(request->kind == AXIS_INDEXER_QUERY_FILM ||
+		(text && request->words_of == AXIS_INDEXER_WORDS_FILM) ? "it has no movies" :
+		request->kind == AXIS_INDEXER_QUERY_BOOK || (text && request->words_of == AXIS_INDEXER_WORDS_BOOK) ?
+		"it has no books" : request->kind == AXIS_INDEXER_QUERY_MUSIC ||
+		(text && request->words_of == AXIS_INDEXER_WORDS_MUSIC) ? "it has no music" : "it has no TV");
 }
 
 AxisIndexerInfo *
@@ -979,6 +1003,86 @@ axis_indexer_caps_book_categories(
 	if (n == 0) {
 		out[n++] = AXIS_INDEXER_CATEGORY_BOOKS;
 		out[n++] = AXIS_INDEXER_CATEGORY_EBOOKS;
+	}
+	return n;
+}
+
+/* ── Music (add-music-module, stage 1b) ─────────────────────────── */
+
+gboolean
+axis_indexer_category_is_music(gint category)
+{
+	return category / 1000 == AXIS_INDEXER_CATEGORY_AUDIO / 1000 && category != AXIS_INDEXER_CATEGORY_MUSIC_VIDEO &&
+		category != AXIS_INDEXER_CATEGORY_AUDIOBOOK;
+}
+
+gboolean
+axis_indexer_release_is_music(const AxisIndexerRelease *release)
+{
+	gboolean music = FALSE;
+	guint i;
+
+	if (release->n_categories == 0)
+		return TRUE;
+	for (i = 0; i < release->n_categories && i < AXIS_INDEXER_MAX_CATEGORIES; i++) {
+		/* An indexer files an item under 3000 and its child as well: a child
+		 * of music videos or audiobooks says what it is, whatever the parent
+		 * says. */
+		if (release->categories[i] == AXIS_INDEXER_CATEGORY_MUSIC_VIDEO ||
+		    release->categories[i] == AXIS_INDEXER_CATEGORY_AUDIOBOOK)
+			return FALSE;
+		music = music || axis_indexer_category_is_music(release->categories[i]);
+	}
+	return music;
+}
+
+guint
+axis_indexer_caps_music_categories(
+	const AxisIndexerCaps *caps,
+	const gint            *own,
+	guint                  n_own,
+	gint                  *out
+){
+	gboolean listed = FALSE;
+	gboolean parent = FALSE;
+	gboolean children = FALSE;
+	guint n = 0;
+	guint i;
+
+	if (caps != NULL && caps->read_us > 0 && caps->problem == NULL && caps->categories != NULL &&
+	    caps->categories[0] != NULL) {
+		listed = TRUE;
+		for (i = 0; caps->categories[i] != NULL && n < AXIS_INDEXER_MAX_CATEGORIES; i++) {
+			gint64 value = g_ascii_strtoll(caps->categories[i], NULL, 10);
+			guint k;
+			gboolean seen = FALSE;
+
+			if (value == AXIS_INDEXER_CATEGORY_AUDIO) {
+				parent = TRUE;
+				continue;
+			}
+			if (value <= 0 || value > G_MAXINT || !axis_indexer_category_is_music((gint)value)) {
+				children = children || (value > 0 && value / 1000 == AXIS_INDEXER_CATEGORY_AUDIO / 1000);
+				continue;
+			}
+			for (k = 0; k < n; k++)
+				seen = seen || out[k] == (gint)value;
+			if (!seen)
+				out[n++] = (gint)value;
+		}
+		/* 3000 alone only when nothing under it is listed: under 3000 with
+		 * only music videos and audiobooks, it would bring them. */
+		if (n == 0 && parent && !children)
+			out[n++] = AXIS_INDEXER_CATEGORY_AUDIO;
+	}
+	if (listed)
+		return n;
+	for (i = 0; own != NULL && i < n_own && n < AXIS_INDEXER_MAX_CATEGORIES; i++)
+		out[n++] = own[i];
+	if (n == 0) {
+		out[n++] = AXIS_INDEXER_CATEGORY_AUDIO;
+		out[n++] = AXIS_INDEXER_CATEGORY_MP3;
+		out[n++] = AXIS_INDEXER_CATEGORY_LOSSLESS;
 	}
 	return n;
 }

@@ -68,6 +68,7 @@ G_BEGIN_DECLS
 #define AXIS_DEF_MODE_TV      2
 #define AXIS_DEF_MODE_MOVIE   4
 #define AXIS_DEF_MODE_BOOK    8
+#define AXIS_DEF_MODE_MUSIC   16
 
 #define AXIS_DEF_PARAM_Q       1
 #define AXIS_DEF_PARAM_SEASON  2
@@ -235,6 +236,7 @@ typedef struct
 	gboolean         covers_movies;
 	gboolean         covers_tv;
 	gboolean         covers_books;	/* a category mapped to 7000 or its children, not magazines or comics */
+	gboolean         covers_music;	/* a category mapped to 3000 or its children, not music videos or audiobooks */
 	gboolean         general;	/* every category is "Other": searched by words */
 	GPtrArray       *needs;	/* AxisDefNeed */
 	gboolean         challenge_hint;	/* an info_flaresolverr setting: the site is known to challenge */

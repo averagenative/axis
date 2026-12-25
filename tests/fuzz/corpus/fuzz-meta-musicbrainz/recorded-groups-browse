@@ -1,0 +1,129 @@
+2{
+ "release-group-count": 7,
+ "release-group-offset": 0,
+ "release-groups": [
+  {
+   "id": "b7000000-0000-4000-8000-000000000001",
+   "title": "Copperfen Nights",
+   "disambiguation": "",
+   "first-release-date": "2019-04-12",
+   "primary-type": "Album",
+   "primary-type-id": "b7100000-0000-4000-8000-000000000001",
+   "secondary-types": [],
+   "secondary-type-ids": [],
+   "artist-credit": [
+    {
+     "name": "The Saltmere Lights",
+     "joinphrase": "",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000011",
+      "name": "The Saltmere Lights",
+      "sort-name": "Saltmere Lights, The",
+      "disambiguation": "",
+      "type": "Group",
+      "type-id": "a7100000-0000-4000-8000-000000000002",
+      "country": "GB"
+     }
+    }
+   ]
+  },
+  {
+   "id": "b7000000-0000-4000-8000-000000000002",
+   "title": "Example Light (Tidewater mix)",
+   "disambiguation": "",
+   "first-release-date": "2020-03",
+   "primary-type": "Single",
+   "primary-type-id": "b7100000-0000-4000-8000-000000000002",
+   "secondary-types": [
+    "Remix"
+   ],
+   "secondary-type-ids": [
+    "b7200000-0000-4000-8000-000000000001"
+   ],
+   "artist-credit": [
+    {
+     "name": "Ann Example",
+     "joinphrase": " vs. ",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000012",
+      "name": "Ann Example",
+      "sort-name": "Example, Ann",
+      "disambiguation": "",
+      "type": "Person",
+      "type-id": "a7100000-0000-4000-8000-000000000001",
+      "country": null
+     }
+    },
+    {
+     "name": "The Saltmere Lights",
+     "joinphrase": "",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000011",
+      "name": "The Saltmere Lights",
+      "sort-name": "Saltmere Lights, The",
+      "disambiguation": "",
+      "type": "Group",
+      "type-id": "a7100000-0000-4000-8000-000000000002",
+      "country": "GB"
+     }
+    }
+   ]
+  },
+  {
+   "id": "b7000000-0000-4000-8000-000000000003",
+   "title": "Untitled Session Tapes",
+   "disambiguation": "made-up note",
+   "first-release-date": "",
+   "primary-type": null,
+   "primary-type-id": null,
+   "secondary-types": [],
+   "secondary-type-ids": [],
+   "artist-credit": [
+    {
+     "name": "The Saltmere Lights",
+     "joinphrase": "",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000011",
+      "name": "The Saltmere Lights",
+      "sort-name": "Saltmere Lights, The",
+      "disambiguation": "",
+      "type": "Group",
+      "type-id": "a7100000-0000-4000-8000-000000000002",
+      "country": "GB"
+     }
+    }
+   ]
+  },
+  {
+   "id": "b7000000-0000-4000-8000-000000000004",
+   "title": "Live at Example Hall",
+   "disambiguation": "",
+   "first-release-date": "2021",
+   "primary-type": "Album",
+   "primary-type-id": "b7100000-0000-4000-8000-000000000001",
+   "secondary-types": [
+    "Live",
+    "Compilation"
+   ],
+   "secondary-type-ids": [
+    "b7200000-0000-4000-8000-000000000002",
+    "b7200000-0000-4000-8000-000000000003"
+   ],
+   "artist-credit": [
+    {
+     "name": "The Saltmere Lights",
+     "joinphrase": "",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000011",
+      "name": "The Saltmere Lights",
+      "sort-name": "Saltmere Lights, The",
+      "disambiguation": "",
+      "type": "Group",
+      "type-id": "a7100000-0000-4000-8000-000000000002",
+      "country": "GB"
+     }
+    }
+   ]
+  }
+ ]
+}

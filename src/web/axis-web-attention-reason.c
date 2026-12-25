@@ -75,6 +75,15 @@
 	" THEN 'blocked' WHEN b.attention IS NOT NULL THEN 'attention' ELSE 'other' END" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
 
+/* An album of the Music module, by its id: its title and artist credit, and
+ * "grabbed" when a grab of it is open (a release was sent), "off" when Axis
+ * does not look for it, else "other". */
+#define PROBE_ALBUM "SELECT t.title || coalesce(' by ' || (SELECT string_agg(coalesce(c.credited, ar.name)" \
+	" || coalesce(c.join_phrase, ''), '' ORDER BY c.position) FROM meta_music_credit c JOIN meta_music_artist ar" \
+	" ON ar.id = c.artist_id WHERE c.title_id = t.id), ''), CASE WHEN EXISTS (SELECT 1 FROM music_grab g" \
+	" WHERE g.album_id = a.id AND g.closed_at IS NULL) THEN 'grabbed' WHEN NOT a.get_missing THEN 'off'" \
+	" ELSE 'other' END FROM music_album a JOIN meta_title t ON t.id = a.title_id WHERE a.id = $1::bigint"
+
 /* A file of an import folder of Books (stage 3), by its row's id: its path
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
@@ -384,6 +393,26 @@ books_attention(
 	if (state_is(end, "filed"))
 		return say("%s is in the library now.", book);
 	return say("%s no longer needs attention.", book);
+}
+
+/* An album that needed attention (the Music module, stage 1b): its chosen
+ * release gone, or searched twenty times without an acceptable release.  A
+ * release of it sent, Axis no longer looking for it, or anything else that
+ * ended it (another release chosen, another format profile). */
+static gchar *
+music_album(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *album = thing(end, "album", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", album);
+	if (state_is(end, "grabbed"))
+		return say("A release of %s was sent to a download client.", album);
+	if (state_is(end, "off"))
+		return say("Axis no longer looks for %s.", album);
+	return say("%s no longer needs attention.", album);
 }
 
 /* A book's file handed to an ingest folder and not taken (stage 2): taken
@@ -1131,6 +1160,10 @@ static const Kind catalogue[] = {
 	{ { "movies.hand_failed", "the movies' grabs by hand", NULL, ALONE }, NULL,
 	  "No movie waits for you to choose another release by hand now%s.",
 	  "Axis no longer counts the movies whose release chosen by hand failed", NULL, NULL },
+	{ { "music.chosen_release", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
+	  "Axis no longer checks whether the release chosen for %s is one of its own", "album", NULL },
+	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
+	  "Axis no longer checks whether %s needs attention", "album", NULL },
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,
 	  "Axis can read MusicBrainz's answers again.",
 	  "Axis no longer checks whether it can read MusicBrainz's answers", NULL, NULL },

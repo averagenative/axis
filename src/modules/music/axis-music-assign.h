@@ -1,0 +1,337 @@
+/*
+ * axis-music-assign.h - which file of a download is which track of a
+ * release, and how far the files are from the release
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-music-module, stage 1c; design.md section 6, "The order of
+ * evidence", steps 4 and 5.)  Pure: no I/O.  For one candidate release, a
+ * cost for each pair of a file and a track (the track's distance, below),
+ * the assignment of least total cost by the Hungarian algorithm (an
+ * implementation of Axis's own), then the album's distance.  The weights
+ * are Lidarr's, described in its own words, and no code of it is ported:
+ *
+ *   recording id 10, release id 5, artist 3, album 3, track title 3, each
+ *   matched track's distance 2, track length 2, track artist 2, number of
+ *   media 1, year 1, track index 1, each file left without a track 0.9,
+ *   each track left without a file 0.6.
+ *
+ * A distance is the weighted penalties over the weights of the evidence
+ * there is, from 0 (the same) to 1.  What a file or its folder does not say
+ * is no evidence and costs nothing: a file without a recording id is not
+ * held to have another; but a track's title is always weighed (a file with
+ * no title of its own costs the whole title's penalty).  A track's length
+ * costs nothing within the grace and the whole penalty at
+ * %AXIS_MUSIC_LENGTH_FULL_MS; the grace is %AXIS_MUSIC_GRACE_MS for a CD, a
+ * web source and a source that is not stated, %AXIS_MUSIC_GRACE_LONG_MS for
+ * vinyl and the live sources.
+ *
+ * Every text is taken from outside (tags, names, MusicBrainz) and bounded
+ * by axis-music-words.h; a title compared by its letters is cut to
+ * %AXIS_MUSIC_TITLE_COMPARE_BYTES of its folded form, and compared by a
+ * bit-parallel edit distance: one candidate of the largest case (200 files
+ * and 200 tracks) takes about a tenth of a second in a debug build with the
+ * sanitizers.
+ */
+
+#ifndef AXIS_MUSIC_ASSIGN_H
+#define AXIS_MUSIC_ASSIGN_H
+
+#include <glib.h>
+
+#include "release/axis-release-music.h"
+
+G_BEGIN_DECLS
+
+/* The most files and tracks Axis matches by itself (design.md section 6):
+ * a larger release is held, "too many tracks for Axis to match by
+ * itself". */
+#define AXIS_MUSIC_ASSIGN_MAX_FILES      200
+#define AXIS_MUSIC_ASSIGN_MAX_TRACKS     200
+
+/* The most candidate releases weighed for one download. */
+#define AXIS_MUSIC_ASSIGN_MAX_CANDIDATES 50
+
+/* Below these, a download is taken (with the decision's other rules): the
+ * album's distance and the worst track's. */
+#define AXIS_MUSIC_ALBUM_DISTANCE_MAX    0.20
+#define AXIS_MUSIC_TRACK_DISTANCE_MAX    0.40
+
+/* The grace of a track's length, and where it costs the whole penalty. */
+#define AXIS_MUSIC_GRACE_MS              G_GINT64_CONSTANT(3000)
+#define AXIS_MUSIC_GRACE_LONG_MS         G_GINT64_CONSTANT(10000)
+#define AXIS_MUSIC_LENGTH_FULL_MS        G_GINT64_CONSTANT(40000)
+
+/* The bytes of a folded title that its edit distance reads. */
+#define AXIS_MUSIC_TITLE_COMPARE_BYTES   64
+
+/* The weights. */
+#define AXIS_MUSIC_WEIGHT_RECORDING      10.0
+#define AXIS_MUSIC_WEIGHT_RELEASE        5.0
+#define AXIS_MUSIC_WEIGHT_ARTIST         3.0
+#define AXIS_MUSIC_WEIGHT_ALBUM          3.0
+#define AXIS_MUSIC_WEIGHT_TRACK_TITLE    3.0
+#define AXIS_MUSIC_WEIGHT_TRACKS         2.0
+#define AXIS_MUSIC_WEIGHT_TRACK_LENGTH   2.0
+#define AXIS_MUSIC_WEIGHT_TRACK_ARTIST   2.0
+#define AXIS_MUSIC_WEIGHT_MEDIA          1.0
+#define AXIS_MUSIC_WEIGHT_YEAR           1.0
+#define AXIS_MUSIC_WEIGHT_TRACK_INDEX    1.0
+#define AXIS_MUSIC_WEIGHT_UNMATCHED      0.9
+#define AXIS_MUSIC_WEIGHT_MISSING        0.6
+
+/* The grace of a release's source (AxisMusicSource of its name). */
+gint64
+axis_music_grace_ms(AxisMusicSource source);
+
+/**
+ * AxisMusicFileFacts:
+ * @length_ms: its length, or -1
+ * @number: its track number on its disc (from its tags, else its name), or
+ *   -1
+ * @disc: its disc's number (from its tags, else its disc folder), or -1
+ * @title, @artist, @recording_id: (nullable): from its tags, the title
+ *   from its name when its tags have none
+ *
+ * What one audio file says of itself.
+ */
+typedef struct
+{
+	gint64       length_ms;
+	gint         number;
+	gint         disc;
+	const gchar *title;
+	const gchar *artist;
+	const gchar *recording_id;
+} AxisMusicFileFacts;
+
+/**
+ * AxisMusicTrackFacts:
+ * @medium: its medium's position, from 1
+ * @position: its position on the medium, from 1
+ * @index: its position on the release, from 1
+ * @length_ms: its length, or -1
+ * @title: its title
+ * @artist, @recording_id: (nullable): its credit as a line, its
+ *   recording's id
+ *
+ * One track of a candidate release.
+ */
+typedef struct
+{
+	gint         medium;
+	gint         position;
+	gint         index;
+	gint64       length_ms;
+	const gchar *title;
+	const gchar *artist;
+	const gchar *recording_id;
+} AxisMusicTrackFacts;
+
+/**
+ * AxisMusicFolderFacts:
+ * @artist, @album, @release_id: (nullable): what the files' tags say of
+ *   their album (the album artist, else the artist), as most of them say
+ *   it, or what the release's name said when the tags say nothing
+ * @year: the year the files give, or -1
+ * @media: the discs the folder has (disc folders, or the disc totals of the
+ *   tags), or -1
+ * @various: the files say Various Artists
+ */
+typedef struct
+{
+	const gchar *artist;
+	const gchar *album;
+	const gchar *release_id;
+	gint         year;
+	gint         media;
+	gboolean     various;
+} AxisMusicFolderFacts;
+
+/**
+ * AxisMusicReleaseFacts:
+ * @release_id: its MusicBrainz id
+ * @artist: its credit as a line
+ * @various: credited to Various Artists
+ * @title, @group_title: its own title and its album's
+ * @year, @first_year: its year, and its album's first; -1 when unknown
+ * @media: its number of media
+ * @tracks: (array length=n_tracks): every track, in order
+ */
+typedef struct
+{
+	const gchar               *release_id;
+	const gchar               *artist;
+	gboolean                   various;
+	const gchar               *title;
+	const gchar               *group_title;
+	gint                       year;
+	gint                       first_year;
+	gint                       media;
+	const AxisMusicTrackFacts *tracks;
+	guint                      n_tracks;
+} AxisMusicReleaseFacts;
+
+/**
+ * AxisMusicPair:
+ * @track: the track's index in the release's @tracks, or -1 when the file
+ *   has none
+ * @distance: the pair's distance (0 for none)
+ * @title_fits: its title is the track's (axis_music_titles_same())
+ * @length_fits: its length is within the grace of the track's, or one of
+ *   the two is not known
+ * @length_near: within twice the grace
+ */
+typedef struct
+{
+	gint     track;
+	gdouble  distance;
+	gboolean title_fits;
+	gboolean length_fits;
+	gboolean length_near;
+} AxisMusicPair;
+
+/**
+ * AxisMusicAssignment:
+ * @pairs: (array length=n_files): each file's track
+ * @file_of: (array length=n_tracks): each track's file, or -1
+ * @distance: the album's distance
+ * @worst: the worst matched track's distance, and @worst_file its file
+ *   (-1 with nothing matched)
+ * @matched, @unmatched, @missing: files with a track, files without one,
+ *   tracks without a file
+ */
+typedef struct
+{
+	AxisMusicPair *pairs;
+	gint          *file_of;
+	guint          n_files;
+	guint          n_tracks;
+	gdouble        distance;
+	gdouble        worst;
+	gint           worst_file;
+	guint          matched;
+	guint          unmatched;
+	guint          missing;
+} AxisMusicAssignment;
+
+void
+axis_music_assignment_clear(AxisMusicAssignment *assignment);
+
+/**
+ * axis_music_hungarian:
+ * @cost: (array): @rows x @cols costs, row by row, each finite and >= 0
+ * @row_to_col: (out caller-allocates) (array length=rows): each row's
+ *   column, or -1 when it has none (more rows than columns)
+ *
+ * The assignment of least total cost of rows to columns, each column to at
+ * most one row and each row to one column while there are columns for it:
+ * the Hungarian algorithm with potentials, in its rectangular form, O(n^2
+ * m) for n the smaller and m the larger of @rows and @cols (the matrix is
+ * turned when there are more rows).
+ */
+void
+axis_music_hungarian(
+	const gdouble *cost,
+	guint          rows,
+	guint          cols,
+	gint          *row_to_col
+);
+
+/**
+ * axis_music_title_distance:
+ *
+ * From 0, when the two are one title (axis_music_titles_same()), to 1: the
+ * edit distance of their folded, cleaned forms (at most
+ * %AXIS_MUSIC_TITLE_COMPARE_BYTES of each) over the longer's length.  1
+ * when either is %NULL or no title.
+ */
+gdouble
+axis_music_title_distance(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
+ * axis_music_artist_distance:
+ *
+ * As axis_music_title_distance(), 0 when the two credits are one
+ * (axis_music_artists_same()), else by the edit distance of their keys
+ * (axis_music_artist_key()).
+ */
+gdouble
+axis_music_artist_distance(
+	const gchar *a,
+	const gchar *b
+);
+
+/* The edit distance of @a and @b (bytes; each at most 64 of them are
+ * read), by the bit-parallel algorithm.  For the tests. */
+guint
+axis_music_edit_distance(
+	const gchar *a,
+	gsize        a_length,
+	const gchar *b,
+	gsize        b_length
+);
+
+/**
+ * axis_music_track_distance:
+ * @pair: (out) (optional): the pair's facts
+ *
+ * The distance of one file from one track: its title (always), its length,
+ * its number, its artist and its recording id (when the file says them).
+ */
+gdouble
+axis_music_track_distance(
+	const AxisMusicFileFacts  *file,
+	const AxisMusicTrackFacts *track,
+	gint64                     grace_ms,
+	AxisMusicPair             *pair
+);
+
+/**
+ * axis_music_assign:
+ * @files: (array length=n_files)
+ * @assignment: (out caller-allocates): filled; clear it after
+ *
+ * Assigns @files to @release's tracks and works out the album's distance.
+ * %FALSE, and @assignment empty, when there are more than
+ * %AXIS_MUSIC_ASSIGN_MAX_FILES files or %AXIS_MUSIC_ASSIGN_MAX_TRACKS
+ * tracks, or none of either.
+ */
+gboolean
+axis_music_assign(
+	const AxisMusicFolderFacts  *folder,
+	const AxisMusicFileFacts    *files,
+	guint                        n_files,
+	const AxisMusicReleaseFacts *release,
+	gint64                       grace_ms,
+	AxisMusicAssignment         *assignment
+);
+
+/**
+ * axis_music_name_facts:
+ * @name: a file's name, its extension with it ("03 - Example Light.flac",
+ *   "1-03 Example Light.mp3", "Bo Sample - 03 - Example Light.ogg",
+ *   "A1. Example Light.flac")
+ * @number: (out): its track number, or -1
+ * @disc: (out): its disc, when the name says it ("1-03", "103" is not
+ *   read as a disc), or -1
+ * @title: (out) (transfer full) (nullable): the rest of the name, without
+ *   an artist that @artist names, as the title, or %NULL
+ *
+ * What a file's name says when its tags say nothing.  At most 255 bytes of
+ * valid UTF-8 are read.
+ */
+void
+axis_music_name_facts(
+	const gchar  *name,
+	const gchar  *artist,
+	gint         *number,
+	gint         *disc,
+	gchar       **title
+);
+
+G_END_DECLS
+
+#endif /* AXIS_MUSIC_ASSIGN_H */

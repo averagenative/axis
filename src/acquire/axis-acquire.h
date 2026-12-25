@@ -730,6 +730,10 @@ typedef struct
  * @profile_id: the quality profile it read when it began, which judged what
  *   it found (0 when it read none: the owner was removed); the owner's may
  *   be another by the time it ends
+ * @answered: the indexers (or the owner's own sources) were asked and at
+ *   least one answered, so that what they found was judged; %FALSE for a
+ *   search skipped or settled before asking anyone, and for one that ended
+ *   only in their errors ("indexer_error")
  */
 typedef struct
 {
@@ -740,6 +744,7 @@ typedef struct
 	gint64       grab_id;
 	guint        tries;
 	gint64       profile_id;
+	gboolean     answered;
 } AxisAcquireSearchReport;
 
 /**

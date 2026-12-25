@@ -185,6 +185,177 @@ test_parse_recorded_artists(void)
 	axis_meta_musicbrainz_page_clear(&page);
 }
 
+/* The ids of the recorded shapes (recorded/README.md). */
+#define RA1 "a7000000-0000-4000-8000-000000000011"
+#define RA2 "a7000000-0000-4000-8000-000000000012"
+#define RB1 "b7000000-0000-4000-8000-000000000001"
+#define RC1 "c7000000-0000-4000-8000-000000000001"
+#define RC2 "c7000000-0000-4000-8000-000000000002"
+
+/* The look-up of an artist as the real service answered it (the session of
+ * 2026-12-25, its values made up), asked with inc=aliases (A42): an empty
+ * disambiguation is none, and the members Axis does not read (aliases with
+ * "begin", "end" and "ended", areas, life-span, ipis) leave it whole. */
+static void
+test_parse_recorded_artist(void)
+{
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture("recorded/artist.json", &length);
+	g_autoptr(AxisMetaMusicArtist) artist = NULL;
+	g_autoptr(GError) error = NULL;
+
+	ASSERT_OK(axis_meta_musicbrainz_parse_artist(text, length, &artist, &error));
+	g_assert_cmpstr(artist->mbid, ==, RA1);
+	g_assert_cmpstr(artist->name, ==, "The Saltmere Lights");
+	g_assert_cmpstr(artist->sort_name, ==, "Saltmere Lights, The");
+	g_assert_cmpstr(artist->type, ==, "group");
+	g_assert_cmpstr(artist->country, ==, "GB");
+	g_assert_null(artist->disambiguation);
+	g_assert_true(artist->detail);
+}
+
+/* A browse of an artist's release groups as the real service answered it,
+ * asked with no type (A2) and inc=artist-credits: the count and the offset
+ * by the names of A3; a group with no type and an empty first release date,
+ * which the real browse gave, is read with neither, not left out; a group
+ * whose credit names the browsed artist second is listed under it (A4). */
+static void
+test_parse_recorded_groups(void)
+{
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture("recorded/groups-browse.json", &length);
+	g_autoptr(GPtrArray) titles = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicbrainzPage page;
+	const AxisMetaTitle *album;
+	const AxisMetaMusicCredit *credit;
+	guint i;
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_groups(text, length, TRUE, &titles, &page, &error));
+	g_assert_cmpint(page.count, ==, 7);
+	g_assert_cmpint(page.offset, ==, 0);
+	g_assert_cmpuint(page.listed, ==, 4);
+	g_assert_cmpuint(page.left_out, ==, 0);
+	g_assert_null(page.why);
+	g_assert_cmpuint(titles->len, ==, 4);
+	for (i = 0; i < titles->len; i++)
+		g_assert_true(axis_meta_title_check(g_ptr_array_index(titles, i), AXIS_META_MUSICBRAINZ_NAME, NULL));
+	album = g_ptr_array_index(titles, 0);
+	g_assert_cmpstr(album->provider_id, ==, RB1);
+	g_assert_cmpstr(album->album->primary_type, ==, "album");
+	g_assert_null(album->album->disambiguation);
+	/* The browsed artist second in a credit of two. */
+	album = g_ptr_array_index(titles, 1);
+	g_assert_cmpstr(album->album->primary_type, ==, "single");
+	g_assert_cmpuint(album->album->secondary_types->len, ==, 1);
+	g_assert_cmpuint(album->album->credits->len, ==, 2);
+	credit = g_ptr_array_index(album->album->credits, 0);
+	g_assert_cmpstr(credit->artist_mbid, ==, RA2);
+	g_assert_cmpstr(credit->join, ==, " vs. ");
+	credit = g_ptr_array_index(album->album->credits, 1);
+	g_assert_cmpstr(credit->artist_mbid, ==, RA1);
+	g_assert_cmpint(album->album->precision, ==, AXIS_META_DATE_MONTH);
+	/* No type, and no date: neither, and the group kept. */
+	album = g_ptr_array_index(titles, 2);
+	g_assert_null(album->album->primary_type);
+	g_assert_null(album->release_date);
+	g_assert_cmpint(album->album->precision, ==, AXIS_META_DATE_UNKNOWN);
+	g_assert_cmpstr(album->album->disambiguation, ==, "made-up note");
+	album = g_ptr_array_index(titles, 3);
+	g_assert_cmpuint(album->album->secondary_types->len, ==, 2);
+	g_assert_cmpint(album->album->precision, ==, AXIS_META_DATE_YEAR);
+	axis_meta_musicbrainz_page_clear(&page);
+}
+
+/* A page of a browse of a group's releases as the real service answered
+ * it, with recordings, media, credits and labels: fewer releases than the
+ * count and fewer than asked for (the real page held 31 of 39 at a limit of
+ * 100, the tracks it lists being capped), so that the next offset is the
+ * releases given; an empty barcode and a medium's empty title are none; a
+ * vinyl's track numbers as printed; a track's title and length its own,
+ * not its recording's; a release with no country and an event with no
+ * area. */
+static void
+test_parse_recorded_releases(void)
+{
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture("recorded/releases-browse.json", &length);
+	g_autoptr(GPtrArray) releases = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicbrainzPage page;
+	const AxisMetaMusicRelease *release;
+	const AxisMetaMusicMedium *medium;
+	const AxisMetaMusicTrack *track;
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_releases(text, length, &releases, &page, &error));
+	g_assert_cmpint(page.count, ==, 3);
+	g_assert_cmpint(page.offset, ==, 0);
+	g_assert_cmpuint(page.listed, ==, 2);
+	g_assert_cmpuint(page.left_out, ==, 0);
+	g_assert_cmpuint(releases->len, ==, 2);
+	release = g_ptr_array_index(releases, 0);
+	g_assert_true(axis_meta_music_release_check(release, NULL));
+	g_assert_cmpstr(release->mbid, ==, RC1);
+	g_assert_cmpstr(release->status, ==, "official");
+	g_assert_cmpstr(release->country, ==, "GB");
+	g_assert_null(release->barcode);
+	g_assert_null(release->disambiguation);
+	g_assert_cmpstr(release->label, ==, "Example Records");
+	g_assert_cmpstr(release->catalogue, ==, "EXR-001");
+	g_assert_true(release->has_front);
+	g_assert_true(axis_meta_music_release_audio_only(release));
+	medium = g_ptr_array_index(release->media, 0);
+	g_assert_cmpstr(medium->format, ==, "CD");
+	g_assert_null(medium->name);
+	g_assert_cmpint(medium->track_count, ==, 3);
+	track = g_ptr_array_index(medium->tracks, 0);
+	g_assert_cmpstr(track->number, ==, "1");
+	g_assert_cmpint(track->length_ms, ==, 242000);
+	g_assert_cmpint(track->recording_length_ms, ==, 241000);
+	release = g_ptr_array_index(releases, 1);
+	g_assert_true(axis_meta_music_release_check(release, NULL));
+	g_assert_cmpstr(release->mbid, ==, RC2);
+	g_assert_null(release->country);
+	g_assert_null(release->barcode);
+	g_assert_false(release->has_front);
+	medium = g_ptr_array_index(release->media, 0);
+	g_assert_cmpstr(medium->format, ==, "12\" Vinyl");
+	track = g_ptr_array_index(medium->tracks, 2);
+	g_assert_cmpint(track->position, ==, 3);
+	g_assert_cmpstr(track->number, ==, "B1");
+	g_assert_cmpstr(track->title, ==, "Saltmere Road (edit)");
+	g_assert_cmpstr(track->recording_title, ==, "Saltmere Road");
+	axis_meta_musicbrainz_page_clear(&page);
+}
+
+/* The look-up of one release as the real service answered it, with its
+ * release group and each recording's ISRCs (two or three in the real
+ * answer). */
+static void
+test_parse_recorded_release(void)
+{
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture("recorded/release.json", &length);
+	g_autoptr(AxisMetaMusicRelease) release = NULL;
+	g_autoptr(AxisMetaTitle) group = NULL;
+	g_autoptr(GError) error = NULL;
+	const AxisMetaMusicTrack *track;
+
+	ASSERT_OK(axis_meta_musicbrainz_parse_release(text, length, &release, &group, &error));
+	g_assert_true(axis_meta_music_release_check(release, NULL));
+	g_assert_cmpstr(release->mbid, ==, RC1);
+	g_assert_cmpstr(release->group_mbid, ==, RB1);
+	track = g_ptr_array_index(((const AxisMetaMusicMedium *)g_ptr_array_index(release->media, 0))->tracks, 1);
+	g_assert_cmpuint(track->isrcs->len, ==, 2);
+	g_assert_cmpstr(g_ptr_array_index(track->isrcs, 1), ==, "XX0000001002");
+	g_assert_nonnull(group);
+	g_assert_cmpstr(group->provider_id, ==, RB1);
+	g_assert_cmpstr(group->album->primary_type, ==, "album");
+	g_assert_true(axis_meta_title_check(group, AXIS_META_MUSICBRAINZ_NAME, NULL));
+}
+
 /* A browse's page: release groups with their types, dates at their
  * precision, and credits; the count of the whole list. */
 static void
@@ -2869,6 +3040,10 @@ main(int argc, char **argv)
 
 	g_test_add_func("/meta/musicbrainz/parse/artists", test_parse_artists);
 	g_test_add_func("/meta/musicbrainz/parse/recorded-artists", test_parse_recorded_artists);
+	g_test_add_func("/meta/musicbrainz/parse/recorded-artist", test_parse_recorded_artist);
+	g_test_add_func("/meta/musicbrainz/parse/recorded-groups", test_parse_recorded_groups);
+	g_test_add_func("/meta/musicbrainz/parse/recorded-releases", test_parse_recorded_releases);
+	g_test_add_func("/meta/musicbrainz/parse/recorded-release", test_parse_recorded_release);
 	g_test_add_func("/meta/musicbrainz/parse/groups", test_parse_groups);
 	g_test_add_func("/meta/musicbrainz/parse/release", test_parse_release);
 	g_test_add_func("/meta/musicbrainz/parse/other-shape", test_parse_other_shape);

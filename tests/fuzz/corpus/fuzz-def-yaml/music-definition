@@ -1,0 +1,57 @@
+---
+id: seed-music
+name: Seed Music
+description: "a seed of music only"
+language: en-US
+type: public
+encoding: UTF-8
+links:
+  - https://seed.invalid/
+caps:
+  categorymappings:
+    - {id: 1, cat: Audio/Lossless, desc: "FLAC"}
+    - {id: 2, cat: Audio/Audiobook, desc: "Audiobooks"}
+  modes:
+    music-search: [q, artist, album]
+settings:
+  - name: sort
+    type: select
+    default: added
+    options:
+      added: Added
+search:
+  paths:
+    - path: "search/{{ .Keywords }}/{{ .Config.sort }}"
+  inputs:
+    cat: "{{ join .Categories \",\" }}"
+    artist: "{{ .Query.Artist }}"
+    album: "{{ .Query.Album }}"
+  rows:
+    selector: "tr:has(a[href^=\"/t/\"])"
+    after: 0
+  fields:
+    category:
+      text: 1
+    title:
+      selector: td:nth-child(2) a
+      filters:
+        - name: re_replace
+          args: ["\\s+", " "]
+    download:
+      selector: a
+      attribute: href
+    size:
+      selector: td.size
+    seeders:
+      optional: true
+      default: 0
+      selector: td.s
+    date:
+      selector: td.d
+      filters:
+        - name: dateparse
+          args: "yyyy-MM-dd"
+download:
+  selectors:
+    - selector: a.magnet
+      attribute: href

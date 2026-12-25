@@ -81,6 +81,36 @@ axis_music_titles_same(
 );
 
 /**
+ * AxisMusicTitleForm:
+ *
+ * The forms of one title that axis_music_titles_same() compares, made once
+ * when a title is compared with many (a file's with every track's).
+ */
+typedef struct _AxisMusicTitleForm AxisMusicTitleForm;
+
+/* The forms of @text, or %NULL when it is no title (nothing is left of it
+ * folded). */
+AxisMusicTitleForm *
+axis_music_title_form_new(const gchar *text);
+
+void
+axis_music_title_form_free(AxisMusicTitleForm *form);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicTitleForm, axis_music_title_form_free)
+
+/* Its folded, cleaned form (as axis_music_fold() of the cleaned title). */
+const gchar *
+axis_music_title_form_folded(const AxisMusicTitleForm *form);
+
+/* As axis_music_titles_same(), of two titles' forms; %FALSE when either is
+ * %NULL. */
+gboolean
+axis_music_title_forms_same(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+);
+
+/**
  * axis_music_artist_key:
  * @text: (nullable): an artist as written
  *

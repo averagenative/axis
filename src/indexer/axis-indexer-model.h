@@ -106,6 +106,9 @@ axis_indexer_source_state_label(AxisIndexerSourceState state);
  * @AXIS_INDEXER_QUERY_TEXT: words, as typed
  * @AXIS_INDEXER_QUERY_BOOK: a book (add-books-module, stage 1b): its title
  *   and its author, in the book categories only
+ * @AXIS_INDEXER_QUERY_MUSIC: an album (add-music-module, stage 1b): its title
+ *   and its artist (none for a compilation of Various Artists), in the music
+ *   categories only
  */
 typedef enum
 {
@@ -113,8 +116,31 @@ typedef enum
 	AXIS_INDEXER_QUERY_EPISODE,
 	AXIS_INDEXER_QUERY_SEASON,
 	AXIS_INDEXER_QUERY_TEXT,
-	AXIS_INDEXER_QUERY_BOOK
+	AXIS_INDEXER_QUERY_BOOK,
+	AXIS_INDEXER_QUERY_MUSIC
 } AxisIndexerQueryKind;
+
+/**
+ * AxisIndexerWordsOf:
+ * @AXIS_INDEXER_WORDS_ANY: words of nothing in particular (a person's, a
+ *   test's): every source that searches by words is asked
+ * @AXIS_INDEXER_WORDS_FILM: a film's
+ * @AXIS_INDEXER_WORDS_SERIES: a series' (a whole series, for its packs)
+ * @AXIS_INDEXER_WORDS_BOOK: a book's
+ * @AXIS_INDEXER_WORDS_MUSIC: an album's
+ *
+ * What a search by words (%AXIS_INDEXER_QUERY_TEXT) is for, as the module
+ * that asks knows it: a site's definition whose categories cover none of it
+ * is not asked, since it could not answer.
+ */
+typedef enum
+{
+	AXIS_INDEXER_WORDS_ANY,
+	AXIS_INDEXER_WORDS_FILM,
+	AXIS_INDEXER_WORDS_SERIES,
+	AXIS_INDEXER_WORDS_BOOK,
+	AXIS_INDEXER_WORDS_MUSIC
+} AxisIndexerWordsOf;
 
 const gchar *
 axis_indexer_query_kind_to_string(AxisIndexerQueryKind kind);
@@ -128,8 +154,8 @@ axis_indexer_query_kind_from_string(
 /**
  * AxisIndexerRequest:
  * @kind: what is looked for
- * @title: (nullable): the title (a film's, a series', a book's), or the
- *   words of a text search; borrowed
+ * @title: (nullable): the title (a film's, a series', a book's, an
+ *   album's), or the words of a text search; borrowed
  * @year: a film's year, 0 for none
  * @imdb_id: (nullable): "tt" and 7 to 10 digits; borrowed
  * @tmdb_id: the TMDb identifier, 0 for none
@@ -153,6 +179,15 @@ axis_indexer_query_kind_from_string(
  * @author: (nullable): a book's author, as its record names the first one;
  *   borrowed.  Only a book's search has one, and only then is it part of the
  *   request's key
+ * @artist: (nullable): an album's artist, as its credit names it; borrowed.
+ *   Only an album's search has one, and only then is it part of the
+ *   request's key; an album of Various Artists has none (it is asked by its
+ *   title alone)
+ * @words_of: with %AXIS_INDEXER_QUERY_TEXT, what the words are of: a site's
+ *   definition that covers none of it is not asked.  %AXIS_INDEXER_WORDS_ANY
+ *   (the default) asks every one, as before; set, it is part of the
+ *   request's key.  Ignored for every other kind, which says what it is of
+ *   itself
  *
  * What to find, as the modules know it.  A source uses the identifiers where
  * its indexers accept them and the words otherwise; the result says which.
@@ -175,6 +210,8 @@ typedef struct
 	gboolean              automatic;
 	gboolean              anime;
 	const gchar          *author;
+	const gchar          *artist;
+	AxisIndexerWordsOf    words_of;
 } AxisIndexerRequest;
 
 typedef struct _AxisIndexerRelease AxisIndexerRelease;
@@ -197,6 +234,29 @@ axis_indexer_category_is_book(gint category);
  * them is a book's (axis_indexer_category_is_book()). */
 gboolean
 axis_indexer_release_is_book(const AxisIndexerRelease *release);
+
+/* The Newznab categories of audio (add-music-module, stage 1b): an album is
+ * asked in the children of 3000 an indexer lists, without music videos
+ * (3020) and audiobooks (3030); without the indexer's capabilities, in
+ * 3000, 3010 and 3040. */
+#define AXIS_INDEXER_CATEGORY_AUDIO       3000
+#define AXIS_INDEXER_CATEGORY_MP3         3010
+#define AXIS_INDEXER_CATEGORY_MUSIC_VIDEO 3020
+#define AXIS_INDEXER_CATEGORY_LOSSLESS    3040
+#define AXIS_INDEXER_CATEGORY_AUDIO_OTHER 3050
+#define AXIS_INDEXER_CATEGORY_FOREIGN     3060
+
+/* Whether @category is one an album is searched in and kept from: 3000 or a
+ * child of it, but not music videos (3020) or audiobooks (3030). */
+gboolean
+axis_indexer_category_is_music(gint category);
+
+/* Whether a release found for an album is kept: it has no category, or one
+ * of them is music's (axis_indexer_category_is_music()) and none is music
+ * videos (3020) or audiobooks (3030), which are decisive: an item filed
+ * under 3000 and 3030 is an audiobook. */
+gboolean
+axis_indexer_release_is_music(const AxisIndexerRelease *release);
 
 /* Newznab's and Torznab's category for anime, a subcategory of TV (5000). */
 #define AXIS_INDEXER_CATEGORY_ANIME 5070
@@ -557,7 +617,14 @@ axis_indexer_site_name(const gchar *host);
 #define AXIS_INDEXER_BOOK_Q      16
 #define AXIS_INDEXER_BOOK_AUTHOR 32
 #define AXIS_INDEXER_BOOK_TITLE  64
-#define AXIS_INDEXER_MODES_ALL   127
+/* A music search (add-music-module, stage 1b: "music-search" or
+ * "audio-search"), and the fields it takes: words (q), an artist and an
+ * album. */
+#define AXIS_INDEXER_CAN_MUSIC    128
+#define AXIS_INDEXER_MUSIC_Q      256
+#define AXIS_INDEXER_MUSIC_ARTIST 512
+#define AXIS_INDEXER_MUSIC_ALBUM  1024
+#define AXIS_INDEXER_MODES_ALL   2047
 
 /* The most categories of an indexer's capabilities kept. */
 #define AXIS_INDEXER_MAX_CAPS_CATEGORIES 100
@@ -567,7 +634,8 @@ axis_indexer_site_name(const gchar *host);
  * @read_us: when they were last read (0: never)
  * @problem: (nullable): why the last reading failed (fixed text)
  * @modes: the searches it has, %AXIS_INDEXER_CAN_SEARCH and so on, and the
- *   fields of its book search (%AXIS_INDEXER_BOOK_AUTHOR and so on)
+ *   fields of its book search (%AXIS_INDEXER_BOOK_AUTHOR and so on) and of
+ *   its music search (%AXIS_INDEXER_MUSIC_ARTIST and so on)
  * @movie_ids, @tv_ids: the identifiers its movie and its TV search take
  * @movie_text, @tv_text: whether those take words (q)
  * @tv_numbers: whether its TV search takes a season and an episode
@@ -613,6 +681,29 @@ axis_indexer_caps_clear(AxisIndexerCaps *caps);
  */
 guint
 axis_indexer_caps_book_categories(
+	const AxisIndexerCaps *caps,
+	const gint            *own,
+	guint                  n_own,
+	gint                  *out
+);
+
+/**
+ * axis_indexer_caps_music_categories:
+ * @caps: (nullable): an indexer's capabilities
+ * @own: (array length=n_own) (nullable): the source's music categories
+ *   (indexer_source.music_categories), for when the capabilities cannot be
+ *   read; none means 3000, 3010 and 3040
+ * @out: (out caller-allocates): %AXIS_INDEXER_MAX_CATEGORIES numbers
+ *
+ * The categories an album is asked in at an indexer (add-music-module,
+ * stage 1b): those its capabilities list under 3000, without 3020 and 3030,
+ * or 3000 itself when it lists nothing under it; @own when they cannot be
+ * read or list no category.  Returns how many: 0 when the capabilities list
+ * categories and none of audio, or music videos and audiobooks only among
+ * them (the indexer has no music, and is not asked).
+ */
+guint
+axis_indexer_caps_music_categories(
 	const AxisIndexerCaps *caps,
 	const gint            *own,
 	guint                  n_own,

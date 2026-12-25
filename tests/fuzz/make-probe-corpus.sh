@@ -13,7 +13,7 @@ set -eu
 out=tests/fuzz/corpus/fuzz-probe-map
 mkdir -p "$out"
 
-for dir in tests/fixtures/probe/recorded tests/fixtures/probe/constructed; do
+for dir in tests/fixtures/probe/recorded tests/fixtures/probe/recorded-music tests/fixtures/probe/constructed; do
 	for streams in "$dir"/*.json; do
 		case "$streams" in
 		*.frames.json) continue ;;

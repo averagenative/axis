@@ -619,6 +619,8 @@ read_caps(
 			def->covers_tv = TRUE;
 		if (axis_indexer_category_is_book(category->newznab))
 			def->covers_books = TRUE;
+		if (axis_indexer_category_is_music(category->newznab))
+			def->covers_music = TRUE;
 		if (category->newznab < 8000)
 			other_only = FALSE;
 	}
@@ -657,12 +659,15 @@ read_caps(
 			def->movie_params = bits;
 		} else if (strcmp(mode, "book-search") == 0) {
 			def->modes |= AXIS_DEF_MODE_BOOK;
+		} else if (strcmp(mode, "music-search") == 0 || strcmp(mode, "audio-search") == 0) {
+			def->modes |= AXIS_DEF_MODE_MUSIC;
 		}
 	}
-	/* A site of books only is searched for books only (add-books-module). */
-	if (!def->covers_movies && !def->covers_tv && !def->covers_books && !def->general)
-		add_need(def, TRUE, "it has no movie, TV, book or general category, so there is nothing Axis would search it "
-			"for");
+	/* A site of books only is searched for books only (add-books-module),
+	 * and a site of music only for albums only (add-music-module). */
+	if (!def->covers_movies && !def->covers_tv && !def->covers_books && !def->covers_music && !def->general)
+		add_need(def, TRUE, "it has no movie, TV, book, music or general category, so there is nothing Axis would "
+			"search it for");
 }
 
 /* A name that means a key or a password. */

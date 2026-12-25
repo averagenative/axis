@@ -1,0 +1,193 @@
+/*
+ * axis-music-names.c - the names Axis gives an album's folder and its
+ * files, by the naming choice
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-music-module, stage 1c; design.md section 7.)  See
+ * axis-music-names.h.
+ */
+
+#include "modules/music/axis-music-names.h"
+
+#include <string.h>
+
+#include "modules/music/axis-music-words.h"
+
+/* The longest text read for a part, in bytes: more is cut first, at a
+ * character's boundary (a part keeps 180 at most). */
+#define TEXT_MAX_BYTES 4096
+
+/* A file's extension: one to five letters and digits, in lower case; %NULL
+ * else. */
+static gchar *
+extension_of(const gchar *extension)
+{
+	gsize n;
+	gsize i;
+
+	if (extension == NULL)
+		return NULL;
+	n = strlen(extension);
+	if (n == 0 || n > 5)
+		return NULL;
+	for (i = 0; i < n; i++) {
+		if (!g_ascii_isalnum(extension[i]))
+			return NULL;
+	}
+	return g_ascii_strdown(extension, -1);
+}
+
+/* @text cut to at most @bytes, at a character's boundary. */
+static void
+cut_to(
+	GString *text,
+	gsize    bytes
+){
+	const gchar *end;
+
+	if (text->len <= bytes)
+		return;
+	end = g_utf8_find_prev_char(text->str, text->str + bytes + 1);
+	while (end != NULL && (gsize)(end - text->str) > bytes)
+		end = g_utf8_find_prev_char(text->str, end);
+	g_string_truncate(text, end != NULL ? (gsize)(end - text->str) : 0);
+}
+
+/* Trailing dots and spaces trimmed. */
+static void
+trim_end(GString *text)
+{
+	while (text->len > 0 && (text->str[text->len - 1] == ' ' || text->str[text->len - 1] == '.'))
+		g_string_truncate(text, text->len - 1);
+}
+
+gchar *
+axis_music_name_safe(
+	const gchar *text,
+	const gchar *extension
+){
+	g_autofree gchar *ext = extension_of(extension);
+	g_autofree gchar *bounded = NULL;
+	g_autofree gchar *composed = NULL;
+	GString *out;
+	const gchar *p;
+	gboolean space = FALSE;
+	gboolean dots_only = TRUE;
+	gsize room;
+
+	if (text != NULL && g_utf8_validate(text, -1, NULL)) {
+		gsize n = strlen(text);
+
+		if (n > TEXT_MAX_BYTES) {
+			const gchar *end = g_utf8_find_prev_char(text, text + TEXT_MAX_BYTES + 1);
+
+			n = end != NULL ? (gsize)(end - text) : 0;
+		}
+		bounded = g_strndup(text, n);
+		composed = g_utf8_normalize(bounded, -1, G_NORMALIZE_NFC);
+	}
+	out = g_string_new(NULL);
+	for (p = composed; p != NULL && *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+		GUnicodeType type = g_unichar_type(c);
+
+		/* Bidirectional controls and other format characters (zero width
+		 * joiners, marks) are removed. */
+		if (type == G_UNICODE_FORMAT || c == 0x2028 || c == 0x2029)
+			continue;
+		if (c == ':') {
+			/* "Act I: The Start" is "Act I - The Start". */
+			if (out->len > 0 && !space)
+				g_string_append_c(out, ' ');
+			g_string_append_c(out, '-');
+			space = TRUE;
+			continue;
+		}
+		if (c == '<' || c == '>' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*' ||
+		    type == G_UNICODE_CONTROL || g_unichar_isspace(c)) {
+			space = TRUE;
+			continue;
+		}
+		if (space && out->len > 0)
+			g_string_append_c(out, ' ');
+		space = FALSE;
+		g_string_append_unichar(out, c);
+	}
+	trim_end(out);
+	for (p = out->str; *p != '\0' && dots_only; p++)
+		dots_only = *p == '.';
+	if (out->len == 0 || dots_only)
+		g_string_assign(out, AXIS_MUSIC_NAME_UNTITLED);
+	/* The part with its extension fits; the extension is kept whole. */
+	room = AXIS_MUSIC_NAME_PART_BYTES - (ext != NULL ? strlen(ext) + 1 : 0);
+	if (out->len > room) {
+		cut_to(out, room);
+		trim_end(out);
+		if (out->len == 0)
+			g_string_assign(out, AXIS_MUSIC_NAME_UNTITLED);
+	}
+	if (ext != NULL)
+		g_string_append_printf(out, ".%s", ext);
+	return g_string_free(out, FALSE);
+}
+
+gchar *
+axis_music_name_artist(
+	const gchar *credit,
+	gboolean     various
+){
+	return axis_music_name_safe(various || credit == NULL ? AXIS_MUSIC_VARIOUS_ARTISTS : credit, NULL);
+}
+
+gchar *
+axis_music_name_album(
+	AxisMusicNaming  naming,
+	const gchar     *artist,
+	gint             year,
+	const gchar     *album
+){
+	g_autofree gchar *a = axis_music_name_safe(artist, NULL);
+	g_autofree gchar *t = axis_music_name_safe(album, NULL);
+	g_autofree gchar *joined = NULL;
+	gboolean dated = year >= 1 && year <= 9999;
+
+	/* Each part safe first, so that one left with nothing is "Untitled"
+	 * and no mark of the choice is trimmed with it. */
+	switch (naming) {
+	case AXIS_MUSIC_NAMING_ARTIST_YEAR_ALBUM:
+		joined = dated ? g_strdup_printf("%s -%04d- %s", a, year, t) : g_strdup_printf("%s - %s", a, t);
+		break;
+	case AXIS_MUSIC_NAMING_YEAR_ALBUM:
+		joined = dated ? g_strdup_printf("%04d - %s", year, t) : g_strdup(t);
+		break;
+	case AXIS_MUSIC_NAMING_ALBUM:
+		joined = g_strdup(t);
+		break;
+	case AXIS_MUSIC_NAMING_ALBUM_YEAR:
+	default:
+		joined = dated ? g_strdup_printf("%s (%04d)", t, year) : g_strdup(t);
+		break;
+	}
+	return axis_music_name_safe(joined, NULL);
+}
+
+gchar *
+axis_music_name_track(
+	guint        n_media,
+	gint         medium,
+	gint         position,
+	gint         medium_tracks,
+	const gchar *title,
+	const gchar *extension
+){
+	g_autofree gchar *t = axis_music_name_safe(title, NULL);
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *file = NULL;
+	gint number = CLAMP(position, 0, 999);
+
+	name = medium_tracks >= 100 ? g_strdup_printf("%03d - %s", number, t) : g_strdup_printf("%02d - %s", number, t);
+	file = axis_music_name_safe(name, extension);
+	if (n_media > 1)
+		return g_strdup_printf("Disc %d/%s", CLAMP(medium, 1, 999), file);
+	return g_steal_pointer(&file);
+}

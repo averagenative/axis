@@ -450,6 +450,102 @@ test_parse_caps(void)
 	g_assert_cmpint(axis_newznab_error_kind(900), ==, AXIS_INDEXER_ERROR_FAILED);
 }
 
+/* add-music-module, task 2.3 (A9): a music search is read under either
+ * name, "music-search" or "audio-search", with the fields of its
+ * supportedParams (q when it names none); one that is not available is not;
+ * the album's request is t=music with artist and album only where both are
+ * taken, a compilation's t=music with album where an album is taken, and
+ * t=search with the words otherwise */
+static void
+test_parse_caps_music(void)
+{
+	static const gchar head[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<caps><searching>"
+		"<search available=\"yes\" supportedParams=\"q\"/>";
+	static const struct
+	{
+		const gchar *searching;
+		guint        modes;
+	} cases[] = {
+		{ "<music-search available=\"yes\" supportedParams=\"q,artist,album\"/>",
+		  AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_Q | AXIS_INDEXER_MUSIC_ARTIST | AXIS_INDEXER_MUSIC_ALBUM },
+		{ "<audio-search available=\"yes\" supportedParams=\"q, Artist ,ALBUM,label,track,year,genre\"/>",
+		  AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_Q | AXIS_INDEXER_MUSIC_ARTIST | AXIS_INDEXER_MUSIC_ALBUM },
+		{ "<audio-search available=\"yes\" supportedParams=\"q,album\"/>",
+		  AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_Q | AXIS_INDEXER_MUSIC_ALBUM },
+		{ "<music-search available=\"yes\"/>", AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_Q },
+		{ "<music-search available=\"no\" supportedParams=\"q,artist,album\"/>"
+		  "<audio-search available=\"no\" supportedParams=\"q,artist,album\"/>", 0 },
+		{ "<book-search available=\"yes\" supportedParams=\"q,author,title\"/>",
+		  AXIS_INDEXER_CAN_BOOK | AXIS_INDEXER_BOOK_Q | AXIS_INDEXER_BOOK_AUTHOR | AXIS_INDEXER_BOOK_TITLE },
+	};
+	static const gint music[] = { 3010, 3040 };
+	AxisIndexerRequest request;
+	AxisNewznabError document;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *text = g_strconcat(head, cases[i].searching, "</searching></caps>\n", NULL);
+		AxisIndexerCaps caps;
+
+		g_assert_cmpint(axis_newznab_parse_caps(text, strlen(text), &caps, NULL, NULL, &document, NULL), ==,
+			AXIS_NEWZNAB_READ_OK);
+		g_assert_cmpuint(caps.modes, ==, AXIS_INDEXER_CAN_SEARCH | cases[i].modes);
+		g_assert_cmpuint(caps.modes, <=, AXIS_INDEXER_MODES_ALL);
+		caps.read_us = 1;
+		g_assert_true(axis_newznab_music_search(&caps) == (i < 2));
+		g_assert_true(axis_newznab_music_album_search(&caps) == (i < 3));
+		axis_indexer_caps_clear(&caps);
+	}
+
+	/* The paths. */
+	{
+		g_autofree gchar *text = g_strconcat(head, cases[0].searching, "</searching></caps>\n", NULL);
+		g_autofree gchar *path = NULL;
+		AxisIndexerCaps caps;
+		AxisIndexerMode modes[3];
+
+		g_assert_cmpint(axis_newznab_parse_caps(text, strlen(text), &caps, NULL, NULL, &document, NULL), ==,
+			AXIS_NEWZNAB_READ_OK);
+		caps.read_us = 1;
+		axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+		request.title = "Copperfen Nights";
+		request.artist = "Bo Sample";
+		g_assert_cmpuint(axis_newznab_identifiers(&request, &caps, modes), ==, 0);
+		path = axis_newznab_search_path(&request, AXIS_INDEXER_BY_TEXT, &caps, music, 2);
+		g_assert_cmpstr(path, ==, "/api?t=music&artist=Bo%20Sample&album=Copperfen%20Nights&cat=3010%2C3040"
+			"&extended=1&limit=100&offset=0");
+		g_clear_pointer(&path, g_free);
+		/* Never by an identifier. */
+		g_assert_null(axis_newznab_search_path(&request, AXIS_INDEXER_BY_IMDB, &caps, music, 2));
+		/* Without the capabilities: the words. */
+		path = axis_newznab_search_path(&request, AXIS_INDEXER_BY_TEXT, NULL, music, 2);
+		g_assert_cmpstr(path, ==, "/api?t=search&q=Bo%20Sample%20Copperfen%20Nights&cat=3010%2C3040&extended=1"
+			"&limit=100&offset=0");
+		g_clear_pointer(&path, g_free);
+		/* A compilation: the album alone. */
+		request.artist = NULL;
+		request.title = "Sample Harbour Vol 3";
+		path = axis_newznab_search_path(&request, AXIS_INDEXER_BY_TEXT, &caps, music, 2);
+		g_assert_cmpstr(path, ==, "/api?t=music&album=Sample%20Harbour%20Vol%203&cat=3010%2C3040&extended=1"
+			"&limit=100&offset=0");
+		g_clear_pointer(&path, g_free);
+		path = axis_newznab_search_path(&request, AXIS_INDEXER_BY_TEXT, NULL, music, 2);
+		g_assert_cmpstr(path, ==, "/api?t=search&q=Sample%20Harbour%20Vol%203&cat=3010%2C3040&extended=1&limit=100"
+			"&offset=0");
+		g_clear_pointer(&path, g_free);
+		/* What the words hold is only ever encoded text. */
+		request.artist = "Ann & Bo";
+		request.title = "a=b&apikey=c#d";
+		path = axis_newznab_search_path(&request, AXIS_INDEXER_BY_TEXT, &caps, music, 2);
+		g_assert_cmpstr(path, ==, "/api?t=music&artist=Ann%20%26%20Bo&album=a%3Db%26apikey%3Dc%23d&cat=3010%2C3040"
+			"&extended=1&limit=100&offset=0");
+		g_assert_true(axis_indexer_path_ok(path, ""));
+		/* A book's second ask is a book's only. */
+		g_assert_null(axis_newznab_book_title_first_path(&request, &caps, music, 2));
+		axis_indexer_caps_clear(&caps);
+	}
+}
+
 static AxisIndexerFound *
 found_named(
 	const AxisIndexerOutcome *outcome,
@@ -1361,6 +1457,240 @@ test_book_categories_unread(Fixture *fx, gconstpointer data)
 	none = search_ok(fx, fx->nzb_id, &request);
 	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches);
 	g_assert_cmpuint(none->releases->len, ==, 0);
+}
+
+/* Music (add-music-module, stage 1b). */
+
+/* The capabilities of an indexer with music: a music search named @name
+ * ("music-search" or "audio-search") taking @params, or none when @name is
+ * %NULL, and the audio categories with music videos and audiobooks among
+ * them. */
+static gchar *
+music_caps(
+	const gchar *name,
+	const gchar *params
+){
+	g_autofree gchar *search = name != NULL ? g_strdup_printf("<%s available=\"yes\" supportedParams=\"%s\"/>", name,
+		params) : g_strdup("");
+
+	return g_strdup_printf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<caps><limits max=\"100\" default=\"50\"/>"
+		"<searching><search available=\"yes\" supportedParams=\"q\"/>"
+		"<movie-search available=\"yes\" supportedParams=\"q,imdbid\"/>%s</searching>"
+		"<categories><category id=\"2000\" name=\"Movies\"><subcat id=\"2040\" name=\"HD\"/></category>"
+		"<category id=\"3000\" name=\"Audio\"><subcat id=\"3010\" name=\"MP3\"/>"
+		"<subcat id=\"3020\" name=\"Video\"/><subcat id=\"3030\" name=\"Audiobook\"/>"
+		"<subcat id=\"3040\" name=\"Lossless\"/></category>"
+		"</categories></caps>\n", search);
+}
+
+static void
+album_request(AxisIndexerRequest *request)
+{
+	axis_indexer_request_init(request, AXIS_INDEXER_QUERY_MUSIC);
+	request->title = "Copperfen Nights";
+	request->artist = "Bo Sample";
+}
+
+/* An indexer (Newznab, or Torznab when @torznab) at @stand_in with @caps,
+ * tested so they are read. */
+static gint64
+add_music_indexer(
+	Fixture         *fx,
+	AxisTestNewznab *stand_in,
+	gboolean         torznab,
+	const gchar     *caps
+){
+	g_autofree gchar *base = axis_test_newznab_base(stand_in);
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	axis_test_newznab_set_caps(stand_in, caps);
+	id = add_native(fx, torznab ? AXIS_INDEXER_TORZNAB_NAME : AXIS_INDEXER_NEWZNAB_NAME, torznab ? "Tidepool" :
+		"NewsOwl", base, "", torznab ? FEED_KEY : KEY, 0);
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	return id;
+}
+
+/* Task 2.43 (A music search offered): an indexer whose capabilities list
+ * music-search with q, artist and album is asked t=music with the artist
+ * and the album, in the music categories its capabilities list (not music
+ * videos or audiobooks); a film's search there asks no music category */
+static void
+test_music_search_offered(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *caps = music_caps("music-search", "q,artist,album");
+	g_autofree gchar *query = NULL;
+	g_autoptr(AxisIndexerSearchResult) album = NULL;
+	g_autoptr(AxisIndexerSearchResult) film = NULL;
+	g_autoptr(AxisIndexerSourceInfo) source = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerRequest request;
+	guint searches;
+	gint64 id;
+
+	id = add_music_indexer(fx, fx->nzb, FALSE, caps);
+	g_assert_true(axis_indexers_get_source(fx->indexers, id, &source, &error));
+	g_assert_cmpuint(source->caps.modes & (AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_ARTIST |
+		AXIS_INDEXER_MUSIC_ALBUM), ==, AXIS_INDEXER_CAN_MUSIC | AXIS_INDEXER_MUSIC_ARTIST | AXIS_INDEXER_MUSIC_ALBUM);
+	searches = axis_test_newznab_n_searches(fx->nzb);
+	album_request(&request);
+	album = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=music&artist=Bo%20Sample&album=Copperfen%20Nights&cat=3010%2C3040&extended=1"
+		"&limit=100&offset=0&apikey=" KEY);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches + 1);
+
+	g_clear_pointer(&query, g_free);
+	film_request(&request);
+	film = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_true(g_str_has_prefix(query, "t=movie&imdbid=0600001&cat=2000&extended=1&"));
+}
+
+/* Task 2.44 (The other name of the capability): a Torznab indexer whose
+ * capabilities list audio-search with q, artist and album is asked t=music
+ * as for music-search */
+static void
+test_audio_search_name(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *caps = music_caps("audio-search", "q,artist,album");
+	g_autofree gchar *query = NULL;
+	g_autoptr(AxisIndexerSearchResult) album = NULL;
+	AxisIndexerRequest request;
+	gint64 id;
+
+	fx->feed = axis_test_newznab_new(FEED_KEY, TRUE, "");
+	id = add_music_indexer(fx, fx->feed, TRUE, caps);
+	album_request(&request);
+	album = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->feed);
+	g_assert_cmpstr(query, ==, "t=music&artist=Bo%20Sample&album=Copperfen%20Nights&cat=3010%2C3040&extended=1"
+		"&limit=100&offset=0&apikey=" FEED_KEY);
+	g_assert_cmpuint(axis_test_newznab_n_bad(fx->feed), ==, 0);
+}
+
+/* Task 2.45 (No music search): an indexer whose capabilities list no music
+ * search, or one that does not take both the artist and the album, is asked
+ * t=search with "artist album" in its music categories, once even when that
+ * finds nothing */
+static void
+test_no_music_search(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *caps = music_caps(NULL, NULL);
+	g_autofree gchar *words_only = music_caps("music-search", "q");
+	g_autofree gchar *empty = axis_test_newznab_feed(NULL, 0, 0, 0, 0);
+	g_autofree gchar *query = NULL;
+	g_autoptr(AxisIndexerSearchResult) album = NULL;
+	g_autoptr(AxisIndexerSearchResult) again = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerRequest request;
+	guint searches;
+	gint64 id;
+
+	id = add_music_indexer(fx, fx->nzb, FALSE, caps);
+	axis_test_newznab_set_search(fx->nzb, NULL, empty);
+	searches = axis_test_newznab_n_searches(fx->nzb);
+	album_request(&request);
+	album = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=search&q=Bo%20Sample%20Copperfen%20Nights&cat=3010%2C3040&extended=1&limit=100"
+		"&offset=0&apikey=" KEY);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches + 1);
+	g_assert_cmpuint(album->releases->len, ==, 0);
+
+	/* A music search by words only: the words, by t=search. */
+	axis_test_newznab_set_caps(fx->nzb, words_only);
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&query, g_free);
+	request.title = "Copperfen Nights Live";
+	again = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_true(g_str_has_prefix(query, "t=search&q=Bo%20Sample%20Copperfen%20Nights%20Live&cat=3010%2C3040&"));
+}
+
+/* Task 2.46 (Music categories that cannot be read): an indexer whose
+ * capabilities cannot be read is asked for an album in 3000, 3010 and 3040
+ * (its source's music categories); one whose capabilities list categories
+ * and none of music but music videos and audiobooks is not asked, and says
+ * it has no music */
+static void
+test_music_categories_unread(Fixture *fx, gconstpointer data)
+{
+	static const gchar no_music[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<caps><limits max=\"100\""
+		" default=\"50\"/><searching><search available=\"yes\" supportedParams=\"q\"/>"
+		"<music-search available=\"yes\" supportedParams=\"q,artist,album\"/></searching><categories>"
+		"<category id=\"2000\" name=\"Movies\"/><category id=\"3000\" name=\"Audio\"><subcat id=\"3020\""
+		" name=\"Video\"/><subcat id=\"3030\" name=\"Audiobook\"/></category></categories></caps>\n";
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSearchResult) none = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *query = NULL;
+	AxisIndexerRequest request;
+	guint searches;
+
+	fx->nzb_id = add_nzb(fx, fx->nzb, "Old one", 0);
+	assert_q(fx, "{3000,3010,3040}", "SELECT music_categories FROM indexer_source");
+	axis_test_newznab_set_mode(fx->nzb, AXIS_TEST_NEWZNAB_NO_CAPS);
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->nzb_id, NULL, &error));
+	g_assert_no_error(error);
+	axis_test_newznab_set_mode(fx->nzb, AXIS_TEST_NEWZNAB_NORMAL);
+	album_request(&request);
+	result = search_ok(fx, fx->nzb_id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=search&q=Bo%20Sample%20Copperfen%20Nights&cat=3000%2C3010%2C3040&extended=1"
+		"&limit=100&offset=0&apikey=" KEY);
+
+	/* Categories read, none of them music's but music videos and
+	 * audiobooks. */
+	axis_test_newznab_set_caps(fx->nzb, no_music);
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->nzb_id, NULL, &error));
+	g_assert_no_error(error);
+	searches = axis_test_newznab_n_searches(fx->nzb);
+	request.title = "Copperfen Nights Live";
+	none = search_ok(fx, 0, &request);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches);
+	g_assert_cmpuint(none->releases->len, ==, 0);
+	g_assert_nonnull(part_named(none, "Old one"));
+	g_assert_false(part_named(none, "Old one")->asked);
+	g_assert_cmpstr(part_named(none, "Old one")->not_asked, ==, "it has no music");
+}
+
+/* Task 2.47 (A compilation): a compilation of Various Artists, "Sample
+ * Harbour Vol 3", is asked by its album's title and no artist: t=music with
+ * album at an indexer whose music search takes an album, t=search with the
+ * title at one whose music search does not */
+static void
+test_a_compilation(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *caps = music_caps("music-search", "q,artist,album");
+	g_autofree gchar *artist_only = music_caps("music-search", "q,artist");
+	g_autofree gchar *query = NULL;
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSearchResult) again = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerRequest request;
+	gint64 id;
+
+	id = add_music_indexer(fx, fx->nzb, FALSE, caps);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+	request.title = "Sample Harbour Vol 3";
+	result = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=music&album=Sample%20Harbour%20Vol%203&cat=3010%2C3040&extended=1&limit=100"
+		"&offset=0&apikey=" KEY);
+	g_assert_null(strstr(query, "artist"));
+
+	axis_test_newznab_set_caps(fx->nzb, artist_only);
+	g_assert_true(axis_indexers_test_source(fx->indexers, id, NULL, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&query, g_free);
+	request.title = "Sample Harbour Vol 4";
+	again = search_ok(fx, id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=search&q=Sample%20Harbour%20Vol%204&cat=3010%2C3040&extended=1&limit=100"
+		"&offset=0&apikey=" KEY);
 }
 
 /* Spec: Failure message; task 4.3 (a refused key says so, without it) */
@@ -2676,6 +3006,7 @@ main(int argc, char **argv)
 	g_test_add_func("/newznab/xml/nothing-of-a-refused-answer", test_xml_nothing_of_a_refused_answer);
 	g_test_add_func("/indexer-xml/xhtml-mode-off", test_xhtml_mode_off);
 	g_test_add_func("/newznab/parse/caps", test_parse_caps);
+	g_test_add_func("/newznab/parse/caps-music", test_parse_caps_music);
 	g_test_add_func("/newznab/parse/search", test_parse_search);
 	g_test_add_func("/newznab/parse/torznab", test_parse_torznab);
 	g_test_add_func("/newznab/parse/dates", test_parse_dates);
@@ -2715,5 +3046,11 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/book-search-offered", Fixture, NULL, test_book_search_offered);
 	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/no-book-search", Fixture, NULL, test_no_book_search);
 	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/book-categories-unread", Fixture, NULL, test_book_categories_unread);
+	/* Music (add-music-module, tasks 2.43 to 2.47). */
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/music-search-offered", Fixture, NULL, test_music_search_offered);
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/audio-search-name", Fixture, NULL, test_audio_search_name);
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/no-music-search", Fixture, NULL, test_no_music_search);
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/music-categories-unread", Fixture, NULL, test_music_categories_unread);
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/compilation", Fixture, NULL, test_a_compilation);
 	return g_test_run();
 }

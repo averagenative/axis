@@ -88,7 +88,7 @@ Removing an album SHALL keep its files where they are, and its confirmation SHAL
 - **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, and after it is confirmed they are there
 
 ### Requirement: A format profile decides which release is acceptable and which is best
-An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "Lossless" and "MP3 for players".
+An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "MP3 first", "Lossless" and "MP3 for players", and an album added with no profile named SHALL take "MP3 first" unless the setting of new albums names another.
 
 #### Scenario: FLAC before MP3
 - **WHEN** a search for an album of the profile "Lossless" finds a FLAC release and an MP3 320 release of the album
@@ -97,6 +97,14 @@ An album SHALL be judged by its format profile: its formats in order, each accep
 #### Scenario: A lower format after the wait
 - **WHEN** an album of the profile "Lossless" has been searched for 7 days and only an MP3 V0 release was found
 - **THEN** the MP3 V0 release is grabbed, and before those 7 days it was listed as waiting for a preferred format
+
+#### Scenario: MP3 first
+- **WHEN** a search for an album of the profile "MP3 first" finds an MP3 V0, an MP3 320 and a FLAC release of the album
+- **THEN** the MP3 V0 release is grabbed, and the FLAC release is listed as waiting for a preferred format
+
+#### Scenario: FLAC when it is all there is
+- **WHEN** an album of the profile "MP3 first" has been searched for 1 day and only a FLAC release was found
+- **THEN** the FLAC release is grabbed, and an MP3 V0 release found after it is not taken
 
 #### Scenario: A size that does not fit the format
 - **WHEN** a release named as FLAC for an album of 45 minutes is 40 MB
@@ -122,7 +130,7 @@ A release SHALL match an album only when its artist fits the album's credit, its
 - **THEN** it is a match
 
 ### Requirement: Searches for albums are paced
-Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minutes, least recently searched first, with the time between searches of one album growing from 6 hours to 7 days while nothing acceptable is found. A new album SHALL be searched within the next run, never at the moment it is added. An album searched 20 times without an acceptable release SHALL need attention, say so, and be searched weekly from then on. A search SHALL NOT ask MusicBrainz.
+Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minutes, least recently searched first, with the time between searches of one album growing from 6 hours to 7 days while nothing acceptable is found. A new album SHALL be searched within the next run, never at the moment it is added. An album searched 20 times without an acceptable release SHALL need attention, say so, and be searched weekly from then on; the Needs attention page SHALL have one notice of it that names it and links to its page, which its weekly searches SHALL NOT raise again. A grab SHALL NOT be a notice. The wait of a profile SHALL count from the album's first search that an indexer answered, and a change of the album's profile SHALL start it over. A search SHALL NOT ask MusicBrainz.
 
 #### Scenario: Pacing
 - **WHEN** a person adds 30 albums at once
@@ -130,7 +138,11 @@ Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minut
 
 #### Scenario: Twenty searches
 - **WHEN** an album has been searched 20 times without an acceptable release
-- **THEN** its state is Needs attention with the reason, and it is searched once a week
+- **THEN** its state is Needs attention with the reason, it is searched once a week, and Needs attention has one notice of it that links to its page
+
+#### Scenario: A skipped search starts no wait
+- **WHEN** a search of an album of the profile "MP3 first" is skipped because the album is not out yet, or ends in the indexers' errors alone
+- **THEN** the album's wait for a preferred format has not started
 
 ### Requirement: The order of sources breaks ties
 `music.protocol` SHALL be an ordered list of the kinds of source for music, Usenet then torrent by default, to which later stages add Soulseek and YouTube. It SHALL decide only between releases that the profile ranks equal and SHALL NOT make Axis take a lower format.

@@ -1,0 +1,432 @@
+5{
+ "release-count": 3,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "c7000000-0000-4000-8000-000000000001",
+   "title": "Copperfen Nights",
+   "status": "Official",
+   "status-id": "c7100000-0000-4000-8000-000000000001",
+   "quality": "normal",
+   "disambiguation": "",
+   "packaging": null,
+   "packaging-id": null,
+   "asin": null,
+   "barcode": "",
+   "country": "GB",
+   "date": "2019-04-12",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "release-events": [
+    {
+     "date": "2019-04-12",
+     "area": {
+      "id": "a7300000-0000-4000-8000-000000000001",
+      "type": null,
+      "type-id": null,
+      "name": "Example Country",
+      "sort-name": "Example Country",
+      "disambiguation": "",
+      "iso-3166-1-codes": [
+       "GB"
+      ]
+     }
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXR-001",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records",
+      "sort-name": "Example Records",
+      "disambiguation": "",
+      "type": "Original Production",
+      "type-id": "f7100000-0000-4000-8000-000000000001",
+      "label-code": 1
+     }
+    }
+   ],
+   "cover-art-archive": {
+    "artwork": true,
+    "count": 1,
+    "front": true,
+    "back": false,
+    "darkened": false
+   },
+   "artist-credit": [
+    {
+     "name": "The Saltmere Lights",
+     "joinphrase": "",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000011",
+      "name": "The Saltmere Lights",
+      "sort-name": "Saltmere Lights, The",
+      "disambiguation": "",
+      "type": "Group",
+      "type-id": "a7100000-0000-4000-8000-000000000002",
+      "country": "GB"
+     }
+    }
+   ],
+   "media": [
+    {
+     "id": "c7200000-0000-4000-8000-000000000001",
+     "position": 1,
+     "title": "",
+     "format": "CD",
+     "format-id": "c7300000-0000-4000-8000-000000000001",
+     "track-count": 3,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d7100000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "Example Light",
+       "length": 242000,
+       "artist-credit": [
+        {
+         "name": "The Saltmere Lights",
+         "joinphrase": "",
+         "artist": {
+          "id": "a7000000-0000-4000-8000-000000000011",
+          "name": "The Saltmere Lights",
+          "sort-name": "Saltmere Lights, The",
+          "disambiguation": "",
+          "type": "Group",
+          "type-id": "a7100000-0000-4000-8000-000000000002",
+          "country": "GB"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e7000000-0000-4000-8000-000000000001",
+        "title": "Example Light",
+        "length": 241000,
+        "disambiguation": "",
+        "first-release-date": "2019-04-12",
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "The Saltmere Lights",
+          "joinphrase": "",
+          "artist": {
+           "id": "a7000000-0000-4000-8000-000000000011",
+           "name": "The Saltmere Lights",
+           "sort-name": "Saltmere Lights, The",
+           "disambiguation": "",
+           "type": "Group",
+           "type-id": "a7100000-0000-4000-8000-000000000002",
+           "country": "GB"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7100000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "Copperfen Nights",
+       "length": 199000,
+       "artist-credit": [
+        {
+         "name": "The Saltmere Lights",
+         "joinphrase": "",
+         "artist": {
+          "id": "a7000000-0000-4000-8000-000000000011",
+          "name": "The Saltmere Lights",
+          "sort-name": "Saltmere Lights, The",
+          "disambiguation": "",
+          "type": "Group",
+          "type-id": "a7100000-0000-4000-8000-000000000002",
+          "country": "GB"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e7000000-0000-4000-8000-000000000002",
+        "title": "Copperfen Nights",
+        "length": 198000,
+        "disambiguation": "",
+        "first-release-date": "2019-04-12",
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "The Saltmere Lights",
+          "joinphrase": "",
+          "artist": {
+           "id": "a7000000-0000-4000-8000-000000000011",
+           "name": "The Saltmere Lights",
+           "sort-name": "Saltmere Lights, The",
+           "disambiguation": "",
+           "type": "Group",
+           "type-id": "a7100000-0000-4000-8000-000000000002",
+           "country": "GB"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7100000-0000-4000-8000-000000000003",
+       "position": 3,
+       "number": "3",
+       "title": "Saltmere Road",
+       "length": 306000,
+       "artist-credit": [
+        {
+         "name": "The Saltmere Lights",
+         "joinphrase": "",
+         "artist": {
+          "id": "a7000000-0000-4000-8000-000000000011",
+          "name": "The Saltmere Lights",
+          "sort-name": "Saltmere Lights, The",
+          "disambiguation": "",
+          "type": "Group",
+          "type-id": "a7100000-0000-4000-8000-000000000002",
+          "country": "GB"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e7000000-0000-4000-8000-000000000003",
+        "title": "Saltmere Road",
+        "length": 305000,
+        "disambiguation": "",
+        "first-release-date": "2019-04-12",
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "The Saltmere Lights",
+          "joinphrase": "",
+          "artist": {
+           "id": "a7000000-0000-4000-8000-000000000011",
+           "name": "The Saltmere Lights",
+           "sort-name": "Saltmere Lights, The",
+           "disambiguation": "",
+           "type": "Group",
+           "type-id": "a7100000-0000-4000-8000-000000000002",
+           "country": "GB"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "c7000000-0000-4000-8000-000000000002",
+   "title": "Copperfen Nights",
+   "status": "Official",
+   "status-id": "c7100000-0000-4000-8000-000000000001",
+   "quality": "normal",
+   "disambiguation": "",
+   "packaging": null,
+   "packaging-id": null,
+   "asin": null,
+   "barcode": null,
+   "country": null,
+   "date": "2019-05-03",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "release-events": [
+    {
+     "date": "2019-05-03",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXR-002",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records",
+      "sort-name": "Example Records",
+      "disambiguation": "",
+      "type": "Original Production",
+      "type-id": "f7100000-0000-4000-8000-000000000001",
+      "label-code": 1
+     }
+    }
+   ],
+   "cover-art-archive": {
+    "artwork": false,
+    "count": 0,
+    "front": false,
+    "back": false,
+    "darkened": false
+   },
+   "artist-credit": [
+    {
+     "name": "The Saltmere Lights",
+     "joinphrase": "",
+     "artist": {
+      "id": "a7000000-0000-4000-8000-000000000011",
+      "name": "The Saltmere Lights",
+      "sort-name": "Saltmere Lights, The",
+      "disambiguation": "",
+      "type": "Group",
+      "type-id": "a7100000-0000-4000-8000-000000000002",
+      "country": "GB"
+     }
+    }
+   ],
+   "media": [
+    {
+     "id": "c7200000-0000-4000-8000-000000000002",
+     "position": 1,
+     "title": "",
+     "format": "12\" Vinyl",
+     "format-id": "c7300000-0000-4000-8000-000000000002",
+     "track-count": 3,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d7200000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "A1",
+       "title": "Example Light",
+       "length": 243000,
+       "artist-credit": [
+        {
+         "name": "The Saltmere Lights",
+         "joinphrase": "",
+         "artist": {
+          "id": "a7000000-0000-4000-8000-000000000011",
+          "name": "The Saltmere Lights",
+          "sort-name": "Saltmere Lights, The",
+          "disambiguation": "",
+          "type": "Group",
+          "type-id": "a7100000-0000-4000-8000-000000000002",
+          "country": "GB"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e7000000-0000-4000-8000-000000000001",
+        "title": "Example Light",
+        "length": 241000,
+        "disambiguation": "",
+        "first-release-date": "2019-04-12",
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "The Saltmere Lights",
+          "joinphrase": "",
+          "artist": {
+           "id": "a7000000-0000-4000-8000-000000000011",
+           "name": "The Saltmere Lights",
+           "sort-name": "Saltmere Lights, The",
+           "disambiguation": "",
+           "type": "Group",
+           "type-id": "a7100000-0000-4000-8000-000000000002",
+           "country": "GB"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7200000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "A2",
+       "title": "Copperfen Nights",
+       "length": 200000,
+       "artist-credit": [
+        {
+         "name": "The Saltmere Lights",
+         "joinphrase": "",
+         "artist": {
+          "id": "a7000000-0000-4000-8000-000000000011",
+          "name": "The Saltmere Lights",
+          "sort-name": "Saltmere Lights, The",
+          "disambiguation": "",
+          "type": "Group",
+          "type-id": "a7100000-0000-4000-8000-000000000002",
+          "country": "GB"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e7000000-0000-4000-8000-000000000002",
+        "title": "Copperfen Nights",
+        "length": 198000,
+        "disambiguation": "",
+        "first-release-date": "2019-04-12",
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "The Saltmere Lights",
+          "joinphrase": "",
+          "artist": {
+           "id": "a7000000-0000-4000-8000-000000000011",
+           "name": "The Saltmere Lights",
+           "sort-name": "Saltmere Lights, The",
+           "disambiguation": "",
+           "type": "Group",
+           "type-id": "a7100000-0000-4000-8000-000000000002",
+           "country": "GB"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7200000-0000-4000-8000-000000000003",
+       "position": 3,
+       "number": "B1",
+       "title": "Saltmere Road (edit)",
+       "length": 307000,
+       "artist-credit": [
+        {
+         "name": "The Saltmere Lights",
+         "joinphrase": "",
+         "artist": {
+          "id": "a7000000-0000-4000-8000-000000000011",
+          "name": "The Saltmere Lights",
+          "sort-name": "Saltmere Lights, The",
+          "disambiguation": "",
+          "type": "Group",
+          "type-id": "a7100000-0000-4000-8000-000000000002",
+          "country": "GB"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e7000000-0000-4000-8000-000000000003",
+        "title": "Saltmere Road",
+        "length": 305000,
+        "disambiguation": "",
+        "first-release-date": "2019-04-12",
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "The Saltmere Lights",
+          "joinphrase": "",
+          "artist": {
+           "id": "a7000000-0000-4000-8000-000000000011",
+           "name": "The Saltmere Lights",
+           "sort-name": "Saltmere Lights, The",
+           "disambiguation": "",
+           "type": "Group",
+           "type-id": "a7100000-0000-4000-8000-000000000002",
+           "country": "GB"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
