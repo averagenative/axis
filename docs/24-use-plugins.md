@@ -9,7 +9,8 @@ happens (before a release is grabbed, before a file is deleted), show
 something on the dashboard, and bring a kind of indexer, download client or
 details provider. [Plugin events and decisions](PLUGIN-EVENTS.md) lists all
 of it. The events of grabs, downloads and imports, and the decisions about
-them, cover books as well as movies and series.
+them, cover books as well as movies and series. Albums have no event or
+decision yet, because Axis doesn't grab, download or import music yet.
 
 Axis brings five plugins. Each is off until you switch it on:
 

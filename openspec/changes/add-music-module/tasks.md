@@ -52,30 +52,30 @@ Every stage also does these, which are not repeated below:
 
 Build:
 
-- [ ] 1.1 `AxisMetaKind` gains `album` (`src/meta/axis-meta-model.h`, where the comment says "Music adds its own later"); the provider's validation accepts a music provider (no `season`, no `find_by_external` by an outside scheme other than MusicBrainz's, a cover for `image_path`) and a music part of the provider table (an artist search, an artist, an artist's release groups, a release group search, a release group's releases with media and tracks, a release, a recording search); the branches on film, series or book in `src/meta/` answer for albums; the header's search gains a Music tab of artists and albums. First part done (the kind, the provider's validation and table part, the branches in `src/meta/`); the header's Music tab remains, with the module.
-- [ ] 1.2 Migration `music_catalogue`: the kind `album` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_music_group`, `meta_music_artist`, `meta_music_credit`, `meta_music_release`, `meta_music_medium`, `meta_music_track`, `meta_music_recording`; `music_artist`, `music_artist_folder`, `music_album`, `music_event`; `music_profile` with "Lossless" and "MP3 for players". First part done: migration `music_catalogue` holds the kind's checks and the seven `meta_music_*` tables; the module's tables and profiles remain, in a migration of their own.
+- [ ] 1.1 `AxisMetaKind` gains `album` (`src/meta/axis-meta-model.h`, where the comment says "Music adds its own later"); the provider's validation accepts a music provider (no `season`, no `find_by_external` by an outside scheme other than MusicBrainz's, a cover for `image_path`) and a music part of the provider table (an artist search, an artist, an artist's release groups, a release group search, a release group's releases with media and tracks, a release, a recording search); the branches on film, series or book in `src/meta/` answer for albums; the header's search gains a Music tab of artists and albums. First part done (the kind, the provider's validation and table part, the branches in `src/meta/`); the header's Music tab remains, and with it test 1.57: until then an artist or an album is found on **Add music**.
+- [x] 1.2 Migration `music_catalogue`: the kind `album` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_music_group`, `meta_music_artist`, `meta_music_credit`, `meta_music_release`, `meta_music_medium`, `meta_music_track`, `meta_music_recording`; `music_artist`, `music_artist_folder`, `music_album`, `music_event`; `music_profile` with "Lossless" and "MP3 for players". Done in two migrations: `music_catalogue` holds the kind's checks and the seven `meta_music_*` tables; `music_module` holds the module's five tables and the two profiles.
 - [x] 1.3 `src/meta/axis-meta-musicbrainz.c`: the calls of `design.md` section 2, strict and bounded (4 MiB an answer since task 1.74, 1,000 bytes a string, UUIDs checked, an entry of another shape left out); browsing an artist's release groups page by page to the count the answer gives; the merged id; one queue at one request a second for the installation, a person's look-ups first; the User-Agent with `music.contact` or the project's repository address; `Retry-After` and a 503's back-off; a query cut to 200 bytes with the search syntax escaped. Its fuzz target `tests/fuzz/fuzz-meta-musicbrainz.c`, with seeds of each call's answer.
 - [x] 1.4 The Cover Art Archive: the front of the reference release at 500 and 1200 pixels, or the group's front; its host in the provider's `image_hosts` and `archive.org` with its subdomains as the redirect hosts, at most `AXIS_HTTP_MAX_IMAGE_REDIRECTS` (two) redirects; JPEG or PNG of at most 4 MiB; served from the artwork cache. MusicBrainz's and the Cover Art Archive's hosts are added to `NAMED_HOSTS`.
-- [ ] 1.5 The reference release by the rules of `design.md` section 2 (question 1), and a release chosen by a person. The rule is done (`axis_meta_music_reference()`, `axis_meta_music_counted_release()`); keeping a person's chosen release remains, with the module.
+- [x] 1.5 The reference release by the rules of `design.md` section 2 (question 1), and a release chosen by a person. The rule is `axis_meta_music_reference()`; a person's chosen release is kept on the album (`music_album.chosen_release_id`, `axis_music_choose_release()`) and counted against instead (`axis_album_counted_release()`).
 - [x] 1.6 A scripted session against the real MusicBrainz and the Cover Art Archive, at one request a second with the project's contact, for the calls of section 2 and the points that assumptions A1 to A8 name; its answers kept as recordings of their shape only, every value replaced by a made-up one, in `tests/fixtures/musicbrainz/recorded/`, and what each of assumptions A1 to A8 came to in `src/meta/axis-meta-musicbrainz-assumed.h` and in `design.md`. Stopped at its first request, which MusicBrainz answered 503 (A1 confirmed, the rest still assumed: `design.md`, "Assumptions to verify").
-- [ ] 1.7 `src/modules/music/`: the module (off by default, after Books, depending on meta, indexers, downloads and quality), its settings (`music.contact`, `music.naming`, `music.default_profile`), add, edit and remove, the state worked out from facts, the switch "Get the missing songs" with its three labels, Add music, the album's page, the artist's page with its reviewed list (question 2), All, Artists, Wanted, History, Format profiles (read only until stage 1b), Music settings with the naming choice asked first, the dashboard part and the checklist item "A library folder for Music".
-- [ ] 1.8 Registration in `src/axisd/main.c`; Music in Media's second row after Books; Music's row in the modules table of `docs/README.md`.
-- [ ] 1.9 Attribution: an album's and an artist's page say that the details come from MusicBrainz, with a link to the entity, and that the cover comes from the Cover Art Archive; Music settings links to MusicBrainz's rules for its web service beside the contact.
-- [ ] 1.10 The guide page "Find and add music" (`docs/39-find-and-add-music.md`): Music settings and the naming choice, the Add page, an artist's list, what an album's page says, marked as not yet downloading. Known limits: no downloads yet; covers only of releases that have one.
+- [x] 1.7 `src/modules/music/`: the module (off by default, after Books, depending on meta, indexers, downloads and quality), its settings (`music.contact`, `music.naming`, `music.default_profile`), add, edit and remove, the state worked out from facts, the switch "Get the missing songs" with its three labels, Add music, the album's page, the artist's page with its reviewed list (question 2), All, Artists, Wanted, History, Format profiles (read only until stage 1b), Music settings with the naming choice asked first, the dashboard part and the checklist item "A library folder for Music".
+- [x] 1.8 Registration in `src/axisd/main.c`; Music in Media's second row after Books; Music's row in the modules table of `docs/README.md`.
+- [x] 1.9 Attribution: an album's and an artist's page say that the details come from MusicBrainz, with a link to the entity, and that the cover comes from the Cover Art Archive; Music settings links to MusicBrainz's rules for its web service beside the contact.
+- [x] 1.10 The guide page "Find and add music" (`docs/39-find-and-add-music.md`): Music settings and the naming choice, the Add page, an artist's list, what an album's page says, marked as not yet downloading. Known limits: no downloads yet; covers only of releases that have one.
 
 Tests, `music`:
 
-- [ ] 1.20 `/music/module/off-by-default`: A fresh installation.
-- [ ] 1.21 `/music/module/switched-off-keeps`: Switched off with albums.
-- [ ] 1.22 `/web/music/naming-choices`: The choices.
-- [ ] 1.23 `/music/add/from-search`: Added from a search.
-- [ ] 1.24 `/music/add/twice`: Twice.
-- [ ] 1.25 `/music/add/chosen-release`: A chosen release (the count against the chosen release here; the match at import in 3.40).
-- [ ] 1.26 `/web/music/artist-reviewed-list`: The list.
-- [ ] 1.27 `/music/artist/no-later-albums`: No later albums by themselves.
-- [ ] 1.28 `/music/switch/added-whole`: Added whole (the switch and the state here; the search in 2.17).
-- [ ] 1.29 `/music/switch/off`: Switched off.
-- [ ] 1.30 `/music/state/not-out-yet`: Not out yet.
+- [x] 1.20 `/music/module/off-by-default`: A fresh installation.
+- [x] 1.21 `/music/module/switched-off-keeps`: Switched off with albums.
+- [x] 1.22 `/web/music/naming-choices`: The choices.
+- [x] 1.23 `/music/add/from-search`: Added from a search.
+- [x] 1.24 `/music/add/twice`: Twice.
+- [x] 1.25 `/music/add/chosen-release`: A chosen release (the count against the chosen release here; the match at import in 3.40).
+- [x] 1.26 `/web/music/artist-reviewed-list`: The list.
+- [x] 1.27 `/music/artist/no-later-albums`: No later albums by themselves.
+- [x] 1.28 `/music/switch/added-whole`: Added whole (the switch and the state here; the search in 2.17).
+- [x] 1.29 `/music/switch/off`: Switched off.
+- [x] 1.30 `/music/state/not-out-yet`: Not out yet.
 
 Tests, `metadata`:
 
@@ -95,16 +95,16 @@ Tests, `metadata`:
 - [x] 1.53 `/meta/coverart/other-host`: A redirect to another host.
 - [x] 1.54 `/meta/coverart/third-redirect`: A third redirect.
 - [x] 1.55 `/meta/coverart/not-an-image`: Not an image.
-- [ ] 1.56 `/web/music/attribution`: An album's page.
+- [x] 1.56 `/web/music/attribution`: An album's page.
 - [ ] 1.57 `/web/music/header-two-artists`: Two artists of one name.
 
-The first part of stage 1a ticks 1.40, 1.41, 1.44, 1.47 and 1.49 for the metadata layer (`tests/test-meta-musicbrainz.c`). The pages, Music settings and the notice that their scenarios also name come with the module in the second part, which tests them there.
+The first part of stage 1a ticks 1.40, 1.41, 1.44, 1.47 and 1.49 for the metadata layer (`tests/test-meta-musicbrainz.c`). The pages, Music settings and the notice that their scenarios also name came with the module in the second part, which tests them in `tests/test-web-music.c`: Music settings' recommendation of a contact and its link to MusicBrainz's rules in `/web/music/naming-choices`, and the notice of three answers that cannot be read, linking to Music settings, in `/web/music/unreadable-notice`.
 
 Tests, `web-shell`:
 
-- [ ] 1.60 `/web/music/four-media-types`: Four media types.
-- [ ] 1.61 `/web/music/checklist-item`: A checklist item.
-- [ ] 1.62 `/web/music/album-actions`: An album's actions.
+- [x] 1.60 `/web/music/four-media-types`: Four media types.
+- [x] 1.61 `/web/music/checklist-item`: A checklist item.
+- [x] 1.62 `/web/music/album-actions`: An album's actions.
 
 Review:
 

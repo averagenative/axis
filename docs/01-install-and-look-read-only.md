@@ -86,9 +86,11 @@ you start the stack.
    opens the dashboard without asking for the password again. The dashboard
    has a **Still needed before Axis can download** card, which lists what is
    still needed before Axis can find, download and import a movie. The Books
-   module is off until you switch it on ([Axis's modules](README.md#modules)).
-   While it is on, the Setup guide's library step names a **Books** library
-   folder too.
+   and Music modules are off until you switch them on ([Axis's
+   modules](README.md#modules)). While Books is on, the Setup guide's library
+   step names a **Books** library folder too. While Music is on, the card
+   lists **A library folder for Music**, and the Setup guide's library step
+   doesn't name it yet.
 
 6. Confirm that storage is read-only. Open **System**, then **General**,
    then **Settings**, and find the **Disks settings** card. **Read-only
@@ -137,7 +139,7 @@ nine steps:
 **Media servers (Plex, Jellyfin)** (optional), **Letting Axis write** and
 **Identifying the movies already on disk** (optional). You do not need any
 of them to look at your library. Identifying covers movies and series, not
-books.
+books or music.
 
 ## Choose your region and languages
 

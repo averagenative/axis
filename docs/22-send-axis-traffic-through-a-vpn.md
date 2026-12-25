@@ -48,7 +48,7 @@ You need:
 
    | Scope | What is tied |
    | --- | --- |
-   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, TMDb, the book details providers (Open Library and Hardcover), the direct sources of books, with the servers that they keep their files on, and an IRC network, with the bots that give files there. |
+   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, TMDb, the book details providers (Open Library and Hardcover), MusicBrainz and the Cover Art Archive with the Internet Archive's hosts of its covers, the direct sources of books, with the servers that they keep their files on, and an IRC network, with the bots that give files there. |
    | `all` | Every connection except to this machine: also the download clients, the media servers, and Radarr and Sonarr when you migrate. |
 
    What a plugin sends through Axis, such as a notification, is tied as a

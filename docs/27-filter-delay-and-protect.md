@@ -4,6 +4,7 @@ This page shows you three plugins that have a say in what Axis does: **Release
 rules**, **Quiet hours** and **Keep list**. Each is off until you switch it
 on ([Use plugins](24-use-plugins.md)), and does nothing until you set it up.
 
+They don't apply to music yet, because Axis doesn't search for albums yet.
 They apply to movies, series and books: a book is searched and grabbed
 through the same steps, so **Release rules** and **Quiet hours** apply to
 its releases and its grabs. For a book, **Keep list** only holds back the

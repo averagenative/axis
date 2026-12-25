@@ -87,6 +87,7 @@ axis_setup_step_of_ready_item(AxisReadyItem item)
 	case AXIS_READY_FILMS_ROOT:
 	case AXIS_READY_SERIES_ROOT:
 	case AXIS_READY_BOOKS_ROOT:
+	case AXIS_READY_MUSIC_ROOT:
 		return AXIS_SETUP_LIBRARY;
 	default:
 		return AXIS_SETUP_WRITING;

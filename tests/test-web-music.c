@@ -1,0 +1,1335 @@
+/*
+ * test-web-music.c - the Music module (add-music-module, stage 1a) with the
+ * real shell on an ephemeral loopback port, a stand-in MusicBrainz on
+ * loopback (tests/axis-test-musicbrainz.h), the Movies, TV and Books modules
+ * beside, a real database and a real volume
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Spec scenarios: (music) A fresh installation; Switched off with albums;
+ * The choices; Added from a search; Twice; A chosen release; The list; No
+ * later albums by themselves; Added whole; Switched off; Not out yet;
+ * (metadata) An album's page; Without a contact; (web-shell) Four media
+ * types; A checklist item; An album's actions.  And the pages as a viewer
+ * sees them, removing an album from its confirmation page, and the notice
+ * of answers that cannot be read.  Every album, artist and id is made up.
+ *
+ * With AXIS_TEST_MUSIC_PAGES set to a directory, the pages are also saved
+ * there, for looking at in a browser.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <glib.h>
+#include <htmx-glib.h>
+#include <libsoup/soup.h>
+#include <string.h>
+
+#include "axis-test-case.h"
+#include "axis-test-db.h"
+#include "axis-test-library.h"
+#include "axis-test-musicbrainz.h"
+#include "axis-test-web.h"
+#include "core/axis-data-dir.h"
+#include "core/axis-module-state.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
+#include "meta/axis-meta.h"
+#include "modules/books/axis-books.h"
+#include "modules/movies/axis-movies.h"
+#include "modules/music/axis-music.h"
+#include "modules/tv/axis-tv.h"
+#include "quality/axis-quality-store.h"
+#include "web/axis-session-store.h"
+#include "web/axis-web.h"
+#include "web/axis-web-auth.h"
+#include "web/axis-web-downloads.h"
+#include "web/axis-web-indexers.h"
+#include "web/axis-web-meta.h"
+#include "web/axis-web-quality.h"
+#include "web/axis-web-ready.h"
+#include "web/axis-web-settings.h"
+#include "web/axis-web-storage.h"
+
+typedef struct
+{
+	AxisTestLibrary     *t;
+	gchar               *disk;
+	gint64               volume_id;
+	AxisDataDir         *data;
+	AxisSettings        *settings;
+	AxisWebSettings     *web_settings;
+	AxisTestMusicBrainz *mb;
+	AxisMeta            *meta;
+	AxisWebMeta         *meta_ui;
+	AxisIndexers        *indexers;
+	AxisWebIndexers     *indexers_ui;
+	AxisDownloads       *downloads;
+	AxisWebDownloads    *downloads_ui;
+	AxisQualityStore    *quality;
+	AxisWebQuality      *quality_ui;
+	AxisMovies          *movies;
+	AxisTv              *tv;
+	AxisBooks           *books;
+	AxisMusic           *music;
+	AxisWebReady        *ready_ui;
+	AxisWebStorage      *storage_ui;
+	AxisModuleRegistry  *registry;
+	HtmxServer          *server;
+	AxisWebAuth         *auth;
+	AxisWeb             *web;
+	SoupSession         *session;
+	guint16              port;
+	gchar               *admin;
+	gchar               *viewer;
+} Fixture;
+
+static void
+fixture_setup(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	AxisMetaTuning meta_tuning;
+
+	memset(fx, 0, sizeof(*fx));
+	axis_test_log_init();
+	axis_test_log_reset();
+	axis_session_store_set_idle_seconds(30 * 24 * 3600);
+	fx->t = axis_test_library_new(16);
+	if (fx->t == NULL)
+		return;
+	fx->disk = axis_test_library_disk(fx->t, "disk1");
+	fx->volume_id = axis_test_library_add_volume(fx->t, fx->disk, "Disk one");
+	(void)axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "films", AXIS_MEDIA_MOVIES);
+	(void)axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "series", AXIS_MEDIA_TV);
+	path = g_build_filename(fx->t->dir, "data", NULL);
+	fx->data = axis_data_dir_open(path, &error);
+	g_assert_no_error(error);
+
+	fx->settings = axis_settings_new();
+	fx->web_settings = axis_web_settings_new(fx->settings, fx->t->pool);
+	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
+	g_assert_no_error(error);
+	fx->mb = axis_test_musicbrainz_new();
+	g_assert_true(axis_meta_add_provider(fx->meta, &fx->mb->info, &error));
+	memset(&meta_tuning, 0, sizeof(meta_tuning));
+	meta_tuning.request_timeout_ms = 3000;
+	meta_tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &meta_tuning);
+	fx->meta_ui = axis_web_meta_new(fx->meta);
+	fx->indexers = axis_indexers_new(fx->t->pool, fx->settings);
+	fx->indexers_ui = axis_web_indexers_new(fx->indexers);
+	fx->downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	fx->downloads_ui = axis_web_downloads_new(fx->downloads, fx->t->storage, NULL);
+	fx->quality = axis_quality_store_new(fx->t->pool, fx->settings);
+	fx->quality_ui = axis_web_quality_new(fx->quality);
+	fx->movies = axis_movies_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage,
+		fx->quality);
+	fx->tv = axis_tv_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage,
+		fx->quality);
+	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, NULL, NULL, fx->t->storage);
+	fx->music = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+	fx->ready_ui = axis_web_ready_new(fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+	fx->storage_ui = axis_web_storage_new(fx->t->storage, NULL);
+
+	fx->registry = axis_module_registry_new();
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_meta_get_module(fx->meta_ui), fx->meta_ui,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_downloads_get_module(), fx->downloads_ui,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_indexers_get_module(), fx->indexers_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), fx->movies, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), fx->tv, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_music_get_module(), fx->music, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_ready_get_module(), fx->ready_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
+	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
+	g_assert_no_error(error);
+	axis_web_settings_sync(fx->web_settings);
+
+	fx->server = htmx_server_new();
+	g_assert_true(htmx_server_listen_on(fx->server, "127.0.0.1", 0, &error));
+	fx->auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
+	g_assert_no_error(error);
+	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
+	g_assert_true(htmx_server_start(fx->server, &error));
+	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	g_assert_no_error(error);
+	fx->admin = axis_web_auth_open_test_session(fx->auth, "root", AXIS_USER_ROLE_ADMIN);
+	fx->viewer = axis_web_auth_open_test_session(fx->auth, "viewer", AXIS_USER_ROLE_USER);
+	fx->port = axis_test_web_port(fx->server);
+	fx->session = soup_session_new_with_options("timeout", 30, "idle-timeout", 30, NULL);
+}
+
+static void
+fixture_teardown(Fixture *fx, gconstpointer data)
+{
+	if (fx->t == NULL) {
+		axis_test_log_reset();
+		return;
+	}
+	g_object_unref(fx->session);
+	htmx_server_stop(fx->server);
+	axis_web_stop(fx->web);
+	axis_web_storage_stop(fx->storage_ui);
+	axis_music_stop(fx->music);
+	axis_books_stop(fx->books);
+	axis_tv_stop(fx->tv);
+	axis_movies_stop(fx->movies);
+	axis_web_meta_stop(fx->meta_ui);
+	axis_web_downloads_stop(fx->downloads_ui);
+	axis_web_indexers_stop(fx->indexers_ui);
+	axis_web_quality_stop(fx->quality_ui);
+	axis_module_registry_stop_all(fx->registry);
+	axis_web_settings_stop(fx->web_settings);
+	axis_downloads_stop(fx->downloads);
+	axis_indexers_stop(fx->indexers);
+	axis_meta_stop(fx->meta);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	axis_web_free(fx->web);
+	axis_web_storage_free(fx->storage_ui);
+	axis_web_auth_free(fx->auth);
+	g_object_unref(fx->server);
+	axis_module_registry_free(fx->registry);
+	axis_web_ready_free(fx->ready_ui);
+	axis_music_unref(fx->music);
+	axis_books_unref(fx->books);
+	axis_tv_unref(fx->tv);
+	axis_movies_unref(fx->movies);
+	axis_web_quality_free(fx->quality_ui);
+	axis_quality_store_unref(fx->quality);
+	axis_web_downloads_free(fx->downloads_ui);
+	axis_downloads_unref(fx->downloads);
+	axis_web_indexers_free(fx->indexers_ui);
+	axis_indexers_unref(fx->indexers);
+	axis_web_meta_free(fx->meta_ui);
+	axis_meta_unref(fx->meta);
+	axis_web_settings_free(fx->web_settings);
+	axis_test_musicbrainz_free(fx->mb);
+	axis_settings_unref(fx->settings);
+	axis_data_dir_unref(fx->data);
+	g_free(fx->disk);
+	g_free(fx->admin);
+	g_free(fx->viewer);
+	axis_test_library_free(fx->t);
+	axis_test_log_reset();
+}
+
+AXIS_TEST_DB_CASES(Fixture, fx->t != NULL)
+
+/* ── Helpers ────────────────────────────────────────────────────── */
+
+static AxisTestReply
+get_as(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *path
+){
+	return axis_test_web_request(fx->session, fx->port, "GET", path, cookie, NULL, NULL);
+}
+
+/* A form posted from a page the user has open: its CSRF token from there. */
+static AxisTestReply
+post_as(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *token_from,
+	const gchar *path,
+	const gchar *form
+){
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *body = NULL;
+
+	if (token_from != NULL) {
+		AxisTestReply opened = get_as(fx, cookie, token_from);
+
+		token = axis_test_web_csrf_token(opened.body);
+		axis_test_reply_clear(&opened);
+	}
+	escaped = token != NULL ? g_uri_escape_string(token, NULL, TRUE) : g_strdup("");
+	body = g_strdup_printf("_csrf=%s%s%s", escaped, form != NULL && form[0] != '\0' ? "&" : "",
+		form != NULL ? form : "");
+	return axis_test_web_request(fx->session, fx->port, "POST", path, cookie, NULL, body);
+}
+
+static void
+assert_contains(
+	const gchar *haystack,
+	const gchar *needle
+){
+	g_autofree gchar *plain = haystack != NULL ? axis_test_web_unbroken(haystack) : NULL;
+
+	if (plain == NULL || strstr(plain, needle) == NULL)
+		g_error("expected to find '%s' in:\n%s\n(expected to find '%s')", needle, haystack != NULL ? haystack : "(null)",
+			needle);
+}
+
+static void
+assert_lacks(
+	const gchar *haystack,
+	const gchar *needle
+){
+	if (haystack != NULL && strstr(haystack, needle) != NULL)
+		g_error("did not expect '%s' in:\n%s\n(did not expect '%s')", needle, haystack, needle);
+}
+
+static void
+assert_csp_clean(const gchar *body)
+{
+	g_autoptr(GRegex) inline_script = g_regex_new("<script(?![^>]*\\ssrc=)", 0, 0, NULL);
+	g_autoptr(GRegex) handler = g_regex_new("<[a-zA-Z][^>]*\\son[a-z]+=", 0, 0, NULL);
+
+	assert_lacks(body, "style=\"");
+	assert_lacks(body, "<style");
+	g_assert_false(g_regex_match(inline_script, body, 0, NULL));
+	g_assert_false(g_regex_match(handler, body, 0, NULL));
+	assert_lacks(body, "javascript:");
+}
+
+/* No form of the page posts to Music. */
+static void
+assert_no_action(const gchar *body)
+{
+	g_autoptr(GRegex) post = g_regex_new("<form[^>]*action=\"/music", 0, 0, NULL);
+
+	g_assert_false(g_regex_match(post, body, 0, NULL));
+}
+
+static void
+save_page(
+	const gchar *name,
+	const gchar *body
+){
+	const gchar *dir = g_getenv("AXIS_TEST_MUSIC_PAGES");
+	g_autofree gchar *path = NULL;
+
+	if (dir == NULL || dir[0] == '\0')
+		return;
+	path = g_build_filename(dir, name, NULL);
+	g_assert_true(g_file_set_contents(path, body, -1, NULL));
+}
+
+static gint64
+query_int(
+	Fixture     *fx,
+	const gchar *sql
+){
+	g_autofree gchar *text = axis_test_db_query(fx->t->db, sql);
+
+	return text != NULL ? g_ascii_strtoll(text, NULL, 10) : -1;
+}
+
+static void
+switch_music(
+	Fixture  *fx,
+	gboolean  on
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, on, &error));
+	g_assert_no_error(error);
+}
+
+/* The stored album of the release group @mbid: its title id, 0 for none. */
+static gint64
+title_of(
+	Fixture     *fx,
+	const gchar *mbid
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT coalesce((SELECT id FROM meta_title WHERE kind = 'album'"
+		" AND provider_id = '%s'), 0)", mbid);
+
+	return query_int(fx, sql);
+}
+
+/* The store id of the release @mbid. */
+static gint64
+release_of(
+	Fixture     *fx,
+	const gchar *mbid
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT coalesce((SELECT id FROM meta_music_release WHERE mbid = '%s'), 0)",
+		mbid);
+
+	return query_int(fx, sql);
+}
+
+/* Copperfen Nights found on the Add page, with an Add button: its title id. */
+static gint64
+find_copperfen(Fixture *fx)
+{
+	AxisTestReply reply = get_as(fx, fx->admin, "/music/add?q=Copperfen+Nights");
+	gint64 title;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights");
+	assert_contains(reply.body, "<form id=\"music-add\"");
+	assert_contains(reply.body, "aria-label=\"Add Copperfen Nights\"");
+	assert_csp_clean(reply.body);
+	save_page("add.html", reply.body);
+	axis_test_reply_clear(&reply);
+	title = title_of(fx, AXIS_TEST_MB_B1);
+	g_assert_cmpint(title, >, 0);
+	return title;
+}
+
+/* Adds @title as an administrator from the Add page: the album's id. */
+static gint64
+add_album(
+	Fixture *fx,
+	gint64   title
+){
+	g_autofree gchar *form = g_strdup_printf("profile=0&root=0&title=%" G_GINT64_FORMAT, title);
+	AxisTestReply reply = post_as(fx, fx->admin, "/music/add", "/music/albums", form);
+	const gchar *location;
+	gint64 album;
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	g_assert_nonnull(location);
+	g_assert_true(g_str_has_prefix(location, "/music/albums/"));
+	assert_contains(location, "done=added");
+	album = g_ascii_strtoll(location + strlen("/music/albums/"), NULL, 10);
+	g_assert_cmpint(album, >, 0);
+	axis_test_reply_clear(&reply);
+	return album;
+}
+
+/* Copperfen Nights found and added: the album's id. */
+static gint64
+add_copperfen(Fixture *fx)
+{
+	return add_album(fx, find_copperfen(fx));
+}
+
+static AxisTestReply
+album_page(
+	Fixture     *fx,
+	const gchar *cookie,
+	gint64       album
+){
+	g_autofree gchar *path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+
+	return get_as(fx, cookie, path);
+}
+
+/* The <input ...> tag whose name is @name in @html, or NULL. */
+static gchar *
+input_named(
+	const gchar *html,
+	const gchar *name
+){
+	g_autofree gchar *needle = g_strdup_printf("name=\"%s\"", name);
+	const gchar *at = strstr(html, needle);
+	const gchar *start;
+	const gchar *end;
+
+	if (at == NULL)
+		return NULL;
+	for (start = at; start > html && strncmp(start, "<input", 6) != 0; start--)
+		;
+	end = strchr(at, '>');
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start + 1));
+}
+
+/* ── Tests ──────────────────────────────────────────────────────── */
+
+/*
+ * Spec (music): A fresh installation.  The Modules page lists Music as off,
+ * Media's second row does not name Music, its pages are not there, and no
+ * request is made to MusicBrainz.
+ */
+static void
+test_off_by_default(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	AxisMetaSearchAnswer answer;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(axis_module_registry_is_enabled(fx->registry, AXIS_MUSIC_MODULE_ID));
+	reply = get_as(fx, fx->admin, "/admin/modules");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Music");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/films");
+	g_assert_cmpuint(reply.status, ==, 200);
+	{
+		const gchar *types = strstr(reply.body, "aria-label=\"Media sections\"");
+
+		g_assert_nonnull(types);
+		assert_lacks(types, ">Music</a>");
+	}
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/add?q=Copperfen+Nights");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	/* Nothing asks MusicBrainz while the kind is off. */
+	memset(&answer, 0, sizeof(answer));
+	g_assert_false(axis_meta_search_page(fx->meta, AXIS_META_MUSICBRAINZ_NAME, AXIS_META_KIND_ALBUM, "Copperfen", 0,
+		1, 2000, &answer, &error));
+	g_assert_nonnull(error);
+	axis_meta_search_answer_clear(&answer);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, 0);
+}
+
+/*
+ * Spec (music): Switched off with albums.  The albums and their history
+ * stay, and are there again when it is switched on.
+ */
+static void
+test_switched_off_keeps(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	switch_music(fx, FALSE);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'added'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release"), ==, 3);
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	switch_music(fx, TRUE);
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): The choices.  Music settings lists the four naming choices,
+ * each with an example, the first selected; a choice is saved.
+ * Spec (metadata): Without a contact.  Music settings recommends a contact
+ * and links to MusicBrainz's rules.
+ */
+static void
+test_naming_choices(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *third = NULL;
+
+	switch_music(fx, TRUE);
+	reply = get_as(fx, fx->admin, "/music");
+	assert_contains(reply.body, "Choose how Axis names albums in your Music folders before it files any");
+	assert_contains(reply.body, "href=\"/music/settings#naming\"");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Artist/Album (Year)/NN - Title");
+	assert_contains(reply.body, "Artist/Artist -Year- Album/NN - Title");
+	assert_contains(reply.body, "Artist/Year - Album/NN - Title");
+	assert_contains(reply.body, "Artist/Album/NN - Title");
+	assert_contains(reply.body, "Bo Sample/Copperfen Nights (2019)/03 - Example Light.flac");
+	assert_contains(reply.body, "Bo Sample/Bo Sample -2019- Copperfen Nights/03 - Example Light.flac");
+	assert_contains(reply.body, "Bo Sample/2019 - Copperfen Nights/03 - Example Light.flac");
+	assert_contains(reply.body, "Bo Sample/Copperfen Nights/03 - Example Light.flac");
+	/* The naming comes first on the page. */
+	g_assert_true(strstr(reply.body, "id=\"naming\"") < strstr(reply.body, "id=\"musicbrainz\""));
+	first = input_named(reply.body, "naming");
+	g_assert_nonnull(first);
+	assert_contains(first, "value=\"album-year\"");
+	assert_contains(first, "checked");
+	/* Without a contact: one is recommended, with MusicBrainz's rules. */
+	assert_contains(reply.body, "No contact is set, so Axis names the Axis project&#39;s address.");
+	assert_contains(reply.body, "href=\"" AXIS_META_MUSICBRAINZ_RULES_URL "\"");
+	assert_csp_clean(reply.body);
+	save_page("settings.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A choice saved; renamed nothing (nothing is filed in stage 1a). */
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "naming=year-album");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_music_naming_get(fx->music), ==, AXIS_MUSIC_NAMING_YEAR_ALBUM);
+	reply = get_as(fx, fx->admin, "/music/settings");
+	third = strstr(reply.body, "value=\"year-album\"") != NULL ? g_strdup(reply.body) : NULL;
+	g_assert_nonnull(third);
+	{
+		g_autoptr(GRegex) checked = g_regex_new("<input[^>]*value=\"year-album\"[^>]*>", 0, 0, NULL);
+		g_autoptr(GMatchInfo) match = NULL;
+		g_autofree gchar *tag = NULL;
+
+		g_assert_true(g_regex_match(checked, reply.body, 0, &match));
+		tag = g_match_info_fetch(match, 0);
+		assert_contains(tag, "checked");
+	}
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music");
+	assert_lacks(reply.body, "Choose how Axis names albums");
+	axis_test_reply_clear(&reply);
+
+	/* A contact that is neither an address nor a web page is refused; one
+	 * that is, is kept. */
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "contact=not+a+contact");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Not saved:");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "contact=music%40example.org");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/settings");
+	assert_lacks(reply.body, "No contact is set");
+	assert_contains(reply.body, "music@example.org");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Added from a search.  The release group is managed, its
+ * releases are stored, its page lists the reference release's 12 tracks,
+ * and its state is Wanted.
+ */
+static void
+test_add_from_search(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing AND added_how = 'by_hand'"
+		" AND added_by = 'root'"), ==, 1);
+	/* Its artist has albums in Axis now. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_artist m JOIN meta_music_artist a"
+		" ON a.id = m.artist_id WHERE a.mbid = '" AXIS_TEST_MB_A1 "'"), ==, 1);
+	{
+		g_autofree gchar *path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "?done=added", album);
+
+		reply = get_as(fx, fx->admin, path);
+	}
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1><bdi>Copperfen Nights</bdi></h1>");
+	assert_contains(reply.body, "Wanted");
+	assert_contains(reply.body, "Axis is to get its 12 songs.");
+	assert_contains(reply.body, "12 tracks, the reference release");
+	assert_contains(reply.body, "Added to Music.");
+	assert_contains(reply.body, ", by hand, by root");
+	/* The reference release's 12 tracks. */
+	assert_contains(reply.body, "<td class=\"col-wide\" data-label=\"Song\">Last Ferry</td>");
+	assert_csp_clean(reply.body);
+	save_page("album.html", reply.body);
+	axis_test_reply_clear(&reply);
+	{
+		g_autoptr(AxisAlbumFacts) facts = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(facts);
+		g_assert_cmpint(facts->tracks, ==, 12);
+		g_assert_true(facts->get_missing);
+		g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_WANTED);
+		g_assert_cmpint(axis_album_counted_release(facts), ==, release_of(fx, AXIS_TEST_MB_C1));
+	}
+
+	/* The lists and the history name it. */
+	reply = get_as(fx, fx->admin, "/music");
+	assert_contains(reply.body, "Copperfen Nights");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/wanted");
+	assert_contains(reply.body, "Copperfen Nights");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/history");
+	assert_contains(reply.body, "Copperfen Nights by Bo Sample");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/artists");
+	assert_contains(reply.body, "Bo Sample");
+	assert_contains(reply.body, "folk singer from Example Bay");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/profiles");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Lossless (new albums take it)");
+	assert_contains(reply.body, "FLAC, FLAC 24-bit, ALAC, ALAC 24-bit");
+	assert_contains(reply.body, "MP3 for players");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (music): Twice.  Refused, with a link to the album's page. */
+static void
+test_add_twice(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *link = NULL;
+	gint64 title;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	title = find_copperfen(fx);
+	album = add_album(fx, title);
+	form = g_strdup_printf("profile=0&root=0&title=%" G_GINT64_FORMAT, title);
+	reply = post_as(fx, fx->admin, "/music/add", "/music/albums", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Axis manages that album already.");
+	link = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "\"", album);
+	assert_contains(reply.body, link);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
+	/* The Add page shows its state, not a second Add, and its card leads
+	 * to its page. */
+	reply = get_as(fx, fx->admin, "/music/add?q=Copperfen+Nights");
+	assert_contains(reply.body, "aria-label=\"Copperfen Nights in Music, Wanted: open it\"");
+	assert_lacks(reply.body, "aria-label=\"Add Copperfen Nights\"");
+	g_free(link);
+	link = g_strdup_printf("<a href=\"/music/albums/%" G_GINT64_FORMAT "\">", album);
+	assert_contains(reply.body, link);
+	axis_test_reply_clear(&reply);
+	/* An album that is not managed opens the title page, as an album. */
+	{
+		g_autofree gchar *path = g_strdup_printf("/title/%" G_GINT64_FORMAT, query_int(fx, "SELECT id FROM meta_title"
+			" WHERE kind = 'album' AND id NOT IN (SELECT title_id FROM music_album) ORDER BY id LIMIT 1"));
+
+		reply = get_as(fx, fx->admin, path);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Details of this album");
+		assert_lacks(reply.body, "Details of this movie");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
+ * Spec (music): A chosen release.  The deluxe release of 15 tracks chosen
+ * on the album's page: its songs are counted against it.
+ */
+static void
+test_chosen_release(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	gint64 deluxe;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	deluxe = release_of(fx, AXIS_TEST_MB_C2);
+	g_assert_cmpint(deluxe, >, 0);
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "Choose the release of");
+	axis_test_reply_clear(&reply);
+	g_free(path);
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", album);
+	form = g_strdup_printf("release=%" G_GINT64_FORMAT, deluxe);
+	reply = post_as(fx, fx->admin, "/music", path, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(facts->chosen_release_id, ==, deluxe);
+	g_assert_cmpint(axis_album_counted_release(facts), ==, deluxe);
+	g_assert_cmpint(facts->tracks, ==, 15);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'release_chosen'"), ==, 1);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "15 tracks, chosen by hand");
+	assert_contains(reply.body, ">Chosen</span>");
+	assert_contains(reply.body, "Use the reference release");
+	axis_test_reply_clear(&reply);
+
+	/* A release of another album is refused. */
+	g_free(form);
+	form = g_strdup("release=999999");
+	reply = post_as(fx, fx->admin, "/music", path, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+
+	/* None: the reference release again. */
+	reply = post_as(fx, fx->admin, "/music", path, "release=0");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&facts, axis_album_facts_free);
+	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+	g_assert_cmpint(facts->chosen_release_id, ==, 0);
+	g_assert_cmpint(facts->tracks, ==, 12);
+
+	/* A chosen release that MusicBrainz no longer lists: Needs attention. */
+	reply = post_as(fx, fx->admin, "/music", path, form = (g_free(form), g_strdup_printf("release=%" G_GINT64_FORMAT,
+		deluxe)));
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_release SET gone = true WHERE mbid = '" AXIS_TEST_MB_C2 "'");
+	g_clear_pointer(&facts, axis_album_facts_free);
+	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_ATTENTION);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Needs attention");
+	assert_contains(reply.body, "MusicBrainz no longer lists the release chosen for it");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): The list.  Bo Sample's page lists its release groups by
+ * type, the albums and the EP ticked, the single, the live album and the
+ * compilation listed and not ticked; Add these albums adds the ticked ones.
+ */
+static void
+test_artist_reviewed_list(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const ticked[] = { AXIS_TEST_MB_B1, AXIS_TEST_MB_B2, AXIS_TEST_MB_B3, AXIS_TEST_MB_B7, NULL };
+	static const gchar *const unticked[] = { AXIS_TEST_MB_B4, AXIS_TEST_MB_B5, AXIS_TEST_MB_B6, NULL };
+	AxisTestReply reply;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autoptr(GString) form = g_string_new("profile=0&root=0");
+	gint64 artist;
+	guint i;
+
+	switch_music(fx, TRUE);
+	/* The artists of the name, from the Add page, each with what tells it
+	 * from the other. */
+	reply = get_as(fx, fx->admin, "/music/add?q=Bo+Sample");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "folk singer from Example Bay");
+	assert_contains(reply.body, "made-up synth duo");
+	axis_test_reply_clear(&reply);
+	artist = query_int(fx, "SELECT id FROM meta_music_artist WHERE mbid = '" AXIS_TEST_MB_A1 "'");
+	g_assert_cmpint(artist, >, 0);
+
+	path = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h2>Albums</h2>");
+	assert_contains(reply.body, "<h2>EPs</h2>");
+	assert_contains(reply.body, "<h2>Singles</h2>");
+	assert_contains(reply.body, "<h2>Live</h2>");
+	assert_contains(reply.body, "<h2>Compilations</h2>");
+	assert_contains(reply.body, "not ticked, as a single");
+	assert_contains(reply.body, "not ticked, as a live album");
+	assert_contains(reply.body, "Add these albums");
+	g_assert_true(strstr(reply.body, "<h2>Albums</h2>") < strstr(reply.body, "<h2>EPs</h2>"));
+	for (i = 0; ticked[i] != NULL; i++) {
+		g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, title_of(fx, ticked[i]));
+		g_autofree gchar *tag = input_named(reply.body, name);
+
+		g_assert_nonnull(tag);
+		assert_contains(tag, "checked");
+		g_string_append_printf(form, "&%s=yes", name);
+	}
+	for (i = 0; unticked[i] != NULL; i++) {
+		g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, title_of(fx, unticked[i]));
+		g_autofree gchar *tag = input_named(reply.body, name);
+
+		g_assert_nonnull(tag);
+		assert_lacks(tag, "checked");
+	}
+	assert_contains(reply.body, "href=\"https://musicbrainz.org/artist/" AXIS_TEST_MB_A1 "\"");
+	assert_csp_clean(reply.body);
+	save_page("artist.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	action = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/add", artist);
+	reply = post_as(fx, fx->admin, path, action, form->str);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=added-many");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE added_how = 'artist_list' AND get_missing"),
+		==, 4);
+	for (i = 0; unticked[i] != NULL; i++) {
+		g_autofree gchar *sql = g_strdup_printf("SELECT count(*) FROM music_album WHERE title_id = %" G_GINT64_FORMAT,
+			title_of(fx, unticked[i]));
+
+		g_assert_cmpint(query_int(fx, sql), ==, 0);
+	}
+	/* The page now shows their states, with nothing to tick for them. */
+	reply = get_as(fx, fx->admin, path);
+	{
+		g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, title_of(fx, AXIS_TEST_MB_B1));
+
+		assert_lacks(reply.body, name);
+	}
+	assert_contains(reply.body, "Wanted");
+	axis_test_reply_clear(&reply);
+
+}
+
+/*
+ * Spec (music): No later albums by themselves.  Bo Sample's albums added
+ * from the list, then MusicBrainz's list read again with an album that was
+ * not there before (Orchard Lanterns, taken out of the store): Axis does
+ * not add it, and the module has no job that would.
+ */
+static void
+test_no_later_albums(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(GArray) ids = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	gint64 artist;
+
+	switch_music(fx, TRUE);
+	reply = get_as(fx, fx->admin, "/music/add?q=Bo+Sample");
+	axis_test_reply_clear(&reply);
+	artist = query_int(fx, "SELECT id FROM meta_music_artist WHERE mbid = '" AXIS_TEST_MB_A1 "'");
+	path = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	/* The two albums of then, added. */
+	form = g_strdup_printf("profile=0&root=0&album-%" G_GINT64_FORMAT "=yes&album-%" G_GINT64_FORMAT "=yes",
+		title_of(fx, AXIS_TEST_MB_B1), title_of(fx, AXIS_TEST_MB_B2));
+	action = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/add", artist);
+	reply = post_as(fx, fx->admin, path, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
+	/* Orchard Lanterns as though MusicBrainz listed it only later. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_title WHERE provider_id = '" AXIS_TEST_MB_B7 "'");
+	g_assert_cmpint(title_of(fx, AXIS_TEST_MB_B7), ==, 0);
+	memset(&read, 0, sizeof(read));
+	g_assert_true(axis_meta_music_fetch_artist_albums(fx->meta, artist, FALSE, NULL, &ids, &read, &error));
+	g_assert_no_error(error);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpuint(ids->len, ==, 7);
+	g_assert_cmpint(title_of(fx, AXIS_TEST_MB_B7), >, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
+	g_assert_null(axis_music_get_module()->job_handlers);
+	g_assert_null(axis_music_get_module()->job_schedules);
+	/* Its page shows the new one, not ticked by anything but the list's
+	 * rule, and not added. */
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "Orchard Lanterns");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
+}
+
+/*
+ * Spec (music): Added whole.  An album added by hand, and one from an
+ * artist's list, start with the switch on, and are Wanted.
+ */
+static void
+test_added_whole(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 1);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "<dt>Get this album</dt><dd>On</dd>");
+	assert_contains(reply.body, ">Stop looking</button>");
+	assert_contains(reply.body, ">Wanted</span>");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Switched off.  Stop looking: its state is Not wanted, and
+ * the button says Get this album; pressed, it is Wanted again.
+ */
+static void
+test_switch_off(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *path = NULL;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/switch", album);
+	reply = post_as(fx, fx->admin, "/music", path, "on=no");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE NOT get_missing"), ==, 1);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Not wanted");
+	assert_contains(reply.body, ">Get this album</button>");
+	assert_lacks(reply.body, ">Stop looking</button>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/wanted");
+	assert_lacks(reply.body, "Copperfen Nights");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music", path, "on=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, ">Stop looking</button>");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'changed'"), ==, 2);
+}
+
+/* Spec (music): Not out yet, with its date. */
+static void
+test_not_out_yet(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET release_date = DATE '2099-05-14', date_precision = 'day'"
+		" WHERE provider_id = '" AXIS_TEST_MB_B1 "'");
+	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_NOT_OUT_YET);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Not out yet");
+	assert_contains(reply.body, "It comes out on May 14, 2099: Axis looks for it from then.");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (metadata): An album's page says that the details come from
+ * MusicBrainz, with a link to the release group, and that the cover comes
+ * from the Cover Art Archive.
+ */
+static void
+test_attribution(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE poster_ref IS NOT NULL"
+		" AND provider_id = '" AXIS_TEST_MB_B1 "'"), ==, 1);
+	reply = album_page(fx, fx->viewer, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Details from ");
+	assert_contains(reply.body, "href=\"https://musicbrainz.org/release-group/" AXIS_TEST_MB_B1 "\"");
+	assert_contains(reply.body, "Cover Art Archive</a>");
+	assert_contains(reply.body, "href=\"https://coverartarchive.org\"");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (web-shell): Four media types.  With Movies, TV, Books and Music on
+ * and an album's page open, Media's second row reads Movies, TV, Books,
+ * Music with Music marked, and the third row lists Music's pages.
+ */
+static void
+test_four_media_types(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
+	g_assert_no_error(error);
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	{
+		const gchar *types = strstr(reply.body, "aria-label=\"Media sections\"");
+		const gchar *pages = strstr(reply.body, "aria-label=\"Music pages\"");
+		const gchar *movies = types != NULL ? strstr(types, ">Movies</a>") : NULL;
+		const gchar *tv = types != NULL ? strstr(types, ">TV</a>") : NULL;
+		const gchar *books = types != NULL ? strstr(types, ">Books</a>") : NULL;
+		const gchar *music = types != NULL ? strstr(types, ">Music</a>") : NULL;
+		g_autoptr(GRegex) marked = g_regex_new("aria-current=\"[a-z]+\"[^>]*>Music</a>", 0, 0, NULL);
+
+		g_assert_nonnull(types);
+		g_assert_nonnull(pages);
+		g_assert_nonnull(movies);
+		g_assert_nonnull(tv);
+		g_assert_nonnull(books);
+		g_assert_nonnull(music);
+		g_assert_true(movies < tv && tv < books && books < music && music < pages);
+		g_assert_true(g_regex_match(marked, types, 0, NULL));
+		assert_contains(pages, "href=\"/music\"");
+		assert_contains(pages, "href=\"/music/artists\"");
+		assert_contains(pages, "href=\"/music/wanted\"");
+		assert_contains(pages, "href=\"/music/history\"");
+		assert_contains(pages, "href=\"/music/settings\"");
+	}
+	save_page("album-nav.html", reply.body);
+	axis_test_reply_clear(&reply);
+}
+
+/* The card "Still needed before Axis can download", or NULL. */
+static gchar *
+setup_card(Fixture *fx)
+{
+	AxisTestReply board = get_as(fx, fx->admin, "/");
+	const gchar *start;
+	const gchar *end;
+	gchar *card = NULL;
+
+	g_assert_cmpuint(board.status, ==, 200);
+	start = strstr(board.body, "<section id=\"dash-setup\"");
+	if (start != NULL) {
+		end = strstr(start, "</section>");
+		g_assert_nonnull(end);
+		card = g_strndup(start, (gsize)(end - start));
+	}
+	save_page("dashboard.html", board.body);
+	axis_test_reply_clear(&board);
+	return card;
+}
+
+/*
+ * Spec (web-shell): A checklist item.  With an album added and no library
+ * folder for Music, the card asks for one, linking to where one is added;
+ * with one, it does not; with the module off, music is not mentioned.
+ */
+static void
+test_checklist_item(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *card = NULL;
+
+	card = setup_card(fx);
+	g_assert_nonnull(card);
+	assert_lacks(card, "A library folder for Music");
+	assert_lacks(card, "music");
+	g_clear_pointer(&card, g_free);
+
+	switch_music(fx, TRUE);
+	(void)add_copperfen(fx);
+	card = setup_card(fx);
+	g_assert_nonnull(card);
+	assert_contains(card, "Before movies, series and music can be found and downloaded");
+	assert_contains(card, "A library folder for Music");
+	assert_contains(card, "No library folder for music is set up, so an album has nowhere to go.");
+	assert_contains(card, ">Add a library folder for Music</a>");
+	assert_contains(card, "href=\"/storage\"");
+	g_clear_pointer(&card, g_free);
+
+	/* The dashboard counts the album. */
+	{
+		AxisTestReply board = get_as(fx, fx->admin, "/");
+
+		assert_contains(board.body, "href=\"/music?state=wanted\"");
+		axis_test_reply_clear(&board);
+	}
+
+	(void)axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	card = setup_card(fx);
+	if (card != NULL) {
+		assert_lacks(card, "No library folder for music");
+		assert_contains(card, "takes new music.");
+	}
+}
+
+/*
+ * Spec (web-shell): An album's actions.  The row holds Album settings first,
+ * the switch, and Remove last, of the danger look, which opens a page that
+ * says what removing does (Search now and Search by hand come with the
+ * searches, in stage 1b).  And Album settings saved, and Remove confirmed.
+ */
+static void
+test_album_actions(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *remove = NULL;
+	g_autofree gchar *href = NULL;
+	const gchar *row;
+	const gchar *settings;
+	const gchar *stop;
+	const gchar *danger;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	reply = album_page(fx, fx->admin, album);
+	row = strstr(reply.body, "class=\"actions");
+	g_assert_nonnull(row);
+	settings = strstr(row, ">Album settings</a>");
+	stop = strstr(row, ">Stop looking</button>");
+	danger = strstr(row, ">Remove</a>");
+	g_assert_nonnull(settings);
+	g_assert_nonnull(stop);
+	g_assert_nonnull(danger);
+	g_assert_true(settings < stop && stop < danger);
+	assert_contains(row, "button-danger");
+	href = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "/remove\"", album);
+	assert_contains(row, href);
+	axis_test_reply_clear(&reply);
+
+	/* Album settings: another profile, saved and recorded. */
+	{
+		g_autofree gchar *edit = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/edit", album);
+		g_autofree gchar *page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+		g_autofree gchar *form = g_strdup_printf("profile=%" G_GINT64_FORMAT "&root=0", query_int(fx,
+			"SELECT id FROM music_profile WHERE name = 'MP3 for players'"));
+
+		reply = post_as(fx, fx->admin, page, edit, form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=saved");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album a JOIN music_profile p ON p.id = a.profile_id"
+			" WHERE p.name = 'MP3 for players'"), ==, 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'changed' AND by_user = 'root'"),
+			==, 1);
+		/* A profile that is not there is refused. */
+		reply = post_as(fx, fx->admin, page, edit, "profile=999999&root=0");
+		g_assert_cmpuint(reply.status, >=, 400);
+		axis_test_reply_clear(&reply);
+		reply = album_page(fx, fx->admin, album);
+		assert_contains(reply.body, "<dt>Format profile</dt><dd>MP3 for players</dd>");
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Remove: the page says what it does first. */
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights is removed from Music: Axis stops looking after it. It has no files "
+		"in a library, so nothing is deleted.");
+	assert_contains(reply.body, "button-danger");
+	save_page("remove.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* Without the page's confirmation, nothing is removed. */
+	reply = post_as(fx, fx->admin, remove, remove, "");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, remove, remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=removed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'removed'"
+		" AND title_label = 'Copperfen Nights by Bo Sample'"), ==, 1);
+	/* Its details stay known. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release"), ==, 3);
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * A viewer sees the albums, the artists and an album's page, with no action
+ * and no form; the pages that add or change are not theirs, a post is
+ * refused, and their visit to an artist's page asks MusicBrainz nothing.
+ */
+static void
+test_viewer(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 album;
+	gint64 other;
+	guint asked;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	reply = get_as(fx, fx->viewer, "/music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights");
+	assert_lacks(reply.body, "href=\"/music/add\"");
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->viewer, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_no_action(reply.body);
+	assert_lacks(reply.body, "Album settings");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/music/add?q=Copperfen");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT, title_of(fx, AXIS_TEST_MB_B1));
+	reply = post_as(fx, fx->viewer, "/music", "/music/albums", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* The other Bo Sample, stored by the administrator's search: a viewer's
+	 * visit shows what is stored, and asks nothing. */
+	reply = get_as(fx, fx->admin, "/music/add?q=Bo+Sample");
+	axis_test_reply_clear(&reply);
+	other = query_int(fx, "SELECT id FROM meta_music_artist WHERE mbid = '" AXIS_TEST_MB_A2 "'");
+	g_assert_cmpint(other, >, 0);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	path = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, other);
+	reply = get_as(fx, fx->viewer, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "made-up synth duo");
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+}
+
+/*
+ * Three answers of MusicBrainz in a row that cannot be read: one notice,
+ * which names MusicBrainz and links to Music settings, where it is said
+ * too.  Two are no notice.
+ */
+static void
+test_unreadable_notice(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	switch_music(fx, TRUE);
+	/* Each search of the Add page asks twice: the artists, then the
+	 * albums.  Two that cannot be read: no notice. */
+	axis_test_musicbrainz_unreadable(fx->mb, 2);
+	reply = get_as(fx, fx->admin, "/music/add?q=Copperfen");
+	assert_contains(reply.body, "MusicBrainz did not answer:");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "MusicBrainz&#39;s answers cannot be read");
+	axis_test_reply_clear(&reply);
+	/* One that can be read starts the count again. */
+	reply = get_as(fx, fx->admin, "/music/add?q=Tidewater");
+	axis_test_reply_clear(&reply);
+	axis_test_musicbrainz_unreadable(fx->mb, 4);
+	reply = get_as(fx, fx->admin, "/music/add?q=Saltmere");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/add?q=Orchard");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "MusicBrainz&#39;s answers cannot be read");
+	assert_contains(reply.body, "href=\"/music/settings#musicbrainz\"");
+	save_page("attention.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/settings");
+	assert_contains(reply.body, "answers could not be read");
+	axis_test_reply_clear(&reply);
+}
+
+int
+main(int argc, char **argv)
+{
+	g_test_init(&argc, &argv, NULL);
+
+	AXIS_TEST_ADD_DB_CASE("/music/module/off-by-default", Fixture, NULL, test_off_by_default);
+	AXIS_TEST_ADD_DB_CASE("/music/module/switched-off-keeps", Fixture, NULL, test_switched_off_keeps);
+	AXIS_TEST_ADD_DB_CASE("/web/music/naming-choices", Fixture, NULL, test_naming_choices);
+	AXIS_TEST_ADD_DB_CASE("/music/add/from-search", Fixture, NULL, test_add_from_search);
+	AXIS_TEST_ADD_DB_CASE("/music/add/twice", Fixture, NULL, test_add_twice);
+	AXIS_TEST_ADD_DB_CASE("/music/add/chosen-release", Fixture, NULL, test_chosen_release);
+	AXIS_TEST_ADD_DB_CASE("/web/music/artist-reviewed-list", Fixture, NULL, test_artist_reviewed_list);
+	AXIS_TEST_ADD_DB_CASE("/music/artist/no-later-albums", Fixture, NULL, test_no_later_albums);
+	AXIS_TEST_ADD_DB_CASE("/music/switch/added-whole", Fixture, NULL, test_added_whole);
+	AXIS_TEST_ADD_DB_CASE("/music/switch/off", Fixture, NULL, test_switch_off);
+	AXIS_TEST_ADD_DB_CASE("/music/state/not-out-yet", Fixture, NULL, test_not_out_yet);
+	AXIS_TEST_ADD_DB_CASE("/web/music/attribution", Fixture, NULL, test_attribution);
+	AXIS_TEST_ADD_DB_CASE("/web/music/four-media-types", Fixture, NULL, test_four_media_types);
+	AXIS_TEST_ADD_DB_CASE("/web/music/checklist-item", Fixture, NULL, test_checklist_item);
+	AXIS_TEST_ADD_DB_CASE("/web/music/album-actions", Fixture, NULL, test_album_actions);
+	AXIS_TEST_ADD_DB_CASE("/web/music/viewer", Fixture, NULL, test_viewer);
+	AXIS_TEST_ADD_DB_CASE("/web/music/unreadable-notice", Fixture, NULL, test_unreadable_notice);
+	return g_test_run();
+}

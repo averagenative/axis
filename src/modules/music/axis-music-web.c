@@ -1,0 +1,2772 @@
+/*
+ * axis-music-web.c - the Music module's pages
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ *   GET  /music                      every album Axis manages, with its state
+ *   GET  /music/wanted               the albums Axis is to get, each with why
+ *   GET  /music/artists              the artists that have albums in Axis
+ *   GET  /music/history              what Axis did for albums
+ *   GET  /music/add?q=               find an artist or an album, and add the
+ *                                    album (administrators)
+ *   GET  /music/albums/:id           an album: its cover, state and why, its
+ *                                    releases and songs, settings, history
+ *   GET  /music/albums/:id/remove    what removing it does, and the button
+ *                                    (administrators)
+ *   GET  /music/artists/:id          an artist (meta_music_artist) and its
+ *                                    albums by type, the ones to add ticked
+ *   GET  /music/profiles             the format profiles (administrators)
+ *   GET  /music/settings             Music settings: how albums are named,
+ *                                    new albums' profile, and MusicBrainz
+ *                                    (administrators)
+ *   POST /music/albums               add an album (title=, profile=, root=)
+ *   POST /music/albums/:id/edit      its profile and folder
+ *   POST /music/albums/:id/switch    its switch (on=yes, or off)
+ *   POST /music/albums/:id/release   the release a person chose (release=,
+ *                                    0 for none)
+ *   POST /music/albums/:id/remove    stop managing it (confirm=yes)
+ *   POST /music/artists/:id/add      add the ticked albums (album-<id>=yes)
+ *   POST /music/settings             naming=, profile=, contact=
+ *
+ * Anyone logged in sees the albums and their states; every action is an
+ * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
+ * recorded in the album's history with the user.  Only an administrator's
+ * pages ask MusicBrainz anything: an artist's page that a person who is not
+ * an administrator opens shows what is stored.  While the module is off the
+ * shell answers 404 for all of these.  No page has a script of its own.
+ */
+
+#include "modules/music/axis-music-private.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "acquire/axis-acquire-ready.h"
+#include "core/axis-error.h"
+#include "library/axis-library-name.h"
+#include "web/axis-web-action-row.h"
+#include "web/axis-web-attention.h"
+#include "web/axis-web-auth-private.h"
+#include "web/axis-web-browser-private.h"
+#include "web/axis-web-private.h"
+#include "web/axis-web-meta-private.h"
+#include "web/axis-web-place.h"
+#include "web/axis-web-storage-private.h"
+#include "web/axis-web-table.h"
+#include "web/axis-web-text.h"
+#include "web/axis-web-titles.h"
+
+#define ADD axis_web_storage_add
+
+/* Events on a page of the history, and on an album's page. */
+#define HISTORY_PAGE      50
+#define ALBUM_HISTORY     20
+
+/* Albums on a page of a list. */
+#define LIST_PAGE         60
+
+/* The longest search taken. */
+#define MAX_QUERY_BYTES   AXIS_META_MUSIC_QUERY_MAX_BYTES
+
+/* The most albums one Add these albums takes. */
+#define MAX_PICKS         AXIS_META_MUSIC_MAX_GROUPS
+
+/* A notice that MusicBrainz's answers cannot be read only after this many
+ * in a row, as for the books' providers. */
+#define UNREADABLE_NOTICE_RUNS  3
+#define UNREADABLE_NOTICE_CHARS 120
+
+/* ── Work off the main loop ─────────────────────────────────────── */
+
+typedef struct
+{
+	AxisMusic          *owner;
+	AxisMusicWorkFunc   work;
+	AxisMusicDoneFunc   done;
+	HtmxRequest        *request;
+	HtmxResponse       *deferred;
+	gpointer            data;
+	GDestroyNotify      free_data;
+} Task;
+
+static void
+task_thread(
+	GTask        *gtask,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	Task *task = task_data;
+
+	task->work(task->owner, task->data);
+	g_task_return_boolean(gtask, TRUE);
+}
+
+static void
+task_finished(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Task *task = user_data;
+	HtmxResponse *response;
+
+	task->owner->pending--;
+	response = task->done(task->owner, task->request, task->data);
+	if (task->deferred != NULL)
+		htmx_response_complete(task->deferred, response);
+	if (response != NULL)
+		g_object_unref(response);
+	if (task->free_data != NULL)
+		task->free_data(task->data);
+	g_clear_object(&task->request);
+	g_clear_object(&task->deferred);
+	axis_music_unref(task->owner);
+	g_free(task);
+}
+
+HtmxResponse *
+axis_music_web_dispatch(
+	AxisMusic          *self,
+	HtmxRequest        *request,
+	AxisMusicWorkFunc   work,
+	AxisMusicDoneFunc   done,
+	gpointer            data,
+	GDestroyNotify      free_data
+){
+	HtmxResponse *returned;
+	GTask *gtask;
+	Task *task;
+
+	if (self->stopping || self->pending >= AXIS_MUSIC_MAX_PENDING) {
+		if (free_data != NULL)
+			free_data(data);
+		returned = axis_web_error_respond(request, 503, "Busy", "The server is busy. Try again in a few seconds.");
+		htmx_response_add_header(returned, "Retry-After", "5");
+		return returned;
+	}
+	task = g_new0(Task, 1);
+	task->owner = axis_music_ref(self);
+	task->work = work;
+	task->done = done;
+	task->data = data;
+	task->free_data = free_data;
+	task->request = g_object_ref(request);
+	task->deferred = htmx_response_new_deferred();
+	returned = g_object_ref(task->deferred);
+	self->pending++;
+	gtask = g_task_new(NULL, NULL, task_finished, task);
+	g_task_set_task_data(gtask, task, NULL);
+	g_task_run_in_thread(gtask, task_thread);
+	g_object_unref(gtask);
+	return returned;
+}
+
+/* ── Pieces ─────────────────────────────────────────────────────── */
+
+static HtmxNode *
+text_node(
+	HtmxNode    *node,
+	const gchar *css,
+	const gchar *text
+){
+	if (css != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(node), css);
+	htmx_node_set_text_content(node, text);
+	return node;
+}
+
+static HtmxNode *
+heading(
+	guint        level,
+	const gchar *text
+){
+	HtmxNode *node = level == 1 ? HTMX_NODE(htmx_h1_new()) : HTMX_NODE(htmx_h2_new());
+
+	htmx_node_set_text_content(node, text);
+	return node;
+}
+
+static HtmxNode *
+card_new(const gchar *title)
+{
+	return axis_web_storage_card(title);
+}
+
+static HtmxNode *
+state_badge(AxisAlbumState state)
+{
+	const gchar *css = NULL;
+
+	switch (state) {
+	case AXIS_ALBUM_WANTED:
+		css = "badge-warn";
+		break;
+	case AXIS_ALBUM_NOT_OUT_YET:
+	case AXIS_ALBUM_TO_IMPORT:
+	case AXIS_ALBUM_WAITING:
+		css = "badge-note";
+		break;
+	case AXIS_ALBUM_SEARCHING:
+	case AXIS_ALBUM_DOWNLOADING:
+		css = "badge-running";
+		break;
+	case AXIS_ALBUM_IN_LIBRARY:
+	case AXIS_ALBUM_PARTLY:
+		css = "badge-succeeded";
+		break;
+	case AXIS_ALBUM_ATTENTION:
+		css = "badge-failed";
+		break;
+	default:
+		break;
+	}
+	return axis_web_browser_badge(axis_album_state_label(state), css);
+}
+
+static gchar *
+album_href(gint64 id)
+{
+	return g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, id);
+}
+
+static gchar *
+artist_href(gint64 id)
+{
+	return g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, id);
+}
+
+/* The state of an album that Axis manages, for the corner of a cover: a mark
+ * as a movie's, and the way to the album's page. */
+static HtmxNode *
+state_mark_link(const AxisAlbumFacts *album)
+{
+	AxisAlbumState state = axis_album_derive(album, NULL);
+	g_autofree gchar *href = album_href(album->id);
+	g_autofree gchar *css = g_strdup_printf("film-mark-%s", axis_album_state_name(state));
+	g_autofree gchar *words = g_strdup_printf("%s in Music, %s: open it", album->title, axis_album_state_label(state));
+	HtmxA *mark = htmx_a_new_with_href(href);
+
+	htmx_element_add_class(HTMX_ELEMENT(mark), "film-mark");
+	htmx_element_add_class(HTMX_ELEMENT(mark), css);
+	htmx_element_set_attribute(HTMX_ELEMENT(mark), "aria-label", words);
+	htmx_node_set_text_content(HTMX_NODE(mark), axis_album_state_label(state));
+	return HTMX_NODE(mark);
+}
+
+/* A whole number of a form or a query (1 to 18 digits); 0 for none. */
+static gint64
+number_of(const gchar *text)
+{
+	guint64 value = 0;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) > 18 ||
+	    !g_ascii_string_to_unsigned(text, 10, 1, G_MAXINT64, &value, NULL))
+		return 0;
+	return (gint64)value;
+}
+
+static gint64
+param_id(GHashTable *params)
+{
+	return number_of(params != NULL ? g_hash_table_lookup(params, "id") : NULL);
+}
+
+/* Text, a link, text: one line of running words. */
+static HtmxNode *
+words_with_link(
+	HtmxNode    *node,
+	const gchar *before,
+	const gchar *href,
+	const gchar *label,
+	const gchar *after
+){
+	if (before != NULL)
+		ADD(node, text_node(HTMX_NODE(htmx_span_new()), NULL, before));
+	ADD(node, axis_web_browser_link(href, label));
+	if (after != NULL)
+		ADD(node, text_node(HTMX_NODE(htmx_span_new()), NULL, after));
+	return node;
+}
+
+/* A link to another site, in a tab of its own. */
+static HtmxNode *
+outside_link(
+	const gchar *href,
+	const gchar *label
+){
+	HtmxA *link = htmx_a_new_with_href(href);
+
+	htmx_node_set_text_content(HTMX_NODE(link), label);
+	htmx_a_set_target(link, "_blank");
+	htmx_a_set_rel(link, "noreferrer noopener");
+	return HTMX_NODE(link);
+}
+
+/* A select of the profiles, @chosen marked (0: the first). */
+static HtmxNode *
+profile_field(
+	const GPtrArray *profiles,
+	gint64           chosen,
+	const gchar     *id
+){
+	HtmxDiv *field = htmx_div_new();
+	HtmxLabel *label = htmx_label_new_for(id);
+	HtmxSelect *select = htmx_select_new_with_name("profile");
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(field), "field");
+	htmx_node_set_text_content(HTMX_NODE(label), "Format profile");
+	ADD(field, label);
+	htmx_element_set_id(HTMX_ELEMENT(select), id);
+	for (i = 0; profiles != NULL && i < profiles->len; i++) {
+		const AxisMusicProfile *profile = g_ptr_array_index(profiles, i);
+		g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, profile->id);
+		HtmxOption *option = htmx_option_new_with_value(value, profile->name);
+
+		if (profile->id == chosen || (chosen == 0 && i == 0))
+			htmx_option_set_selected(option, TRUE);
+		ADD(select, option);
+	}
+	ADD(field, select);
+	return HTMX_NODE(field);
+}
+
+/* What to do when no library folder for Music exists, with Storage a link
+ * to the address of the dashboard's checklist item.  Only an
+ * administrator's forms have it. */
+static HtmxNode *
+no_folder_help(void)
+{
+	HtmxNode *line = HTMX_NODE(htmx_p_new());
+
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	return words_with_link(line, "There is no library folder for Music yet. An album can wait without one. Before "
+		"Axis gets music, open ", axis_ready_item_href(AXIS_READY_MUSIC_ROOT), "Storage", ", open a disk, and add a "
+		"library folder whose \"What it holds\" is Music.");
+}
+
+/* A select of the library folders for Music, with "None yet"; @chosen
+ * marked (-1: the only folder when there is one, else none). */
+static HtmxNode *
+folder_field(
+	const GPtrArray *folders,
+	gint64           chosen,
+	const gchar     *id
+){
+	HtmxDiv *field = htmx_div_new();
+	HtmxLabel *label = htmx_label_new_for(id);
+	HtmxSelect *select = htmx_select_new_with_name("root");
+	HtmxOption *none = htmx_option_new_with_value("0", "None yet");
+	guint n = folders != NULL ? folders->len : 0;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(field), "field");
+	htmx_node_set_text_content(HTMX_NODE(label), "Library folder");
+	ADD(field, label);
+	htmx_element_set_id(HTMX_ELEMENT(select), id);
+	if (chosen == 0 || (chosen < 0 && n != 1))
+		htmx_option_set_selected(none, TRUE);
+	ADD(select, none);
+	for (i = 0; i < n; i++) {
+		const AxisMusicFolder *folder = g_ptr_array_index(folders, i);
+		g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, folder->id);
+		HtmxOption *option = htmx_option_new_with_value(value, folder->label);
+
+		if (folder->id == chosen || (chosen < 0 && n == 1))
+			htmx_option_set_selected(option, TRUE);
+		ADD(select, option);
+	}
+	ADD(field, select);
+	if (n == 0)
+		ADD(field, no_folder_help());
+	return HTMX_NODE(field);
+}
+
+static HtmxNode *
+submit_button(
+	const gchar *label,
+	const gchar *css
+){
+	HtmxButton *button = htmx_button_new_submit();
+
+	htmx_node_set_text_content(HTMX_NODE(button), label);
+	if (css != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(button), css);
+	return HTMX_NODE(button);
+}
+
+static HtmxForm *
+post_form(
+	HtmxRequest *request,
+	const gchar *action
+){
+	HtmxForm *form = htmx_form_new();
+	HtmxNode *csrf = axis_web_csrf_field(request);
+
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "method", "post");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "action", action);
+	if (csrf != NULL)
+		ADD(form, csrf);
+	return form;
+}
+
+static HtmxNode *
+hidden(
+	const gchar *name,
+	const gchar *value
+){
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_HIDDEN);
+
+	htmx_input_set_name(input, name);
+	htmx_input_set_value(input, value);
+	return HTMX_NODE(input);
+}
+
+/* The notice a page shows after an action came back to it. */
+static HtmxNode *
+done_notice(HtmxRequest *request)
+{
+	const gchar *done = htmx_request_get_query_param(request, "done");
+	const gchar *text = NULL;
+
+	if (g_strcmp0(done, "added") == 0)
+		text = "Added to Music. Its state below says where it stands.";
+	else if (g_strcmp0(done, "added-many") == 0)
+		text = "The albums you left ticked are in Music now; their states below say where they stand.";
+	else if (g_strcmp0(done, "saved") == 0)
+		text = "Saved.";
+	else if (g_strcmp0(done, "switched-on") == 0)
+		text = "Axis is to get this album.";
+	else if (g_strcmp0(done, "switched-off") == 0)
+		text = "Axis does not look for this album any more.";
+	else if (g_strcmp0(done, "release") == 0)
+		text = "Saved: the album's songs are counted against the release marked below.";
+	else if (g_strcmp0(done, "removed") == 0)
+		text = "Removed: Axis does not manage that album any more. Its history keeps its name.";
+	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
+}
+
+/* "Details from MusicBrainz", linking to the entity's page there, and the
+ * Cover Art Archive when a cover is shown: as their terms ask. */
+static HtmxNode *
+music_attribution(
+	const gchar *type,
+	const gchar *mbid,
+	gboolean     cover
+){
+	g_autofree gchar *page = mbid != NULL ? axis_meta_musicbrainz_page_url(type, mbid) : NULL;
+	HtmxP *line = htmx_p_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	htmx_element_add_class(HTMX_ELEMENT(line), "attribution");
+	ADD(line, text_node(HTMX_NODE(htmx_span_new()), NULL, "Details from "));
+	ADD(line, outside_link(page != NULL ? page : AXIS_META_MUSICBRAINZ_ATTRIBUTION_URL, "MusicBrainz"));
+	if (cover) {
+		ADD(line, text_node(HTMX_NODE(htmx_span_new()), NULL, "; the cover from the "));
+		ADD(line, outside_link(AXIS_META_COVERART_URL, "Cover Art Archive"));
+	}
+	ADD(line, text_node(HTMX_NODE(htmx_span_new()), NULL, "."));
+	return HTMX_NODE(line);
+}
+
+/* "April 12, 2019", "April 2019", "2019"; %NULL for none. */
+static gchar *
+date_words(
+	const gchar           *date,
+	AxisMetaDatePrecision  precision
+){
+	static const gchar *const months[] = {
+		"January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+		"November", "December"
+	};
+	guint year;
+	guint month;
+	guint day;
+
+	if (date == NULL || sscanf(date, "%4u-%2u-%2u", &year, &month, &day) != 3 || month < 1 || month > 12)
+		return NULL;
+	if (precision == AXIS_META_DATE_YEAR)
+		return g_strdup_printf("%u", year);
+	if (precision == AXIS_META_DATE_MONTH)
+		return g_strdup_printf("%s %u", months[month - 1], year);
+	return g_strdup_printf("%s %u, %u", months[month - 1], day, year);
+}
+
+/* "3:45", "1:02:03"; "" for unknown. */
+static gchar *
+length_words(gint64 ms)
+{
+	gint64 s = (ms + 500) / 1000;
+
+	if (ms <= 0)
+		return g_strdup("");
+	if (s >= 3600)
+		return g_strdup_printf("%" G_GINT64_FORMAT ":%02d:%02d", s / 3600, (gint)(s / 60 % 60), (gint)(s % 60));
+	return g_strdup_printf("%" G_GINT64_FORMAT ":%02d", s / 60, (gint)(s % 60));
+}
+
+/* "Album", "EP", "Live album, 2022": an album's kind for a line. */
+static const gchar *
+type_words(
+	const gchar     *primary,
+	const GPtrArray *secondary
+){
+	AxisMusicGroup group = axis_music_group_of(primary, secondary);
+
+	switch (group) {
+	case AXIS_MUSIC_GROUP_ALBUMS:
+		return "Album";
+	case AXIS_MUSIC_GROUP_EPS:
+		return "EP";
+	case AXIS_MUSIC_GROUP_SINGLES:
+		return "Single";
+	case AXIS_MUSIC_GROUP_LIVE:
+		return "Live album";
+	case AXIS_MUSIC_GROUP_COMPILATIONS:
+		return "Compilation";
+	case AXIS_MUSIC_GROUP_SOUNDTRACKS:
+		return "Soundtrack";
+	case AXIS_MUSIC_GROUP_REMIXES:
+		return "Remixes";
+	case AXIS_MUSIC_GROUP_DEMOS:
+		return "Demo";
+	default:
+		return "Other";
+	}
+}
+
+/* ── The lists ──────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean    wanted;		/* the Wanted page */
+	gchar      *name;		/* the name filter */
+	gchar      *state;		/* a state's name, or NULL for all */
+	gchar      *view_asked;
+	AxisWebView view;
+	guint       offset;
+	gint64      user_id;
+	gboolean    naming_set;		/* music.naming was chosen */
+	GPtrArray  *facts;		/* AxisAlbumFacts, those of this page */
+	GPtrArray  *posters;		/* gchar * (nullable), one per fact */
+	guint       counts[AXIS_ALBUM_N_STATES];
+	guint       matching;
+	GError     *error;
+} ListWork;
+
+static void
+list_work_free(gpointer data)
+{
+	ListWork *work = data;
+
+	g_free(work->name);
+	g_free(work->state);
+	g_free(work->view_asked);
+	g_clear_pointer(&work->facts, g_ptr_array_unref);
+	g_clear_pointer(&work->posters, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+list_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	ListWork *work = data;
+	g_autoptr(GPtrArray) all = NULL;
+	AxisAlbumState state = AXIS_ALBUM_WANTED;
+	gboolean by_state = work->state != NULL && axis_album_state_from_name(work->state, &state);
+	guint i;
+
+	axis_web_view_choose(self->pool, work->user_id, work->wanted ? "music-wanted" : "music", work->view_asked,
+		&work->view);
+	work->naming_set = self->settings != NULL && axis_settings_is_set(self->settings, AXIS_MUSIC_SETTING_NAMING);
+	if (!axis_music_list(self, work->name, &all, &work->error))
+		return;
+	work->facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_album_facts_free);
+	work->posters = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < all->len; i++) {
+		AxisAlbumFacts *facts = g_ptr_array_index(all, i);
+		AxisAlbumState its = axis_album_derive(facts, NULL);
+
+		work->counts[its]++;
+		/* Wanted: every album Axis is to get, whether a search of it is
+		 * under way or it needs attention. */
+		if (work->wanted && its != AXIS_ALBUM_WANTED && its != AXIS_ALBUM_SEARCHING && its != AXIS_ALBUM_ATTENTION)
+			continue;
+		if (!work->wanted && by_state && its != state)
+			continue;
+		if (work->matching++ < work->offset || work->facts->len >= LIST_PAGE)
+			continue;
+		g_ptr_array_add(work->facts, g_ptr_array_steal_index(all, i));
+		i--;
+	}
+	for (i = 0; i < work->facts->len; i++) {
+		const AxisAlbumFacts *facts = g_ptr_array_index(work->facts, i);
+
+		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, facts->provider, facts->poster_ref,
+			AXIS_META_ART_POSTER, TRUE));
+	}
+}
+
+/* For an administrator before the naming is chosen: where it is. */
+static HtmxNode *
+naming_hint(void)
+{
+	HtmxNode *line = HTMX_NODE(htmx_p_new());
+
+	htmx_element_add_class(HTMX_ELEMENT(line), "notice");
+	return words_with_link(line, "Choose how Axis names albums in your Music folders before it files any: ",
+		"/music/settings#naming", "Open Music settings", ". Until you choose, it uses Artist/Album (Year)/NN - Title.");
+}
+
+static HtmxResponse *
+list_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ListWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	gboolean admin = axis_web_request_is_admin(request);
+	g_autofree gchar *next = NULL;
+	g_autofree gchar *previous = NULL;
+	AxisWebListAddress address;
+	static const gchar *const sorts[] = { "title", NULL };
+	static const gchar *const sort_labels[] = { "Title", NULL };
+	const gchar *title = work->wanted ? "Wanted albums" : "Music";
+	guint total = 0;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	for (i = 0; i < AXIS_ALBUM_N_STATES; i++)
+		total += work->counts[i];
+	ADD(content, heading(1, title));
+	ADD(content, axis_web_page_intro(work->wanted ? "The albums Axis is to get, each with why. This version of Axis "
+		"finds and keeps the albums you want; searching and downloading them come in a later version." :
+		"The albums Axis looks after for you, each with its state. This version finds and keeps the albums you want; "
+		"searching, downloading and importing them come in a later version."));
+	{
+		HtmxNode *notice = done_notice(request);
+
+		if (notice != NULL)
+			ADD(content, notice);
+	}
+	if (admin && !work->naming_set)
+		ADD(content, naming_hint());
+	if (admin) {
+		HtmxP *line = htmx_p_new();
+
+		ADD(line, axis_web_browser_link("/music/add", "Add music"));
+		ADD(content, line);
+	}
+
+	memset(&address, 0, sizeof(address));
+	address.path = work->wanted ? "/music/wanted" : "/music";
+	address.state = work->wanted ? NULL : work->state;
+	address.name = work->name;
+	address.default_sort = "title";
+	address.view = work->view;
+	if (work->offset % LIST_PAGE == 0) {
+		address.page = work->offset / LIST_PAGE + 1;
+		address.per_page = LIST_PAGE;
+	}
+	if (!work->wanted) {
+		HtmxNav *nav = htmx_nav_new();
+		HtmxUl *tabs = htmx_ul_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(nav), "kind-tabs");
+		htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Albums by state");
+		ADD(tabs, axis_web_list_tab_new(&address, NULL, "All", total));
+		for (i = 0; i < AXIS_ALBUM_N_STATES; i++) {
+			if (work->counts[i] == 0 && g_strcmp0(work->state, axis_album_state_name(i)) != 0)
+				continue;
+			ADD(tabs, axis_web_list_tab_new(&address, axis_album_state_name(i), axis_album_state_label(i),
+				work->counts[i]));
+		}
+		ADD(nav, tabs);
+		ADD(content, nav);
+	}
+	ADD(content, axis_web_list_bar_new(&address, "music", sorts, sort_labels));
+
+	if (work->facts->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", total == 0 ? (admin ? "No albums yet. Add one: find it by "
+			"its artist or its title." : "No albums yet. An administrator adds them.") :
+			work->wanted ? "No album is wanted now." : "No album matches."));
+	} else {
+		AxisWebTitleRow *rows = g_new0(AxisWebTitleRow, work->facts->len);
+
+		for (i = 0; i < work->facts->len; i++) {
+			const AxisAlbumFacts *facts = g_ptr_array_index(work->facts, i);
+			gchar *reason = NULL;
+			AxisAlbumState state = axis_album_derive(facts, &reason);
+
+			rows[i].href = album_href(facts->id);
+			rows[i].title = facts->title;
+			rows[i].year = facts->year;
+			rows[i].kind = AXIS_META_KIND_ALBUM;
+			rows[i].provider = facts->provider;
+			rows[i].poster_ref = facts->poster_ref;
+			rows[i].poster = g_ptr_array_index(work->posters, i);
+			rows[i].mark = state_badge(state);
+			rows[i].state = axis_album_state_label(state);
+			rows[i].reason = reason;
+			rows[i].attention = state == AXIS_ALBUM_ATTENTION;
+			rows[i].facts = facts->artist;
+			rows[i].quality = facts->artist;
+			rows[i].size = -1;
+			rows[i].added_us = facts->added_us;
+			if (facts->artist != NULL)
+				rows[i].line = facts->year > 0 ? g_strdup_printf("%s, %d", facts->artist, facts->year) :
+					g_strdup(facts->artist);
+		}
+		ADD(content, axis_web_titles_new(work->view, "Album", "Artist", rows, work->facts->len));
+		for (i = 0; i < work->facts->len; i++) {
+			g_free((gchar *)rows[i].href);
+			g_free((gchar *)rows[i].reason);
+			g_free((gchar *)rows[i].line);
+			axis_web_title_row_clear(&rows[i]);
+		}
+		g_free(rows);
+	}
+	if (work->offset + work->facts->len < work->matching)
+		next = g_strdup_printf("%u", work->offset + LIST_PAGE);
+	if (work->offset > 0)
+		previous = g_strdup_printf("%u", work->offset > LIST_PAGE ? work->offset - LIST_PAGE : 0);
+	ADD(content, axis_web_list_foot_new(&address, work->matching, work->facts->len, "album", "albums", next, previous));
+	if (work->facts->len > 0)
+		ADD(content, music_attribution(NULL, NULL, TRUE));
+	return axis_web_page_respond(request, title, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+start_list(
+	HtmxRequest *request,
+	gpointer     user_data,
+	gboolean     wanted
+){
+	ListWork *work = g_new0(ListWork, 1);
+	const gchar *name = htmx_request_get_query_param(request, "q");
+	const gchar *state = htmx_request_get_query_param(request, "state");
+	const gchar *view = htmx_request_get_query_param(request, "view");
+	const gchar *after = htmx_request_get_query_param(request, "after");
+	const gchar *before = htmx_request_get_query_param(request, "before");
+	AxisAlbumState parsed;
+
+	work->wanted = wanted;
+	if (name != NULL && name[0] != '\0' && strlen(name) <= MAX_QUERY_BYTES && g_utf8_validate(name, -1, NULL))
+		work->name = g_strstrip(g_strdup(name));
+	if (state != NULL && axis_album_state_from_name(state, &parsed))
+		work->state = g_strdup(state);
+	if (view != NULL && strlen(view) <= 16)
+		work->view_asked = g_strdup(view);
+	if (after != NULL || before != NULL)
+		work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
+	else
+		work->offset = (axis_web_list_page_asked(request) - 1) * LIST_PAGE;
+	work->user_id = axis_web_request_get_user_id(request);
+	return axis_music_web_dispatch(user_data, request, list_run, list_done, work, list_work_free);
+}
+
+static HtmxResponse *
+handle_list(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_list(request, user_data, FALSE);
+}
+
+static HtmxResponse *
+handle_wanted(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_list(request, user_data, TRUE);
+}
+
+/* ── Artists ────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	GPtrArray *artists;
+	GError    *error;
+} ArtistsWork;
+
+static void
+artists_work_free(gpointer data)
+{
+	ArtistsWork *work = data;
+
+	g_clear_pointer(&work->artists, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+artists_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	ArtistsWork *work = data;
+
+	(void)axis_music_artists(self, &work->artists, &work->error);
+}
+
+/* An artist's name, and its disambiguation after it: two artists of one
+ * name are told apart by it. */
+static HtmxNode *
+artist_name_node(
+	const gchar *name,
+	const gchar *disambiguation,
+	const gchar *href
+){
+	HtmxSpan *cell = htmx_span_new();
+	HtmxBdi *words = htmx_bdi_new();
+
+	htmx_node_set_text_content(HTMX_NODE(words), name);
+	if (href != NULL) {
+		HtmxA *link = htmx_a_new_with_href(href);
+
+		ADD(link, words);
+		ADD(cell, link);
+	} else {
+		ADD(cell, words);
+	}
+	if (disambiguation != NULL) {
+		g_autofree gchar *text = g_strdup_printf(" (%s)", disambiguation);
+
+		ADD(cell, text_node(HTMX_NODE(htmx_span_new()), "help", text));
+	}
+	return HTMX_NODE(cell);
+}
+
+static HtmxResponse *
+artists_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ArtistsWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	static const AxisWebColumn columns[] = {
+		{ "Artist", AXIS_WEB_COL_NAME },
+		{ "Albums in Music", AXIS_WEB_COL_COUNT },
+		{ "Since", AXIS_WEB_COL_DATE },
+		{ NULL, 0 }
+	};
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Artists"));
+	ADD(content, axis_web_page_intro("The artists that have albums in Axis. An artist's page lists all of its albums "
+		"by type, and adds the ones you tick; Axis adds no later album of an artist by itself."));
+	if (work->artists->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", "No artists yet: an artist is here once one of its albums is "
+			"in Music."));
+	} else {
+		HtmxNode *table = axis_web_table_new("music-artists", columns);
+		HtmxTbody *body = htmx_tbody_new();
+
+		for (i = 0; i < work->artists->len; i++) {
+			const AxisMusicArtistRow *row = g_ptr_array_index(work->artists, i);
+			g_autofree gchar *href = artist_href(row->artist_id);
+			g_autofree gchar *count = g_strdup_printf("%u", row->albums);
+			g_autofree gchar *since = axis_web_storage_format_time(row->added_us, "");
+			HtmxTr *tr = htmx_tr_new();
+			HtmxTd *name = htmx_td_new();
+
+			ADD(name, artist_name_node(row->name, row->disambiguation, href));
+			ADD(tr, name);
+			ADD(tr, htmx_td_new_with_text(count));
+			ADD(tr, htmx_td_new_with_text(since));
+			ADD(body, tr);
+		}
+		ADD(table, body);
+		ADD(content, table);
+	}
+	return axis_web_page_respond(request, "Artists", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_artists(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return axis_music_web_dispatch(user_data, request, artists_run, artists_done, g_new0(ArtistsWork, 1),
+		artists_work_free);
+}
+
+/* ── History ────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64     before;
+	GPtrArray *events;
+	GError    *error;
+} HistoryWork;
+
+static void
+history_work_free(gpointer data)
+{
+	HistoryWork *work = data;
+
+	g_clear_pointer(&work->events, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+history_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	HistoryWork *work = data;
+
+	(void)axis_music_history(self, 0, work->before, HISTORY_PAGE, &work->events, &work->error);
+}
+
+static HtmxNode *
+history_table(
+	const GPtrArray *events,
+	gboolean         with_album
+){
+	static const AxisWebColumn columns[] = {
+		{ "When", AXIS_WEB_COL_DATE },
+		{ "Album", AXIS_WEB_COL_NAME },
+		{ "What", AXIS_WEB_COL_WIDE },
+		{ "By", AXIS_WEB_COL_TEXT },
+		{ NULL, 0 }
+	};
+	static const AxisWebColumn own_columns[] = {
+		{ "When", AXIS_WEB_COL_DATE },
+		{ "What", AXIS_WEB_COL_WIDE },
+		{ "By", AXIS_WEB_COL_TEXT },
+		{ NULL, 0 }
+	};
+	HtmxNode *table = with_album ? axis_web_table_new("music-history", columns) :
+		axis_web_table_new("music-own-history", own_columns);
+	HtmxTbody *body = htmx_tbody_new();
+	guint i;
+
+	for (i = 0; i < events->len; i++) {
+		const AxisMusicEvent *event = g_ptr_array_index(events, i);
+		g_autofree gchar *when = axis_web_storage_format_time(event->at_us, "");
+		HtmxTr *row = htmx_tr_new();
+
+		ADD(row, htmx_td_new_with_text(when));
+		if (with_album) {
+			HtmxTd *cell = htmx_td_new();
+			HtmxBdi *name = htmx_bdi_new();
+
+			htmx_node_set_text_content(HTMX_NODE(name), event->label);
+			if (event->album_id > 0) {
+				g_autofree gchar *href = album_href(event->album_id);
+				HtmxA *link = htmx_a_new_with_href(href);
+
+				ADD(link, name);
+				ADD(cell, link);
+			} else {
+				ADD(cell, name);
+			}
+			ADD(row, cell);
+		}
+		ADD(row, htmx_td_new_with_text(event->text));
+		ADD(row, htmx_td_new_with_text(event->by_user != NULL ? event->by_user : "Axis"));
+		ADD(body, row);
+	}
+	ADD(table, body);
+	return table;
+}
+
+static HtmxResponse *
+history_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	HistoryWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Music history"));
+	ADD(content, axis_web_page_intro("What Axis did for albums, the latest first: added, changed and removed, and "
+		"who did it."));
+	if (work->events->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", "Nothing yet."));
+	} else {
+		ADD(content, history_table(work->events, TRUE));
+		if (work->events->len == HISTORY_PAGE) {
+			const AxisMusicEvent *last = g_ptr_array_index(work->events, work->events->len - 1);
+			g_autofree gchar *href = g_strdup_printf("/music/history?before=%" G_GINT64_FORMAT, last->id);
+
+			ADD(content, axis_web_pager_cursor_new(work->before > 0 ? "/music/history" : NULL, NULL, href));
+		}
+	}
+	return axis_web_page_respond(request, "Music history", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_history(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	HistoryWork *work = g_new0(HistoryWork, 1);
+
+	work->before = number_of(htmx_request_get_query_param(request, "before"));
+	return axis_music_web_dispatch(user_data, request, history_run, history_done, work, history_work_free);
+}
+
+/* ── An album's page ────────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64          id;
+	gboolean        admin;
+	AxisAlbumFacts *facts;
+	AxisMetaTitle  *title;		/* (nullable) its stored record */
+	gchar          *poster;
+	GPtrArray      *releases;	/* AxisMetaMusicRelease, the reference first */
+	GPtrArray      *events;
+	GPtrArray      *profiles;
+	GPtrArray      *folders;
+	GError         *error;
+} AlbumWork;
+
+static void
+album_work_free(gpointer data)
+{
+	AlbumWork *work = data;
+
+	g_clear_pointer(&work->facts, axis_album_facts_free);
+	g_clear_pointer(&work->title, axis_meta_title_free);
+	g_free(work->poster);
+	g_clear_pointer(&work->releases, g_ptr_array_unref);
+	g_clear_pointer(&work->events, g_ptr_array_unref);
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+album_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	AlbumWork *work = data;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GPtrArray) titles = NULL;
+
+	if (!axis_music_get(self, work->id, &work->facts, &work->error) || work->facts == NULL)
+		return;
+	/* Its releases, for an administrator, when they were never fetched
+	 * (MusicBrainz did not answer when it was added). */
+	if (work->admin && work->facts->reference_release_id == 0) {
+		axis_music_add_prepare(self, work->facts->title_id);
+		g_clear_pointer(&work->facts, axis_album_facts_free);
+		if (!axis_music_get(self, work->id, &work->facts, &work->error) || work->facts == NULL)
+			return;
+	}
+	g_array_append_val(ids, work->facts->title_id);
+	if (!axis_meta_load_titles(self->meta, ids, &titles, &work->error) ||
+	    !axis_meta_music_load_releases(self->meta, work->facts->title_id, TRUE, &work->releases, &work->error) ||
+	    !axis_music_history(self, work->id, 0, ALBUM_HISTORY, &work->events, &work->error))
+		return;
+	if (titles->len > 0)
+		work->title = g_ptr_array_steal_index(titles, 0);
+	work->poster = axis_meta_artwork_find(self->meta, work->facts->provider, work->facts->poster_ref,
+		AXIS_META_ART_POSTER, TRUE);
+	if (work->admin && (!axis_music_profiles(self, &work->profiles, &work->error) ||
+	    !axis_music_folders(self, &work->folders, &work->error)))
+		return;
+}
+
+/* The release the songs are counted against, among @releases. */
+static const AxisMetaMusicRelease *
+counted_of(AlbumWork *work)
+{
+	gint64 counted = axis_album_counted_release(work->facts);
+	guint i;
+
+	for (i = 0; counted != 0 && work->releases != NULL && i < work->releases->len; i++) {
+		const AxisMetaMusicRelease *release = g_ptr_array_index(work->releases, i);
+
+		if (release->id == counted)
+			return release;
+	}
+	return NULL;
+}
+
+/* "CD", "2 x CD", "CD + DVD-Video": a release's media in a few words. */
+static gchar *
+media_words(const AxisMetaMusicRelease *release)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; release->media != NULL && i < release->media->len; i++) {
+		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
+
+		if (i > 0)
+			g_string_append(text, " + ");
+		g_string_append(text, medium->format != NULL ? medium->format : "Not stated");
+	}
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+static HtmxNode *
+releases_card(
+	HtmxRequest *request,
+	AlbumWork   *work
+){
+	static const AxisWebColumn columns[] = {
+		{ "Release", AXIS_WEB_COL_NAME },
+		{ "Released", AXIS_WEB_COL_TEXT },
+		{ "Country", AXIS_WEB_COL_CODE },
+		{ "Media", AXIS_WEB_COL_TEXT },
+		{ "Tracks", AXIS_WEB_COL_COUNT },
+		{ "", AXIS_WEB_COL_ACTIONS },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Releases");
+	gint64 counted = axis_album_counted_release(work->facts);
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "releases");
+	if (work->releases == NULL || work->releases->len == 0) {
+		ADD(card, axis_web_storage_text("help", "MusicBrainz has listed no release of it yet, or did not answer "
+			"when it was added. An administrator's visit to this page asks again."));
+		return card;
+	}
+	ADD(card, axis_web_storage_text("help", "Each release is one edition of the album. Its songs are counted against "
+		"the reference release (the earliest official one with the fewest tracks) unless you choose another: then "
+		"only that release matches when its files are imported."));
+	{
+		HtmxNode *table = axis_web_table_new("music-releases", columns);
+		HtmxTbody *body = htmx_tbody_new();
+
+		for (i = 0; i < work->releases->len; i++) {
+			const AxisMetaMusicRelease *release = g_ptr_array_index(work->releases, i);
+			g_autofree gchar *when = date_words(release->date, release->precision);
+			g_autofree gchar *media = media_words(release);
+			g_autofree gchar *tracks = g_strdup_printf("%d", axis_meta_music_release_tracks(release));
+			g_autoptr(GString) name = g_string_new(release->title);
+			HtmxTr *row = htmx_tr_new();
+			HtmxTd *what = htmx_td_new();
+			HtmxTd *act = htmx_td_new();
+
+			if (release->disambiguation != NULL)
+				g_string_append_printf(name, " (%s)", release->disambiguation);
+			ADD(what, text_node(HTMX_NODE(htmx_span_new()), NULL, name->str));
+			if (release->id == counted)
+				ADD(what, axis_web_browser_badge(release->id == work->facts->chosen_release_id ? "Chosen" :
+					"Reference", "badge-note"));
+			if (release->gone)
+				ADD(what, axis_web_browser_badge("No longer listed", "badge-warn"));
+			if (release->status != NULL && strcmp(release->status, "official") != 0) {
+				g_autofree gchar *status = g_strdup_printf(" %s", release->status);
+
+				ADD(what, text_node(HTMX_NODE(htmx_span_new()), "help", status));
+			}
+			ADD(row, what);
+			ADD(row, htmx_td_new_with_text(when != NULL ? when : "Not known"));
+			ADD(row, htmx_td_new_with_text(release->country != NULL ? release->country : ""));
+			ADD(row, htmx_td_new_with_text(media));
+			ADD(row, htmx_td_new_with_text(tracks));
+			if (work->admin && !release->gone && release->id != work->facts->chosen_release_id) {
+				g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", work->id);
+				g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, release->id);
+				g_autofree gchar *aria = g_strdup_printf("Choose the release of %s, %s tracks", when != NULL ? when :
+					"no date", tracks);
+				HtmxForm *form = post_form(request, action);
+				HtmxNode *button = submit_button("Choose", "button-small");
+
+				ADD(form, hidden("release", value));
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-label", aria);
+				ADD(form, button);
+				ADD(act, form);
+			}
+			ADD(row, act);
+			ADD(body, row);
+		}
+		ADD(table, body);
+		ADD(card, table);
+	}
+	if (work->admin && work->facts->chosen_release_id != 0) {
+		g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", work->id);
+		HtmxForm *form = post_form(request, action);
+
+		ADD(form, hidden("release", "0"));
+		ADD(form, submit_button("Use the reference release", NULL));
+		ADD(card, form);
+	}
+	return card;
+}
+
+static HtmxNode *
+tracks_card(const AxisMetaMusicRelease *release)
+{
+	static const AxisWebColumn columns[] = {
+		{ "#", AXIS_WEB_COL_CODE },
+		{ "Song", AXIS_WEB_COL_WIDE },
+		{ "Length", AXIS_WEB_COL_NUMBER },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Songs");
+	guint i;
+	guint j;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "songs");
+	if (release == NULL) {
+		ADD(card, axis_web_storage_text("help", "Its songs are listed once MusicBrainz lists a release of it."));
+		return card;
+	}
+	for (i = 0; release->media != NULL && i < release->media->len; i++) {
+		const AxisMetaMusicMedium *medium = g_ptr_array_index(release->media, i);
+		HtmxNode *table;
+		HtmxTbody *body;
+
+		if (release->media->len > 1) {
+			g_autofree gchar *name = medium->name != NULL ? g_strdup_printf("Disc %d: %s", medium->position,
+				medium->name) : g_strdup_printf("Disc %d", medium->position);
+
+			ADD(card, text_node(HTMX_NODE(htmx_h3_new()), NULL, name));
+		}
+		table = axis_web_table_new("music-songs", columns);
+		body = htmx_tbody_new();
+		for (j = 0; medium->tracks != NULL && j < medium->tracks->len; j++) {
+			const AxisMetaMusicTrack *track = g_ptr_array_index(medium->tracks, j);
+			g_autofree gchar *number = track->number != NULL ? g_strdup(track->number) :
+				g_strdup_printf("%d", track->position);
+			g_autofree gchar *length = length_words(track->length_ms > 0 ? track->length_ms :
+				track->recording_length_ms);
+			HtmxTr *row = htmx_tr_new();
+
+			ADD(row, htmx_td_new_with_text(number));
+			ADD(row, htmx_td_new_with_text(track->title != NULL ? track->title : track->recording_title));
+			ADD(row, htmx_td_new_with_text(length));
+			ADD(body, row);
+		}
+		ADD(table, body);
+		ADD(card, table);
+	}
+	return card;
+}
+
+static HtmxNode *
+settings_card(
+	HtmxRequest *request,
+	AlbumWork   *work
+){
+	HtmxNode *card = card_new("Album settings");
+	g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/edit", work->id);
+	HtmxForm *form = post_form(request, action);
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "settings");
+	ADD(form, profile_field(work->profiles, work->facts->profile_id, "album-profile"));
+	ADD(form, folder_field(work->folders, work->facts->root_id, "album-root"));
+	ADD(form, submit_button("Save", "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
+static HtmxResponse *
+album_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	AlbumWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *released = NULL;
+	g_autofree gchar *added = NULL;
+	const AxisMetaMusicRelease *counted;
+	AxisAlbumState state;
+	HtmxNode *facts;
+	HtmxDiv *head;
+	HtmxDiv *words;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->facts == NULL)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such album in Music.");
+	state = axis_album_derive(work->facts, &reason);
+	counted = counted_of(work);
+
+	htmx_element_add_class(HTMX_ELEMENT(content), "title-page");
+	{
+		HtmxNode *notice = done_notice(request);
+
+		if (notice != NULL)
+			ADD(content, notice);
+	}
+	head = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(head), "title-head");
+	if (work->title != NULL)
+		ADD(head, axis_web_meta_poster_new(work->title, work->poster, TRUE, 0));
+	words = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(words), "title-words");
+	{
+		HtmxHeading *h1 = htmx_h1_new();
+		HtmxBdi *name = htmx_bdi_new();
+
+		htmx_node_set_text_content(HTMX_NODE(name), work->facts->title);
+		ADD(h1, name);
+		ADD(words, h1);
+	}
+	if (work->facts->artist != NULL) {
+		HtmxP *by = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(by), "title-people");
+		ADD(by, text_node(HTMX_NODE(htmx_span_new()), NULL, "by "));
+		if (work->facts->artist_id > 0) {
+			g_autofree gchar *href = artist_href(work->facts->artist_id);
+
+			ADD(by, axis_web_browser_link(href, work->facts->artist));
+		} else {
+			ADD(by, text_node(HTMX_NODE(htmx_span_new()), NULL, work->facts->artist));
+		}
+		ADD(words, by);
+	}
+	{
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(line), "state-line");
+		ADD(line, state_badge(state));
+		ADD(line, text_node(HTMX_NODE(htmx_span_new()), "state-reason", reason));
+		ADD(words, line);
+	}
+	ADD(head, words);
+	ADD(content, head);
+
+	facts = axis_web_browser_facts_new();
+	released = date_words(work->facts->release_date, work->facts->precision);
+	axis_web_browser_fact(facts, "First released", released != NULL ? released : "Not known");
+	if (work->title != NULL && work->title->album != NULL)
+		axis_web_browser_fact(facts, "Kind", type_words(work->title->album->primary_type,
+			work->title->album->secondary_types));
+	if (counted != NULL) {
+		g_autofree gchar *when = date_words(counted->date, counted->precision);
+		g_autofree gchar *where = counted->country != NULL ? g_strdup_printf(" in %s", counted->country) : g_strdup("");
+		g_autofree gchar *text = g_strdup_printf("%s%s%s, %d tracks%s", when != NULL ? "the release of " : "a release",
+			when != NULL ? when : "", where, axis_meta_music_release_tracks(counted),
+			counted->id == work->facts->chosen_release_id ? ", chosen by hand" : ", the reference release");
+
+		axis_web_browser_fact(facts, "Songs counted against", text);
+	}
+	axis_web_browser_fact(facts, "Get this album", work->facts->get_missing ? "On" : "Off: Axis does not look for it");
+	axis_web_browser_fact(facts, "Format profile", work->facts->profile);
+	if (work->facts->root != NULL) {
+		axis_web_browser_fact(facts, "Library folder", work->facts->root);
+	} else if (!work->admin) {
+		axis_web_browser_fact(facts, "Library folder", "None yet: an album can wait without one");
+	} else if (work->folders != NULL && work->folders->len > 0) {
+		axis_web_browser_fact_node(facts, "Library folder", words_with_link(HTMX_NODE(htmx_span_new()),
+			"None yet: an album can wait without one. ", "#settings", "Choose one under Album settings", "."));
+	} else {
+		axis_web_browser_fact_node(facts, "Library folder", words_with_link(HTMX_NODE(htmx_span_new()),
+			"None yet: an album can wait without one. ", axis_ready_item_href(AXIS_READY_MUSIC_ROOT),
+			axis_ready_item_action(AXIS_READY_MUSIC_ROOT), ": open a disk under Storage and add a library folder "
+			"whose \"What it holds\" is Music."));
+	}
+	added = axis_web_storage_format_time(work->facts->added_us, "");
+	{
+		const gchar *how = g_strcmp0(work->facts->added_how, "artist_list") == 0 ? "from the artist's list" :
+			g_strcmp0(work->facts->added_how, "follow") == 0 ? "by a follow" :
+			g_strcmp0(work->facts->added_how, "request") == 0 ? "by a request" :
+			g_strcmp0(work->facts->added_how, "song") == 0 ? "for a song" : "by hand";
+		g_autofree gchar *text = work->facts->added_by != NULL ? g_strdup_printf("%s, %s, by %s", added, how,
+			work->facts->added_by) : g_strdup_printf("%s, %s", added, how);
+
+		axis_web_browser_fact(facts, "Added", text);
+	}
+	{
+		HtmxNode *card = card_new("About this album");
+
+		ADD(card, facts);
+		/* Its row of actions: Album settings first (named for its card),
+		 * the switch, and Remove last, apart (stage 1b adds Search now and
+		 * Search by hand). */
+		if (work->admin) {
+			g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
+			g_autofree gchar *toggle = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/switch", work->id);
+			g_autofree gchar *remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", work->id);
+			HtmxNode *form;
+
+			axis_web_action_row_set_small(row);
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Album settings");
+			form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, toggle, axis_album_switch_label(work->facts));
+			ADD(form, hidden("on", work->facts->get_missing ? "no" : "yes"));
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, remove, "Remove");
+			ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
+		}
+		ADD(content, card);
+	}
+	ADD(content, tracks_card(counted));
+	ADD(content, releases_card(request, work));
+	if (work->admin)
+		ADD(content, settings_card(request, work));
+	{
+		HtmxNode *card = card_new("History");
+
+		htmx_element_set_id(HTMX_ELEMENT(card), "history");
+		if (work->events == NULL || work->events->len == 0)
+			ADD(card, axis_web_storage_text(NULL, "Nothing yet."));
+		else
+			ADD(card, history_table(work->events, FALSE));
+		ADD(content, card);
+	}
+	ADD(content, music_attribution("release-group", work->facts->mbid, work->facts->poster_ref != NULL));
+	return axis_web_page_respond(request, work->facts->title, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_album(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	AlbumWork *work;
+	gint64 id = param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(AlbumWork, 1);
+	work->id = id;
+	work->admin = axis_web_request_is_admin(request);
+	return axis_music_web_dispatch(user_data, request, album_run, album_done, work, album_work_free);
+}
+
+/* ── Removing an album: what it does, first ─────────────────────── */
+
+static void
+confirm_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	AlbumWork *work = data;
+
+	(void)axis_music_get(self, work->id, &work->facts, &work->error);
+}
+
+static HtmxResponse *
+confirm_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	AlbumWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *outcome = NULL;
+	HtmxForm *form;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->facts == NULL)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such album in Music.");
+	back = album_href(work->id);
+	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", work->id);
+	ADD(content, heading(1, "Remove this album?"));
+	/* (Stage 1c adds the files: they stay where they are, or a second
+	 * button moves them to the recycle folder.) */
+	outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. It has no files in a library, "
+		"so nothing is deleted. Its details stay known, and its history keeps its name. You can add it again later.",
+		work->facts->title);
+	ADD(content, axis_web_storage_text(NULL, outcome));
+	form = post_form(request, action);
+	ADD(form, hidden("confirm", "yes"));
+	ADD(form, submit_button("Remove", "button-danger"));
+	ADD(content, form);
+	{
+		HtmxP *line = htmx_p_new();
+
+		ADD(line, axis_web_browser_link(back, "Keep it, and go back to the album"));
+		ADD(content, line);
+	}
+	return axis_web_page_respond(request, "Remove this album?", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_remove_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	AlbumWork *work;
+	gint64 id = param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(AlbumWork, 1);
+	work->id = id;
+	work->admin = TRUE;
+	return axis_music_web_dispatch(user_data, request, confirm_run, confirm_done, work, album_work_free);
+}
+
+/* ── Adding music ───────────────────────────────────────────────── */
+
+typedef struct
+{
+	gchar                *query;
+	gboolean              too_long;
+	const AxisMetaProviderInfo *provider;
+	GPtrArray            *artists;	/* AxisMetaMusicArtist */
+	gchar                *artists_problem;
+	AxisMetaSearchAnswer  answer;
+	gchar                *problem;
+	GPtrArray            *posters;	/* gchar * (nullable), one per album */
+	GHashTable           *albums;	/* title id -> AxisAlbumFacts, managed already */
+	GPtrArray            *profiles;
+	GPtrArray            *folders;
+	GError               *error;
+} AddWork;
+
+static void
+add_work_free(gpointer data)
+{
+	AddWork *work = data;
+
+	g_free(work->query);
+	g_clear_pointer(&work->artists, g_ptr_array_unref);
+	g_free(work->artists_problem);
+	axis_meta_search_answer_clear(&work->answer);
+	g_free(work->problem);
+	g_clear_pointer(&work->posters, g_ptr_array_unref);
+	g_clear_pointer(&work->albums, g_hash_table_unref);
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* What a failed ask of MusicBrainz says on the page; %FALSE (and *@error
+ * set) for a fault of Axis's own. */
+static gboolean
+ask_failed(
+	GError  **local,
+	gchar   **problem,
+	GError  **error
+){
+	if ((*local)->domain == AXIS_META_ERROR) {
+		*problem = g_strdup_printf("MusicBrainz did not answer: %s.", (*local)->message);
+		g_clear_error(local);
+		return TRUE;
+	}
+	g_propagate_error(error, g_steal_pointer(local));
+	return FALSE;
+}
+
+static void
+add_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	AddWork *work = data;
+	g_autoptr(GError) local = NULL;
+	g_autoptr(GArray) ids = NULL;
+	g_autofree gchar *artist = NULL;
+	g_autofree gchar *album = NULL;
+	AxisMetaMusicRead read;
+	guint i;
+
+	if (!axis_music_profiles(self, &work->profiles, &work->error) ||
+	    !axis_music_folders(self, &work->folders, &work->error))
+		return;
+	work->provider = axis_music_provider(self);
+	if (work->query == NULL || work->provider == NULL)
+		return;
+	/* "Bo Sample - Copperfen Nights" is the artist and the album: the
+	 * artists are found by the artist's words; anything else is one search
+	 * of both. */
+	axis_meta_music_split_query(work->query, &artist, &album);
+	memset(&read, 0, sizeof(read));
+	if (!axis_meta_music_find_artists(self->meta, artist != NULL ? artist : work->query, TRUE, NULL, &work->artists,
+	        &read, &local) && !ask_failed(&local, &work->artists_problem, &work->error)) {
+		axis_meta_music_read_clear(&read);
+		return;
+	}
+	axis_meta_music_read_clear(&read);
+	if (!axis_meta_search_page(self->meta, work->provider->name, AXIS_META_KIND_ALBUM, work->query, 0, 1,
+	        AXIS_MUSIC_META_WAIT_MS, &work->answer, &local)) {
+		if (!ask_failed(&local, &work->problem, &work->error))
+			return;
+		memset(&work->answer, 0, sizeof(work->answer));
+	}
+	work->posters = g_ptr_array_new_with_free_func(g_free);
+	ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; work->answer.titles != NULL && i < work->answer.titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
+
+		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
+			title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
+		if (title->id > 0)
+			g_array_append_val(ids, title->id);
+	}
+	(void)axis_music_find_titles(self, ids, &work->albums, &work->error);
+}
+
+/* "by Bo Sample" and "Album, 2019" under an album's name. */
+static HtmxNode *
+album_lines(const AxisMetaTitle *title)
+{
+	HtmxDiv *lines = htmx_div_new();
+	g_autofree gchar *by = title->album != NULL ? axis_meta_music_credit_line(title->album->credits) : NULL;
+
+	if (by != NULL) {
+		g_autofree gchar *text = g_strdup_printf("by %s", by);
+
+		ADD(lines, axis_web_storage_text("card-people", text));
+	}
+	if (title->album != NULL && title->album->disambiguation != NULL)
+		ADD(lines, axis_web_storage_text("help", title->album->disambiguation));
+	return HTMX_NODE(lines);
+}
+
+static HtmxResponse *
+add_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	AddWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	HtmxForm *search = htmx_form_new();
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_SEARCH);
+	HtmxLabel *label = htmx_label_new_for("music-q");
+	guint n = work->answer.titles != NULL ? work->answer.titles->len : 0;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Add music"));
+	ADD(content, axis_web_page_intro("Find an artist or an album by its name, and add the album; an artist's page "
+		"lists all of its albums, to add the ones you tick. \"Bo Sample - Copperfen Nights\" finds that album of that "
+		"artist. An album is the album itself, whatever its edition: you can choose an edition on its page."));
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "method", "get");
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "action", "/music/add");
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "role", "search");
+	htmx_element_add_class(HTMX_ELEMENT(search), "inline-form");
+	{
+		HtmxDiv *field = htmx_div_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(field), "field");
+		htmx_node_set_text_content(HTMX_NODE(label), "Artist or album");
+		ADD(field, label);
+		htmx_element_set_id(HTMX_ELEMENT(box), "music-q");
+		htmx_input_set_name(box, "q");
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "maxlength", "200");
+		if (work->query != NULL)
+			htmx_input_set_value(box, work->query);
+		ADD(field, box);
+		ADD(search, field);
+	}
+	ADD(search, submit_button("Find", "button-primary"));
+	ADD(content, search);
+
+	if (work->too_long) {
+		ADD(content, axis_web_storage_text("notice notice-warning", "That search is too long."));
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	}
+	if (work->query == NULL)
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	if (work->provider == NULL) {
+		ADD(content, axis_web_storage_text("notice notice-warning", "No provider of music details is set up, so "
+			"nothing can be found."));
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	}
+
+	/* The artists, each with what tells it from another of its name. */
+	ADD(content, heading(2, "Artists"));
+	if (work->artists_problem != NULL) {
+		ADD(content, axis_web_storage_text("notice notice-warning", work->artists_problem));
+	} else if (work->artists == NULL || work->artists->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", "No artist of that name."));
+	} else {
+		HtmxUl *list = htmx_ul_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(list), "music-artists");
+		for (i = 0; i < work->artists->len; i++) {
+			const AxisMetaMusicArtist *artist = g_ptr_array_index(work->artists, i);
+			g_autofree gchar *href = artist_href(artist->id);
+			HtmxLi *item = htmx_li_new();
+
+			if (artist->id <= 0)
+				continue;
+			ADD(item, artist_name_node(artist->name, artist->disambiguation, href));
+			ADD(list, item);
+		}
+		ADD(content, list);
+	}
+
+	ADD(content, heading(2, "Albums"));
+	if (work->problem != NULL)
+		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
+	if (work->answer.saved) {
+		g_autofree gchar *why = axis_web_meta_why_text(work->provider->label, work->answer.problem);
+
+		ADD(content, axis_web_storage_text("notice notice-warning", why));
+	}
+	if (n == 0) {
+		g_autofree gchar *text = g_strdup_printf("No album matches \"%s\". Check the spelling, or try the artist's "
+			"name.", work->query);
+
+		ADD(content, axis_web_storage_text("no-results", text));
+		ADD(content, music_attribution(NULL, NULL, FALSE));
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	}
+	/* One form for the results: the choices once, an Add on each card. */
+	{
+		HtmxForm *form = post_form(request, "/music/albums");
+		HtmxDiv *choices = htmx_div_new();
+		HtmxDiv *grid = htmx_div_new();
+
+		htmx_element_set_id(HTMX_ELEMENT(form), "music-add");
+		htmx_element_add_class(HTMX_ELEMENT(choices), "inline-form");
+		ADD(choices, profile_field(work->profiles, 0, "add-profile"));
+		ADD(choices, folder_field(work->folders, -1, "add-root"));
+		ADD(form, choices);
+		htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
+		for (i = 0; i < n; i++) {
+			const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
+			const gchar *poster = work->posters != NULL && i < work->posters->len ?
+				g_ptr_array_index(work->posters, i) : NULL;
+			const AxisAlbumFacts *managed = work->albums != NULL && title->id > 0 ?
+				g_hash_table_lookup(work->albums, &title->id) : NULL;
+			g_autofree gchar *line = NULL;
+			g_autofree gchar *href = NULL;
+			HtmxNode *corner = NULL;
+
+			if (managed != NULL) {
+				corner = state_mark_link(managed);
+				href = album_href(managed->id);
+			} else if (title->id > 0) {
+				g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
+				g_autofree gchar *aria = g_strdup_printf("Add %s", title->title);
+				HtmxButton *button = htmx_button_new_submit();
+
+				htmx_node_set_text_content(HTMX_NODE(button), "Add");
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "name", "title");
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "value", value);
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-label", aria);
+				htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
+				corner = HTMX_NODE(button);
+			}
+			line = title->year > 0 ? g_strdup_printf("%s, %d", type_words(title->album != NULL ?
+				title->album->primary_type : NULL, title->album != NULL ? title->album->secondary_types : NULL),
+				title->year) : g_strdup(type_words(title->album != NULL ? title->album->primary_type : NULL,
+				title->album != NULL ? title->album->secondary_types : NULL));
+			ADD(grid, axis_web_meta_card_new_full(title, poster, corner, FALSE, href, line, album_lines(title)));
+		}
+		ADD(form, grid);
+		ADD(content, form);
+	}
+	ADD(content, music_attribution(NULL, NULL, TRUE));
+	return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	AddWork *work = g_new0(AddWork, 1);
+	const gchar *raw = htmx_request_get_query_param(request, "q");
+
+	if (raw != NULL && (strlen(raw) > MAX_QUERY_BYTES || !g_utf8_validate(raw, -1, NULL))) {
+		work->too_long = TRUE;
+	} else {
+		work->query = axis_meta_query_clean(raw);
+		if (work->query != NULL && g_utf8_strlen(work->query, -1) < 2)
+			g_clear_pointer(&work->query, g_free);
+	}
+	return axis_music_web_dispatch(user_data, request, add_run, add_done, work, add_work_free);
+}
+
+/* ── An artist's page ───────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64               id;	/* meta_music_artist */
+	gboolean             admin;
+	AxisMetaMusicArtist *artist;
+	GPtrArray           *titles;	/* AxisMetaTitle, its albums as stored */
+	GHashTable          *albums;	/* title id -> AxisAlbumFacts, managed */
+	GPtrArray           *profiles;
+	GPtrArray           *folders;
+	gchar               *problem;	/* MusicBrainz did not answer */
+	gboolean             whole;
+	GError              *error;
+} ArtistWork;
+
+static void
+artist_work_free(gpointer data)
+{
+	ArtistWork *work = data;
+
+	g_clear_pointer(&work->artist, axis_meta_music_artist_free);
+	g_clear_pointer(&work->titles, g_ptr_array_unref);
+	g_clear_pointer(&work->albums, g_hash_table_unref);
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_free(work->problem);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+artist_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	ArtistWork *work = data;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint i;
+
+	if (!axis_meta_music_load_artist(self->meta, work->id, NULL, &work->artist, &work->error) ||
+	    work->artist == NULL)
+		return;
+	/* Its list from MusicBrainz, for an administrator, when it was never
+	 * read; a person who is not one sees what is stored. */
+	if (work->admin && work->artist->groups_fetched_us == 0) {
+		g_autoptr(GError) local = NULL;
+		g_autoptr(GArray) read_ids = NULL;
+		AxisMetaMusicRead read;
+
+		memset(&read, 0, sizeof(read));
+		if (!axis_meta_music_fetch_artist_albums(self->meta, work->id, TRUE, NULL, &read_ids, &read, &local) &&
+		    !ask_failed(&local, &work->problem, &work->error)) {
+			axis_meta_music_read_clear(&read);
+			return;
+		}
+		axis_meta_music_read_clear(&read);
+		g_clear_pointer(&work->artist, axis_meta_music_artist_free);
+		if (!axis_meta_music_load_artist(self->meta, work->id, NULL, &work->artist, &work->error) ||
+		    work->artist == NULL)
+			return;
+	}
+	work->whole = work->artist->groups_whole;
+	if (!axis_meta_music_load_artist_albums(self->meta, work->id, &work->titles, &work->error))
+		return;
+	for (i = 0; i < work->titles->len; i++)
+		g_array_append_val(ids, ((const AxisMetaTitle *)g_ptr_array_index(work->titles, i))->id);
+	if (!axis_music_find_titles(self, ids, &work->albums, &work->error))
+		return;
+	if (work->admin && (!axis_music_profiles(self, &work->profiles, &work->error) ||
+	    !axis_music_folders(self, &work->folders, &work->error)))
+		return;
+}
+
+static HtmxResponse *
+artist_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ArtistWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *action = NULL;
+	HtmxNode *list_parent;
+	HtmxForm *form = NULL;
+	guint offered = 0;
+	guint g;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->artist == NULL)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such artist.");
+	{
+		HtmxNode *notice = done_notice(request);
+
+		if (notice != NULL)
+			ADD(content, notice);
+	}
+	{
+		HtmxHeading *h1 = htmx_h1_new();
+		HtmxBdi *name = htmx_bdi_new();
+
+		htmx_node_set_text_content(HTMX_NODE(name), work->artist->name);
+		ADD(h1, name);
+		ADD(content, h1);
+	}
+	if (work->artist->disambiguation != NULL)
+		ADD(content, text_node(HTMX_NODE(htmx_p_new()), "title-subtitle", work->artist->disambiguation));
+	ADD(content, axis_web_page_intro(work->admin ? "The artist's albums as MusicBrainz lists them, by type. The "
+		"studio albums and the EPs are ticked; tick or untick any, then add them. Axis adds no later album of the "
+		"artist by itself." : "The artist's albums as MusicBrainz lists them, by type."));
+	if (work->problem != NULL)
+		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
+	if (work->titles->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", work->admin ? "MusicBrainz lists no album of this artist." :
+			"No album of this artist is known yet."));
+		ADD(content, music_attribution("artist", work->artist->mbid, FALSE));
+		return axis_web_page_respond(request, work->artist->name, HTMX_NODE(content));
+	}
+	if (!work->whole)
+		ADD(content, axis_web_storage_text("help", "MusicBrainz's list was not read to its end, so the artist may "
+			"have albums that are not shown."));
+	action = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/add", work->id);
+	if (work->admin) {
+		form = post_form(request, action);
+		htmx_element_set_id(HTMX_ELEMENT(form), "artist-add");
+		list_parent = HTMX_NODE(form);
+	} else {
+		list_parent = HTMX_NODE(content);
+	}
+	for (g = 0; g < AXIS_MUSIC_N_GROUPS; g++) {
+		HtmxUl *list = NULL;
+
+		for (i = 0; i < work->titles->len; i++) {
+			const AxisMetaTitle *title = g_ptr_array_index(work->titles, i);
+			const AxisMetaAlbum *album = title->album;
+			AxisMusicGroup group = axis_music_group_of(album != NULL ? album->primary_type : NULL,
+				album != NULL ? album->secondary_types : NULL);
+			const AxisAlbumFacts *managed = work->albums != NULL ? g_hash_table_lookup(work->albums, &title->id) : NULL;
+			g_autoptr(GString) words = NULL;
+			HtmxLi *item;
+
+			if (group != g)
+				continue;
+			if (list == NULL) {
+				ADD(list_parent, heading(2, axis_music_group_label(group)));
+				list = htmx_ul_new();
+				htmx_element_add_class(HTMX_ELEMENT(list), "music-groups");
+			}
+			item = htmx_li_new();
+			words = g_string_new(title->title);
+			if (title->year > 0)
+				g_string_append_printf(words, " (%d)", title->year);
+			if (album != NULL && album->disambiguation != NULL)
+				g_string_append_printf(words, ", %s", album->disambiguation);
+			if (managed != NULL) {
+				AxisAlbumState state = axis_album_derive(managed, NULL);
+				g_autofree gchar *href = album_href(managed->id);
+
+				ADD(item, axis_web_browser_link(href, words->str));
+				ADD(item, state_badge(state));
+			} else if (work->admin) {
+				g_autofree gchar *id = g_strdup_printf("artist-album-%" G_GINT64_FORMAT, title->id);
+				g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, title->id);
+				const gchar *why = axis_music_group_unticked_why(group);
+
+				if (!axis_music_group_ticked(group) && why != NULL)
+					g_string_append_printf(words, ": not ticked, as %s", why);
+				ADD(item, axis_web_storage_checkbox_full(id, words->str, name, FALSE, axis_music_group_ticked(group)));
+				offered++;
+			} else {
+				ADD(item, text_node(HTMX_NODE(htmx_span_new()), NULL, words->str));
+			}
+			ADD(list, item);
+		}
+		if (list != NULL)
+			ADD(list_parent, list);
+	}
+	if (form != NULL) {
+		if (offered > 0) {
+			HtmxDiv *choices = htmx_div_new();
+
+			htmx_element_add_class(HTMX_ELEMENT(choices), "inline-form");
+			ADD(choices, profile_field(work->profiles, 0, "artist-profile"));
+			ADD(choices, folder_field(work->folders, -1, "artist-root"));
+			ADD(form, choices);
+			ADD(form, submit_button("Add these albums", "button-primary"));
+		} else {
+			ADD(form, axis_web_storage_text("help", "Every album listed is in Music already."));
+		}
+		ADD(content, form);
+	}
+	ADD(content, music_attribution("artist", work->artist->mbid, FALSE));
+	return axis_web_page_respond(request, work->artist->name, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_artist(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	ArtistWork *work;
+	gint64 id = param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(ArtistWork, 1);
+	work->id = id;
+	work->admin = axis_web_request_is_admin(request);
+	return axis_music_web_dispatch(user_data, request, artist_run, artist_done, work, artist_work_free);
+}
+
+/* ── Format profiles ────────────────────────────────────────────── */
+
+typedef struct
+{
+	GPtrArray *profiles;
+	gint64     default_id;
+	GError    *error;
+} ProfilesWork;
+
+static void
+profiles_work_free(gpointer data)
+{
+	ProfilesWork *work = data;
+
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+profiles_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	ProfilesWork *work = data;
+
+	if (axis_music_profiles(self, &work->profiles, &work->error))
+		work->default_id = axis_music_default_profile(self, &work->error);
+}
+
+/* "FLAC, FLAC 24-bit, ALAC" of @formats from @from to @to. */
+static gchar *
+formats_text(
+	const GPtrArray *formats,
+	guint            from,
+	guint            to
+){
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint i;
+
+	for (i = from; i < to && i < formats->len; i++)
+		g_string_append_printf(text, "%s%s", i > from ? ", " : "", (const gchar *)g_ptr_array_index(formats, i));
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+static HtmxResponse *
+profiles_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ProfilesWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Format profiles"));
+	ADD(content, axis_web_page_intro("What an album may be fetched as. The formats a profile prefers are taken first; "
+		"one it accepts but does not prefer is taken only after the album has been searched for the profile's wait "
+		"without a preferred one. Axis never replaces a file by itself. These profiles come with Axis; changing them "
+		"comes in a later version, with the searches."));
+	for (i = 0; i < work->profiles->len; i++) {
+		const AxisMusicProfile *profile = g_ptr_array_index(work->profiles, i);
+		g_autofree gchar *preferred = formats_text(profile->formats, 0, profile->preferred);
+		g_autofree gchar *accepted = formats_text(profile->formats, profile->preferred, profile->formats->len);
+		g_autofree gchar *wait = g_strdup_printf("%d %s", profile->wait_days, profile->wait_days == 1 ? "day" : "days");
+		g_autofree gchar *title = g_strdup_printf("%s%s", profile->name, profile->id == work->default_id ?
+			" (new albums take it)" : "");
+		HtmxNode *card = card_new(title);
+		HtmxNode *facts = axis_web_browser_facts_new();
+
+		axis_web_browser_fact(facts, "Preferred, in order", preferred);
+		axis_web_browser_fact(facts, "Also accepted", accepted[0] != '\0' ? accepted : "Nothing else");
+		if (accepted[0] != '\0')
+			axis_web_browser_fact(facts, "Wait before one not preferred", wait);
+		axis_web_browser_fact(facts, "Kept as", "As fetched");
+		axis_web_browser_fact(facts, "A release that names no format", profile->unstated_ok ? "Accepted" :
+			"Not accepted");
+		ADD(card, facts);
+		ADD(content, card);
+	}
+	return axis_web_page_respond(request, "Format profiles", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_profiles(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return axis_music_web_dispatch(user_data, request, profiles_run, profiles_done, g_new0(ProfilesWork, 1),
+		profiles_work_free);
+}
+
+/* ── Music settings ─────────────────────────────────────────────── */
+
+typedef struct
+{
+	/* What a form posted (nullable each). */
+	gchar           *naming;
+	gchar           *profile;
+	gchar           *contact;
+	gboolean         saving;
+	gchar           *refused;	/* why a value was refused */
+	AxisMusicNaming  chosen;
+	gboolean         naming_set;
+	gchar           *contact_now;
+	GPtrArray       *profiles;
+	gint64           default_id;
+	AxisMetaProviderStatus status;
+	gboolean         have_status;
+	GError          *error;
+} SettingsWork;
+
+static void
+settings_work_free(gpointer data)
+{
+	SettingsWork *work = data;
+
+	g_free(work->naming);
+	g_free(work->profile);
+	g_free(work->contact);
+	g_free(work->refused);
+	g_free(work->contact_now);
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	if (work->have_status)
+		axis_meta_provider_status_clear(&work->status);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* The provider of music's status, from the metadata layer. */
+static gboolean
+music_status(
+	AxisMusic              *self,
+	AxisMetaProviderStatus *status
+){
+	const AxisMetaProviderInfo *info = axis_music_provider(self);
+	guint i;
+
+	for (i = 0; info != NULL && i < axis_meta_n_providers(self->meta); i++) {
+		if (axis_meta_provider_at(self->meta, i) == info) {
+			axis_meta_provider_status(self->meta, i, status);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static void
+settings_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	SettingsWork *work = data;
+
+	if (work->saving && self->settings != NULL) {
+		AxisSettingChange changes[3];
+		g_autoptr(GPtrArray) problems = NULL;
+		g_autoptr(GError) local = NULL;
+		guint n = 0;
+
+		memset(changes, 0, sizeof(changes));
+		if (work->naming != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_NAMING;
+			changes[n++].text = work->naming;
+		}
+		if (work->profile != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_DEFAULT_PROFILE;
+			changes[n++].text = work->profile;
+		}
+		if (work->contact != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_CONTACT;
+			changes[n++].text = work->contact;
+		}
+		if (n > 0 && !axis_settings_set_many(self->settings, changes, n, NULL, &problems, &local)) {
+			if (!g_error_matches(local, AXIS_ERROR, AXIS_ERROR_SETTING)) {
+				work->error = g_steal_pointer(&local);
+				return;
+			}
+			work->refused = g_strdup(local->message);
+		}
+	}
+	work->chosen = axis_music_naming_get(self);
+	work->naming_set = self->settings != NULL && axis_settings_is_set(self->settings, AXIS_MUSIC_SETTING_NAMING);
+	work->contact_now = self->settings != NULL ? axis_settings_get_string(self->settings, AXIS_MUSIC_SETTING_CONTACT) :
+		NULL;
+	if (!axis_music_profiles(self, &work->profiles, &work->error))
+		return;
+	work->default_id = axis_music_default_profile(self, &work->error);
+	work->have_status = music_status(self, &work->status);
+}
+
+static HtmxNode *
+naming_card(
+	HtmxRequest  *request,
+	SettingsWork *work
+){
+	HtmxNode *card = card_new("How albums are named");
+	HtmxForm *form = post_form(request, "/music/settings");
+	HtmxFieldset *set = htmx_fieldset_new();
+	HtmxLegend *legend = htmx_legend_new();
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "naming");
+	ADD(card, axis_web_storage_text("help", work->naming_set ? "How Axis names an album's folder and its files in a "
+		"Music folder. A change applies to what Axis files from then on: nothing already in a library is renamed or "
+		"moved." : "Choose how Axis names an album's folder and its files in a Music folder, before it files any. "
+		"Until you choose, it uses the first. A change later applies to what Axis files from then on: nothing already "
+		"in a library is renamed or moved."));
+	htmx_node_set_text_content(HTMX_NODE(legend), "Naming");
+	ADD(set, legend);
+	for (i = 0; i < AXIS_MUSIC_N_NAMINGS; i++) {
+		g_autofree gchar *id = g_strdup_printf("music-naming-%u", i);
+		HtmxDiv *choice = htmx_div_new();
+		HtmxInput *radio = htmx_input_new(HTMX_INPUT_RADIO);
+		HtmxLabel *label = htmx_label_new_for(id);
+
+		htmx_element_add_class(HTMX_ELEMENT(choice), "field-check");
+		htmx_element_set_id(HTMX_ELEMENT(radio), id);
+		htmx_input_set_name(radio, "naming");
+		htmx_input_set_value(radio, axis_music_naming_value(i));
+		if (i == (guint)work->chosen)
+			htmx_element_set_attribute(HTMX_ELEMENT(radio), "checked", "checked");
+		ADD(choice, radio);
+		htmx_node_set_text_content(HTMX_NODE(label), axis_music_naming_label(i));
+		ADD(choice, label);
+		ADD(choice, text_node(HTMX_NODE(htmx_p_new()), "help naming-example", axis_music_naming_example(i)));
+		ADD(set, choice);
+	}
+	ADD(form, set);
+	ADD(form, submit_button("Save the naming", "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
+static HtmxNode *
+profile_card(
+	HtmxRequest  *request,
+	SettingsWork *work
+){
+	HtmxNode *card = card_new("New albums");
+	HtmxForm *form = post_form(request, "/music/settings");
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "new-albums");
+	ADD(card, axis_web_storage_text("help", "The format profile an album takes when the form that adds it names none. "
+		"The Add page and an artist's page choose it first."));
+	ADD(form, profile_field(work->profiles, work->default_id, "music-default-profile"));
+	ADD(form, submit_button("Save the profile", "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
+static HtmxNode *
+musicbrainz_card(
+	HtmxRequest  *request,
+	SettingsWork *work
+){
+	HtmxNode *card = card_new("MusicBrainz");
+	HtmxForm *form = post_form(request, "/music/settings");
+	gboolean none = work->contact_now == NULL || work->contact_now[0] == '\0';
+	HtmxP *rules = htmx_p_new();
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "musicbrainz");
+	ADD(card, axis_web_storage_text("help", "MusicBrainz gives the details of artists and albums, and the Cover Art "
+		"Archive their covers. Axis asks MusicBrainz at most once a second for the whole installation, as its rules "
+		"ask, and names a contact in each request."));
+	if (none)
+		ADD(card, axis_web_storage_text("notice", "No contact is set, so Axis names the Axis project's address. Set "
+			"an e-mail address or a web page of your own: MusicBrainz asks programs for one, to reach the person who "
+			"runs them when something goes wrong."));
+	htmx_element_add_class(HTMX_ELEMENT(rules), "help");
+	ADD(rules, text_node(HTMX_NODE(htmx_span_new()), NULL, "Why a contact is asked for: "));
+	ADD(rules, outside_link(AXIS_META_MUSICBRAINZ_RULES_URL, "MusicBrainz's rules for its web service"));
+	ADD(rules, text_node(HTMX_NODE(htmx_span_new()), NULL, "."));
+	ADD(card, rules);
+	ADD(form, axis_web_storage_text_field("music-contact", "Contact for MusicBrainz", "contact", none ? "" :
+		work->contact_now, "music@example.org", "An e-mail address, or the address of a web page of yours. It goes "
+		"to MusicBrainz and its Cover Art Archive, and nowhere else. Leave it empty to name the project's address."));
+	ADD(form, submit_button("Save the contact", "button-primary"));
+	ADD(card, form);
+	if (work->have_status && work->status.unreadable_us != 0 &&
+	    work->status.unreadable_runs >= UNREADABLE_NOTICE_RUNS) {
+		g_autofree gchar *why = axis_library_text_clean(work->status.unreadable_why != NULL ?
+			work->status.unreadable_why : "it was not of the shape that Axis reads", UNREADABLE_NOTICE_CHARS);
+		g_autofree gchar *text = g_strdup_printf("MusicBrainz's last %u answers could not be read: %s. The details "
+			"stored before are shown; a newer version of Axis may be needed.", work->status.unreadable_runs, why);
+
+		ADD(card, axis_web_storage_text("notice notice-warning", text));
+	}
+	return card;
+}
+
+static HtmxResponse *
+settings_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	SettingsWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->saving && work->refused == NULL)
+		return axis_web_place_redirect(request, "/music/settings", "saved", work->naming != NULL ? "naming" :
+			work->profile != NULL ? "new-albums" : "musicbrainz");
+	ADD(content, heading(1, "Music settings"));
+	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, and "
+		"how Axis asks MusicBrainz."));
+	if (work->refused != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
+
+		ADD(content, axis_web_storage_text("notice notice-warning", text));
+	}
+	if (g_strcmp0(htmx_request_get_query_param(request, "done"), "saved") == 0)
+		ADD(content, axis_web_storage_text("notice notice-ok", "Saved."));
+	/* The naming first: it is what to choose before anything is filed. */
+	ADD(content, naming_card(request, work));
+	ADD(content, profile_card(request, work));
+	ADD(content, musicbrainz_card(request, work));
+	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+start_settings(
+	HtmxRequest *request,
+	gpointer     user_data,
+	gboolean     saving
+){
+	SettingsWork *work = g_new0(SettingsWork, 1);
+
+	work->saving = saving;
+	if (saving) {
+		const gchar *naming = htmx_request_get_form_value(request, "naming");
+		const gchar *profile = htmx_request_get_form_value(request, "profile");
+		const gchar *contact = htmx_request_get_form_value(request, "contact");
+
+		work->naming = naming != NULL ? g_strdup(naming) : NULL;
+		work->profile = profile != NULL ? g_strdup(profile) : NULL;
+		work->contact = contact != NULL ? g_strstrip(g_strdup(contact)) : NULL;
+	}
+	return axis_music_web_dispatch(user_data, request, settings_run, settings_done, work, settings_work_free);
+}
+
+static HtmxResponse *
+handle_settings(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_settings(request, user_data, FALSE);
+}
+
+static HtmxResponse *
+handle_settings_save(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_settings(request, user_data, TRUE);
+}
+
+/* ── The actions ────────────────────────────────────────────────── */
+
+typedef enum
+{
+	ACT_ADD,
+	ACT_ADD_MANY,
+	ACT_EDIT,
+	ACT_SWITCH,
+	ACT_RELEASE,
+	ACT_REMOVE
+} Act;
+
+typedef struct
+{
+	Act        act;
+	gint64     id;		/* the album; the artist (add many) */
+	gint64     title_id;
+	gint64     profile_id;
+	gint64     root_id;
+	gboolean   root_given;
+	gboolean   on;
+	gint64     release_id;
+	GArray    *picks;	/* add many: title ids */
+	gchar     *user;
+	gint64     album_id;	/* out: the album added, or the one managed already */
+	guint      added;	/* out: add many */
+	GError    *error;
+} ActWork;
+
+static void
+act_work_free(gpointer data)
+{
+	ActWork *work = data;
+
+	g_clear_pointer(&work->picks, g_array_unref);
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+act_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	ActWork *work = data;
+
+	/* No folder chosen (an Add from a card): the only one, when there is
+	 * exactly one. */
+	if ((work->act == ACT_ADD || work->act == ACT_ADD_MANY) && !work->root_given) {
+		g_autoptr(GPtrArray) folders = NULL;
+
+		if (!axis_music_folders(self, &folders, &work->error))
+			return;
+		if (folders->len == 1)
+			work->root_id = ((const AxisMusicFolder *)g_ptr_array_index(folders, 0))->id;
+	}
+	switch (work->act) {
+	case ACT_ADD:
+		{
+			AxisMusicAdd add;
+
+			memset(&add, 0, sizeof(add));
+			add.title_id = work->title_id;
+			add.profile_id = work->profile_id;
+			add.root_id = work->root_id;
+			axis_music_add_prepare(self, work->title_id);
+			(void)axis_music_add(self, &add, work->user, &work->album_id, &work->error);
+		}
+		break;
+	case ACT_ADD_MANY:
+		(void)axis_music_add_many(self, work->picks, work->profile_id, work->root_id, work->user, &work->added,
+			&work->error);
+		break;
+	case ACT_EDIT:
+		(void)axis_music_edit(self, work->id, work->profile_id, work->root_id, work->user, &work->error);
+		break;
+	case ACT_SWITCH:
+		(void)axis_music_set_switch(self, work->id, work->on, work->user, &work->error);
+		break;
+	case ACT_RELEASE:
+		(void)axis_music_choose_release(self, work->id, work->release_id, work->user, &work->error);
+		break;
+	default:
+		(void)axis_music_remove(self, work->id, work->user, &work->error);
+		break;
+	}
+}
+
+static HtmxResponse *
+act_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ActWork *work = data;
+	g_autofree gchar *location = NULL;
+	const gchar *headings[] = { "Not added", "Not added", "Not saved", "Not saved", "Not saved", "Not removed" };
+
+	if (work->error != NULL) {
+		g_autofree gchar *message = NULL;
+		guint status;
+
+		if (work->error->domain != AXIS_MUSIC_ERROR)
+			return axis_web_internal_error(request, work->error);
+		message = g_strdup_printf("%c%s.", g_ascii_toupper(work->error->message[0]), work->error->message + 1);
+		if (work->error->code == AXIS_MUSIC_ERROR_EXISTS && work->album_id > 0) {
+			/* Refused, with the way to the album that is managed. */
+			g_autoptr(HtmxDiv) content = htmx_div_new();
+			g_autofree gchar *href = album_href(work->album_id);
+			HtmxResponse *response;
+			HtmxP *line = htmx_p_new();
+
+			ADD(content, heading(1, "Not added"));
+			ADD(content, axis_web_storage_text(NULL, message));
+			ADD(line, axis_web_browser_link(href, "Open the album"));
+			ADD(content, line);
+			response = axis_web_page_respond(request, "Not added", HTMX_NODE(content));
+			htmx_response_set_status(response, 409);
+			return response;
+		}
+		status = work->error->code == AXIS_MUSIC_ERROR_NOT_FOUND ? 404 :
+			work->error->code == AXIS_MUSIC_ERROR_INVALID ? 400 : 409;
+		return axis_web_error_respond(request, status, headings[work->act], message);
+	}
+	switch (work->act) {
+	case ACT_ADD:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " added", work->album_id);
+		location = album_href(work->album_id);
+		return axis_web_place_redirect(request, location, "added", NULL);
+	case ACT_ADD_MANY:
+		axis_web_storage_audit(request, "%u albums of artist %" G_GINT64_FORMAT " added", work->added, work->id);
+		location = artist_href(work->id);
+		return axis_web_place_redirect(request, location, "added-many", NULL);
+	case ACT_EDIT:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " changed", work->id);
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, "saved", "settings");
+	case ACT_SWITCH:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " switched %s", work->id, work->on ? "on" : "off");
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, work->on ? "switched-on" : "switched-off", NULL);
+	case ACT_RELEASE:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " release chosen", work->id);
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, "release", "releases");
+	default:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " removed", work->id);
+		return axis_web_place_redirect(request, "/music", "removed", NULL);
+	}
+}
+
+/* The ids of the form's fields named @prefix<id> with the value "yes";
+ * FALSE when there are too many or one is not a number. */
+static gboolean
+form_ids(
+	HtmxRequest  *request,
+	const gchar  *prefix,
+	GArray      **out
+){
+	GHashTable *fields = htmx_request_get_form_data(request);
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+
+	*out = g_array_new(FALSE, FALSE, sizeof(gint64));
+	if (fields == NULL)
+		return TRUE;
+	g_hash_table_iter_init(&iter, fields);
+	while (g_hash_table_iter_next(&iter, &key, &value)) {
+		gint64 id;
+
+		if (!g_str_has_prefix(key, prefix) || g_strcmp0(value, "yes") != 0)
+			continue;
+		id = number_of((const gchar *)key + strlen(prefix));
+		if (id <= 0 || (*out)->len >= MAX_PICKS)
+			return FALSE;
+		g_array_append_val(*out, id);
+	}
+	return TRUE;
+}
+
+static HtmxResponse *
+start_act(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data,
+	Act          act
+){
+	ActWork *work = g_new0(ActWork, 1);
+	const gchar *root = htmx_request_get_form_value(request, "root");
+
+	work->act = act;
+	work->user = g_strdup(axis_web_request_get_username(request));
+	work->profile_id = number_of(htmx_request_get_form_value(request, "profile"));
+	work->root_given = root != NULL;
+	work->root_id = number_of(root);
+	work->id = param_id(params);
+	switch (act) {
+	case ACT_ADD:
+		work->title_id = number_of(htmx_request_get_form_value(request, "title"));
+		if (work->title_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not added", "Choose an album to add.");
+		}
+		break;
+	case ACT_ADD_MANY:
+		if (work->id <= 0 || !form_ids(request, "album-", &work->picks) || work->picks->len == 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not added", "Tick the albums to add.");
+		}
+		break;
+	case ACT_EDIT:
+		if (work->id <= 0 || work->profile_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not saved", "Choose a format profile.");
+		}
+		break;
+	case ACT_SWITCH:
+		work->on = axis_web_storage_form_yes(request, "on");
+		if (work->id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 404, "Not found", "There is no such album in Music.");
+		}
+		break;
+	case ACT_RELEASE:
+		{
+			const gchar *release = htmx_request_get_form_value(request, "release");
+
+			work->release_id = number_of(release);
+			if (work->id <= 0 || release == NULL || (work->release_id == 0 && g_strcmp0(release, "0") != 0)) {
+				act_work_free(work);
+				return axis_web_error_respond(request, 400, "Not saved", "Choose a release of the album.");
+			}
+		}
+		break;
+	default:
+		if (work->id <= 0 || !axis_web_storage_form_yes(request, "confirm")) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not removed", "Removing an album is confirmed on the page "
+				"that says what it does.");
+		}
+		break;
+	}
+	return axis_music_web_dispatch(user_data, request, act_run, act_done, work, act_work_free);
+}
+
+static HtmxResponse *
+handle_add(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_ADD);
+}
+
+static HtmxResponse *
+handle_add_many(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_ADD_MANY);
+}
+
+static HtmxResponse *
+handle_edit(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_EDIT);
+}
+
+static HtmxResponse *
+handle_switch(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_SWITCH);
+}
+
+static HtmxResponse *
+handle_release(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_RELEASE);
+}
+
+static HtmxResponse *
+handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_REMOVE);
+}
+
+/* ── Needs attention ────────────────────────────────────────────── */
+
+/*
+ * MusicBrainz's answers that could not be read, three in a row with none
+ * between that could: one notice, which names MusicBrainz and links to
+ * Music settings, where its card says it too.  In memory only.
+ */
+static gboolean
+unreadable_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisMusic *self = user_data;
+	const AxisMetaProviderInfo *info = axis_music_provider(self);
+	AxisMetaProviderStatus status;
+	AxisAttentionItem *item;
+
+	if (info == NULL || !music_status(self, &status))
+		return TRUE;
+	if (status.unreadable_us != 0 && status.unreadable_runs >= UNREADABLE_NOTICE_RUNS) {
+		g_autofree gchar *why = axis_library_text_clean(status.unreadable_why != NULL ? status.unreadable_why :
+			"it was not of the shape that Axis reads", UNREADABLE_NOTICE_CHARS);
+		g_autofree gchar *text = g_strdup_printf("MusicBrainz's answers cannot be read: %s. The details stored "
+			"before are shown; a newer version of Axis may be needed.", why);
+
+		item = axis_attention_item_new("music.unreadable", info->name, AXIS_ATTENTION_LOOK, 1,
+			status.unreadable_us / G_USEC_PER_SEC);
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, "/music/settings#musicbrainz", "Open Music settings");
+		item->since_us = status.unreadable_us;
+		g_ptr_array_add(items, item);
+	}
+	axis_meta_provider_status_clear(&status);
+	(void)reading;
+	return TRUE;
+}
+
+/* ── The dashboard ──────────────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean ok;
+	guint    counts[AXIS_ALBUM_N_STATES];
+	gint64   taken_us;
+} DashFigures;
+
+static gpointer
+dash_collect(gpointer user_data)
+{
+	AxisMusic *self = user_data;
+	DashFigures *figures = g_new0(DashFigures, 1);
+	g_autoptr(GError) error = NULL;
+
+	figures->taken_us = g_get_real_time();
+	figures->ok = axis_music_count(self, figures->counts, &error);
+	if (!figures->ok)
+		g_debug("dashboard: the albums could not be counted: %s", error->message);
+	return figures;
+}
+
+/* "Music", and the albums in each state that has any, each linking to the
+ * list of that state, in the card of what is coming in, after Books. */
+static void
+dash_render(
+	AxisWebDashboard *board,
+	HtmxRequest      *request,
+	gpointer          data,
+	gpointer          user_data
+){
+	DashFigures *figures = data;
+	HtmxDiv *piece;
+	HtmxUl *list;
+	guint total = 0;
+	guint i;
+
+	if (figures == NULL || !figures->ok)
+		return;
+	for (i = 0; i < AXIS_ALBUM_N_STATES; i++)
+		total += figures->counts[i];
+	if (total == 0)
+		return;
+	piece = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(piece), "dash-piece");
+	ADD(piece, text_node(HTMX_NODE(htmx_p_new()), "dash-subhead", "Music"));
+	list = htmx_ul_new();
+	htmx_element_add_class(HTMX_ELEMENT(list), "space-list");
+	for (i = 0; i < AXIS_ALBUM_N_STATES; i++) {
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *count = NULL;
+		HtmxLi *item;
+		HtmxSpan *name;
+		HtmxA *link;
+
+		if (figures->counts[i] == 0)
+			continue;
+		href = g_strdup_printf("/music?state=%s", axis_album_state_name(i));
+		count = g_strdup_printf("%u", figures->counts[i]);
+		item = htmx_li_new();
+		name = htmx_span_new();
+		link = htmx_a_new_with_href(href);
+		htmx_element_add_class(HTMX_ELEMENT(item), "space-item");
+		htmx_element_add_class(HTMX_ELEMENT(name), "space-name");
+		htmx_node_set_text_content(HTMX_NODE(link), axis_album_state_label(i));
+		ADD(name, link);
+		ADD(item, name);
+		ADD(item, text_node(HTMX_NODE(htmx_span_new()), "space-figures", count));
+		ADD(list, item);
+	}
+	ADD(piece, list);
+	ADD(piece, axis_web_dashboard_as_of("As of", figures->taken_us));
+	axis_web_dashboard_add(board, AXIS_WEB_DASHBOARD_COMING_IN, 35, "/music", HTMX_NODE(piece));
+	(void)request;
+	(void)user_data;
+}
+
+/* ── The routes ─────────────────────────────────────────────────── */
+
+void
+axis_music_web_register(
+	AxisMusic *self,
+	AxisWeb   *web
+){
+	axis_web_add_attention_source(web, "the music provider's answers", unreadable_source, self);
+	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
+	/* The fixed addresses before the ones with a parameter in their place. */
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/artists", AXIS_WEB_ROUTE_DEFAULT, handle_artists, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/add", AXIS_WEB_ROUTE_ADMIN, handle_add_page, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/profiles", AXIS_WEB_ROUTE_ADMIN, handle_profiles, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/settings", AXIS_WEB_ROUTE_ADMIN, handle_settings, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/settings", AXIS_WEB_ROUTE_ADMIN, handle_settings_save, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums", AXIS_WEB_ROUTE_ADMIN, handle_add, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/albums/:id", AXIS_WEB_ROUTE_DEFAULT, handle_album, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/albums/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove_page,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/edit", AXIS_WEB_ROUTE_ADMIN, handle_edit, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/switch", AXIS_WEB_ROUTE_ADMIN, handle_switch, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/release", AXIS_WEB_ROUTE_ADMIN, handle_release,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/artists/:id", AXIS_WEB_ROUTE_DEFAULT, handle_artist, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/artists/:id/add", AXIS_WEB_ROUTE_ADMIN, handle_add_many,
+		self);
+}

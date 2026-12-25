@@ -155,3 +155,4 @@
 20261224020458_books_mail.sql
 20261224121610_conversion_not_smaller.sql
 20261225000038_music_catalogue.sql
+20261225032502_music_module.sql

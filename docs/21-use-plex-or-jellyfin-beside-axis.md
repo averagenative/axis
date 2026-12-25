@@ -55,7 +55,9 @@ look in the same folders.
    addition, and the server's own scan finds anything a request missed.
    Plex's automatic detection does not work on most network mounts, so on a
    network mount the rescan requests matter most.
-3. For a **Books** library folder that Axis keeps, add a library in the
+3. Axis files no music yet, so a **Music** library folder needs nothing in
+   the server for Axis's sake.
+4. For a **Books** library folder that Axis keeps, add a library in the
    server only if your server has a library for books, such as Jellyfin's.
    Plex has no library for ebooks. Axis names a book's folder
    `<Author>/<Title>` ([The names Axis writes](#the-names-axis-writes)) and
@@ -63,7 +65,7 @@ look in the same folders.
    movie. A book that Axis hands to an ingest folder is not in a library
    folder, and no request is sent for it. Axis's book requests were not
    tried against a real Plex or Jellyfin.
-4. For a YouTube library folder, add a library of its own, with the
+5. For a YouTube library folder, add a library of its own, with the
    settings that [Download a video from YouTube](17-download-from-youtube.md)
    gives. Axis does not add it for you.
 

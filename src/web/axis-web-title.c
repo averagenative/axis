@@ -464,7 +464,7 @@ title_line(const AxisMetaTitle *title)
 
 	htmx_element_add_class(HTMX_ELEMENT(list), "title-line");
 	line_item(HTMX_NODE(list), title->kind == AXIS_META_KIND_SERIES ? "TV series" : title->kind == AXIS_META_KIND_BOOK ?
-		"Book" : "Movie");
+		"Book" : title->kind == AXIS_META_KIND_ALBUM ? "Album" : "Movie");
 	if (year != NULL)
 		line_item(HTMX_NODE(list), year);
 	if (runtime != NULL)
@@ -552,7 +552,7 @@ facts_card(const AxisMetaTitle *title)
 	gboolean series = title->kind == AXIS_META_KIND_SERIES;
 	gboolean book = title->kind == AXIS_META_KIND_BOOK;
 	HtmxNode *card = axis_web_storage_card(series ? "Details of this series" : book ? "Details of this book" :
-		"Details of this movie");
+		title->kind == AXIS_META_KIND_ALBUM ? "Details of this album" : "Details of this movie");
 	HtmxNode *facts = axis_web_browser_facts_new();
 	HtmxNode *links = axis_web_meta_id_links(title);
 	guint i;

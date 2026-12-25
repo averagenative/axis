@@ -1,0 +1,69 @@
+/*
+ * axis-test-musicbrainz.h - a stand-in MusicBrainz and Cover Art Archive on
+ * loopback, answering from the hand-made fixtures of
+ * tests/fixtures/musicbrainz/ (made-up artists, albums and ids), for the
+ * Music module's tests
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * test-meta-musicbrainz.c keeps a stand-in of its own, with the faults the
+ * provider's tests need; this one answers each call of design.md section 2
+ * as the fixtures do, counts what it was asked, and can answer with
+ * something that cannot be read.
+ */
+
+#ifndef AXIS_TEST_MUSICBRAINZ_H
+#define AXIS_TEST_MUSICBRAINZ_H
+
+#include <glib.h>
+
+#include "axis-test-plex.h"
+#include "meta/axis-meta.h"
+#include "meta/axis-meta-provider.h"
+
+G_BEGIN_DECLS
+
+/* The fixtures' ids. */
+#define AXIS_TEST_MB_A1 "a1000000-0000-4000-8000-000000000001"	/* Bo Sample, the folk singer */
+#define AXIS_TEST_MB_A2 "a1000000-0000-4000-8000-000000000002"	/* Bo Sample, the synth duo */
+#define AXIS_TEST_MB_B1 "b1000000-0000-4000-8000-000000000001"	/* Copperfen Nights */
+#define AXIS_TEST_MB_B2 "b1000000-0000-4000-8000-000000000002"	/* Tidewater Almanac */
+#define AXIS_TEST_MB_B3 "b1000000-0000-4000-8000-000000000003"	/* Saltmere EP */
+#define AXIS_TEST_MB_B4 "b1000000-0000-4000-8000-000000000004"	/* Live at the Example Hall */
+#define AXIS_TEST_MB_B5 "b1000000-0000-4000-8000-000000000005"	/* Ledger Songs 2015-2020, a compilation */
+#define AXIS_TEST_MB_B6 "b1000000-0000-4000-8000-000000000006"	/* Harbour Clerk, a single */
+#define AXIS_TEST_MB_B7 "b1000000-0000-4000-8000-000000000007"	/* Orchard Lanterns */
+#define AXIS_TEST_MB_C1 "c1000000-0000-4000-8000-000000000001"	/* Copperfen Nights, 12 tracks */
+#define AXIS_TEST_MB_C2 "c1000000-0000-4000-8000-000000000002"	/* its deluxe edition, 15 tracks */
+
+typedef struct
+{
+	AxisTestPlex         *api;
+	AxisTestPlex         *images;
+	gchar                *api_origin;
+	gchar                *image_origin;
+	const gchar          *image_hosts[2];
+	AxisMetaProviderInfo  info;	/* the real one, pointed at the stand-ins, at 50 a second */
+	gint                  requests;	/* atomic: requests to the API */
+	gint                  unreadable;	/* atomic: answers that cannot be read, to come */
+} AxisTestMusicBrainz;
+
+AxisTestMusicBrainz *
+axis_test_musicbrainz_new(void);
+
+void
+axis_test_musicbrainz_free(AxisTestMusicBrainz *self);
+
+/* How many requests the stand-in MusicBrainz got. */
+guint
+axis_test_musicbrainz_requests(AxisTestMusicBrainz *self);
+
+/* The next @n answers are of a shape Axis does not read. */
+void
+axis_test_musicbrainz_unreadable(
+	AxisTestMusicBrainz *self,
+	gint                 n
+);
+
+G_END_DECLS
+
+#endif /* AXIS_TEST_MUSICBRAINZ_H */

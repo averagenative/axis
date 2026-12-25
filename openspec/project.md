@@ -13,7 +13,7 @@ Axis is one long-lived daemon, written in C, that looks after a media collection
 
 Finding and downloading is the primary function. Analysis, storage and conversion are administration features for looking after the collection afterwards, and the web interface puts media first and administration second.
 
-Media types are modules that an administrator switches on or off. Movies, TV and books are built. Music, audiobooks and games are planned.
+Media types are modules that an administrator switches on or off. Movies, TV and books are built. Music is begun: its module finds and keeps albums, and downloads nothing yet. Audiobooks and games are planned.
 
 Axis is designed to run in a container, with Compose or Kubernetes, beside the indexers, download clients and media servers you have. It is not a seedbox: by default a torrent is removed from its client after import and the library keeps one copy of a title.
 
@@ -235,10 +235,11 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
 | Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video, with this server's own worker (`built-in-worker`); see the roadmap for what a run does not do yet |
 | Extension | `plugins` | Built; not reviewed, and not run on a real server |
-| Operations | `deployment`, `user-documentation` | Built; the guide has 37 pages and 24 images |
+| Operations | `deployment`, `user-documentation` | Built; the guide has 40 pages and 24 images |
 | Safety | `helper-sandbox` (ffprobe, ffmpeg and yt-dlp in a sandbox) | Built; NVENC and VA-API test encodes run in it; not run in a container or with a real yt-dlp |
 | Media | `books` (change `add-books-module`) | Stages 1a to 2 built: the list of books, Hardcover once signed in and Open Library, the book search, the grab, the follow-up, the import that checks a book's file from inside and files it as Author/Title, the hand-over to the ingest folder of a library application such as Calibre-Web-Automated, the reader and Download (stage 2b), Send to Kindle by SMTP over TLS, a book sent as it is filed, also when it arrives or when a followed series or author adds it (stage 2b, second part; the repaired copy is not built), the EPUB copy of each MOBI, AZW and AZW3 book that Axis keeps (stage 2c), the import folder that files the books put into it (stage 3, tasks 5.5 to 5.9), and the books already there: identification of the Books folders Axis keeps, a Calibre library that Axis only reads, and the duplicates of books (stage 3, tasks 5.1 to 5.3), and the direct sources, sites that Axis searches and fetches books from itself once an administrator switches one on, with definitions of Library Genesis, Project Gutenberg and Standard Ebooks (stage 6), and IRC, a direct source built in that asks the search bot of a channel and fetches from the bots of its members, off and without a nickname until an administrator sets one (stage 6b), and requests for a book in Axis's own pages and in the request portal (stage 7) (see "Books" under "Known limits") |
-| Planned | Music, the rest of books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
+| Media | `music` (change `add-music-module`) | Stage 1a built: albums in the metadata layer from MusicBrainz with their covers from the Cover Art Archive, the module with its pages, adding an album or the albums of an artist that a person ticks, the release whose songs count, and the album's state (see "Music" under "Known limits") |
+| Planned | Downloading music, the rest of books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
 
 ## The 1.0 release
 
@@ -1130,6 +1131,16 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 
 - Books in the request portal (stage 7, second part): the portal API speaks of a book only to a caller that says that it knows books, so a portal of before is told what it was told, and the portal asks a daemon of before again without that word; for five minutes after such an answer it does not say it, so that the Books tab appears up to five minutes after the daemon is updated. `art` cannot say it (it takes a title's number and nothing else), so a portal of before that asked for the cover of a book's number would get it. A cover that is behind a redirect (Open Library's, at the Internet Archive) is never fetched for the portal: it is shown once Axis holds it from its own pages. Covers come slowly, since pictures give way to questions, and a page has no script to fill them in: they are there at the next look. An answer of a provider with books left out of it (of a shape Axis does not read) is shown as it is, and only when none is left is it marked as not answered. The memory of the portal's searches (ten minutes) is of the daemon's process. Run with binaries of the commit before, in both orders, by hand on 2026-12-23, and as recorded answers and a stand-in in the test suite. Not run: the real Hardcover or Open Library through the portal, a phone, this version behind a real reverse proxy or in a container; and no person has reviewed it.
 - Requests for books (stage 7, first part, `docs/20-let-other-people-ask-for-titles.md`): that a work looks like the same book as another is worked out from the family name of an author and the titles, and from the titles of editions: a translation whose title neither work's record gives, and an author written with another family name, are not noticed. It never blocks: a person decides. The books that look alike are read from every book that Books manages, had or has, each time a request is made with automatic approval and each time the Requests page shows a book that waits. The share of look-ups for people who are not administrators is counted in memory, in questions as Hardcover counts them, so a restart starts it again, and it holds the search box, a title's page and the request portal only. A person whose request is hidden while Books is off is not told so. Not run against the real Hardcover, and no requested book has been downloaded.
+
+### Music
+
+- Stage 1a of `add-music-module` only. Axis keeps the list of albums and their states (Not out yet, Wanted, Needs attention, Not wanted), with their releases, media, tracks and credits from MusicBrainz; it searches no indexer for an album, downloads nothing and imports nothing. The states Searching, Downloading, To import, Waiting for you, Partly in library and In library are worked out from facts that no stage writes yet.
+- The header's search has no Music tab (task 1.1's last part, and its test 1.57): an album or an artist is found on **Add music** alone.
+- The format profiles "Lossless" and "MP3 for players" come with the migration and cannot be changed or added to until stage 1b.
+- Covers only of the releases that the Cover Art Archive has a front for, else of the release group's; none otherwise.
+- An artist's albums are added only from its page, which a person reviews; no artist is followed, and nothing adds a later album by itself (question 2).
+- The reference release is the earliest official release with the fewest tracks, by the default of question 1, which the owner has not confirmed yet; a person's chosen release is kept on the album and counted against instead.
+- Not run against the real MusicBrainz: the scripted session stopped at its first request (task 1.6), and the assumptions of `src/meta/axis-meta-musicbrainz-assumed.h` stand. The pages are covered by `tests/test-web-music.c` against a stand-in, and were not tried in a browser.
 
 ### Notices outside Axis
 
