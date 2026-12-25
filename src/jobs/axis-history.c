@@ -111,6 +111,19 @@ static const gchar book_events_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/* An album's history, by the books' rules (add-music-module). */
+static const gchar music_events_sql[] =
+	"WITH c AS MATERIALIZED (SELECT e.id, e.created_at AS at FROM music_event e"
+	" WHERE e.kind NOT IN ('added', 'removed') AND e.by_user IS NULL"
+	OLD_AND_AFTER("e.created_at", "e.id")
+	" ORDER BY e.created_at, e.id LIMIT $4::integer),"
+	" d AS (DELETE FROM music_event e WHERE e.id = ANY (ARRAY(SELECT c.id FROM c))"
+	" AND (e.album_id IS NULL OR " NOT_LATEST("music_event", "album_id", "e") ")"
+	" AND (e.album_id IS NOT NULL OR e.title_id IS NULL OR (SELECT count(*) FROM (SELECT 1 FROM music_event k"
+	"  WHERE k.title_id = e.title_id AND k.album_id IS NULL AND k.id > e.id LIMIT $5::integer) n) >= $5::integer)"
+	" RETURNING 1)"
+	RESULT;
+
 /*
  * Imports that ended: imported or dismissed.  Waiting, running, blocked and
  * partly imported ones are open (a person retries a partial one), and never
@@ -234,6 +247,24 @@ static const gchar book_grabs_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/* An album's grabs, by the films' rules. */
+static const gchar music_grabs_sql[] =
+	"WITH c AS MATERIALIZED (SELECT g.id, g.closed_at AS at FROM music_grab g"
+	" WHERE g.closed_at IS NOT NULL"
+	OLD_AND_AFTER("g.closed_at", "g.id")
+	" ORDER BY g.closed_at, g.id LIMIT $4::integer),"
+	" d AS (DELETE FROM music_grab g WHERE g.id = ANY (ARRAY(SELECT c.id FROM c))"
+	" AND g.closed_at IS NOT NULL"
+	" AND (g.removal IS NULL OR g.removal NOT IN ('pending', 'failed'))"
+	" AND NOT EXISTS (SELECT 1 FROM music_blocklist b WHERE b.grab_id = g.id)"
+	" AND NOT EXISTS (SELECT 1 FROM music_event e WHERE e.grab_id = g.id)"
+	" AND NOT EXISTS (SELECT 1 FROM import i WHERE i.module = 'music' AND i.grab_id = g.id)"
+	" AND (g.download_id IS NULL OR (NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = g.download_id)"
+	"  AND NOT EXISTS (SELECT 1 FROM download dl WHERE dl.id = g.download_id AND " DOWNLOAD_HELD ")))"
+	" AND " NOT_LATEST("music_grab", "album_id", "g")
+	" RETURNING 1)"
+	RESULT;
+
 /*
  * Downloads that ended: failed, gone, removed or imported (one still at its
  * client is never looked at).  Kept whatever their age:
@@ -253,6 +284,7 @@ static const gchar downloads_sql[] =
 	" AND NOT EXISTS (SELECT 1 FROM series_grab g WHERE g.download_id = dl.id)"
 	" AND NOT EXISTS (SELECT 1 FROM movie_grab g WHERE g.download_id = dl.id)"
 	" AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.download_id = dl.id)"
+	" AND NOT EXISTS (SELECT 1 FROM music_grab g WHERE g.download_id = dl.id)"
 	" AND NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = dl.id)"
 	" RETURNING 1)"
 	RESULT;
@@ -285,10 +317,12 @@ static const Part parts[AXIS_HISTORY_N_PARTS] = {
 	{ "series_event", series_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
 	{ "movie_event", movie_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
 	{ "book_event", book_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
+	{ "music_event", music_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
 	{ "import", imports_sql, AXIS_HISTORY_IMPORT_BATCH_ROWS, 0 },
 	{ "series_grab", series_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "movie_grab", movie_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "book_grab", book_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
+	{ "music_grab", music_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "download", downloads_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
 	{ "book_send", book_sends_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
 };
@@ -378,12 +412,14 @@ keep_of(
 	case AXIS_HISTORY_SERIES_EVENTS:
 	case AXIS_HISTORY_MOVIE_EVENTS:
 	case AXIS_HISTORY_BOOK_EVENTS:
+	case AXIS_HISTORY_MUSIC_EVENTS:
 		return keep->events_s;
 	case AXIS_HISTORY_IMPORTS:
 		return keep->imports_s;
 	case AXIS_HISTORY_SERIES_GRABS:
 	case AXIS_HISTORY_MOVIE_GRABS:
 	case AXIS_HISTORY_BOOK_GRABS:
+	case AXIS_HISTORY_MUSIC_GRABS:
 		return keep->grabs_s;
 	case AXIS_HISTORY_DOWNLOADS:
 		return keep->downloads_s;
@@ -559,9 +595,9 @@ prune_handler(
 	for (i = 0; i < AXIS_HISTORY_N_PARTS; i++)
 		more = more || report.more[i];
 	events = report.deleted[AXIS_HISTORY_SERIES_EVENTS] + report.deleted[AXIS_HISTORY_MOVIE_EVENTS] +
-		report.deleted[AXIS_HISTORY_BOOK_EVENTS];
+		report.deleted[AXIS_HISTORY_BOOK_EVENTS] + report.deleted[AXIS_HISTORY_MUSIC_EVENTS];
 	grabs = report.deleted[AXIS_HISTORY_SERIES_GRABS] + report.deleted[AXIS_HISTORY_MOVIE_GRABS] +
-		report.deleted[AXIS_HISTORY_BOOK_GRABS];
+		report.deleted[AXIS_HISTORY_BOOK_GRABS] + report.deleted[AXIS_HISTORY_MUSIC_GRABS];
 	if (events + grabs + report.deleted[AXIS_HISTORY_IMPORTS] + report.deleted[AXIS_HISTORY_DOWNLOADS] > 0 || more)
 		g_info("deleted old history: %" G_GUINT64_FORMAT " event(s), %" G_GUINT64_FORMAT " import(s), %"
 			G_GUINT64_FORMAT " grab(s), %" G_GUINT64_FORMAT " download(s); the longest statement took %.0f ms%s",

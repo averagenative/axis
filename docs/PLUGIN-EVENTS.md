@@ -101,7 +101,7 @@ always set; one that does not apply is empty.
 | `AXIS_FREE_BYTES` | bytes free |
 | `AXIS_TITLE` | the title's name |
 | `AXIS_TITLE_ID` | its id in Axis |
-| `AXIS_TITLE_KIND` | `movie`, `series` or `book`; no event is about an album yet |
+| `AXIS_TITLE_KIND` | `movie`, `series`, `book` or `album`; an album's search asks `search.sources` with `album`, and no event is about an album yet |
 | `AXIS_YEAR` | its year |
 | `AXIS_TMDB_ID` | its TMDb id |
 | `AXIS_TVDB_ID` | its TheTVDB id |

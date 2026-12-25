@@ -258,7 +258,7 @@ serve_api(
 		return;
 	}
 	if (g_strcmp0(t, "search") == 0 || g_strcmp0(t, "movie") == 0 || g_strcmp0(t, "tvsearch") == 0 ||
-	    g_strcmp0(t, "book") == 0) {
+	    g_strcmp0(t, "book") == 0 || g_strcmp0(t, "music") == 0) {
 		const gchar *chosen;
 		g_autofree gchar *raw = NULL;
 

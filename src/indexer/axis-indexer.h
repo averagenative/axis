@@ -253,6 +253,9 @@ axis_indexers_set_tuning(
  * @tv_categories, @n_tv_categories: and for TV
  * @book_categories, @n_book_categories: and for a book when the indexer's
  *   capabilities cannot be read (book_categories: 7000 and 7020 by default)
+ * @music_categories, @n_music_categories: and for an album when the
+ *   indexer's capabilities cannot be read (music_categories: 3000, 3010 and
+ *   3040 by default)
  * @files_origin: (nullable): the other origin an administrator accepted for
  *   its files ("https://host:port")
  * @files_origin_seen: (nullable): an origin of files its last test saw that
@@ -304,6 +307,8 @@ typedef struct
 	gint                     tv_categories[AXIS_INDEXER_MAX_CATEGORIES];
 	guint                    n_book_categories;
 	gint                     book_categories[AXIS_INDEXER_MAX_CATEGORIES];
+	guint                    n_music_categories;
+	gint                     music_categories[AXIS_INDEXER_MAX_CATEGORIES];
 	gchar                   *files_origin;
 	gchar                   *files_origin_seen;
 	AxisIndexerCaps          caps;

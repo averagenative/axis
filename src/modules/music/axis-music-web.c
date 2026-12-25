@@ -55,7 +55,9 @@
 #include "core/axis-error.h"
 #include "library/axis-library-name.h"
 #include "modules/music/axis-music-format.h"
+#include "quality/axis-quality.h"
 #include "web/axis-web-action-row.h"
+#include "web/axis-web-manual.h"
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -460,6 +462,15 @@ done_notice(HtmxRequest *request)
 		text = "Saved: the album's songs are counted against the release marked below.";
 	else if (g_strcmp0(done, "removed") == 0)
 		text = "Removed: Axis does not manage that album any more. Its history keeps its name.";
+	else if (g_strcmp0(done, "search-queued") == 0)
+		text = "Axis is searching the indexers for this album. The Search card below shows what they answered.";
+	else if (g_strcmp0(done, "search-in-hand") == 0)
+		text = "A search of this album is queued or running already: nothing new was asked.";
+	else if (g_strcmp0(done, "search-recent") == 0)
+		text = "This album was searched a moment ago: the Search card below shows what the indexers answered.";
+	else if (g_strcmp0(done, "unblocked") == 0)
+		text = "Taken off the blocklist: a search may take that release again. Nothing was downloaded by that "
+			"alone.";
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -1026,6 +1037,10 @@ typedef struct
 	gboolean        fetching;	/* the job that fetches its releases is queued or running */
 	gchar          *failed;		/* (nullable) why MusicBrainz did not give them, a while ago */
 	gint64          retry_us;	/* when an administrator's visit asks again */
+	gboolean        searches;	/* this Axis searches for music (an indexer and a download client) */
+	AxisAcquireSearchInfo *search;	/* (nullable) its last automatic search */
+	GPtrArray      *candidates;	/* AxisAcquireCandidate: what it found */
+	GPtrArray      *blocks;		/* AxisAcquireBlock: its blocklist (an administrator's page) */
 	GError         *error;
 } AlbumWork;
 
@@ -1042,6 +1057,9 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
 	g_clear_pointer(&work->folders, g_ptr_array_unref);
 	g_free(work->failed);
+	g_clear_pointer(&work->search, axis_acquire_search_info_free);
+	g_clear_pointer(&work->candidates, g_ptr_array_unref);
+	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -1099,6 +1117,11 @@ album_run(
 		AXIS_META_ART_POSTER, TRUE);
 	if (work->admin && (!axis_music_profiles(self, &work->profiles, &work->error) ||
 	    !axis_music_folders(self, &work->folders, &work->error)))
+		return;
+	/* Its last automatic search, with what it found; its blocklist. */
+	work->searches = axis_music_searches(self);
+	if (work->searches && (!axis_music_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL,
+	        &work->error) || (work->admin && !axis_music_blocklist(self, work->id, &work->blocks, &work->error))))
 		return;
 }
 
@@ -1338,6 +1361,169 @@ settings_card(
 	return card;
 }
 
+/* "FLAC" for a stored format word. */
+static const gchar *
+release_format(const gchar *quality)
+{
+	return axis_music_judge_info()->label(quality);
+}
+
+/* What its last automatic search found, each release with its verdict:
+ * taken, acceptable, or why not. */
+static HtmxNode *
+search_card(AlbumWork *work)
+{
+	static const AxisWebColumn columns[] = {
+		{ "Release", AXIS_WEB_COL_NAME },
+		{ "Format", AXIS_WEB_COL_TEXT },
+		{ "Size", AXIS_WEB_COL_NUMBER },
+		{ "From", AXIS_WEB_COL_TEXT },
+		{ "Verdict", AXIS_WEB_COL_WIDE },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Search");
+	const AxisAcquireSearchInfo *s = work->search;
+	HtmxNode *table;
+	HtmxTbody *body;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "search");
+	if (!work->searches) {
+		ADD(card, axis_web_storage_text(NULL, "This Axis does not search for music: it needs an indexer and a "
+			"download client."));
+		return card;
+	}
+	if (work->admin)
+		ADD(card, axis_web_storage_text("help", "Search now asks the indexers that offer music at once and sends the "
+			"best release the format profile accepts to a download client. Search by hand lists every release they "
+			"answered, with why each is or is not taken, and grabs nothing by itself."));
+	if (work->facts->next_search_us > 0 && work->facts->grab_id == 0 && work->facts->get_missing &&
+	    work->facts->root_id != 0) {
+		g_autofree gchar *when = axis_web_storage_format_time(work->facts->next_search_us, "");
+		g_autofree gchar *line = g_strdup_printf("The next scheduled search is no sooner than %s.", when);
+
+		ADD(card, axis_web_storage_text(NULL, line));
+	}
+	if (s == NULL) {
+		ADD(card, axis_web_storage_text(NULL, "Not searched yet."));
+		return card;
+	}
+	{
+		g_autofree gchar *when = axis_web_storage_format_time(s->finished_us > 0 ? s->finished_us : s->started_us,
+			"");
+		g_autofree gchar *line = g_strdup_printf("%s %s%s%s.%s%s", s->finished_us > 0 ? "Searched" :
+			"Searching since", when, s->requested_by != NULL ? " by " : "", s->requested_by != NULL ?
+			s->requested_by : "", s->how != NULL ? " " : "", s->how != NULL ? s->how : "");
+
+		ADD(card, axis_web_storage_text("film-search-line", line));
+		if (s->outcome_text != NULL)
+			ADD(card, axis_web_storage_text("film-outcome", s->outcome_text));
+	}
+	if (work->candidates == NULL || work->candidates->len == 0)
+		return card;
+	table = axis_web_table_new("album-releases", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < work->candidates->len; i++) {
+		const AxisAcquireCandidate *c = g_ptr_array_index(work->candidates, i);
+		g_autofree gchar *size = c->size_bytes >= 0 ? axis_quality_format_size(c->size_bytes) : NULL;
+		g_autofree gchar *from = NULL;
+		g_autoptr(GString) verdict = g_string_new(NULL);
+		HtmxTr *row = htmx_tr_new();
+		HtmxTd *name = htmx_td_new();
+		HtmxBdi *bdi = htmx_bdi_new();
+		guint j;
+
+		if (c->protocol == AXIS_DOWNLOAD_TORRENT && c->seeders >= 0)
+			from = g_strdup_printf("%s, %d seeder%s", c->indexer != NULL ? c->indexer : "Torrent", c->seeders,
+				c->seeders == 1 ? "" : "s");
+		else
+			from = g_strdup(c->indexer != NULL ? c->indexer : axis_download_protocol_label(c->protocol));
+		if (c->blocklisted)
+			g_string_append(verdict, "On the blocklist. ");
+		if (c->accepted)
+			g_string_append(verdict, c->rank == 1 ? "Accepted, ranked first." : "Accepted.");
+		for (j = 0; c->reasons != NULL && j < c->reasons->len; j++) {
+			const AxisAcquireReason *r = g_ptr_array_index(c->reasons, j);
+
+			if (r->text == NULL || r->text[0] == '\0')
+				continue;
+			g_string_append_printf(verdict, "%s%c%s%s", verdict->len > 0 ? " " : "", g_ascii_toupper(r->text[0]),
+				r->text + 1, g_str_has_suffix(r->text, ".") ? "" : ".");
+		}
+		if (verdict->len == 0)
+			g_string_append(verdict, c->match_text != NULL ? c->match_text : "Not taken.");
+		/* (Text nodes: an indexer's words are escaped.) */
+		htmx_node_set_text_content(HTMX_NODE(bdi), c->name);
+		ADD(name, bdi);
+		ADD(row, name);
+		ADD(row, htmx_td_new_with_text(release_format(c->quality)));
+		ADD(row, htmx_td_new_with_text(size != NULL ? size : ""));
+		ADD(row, htmx_td_new_with_text(from));
+		ADD(row, htmx_td_new_with_text(verdict->str));
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(card, table);
+	return card;
+}
+
+/* The releases no search takes for this album, each with a way to take it
+ * off. */
+static HtmxNode *
+blocklist_card(
+	HtmxRequest *request,
+	AlbumWork   *work
+){
+	static const AxisWebColumn columns[] = {
+		{ "Release", AXIS_WEB_COL_NAME },
+		{ "Why", AXIS_WEB_COL_WIDE },
+		{ "When", AXIS_WEB_COL_DATE },
+		{ "", AXIS_WEB_COL_ACTIONS },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Blocklist");
+	HtmxNode *table;
+	HtmxTbody *body;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "blocklist");
+	if (work->blocks == NULL || work->blocks->len == 0) {
+		ADD(card, axis_web_storage_text(NULL, "No release of this album is on the blocklist."));
+		return card;
+	}
+	ADD(card, axis_web_storage_text("help", "No search takes these again, from any indexer. Taking one off lets a "
+		"search take it; nothing is downloaded by that alone."));
+	table = axis_web_table_new("album-blocklist", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < work->blocks->len; i++) {
+		const AxisAcquireBlock *block = g_ptr_array_index(work->blocks, i);
+		g_autofree gchar *when = axis_web_storage_format_time(block->created_us, "");
+		g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/blocklist/%" G_GINT64_FORMAT
+			"/remove", work->id, block->id);
+		g_autofree gchar *words = axis_acquire_block_words(block->reason, block->created_by);
+		/* A fake release's text says so itself. */
+		g_autofree gchar *why = block->reason_text != NULL && g_strcmp0(block->reason, AXIS_ACQUIRE_BLOCK_FAKE) == 0 ?
+			g_strdup(block->reason_text) : block->reason_text != NULL ? g_strdup_printf("%c%s: %s", words != NULL ?
+			g_ascii_toupper(words[0]) : 'O', words != NULL ? words + 1 : "n the blocklist", block->reason_text) :
+			g_strdup_printf("%c%s.", words != NULL ? g_ascii_toupper(words[0]) : 'O', words != NULL ? words + 1 :
+			"n the blocklist");
+		HtmxTr *row = htmx_tr_new();
+		HtmxTd *cell = htmx_td_new();
+		HtmxForm *form = post_form(request, action);
+
+		ADD(row, htmx_td_new_with_text(block->release_name));
+		ADD(row, htmx_td_new_with_text(why));
+		ADD(row, htmx_td_new_with_text(when));
+		ADD(form, submit_button("Take it off the blocklist", NULL));
+		ADD(cell, form);
+		ADD(row, cell);
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(card, table);
+	return card;
+}
+
 static HtmxResponse *
 album_done(
 	AxisMusic   *self,
@@ -1479,16 +1665,24 @@ album_done(
 
 		ADD(card, facts);
 		/* Its row of actions: Album settings first (named for its card),
-		 * the switch, and Remove last, apart (stage 1b adds Search now and
-		 * Search by hand). */
+		 * Search now (the card's one filled button) and Search by hand when
+		 * it can be searched for, the switch, and Remove last, apart. */
 		if (work->admin) {
 			g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 			g_autofree gchar *toggle = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/switch", work->id);
 			g_autofree gchar *remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", work->id);
+			g_autofree gchar *search = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/search", work->id);
+			g_autofree gchar *manual = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/manual", work->id);
 			HtmxNode *form;
 
 			axis_web_action_row_set_small(row);
 			axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Album settings");
+			if (work->searches && work->facts->root_id != 0) {
+				(void)axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, search, "Search now");
+				form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, manual, "Search by hand");
+				ADD(form, hidden("level", "album"));
+				ADD(form, hidden("item", "0"));
+			}
 			form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, toggle, axis_album_switch_label(work->facts));
 			ADD(form, hidden("on", work->facts->get_missing ? "no" : "yes"));
 			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, remove, "Remove");
@@ -1496,6 +1690,9 @@ album_done(
 		}
 		ADD(content, card);
 	}
+	ADD(content, search_card(work));
+	if (work->admin && work->searches)
+		ADD(content, blocklist_card(request, work));
 	ADD(content, tracks_card(counted));
 	ADD(content, releases_card(request, work));
 	if (work->admin)
@@ -1578,10 +1775,24 @@ confirm_done(
 	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", work->id);
 	ADD(content, heading(1, "Remove this album?"));
 	/* (Stage 1c adds the files: they stay where they are, or a second
-	 * button moves them to the recycle folder.) */
-	outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. It has no files in a library, "
-		"so nothing is deleted. Its details stay known, and its history keeps its name. You can add it again later.",
-		work->facts->title);
+	 * button moves them to the recycle folder.)  A download sent for it
+	 * stays at its client, unfollowed: the page names it, and says that
+	 * adding the album again downloads it again, since nothing then ties
+	 * that download to the album. */
+	if (work->facts->grab_id != 0) {
+		const gchar *release = work->facts->grab_release != NULL ? work->facts->grab_release : "its release";
+
+		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. Its download, %s, %s, and "
+			"Axis no longer follows it or imports anything of it. If you add the album again later, Axis searches for "
+			"it and downloads it again. It has no files in a library, so nothing is deleted. Its details stay known, "
+			"and its history keeps its name.", work->facts->title, release, work->facts->grab_completed ?
+			"has finished and stays where its download client put it" : "was sent already and stays at its "
+			"download client");
+	} else {
+		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. It has no files in a "
+			"library, so nothing is deleted. Its details stay known, and its history keeps its name. You can add it "
+			"again later.", work->facts->title);
+	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	form = post_form(request, action);
 	ADD(form, hidden("confirm", "yes"));
@@ -2317,8 +2528,10 @@ profiles_done(
 	ADD(content, heading(1, "Format profiles"));
 	ADD(content, axis_web_page_intro("What an album may be fetched as. The formats a profile prefers are taken first; "
 		"one it accepts but does not prefer is taken only after the album has been searched for the profile's wait "
-		"without a preferred one. Axis never replaces a file by itself. These profiles come with Axis: you can change "
-		"each one's wait and the words it never accepts. Which formats each takes, and in what order, is fixed."));
+		"without a preferred one. Axis never replaces a file by itself. MP3 first prefers MP3 V0 and MP3 320, which "
+		"play everywhere with nothing to convert, and takes FLAC only when no such MP3 is found within its wait, 1 "
+		"day unless you change it. These profiles come with Axis: you can change each one's wait and the words it "
+		"never accepts. Which formats each takes, and in what order, is fixed."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
 
@@ -2658,7 +2871,9 @@ typedef enum
 	ACT_RELEASE,
 	ACT_REMOVE,
 	ACT_FETCH,		/* an album's releases: Try again */
-	ACT_ARTIST_FETCH	/* an artist's list: Try again */
+	ACT_ARTIST_FETCH,	/* an artist's list: Try again */
+	ACT_SEARCH,		/* Search now */
+	ACT_UNBLOCK		/* a release off the blocklist */
 } Act;
 
 typedef struct
@@ -2671,6 +2886,8 @@ typedef struct
 	gboolean   root_given;
 	gboolean   on;
 	gint64     release_id;
+	gint64     entry_id;	/* unblock: the blocklist's entry */
+	AxisMusicAsked asked;	/* out: search */
 	GArray    *picks;	/* add many: title ids */
 	gchar     *user;
 	gint64     album_id;	/* out: the album added, or the one managed already */
@@ -2762,6 +2979,12 @@ act_run(
 	case ACT_RELEASE:
 		(void)axis_music_choose_release(self, work->id, work->release_id, work->user, &work->error);
 		break;
+	case ACT_SEARCH:
+		(void)axis_music_ask_search(self, work->id, FALSE, work->user, &work->asked, &work->error);
+		break;
+	case ACT_UNBLOCK:
+		(void)axis_music_unblock(self, work->id, work->entry_id, work->user, &work->error);
+		break;
 	default:
 		(void)axis_music_remove(self, work->id, work->user, &work->error);
 		break;
@@ -2777,7 +3000,7 @@ act_done(
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
 	const gchar *headings[] = { "Not added", "Not added", "Not saved", "Not saved", "Not saved", "Not removed",
-		"Not asked", "Not asked" };
+		"Not asked", "Not asked", "Not searched", "Not taken off" };
 
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
@@ -2802,7 +3025,8 @@ act_done(
 			return response;
 		}
 		status = work->error->code == AXIS_MUSIC_ERROR_NOT_FOUND ? 404 :
-			work->error->code == AXIS_MUSIC_ERROR_INVALID ? 400 : 409;
+			work->error->code == AXIS_MUSIC_ERROR_INVALID ? 400 :
+			work->error->code == AXIS_MUSIC_ERROR_UNUSABLE ? 503 : 409;
 		return axis_web_error_respond(request, status, headings[work->act], message);
 	}
 	switch (work->act) {
@@ -2834,6 +3058,16 @@ act_done(
 		axis_web_storage_audit(request, "artist %" G_GINT64_FORMAT ": its albums asked for again", work->id);
 		location = artist_href(work->id);
 		return axis_web_place_redirect(request, location, "asking", NULL);
+	case ACT_SEARCH:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT ": search asked for", work->id);
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, work->asked == AXIS_MUSIC_ASKED_QUEUED ? "search-queued" :
+			work->asked == AXIS_MUSIC_ASKED_RECENT ? "search-recent" : "search-in-hand", "search");
+	case ACT_UNBLOCK:
+		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT ": blocklist entry %" G_GINT64_FORMAT " removed",
+			work->id, work->entry_id);
+		location = album_href(work->id);
+		return axis_web_place_redirect(request, location, "unblocked", "blocklist");
 	default:
 		axis_web_storage_audit(request, "album %" G_GINT64_FORMAT " removed", work->id);
 		return axis_web_place_redirect(request, "/music", "removed", NULL);
@@ -2927,6 +3161,14 @@ start_act(
 		break;
 	case ACT_FETCH:
 	case ACT_ARTIST_FETCH:
+	case ACT_SEARCH:
+		break;
+	case ACT_UNBLOCK:
+		work->entry_id = number_of(params != NULL ? g_hash_table_lookup(params, "entry") : NULL);
+		if (work->entry_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+		}
 		break;
 	default:
 		if (!axis_web_storage_form_yes(request, "confirm")) {
@@ -2986,6 +3228,189 @@ handle_artist_fetch(HtmxRequest *request, GHashTable *params, gpointer user_data
 {
 	return start_act(request, params, user_data, ACT_ARTIST_FETCH);
 }
+
+static HtmxResponse *
+handle_search(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_SEARCH);
+}
+
+static HtmxResponse *
+handle_unblock(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_UNBLOCK);
+}
+
+/* ── A search by hand (web/axis-web-manual.c) ───────────────────── */
+
+static const AxisWebManualLevel manual_levels[] = {
+	{ "album", FALSE },
+	{ NULL, FALSE }
+};
+
+static gboolean
+manual_hold(gpointer data)
+{
+	AxisMusic *self = data;
+
+	if (self->stopping || self->pending >= AXIS_MUSIC_MAX_PENDING || self->acquire == NULL)
+		return FALSE;
+	axis_music_ref(self);
+	self->pending++;
+	return TRUE;
+}
+
+static void
+manual_release(gpointer data)
+{
+	AxisMusic *self = data;
+
+	self->pending--;
+	axis_music_unref(self);
+}
+
+static guint
+manual_status(const GError *error)
+{
+	if (error->domain != AXIS_MUSIC_ERROR)
+		return 0;
+	switch (error->code) {
+	case AXIS_MUSIC_ERROR_NOT_FOUND:
+		return 404;
+	case AXIS_MUSIC_ERROR_INVALID:
+		return 400;
+	case AXIS_MUSIC_ERROR_FAILED:
+		return 502;
+	case AXIS_MUSIC_ERROR_UNUSABLE:
+		return 503;
+	default:
+		return 409;
+	}
+}
+
+static gboolean
+manual_read(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	AxisWebManualRead         *read,
+	GError                   **error
+){
+	AxisMusic *self = data;
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+
+	if (!axis_music_get(self, target->owner_id, &facts, error))
+		return FALSE;
+	if (facts == NULL) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "there is no such album in Music");
+		return FALSE;
+	}
+	read->title = facts->artist != NULL ? g_strdup_printf("%s by %s", facts->title, facts->artist) :
+		g_strdup(facts->title);
+	read->what = g_strdup("the album");
+	read->back = album_href(facts->id);
+	read->automatic = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#search", facts->id);
+	read->blocklist = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#blocklist", facts->id);
+	return axis_music_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running,
+		error);
+}
+
+static gboolean
+manual_search(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	const gchar               *user,
+	gboolean                  *created,
+	GError                   **error
+){
+	AxisMusicAsked asked = AXIS_MUSIC_ASKED_IN_HAND;
+
+	/* Nothing new while one is in hand or ended a moment ago. */
+	*created = FALSE;
+	if (!axis_music_ask_search(data, target->owner_id, TRUE, user, &asked, error))
+		return FALSE;
+	*created = asked == AXIS_MUSIC_ASKED_QUEUED;
+	return TRUE;
+}
+
+static gboolean
+manual_preview(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	gint64                     candidate_id,
+	AxisAcquireHandPreview   **preview,
+	GError                   **error
+){
+	return axis_music_hand_preview(data, target->owner_id, candidate_id, preview, error);
+}
+
+static gboolean
+manual_grab(
+	gpointer                    data,
+	const AxisWebManualTarget  *target,
+	gint64                      candidate_id,
+	const AxisAcquireHandTicks *ticks,
+	const gchar                *user,
+	AxisAcquireHandGrabbed     *grabbed,
+	AxisAcquireGrabResult      *result,
+	GError                    **error
+){
+	return axis_music_grab_by_hand(data, target->owner_id, candidate_id, ticks, user, grabbed, result, error);
+}
+
+static gboolean
+manual_force_preview(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	gint64                     candidate_id,
+	AxisAcquireHandPreview   **preview,
+	GError                   **error
+){
+	return axis_music_force_preview(data, target->owner_id, candidate_id, preview, error);
+}
+
+static gboolean
+manual_force_grab(
+	gpointer                     data,
+	const AxisWebManualTarget   *target,
+	gint64                       candidate_id,
+	const AxisAcquireForceTicks *ticks,
+	const gchar                 *user,
+	AxisAcquireHandGrabbed      *grabbed,
+	AxisAcquireGrabResult       *result,
+	GError                     **error
+){
+	return axis_music_grab_by_force(data, target->owner_id, candidate_id, ticks, user, grabbed, result, error);
+}
+
+static gboolean
+manual_block(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	gint64                     candidate_id,
+	const gchar               *user,
+	GError                   **error
+){
+	return axis_music_block_candidate(data, target->owner_id, candidate_id, user, error);
+}
+
+static AxisWebManualInfo manual_info = {
+	"/music/albums",
+	"album",
+	manual_levels,
+	manual_hold,
+	manual_release,
+	manual_status,
+	manual_read,
+	manual_search,
+	manual_preview,
+	manual_grab,
+	manual_force_preview,
+	manual_force_grab,
+	manual_block,
+	AXIS_MUSIC_MODULE_ID,
+	NULL,	/* own: the format profile's words, set at registration */
+	NULL
+};
 
 /* ── Needs attention ────────────────────────────────────────────── */
 
@@ -3104,6 +3529,109 @@ dash_render(
 	(void)user_data;
 }
 
+/* The albums that need attention, at most. */
+#define ATTENTION_ALBUMS 100
+
+/*
+ * The albums that need a person, for "Needs attention" (stage 1b): one
+ * notice for each album and each reason, "Waiting for you", naming it and
+ * linking to its page, where Search by hand and Album settings are (never to
+ * the Music list); no notice for a grab.  The reasons are the states the
+ * album's page calls Needs attention (axis_album_derive()): the release
+ * chosen for it gone from MusicBrainz or another album's now
+ * (music.chosen_release), and %AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION
+ * automatic searches in a row without an acceptable release
+ * (music.unfound).  The second does not read whether a search is queued or
+ * running: its weekly search leaves the notice standing, so that it is told
+ * once, not again at each search.  Its "newest" is the album's latest
+ * 'attention' event, so that needing attention again later (after another
+ * profile started the count over) is a new occurrence.  One statement over
+ * the albums.
+ */
+static gboolean
+albums_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisMusic *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *limit = g_strdup_printf("%d", AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION);
+	g_autofree gchar *sql = NULL;
+	guint i;
+
+	/* Off, the album's page answers 404: no notice links there. */
+	if (self->pool == NULL || axis_music_provider(self) == NULL)
+		return TRUE;
+	sql = g_strdup_printf("SELECT a.id, t.title,"
+		" (SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)"
+		"   FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = t.id),"
+		" coalesce(cr.gone OR cr.title_id <> a.title_id, false), coalesce(cr.title_id <> a.title_id, false),"
+		" coalesce(a.chosen_release_id, 0),"
+		" a.searches_unfound >= %s AND a.root_id IS NOT NULL AND NOT coalesce(t.release_date > current_date, false),"
+		" coalesce(e.id, 0), coalesce((extract(epoch FROM e.created_at) * 1000000)::bigint, 0)"
+		" FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+		" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id"
+		" LEFT JOIN LATERAL (SELECT x.id, x.created_at FROM music_event x WHERE x.album_id = a.id"
+		"  AND x.kind = 'attention' ORDER BY x.id DESC LIMIT 1) e ON true"
+		" WHERE a.get_missing AND NOT EXISTS (SELECT 1 FROM music_grab g WHERE g.album_id = a.id AND g.closed_at IS NULL)"
+		"  AND (coalesce(cr.gone OR cr.title_id <> a.title_id, false) OR (a.searches_unfound >= %s"
+		"   AND a.root_id IS NOT NULL AND NOT coalesce(t.release_date > current_date, false)))"
+		" ORDER BY a.id LIMIT " G_STRINGIFY(ATTENTION_ALBUMS), limit, limit);
+	if (!axis_db_pool_query_bounded(self->pool, sql, reading->deadline_ms, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *title = axis_db_result_get_text(result, i, 1);
+		const gchar *artist = axis_db_result_get_text(result, i, 2);
+		g_autofree gchar *name = artist != NULL ? g_strdup_printf("%s by %s", title, artist) : g_strdup(title);
+		g_autofree gchar *subject = NULL;
+		g_autofree gchar *href = NULL;
+		gboolean gone = FALSE;
+		gboolean elsewhere = FALSE;
+		gboolean unfound = FALSE;
+		gint64 album = 0;
+		gint64 chosen = 0;
+		gint64 event = 0;
+		gint64 since = 0;
+
+		axis_db_result_get_int64(result, i, 0, &album);
+		axis_db_result_get_boolean(result, i, 3, &gone);
+		axis_db_result_get_boolean(result, i, 4, &elsewhere);
+		axis_db_result_get_int64(result, i, 5, &chosen);
+		axis_db_result_get_boolean(result, i, 6, &unfound);
+		axis_db_result_get_int64(result, i, 7, &event);
+		axis_db_result_get_int64(result, i, 8, &since);
+		subject = g_strdup_printf("%" G_GINT64_FORMAT, album);
+		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+		/* As the album's page puts it: the chosen release first. */
+		if (gone) {
+			AxisAttentionItem *item = axis_attention_item_new("music.chosen_release", subject, AXIS_ATTENTION_WAITING,
+				1, chosen);
+
+			axis_attention_item_say(item, "The album ", name, elsewhere ? " needs attention: MusicBrainz lists the "
+				"release chosen for it under another album now. Choose another release, or count its songs against "
+				"the reference release." : " needs attention: MusicBrainz no longer lists the release chosen for it. "
+				"Choose another release, or count its songs against the reference release.");
+			axis_attention_item_link(item, href, "Open the album");
+			g_ptr_array_add(items, item);
+		} else if (unfound) {
+			g_autofree gchar *tail = g_strdup_printf(" needs attention: it was searched %d times in a row without an "
+				"acceptable release. Search by hand lists what the indexers have, with why each was refused; another "
+				"format profile may take one. Axis searches for it once a week meanwhile.",
+				AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION);
+			AxisAttentionItem *item = axis_attention_item_new("music.unfound", subject, AXIS_ATTENTION_WAITING, 1,
+				event);
+
+			axis_attention_item_say(item, "The album ", name, tail);
+			axis_attention_item_link(item, href, "Open the album");
+			item->since_us = since;
+			g_ptr_array_add(items, item);
+		}
+	}
+	return TRUE;
+}
+
 /* ── The routes ─────────────────────────────────────────────────── */
 
 void
@@ -3112,6 +3640,7 @@ axis_music_web_register(
 	AxisWeb   *web
 ){
 	axis_web_add_attention_source(web, "the music provider's answers", unreadable_source, self);
+	axis_web_add_attention_source(web, "the albums", albums_source, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the ones with a parameter in their place. */
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
@@ -3142,4 +3671,11 @@ axis_music_web_register(
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/artists/:id/fetch", AXIS_WEB_ROUTE_ADMIN, handle_artist_fetch,
 		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/search", AXIS_WEB_ROUTE_ADMIN, handle_search, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/blocklist/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
+		handle_unblock, self);
+	/* Search by hand, its grab by hand and by force
+	 * (/music/albums/:id/manual/...). */
+	manual_info.own = axis_music_judge_info();
+	axis_web_manual_register(web, &manual_info, self);
 }

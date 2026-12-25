@@ -24,6 +24,8 @@ struct _AxisMusic
 	AxisSettings *settings;		/* owned reference, nullable */
 	AxisMeta     *meta;
 	AxisStorage  *storage;
+	/* The searches (stage 1b): %NULL without indexers or download clients. */
+	AxisAcquire  *acquire;
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
 	/* What the pages ask MusicBrainz is cancelled by this, before
@@ -54,6 +56,42 @@ axis_music_web_dispatch(
 /* The module's settings. */
 const AxisSettingInfo *
 axis_music_setting_table(void);
+
+/* "Copperfen Nights by Bo Sample", for the history. */
+gchar *
+axis_music_label_of(
+	AxisDbConn  *conn,
+	gint64       title_id,
+	GError     **error
+);
+
+/* One entry of an album's history, in the open transaction (or alone),
+ * about the search @search_id and the grab @grab_id (0 for none). */
+gboolean
+axis_music_store_event(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *kind,
+	const gchar  *text,
+	const gchar  *user,
+	gint64        search_id,
+	gint64        grab_id,
+	GError      **error
+);
+
+/* Queues the album's search of @cause (in the open transaction or alone);
+ * *@created whether a job was made (one of its key in hand makes none). */
+gboolean
+axis_music_store_enqueue_search(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	const gchar  *cause,
+	const gchar  *user,
+	gboolean     *created,
+	GError      **error
+);
 
 /* The pages (axis-music-web.c). */
 void

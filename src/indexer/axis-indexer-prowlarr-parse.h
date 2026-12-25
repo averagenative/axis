@@ -140,7 +140,10 @@ axis_prowlarr_identifiers(
  * identifiers are repeated parameters; a film is searched in 2000 and
  * episodes in 5000 unless the request says.  A book is asked with the type
  * "book", the words "author title" and the categories 7000 and 7020 (the
- * type was not confirmed against a real Prowlarr).  Everything in the query
+ * type was not confirmed against a real Prowlarr).  An album is asked with
+ * the type "music", the words "artist album" (the album alone for a
+ * compilation of Various Artists) and the categories 3000, 3010 and 3040
+ * (not confirmed against a real Prowlarr either).  Everything in the query
  * is percent-encoded.
  *
  * This is the one function that knows these forms.  They were confirmed

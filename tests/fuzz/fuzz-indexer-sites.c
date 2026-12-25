@@ -164,7 +164,7 @@ check_request(
 	guint i;
 
 	axis_indexer_request_init(&request, (AxisIndexerQueryKind)(count > 0 && lines[0][0] != '\0' ?
-		(guint)(lines[0][0] - '0') % 5 : 0));
+		(guint)(lines[0][0] - '0') % (AXIS_INDEXER_QUERY_MUSIC + 1) : 0));
 	request.title = count > 1 ? lines[1] : NULL;
 	request.imdb_id = count > 2 && lines[2][0] != '\0' ? lines[2] : NULL;
 	for (i = 3; i < count && i < 8; i++)

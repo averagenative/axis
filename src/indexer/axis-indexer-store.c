@@ -118,7 +118,7 @@ static const gchar *const source_sql =
 	" " US("s.limits_at") ", " US("s.held_until") ", " US("s.grabs_held_until") ", s.hold_message,"
 	" s.definition_id, (SELECT d.name FROM indexer_definition d WHERE d.id = s.definition_id),"
 	" " US("s.not_working_since") ", (SELECT d.def_id FROM indexer_definition d WHERE d.id = s.definition_id),"
-	" array_to_string(s.book_categories, ',')"
+	" array_to_string(s.book_categories, ','), array_to_string(s.music_categories, ',')"
 	" FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
 	" WHERE ($1::bigint = 0 OR s.id = $1::bigint)"
 	" ORDER BY lower(s.name), s.id";
@@ -174,6 +174,7 @@ read_native(
 	source->n_movie_categories = read_int_list(axis_db_result_get_text(result, row, 20), source->movie_categories);
 	source->n_tv_categories = read_int_list(axis_db_result_get_text(result, row, 21), source->tv_categories);
 	source->n_book_categories = read_int_list(axis_db_result_get_text(result, row, 47), source->book_categories);
+	source->n_music_categories = read_int_list(axis_db_result_get_text(result, row, 48), source->music_categories);
 	source->files_origin = text_at(result, row, 22);
 	source->files_origin_seen = text_at(result, row, 23);
 	source->caps.read_us = int_at(result, row, 24, 0);

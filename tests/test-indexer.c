@@ -646,6 +646,223 @@ test_request_anime(void)
 	g_assert_cmpstr(path, ==, "/api/v1/search?query=Hearth&type=search&categories=2000&limit=1000");
 }
 
+/*
+ * add-music-module, task 2.3: an album's request.  Its kind is "music"; it
+ * needs its title, and an artist that is text of the bounds of a title; the
+ * artist is part of the key only when set (a compilation of Various Artists
+ * has none, and the key of any other request is what it was); an album is
+ * asked in the music categories an indexer lists, without music videos and
+ * audiobooks, else in its source's own, else 3000, 3010 and 3040, and not at
+ * all at one that lists none; a release is music's when it has no category
+ * or one of music; Prowlarr is asked with its music type.
+ */
+static void
+test_request_music(void)
+{
+	static const gint own[] = { 3040 };
+	gchar *listed[] = { "2000 Movies", "3000 Audio", "3010 MP3", "3020 Video", "3030 Audiobook", "3040 Lossless",
+		"3060 Foreign", "3010 MP3", "7020 Ebook", NULL };
+	gchar *parent_only[] = { "2000 Movies", "3000 Audio", NULL };
+	gchar *videos_only[] = { "3000 Audio", "3020 Video", "3030 Audiobook", NULL };
+	gchar *none[] = { "2000 Movies", "5000 TV", NULL };
+	AxisIndexerRequest r;
+	AxisIndexerCaps caps;
+	AxisIndexerRelease *release;
+	AxisIndexerQueryKind kind = AXIS_INDEXER_QUERY_FILM;
+	const gchar *problem = NULL;
+	gint out[AXIS_INDEXER_MAX_CATEGORIES];
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *key_other = NULL;
+	g_autofree gchar *was = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *long_artist = g_strnfill(201, 'x');
+
+	g_assert_cmpstr(axis_indexer_query_kind_to_string(AXIS_INDEXER_QUERY_MUSIC), ==, "music");
+	g_assert_true(axis_indexer_query_kind_from_string("music", &kind));
+	g_assert_cmpint(kind, ==, AXIS_INDEXER_QUERY_MUSIC);
+
+	/* What can be asked. */
+	axis_indexer_request_init(&r, AXIS_INDEXER_QUERY_MUSIC);
+	r.artist = "Bo Sample";
+	g_assert_false(axis_indexer_request_check(&r, &problem));
+	g_assert_cmpstr(problem, ==, "an album needs its title");
+	r.title = "Copperfen Nights";
+	g_assert_true(axis_indexer_request_check(&r, &problem));
+	g_assert_null(problem);
+	r.artist = NULL;
+	g_assert_true(axis_indexer_request_check(&r, NULL));
+	r.artist = long_artist;
+	g_assert_false(axis_indexer_request_check(&r, &problem));
+	g_assert_nonnull(strstr(problem, "artist"));
+	r.artist = "\xff\xfe";
+	g_assert_false(axis_indexer_request_check(&r, NULL));
+	r.kind = (AxisIndexerQueryKind)(AXIS_INDEXER_QUERY_MUSIC + 1);
+	r.artist = "Bo Sample";
+	g_assert_false(axis_indexer_request_check(&r, NULL));
+
+	/* The key: the artist only when set, however it is cased or spaced. */
+	axis_indexer_request_init(&r, AXIS_INDEXER_QUERY_MUSIC);
+	r.title = "Sample Harbour Vol 3";
+	key = axis_indexer_request_key(&r);
+	was = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "v1|5||0|0|sample harbour vol 3|0|-1|-1||", -1);
+	g_assert_cmpstr(key, ==, was);
+	g_clear_pointer(&key, g_free);
+	g_clear_pointer(&was, g_free);
+	r.title = "Copperfen Nights";
+	r.artist = "Bo Sample";
+	key = axis_indexer_request_key(&r);
+	was = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "v1|5||0|0|copperfen nights|0|-1|-1|||artist:bo sample", -1);
+	g_assert_cmpstr(key, ==, was);
+	r.artist = "  BO SAMPLE ";
+	key_other = axis_indexer_request_key(&r);
+	g_assert_cmpstr(key_other, ==, key);
+	g_clear_pointer(&key_other, g_free);
+	r.artist = "Ann Example";
+	key_other = axis_indexer_request_key(&r);
+	g_assert_cmpstr(key_other, !=, key);
+	g_clear_pointer(&key_other, g_free);
+	/* A book of the same title and a name is another request. */
+	r.kind = AXIS_INDEXER_QUERY_BOOK;
+	r.artist = NULL;
+	r.author = "Bo Sample";
+	key_other = axis_indexer_request_key(&r);
+	g_assert_cmpstr(key_other, !=, key);
+
+	/* The categories. */
+	g_assert_true(axis_indexer_category_is_music(3000));
+	g_assert_true(axis_indexer_category_is_music(3010));
+	g_assert_true(axis_indexer_category_is_music(3040));
+	g_assert_true(axis_indexer_category_is_music(3060));
+	g_assert_false(axis_indexer_category_is_music(3020));
+	g_assert_false(axis_indexer_category_is_music(3030));
+	g_assert_false(axis_indexer_category_is_music(2000));
+	g_assert_false(axis_indexer_category_is_music(7020));
+	g_assert_false(axis_indexer_category_is_music(0));
+	memset(&caps, 0, sizeof(caps));
+	caps.read_us = 1;
+	caps.categories = listed;
+	g_assert_cmpuint(axis_indexer_caps_music_categories(&caps, own, 1, out), ==, 3);
+	g_assert_cmpint(out[0], ==, 3010);
+	g_assert_cmpint(out[1], ==, 3040);
+	g_assert_cmpint(out[2], ==, 3060);
+	caps.categories = parent_only;
+	g_assert_cmpuint(axis_indexer_caps_music_categories(&caps, own, 1, out), ==, 1);
+	g_assert_cmpint(out[0], ==, 3000);
+	/* Under 3000 with only music videos and audiobooks, or no audio: none. */
+	caps.categories = videos_only;
+	g_assert_cmpuint(axis_indexer_caps_music_categories(&caps, own, 1, out), ==, 0);
+	caps.categories = none;
+	g_assert_cmpuint(axis_indexer_caps_music_categories(&caps, own, 1, out), ==, 0);
+	/* Not read, or read with a problem: the source's own, else the three. */
+	caps.problem = "it cannot be read";
+	g_assert_cmpuint(axis_indexer_caps_music_categories(&caps, own, 1, out), ==, 1);
+	g_assert_cmpint(out[0], ==, 3040);
+	caps.problem = NULL;
+	caps.categories = NULL;
+	g_assert_cmpuint(axis_indexer_caps_music_categories(&caps, NULL, 0, out), ==, 3);
+	g_assert_cmpint(out[0], ==, 3000);
+	g_assert_cmpint(out[1], ==, 3010);
+	g_assert_cmpint(out[2], ==, 3040);
+	g_assert_cmpuint(axis_indexer_caps_music_categories(NULL, NULL, 0, out), ==, 3);
+
+	/* A release found for an album. */
+	release = axis_indexer_release_new();
+	g_assert_true(axis_indexer_release_is_music(release));
+	release->n_categories = 2;
+	release->categories[0] = 2000;
+	release->categories[1] = 3030;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->categories[1] = 3040;
+	g_assert_true(axis_indexer_release_is_music(release));
+	/* Filed under the parent and the child (as many Newznab indexers file
+	 * an item): an audiobook's or a music video's child is decisive. */
+	release->categories[0] = 3000;
+	release->categories[1] = 3030;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->categories[1] = 3020;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->categories[0] = 3040;
+	release->categories[1] = 3030;
+	g_assert_false(axis_indexer_release_is_music(release));
+	release->n_categories = 1;
+	release->categories[0] = 3000;
+	g_assert_true(axis_indexer_release_is_music(release));
+	axis_indexer_release_free(release);
+	/* The same of what Prowlarr returns: it keeps every category it is
+	 * given. */
+	{
+		static const gchar answer[] = "[{\"title\":\"Bo Sample - Copperfen Nights (2019) [MP3 V0]\",\"size\":90000000,"
+			"\"protocol\":\"usenet\",\"downloadUrl\":\"http://127.0.0.1:4242/3/download?apikey=k&n=1\","
+			"\"categories\":[{\"id\":3000,\"name\":\"Audio\"},{\"id\":3030,\"name\":\"Audio/Audiobook\"}]},"
+			"{\"title\":\"Bo Sample - Copperfen Nights (2019) [FLAC]\",\"size\":300000000,\"protocol\":\"usenet\","
+			"\"downloadUrl\":\"http://127.0.0.1:4242/3/download?apikey=k&n=2\","
+			"\"categories\":[{\"id\":3000,\"name\":\"Audio\"},{\"id\":3040,\"name\":\"Audio/Lossless\"}]}]";
+		AxisHttpOrigin origin;
+		AxisIndexerOutcome outcome;
+		const AxisIndexerFound *book;
+		const AxisIndexerFound *album;
+
+		g_assert_true(axis_http_origin_parse("http://127.0.0.1:4242", &origin, NULL));
+		g_assert_true(axis_prowlarr_parse_search(answer, strlen(answer), &origin, "", 0, &outcome, NULL));
+		g_assert_cmpuint(outcome.items->len, ==, 2);
+		book = found_named(&outcome, "Bo Sample - Copperfen Nights (2019) [MP3 V0]");
+		album = found_named(&outcome, "Bo Sample - Copperfen Nights (2019) [FLAC]");
+		g_assert_nonnull(book);
+		g_assert_nonnull(album);
+		g_assert_cmpuint(book->release->n_categories, ==, 2);
+		g_assert_false(axis_indexer_release_is_music(book->release));
+		g_assert_true(axis_indexer_release_is_music(album->release));
+		axis_indexer_outcome_clear(&outcome);
+		axis_http_origin_clear(&origin);
+	}
+
+	/* What a search by words is of: none (anyone's words) keeps the key it
+	 * had; a series' is another request; and one that is not known is
+	 * refused. */
+	{
+		g_autofree gchar *plain = NULL;
+		g_autofree gchar *series = NULL;
+		g_autofree gchar *music = NULL;
+
+		axis_indexer_request_init(&r, AXIS_INDEXER_QUERY_TEXT);
+		r.title = "Copperfen Nights";
+		g_assert_cmpint(r.words_of, ==, AXIS_INDEXER_WORDS_ANY);
+		plain = axis_indexer_request_key(&r);
+		g_clear_pointer(&was, g_free);
+		was = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "v1|3||0|0|copperfen nights|0|-1|-1||", -1);
+		g_assert_cmpstr(plain, ==, was);
+		r.words_of = AXIS_INDEXER_WORDS_SERIES;
+		g_assert_true(axis_indexer_request_check(&r, NULL));
+		series = axis_indexer_request_key(&r);
+		g_assert_cmpstr(series, !=, plain);
+		r.words_of = AXIS_INDEXER_WORDS_MUSIC;
+		music = axis_indexer_request_key(&r);
+		g_assert_cmpstr(music, !=, series);
+		g_assert_cmpstr(music, !=, plain);
+		r.words_of = (AxisIndexerWordsOf)(AXIS_INDEXER_WORDS_MUSIC + 1);
+		g_assert_false(axis_indexer_request_check(&r, &problem));
+		g_assert_nonnull(strstr(problem, "what the words are of"));
+	}
+
+	/* Prowlarr: its music type, "artist album", in 3000, 3010 and 3040; a
+	 * compilation by its album alone; the request's own categories when it
+	 * names some; never by an identifier. */
+	axis_indexer_request_init(&r, AXIS_INDEXER_QUERY_MUSIC);
+	r.title = "Copperfen Nights";
+	r.artist = "Bo Sample";
+	path = axis_prowlarr_search_path(&r, AXIS_INDEXER_BY_TEXT);
+	g_assert_cmpstr(path, ==, "/api/v1/search?query=Bo%20Sample%20Copperfen%20Nights&type=music&categories=3000"
+		"&categories=3010&categories=3040&limit=1000");
+	g_clear_pointer(&path, g_free);
+	g_assert_null(axis_prowlarr_search_path(&r, AXIS_INDEXER_BY_IMDB));
+	r.artist = NULL;
+	r.title = "Sample Harbour Vol 3";
+	r.n_categories = 1;
+	r.categories[0] = 3040;
+	path = axis_prowlarr_search_path(&r, AXIS_INDEXER_BY_TEXT);
+	g_assert_cmpstr(path, ==, "/api/v1/search?query=Sample%20Harbour%20Vol%203&type=music&categories=3040&limit=1000");
+}
+
 /* Spec: Repeat (the key of a search) */
 static void
 test_request_rules(void)
@@ -3245,6 +3462,7 @@ main(int argc, char **argv)
 	g_test_add_func("/indexer/search-path/forms", test_search_path_forms);
 	g_test_add_func("/indexer/request/rules", test_request_rules);
 	g_test_add_func("/indexer/request/anime", test_request_anime);
+	g_test_add_func("/indexer/request/music", test_request_music);
 	g_test_add_func("/indexer/content-kind", test_content_kind);
 	g_test_add_func("/indexer/names/file-names", test_names_and_file_names);
 	g_test_add_func("/indexer/secrets/one-place", test_secrets_are_read_in_one_place_and_only_get_is_used);

@@ -1,0 +1,19 @@
+0<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <server title="Stand-in Newznab" version="1.0" />
+  <limits default="50" max="100" />
+  <searching>
+    <search available="yes" supportedParams="q" />
+    <music-search available="yes" supportedParams="q,artist,album,label,year" />
+    <audio-search available="yes" supportedParams="q,album" />
+    <book-search available="yes" supportedParams="q,author,title" />
+  </searching>
+  <categories>
+    <category id="3000" name="Audio">
+      <subcat id="3010" name="Audio/MP3" />
+      <subcat id="3020" name="Audio/Video" />
+      <subcat id="3030" name="Audio/Audiobook" />
+      <subcat id="3040" name="Audio/Lossless" />
+    </category>
+  </categories>
+</caps>

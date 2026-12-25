@@ -109,7 +109,8 @@ axis_newznab_error_kind(gint code);
  *
  * Reads t=caps.  A search that is "available" without "supportedParams" is
  * taken to accept what the specification gives by default (search: q;
- * tv-search: q, season, ep; movie-search: q, imdbid; book-search: q).
+ * tv-search: q, season, ep; movie-search: q, imdbid; book-search: q;
+ * music-search, or audio-search as some indexers name it: q).
  */
 AxisNewznabRead
 axis_newznab_parse_caps(
@@ -209,7 +210,11 @@ axis_newznab_identifiers(
  * take words, else t=search with q as a person would type it ("Hearth 1995",
  * "The Show S01E02").  A book: t=book with author and title where the
  * capabilities list a book search that takes both, else t=search with the
- * words "author title".  Everything in the query is percent-encoded.
+ * words "author title".  An album: t=music with artist and album where the
+ * capabilities list a music search that takes both, else t=search with the
+ * words "artist album"; a compilation of Various Artists (no artist) by its
+ * album's title alone, t=music with album where its music search takes an
+ * album.  Everything in the query is percent-encoded.
  *
  * Returns: (nullable): the path, or %NULL when @request cannot be asked in
  *   @mode
@@ -233,6 +238,18 @@ axis_newznab_page_limit(const AxisIndexerCaps *caps);
  * book search that takes an author and a title (add-books-module, 1b). */
 gboolean
 axis_newznab_book_search(const AxisIndexerCaps *caps);
+
+/* Whether an album is asked with t=music: the capabilities were read and
+ * list a music search ("music-search" or "audio-search") that takes an
+ * artist and an album (add-music-module, stage 1b). */
+gboolean
+axis_newznab_music_search(const AxisIndexerCaps *caps);
+
+/* Whether a compilation of Various Artists is asked with t=music by its
+ * album alone: the capabilities were read and list a music search that
+ * takes an album. */
+gboolean
+axis_newznab_music_album_search(const AxisIndexerCaps *caps);
 
 /*
  * A book's second request at an indexer without that book search, made when

@@ -252,6 +252,29 @@ test_paths(void)
 	g_assert_true(axis_indexer_path_ok(path, ""));
 	g_assert_nonnull(strstr(path, "q=a%2Fb%3Fc%3Dd%26e%23f%25g%2Bh%22i%3Cj%3E&cat=200"));
 	g_clear_pointer(&path, g_free);
+
+	/* An album (add-music-module, 1b): "artist album" in Music and FLAC; a
+	 * compilation of Various Artists by its album alone; never at YTS or
+	 * EZTV, nor by an identifier. */
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+	request.title = "Copperfen Nights";
+	request.artist = "Bo Sample";
+	path = axis_sites_tpb_path(&request);
+	g_assert_cmpstr(path, ==, "/q.php?q=Bo%20Sample%20Copperfen%20Nights&cat=101%2C104");
+	g_assert_true(axis_indexer_path_ok(path, ""));
+	g_clear_pointer(&path, g_free);
+	g_assert_null(axis_sites_tpb_imdb_path(&request));
+	g_assert_null(axis_sites_eztv_path(&request, 1));
+	request.artist = NULL;
+	request.title = "Sample Harbour Vol 3";
+	path = axis_sites_tpb_path(&request);
+	g_assert_cmpstr(path, ==, "/q.php?q=Sample%20Harbour%20Vol%203&cat=101%2C104");
+	g_clear_pointer(&path, g_free);
+	request.artist = "Ann & Bo#";
+	path = axis_sites_tpb_path(&request);
+	g_assert_true(axis_indexer_path_ok(path, ""));
+	g_assert_cmpstr(path, ==, "/q.php?q=Ann%20%26%20Bo%23%20Sample%20Harbour%20Vol%203&cat=101%2C104");
+	g_clear_pointer(&path, g_free);
 }
 
 /* add-builtin-torrent-indexers 2.2: The Pirate Bay's categories as Newznab's;
@@ -268,7 +291,8 @@ test_tpb_categories(void)
 		{ "201", 2000, FALSE }, { "202", 2070, FALSE }, { "207", 2040, FALSE }, { "209", 2060, FALSE },
 		{ "210", 2030, FALSE }, { "211", 2045, FALSE }, { "205", 5000, FALSE }, { "208", 5040, FALSE },
 		{ "212", 5045, FALSE }, { "200", 2000, FALSE }, { "299", 2999, FALSE }, { "203", 3020, TRUE },
-		{ "101", 3000, TRUE }, { "104", 3000, TRUE }, { "301", 4000, TRUE }, { "401", 1000, TRUE },
+		{ "101", 3000, TRUE }, { "104", 3040, TRUE }, { "102", 3030, TRUE }, { "103", 3000, TRUE },
+		{ "199", 3000, TRUE }, { "301", 4000, TRUE }, { "401", 1000, TRUE },
 		{ "501", 6000, FALSE }, { "601", 7020, TRUE }, { "602", 7030, TRUE }, { "699", 8000, FALSE },
 		{ "", 0, FALSE }, { "2O1", 0, FALSE }, { "2010", 0, FALSE }, { "-201", 0, FALSE }, { "701", 0, FALSE },
 		{ NULL, 0, FALSE }
@@ -1359,6 +1383,114 @@ test_a_book_search_keeps_books(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(comic->releases->len, ==, 0);
 }
 
+static void
+assert_no_music_category(const AxisIndexerRelease *release)
+{
+	guint i;
+
+	for (i = 0; i < release->n_categories; i++)
+		g_assert_false(axis_indexer_category_is_music(release->categories[i]));
+}
+
+/* add-music-module, task 2.40 (Music in a feed): a film's search, an
+ * episode's, words and a book's at The Pirate Bay each leave out the release
+ * in its FLAC category, now read as lossless music (3040) */
+static void
+test_music_left_out(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *mixed = axis_test_sites_fixture("tpb-categories.json");
+	AxisIndexerSearchResult *results[4];
+	AxisIndexerRequest request;
+	gint64 id = add_site(fx, AXIS_INDEXER_PIRATEBAY_NAME, "The Pirate Bay", fx->tpb, 0);
+	guint i;
+	guint k;
+
+	axis_test_sites_set_body(fx->tpb, NULL, 0, mixed);
+	request_for(&request, AXIS_INDEXER_QUERY_FILM);
+	request.imdb_id = NULL;
+	results[0] = search_ok(fx, id, &request);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_EPISODE);
+	request.title = "Made Up Show";
+	request.season = 2;
+	request.episode = 3;
+	results[1] = search_ok(fx, id, &request);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_TEXT);
+	request.title = "Made Up Film";
+	results[2] = search_ok(fx, id, &request);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_BOOK);
+	request.title = "The Novel";
+	request.author = "Made Up Film";
+	results[3] = search_ok(fx, id, &request);
+	g_assert_cmpuint(results[0]->releases->len, ==, 4);
+	g_assert_cmpuint(results[1]->releases->len, ==, 4);
+	g_assert_cmpuint(results[2]->releases->len, ==, 4);
+	g_assert_cmpuint(results[3]->releases->len, ==, 1);
+	for (i = 0; i < G_N_ELEMENTS(results); i++) {
+		g_assert_null(release_named(results[i], "Made Up Film Soundtrack FLAC"));
+		for (k = 0; k < results[i]->releases->len; k++)
+			assert_no_music_category(g_ptr_array_index(results[i]->releases, k));
+		axis_indexer_search_result_free(results[i]);
+	}
+}
+
+/* add-music-module, task 2.42 (An album's search): The Pirate Bay is asked
+ * for "artist album" in its Music and FLAC categories, and of a lossless
+ * result, an audiobook and a movie only the lossless one is kept; YTS and
+ * EZTV, which have no music, are not asked */
+static void
+test_an_album_search_keeps_music(Fixture *fx, gconstpointer data)
+{
+	static const gchar answer[] = "["
+		"{\"id\":\"80000021\",\"name\":\"Bo Sample - Copperfen Nights (2019) [FLAC]\",\"info_hash\":"
+		"\"8A8A8A8A8A8A8A8A8A8A8A8A8A8A8A8A8A8A8A8A\",\"leechers\":\"1\",\"seeders\":\"12\",\"num_files\":\"11\","
+		"\"size\":\"350000000\",\"username\":\"maker21\",\"added\":\"1600000900\",\"status\":\"member\","
+		"\"category\":\"104\",\"imdb\":\"\"},"
+		"{\"id\":\"80000022\",\"name\":\"Bo Sample - Copperfen Nights Audiobook MP3\",\"info_hash\":"
+		"\"8B8B8B8B8B8B8B8B8B8B8B8B8B8B8B8B8B8B8B8B\",\"leechers\":\"0\",\"seeders\":\"4\",\"num_files\":\"20\","
+		"\"size\":\"300000000\",\"username\":\"maker22\",\"added\":\"1600001000\",\"status\":\"member\","
+		"\"category\":\"102\",\"imdb\":\"\"},"
+		"{\"id\":\"80000023\",\"name\":\"Copperfen Nights 2019 1080p BluRay x264-GRP\",\"info_hash\":"
+		"\"8C8C8C8C8C8C8C8C8C8C8C8C8C8C8C8C8C8C8C8C\",\"leechers\":\"2\",\"seeders\":\"30\",\"num_files\":\"1\","
+		"\"size\":\"8000000000\",\"username\":\"maker23\",\"added\":\"1600001100\",\"status\":\"member\","
+		"\"category\":\"201\",\"imdb\":\"\"}]";
+	g_autoptr(AxisIndexerSearchResult) album = NULL;
+	g_autoptr(AxisIndexerSearchResult) compilation = NULL;
+	g_autofree gchar *query = NULL;
+	const AxisIndexerRelease *release;
+	AxisIndexerRequest request;
+
+	add_site(fx, AXIS_INDEXER_YTS_NAME, "YTS", fx->yts, 10);
+	add_site(fx, AXIS_INDEXER_EZTV_NAME, "EZTV", fx->eztv, 20);
+	add_site(fx, AXIS_INDEXER_PIRATEBAY_NAME, "The Pirate Bay", fx->tpb, 30);
+	axis_test_sites_set_body(fx->tpb, NULL, 0, answer);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+	request.title = "Copperfen Nights";
+	request.artist = "Bo Sample";
+	album = search_ok(fx, 0, &request);
+	query = axis_test_sites_query(fx->tpb, 0);
+	g_assert_cmpstr(query, ==, "q=Bo%20Sample%20Copperfen%20Nights&cat=101%2C104");
+	g_assert_cmpuint(album->releases->len, ==, 1);
+	release = release_named(album, "Bo Sample - Copperfen Nights (2019) [FLAC]");
+	g_assert_nonnull(release);
+	g_assert_cmpuint(release->n_categories, ==, 1);
+	g_assert_cmpint(release->categories[0], ==, AXIS_INDEXER_CATEGORY_LOSSLESS);
+	g_assert_cmpuint(axis_test_sites_n_requests(fx->yts), ==, 0);
+	g_assert_cmpuint(axis_test_sites_n_requests(fx->eztv), ==, 0);
+	g_assert_false(part_named(album, "YTS")->asked);
+	g_assert_cmpstr(part_named(album, "YTS")->not_asked, ==, "it has no music");
+	g_assert_false(part_named(album, "EZTV")->asked);
+	g_assert_cmpstr(part_named(album, "EZTV")->not_asked, ==, "it has no music");
+
+	/* A compilation of Various Artists: its album's title alone. */
+	g_clear_pointer(&query, g_free);
+	request.artist = NULL;
+	request.title = "Sample Harbour Vol 3";
+	compilation = search_ok(fx, 0, &request);
+	query = axis_test_sites_query(fx->tpb, 1);
+	g_assert_cmpstr(query, ==, "q=Sample%20Harbour%20Vol%203&cat=101%2C104");
+	g_assert_cmpuint(compilation->releases->len, ==, 1);
+}
+
 /* Spec: Site moved; task 2.4: a site that has gone from its address, answers
  * with an error or with another business's page is shown as failing and
  * named so, and says what to do; the others are asked as before */
@@ -1970,5 +2102,8 @@ main(int argc, char **argv)
 	/* Books (add-books-module, tasks 2.31 and 2.32). */
 	AXIS_TEST_ADD_DB_CASE("/indexer/sites/books-out-of-film-search", Fixture, NULL, test_books_out_of_a_film_search);
 	AXIS_TEST_ADD_DB_CASE("/indexer/sites/book-search-keeps-books", Fixture, NULL, test_a_book_search_keeps_books);
+	/* Music (add-music-module, tasks 2.40 and 2.42). */
+	AXIS_TEST_ADD_DB_CASE("/indexer/sites/music-left-out", Fixture, NULL, test_music_left_out);
+	AXIS_TEST_ADD_DB_CASE("/indexer/sites/album-search-keeps-music", Fixture, NULL, test_an_album_search_keeps_music);
 	return g_test_run();
 }

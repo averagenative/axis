@@ -1017,6 +1017,10 @@ test_not_usable(void)
 		g_autoptr(AxisDef) def = load_ok(text);
 		g_autofree gchar *private_text = replaced(text, "type: public", "type: private");
 		g_autoptr(AxisDef) private_def = load_ok(private_text);
+		/* Music videos alone are nothing Axis searches for; music is
+		 * (add-music-module: a site of music only is searched for albums). */
+		g_autofree gchar *videos = replaced(text, "cat: Movies", "cat: Audio/Video");
+		g_autoptr(AxisDef) videos_def = load_ok(videos);
 		g_autofree gchar *music = replaced(text, "cat: Movies", "cat: Audio/MP3");
 		g_autoptr(AxisDef) music_def = load_ok(music);
 		g_autofree gchar *general = replaced(text, "cat: Movies", "cat: Other");
@@ -1028,9 +1032,11 @@ test_not_usable(void)
 		problem = axis_def_problem(private_def);
 		g_assert_nonnull(strstr(problem, "an account"));
 		g_clear_pointer(&problem, g_free);
-		g_assert_false(axis_def_usable(music_def));
-		problem = axis_def_problem(music_def);
+		g_assert_false(axis_def_usable(videos_def));
+		problem = axis_def_problem(videos_def);
 		g_assert_nonnull(strstr(problem, "nothing Axis would search it for"));
+		assert_usable(music_def);
+		g_assert_true(music_def->covers_music);
 		assert_usable(general_def);
 		g_assert_true(general_def->general);
 	}
@@ -1674,6 +1680,90 @@ test_drift(void)
 	}
 }
 
+/*
+ * add-music-module, task 2.3: a definition's music search, under either
+ * name, and the categories it maps to music; an album's request asks the
+ * site's music categories (not audiobooks) with Query.Artist, Query.Album
+ * and the type music, a compilation by its album alone, and of what comes
+ * back an album's search keeps music's (and what has no category) only; a
+ * definition of music only is usable.
+ */
+static void
+test_engine_album(void)
+{
+	g_autofree gchar *inputs = variant("@SEARCH@", "  inputs:\n    q: \"{{ .Keywords }}\"\n"
+		"    artist: \"{{ .Query.Artist }}\"\n    album: \"{{ .Query.Album }}\"\n    t: \"{{ .Query.Type }}\"\n"
+		"    \"$raw\": \"{{ range .Categories }}&c={{ . }}{{ end }}\"\n");
+	g_autofree gchar *mapped = replaced(inputs, "    - {id: 1, cat: Movies, desc: Movies}\n",
+		"    - {id: 1, cat: Movies, desc: Movies}\n    - {id: 2, cat: Audio/Lossless, desc: FLAC}\n"
+		"    - {id: 3, cat: Audio/Audiobook, desc: Audiobooks}\n    - {id: 4, cat: Audio/MP3, desc: MP3}\n"
+		"    - {id: 5, cat: Books/EBook, desc: Books}\n");
+	g_autofree gchar *moded = replaced(mapped, "    search: [q]\n",
+		"    search: [q]\n    music-search: [q, artist, album]\n");
+	g_autofree gchar *text = replaced(moded, "    category:\n      text: 1\n", "    category:\n      selector: td.c\n");
+	g_autofree gchar *audio = replaced(text, "music-search", "audio-search");
+	g_autofree gchar *plain = variant("", "");
+	g_autofree gchar *only_mapped = replaced(plain, "    - {id: 1, cat: Movies, desc: Movies}\n",
+		"    - {id: 2, cat: Audio/Lossless, desc: FLAC}\n");
+	g_autofree gchar *only = replaced(only_mapped, "    search: [q]\n", "    music-search: [q, artist, album]\n");
+	static const gchar page[] =
+		"<table>"
+		"<tr><td>Copperfen Nights 2019 1080p</td><td class=c>1</td><td><a href=/d/1>get</a></td></tr>"
+		"<tr><td>Bo Sample - Copperfen Nights (2019) [FLAC]</td><td class=c>2</td><td><a href=/d/2>get</a></td></tr>"
+		"<tr><td>Bo Sample - Copperfen Nights Audiobook</td><td class=c>3</td><td><a href=/d/3>get</a></td></tr>"
+		"<tr><td>Bo Sample - Copperfen Nights (2019) [MP3 320]</td><td class=c>4</td><td><a href=/d/4>get</a></td></tr>"
+		"<tr><td>Bo Sample - Copperfen Nights EPUB</td><td class=c>5</td><td><a href=/d/5>get</a></td></tr>"
+		"<tr><td>Bo Sample - Copperfen Nights Unmapped</td><td class=c>9</td><td><a href=/d/6>get</a></td></tr>"
+		"</table>";
+	g_autoptr(AxisDefSearch) album = NULL;
+	g_autoptr(AxisDefSearch) compilation = NULL;
+	g_autoptr(AxisDef) audio_def = NULL;
+	g_autoptr(AxisDef) only_def = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisIndexerRequest request;
+	AxisIndexerOutcome outcome;
+	AxisDefAnswerInfo info;
+	Site site;
+
+	site_open(&site, load_ok(text), "https://base.example.invalid");
+	g_assert_true((site.def->modes & AXIS_DEF_MODE_MUSIC) != 0);
+	g_assert_true(site.def->covers_music);
+	g_assert_true(site.def->covers_books);
+	g_assert_true(site.def->covers_movies);
+	audio_def = load_ok(audio);
+	g_assert_true((audio_def->modes & AXIS_DEF_MODE_MUSIC) != 0);
+	only_def = load_ok(only);
+	g_assert_true(only_def->covers_music);
+	g_assert_false(only_def->covers_movies || only_def->covers_tv || only_def->covers_books || only_def->general);
+	assert_usable(only_def);
+
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_MUSIC);
+	request.title = "Copperfen Nights";
+	request.artist = "Bo Sample";
+	album = search_ok(&site, &request);
+	g_assert_cmpuint(axis_def_search_n_requests(album), ==, 1);
+	g_assert_cmpstr(axis_def_search_request(album, 0)->path, ==, "/search?q=Bo+Sample+Copperfen+Nights&artist=Bo+Sample"
+		"&album=Copperfen+Nights&t=music&c=2&c=4");
+	axis_indexer_outcome_init(&outcome);
+	axis_def_search_read_full(album, 0, page, strlen(page), NULL, &outcome, &info, &problem);
+	g_assert_cmpint(info.verdict, ==, AXIS_DEF_ANSWER_READ);
+	g_assert_cmpuint(info.not_video, ==, 3);
+	g_assert_cmpuint(outcome.items->len, ==, 3);
+	g_assert_cmpint(found_named(&outcome, "Bo Sample - Copperfen Nights (2019) [FLAC]")->release->categories[0], ==,
+		AXIS_INDEXER_CATEGORY_LOSSLESS);
+	found_named(&outcome, "Bo Sample - Copperfen Nights (2019) [MP3 320]");
+	found_named(&outcome, "Bo Sample - Copperfen Nights Unmapped");
+	axis_indexer_outcome_clear(&outcome);
+
+	/* A compilation: no artist (an input left empty is not sent). */
+	request.artist = NULL;
+	request.title = "Sample Harbour Vol 3";
+	compilation = search_ok(&site, &request);
+	g_assert_cmpstr(axis_def_search_request(compilation, 0)->path, ==, "/search?q=Sample+Harbour+Vol+3"
+		"&album=Sample+Harbour+Vol+3&t=music&c=2&c=4");
+	site_close(&site);
+}
+
 /* Spec: Music in a feed; 3.2: results whose category is not video are left
  * out */
 static void
@@ -1989,6 +2079,7 @@ main(int argc, char **argv)
 	g_test_add_func("/definitions/judge/version-and-expect", test_version_and_expect);
 	g_test_add_func("/definitions/engine/drift", test_drift);
 	g_test_add_func("/definitions/engine/not-video", test_not_video);
+	g_test_add_func("/definitions/engine/album", test_engine_album);
 	g_test_add_func("/definitions/engine/andmatch", test_and_match);
 	g_test_add_func("/definitions/engine/trace", test_trace);
 	g_test_add_func("/definitions/html/markup", test_html_markup);

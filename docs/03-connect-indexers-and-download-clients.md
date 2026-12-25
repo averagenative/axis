@@ -111,8 +111,9 @@ download client: see
 [Get books from a direct source](37-get-books-from-a-direct-source.md). It can
 ask a channel of an IRC network too: see
 [Get books from IRC](38-get-books-from-irc.md). Movies and TV have no such
-sources. Axis doesn't ask indexers for music yet
-([Find and add music](39-find-and-add-music.md)).
+sources. A search for an album asks only the indexers that offer music, in
+their music categories, and The Pirate Bay in Music and FLAC: see
+[Search for an album and download it](39-find-and-add-music.md#search-for-an-album-and-download-it).
 
 A note on RARBG: the original RARBG site closed in May 2023. TheRARBG is the
 site that took up its name, with an index of its own. The address

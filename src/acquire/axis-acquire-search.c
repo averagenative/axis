@@ -2385,6 +2385,7 @@ axis_acquire_run_search(
 		text = g_strdup_printf("The indexers could not be searched: %s.", s.source_errors->str);
 		goto finish;
 	}
+	report.answered = TRUE;
 
 	/* 4. Read, match, judge, blocklist, decide, rank. */
 	read_releases(&s);
@@ -2515,6 +2516,7 @@ axis_acquire_run_search(
 	    strcmp(outcome, "none_acceptable") == 0 || strcmp(outcome, "exhausted") == 0)) {
 		g_autofree gchar *kept = g_steal_pointer(&text);
 
+		report.answered = FALSE;
 		outcome = "indexer_error";
 		text = g_strdup_printf("The indexers could not be searched: %s. An answer that was kept has nothing to take: %s",
 			s.source_errors->str, kept);
