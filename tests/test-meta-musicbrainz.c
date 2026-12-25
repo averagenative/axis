@@ -148,6 +148,43 @@ test_parse_artists(void)
 	axis_meta_musicbrainz_page_clear(&page);
 }
 
+/* The shape the real MusicBrainz answered a search of artists with (task
+ * 1.6's session of 2026-12-25), its values made up: every artist is read,
+ * none left out, its score a number, a disambiguation it has not none, and
+ * the members Axis does not read (areas, aliases, tags) no reason to leave
+ * one out. */
+static void
+test_parse_recorded_artists(void)
+{
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture("recorded/artist-search.json", &length);
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicbrainzPage page;
+	const AxisMetaMusicArtist *first;
+	const AxisMetaMusicArtist *last;
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_artists(text, length, &artists, &page, &error));
+	g_assert_cmpuint(artists->len, ==, 3);
+	g_assert_cmpint(page.count, ==, 3);
+	g_assert_cmpint(page.offset, ==, 0);
+	g_assert_cmpuint(page.listed, ==, 3);
+	g_assert_cmpuint(page.left_out, ==, 0);
+	g_assert_null(page.why);
+	first = g_ptr_array_index(artists, 0);
+	last = g_ptr_array_index(artists, 2);
+	g_assert_cmpstr(first->name, ==, "Bo Sample");
+	g_assert_cmpstr(first->type, ==, "person");
+	g_assert_cmpstr(first->country, ==, "GB");
+	g_assert_cmpint(first->score, ==, 100);
+	g_assert_null(first->disambiguation);
+	g_assert_cmpstr(last->type, ==, "group");
+	g_assert_null(last->country);
+	g_assert_cmpint(last->score, ==, 79);
+	axis_meta_musicbrainz_page_clear(&page);
+}
+
 /* A browse's page: release groups with their types, dates at their
  * precision, and credits; the count of the whole list. */
 static void
@@ -2770,6 +2807,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/meta/musicbrainz/parse/artists", test_parse_artists);
+	g_test_add_func("/meta/musicbrainz/parse/recorded-artists", test_parse_recorded_artists);
 	g_test_add_func("/meta/musicbrainz/parse/groups", test_parse_groups);
 	g_test_add_func("/meta/musicbrainz/parse/release", test_parse_release);
 	g_test_add_func("/meta/musicbrainz/parse/other-shape", test_parse_other_shape);

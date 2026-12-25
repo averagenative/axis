@@ -312,8 +312,10 @@ it.
   covered by the same tests on 2026-12-25.
 - How Axis reads MusicBrainz's answers, its pace, and the covers are covered
   by `tests/test-meta-musicbrainz.c` against the same kind of stand-in.
-- Not run against the real MusicBrainz or the Cover Art Archive: the
-  scripted session against MusicBrainz stopped at its first request, which
-  MusicBrainz answered with 503. What Axis takes as given about MusicBrainz
-  is listed in `src/meta/axis-meta-musicbrainz-assumed.h`.
+- Barely run against the real MusicBrainz, and not against the Cover Art
+  Archive: two scripted sessions against MusicBrainz, on 2026-12-24 and
+  2026-12-25, stopped early because MusicBrainz was busy and answered 503.
+  The second got one answer, to a search of artists, and Axis read every
+  artist in it. What Axis takes as given about MusicBrainz is listed in
+  `src/meta/axis-meta-musicbrainz-assumed.h`.
 - Not tried in a browser.

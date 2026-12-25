@@ -1140,7 +1140,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - Covers only of the releases that the Cover Art Archive has a front for, else of the release group's; none otherwise.
 - An artist's albums are added only from its page, which a person reviews; no artist is followed, and nothing adds a later album by itself (question 2).
 - The reference release is the earliest official release with the fewest tracks, by the default of question 1, which the owner has not confirmed yet; a person's chosen release is kept on the album and counted against instead.
-- Not run against the real MusicBrainz: the scripted session stopped at its first request (task 1.6), and the assumptions of `src/meta/axis-meta-musicbrainz-assumed.h` stand. The pages are covered by `tests/test-web-music.c` against a stand-in, and were not tried in a browser.
+- Barely run against the real MusicBrainz: both scripted sessions (task 1.6, 2026-12-24 and 2026-12-25) were stopped early by MusicBrainz's 503s, from the load of the whole service. The second confirmed the shape of the search of artists and that a 503 carries Retry-After (A1); assumptions A2 to A8 and A42 of `src/meta/axis-meta-musicbrainz-assumed.h` stand, untried, and the Cover Art Archive was not asked. The pages are covered by `tests/test-web-music.c` against a stand-in, and were not tried in a browser.
 
 ### Notices outside Axis
 
