@@ -25,9 +25,9 @@
 --    besides "fetched" (stage 7 converts; nothing does yet).
 --  - music_profile.new_albums and the built-in profile "MP3 first" (the
 --    owner's decision of 2026-12-25): MP3 V0 and MP3 320 preferred, FLAC
---    and FLAC 24-bit, then MP3 V2, taken only after its wait of 2 days
---    without a preferred one (the owner shortened it from 7 on the same
---    day).  New albums take it when the setting
+--    and FLAC 24-bit, then MP3 V2, taken only after its wait of 1 day
+--    without a preferred one (the owner set it on the same day: "wait 1
+--    day for flac").  New albums take it when the setting
 --    music.default_profile names no profile; "Lossless" stays a choice.
 --  - indexer_source.music_categories: the categories an album is asked in
 --    at a native indexer whose capabilities cannot be read (3000, 3010 and
@@ -103,7 +103,7 @@ CREATE UNIQUE INDEX music_profile_new_albums ON music_profile (new_albums) WHERE
 -- after it, as "MP3 for players" places it.
 INSERT INTO music_profile (name, formats, preferred, kept_as, wait_days, built_in, new_albums) VALUES
 	('MP3 first', ARRAY['MP3 V0', 'MP3 320', 'FLAC', 'FLAC 24-bit', 'MP3 V2'], 2,
-	 ARRAY['fetched', 'fetched', 'fetched', 'fetched', 'fetched'], 2, true, true);
+	 ARRAY['fetched', 'fetched', 'fetched', 'fetched', 'fetched'], 1, true, true);
 
 -- ── An album's searches ─────────────────────────────────────────────
 

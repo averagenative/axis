@@ -103,7 +103,7 @@ An album SHALL be judged by its format profile: its formats in order, each accep
 - **THEN** the MP3 V0 release is grabbed, and the FLAC release is listed as waiting for a preferred format
 
 #### Scenario: FLAC when it is all there is
-- **WHEN** an album of the profile "MP3 first" has been searched for 2 days and only a FLAC release was found
+- **WHEN** an album of the profile "MP3 first" has been searched for 1 day and only a FLAC release was found
 - **THEN** the FLAC release is grabbed, and an MP3 V0 release found after it is not taken
 
 #### Scenario: A size that does not fit the format

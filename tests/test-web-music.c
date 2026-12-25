@@ -2604,6 +2604,10 @@ test_profiles_change(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "As fetched");
 	assert_contains(reply.body, "Words never accepted");
 	assert_contains(reply.body, wait_id);
+	/* MP3 first's wait, 1 day (the owner, 2026-12-25), in its facts and in
+	 * the page's words. */
+	assert_contains(reply.body, "within its wait, 1 day unless you change it.");
+	assert_contains(reply.body, ">1 day<");
 	/* Every format of "MP3 for players" is preferred: no wait to set. */
 	assert_lacks(reply.body, players_wait);
 	{

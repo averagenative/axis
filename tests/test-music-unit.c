@@ -264,13 +264,13 @@ lossless_rules(AxisMusicRules *rules)
 }
 
 /* The built-in profile "MP3 first" of migration music_search, which new
- * albums take, with its wait of 2 days (the owner, 2026-12-25). */
+ * albums take, with its wait of 1 day (the owner, 2026-12-25). */
 static void
 mp3_first_rules(AxisMusicRules *rules)
 {
 	static const gchar *const formats[] = { "MP3 V0", "MP3 320", "FLAC", "FLAC 24-bit", "MP3 V2", NULL };
 
-	rules_of(rules, formats, NULL, 2, 2);
+	rules_of(rules, formats, NULL, 2, 1);
 	rules->name = "MP3 first";
 }
 
@@ -522,7 +522,7 @@ test_profile_mp3_first(void)
 	static const gchar v0_name[] = "Bo Sample - Copperfen Nights (2019) [MP3 V0]";
 	static const gchar flac_name[] = "Bo Sample - Copperfen Nights (2019) [FLAC]";
 	AxisMusicRules rules;
-	gint64 since = NOW_US - 2 * DAY_US;
+	gint64 since = NOW_US - DAY_US;
 	g_auto(Judged) v0 = { NULL };
 	g_auto(Judged) mp3 = { NULL };
 	g_auto(Judged) flac = { NULL };
@@ -549,7 +549,8 @@ test_profile_mp3_first(void)
 	g_assert_false(flac.judged.preferred);
 	g_assert_cmpuint(flac.verdict->reasons->len, ==, 1);
 	g_assert_cmpstr(reason(flac.verdict, 0)->code, ==, "wait");
-	g_assert_nonnull(strstr(reason(flac.verdict, 0)->text, "waits 2 days for MP3 V0, MP3 320"));
+	g_assert_nonnull(strstr(reason(flac.verdict, 0)->text, "waits 1 day for MP3 V0, MP3 320"));
+	g_assert_cmpint(flac.verdict->wait_until_us, ==, NOW_US + DAY_US);
 	g_assert_cmpuint(v0.verdict->keys.tier, <, flac.verdict->keys.tier);
 
 	/* The wait over: FLAC, FLAC 24-bit and MP3 V2 are accepted, in that

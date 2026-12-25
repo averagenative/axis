@@ -2529,9 +2529,9 @@ profiles_done(
 	ADD(content, axis_web_page_intro("What an album may be fetched as. The formats a profile prefers are taken first; "
 		"one it accepts but does not prefer is taken only after the album has been searched for the profile's wait "
 		"without a preferred one. Axis never replaces a file by itself. MP3 first prefers MP3 V0 and MP3 320, which "
-		"play everywhere with nothing to convert, and takes FLAC only when no such MP3 is found within its wait. These "
-		"profiles come with Axis: you can change each one's wait and the words it never accepts. Which formats each "
-		"takes, and in what order, is fixed."));
+		"play everywhere with nothing to convert, and takes FLAC only when no such MP3 is found within its wait, 1 "
+		"day unless you change it. These profiles come with Axis: you can change each one's wait and the words it "
+		"never accepts. Which formats each takes, and in what order, is fixed."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
 

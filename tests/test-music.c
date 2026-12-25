@@ -703,14 +703,14 @@ test_mp3_first(Fixture *fx, gconstpointer data)
 	c = release_named(found, FLAC);
 	g_assert_false(c->accepted);
 	g_assert_false(c->safety);
-	g_assert_true(has_reason(c, "wait", "waits 2 days for MP3 V0, MP3 320"));
+	g_assert_true(has_reason(c, "wait", "waits 1 day for MP3 V0, MP3 320"));
 	grab = grabbed(fx, album);
 	g_assert_cmpstr(grab, ==, MP3_V0 "|MP3 V0|usenet");
 }
 
 /*
  * "MP3 first" with a FLAC release alone: it waits for the profile's wait of
- * 2 days, and then the FLAC release is grabbed.  Once it has finished, an MP3 V0
+ * 1 day, and then the FLAC release is grabbed.  Once it has finished, an MP3 V0
  * release found later is not taken, by the scheduler or by Search now:
  * nothing Axis has is replaced.
  */
@@ -734,12 +734,19 @@ test_mp3_first_flac_after_wait(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(report.outcome, ==, "waiting");
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
 	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_WANTED);
-	/* Its wait of 2 days (the owner, 2026-12-25), and its next search no
-	 * later than the wait's end. */
+	/* Its wait of 1 day (the owner, 2026-12-25: "wait 1 day for flac"), and
+	 * its next search no later than the wait's end. */
+	g_assert_cmpint(query_int(fx, "SELECT wait_days FROM music_profile WHERE name = 'MP3 first'"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE next_search_at <= waiting_since"
-		" + interval '2 days'"), ==, 1);
-	/* Two days on, still no MP3: the FLAC one. */
-	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '2 days 1 hour',"
+		" + interval '1 day'"), ==, 1);
+	/* Twenty-three hours on: it still waits. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '23 hours',"
+		" next_search_at = NULL");
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	/* A day on, still no MP3: the FLAC one. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '1 day 1 hour',"
 		" next_search_at = NULL");
 	report = search(fx, album, "scheduled");
 	g_assert_cmpstr(report.outcome, ==, "grabbed");
@@ -1144,7 +1151,7 @@ wait_started(Fixture *fx)
  * A Search now that is skipped starts no wait.  An album of "MP3 first" that
  * is not out yet, then one with no Music folder, is skipped without asking
  * an indexer, and its wait is not started; once it is out and has its
- * folder, a month later, its first search that asks waits for its 2 days
+ * folder, a month later, its first search that asks waits for its 1 day
  * before it takes the FLAC release, as any first search does.
  */
 static void

@@ -478,7 +478,7 @@ again. To remove the download too, remove it at the download client.
 three:
 
 - **MP3 first**: MP3 V0 and MP3 320 preferred, in that order, and FLAC,
-  FLAC 24-bit or MP3 V2 accepted after a wait of 2 days. New albums take
+  FLAC 24-bit or MP3 V2 accepted after a wait of 1 day. New albums take
   it. MP3 plays on every player, so nothing needs converting, and a
   lossless release is taken only when no such MP3 is found within the
   wait.
