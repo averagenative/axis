@@ -629,10 +629,12 @@ it.
 - Not run against a real indexer or download client.
 - How Axis reads MusicBrainz's answers, its pace, and the covers are covered
   by `tests/test-meta-musicbrainz.c` against the same kind of stand-in.
-- Barely run against the real MusicBrainz, and not against the Cover Art
-  Archive: two scripted sessions against MusicBrainz, on 2026-12-24 and
-  2026-12-25, stopped early because MusicBrainz was busy and answered 503.
-  The second got one answer, to a search of artists, and Axis read every
-  artist in it. What Axis takes as given about MusicBrainz is listed in
+- Run against the real MusicBrainz and the Cover Art Archive by scripts,
+  not by Axis itself: of three scripted sessions, on 2026-12-24 and
+  2026-12-25, the first two stopped early because MusicBrainz was busy and
+  answered 503, and the third got an answer to each call that Axis makes.
+  Axis's reader read every answer whole, with made-up values in place of
+  the real ones. What Axis takes as given about MusicBrainz, and what each
+  session confirmed, is listed in
   `src/meta/axis-meta-musicbrainz-assumed.h`.
 - Not tried in a browser.

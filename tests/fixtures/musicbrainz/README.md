@@ -5,11 +5,11 @@ songs, labels, barcodes and ids. Nothing in them came from MusicBrainz.
 
 Their shape is that of MusicBrainz's web service (`/ws/2/`, `fmt=json`) as
 its documentation describes it, for the calls of the Music module's design
-(`openspec/changes/add-music-module/design.md`, section 2). The session
-against the real service in stage 1a was stopped at its first request,
-which MusicBrainz answered with 503, so no answer of the calls themselves
-was read: each shape here is still the documented one, and
-`src/meta/axis-meta-musicbrainz-assumed.h` says what is assumed.
+(`openspec/changes/add-music-module/design.md`, section 2). The third
+session against the real service, on 2026-12-25, read an answer of each
+call, and their shapes are the ones these files have;
+`src/meta/axis-meta-musicbrainz-assumed.h` says what each assumption came
+to.
 
 | File | Holds |
 |---|---|

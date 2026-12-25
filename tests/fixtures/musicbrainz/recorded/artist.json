@@ -1,0 +1,64 @@
+{
+ "id": "a7000000-0000-4000-8000-000000000011",
+ "type": "Group",
+ "type-id": "a7100000-0000-4000-8000-000000000002",
+ "name": "The Saltmere Lights",
+ "sort-name": "Saltmere Lights, The",
+ "disambiguation": "",
+ "country": "GB",
+ "gender": null,
+ "gender-id": null,
+ "ipis": [],
+ "isnis": [
+  "0000000000000011"
+ ],
+ "area": {
+  "id": "a7300000-0000-4000-8000-000000000001",
+  "type": null,
+  "type-id": null,
+  "name": "Example Country",
+  "sort-name": "Example Country",
+  "disambiguation": "",
+  "iso-3166-1-codes": [
+   "GB"
+  ]
+ },
+ "begin-area": {
+  "id": "a7300000-0000-4000-8000-000000000002",
+  "type": null,
+  "type-id": null,
+  "name": "Example Bay",
+  "sort-name": "Example Bay",
+  "disambiguation": ""
+ },
+ "end-area": null,
+ "life-span": {
+  "begin": "1985",
+  "end": null,
+  "ended": false
+ },
+ "aliases": [
+  {
+   "name": "Saltmere Lights",
+   "sort-name": "Saltmere Lights",
+   "type": "Search hint",
+   "type-id": "a7500000-0000-4000-8000-000000000001",
+   "locale": null,
+   "primary": null,
+   "begin": null,
+   "end": null,
+   "ended": false
+  },
+  {
+   "name": "The Saltmere Lights",
+   "sort-name": "Saltmere Lights, The",
+   "type": "Artist name",
+   "type-id": "a7500000-0000-4000-8000-000000000002",
+   "locale": "en",
+   "primary": true,
+   "begin": null,
+   "end": null,
+   "ended": false
+  }
+ ]
+}
