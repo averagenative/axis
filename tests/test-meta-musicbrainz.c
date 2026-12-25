@@ -28,6 +28,7 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
+#include "meta/axis-meta-private.h"
 
 #define WAIT 5000
 
@@ -56,6 +57,11 @@
 #define C3 "c1000000-0000-4000-8000-000000000003"	/* an earlier release with a DVD */
 #define C4 "c1000000-0000-4000-8000-000000000004"
 #define C5 "c1000000-0000-4000-8000-000000000005"
+#define C6 "c1000000-0000-4000-8000-000000000006"	/* bootlegs of Copperfen Nights, made here */
+#define C7 "c1000000-0000-4000-8000-000000000007"
+#define C8 "c1000000-0000-4000-8000-000000000008"	/* a release of two tracks, made here */
+#define A8 "a1000000-0000-4000-8000-000000000008"	/* artists merged into others, made here */
+#define A9 "a1000000-0000-4000-8000-000000000009"
 
 static gchar *
 read_fixture(
@@ -317,6 +323,108 @@ test_parse_other_shape(void)
 		g_assert_null(strchr(title, '\a'));
 		g_assert_null(strstr(title, "\342\200\256"));
 		g_assert_true(g_utf8_validate(title, -1, NULL));
+		axis_meta_musicbrainz_page_clear(&page);
+	}
+}
+
+/* A page of @n made-up entries of @list, from the @first: artists,
+ * release groups, releases or recordings, each of the shape Axis reads. */
+static gchar *
+made_up_page(
+	const gchar *list,
+	guint        first,
+	guint        n,
+	gint64       count
+){
+	GString *json = g_string_new("{");
+	guint i;
+
+	if (count >= 0)
+		g_string_append_printf(json, "\"count\": %" G_GINT64_FORMAT ", \"release-count\": %" G_GINT64_FORMAT ","
+			" \"release-group-count\": %" G_GINT64_FORMAT ", \"release-offset\": %u, ", count, count, count, first - 1);
+	g_string_append_printf(json, "\"%s\": [", list);
+	for (i = first; i < first + n; i++) {
+		if (i > first)
+			g_string_append(json, ", ");
+		if (strcmp(list, "artists") == 0)
+			g_string_append_printf(json, "{\"id\": \"a2000000-0000-4000-8000-%012u\", \"name\": \"Made-up Artist %u\","
+				" \"score\": 90}", i, i);
+		else if (strcmp(list, "release-groups") == 0)
+			g_string_append_printf(json, "{\"id\": \"b2000000-0000-4000-8000-%012u\", \"title\": \"Made-up Album %u\"}",
+				i, i);
+		else if (strcmp(list, "releases") == 0)
+			g_string_append_printf(json, "{\"id\": \"c2000000-0000-4000-8000-%012u\", \"title\": \"Copperfen Nights\","
+				" \"media\": []}", i);
+		else
+			g_string_append_printf(json, "{\"id\": \"e2000000-0000-4000-8000-%012u\", \"title\": \"Made-up Song %u\","
+				" \"score\": 90}", i, i);
+	}
+	g_string_append(json, "]}");
+	return g_string_free(json, FALSE);
+}
+
+/* A page that lists more than Axis keeps of one: the rest is left out, with
+ * the reason, so that what the page kept and left out is what it listed,
+ * and the page is not read as whole. */
+static void
+test_parse_past_the_cap(void)
+{
+	g_autofree gchar *artists_text = made_up_page("artists", 1, 60, 60);
+	g_autofree gchar *groups_text = made_up_page("release-groups", 1, AXIS_META_MUSIC_MAX_GROUPS + 3, -1);
+	g_autofree gchar *releases_text = made_up_page("releases", 1, AXIS_META_MUSIC_MAX_RELEASES + 1, -1);
+	g_autofree gchar *recordings_text = made_up_page("recordings", 1, 60, 60);
+	g_autoptr(GPtrArray) items = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicbrainzPage page;
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_artists(artists_text, strlen(artists_text), &items, &page, &error));
+	g_assert_cmpuint(items->len, ==, 50);
+	g_assert_cmpuint(page.listed, ==, 60);
+	g_assert_cmpuint(page.left_out, ==, 10);
+	g_assert_cmpuint(items->len + page.left_out, ==, page.listed);
+	g_assert_nonnull(strstr(page.why, "at most 50 artists"));
+	axis_meta_musicbrainz_page_clear(&page);
+	g_clear_pointer(&items, g_ptr_array_unref);
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_groups(groups_text, strlen(groups_text), TRUE, &items, &page, &error));
+	g_assert_cmpuint(items->len, ==, AXIS_META_MUSIC_MAX_GROUPS);
+	g_assert_cmpuint(page.left_out, ==, 3);
+	g_assert_cmpuint(items->len + page.left_out, ==, page.listed);
+	g_assert_nonnull(page.why);
+	axis_meta_musicbrainz_page_clear(&page);
+	g_clear_pointer(&items, g_ptr_array_unref);
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_releases(releases_text, strlen(releases_text), &items, &page, &error));
+	g_assert_cmpuint(items->len, ==, AXIS_META_MUSIC_MAX_RELEASES);
+	g_assert_cmpuint(page.left_out, ==, 1);
+	g_assert_cmpuint(items->len + page.left_out, ==, page.listed);
+	g_assert_nonnull(page.why);
+	axis_meta_musicbrainz_page_clear(&page);
+	g_clear_pointer(&items, g_ptr_array_unref);
+
+	axis_meta_musicbrainz_page_init(&page);
+	ASSERT_OK(axis_meta_musicbrainz_parse_recordings(recordings_text, strlen(recordings_text), &items, &page, &error));
+	g_assert_cmpuint(items->len, ==, 50);
+	g_assert_cmpuint(page.left_out, ==, 10);
+	g_assert_cmpuint(items->len + page.left_out, ==, page.listed);
+	axis_meta_musicbrainz_page_clear(&page);
+
+	/* An entry of another shape among them counts once, not twice. */
+	{
+		g_autoptr(GString) mixed = g_string_new(artists_text);
+		g_autoptr(GPtrArray) artists = NULL;
+
+		g_string_replace(mixed, "\"id\": \"a2000000-0000-4000-8000-000000000003\"", "\"id\": \"three\"", 1);
+		axis_meta_musicbrainz_page_init(&page);
+		ASSERT_OK(axis_meta_musicbrainz_parse_artists(mixed->str, mixed->len, &artists, &page, &error));
+		g_assert_cmpuint(artists->len, ==, 50);
+		g_assert_cmpuint(page.left_out, ==, 10);
+		g_assert_cmpuint(artists->len + page.left_out, ==, page.listed);
+		/* The first reason is the entry's own. */
+		g_assert_nonnull(strstr(page.why, "\"three\""));
 		axis_meta_musicbrainz_page_clear(&page);
 	}
 }
@@ -585,7 +693,50 @@ typedef struct
 	gint                  unreadable;	/* answers that cannot be read */
 	gint                  oversize;		/* an answer of this many bytes */
 	gint                  merged;		/* B9 was merged into B1 */
+	GMutex                lock;
+	GQueue                queued;		/* (lock) Queued answers, first asked first */
 } Fixture;
+
+/* An answer the stand-in gives to the next request for @path, before any
+ * other. */
+typedef struct
+{
+	gchar  *path;
+	guint   status;
+	gchar  *retry_after;	/* (nullable) */
+	gchar  *body;
+} Queued;
+
+static void
+queued_free(gpointer data)
+{
+	Queued *queued = data;
+
+	g_free(queued->path);
+	g_free(queued->retry_after);
+	g_free(queued->body);
+	g_free(queued);
+}
+
+/* @body (taken) is the answer to the next request for @path. */
+static void
+queue_answer(
+	Fixture     *fx,
+	const gchar *path,
+	guint        status,
+	const gchar *retry_after,
+	gchar       *body
+){
+	Queued *queued = g_new0(Queued, 1);
+
+	queued->path = g_strdup(path);
+	queued->status = status;
+	queued->retry_after = g_strdup(retry_after);
+	queued->body = body;
+	g_mutex_lock(&fx->lock);
+	g_queue_push_tail(&fx->queued, queued);
+	g_mutex_unlock(&fx->lock);
+}
 
 /* The real pace (one a second), for the tests of it. */
 #define REAL_RATE GINT_TO_POINTER(1)
@@ -649,6 +800,33 @@ handle(
 
 	/* The 503 of the real service's shape (recorded/), with Retry-After or
 	 * without it. */
+	/* An answer queued for the path. */
+	{
+		Queued *queued = NULL;
+		GList *link;
+
+		g_mutex_lock(&fx->lock);
+		for (link = fx->queued.head; link != NULL; link = link->next) {
+			if (strcmp(((Queued *)link->data)->path, path) == 0) {
+				queued = link->data;
+				g_queue_delete_link(&fx->queued, link);
+				break;
+			}
+		}
+		g_mutex_unlock(&fx->lock);
+		if (queued != NULL) {
+			gsize length = strlen(queued->body);
+
+			answer_text(answer, queued->status, g_steal_pointer(&queued->body), length);
+			if (queued->retry_after != NULL) {
+				answer->headers = g_new0(gchar *, 3);
+				answer->headers[0] = g_strdup("Retry-After");
+				answer->headers[1] = g_strdup(queued->retry_after);
+			}
+			queued_free(queued);
+			return;
+		}
+	}
 	retry = take_one(&fx->busy);
 	if (retry || take_one(&fx->busy_bare)) {
 		gsize length = 0;
@@ -720,6 +898,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	AxisMetaTuning tuning;
 
 	memset(fx, 0, sizeof(*fx));
+	g_mutex_init(&fx->lock);
+	g_queue_init(&fx->queued);
 	axis_test_log_init();
 	axis_test_log_reset();
 	fx->dir = axis_test_storage_dir_new();
@@ -776,6 +956,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_test_plex_free(fx->api);
 	axis_test_plex_free(fx->images);
 	axis_test_plex_free(fx->site);
+	g_queue_clear_full(&fx->queued, queued_free);
+	g_mutex_clear(&fx->lock);
 	g_clear_object(&fx->anchors);
 	g_free(fx->api_origin);
 	g_free(fx->image_origin);
@@ -1416,6 +1598,528 @@ test_provider_rules(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* A made-up bootleg of Copperfen Nights, with one medium of 12 tracks. */
+#define BOOTLEG(mbid) \
+	"{\"id\": \"" mbid "\", \"title\": \"Copperfen Nights\", \"status\": \"Bootleg\", \"date\": \"2019-05-01\"," \
+	" \"media\": [{\"position\": 1, \"format\": \"CD\", \"track-count\": 12}]}"
+
+static gint64
+album_count(
+	Fixture     *fx,
+	gint64       id,
+	const gchar *where
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT count(*) FROM meta_music_release WHERE title_id = %" G_GINT64_FORMAT
+		" AND %s", id, where);
+
+	return query_int(fx, sql);
+}
+
+/* The mbid of the album's reference release. */
+static gchar *
+reference_of(
+	Fixture *fx,
+	gint64   id
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT r.mbid FROM meta_music_group g JOIN meta_music_release r"
+		" ON r.id = g.reference_release_id WHERE g.title_id = %" G_GINT64_FORMAT, id);
+
+	return axis_test_db_query(fx->db, sql);
+}
+
+/* A page that brings nothing before the count is reached ends the list,
+ * which is then not whole: nothing is marked gone and the reference release
+ * stays.  Neither is an empty first page of an album with releases stored,
+ * with a count of none or without a count.  A list that does reach its
+ * count marks the releases it does not name gone. */
+static void
+test_empty_page_early(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *reference = NULL;
+	AxisMetaMusicRead read;
+	gint64 id = add_album(fx, B1);
+
+	memset(&read, 0, sizeof(read));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	reference = reference_of(fx, id);
+	g_assert_cmpstr(reference, ==, C1);
+
+	/* Page 0: a count of three and two releases; page 1: none. */
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_strdup("{\"release-count\": 3, \"release-offset\": 0,"
+		" \"releases\": [" BOOTLEG(C6) ", " BOOTLEG(C7) "]}"));
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_strdup("{\"release-count\": 3, \"release-offset\": 2,"
+		" \"releases\": []}"));
+	axis_test_plex_reset_requests(fx->api);
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, &read, &error));
+	g_assert_false(read.whole);
+	g_assert_cmpuint(read.left_out, ==, 0);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpuint(requests_with(fx, "GET /ws/2/release?release-group=" B1), ==, 2);
+	g_assert_cmpuint(requests_with(fx, "GET /ws/2/release?release-group=" B1
+		"&inc=recordings+media+artist-credits+labels&limit=100&offset=2&"), ==, 1);
+	g_assert_cmpint(album_count(fx, id, "true"), ==, 5);
+	g_assert_cmpint(album_count(fx, id, "gone"), ==, 0);
+	g_free(reference);
+	reference = reference_of(fx, id);
+	g_assert_cmpstr(reference, ==, C1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_group WHERE NOT releases_whole"), ==, 1);
+
+	/* An empty first page, with a count of none and without a count. */
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_strdup("{\"release-count\": 0, \"release-offset\": 0,"
+		" \"releases\": []}"));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, &read, &error));
+	g_assert_false(read.whole);
+	axis_meta_music_read_clear(&read);
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_strdup("{\"releases\": []}"));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, &read, &error));
+	g_assert_false(read.whole);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpint(album_count(fx, id, "gone"), ==, 0);
+	g_free(reference);
+	reference = reference_of(fx, id);
+	g_assert_cmpstr(reference, ==, C1);
+
+	/* The whole list, of two: the three it does not name are gone, and the
+	 * reference is one of the two. */
+	queue_answer(fx, "/ws/2/release", 200, NULL, g_strdup("{\"release-count\": 2, \"release-offset\": 0,"
+		" \"releases\": [" BOOTLEG(C6) ", " BOOTLEG(C7) "]}"));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, &read, &error));
+	g_assert_true(read.whole);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpint(album_count(fx, id, "gone"), ==, 3);
+	g_assert_cmpint(album_count(fx, id, "gone AND mbid IN ('" C1 "', '" C2 "', '" C3 "')"), ==, 3);
+	g_free(reference);
+	reference = reference_of(fx, id);
+	g_assert_true(g_strcmp0(reference, C6) == 0 || g_strcmp0(reference, C7) == 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_group WHERE releases_whole"), ==, 1);
+}
+
+/* A page of more releases than Axis keeps of one album, of a list that
+ * says it holds as many: the rest is left out, and the list is not whole,
+ * so the releases stored before that it does not name are not gone. */
+static void
+test_releases_past_the_page_cap(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	gint64 id = add_album(fx, B1);
+
+	memset(&read, 0, sizeof(read));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	g_assert_cmpint(album_count(fx, id, "true"), ==, 3);
+
+	queue_answer(fx, "/ws/2/release", 200, NULL, made_up_page("releases", 1, AXIS_META_MUSIC_MAX_RELEASES + 1,
+		AXIS_META_MUSIC_MAX_RELEASES + 1));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, &read, &error));
+	g_assert_cmpuint(read.left_out, ==, 1);
+	g_assert_nonnull(read.why);
+	g_assert_false(read.whole);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpint(album_count(fx, id, "mbid LIKE 'c2%'"), ==, AXIS_META_MUSIC_MAX_RELEASES);
+	g_assert_cmpint(album_count(fx, id, "gone"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_group WHERE NOT releases_whole"), ==, 1);
+}
+
+/* Pages of fewer releases than the most Axis keeps of one album, but more
+ * in all: the pages stop at the most, none past it is stored, and the list
+ * is not whole. */
+static void
+test_releases_past_the_list_cap(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	gint64 id = add_album(fx, B1);
+
+	memset(&read, 0, sizeof(read));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	g_assert_cmpint(album_count(fx, id, "true"), ==, 3);
+
+	/* Two pages of 600, of a list of 1,200. */
+	queue_answer(fx, "/ws/2/release", 200, NULL, made_up_page("releases", 1, 600, 1200));
+	queue_answer(fx, "/ws/2/release", 200, NULL, made_up_page("releases", 601, 600, 1200));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, &read, &error));
+	g_assert_cmpuint(read.left_out, ==, 0);
+	g_assert_false(read.whole);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpint(album_count(fx, id, "mbid LIKE 'c2%'"), ==, AXIS_META_MUSIC_MAX_RELEASES);
+	g_assert_cmpint(album_count(fx, id, "gone"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_group WHERE NOT releases_whole"), ==, 1);
+}
+
+/* A search of artists that lists more than Axis keeps: the rest is left
+ * out, and the answer is not whole. */
+static void
+test_artists_past_the_cap(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+
+	memset(&read, 0, sizeof(read));
+	queue_answer(fx, "/ws/2/artist", 200, NULL, made_up_page("artists", 1, 60, 60));
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Made-up Artist", TRUE, NULL, &artists, &read, &error));
+	g_assert_cmpuint(artists->len, ==, 50);
+	g_assert_cmpuint(read.left_out, ==, 10);
+	g_assert_nonnull(read.why);
+	g_assert_false(read.whole);
+	axis_meta_music_read_clear(&read);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist WHERE mbid LIKE 'a2%'"), ==, 50);
+}
+
+/* The answer MusicBrainz gives for an artist merged into @mbid. */
+static gchar *
+artist_answer(const gchar *mbid)
+{
+	return g_strdup_printf("{\"id\": \"%s\", \"name\": \"Bo Sample\", \"sort-name\": \"Sample, Bo\","
+		" \"type\": \"Person\", \"country\": \"GB\", \"disambiguation\": \"folk singer from Example Bay\"}", mbid);
+}
+
+static gchar *
+former_ids(
+	Fixture     *fx,
+	const gchar *mbid
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT array_to_string(former_mbids, ',') FROM meta_music_artist"
+		" WHERE mbid = '%s'", mbid);
+
+	return axis_test_db_query(fx->db, sql);
+}
+
+/* Two stored artists that MusicBrainz merged: looking up the old id gives
+ * the new one, whose row takes the other's credits, keeps the old id among
+ * its former ids once, and the other row goes.  The former ids keep the
+ * last sixteen, each once, by one rule. */
+static void
+test_artist_merge(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisMetaMusicArtist) found = NULL;
+	g_autofree gchar *formers = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autoptr(GString) many = g_string_new(NULL);
+	g_autoptr(GString) expected = g_string_new(NULL);
+	gint64 album = add_album(fx, B1);
+	gint64 credits;
+	gint64 id = 0;
+	gint64 new_id;
+	guint i;
+
+	/* A1's credits: the album's and its three releases'. */
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, album, FALSE, NULL, NULL, &error));
+	credits = query_int(fx, "SELECT count(*) FROM meta_music_credit c JOIN meta_music_artist a ON a.id = c.artist_id"
+		" WHERE a.mbid = '" A1 "'");
+	g_assert_cmpint(credits, ==, 4);
+	axis_test_db_exec(fx->db, "INSERT INTO meta_music_artist (mbid, name) VALUES ('" A9 "', 'Bo Sample')");
+	new_id = query_int(fx, "SELECT id FROM meta_music_artist WHERE mbid = '" A9 "'");
+
+	queue_answer(fx, "/ws/2/artist/" A1, 200, NULL, artist_answer(A9));
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, TRUE, NULL, &id, &error));
+	g_assert_cmpint(id, ==, new_id);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist WHERE mbid = '" A1 "'"), ==, 0);
+	formers = former_ids(fx, A9);
+	g_assert_cmpstr(formers, ==, A1);
+	sql = g_strdup_printf("SELECT count(*) FROM meta_music_credit WHERE artist_id = %" G_GINT64_FORMAT, new_id);
+	g_assert_cmpint(query_int(fx, sql), ==, credits);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit"), ==, credits);
+	ASSERT_OK(axis_meta_music_load_artist(fx->meta, 0, A1, &found, &error));
+	g_assert_nonnull(found);
+	g_assert_cmpint(found->id, ==, new_id);
+	g_assert_cmpstr(found->mbid, ==, A9);
+	g_assert_true(found->detail);
+
+	/* A row with fifteen former ids takes another with two: the last
+	 * sixteen of the fifteen, the two, and the id asked for. */
+	for (i = 1; i <= 15; i++)
+		g_string_append_printf(many, "%s'a9000000-0000-4000-8000-%012u'", i > 1 ? ", " : "", i);
+	g_clear_pointer(&sql, g_free);
+	sql = g_strdup_printf("INSERT INTO meta_music_artist (mbid, name, former_mbids) VALUES ('" A8 "', 'Bo Sample',"
+		" ARRAY[%s])", many->str);
+	axis_test_db_exec(fx->db, sql);
+	axis_test_db_exec(fx->db, "INSERT INTO meta_music_artist (mbid, name, former_mbids) VALUES ('" A2 "',"
+		" 'Bo Sample', ARRAY['a9000000-0000-4000-8000-000000000101', 'a9000000-0000-4000-8000-000000000102'])");
+	queue_answer(fx, "/ws/2/artist/" A2, 200, NULL, artist_answer(A8));
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A2, TRUE, NULL, &id, &error));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist WHERE mbid = '" A2 "'"), ==, 0);
+	for (i = 3; i <= 15; i++)
+		g_string_append_printf(expected, "a9000000-0000-4000-8000-%012u,", i);
+	g_string_append(expected, "a9000000-0000-4000-8000-000000000101,a9000000-0000-4000-8000-000000000102," A2);
+	g_free(formers);
+	formers = former_ids(fx, A8);
+	g_assert_cmpstr(formers, ==, expected->str);
+
+	/* Looked up again: nothing changes, nothing twice. */
+	queue_answer(fx, "/ws/2/artist/" A2, 200, NULL, artist_answer(A8));
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A2, TRUE, NULL, &id, &error));
+	g_free(formers);
+	formers = former_ids(fx, A8);
+	g_assert_cmpstr(formers, ==, expected->str);
+}
+
+/* The look-up of an artist by a former id uses the index of former ids
+ * (meta_music_artist_former), with sequential scans turned off so that
+ * the plan for a few rows shows it. */
+static void
+test_former_ids_indexed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisMetaMusicArtist) artist = axis_meta_music_artist_new();
+	g_autoptr(AxisMetaMusicArtist) found = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 version = query_int(fx, "SELECT current_setting('server_version_num')::integer");
+	gint64 before;
+	gint64 id = 0;
+	AxisDbConn *conn;
+
+	/* pg_stat_force_next_flush() is of PostgreSQL 15. */
+	if (version < 150000) {
+		g_test_skip("PostgreSQL 15 or later is needed to read the index's use");
+		return;
+	}
+	axis_test_db_exec(fx->db, "INSERT INTO meta_music_artist (mbid, name, former_mbids) VALUES ('" A9 "', 'Bo Sample',"
+		" ARRAY['" A1 "'])");
+	conn = axis_db_pool_acquire(fx->pool, &error);
+	g_assert_no_error(error);
+	ASSERT_OK(axis_db_conn_exec(conn, "SET enable_seqscan = off", 0, NULL, NULL, &error));
+	ASSERT_OK(axis_db_conn_exec(conn, "SELECT pg_stat_force_next_flush()", 0, NULL, NULL, &error));
+	before = query_int(fx, "SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'meta_music_artist_former'");
+
+	/* Loaded by a former id. */
+	ASSERT_OK(axis_meta_music_store_load_artist(conn, 0, A1, &found, &error));
+	g_assert_nonnull(found);
+	g_assert_cmpstr(found->mbid, ==, A9);
+	ASSERT_OK(axis_db_conn_exec(conn, "SELECT pg_stat_force_next_flush()", 0, NULL, NULL, &error));
+	g_assert_cmpint(query_int(fx, "SELECT idx_scan FROM pg_stat_user_indexes"
+		" WHERE indexrelname = 'meta_music_artist_former'"), >, before);
+	before = query_int(fx, "SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'meta_music_artist_former'");
+
+	/* Stored as found by a former id: an answer that names the artist by
+	 * it (a search's, say) makes it the artist's id, and the id the row
+	 * had is kept among its former ids. */
+	artist->mbid = g_strdup(A1);
+	artist->name = g_strdup("Bo Sample");
+	ASSERT_OK(axis_meta_music_store_artist(conn, artist, NULL, &id, &error));
+	g_assert_cmpint(id, ==, found->id);
+	ASSERT_OK(axis_db_conn_exec(conn, "SELECT pg_stat_force_next_flush()", 0, NULL, NULL, &error));
+	g_assert_cmpint(query_int(fx, "SELECT idx_scan FROM pg_stat_user_indexes"
+		" WHERE indexrelname = 'meta_music_artist_former'"), >, before);
+	ASSERT_OK(axis_db_conn_exec(conn, "RESET enable_seqscan", 0, NULL, NULL, &error));
+	axis_db_pool_release(fx->pool, conn);
+	{
+		g_autofree gchar *formers = former_ids(fx, A1);
+
+		g_assert_cmpstr(formers, ==, A9);
+	}
+}
+
+/* A search's answer, a brief record, gives Copperfen Nights' year alone:
+ * the full record's date stands, and so does its precision.  An album no
+ * full record was stored for takes both from the brief one. */
+static void
+test_date_precision(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *date = NULL;
+	g_autofree gchar *precision = NULL;
+	AxisMetaSearchAnswer answer;
+
+	(void)add_album(fx, B1);
+	queue_answer(fx, "/ws/2/release-group", 200, NULL, g_strdup("{\"count\": 2, \"offset\": 0, \"release-groups\": ["
+		"{\"id\": \"" B1 "\", \"title\": \"Copperfen Nights\", \"primary-type\": \"Album\","
+		" \"first-release-date\": \"2019\", \"score\": 100},"
+		" {\"id\": \"b1000000-0000-4000-8000-000000000008\", \"title\": \"Copperfen Nights\","
+		" \"primary-type\": \"Album\", \"first-release-date\": \"2020-03\", \"score\": 80}]}"));
+	ASSERT_OK(axis_meta_search(fx->meta, AXIS_META_MUSICBRAINZ_NAME, AXIS_META_KIND_ALBUM, "Copperfen Nights", 0, WAIT,
+		&answer, &error));
+	g_assert_cmpuint(answer.titles->len, ==, 2);
+	axis_meta_search_answer_clear(&answer);
+	date = axis_test_db_query(fx->db, "SELECT release_date::text FROM meta_title WHERE provider_id = '" B1 "'");
+	precision = axis_test_db_query(fx->db, "SELECT date_precision FROM meta_title WHERE provider_id = '" B1 "'");
+	g_assert_cmpstr(date, ==, "2019-04-12");
+	g_assert_cmpstr(precision, ==, "day");
+	g_free(date);
+	g_free(precision);
+	date = axis_test_db_query(fx->db, "SELECT release_date::text FROM meta_title"
+		" WHERE provider_id = 'b1000000-0000-4000-8000-000000000008'");
+	precision = axis_test_db_query(fx->db, "SELECT date_precision FROM meta_title"
+		" WHERE provider_id = 'b1000000-0000-4000-8000-000000000008'");
+	g_assert_cmpstr(date, ==, "2020-03-01");
+	g_assert_cmpstr(precision, ==, "month");
+}
+
+/* A 429 with Retry-After: 1 is a pause, and the request is sent once more
+ * after it; one without Retry-After pauses for the default minute, past the
+ * look-up's time: it fails, and is not sent again. */
+static void
+test_answer_429(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) times = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaProviderStatus status;
+	gint64 id = 0;
+	gint64 gap;
+
+	queue_answer(fx, "/ws/2/artist/" A1, 429, "1", g_strdup("{\"error\": \"Too many requests\"}"));
+	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
+	g_assert_cmpint(id, >, 0);
+	times = axis_test_plex_request_times(fx->api);
+	g_assert_cmpuint(times->len, ==, 2);
+	gap = g_array_index(times, gint64, 1) - g_array_index(times, gint64, 0);
+	if (gap < 900 * 1000)
+		g_error("the request was sent again after %" G_GINT64_FORMAT " ms", gap / 1000);
+
+	axis_test_plex_reset_requests(fx->api);
+	queue_answer(fx, "/ws/2/artist/" A1, 429, NULL, g_strdup("{\"error\": \"Too many requests\"}"));
+	g_assert_false(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 1);
+	axis_meta_provider_status(fx->meta, 0, &status);
+	g_assert_cmpint(status.limit.paused_until_us - g_get_real_time(), >, 50 * G_USEC_PER_SEC);
+	g_assert_cmpint(status.limit.paused_until_us - g_get_real_time(), <=, 60 * G_USEC_PER_SEC);
+	axis_meta_provider_status_clear(&status);
+}
+
+/* A Retry-After of a day pauses MusicBrainz for the most a pause lasts,
+ * an hour, and the request is not sent again within the look-up's time. */
+static void
+test_retry_after_ceiling(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaProviderStatus status;
+	gint64 id = 0;
+	gint64 left;
+
+	queue_answer(fx, "/ws/2/artist/" A1, 503, "86400", read_fixture("recorded/artist-search-503.json", NULL));
+	g_assert_false(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 1);
+	axis_meta_provider_status(fx->meta, 0, &status);
+	left = status.limit.paused_until_us - g_get_real_time();
+	g_assert_cmpint(left, >, (gint64)3500 * G_USEC_PER_SEC);
+	g_assert_cmpint(left, <=, (gint64)3600 * G_USEC_PER_SEC);
+	axis_meta_provider_status_clear(&status);
+}
+
+/* A request sent once more after a 503 that gets a second 503 is not sent a
+ * third time: the look-up fails. */
+static void
+test_second_503(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	queue_answer(fx, "/ws/2/artist/" A1, 503, "1", read_fixture("recorded/artist-search-503.json", NULL));
+	queue_answer(fx, "/ws/2/artist/" A1, 503, "1", read_fixture("recorded/artist-search-503.json", NULL));
+	g_assert_false(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist"), ==, 0);
+}
+
+#define BO_SAMPLE \
+	"{\"name\": \"Bo Sample\", \"joinphrase\": \"%s\", \"artist\": {\"id\": \"" A1 "\", \"name\": \"Bo Sample\"," \
+	" \"sort-name\": \"Sample, Bo\"}}"
+#define PLACEHOLDERS \
+	"{\"name\": \"The Placeholders\", \"joinphrase\": \"\", \"artist\": {\"id\": \"" A3 "\"," \
+	" \"name\": \"The Placeholders\"}}"
+#define T1 "d8000000-0000-4000-8000-000000000001"
+#define T2 "d8000000-0000-4000-8000-000000000002"
+
+/* The list of one release of Tidewater Almanac, C8, of two tracks: the
+ * first in place @first, the second in place @second and, with @feat,
+ * credited to Bo Sample feat. The Placeholders. */
+static gchar *
+two_tracks(
+	guint    first,
+	guint    second,
+	gboolean feat
+){
+	g_autofree gchar *bo = g_strdup_printf(BO_SAMPLE, "");
+	g_autofree gchar *bo_feat = g_strdup_printf(BO_SAMPLE, " feat. ");
+	g_autofree gchar *second_credit = feat ? g_strdup_printf("[%s, " PLACEHOLDERS "]", bo_feat) :
+		g_strdup_printf("[%s]", bo);
+
+	return g_strdup_printf("{\"release-count\": 1, \"release-offset\": 0, \"releases\": [{\"id\": \"" C8 "\","
+		" \"title\": \"Tidewater Almanac\", \"status\": \"Official\", \"date\": \"2020-03-01\", \"artist-credit\": [%s],"
+		" \"media\": [{\"position\": 1, \"format\": \"Digital Media\", \"track-count\": 2, \"tracks\": ["
+		"{\"id\": \"" T1 "\", \"position\": %u, \"number\": \"%u\", \"title\": \"Saltmere Road\", \"length\": 200000,"
+		" \"artist-credit\": [%s], \"recording\": {\"id\": \"e8000000-0000-4000-8000-000000000001\","
+		" \"title\": \"Saltmere Road\", \"length\": 200000}},"
+		" {\"id\": \"" T2 "\", \"position\": %u, \"number\": \"%u\", \"title\": \"Lantern Weather\", \"length\": 210000,"
+		" \"artist-credit\": %s, \"recording\": {\"id\": \"e8000000-0000-4000-8000-000000000002\","
+		" \"title\": \"Lantern Weather\", \"length\": 210000}}]}]}]}", bo, first, first, bo, second, second,
+		second_credit);
+}
+
+/* Tracks that change places on a refresh are stored in their new places,
+ * the same tracks. */
+static void
+test_tracks_change_places(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 id = add_album(fx, B2);
+	gint64 first;
+	gint64 second;
+
+	queue_answer(fx, "/ws/2/release", 200, NULL, two_tracks(1, 2, FALSE));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	first = query_int(fx, "SELECT id FROM meta_music_track WHERE mbid = '" T1 "' AND position = 1 AND number = '1'");
+	second = query_int(fx, "SELECT id FROM meta_music_track WHERE mbid = '" T2 "' AND position = 2 AND number = '2'");
+	g_assert_cmpint(first, >, 0);
+	g_assert_cmpint(second, >, 0);
+
+	queue_answer(fx, "/ws/2/release", 200, NULL, two_tracks(2, 1, FALSE));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	g_assert_cmpint(query_int(fx, "SELECT id FROM meta_music_track WHERE mbid = '" T1 "' AND position = 2"
+		" AND number = '2'"), ==, first);
+	g_assert_cmpint(query_int(fx, "SELECT id FROM meta_music_track WHERE mbid = '" T2 "' AND position = 1"
+		" AND number = '1'"), ==, second);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_track"), ==, 2);
+}
+
+/* A track whose credit is not its release's keeps its own, read back with
+ * it; when it is its release's again, it has none of its own. */
+static void
+test_track_credit(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) releases = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *line = NULL;
+	const AxisMetaMusicRelease *release;
+	const AxisMetaMusicMedium *medium;
+	const AxisMetaMusicTrack *track;
+	gint64 id = add_album(fx, B2);
+
+	queue_answer(fx, "/ws/2/release", 200, NULL, two_tracks(1, 2, TRUE));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit c JOIN meta_music_track t ON t.id = c.track_id"
+		" WHERE t.mbid = '" T2 "'"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit WHERE track_id IS NOT NULL"), ==, 2);
+
+	ASSERT_OK(axis_meta_music_load_releases(fx->meta, id, TRUE, &releases, &error));
+	g_assert_cmpuint(releases->len, ==, 1);
+	release = g_ptr_array_index(releases, 0);
+	g_assert_cmpstr(release->mbid, ==, C8);
+	g_assert_cmpuint(release->credits->len, ==, 1);
+	medium = g_ptr_array_index(release->media, 0);
+	g_assert_cmpuint(medium->tracks->len, ==, 2);
+	track = g_ptr_array_index(medium->tracks, 0);
+	g_assert_cmpstr(track->mbid, ==, T1);
+	g_assert_null(track->credits);
+	track = g_ptr_array_index(medium->tracks, 1);
+	g_assert_cmpstr(track->mbid, ==, T2);
+	g_assert_nonnull(track->credits);
+	line = axis_meta_music_credit_line(track->credits);
+	g_assert_cmpstr(line, ==, "Bo Sample feat. The Placeholders");
+	g_assert_cmpstr(((const AxisMetaMusicCredit *)g_ptr_array_index(track->credits, 1))->artist_mbid, ==, A3);
+
+	queue_answer(fx, "/ws/2/release", 200, NULL, two_tracks(1, 2, FALSE));
+	ASSERT_OK(axis_meta_music_fetch_releases(fx->meta, id, FALSE, NULL, NULL, &error));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_credit WHERE track_id IS NOT NULL"), ==, 0);
+}
+
 /* ── Covers ─────────────────────────────────────────────────────── */
 
 #define FRONT "/release/" C1 "/front-500"
@@ -1602,6 +2306,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta/musicbrainz/parse/groups", test_parse_groups);
 	g_test_add_func("/meta/musicbrainz/parse/release", test_parse_release);
 	g_test_add_func("/meta/musicbrainz/parse/other-shape", test_parse_other_shape);
+	g_test_add_func("/meta/musicbrainz/parse/past-the-cap", test_parse_past_the_cap);
 	g_test_add_func("/meta/musicbrainz/dates", test_dates);
 	g_test_add_func("/meta/musicbrainz/query-words", test_query_words);
 	g_test_add_func("/meta/musicbrainz/reference-standard", test_reference_standard);
@@ -1619,6 +2324,20 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/three-unreadable", Fixture, NULL, test_three_unreadable);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/switched-off", Fixture, NULL, test_switched_off);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/provider-rules", Fixture, NULL, test_provider_rules);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/empty-page-early", Fixture, NULL, test_empty_page_early);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/releases-past-the-page-cap", Fixture, NULL,
+		test_releases_past_the_page_cap);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/releases-past-the-list-cap", Fixture, NULL,
+		test_releases_past_the_list_cap);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/artists-past-the-cap", Fixture, NULL, test_artists_past_the_cap);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/artist-merge", Fixture, NULL, test_artist_merge);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/former-ids-indexed", Fixture, NULL, test_former_ids_indexed);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/date-precision", Fixture, NULL, test_date_precision);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/answer-429", Fixture, NULL, test_answer_429);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/retry-after-ceiling", Fixture, NULL, test_retry_after_ceiling);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/second-503", Fixture, NULL, test_second_503);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/tracks-change-places", Fixture, NULL, test_tracks_change_places);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit", Fixture, NULL, test_track_credit);
 	AXIS_TEST_ADD_DB_CASE("/meta/coverart/two-redirects", Fixture, NULL, test_cover_two_redirects);
 	AXIS_TEST_ADD_DB_CASE("/meta/coverart/other-host", Fixture, NULL, test_cover_other_host);
 	AXIS_TEST_ADD_DB_CASE("/meta/coverart/third-redirect", Fixture, NULL, test_cover_third_redirect);

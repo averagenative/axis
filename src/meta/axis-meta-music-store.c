@@ -19,6 +19,9 @@
 
 #define EPOCH_US(column) "coalesce((extract(epoch FROM " column ") * 1000000)::bigint, 0)"
 
+/* The most former ids an artist keeps (the check meta_music_artist_former). */
+#define MAX_FORMER 16
+
 static gint64
 result_int(
 	AxisDbResult *result,
@@ -112,7 +115,8 @@ artist_find(
 
 	*id = 0;
 	params[0] = mbid;
-	if (!axis_db_conn_exec(conn, "SELECT id FROM meta_music_artist WHERE mbid = $1 OR $1 = ANY (former_mbids)"
+	/* Containment, which the index meta_music_artist_former answers. */
+	if (!axis_db_conn_exec(conn, "SELECT id FROM meta_music_artist WHERE mbid = $1 OR former_mbids @> ARRAY[$1::text]"
 	        " ORDER BY mbid = $1 DESC, id LIMIT 1", 1, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) > 0)
@@ -207,7 +211,8 @@ store_artist_body(
 	const AxisMetaMusicArtist *artist = store->artist;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *id_text = NULL;
-	const gchar *params[9];
+	g_autofree gchar *other = NULL;
+	const gchar *params[10];
 	gint64 asked_id = 0;
 
 	if (!artist_find(conn, artist->mbid, &store->id, error))
@@ -239,32 +244,35 @@ store_artist_body(
 	}
 	id_text = int_text(store->id);
 	params[8] = id_text;
+	/* Two rows that turn out to be one artist: the other's credits are this
+	 * one's, and it goes, its ids among this one's former ids. */
+	if (asked_id != 0 && asked_id != store->id) {
+		other = int_text(asked_id);
+		params[9] = other;
+		if (!axis_db_conn_exec(conn, "UPDATE meta_music_credit SET artist_id = $1::bigint WHERE artist_id = $2::bigint",
+		        2, params + 8, NULL, error))
+			return FALSE;
+	} else {
+		params[9] = "0";
+	}
 	/* A search's answer gives no less than a look-up's, but a look-up says
-	 * the artist was looked at. */
-	if (!axis_db_conn_exec(conn, "UPDATE meta_music_artist SET mbid = $1, name = $2, sort_name = $3,"
+	 * the artist was looked at.  The former ids by one rule: those kept,
+	 * the id the row had (when the answer names it by another), then the
+	 * other row's former ids and its own, then the id asked for, each once
+	 * where it first comes and never the artist's own; the last MAX_FORMER
+	 * of them. */
+	if (!axis_db_conn_exec(conn, "WITH other AS (DELETE FROM meta_music_artist WHERE id = $10::bigint"
+	        "  AND id <> $9::bigint RETURNING mbid, former_mbids)"
+	        " UPDATE meta_music_artist k SET mbid = $1, name = $2, sort_name = $3,"
 	        " disambiguation = $4, type = coalesce($5, type), country = coalesce($6, country), fetched_at = now(),"
 	        " detail_fetched_at = CASE WHEN $7::boolean THEN now() ELSE detail_fetched_at END,"
-	        " former_mbids = CASE WHEN $8::text IS NULL OR $8 = ANY (former_mbids) THEN former_mbids"
-	        "  ELSE (former_mbids || ARRAY[$8])[greatest(cardinality(former_mbids) - 14, 1):] END"
-	        " WHERE id = $9::bigint", 9, params, NULL, error))
+	        " former_mbids = ARRAY(SELECT f.m FROM (SELECT u.m, min(u.n) AS n FROM unnest(k.former_mbids"
+	        "  || ARRAY[k.mbid] || coalesce((SELECT o.former_mbids || o.mbid FROM other o), '{}'::text[])"
+	        "  || ARRAY[$8::text])"
+	        "  WITH ORDINALITY AS u(m, n) WHERE u.m IS NOT NULL AND u.m <> $1 GROUP BY u.m"
+	        "  ORDER BY min(u.n) DESC LIMIT " G_STRINGIFY(MAX_FORMER) ") f ORDER BY f.n)"
+	        " WHERE id = $9::bigint", 10, params, NULL, error))
 		return FALSE;
-	/* Two rows that turn out to be one artist: the other's credits are this
-	 * one's, and it goes. */
-	if (asked_id != 0 && asked_id != store->id) {
-		g_autofree gchar *other = int_text(asked_id);
-		const gchar *both[2];
-
-		both[0] = id_text;
-		both[1] = other;
-		if (!axis_db_conn_exec(conn, "UPDATE meta_music_credit SET artist_id = $1::bigint WHERE artist_id = $2::bigint",
-		        2, both, NULL, error) ||
-		    !axis_db_conn_exec(conn, "UPDATE meta_music_artist k SET former_mbids = (k.former_mbids || o.mbid"
-		        " || o.former_mbids)[1:16] FROM meta_music_artist o WHERE k.id = $1::bigint AND o.id = $2::bigint", 2,
-		        both, NULL, error) ||
-		    !axis_db_conn_exec(conn, "DELETE FROM meta_music_artist WHERE id = $2::bigint AND id <> $1::bigint", 2, both,
-		        NULL, error))
-			return FALSE;
-	}
 	return TRUE;
 }
 
@@ -345,8 +353,8 @@ axis_meta_music_store_load_artist(
 	params[0] = id_text;
 	params[1] = mbid;
 	if (!axis_db_conn_exec(conn, "SELECT " ARTIST_COLUMNS " FROM meta_music_artist WHERE id = $1::bigint"
-	        " OR mbid = $2 OR $2 = ANY (former_mbids) ORDER BY id = $1::bigint DESC, mbid = $2 DESC LIMIT 1", 2, params,
-	        &result, error))
+	        " OR mbid = $2 OR former_mbids @> ARRAY[$2::text] ORDER BY id = $1::bigint DESC, mbid = $2 DESC LIMIT 1", 2,
+	        params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) > 0)
 		*artist = artist_from_row(result, 0);
@@ -463,13 +471,18 @@ axis_meta_music_store_album(
 		        " secondary_types = coalesce($3::text[], meta_music_group.secondary_types),"
 		        " disambiguation = EXCLUDED.disambiguation", 4, params, NULL, error))
 			return FALSE;
+		/* The precision goes with the date: taken where the title's update
+		 * took this answer's date (a full record's, or any while no full
+		 * record was stored), else left as it is. */
 		if (params[4] != NULL) {
-			const gchar *precision[2];
+			const gchar *precision[3];
 
 			precision[0] = id_text;
 			precision[1] = params[4];
+			precision[2] = title->detail ? "true" : "false";
 			if (!axis_db_conn_exec(conn, "UPDATE meta_title SET date_precision = $2"
-			        " WHERE id = $1::bigint AND release_date IS NOT NULL", 2, precision, NULL, error))
+			        " WHERE id = $1::bigint AND release_date IS NOT NULL"
+			        " AND ($3::boolean OR detail_fetched_at IS NULL)", 3, precision, NULL, error))
 				return FALSE;
 		}
 		if (album->credits != NULL && !store_credits(conn, "title_id", id_text, album->credits, error))
@@ -874,6 +887,19 @@ store_releases_body(
 	const gchar *params[3];
 	guint i;
 
+	/* A list that names no release of an album that has some stored is not
+	 * taken as whole: MusicBrainz keeps no album without a release, so it
+	 * is an answer cut short, and marks nothing gone. */
+	if (store->listing && store->whole && store->releases->len == 0) {
+		g_autoptr(AxisDbResult) result = NULL;
+
+		params[0] = title_id;
+		if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM meta_music_release WHERE title_id = $1::bigint"
+		        " AND NOT gone)", 1, params, &result, error))
+			return FALSE;
+		if (result_bool(result, 0, 0))
+			store->whole = FALSE;
+	}
 	for (i = 0; i < store->releases->len; i++) {
 		const AxisMetaMusicRelease *release = g_ptr_array_index(store->releases, i);
 
@@ -906,16 +932,23 @@ axis_meta_music_store_releases(
 	gboolean          listing,
 	gboolean          whole,
 	const gchar      *region,
+	gboolean         *taken_whole,
 	GError          **error
 ){
 	ReleasesStore store;
 
+	if (taken_whole != NULL)
+		*taken_whole = FALSE;
 	store.title_id = title_id;
 	store.releases = releases;
-	store.whole = whole;
+	store.whole = whole && listing;
 	store.listing = listing;
 	store.region = region;
-	return in_transaction(conn, store_releases_body, &store, error);
+	if (!in_transaction(conn, store_releases_body, &store, error))
+		return FALSE;
+	if (taken_whole != NULL)
+		*taken_whole = store.whole;
+	return TRUE;
 }
 
 gboolean

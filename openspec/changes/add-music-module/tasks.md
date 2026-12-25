@@ -110,6 +110,16 @@ Review:
 
 - [ ] 1.70 The review of stage 1a by someone who did not write it, as `design.md` "Independent review" says for 1a, with its findings fixed and tested before the merge.
 
+Left from the review of the first part (pull request 189), for the second part:
+
+- [ ] 1.71 Storing an album's releases holds the installation's title lock (`AXIS_META_TITLE_LOCK`) across every page in one transaction: a lock of the album alone, or a commit for each page, and a cap on the whole store's time.
+- [ ] 1.72 `same_credit()` in `src/meta/axis-meta-music-store.c` compares the credits' text, not their artists' ids: a track credited to another artist of the same name is taken for its release's credit.
+- [ ] 1.73 A person's look-ups of the music part (`person`) use the background's deadline of 60 seconds and do not go through the person's share of the provider.
+- [ ] 1.74 MusicBrainz's answers reach the JSON reader's cap (`AXIS_JSON_MAX_NODES`, 400,000 nodes) well before 8 MiB: the cap and the size limit agree, or the size limit is lowered to what the cap allows.
+- [ ] 1.75 `contact_of()` in `src/meta/axis-meta-fetch.c` takes only a contact with an "@" (`axis_meta_contact_valid()`), so a web address set as `music.contact`, which MusicBrainz accepts, is ignored and the project's address sent in its place.
+- [ ] 1.76 `load_releases()` in `src/meta/axis-meta-music-store.c` finds each medium's, track's and credit's release by a linear scan: a map by id, for an album of a thousand releases.
+- [ ] 1.77 An answer that names an artist by an id MusicBrainz merged away (a search's, while its index lags) makes that id the artist's again; the newer id is kept among its former ids since this review, but the artist's own id should stay the newer one.
+
 ## 2. Stage 1b: music names, the music search and the grab (hard)
 
 Build:

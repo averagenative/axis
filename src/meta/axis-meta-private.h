@@ -454,8 +454,10 @@ axis_meta_music_store_artist_albums(
 /* @releases of the album @title_id stored in one transaction with their
  * media, tracks, recordings and credits; when @listing (a list of the
  * album's releases), the time it was read and whether it was @whole, which
- * alone marks the releases it did not name gone; then the album's reference
- * release for @region, and its cover. */
+ * alone marks the releases it did not name gone (an empty list is not whole
+ * while the album has releases stored); then the album's reference release
+ * for @region, and its cover.  *@taken_whole (nullable) is whether the list
+ * was taken as whole. */
 gboolean
 axis_meta_music_store_releases(
 	AxisDbConn       *conn,
@@ -464,6 +466,7 @@ axis_meta_music_store_releases(
 	gboolean          listing,
 	gboolean          whole,
 	const gchar      *region,
+	gboolean         *taken_whole,
 	GError          **error
 );
 

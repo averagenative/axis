@@ -229,9 +229,15 @@ axis_meta_music_fetch_artist(
 	return TRUE;
 }
 
-/* Every page of a list, by @fetch_page from @offset, until the count the
- * first answer gives is reached, a page is short of a full one, or a page
- * brings nothing; *@whole when it ended that way within the pages read. */
+/* Every page of a list, by @fetch_page from its start, into @all, at most
+ * @most entries.  With a count (the largest any page gave, so that a list
+ * that shrank while it was read is not taken as whole by a smaller one),
+ * the list is *@whole when the entries the pages listed reach it, those
+ * left out among them; a page that brings nothing before then ends it, not
+ * whole.  Without a count, a page short of a full one (or empty) is the
+ * last, and the list whole.  Neither is whole past @most entries or after
+ * AXIS_META_MUSIC_MAX_PAGES pages; *@count is the count, -1 for none.
+ * Whether entries were left out is the caller's to add (fetch->left_out). */
 typedef gboolean (*PageFunc)(AxisMetaProviderEntry *entry, AxisMetaFetch *fetch, const gchar *mbid, guint offset,
                              GPtrArray **items, gint64 *count, guint *listed, GError **error);
 
@@ -241,7 +247,9 @@ read_pages(
 	AxisMetaFetch          *fetch,
 	PageFunc                fetch_page,
 	const gchar            *mbid,
+	guint                   most,
 	GPtrArray              *all,
+	gint64                 *count_out,
 	gboolean               *whole,
 	GError                **error
 ){
@@ -250,6 +258,7 @@ read_pages(
 	guint page;
 
 	*whole = FALSE;
+	*count_out = -1;
 	for (page = 0; page < AXIS_META_MUSIC_MAX_PAGES; page++) {
 		g_autoptr(GPtrArray) items = NULL;
 		gint64 count = -1;
@@ -259,20 +268,47 @@ read_pages(
 		next_request(fetch);
 		if (!fetch_page(entry, fetch, mbid, offset, &items, &count, &listed, error))
 			return FALSE;
-		if (page == 0)
-			total = count;
+		total = MAX(total, count);
+		*count_out = total;
 		for (i = 0; items != NULL && i < items->len; i++)
 			g_ptr_array_add(all, g_ptr_array_steal_index(items, i--));
+		/* More than Axis keeps of one list: the rest is never read, and
+		 * what was is not the whole list. */
+		if (all->len > most) {
+			g_ptr_array_set_size(all, most);
+			break;
+		}
 		/* The offset advances by the entries the page gave (a page of
 		 * releases holds fewer than asked for when they have many tracks). */
-		offset += listed;
-		if (listed == 0 || (total >= 0 && (gint64)offset >= total) ||
-		    (total < 0 && listed < AXIS_META_MUSIC_PAGE)) {
+		offset = (guint)MIN((guint64)offset + listed, (guint64)G_MAXUINT);
+		if (total >= 0) {
+			if ((gint64)offset >= total) {
+				*whole = TRUE;
+				break;
+			}
+			if (listed == 0)
+				break;
+		} else if (listed < AXIS_META_MUSIC_PAGE) {
 			*whole = TRUE;
 			break;
 		}
+		/* As many as Axis keeps, and the list says there are more. */
+		if (all->len == most)
+			break;
 	}
 	return TRUE;
+}
+
+/* How many of @titles' albums are distinct. */
+static guint
+distinct_albums(const GPtrArray *titles)
+{
+	g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+	guint i;
+
+	for (i = 0; i < titles->len; i++)
+		g_hash_table_add(seen, ((const AxisMetaTitle *)g_ptr_array_index(titles, i))->provider_id);
+	return g_hash_table_size(seen);
 }
 
 static gboolean
@@ -320,6 +356,7 @@ axis_meta_music_fetch_artist_albums(
 	AxisMetaFetch fetch;
 	GError *local = NULL;
 	AxisDbConn *conn;
+	gint64 count = -1;
 	gboolean whole = FALSE;
 	gboolean ok;
 	guint i;
@@ -342,10 +379,12 @@ axis_meta_music_fetch_artist_albums(
 	entry = music_provider(self, person, cancellable, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
-	ok = read_pages(entry, &fetch, groups_page, artist->mbid, all, &whole, &local);
+	ok = read_pages(entry, &fetch, groups_page, artist->mbid, AXIS_META_MUSIC_MAX_GROUPS, all, &count, &whole, &local);
 	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
-	whole = whole && fetch.left_out == 0;
+	/* Whole when none was left out and no album came twice in place of
+	 * another (a list that changed while it was read). */
+	whole = whole && fetch.left_out == 0 && (count < 0 || (gint64)distinct_albums(all) >= count);
 	if (read != NULL)
 		read->whole = whole;
 	conn = acquire(self, error);
@@ -389,6 +428,7 @@ axis_meta_music_fetch_releases(
 	AxisMetaFetch fetch;
 	GError *local = NULL;
 	AxisDbConn *conn;
+	gint64 count = -1;
 	gboolean whole = FALSE;
 	gboolean ok;
 	guint i;
@@ -410,14 +450,13 @@ axis_meta_music_fetch_releases(
 	entry = music_provider(self, person, cancellable, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
-	ok = read_pages(entry, &fetch, releases_page, title->provider_id, all, &whole, &local);
+	ok = read_pages(entry, &fetch, releases_page, title->provider_id, AXIS_META_MUSIC_MAX_RELEASES, all, &count, &whole,
+		&local);
 	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
-	whole = whole && fetch.left_out == 0;
-	if (read != NULL)
-		read->whole = whole;
 	/* Each release once: a page that repeats one (the list changed while
-	 * it was read) does not store it twice. */
+	 * it was read) does not store it twice, and the list is then whole
+	 * only if the distinct ones still reach the count. */
 	for (i = 0; i < all->len; i++) {
 		const AxisMetaMusicRelease *release = g_ptr_array_index(all, i);
 		guint j;
@@ -429,12 +468,17 @@ axis_meta_music_fetch_releases(
 			}
 		}
 	}
+	whole = whole && fetch.left_out == 0 && (count < 0 || (gint64)all->len >= count);
 	region = axis_region_country(self->settings);
 	conn = acquire(self, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_meta_music_store_releases(conn, title->id, all, TRUE, whole, region, &local);
-	return stored(self, conn, ok, local, error);
+	ok = axis_meta_music_store_releases(conn, title->id, all, TRUE, whole, region, &whole, &local);
+	if (!stored(self, conn, ok, local, error))
+		return FALSE;
+	if (read != NULL)
+		read->whole = whole;
+	return TRUE;
 }
 
 gboolean
@@ -482,7 +526,7 @@ axis_meta_music_fetch_release(
 		return FALSE;
 	g_ptr_array_add(one, release);
 	ok = axis_meta_store_title(conn, group, &stored_id, &local) &&
-		axis_meta_music_store_releases(conn, stored_id, one, FALSE, FALSE, region, &local);
+		axis_meta_music_store_releases(conn, stored_id, one, FALSE, FALSE, region, NULL, &local);
 	if (!stored(self, conn, ok, local, error))
 		return FALSE;
 	if (title_id != NULL)

@@ -1362,11 +1362,15 @@ axis_meta_get_data_dir_path(AxisMeta *self);
 /**
  * AxisMetaMusicRead:
  * @left_out: how many entries the answers held that were left out (of a
- *   shape Axis does not read)
+ *   shape Axis does not read, or past the most Axis keeps of one page)
  * @why: (nullable): why the first was, with its id, safe to show
- * @whole: the list was read to its end, the count the answer gives reached
- *   (or a page short of a full one), and none of it left out: only then is
- *   anything stored taken as gone from it
+ * @whole: the list was read to its end, the count the answers give reached
+ *   by the entries they listed and by distinct ones (or, without a count, a
+ *   page short of a full one), none of it left out, and no more than Axis
+ *   keeps of one list (%AXIS_META_MUSIC_MAX_GROUPS, or
+ *   %AXIS_META_MUSIC_MAX_RELEASES); an empty list of an album with releases
+ *   stored is not whole.  Only a whole list says that anything stored is
+ *   gone from it
  *
  * What a fetch of the music part read, for its page.
  */
@@ -1421,10 +1425,10 @@ axis_meta_music_fetch_artist(
  *
  * Every release group credited to the stored artist @artist_id, page by page
  * until the count the answer gives is reached (at most
- * %AXIS_META_MUSIC_MAX_PAGES), each stored as an album with its types and
- * credit; every page is read before anything is stored, so that a failure
- * stores nothing.  The artist keeps when its list was read and whether it
- * was whole.
+ * %AXIS_META_MUSIC_MAX_PAGES pages and %AXIS_META_MUSIC_MAX_GROUPS albums),
+ * each stored as an album with its types and credit; every page is read
+ * before anything is stored, so that a failure stores nothing.  The artist
+ * keeps when its list was read and whether it was whole.
  */
 gboolean
 axis_meta_music_fetch_artist_albums(
@@ -1441,10 +1445,10 @@ axis_meta_music_fetch_artist_albums(
  * axis_meta_music_fetch_releases:
  *
  * The releases of the stored album @title_id, page by page to the count the
- * answer gives, each with its media, tracks, recordings and credits, stored
- * in one transaction with the album's reference release
- * (axis_meta_music_reference(), for the region setting) and its cover.  A
- * whole list marks the releases it no longer names gone.
+ * answer gives (at most %AXIS_META_MUSIC_MAX_RELEASES), each with its media,
+ * tracks, recordings and credits, stored in one transaction with the album's
+ * reference release (axis_meta_music_reference(), for the region setting)
+ * and its cover.  A whole list marks the releases it no longer names gone.
  */
 gboolean
 axis_meta_music_fetch_releases(

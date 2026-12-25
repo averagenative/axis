@@ -362,6 +362,27 @@ left_out(
 	}
 }
 
+/* The entries of @list from @next on, past the @most that Axis keeps of one
+ * page: left out too, so that what a page kept and left out is always what
+ * it listed, and a page read in part is never taken for a whole one. */
+static void
+left_over(
+	AxisMetaMusicbrainzPage *page,
+	const gchar             *what,
+	const AxisJsonNode      *list,
+	guint                    next,
+	guint                    most
+){
+	guint rest = axis_json_length(list) > next ? axis_json_length(list) - next : 0;
+
+	if (rest == 0)
+		return;
+	page->left_out += rest;
+	if (page->why == NULL)
+		page->why = g_strdup_printf("Axis keeps at most %u %s of one page: the %u after them are left out", most, what,
+			rest);
+}
+
 /* The list member @name of the root and the page's numbers; %NULL with the
  * error set when the frame cannot be read. */
 static const AxisJsonNode *
@@ -427,6 +448,7 @@ axis_meta_musicbrainz_parse_artists(
 		else
 			g_ptr_array_add(result, artist);
 	}
+	left_over(page, "artists", list, i, AXIS_META_MAX_RESULTS);
 	*artists = g_steal_pointer(&result);
 	return TRUE;
 }
@@ -546,6 +568,7 @@ axis_meta_musicbrainz_parse_groups(
 		else
 			g_ptr_array_add(result, title);
 	}
+	left_over(page, "albums", list, i, AXIS_META_MUSIC_MAX_GROUPS);
 	*titles = g_steal_pointer(&result);
 	return TRUE;
 }
@@ -771,6 +794,7 @@ axis_meta_musicbrainz_parse_releases(
 		else
 			g_ptr_array_add(result, release);
 	}
+	left_over(page, "releases", list, i, AXIS_META_MUSIC_MAX_RELEASES);
 	*releases = g_steal_pointer(&result);
 	return TRUE;
 }
@@ -861,6 +885,7 @@ axis_meta_musicbrainz_parse_recordings(
 		recording->isrcs = isrcs(axis_json_member(item, "isrcs"));
 		g_ptr_array_add(result, g_steal_pointer(&recording));
 	}
+	left_over(page, "recordings", list, i, AXIS_META_MAX_RESULTS);
 	*recordings = g_steal_pointer(&result);
 	return TRUE;
 }

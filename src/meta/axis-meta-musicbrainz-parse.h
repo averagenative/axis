@@ -39,7 +39,10 @@ G_BEGIN_DECLS
  *   it does not say
  * @offset: where the page starts, as the answer says; -1 when it does not
  * @listed: how many entries the page held, those left out among them
- * @left_out: how many of them were left out (not of the shape Axis reads)
+ * @left_out: how many of them were left out: not of the shape Axis reads, or
+ *   past the most Axis keeps of one page (%AXIS_META_MAX_RESULTS of a
+ *   search, %AXIS_META_MUSIC_MAX_GROUPS or %AXIS_META_MUSIC_MAX_RELEASES of a
+ *   browse); what a page kept and @left_out always make @listed
  * @why: (nullable): why the first was, with its id, safe to show
  */
 typedef struct

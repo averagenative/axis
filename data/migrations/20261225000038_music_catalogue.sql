@@ -26,8 +26,13 @@
 -- the module's history) is the Music module's migration, with the module.
 --
 -- Safe on a live database: the five checks are dropped and added NOT VALID,
--- then validated (a read of each table under a lock that lets reads and
--- writes go on); everything else is new.
+-- then validated by one read of each table.  The file is applied in one
+-- transaction, so the ACCESS EXCLUSIVE lock that dropping and adding a
+-- check takes is held through its validation until the migration commits:
+-- reads and writes of meta_title, meta_external_id, meta_search and
+-- meta_id_claim wait while each is read, which at the size of a metadata
+-- store is short.  The daemon runs migrations before it starts anything
+-- that writes.  Everything else is new.
 
 ALTER TABLE meta_title DROP CONSTRAINT meta_title_kind;
 ALTER TABLE meta_title ADD CONSTRAINT meta_title_kind CHECK (kind IN ('film', 'series', 'book', 'album')) NOT VALID;
