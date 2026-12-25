@@ -3582,8 +3582,10 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	/* Backstop against a hang anywhere: SIGALRM kills this process and
-	 * the death signal takes any axisd with it. */
-	alarm(420);
+	 * the death signal takes any axisd with it.  The program takes about
+	 * seven minutes under both sanitizers on a GitHub runner, and the
+	 * runner's own limit (tests/time-limit.sh) stops it sooner than this. */
+	alarm(900);
 
 	g_test_add("/daemon/auth/setup-and-restart", Fixture, NULL,
 		fixture_setup, test_auth_setup_and_restart, fixture_teardown);
