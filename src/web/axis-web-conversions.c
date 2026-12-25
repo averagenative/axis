@@ -1040,6 +1040,14 @@ one_done(
 	axis_web_browser_fact_node(facts, "State", state_badge(r->state));
 	if (r->result_text != NULL)
 		axis_web_browser_fact(facts, "Result", r->result_text);
+	/* Accepted with a track that is damaged in the original too: said
+	 * beside the result, so that nobody has to open check 5 to see it. */
+	if (r->damaged_in_original != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Accepted with a track that is already damaged in the original. %s "
+			"Check 5 says how this was compared.", r->damaged_in_original);
+
+		axis_web_browser_fact(facts, "Damaged in the original", text);
+	}
 	{
 		g_autofree gchar *asked = axis_web_format_time(r->requested_us, "");
 		g_autofree gchar *who = g_strdup_printf("%s, %s", r->requested_by, asked);

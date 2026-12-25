@@ -1126,7 +1126,10 @@ axis_conversion_runs_reasons(
 );
 
 /* The files of the list the run skipped as it went, by their reason code
- * (AxisConversionRunReason: the code, how many, their size), most first. */
+ * (AxisConversionRunReason: the code, how many, their size), most first;
+ * with them, under the code damaged_in_original, the files it converted
+ * with a copied track that is damaged in the original too (done, with check
+ * 5's note as their reason text). */
 gboolean
 axis_conversion_runs_skips(
 	AxisConversionRuns  *self,

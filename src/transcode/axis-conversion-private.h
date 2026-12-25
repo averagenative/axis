@@ -577,6 +577,10 @@ typedef enum
  *   none is had without reading the file whole on a server that does no
  *   heavy work ("Only on a worker"), or of a file checked on a worker
  *   without its whole file confirmed
+ * @damaged: (nullable): ALL, JUDGE: check 5 passed because each copied
+ *   track that does not decode cleanly fails the same way in the original
+ *   and is the original's bit for bit; the note of those tracks, which the
+ *   conversion keeps (conversion.damaged_in_original)
  *
  * What the checks found, for the placement.
  */
@@ -595,6 +599,7 @@ typedef struct
 	gchar          *output_sample;
 	gchar          *output_digest;
 	gchar          *settle_digest;
+	gchar          *damaged;
 } AxisConversionVerify;
 
 void

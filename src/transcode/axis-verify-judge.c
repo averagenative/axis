@@ -176,12 +176,47 @@ axis_verify_run_clear(AxisVerifyRun *run)
 }
 
 void
+axis_verify_alone_clear(AxisVerifyAlone *alone)
+{
+	if (alone == NULL)
+		return;
+	axis_verify_run_clear(&alone->run);
+	g_clear_pointer(&alone->signature, g_free);
+	memset(alone, 0, sizeof(*alone));
+}
+
+void
+axis_verify_evidence_drop_copied(AxisVerifyEvidence *evidence)
+{
+	guint k;
+
+	g_return_if_fail(evidence != NULL);
+
+	for (k = 0; k < evidence->n_alone; k++) {
+		if (evidence->output_alone != NULL)
+			axis_verify_alone_clear(&evidence->output_alone[k]);
+		if (evidence->source_alone != NULL)
+			axis_verify_alone_clear(&evidence->source_alone[k]);
+	}
+	g_clear_pointer(&evidence->output_alone, g_free);
+	g_clear_pointer(&evidence->source_alone, g_free);
+	evidence->n_alone = 0;
+	axis_verify_run_clear(&evidence->rest);
+	/* The converted file's hashes come from a clean full decode only, as
+	 * before the second look. */
+	if (evidence->copied && (evidence->decode.status != AXIS_PROBE_RUN_OK || evidence->decode.error_bytes != 0))
+		g_clear_pointer(&evidence->output_hashes, g_strfreev);
+	evidence->copied = FALSE;
+}
+
+void
 axis_verify_evidence_free(AxisVerifyEvidence *evidence)
 {
 	guint k;
 
 	if (evidence == NULL)
 		return;
+	axis_verify_evidence_drop_copied(evidence);
 	g_free(evidence->output_digest);
 	g_free(evidence->output_sample);
 	g_free(evidence->source_sample);
@@ -243,6 +278,71 @@ axis_verify_evidence_complete(
 		if (!axis_verify_run_reportable(&evidence->points[k].run))
 			return FALSE;
 	}
+	if (evidence->copied) {
+		if (!axis_verify_run_reportable(&evidence->rest) || evidence->n_alone != plan->n_tracks ||
+		    (evidence->n_alone > 0 && (evidence->output_alone == NULL || evidence->source_alone == NULL)))
+			return FALSE;
+		for (k = 0; k < evidence->n_alone; k++) {
+			if ((evidence->output_alone[k].measured && !axis_verify_run_reportable(&evidence->output_alone[k].run)) ||
+			    (evidence->source_alone[k].measured && !axis_verify_run_reportable(&evidence->source_alone[k].run)))
+				return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+static gboolean
+alone_fits(
+	const AxisVerifyAlone  *alone,
+	gchar                 **problem
+){
+	if (!alone->measured) {
+		if (alone->run.status != AXIS_PROBE_RUN_OK || alone->run.error_bytes != 0 || alone->run.said != NULL ||
+		    alone->dts != 0 || alone->other_bytes != 0 || alone->signature != NULL)
+			return refuse(problem, "a track not decoded alone has figures of a decode");
+		return TRUE;
+	}
+	/* A signature only of what was said, whole; lines counted only then. */
+	if ((alone->signature == NULL && alone->dts != 0) ||
+	    (alone->signature != NULL && (alone->run.error_bytes == 0 || alone->run.error_bytes >= AXIS_VERIFY_ERROR_CAP)) ||
+	    alone->other_bytes > alone->run.error_bytes ||
+	    (guint64)alone->dts * AXIS_VERIFY_EQUAL_DTS_LINE_MIN > alone->run.error_bytes)
+		return refuse(problem, "a track decoded alone has figures that do not agree");
+	return TRUE;
+}
+
+/* Whether the copied part of @evidence agrees with itself and @plan. */
+static gboolean
+copied_fits(
+	const AxisVerifyEvidence  *evidence,
+	const AxisVerifyPlan      *plan,
+	gchar                    **problem
+){
+	gboolean rest_clean = evidence->rest.status == AXIS_PROBE_RUN_OK && evidence->rest.error_bytes == 0;
+	gboolean any = FALSE;
+	guint k;
+
+	if (!evidence->copied)
+		return TRUE;
+	if (plan->n_tracks == 0 || (evidence->decode.status == AXIS_PROBE_RUN_OK && evidence->decode.error_bytes == 0))
+		return refuse(problem, "there is a second look at the decode where it was not to be made");
+	if (evidence->n_alone != plan->n_tracks)
+		return refuse(problem, "the second look at the decode has another number of tracks than the plan copies");
+	for (k = 0; k < evidence->n_alone; k++) {
+		const AxisVerifyAlone *out = &evidence->output_alone[k];
+		const AxisVerifyAlone *src = &evidence->source_alone[k];
+
+		if (!alone_fits(out, problem) || !alone_fits(src, problem))
+			return FALSE;
+		/* Alone only after a clean decode without the copied tracks; the
+		 * original only where the converted file's track was not clean. */
+		if ((out->measured && !rest_clean) ||
+		    (src->measured && (!out->measured || (out->run.status == AXIS_PROBE_RUN_OK && out->run.error_bytes == 0))))
+			return refuse(problem, "a track was decoded alone where it was not to be");
+		any = any || src->measured;
+	}
+	if (any && !evidence->hashed)
+		return refuse(problem, "the original's tracks were not hashed for the comparison");
 	return TRUE;
 }
 
@@ -293,9 +393,14 @@ axis_verify_evidence_fits(
 	 * none), and only for a plan that copies tracks. */
 	if (plan->n_tracks == 0 && (evidence->output_hashes != NULL || evidence->source_hashes != NULL))
 		return refuse(problem, "there are track hashes where the plan copies no track");
+	/* The converted file's hashes come from a clean full decode, or from a
+	 * clean decode without its copied tracks (check 5's second look). */
 	if (evidence->output_hashes != NULL &&
-	    (evidence->decode.status != AXIS_PROBE_RUN_OK || evidence->decode.error_bytes != 0))
+	    (evidence->decode.status != AXIS_PROBE_RUN_OK || evidence->decode.error_bytes != 0) &&
+	    (!evidence->copied || evidence->rest.status != AXIS_PROBE_RUN_OK || evidence->rest.error_bytes != 0))
 		return refuse(problem, "the decode's hashes are there without a clean decode");
+	if (!copied_fits(evidence, plan, problem))
+		return FALSE;
 	if (evidence->source_hashes != NULL &&
 	    (evidence->tracks.status != AXIS_PROBE_RUN_OK || evidence->tracks.error_bytes != 0))
 		return refuse(problem, "the original's hashes are there without a clean run");
@@ -433,16 +538,18 @@ take_number(
 	return TRUE;
 }
 
-gboolean
-axis_verify_equal_dts_line(
+/* The null muxer's line about a timestamp that did not increase, whole:
+ * its two timestamps. */
+static gboolean
+dts_line_parse(
 	const gchar *line,
-	gsize        length
+	gsize        length,
+	gint64      *previous,
+	gint64      *current
 ){
 	const gchar *at = line;
 	const gchar *end = line + length;
 	gint64 stream = 0;
-	gint64 previous = 0;
-	gint64 current = 0;
 	guint hex = 0;
 
 	if (line == NULL || !take(&at, end, EQUAL_DTS_START))
@@ -454,13 +561,37 @@ axis_verify_equal_dts_line(
 	}
 	if (hex == 0 || !take(&at, end, EQUAL_DTS_MIDDLE) ||
 	    !take_number(&at, end, FALSE, &stream) || stream >= AXIS_VERIFY_MAX_TRACKS || !take(&at, end, ": ") ||
-	    !take_number(&at, end, TRUE, &previous) || !take(&at, end, " >= ") ||
-	    !take_number(&at, end, TRUE, &current))
+	    !take_number(&at, end, TRUE, previous) || !take(&at, end, " >= ") ||
+	    !take_number(&at, end, TRUE, current))
+		return FALSE;
+	return at == end;
+}
+
+gboolean
+axis_verify_equal_dts_line(
+	const gchar *line,
+	gsize        length
+){
+	gint64 previous = 0;
+	gint64 current = 0;
+
+	if (!dts_line_parse(line, length, &previous, &current))
 		return FALSE;
 	/* The same timestamp, or one step before it: previous is current + 1,
 	 * written so that nothing overflows (previous > current, so previous is
 	 * above G_MININT64 and previous - 1 is a number). */
-	return at == end && (previous == current || (previous > current && previous - 1 == current));
+	return previous == current || (previous > current && previous - 1 == current);
+}
+
+gboolean
+axis_verify_dts_line(
+	const gchar *line,
+	gsize        length
+){
+	gint64 previous = 0;
+	gint64 current = 0;
+
+	return dts_line_parse(line, length, &previous, &current) && previous >= current;
 }
 
 gboolean
@@ -610,6 +741,236 @@ axis_verify_judge_decode(
 		"said %s that " EQUAL_DTS_SAID ", which happens where two pieces of a title are joined; up to %u times are "
 		"allowed.", times, equal_dts_max);
 	return TRUE;
+}
+
+/* 5, a conversion's: its second look at copied tracks */
+
+/* A sound codec as a person reads it ("E-AC-3"); others in capitals. */
+static gchar *
+codec_word(const gchar *codec)
+{
+	static const gchar *const words[][2] = {
+		{ "eac3", "E-AC-3" }, { "ac3", "AC-3" }, { "aac", "AAC" }, { "dts", "DTS" }, { "truehd", "TrueHD" },
+		{ "mlp", "MLP" }, { "mp3", "MP3" }, { "mp2", "MP2" }, { "flac", "FLAC" }, { "opus", "Opus" },
+		{ "vorbis", "Vorbis" }, { "alac", "ALAC" }, { "mjpeg", "JPEG" }, { "png", "PNG" }, { NULL, NULL }
+	};
+	guint i;
+
+	if (codec == NULL || codec[0] == '\0')
+		return g_strdup("of an unknown kind");
+	if (g_str_has_prefix(codec, "pcm_"))
+		return g_strdup("PCM");
+	for (i = 0; words[i][0] != NULL; i++) {
+		if (strcmp(words[i][0], codec) == 0)
+			return g_strdup(words[i][1]);
+	}
+	return g_ascii_strup(codec, -1);
+}
+
+gboolean
+axis_verify_said_names_picture(
+	const AxisVerifyRun *run,
+	guint                picture_output
+){
+	g_autofree gchar *mark = NULL;
+
+	g_return_val_if_fail(run != NULL, FALSE);
+
+	mark = g_strdup_printf("[vist#0:%u/", picture_output);
+	return run->said != NULL && strstr(run->said, mark) != NULL;
+}
+
+/* The plan's stream at @output of the converted file, or NULL. */
+static const AxisConvertStream *
+stream_at(
+	const AxisConvertPlan *plan,
+	guint                  output
+){
+	const AxisConvertStream *s = NULL;
+	guint i;
+
+	for (i = 0; plan != NULL && plan->streams != NULL && i < plan->streams->len; i++) {
+		const AxisConvertStream *x = g_ptr_array_index(plan->streams, i);
+
+		if (x->position == output)
+			s = x;
+	}
+	return s;
+}
+
+/* "Sound track 2 (E-AC-3)": the plan's stream at @output of the converted
+ * file, by its number in the original counted from 1 (as the Matroska
+ * tools number tracks). */
+static gchar *
+track_name(
+	const AxisConvertPlan *plan,
+	const AxisVerifyTrack *track
+){
+	const AxisConvertStream *s = stream_at(plan, track->output);
+	g_autofree gchar *codec = NULL;
+	const gchar *kind;
+
+	codec = codec_word(s != NULL ? s->codec : NULL);
+	kind = s == NULL ? "Track" : s->kind == AXIS_STREAM_AUDIO ? "Sound track" : s->kind == AXIS_STREAM_VIDEO ?
+		"Picture track" : s->kind == AXIS_STREAM_SUBTITLE ? "Subtitle track" : "Track";
+	return g_strdup_printf("%s %d (%s)", kind, track->source + 1, codec);
+}
+
+/* What a run said, at most @chars characters of it. */
+static gchar *
+said_short(
+	const AxisVerifyRun *run,
+	guint                chars
+){
+	g_autofree gchar *text = g_strchomp(g_strdup(said(run)));
+
+	if (g_utf8_strlen(text, -1) <= (glong)chars)
+		return g_steal_pointer(&text);
+	{
+		g_autofree gchar *cut = g_utf8_substring(text, 0, chars);
+
+		return g_strdup_printf("%s...", g_strchomp(cut));
+	}
+}
+
+/* Whether @out (a copied track alone in the converted file) fails as @src
+ * (the same track alone in the original) does: both ended by themselves in
+ * the same way, neither said more than Axis keeps, and they said the same
+ * once addresses, stream numbers and timestamps are taken out (the same
+ * decode errors of the same data), or both said nothing but that timestamps
+ * did not increase, the converted file no more often than the original. */
+static gboolean
+same_fault(
+	const AxisVerifyAlone *out,
+	const AxisVerifyAlone *src
+){
+	if (!out->measured || !src->measured || clean(&src->run) || clean(&out->run))
+		return FALSE;
+	if (out->run.status != src->run.status || out->run.code != src->run.code ||
+	    (out->run.status != AXIS_PROBE_RUN_OK && out->run.status != AXIS_PROBE_RUN_EXITED))
+		return FALSE;
+	if (out->signature == NULL || src->signature == NULL)
+		return FALSE;
+	if (g_ascii_strcasecmp(out->signature, src->signature) == 0)
+		return TRUE;
+	return out->other_bytes == 0 && src->other_bytes == 0 && out->dts > 0 && out->dts <= src->dts;
+}
+
+gboolean
+axis_verify_judge_whole_copied(
+	const AxisVerifyEvidence  *evidence,
+	const AxisVerifyPlan      *checks,
+	const AxisConvertPlan     *plan,
+	gchar                    **detail,
+	gchar                    **damaged
+){
+	g_autofree gchar *first = NULL;
+	GString *note;
+	GString *said_here;
+	gboolean passed;
+	guint failed = 0;
+	guint k;
+
+	g_return_val_if_fail(evidence != NULL && detail != NULL, FALSE);
+
+	if (damaged != NULL)
+		*damaged = NULL;
+	passed = axis_verify_judge_whole(evidence, &first);
+	if (passed || !evidence->copied || checks == NULL || checks->n_tracks == 0 ||
+	    evidence->n_alone != checks->n_tracks) {
+		*detail = g_steal_pointer(&first);
+		return passed;
+	}
+	/* What the decode said ends in a space where it ended a line. */
+	g_strchomp(first);
+	/* A decode stopped by a limit, or one whose fault is the picture's: a
+	 * rejection as before (the second look is not made for it, and a
+	 * worker's that says otherwise is not believed). */
+	if ((evidence->decode.status != AXIS_PROBE_RUN_OK && evidence->decode.status != AXIS_PROBE_RUN_EXITED) ||
+	    axis_verify_said_names_picture(&evidence->decode, checks->picture_output)) {
+		*detail = g_steal_pointer(&first);
+		return FALSE;
+	}
+	if (!clean(&evidence->rest)) {
+		*detail = g_strdup_printf("%s Decoded again without its copied tracks, the picture and the tracks made anew did "
+			"not end cleanly either: %s", first, said(&evidence->rest));
+		return FALSE;
+	}
+	note = g_string_new(NULL);
+	said_here = g_string_new(NULL);
+	for (k = 0; k < checks->n_tracks; k++) {
+		const AxisVerifyAlone *out = &evidence->output_alone[k];
+		const AxisVerifyAlone *src = &evidence->source_alone[k];
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *here = NULL;
+		g_autofree gchar *there = NULL;
+		const gchar *why = NULL;
+		g_autofree gchar *why_text = NULL;
+
+		if (!out->measured) {
+			*detail = g_strdup_printf("%s Its copied tracks could not all be decoded apart to see which failed.", first);
+			goto fail;
+		}
+		if (clean(&out->run))
+			continue;
+		failed++;
+		name = track_name(plan, &checks->tracks[k]);
+		here = said_short(&out->run, 160);
+		if (checks->tracks[k].output == checks->picture_output || stream_at(plan, checks->tracks[k].output) == NULL ||
+		    stream_at(plan, checks->tracks[k].output)->kind == AXIS_STREAM_VIDEO)
+			why = "a picture track that does not decode cleanly is not excused, damaged in the original or not";
+		else if (!src->measured)
+			why = "the same track of the original could not be decoded to compare";
+		else if (clean(&src->run))
+			why = "the same track of the original decodes without an error, so the fault is the conversion's";
+		else if (!same_fault(out, src)) {
+			there = said_short(&src->run, 160);
+			why_text = g_strdup_printf("the same track of the original does not fail the same way (it says: %s)", there);
+			why = why_text;
+		} else if (evidence->output_hashes == NULL || evidence->source_hashes == NULL ||
+		           g_strv_length(evidence->output_hashes) != checks->n_tracks ||
+		           g_strv_length(evidence->source_hashes) != checks->n_tracks) {
+			why = "its packets could not be compared with the original's";
+		} else if (g_ascii_strcasecmp(evidence->output_hashes[k], evidence->source_hashes[k]) != 0) {
+			why_text = g_strdup_printf("its packets are not the original's (SHA-256 %.12s... in the converted file, "
+				"%.12s... in the original), so it is not shown to be no worse", evidence->output_hashes[k],
+				evidence->source_hashes[k]);
+			why = why_text;
+		}
+		if (why != NULL) {
+			g_autofree gchar *lower = g_strdup(name);
+
+			lower[0] = g_ascii_tolower(lower[0]);
+			*detail = g_strdup_printf("%s Decoded apart, the picture and the tracks made anew end cleanly, but the copied "
+				"%s does not (%s), and %s.", first, lower, here, why);
+			goto fail;
+		}
+		if (out->other_bytes == 0 && out->dts > 0)
+			g_string_append_printf(note, "%s%s has timestamps that do not increase in the original too (%u times there, "
+				"%u in the converted file); it was copied unchanged.", note->len > 0 ? " " : "", name, src->dts, out->dts);
+		else
+			g_string_append_printf(note, "%s%s has the same decode errors in the original; it was copied unchanged.",
+				note->len > 0 ? " " : "", name);
+		g_string_append_printf(said_here, "%s%s: %s (SHA-256 of its packets %.12s... in both files)",
+			said_here->len > 0 ? "; " : "", name, here, evidence->output_hashes[k]);
+	}
+	if (failed == 0) {
+		*detail = g_strdup_printf("%s Decoded apart, the picture, the tracks made anew and each copied track end "
+			"cleanly, so what failed is not a track of the original.", first);
+		goto fail;
+	}
+	*detail = g_strdup_printf("The picture and the tracks made anew decode from start to end without an error. %s "
+		"What the decode says of it, the same in the original: %s.", note->str, said_here->str);
+	if (damaged != NULL)
+		*damaged = g_strdup(note->str);
+	g_string_free(note, TRUE);
+	g_string_free(said_here, TRUE);
+	return TRUE;
+
+fail:
+	g_string_free(note, TRUE);
+	g_string_free(said_here, TRUE);
+	return FALSE;
 }
 
 /* 6: why a count could not be made, or %NULL. */

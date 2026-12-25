@@ -287,7 +287,7 @@ settle(
 		return FALSE;
 	if (!exec(self, "SELECT e.id, e.run_id, e.conversion_id, c.state, coalesce(c.failed_check, 0), c.result_text,"
 	        " coalesce(c.output_size, c.output_reported, 0), c.outcome, w.name, w.paused_reason, r.state, r.outcome,"
-	        " e.rel_path, coalesce(c.retryable, false), c.not_smaller_read IS NOT NULL, e.size"
+	        " e.rel_path, coalesce(c.retryable, false), c.not_smaller_read IS NOT NULL, e.size, c.damaged_in_original"
 	        " FROM conversion_run_entry e JOIN conversion_run r ON r.id = e.run_id"
 	        " LEFT JOIN conversion c ON c.id = e.conversion_id"
 	        " LEFT JOIN LATERAL (SELECT ww.name, ww.paused_reason FROM worker ww WHERE ww.paused_at IS NOT NULL"
@@ -361,7 +361,11 @@ settle(
 				        " trial_size = $3::bigint, trial_settled_at = now(), conversion_id = NULL, outcome = NULL"
 				        " WHERE id = $1::bigint AND state = 'asked'", 3, params, NULL, error))
 					return FALSE;
-			} else if (!settle_entry(self, entry, "done", NULL, NULL, output, error)) {
+			} else if (!settle_entry(self, entry, "done", text_at(rows, i, 16) != NULL ? "damaged_in_original" : NULL,
+			               text_at(rows, i, 16), output, error)) {
+				/* Converted with a copied track that is damaged in the original
+				 * too (check 5's second look): done, with the note, which the
+				 * run's page lists. */
 				return FALSE;
 			}
 			if (!bump(self, run, "failed_in_row", TRUE, error) || !bump(self, run, "refused_in_row", TRUE, error))

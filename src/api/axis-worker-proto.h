@@ -671,10 +671,19 @@ axis_verify_work_check(
  *  "decode": {"run": RUN, "hashes": [hex, ...] | null},
  *  "packets": {"source": COUNT, "output": COUNT},
  *  "tracks": {"run": RUN, "hashes": [hex, ...] | null},
- *  "points": [{"run": RUN, "lowest": x | null, "frames": n}, ...]}
+ *  "points": [{"run": RUN, "lowest": x | null, "frames": n}, ...],
+ *  "copied": {"rest": RUN, "tracks": [{"output": ALONE | null,
+ *             "source": ALONE | null}, ...]}}
  * RUN = {"status": "ok" | "exited" | "signalled" | "timeout" | "too-much",
  *        "code": n, "error_bytes": n, "said": null | text}
  * COUNT = {"run": RUN, "count": n | null, "bytes": n | null}
+ * ALONE = {"run": RUN, "dts": n, "other_bytes": n, "signature": hex | null}
+ * "copied" is check 5's second look (axis_verify_measure_copied()), present
+ * only where it was made, and added without a new protocol version: a daemon
+ * of an earlier release refuses a result with it as malformed, and the
+ * worker then reports the result without it (its decode judged as that
+ * daemon always judged it); a worker of an earlier release never sends it,
+ * and this daemon judges its decode as before.
  * A run that was cancelled, could not start or crashed is not a
  * measurement and cannot be written here.  No verdict.
  */

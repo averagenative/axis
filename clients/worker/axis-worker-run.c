@@ -492,6 +492,25 @@ not_smaller_refused(Job *job)
 	return was;
 }
 
+/* A result of checks measured with check 5's second look that the daemon
+ * refused: the second look is dropped and the result sent as workers before
+ * it sent theirs (once: one without it is not changed again).  TRUE when it
+ * was. */
+static gboolean
+copied_refused(Job *job)
+{
+	AxisWorkerRunJob *run = job->run;
+	gboolean was = FALSE;
+
+	g_mutex_lock(&run->lock);
+	if (run->verify_result != NULL && run->verify_result->evidence != NULL && run->verify_result->evidence->copied) {
+		axis_verify_evidence_drop_copied(run->verify_result->evidence);
+		was = TRUE;
+	}
+	g_mutex_unlock(&run->lock);
+	return was;
+}
+
 static void
 on_reported(
 	GObject      *source,
@@ -552,6 +571,15 @@ on_reported(
 			g_message("job %" G_GINT64_FORMAT ": the daemon does not take an encode stopped as not smaller as a "
 				"result (%s); reporting it failed, as workers before this release did. Update the daemon first, "
 				"then its workers", job->run->job->id, message != NULL ? message : "");
+			report(job);
+			return;
+		} else if (status == 400 && copied_refused(job)) {
+			/* Checks measured with the second look at a decode that failed,
+			 * which a daemon of an earlier release does not read: reported
+			 * without it, so that it judges the decode as it always did. */
+			g_message("job %" G_GINT64_FORMAT ": the daemon does not read the second look at a decode that did not end "
+				"cleanly (%s); reporting the checks without it, as workers before this release did. Update the daemon "
+				"first, then its workers", job->run->job->id, message != NULL ? message : "");
 			report(job);
 			return;
 		} else {

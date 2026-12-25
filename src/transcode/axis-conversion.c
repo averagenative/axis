@@ -1305,7 +1305,8 @@ axis_conversions_request_tidy(
 	"  THEN greatest(extract(epoch FROM now() - vj.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN c.state IN ('queued', 'encoding', 'verifying', 'placing') THEN coalesce((SELECT mi.duration_ms" \
 	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END, c.verdict_accepted," \
-	" EXISTS (SELECT 1 FROM conversion_check k WHERE k.conversion_id = c.id AND k.result = 'not_made')"
+	" EXISTS (SELECT 1 FROM conversion_check k WHERE k.conversion_id = c.id AND k.result = 'not_made')," \
+	" c.damaged_in_original"
 
 #define RECORD_FROM \
 	" FROM conversion c JOIN conversion_profile_revision pr ON pr.id = c.revision_id" \
@@ -1347,6 +1348,7 @@ axis_conversion_record_free(AxisConversionRecord *record)
 	g_free(record->verify_holder);
 	g_free(record->set_aside_by);
 	g_free(record->set_aside_reason);
+	g_free(record->damaged_in_original);
 	g_free(record);
 }
 
@@ -1444,6 +1446,7 @@ record_from(
 	r->duration_ms = cell_int(result, i, 55);
 	r->verdict_accepted = cell_text(result, i, 56);
 	axis_db_result_get_boolean(result, i, 57, &r->quick_checked);
+	r->damaged_in_original = cell_text(result, i, 58);
 	/* What it counts for in proving its revision, by the marks. */
 	if (g_strcmp0(r->outcome, "trial") == 0) {
 		if (g_strcmp0(r->state, "rejected") == 0 && r->failed_check >= 3 && r->failed_check <= 8) {
@@ -1732,7 +1735,17 @@ axis_conversion_trial_revision_free(AxisConversionTrialRevision *row)
  * records itself.  A mark for the fault of check 4 fixed in
  * fix-first-conversion would clear every rejection by check 4 judged before
  * versions were recorded, by the faulty rule or by the fixed one alike: those
- * are set aside by an administrator who looked at them instead. */
+ * are set aside by an administrator who looked at them instead.
+ *
+ * Version 2 (convert-source-already-damaged) passes by check 5 a file whose
+ * only faults are copied tracks that fail the same way in the original, bit
+ * for bit the original's.  No strict mark for it, for the same reason: one
+ * would clear every rejection by check 5 judged before 2, almost all of them
+ * still right (a fault of the picture, of a track made anew, of a copied
+ * track the conversion damaged).  A trial rejected before 2 for a track
+ * damaged in its original is set aside by an administrator, or the file is
+ * converted again; nothing that passed before is judged otherwise, so there
+ * is no lenient mark either. */
 static const AxisConversionMark build_marks[] = {
 	{ 0, AXIS_CONVERSION_MARK_STRICT, 0, NULL }
 };

@@ -218,6 +218,31 @@ typedef struct
 } AxisVerifyPicture;
 
 /**
+ * AxisVerifyAlone:
+ * @measured: the track was decoded alone
+ * @run: that decode's run (its @said all of what it said, cleaned and cut)
+ * @dts: how many lines of its standard error were the null muxer's
+ *   complaint that a decoded frame's timestamp did not increase, by any step
+ *   (axis_verify_dts_line()); 0 when its standard error was cut
+ * @other_bytes: the bytes of its other lines (all of it when it was cut)
+ * @signature: (nullable): the SHA-256 of its standard error with the
+ *   addresses, the stream numbers and the timestamps the lines name taken
+ *   out (axis_verify_alone_said()); %NULL when it said nothing or was
+ *   cut
+ *
+ * One copied track decoded alone, in the converted file or in the original,
+ * by check 5's second look (axis_verify_measure_copied()).
+ */
+typedef struct
+{
+	gboolean      measured;
+	AxisVerifyRun run;
+	guint         dts;
+	guint64       other_bytes;
+	gchar        *signature;
+} AxisVerifyAlone;
+
+/**
  * AxisVerifyEvidence:
  * @output_digest, @output_sample, @source_sample: (nullable): a worker's
  *   digests of the converted file (whole, samples) and of the original's
@@ -225,7 +250,15 @@ typedef struct
  *   own; the daemon's own measurement leaves them unset
  * @decoded: check 5 was measured: @decode, and @output_hashes (the output's
  *   copied tracks' SHA-256 in the plan's order, %NULL when they could not
- *   be read)
+ *   be read; with @copied, read by @rest)
+ * @copied: check 5's second look was made (its decode did not end cleanly
+ *   and the plan copies tracks): @rest, the converted file decoded whole
+ *   without its copied tracks (its picture and the tracks made anew), with
+ *   the copied tracks hashed in the same reading; and for each copied track
+ *   (plan order, @n_alone of them, the plan's n_tracks), @output_alone, the
+ *   track decoded alone in the converted file, and, where that did not end
+ *   cleanly, @source_alone, the same track of the original decoded alone
+ *   the same way (with check 7's @tracks and @source_hashes measured then)
  * @counted: check 6's packets were measured: @source_packets,
  *   @output_packets
  * @hashed: check 7's tracks were measured: @tracks, and @source_hashes
@@ -240,6 +273,11 @@ typedef struct
 	gboolean           decoded;
 	AxisVerifyRun      decode;
 	gchar            **output_hashes;
+	gboolean           copied;
+	AxisVerifyRun      rest;
+	guint              n_alone;
+	AxisVerifyAlone   *output_alone;
+	AxisVerifyAlone   *source_alone;
 	gboolean           counted;
 	AxisVerifyCount    source_packets;
 	AxisVerifyCount    output_packets;
@@ -260,6 +298,15 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVerifyEvidence, axis_verify_evidence_free)
 
 void
 axis_verify_run_clear(AxisVerifyRun *run);
+
+void
+axis_verify_alone_clear(AxisVerifyAlone *alone);
+
+/* Check 5's second look forgotten (@copied FALSE, its runs cleared), with
+ * the converted file's hashes it read: the evidence as a worker before it
+ * reported it (to a daemon that does not read the second look). */
+void
+axis_verify_evidence_drop_copied(AxisVerifyEvidence *evidence);
 
 /* Whether the run died of a signal nobody here sent it (as
  * axis_probe_run_crashed() says of the runner's result). */
@@ -356,6 +403,48 @@ axis_verify_measure_decode(
 	AxisVerifyEvidence    *evidence
 );
 
+/* The commands of check 5's second look: the converted file decoded whole
+ * without the plan's copied tracks, which are hashed in the same reading
+ * (as the full decode hashes them); and one track (@index in the file read)
+ * decoded alone, as the full decode decodes it (a subtitle or data track is
+ * copied to the null muxer, not decoded, as the full decode leaves them
+ * out). */
+gchar **
+axis_verify_rest_argv(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan
+);
+
+gchar **
+axis_verify_alone_argv(
+	const AxisVerifyTools *tools,
+	gint                   index
+);
+
+/*
+ * Check 5's second look, after axis_verify_measure_decode() and in the same
+ * place (this daemon, or the worker that measured the decode): made only
+ * when the decode did not end cleanly but ended by itself (no time limit,
+ * no crash), the plan copies tracks, and what the decode said does not name
+ * the picture's decoder (that is a rejection as before, with nothing more
+ * to measure).  It decodes the converted file whole without its copied
+ * tracks (@rest, hashing them in the same reading), and, when that ends
+ * cleanly, each copied track alone in the converted file; for each that
+ * does not end cleanly, the same track of the original (@src_fd) alone, the
+ * same way, and then the original's copied tracks hashed (check 7's
+ * measurement, made here once).  Every run has the plan's time limit and the
+ * runner's limits, as the decode.  Fills @evidence's copied part; leaves it
+ * unset (@copied FALSE) when none of it was to be made.
+ */
+void
+axis_verify_measure_copied(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gint                   out_fd,
+	gint                   src_fd,
+	AxisVerifyEvidence    *evidence
+);
+
 /* Check 6's: the picture's packets in both files. */
 void
 axis_verify_measure_packets(
@@ -410,6 +499,39 @@ gboolean
 axis_verify_equal_dts_line(
 	const gchar *line,
 	gsize        length
+);
+
+/*
+ * Whether @line (@length bytes, without its newline) is, whole, the null
+ * muxer's complaint about a timestamp that did not increase, by any step
+ * (axis_verify_equal_dts_line()'s form, with X and Y any whole numbers, X
+ * not below Y).  Pure.
+ */
+gboolean
+axis_verify_dts_line(
+	const gchar *line,
+	gsize        length
+);
+
+/*
+ * A track decoded alone: its standard error (@length bytes of @data, kept
+ * up to @cap; @ended FALSE when it was not read to its end) into @alone,
+ * whose run's status and code are left as they are: its bytes and what it
+ * said (cleaned and cut), its lines of axis_verify_dts_line() counted, the
+ * bytes of the others, and its signature: the SHA-256 of the standard error
+ * with every address ("0x" and hexadecimal digits), every stream number
+ * ("#0:N", "stream N") and every number of a timestamp line taken out, so
+ * that the same faults of the same data say the same signature in two files
+ * whose tracks have other numbers.  Standard error cut at @cap, not read to
+ * its end, or empty has no signature and nothing counted.  Pure.
+ */
+void
+axis_verify_alone_said(
+	AxisVerifyAlone *alone,
+	const guint8    *data,
+	gsize            length,
+	gsize            cap,
+	gboolean         ended
 );
 
 /*
@@ -489,6 +611,43 @@ axis_verify_judge_decode(
 	const AxisVerifyEvidence  *evidence,
 	guint                      equal_dts_max,
 	gchar                    **detail
+);
+
+/* Whether @run's text names the picture's decoder (@picture_output, the
+ * converted file's picture stream): ffmpeg (6.1 and later) puts
+ * "[vist#0:N/codec @ 0x...]" before what an input stream's decoder says.
+ * Pure. */
+gboolean
+axis_verify_said_names_picture(
+	const AxisVerifyRun *run,
+	guint                picture_output
+);
+
+/*
+ * Check 5 of a conversion: axis_verify_judge_whole(), and, when its decode
+ * did not end cleanly and check 5's second look was made (@evidence's
+ * copied part, axis_verify_measure_copied()), a pass when every fault is a
+ * copied track's that the original has too: the converted file decoded
+ * without its copied tracks (@checks' tracks) ends cleanly; at least one
+ * copied track does not decode cleanly alone; and each that does not is
+ * excused only when the same track of the original, decoded alone the same
+ * way, fails the same way (the same signature, or nothing but timestamps
+ * that do not increase, no more often than in the original) and its packets
+ * are the original's bit for bit (the same SHA-256 of their data in both
+ * files, which check 7 compares again).  Anything else fails, with the
+ * sentence axis_verify_judge_whole() says and why the second look does not
+ * excuse it.  @plan (the conversion's) names the tracks.  On a pass by the
+ * second look, *@damaged (nullable) is the note of the tracks for the
+ * conversion's page ("Sound track 2 (E-AC-3) has the same decode errors in
+ * the original; it was copied unchanged."); otherwise it is %NULL.
+ */
+gboolean
+axis_verify_judge_whole_copied(
+	const AxisVerifyEvidence  *evidence,
+	const AxisVerifyPlan      *checks,
+	const AxisConvertPlan     *plan,
+	gchar                    **detail,
+	gchar                    **damaged
 );
 
 /* Check 6's packets: both counted, equal and not none.  On success

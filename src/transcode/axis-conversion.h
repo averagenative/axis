@@ -174,8 +174,12 @@ typedef enum
  * check) is set aside by an administrator: axis_conversions_set_aside().  A
  * proof already recorded is not withdrawn by a later mark: it was a person's
  * decision, after playing the trial files.
+ *
+ * The versions: 1, the first recorded; 2, check 5's second look at copied
+ * tracks that are damaged in the original too (convert-source-already-
+ * damaged; no mark, axis-conversion.c says why).
  */
-#define AXIS_CONVERSION_CHECKS_VERSION    1
+#define AXIS_CONVERSION_CHECKS_VERSION    2
 
 typedef enum
 {
@@ -1085,6 +1089,8 @@ typedef struct
 	gint64   job_running_s;	/* how long the encode job has been running, -1 when it is not */
 	gint64   verify_running_s;	/* how long the check job has been running, -1 when it is not */
 	gint64   duration_ms;	/* the source's duration as probed, of one in flight only; 0 otherwise or unknown */
+	gchar   *damaged_in_original;	/* nullable: check 5 passed because its only faults are copied tracks that
+					 * fail the same way in the original; which, in words */
 } AxisConversionRecord;
 
 /**

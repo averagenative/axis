@@ -1122,6 +1122,76 @@ test_skipped(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (conversion-runs, review of convert-source-already-damaged): the
+ * files a run converted with a copied track damaged in the original.  Not
+ * among the skips: a card of their own, with how many and a link to them,
+ * each with the note that says which track and a link to its conversion,
+ * no button to convert it anyway; the run's list of files says the note.
+ */
+static void
+test_damaged_in_original(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *listed = NULL;
+	g_autofree gchar *expect = NULL;
+	AxisTestReply reply;
+	gint64 conversion;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	action = g_strdup_printf("%s/start", path);
+	reply = post_as(fx, fx->admin, action, "outcome=trial");
+	axis_test_reply_clear(&reply);
+	step(fx);
+	reply = page(fx, path, NULL);
+	assert_lacks(reply.body, "Converted with a track already damaged in the original");
+	axis_test_reply_clear(&reply);
+	conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run);
+	g_assert_cmpint(conversion, >, 0);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'done', reason_code = 'damaged_in_original', result_size = 5,"
+		" settled_at = now(),"
+		" reason_text = 'Sound track 2 (E-AC-3) has the same decode errors in the original; it was copied unchanged.'"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND conversion_id = %" G_GINT64_FORMAT, run, conversion);
+
+	reply = page(fx, path, "run-damaged");
+	assert_contains(reply.body, "id=\"run-damaged\"");
+	assert_contains(reply.body, "Not skipped: converted like any other file.");
+	expect = g_strdup_printf("<a href=\"/conversions/runs/%" G_GINT64_FORMAT "/skipped?reason=damaged_in_original\">1 "
+		"file (", run);
+	assert_contains(reply.body, expect);
+	assert_contains(reply.body, "converted with a track already damaged in the original: which track of each</a>");
+	/* Not a skip. */
+	assert_lacks(reply.body, "Files skipped as the run went, and why");
+	/* The files finished last say it. */
+	assert_contains(reply.body, "Sound track 2 (E-AC-3) has the same decode errors in the original");
+	axis_test_reply_clear(&reply);
+
+	listed = g_strdup_printf("%s/skipped?reason=damaged_in_original", path);
+	reply = page(fx, listed, "run-damaged-files");
+	assert_contains(reply.body, "Files converted by conversion run 1 with a track already damaged in the original");
+	assert_contains(reply.body, "Copper Road (2002).mkv");
+	assert_contains(reply.body, "Sound track 2 (E-AC-3) has the same decode errors in the original; it was copied "
+		"unchanged.");
+	g_clear_pointer(&expect, g_free);
+	expect = g_strdup_printf("<a href=\"/conversions/%" G_GINT64_FORMAT "\">Conversion %" G_GINT64_FORMAT
+		": its checks and what it found</a>", conversion, conversion);
+	assert_contains(reply.body, expect);
+	assert_contains(reply.body, "Converted: its conversion says what each check found.");
+	assert_lacks(reply.body, "Convert it anyway");
+	assert_lacks(reply.body, "Lantern Hill (2001).mkv");
+	assert_lacks(reply.body, "Files skipped by conversion run");
+	axis_test_reply_clear(&reply);
+}
+
+/*
  * Spec (conversion-runs): A series with its episodes.  The run's list names
  * the series, its unit page lists its episodes in order with their
  * progress; a run of one series is planned from the series on disk.
@@ -3508,6 +3578,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/pages", Fixture, NULL, test_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/actions", Fixture, NULL, test_actions);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/skipped", Fixture, NULL, test_skipped);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/damaged-in-original", Fixture, NULL, test_damaged_in_original);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/back-to-place", Fixture, NULL, test_back_to_place);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/series", Fixture, NULL, test_series_page);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/order-and-space", Fixture, NULL, test_order_and_space);

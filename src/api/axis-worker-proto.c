@@ -2189,7 +2189,44 @@ result_writable(const AxisVerifyResult *self)
 		if (!axis_verify_run_reportable(&e->points[k].run))
 			return FALSE;
 	}
+	if (e->copied) {
+		if (!axis_verify_run_reportable(&e->rest) || e->n_alone > AXIS_VERIFY_MAX_TRACKS ||
+		    (e->n_alone > 0 && (e->output_alone == NULL || e->source_alone == NULL)))
+			return FALSE;
+		for (k = 0; k < e->n_alone; k++) {
+			if ((e->output_alone[k].measured && !axis_verify_run_reportable(&e->output_alone[k].run)) ||
+			    (e->source_alone[k].measured && !axis_verify_run_reportable(&e->source_alone[k].run)) ||
+			    (e->output_alone[k].signature != NULL && !axis_worker_digest_is_valid(e->output_alone[k].signature)) ||
+			    (e->source_alone[k].signature != NULL && !axis_worker_digest_is_valid(e->source_alone[k].signature)))
+				return FALSE;
+		}
+	}
 	return TRUE;
+}
+
+/* A copied track decoded alone, or null where it was not. */
+static void
+write_alone(
+	Writer                *w,
+	const AxisVerifyAlone *alone
+){
+	if (!alone->measured) {
+		w_null(w);
+		return;
+	}
+	w_open(w, '{');
+	w_key(w, "run");
+	write_run(w, &alone->run);
+	w_key(w, "dts");
+	w_uint(w, alone->dts);
+	w_key(w, "other_bytes");
+	w_uint(w, alone->other_bytes);
+	w_key(w, "signature");
+	if (alone->signature != NULL)
+		w_string(w, alone->signature);
+	else
+		w_null(w);
+	w_close(w, '}');
 }
 
 static void
@@ -2250,6 +2287,27 @@ write_result(
 		w_close(w, '}');
 	}
 	w_close(w, ']');
+	/* Check 5's second look, only where it was made: a result without it is
+	 * the one every release wrote (a daemon before this one refuses the
+	 * member, and the worker then sends the result without it). */
+	if (e->copied) {
+		w_key(w, "copied");
+		w_open(w, '{');
+		w_key(w, "rest");
+		write_run(w, &e->rest);
+		w_key(w, "tracks");
+		w_open(w, '[');
+		for (k = 0; k < e->n_alone; k++) {
+			w_open(w, '{');
+			w_key(w, "output");
+			write_alone(w, &e->output_alone[k]);
+			w_key(w, "source");
+			write_alone(w, &e->source_alone[k]);
+			w_close(w, '}');
+		}
+		w_close(w, ']');
+		w_close(w, '}');
+	}
 	w_close(w, '}');
 }
 
@@ -2387,6 +2445,74 @@ read_count(
 	return TRUE;
 }
 
+/* A copied track decoded alone, or null (not measured). */
+static gboolean
+read_alone(
+	const AxisJsonNode  *object,
+	const gchar         *name,
+	AxisVerifyAlone     *alone,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "run", "dts", "other_bytes", "signature", NULL };
+	const AxisJsonNode *node = axis_json_member(object, name);
+	const gchar *signature = NULL;
+	gint64 other = 0;
+	guint dts = 0;
+
+	axis_verify_alone_clear(alone);
+	if (node == NULL)
+		return refuse_member(problem, name, "is missing");
+	if (axis_json_type(node) == AXIS_JSON_NULL)
+		return TRUE;
+	if (!only_members(node, "a track decoded alone", members, problem) ||
+	    !read_run(node, "run", &alone->run, problem) ||
+	    !get_uint(node, "dts", 0, 1024 * 1024, TRUE, &dts, problem) ||
+	    !get_int(node, "other_bytes", 0, 1024 * 1024, TRUE, &other, problem) ||
+	    !get_string(node, "signature", 64, TRUE, TRUE, &signature, problem))
+		return FALSE;
+	if (signature != NULL && !axis_worker_digest_is_valid(signature))
+		return refuse_member(problem, "signature", "is not a SHA-256 in hexadecimal");
+	alone->measured = TRUE;
+	alone->dts = dts;
+	alone->other_bytes = (guint64)other;
+	alone->signature = g_strdup(signature);
+	return TRUE;
+}
+
+/* Check 5's second look (absent: not made). */
+static gboolean
+read_copied(
+	const AxisJsonNode  *object,
+	AxisVerifyEvidence  *e,
+	gchar              **problem
+){
+	static const gchar *const members[] = { "rest", "tracks", NULL };
+	static const gchar *const track_members[] = { "output", "source", NULL };
+	const AxisJsonNode *node = axis_json_member(object, "copied");
+	const AxisJsonNode *tracks = NULL;
+	guint k;
+
+	if (node == NULL)
+		return TRUE;
+	if (!only_members(node, "the second look at the decode", members, problem) ||
+	    !read_run(node, "rest", &e->rest, problem) ||
+	    !get_array(node, "tracks", 1, AXIS_VERIFY_MAX_TRACKS, &tracks, problem))
+		return FALSE;
+	e->copied = TRUE;
+	e->n_alone = axis_json_length(tracks);
+	e->output_alone = g_new0(AxisVerifyAlone, e->n_alone);
+	e->source_alone = g_new0(AxisVerifyAlone, e->n_alone);
+	for (k = 0; k < e->n_alone; k++) {
+		const AxisJsonNode *entry = axis_json_element(tracks, k);
+
+		if (!only_members(entry, "a copied track", track_members, problem) ||
+		    !read_alone(entry, "output", &e->output_alone[k], problem) ||
+		    !read_alone(entry, "source", &e->source_alone[k], problem))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static AxisVerifyResult *
 read_result(
 	const AxisJsonNode  *node,
@@ -2394,7 +2520,7 @@ read_result(
 ){
 	static const gchar *const members[] = {
 		"output", "output_size", "output_digest", "output_sample", "source_sample", "decode", "packets", "tracks",
-		"points", NULL
+		"points", "copied", NULL
 	};
 	static const gchar *const run_hash_members[] = { "run", "hashes", NULL };
 	static const gchar *const packets_members[] = { "source", "output", NULL };
@@ -2472,6 +2598,8 @@ read_result(
 			return NULL;
 		}
 	}
+	if (!read_copied(node, e, problem))
+		return NULL;
 	e->n_points = axis_json_length(points);
 	e->decoded = TRUE;
 	e->counted = TRUE;

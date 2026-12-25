@@ -180,6 +180,63 @@ axis_verify_decode_argv(
 }
 
 gchar **
+axis_verify_rest_argv(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan
+){
+	GPtrArray *argv = command(tools->ffmpeg);
+	guint k;
+
+	/* The full decode's command, its copied tracks left out of the decode
+	 * (a negative map takes a stream out of those mapped before it) and
+	 * hashed in the same reading. */
+	add_quiet(argv, TRUE);
+	g_ptr_array_add(argv, g_strdup("-xerror"));
+	add_filter_threads(argv, tools, "-filter_threads");
+	add_input(argv, tools, "3", NULL, NULL);
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup("0:v?"));
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup("0:a?"));
+	for (k = 0; k < plan->n_tracks; k++) {
+		g_ptr_array_add(argv, g_strdup("-map"));
+		g_ptr_array_add(argv, g_strdup_printf("-0:%u", plan->tracks[k].output));
+	}
+	g_ptr_array_add(argv, g_strdup("-f"));
+	g_ptr_array_add(argv, g_strdup("null"));
+	g_ptr_array_add(argv, g_strdup("-"));
+	if (plan->n_tracks > 0)
+		add_hash_output(argv, plan, FALSE);
+	return finish_argv(argv);
+}
+
+gchar **
+axis_verify_alone_argv(
+	const AxisVerifyTools *tools,
+	gint                   index
+){
+	GPtrArray *argv = command(tools->ffmpeg);
+
+	add_quiet(argv, TRUE);
+	g_ptr_array_add(argv, g_strdup("-xerror"));
+	add_filter_threads(argv, tools, "-filter_threads");
+	add_input(argv, tools, "3", NULL, NULL);
+	g_ptr_array_add(argv, g_strdup("-map"));
+	g_ptr_array_add(argv, g_strdup_printf("0:%d", index));
+	/* The full decode decodes pictures and sound only: a subtitle or data
+	 * track is passed through, not decoded (the null muxer has no encoder
+	 * for one). */
+	g_ptr_array_add(argv, g_strdup("-c:s"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-c:d"));
+	g_ptr_array_add(argv, g_strdup("copy"));
+	g_ptr_array_add(argv, g_strdup("-f"));
+	g_ptr_array_add(argv, g_strdup("null"));
+	g_ptr_array_add(argv, g_strdup("-"));
+	return finish_argv(argv);
+}
+
+gchar **
 axis_verify_packets_argv(
 	const AxisVerifyTools *tools,
 	gint                   index
@@ -439,6 +496,195 @@ axis_verify_measure_decode(
 		evidence->output_hashes = parse_hashes(result.output, plan->n_tracks);
 	evidence->decoded = TRUE;
 	axis_probe_run_result_clear(&result);
+}
+
+/* ── 5 again: the copied tracks apart ───────────────────────────── */
+
+static gboolean
+run_clean(const AxisVerifyRun *run)
+{
+	return run->status == AXIS_PROBE_RUN_OK && run->error_bytes == 0;
+}
+
+/* A run that ended by itself: what it said is a measurement of the file
+ * (not a time limit, too much output, a crash or a cancellation). */
+static gboolean
+ended_by_itself(const AxisVerifyRun *run)
+{
+	return run->status == AXIS_PROBE_RUN_OK || run->status == AXIS_PROBE_RUN_EXITED;
+}
+
+/* Appends @line (@length bytes) to @out with its addresses, stream numbers
+ * and the numbers of a timestamp line taken out. */
+static void
+normalise_line(
+	GString     *out,
+	const gchar *line,
+	gsize        length
+){
+	gsize i = 0;
+
+	if (axis_verify_dts_line(line, length)) {
+		g_string_append(out, "dts");
+		return;
+	}
+	while (i < length) {
+		if (line[i] == '0' && i + 2 < length && line[i + 1] == 'x' && g_ascii_isxdigit(line[i + 2])) {
+			g_string_append(out, "0x");
+			for (i += 2; i < length && g_ascii_isxdigit(line[i]); i++)
+				;
+			continue;
+		}
+		/* "#0:1" (an input or output stream), "stream 1". */
+		if (line[i] == '#' && i + 1 < length && g_ascii_isdigit(line[i + 1])) {
+			g_string_append_c(out, '#');
+			for (i++; i < length && (g_ascii_isdigit(line[i]) || line[i] == ':'); i++)
+				;
+			continue;
+		}
+		if (i + 7 <= length && memcmp(line + i, "stream ", 7) == 0 && i + 7 < length &&
+		    g_ascii_isdigit(line[i + 7])) {
+			g_string_append(out, "stream ");
+			for (i += 7; i < length && g_ascii_isdigit(line[i]); i++)
+				;
+			continue;
+		}
+		g_string_append_c(out, line[i]);
+		i++;
+	}
+}
+
+void
+axis_verify_alone_said(
+	AxisVerifyAlone *alone,
+	const guint8    *data,
+	gsize            length,
+	gsize            cap,
+	gboolean         ended
+){
+	g_autoptr(GChecksum) checksum = NULL;
+	g_autoptr(GString) normal = NULL;
+	gsize at = 0;
+
+	g_return_if_fail(alone != NULL);
+
+	keep_said(&alone->run, data, length);
+	alone->dts = 0;
+	alone->other_bytes = alone->run.error_bytes;
+	g_clear_pointer(&alone->signature, g_free);
+	if (data == NULL || length == 0 || !ended || length >= cap)
+		return;
+	alone->other_bytes = 0;
+	checksum = g_checksum_new(G_CHECKSUM_SHA256);
+	normal = g_string_new(NULL);
+	while (at < length) {
+		const guint8 *newline = memchr(data + at, '\n', length - at);
+		gsize line = newline != NULL ? (gsize)(newline - (data + at)) : length - at;
+		gsize taken = newline != NULL ? line + 1 : line;
+
+		/* A last line without its newline was not finished. */
+		if (newline != NULL && axis_verify_dts_line((const gchar *)data + at, line))
+			alone->dts++;
+		else
+			alone->other_bytes += taken;
+		g_string_truncate(normal, 0);
+		normalise_line(normal, (const gchar *)data + at, line);
+		g_string_append_c(normal, newline != NULL ? '\n' : '$');
+		g_checksum_update(checksum, (const guchar *)normal->str, (gssize)normal->len);
+		at += taken;
+	}
+	alone->signature = g_strdup(g_checksum_get_string(checksum));
+}
+
+/* One track (@index of the file at @fd) decoded alone. */
+static void
+measure_alone(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gint                   fd,
+	gint                   index,
+	AxisVerifyAlone       *alone
+){
+	g_auto(GStrv) argv = axis_verify_alone_argv(tools, index);
+	AxisProbeRunResult result;
+
+	axis_verify_alone_clear(alone);
+	run_tool(tools, plan, argv, fd, -1, HASH_CAP, &result);
+	keep_run(&result, &alone->run);
+	alone->measured = TRUE;
+	if (result.errors != NULL)
+		axis_verify_alone_said(alone, result.errors->data, result.errors->len, ERROR_CAP, result.errors_ended);
+	axis_probe_run_result_clear(&result);
+}
+
+static gboolean
+tools_cancelled(const AxisVerifyTools *tools)
+{
+	return tools->cancellable != NULL && g_cancellable_is_cancelled(tools->cancellable);
+}
+
+void
+axis_verify_measure_copied(
+	const AxisVerifyTools *tools,
+	const AxisVerifyPlan  *plan,
+	gint                   out_fd,
+	gint                   src_fd,
+	AxisVerifyEvidence    *evidence
+){
+	g_auto(GStrv) argv = NULL;
+	AxisProbeRunResult result;
+	gboolean any = FALSE;
+	guint k;
+
+	g_return_if_fail(tools != NULL && plan != NULL && evidence != NULL);
+
+	axis_verify_evidence_drop_copied(evidence);
+	/* Only a decode that ended by itself, not cleanly, of a plan that copies
+	 * tracks, with nothing said of the picture's decoder. */
+	if (!evidence->decoded || plan->n_tracks == 0 || run_clean(&evidence->decode) ||
+	    !ended_by_itself(&evidence->decode) || axis_verify_said_names_picture(&evidence->decode, plan->picture_output) || tools_cancelled(tools))
+		return;
+	evidence->copied = TRUE;
+	evidence->n_alone = plan->n_tracks;
+	evidence->output_alone = g_new0(AxisVerifyAlone, plan->n_tracks);
+	evidence->source_alone = g_new0(AxisVerifyAlone, plan->n_tracks);
+
+	/* The picture and the tracks made anew, whole; the copied tracks hashed
+	 * in the same reading (the full decode stopped before it hashed them). */
+	argv = axis_verify_rest_argv(tools, plan);
+	run_tool(tools, plan, argv, out_fd, -1, HASH_CAP, &result);
+	keep_run(&result, &evidence->rest);
+	if (result.status == AXIS_PROBE_RUN_OK && result.errors != NULL && result.errors->len == 0)
+		evidence->output_hashes = parse_hashes(result.output, plan->n_tracks);
+	axis_probe_run_result_clear(&result);
+	if (!run_clean(&evidence->rest))
+		return;	/* the picture's fault, or a track made anew: as before */
+
+	/* Each copied track alone in the converted file; a run that did not end
+	 * by itself ends the look (nothing it says can be compared). */
+	for (k = 0; k < plan->n_tracks; k++) {
+		if (tools_cancelled(tools))
+			return;
+		measure_alone(tools, plan, out_fd, (gint)plan->tracks[k].output, &evidence->output_alone[k]);
+		if (!ended_by_itself(&evidence->output_alone[k].run))
+			return;
+	}
+	/* The same track of the original, the same way, where the converted
+	 * file's did not end cleanly. */
+	for (k = 0; k < plan->n_tracks; k++) {
+		if (run_clean(&evidence->output_alone[k].run))
+			continue;
+		if (tools_cancelled(tools))
+			return;
+		measure_alone(tools, plan, src_fd, plan->tracks[k].source, &evidence->source_alone[k]);
+		any = TRUE;
+		if (!ended_by_itself(&evidence->source_alone[k].run))
+			return;
+	}
+	/* Check 7's hashes of the original, made once, here: the comparison of
+	 * the data of a track that is damaged in both. */
+	if (any && !evidence->hashed && !tools_cancelled(tools))
+		axis_verify_measure_tracks(tools, plan, src_fd, evidence);
 }
 
 /* ── 6: the packets ─────────────────────────────────────────────── */
