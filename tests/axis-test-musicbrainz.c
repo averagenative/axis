@@ -53,6 +53,49 @@ take_one(gint *counter)
 	return TRUE;
 }
 
+typedef struct
+{
+	gchar  *path;
+	gchar  *query_part;
+	guint   status;
+	gchar  *body;
+} Answer;
+
+static void
+answer_free(gpointer data)
+{
+	Answer *answer = data;
+
+	g_free(answer->path);
+	g_free(answer->query_part);
+	g_free(answer->body);
+	g_free(answer);
+}
+
+/* A test's own answer for the request, if it gave one. */
+static gboolean
+answer_own(
+	AxisTestMusicBrainz *self,
+	const gchar         *path,
+	const gchar         *query,
+	AxisTestPlexAnswer  *answer
+){
+	gboolean found = FALSE;
+	guint i;
+
+	g_mutex_lock(&self->lock);
+	for (i = 0; i < self->answers->len && !found; i++) {
+		const Answer *own = g_ptr_array_index(self->answers, i);
+
+		if (strcmp(own->path, path) != 0 || (own->query_part != NULL && strstr(query, own->query_part) == NULL))
+			continue;
+		answer_text(answer, own->status, own->body);
+		found = TRUE;
+	}
+	g_mutex_unlock(&self->lock);
+	return found;
+}
+
 static void
 handle(
 	const AxisTestPlexRequest *request,
@@ -76,6 +119,8 @@ handle(
 		answer_text(answer, 200, "{\"id\": 5, \"name\": []}");
 		return;
 	}
+	if (answer_own(self, path, query, answer))
+		return;
 	if (strcmp(path, "/ws/2/artist") == 0) {
 		answer_fixture(answer, "artist-search.json");
 	} else if (strcmp(path, "/ws/2/artist/" AXIS_TEST_MB_A1) == 0) {
@@ -121,6 +166,8 @@ axis_test_musicbrainz_new(void)
 {
 	AxisTestMusicBrainz *self = g_new0(AxisTestMusicBrainz, 1);
 
+	g_mutex_init(&self->lock);
+	self->answers = g_ptr_array_new_with_free_func(answer_free);
 	self->api = axis_test_plex_new();
 	self->images = axis_test_plex_new();
 	self->api_origin = axis_test_plex_base(self->api);
@@ -149,6 +196,8 @@ axis_test_musicbrainz_free(AxisTestMusicBrainz *self)
 	axis_test_plex_free(self->images);
 	g_free(self->api_origin);
 	g_free(self->image_origin);
+	g_ptr_array_unref(self->answers);
+	g_mutex_clear(&self->lock);
 	g_free(self);
 }
 
@@ -180,4 +229,31 @@ axis_test_musicbrainz_hanging(
 	gint                 n
 ){
 	g_atomic_int_set(&self->hanging, n);
+}
+
+void
+axis_test_musicbrainz_answer(
+	AxisTestMusicBrainz *self,
+	const gchar         *path,
+	const gchar         *query_part,
+	guint                status,
+	const gchar         *body
+){
+	Answer *own = g_new0(Answer, 1);
+
+	own->path = g_strdup(path);
+	own->query_part = g_strdup(query_part);
+	own->status = status;
+	own->body = g_strdup(body);
+	g_mutex_lock(&self->lock);
+	g_ptr_array_add(self->answers, own);
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_musicbrainz_answers_clear(AxisTestMusicBrainz *self)
+{
+	g_mutex_lock(&self->lock);
+	g_ptr_array_set_size(self->answers, 0);
+	g_mutex_unlock(&self->lock);
 }

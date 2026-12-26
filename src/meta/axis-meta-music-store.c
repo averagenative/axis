@@ -330,18 +330,22 @@ store_artist_body(
 	 * the id the row had (when the answer names it by another), then the
 	 * other row's former ids and its own, then the id asked for, each once
 	 * where it first comes and never the artist's own; the last MAX_FORMER
-	 * of them. */
-	if (!axis_db_conn_exec(conn, "WITH other AS (DELETE FROM meta_music_artist WHERE id = $10::bigint"
-	        "  AND id <> $9::bigint RETURNING mbid, former_mbids)"
-	        " UPDATE meta_music_artist k SET mbid = $1, name = $2, sort_name = $3,"
+	 * of them.  The other row goes after the one kept names its id among
+	 * them, so that what a module keeps of an artist can follow it to the
+	 * row kept when it goes (the Music module's follows, by a trigger). */
+	if (!axis_db_conn_exec(conn, "UPDATE meta_music_artist k SET mbid = $1, name = $2, sort_name = $3,"
 	        " disambiguation = $4, type = coalesce($5, type), country = coalesce($6, country), fetched_at = now(),"
 	        " detail_fetched_at = CASE WHEN $7::boolean THEN now() ELSE detail_fetched_at END,"
 	        " former_mbids = ARRAY(SELECT f.m FROM (SELECT u.m, min(u.n) AS n FROM unnest(k.former_mbids"
-	        "  || ARRAY[k.mbid] || coalesce((SELECT o.former_mbids || o.mbid FROM other o), '{}'::text[])"
+	        "  || ARRAY[k.mbid] || coalesce((SELECT o.former_mbids || o.mbid FROM meta_music_artist o"
+	        "   WHERE o.id = $10::bigint AND o.id <> $9::bigint), '{}'::text[])"
 	        "  || ARRAY[$8::text])"
 	        "  WITH ORDINALITY AS u(m, n) WHERE u.m IS NOT NULL AND u.m <> $1 GROUP BY u.m"
 	        "  ORDER BY min(u.n) DESC LIMIT " G_STRINGIFY(MAX_FORMER) ") f ORDER BY f.n)"
 	        " WHERE id = $9::bigint", 10, params, NULL, error))
+		return FALSE;
+	if (other != NULL && !axis_db_conn_exec(conn, "DELETE FROM meta_music_artist WHERE id = $2::bigint"
+	        " AND id <> $1::bigint", 2, params + 8, NULL, error))
 		return FALSE;
 	return TRUE;
 }

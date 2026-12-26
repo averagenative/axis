@@ -96,6 +96,11 @@
 	" THEN 'off' ELSE 'other' END) FROM music_album a JOIN meta_title t ON t.id = a.title_id" \
 	" WHERE a.id = $1::bigint"
 
+/* A followed artist of the Music module (stage 5), by the follow's id: its
+ * name, and "failing" while its reads at MusicBrainz fail, else "ok". */
+#define PROBE_MUSIC_FOLLOW "SELECT ar.name, CASE WHEN f.failures > 0 THEN 'failing' ELSE 'ok' END" \
+	" FROM music_follow f JOIN meta_music_artist ar ON ar.id = f.artist_id WHERE f.id = $1::bigint"
+
 /* A file of an import folder of Books (stage 3), by its row's id: its path
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
@@ -489,6 +494,22 @@ music_on_disk(
 	if (state_is(end, "pending"))
 		return say("Axis is looking at %s again.", folder);
 	return say("%s no longer waits for you.", folder);
+}
+
+/* A followed artist whose reads failed (the Music module, stage 5): read
+ * again, or no longer followed. */
+static gchar *
+music_follow(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *artist = thing(end, "followed artist", alone);
+
+	if (end->probed && end->gone)
+		return say("%s is no longer followed.", artist);
+	if (state_is(end, "ok"))
+		return say("Axis read %s at MusicBrainz again.", artist);
+	return say("%s no longer needs attention.", artist);
 }
 
 /* A book's file handed to an ingest folder and not taken (stage 2): taken
@@ -1238,6 +1259,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer counts the movies whose release chosen by hand failed", NULL, NULL },
 	{ { "music.chosen_release", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether the release chosen for %s is one of its own", "album", NULL },
+	{ { "music.follow", "the followed artists", PROBE_MUSIC_FOLLOW, NAMED }, music_follow, NULL,
+	  "Axis no longer checks whether %s can be read at MusicBrainz", "followed artist", NULL },
 	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,
 	  "Axis no longer checks whether %s waits for you", "album", NULL },
 	{ { "music.on_disk", "the album folders on disk", PROBE_DISK_UNIT, NAMED }, music_on_disk, NULL,

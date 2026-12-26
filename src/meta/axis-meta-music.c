@@ -187,7 +187,7 @@ static const gchar *const primary_types[] = { "album", "single", "ep", "broadcas
 
 static const gchar *const secondary_types[] = {
 	"compilation", "soundtrack", "spokenword", "interview", "audiobook", "audio drama", "live", "remix", "dj-mix",
-	"mixtape/street", "demo", "field recording", NULL
+	"mixtape/street", "demo", "field recording", AXIS_META_MUSIC_SECONDARY_UNKNOWN, NULL
 };
 
 static const gchar *const statuses[] = {

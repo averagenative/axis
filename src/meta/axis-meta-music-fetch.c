@@ -28,6 +28,8 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read)
 	g_clear_pointer(&read->why, g_free);
 	read->left_out = 0;
 	read->whole = FALSE;
+	read->requests = 0;
+	read->status = 0;
 }
 
 static guint
@@ -136,6 +138,8 @@ finish(
 		axis_meta_fetch_mark_readable(fetch->provider, FALSE, local);
 	if (read != NULL) {
 		read->left_out = fetch->partly;
+		read->requests = fetch->requests;
+		read->status = ok ? 0 : fetch->failed_status;
 		g_free(read->why);
 		read->why = g_strdup(fetch->partly_why);
 	}
@@ -405,12 +409,13 @@ releases_page(
 	return entry->info->music->group_releases(entry->info, fetch, mbid, offset, items, count, listed, error);
 }
 
-gboolean
-axis_meta_music_fetch_artist_albums(
+static gboolean
+fetch_artist_albums(
 	AxisMeta           *self,
 	gint64              artist_id,
 	gboolean            person,
 	GCancellable       *cancellable,
+	guint               request_cap,
 	GArray            **title_ids,
 	AxisMetaMusicRead  *read,
 	GError            **error
@@ -445,6 +450,7 @@ axis_meta_music_fetch_artist_albums(
 	entry = music_provider(self, person, cancellable, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
+	fetch.request_cap = request_cap;
 	ok = read_pages(entry, &fetch, groups_page, artist->mbid, AXIS_META_MUSIC_MAX_GROUPS, all, &count, &whole, &local);
 	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
@@ -474,6 +480,33 @@ axis_meta_music_fetch_artist_albums(
 		return FALSE;
 	*title_ids = g_steal_pointer(&ids);
 	return TRUE;
+}
+
+gboolean
+axis_meta_music_fetch_artist_albums(
+	AxisMeta           *self,
+	gint64              artist_id,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	return fetch_artist_albums(self, artist_id, person, cancellable, 0, title_ids, read, error);
+}
+
+gboolean
+axis_meta_music_fetch_artist_albums_within(
+	AxisMeta           *self,
+	gint64              artist_id,
+	GCancellable       *cancellable,
+	guint               max_requests,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	g_return_val_if_fail(max_requests > 0, FALSE);
+	return fetch_artist_albums(self, artist_id, FALSE, cancellable, max_requests, title_ids, read, error);
 }
 
 /* ── Releases ───────────────────────────────────────────────────── */
