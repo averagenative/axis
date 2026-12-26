@@ -492,6 +492,7 @@ axis_music_unref(AxisMusic *self)
 	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
 		return;
 	g_clear_pointer(&self->acquire, axis_acquire_free);
+	g_clear_pointer(&self->preview, axis_web_preview_unref);
 	axis_meta_unref(self->meta);
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)
@@ -500,6 +501,18 @@ axis_music_unref(AxisMusic *self)
 	g_hash_table_unref(self->failures);
 	g_mutex_clear(&self->lock);
 	g_free(self);
+}
+
+void
+axis_music_set_preview(
+	AxisMusic      *self,
+	AxisWebPreview *preview
+){
+	g_return_if_fail(self != NULL);
+
+	g_clear_pointer(&self->preview, axis_web_preview_unref);
+	if (preview != NULL)
+		self->preview = axis_web_preview_ref(preview);
 }
 
 void

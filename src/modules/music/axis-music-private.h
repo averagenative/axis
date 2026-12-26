@@ -11,6 +11,7 @@
 #include <htmx-glib.h>
 
 #include "web/axis-web.h"
+#include "web/axis-web-preview.h"
 
 G_BEGIN_DECLS
 
@@ -38,6 +39,9 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
+	/* The file handler that the songs' players use (stage 2): %NULL until
+	 * axis_music_set_preview(); owned reference. */
+	AxisWebPreview *preview;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -122,6 +126,64 @@ axis_music_request_imports(
 	AxisMusic                *self,
 	AxisAcquireFollowReport  *report,
 	GError                  **error
+);
+
+/* ── The player (stage 2, axis-music-player.c) ──────────────────── */
+
+/* A song of an album that has a file, in the order of the release. */
+typedef struct
+{
+	gint64               track_id;	/* the release's track */
+	gint64               file_id;	/* its library file */
+	gchar               *title;
+	gint64               length_ms;	/* 0 for unknown */
+	AxisWebPreviewAudio *audio;	/* (nullable) what a browser makes of it: only when asked for */
+} AxisMusicSong;
+
+typedef struct
+{
+	GPtrArray *entries;	/* AxisMusicSong, in the order of the release */
+	gchar     *album;
+	gchar     *artist;	/* (nullable) */
+} AxisMusicSongs;
+
+/* The album's songs that have a present file, matched to the tracks of
+ * @release by track and then by recording; with @players, what a browser
+ * makes of each file.  Blocks on the database. */
+AxisMusicSongs *
+axis_music_songs_load(
+	AxisMusic                  *self,
+	gint64                      album_id,
+	const gchar                *album,
+	const gchar                *artist,
+	const AxisMetaMusicRelease *release,
+	gboolean                    players,
+	GError                    **error
+);
+
+void
+axis_music_songs_free(AxisMusicSongs *songs);
+
+const AxisMusicSong *
+axis_music_songs_find(
+	const AxisMusicSongs *songs,
+	gint64                track_id
+);
+
+/* The cell of a song's row that holds its player (for an administrator),
+ * or "In the library" or "Not in the library".  No I/O. */
+HtmxNode *
+axis_music_songs_cell(
+	HtmxRequest          *request,
+	gint64                album_id,
+	const AxisMusicSongs *songs,
+	gint64                track_id
+);
+
+void
+axis_music_player_register(
+	AxisMusic *self,
+	AxisWeb   *web
 );
 
 /* The pages (axis-music-web.c). */
