@@ -539,7 +539,7 @@ The artist's page SHALL offer Stop following and, apart, Stop following and remo
 - **THEN** the listed albums without files are removed, the one with a download and the one not listed stay, and the answer names the one with a download and says why it stayed
 
 ### Requirement: A profile keeps a lossless format as fetched or as MP3 V0
-A format profile SHALL say, for each format it accepts, whether that format is kept as fetched or as MP3 V0, and SHALL offer MP3 V0 only for FLAC, FLAC 24-bit, ALAC and ALAC 24-bit. Every built-in profile SHALL keep every format as fetched, with the rule "Convert M4A to MP3" off, until a person changes it. An import SHALL convert a download's songs only to MP3 V0, only when the album's profile keeps their format as MP3 V0 or its rule "Convert M4A to MP3" applies, only while tags at import are on, and SHALL file them as they came, with the reason, when the profile names another target or tags at import are off. The format that the album's decision named for the album SHALL decide for every song of it, and a song that cannot be converted SHALL make the whole album be filed as it came. No lossless copy SHALL be kept beside a converted album.
+A format profile SHALL say, for each format it accepts, whether that format is kept as fetched or as MP3 V0, and SHALL offer MP3 V0 only for FLAC, FLAC 24-bit, ALAC and ALAC 24-bit. Every built-in profile SHALL keep every format as fetched, with the rule "Convert M4A to MP3" off, until a person changes it. An import SHALL convert a download's songs only to MP3 V0, only when the album's profile keeps their format as MP3 V0 or its rule "Convert M4A to MP3" applies, only while tags at import are on, and SHALL file them as they came, with the reason, when the profile names another target or tags at import are off. The format that the album's decision named for the album SHALL decide for every song of it, and a song that cannot be converted SHALL make the whole album be filed as it came: among them, a song whose tags Axis's own reader of its format refuses, for any reason, and a song whose length is outside the grace of its MusicBrainz track's, even when recognition linked it to that track. The reason SHALL name the song. No lossless copy SHALL be kept beside a converted album.
 
 #### Scenario: FLAC kept as MP3 V0
 - **WHEN** a download of the 12 FLAC files of "Copperfen Nights", 2 of whose lengths leave from 1 to 46 samples in the last frame of 1152, is taken for an album whose profile keeps FLAC as MP3 V0
@@ -572,6 +572,14 @@ A format profile SHALL say, for each format it accepts, whether that format is k
 #### Scenario: A FLAC with an ID3v2 tag before its stream
 - **WHEN** one FLAC file of a download for an album whose profile keeps FLAC as MP3 V0 starts with an ID3v2 tag before `fLaC`
 - **THEN** nothing is converted, and the album is filed as it came with a reason that names the song
+
+#### Scenario: A FLAC that Axis's reader refuses for another reason
+- **WHEN** one FLAC file of such a download decodes cleanly, and its PADDING block holds a byte that is not zero, so that Axis's FLAC reader refuses it
+- **THEN** nothing is converted, and the album is filed as it came with the reader's reason and the song's number
+
+#### Scenario: A song longer than its track
+- **WHEN** recognition linked a FLAC song of 4:57 to a track that MusicBrainz lists at 3:12, and the profile keeps FLAC as MP3 V0
+- **THEN** no song of the album is converted, and the album is filed as FLAC with its tags written, with a reason that names the track
 
 ### Requirement: Convert M4A to MP3 is a rule of the profile, off unless a person turns it on
 A format profile SHALL have the rule "Convert M4A to MP3", off in every built-in profile. With it on, an import SHALL convert to MP3 V0 every song of a download that is AAC-LC or ALAC in an M4A. Switching it on SHALL ask for a confirmation that states that converting AAC to MP3 converts one lossy format into another, that the losses of the two encoders add up and cannot be undone, and that the M4A is not kept. The rule SHALL NOT change what the search accepts. An M4A original SHALL NOT be kept. An M4A whose AAC is not AAC-LC SHALL be filed as it came, with the reason, and so SHALL every other song of its album.
@@ -620,7 +628,7 @@ An import SHALL record the profile settings that decided a conversion (the album
 - **THEN** the confirmation says "2 imports are converting under this profile", and that an import already placing its songs finishes under the old settings
 
 ### Requirement: An album is converted whole before it is filed, or filed as it came
-An import that converts SHALL convert every song it files for one album as one unit, on this server's own worker or on a conversion worker, SHALL file the converted songs only after every song of the unit passed every check of its result, and SHALL file the album's songs as they came, with a plain reason on the album's page, when any song fails, when no worker can convert, when the unit waited 30 minutes with no able worker connected, or when its wait for room ran out. No import SHALL file some songs of an album converted and others as they came. A file that failed a check SHALL NOT be filed in place of its source.
+An import that converts SHALL convert every song it files for one album as one unit, on this server's own worker or on a conversion worker, SHALL file the converted songs only after every song of the unit passed every check of its result, and SHALL file the album's songs as they came, with a plain reason on the album's page, when any song fails, when no worker can convert, when the unit waited 30 minutes with no able worker connected, when an attempt passed its deadline, or when its wait for room ran out. No import SHALL file some songs of an album converted and others as they came. A file that failed a check SHALL NOT be filed in place of its source.
 
 #### Scenario: The last song fails
 - **WHEN** 11 of the 12 songs of a download pass their checks and the 12th does not decode to its length
@@ -650,7 +658,7 @@ Converting at import SHALL apply only to the songs an import files from a grab's
 - **THEN** its files are filed as they came
 
 ### Requirement: A converted song keeps its promised tags, its front cover and its gaps
-A converted song SHALL be an MP3 with an ID3v2.3 tag and no ID3v1 tag, and SHALL hold a LAME frame with the encoder's delay and padding. The encode SHALL carry the source's tags less a fixed drop list, and SHALL write no field that Axis owns; at placing, Axis's own tag writer SHALL write Axis's fields into it and prove them, as for every MP3 that Axis files from a download, and a song whose proof fails SHALL be filed as the checked MP3 without Axis's fields, with the reason. It SHALL be filed only when its genre, composer, copyright and language, read by Axis's own readers from the MP3 and from the source, are each the source's value, in ffmpeg's form of values joined with ";", or absent when the source lacks them; and it decodes to the source's number of samples of music, or to at most 46 more where ffmpeg's MP3 muxer writes a short padding. It SHALL carry at most one picture: a FLAC's first picture of the type front cover, or its only picture when that is of the type "Other", and an M4A's only picture, each only when Axis's reader and ffprobe count the same pictures; the picture SHALL be of the type front cover and have the SHA-256 of the source's. A picture of another type SHALL never be carried. When no picture is carried, the album's page SHALL say why. Comments, lyrics, the compilation flag, the sort names, BPM, ISRC, the performer and ReplayGain SHALL NOT be carried, and the guide SHALL say so.
+A converted song SHALL be an MP3 with an ID3v2.3 tag and no ID3v1 tag, and SHALL hold a LAME frame with the encoder's delay and padding. The encode SHALL carry the source's tags less a fixed drop list, and SHALL write no field that Axis owns; at placing, Axis's own tag writer SHALL write Axis's fields into it and prove them, as for every MP3 that Axis files from a download, and a song whose proof fails SHALL be filed as the checked MP3 without Axis's fields, with the reason. It SHALL be filed only when its genre, composer, copyright and language, read by Axis's own readers from the MP3 and from the source, are each the source's value, or absent when the source lacks them or has them empty. A FLAC's field SHALL be compared as its non-empty values joined with ";" in order; an M4A's genre, composer and copyright, and its language from the freeform atom LANGUAGE, SHALL be accepted as the first value or as all the values joined with ";" in order, the two forms that ffmpeg 7.1.6 and 9.0.3 write. An MP3 frame whose value is empty SHALL count as absent. The MP3's carried values SHALL be decoded by a reader that allows the one terminator ffmpeg writes after a value and refuses a second or a NUL inside a value; and it decodes to the source's number of samples of music, or to at most 46 more where ffmpeg's MP3 muxer writes a short padding. It SHALL carry at most one picture: a FLAC's first picture of the type front cover, or its only picture when that is of the type "Other", and an M4A's only picture, each only when Axis's reader and ffprobe count the same pictures; the picture SHALL be of the type front cover and have the SHA-256 of the source's. A picture of another type SHALL never be carried. When no picture is carried, the album's page SHALL say why. Comments, lyrics (under LYRICS, UNSYNCEDLYRICS or an M4A's lyrics atom), the compilation flag, the sort names, BPM, ISRC, the performer and ReplayGain SHALL NOT be carried, and the guide SHALL say so.
 
 #### Scenario: Tags carried from FLAC
 - **WHEN** a FLAC song with the comments TITLE, ARTIST, ALBUM, GENRE "80s" and GENRE "Synthpop", COMPOSER, MUSICBRAINZ_ALBUMID of another release, BARCODE, COMMENT and REPLAYGAIN_TRACK_GAIN, and a PNG front cover, is converted and placed
@@ -663,6 +671,22 @@ A converted song SHALL be an MP3 with an ID3v2.3 tag and no ID3v1 tag, and SHALL
 #### Scenario: A numbered genre carried byte for byte
 - **WHEN** a FLAC song's GENRE is "(17)" and another's is "2 Tone"
 - **THEN** Axis's reader reads TCON "(17)" and "2 Tone" from their MP3 files, and the check of the tags passes
+
+#### Scenario: Lyrics under UNSYNCEDLYRICS
+- **WHEN** a FLAC song has UNSYNCEDLYRICS of 1377 bytes
+- **THEN** its MP3 has no TXXX "UNSYNCEDLYRICS" and no lyrics frame
+
+#### Scenario: The language of an M4A
+- **WHEN** an M4A song has the freeform atom `----:com.apple.iTunes:LANGUAGE` with "jpn"
+- **THEN** its MP3 has TLAN "jpn", and the check of the tags passes
+
+#### Scenario: An M4A genre of two values
+- **WHEN** an M4A song's `(c)gen` holds "80s" and "Synthpop", and the worker's ffmpeg writes TCON "80s" (7.1.6) or TCON "80s;Synthpop" (9.0.3)
+- **THEN** the check of the tags passes in either case, and fails for a TCON of "Synthpop"
+
+#### Scenario: An empty M4A genre
+- **WHEN** an M4A song's `(c)gen` is empty, and its MP3 has a TCON that holds only its terminator
+- **THEN** the genre counts as absent on both sides, and the check of the tags passes
 
 #### Scenario: A genre lost
 - **WHEN** a converted song's MP3 has no TCON, or a TCON other than its FLAC's GENRE
