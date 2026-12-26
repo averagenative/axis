@@ -38,7 +38,7 @@ Goals:
 - An album's state and every choice Axis makes for it are explained on its page, as a film's and a book's are.
 - The music already in a library is recognized and added to Axis, so that it is not downloaded again, without a write to its files.
 - A person who has single songs, or albums that lack a few songs, keeps them as they are, and chooses for each album whether Axis gets what it lacks.
-- A library kept as MP3 or Opus is a first-class case: a lossless release fetched and converted at import is as plain as a release kept as it came.
+- A library kept as MP3 is a first-class case: a lossless release fetched and converted at import is as plain as a release kept as it came (MP3 V0, section 14; Opus and FLAC at 16 bits are deferred).
 - Shared code learns what an album is where it must, and the movies', series' and books' behaviour and tests stay as they are.
 - Lidarr and Soularr can be retired (owner, 2026-12-24).
 
@@ -70,7 +70,8 @@ The proposal lists them with their dates. Where each is in this design:
 | 2026-12-24 | Built-in naming choices, picked at setup; no rename of a library without a plan | Section 7 |
 | 2026-12-25 | MP3 V0 and MP3 320 preferred, so that nothing needs converting; a higher format only when that is all there is: the built-in profile "MP3 first", which new albums take | Section 4 |
 | 2026-12-25 | "MP3 first" waits 1 day, not 7; an album that needs attention has one notice on Needs attention, "as long as it's not too noisy", and a grab is none; a MusicBrainz id that an indexer states is not wanted now | Sections 4, 5 and 23, "Decisions for the owner" |
-| 2026-12-25 | Questions 1, 2, 7 and 8 answered with their defaults: the earliest official release is the reference, an artist's list ticks studio albums and EPs, tags are written by the sandboxed TagLib helper, as ID3v2.3 for MP3 | Sections 2, 3 and 8, "Decisions for the owner" |
+| 2026-12-25 | Questions 1, 2, 7 and 8 answered with their defaults: the earliest official release is the reference, an artist's list ticks studio albums and EPs, tags are written by the sandboxed TagLib helper, as ID3v2.3 for MP3 (the writer replaced on the same day, below) | Sections 2, 3 and 8, "Decisions for the owner" |
+| 2026-12-26 | Converting at import: MP3 V0 is the one target; a download in M4A is re-encoded to MP3 by the profile's rule "Convert M4A to MP3", which the owner's installation has on; a conversion runs only on a worker, sandboxed, an album is one job, and on any failure the whole album is filed as it came; nothing already in a library is converted by this stage. With the decision of 2026-12-25 that tags are written with ffmpeg, never TagLib, in pure C, as ID3v2.3 for MP3 | Sections 4 and 14, "Decisions for the owner" |
 
 ## Decisions
 
@@ -99,7 +100,7 @@ Each decision has its reason. The alternatives weighed are in the sections below
 | 19 | The order of sources is an ordered list for music, `music.protocol`, of up to four kinds: Usenet, torrent, Soulseek and YouTube, in that order by default. It is a tie-break between releases that the profile ranks equal, as it is for books. | Owner, 2026-11-17. |
 | 20 | YouTube gives single songs only in this module, kept as served, and labelled with what the probe reads of the stream. | YouTube's audio is lossy, and an album on YouTube Music is believed to be a playlist, which the downloader refuses. Question 4. |
 | 21 | Navidrome is a third kind of media server in `src/compat/`, told to rescan after Axis changes music; it gives no evidence of devices. | Owner, 2026-12-24 (decision 4). Telling a server is what Axis does for Plex and Jellyfin. |
-| 22 | Audio conversion at import (stage 7) and in the library (stage 11) converts an album as a unit, carries tags and cover over and compares them, and never converts lossy to lossy without a person's switch. | `openspec/project.md`, "Audio conversion", and the owner's decisions of 2026-12-24 (7 and 11). |
+| 22 | Audio conversion at import (stage 7) and in the library (stage 11) converts an album as a unit, carries tags and cover over and compares them, and never converts lossy to lossy without a person's switch. At import it converts to MP3 V0 only, on a worker only, and an album whose conversion fails in any song is filed as it came (section 14). | `openspec/project.md`, "Audio conversion", and the owner's decisions of 2026-12-24 (7 and 11). |
 
 ## Architecture
 
@@ -181,7 +182,7 @@ Various Artists is a special artist of MusicBrainz, known by a fixed id that the
 
 The acquire layer works on tables that each owner keeps, of the shape of the movies', so the module has its own: `music_search`, `music_candidate`, `music_grab`, `music_blocklist` and `music_event`. Downloads, imports and their files are the shared tables, with the module named on each row.
 
-Later stages add: `music_follow` (stage 5), `music_tag_plan` and `music_move_plan` (stage 6), `music_conversion` (stage 7), `music_song` (stage 9, a song a person wants apart from its album), and slskd's searches and transfers (stage 8).
+Later stages add: `music_follow` (stage 5), `music_tag_plan` and `music_move_plan` (stage 6), `import_convert_unit`, `import_convert_song` and `music_kept_copy` (stage 7), `music_song` (stage 9, a song a person wants apart from its album), and slskd's searches and transfers (stage 8).
 
 One file holds one track. A file of several tracks, such as an image with a cue sheet, is not taken in this change (section 6).
 
@@ -341,7 +342,7 @@ A format profile holds:
 
 - **Formats in order,** each accepted or not.
 - **Preferred.** The leading formats are preferred. A release of an accepted format that is not preferred is taken only after the album has been searched for the profile's **wait** (in days) without a release of a preferred format. Axis never replaces a file by itself, so this wait is the one chance a better format gets.
-- **Kept as.** For each accepted format, what is filed: "as fetched", or from stage 7 a conversion at import ("MP3 V0", "MP3 320", "Opus 128 kbit/s", "FLAC at 16 bits"). A conversion from lossy to lossy is offered only behind a switch that says so (stage 7).
+- **Kept as.** For each accepted format, what is filed: "as fetched", or from stage 7 "MP3 V0" for a lossless format, converted at import (section 14). The other targets that the column allows ("MP3 320", "Opus 128", "FLAC 16-bit") are deferred. The one conversion from lossy to lossy is the profile's rule **Convert M4A to MP3**, behind a confirmation that states its cost (stage 7).
 - **A release that names no format,** accepted or not. With it accepted, the category decides what it may be: 3010 is MP3 and 3040 is lossless.
 - **Words never accepted** in a name, such as "karaoke".
 
@@ -351,7 +352,7 @@ Built in, in stage 1b, each keeping what is fetched:
 - **Lossless:** FLAC, FLAC 24-bit, ALAC, ALAC 24-bit preferred, in that order; MP3 320 and MP3 V0 accepted after them, not preferred; a wait of 7 days. A choice; new albums took it until 2026-12-25.
 - **MP3 for players:** MP3 320, MP3 V0, MP3 V2, all preferred; nothing else.
 
-24-bit ranks after 16-bit for its size; once Axis can convert down (stage 7), a profile can take a 24-bit release and keep it as FLAC at 16 bits (owner, 2026-12-24). Stage 7 adds the built-in profiles that convert at import, and copying a profile to change it: "Lossless source, kept as MP3" (FLAC, FLAC 24-bit and ALAC preferred and kept as MP3 V0; MP3 320 and MP3 V0 accepted after them and kept as fetched), "Lossless source, kept as Opus" (the same lossless formats kept as Opus at 128 kbit/s; MP3 320 and V0 kept as fetched), and "Lossless, kept as 16-bit FLAC". Question 3.
+24-bit ranks after 16-bit for its size (owner, 2026-12-24). Stage 7 adds, to every profile, what each lossless format is kept as ("As fetched" or "MP3 V0"), the rule **Convert M4A to MP3**, **Also keep the lossless files**, and copying a profile (section 14). No built-in profile converts as shipped; the owner's installation sets "MP3 first" to convert (question 10). The outline's built-in profiles "Lossless source, kept as MP3", "Lossless source, kept as Opus" and "Lossless, kept as 16-bit FLAC", and keeping a 24-bit release as FLAC at 16 bits (owner, 2026-12-24), are deferred by the owner's decisions of 2026-12-25 and 2026-12-26 that the converted format is MP3 V0. A copy of "Lossless" with its formats kept as MP3 V0 does what the first of them would.
 
 ### Checks at search
 
@@ -591,6 +592,8 @@ MusicBrainz is edited by anyone, so its text is untrusted. Every part is made a 
 The writes go through the volume write layer: the work area of the volume, a check, and a rename into place, never over a name.
 
 ## 8. Tags
+
+Tags are written with ffmpeg, never TagLib, in pure C, and MP3 tags are ID3v2.3 (the owner's decision of 2026-12-25). A song converted at import is tagged in its encode (section 14).
 
 ### The formats
 
@@ -850,33 +853,231 @@ Tables: `music_tag_plan` and `music_tag_change` (a plan, its files, each field's
 
 ## 14. Converting at import (stage 7)
 
-The owner decided on 2026-12-24 that a profile that fetches a lossless release and keeps it as MP3 or Opus is first-class, that a library all of MP3 is the main case, and that the part of audio conversion it needs comes directly after the tags stage and before Soulseek. Its design is written in full and reviewed before any code.
+The owner's decisions that this section carries, newest last:
+
+- 2026-12-24: a profile that fetches a lossless release and keeps it as MP3 is first-class, and the part of audio conversion it needs comes directly after the tags stage and before Soulseek.
+- 2026-12-25: "MP3 first" prefers MP3 V0 and MP3 320 so that nothing needs converting, and takes lossless only when that is all there is. When a conversion happens, the converted format is MP3 V0. Tags are written with ffmpeg, never TagLib, in pure C, and MP3 tags are ID3v2.3.
+- 2026-12-26: a download in M4A is re-encoded to MP3 at import, in place of being filed as it came. It is a rule of the profile, **Convert M4A to MP3**, and the owner's installation has it on.
+- With them: a conversion never runs in the daemon's process. It runs on this server's own worker or on a conversion worker, sandboxed, and its result is checked before it replaces anything. An album is one job. A failure of one song leaves the whole album filed as it came, with a plain reason, never half converted. A file that fails a check is never filed in place of its source. This stage converts only downloads being imported; it converts nothing that is already in a library (saving space there is stage 11).
+
+This text replaces the outline that stood here. The outline's other targets (MP3 320, Opus at 128 kbit/s, FLAC at 16 bits), its switch "Convert lossy releases too", its "Converting failed" state with **Try again** and its tags by the TagLib helper are not part of this stage. The targets are deferred: `music_profile.kept_as` accepts their words already (migration `music_search`), and the Format profiles page does not offer them.
 
 ### What exists, and what is not built
 
-- **Profiles:** Keep lossless (FLAC, with a compression level and an option to reduce to 16 bits and 48 kHz), Space saver (Opus at 128 kbit/s, from lossless sources only) and Maximum compatibility (MP3, LAME V0), in `src/transcode/axis-profile-builtin.c`; one audio profile for each library folder.
-- **The estimate** treats an album as one unit. **The worker protocol** describes audio trials. **Runs, workers, the sandbox, the recycle folder and the checks of a result** are built, for video.
-- **Not built:** converting audio files. A run's plan reads the streams of a video file (`src/transcode/axis-convert-plan.c`), and `openspec/project.md` lists audio conversion as not built (A46).
+Read on main at 6926743 (2026-12-25):
 
-### What this stage builds
+- **The conversion layer converts video only.** The plan builder refuses an audio profile with `AXIS_CONVERT_REFUSE_NOT_VIDEO` (`src/transcode/axis-convert-plan.c:760-762` and `1214-1218`). The gates say "It is an audio profile; Axis does not convert audio files yet." (`src/transcode/axis-conversion-gates.c:490-492`), and a run says "it is an audio profile." (`src/transcode/axis-conversion-run.c:640-642`).
+- **The argument grammar** `axis_convert_args_valid()` (`src/transcode/axis-convert-check.c`) takes the video encoders and `copy`, `aac`, `libvorbis`, `mov_text` and `srt` (lines 77-81), Matroska or MP4 only (464-465), `-ac 2` only (435-436), exactly `-fd 3 -i fd:` (335, 372-373), maps of the form `0:N` (378-381), and `-fd 4 fd:` last (339, 466-467). It has no MP3 muxer, no `libmp3lame`, no `-af`, no `-q:a` and no `-metadata`.
+- **The ten checks of a converted file** (`axis_conversion_check_label()`, `src/transcode/axis-conversion.c:45-62`, `AXIS_CONVERSION_CHECKS_VERSION` 3) are those of a video file in a library: the picture's properties, its similarity, the saving.
+- **The worker protocol** is version 4 (`src/api/axis-worker-proto.h:68`), whose readers take only their own version and refuse a member they do not know (lines 36-38). Its kinds are `worker.capabilities`, `estimate.sample.remote`, `convert.encode`, `convert.verify` and `disc.assemble`, on the queue `remote`. `disc.assemble` was added without a new version, because a worker that does not list a kind is never given one and a daemon that does not know it never hands one out (lines 87-93).
+- **The worker's encode** (`encode_once()`, `clients/worker/axis-worker-work.c:615-637`) runs ffmpeg under the sandbox profile `AXIS_SANDBOX_CONVERT` (`src/probe/axis-sandbox.h:79-82`) with the source as descriptor 3 and the output as descriptor 4, and limits the output to the source's size: a larger output is "not smaller". A converted MP3 can be larger than its AAC source, so that limit does not fit.
+- **The measured capabilities** are the six video encoders; `aac`, `mov_text` and `subrip` come from `ffmpeg -encoders` alone. No audio encoder is measured. `libmp3lame` appears only in the arguments of a sample (`src/transcode/axis-sample-args.c:114-123`).
+- **The import** never waits inside its run: it sets itself `waiting` with a time to look again, and the end of the job it waits for queues it again (the DVD title of `dvd-disc-folders`, `src/import/axis-import-disc.c`). It places only a file that its walk found (`axis_import_open_found()`, `src/import/axis-import-run.c:2126`): the DVD title gets in by being put into the download.
+- **The built-in profiles** of the conversion layer (`src/transcode/axis-profile-builtin.c:55-80`): Keep lossless (FLAC), Space saver for music (Opus at 128 kbit/s, lossless sources only), Maximum compatibility for music (MP3, LAME V0) and Audiobooks. They are profiles of a library folder, for runs. This stage does not use them: what an import converts to is set by the album's format profile (section 4).
 
-In the conversion layer, which knows nothing of music, so that audiobooks can use it later:
+### What is converted
 
-- **An audio plan:** one audio stream to one codec, its rate and its depth, with no video, subtitles or chapters, for the targets MP3 V0, MP3 320, Opus at 128 kbit/s, and FLAC at 16 bits (24-bit to 16-bit with dither; 96 and 192 kHz to 48 kHz, 88.2 and 176.4 kHz to 44.1 kHz).
-- **An album as a unit:** the files of one album are converted together, as one job of several steps, on the server's own worker or on a conversion worker (the daemon never encodes in its own process). The album is filed whole or not at all.
-- **Checks of each result:** it decodes from end to end; its length is within one frame of the source's; its rate and channels are what the target says; and the album has as many results as sources.
-- **Tags and cover carried over** by the tag helper of stage 1c, which writes Axis's tags onto each result, and compared by the probe afterwards. ffmpeg's own mapping of tags is not relied on.
-- **Gapless:** an MP3 result keeps the frame with its encoder's delay and padding, and an Opus result its pre-skip, checked by the probe (A16).
+| Source in the download | Converted to MP3 V0 when | Lossless source | The original after the import |
+|---|---|---|---|
+| FLAC, FLAC 24-bit | the format's **Kept as** is MP3 V0 | Yes | Goes with the download, or kept by **Also keep the lossless files** |
+| ALAC, ALAC 24-bit, in M4A | **Convert M4A to MP3** is on, or the format's **Kept as** is MP3 V0 | Yes | Goes with the download, or kept by **Also keep the lossless files** |
+| AAC-LC in M4A | **Convert M4A to MP3** is on | No: lossy to lossy | Goes with the download; never kept |
+| Everything else: MP3, Opus, Vorbis, WavPack, APE, WAV, HE-AAC, AAC outside M4A | Never in this stage | | Filed as it came |
 
-### At import
+- **The target, MP3 V0:** `libmp3lame` at `-q:a 0`, MPEG-1 Layer III, ID3v2.3, no ID3v1. MP3 has no bit depth: a 24-bit source is given to the encoder as floating point, and no dither is needed.
+- **Rates:** 32, 44.1 and 48 kHz are kept; 88.2 and 176.4 kHz become 44.1 kHz; 96 and 192 kHz become 48 kHz. Another rate (22.05 kHz, 384 kHz) is a reason to file the album as it came.
+- **Channels:** one or two. More is a reason to file the album as it came.
+- **"M4A"** is a file the probe reads as the MP4 family (`mov,mp4,m4a,3gp,3g2,mj2`) with one audio stream of `aac` or `alac`. An AAC stream whose profile is not LC (HE-AAC, HE-AACv2) is filed as it came: its decoder's delay differs and was not measured.
+- **Only downloads.** The rule applies to the import of a grab, from a search or by hand. It never applies to a file already in a library, to the import folder of stage 4, to an album that recognition added, or to a person's replacing of an album's files (stage 6).
 
-A profile's format "kept as" a target (section 4) makes the import convert: the download is checked and matched as in section 6, then converted, checked, tagged and filed. The converted files are what is filed. The download's lossless files go with the download, unless the profile's **Also keep the lossless files** names a Music folder for them; that second copy is a person's choice, recorded as kept on purpose, and not listed on Duplicates. A conversion that fails leaves nothing filed: the album waits, "Converting failed: <reason>", with **Try again**, and after the third failure one notice names the album and links to its page. Nothing lossy is converted to lossy unless the profile's switch **Convert lossy releases too** is on, which says that converting from one lossy format to another loses quality and cannot be undone.
+### The rules of a profile
 
-The record: `music_conversion` (the album, the import, the profile, the target, the state, the worker, each file's result), and on each `music_file` the format as filed and what it was converted from.
+A format profile (section 4) gains three settings:
 
-### What comes before it
+- **Kept as,** for each accepted format: "As fetched" or "MP3 V0". MP3 V0 is offered for FLAC, FLAC 24-bit, ALAC and ALAC 24-bit only. The column `music_profile.kept_as` exists (migration `music_search`); its check also allows "MP3 320", "Opus 128" and "FLAC 16-bit", which the page does not offer, and an import that reads one of them files the album as it came with "Axis converts to MP3 V0 only".
+- **Convert M4A to MP3** (`music_profile.convert_m4a`): every M4A of a download is re-encoded to MP3 V0. It changes nothing at the search: a profile that does not take AAC still refuses an AAC release by its name, and an M4A album comes in through a profile that takes AAC or ALAC, or through a person's grab by hand that set the profile aside. Switching it on asks for a confirmation that states the cost for AAC (the guide's text, below).
+- **Also keep the lossless files** (`music_profile.keep_lossless_root`): a Music folder, or none. When it names one, the lossless originals of a converted album are filed there too, under the same naming choice, as a second copy recorded as kept on purpose (`music_kept_copy`), never listed on Duplicates, and never recognized as an album of their own by stage 4. An AAC original is never kept.
 
-The known limit is checked first: in a large generated library, the music Space saver converted no files, and the cause was not confirmed (`openspec/project.md`, "Estimates and profiles"). Stage 7 starts by finding that cause on real music.
+The built-in profiles ship with every format kept as fetched and the rule off, since lossy to lossy is never a default (`openspec/project.md`, "Audio conversion"), and an upgrade must not start converting what it filed as it came before. The Format profiles page changes these settings of a built-in profile as it changes its wait, and copies a profile. The owner's installation has, by the owner's own setting after the stage is deployed: "MP3 first" with FLAC and FLAC 24-bit kept as MP3 V0, **Convert M4A to MP3** on, and no folder for lossless files ("Decisions for the owner", question 10).
+
+### The guide page, outlined
+
+"Convert downloads to MP3", linked from the docs index and from the Music pages of the guide:
+
+1. What Axis converts, and when: only downloads being imported; MP3 V0; the table above in words.
+2. Keep lossless downloads as MP3: set **Kept as** to MP3 V0 for FLAC and ALAC in a profile.
+3. Convert M4A to MP3. The text, as it stands on the confirmation too:
+
+   > Axis re-encodes every M4A download to MP3 V0 before it files it. It keeps the M4A only when the M4A holds Apple Lossless (ALAC) and **Also keep the lossless files** names a folder.
+   >
+   > For Apple Lossless (ALAC) in M4A, this is like converting FLAC: the MP3 is made from the full-quality original.
+   >
+   > For AAC in M4A, this converts one lossy format into another. AAC has already thrown away part of the sound, and the MP3 encoder throws away another part, by different rules. The two losses add up, and they can't be undone. Many listeners hear no difference between AAC at 256 kbit/s and its MP3 V0, but some hear it on cymbals, applause, and similar sounds. The MP3 can also be larger than the M4A.
+   >
+   > This is your choice. Axis leaves it off. Turn it on when you want every album in MP3, for example for a player that can't play M4A.
+
+4. Keep the lossless originals: **Also keep the lossless files** and its folder; keep that folder out of what Navidrome reads, or Navidrome shows each album twice.
+5. What is carried over: the tags and the front cover; the gaps between songs stay as the source had them.
+6. When a conversion fails: the whole album is filed as it came, and the album's page says why. Nothing is retried by hand in this stage; converting an album already in a library is stage 11.
+7. Where conversions run: this server's own worker, or a worker of yours; what happens when none can.
+8. Known limits: listed below.
+
+### An album is one job
+
+- **The unit** is the songs that this import files for one album, as the album's decision chose them (section 6): 1 to 200 songs (`AXIS_MUSIC_ASSIGN_MAX_TRACKS`). A song the album has already is not converted, since it is not filed.
+- **The job** is of a new kind, `convert.audio`, on the queue `remote`, with `max_attempts` 3 and the key `convert.audio:<unit>`. One claim converts every song of the unit, one after another, each into its own output, and one report gives them all.
+- **Who runs it:** this server's own worker, which lists the kind (it leaves out only `disc.assemble`), or a worker of a person that registered the download's volume and lists the kind. `axisd` never runs it itself: there is no "on this server, by itself" path, as the DVD title has (`import.disc`). A worker lists the kind only when its ffmpeg lists `libmp3lame` among its encoders.
+- **The choice of a worker** is that of the DVD title (`able_workers()`, `src/import/axis-import-disc.c:789-813`), with the kind `convert.audio`, and this server's own worker counts unless it is off (`convert.on_this_server` off, or `convert.checks_where` set to `worker_only`). A worker of a person is preferred by the existing deferral of 30 seconds.
+- **No worker that can:** when none is registered, connected and able, the album is filed as it came with "No worker can convert to MP3: <why>", and one notice for administrators says so (below). A unit that waits unclaimed for 30 minutes with no able worker connected is filed as it came in the same way (`UNCLAIMED_S` of the DVD title).
+- **The work area:** `.axis-work` at the top of the download's volume, made by the daemon with mode 0700 before the job is queued. Each output is `audio-<unit>-<attempt>-<k>.tmp`, where k is the song's place in the unit. `axis_volume_write_work_name_valid()` and the leftovers' accounting of `convert.tidy` learn this form.
+- **Room:** before the job is queued, the volume's free space must hold the sum of the songs' size limits and a twentieth more, as for the DVD title (`src/import/axis-import-disc.c:1730`). Without it the import waits, as it waits for room to place.
+- **Each song's size limit** replaces the source's size for this kind: 320 kbit/s over the song's length (the highest standard rate of MPEG-1 Layer III; LAME at V0 never writes free format), plus the picture's bytes, plus 64 KiB for the tags and the gapless frame. An output that reaches it ends with SIGXFSZ, and the song fails as "larger than an MP3 of its length can be".
+- **Each song's time limit** is the layer's for an encode: 600 seconds plus 50 times the song's length.
+- **Attempts:** a lost worker, a lost lease, a killed ffmpeg or an error of ffmpeg ends the attempt, and the next attempt converts every song again under new names. After the third, the album is filed as it came with the last attempt's reason. A check that fails is not tried again: the same bytes give the same result.
+
+### The plan of one song
+
+The daemon makes each song's plan from the source's probe and its gapless facts; the worker runs it as given, after checking it against the same grammar. The arguments, measured with ffmpeg 7.1.6 (the Axis image) and 9.0.3:
+
+```
+ffmpeg -nostdin -y [-ignore_editlist 1] -fd 3 -i fd:
+       -map 0:a:0 [-map 0:v:K]
+       [-af atrim=start_sample=P:end_sample=E,asetpts=PTS-STARTPTS]
+       [-ar 44100 | -ar 48000]
+       -c:a libmp3lame -q:a 0
+       [-c:v copy -metadata:s:v:0 "comment=Cover (front)"]
+       -map_metadata 0 [-metadata NAME=] ... [-metadata NAME=VALUE] ...
+       -id3v2_version 3 -write_id3v1 0 -f mp3 -fd 4 fd:
+```
+
+- `-ignore_editlist 1` and the trim are given for every M4A, and never for FLAC (the option is the MP4 demuxer's: with a FLAC input, ffmpeg ends with "Option ignore_editlist not found", exit 8; measured).
+- `-map 0:v:K` is given when the probe found a picture stream with `attached_pic`: the one whose comment is "Cover (front)", else the first. A video stream that is not an attached picture is a reason to file the album as it came.
+- The picture's comment "Cover (front)" makes the APIC frame's type 3, the front cover. Without it, a cover copied from an M4A or from a FLAC that ffmpeg wrote lands as type 0, "Other" (measured).
+- `-metadata NAME=` with an empty value removes a tag that `-map_metadata 0` carried (measured).
+- Descriptor 4 is a file in the work area, so it is seekable, and ffmpeg's MP3 muxer goes back to write the Xing and LAME frame at the end (measured: an MP3 written to a seekable descriptor 4 has the frame, in both versions).
+
+**The audio grammar,** `axis_convert_audio_args_valid()`, sits beside the video grammar and is not a widening of it. It takes exactly the form above, in that order: decimals for P, E and K with P < E; a rate of 44100 or 48000; names of `-metadata` from the drop list and the rename table only with an empty value, and from the rename table and stage 1c's table of Axis's fields only with a value; values of at most 1000 bytes of UTF-8 without control characters; at most 128 arguments and 32 KiB in all. The daemon checks it when it makes the plan, and the worker checks it again before it runs ffmpeg.
+
+### Gapless playback
+
+A song's gapless facts are its first sample of music, P, and its number of samples of music, N. They are read before the plan by a sandboxed `ffprobe` under the probe profile, as the import's probe already is (reading, not converting): the stream's codec, profile, sample rate, channels, time base and `duration_ts`; the first packet's `pts` and its "Skip Samples" side data; and the format tag `iTunSMPB`.
+
+- **FLAC:** N is `duration_ts` at the time base 1/rate (the total samples of STREAMINFO), and P is 0; no trim. A FLAC whose STREAMINFO states no length is filed as it came.
+- **ALAC in M4A:** read as AAC below; ALAC has no priming, so P is 0 when the file has no edit list.
+- **AAC in M4A** has two records. The edit list, as ffprobe shows it with the edit list applied: the first packet's `pts` is -P and its side data skips P samples, and the stream's `duration_ts` is N at the time base 1/rate (measured on an AAC that ffmpeg wrote: P 1024, N 145530, in both versions). And `iTunSMPB`, whose second, third and fourth fields are the priming, the padding and N, in hexadecimal.
+  - Both present: they must give the same P and N. Otherwise the album is filed as it came, with "The song's two records of where its music starts and ends disagree".
+  - The edit list only (the first packet skips samples): it is used.
+  - `iTunSMPB` only: it is used when P + N is at most the samples the stream holds.
+  - Neither: the album is filed as it came, with "The song does not say where its music starts and ends, so converting it would add silence between songs". An edit list that cuts only the end cannot be told from none, so such a file needs `iTunSMPB`.
+  - A time base other than 1/rate is filed as it came.
+
+**Why an explicit trim.** ffmpeg 7.1.6 applies an AAC's edit list at the start and not at the end: it decodes 146432 samples from an AAC of 145530, 902 samples (20 ms) of the encoder's padding left at the end of each song. ffmpeg 9.0.3 decodes 145530. Neither version applies `iTunSMPB`: with only `iTunSMPB`, 7.1.6 decodes all 147456 samples and 9.0.3 decodes 146554, the priming kept in both. With `-ignore_editlist 1` and the trim from P to P + N, both versions decode exactly N (all measured, on made-up tones).
+
+**What the MP3 holds.** LAME writes its delay and padding into the Xing and LAME frame of the result: for a song of 145530 samples, 128 frames, a delay of 576 and a padding of 1350 (128 x 1152 = 576 + 145530 + 1350). Both versions decode the result to exactly 145530 samples. ffprobe shows the first packet skipping 1105 samples (576 and the decoder's 529) and the last packet discarding the padding less 529 (all measured). A player that reads the LAME frame, as most do, plays the songs without a gap. The checks below read it the same way, through ffprobe in the sandbox, so the daemon parses no audio.
+
+**A resampled song** decodes to N x out / in samples: 240000 from a source of 480000 at 96 kHz, and 220500 from 441000 at 88.2 kHz, in both versions (measured on generated sound). From 176.4 and 192 kHz it is assumed (A52).
+
+### Tags and the cover
+
+- **Carried by ffmpeg:** `-map_metadata 0` carries every tag of the source. The plan then:
+  - removes a fixed drop list: `major_brand`, `minor_version`, `compatible_brands` (the MP4 container's, which ffmpeg otherwise writes as TXXX frames), `iTunSMPB` and `iTunNORM` (which describe the M4A's own encoding and would be wrong in the MP3), `encoder`, and `gapless_playback` (ffmpeg's name of iTunes's gapless flag, which it otherwise carries into the MP3; measured);
+  - renames a Vorbis comment's name to the name an MP3 carries, by stage 1c's table (`MUSICBRAINZ_ALBUMID` to "MusicBrainz Album Id", and the like): without it, a FLAC's `MUSICBRAINZ_ALBUMID` is written as `TXXX:MUSICBRAINZ_ALBUMID`, which ffprobe reads back but players that look for "MusicBrainz Album Id" do not (measured);
+  - and writes Axis's own fields over them, when tags at import are on (stage 1c), from the same table and values as stage 1c's tag writer. A converted song is not written again by the tag writer: the encode is its one write.
+- **What ffmpeg writes,** measured in both versions on made-up tags: TIT2, TPE1, TPE2, TALB, TCOM, TCON, TYER, TRCK, TPOS, TSSE, APIC of type 3, and TXXX for the rest: ReplayGain, the MusicBrainz ids, the comment (not COMM), the lyrics (a TXXX named USLT, not a USLT frame), the compilation flag (not TCMP) and the sort names (not TSOP). ffprobe reads each one back under the source's name and value. Players that read COMM, USLT, TCMP or TSOP do not find them: a known limit, the same as stage 1c's.
+- **ReplayGain** is carried as the source's. The MP3's loudness is assumed to be within 0.1 dB of the source's (A55).
+- **The cover:** one picture, copied without re-encoding. A source with more pictures keeps only the front cover, or the first, and the album's line says so. The picture's bytes are compared by the SHA-256 of its packet as ffprobe reads it (`-show_data_hash sha256`): equal for an M4A's and a FLAC's cover and their MP3s, in both versions (measured).
+- **The comparison** (check A7 below): the tags ffprobe reads from the result equal the expected set, which is the tags ffprobe read from the source, less the drop list, renamed by the table, with Axis's fields over them. Names compare without case, as ffmpeg's do, and values byte for byte. `encoder` is left out on both sides: ffmpeg's muxer writes its own (TSSE) even when the plan removes it (measured).
+
+### The checks of a result
+
+The audio checks have their own version, `AXIS_AUDIO_CHECKS_VERSION` 1, recorded with each song's result. The daemon decides every check. A3, A4, A7, A8 and A10 are read by the daemon's own sandboxed ffprobe and its own reads. A5, A6 and A9 are measured where `convert.checks_where` says: on this server, or by the worker in the same job, whose measurements the daemon binds to the file by its SHA-256. A measurement that could not be made fails its check. The album passes only when every song passes every check.
+
+| Check | It passes when | A bad result it catches | One it would miss |
+|---|---|---|---|
+| A1. The file asked for | The output has the planned name in the work area, one link, and the size and SHA-256 that the report gave; the daemon reads the whole file (a song is small, so `convert.confirm_whole_file` does not apply). | A worker that reports another job's file, or a file replaced in the work area after the report. | A worker that writes a wrong file under the right name and reports its true SHA-256: the checks after A1 are for that. |
+| A2. The source unchanged | The source in the download has the inode, size, times and digest of samples that the plan read. | A download still being written by its client. | A change of bytes that the samples do not cover, with the size and times put back. |
+| A3. The streams | One audio stream of `mp3`, MPEG-1 Layer III, at the planned rate and channels; at most one more stream, an attached picture, only when planned; nothing else. | An encode at the wrong rate, a stereo song made mono, a picture lost. | A stereo song whose two channels are the same: A9 is for that. |
+| A4. The container | The file starts with an ID3v2.3 header, and its last 128 bytes are not an ID3v1 tag. | A newer ffmpeg that writes ID3v2.4 by default, or an ID3v1 tag. | A frame inside the tag written in an ID3v2.4 form, which ffprobe reads either way. |
+| A5. Decodes whole | The decode reads every packet with no error. | A song cut short, a damaged frame. | A song that decodes cleanly to the wrong sound: A6 and A9. |
+| A6. The length | It decodes to exactly N samples, or to N x out / in within one sample when resampled (A52). | A missing gapless frame (the encoder's delay and padding decoded as sound), the padding of an AAC left in (902 samples more in A48), a song cut short. | A song shifted by a wrong P, which keeps the count: A9. |
+| A7. The tags | The comparison of the section above. | A tag dropped or cut short by another ffmpeg, a container's tag carried as TXXX. | A tag written as a frame that players do not read (TXXX for COMM): a known limit, by design. |
+| A8. The cover | The picture's SHA-256 is the source's, and its comment is "Cover (front)". | A cover re-encoded, dropped, or written as type 0. | A second picture of the source, which is not carried, by design. |
+| A9. Sounds like its source | The difference between the decoded source (trimmed and resampled as planned) and the decoded result is at least 12 dB below the source's level over the song (A53). | A wrong P, the channels swapped, a silent result, the output of another song. | A small loss of quality, such as an encode at V2 in place of V0; and on a song of near silence the difference says little, so a song quieter than -60 dB passes on A5 and A6 alone. |
+| A10. The gapless frame | ffprobe shows the result's first packet skipping samples and its last packet discarding some. | A muxer that wrote no LAME frame, for example to a descriptor that cannot seek. | A frame with the wrong delay that a decoder honours to the right count: A6 holds the count, A9 the alignment. |
+| A11. The album | One result for each song of the unit, each song's checks passed, the unit's songs those of the decision. | A report with a song missing or twice. | Nothing within the unit; a song the decision left out is not the unit's. |
+| A12. Still wanted | The import is still open, waiting for this unit and attempt, and its album, release and profile are those of the plan. | A download dismissed, assigned elsewhere or deleted during the encode; a person's change of the album's profile. | A change of the profile's other settings, such as its wait, which does not bear on the result. |
+
+Measured on generated sound for A9 (pink noise on one channel, a sweep on the other, 5 seconds), in both versions: the source at -16.3 dB, the difference of the MP3 V0 at -44.8 dB (28.5 dB below), of an MP3 shifted by 2 samples at -19.5 dB (3.3 dB below), shifted by 50 samples at -13.0 dB, with its channels swapped at -13.2 dB, and of an MP3 from 96 kHz to 48 kHz at -44.5 dB. The floor of 12 dB is between those, and is assumed until real music is measured (A53).
+
+### Each step, what a crash leaves, and what the next run does
+
+The import's rows record each step before it is taken, as for the DVD title. The tables are the import layer's (`import_convert_unit` and `import_convert_song`, below), so that the conversion layer knows nothing of music.
+
+| Step | What is recorded first | A crash leaves | The next run |
+|---|---|---|---|
+| 1. Decide | The album's decision takes the download (section 6), and the unit and its songs are inserted with the target, state `wanted`, in the import's transaction. | Before the commit: nothing. After: a unit `wanted`. | Before: decides again. After: reads the gapless facts. |
+| 2. Read the facts and plan | Each song's facts, plan and size limit; the unit `planned`, or `refused` with its reason. Read only. | A unit `wanted` with some songs planned. | Reads and plans every song again; nothing was written. |
+| 3. Queue the job | The work area made; the job queued and the unit `queued` with its attempt and output names, in one transaction; the import `waiting`. The worker is recorded when it claims. | Before the commit: a work area, no job. After: a job. | Before: queues it. After: waits for the job's end. |
+| 4. Encode, on the worker | The worker writes each output under its name; its heartbeat says how many songs are done. | Some outputs of this attempt, the last one partial. | The lease ends. A worker that lives stops ffmpeg and removes every output of the job; the outputs of one that died stay as leftovers of an attempt that ended, removed by the daemon or by `convert.tidy` after its grace. The job is claimed again with a new attempt and new names. |
+| 5. Report | The outputs' sizes, SHA-256 and measurements recorded on the songs, the unit `checking`, and the check job `convert.audio.check` queued (queue `convert`, 3 attempts), in one transaction. | Before the commit: a worker that retries its report, or a lease that ends as in step 4. After: a check job. | Before: as step 4. After: the check runs. |
+| 6. Check, in the daemon | Each song's checks and the checks version; the unit `checked`, or `failed` with the song and the check, its outputs removed; the import queued again in the same transaction. | A check half done (it writes nothing to the files). | The check job runs again; after its third failure, the unit is `failed` with "The results could not be checked", and the album is filed as it came. |
+| 7. Place | For each song, the import's own record of the destination and the temporary name before anything is written (`place_one()`), then the output moved to `.axis-partial-<row>` on the same file system or copied across, checked again (one link, the same size, inode and times as at the check), and published. | One song between its steps, as any file of an import. | The import's `recover()` settles the step from the recorded names and inodes, as for a downloaded file, and places the rest. |
+| 8. Keep the lossless files | When the profile names a folder: the originals placed there as a second set of the same run, after the MP3s. | As step 7. | As step 7. |
+| 9. Finish | Each `music_file` with what it was converted from; the outputs left in the work area removed; the unit `placed`. | Outputs left in the work area. | Removes them by their recorded names; `convert.tidy` counts them as the open import's until then. |
+
+**A failure at any step before 7** (a refusal at the plan, no worker, three attempts, a failed check, the import's album changed) records the unit `failed` with a plain reason, removes its outputs, and the import files the album's songs as they came, in the same run, as if no conversion had been planned. The album's line says, for example, "Filed as FLAC: converting to MP3 V0 failed: song 4 did not decode to its length". No song of the album is filed converted. At step 7 every output is checked again before the first song is placed, so an output changed after its check fails the unit before anything is filed. Once the first song is published, no song of the album is filed as it came: a placing that waits for room or a lost disk waits as any import waits, and an output that changes before its own publish blocks the import as a half-placed import is blocked (`half_placed`), whose retry converts again what the album still lacks. Every song placed is a checked result.
+
+**The import's place step changes:** a song of a unit is placed from its checked output, opened by its recorded name and inode in the work area, not by the walk. This is the one change to the rule that an import places only what its walk found, and it holds only for an output whose unit is `checked`.
+
+**Stopping:** dismissing the import, assigning it elsewhere or deleting the download cancels the job and removes the outputs, as for the DVD title (`axis_import_disc_stop()`).
+
+### Changes to the worker protocol
+
+The protocol stays at version 4. Each change below is new members inside a new kind, which a worker that does not list the kind is never sent, and which a daemon that does not know the kind never hands out, the precedent of `disc.assemble`:
+
+1. **The kind `convert.audio`** (`AXIS_WORKER_KIND_AUDIO`), on the queue `remote`, is added to both parsers' lists of kinds, and to the kinds of this server's own worker.
+2. **Its description,** in the claim's answer: the unit, the volume, whether to measure (from `convert.checks_where`), and for each song its source (the path, size, times, inode and digest of samples, as `convert.encode` gives them), its output name, its arguments, its size limit and its time limit, and the expected count of samples for the measurement. At most 200 songs, and within the answer's bound of 1 MiB.
+3. **Its result,** in complete: for each song its output name, size and SHA-256, and when asked its measurements (the errors of the decode, the count of samples, the first packet's skip and the last packet's discard, the level of the source and of the difference). Or the song that failed and why, which fails the job.
+4. **Its progress,** in the heartbeat: the songs done of the unit, in the member that video's progress uses already.
+5. **The worker's own changes,** not the protocol's: it lists the kind in register only when its ffmpeg lists `libmp3lame`; `encode_once()` takes the size limit from the description in place of the source's size; and its fence removes every output of the job, not only the one that `axis_worker_work_drop_output()` knows from a conversion's result (`clients/worker/axis-worker-work.c:1575-1576`).
+
+Nothing changes in register, claim, the capabilities or the error answers. A worker of an older release keeps working: it does not list the kind and is never given one.
+
+### The record
+
+Migration `music_convert` (the stage's third pull request):
+
+- `import_convert_unit`: the import, the album's owner (`music`), the target (`MP3 V0`), the state (`wanted`, `planned`, `queued`, `checking`, `checked`, `placed`, `failed`, `refused`), the job, where it ran and on which worker, the attempt, the volume, the reason, the checks version and the times.
+- `import_convert_song`: the unit, the source's `import_file` row, the source's identity and digest of samples, the facts (P, N, the rate and the channels), the plan's arguments, the size limit, the output's name, inode, size and SHA-256, the measurements, and each check's outcome.
+- `music_profile.convert_m4a` and `music_profile.keep_lossless_root`.
+- `music_file.converted_from` (the format the download had, such as "FLAC" or "AAC") and `music_file.convert_song` (its row of `import_convert_song`).
+- `music_kept_copy`: a lossless original kept by **Also keep the lossless files**, with its library file and the `music_file` it was converted into.
+
+### Pages and notices
+
+- **Format profiles:** for each format, **Kept as**; the switch **Convert M4A to MP3**, whose confirmation states the cost for AAC in the guide's words and which originals are not kept; **Also keep the lossless files** with its folder; **Copy this profile**.
+- **An import's page,** while it converts: "Converting 12 songs to MP3 V0 on This server: 5 done", with the existing **Dismiss this import** and its confirmation, which says that the conversion stops and its files are removed.
+- **An album's page:** each song's format says "MP3 V0, converted from FLAC"; an album filed as it came says why, in one line.
+- **Notices:** one, for administrators, when no worker can convert at import ("No worker can convert downloads to MP3"), naming the cause (this server's own worker off, no worker with `libmp3lame`, no worker that registered the download's disk) and linking to the Workers page; it ends when a worker can. An album filed as it came is not a notice: it is in the library and playable, and its page says why.
+
+### Known limits
+
+- The MP3 of an AAC has the losses of both encoders, and the M4A is not kept.
+- Comments, lyrics, the compilation flag and the sort names are written as TXXX frames, which some players do not read (A49).
+- Only one picture is carried.
+- HE-AAC, AAC outside M4A, more than two channels and unusual rates are filed as they came.
+- An M4A that states neither an edit list nor `iTunSMPB` is filed as it came.
+- An album filed as it came is not converted later by this stage.
+- A conversion takes a worker's time: about a minute for an album, assumed (A56).
+
+### What came before it: why the music Space saver converted no files
+
+Found on 2026-12-25 (task 9.1) on made-up generated music, by building and running the scale test `tests/scale/test-library-scale.c` (`/library/scale/queries`) with `AXIS_SCALE_ROWS=200000`:
+
+- **The cause:** the generator of made-up files writes every probe with `probe_version` 1 (`tests/axis-test-browser.c:44`, the literal `1` after the error's `CASE`), while the current probe is version 2 (`AXIS_PROBE_VERSION`, `src/probe/axis-probe-model.h:55`). `index_reason()` (`src/transcode/axis-estimate-eligibility.c:278`) takes a probe older than `AXIS_PROBE_VERSION` as stale, so every generated file that has a probe is skipped as `probe_stale` before any rule of audio is read. The scale test's `UPDATE media_info` (`tests/scale/test-library-scale.c:540-555`) sets the audio facts and leaves the version alone. The run printed "Space saver would convert 0 files, Music space saver 0", with 7118 audio files skipped as `probe_stale`, 1414 as `pinned`, 771 as `not_probed` and 594 as `probe_failed`. The video Space saver converted none for the same reason (341697 `probe_stale`). It is a fault of the test's made-up data, not of the estimator: a probe that Axis writes carries the current version.
+- **Shown by a change kept out of this pull request:** with `probe_version = 2` added to that `UPDATE`, the same run printed "Space saver would convert 95843 files, Music space saver 3883".
+- **A second factor, at the default size:** an album counts only when every one of its files is eligible (`axis_estimate_evaluate()`, `src/transcode/axis-estimate-eligibility.c:620-699`), and the generator spreads its faults by file (1 in 7 pinned, 1 in 11 not probed, 1 in 13 failed), so about 72% of files are eligible. In the variant above, 3235 audio files were skipped as `album`. At the default of 2,000,000 rows the Music root holds 100,000 audio files in 4,000 folders of 25, and 0.72^25 is about 0.0003: about one album in the whole library, computed and not run. The test's fix needs both: the current version, and faults placed by album.
+- **The fix, not made here:** set the version from `AXIS_PROBE_VERSION` in the generator, place the music root's faults by folder, and have the scale test require a count above zero for both profiles. It belongs to a pull request of tests (task 9.1 records it); this one changes documents only.
 
 ## 15. Soulseek through slskd (stage 8)
 
@@ -1019,7 +1220,7 @@ Named plainly, under Media, Music. Every row of actions follows the rule of the 
 | An album | `/music/albums/<id>` | The cover, the artist, the year and type, the state and why; the release (reference, matched or chosen) with Choose the release; the tracks, with their files and, from stage 2, their players; "Get the missing songs" or "Get this album", or "Stop looking"; a hold's question; the last search's releases with their verdicts; Search now and Search by hand; **Album settings** (profile, folder); from stage 6 the Tags card; Remove. |
 | An artist | `/music/artists/<id>` | The artist's albums from MusicBrainz by type, ticked as section 3 says, with Add these albums; from stage 5, Follow. |
 | Add music | `/music/add` | Search by artist, album or both, or a MusicBrainz address; also reached from the header's search, whose results get a Music tab of artists (asked of MusicBrainz) and stored albums, and link here. |
-| Format profiles | `/music/profiles` | The format profiles, for administrators; changeable copies from stage 7. |
+| Format profiles | `/music/profiles` | The format profiles, for administrators; from stage 7 each format's **Kept as**, **Convert M4A to MP3**, **Also keep the lossless files**, and copies. |
 | Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups. |
 | Music on disk | `/music/on-disk` | Stage 4, for administrators: the recognition's progress, the albums that wait with their questions, and the folders not recognized. |
 | Import folder | `/music/import-folder` | Stage 4, for administrators: each import folder's files that wait, with the reason and what can be done. |
@@ -1038,7 +1239,7 @@ Each names its one album, folder, source or helper, and links to the page where 
 - Stage 3: a Navidrome that refuses its credential or does not answer: its row on Media servers, as for Plex and Jellyfin.
 - Stage 4: an album on disk that waits, "Waiting for you", grouped with its kind: its row on Music on disk; a file in the import folder that waits: its row on Import folder.
 - Stage 5: a follow whose refresh failed three times in a row: the artist's page.
-- Stage 7: a conversion at import that failed three times: the album's page.
+- Stage 7: no worker can convert downloads to MP3, for administrators, one notice: the Workers page. An album filed as it came after a conversion failed is not a notice; its page says why (section 14).
 - Stage 8: slskd not reached, or not logged in to Soulseek, for an hour while something waits for it: its row on Download clients.
 
 Not notices: an album Partly in library, a refused download, an album added by a follow, and the recognition's progress. Each of them is in History, and the ones that plugins can carry are events.
@@ -1062,6 +1263,7 @@ Every place where Axis reads hostile files or fetches from the internet, with th
 | T11 | slskd's answers | Names, folders and user names from strangers | Bounded and cleaned text, never a path; Axis computes each file's place, takes regular files inside slskd's folder only, of the size reported, audio and a cover only; the key in a header only; fuzz target `fuzz-download-slskd`. | 8 |
 | T12 | The YouTube search | MusicBrainz's words given to yt-dlp | Folded to letters, digits and spaces, after `--`; yt-dlp's sandbox and its bounded output as today. | 10 |
 | T13 | The portal's stream and the Subsonic API | Requests from the internet or from apps | Their own designs and reviews; API keys stored as hashes; the request parser fuzzed; limits for each person. | 13, 14 |
+| T14 | Converting at import | ffmpeg decodes a download's files, and writes files that are filed | On a worker only, never in `axisd`, under `AXIS_SANDBOX_CONVERT` with descriptors only and limits of time, memory and size; the arguments by the audio grammar, checked by the daemon and again by the worker, never through a shell; the gapless facts read by ffprobe under the probe profile; each result checked by the daemon (A1 to A12) before anything is filed, and never filed in place of its source. | 7 |
 
 ## 25. Migrations
 
@@ -1077,7 +1279,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 4 | `music_identify` | What a file of a Music folder said (`music_disk_file`); the import folder's settings for music; the values `on_disk` and `import_folder` in the check of `music_album.added_how`, and `identify` and `import_folder` in that of `music_file.came`. |
 | 5 | `music_follow` | `music_follow`, `music_follow_skip`. |
 | 6 | `music_tags` | `music_tag_plan`, `music_tag_change`, `music_move_plan`, and their kinds of `music_event`. |
-| 7 | `music_convert` | `music_conversion`; `music_file.converted_from`; the audio targets in the conversion layer's checks. |
+| 7 | `music_convert` | `import_convert_unit` and `import_convert_song` (an album's conversion at import and each song's plan, result and checks); `music_profile.convert_m4a` and `music_profile.keep_lossless_root`; `music_file.converted_from` and `music_file.convert_song`; `music_kept_copy` (section 14). |
 | 8 | `music_soulseek` | The client kind `slskd` and the protocol `soulseek` in the checks of `download.protocol`, `import.protocol`, `music_grab` and `music_candidate`; the source's searches and releases. |
 | 9 | `music_songs` | `music_song`. |
 | 12 | `music_requests` | The kind `album` on `request`, `request.album_id`, and the module's switch and limit on `app_user`. |
@@ -1098,7 +1300,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 4 | See the albums a Music folder holds added to Axis, without a change to their files; answer the few unsure ones; see Missing songs and switch some on; see duplicates; put albums into an import folder and have them filed. | Two: recognition with Missing songs; the import folder. | Moves the files a person put into the import folder: reviewed. |
 | 5 | Follow an artist, with all albums from a reviewed list or only new ones. | One. | |
 | 6 | Switch Fix tags on, preview and run a plan that fixes the tags of albums already there, undo it; bring a library to the naming choice by a reviewed plan; replace an album's files by hand. | Three: the design; Fix tags with undo; names and folders. | Writes into files Axis did not make: the design reviewed before code, and the code. |
-| 7 | Use "Lossless source, kept as MP3" or "kept as Opus", or keep 24-bit as 16-bit FLAC, and have albums converted as a unit at import. | Three: the design; audio conversion of an album in the conversion layer; the profiles and the import. | Files converted files in place of a download: the design reviewed before code, and the code. |
+| 7 | Keep lossless downloads as MP3 V0, and have M4A downloads re-encoded to MP3 when the profile's rule is on: each album converted as a unit at import on a worker, and filed as it came when its conversion fails. | Three: the design; audio conversion of an album in the conversion layer; the profiles and the import. | Files converted files in place of a download: the design reviewed before code, and the code. |
 | 8 | Have albums searched and fetched from Soulseek through the slskd already running, in the order of sources. | Two: the client; the source. | Keeps a key, and the files come from strangers: reviewed. |
 | 9 | Want one song, or an album's missing songs, and have each found and filed in its album's folder. | One or two. | Writes into an album's folder that holds files already: reviewed. |
 | 10 | Have a song that no other source has fetched from YouTube Music, labelled as served. | One. | A new kind of fetch: reviewed. |
@@ -1107,7 +1309,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 13 | Listen outside the house through the portal. | Its design, then two or three. | Streams a library to the internet: the design reviewed before code, and the code. |
 | 14 | Connect a phone app that speaks the Subsonic API to Axis. | Its design, then four or five. | A new API that apps sign in to: the design reviewed before code, and the code. |
 
-Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's helper and 4's recognized files; 7 needs 1c's helper and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
+Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
 
 **Retiring Lidarr and Soularr.** Lidarr's work for the owner (wanted albums, new releases of followed artists, Usenet and torrent searches, the import, tags and names) is covered after stage 5. Soularr's (Soulseek for the wanted albums) is covered after stage 8. A household whose library is kept as MP3 from lossless sources also waits for stage 7.
 
@@ -1262,7 +1464,22 @@ The Subsonic API (stage 14):
 
 The conversion layer (stage 7):
 
-- A46. That converting audio files is not built: a reading of `src/transcode/axis-convert-plan.c` with `openspec/project.md`, not a test.
+- A46. That converting audio files is not built: a reading of `src/transcode/axis-convert-plan.c` with `openspec/project.md`, not a test. Read again on 2026-12-25 for section 14, with the lines it names: the plan, the gates and a run refuse an audio profile, and the argument grammar has no MP3.
+
+Measured on 2026-12-25 for stage 7's design, with ffmpeg 7.1.6 (`7.1.6-0+deb13u1`, the Axis image 1.1.0) and 9.0.3 (this machine's), on made-up tones of 145530 samples at 44.1 kHz and generated noise, from FLAC, ALAC in M4A and AAC in M4A that ffmpeg wrote (the scripts and their outputs stay outside the repository, in the writer's scratch space). Each is checked again by the tests of the stage's second pull request, which assert no figure that depends on the ffmpeg version:
+
+- A47. Measured: `-c:a libmp3lame -q:a 0` written to a seekable descriptor 4 has a Xing and LAME frame with a delay of 576 and the padding that fills the last frame (1350 for 145530 samples: 128 frames). Both versions decode it to exactly 145530 samples, and ffprobe shows the first packet skipping 1105 samples and the last discarding 821. ffprobe's duration of the same file differs: 3.343673 s in 7.1.6, 3.300000 s in 9.0.3, so the checks count samples and never compare a duration.
+- A48. Measured: an AAC in M4A with an edit list decodes to 146432 samples in 7.1.6 (the end's padding of 902 samples kept) and 145530 in 9.0.3. With only `iTunSMPB`, 7.1.6 decodes 147456 and 9.0.3 146554: neither applies it, and both carry it into an MP3 as a TXXX frame unless it is removed. With `-ignore_editlist 1` and `atrim` from P to P + N, both decode exactly N. With the edit list applied, ffprobe shows in both versions the first packet's `pts` of -1024 with side data skipping 1024, and `duration_ts` 145530 at the time base 1/44100. Only 9.0.3 shows the stream's `initial_padding` and the last packet's `discard_padding`, so the plan reads neither.
+- A49. Measured: the ID3v2.3 frames written from made-up tags of an M4A and a FLAC, listed in section 14, and that ffprobe reads every carried tag back under the source's name and value. Comments, lyrics, the compilation flag and the sort names are TXXX frames; `-map_metadata 0` carries `major_brand`, `minor_version`, `compatible_brands` and `gapless_playback` (iTunes's `pgap`) as TXXX frames unless they are removed; `-metadata NAME=` removes a tag; TSSE is written whatever the plan says.
+- A50. Measured: a cover copied from an M4A or from a FLAC that ffmpeg wrote is APIC type 0 without `-metadata:s:v:0 "comment=Cover (front)"` and type 3 with it; its packet's SHA-256, by ffprobe's `-show_data_hash sha256`, is the source's in both versions.
+- A51. Measured: `-ignore_editlist 1` before a FLAC input ends ffmpeg with "Option ignore_editlist not found" and exit status 8, so the plan gives it for an M4A only.
+- A52. Measured in part: with `-ar`, 480000 samples at 96 kHz decode to 240000 at 48 kHz, and 441000 at 88.2 kHz to 220500 at 44.1 kHz, in both versions. Assumed: the counts from 176.4 and 192 kHz, and the rounding of a count that does not divide; check A6 allows one sample either way for a resampled song until they are measured.
+- A53. Assumed: that 12 dB between a source's level and the level of its difference from the MP3 separates a good result from a shifted or wrong one on real music. Measured only on generated sound (28.5 dB for a good MP3 V0, 3.3 dB for one shifted by 2 samples, about -3 dB for a shift of 50 samples or swapped channels).
+- A54. Assumed: that M4A files from shops and rippers state their priming (2112 is usual for iTunes) in an edit list, in `iTunSMPB` or both, that the two agree, and that their time base is the sample rate. Measured only on files that ffmpeg wrote (priming 1024). The rule that files them as they came when the records disagree or are missing is what keeps a wrong guess from being filed.
+- A55. Assumed: that a source's ReplayGain holds for its MP3 V0 within 0.1 dB, so it is carried and not measured again.
+- A56. Assumed: about a minute of one core for an album of 45 minutes at V0 (LAME at 30 to 50 times real time), and as much again for the decode of checks A5, A6 and A9.
+- A57. Assumed: that LAME at V0 never writes free format or a frame above 320 kbit/s, so the size limit of section 14 cannot refuse a good result.
+- A58. Assumed: that a worker whose `ffmpeg -encoders` lists `libmp3lame` can encode with it; no test encode is made at register. A worker for which it fails costs its album an attempt.
 
 ## Independent review
 
@@ -1272,7 +1489,8 @@ Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone w
 - **1c:** the helper with hostile files of each format; a crash at each step of a write; a full disk; a file changed between its copy and its rename; a result whose audio differs; a helper that cannot run; an album whose names from MusicBrainz try to leave the library folder; a download of two albums, of an archive, of an image with a cue sheet; and the import's decision on every table of made-up albums.
 - **3:** the credential followed through every request, log line and page; a server that answers slowly, wrongly or not at all.
 - **4:** the import folder as Books' review tried it; recognition never writing a file; a library of thousands of made-up albums at MusicBrainz's pace.
-- **6 and 7:** a crash at each step of a plan and of a conversion; Undo after each; an album half converted.
+- **6:** a crash at each step of a plan; Undo after each.
+- **7:** before code, the design (section 14): the audio grammar against hostile tags and names; the gapless facts of hostile M4A files (two records that disagree, an edit list that lies, a time base that is not the rate); each check's catch and miss. On the code: a crash and a lost worker at each step of section 14's table; an album half converted, which must be filed as it came; a check that fails on the last song; a worker that reports wrongly; a download dismissed during the encode.
 - **8:** slskd's answers with hostile names; a finished file that is a link or outside slskd's folder; a peer that sends another size.
 - **9:** a song filed into a folder that holds other files, and names that are taken.
 - **10:** the search's words; yt-dlp's sandbox; a video that is not the song.
@@ -1296,13 +1514,16 @@ Each question has the default that this design takes, and the owner may change i
 
 1. **Which release is the reference for an album's track list?** Default: the earliest official release, then the fewest tracks (the standard edition), then Digital Media before CD, then the region's country; any official release of the group is accepted at import and recorded; a person may choose one. The alternative is Lidarr's "the most tracks", which makes a deluxe edition's bonus tracks count as missing.
 2. **Which albums does an artist's list tick, and which types does a follow take?** Default: studio albums and EPs ticked; singles, live albums, compilations, soundtracks, remixes, DJ-mixes and demos listed and not ticked.
-3. **Which built-in format profiles, with which targets and wait?** Default: in stage 1b, "Lossless" (FLAC, FLAC 24-bit, ALAC and ALAC 24-bit preferred; MP3 320 and V0 accepted after a wait of 7 days) and "MP3 for players" (MP3 320, V0 and V2). In stage 7, "Lossless source, kept as MP3" with the target MP3 V0, "Lossless source, kept as Opus" with Opus at 128 kbit/s, and "Lossless, kept as 16-bit FLAC". The alternatives: MP3 320 as the MP3 target (larger, and no audible gain is claimed for it), Opus at 160 kbit/s, and no wait before a lower format.
+3. **Which built-in format profiles, with which targets and wait?** Default: in stage 1b, "Lossless" (FLAC, FLAC 24-bit, ALAC and ALAC 24-bit preferred; MP3 320 and V0 accepted after a wait of 7 days) and "MP3 for players" (MP3 320, V0 and V2). In stage 7, "Lossless source, kept as MP3" with the target MP3 V0, "Lossless source, kept as Opus" with Opus at 128 kbit/s, and "Lossless, kept as 16-bit FLAC". The alternatives: MP3 320 as the MP3 target (larger, and no audible gain is claimed for it), Opus at 160 kbit/s, and no wait before a lower format. (Stage 7's part was changed by the owner's decisions of 2026-12-25 and 2026-12-26: MP3 V0 is the one target, and no built-in profile converts; section 14.)
 4. **What does YouTube give, and as what?** Default: single songs only, kept as served (Opus or AAC) and labelled so. A profile of MP3 only takes YouTube only when its switch "Convert YouTube audio to MP3" is on, which is lossy to lossy.
 5. **Who may use the player?** Default: administrators, as the file preview is today; household members once a switch for listening exists (stage 13 brings "May listen to music").
 6. **May a missing song come in another format than the album's other songs?** Default: yes, in any format the album's profile accepts, and the album's page marks it ("1 song in MP3 320"). The alternative is only the format of the album's other songs, so that some albums stay incomplete.
 7. **Which tag writer?** Default: a sandboxed helper of Axis's own that links TagLib, taken under the LGPL-2.1. The alternative is an `ffmpeg` remux, with no new library and less control over what is written.
 8. **Which ID3 version for MP3?** Default: ID3v2.3 with UTF-16, and no ID3v1. The alternative is ID3v2.4, MusicBrainz's tagger's default, which some older players read badly.
 9. **When do fingerprints come?** Default: not in this module. AcoustID needs an application key and, from 2027-01-01, a key of each user, and is free only for non-commercial use; Chromaprint is LGPL-2.1 as a whole. Clean releases do not need it.
+10. **What does the owner's installation convert at import?** Default: "MP3 first" with FLAC and FLAC 24-bit kept as MP3 V0, **Convert M4A to MP3** on (the owner's decision of 2026-12-26), and no folder for lossless files; set by the owner on the Format profiles page once stage 7 is deployed. The built-in profiles ship converting nothing. The alternative is to ship "MP3 first" converting, which would convert on every installation from its upgrade on.
+11. **Should "MP3 first" take AAC and ALAC releases, now that they can be converted?** Default: no change to the search; an M4A album comes in through a profile that takes AAC or ALAC, or a person's grab by hand that sets the profile aside. The alternative adds AAC and ALAC after every other format, not preferred, which takes more releases and more lossy to lossy conversions.
+12. **Is an album filed as it came after a failed conversion a notice?** Default: no; it is in the library and playable, and its page says why. The alternative is one notice for each such album, on Needs attention.
 
 The owner's answers of 2026-12-25:
 
@@ -1313,3 +1534,8 @@ The owner's answers of 2026-12-25:
 - Question 7: the default. Tags are written by a sandboxed helper of Axis's own that links TagLib.
 - Question 8: the default. MP3 files are tagged as ID3v2.3.
 
+The owner's decisions of 2026-12-26, given with the task of stage 7's design:
+
+- A download in M4A is re-encoded to MP3 at import, in place of being filed as it came: the profile's rule **Convert M4A to MP3**, on in the owner's installation (question 10's default).
+- When a conversion happens, the converted format is MP3 V0; tags are written with ffmpeg as ID3v2.3; a conversion runs only on a worker; an album is one job, filed as it came on any failure; nothing already in a library is converted by this stage.
+- Questions 10 to 12 are open, and are needed before the stage's third pull request (the profiles and the import).
