@@ -1,6 +1,6 @@
 # Tasks: a Music module
 
-The work is in fourteen stages (1a, 1b and 1c, then 2 to 14), placed in the order that the owner's decisions of 2026-12-24 set (`proposal.md`, "The order of the work"). Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a test, named below by its path and the scenario's name. Stages 1a to 7 are written as tasks a builder can take. Stages 8 to 14 are outlines: the revision that details each stage writes its tasks, its tests and its spec deltas before any code, and the owner sees that revision as a pull request of its own.
+The work is in fourteen stages (1a, 1b and 1c, then 2 to 14), placed in the order that the owner's decisions of 2026-12-24 set (`proposal.md`, "The order of the work"). Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a test, named below by its path and the scenario's name. Stages 1a to 7 and stage 9 are written as tasks a builder can take. Stage 8 and stages 10 to 14 are outlines: the revision that details each stage writes its tasks, its tests and its spec deltas before any code, and the owner sees that revision as a pull request of its own.
 
 **The order of the work,** by section of this file, with the stages that someone who did not write them reviews before they are merged marked **(review)**:
 
@@ -16,7 +16,7 @@ The work is in fourteen stages (1a, 1b and 1c, then 2 to 14), placed in the orde
 | 8 | 6 | 8 | **(review)** of its design before any code, and of its code. |
 | 9 | 7 | 9 | **(review)** of its design before any code, and of its code. |
 | 10 | 8 | 10 | **(review)** |
-| 11 | 9 | 11 | **(review)** |
+| 11 | 9 | 11 | **(review)** of each of its pull requests. |
 | 12 | 10 | 12 | **(review)** |
 | 13 | 11 | 13 | **(review)** |
 | 14 | 12 | 14 | **(review)** of each of its two pull requests. |
@@ -25,7 +25,7 @@ The work is in fourteen stages (1a, 1b and 1c, then 2 to 14), placed in the orde
 
 Section 17, the adversarial check of the whole module, is not a stage: it is done before the release that carries Music, and again after stages 8 and 13.
 
-The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 1b needs question 3; stage 1c needs questions 7 and 8; stage 2 needs question 5; stage 7 needs questions 10 to 12 before its third pull request; stage 9 needs question 6; stage 10 needs question 4. Question 9 needs no answer before any stage. A stage whose question is not answered waits.
+The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 1b needs question 3; stage 1c needs questions 7 and 8; stage 2 needs question 5; stage 7 needs questions 10 to 12 before its third pull request; stage 9 needs questions 6 and 15 to 19 before its first pull request; stage 10 needs question 4. Question 9 needs no answer before any stage. A stage whose question is not answered waits.
 
 Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
 
@@ -407,21 +407,44 @@ In three pull requests: the design, audio conversion of an album in the conversi
 
 ## 10. Stage 8: Soulseek through slskd (hard, outline)
 
-- [ ] 10.1 The revision that details the stage: read the slskd that the owner runs, with the owner's leave (its version, its key roles and its downloads folder); assumptions A27 to A29 and A39 checked; its tasks, tests and spec deltas (`music`, `downloaders`) written from `design.md` section 15.
+- [ ] 10.1 The revision that details the stage: read the slskd that the owner runs, with the owner's leave (its version, its key roles and its downloads folder); assumptions A27 to A29 and A39 checked; its tasks, tests and spec deltas (`music`, `downloaders`) written from `design.md` section 15, with stage 9's requirements R8.1 to R8.6 (section 16).
 - [ ] 10.2 The client kind `slskd` and its form with where to get its key; the source of the module's own; the protocol `soulseek` in `music.protocol`; the checks of files from strangers; its fuzz target `fuzz-download-slskd`.
 - [ ] 10.3 The guide page "Get music from Soulseek", with sharing and slskd's own configuration.
 - [ ] 10.4 The review of stage 8 by someone who did not write it.
 
-## 11. Stage 9: single songs and missing songs (hard, outline)
+## 11. Stage 9: single songs and missing songs (hard)
 
-- [ ] 11.1 The revision that details the stage from `design.md` section 16 (question 6), with its tasks, tests and spec delta.
-- [ ] 11.2 A song wanted on its own (`music_song`), its album chosen by rank, filed into its album's folder; missing songs looked for one by one in the order of sources.
-- [ ] 11.3 The guide page "Get single songs and missing songs".
-- [ ] 11.4 The review of stage 9 by someone who did not write it.
+In two pull requests, and a third with stage 8: wanting a song; songs from singles; Soulseek for songs (`design.md` section 16, "Pull requests and their reviews"). The first needs questions 6 and 15 to 19 answered and pull request 207 merged; the second needs the tag writer (pull request 202) merged, and may be one with the first when that is merged before the first starts. Tests are in `tests/test-music.c` (`/music/song/`), `tests/test-music-import.c` (`/music/import/song-`), `tests/test-web-music.c` (`/web/music/`) and `tests/test-meta-musicbrainz.c` (`/meta/musicbrainz/`), with the stand-ins of section 16, "Tests and stand-ins". C names for wanted songs say "wanted" (`AxisMusicWantedSong`), since `AxisMusicSong` is the player's.
+
+- [x] 11.1 The revision that details the stage: `design.md` section 16 written in full, with the spec deltas (`music`, `metadata`) and these tasks. Written on 2026-12-26 (branch `music-9-design`), with questions 15 to 19 put to the owner. Its review by someone who did not write it, before any code, is to come.
+
+The first pull request, wanting a song:
+
+- [ ] 11.2 Migration `music_songs`: `music_song` (unique by recording), `music_grab_song`, `music_grab.for_songs`, `meta_music_recording_group`, each foreign key with its index, and the kinds `song_wanted`, `song_unwanted`, `song_not_found` and `song_looked_again` in the check of `music_event.kind`, rebuilt from the kinds it has and those in use. Test `/music/song/migration-kinds-kept` (a kind of another stage survives the rebuild).
+- [ ] 11.3 MusicBrainz (`src/meta/axis-meta-musicbrainz.c`, `axis-meta-music-fetch.c`): the recording search reads each recording's releases and their groups where the answer gives them (A61); the browse of a recording's releases (call 6) in pages of 100, at most 3, storing at most 50 groups in `meta_music_recording_group`, read again after 7 days; both answers' new hand-made fixtures with made-up ids, and seeds of both for `fuzz-meta-musicbrainz`; A61 and A62 checked against MusicBrainz in a session as task 1.6's were, with the results written into "Assumptions to verify". Tests `/meta/musicbrainz/parse/recording-search-releases`, `/meta/musicbrainz/parse/releases-by-recording`, `/meta/musicbrainz/recording-groups-two-pages`, `/meta/musicbrainz/recording-groups-bounded` and `/meta/musicbrainz/recording-groups-cached`.
+- [ ] 11.4 Wanting a song: Add music's song search; the header's link **Find the song**; the artist's page's link; Get this song (`/music/songs/get`) with the rank, the box, the profile and folder for a new album, and its post in one transaction that adds the album with its switch off and `added_how` `song` and queues its releases' job, refusing an album that is not among the stored groups. Tests `/web/music/song-want-from-search`, `/web/music/song-want-from-album-page`, `/web/music/song-has-it-already`, `/web/music/song-wanted-elsewhere`, `/web/music/header-song-link`, `/music/song/rank-studio-before-single`, `/music/song/rank-managed-first`, `/web/music/song-choose-another`, `/web/music/song-album-not-a-holder` and `/music/song/crash-after-want`.
+- [ ] 11.5 The states: a wanted song's, worked out in one function beside `axis_album_derive()`; `axis_album_derive()` and `AXIS_MUSIC_WHOLE_SQL` read wanted songs; the switch untouched by wanting, filing and stopping. The album's page (the state's line, the Tracks card's rows and buttons, "Also in the library", the formats' line, the box's own form), Wanted's card Songs you asked for, Missing songs' filter, and Music settings' **Largest album to download for one song**, each by the rule of the change `action-rows`. Tests `/music/song/filed-quiet`, `/music/song/state-wanted-named`, `/web/music/song-stop-looking-keeps`, `/web/music/missing-songs-leaves-song-albums`, `/music/song/state-downloading`, `/web/music/song-bonus-listed`, `/music/song/filed-then-deleted` and `/web/music/song-title-markup`.
+- [ ] 11.6 Stop wanting this song with its confirmation of each outcome, under the album's lock; giving up after 20 searches with no notice; Look again; and a new kind of source, after which each Not found song has 3 searches left. Tests `/web/music/song-stop-wanting`, `/music/song/stop-during-grab` (nothing filed, the download removed, its release not blocked), `/music/song/stop-during-placing`, `/music/song/given-up`, `/web/music/song-look-again`, `/web/music/song-look-again-twice` and `/music/song/new-source-again`.
+- [ ] 11.7 The search: the album's own ask for a song with `whole_album`; its limit `music.whole_album_max_mb`; the ranking by the most songs of L a release brings, then the fewest others; `claimed()` writes `music_grab_song` and `for_songs`; `finished()` makes the album's next search due at once while it lacks songs of L; the scheduler takes an album with a wanted song whose switch is off. Tests `/music/song/whole-album-off`, `/music/song/whole-album-limit`, `/music/song/whole-album-seeding`, `/music/song/search-nothing-wanted`, `/music/song/search-one-budget`, `/music/song/next-search-due` (a song filed from a whole album while another wanted song lacks its file), `/music/song/not-allowed-said` (a song without the box says that Axis can get it only with its whole album), `/music/song/crash-during-search` (a song's count rises once) and `/music/song/crash-at-claim`.
+- [ ] 11.8 The import of a grab for songs, from releases of the album's own group: the decision song by song with `present_only`, its holds `music_song_length` (File this version) and `music_song_near`, and the refusal of another recording; songs nobody asked for left with the download and named in the record; the hold's boxes, a ticked song made a wanted song and filed in one post checked under the import's lock; the matched release set only when the album had no present file and only to a release of its group; filing into the album's folder, beside a person's copy with 207's hold and the answer Stop wanting this song when the folder has the song; the numbering by the release that holds the song; never over a name, never a second copy; Navidrome once. Tests `/music/song/whole-album-files-song`, `/music/import/song-recording-id`, `/music/import/song-title-length`, `/music/import/song-length-held`, `/web/music/song-file-this-version`, `/music/import/song-near-held`, `/music/import/song-live-refused`, `/music/import/song-extras-left`, `/web/music/song-extras-ticked`, `/web/music/song-extras-hostile-ids`, `/web/music/song-extras-token-stale`, `/music/import/song-into-album-folder`, `/music/import/song-beside-person-copy`, `/music/import/song-person-has-it`, `/music/import/song-name-taken`, `/music/import/song-counted-release-stays`, `/music/import/song-numbered-by-holder`, `/music/import/song-navidrome-once`, `/music/import/song-title-path`, `/music/import/song-other-format`, `/music/import/song-never-replaces`, `/music/import/song-decide-again`, `/music/import/song-crash-placing` and `/music/import/song-crash-linking`.
+- [ ] 11.9 The forms: each without its token, from an account that is not an administrator, with the id of another album, track, recording or import, and with Music switched off between the page and the post. Tests `/web/music/song-forms-token` and `/web/music/song-forms-viewer`. No new notice kind: `tests/test-web-attention-reason.c` gains rows for `music.held` with a song's hold, which names the album and the song.
+
+The second pull request, songs from singles (after pull request 202):
+
+- [ ] 11.10 The song's groups as targets of the matcher (`src/modules/music/axis-music-search.c`); the asks by song (at most 3 songs, 2 groups each, or once by title), also an album's missing songs with its switch on; the size of a single; a single ranked before a whole album; a grab by hand of a song's single made for that song; in the import, tags that name a song's group expected; the tag writer tags each song as its album's; and the words of 11.7 that a song is got only with its whole album removed. Tests `/music/song/match-single-name`, `/music/song/match-title-track`, `/music/song/match-single-too-large`, `/music/song/match-other-artist`, `/music/song/single-before-album`, `/music/song/search-three-songs`, `/music/song/search-missing-by-song`, `/music/song/search-next-at-once`, `/music/import/song-tags-name-single` and `/music/import/song-tagged-as-album`.
+
+The third, with stage 8:
+
+- [ ] 11.11 Soulseek for songs, R8.1 to R8.6 of section 16, written into stage 8's revision (task 10.1) and built with its source or after it. Tests named by that revision.
+
+For each pull request:
+
+- [ ] 11.12 The guide page "Get single songs and missing songs" (`docs/45-get-single-songs-and-missing-songs.md`: 43 and 44 are stage 4's), linked from the docs index, with `docs/39-find-and-download-music.md` and stage 4's page on Missing songs updated, and the shared pages that list modules checked. Known limits: those of section 16. Each pull request adds what it brings.
+- [ ] 11.13 The review of each pull request by someone who did not write it, as `design.md` "Independent review" says for 9.
 
 ## 12. Stage 10: YouTube for single songs (hard, outline)
 
-- [ ] 12.1 The revision that details the stage from `design.md` section 17 (question 4), with its tasks, tests and spec deltas (`music`, `youtube`); assumptions A30 to A32 checked.
+- [ ] 12.1 The revision that details the stage from `design.md` section 17 (question 4), with its tasks, tests and spec deltas (`music`, `youtube`), with stage 9's requirements R10.1 to R10.5 (section 16); assumptions A30 to A32 checked.
 - [ ] 12.2 The search written by Axis from MusicBrainz's words only, the score and its limits, the audio-only fetch kept as served and labelled.
 - [ ] 12.3 The guide page gains YouTube, with its risks and a link to YouTube's terms.
 - [ ] 12.4 The review of stage 10 by someone who did not write it.
