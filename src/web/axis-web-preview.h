@@ -228,6 +228,102 @@ axis_web_preview_trial_card(
 	const AxisWebPreviewTrial *trial
 );
 
+/* ── A track's player (the Music module's album page) ────────────── */
+
+/**
+ * AxisWebPreviewAudio:
+ * @file_id: the library file
+ * @type: the type of its format, for the <source> (never sniffed:
+ *   "audio/flac", "audio/mpeg", "audio/ogg; codecs=opus", ...)
+ * @note: (nullable): what most browsers make of it, in words, when they
+ *   probably cannot play it (or when only some can)
+ * @plays: whether a player is offered: %FALSE when most browsers are
+ *   believed not to play it (APE, WavPack, WMA, DSD; ALAC outside Safari
+ *   still gets a player, since Safari plays it)
+ * @src: where the file is played from (the file handler's address)
+ * @link_action: the POST that makes its link for a media player
+ */
+typedef struct
+{
+	gint64    file_id;
+	gchar    *type;
+	gchar    *note;
+	gboolean  plays;
+	gchar    *src;
+	gchar    *link_action;
+} AxisWebPreviewAudio;
+
+/**
+ * axis_web_preview_audio_collect:
+ * @file_id: a library file
+ * @name: its name beneath its library folder, for its extension
+ * @codec: (nullable): the codec the caller knows, used while the probe has
+ *   not read the file
+ *
+ * What a browser probably makes of the file, from what the probe holds
+ * (and without knowing the browser).  Blocks on the database: not for the
+ * main loop.
+ *
+ * Returns: (transfer full) (nullable): %NULL when the file is not a
+ *   present audio or video file
+ */
+AxisWebPreviewAudio *
+axis_web_preview_audio_collect(
+	AxisWebPreview *self,
+	gint64          file_id,
+	const gchar    *name,
+	const gchar    *codec
+);
+
+void
+axis_web_preview_audio_free(AxisWebPreviewAudio *audio);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisWebPreviewAudio, axis_web_preview_audio_free)
+
+/**
+ * axis_web_preview_audio_player:
+ * @id: (nullable): the element's id
+ * @autoplay: whether it starts by itself once it is there
+ *
+ * `<audio controls preload="none">` with one `<source>` of the file's play
+ * address and its type, and, for a browser that shows no player, words
+ * and the address.  No I/O.
+ *
+ * Returns: (transfer full): the element
+ */
+HtmxNode *
+axis_web_preview_audio_player(
+	const AxisWebPreviewAudio *audio,
+	const gchar               *id,
+	gboolean                   autoplay
+);
+
+/* The small form "Make a link for a media player" for the file (an
+ * administrator's), or %NULL for anyone else.  No I/O. */
+HtmxNode *
+axis_web_preview_audio_link_form(
+	HtmxRequest               *request,
+	const AxisWebPreviewAudio *audio
+);
+
+/**
+ * axis_web_preview_play_address:
+ * @file_id: a file that the caller found present
+ *
+ * A new link for a media player to the file, in the form a player opens:
+ * the scheme and the host the browser used, then the link's path, which
+ * ends as a file's play link does (%AXIS_WEB_PREVIEW_LINK_S from now).
+ *
+ * Returns: (transfer full) (nullable): %NULL when the host cannot be
+ *   written into an address
+ */
+gchar *
+axis_web_preview_play_address(
+	AxisWebPreview *self,
+	HtmxRequest    *request,
+	gint64          file_id
+);
+
 /* ── Attachments (a book's Download) ──────────────────────────── */
 
 /* The second policy of an answer that carries a file's bytes: appended

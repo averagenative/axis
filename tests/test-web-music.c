@@ -52,15 +52,27 @@
 #include "web/axis-web-auth.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-indexers.h"
+#include "web/axis-web-library.h"
 #include "web/axis-web-meta.h"
+#include "web/axis-web-preview.h"
+#include "web/axis-web-probe.h"
+#include "probe/axis-probe.h"
 #include "web/axis-web-quality.h"
 #include "web/axis-web-ready.h"
 #include "web/axis-web-settings.h"
 #include "web/axis-web-storage.h"
 
+/* The data of a case that has the player's parts: the probe, the file
+ * handler (web/axis-web-preview.h) and the module that serves a file. */
+#define WITH_PLAYER GINT_TO_POINTER(1)
+
 typedef struct
 {
 	AxisTestLibrary     *t;
+	AxisProbe           *probe;
+	AxisWebPreview      *preview;
+	AxisWebProbe        *probe_ui;
+	AxisWebLibrary      *library_ui;
 	gchar               *disk;
 	gint64               volume_id;
 	AxisDataDir         *data;
@@ -139,6 +151,18 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->music = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
 	fx->ready_ui = axis_web_ready_new(fx->meta, fx->indexers, fx->downloads, fx->t->storage);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, NULL);
+	if (data == WITH_PLAYER) {
+		AxisWebPreviewOptions options;
+
+		fx->probe = axis_probe_new(fx->t->pool, fx->t->storage, NULL);
+		memset(&options, 0, sizeof(options));
+		options.chunk_bytes = 16 * 1024;
+		fx->preview = axis_web_preview_new(fx->t->storage, fx->probe, NULL, &options);
+		fx->library_ui = axis_web_library_new(fx->t->library, fx->t->storage);
+		fx->probe_ui = axis_web_probe_new(fx->probe, fx->t->storage);
+		axis_web_probe_set_preview(fx->probe_ui, fx->preview);
+		axis_music_set_preview(fx->music, fx->preview);
+	}
 
 	fx->registry = axis_module_registry_new();
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
@@ -155,6 +179,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_music_get_module(), fx->music, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_ready_get_module(), fx->ready_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
+	if (fx->probe_ui != NULL) {
+		g_assert_true(axis_module_registry_register(fx->registry, axis_web_library_get_module(), fx->library_ui,
+			&error));
+		g_assert_true(axis_module_registry_register(fx->registry, axis_web_probe_get_module(), fx->probe_ui, &error));
+	}
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
@@ -185,7 +214,13 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	}
 	g_object_unref(fx->session);
 	htmx_server_stop(fx->server);
+	if (fx->preview != NULL)
+		axis_web_preview_stop(fx->preview);
 	axis_web_stop(fx->web);
+	if (fx->probe_ui != NULL) {
+		axis_web_probe_stop(fx->probe_ui);
+		axis_web_library_stop(fx->library_ui);
+	}
 	axis_web_storage_stop(fx->storage_ui);
 	axis_music_stop(fx->music);
 	if (fx->jobs != NULL) {
@@ -214,6 +249,12 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_module_registry_free(fx->registry);
 	axis_web_ready_free(fx->ready_ui);
 	axis_music_unref(fx->music);
+	if (fx->probe_ui != NULL) {
+		axis_web_probe_free(fx->probe_ui);
+		axis_web_library_free(fx->library_ui);
+	}
+	g_clear_pointer(&fx->preview, axis_web_preview_unref);
+	g_clear_pointer(&fx->probe, axis_probe_unref);
 	axis_books_unref(fx->books);
 	axis_tv_unref(fx->tv);
 	axis_movies_unref(fx->movies);
@@ -757,7 +798,7 @@ test_add_twice(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/add?q=Copperfen+Nights");
 	assert_contains(reply.body, "aria-label=\"Copperfen Nights in Music, Wanted: open it\"");
 	assert_lacks(reply.body, "aria-label=\"Add Copperfen Nights\"");
-	g_free(link);
+	g_clear_pointer(&link, g_free);
 	link = g_strdup_printf("<a href=\"/music/albums/%" G_GINT64_FORMAT "\">", album);
 	assert_contains(reply.body, link);
 	axis_test_reply_clear(&reply);
@@ -4596,6 +4637,399 @@ test_follow_viewer(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 0);
 }
 
+/* ── The player (stage 2, tasks 4.10 to 4.13) ──────────────────── */
+
+/* The ids of the tracks of the reference release of the album of @title,
+ * in order. */
+static GArray *
+tracks_of(
+	Fixture *fx,
+	gint64   title
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT t.id FROM meta_music_track t JOIN meta_music_group mg"
+		" ON mg.reference_release_id = t.release_id AND mg.title_id = %" G_GINT64_FORMAT
+		" ORDER BY t.medium, t.position", title);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint i;
+
+	g_assert_nonnull(conn);
+	g_assert_true(axis_db_conn_exec(conn, sql, 0, NULL, &result, &error));
+	axis_db_pool_release(fx->t->pool, conn);
+	for (i = 0; i < (guint)axis_db_result_get_n_rows(result); i++) {
+		gint64 id = 0;
+
+		axis_db_result_get_int64(result, i, 0, &id);
+		g_array_append_val(ids, id);
+	}
+	return ids;
+}
+
+/* A song of the album: the file @name (with @bytes in it) in the album's
+ * folder of a Music folder, scanned, and filed under @track as @format
+ * with @codec.  The library file's id. */
+static gint64
+file_song(
+	Fixture     *fx,
+	gint64       root,
+	gint64       album,
+	gint64       track,
+	const gchar *name,
+	const gchar *bytes,
+	const gchar *format,
+	const gchar *codec
+){
+	g_autofree gchar *path = g_build_filename(fx->disk, "music", name, NULL);
+	g_autofree gchar *sql = NULL;
+	gint64 file;
+
+	g_assert_true(g_file_set_contents(path, bytes, -1, NULL));
+	axis_scan_result_free(axis_test_library_scan_expect(fx->t, root, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	file = axis_test_library_n(fx->t, "SELECT id FROM library_file WHERE root_id = %" G_GINT64_FORMAT
+		" AND rel_path = '%s'", root, name);
+	g_assert_cmpint(file, >, 0);
+	sql = g_strdup_printf("INSERT INTO music_file (album_id, file_id, track_id, format, codec) VALUES (%"
+		G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", '%s', '%s')", album, file, track, format, codec);
+	axis_test_db_exec(fx->t->db, sql);
+	return file;
+}
+
+#define SONG_BYTES "fLaC made-up bytes of a song that no player has to decode, long enough to ask a range of"
+
+/* The number of times @needle is in @haystack. */
+static guint
+count_of(
+	const gchar *haystack,
+	const gchar *needle
+){
+	guint n = 0;
+	const gchar *at = haystack;
+
+	while ((at = strstr(at, needle)) != NULL) {
+		n++;
+		at += strlen(needle);
+	}
+	return n;
+}
+
+/*
+ * Spec (music): Play an album.  The page of an album that has three of its
+ * songs gives each its own player: preload none, one source of the file's
+ * play address and its type; a song without a file says it is not in the
+ * library.  A player asks for the next song's player when it ends, which
+ * the route answers with autoplay; the address plays with byte ranges.
+ */
+static void
+test_player_play(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) tracks = NULL;
+	g_autofree gchar *first_src = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *next = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+	gint64 one;
+	gint64 two;
+	gint64 three;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	tracks = tracks_of(fx, title_of(fx, AXIS_TEST_MB_B1));
+	g_assert_cmpuint(tracks->len, >=, 6);
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	one = file_song(fx, root, album, g_array_index(tracks, gint64, 0), "01 - One.flac", SONG_BYTES, "FLAC", "flac");
+	two = file_song(fx, root, album, g_array_index(tracks, gint64, 1), "02 - Two.mp3", SONG_BYTES, "MP3", "mp3");
+	three = file_song(fx, root, album, g_array_index(tracks, gint64, 4), "05 - Three.ogg", SONG_BYTES, "Vorbis",
+		"vorbis");
+
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(count_of(reply.body, "<audio "), ==, 3);
+	g_assert_cmpuint(count_of(reply.body, "preload=\"none\""), ==, 3);
+	g_assert_cmpuint(count_of(reply.body, "controls"), >=, 3);
+	assert_lacks(reply.body, "autoplay");
+	first_src = g_strdup_printf("<source src=\"/library/file/%" G_GINT64_FORMAT "/play\" type=\"audio/flac\" />", one);
+	assert_contains(reply.body, first_src);
+	{
+		g_autofree gchar *mp3 = g_strdup_printf("<source src=\"/library/file/%" G_GINT64_FORMAT
+			"/play\" type=\"audio/mpeg\" />", two);
+		g_autofree gchar *ogg = g_strdup_printf("<source src=\"/library/file/%" G_GINT64_FORMAT
+			"/play\" type=\"audio/ogg; codecs=vorbis\" />", three);
+
+		assert_contains(reply.body, mp3);
+		assert_contains(reply.body, ogg);
+	}
+	assert_contains(reply.body, "Not in the library");
+	/* Each player but the last asks for the next one's player. */
+	next = g_strdup_printf("hx-get=\"/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT "/player\"", album,
+		g_array_index(tracks, gint64, 1));
+	assert_contains(reply.body, next);
+	g_assert_cmpuint(count_of(reply.body, "hx-trigger=\"ended\""), ==, 2);
+	/* Play in another player: a button that posts, with the token. */
+	assert_contains(reply.body, "Play in another player");
+	assert_contains(reply.body, "/play-list\"");
+	assert_csp_clean(reply.body);
+	save_page("album-player.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The next player: a part, with autoplay and the way to the next. */
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT "/player", album,
+		g_array_index(tracks, gint64, 1));
+	reply = get_part(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<audio ");
+	assert_contains(reply.body, "autoplay");
+	assert_contains(reply.body, "preload=\"none\"");
+	{
+		g_autofree gchar *id = g_strdup_printf("id=\"player-%" G_GINT64_FORMAT "\"", g_array_index(tracks, gint64, 1));
+		g_autofree gchar *after = g_strdup_printf("hx-get=\"/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT
+			"/player\"", album, g_array_index(tracks, gint64, 4));
+
+		assert_contains(reply.body, id);
+		assert_contains(reply.body, after);
+	}
+	assert_lacks(reply.body, "<html");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	/* The last one has none after it; one without a file, or another
+	 * album's, is not found. */
+	g_free(path);
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT "/player", album,
+		g_array_index(tracks, gint64, 4));
+	reply = get_part(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "hx-get");
+	axis_test_reply_clear(&reply);
+	g_free(path);
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT "/player", album,
+		g_array_index(tracks, gint64, 2));
+	reply = get_part(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* What the player points at is the preview's file handler: the bytes,
+	 * and a range of them. */
+	{
+		g_autofree gchar *play = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/play", one);
+		static const gchar *const range[] = { "Range", "bytes=5-9", NULL };
+
+		reply = get_as(fx, fx->admin, play);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_cmpstr(reply.body, ==, SONG_BYTES);
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Content-Type"), ==, "audio/flac");
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Accept-Ranges"), ==, "bytes");
+		axis_test_reply_clear(&reply);
+		reply = axis_test_web_request(fx->session, fx->port, "GET", play, fx->admin, range, NULL);
+		g_assert_cmpuint(reply.status, ==, 206);
+		g_assert_cmpuint(reply.length, ==, 5);
+		axis_test_reply_clear(&reply);
+		/* A21: several ranges get the whole file with 200, as the handler
+		 * says; no browser is believed to ask for them. */
+		{
+			static const gchar *const several[] = { "Range", "bytes=0-1,4-5", NULL };
+
+			reply = axis_test_web_request(fx->session, fx->port, "GET", play, fx->admin, several, NULL);
+			g_assert_cmpuint(reply.status, ==, 200);
+			g_assert_cmpstr(reply.body, ==, SONG_BYTES);
+			axis_test_reply_clear(&reply);
+		}
+	}
+}
+
+/*
+ * Spec (music): A format most browsers cannot play.  A song of APE or
+ * WavPack says so on its row and offers its play link, with no player; an
+ * ALAC song says that only Safari plays it, and has its player.
+ */
+static void
+test_player_unplayable(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) tracks = NULL;
+	g_autofree gchar *link = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+	gint64 ape;
+	gint64 wavpack;
+	gint64 alac;
+	gint64 flac;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	tracks = tracks_of(fx, title_of(fx, AXIS_TEST_MB_B1));
+	g_assert_cmpuint(tracks->len, >=, 4);
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	ape = file_song(fx, root, album, g_array_index(tracks, gint64, 0), "01 - One.ape", SONG_BYTES, "other", "ape");
+	wavpack = file_song(fx, root, album, g_array_index(tracks, gint64, 1), "02 - Two.wv", SONG_BYTES, "other",
+		"wavpack");
+	alac = file_song(fx, root, album, g_array_index(tracks, gint64, 2), "03 - Three.m4a", SONG_BYTES, "lossless",
+		"alac");
+	flac = file_song(fx, root, album, g_array_index(tracks, gint64, 3), "04 - Four.flac", SONG_BYTES, "FLAC", "flac");
+
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	/* The ALAC and FLAC songs have players; the APE and WavPack ones do not. */
+	g_assert_cmpuint(count_of(reply.body, "<audio "), ==, 2);
+	assert_contains(reply.body, "Browsers cannot play this kind of sound (APE).");
+	assert_contains(reply.body, "Browsers cannot play this kind of sound (WAVPACK).");
+	assert_contains(reply.body, "Safari can");
+	link = g_strdup_printf("action=\"/library/file/%" G_GINT64_FORMAT "/play-link\"", ape);
+	assert_contains(reply.body, link);
+	g_clear_pointer(&link, g_free);
+	link = g_strdup_printf("action=\"/library/file/%" G_GINT64_FORMAT "/play-link\"", wavpack);
+	assert_contains(reply.body, link);
+	g_clear_pointer(&link, g_free);
+	link = g_strdup_printf("action=\"/library/file/%" G_GINT64_FORMAT "/play-link\"", alac);
+	assert_contains(reply.body, link);
+	g_clear_pointer(&link, g_free);
+	link = g_strdup_printf("src=\"/library/file/%" G_GINT64_FORMAT "/play\"", ape);
+	assert_lacks(reply.body, link);
+	g_clear_pointer(&link, g_free);
+	link = g_strdup_printf("src=\"/library/file/%" G_GINT64_FORMAT "/play\"", flac);
+	assert_contains(reply.body, link);
+	g_clear_pointer(&link, g_free);
+	assert_contains(reply.body, "Make a link for a media player");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The song that follows an unplayable one is the one the previous
+	 * player asks for: a song that plays, never the APE file. */
+	{
+		g_autofree gchar *path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT "/player",
+			album, g_array_index(tracks, gint64, 0));
+
+		reply = get_part(fx, fx->admin, path);
+		g_assert_cmpuint(reply.status, ==, 404);
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
+ * Spec (music): Play in another player.  A form's POST answers an .m3u
+ * list of the album's songs that have a file, in the order of the album,
+ * each address a link that plays without a session and ends after 4 hours;
+ * the list is not kept by a cache.
+ */
+static void
+test_player_m3u(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) tracks = NULL;
+	g_autoptr(GRegex) address = NULL;
+	g_autoptr(GMatchInfo) found = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+	const gchar *disposition;
+	gchar *link;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	tracks = tracks_of(fx, title_of(fx, AXIS_TEST_MB_B1));
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	(void)file_song(fx, root, album, g_array_index(tracks, gint64, 3), "04 - Four.flac", SONG_BYTES, "FLAC", "flac");
+	(void)file_song(fx, root, album, g_array_index(tracks, gint64, 1), "02 - Two.mp3", SONG_BYTES, "MP3", "mp3");
+	(void)file_song(fx, root, album, g_array_index(tracks, gint64, 2), "03 - Three.ape", SONG_BYTES, "other", "ape");
+	page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/play-list", album);
+
+	reply = post_as(fx, fx->admin, page, path, "");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_true(g_str_has_prefix(axis_test_reply_header(&reply, "Content-Type"), "audio/x-mpegurl"));
+	disposition = axis_test_reply_header(&reply, "Content-Disposition");
+	g_assert_nonnull(disposition);
+	assert_contains(disposition, "attachment");
+	assert_contains(disposition, ".m3u");
+	assert_contains(axis_test_reply_header(&reply, "Cache-Control"), "no-store");
+	g_assert_true(g_str_has_prefix(reply.body, "#EXTM3U\n"));
+	/* Three songs, in the album's order (two, three, four), each with a line
+	 * of its own and an address that is a link. */
+	g_assert_cmpuint(count_of(reply.body, "#EXTINF:"), ==, 3);
+	g_assert_cmpuint(count_of(reply.body, "http://127.0.0.1:"), ==, 3);
+	address = g_regex_new("^(http://127\\.0\\.0\\.1:\\d+/play/file/[^\\s]+)$", G_REGEX_MULTILINE, 0, NULL);
+	g_assert_true(g_regex_match(address, reply.body, 0, &found));
+	link = g_match_info_fetch(found, 1);
+	g_assert_nonnull(link);
+	assert_lacks(reply.body, "\r");
+	axis_test_reply_clear(&reply);
+
+	/* The link plays with no session, and ends as a file's link does. */
+	{
+		const gchar *local = strstr(link, "/play/file/");
+
+		reply = get_as(fx, NULL, local);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_cmpstr(reply.body, ==, SONG_BYTES);
+		axis_test_reply_clear(&reply);
+		axis_web_preview_set_time_offset(fx->preview, AXIS_WEB_PREVIEW_LINK_S + 60);
+		reply = get_as(fx, NULL, local);
+		g_assert_cmpuint(reply.status, ==, 410);
+		axis_test_reply_clear(&reply);
+		axis_web_preview_set_time_offset(fx->preview, 0);
+	}
+	g_clear_pointer(&link, g_free);
+
+	/* An album with no song in the library has no list. */
+	{
+		g_autofree gchar *empty = g_strdup_printf("DELETE FROM music_file WHERE album_id = %" G_GINT64_FORMAT, album);
+
+		axis_test_db_exec(fx->t->db, empty);
+	}
+	reply = post_as(fx, fx->admin, page, path, "");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Not an administrator.  A viewer's page of the album says
+ * which songs are in the library and has no player, no list and no link;
+ * the routes of the players refuse the viewer.
+ */
+static void
+test_player_not_admin(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) tracks = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *list = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	tracks = tracks_of(fx, title_of(fx, AXIS_TEST_MB_B1));
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	(void)file_song(fx, root, album, g_array_index(tracks, gint64, 0), "01 - One.flac", SONG_BYTES, "FLAC", "flac");
+
+	reply = album_page(fx, fx->viewer, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "In the library");
+	assert_contains(reply.body, "Not in the library");
+	assert_lacks(reply.body, "<audio");
+	assert_lacks(reply.body, "Play in another player");
+	assert_lacks(reply.body, "/play-link");
+	assert_lacks(reply.body, "/library/file/");
+	axis_test_reply_clear(&reply);
+
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/songs/%" G_GINT64_FORMAT "/player", album,
+		g_array_index(tracks, gint64, 0));
+	reply = get_part(fx, fx->viewer, path);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	list = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/play-list", album);
+	reply = post_as(fx, fx->viewer, "/music", list, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Without a session at all, nothing is played. */
+	reply = get_as(fx, NULL, path);
+	g_assert_cmpuint(reply.status, !=, 200);
+	axis_test_reply_clear(&reply);
+}
+
 
 int
 main(int argc, char **argv)
@@ -4649,5 +5083,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/follow/stop-during-read", Fixture, NULL, test_follow_stop_during_read);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/artist-merge", Fixture, NULL, test_follow_artist_merge);
 	AXIS_TEST_ADD_DB_CASE("/web/music/follow-viewer", Fixture, NULL, test_follow_viewer);
+	AXIS_TEST_ADD_DB_CASE("/web/music/player/play", Fixture, WITH_PLAYER, test_player_play);
+	AXIS_TEST_ADD_DB_CASE("/web/music/player/unplayable", Fixture, WITH_PLAYER, test_player_unplayable);
+	AXIS_TEST_ADD_DB_CASE("/web/music/player/m3u", Fixture, WITH_PLAYER, test_player_m3u);
+	AXIS_TEST_ADD_DB_CASE("/web/music/player/not-admin", Fixture, WITH_PLAYER, test_player_not_admin);
 	return g_test_run();
 }
