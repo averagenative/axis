@@ -315,6 +315,7 @@ These settings are in the **Music settings** card under **System**, then
 | **Give up on a stalled album download after** | 6 hours | A download that hasn't grown for this long is put on the album's blocklist, removed from its download client with its data, and the next best release is sought. |
 | **Prefer album releases from** | Usenet, then torrent | Between two releases the format profile ranks equal, the one from the kind of source that comes first is taken. It never makes Axis take a lower format. |
 | **Usenet retention for album searches, in days** | 0 | How long your Usenet provider keeps articles. An older Usenet release is refused. 0 means not known. |
+| **Share of MusicBrainz's requests for followed artists** | 50 | The share, in percent, of the requests that MusicBrainz allows Axis in an hour that the daily read of followed artists may use. See [Follow an artist](42-follow-an-artist.md#when-axis-looks-for-new-albums). |
 
 ## Read why Axis chose a release
 
@@ -700,7 +701,9 @@ To remove it:
 
 Axis stops looking after the album. Its files in the Music folder stay
 where they are: nothing is deleted. Its details stay known, and
-**History** keeps its name. You can add it again later.
+**History** keeps its name. You can add it again later. No follow of an
+artist adds it again; see
+[What no follow adds](42-follow-an-artist.md#what-no-follow-adds).
 
 When a download of the album was sent, or has finished and waits **To
 import**, the confirmation page names it. The download stays at its

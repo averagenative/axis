@@ -154,7 +154,7 @@ NAMED_HOSTS = (
     "therarbg.com", "therarbg.to", "rargb.to", "torrents-csv.com", "ddos-guard.net",
     "opentrackr.org", "stealth.si", "torrent.eu.org", "desync.com", "openbittorrent.com", "tracker.cl",
     # Download clients, media servers and indexer managers: their documents.
-    "sabnzbd.org", "deluge.readthedocs.io", "jellyfin.org", "plex.tv", "servarr.com", "prowlarr.com",
+    "sabnzbd.org", "deluge.readthedocs.io", "jellyfin.org", "navidrome.org", "plex.tv", "servarr.com", "prowlarr.com",
     "trash-guides.info",
     # The one site the YouTube downloader takes addresses of (add-youtube-downloader).
     "youtube.com", "youtu.be",
@@ -249,7 +249,7 @@ PRIVATE_ADDRESSES = frozenset((
     "10.200.3.4", "10.8.0.2", "10.8.0.3", "10.9.0.2", "10.9.9.9", "100.64.0.1", "100.64.0.7",
     "172.16.0.1", "172.16.0.10", "172.18.0.2", "172.18.0.5", "172.20.0.2", "172.20.0.3", "172.20.0.4",
     "172.20.0.9", "172.20.1.1", "172.20.1.16", "172.20.1.17", "172.20.1.40", "172.30.0.2",
-    "192.168.0.1", "192.168.1.1", "192.168.1.5", "192.168.1.6", "192.168.1.10", "192.168.1.11",
+    "192.168.0.1", "192.168.1.1", "192.168.1.5", "192.168.1.6", "192.168.1.10", "192.168.1.11", "192.168.1.12",
     "192.168.1.20", "192.168.4.4", "192.168.4.5", "192.168.77.2", "192.168.77.50",
     # Rootless podman's slirp4netns address, as the deployment notes say.
     "10.0.2.15",

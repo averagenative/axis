@@ -823,6 +823,7 @@ column	compat_session.remote	type=boolean	null=no	default=	identity=	generated=
 column	compat_session.server_id	type=text	null=no	default=	identity=	generated=
 column	compat_session.server_kind	type=text	null=no	default='plex'::text	identity=	generated=
 column	compat_session.session_key	type=text	null=no	default=	identity=	generated=
+column	compat_state.failing_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	compat_state.failures	type=integer	null=no	default=0	identity=	generated=
 column	compat_state.history_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	compat_state.history_error	type=text	null=yes	default=	identity=	generated=
@@ -2303,6 +2304,30 @@ column	music_file.sha256	type=text	null=yes	default=	identity=	generated=
 column	music_file.tags	type=text	null=no	default='pending'::text	identity=	generated=
 column	music_file.tags_note	type=text	null=yes	default=	identity=	generated=
 column	music_file.track_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_follow.artist_id	type=bigint	null=no	default=	identity=	generated=
+column	music_follow.by_user	type=text	null=yes	default=	identity=	generated=
+column	music_follow.failed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_follow.failed_why	type=text	null=yes	default=	identity=	generated=
+column	music_follow.failing_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_follow.failures	type=integer	null=no	default=0	identity=	generated=
+column	music_follow.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_follow.mode	type=text	null=no	default=	identity=	generated=
+column	music_follow.profile_id	type=bigint	null=no	default=	identity=	generated=
+column	music_follow.read_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_follow.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_follow.since	type=date	null=no	default=((now() AT TIME ZONE 'UTC'::text))::date	identity=	generated=
+column	music_follow.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_follow.tried_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_follow.tried_requests	type=integer	null=no	default=0	identity=	generated=
+column	music_follow.types	type=integer	null=no	default=3	identity=	generated=
+column	music_follow_skip.album_group	type=smallint	null=no	default=	identity=	generated=
+column	music_follow_skip.artist_id	type=bigint	null=no	default=	identity=	generated=
+column	music_follow_skip.by_user	type=text	null=yes	default=	identity=	generated=
+column	music_follow_skip.first_year	type=integer	null=yes	default=	identity=	generated=
+column	music_follow_skip.how	type=text	null=no	default=	identity=	generated=
+column	music_follow_skip.mbid	type=text	null=no	default=	identity=	generated=
+column	music_follow_skip.name_key	type=text	null=no	default=	identity=	generated=
+column	music_follow_skip.skipped_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_grab.album_id	type=bigint	null=no	default=	identity=	generated=
 column	music_grab.bound	type=boolean	null=no	default=false	identity=	generated=
 column	music_grab.candidate_id	type=bigint	null=yes	default=	identity=	generated=
@@ -2358,6 +2383,12 @@ column	music_search.outcome	type=text	null=yes	default=	identity=	generated=
 column	music_search.outcome_text	type=text	null=yes	default=	identity=	generated=
 column	music_search.requested_by	type=text	null=yes	default=	identity=	generated=
 column	music_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	navidrome_library.library_id	type=text	null=no	default=	identity=	generated=
+column	navidrome_library.name	type=text	null=no	default=	identity=	generated=
+column	navidrome_library.seen_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	navidrome_root.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	navidrome_root.library_id	type=text	null=no	default=	identity=	generated=
+column	navidrome_root.root_id	type=bigint	null=no	default=	identity=	generated=
 column	plugin.about	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
 column	plugin.approved_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	plugin.approved_by	type=text	null=yes	default=	identity=	generated=
@@ -3627,7 +3658,7 @@ constraint	meta_music_credit.meta_music_credit_track_id_fkey	type=foreign key	co
 constraint	meta_music_group.meta_music_group_pkey	type=primary key	columns=title_id	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_music_group.meta_music_group_primary	type=check	definition=CHECK primary_type IS NULL OR primary_type = ANY ARRAY['album'::text, 'single'::text, 'ep'::text, 'broadcast'::text, 'other'::text]	deferrable=no	valid=yes
 constraint	meta_music_group.meta_music_group_reference	type=foreign key	columns=reference_release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	meta_music_group.meta_music_group_secondary	type=check	definition=CHECK cardinalitysecondary_types <= 12 AND secondary_types <@ ARRAY['compilation'::text, 'soundtrack'::text, 'spokenword'::text, 'interview'::text, 'audiobook'::text, 'audio drama'::text, 'live'::text, 'remix'::text, 'dj-mix'::text, 'mixtape/street'::text, 'demo'::text, 'field recording'::text]	deferrable=no	valid=yes
+constraint	meta_music_group.meta_music_group_secondary	type=check	definition=CHECK cardinalitysecondary_types <= 12 AND secondary_types <@ ARRAY['compilation'::text, 'soundtrack'::text, 'spokenword'::text, 'interview'::text, 'audiobook'::text, 'audio drama'::text, 'live'::text, 'remix'::text, 'dj-mix'::text, 'mixtape/street'::text, 'demo'::text, 'field recording'::text, 'unknown'::text]	deferrable=no	valid=yes
 constraint	meta_music_group.meta_music_group_texts	type=check	definition=CHECK disambiguation IS NULL OR char_lengthdisambiguation >= 1 AND char_lengthdisambiguation <= 500	deferrable=no	valid=yes
 constraint	meta_music_group.meta_music_group_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	meta_music_medium.meta_music_medium_pkey	type=primary key	columns=release_id, position	nulls=distinct	deferrable=no	valid=yes
@@ -3745,6 +3776,7 @@ constraint	music_album.music_album_added_how	type=check	definition=CHECK added_h
 constraint	music_album.music_album_chosen_release_id_fkey	type=foreign key	columns=chosen_release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_album.music_album_floor	type=check	definition=CHECK search_floor_s >= 60 AND search_floor_s <= 31536000	deferrable=no	valid=yes
 constraint	music_album.music_album_folder	type=check	definition=CHECK folder IS NULL OR octet_lengthfolder >= 1 AND octet_lengthfolder <= 1024 AND folder !~ '[\x01-\x1f]'::text AND folder !~ '^/'::text AND folder !~ '^|/\.\.?/|$'::text	deferrable=no	valid=yes
+constraint	music_album.music_album_follow	type=foreign key	columns=follow_id	references=music_follow (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_album.music_album_matched_release_id_fkey	type=foreign key	columns=matched_release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_album.music_album_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_album.music_album_profile_id_fkey	type=foreign key	columns=profile_id	references=music_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
@@ -3774,7 +3806,7 @@ constraint	music_candidate.music_candidate_position	type=unique	columns=search_i
 constraint	music_candidate.music_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'FLAC'::text, 'FLAC 24-bit'::text, 'ALAC'::text, 'ALAC 24-bit'::text, 'WavPack'::text, 'APE'::text, 'WAV'::text, 'MP3 320'::text, 'MP3 V0'::text, 'MP3 V2'::text, 'MP3 256'::text, 'MP3 192'::text, 'AAC'::text, 'Opus'::text, 'Vorbis'::text, 'lossless'::text, 'MP3'::text, 'other'::text]	deferrable=no	valid=yes
 constraint	music_candidate.music_candidate_search_id_fkey	type=foreign key	columns=search_id	references=music_search (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_event.music_event_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'release_chosen'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'upgraded'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text]	deferrable=no	valid=yes
+constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'release_chosen'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'upgraded'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'followed'::text, 'unfollowed'::text]	deferrable=no	valid=yes
 constraint	music_event.music_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_event.music_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	music_event.music_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -3788,6 +3820,24 @@ constraint	music_file.music_file_recording_id_fkey	type=foreign key	columns=reco
 constraint	music_file.music_file_tags_note	type=check	definition=CHECK tags_note IS NULL OR char_lengthtags_note >= 1 AND char_lengthtags_note <= 1000	deferrable=no	valid=yes
 constraint	music_file.music_file_track_id_fkey	type=foreign key	columns=track_id	references=meta_music_track (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_unique	type=unique	columns=file_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_follow.music_follow_artist_id_fkey	type=foreign key	columns=artist_id	references=meta_music_artist (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_follow.music_follow_artist_unique	type=unique	columns=artist_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_follow.music_follow_by_user	type=check	definition=CHECK by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
+constraint	music_follow.music_follow_counts	type=check	definition=CHECK tried_requests >= 0 AND failures >= 0	deferrable=no	valid=yes
+constraint	music_follow.music_follow_failing	type=check	definition=CHECK failures = 0 = failing_since IS NULL	deferrable=no	valid=yes
+constraint	music_follow.music_follow_mode	type=check	definition=CHECK mode = ANY ARRAY['all'::text, 'new'::text]	deferrable=no	valid=yes
+constraint	music_follow.music_follow_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_follow.music_follow_profile_id_fkey	type=foreign key	columns=profile_id	references=music_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
+constraint	music_follow.music_follow_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_follow.music_follow_types	type=check	definition=CHECK types >= 1 AND types <= 511	deferrable=no	valid=yes
+constraint	music_follow.music_follow_why	type=check	definition=CHECK failed_why IS NULL OR char_lengthfailed_why >= 1 AND char_lengthfailed_why <= 1000	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_artist_id_fkey	type=foreign key	columns=artist_id	references=meta_music_artist (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_by_user	type=check	definition=CHECK by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_group	type=check	definition=CHECK album_group >= 0 AND album_group <= 8	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_how	type=check	definition=CHECK how = ANY ARRAY['removed'::text, 'unticked'::text]	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_key	type=check	definition=CHECK char_lengthname_key <= 1000	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_mbid	type=check	definition=CHECK char_lengthmbid = 36	deferrable=no	valid=yes
+constraint	music_follow_skip.music_follow_skip_pkey	type=primary key	columns=artist_id, mbid	nulls=distinct	deferrable=no	valid=yes
 constraint	music_grab.music_grab_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_grab.music_grab_candidate_id_fkey	type=foreign key	columns=candidate_id	references=music_candidate (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_grab.music_grab_close	type=check	definition=CHECK closed_at IS NULL = close_reason IS NULL	deferrable=no	valid=yes
@@ -3814,6 +3864,12 @@ constraint	music_search.music_search_finished	type=check	definition=CHECK finish
 constraint	music_search.music_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	music_search.music_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_search.music_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
+constraint	navidrome_library.navidrome_library_id	type=check	definition=CHECK library_id ~ '^[A-Za-z0-9_-]{1,64}$'::text	deferrable=no	valid=yes
+constraint	navidrome_library.navidrome_library_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 128 AND name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	navidrome_library.navidrome_library_pkey	type=primary key	columns=library_id	nulls=distinct	deferrable=no	valid=yes
+constraint	navidrome_root.navidrome_root_id	type=check	definition=CHECK library_id ~ '^[A-Za-z0-9_-]{1,64}$'::text	deferrable=no	valid=yes
+constraint	navidrome_root.navidrome_root_pkey	type=primary key	columns=root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	navidrome_root.navidrome_root_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	plugin.plugin_enabled_approved	type=check	definition=CHECK NOT enabled OR sha256 IS NOT NULL	deferrable=no	valid=yes
 constraint	plugin.plugin_id_form	type=check	definition=CHECK id ~ '^[a-z][a-z0-9-]{0,39}$'::text	deferrable=no	valid=yes
 constraint	plugin.plugin_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -4060,6 +4116,7 @@ function	meta_default_source()	returns=trigger	language=plpgsql	volatility=volat
 function	movie_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=f65ee25b76c9428b680aeabb3316692a68174f278a5890dddf796996ddca2657
 function	music_album_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=57502b62ebdf24c63a960b3c10c58e77002ec4c40946d564ac033f0418a71917
 function	music_artist_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=1327712f5ba9fe31657661d237fd28f9aab92cdb249da0ce1c413f0351a85959
+function	music_follow_artist_gone()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=6aeed74799f7fd364158afe0d93102f178e6b08d718b10efbfb6c2f182464449
 function	plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb)	returns=void	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=a5e706c7fa49a586545858e0c2c7c5180edc321e5a600357346fbfbc28d3abfa
 function	plugin_emit_rows(p_rows jsonb)	returns=void	language=sql	volatility=volatile	strict=no	security=invoker	body=80f6a1c2ddbc5e84c0fc52eba371569b6209932177cf38e65129bd3a1eb77da5
 function	plugin_grab_facts(p_module text, p_grab bigint, p_at timestamp with time zone, p_failed boolean)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=19bf3b92200f121b0d7225c40498355be2cfecdfb621ab98301203a1f618cb60
@@ -4414,6 +4471,7 @@ index	movie_grab.movie_grab_search	unique=no	definition=USING btree (search_id) 
 index	movie_search.movie_search_movie	unique=no	definition=USING btree (movie_id, id DESC)	valid=yes
 index	movie_search.movie_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	music_album.music_album_chosen	unique=no	definition=USING btree (chosen_release_id) WHERE (chosen_release_id IS NOT NULL)	valid=yes
+index	music_album.music_album_follow_id	unique=no	definition=USING btree (follow_id) WHERE (follow_id IS NOT NULL)	valid=yes
 index	music_album.music_album_matched	unique=no	definition=USING btree (matched_release_id) WHERE (matched_release_id IS NOT NULL)	valid=yes
 index	music_album.music_album_profile	unique=no	definition=USING btree (profile_id)	valid=yes
 index	music_album.music_album_root	unique=no	definition=USING btree (root_id)	valid=yes
@@ -4431,6 +4489,11 @@ index	music_file.music_file_recording	unique=no	definition=USING btree (album_id
 index	music_file.music_file_recording_id	unique=no	definition=USING btree (recording_id)	valid=yes
 index	music_file.music_file_track	unique=yes	definition=USING btree (album_id, track_id) WHERE (track_id IS NOT NULL)	valid=yes
 index	music_file.music_file_track_id	unique=no	definition=USING btree (track_id)	valid=yes
+index	music_follow.music_follow_profile	unique=no	definition=USING btree (profile_id)	valid=yes
+index	music_follow.music_follow_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
+index	music_follow.music_follow_tried	unique=no	definition=USING btree (tried_at) WHERE (tried_at IS NOT NULL)	valid=yes
+index	music_follow.music_follow_turn	unique=no	definition=USING btree (GREATEST(read_at, failed_at) NULLS FIRST, id)	valid=yes
+index	music_follow_skip.music_follow_skip_mbid	unique=no	definition=USING btree (mbid)	valid=yes
 index	music_grab.music_grab_age	unique=no	definition=USING btree (closed_at, id) WHERE (closed_at IS NOT NULL)	valid=yes
 index	music_grab.music_grab_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
 index	music_grab.music_grab_candidate	unique=no	definition=USING btree (candidate_id) WHERE (candidate_id IS NOT NULL)	valid=yes
@@ -4591,6 +4654,7 @@ sequence	music_blocklist.id	type=bigint	increment=1	minimum=1	maximum=9223372036
 sequence	music_candidate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_follow.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4774,9 +4838,13 @@ table	music_blocklist
 table	music_candidate
 table	music_event
 table	music_file
+table	music_follow
+table	music_follow_skip
 table	music_grab
 table	music_profile
 table	music_search
+table	navidrome_library
+table	navidrome_root
 table	plugin
 table	plugin_data
 table	plugin_delivery
@@ -4849,6 +4917,7 @@ trigger	meta_external_id.movie_follows_title_merge	timing=after	events=update	co
 trigger	meta_external_id.music_album_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=music_album_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.request_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=request_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.series_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=series_follow_title_merge	arguments=	when=	enabled=yes
+trigger	meta_music_artist.music_follow_artist_merge	timing=before	events=delete	columns=	level=row	function=music_follow_artist_gone	arguments=	when=	enabled=yes
 trigger	meta_music_credit.music_artist_follows_merge	timing=after	events=update	columns=artist_id	level=row	function=music_artist_merge	arguments=	when=	enabled=yes
 trigger	meta_season.meta_season_takes_default_source	timing=before	events=insert	columns=	level=row	function=meta_default_source	arguments=	when=	enabled=yes
 trigger	movie.movie_stamps_wanted_at	timing=before	events=update	columns=monitored	level=row	function=stamp_wanted_at	arguments=	when=(new.monitored AND (NOT old.monitored))	enabled=yes

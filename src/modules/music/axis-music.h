@@ -68,6 +68,9 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SETTING_GIVE_UP        "music.give_up_after"
 #define AXIS_MUSIC_SETTING_PROTOCOL       "music.protocol"
 #define AXIS_MUSIC_SETTING_RETENTION      "music.usenet_retention"
+/* Following an artist (stage 5): the share of MusicBrainz's requests in an
+ * hour that the refresh of follows may use, in percent. */
+#define AXIS_MUSIC_SETTING_PROVIDER_SHARE "music.provider_share"
 
 /* (Stage 1c.)  Whether an import writes the tags of the songs it files
  * (design.md section 8): on by default. */
@@ -79,6 +82,25 @@ G_BEGIN_DECLS
  * {"album": id, "cause": ..., "user": ...}. */
 #define AXIS_MUSIC_SEARCH_KIND            "music.search"
 #define AXIS_MUSIC_SEARCH_KEY_PREFIX      AXIS_MUSIC_SEARCH_KIND ":"
+/* The refresh of followed artists (stage 5): every hour, it reads the follows
+ * that are due, a day's share of them at each run. */
+#define AXIS_MUSIC_REFRESH_FOLLOWS_KIND     "music.refresh_follows"
+#define AXIS_MUSIC_REFRESH_FOLLOWS_SCHEDULE "music.refresh_follows"
+#define AXIS_MUSIC_REFRESH_FOLLOWS_INTERVAL_S 3600
+/* The longest a run reads follows; those left are read by the next run. */
+#define AXIS_MUSIC_REFRESH_RUN_BUDGET_S     120
+/* How often a follow is read again, and after a failure. */
+#define AXIS_MUSIC_FOLLOW_READ_EVERY_S      (24 * 3600)
+#define AXIS_MUSIC_FOLLOW_RETRY_AFTER_S     (6 * 3600)
+/* Reads of one follow that fail in a row before it is a notice. */
+#define AXIS_MUSIC_FOLLOW_NOTICE_AFTER      3
+/* Different follows whose reads fail in a row, with MusicBrainz not
+ * answering, before a run takes it as MusicBrainz's failure: it stops, and
+ * those failures count against none of them. */
+#define AXIS_MUSIC_FOLLOW_PROVIDER_DOWN_AFTER 2
+/* MusicBrainz's requests in an hour: one a second.  The share is a part of
+ * this (music.provider_share, half by default). */
+#define AXIS_MUSIC_PROVIDER_HOUR            3600
 /* After the grab: failures, stalls and completions (every minute). */
 #define AXIS_MUSIC_FOLLOW_KIND            "music.follow"
 #define AXIS_MUSIC_FOLLOW_SCHEDULE        "music.follow"
@@ -571,7 +593,8 @@ axis_music_folders(
  * @title_id: the album (a stored title of the kind album)
  * @profile_id: its format profile, 0 for the default one
  * @root_id: its Music folder, 0 for none yet
- * @how: "by_hand" (%NULL), "artist_list", "request"
+ * @how: "by_hand" (%NULL), "artist_list", "follow", "request"
+ * @follow_id: the follow that adds it (stage 5), 0 for none
  */
 typedef struct
 {
@@ -579,6 +602,7 @@ typedef struct
 	gint64       profile_id;
 	gint64       root_id;
 	const gchar *how;
+	gint64       follow_id;
 } AxisMusicAdd;
 
 /* Adds the album, with the switch on, in one transaction; refused with
@@ -781,13 +805,14 @@ typedef struct
 	gchar  *disambiguation;
 	guint   albums;
 	gint64  added_us;
+	gboolean followed;	/* stage 5: a follow of it is kept */
 } AxisMusicArtistRow;
 
 void
 axis_music_artist_row_free(AxisMusicArtistRow *row);
 
 /* The artists that have albums in Axis, by name, as the albums' credits
- * are now: none with no album, and the first credited of an album even
+ * are now: none with no album unless it is followed, and the first credited of an album even
  * before its row is made (a refresh moved the credit to it).  Adding and
  * removing albums keeps the rows in step. */
 gboolean
@@ -821,6 +846,256 @@ axis_music_history(
 	guint        limit,
 	GPtrArray  **events,
 	GError     **error
+);
+
+/* ── Following an artist (stage 5; axis-music-follow.c) ─────────── */
+
+/* The album types a follow takes when none is chosen, as a bit set over
+ * AxisMusicGroup (bit n is the group n): the groups that an artist's page
+ * ticks, the studio albums and the EPs (question 2). */
+guint
+axis_music_follow_default_types(void);
+
+/* "Albums, EPs": the labels of the groups in @types, as an artist's page
+ * names them. */
+gchar *
+axis_music_follow_types_text(guint types);
+
+/**
+ * AxisMusicFollow:
+ * @artist_id: the artist (meta_music_artist)
+ * @all: the follow was made with "All albums, from a list I review"
+ * @types: the album types it takes, a bit set over AxisMusicGroup
+ * @since: the day it was made, the date in UTC, "2026-12-26": an album is
+ *   new when its first release is after it
+ * @read_us: when its list was last read, 0 for never
+ * @tried_us: when it was last tried (a read cut short by the share
+ *   included), 0 for never
+ * @failures: reads of it that failed in a row and count against it
+ * @albums: the albums in Music that it added
+ */
+typedef struct
+{
+	gint64   id;
+	gint64   artist_id;
+	gchar   *artist_name;
+	gboolean all;
+	guint    types;
+	gint64   profile_id;
+	gchar   *profile_name;
+	gint64   root_id;
+	gchar   *since;
+	gchar   *by_user;
+	gint64   started_us;
+	gint64   read_us;
+	gint64   tried_us;
+	guint    failures;
+	gchar   *failed_why;
+	guint    albums;
+} AxisMusicFollow;
+
+void
+axis_music_follow_free(AxisMusicFollow *follow);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicFollow, axis_music_follow_free)
+
+/* The follow of the stored artist @artist_id, %NULL in *@follow when there
+ * is none. */
+gboolean
+axis_music_follow_get(
+	AxisMusic         *self,
+	gint64             artist_id,
+	AxisMusicFollow  **follow,
+	GError           **error
+);
+
+/**
+ * AxisMusicFollowSpec:
+ * @artist_id: the artist
+ * @all: "All albums": @picks are added now; else "Only new albums"
+ * @types: the album types to take (0: the default ones)
+ * @profile_id: the format profile of what it adds (0: the default one)
+ * @root_id: their Music folder (0: none yet)
+ * @picks: (element-type gint64): with @all, the albums a person left ticked
+ *   on the artist's list, each credited to the artist
+ * @offered: (element-type gint64) (nullable): with @all, every album that
+ *   list offered to tick: those of them not in @picks were left unticked,
+ *   which is a person's no (axis_music_refuse_on()), each credited to the
+ *   artist
+ */
+typedef struct
+{
+	gint64        artist_id;
+	gboolean      all;
+	guint         types;
+	gint64        profile_id;
+	gint64        root_id;
+	const GArray *picks;
+	const GArray *offered;
+} AxisMusicFollowSpec;
+
+/* Follows the artist, in one transaction: the follow's row (dated today,
+ * in UTC), the picks added as an artist's list adds them (with the follow
+ * as the album's follow), the albums offered and left unticked refused, so
+ * that no follow adds them later, and an entry of History.  Nothing here asks MusicBrainz:
+ * the albums' releases are fetched afterwards by jobs, and the follow is
+ * first read by the refresh.  Refused with %AXIS_MUSIC_ERROR_EXISTS when
+ * the artist is followed, %AXIS_MUSIC_ERROR_INVALID for Various Artists, for
+ * a type, profile or folder that is not one, and for a pick that is not an
+ * album of the artist.  *@added: the picks that were not managed already.
+ * Blocks. */
+gboolean
+axis_music_follow_start(
+	AxisMusic                  *self,
+	const AxisMusicFollowSpec  *spec,
+	const gchar                *user,
+	gint64                     *follow_id,
+	guint                      *added,
+	GError                    **error
+);
+
+typedef struct
+{
+	gint64  album_id;
+	gchar  *label;		/* "Tidewater Almanac by Bo Sample" */
+	gchar  *why;		/* (nullable) why it was not removed */
+} AxisMusicFollowAlbum;
+
+void
+axis_music_follow_album_free(AxisMusicFollowAlbum *album);
+
+/**
+ * AxisMusicFollowPlan:
+ * @follow: the follow
+ * @removable: (element-type AxisMusicFollowAlbum): the albums it added that
+ *   have no file and no download under way: what the second way of stopping
+ *   removes
+ * @with_files: the albums it added that have a file (never removed)
+ * @downloading: the albums it added with no file yet but a download sent or
+ *   waiting to be imported (not removed either)
+ *
+ * What stopping a follow does, for its confirmation pages.
+ */
+typedef struct
+{
+	AxisMusicFollow *follow;
+	GPtrArray       *removable;
+	guint            with_files;
+	guint            downloading;
+} AxisMusicFollowPlan;
+
+void
+axis_music_follow_plan_free(AxisMusicFollowPlan *plan);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicFollowPlan, axis_music_follow_plan_free)
+
+/* *@plan is %NULL when the artist is not followed. */
+gboolean
+axis_music_follow_plan(
+	AxisMusic             *self,
+	gint64                 artist_id,
+	AxisMusicFollowPlan  **plan,
+	GError               **error
+);
+
+/* Ends the follow of @artist_id; the albums it added stay.  With @remove,
+ * of the albums @listed (album ids: those the confirmation listed), each
+ * that is still one the follow added and has no file and no download under
+ * way is removed too, as a person removes an album (so no follow adds it
+ * again), its row locked before it is weighed so that a file or a download
+ * that comes meanwhile is not lost; no other album is.  No file is
+ * touched.  *@removed: how many albums were removed; *@kept (element-type
+ * AxisMusicFollowAlbum): those listed that were not, each with why.
+ * Blocks. */
+gboolean
+axis_music_follow_stop(
+	AxisMusic     *self,
+	gint64         artist_id,
+	gboolean       remove,
+	const GArray  *listed,
+	const gchar   *user,
+	guint         *removed,
+	GPtrArray    **kept,
+	GError       **error
+);
+
+/* Of @titles (AxisMetaTitle, the stored albums of the artist @artist_id),
+ * those a person said no to, which no follow adds: *@refused maps the
+ * title's id (gint64) to "removed" or "unticked".  One is refused by any of
+ * its MusicBrainz ids, or as the same album (its title as compared, its
+ * type group and its year) as one of the artist's refused ones.  Blocks. */
+gboolean
+axis_music_follow_refused(
+	AxisMusic         *self,
+	gint64             artist_id,
+	const GPtrArray   *titles,
+	GHashTable       **refused,
+	GError           **error
+);
+
+/**
+ * AxisMusicRefreshReport:
+ * @following: the follows
+ * @due: those that were due and within this run's share of the day
+ * @read: those read
+ * @added: the albums added
+ * @failed: the reads that failed for their artist, which count against
+ *   their follows
+ * @cut: the reads left for later because the share of the hour was used,
+ *   or the run's time
+ * @stopped: the run ended early because MusicBrainz asked to be left
+ *   alone, was not asked (off, or held after its failures), or did not
+ *   answer the reads of several follows in a row (it counts against none
+ *   of them)
+ * @requests: the requests the run sent
+ */
+typedef struct
+{
+	guint  following;
+	guint  due;
+	guint  read;
+	guint  added;
+	guint  failed;
+	guint  cut;
+	gboolean stopped;
+	guint  requests;
+} AxisMusicRefreshReport;
+
+/* What the job music.refresh_follows does: reads the follows that are due,
+ * the least recently read first (a read that failed for its artist counts
+ * as its turn), a day's share of them in each run, and adds the albums of
+ * the list each read found.  A read that fails for its artist counts
+ * against its follow, and the run goes on to the next: one more than the
+ * share when it is the last, so that another read tells whether
+ * MusicBrainz answers.  It sends at most music.provider_share of
+ * MusicBrainz's requests in an hour, counting what the last hour's runs
+ * sent (kept in the database, so that a restart does not forget it).
+ * Blocks. */
+gboolean
+axis_music_run_refresh_follows(
+	AxisMusic               *self,
+	GCancellable            *cancellable,
+	AxisMusicRefreshReport  *report,
+	GError                 **error
+);
+
+/* For tests: MusicBrainz's requests in an hour that the share is a part of
+ * (0: %AXIS_MUSIC_PROVIDER_HOUR). */
+void
+axis_music_set_provider_hour(
+	AxisMusic *self,
+	guint      requests
+);
+
+/* For tests: called on the refresh's thread after the list of the follow
+ * @follow_id was read and before its albums are added (%NULL: none). */
+typedef void (*AxisMusicFollowHook)(AxisMusic *self, gint64 follow_id, gpointer data);
+
+void
+axis_music_set_follow_hook(
+	AxisMusic            *self,
+	AxisMusicFollowHook   hook,
+	gpointer              data
 );
 
 /* ── Searches (stage 1b; axis-music-search.c) ───────────────────── */

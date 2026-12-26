@@ -160,3 +160,5 @@
 20261225123234_conversion_damaged_in_original.sql
 20261225150140_music_import.sql
 20261225205842_music_tags_at_import.sql
+20261226035609_music_follow.sql
+20261226040003_music_navidrome.sql

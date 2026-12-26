@@ -136,7 +136,8 @@ The Setup guide (**System**, then **Health**, then **Setup guide**) lists
 nine steps:
 **Details from TMDb**, **Disks and library folders**, **Indexers**,
 **Download clients**, **What to download**, **Region and language**,
-**Media servers (Plex, Jellyfin)** (optional), **Letting Axis write** and
+**Media servers (Plex, Jellyfin, Navidrome)** (optional),
+**Letting Axis write** and
 **Identifying the movies already on disk** (optional). You do not need any
 of them to look at your library. Identifying covers movies and series, not
 books or music.

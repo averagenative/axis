@@ -69,6 +69,7 @@ G_BEGIN_DECLS
 /* The kinds of media server, as stored in server_kind. */
 #define AXIS_COMPAT_KIND_PLEX               "plex"
 #define AXIS_COMPAT_KIND_JELLYFIN           "jellyfin"
+#define AXIS_COMPAT_KIND_NAVIDROME          "navidrome"
 
 /* The connection settings are per server kind ("compat.plex_*",
  * "compat.jellyfin_*"), each group optional. */
@@ -78,11 +79,18 @@ G_BEGIN_DECLS
 #define AXIS_COMPAT_JELLYFIN_ADDRESS        "compat.jellyfin_address"
 #define AXIS_COMPAT_JELLYFIN_TOKEN          "compat.jellyfin_token"
 #define AXIS_COMPAT_JELLYFIN_UNTRUSTED_TLS  "compat.jellyfin_accept_untrusted_certificate"
+/* Navidrome's: the token is its API key, or the password of the user named
+ * by the user setting. */
+#define AXIS_COMPAT_NAVIDROME_ADDRESS       "compat.navidrome_address"
+#define AXIS_COMPAT_NAVIDROME_USER          "compat.navidrome_user"
+#define AXIS_COMPAT_NAVIDROME_TOKEN         "compat.navidrome_token"
+#define AXIS_COMPAT_NAVIDROME_UNTRUSTED_TLS "compat.navidrome_accept_untrusted_certificate"
 /* Telling a server which folder changed (axis-compat-notify.h): on by
  * default once the server is set up, per kind of server, and how long a folder
  * must be quiet before it is sent. */
 #define AXIS_COMPAT_SETTING_NOTIFY_PLEX     "compat.notify_plex"
 #define AXIS_COMPAT_SETTING_NOTIFY_JELLYFIN "compat.notify_jellyfin"
+#define AXIS_COMPAT_SETTING_NOTIFY_NAVIDROME "compat.notify_navidrome"
 #define AXIS_COMPAT_SETTING_NOTIFY_QUIET    "compat.notify_quiet"
 #define AXIS_COMPAT_SETTING_LOOKBACK        "compat.lookback"
 #define AXIS_COMPAT_SETTING_RETENTION       "compat.retention"
@@ -124,14 +132,30 @@ typedef struct _AxisCompat AxisCompat;
  * AxisCompatTuning:
  *
  * For tests: the request deadline and size cap, and the settings-independent
- * clock offset of the next-poll arithmetic (not used by the daemon).
+ * clock offset of the next-poll arithmetic (not used by the daemon); and
+ * Navidrome's time budget of one notify run, how long a run waits at first
+ * for a scan that Axis did not start, and how often it asks whether a scan
+ * runs.  A field left 0 keeps its value.
  */
 typedef struct
 {
 	guint  request_timeout_ms;
 	gsize  max_body_bytes;
 	gint64 max_session_rows;
+	guint  navidrome_budget_ms;
+	guint  navidrome_busy_wait_ms;
+	guint  navidrome_poll_ms;
 } AxisCompatTuning;
+
+/* Telling Navidrome (axis-compat-notify-navidrome.c): a notify run spends at
+ * most this long on it, so that a slow Navidrome cannot hold the queue that
+ * Plex's and Jellyfin's jobs share; what is not sent waits for the next run.
+ * A scan that Navidrome runs when the run begins (its own, or another
+ * client's) is waited for at most AXIS_COMPAT_NAVIDROME_BUSY_WAIT_MS, then the
+ * folders wait a minute.  Whether a scan runs is asked this often. */
+#define AXIS_COMPAT_NAVIDROME_BUDGET_MS    120000
+#define AXIS_COMPAT_NAVIDROME_BUSY_WAIT_MS 10000
+#define AXIS_COMPAT_NAVIDROME_POLL_MS      1000
 
 /* A media server that lies (or an attack on the link) could invent a new
  * session at every look; once this many are stored, new sessions are no
@@ -204,6 +228,12 @@ axis_compat_kind_label(const gchar *kind);
 /* Whether a kind keeps a play history that can be imported. */
 gboolean
 axis_compat_kind_has_history(const gchar *kind);
+
+/* Whether a kind of server gives evidence of what devices play (its
+ * sessions are looked at): %FALSE for Navidrome, which is only told which
+ * folder of music changed. */
+gboolean
+axis_compat_kind_gives_evidence(const gchar *kind);
 
 /* "Plex Media Server", "Jellyfin Server": what to call a server of this kind
  * that has not said its own name; %NULL for a name that is not a kind. */

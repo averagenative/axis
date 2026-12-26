@@ -52,6 +52,10 @@ MusicBrainz, open **Media**, **Music**, then **Add music**
 administrator can play an album's songs from its page on a phone: see
 [Play music in Axis](40-play-music-in-axis.md).
 
+To play the music on your phone, use an app that plays from Navidrome. Axis
+does not play music. It tells Navidrome when it files an album: see [Listen
+on a phone through Navidrome](41-listen-on-a-phone-through-navidrome.md).
+
 1. Tap the search box at the top and type part of the title, for example
    `lantern`. The results appear as you type. To look for one kind only,
    choose **Movies** or **TV** in the box beside it.

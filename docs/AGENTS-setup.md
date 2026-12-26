@@ -92,6 +92,7 @@ After that, each of these is optional and has its own page:
 | --- | --- |
 | Find and download ebooks, hand them to Calibre-Web-Automated, or read them in the browser | [Find and download a book](29-find-and-download-a-book.md), [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md), [Read or download a book](31-read-or-download-a-book.md) |
 | Have Axis add every book of a series, or each new book of an author | [Follow a book series](35-follow-a-book-series.md), [Follow an author](36-follow-an-author.md); both need Axis signed in to Hardcover |
+| Have Axis add an artist's new albums | [Follow an artist](42-follow-an-artist.md); needs the Music module, and no account of MusicBrainz |
 | Have Axis search a site for ebooks (Project Gutenberg, Standard Ebooks or Library Genesis), and fetch them from it itself | [Get books from a direct source](37-get-books-from-a-direct-source.md); the person gives the address of the Library Genesis site, or a contact address for Project Gutenberg, and switches the source on themselves |
 | Have Axis mail ebooks to a Kindle | [Read a book, download it, or send it to a Kindle](31-read-or-download-a-book.md#set-up-sending-books-to-a-kindle); the person makes the Gmail account and its app password, which an agent never types for them, and each person approves their Kindle's address at Amazon |
 | Play the albums in a browser, or in VLC from a list of links | [Play music in Axis](40-play-music-in-axis.md); only an administrator can play, and no browser was tried, so say that the next song may not start by itself |
@@ -102,6 +103,7 @@ After that, each of these is optional and has its own page:
 | Get notices in Matrix, Discord, ntfy or Gotify | [Get notices outside Axis](26-get-notices-outside-axis.md) |
 | Run a Matrix server of their own for the notices | [Run your own Matrix server for notices](32-run-your-own-matrix-server.md), with the `matrix-server-setup` skill |
 | Have Plex or Jellyfin see what Axis imports | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
+| Have Navidrome see the albums that Axis files | [Listen on a phone through Navidrome](41-listen-on-a-phone-through-navidrome.md) |
 | Convert files to save space, on this server or a worker | [Convert a whole library](10-convert-a-whole-library.md), [Run conversions on a worker](11-run-conversions-on-a-worker.md) |
 | Reach Axis through a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | Back up and restore the database | [Back up, restore and repair the database](14-back-up-restore-and-repair-the-database.md) |

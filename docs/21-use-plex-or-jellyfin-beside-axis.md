@@ -27,6 +27,11 @@ Axis does nothing else with a media server:
   a read request too. To Jellyfin, Axis sends read requests and one other
   request: "media updated", for a rescan.
 
+Navidrome, a server for music, is connected the same way and is told of
+albums only. [Listen on a phone through
+Navidrome](41-listen-on-a-phone-through-navidrome.md) shows how. It gives
+Axis no playback verdicts.
+
 ## Before you begin
 
 You need:
@@ -72,7 +77,7 @@ look in the same folders.
 ## Connect the server to Axis
 
 1. Open **System**, then **Health**, then **Setup guide**, and open the step
-   **Media servers (Plex, Jellyfin)**. If the step says to switch Player
+   **Media servers (Plex, Jellyfin, Navidrome)**. If the step says to switch Player
    compatibility on, open **System**, then **General**, then **Modules**, and
    switch on **Player compatibility**.
 2. In the **Plex** card, enter the address that Axis can reach the server

@@ -57,7 +57,9 @@ G_BEGIN_DECLS
  * @AXIS_META_ERROR_FAILED: anything else (the data directory, the store)
  * @AXIS_META_ERROR_SHARE: a person who is not an administrator has used
  *   their share of look-ups of books, or all of them together theirs
- *   (meta/axis-meta-share.h): nothing was sent
+ *   (meta/axis-meta-share.h): nothing was sent; or a read of the music part
+ *   that may send only so many requests has sent them
+ *   (axis_meta_music_fetch_artist_albums_within())
  */
 typedef enum
 {
