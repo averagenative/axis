@@ -972,6 +972,125 @@ test_assign_distance(void)
 	axis_music_assignment_clear(&a);
 }
 
+/*
+ * (Stage 4, design.md section 11.)  A pair whose title and number (on its
+ * disc, when the file says one) are its track's has its length taken as
+ * fitting up to the long grace of 10 seconds, on a CD as on vinyl
+ * (length_fits_anchored), while length_fits and the distance stay as the
+ * grace gives them; without the number, with another disc, or with another
+ * title, it does not.  And how many outliers a folder may have.
+ */
+static void
+test_assign_anchored(void)
+{
+	static const AxisMusicTrackFacts two_discs[] = {
+		{ 1, 1, 1, 241000, "Example Light", "Bo Sample", NULL },
+		{ 1, 2, 2, 198000, "Copperfen Nights", "Bo Sample", NULL },
+		{ 2, 1, 3, 305000, "Saltmere Road", "Bo Sample", NULL },
+	};
+	AxisMusicReleaseFacts release = copperfen;
+	AxisMusicFileFacts files[3] = {
+		{ 245071, 1, -1, "Example Light", "Bo Sample", NULL },
+		{ 198000, 2, -1, "Copperfen Nights", "Bo Sample", NULL },
+		{ 309000, 1, 2, "Saltmere Road", "Bo Sample", NULL },
+	};
+	AxisMusicAssignment a;
+	gdouble pair;
+
+	release.tracks = two_discs;
+	release.n_tracks = G_N_ELEMENTS(two_discs);
+	release.media = 2;
+
+	/* 4,071 ms longer, its title and number its track's: fits; the
+	 * distance is the penalty from the grace of 3 seconds on. */
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_true(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].number_fits);
+	g_assert_true(a.pairs[0].length_known);
+	g_assert_cmpint(a.pairs[0].longer_ms, ==, 4071);
+	g_assert_false(a.pairs[0].length_fits);
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	pair = 2.0 * (1071.0 / 37000.0) / 8.0;
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, pair, 1e-9);
+	/* Disc 2, track 1, 4 seconds longer: its disc and number. */
+	g_assert_cmpint(a.pairs[2].track, ==, 2);
+	g_assert_true(a.pairs[2].number_fits);
+	g_assert_true(a.pairs[2].length_fits_anchored);
+	g_assert_true(a.pairs[1].length_fits);
+	g_assert_true(a.pairs[1].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+
+	/* 10 seconds longer, and 10 shorter: within; 10.001 seconds: not. */
+	files[0].length_ms = 251000;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].length_ms = 231000;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].longer_ms, ==, -10000);
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].length_ms = 251001;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_true(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+
+	/* No number: the grace of 3 seconds. */
+	files[0].length_ms = 245071;
+	files[0].number = -1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	/* Another number. */
+	files[0].number = 3;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].number = 1;
+	/* Another disc: disc 1 has no Saltmere Road at 1. */
+	files[2].disc = 1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[2].track, ==, 2);
+	g_assert_false(a.pairs[2].number_fits);
+	g_assert_false(a.pairs[2].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[2].disc = 2;
+	/* Another title. */
+	files[0].title = "Example Light (Demo)";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].title = "Example Light";
+	/* A length not known fits, as before. */
+	files[0].length_ms = -1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_false(a.pairs[0].length_known);
+	g_assert_true(a.pairs[0].length_fits);
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+
+	/* Outliers: none below 4 files, then one, then one in ten. */
+	g_assert_cmpuint(axis_music_outliers_allowed(0), ==, 0);
+	g_assert_cmpuint(axis_music_outliers_allowed(3), ==, 0);
+	g_assert_cmpuint(axis_music_outliers_allowed(4), ==, 1);
+	g_assert_cmpuint(axis_music_outliers_allowed(19), ==, 1);
+	g_assert_cmpuint(axis_music_outliers_allowed(20), ==, 2);
+	g_assert_cmpuint(axis_music_outliers_allowed(27), ==, 2);
+	g_assert_cmpuint(axis_music_outliers_allowed(30), ==, 3);
+	g_assert_cmpuint(axis_music_outliers_allowed(200), ==, 20);
+}
+
 /* Another artist and another album, by the folder's tags: the album is
  * farther off than a download is taken at, though every song fits; a
  * compilation's folder says Various Artists. */
@@ -1301,6 +1420,7 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/edit-distance", test_assign_edit_distance);
 	g_test_add_func("/music/assign/hungarian", test_assign_hungarian);
 	g_test_add_func("/music/assign/distance", test_assign_distance);
+	g_test_add_func("/music/assign/anchored", test_assign_anchored);
 	g_test_add_func("/music/assign/album-evidence", test_assign_album_evidence);
 	g_test_add_func("/music/assign/largest", test_assign_largest);
 	g_test_add_func("/music/assign/name-facts", test_assign_name_facts);

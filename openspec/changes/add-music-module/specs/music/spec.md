@@ -354,7 +354,7 @@ One folder with audio files SHALL be one album, with the disc folders inside it 
 - **THEN** it is not recognized, with the reason that it holds too many for Axis to match by itself, and none of its files is read
 
 ### Requirement: Recognition weighs the evidence in a fixed order
-Recognition SHALL take, in this order: the release id the files' tags name (one look-up of that release); else the release group id they name; else their album artist and album, through a search of release groups that keeps only a group credited to an artist of the same name whose title is the album's; else the names of the folder and its artist's folder ("Artist/Artist -2019- Album", "Album (2019)"). It SHALL then match the files that are there to the group's releases as an import does, with their track numbers and totals ("3 of 12"); a track without a file SHALL be no fault. Of a group's releases it SHALL take the one every file fits, then the one the files' totals fit, then the nearest, then the album's reference release, the earliest, and the one of the fewest tracks. The album SHALL be recognized for sure only when every file is a track of that release by title and length, the album's distance is below 0.20, no track's distance is 0.40 or more, and something beyond the tracks names the album: an id of it in the tags, album and artist tags that agree across the files and name its title and its artist, or the folders' names. Of two albums that are each sure, the one the files' totals, then their track numbers, then their ids fit SHALL be taken. A release id whose release the files do not fit SHALL NOT be trusted: the album's other releases and the albums the tags find SHALL be weighed, and a person asked. Artist names SHALL be compared whole. Text read from a file or a folder SHALL be bounded and made valid before it is stored or shown.
+Recognition SHALL take, in this order: the release id the files' tags name (one look-up of that release); else the release group id they name; else their album artist and album, through a search of release groups that keeps only a group credited to an artist of the same name whose title is the album's; else the names of the folder and its artist's folder ("Artist/Artist -2019- Album", "Album (2019)"). It SHALL then match the files that are there to the group's releases as an import does, with their track numbers and totals ("3 of 12"); a track without a file SHALL be no fault. Of a group's releases it SHALL take the one with the fewest files that are no track of it, then the fewest that fit it only in part, then the one the files' totals fit, then the one every file fits, then the one the tags name, then the nearest, then the album's reference release, the earliest, and the one of the fewest tracks. The album SHALL be recognized for sure only when every file is a track of that release by title and length, the album's distance is below 0.20, no track's distance is 0.40 or more, and something beyond the tracks names the album: an id of it in the tags, album and artist tags that agree across the files and name its title and its artist, or the folders' names. A file whose title and whose disc and number are its track's SHALL fit by length when it is within 10 seconds of the track's, whatever the medium; without the number, the grace SHALL be the medium's. In a folder of at least 4 files, each of them a track of the release by its title and by its disc and number, files whose length alone is farther off SHALL NOT stop recognition when they are at most one file in ten, and at least one: each SHALL be linked as its track, with the difference recorded on its link and named in the folder's row. Of two albums that are each sure, the one the files' totals, then their track numbers, then their ids fit SHALL be taken. A release id whose release the files do not fit SHALL NOT be trusted: the album's other releases and the albums the tags find SHALL be weighed, and a person asked. When the files fit it only with lengths farther off than 10 seconds, the album's other releases SHALL be weighed too, and a release that the files fit with fewer off SHALL be asked about. Artist names SHALL be compared whole. Text read from a file or a folder SHALL be bounded and made valid before it is stored or shown.
 
 #### Scenario: Release id
 - **WHEN** a folder's files carry the release id of the standard edition of "Copperfen Nights"
@@ -380,12 +380,28 @@ Recognition SHALL take, in this order: the release id the files' tags name (one 
 - **WHEN** a folder's files are songs 13 to 15 of the deluxe edition, tagged with the release id of the standard edition of 12
 - **THEN** the folder waits for a person with the album, and nothing is added on that id's word
 
+#### Scenario: Lengths entered by hand
+- **WHEN** 14 files numbered "of 16" and tagged with a release id are each about 3 seconds longer than that release's lengths, which are whole seconds
+- **THEN** the folder is recognized as that release, Partly in library with its 14 songs
+
+#### Scenario: A last song a little longer
+- **WHEN** 12 files numbered "of 12" fit the CD of 12 tracks except that the last one is 4 seconds longer, and a limited edition of 30 tracks has that song at the file's length
+- **THEN** the folder is recognized as the CD of 12 tracks, with or without its release id, and no question is asked
+
+#### Scenario: One length MusicBrainz has wrong
+- **WHEN** 27 files of a reissue of two discs, tagged with its release id, are its tracks by title, disc and number, and one of them is 1:45 longer than MusicBrainz lists its track
+- **THEN** the folder is recognized with its 27 songs, and its row says which track's length differs and by how much
+
+#### Scenario: Too many lengths off
+- **WHEN** 3 of those 27 files are far off their tracks' lengths, or one of a folder of 3 files is 25 seconds off
+- **THEN** the folder waits for a person, and the question names each track and its difference
+
 #### Scenario: Odd tags
 - **WHEN** a file's tags hold a title of 5,000 bytes, a newline and bytes that are not UTF-8
 - **THEN** the folder is read, the long value is left out, what is stored and shown is valid text without control characters, and nothing fails
 
 ### Requirement: An album recognition is unsure of waits for a person
-A folder SHALL wait for a person, with one question on Music on disk, when two groups fit alike, when its tags name one album and its tracks fit another, when its release id names a release its files do not fit, when its files fit an album that nothing beyond the tracks names, or when one or two of its tracks fit by length and not by title (or the other way). The answers SHALL be each candidate ("It is Copperfen Nights") and "It is none of these"; an answer SHALL be acted on by the recognition job, never by the page. "It is ..." SHALL link only the files that are tracks of that album, and SHALL name the others, which stay unlinked. A folder that fits nothing SHALL be listed as not recognized with "Search for its album", which queues a search that a person asked for. Recognition SHALL never link a folder that a person said is none of its candidates, nor change a link a person made; a scan that misses a folder SHALL NOT delete a person's answer.
+A folder SHALL wait for a person, with one question on Music on disk, when two groups fit alike, when its tags name one album and its tracks fit another, when its release id names a release its files do not fit, when its files fit an album that nothing beyond the tracks names, or when one or two of its tracks fit by length and not by title (or the other way), or more of its lengths are off than recognition takes. The answers SHALL be each candidate ("It is Copperfen Nights") and "None of these", or, when one album is asked about, "Yes, it is this album" and "No, it is another album"; an answer SHALL be acted on by the recognition job, never by the page. "It is ..." SHALL link only the files that are tracks of that album, and SHALL name the others, which stay unlinked. A folder that fits nothing SHALL be listed as not recognized with "Search for the album", which queues a search that a person asked for. Recognition SHALL never link a folder that a person said is none of its candidates, nor change a link a person made; a scan that misses a folder SHALL NOT delete a person's answer.
 
 #### Scenario: Two groups
 - **WHEN** a folder's tags name "Copperfen Nights" by Bo Sample, and two artists named Bo Sample each have an album of that title whose tracks fit
@@ -400,7 +416,7 @@ A folder SHALL wait for a person, with one question on Music on disk, when two g
 - **THEN** the 11 are the album's songs, the other is named in the folder's row and stays unlinked, and the album has 11 songs
 
 #### Scenario: None of these
-- **WHEN** a person answers "It is none of these"
+- **WHEN** a person answers "None of these", or "No, it is another album"
 - **THEN** the folder is listed as not recognized, and later runs leave it so
 
 #### Scenario: A folder a scan missed

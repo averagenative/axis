@@ -26,6 +26,8 @@
 #               "Various Artists", stage 4)
 #   -y YEAR     the date tag
 #   -n          no tags at all: a file is known by its name only
+#   -N          no track number: neither a track tag nor a number in the
+#               file's name, which is "TITLE.EXT" (stage 4)
 #
 # Every value is made up by the test that asks for it; the tones are
 # silence, so no file holds music of anyone's.  The tests run it with the
@@ -47,8 +49,9 @@ total=
 album_artist=
 year=
 tags=yes
+numbered=yes
 
-while getopts f:e:a:A:g:R:t:r:d:T:b:y:n opt; do
+while getopts f:e:a:A:g:R:t:r:d:T:b:y:nN opt; do
 	case $opt in
 	f) format=$OPTARG ;;
 	e) ext=$OPTARG ;;
@@ -63,7 +66,8 @@ while getopts f:e:a:A:g:R:t:r:d:T:b:y:n opt; do
 	b) album_artist=$OPTARG ;;
 	y) year=$OPTARG ;;
 	n) tags=no ;;
-	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-R id] [-t title] [-r prefix] [-d disc] [-T total] [-b album-artist] [-y year] [-n] DIR TRACK..." >&2
+	N) numbered=no ;;
+	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-R id] [-t title] [-r prefix] [-d disc] [-T total] [-b album-artist] [-y year] [-n] [-N] DIR TRACK..." >&2
 	   exit 2 ;;
 	esac
 done
@@ -91,10 +95,15 @@ for track in "$@"; do
 	rest=${track#*:}
 	seconds=${rest%%:*}
 	title=${rest#*:}
-	name=$(printf '%02d - %s.%s' "$number" "$title" "$ext")
+	if [ "$numbered" = yes ]; then
+		name=$(printf '%02d - %s.%s' "$number" "$title" "$ext")
+	else
+		name=$(printf '%s.%s' "$title" "$ext")
+	fi
 	set -- -v error -y -f lavfi -i "anullsrc=r=$rate:cl=mono" -t "$seconds" -map_metadata -1
 	if [ "$tags" = yes ]; then
-		set -- "$@" -metadata "title=${fixed_title:-$title}" -metadata "track=$number${total:+/$total}"
+		set -- "$@" -metadata "title=${fixed_title:-$title}"
+		[ "$numbered" = yes ] && set -- "$@" -metadata "track=$number${total:+/$total}"
 		[ -n "$artist" ] && set -- "$@" -metadata "artist=$artist" -metadata "album_artist=${album_artist:-$artist}"
 		[ -n "$album" ] && set -- "$@" -metadata "album=$album"
 		[ -n "$disc" ] && set -- "$@" -metadata "disc=$disc"
