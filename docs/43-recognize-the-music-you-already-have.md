@@ -122,10 +122,11 @@ by what came of them.
   Axis adds the album to Music with:
   - its switch off, so that Axis neither searches for it nor downloads
     anything for it until you turn the switch on;
-  - **Found on disk** as how it came, the folder as its library folder, the
-    folder that its files are in as its own folder, such as
-    `Rock/Bo Sample/Copperfen Nights`, and the default format profile from
-    **Music settings**;
+  - **Found on disk** as how it came, the folder as its library folder, and
+    the default format profile from **Music settings**;
+  - the album's own folder, such as `Rock/Bo Sample/Copperfen Nights`, only
+    when there is no doubt which folder that is (see
+    [The album's own folder](#the-albums-own-folder));
   - the folder that the album's folder is in as the artist's folder, when
     it's named after the artist, such as `Rock/Bo Sample`. A folder of a
     genre or a letter, such as `Rock` or `B`, is never taken as an artist's
@@ -158,9 +159,38 @@ by what came of them.
   be tried again says why.
 - **Songs on their own**: the folders of loose songs from step 1.
 
+### The album's own folder
+
+An import of the album asks you before it files a song into a folder of
+yours, so the album's own folder only says where to look first. Axis
+records a folder as the album's own folder only when there is no doubt:
+
+- `Bo Sample/Copperfen Nights` with songs 1 to 6, and one song of it in
+  `Bo Sample/A Night Drive`: `Bo Sample/Copperfen Nights`, the folder named
+  for the album.
+- `Bo Sample/Rips 2019` with songs 1 to 8, and one song of it elsewhere:
+  `Bo Sample/Rips 2019`, the folder that holds most of its songs.
+- One song of the album in `Bo Sample/A Night Drive`, and no other: none.
+- Two folders named for the album, such as `Bo Sample/Copperfen Nights` and
+  `Bo Sample/Bo Sample - Copperfen Nights`: none.
+- `Copperfen Nights` at the top of the Music folder: none.
+- A folder that holds a song of another album too, such as a
+  `Greatest Hits` folder or a playlist's folder: none.
+- A folder named for another album of the artist, such as
+  `Bo Sample/Tidewater Almanac`: none, when Axis knows that album.
+
+A folder that holds most of the album's songs counts only when it holds two
+songs of it at least, more than half of the songs of it that you have, and
+more than half of its own files. A song of the album in any other folder is
+linked to the album as a song that you have, and the folder stays as it is.
+
+### A folder that is no longer there
+
 When a scan no longer finds a folder that you answered, for example while a
 disk is away, Axis keeps your answer for 30 days and leaves the folder out
 of the lists. When the folder is back, so is your answer.
+
+### Notices
 
 Each folder that waits for you makes one notice, "The folder ... in Music
 waits for you", that links to its row on **Music on disk**. When more than
@@ -217,8 +247,26 @@ its switch off. To have Axis get what such albums lack:
    of these 3 albums. Nothing that is there now changes.", and select
    **Get the missing songs** again.
 
+The confirmation also says, for each album, where its songs go and which it
+skips:
+
+- When the album's own folder holds songs of yours: "Axis files the 2 it
+  lacks (Marrowfield and Last Ferry) into your folder Bo Sample/Copperfen
+  Nights, beside your songs there, and skips the 10 it has (...)". Your
+  confirmation is your yes to that, for those folders, and the album's
+  imports then file beside your songs without asking.
+- When the album's own folder is one that Axis made: "into its folder ...".
+- When the album has no folder of its own and your folders hold songs of
+  it: Axis asks you before it files them.
+
 Each album's switch is then on. Axis searches for it on its schedule, takes
-only the songs that it lacks into the album's folder, and replaces no file.
+only the songs that it lacks, and replaces no file. When the album's folders
+are no longer the ones that the confirmation named by the time a download
+comes, for example because a new folder of yours holds a song of it, the
+import asks you first. When the folders changed between the page and your
+confirmation, nothing changes and the confirmation is shown again with the
+folders as they are.
+
 To get the songs of one album only, open the album and select
 **Get the missing songs** there.
 
@@ -228,29 +276,70 @@ An album that Axis recognized is in Music already. **Add music** shows it
 as in Music, and adding it again is refused with a link to the album, so
 Axis doesn't download it again.
 
-When Axis downloads an album and a folder on disk may hold that album, the
-import asks before it files anything. This covers:
+### When a download comes for an album that you have songs of
 
-- The album's own folder, when it holds songs that Axis didn't file.
+Axis never files a song among your own songs without your yes. Before an
+import files anything, it reads every folder of yours that may hold songs
+of the album:
+
+- The folders that recognition linked to the album.
+- The album's own folder, and the folder that Axis would file the album
+  into, in any letters.
 - A folder named otherwise that waits for you with that album among its
   answers, or whose tags name the album's MusicBrainz id.
 - A folder whose tags or names give both the album's title and its artist.
   Names are compared whole: a folder of the artist "Sample" isn't one of
-  "Bo Sample".
+  "Bo Sample". A folder that you answered **It is none of these** for is
+  never one.
 
-A folder that you answered **It is none of these** for never holds an
-import. The album's page then asks **File these songs beside them**, and
-says exactly what that does, for example: "File these songs beside them
-puts 10 songs of the download into that folder, and skips the 2 it has
-already (The Saltmere Road and Low Fen Light)." Axis files into that
-folder, wherever it is, such as `Rock/Bo Sample/Copperfen Nights`. It
-files no second copy of a song that the folder has, and it replaces no
-file. When the folder has every song of the download, the question says
-so, and filing them beside it files nothing.
+When one of these holds songs of yours, the import waits for you, files
+nothing, and makes one notice that links to the album. The album's page
+names every folder, what each one holds, the songs of the download that
+Axis skips because you have them, and the songs that it files. For example:
+"Your library already has songs of this album that Axis did not file, in 2
+folders: Bo Sample/A Night Drive (1 of its songs) and Bo Sample/Copperfen
+Nights (6 of its songs). Axis has not touched them. Of this download, Axis
+skips the 7 songs you have already (...) and files the 5 songs the album
+lacks (...)."
 
-When recognition linked your songs to the album already, a later download
-of the album is filed into the album's folder, where your songs are,
-without asking, and it skips the songs that the album has.
+A song that you have in any of those folders is skipped, wherever it is.
+Axis tells your files apart by their MusicBrainz ids, their tags, their
+lengths and their names, such as `03 - The Saltmere Road.flac`,
+`Track 03.flac` or `track03.flac`. When it can't tell which song a file is,
+because it can't read the file and its name gives no number, the question
+says so and names the file, and Axis files none of the songs that the file
+could be. Once the Music folder's next scan has read it, select
+**Retry the import**.
+
+The page then offers one or both of these, as they apply:
+
+- **File these songs beside them** puts the songs that the question names
+  into your folder that it names, at the names that the naming setting
+  gives them. Axis offers it only for the album's own folder, or for the
+  one folder of yours that is named for the album or holds most of its
+  songs, and never for a folder at the top of the Music folder or one that
+  holds songs of other albums.
+- **File the album in its own folder** puts them into the album's own
+  folder, which Axis makes when it isn't there, such as
+  `Bo Sample/Copperfen Nights (2019)`, and leaves your folders as they are.
+  Axis offers it when that folder isn't one of yours.
+
+Each button opens a confirmation that says what it does, there. Neither
+files a song that your folders have, and neither replaces a file: a name
+that is taken stays as it is, and that song isn't filed. Your answer holds
+for that download only. When the download brings only songs that your
+folders have, or may have, the page offers no filing, and you can say which
+album the folders are on **Music on disk**, or refuse the download.
+
+Just before it files, Axis reads your folders again. When the folder that
+you agreed to was renamed, moved or removed since, is another folder now,
+or holds songs that Axis hasn't read, Axis files nothing, makes no folder
+in its place, and the album's page says why. When your folders hold songs
+that the question didn't count, Axis asks again.
+
+A song that an import placed counts as the album's own, never as yours,
+also when Axis stopped part-way and a scan saw the song before the import
+was recorded.
 
 ## Limits
 
@@ -271,6 +360,20 @@ without asking, and it skips the songs that the album has.
   second folder of the same album doesn't change it.
 - **Duplicates** doesn't list two copies of an album yet, and Axis has no
   **Delete this copy** for music. Both copies stay where they are.
+- Axis knows that a folder is named for another album only when that album
+  is in its catalogue, for example after you added it or followed its
+  artist. A folder named for an album that Axis doesn't know, which holds
+  most of this album's songs and nothing else, can become this album's
+  folder. The import still asks before it files a song there, and names it.
+- **File the album in its own folder** also skips the songs that your
+  folders have, so the album's own folder may never hold every song. A
+  later download asks again.
+- A question names at most 30 songs in each list, and at most 8 folders.
+  When songs of the album are in more than 8 folders of yours, the import
+  files nothing among them, and says so.
+- Axis files none of the songs that a file it can't tell could be, even
+  when you answer. Move the file, or let the next scan read it, and retry
+  the import.
 
 ## Verified
 
@@ -301,13 +404,27 @@ without asking, and it skips the songs that the album has.
   **Missing songs**, its filter and its confirmation are covered by
   `tests/test-web-music.c`. Why the notice ends is covered by
   `tests/test-web-attention-reason.c`.
-- The imports beside a person's folder are covered by
+- The album's own folder is covered by `tests/test-music-identify.c` for
+  each layout of the table in
+  [The album's own folder](#the-albums-own-folder), and the history's kinds
+  by the same file.
+- The imports beside a person's folders are covered by
   `tests/test-music-import.c`: a folder named otherwise that waits for your
   answer; the album's folder with two of your songs, where the question
-  names the folder and the two songs and the download's other ten are filed
-  beside them; a folder with every song; two songs under a genre's folder,
-  recognized, then a download filed into that folder; the same two songs
-  waiting for your answer, then filed beside; and folders that hold no
-  import (an artist "Sample", a title alone, **It is none of these**).
+  names the folder and the two songs and nothing is filed until you answer;
+  a folder with every song; a folder that the index hasn't read; two songs
+  under a genre's folder, recognized, then the question, then the download
+  filed into that folder; the same two songs waiting for your answer; a
+  stray song in a folder that is no album's, beside the album's own folder
+  and alone; a folder named for another album; a `Greatest Hits` folder;
+  two folders of yours; `Track 03.flac` names; a file that Axis can't
+  tell; a folder renamed, replaced and turned into a link between the
+  question and your answer; a stop part-way and a scan before the import
+  is taken up again; a folder at the top of the Music folder; **Get the
+  missing songs** for the album's folder, and a new folder after it; and
+  folders that hold no import (an artist "Sample", a title alone,
+  **It is none of these**).
+- The answers on the album's page, their confirmations and notices are
+  covered by `tests/test-web-music.c`.
 - Not run against a real collection, nor against the real MusicBrainz.
 - Not tried in a browser.

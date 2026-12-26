@@ -1532,12 +1532,14 @@ test_nothing_written_anywhere(Fixture *fx, gconstpointer data)
 	before = snapshot(fx);
 	axis_music_set_identify_run_ms(fx->music, 40);
 	report = identify(fx);
-	/* (Cut short: five folders, each read and matched, are not all done.) */
-	g_assert_cmpuint(report.read + report.looked, <, 10);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state IN ('sure', 'asked', 'not_recognized')"),
-		<, 5);
+	/* (Cut short: of the four folders that can be read, some are not
+	 * matched yet, and the next run takes them up.) */
+	g_assert_cmpuint(report.read + report.looked, <, 8);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"
+		" AND path <> 'Locked/Example Folder'"), >, 0);
 	axis_music_set_identify_run_ms(fx->music, 0);
-	(void)identify(fx);
+	report = identify(fx);
+	g_assert_cmpuint(report.looked, >, 0);
 	after = snapshot(fx);
 	g_assert_cmpstr(after, ==, before);
 	duo = n(fx, "SELECT candidates[1] FROM music_disk_unit WHERE path = '" ALBUM_DIR "'");

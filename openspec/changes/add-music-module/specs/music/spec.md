@@ -315,6 +315,21 @@ Axis SHALL find out which albums the audio files of each Music library folder of
 - **WHEN** an album is recognized in "Rock/Bo Sample/Copperfen Nights"
 - **THEN** that is the album's folder, "Rock/Bo Sample" is its artist's, and "Rock" is no artist's folder
 
+### Requirement: Recognition records an album's folder only beyond doubt
+Recognition SHALL record a folder as the album's folder only when it is beyond doubt: the one folder recognized as the album that is named for it, or else the one that holds most of the album's songs (two at least, more than half of the person's songs of it, and more than half of its own files). It SHALL NOT record a folder that holds a song of another album, a folder at the top of the Music folder, a folder named for another album of the artist that the catalogue has, or either of two folders named for the album. A song of the album in another folder SHALL be linked to the album as a song the person has, and SHALL NOT make that folder the album's.
+
+#### Scenario: A stray song beside the album's folder
+- **WHEN** songs 1 to 6 are in "Bo Sample/Copperfen Nights" and song 9 in "Bo Sample/A Night Drive"
+- **THEN** the album has 7 songs and its folder is "Bo Sample/Copperfen Nights"
+
+#### Scenario: A stray song alone
+- **WHEN** song 9 alone is in "Bo Sample/A Night Drive"
+- **THEN** the album has 1 song and no folder
+
+#### Scenario: Songs of several albums
+- **WHEN** the album's songs share a folder with a song of another album, such as a "Greatest Hits"
+- **THEN** that folder is not the album's folder
+
 ### Requirement: Recognition groups the files of a folder into one album
 One folder with audio files SHALL be one album, with the disc folders inside it ("CD1", "Disc 2") and its folder of bonus songs ("Bonus") joined to it; an album tag that ends in a disc ("(Disc 1)", "[CD2]") SHALL be read as the album and that disc. A folder of another name inside an album folder SHALL be an album folder of its own, and SHALL NOT make the album songs on their own. The audio files of an artist's folder that has album folders inside it, and those at the top of the library folder, SHALL be songs on their own, and SHALL end as not recognized without a notice. A folder SHALL end as not recognized, without a notice and without asking MusicBrainz, when it holds more than 200 audio files, when its files name two albums or two releases (each named by a quarter of its files or more), or when Axis could read none of its files.
 
@@ -416,7 +431,7 @@ Recognition SHALL be a job that asks MusicBrainz in its background lane, so that
 - **THEN** the other folders are recognized, the folder waits with the file's name and why, and after 5 tries it is matched with its other files
 
 ### Requirement: Missing songs lists the albums that lack a few songs
-Missing songs SHALL list the albums that have some of their songs and lack at most 3, by default, with a filter of 1, 2, 3, 5 or any number, each row with its state and its switch. "Get the missing songs" for the albums an administrator ticked SHALL go to a confirmation that says how many songs of how many albums Axis looks for and that nothing that is there now changes, and SHALL then turn their switches on; it SHALL change no file.
+Missing songs SHALL list the albums that have some of their songs and lack at most 3, by default, with a filter of 1, 2, 3, 5 or any number, each row with its state and its switch. "Get the missing songs" for the albums an administrator ticked SHALL go to a confirmation that says how many songs of how many albums Axis looks for and that nothing that is there now changes, and, for each album, where its songs go and which it skips, naming the person's folders; it SHALL then turn their switches on, and SHALL change no file. When an album's folders are not the ones the confirmation named any more, the confirmation SHALL be shown again and nothing SHALL change. Confirmed for an album whose folder holds the person's songs, it SHALL stand for the person's yes to filing the songs the album lacks beside them while those are its folders.
 
 #### Scenario: The list
 - **WHEN** one album lacks 2 of its 12 songs and another lacks 6
@@ -425,6 +440,10 @@ Missing songs SHALL list the albums that have some of their songs and lack at mo
 #### Scenario: Get the missing songs
 - **WHEN** an administrator ticks 3 albums that lack 7 songs between them and presses "Get the missing songs"
 - **THEN** the confirmation says "Axis looks for the 7 missing songs of these 3 albums. Nothing that is there now changes.", and after it the three albums' switches are on
+
+#### Scenario: Beside the person's songs
+- **WHEN** an album's folder "Bo Sample/Copperfen Nights" holds 10 of its songs, which recognition linked, and an administrator confirms Get the missing songs for it
+- **THEN** the confirmation says that the 2 songs it lacks go into that folder, beside the person's songs, and the album's next download files them there without asking
 
 ### Requirement: Two copies of one album are listed under Duplicates
 (Not built in stage 4's first pull request: it is task 6.6, with "Delete this copy". Until then a second copy SHALL be listed on Music on disk only, and nothing SHALL delete it.) Duplicates SHALL list two folders recognized as one release group, with both paths, their formats and sizes. "Delete this copy" SHALL go to a confirmation page that names the folder and the number of its files and says that they go into the recycle folder of their disk, for how long; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are.
