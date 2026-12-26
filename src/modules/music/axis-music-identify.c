@@ -541,6 +541,12 @@ part_of_album(const gchar *name)
 	return g_strv_contains(bonus, start);
 }
 
+gboolean
+axis_music_part_of_album(const gchar *name)
+{
+	return name != NULL && part_of_album(name);
+}
+
 /* Whether the folder at @path, below the folder at @parent, is named after
  * that one, as an artist's albums are in its folder ("Bo Sample/Bo Sample
  * -2019- Copperfen Nights"). */
@@ -1283,6 +1289,9 @@ typedef struct
 	gint       track_total;	/* "3 of 12": the 12, as most say it, or 0 */
 	gboolean   tags_agree;	/* every file that names its album and artist names one, and most do */
 	gboolean   two_albums;	/* its files name two albums, or two releases */
+	/* (Stage 4's import folder.)  What was put into an import folder, which
+	 * has no row: what came of it is written here instead (not owned). */
+	AxisMusicDropVerdict *drop;
 } Unit;
 
 static void
@@ -1432,6 +1441,8 @@ said_by(GPtrArray *values)
 	return n;
 }
 
+static void unit_sum(Unit *unit);
+
 /* The folder @unit_id and what its files said; %NULL when it is not one
  * the job takes now. */
 static Unit *
@@ -1442,16 +1453,8 @@ load_unit(
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) files = NULL;
-	g_autoptr(GPtrArray) artists = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GPtrArray) albums = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GPtrArray) shown_albums = g_ptr_array_new();
-	g_autoptr(GPtrArray) releases = g_ptr_array_new();
-	g_autoptr(GPtrArray) groups = g_ptr_array_new();
-	g_autoptr(GPtrArray) totals = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GHashTable) dirs = g_hash_table_new(g_str_hash, g_str_equal);
 	g_autofree gchar *id = int_text(unit_id);
 	const gchar *params[1];
-	const gchar *said;
 	Unit *unit;
 	guint i;
 
@@ -1542,6 +1545,24 @@ load_unit(
 		file.track_total = (gint)row_int(files, i, 20);
 		g_array_append_val(unit->files, file);
 	}
+	unit_sum(unit);
+	return unit;
+}
+
+/* What most of the files of @unit say of their album. */
+static void
+unit_sum(Unit *unit)
+{
+	g_autoptr(GPtrArray) artists = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) albums = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) shown_albums = g_ptr_array_new();
+	g_autoptr(GPtrArray) releases = g_ptr_array_new();
+	g_autoptr(GPtrArray) groups = g_ptr_array_new();
+	g_autoptr(GPtrArray) totals = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GHashTable) dirs = g_hash_table_new(g_str_hash, g_str_equal);
+	const gchar *said;
+	guint i;
+
 	/* What most files say of their album. */
 	for (i = 0; i < unit->files->len; i++) {
 		DiskFile *f = &g_array_index(unit->files, DiskFile, i);
@@ -1614,7 +1635,6 @@ load_unit(
 
 		unit->two_albums = second_album >= quarter || second_release >= quarter;
 	}
-	return unit;
 }
 
 /* The releases of group @title_id the files are matched to: its official
@@ -2075,6 +2095,25 @@ store_outcome(
 	const gchar *params[13];
 	guint i;
 
+	/* (What was put into an import folder: the verdict is handed back.) */
+	if (unit->drop != NULL) {
+		AxisMusicDropVerdict *drop = unit->drop;
+
+		g_free(drop->state);
+		g_free(drop->code);
+		g_free(drop->reason);
+		drop->state = g_strdup(outcome->state);
+		drop->code = g_strdup(outcome->code);
+		drop->reason = g_strdup(outcome->reason);
+		drop->title_id = outcome->title_id;
+		if (drop->candidates != NULL)
+			g_array_unref(drop->candidates);
+		drop->candidates = g_array_new(FALSE, FALSE, sizeof(gint64));
+		for (i = 0; outcome->candidates != NULL && i < outcome->candidates->len &&
+		     i < AXIS_MUSIC_IDENTIFY_CANDIDATES; i++)
+			g_array_append_val(drop->candidates, g_array_index(outcome->candidates, gint64, i));
+		return TRUE;
+	}
 	for (i = 0; outcome->candidates != NULL && i < outcome->candidates->len && i < AXIS_MUSIC_IDENTIFY_CANDIDATES;
 	     i++)
 		g_string_append_printf(candidates, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "",
@@ -2298,6 +2337,21 @@ link_unit(
 	guint others = 0;
 	const gchar *code;
 	gint64 profile_id;
+
+	/* (What was put into an import folder: recognized for sure as the
+	 * album; its import does the rest.) */
+	if (unit->drop != NULL) {
+		g_free(unit->drop->state);
+		g_free(unit->drop->code);
+		g_free(unit->drop->reason);
+		unit->drop->state = g_strdup("sure");
+		unit->drop->code = NULL;
+		unit->drop->reason = NULL;
+		unit->drop->title_id = group->title_id;
+		*linked = 0;
+		(void)facts;
+		return TRUE;
+	}
 	gint64 album_id = 0;
 	g_autoptr(GHashTable) own = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	gboolean created = FALSE;
@@ -2672,11 +2726,22 @@ lookup_failed(
 		*stop = TRUE;
 		return TRUE;
 	}
-	g_message("music: folder %" G_GINT64_FORMAT " waits: MusicBrainz did not answer: %s", unit->id, local != NULL ?
-		local->message : "no answer");
 	problem = g_strdup_printf("MusicBrainz did not answer for it (%s): Axis asks again later.", local != NULL ?
 		local->message : "no answer");
 	report->away = TRUE;
+	/* (What was put into an import folder waits, and is asked about again
+	 * by the import folder's job.) */
+	if (unit->drop != NULL) {
+		g_free(unit->drop->state);
+		g_free(unit->drop->reason);
+		unit->drop->state = g_strdup("later");
+		unit->drop->reason = g_steal_pointer(&problem);
+		*stop = looked == LOOKED_AWAY;
+		*failed = looked != LOOKED_AWAY;
+		return TRUE;
+	}
+	g_message("music: folder %" G_GINT64_FORMAT " waits: MusicBrainz did not answer: %s", unit->id, local != NULL ?
+		local->message : "no answer");
 	if (looked == LOOKED_AWAY) {
 		*stop = TRUE;
 		return store_wait(self, unit->id, FALSE, problem, NULL, error);
@@ -2859,6 +2924,9 @@ unfit_words(
  * stops here (its time is up at @until, it was cancelled, MusicBrainz
  * asked Axis to wait).
  */
+static gboolean judge(AxisMusic *self, Unit *unit, gint64 until, gboolean others, GCancellable *cancellable,
+	AxisMusicIdentifyReport *report, gboolean *stop, gboolean *failed, GError **error);
+
 static gboolean
 examine(
 	AxisMusic                *self,
@@ -2872,6 +2940,29 @@ examine(
 	GError                  **error
 ){
 	g_autoptr(Unit) unit = NULL;
+
+	*stop = FALSE;
+	*failed = FALSE;
+	unit = load_unit(self, unit_id, error);
+	if (unit == NULL)
+		return error == NULL || *error == NULL;
+	return judge(self, unit, until, others, cancellable, report, stop, failed, error);
+}
+
+/* What the files of @unit are, by the evidence: written on its row (or
+ * handed back, for what was put into an import folder). */
+static gboolean
+judge(
+	AxisMusic                *self,
+	Unit                     *unit,
+	gint64                    until,
+	gboolean                  others,
+	GCancellable             *cancellable,
+	AxisMusicIdentifyReport  *report,
+	gboolean                 *stop,
+	gboolean                 *failed,
+	GError                  **error
+){
 	g_autoptr(GPtrArray) groups = g_ptr_array_new_with_free_func((GDestroyNotify)group2_free);
 	g_autoptr(GPtrArray) sure = g_ptr_array_new();
 	g_autoptr(GArray) ids = NULL;
@@ -2890,9 +2981,6 @@ examine(
 
 	*stop = FALSE;
 	*failed = FALSE;
-	unit = load_unit(self, unit_id, error);
-	if (unit == NULL)
-		return error == NULL || *error == NULL;
 	memset(&outcome, 0, sizeof(outcome));
 	outcome.distance = -1;
 	outcome.worst = -1;
@@ -3882,5 +3970,118 @@ axis_music_missing_list(
 		axis_db_pool_release(self->pool, conn);
 	}
 	*albums = g_steal_pointer(&out);
+	return TRUE;
+}
+
+/* ── What was put into an import folder (stage 4's second part) ─── */
+
+void
+axis_music_drop_verdict_clear(AxisMusicDropVerdict *verdict)
+{
+	if (verdict == NULL)
+		return;
+	g_clear_pointer(&verdict->state, g_free);
+	g_clear_pointer(&verdict->code, g_free);
+	g_clear_pointer(&verdict->reason, g_free);
+	g_clear_pointer(&verdict->candidates, g_array_unref);
+	verdict->title_id = 0;
+}
+
+/* What the probe said of one file, as a file of a folder on disk is read
+ * back from music_disk_file (store_read()'s bounds, the same). */
+static gboolean
+drop_file(
+	const AxisMusicDropFile *in,
+	DiskFile                *file
+){
+	const AxisMediaInfo *info = in->info;
+	const AxisMediaMusicTags *tags;
+	gint disc = 0;
+
+	memset(file, 0, sizeof(*file));
+	if (info == NULL || g_strcmp0(info->status, "ok") != 0 || info->audio_streams <= 0)
+		return FALSE;
+	tags = &info->music;
+	file->name = g_strdup(in->name != NULL ? in->name : "");
+	file->dir = g_strdup(in->dir);
+	file->ok = TRUE;
+	file->duration_ms = info->duration_ms > 0 && info->duration_ms <= 86399999 ? info->duration_ms : 0;
+	file->codec = info->audio_codec != NULL && strlen(info->audio_codec) <= 40 ? g_strdup(info->audio_codec) : NULL;
+	file->lossless = info->audio_lossless < 0 ? -1 : info->audio_lossless > 0 ? 1 : 0;
+	file->bit_depth = info->audio_bit_depth >= 1 && info->audio_bit_depth <= 64 ? info->audio_bit_depth : 0;
+	file->sample_rate = info->audio_sample_rate >= 1 && info->audio_sample_rate <= 1536000 ?
+		info->audio_sample_rate : 0;
+	file->bitrate = info->audio_bitrate_total > 0 ? info->audio_bitrate_total : 0;
+	file->track = tags->track >= 1 && tags->track <= 999 ? tags->track : 0;
+	file->track_total = tags->track_total >= 1 && tags->track_total <= 999 ? tags->track_total : 0;
+	file->disc = tags->disc >= 1 && tags->disc <= 999 ? tags->disc : 0;
+	file->disc_total = tags->disc_total >= 1 && tags->disc_total <= 999 ? tags->disc_total : 0;
+	file->title = clean_text(tags->title, -1, 1000);
+	file->artist = clean_text(tags->artist, -1, 1000);
+	file->album_artist = clean_text(tags->album_artist, -1, 1000);
+	{
+		g_autofree gchar *album = clean_text(tags->album, -1, 1000);
+
+		file->album = without_disc(album, &disc);
+	}
+	if (file->disc <= 0 && disc > 0)
+		file->disc = disc;
+	file->date = clean_text(tags->date, -1, 64);
+	file->release_id = g_strdup(mbid_or_null(tags->release_id));
+	file->group_id = g_strdup(mbid_or_null(tags->release_group_id));
+	file->recording_id = g_strdup(mbid_or_null(tags->recording_id));
+	return TRUE;
+}
+
+gboolean
+axis_music_identify_drop(
+	AxisMusic             *self,
+	const gchar           *path,
+	GPtrArray             *files,
+	gint64                 answer,
+	GCancellable          *cancellable,
+	AxisMusicDropVerdict  *verdict,
+	GError               **error
+){
+	g_autoptr(Unit) unit = g_new0(Unit, 1);
+	AxisMusicIdentifyReport report;
+	gint64 until = g_get_monotonic_time() + (gint64)(self->identify_run_ms > 0 ? self->identify_run_ms :
+		AXIS_MUSIC_IDENTIFY_RUN_S * 1000) * 1000;
+	gboolean stop = FALSE;
+	gboolean failed = FALSE;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && path != NULL && files != NULL && verdict != NULL, FALSE);
+
+	memset(verdict, 0, sizeof(*verdict));
+	memset(&report, 0, sizeof(report));
+	unit->path = g_strdup(path);
+	unit->shown = shown_of(path);
+	unit->stamp = g_strdup("");
+	unit->answer = answer;
+	unit->files = g_array_new(FALSE, TRUE, sizeof(DiskFile));
+	g_array_set_clear_func(unit->files, (GDestroyNotify)disk_file_clear);
+	unit->unopened = g_ptr_array_new_with_free_func(g_free);
+	unit->drop = verdict;
+	names_of(path, &unit->name_artist, &unit->name_album, &unit->name_year);
+	for (i = 0; i < files->len; i++) {
+		const AxisMusicDropFile *in = g_ptr_array_index(files, i);
+		DiskFile file;
+
+		if (drop_file(in, &file))
+			g_array_append_val(unit->files, file);
+		else if (in->info == NULL)
+			g_ptr_array_add(unit->unopened, g_strdup(in->name != NULL ? in->name : ""));
+	}
+	unit_sum(unit);
+	if (!judge(self, unit, until, TRUE, cancellable, &report, &stop, &failed, error)) {
+		axis_music_drop_verdict_clear(verdict);
+		return FALSE;
+	}
+	/* (A run that stopped before it decided: asked again later.) */
+	if (verdict->state == NULL) {
+		verdict->state = g_strdup("later");
+		verdict->reason = g_strdup("Axis did not finish looking it up in this run: it looks again in a minute.");
+	}
 	return TRUE;
 }

@@ -358,8 +358,11 @@ was recorded.
   recognized as the album, and the album gets the songs of both.
 - An album's release is the one that the first of its folders fits. A
   second folder of the same album doesn't change it.
-- **Duplicates** doesn't list two copies of an album yet, and Axis has no
-  **Delete this copy** for music. Both copies stay where they are.
+- **Duplicates** lists two copies of an album, and both stay until you
+  delete one: see
+  [Two copies of an album](05-imports-leftovers-and-cleanup-jobs.md#two-copies-of-an-album).
+  **Delete this copy** removes the copy's audio files only, not its cover
+  or its folder.
 - Axis knows that a folder is named for another album only when that album
   is in its catalogue, for example after you added it or followed its
   artist. A folder named for an album that Axis doesn't know, which holds

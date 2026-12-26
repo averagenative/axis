@@ -18,7 +18,9 @@ and the **Duplicates** page lists books in a section of their own (see
 [Clean up duplicates](#clean-up-duplicates)). An album's import runs
 through the same settings and the same page too, with its own checks and
 names: see [How Axis files an album](39-find-and-download-music.md#how-axis-files-an-album).
-A held album download is answered on the album's page.
+A held album download is answered on the album's page, and the
+**Duplicates** page lists two copies of an album in a section of its own
+(see [Two copies of an album](#two-copies-of-an-album)).
 
 ## Before you begin
 
@@ -36,7 +38,7 @@ Open **System**, then **General**, then **Settings**, and find the
 | **Files taken from a download** | **Move into the library** (default), **Always hardlink** | **Move into the library** renames or copies the files into the library. **Always hardlink** keeps the files where they are and links them. |
 | **After a torrent is imported** | **Remove it from the download client** (default), **Leave it seeding** | **Remove it from the download client** stops the torrent as soon as every wanted file is in the library. **Leave it seeding** keeps it seeding, which a private tracker that needs a ratio requires. A seeding torrent is hardlinked into the library, which takes no extra space. |
 | **Download and library on different disks** | **Copy and verify** (default), **Never copy: block the import** | With **Copy and verify**, a file on another disk is copied. The Download clients and Storage pages say so once for each download client that has library folders on other disks: for a Usenet client, or a torrent client that is removed after import, the copy costs only time and needs no action; for a torrent left seeding, it costs as much space again while the torrent seeds. With **Never copy: block the import**, such an import is blocked and never copied. |
-| **Keep files replaced by an upgrade for** | a duration, `2d` by default | When an upgrade replaces a file, the old one waits in `.axis-recycle` at the top of its disk for this long. `0` removes it as soon as the upgrade is recorded. A file removed on the **Duplicates** page, or deleted with a movie, a series or a season, waits there the same way. It also sets how long the files that a Books import folder moves out wait there: second copies, covers and other small files left with a filed book, and files deleted on the **Import folder** page. |
+| **Keep files replaced by an upgrade for** | a duration, `2d` by default | When an upgrade replaces a file, the old one waits in `.axis-recycle` at the top of its disk for this long. `0` removes it as soon as the upgrade is recorded. A file removed on the **Duplicates** page, or deleted with a movie, a series or a season, waits there the same way. It also sets how long the files that a Books import folder moves out wait there: second copies, covers and other small files left with a filed book, and files deleted on the **Import folder** page. The same holds for the files that a Music import folder cleans up after an album, and for the songs of a copy of an album deleted on the **Duplicates** page. |
 
 With the defaults, each import goes like this:
 
@@ -812,6 +814,8 @@ of a Books folder that it keeps only while another file of the book stays
 there, never for a file in a Calibre library. See
 [Recognize the books you already have](34-recognize-the-books-you-already-have.md#see-two-files-of-one-book-on-duplicates).
 
+Music differs too: see [Two copies of an album](#two-copies-of-an-album).
+
 A file that holds two episodes is not a duplicate by itself. It is listed
 only when one of its episodes has another file too.
 
@@ -906,6 +910,46 @@ and a book's files that you replaced with **Force import** (see
 A file deleted with a removed movie or series, and a book's file, comes back
 as a file of no title. Axis then looks for the book of a book's file, as it
 does for any book file that it finds in a Books folder.
+
+### Two copies of an album
+
+The page's **Music** section lists each album of which the library holds
+more than one copy: the album's own copy, the folder that its songs are
+linked in, and each folder that recognition found to be a second copy of
+it (see [Recognize the music you already have](43-recognize-the-music-you-already-have.md)).
+Each copy shows its **Folder** and Music folder, its **Format**, its
+**Songs** and its **Size**. Axis never says which copy is better, chooses
+none, and removes nothing by itself.
+
+1. Open **Media**, then **Duplicates**, and find the album in the
+   **Music** section.
+2. Choose what to do:
+   - **Delete this copy** opens a page that writes nothing. It names the
+     folder, how many audio files go and which, that they move into the
+     recycle folder of their disk for the time set in **Keep files
+     replaced by an upgrade for** (two days by default), and that the other
+     copy stays. For the album's own copy, it also names the files that
+     Axis didn't match to a track of the album. Select **Delete this copy**
+     there to go on, or **Keep this copy**.
+   - **Keep both** takes the album off the list while its copies stay as
+     they are. The album comes back to the list when a copy changes.
+   - **Open the album** opens the album's page.
+
+What to expect:
+
+- Only the copy's audio files go. Its folder, and any other file in it,
+  such as a cover or a log, stay.
+- Axis refuses while an import or a download of the album is open, and
+  while the copy changed since the page was shown. It never deletes an
+  album's only copy.
+- When you delete the album's own copy, Axis looks at the other copy again
+  within minutes, and links the album's songs to it.
+- A deleted song can be put back from **Recycled duplicates** while it is
+  in the recycle folder. It comes back as a file of no album, and Axis
+  recognizes its folder again.
+- If **Keep files replaced by an upgrade for** is `0`, the recycle folder
+  keeps nothing, and the button reads **Delete this copy for good**.
+- The album's history says who deleted which copy, or kept both.
 
 ### Put a removed duplicate back
 

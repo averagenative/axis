@@ -80,8 +80,10 @@ axis_storage_root_mode_refusal(
 		return NULL;
 	if (mode != AXIS_ROOT_MODE_HANDOVER && mode != AXIS_ROOT_MODE_IMPORT && mode != AXIS_ROOT_MODE_CALIBRE)
 		return "That is not a kind of library folder Axis knows.";
-	if (media_type != AXIS_MEDIA_BOOKS)
-		return mode == AXIS_ROOT_MODE_IMPORT ? "Only a library folder for Books can be an import folder." :
+	/* (add-music-module, stage 4: a folder for Music may be an import
+	 * folder too, and no other kind.) */
+	if (media_type != AXIS_MEDIA_BOOKS && !(media_type == AXIS_MEDIA_MUSIC && mode == AXIS_ROOT_MODE_IMPORT))
+		return mode == AXIS_ROOT_MODE_IMPORT ? "Only a library folder for Books or Music can be an import folder." :
 			mode == AXIS_ROOT_MODE_CALIBRE ? "Only a library folder for Books can be a Calibre library." :
 			"Only a library folder for Books can be an ingest folder.";
 	/* (Stage 3.)  A Calibre library is only read: it may be the top of its
@@ -96,7 +98,8 @@ axis_storage_root_mode_refusal(
 	if ((rel_path == NULL || rel_path[0] == '\0') && mode == AXIS_ROOT_MODE_IMPORT)
 		return "The import folder must be a folder inside the disk, not the top of the disk: the disk's top holds "
 			"Axis's own files (its marker, its recycle folder and its work area) and its other library folders, and Axis "
-			"moves the books put into an import folder out of it. Make a folder on the disk for it, and choose that.";
+			"moves the books and the music put into an import folder out of it. Make a folder on the disk for it, and "
+			"choose that.";
 	if (rel_path == NULL || rel_path[0] == '\0')
 		return "The ingest folder must be a folder inside the disk, not the top of the disk: the disk's top holds "
 			"Axis's own files (its marker, its recycle folder and its work area), which the program that empties the "
@@ -631,6 +634,26 @@ import_claims_refusal(
 	axis_db_result_get_int64(claims, 0, 0, &n);
 	axis_db_result_get_int64(claims, 0, 1, &removing);
 	axis_db_result_get_int64(claims, 0, 2, &into);
+	/* (add-music-module, stage 4.)  What an import folder of Music is
+	 * filing, or holds for a person's answer: its import moves the files
+	 * out of this folder. */
+	{
+		g_autoptr(AxisDbResult) music = NULL;
+		gint64 filing = 0;
+
+		if (!axis_db_conn_exec(conn, "SELECT count(*) FROM music_drop d JOIN import i ON i.id = d.import_id"
+		                       " WHERE d.root_id = $1::bigint AND i.state IN ('waiting', 'running', 'blocked')", 1,
+		                       params, &music, error))
+			return FALSE;
+		axis_db_result_get_int64(music, 0, 0, &filing);
+		if (filing > 0) {
+			*why = g_strdup_printf("Axis is filing %" G_GINT64_FORMAT " album%s of this import folder, and %s import "
+				"moves %s files out of it. The Import folder page under Music says what each waits for: let Axis "
+				"finish, or select Leave it there, then %s.", filing, filing == 1 ? "" : "s", filing == 1 ? "its" :
+				"their", filing == 1 ? "its" : "their", what);
+			return TRUE;
+		}
+	}
 	if (n == 0 && into > 0) {
 		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of an import folder into this folder, or "
 			"keeps %s here under a temporary name, and the record of where %s would go with the folder. The Import "
@@ -753,7 +776,7 @@ axis_storage_set_root_mode(
 	 * an import folder would move them. */
 	if (mode == AXIS_ROOT_MODE_IMPORT && present > 0) {
 		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "The folder holds %" G_GINT64_FORMAT
-			" file%s that Axis keeps in its library, and Axis moves the books put into an import folder out of it. Move "
+			" file%s that Axis keeps in its library, and Axis moves what is put into an import folder out of it. Move "
 			"them to another library folder first, or choose another folder for the import folder.", present,
 			present == 1 ? "" : "s");
 		goto fail;
@@ -792,13 +815,38 @@ axis_storage_set_root_mode(
 		g_autoptr(AxisDbResult) uses = NULL;
 		gint64 books = 0;
 		gint64 filed_into = 0;
+		gint64 albums = 0;
+		gint64 music_into = 0;
 
 		if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM book WHERE root_id = $1::bigint),"
-		                       " (SELECT count(*) FROM book_import_folder WHERE dest_root_id = $1::bigint)", 1, params,
+		                       " (SELECT count(*) FROM book_import_folder WHERE dest_root_id = $1::bigint),"
+		                       " (SELECT count(*) FROM music_album WHERE root_id = $1::bigint),"
+		                       " (SELECT count(*) FROM music_import_folder WHERE dest_root_id = $1::bigint)", 1, params,
 		                       &uses, error))
 			goto fail;
 		axis_db_result_get_int64(uses, 0, 0, &books);
 		axis_db_result_get_int64(uses, 0, 1, &filed_into);
+		axis_db_result_get_int64(uses, 0, 2, &albums);
+		axis_db_result_get_int64(uses, 0, 3, &music_into);
+		/* (add-music-module, stage 4.)  Music's, as Books': an album's folder
+		 * is no import folder, and the folder an import folder of Music files
+		 * into stays one Axis keeps. */
+		if (mode == AXIS_ROOT_MODE_IMPORT && albums > 0) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " album%s %s this "
+				"folder as %s Music folder, and an import folder is no album's folder: Axis files the music put into it "
+				"elsewhere. Choose another Music folder for %s first, on %s page.", albums, albums == 1 ? "" : "s",
+				albums == 1 ? "has" : "have", albums == 1 ? "its" : "their", albums == 1 ? "it" : "them",
+				albums == 1 ? "its" : "each one's");
+			goto fail;
+		}
+		if (mode != AXIS_ROOT_MODE_KEEP && music_into > 0) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " import folder%s "
+				"%s %s music into this folder, and an import folder files into a folder Axis keeps itself. Choose "
+				"another folder for %s first, on the Import folder page under Music.", music_into, music_into == 1 ?
+				"" : "s", music_into == 1 ? "files" : "file", music_into == 1 ? "its" : "their", music_into == 1 ?
+				"it" : "them");
+			goto fail;
+		}
 		if (mode == AXIS_ROOT_MODE_IMPORT && books > 0) {
 			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " book%s %s this "
 				"folder as %s library folder, and an import folder is no book's folder: Axis files the books put into it "

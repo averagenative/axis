@@ -113,6 +113,10 @@
 	" WHEN state = 'sure' AND code = 'second_copy' THEN 'second_copy' ELSE state END" \
 	" FROM music_disk_unit WHERE id = $1::bigint"
 
+/* What was put into an import folder of Music (stage 4's second part), by
+ * its id: its name there, and its state. */
+#define PROBE_DROP "SELECT d.name, d.state FROM music_drop d WHERE d.id = $1::bigint"
+
 /* The files of an import folder of Books that one look found more than
  * three of (stage 3), by the first one's id: the import folder's name. */
 #define PROBE_IMPORT_GROUP "SELECT r.name, 'settled' FROM book_import_item i JOIN library_root r" \
@@ -461,6 +465,39 @@ music_held(
 	if (state_is(end, "off"))
 		return say("Axis no longer looks for %s.", album);
 	return say("%s no longer waits for you.", album);
+}
+
+/* What was put into an import folder of Music that waited for a person
+ * (stage 4's second part): filed, being filed, looked at again, left there
+ * by the person's choice, or gone from the folder; many: fewer now. */
+static gchar *
+music_import_folder(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+
+	if (is_many(end))
+		return counted(end, end->split ? "Three or fewer folders put into an import folder of Music wait for you "
+			"now%s, and each has its own notice." : "Nothing put into an import folder of Music waits for you now%s.");
+	if (name == NULL) {
+		*alone = FALSE;
+		name = "What was put into the import folder";
+	}
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more of what was put into an import folder of Music waits "
+			"for you, and one notice counts them all.", name);
+	if (end->probed && end->gone)
+		return say("%s is no longer in the import folder.", name);
+	if (state_is(end, "filed"))
+		return say("%s was filed into the library.", name);
+	if (state_is(end, "importing"))
+		return say("%s is being filed now.", name);
+	if (state_is(end, "settling"))
+		return say("Axis is looking at %s again.", name);
+	if (state_is(end, "left"))
+		return say("%s is left in the import folder, as you chose.", name);
+	return say("%s no longer waits for you.", name);
 }
 
 /* A folder of a Music folder that waited for a person (stage 4): linked to
@@ -1263,6 +1300,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks whether %s can be read at MusicBrainz", "followed artist", NULL },
 	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,
 	  "Axis no longer checks whether %s waits for you", "album", NULL },
+	{ { "music.import_folder", "the music put into the import folders", PROBE_DROP, NAMED }, music_import_folder,
+	  NULL, "Axis no longer asks you about %s in an import folder", "folder", "folders" },
 	{ { "music.on_disk", "the album folders on disk", PROBE_DISK_UNIT, NAMED }, music_on_disk, NULL,
 	  "Axis no longer asks you about %s", "album folder", "album folders" },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,

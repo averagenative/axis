@@ -46,11 +46,8 @@
 
 /* ── What resolve() gathers ─────────────────────────────────────── */
 
-/* (Stage 4.)  What a question begins with when a person's answer to filing
- * among their songs no longer fits it (album_decide()), and the most
- * folders of theirs one question names. */
-#define AXIS_MUSIC_ASKED_AGAIN \
-	"Your folders changed since you answered, so Axis asks again. "
+/* (Stage 4.)  The most folders of a person's one question names (what it
+ * begins with when it is asked again: AXIS_MUSIC_ASKED_AGAIN). */
 #define AXIS_MUSIC_PERSON_DIRS_ASKED 8
 
 typedef struct
@@ -1014,6 +1011,9 @@ resolve(
 				album->agreed_how = g_strdup(axis_db_result_get_text(agreed, 0, 0));
 				album->agreed_question = g_strdup(axis_db_result_get_text(agreed, 0, 1));
 			}
+		} else if (!axis_music_drop_agreed(conn, album_id, &album->agreed_how, &album->agreed_question, error)) {
+			/* (What was put into an import folder: its answer is on its row.) */
+			return FALSE;
 		}
 		if (!axis_db_conn_exec(conn, "SELECT f FROM music_album a, unnest(a.missing_folders) WITH ORDINALITY AS x (f, n)"
 		        " WHERE a.id = $1::bigint ORDER BY x.n", 1, params, &folders, error))

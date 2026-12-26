@@ -42,6 +42,10 @@
 # test-music-identify is new (stage 4 of the Music module): set from twice
 # the 201 seconds it took on one machine, with that review's tests of the
 # album's folder and the history's kinds.
+# test-music-import-folder is new (stage 4 of the Music module, the import
+# folder and Duplicates): set from twice the 107 seconds it took on one
+# machine; test-web-music is raised for its two tests of those pages, from
+# the 100 seconds it took there.
 
 test-analysis 75
 test-analysis-name 0
@@ -141,6 +145,7 @@ test-movies 247
 test-movies-unit 0
 test-music-identify 402
 test-music-import 536
+test-music-import-folder 214
 test-outbound 21
 test-plugin-builtins 319
 test-plugin-compile 13
@@ -206,7 +211,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
-test-web-music 70
+test-web-music 100
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0

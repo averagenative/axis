@@ -10,6 +10,8 @@
 
 #include <htmx-glib.h>
 
+#include "jobs/axis-job-context.h"
+#include "probe/axis-probe-model.h"
 #include "web/axis-web.h"
 #include "web/axis-web-preview.h"
 
@@ -58,6 +60,12 @@ struct _AxisMusic
 	/* The file handler that the songs' players use (stage 2): %NULL until
 	 * axis_music_set_preview(); owned reference. */
 	AxisWebPreview *preview;
+	/* (Stage 4's import folder.)  For tests: how long what was put into an
+	 * import folder must stay unchanged, in milliseconds (-1: the default,
+	 * AXIS_MUSIC_IMPORT_SETTLE_S); and the import folder's notice of what
+	 * waits (atomic), counted as Music on disk's is. */
+	gint          import_settle_ms;
+	gint          drops_counted;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -305,6 +313,91 @@ axis_music_web_register(
  * by axis_music_web_register(). */
 void
 axis_music_web_disk_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* ── The import folder (stage 4's second part) ───────────────────── */
+
+/* (Stage 4.)  What a question begins with when a person's answer to filing
+ * among their songs no longer fits it (album_decide()). */
+#define AXIS_MUSIC_ASKED_AGAIN \
+	"Your folders changed since you answered, so Axis asks again. "
+
+/* One audio file of what was put into an import folder, as it was read:
+ * its name and its disc folder's (shown), and what the probe said (%NULL
+ * when it could not be read). */
+typedef struct
+{
+	gchar         *name;
+	gchar         *dir;
+	AxisMediaInfo *info;
+} AxisMusicDropFile;
+
+/*
+ * What recognition (axis-music-identify.c) made of the files of one name in
+ * an import folder, by the rules of Music on disk (design.md section 11):
+ * @state "sure" (@title_id the album), "asked" (@code, @candidates of
+ * meta_title ids, @title_id the nearest), "not_recognized" (@code), or
+ * "later" (MusicBrainz could not be asked now: @reason says why).
+ */
+typedef struct
+{
+	gchar  *state;
+	gchar  *code;
+	gchar  *reason;
+	GArray *candidates;	/* gint64 */
+	gint64  title_id;
+} AxisMusicDropVerdict;
+
+void
+axis_music_drop_verdict_clear(AxisMusicDropVerdict *verdict);
+
+/* Recognition of @files (AxisMusicDropFile), the files of the folder whose
+ * stored path from the import folder's top is @path (what its names say is
+ * evidence as a folder's on disk is), with a person's @answer (a meta_title
+ * id, or 0).  Nothing is written. */
+gboolean
+axis_music_identify_drop(
+	AxisMusic             *self,
+	const gchar           *path,
+	GPtrArray             *files,
+	gint64                 answer,
+	GCancellable          *cancellable,
+	AxisMusicDropVerdict  *verdict,
+	GError               **error
+);
+
+/* The answer a person gave to filing among their own songs for the album
+ * @album_id's open import of what was put into an import folder (*@how and
+ * *@question %NULL for none), on @conn (axis-music-import-folder.c, for
+ * the import's resolve()). */
+gboolean
+axis_music_drop_agreed(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gchar      **how,
+	gchar      **question,
+	GError     **error
+);
+
+/* Whether a folder of the stored name @name is a part of the album of the
+ * folder it is in: a disc's ("CD2") or its bonus tracks' (recognition's
+ * rule, axis-music-identify.c). */
+gboolean
+axis_music_part_of_album(const gchar *name);
+
+/* The import folder's page and notices (axis-music-web-import-folder.c). */
+void
+axis_music_web_import_folder_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* Duplicates of music (axis-music-duplicates.c); called by
+ * axis_music_web_register(). */
+void
+axis_music_duplicates_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );
