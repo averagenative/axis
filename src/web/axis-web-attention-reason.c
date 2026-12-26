@@ -492,7 +492,7 @@ music_on_disk(
 	if (state_is(end, "not_recognized"))
 		return say("%s is listed as not recognized now.", folder);
 	if (state_is(end, "pending"))
-		return say("Axis is looking at %s again.", folder);
+		return say("Axis checks %s again on its next pass.", folder);
 	return say("%s no longer waits for you.", folder);
 }
 

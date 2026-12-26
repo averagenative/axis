@@ -34,6 +34,14 @@ axis_music_grace_ms(AxisMusicSource source)
 	}
 }
 
+guint
+axis_music_outliers_allowed(guint n_files)
+{
+	if (n_files < AXIS_MUSIC_OUTLIERS_FROM)
+		return 0;
+	return MAX(1, n_files / AXIS_MUSIC_OUTLIERS_PER);
+}
+
 /* ── A distance ─────────────────────────────────────────────────── */
 
 typedef struct
@@ -354,17 +362,23 @@ pair_distance(
 		pair->title_fits = same;
 		pair->length_fits = TRUE;
 		pair->length_near = TRUE;
+		pair->number_fits = FALSE;
+		pair->length_known = FALSE;
+		pair->longer_ms = 0;
 	}
 	if (file->length_ms >= 0 && track->length_ms >= 0) {
 		gint64 diff = ABS(file->length_ms - track->length_ms);
 		gdouble penalty = 0.0;
 
+		/* (The soft penalty from the grace on, whatever the number says.) */
 		if (diff > grace_ms)
 			penalty = (gdouble)(diff - grace_ms) / (gdouble)MAX(AXIS_MUSIC_LENGTH_FULL_MS - grace_ms, 1);
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_LENGTH, penalty);
 		if (pair != NULL) {
 			pair->length_fits = diff <= grace_ms;
 			pair->length_near = diff <= 2 * grace_ms;
+			pair->length_known = TRUE;
+			pair->longer_ms = file->length_ms - track->length_ms;
 		}
 	}
 	if (file->number > 0) {
@@ -372,7 +386,14 @@ pair_distance(
 			(file->disc <= 0 && file->number == track->index);
 
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, fits ? 0.0 : 1.0);
+		if (pair != NULL)
+			pair->number_fits = fits;
 	}
+	/* (Stage 4.)  Its title and its number name the track: a length up to
+	 * the long grace is that track's, as rounded or entered by hand. */
+	if (pair != NULL)
+		pair->length_fits_anchored = pair->length_fits || (pair->title_fits && pair->number_fits &&
+			pair->length_known && ABS(pair->longer_ms) <= AXIS_MUSIC_GRACE_LONG_MS);
 	if (file->artist != NULL && track->artist != NULL)
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_ARTIST, memo_artist_distance(memo, file->artist, fk->artist_key,
 			track->artist, tk->artist_key));

@@ -162,3 +162,4 @@
 20261226035609_music_follow.sql
 20261226040003_music_navidrome.sql
 20261226100000_music_identify.sql
+20261227010000_music_recognize_again.sql

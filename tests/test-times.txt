@@ -40,8 +40,9 @@
 # the 268 seconds it took on one machine, with the tests of a person's own
 # folders of stage 4 (the second review of pull request 207).
 # test-music-identify is new (stage 4 of the Music module): set from twice
-# the 201 seconds it took on one machine, with that review's tests of the
-# album's folder and the history's kinds.
+# the 270 seconds it took on one machine with the tests of the lengths of
+# a real collection's first folders (/music/identify/lengths/*), after that
+# review's tests of the album's folder and the history's kinds.
 
 test-analysis 75
 test-analysis-name 0
@@ -139,7 +140,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-identify 402
+test-music-identify 540
 test-music-import 536
 test-outbound 21
 test-plugin-builtins 319
