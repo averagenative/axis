@@ -507,7 +507,8 @@ read_group(
 		return NULL;
 	album->primary_type = word(object, "primary-type", axis_meta_music_primary_valid);
 	/* The types Axis knows, each once; a new one is not a reason to leave
-	 * the album out. */
+	 * the album out, but it is not a plain album of its primary type
+	 * either: it is kept as "unknown", once. */
 	album->secondary_types = g_ptr_array_new_with_free_func(g_free);
 	for (i = 0; types != NULL && i < axis_json_length(types); i++) {
 		const gchar *type = axis_json_string(axis_json_element(types, i));
@@ -515,8 +516,10 @@ read_group(
 		guint j;
 		gboolean twice = FALSE;
 
-		if (lower == NULL || !axis_meta_music_secondary_valid(lower))
-			continue;
+		if (lower == NULL || !axis_meta_music_secondary_valid(lower)) {
+			g_free(lower);
+			lower = g_strdup(AXIS_META_MUSIC_SECONDARY_UNKNOWN);
+		}
 		for (j = 0; j < album->secondary_types->len && !twice; j++)
 			twice = strcmp(g_ptr_array_index(album->secondary_types, j), lower) == 0;
 		if (!twice && album->secondary_types->len < AXIS_META_MUSIC_MAX_SECONDARY)

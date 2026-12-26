@@ -283,3 +283,233 @@ Every notice of the Music module SHALL name its one album, folder, source or hel
 #### Scenario: A refused download
 - **WHEN** a download for an album is refused
 - **THEN** no notice is made, and the album's history and page say why
+
+### Requirement: An artist is followed by a person's choice
+An administrator SHALL be able to follow an artist from the artist's page, by choosing one of two modes, the album types to take (the studio albums and the EPs unless changed), and the format profile and Music folder of what the follow adds. An artist SHALL NOT be followed until a person chooses it, and a follow SHALL NOT be a monitored flag: it adds albums, each with its own switch on, and it has no other effect on the albums it added. Pressing Follow, and opening or posting any page of a follow, SHALL NOT make a request to MusicBrainz; the work that needs MusicBrainz SHALL be done by a background job.
+
+#### Scenario: All albums, from the list the person reviews
+- **WHEN** a person follows Bo Sample with "All albums, from a list I review", leaves the studio albums and the EPs ticked, and confirms
+- **THEN** the albums left ticked are added as an artist's list adds them, the follow is kept with its date and the chosen types, and no album that was left unticked is added then, by a later read, or by any follow made later, whatever its date
+
+#### Scenario: Only new albums
+- **WHEN** a person follows Bo Sample with "Only new albums"
+- **THEN** no album is added at once, and the follow's date is today
+
+#### Scenario: A page viewed asks nothing
+- **WHEN** a person opens the page of a follow, or follows an artist whose list is stored
+- **THEN** no request is made to MusicBrainz
+
+### Requirement: A follow adds the albums that come after it, of the types chosen
+The job `music.refresh_follows` SHALL read the release groups of each followed artist from MusicBrainz again, and SHALL add each that is of a chosen type, that Axis does not manage, whose first release date is after the date of the follow, with the follow's format profile and folder and with its switch on. A release group whose first release date is not known to be after that date (no date, or a month or a year that includes it) SHALL NOT be added, and SHALL be weighed again at the next read. An album that is listed before its date SHALL be added as Not out yet. The default types SHALL be the studio albums and the EPs.
+
+#### Scenario: A new album of a chosen type
+- **WHEN** MusicBrainz lists a studio album of a followed artist whose first release is after the follow's date
+- **THEN** the next read adds it with its switch on, with the follow's profile and folder, and History says that the follow added it
+
+#### Scenario: An album of another type
+- **WHEN** MusicBrainz lists a live album and a single of the artist after the follow's date, and the follow takes the studio albums and the EPs
+- **THEN** neither is added
+
+#### Scenario: An older album
+- **WHEN** MusicBrainz lists an album of the artist whose first release is before the follow's date
+- **THEN** the follow does not add it
+
+### Requirement: An album a person said no to is never added by a follow
+Removing an album from Axis, however it was added, and leaving an album unticked on the list a person reviews for a follow of all albums, SHALL record a refusal of that album for each artist credited on it, by each MusicBrainz id of the album that Axis knows. No follow SHALL add a refused album: not after Stop following, not a follow made again, and not a follow of another artist credited on it. A release group with the same title (as compared), type and year as an album refused for the artist, or as an album Axis manages of the artist, SHALL be taken as that album, so that one album under two ids is not added twice. A person SHALL still be able to add a refused album, by ticking it on the reviewed list or adding it from the artist's page.
+
+#### Scenario: Removed, then listed again
+- **WHEN** a person removes an album that a follow added, and the next read lists it again
+- **THEN** the follow does not add it
+
+#### Scenario: Followed again
+- **WHEN** a person removes an album of an artist, stops following the artist, and follows it again, and the album's first release is after the new follow's day
+- **THEN** the new follow does not add it, and its reviewed list shows it unticked with why
+
+#### Scenario: One album under two ids
+- **WHEN** MusicBrainz lists one album of a followed artist as two release groups with the same title, type and year
+- **THEN** the follow adds it once, and once the person removes it neither group is added
+
+### Requirement: The refresh of follows keeps to its share of MusicBrainz's requests
+The job SHALL read each follow about once a day, spread across the day, the follow read least recently first, and SHALL ask MusicBrainz for at most the share of its requests in an hour that the setting `music.provider_share` says (half by default), counting what it asked in the last hour, so that a person's searches and the recognition go on. A restart SHALL NOT let it ask more: what it asked is kept in the database, and a follow that was not read waits for its turn. A read that the share cut short SHALL store nothing of that read and SHALL NOT count as a failure.
+
+#### Scenario: The share is used up
+- **WHEN** the follows left to read need more requests than the share of the hour allows
+- **THEN** the job reads as many as the share allows, asks nothing beyond it, and reads the others at a later run
+
+#### Scenario: A restart
+- **WHEN** Axis restarts after the job used the share of the hour
+- **THEN** the job does not ask MusicBrainz again before the hour has passed
+
+### Requirement: A follow that cannot be read three times in a row is one notice
+A read that fails for its artist (MusicBrainz answering 404 or another 4xx for it, an error or no answer to that artist's request, an answer that cannot be read) SHALL count against that follow, which goes to the back of the line, and the run SHALL go on to the next follow. A follow whose read failed three times in a row SHALL be one notice, naming the artist and linking to the artist's page; dismissed, it SHALL stay dismissed while the same failures go on. A failure that is MusicBrainz's for everything (MusicBrainz asking to be left alone, paused, off, or failing the reads of several follows in a row) SHALL stop the run and SHALL NOT count against a follow, and an album that a follow adds SHALL be in History and SHALL NOT be a notice.
+
+#### Scenario: Three failures
+- **WHEN** the reads of one followed artist fail three times in a row for that artist
+- **THEN** one notice names the artist and links to its page, and a read that works ends it
+
+#### Scenario: One artist's read fails
+- **WHEN** MusicBrainz refuses the read of one followed artist, and answers the next
+- **THEN** the failure counts against that follow alone, and the next follow is read
+
+#### Scenario: A notice dismissed
+- **WHEN** a person dismisses the notice of a follow, and its next read fails again
+- **THEN** the notice stays dismissed
+
+### Requirement: Stop following says what happens, and touches no file
+The artist's page SHALL offer Stop following and, apart, Stop following and remove its albums without files, each leading to a confirmation that says what it does. Stop following SHALL keep every album the follow added. The second SHALL also remove the albums the follow added that have no file, and its confirmation SHALL list them by name and say how many there are. It SHALL remove only albums its confirmation listed, and of them only those that still have no file and no download under way, as a person removes an album; its answer SHALL say which listed albums were not removed, and why. Neither SHALL touch a file.
+
+#### Scenario: Stop following
+- **WHEN** a person confirms Stop following on an artist whose follow added four albums
+- **THEN** the follow ends, the four albums stay, and no file is touched
+
+#### Scenario: Stop following and remove
+- **WHEN** a person confirms Stop following and remove its albums without files, and the follow added four albums, one of which has files
+- **THEN** the confirmation listed the three albums without files, the follow ends, those three are removed, the album with files stays, and no file is touched
+
+#### Scenario: The list changed
+- **WHEN** after the confirmation was opened one album it listed gets a download and the follow adds another album, and the person confirms
+- **THEN** the listed albums without files are removed, the one with a download and the one not listed stay, and the answer names the one with a download and says why it stayed
+
+### Requirement: A profile keeps a lossless format as fetched or as MP3 V0
+A format profile SHALL say, for each format it accepts, whether that format is kept as fetched or as MP3 V0, and SHALL offer MP3 V0 only for FLAC, FLAC 24-bit, ALAC and ALAC 24-bit. Every built-in profile SHALL keep every format as fetched, with the rule "Convert M4A to MP3" off, until a person changes it. An import SHALL convert a download's songs only to MP3 V0, only when the album's profile keeps their format as MP3 V0 or its rule "Convert M4A to MP3" applies, and SHALL file them as they came, with the reason, when the profile names another target. The format that the album's decision named for the album SHALL decide for every song of it, and a song that cannot be converted SHALL make the whole album be filed as it came.
+
+#### Scenario: FLAC kept as MP3 V0
+- **WHEN** a download of the 12 FLAC files of "Copperfen Nights", 2 of whose lengths leave from 1 to 46 samples in the last frame of 1152, is taken for an album whose profile keeps FLAC as MP3 V0
+- **THEN** 12 MP3 V0 files are filed, each recorded as converted from FLAC, the 2 decode to at most 46 samples more than their FLAC files and the other 10 to exactly as many, and no FLAC file is filed
+
+#### Scenario: FLAC kept as fetched
+- **WHEN** the same download is taken for an album whose profile keeps FLAC as fetched
+- **THEN** the 12 FLAC files are filed as they came, and nothing is converted
+
+#### Scenario: FLAC of 16 and 24 bits in one download
+- **WHEN** a download of 10 FLAC files at 16 bits and 2 at 24 bits is taken for an album whose profile keeps FLAC 24-bit as MP3 V0 and FLAC as fetched
+- **THEN** the album is named "FLAC 24-bit", and all 12 songs are converted to MP3 V0
+
+#### Scenario: FLAC of 16 and 24 bits, the larger kept as fetched
+- **WHEN** the same download is taken for an album whose profile keeps FLAC as MP3 V0 and FLAC 24-bit as fetched
+- **THEN** all 12 FLAC files are filed as they came, and none is converted
+
+#### Scenario: The built-in profiles after the upgrade
+- **WHEN** Axis is upgraded to the release that converts at import
+- **THEN** every built-in profile keeps every format as fetched, the rule "Convert M4A to MP3" is off in each, and the next import of every album files what it filed before
+
+#### Scenario: A target that is not offered
+- **WHEN** a profile's row keeps FLAC as "Opus 128", and a FLAC download for one of its albums is taken
+- **THEN** the album is filed as it came, and its page says "Axis converts to MP3 V0 only"
+
+### Requirement: Convert M4A to MP3 is a rule of the profile, off unless a person turns it on
+A format profile SHALL have the rule "Convert M4A to MP3", off in every built-in profile. With it on, an import SHALL convert to MP3 V0 every song of a download that is AAC-LC or ALAC in an M4A. Switching it on SHALL ask for a confirmation that states that converting AAC to MP3 converts one lossy format into another, that the losses of the two encoders add up and cannot be undone, and that an AAC original is not kept. The rule SHALL NOT change what the search accepts. An AAC original SHALL NOT be kept; an ALAC original SHALL be kept only by "Also keep the lossless files". An M4A whose AAC is not AAC-LC SHALL be filed as it came, with the reason, and so SHALL every other song of its album.
+
+#### Scenario: AAC in M4A
+- **WHEN** the rule is on and a download of 9 AAC-LC songs in M4A is taken
+- **THEN** 9 MP3 V0 files are filed, the album's page says "MP3 V0, converted from AAC" for each, and the M4A files go with the download
+
+#### Scenario: Switching it on
+- **WHEN** an administrator switches "Convert M4A to MP3" on for a profile
+- **THEN** a confirmation states the cost of converting AAC to MP3 and that an AAC original is not kept, and nothing changes until it is confirmed
+
+#### Scenario: HE-AAC
+- **WHEN** the rule is on and a download's songs are HE-AAC in M4A
+- **THEN** the album is filed as it came, and its page says that Axis does not convert HE-AAC
+
+#### Scenario: One HE-AAC song among AAC-LC songs
+- **WHEN** the rule is on and a download holds 8 AAC-LC songs and 1 HE-AAC song in M4A
+- **THEN** none of the 9 is converted, the 9 M4A files are filed as they came, and the album's page names the HE-AAC song as the reason
+
+#### Scenario: The search is unchanged
+- **WHEN** the rule is on in a profile that does not accept AAC, and a search finds a release whose name states AAC
+- **THEN** the release is refused as before, with the rule named
+
+### Requirement: A change of the profile during a conversion is honoured and said
+An import SHALL record the profile settings that decided a conversion (the album's profile, the format named, its Kept as, "Convert M4A to MP3" and "Also keep the lossless files" with its folder), and SHALL compare them, read under a lock that a save of the profile waits for, before the first song is published. When they differ, it SHALL remove the unit's outputs and decide the album again under the new settings, and the album's page SHALL say so. A change saved after the first song is published SHALL NOT stop the placing, and the album's page SHALL state the settings it was converted under and the change. Nothing SHALL be filed under a rule that was switched off without the album's page saying so.
+
+#### Scenario: Kept as changed before placing
+- **WHEN** a FLAC album converts under a profile that keeps FLAC as MP3 V0, and an administrator sets it back to As fetched before the first MP3 is published
+- **THEN** no MP3 is filed, the FLAC files are filed as they came, and the album's page says that the profile stopped keeping FLAC as MP3 V0 during the conversion
+
+#### Scenario: Convert M4A to MP3 switched off before placing
+- **WHEN** an AAC album converts, and an administrator switches "Convert M4A to MP3" off before the first MP3 is published
+- **THEN** no MP3 is filed, and the M4A files are filed as they came
+
+#### Scenario: A change after the first song is published
+- **WHEN** an administrator changes the album's profile after 5 of its 12 MP3 files were published
+- **THEN** the other 7 are published, and the album's page states the settings it was converted under and the time of the change
+
+### Requirement: An album is converted whole before it is filed, or filed as it came
+An import that converts SHALL convert every song it files for one album as one unit, on this server's own worker or on a conversion worker, SHALL file the converted songs only after every song of the unit passed every check of its result, and SHALL file the album's songs as they came, with a plain reason on the album's page, when any song fails, when no worker can convert, when the unit waited 30 minutes with no able worker connected, or when its wait for room ran out. No import SHALL file some songs of an album converted and others as they came. A file that failed a check SHALL NOT be filed in place of its source.
+
+#### Scenario: The last song fails
+- **WHEN** 11 of the 12 songs of a download pass their checks and the 12th does not decode to its length
+- **THEN** none of the 12 MP3 files is filed, the 12 FLAC files are filed as they came, and the album's page says "Filed as FLAC: converting to MP3 V0 failed: song 12 did not decode to its length"
+
+#### Scenario: A worker lost between songs
+- **WHEN** the worker converting a unit of 12 songs is lost after it wrote 5 outputs
+- **THEN** the 5 outputs are removed, the next attempt converts the 12 again under new names, and the album is filed only once all 12 pass
+
+#### Scenario: Three attempts
+- **WHEN** the third attempt at a unit fails
+- **THEN** the album is filed as it came, with the last attempt's reason on its page
+
+#### Scenario: Only the songs the album lacks
+- **WHEN** an album has 9 of its 12 songs and a FLAC download of the whole album fits
+- **THEN** only the 3 missing songs are converted and filed
+
+### Requirement: Only downloads being imported are converted
+Converting at import SHALL apply only to the songs an import files from a grab's download. It SHALL NOT convert or change a file already in a library, a file of the import folder, an album that recognition added, or a person's replacing of an album's files, whatever its profile says.
+
+#### Scenario: A profile changed over a library
+- **WHEN** an album In library has 12 FLAC files and its profile is changed to keep FLAC as MP3 V0
+- **THEN** none of its files is converted, moved or written
+
+#### Scenario: The import folder
+- **WHEN** a person puts a FLAC album into the import folder of a profile that keeps FLAC as MP3 V0
+- **THEN** its files are filed as they came
+
+### Requirement: A converted song keeps its tags, its cover and its gaps
+A converted song SHALL be an MP3 with an ID3v2.3 tag and no ID3v1 tag. It SHALL carry the source's tags, less the container's own tags and the source's gapless and loudness records of iTunes, with the names of Vorbis comments written as an MP3 carries them, and with Axis's own fields when tags at import are on. It SHALL carry the source's front cover unchanged as a picture of the type front cover, and SHALL hold a LAME frame with the encoder's delay and padding. It SHALL be filed only when the tags read from it match the tags read from its source and the album's rows, its track and disc numbers are those of the album's decision, its picture has the SHA-256 of the source's, and it decodes to the source's number of samples of music, or to at most 46 more where ffmpeg's MP3 muxer writes a short padding. The tags SHALL be written by ffmpeg in the encode, and by no other tag writer.
+
+#### Scenario: Tags carried from FLAC
+- **WHEN** a FLAC song with the tags TITLE, ARTIST, ALBUM, MUSICBRAINZ_ALBUMID and REPLAYGAIN_TRACK_GAIN and a PNG cover is converted
+- **THEN** the MP3 has the title, artist and album, a TXXX "MusicBrainz Album Id" with the same value, the ReplayGain value, and an APIC picture of the type front cover with the PNG's SHA-256
+
+#### Scenario: Tags compared with a fixed expectation
+- **WHEN** the test song of fixed made-up tags is converted
+- **THEN** the MP3's frames are those of the expected list written by hand, frame for frame
+
+#### Scenario: Gapless from AAC
+- **WHEN** an AAC song's edit list and its `iTunSMPB` both say 1024 samples of priming and 145530 samples of music, with the `iTunSMPB` before the cover in one file and after it in another
+- **THEN** each MP3 decodes to 145530 samples with ffmpeg 7.1.6 and with 9.0.3, its first packet skips the encoder's delay, and its last packet discards the padding
+
+#### Scenario: Two records that disagree
+- **WHEN** an AAC song's edit list and its `iTunSMPB` give different samples of music
+- **THEN** the album is filed as it came, and its page says that the song's two records of where its music starts and ends disagree
+
+#### Scenario: No record
+- **WHEN** an AAC song in M4A has neither an edit list nor `iTunSMPB`
+- **THEN** the album is filed as it came, and its page says that converting it would add silence between songs
+
+### Requirement: Also keep the lossless files keeps the originals apart
+A format profile SHALL have "Also keep the lossless files", which names a Music folder set aside for lossless copies, or none. The folder SHALL NOT be, contain or lie inside another library folder of any module, a download client's folder or an import folder, and the page SHALL refuse one that does, naming the folder it overlaps. Recognition SHALL skip it, and no import SHALL file an album into it except as a kept copy. When it names one, the lossless originals of a converted album SHALL be filed there under the same naming choice, after the converted songs, recorded as kept on purpose, and never listed on Duplicates. An AAC original SHALL never be kept.
+
+#### Scenario: ALAC kept
+- **WHEN** the rule "Convert M4A to MP3" is on, the profile keeps lossless files in the Music folder "Lossless copies", and a download of 10 ALAC songs is taken
+- **THEN** 10 MP3 V0 files are filed in the album's folder, the 10 ALAC files are filed in "Lossless copies" under the same names with their own extension, and Duplicates lists neither
+
+#### Scenario: AAC never kept
+- **WHEN** the same profile converts a download of AAC songs in M4A
+- **THEN** only the MP3 files are filed, and nothing is filed in "Lossless copies"
+
+#### Scenario: A folder inside the Music folder
+- **WHEN** an administrator names a folder inside the main Music folder, or the main Music folder itself, for lossless copies
+- **THEN** the page refuses it, names the Music folder it overlaps, and the profile is not changed
+
+### Requirement: Converting at import has one notice, for a cause outside an album
+When no worker can convert downloads to MP3, Axis SHALL make one notice for administrators that names the cause and links to the Workers page, and SHALL end it when a worker can. An album filed as it came after a conversion failed SHALL NOT be a notice; its page and history SHALL say why.
+
+#### Scenario: No worker for three albums
+- **WHEN** this server's own worker is off, no worker of a person claims the kind, and three albums are filed as they came for that reason
+- **THEN** there is one notice, "No worker can convert downloads to MP3", linking to the Workers page, and none for each album
+
+#### Scenario: A worker again
+- **WHEN** this server's own worker is switched on again and registers
+- **THEN** the notice ends

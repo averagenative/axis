@@ -1365,6 +1365,10 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  * @left_out: how many entries the answers held that were left out (of a
  *   shape Axis does not read, or past the most Axis keeps of one page)
  * @why: (nullable): why the first was, with its id, safe to show
+ * @requests: how many requests it sent, whether it worked or not
+ * @status: when it failed on the provider's answer of an error status (a
+ *   4xx or a 5xx), that status; 0 when it worked, or failed with no such
+ *   answer (not reached, too slow, an answer that could not be read)
  * @whole: the list was read to its end, the count the answers give reached
  *   by the entries they listed and by distinct ones (or, without a count, a
  *   page short of a full one), none of it left out, and no more than Axis
@@ -1380,6 +1384,8 @@ typedef struct
 	guint     left_out;
 	gchar    *why;
 	gboolean  whole;
+	guint     requests;
+	guint     status;
 } AxisMetaMusicRead;
 
 void
@@ -1458,6 +1464,28 @@ axis_meta_music_fetch_artist_albums(
 	gint64              artist_id,
 	gboolean            person,
 	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/**
+ * axis_meta_music_fetch_artist_albums_within:
+ * @max_requests: the most requests the read may send (1 or more)
+ *
+ * axis_meta_music_fetch_artist_albums() in the background lane, for the
+ * refresh of followed artists (stage 5): it sends at most @max_requests, and
+ * when the list needs more it stops with %AXIS_META_ERROR_SHARE, having
+ * stored nothing.  @read says, with the error or without, how many requests
+ * it sent (AxisMetaMusicRead.requests), which the caller counts against its
+ * share of the provider's hour.
+ */
+gboolean
+axis_meta_music_fetch_artist_albums_within(
+	AxisMeta           *self,
+	gint64              artist_id,
+	GCancellable       *cancellable,
+	guint               max_requests,
 	GArray            **title_ids,
 	AxisMetaMusicRead  *read,
 	GError            **error

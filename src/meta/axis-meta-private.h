@@ -200,6 +200,17 @@ struct _AxisMetaFetch
 	 * with a share may take together (the refresh of follows, stages 4 and
 	 * 5); 0 for a person's question, which has no share. */
 	gint64                 share_limit;
+	/* The most requests this fetch may send, and how many it has (every
+	 * token taken counts: a retry too); 0 for no limit.  The refresh of
+	 * followed artists (the Music module, stage 5) keeps within its share of
+	 * the provider's hour with it (axis_meta_music_fetch_artist_albums_within()). */
+	guint                  request_cap;
+	guint                  requests;
+	/* The status of the provider's last answer that was an error (a 4xx or
+	 * a 5xx, axis_meta_fetch_report_failure()), 0 when none was: the
+	 * refresh tells a question the provider refused from a provider that
+	 * did not answer by it. */
+	guint                  failed_status;
 	/* Works the provider's answers held that its reader left out
 	 * (axis_meta_fetch_note_left_out()): a list of works is then not
 	 * whole. */
