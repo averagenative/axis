@@ -683,7 +683,7 @@ When no worker can convert downloads to MP3, Axis SHALL make one notice for admi
 - **THEN** the notice ends
 
 ### Requirement: Fix tags is off until an administrator switches it on
-Axis SHALL NOT write or rename a file in a Music library folder that it did not make unless the setting "Fix tags" (`music.fix_tags`), which is off by default, is on, and a person confirmed a plan that names the file. Switching it on SHALL be a confirmation page that states what it permits. While it is off, an album's Tags card SHALL show where its files' tags differ from MusicBrainz, from a comparison that opens no file for writing, and no page SHALL offer a button that writes. A comparison SHALL open each file read only, with `O_NOATIME` where the system allows it.
+Axis SHALL NOT write or rename a file in a Music library folder that it did not make unless the setting "Fix tags" (`music.fix_tags`), which is off by default, is on, and a person confirmed a plan that names the file. Switching it on SHALL be a confirmation page that states what it permits. While it is off, an album's Tags card SHALL show where its files' tags differ from MusicBrainz, from a comparison that opens no file for writing, and no page SHALL offer a button that writes. A comparison SHALL open each file read only, with `O_NOATIME` where the system allows it. The recoveries of a write or of an album's renames, the retry of a file left at a rename's temporary name, and the release of Fix tags' originals SHALL run whatever the setting says, since they only finish or put back what Axis began, and the setting's pages SHALL say so; an album that a recovery finds in hand while the setting is off SHALL be put back.
 
 #### Scenario: Off by default
 - **WHEN** an administrator opens the Tags card of "Copperfen Nights", whose files' tags differ from MusicBrainz, on an installation where Fix tags was never switched on
@@ -701,8 +701,12 @@ Axis SHALL NOT write or rename a file in a Music library folder that it did not 
 - **WHEN** an administrator switches Fix tags on
 - **THEN** a confirmation page says that Axis may then write tags and rename albums only through a plan that a person confirmed, and that each original is kept in the recycle folder of its disk for at least a day, and nothing is written by the switch itself
 
+#### Scenario: Repairs while it is off
+- **WHEN** Fix tags is switched off while a file of a rename is at its temporary name, and Axis restarts in the middle of a write
+- **THEN** Axis still moves the file to one of its names at its next try, finishes or puts back the write as its crash table says, puts the album back, and begins no other write
+
 ### Requirement: Fix tags writes only the songs of albums Axis is sure of
-Fix tags SHALL write a file only when it is an MP3 or FLAC song of an album whose songs are all tracks of one release, matched to a track of it, whose album came by Axis's import or whose folder recognition is sure of, by its evidence or by a person's answer; the file has one link and its owner's write bit; Axis can give a new file its owner, group and mode, and can hold a read lease on the file; the file has no IMA or EVM attribute; its disk is online and writable, and its filesystem is ext2, ext3, ext4, XFS, Btrfs or tmpfs; and no import of its album is running. It SHALL leave as they are, saying why: the songs of a folder that waits for a person's answer or was not recognized, songs on their own and mixes, the songs of a folder that names two albums, a file not matched to a track, an Ogg, Opus or M4A file, a file with another hard link, a file on any other filesystem, and a file that the tag writer cannot account for byte for byte. A second name that is the recorded recycle name of a Fix tags write in progress SHALL NOT count as another hard link.
+Fix tags SHALL write a file only when it is an MP3 or FLAC song of an album whose songs are all tracks of one release, matched to a track of it, whose album came by Axis's import or whose folder recognition is sure of, by its evidence or by a person's answer; the file has one link and its owner's write bit; Axis can give a new file its owner, group and mode, and can hold a read lease on the file, by owning it or by `CAP_LEASE` in the host's user namespace; the file has no IMA or EVM attribute; its disk is online and writable, and its filesystem is ext2, ext3, ext4, XFS, Btrfs or tmpfs; and no import of its album is running. An import of an album that a run is writing or renaming SHALL wait until the run is done with the album. It SHALL leave as they are, saying why: the songs of a folder that waits for a person's answer or was not recognized, songs on their own and mixes, the songs of a folder that names two albums, a file not matched to a track, an Ogg, Opus or M4A file, a file with another hard link, a file on any other filesystem, and a file that the tag writer cannot account for byte for byte. A second name that is the recorded recycle name of a Fix tags write in progress SHALL NOT count as another hard link. A file on which Axis cannot take a lease SHALL be left as it is with that reason and counted before the run, from a lease that the comparison takes and gives back at once on each file that Axis does not own. The states and kinds of recognition's folders SHALL keep their meaning, and a state that this design does not name SHALL be outside the scope.
 
 #### Scenario: A folder that waits for an answer
 - **WHEN** the folder "Bo Sample/Saltmere Demos" waits for a person's answer, and a plan of Bo Sample's albums is made
@@ -728,6 +732,14 @@ Fix tags SHALL write a file only when it is an MP3 or FLAC song of an album whos
 - **WHEN** a song belongs to another user than Axis's, and Axis has neither `CAP_CHOWN` nor `CAP_LEASE`
 - **THEN** it is left as it is, with "Axis could not give a new file its owner"
 
+#### Scenario: A lease refused in a container
+- **WHEN** Axis runs in a rootless container with `cap_add: LEASE`, and a song of an album belongs to another user
+- **THEN** the comparison's lease on it is refused, and the file is left as it is with "Axis cannot hold a lease on it", counted under that reason before the run
+
+#### Scenario: A state recognition adds
+- **WHEN** recognition gains a state of its folders that Fix tags' design does not name
+- **THEN** no folder in that state is in a plan, and the test of the scope's states fails until the design names it
+
 #### Scenario: A disk of another filesystem
 - **WHEN** an album's folder is on a mergerfs pool, or on an NFS or SMB share
 - **THEN** its files are left as they are, with "Axis cannot keep other programs from writing into it during a write on this disk"
@@ -740,27 +752,47 @@ Fix tags SHALL write a file only when it is an MP3 or FLAC song of an album whos
 - **WHEN** an import of a song of "Copperfen Nights" is running when the album's turn in a run comes
 - **THEN** the album is not begun, and is tried again after the import ends
 
+#### Scenario: An import waits for a run
+- **WHEN** a Fix tags run is writing "Copperfen Nights", and an import of a song of it begins
+- **THEN** the import waits, with the reason that Fix tags is writing the album, and goes on once the album is written or put back
+
 #### Scenario: An Ogg file
 - **WHEN** an album recognized for sure holds Ogg Vorbis, Opus or M4A files
 - **THEN** they are left as they are, with their format as the reason
 
 ### Requirement: Fix tags writes a release's facts only where the release is certain
-An album's release SHALL be certain only when a person chose it, when every file of the album that has a MusicBrainz release id names it and the files fit it, or when recognition recorded that it is the only release of the album's group that the files fit exactly and no file names another. Where it is not certain, Fix tags SHALL keep, in every file, the release's MusicBrainz ids and facts, its date and the totals of tracks and discs, and SHALL write each other field it owns only where its value is the same in every release that the files may be, and say so at the plan's head. Recognition SHALL record how it chose each folder's release (`release_how`) and the releases that its files fit; a folder recognized before that record exists SHALL be weighed again from stored data, without its link or its release changing. A fact of the release that a file has and the release lacks SHALL be removed only when the file's own release id names another release. When a person chooses a release, the album's songs SHALL be matched to that release's tracks again.
+An album's release SHALL be certain only when a person chose it, when every file of the album that has a MusicBrainz release id names it and recognition took the release on that id, or when recognition recorded that it is the only release of the album's group that the files fit strictly and no file names another. A file SHALL fit a track strictly only when both lengths are known and differ by at most the grace with which recognition weighs a folder of no stated source (3 seconds), never by a grace stretched for agreeing titles or numbers, and when its title fits; Fix tags and recognition's record of the only fit SHALL decide this from the stored lengths by that test alone, never by recognition's verdict that a file fits. Where the release is not certain, Fix tags SHALL keep, in every file, the release's MusicBrainz ids and facts, its date and the totals of tracks and discs, and SHALL write each other field it owns only where its value is the same in every release that the files may be, and say so at the plan's head; the release the songs are matched to SHALL always be one of those releases, and when it is the only one, only the release group id and the original date SHALL be written. Whatever the release's certainty, Fix tags SHALL NOT add, change or remove the recording id, the release track id, the track's title, its artist or the artist ids in a file that does not fit its track strictly, unless a person unticks Keep for them on the album's own plan, and the plan SHALL say why, with both lengths. Recognition SHALL record how it chose each folder's release (`release_how`) and the releases that its files fit strictly; a folder recognized before that record exists SHALL be weighed again from stored data, without its link or its release changing. A fact of the release that a file has and the release lacks SHALL be removed only when the file's own release id names another release. When a person chooses a release, the album's songs SHALL be matched to that release's tracks again.
 
 #### Scenario: An edition chosen by the best fit
-- **WHEN** the 12 files of "Copperfen Nights" name its standard edition of 12 tracks, recognition matched them to its limited edition of 30 tracks because "Example Light" is 4 seconds longer than the standard edition's track, and a plan of the album is made
+- **WHEN** the 12 files of "Copperfen Nights" name its standard edition of 12 tracks, "Example Light" is 4 seconds longer than that edition's track and within 3 seconds of its limited edition's of 30 tracks, recognition asked about the folder and a person's answer matched it to the limited edition, and a plan of the album is made
 - **THEN** the plan says that Axis is not sure which edition the files are, and keeps their release id, their track and disc totals, their date, their label and their album title, while it adds the release group id and writes each title and recording id that both editions share
+
+#### Scenario: The edition named, with a file 4 seconds off
+- **WHEN** recognition takes the same folder for the standard edition by its files' release id, since its rule takes a file whose title and number agree for a fit within 10 seconds
+- **THEN** the release is certain and its facts are written, and "Example Light" keeps its recording id, release track id, title and artist, shown as "kept: its length is 4:14, its track's 4:10; it may be another version"
+
+#### Scenario: A radio edit
+- **WHEN** an album's third file, "Example Light (Radio Edit)", is 3:05 long and linked to a track of 4:10, whose title fits since "(Radio Edit)" names no other song
+- **THEN** no plan writes track 3's recording id, release track id, title or artist into that file until a person unticks Keep for them on the album's plan, and a plan of many albums never writes them
+
+#### Scenario: One outlier is never the only fit
+- **WHEN** the files of a folder with no MusicBrainz ids fit one release's tracks by title, and one file is 3:05 long where its track is 4:10
+- **THEN** recognition does not record that release as the only fit, nor among the releases its files fit, whatever its own rule takes for a fit
+
+#### Scenario: The matched release the only candidate
+- **WHEN** an album's release is not certain, and no release but the one its songs are matched to fits the files strictly or is named by them
+- **THEN** only the release group id and the original date are written
 
 #### Scenario: The person chooses the release
 - **WHEN** a person chooses the standard edition on the album's page, and the album is compared again
-- **THEN** its songs are matched to the standard edition's tracks, its release is certain, and the plan writes that release's facts
+- **THEN** its songs are matched to the standard edition's tracks, its release is certain, and the plan writes that release's facts, keeping "Example Light"'s own recording id, release track id, title and artist, since it is 4 seconds from its track
 
 #### Scenario: The files name their release
-- **WHEN** every file of an album names the release that recognition matched, and fits it cleanly
+- **WHEN** every file of an album names the release that recognition matched, recognition took the release on that id, and every file is within 3 seconds of its track
 - **THEN** the release is certain, and every field Axis owns is written
 
 #### Scenario: The only fit
-- **WHEN** the files of an album have no MusicBrainz ids, and exactly one release of its group fits their titles, lengths, totals and year
+- **WHEN** the files of an album have no MusicBrainz ids, and exactly one release of its group fits their titles, their lengths within 3 seconds, their totals and their year
 - **THEN** recognition records `only_fit`, and the release is certain
 
 #### Scenario: Two editions that fit alike
@@ -773,10 +805,10 @@ An album's release SHALL be certain only when a person chose it, when every file
 
 #### Scenario: A folder recognized before the record
 - **WHEN** Axis is upgraded to a version that records how a release was chosen, and a folder was recognized for sure before
-- **THEN** recognition fills its record from what it stored, the folder's album and release stay, and until then a plan of it treats its release as not certain, with no candidates known
+- **THEN** recognition fills its record from what it stored, the folder's album and release stay, and until then a plan of it treats its release as not certain, with the matched release its only candidate, so that only the release group id and the original date are written
 
 ### Requirement: A plan shows every change before anything is written
-For each file, a plan SHALL list each field Axis owns there with its value now and after, and whether the write adds, changes, changes in style only, removes, keeps or leaves it, and SHALL list every frame or comment that the write removes or replaces, with why. A field SHALL be left as is when its value is the same as Axis's: texts compared as decoded text, numbers as numbers, a number and its total apart, dates as written, and lists as their values; a file in which every field is left as is or kept SHALL NOT be written. Its head SHALL state the outcome in numbers. Making, comparing or showing a plan SHALL write no file. When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one, the plan SHALL say that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album. A plan SHALL say how many of its files have an ID3v1 or APEv2 tag, and that it stays, and SHALL count apart the APEv2 tags that hold fields Axis owns.
+For each file, a plan SHALL list each field Axis owns there with its value now and after, and whether the write adds, changes, changes in style only, removes, keeps or leaves it, and SHALL list every frame or comment that the write removes or replaces, with why. A field SHALL be left as is when its value is the same as Axis's: texts compared as decoded text, numbers as numbers, a number and its total apart, dates as written, and lists as their values; a file in which every field is left as is or kept SHALL NOT be written. Its head SHALL state the outcome in numbers. Making, comparing or showing a plan SHALL write no file. Each comparison of an album SHALL supersede its older plan, whose rows SHALL be deleted unless a run wrote from it, and kept for its undo when one did. When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one, the plan SHALL say that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album. A plan SHALL say how many of its files have an ID3v1 or APEv2 tag, and that it stays, and SHALL count apart the APEv2 tags that hold fields Axis owns.
 
 #### Scenario: The preview
 - **WHEN** an administrator opens the plan of "Copperfen Nights", whose release is certain and whose 12 files lack MusicBrainz ids and name another release's label
@@ -798,6 +830,10 @@ For each file, a plan SHALL list each field Axis owns there with its value now a
 - **WHEN** an administrator opens a plan, keeps a field and compares the album again
 - **THEN** no file of the album is opened for writing
 
+#### Scenario: A plan compared again
+- **WHEN** "Copperfen Nights" is compared again, and a run wrote from one of its older plans
+- **THEN** its last plan is superseded, its rows are deleted unless a run wrote from it, and the rows of the plan that a run wrote from are kept for its undo
+
 #### Scenario: Navidrome's ids
 - **WHEN** a Navidrome is set up for the Music folder, and the plan of "Copperfen Nights" adds a MusicBrainz album id to its files
 - **THEN** the plan says that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album
@@ -807,7 +843,7 @@ For each file, a plan SHALL list each field Axis owns there with its value now a
 - **THEN** the plan says so, that Axis leaves them as they are, and names apart the file whose APEv2 tag holds a title
 
 ### Requirement: One album first, and a plan of many albums shows each kind of change
-Fix tags' first write on an installation SHALL be one album, from its own plan, and no plan of many albums SHALL offer a button that writes until an administrator has answered "They look right" on an album that Fix tags wrote. A plan of many albums SHALL show, for each group of fields, how many files it adds, changes (and of those, changes in style only) and removes, each with ten example changes and a tick; a group that replaces or removes a value a person may have typed SHALL be unticked by default, and an unticked group SHALL NOT be written. One confirmation SHALL cover at most 100 albums. Nothing SHALL be written that is not of a group and a kind that the confirmation showed ticked, with its count.
+Fix tags' first write on an installation SHALL be one album, from its own plan, and no plan of many albums SHALL offer a button that writes until an administrator has answered "They look right" on an album that Fix tags wrote. The originals of that first album SHALL be held until the answer, however long it takes. A plan of many albums SHALL show, for each group of fields, how many files it adds, changes (and of those, changes in style only) and removes, each with ten example changes and a tick; a group that replaces or removes a value a person may have typed SHALL be unticked by default, and an unticked group SHALL NOT be written. One confirmation SHALL cover at most 100 albums. Nothing SHALL be written that is not of a group and a kind that the confirmation showed ticked, with its count.
 
 #### Scenario: The first write
 - **WHEN** Fix tags was just switched on, and an administrator opens a plan of every album
@@ -816,6 +852,10 @@ Fix tags' first write on an installation SHALL be one album, from its own plan, 
 #### Scenario: They look right
 - **WHEN** an administrator writes "Copperfen Nights" from its plan, presses They look right on its page, and opens a plan of every album
 - **THEN** the plan offers its confirmation
+
+#### Scenario: The first album's answer comes late
+- **WHEN** nobody answers the first album's question for a week, with Keep replaced files at 2 days, and an administrator then presses Undo this album
+- **THEN** its originals were kept all week, and the album is put back byte for byte
 
 #### Scenario: The counts by group
 - **WHEN** a plan of 100 albums would change the title in 214 files, 180 of them in style only, and the date in 320
@@ -884,7 +924,7 @@ Before an album is written, and again before each of its files on the descriptor
 - **THEN** the file gets the title the plan showed
 
 ### Requirement: An album is the unit of a run
-When a file of an album cannot be written, Fix tags SHALL write none of the album's files, saying why, unless a person chose "Write the files Axis can" on the album's plan, whose confirmation says that a player may show the album as two. An error of a file during an album's run SHALL put back the files of the album already written, byte for byte, last first. A run's hours, Stop and Fix tags switched off SHALL let the album in hand finish, and an album SHALL be begun only when its estimate fits what is left of the hours. An album SHALL be left part written only when one of its written files changed since Axis wrote it or its disk refuses, and its page SHALL then list which files are originals and which are Axis's, with one notice that names the album.
+When a file of an album cannot be written, Fix tags SHALL write none of the album's files, saying why, unless a person chose "Write the files Axis can" on the album's plan, whose confirmation says that a player may show the album as two. An error of a file during an album's run SHALL put back the files of the album already written, byte for byte, last first. A run's hours, Stop and Fix tags switched off SHALL let the album in hand finish, and an album SHALL be begun only when its estimate fits what is left of the hours. An album SHALL be left part written only when one of its written files changed since Axis wrote it or its disk refuses, and its page SHALL then list which files are originals and which are Axis's, with one notice that names the album; its originals SHALL be held until a person chooses to undo the album or write the rest, and its page SHALL say so with the bytes held. Axis SHALL take the scan lock of the album's disk, shared, at the album's start, before any lease, without waiting for it, and hold it until the album's end; while a scan of the disk runs, the album SHALL NOT be begun, which SHALL NOT be an error.
 
 #### Scenario: One file cannot be written
 - **WHEN** one of the 12 files of "Copperfen Nights" has an ID3v2.2 tag, and a plan of every album runs
@@ -914,6 +954,14 @@ When a file of an album cannot be written, Fix tags SHALL write none of the albu
 - **WHEN** another program writes into a file that Axis wrote, and a later file of the album fails
 - **THEN** the changed file stays as it is, the other written files are put back, the album's line lists each file's state, and there is one notice that names the album
 
+#### Scenario: An album left part written for a week
+- **WHEN** an album is left part written, Keep replaced files is 2 days, and nobody acts on it for a week
+- **THEN** its originals are still in the recycle folder, and its line says that they are kept until a person chooses, with their bytes
+
+#### Scenario: A scan at the album's start
+- **WHEN** a scan of the disk runs when an album's turn comes
+- **THEN** the album is not begun and is not put back, no lease is taken, and the run goes on with an album of another disk or waits without holding its job
+
 ### Requirement: The files a run leaves as they are are counted before it starts
 A plan SHALL show, before its run, the files it leaves as they are, by reason, each reason with its count and the list of its files; the albums it leaves out, by reason; the changes by group of fields; and, for each disk, the bytes it writes, the room it needs, the share of the room it may keep and how long it takes at its pace. Each reason of the tag writer SHALL have a code, and so SHALL each failure of a proof and of a read-back.
 
@@ -922,26 +970,42 @@ A plan SHALL show, before its run, the files it leaves as they are, by reason, e
 - **THEN** its page shows "It has an ID3v2.2 tag" with 40 and "Its tag is unsynchronised" with 3, each a link to its files, before anything is written
 
 ### Requirement: No other program's write is lost
-Fix tags SHALL hold a read lease on a song's original from before its plan is checked until its temporary name is removed, and on the new file from when its attributes are set until then. A lease that is refused at an album's start SHALL make the album wait and be tried again, at most three times. A lease that breaks before the names are exchanged SHALL give the file up, with the original under the song's name. After the exchange, when the original's lease broke or its change time changed, Axis SHALL exchange the names back before it gives the lease up, so that the other program's write is in the file under the song's name; when only the new file's lease broke, the program SHALL write into the new file under the song's name.
+Fix tags SHALL hold a read lease on a song's original from before its plan is checked until a last look just before it gives its leases back, after the exchange, and on the new file from before its attributes are set until then; it SHALL look at the original's lease between the pieces of the new file's write, and SHALL do nothing that can wait (the scan lock, room, the rate, the hours) while it holds a lease. A lease that is refused at an album's start SHALL make the album wait and be tried again, at most three times, without its job waiting. A lease that breaks before the names are exchanged SHALL give the file up, with the original under the song's name. After the exchange, when the original's lease broke, or its change time or its names changed, Axis SHALL exchange the names back before it gives the original's lease up, so that the other program's write is in the file under the song's name; it SHALL then ask the new file's lease again, and remove the new file's name only while that lease is held, and when that lease broke too SHALL leave both files under their names, stuck, with both paths listed. When only the new file's lease broke, the program SHALL write into the new file under the song's name. When both leases broke, Axis SHALL leave both names as they are, give both leases back so that each program writes where it opened, and list the file as stuck.
 
 #### Scenario: A writer before the exchange
 - **WHEN** another program opens "03 - Example Light.mp3" for writing while Axis writes its new file
-- **THEN** the program's open waits until Axis gives the file up, the new file is removed, the program's write is in the original under the song's name, and the album is put back with "Another program wrote into 03 - Example Light.mp3 during the run"
+- **THEN** the program's open waits until Axis's next look at the lease, the new file is removed, the program's write is in the original under the song's name, and the album is put back with "Another program wrote into 03 - Example Light.mp3 during the run"
 
 #### Scenario: A writer just after the exchange
 - **WHEN** another program opens the song for writing after Axis's last look before the exchange, so that its open waits on the original's lease while the names are exchanged
-- **THEN** Axis exchanges the names back, the program's write is in the original under the song's name, Axis's file is removed, the original's recycle name is removed, and the file is given up
+- **THEN** Axis exchanges the names back, the program's write is in the original under the song's name, the original's recycle name is removed, Axis's file is removed while its lease is held, and the file is given up
+
+#### Scenario: A second writer after the look
+- **WHEN** one program's open breaks the original's lease after the exchange, and a second program opens the song for writing after Axis's look and before the exchange back, so that it opens Axis's new file
+- **THEN** Axis exchanges the names back, finds the new file's lease broken, leaves the new file at its temporary name with the second program's bytes, and lists the file as stuck with both paths
+
+#### Scenario: A writer after the last look
+- **WHEN** a program's open of the song looked the name up before the exchange and reaches the original's lease only after step 7's look
+- **THEN** Axis's last look before it gives the leases back finds the original's lease broken, and exchanges the names back, so that the program's write is in the file under the song's name
+
+#### Scenario: An attribute changed after the exchange
+- **WHEN** a hook of a test changes the original's mode, or gives it a third name, after the exchange
+- **THEN** Axis exchanges the names back, the original with its change is under the song's name, and the file is given up
+
+#### Scenario: Both leases broken
+- **WHEN** one program opens the original by its temporary name, and another opens the song, which is the new file, both after the exchange
+- **THEN** both names are left as they are, each program's bytes are in the file it opened, and the file is listed as stuck with both paths
 
 #### Scenario: A writer of the new file
 - **WHEN** another program opens the song for writing after the exchange, so that it opens Axis's new file
-- **THEN** Axis removes the original's temporary name, gives the lease up, and the program's write is in the new file under the song's name, with the original in the recycle folder
+- **THEN** Axis gives the leases up, the program's write is in the new file under the song's name, the original keeps its temporary name until the album's end, and then only its name in the recycle folder
 
 #### Scenario: Kept open for writing
 - **WHEN** a player keeps a song of the album open for writing when the album's run begins
-- **THEN** the album waits and is tried again after 10 minutes, at most three times, and then is left with "is kept open for writing by another program"
+- **THEN** the album waits and is tried again after 10 minutes, at most three times, while its run's job ends and is queued again, and then is left with "is kept open for writing by another program"
 
 ### Requirement: A file is replaced only by its proven copy, and its original is kept
-For each file, Axis SHALL write the new file under a temporary name in the song's folder with mode 0600, prove it, flush it, read it back from the disk and compare its SHA-256 with the writer's; give it the original's owner, group, mode and extended attributes, and check them; check the original unchanged, by its change time noted after each of Axis's own acts; give the original a second name in the recycle folder of its own disk, after which it SHALL have exactly two names; exchange the two names in one step; check both files again; remove the original's temporary name only while its recycle name leads to the same file; and record the new file only after checking that the song's name leads to it. Every flush's result SHALL be checked, and a failed flush SHALL be an error of the disk. At every moment, the song's name SHALL name a whole file, and the original SHALL have a name until its period ends. The new file's modification time SHALL be the time of the write, unless the person chose for the run to keep each file's date.
+For each file, Axis SHALL write the new file under a temporary name in the song's folder with mode 0600, prove it, flush it, read it back from the disk and compare its SHA-256 with the writer's; give it, through a descriptor that holds its lease, the original's mode and extended attributes and then, last, its owner and group, and check them; check the original unchanged, by its change time noted after each of Axis's own acts; give the original a second name in the recycle folder of its own disk, after which it SHALL have exactly two names; exchange the two names in one step; check both files again; record the new file only after checking that the song's name leads to it; and remove the original's temporary name only at the album's end, after a flush of the whole disk whose result is checked, and only while its recycle name leads to the same file. Every flush's result SHALL be checked, and a failed flush SHALL be an error of the disk. At every moment, the song's name SHALL name a whole file, and the original SHALL have a name until its period ends. The new file's modification time SHALL be the time of the write, unless the person chose for the run to keep each file's date.
 
 #### Scenario: A file written
 - **WHEN** a run writes "03 - Example Light.mp3"
@@ -972,7 +1036,7 @@ For each file, Axis SHALL write the new file under a temporary name in the song'
 - **THEN** nothing is replaced, the original keeps its one name, and the disk's albums are left out of the run with why
 
 ### Requirement: A crash or a power cut leaves every song whole under a name
-After a crash or a power cut at any step of a file's write, the next run SHALL decide what to do from what the song's name, the temporary name and the recycle name hold, never from the recorded step alone, and SHALL either finish the write, put the original back or leave the file stuck with each path listed. Axis SHALL take its leases again and prove both files by their SHA-256 before it removes any name after the exchange. A name SHALL be removed only when it holds Axis's copy that never had the song's name or that is proven unchanged, or when another name leads to the same file. The database being ahead of the disk SHALL be handled as any other state of the names.
+After a crash or a power cut at any step of a file's write, the next run SHALL decide what to do from what the song's name, the temporary name and the recycle name hold, never from the recorded step alone, and SHALL either finish the write, put the original back or leave the file stuck with each path listed. A recorded direction `back` SHALL always be followed back, whatever the files' sums, unless the new file changed. Each act SHALL be recorded with the kernel's boot id. Axis SHALL take its leases again, and once the names were exchanged SHALL NOT remove a name, record a file or release an original before both files are known unchanged: within the boot of the file's last act, by their change times or their SHA-256; after a reboot, by reading each whole against its SHA-256. After a reboot, a new file that fails its SHA-256 while the original is proven and the new file's change time is not later than the one recorded after the exchange SHALL be taken as damaged: the original SHALL be put back under the song's name, the new file kept in the recycle folder, and the original never released; a read error during a recovery SHALL leave the file stuck. A name SHALL be removed only when it holds Axis's copy that never had the song's name or that is proven unchanged, or when another name leads to the same file. The database being ahead of the disk, and a disk that kept a later act and lost an earlier one, SHALL be handled as any other state of the names.
 
 #### Scenario: Axis stops at any step
 - **WHEN** Axis stops at any step of a file's write
@@ -990,8 +1054,24 @@ After a crash or a power cut at any step of a file's write, the next run SHALL d
 - **WHEN** after a crash the new file under the song's name and the original at its temporary name both differ from their recorded SHA-256
 - **THEN** no name is removed, the file is stuck with both paths listed, and the album's notice names it
 
+#### Scenario: The new file damaged by a power cut
+- **WHEN** after a power cut on a disk whose write cache ignores flushes, the song's name holds the new file, whose bytes are not its SHA-256 and whose change time is the one recorded after the exchange, and the original is whole at its recycle name
+- **THEN** the original is put back under the song's name, the new file is kept in the recycle folder, the file is given up with "It was damaged when the power was cut", and the original is not released
+
+#### Scenario: A recorded back after a change of attributes
+- **WHEN** the direction `back` is recorded because a program changed the original's mode after the exchange, and Axis stops before the exchange back
+- **THEN** the next run exchanges the names back, whatever the original's SHA-256, and the original with its new mode is under the song's name
+
+#### Scenario: The give-up's recycle name left
+- **WHEN** after a power cut on a disk that reorders its writes, the song's name holds the original, the recycle name holds it too, and there is nothing at the temporary name
+- **THEN** the next run removes the recycle name by proof that the song's name leads to the original, and the file is given up or written again from its first step
+
+#### Scenario: A read error during a recovery
+- **WHEN** reading the new file during a recovery fails with an error of the disk
+- **THEN** nothing is removed or recorded, and the file is stuck with its paths listed
+
 ### Requirement: Fix tags holds its originals for their period
-Each original that Fix tags replaced SHALL be kept in the recycle folder, held from the recycle cleanup, until its period ends: the end of its album's write plus "Keep replaced files", and at least a day. Fix tags SHALL then release it only after checking that its names are as recorded, and SHALL NOT release an original while an undo, a put-back or a recovery of its file is in progress.
+Each original that Fix tags replaced SHALL be kept in the recycle folder, held from the recycle cleanup, until its period ends: the end of its album's write plus "Keep replaced files", and at least a day. The originals of the first album that Fix tags wrote SHALL also be held until its question is answered, and those of an album left part written until a person chooses what to do with it. Fix tags SHALL then release an original only after checking, through the song's `library_file` row, that the song's name leads to the new file and the recycle name to the original, by their change times, and after a reboot by reading both against their SHA-256; an original whose names are not as recorded SHALL be held, and its file recovered. Fix tags SHALL NOT release an original while an undo, a put-back or a recovery of its file is in progress, and an undo's confirmation SHALL hold again, in its own transaction, each original of its albums that is released and not yet removed.
 
 #### Scenario: Released at its period's end
 - **WHEN** an album was written two days ago with Keep replaced files at 2 days, and its names are as recorded
@@ -1005,12 +1085,28 @@ Each original that Fix tags replaced SHALL be kept in the recycle folder, held f
 - **WHEN** an undo of a run of 703 albums is confirmed a day and 23 hours after the first album was written, and works for six hours
 - **THEN** no original of the run is removed while the undo works, and each original it did not put back is released after it ends
 
+#### Scenario: Released just before the undo
+- **WHEN** the release pass released an album's originals a minute before a person confirms its undo, and the recycle cleanup has not yet run
+- **THEN** the undo's confirmation holds them again, and the album is undone byte for byte; when the cleanup removed one meanwhile, nothing is undone, and the confirmation is shown again with the counts as they are
+
+#### Scenario: Names not as recorded at the release
+- **WHEN** at an original's period end the song's name leads to another file than the one Axis wrote, after a tagger saved it by rename
+- **THEN** the original is not released, and its file is recovered by its crash table
+
+#### Scenario: Released after a reboot
+- **WHEN** the machine rebooted during an album's period
+- **THEN** at its period's end each original and each new file is read whole against its SHA-256 before the original is released
+
 ### Requirement: A run needs room, and waits for it
-At a run's start, Axis SHALL note each disk's room, its free space less the free space to keep, and SHALL keep at most a share of it (`music.fix_tags_room_share`, 50% by default) in the run's originals on that disk. Before each album, Axis SHALL check that its new files fit in the share, that the disk keeps the rest of its room, and that no import waits for room on the disk. When only the share is full, the album SHALL wait, keeping its place, while other disks' albums go on, with no notice. When the disk's room or a waiting import is the cause, the run SHALL pause on that disk with one notice that names the run. An album that can never fit SHALL be left out, with why. Fix tags SHALL begin no album while replaced files are kept less than a day, checked at each album's start.
+At a run's start, and again at each Go on, Axis SHALL note each disk's room, its free space less the free space to keep, and SHALL keep at most a share of it (`music.fix_tags_room_share`, 50% by default) in the run's originals on that disk and in the new files that its put-backs and undos keep. Before each album, Axis SHALL check that its new files fit in the share, that the disk keeps the rest of its room, and that no import waits for room on the disk. When only the share is full, the album SHALL wait, keeping its place, while other disks' albums go on, with no notice. A run or an undo SHALL NOT wait inside its job: when it has nothing it can begin, its job SHALL end and be queued again with a delay, so that the release of originals, which runs on the same queue, is never held up by it. When the disk's room or a waiting import is the cause, the run SHALL pause on that disk with one notice that names the run. An album that can never fit SHALL be left out, with why. Fix tags SHALL begin no album while replaced files are kept less than a day, checked at each album's start.
 
 #### Scenario: The share full
 - **WHEN** the run's originals on a disk fill its share
 - **THEN** the disk's next album waits until the run's own originals there are removed, the run goes on with albums of other disks, and there is no notice
+
+#### Scenario: Waiting for room ends the job
+- **WHEN** every disk of a run waits for its share, and the run's originals are due to be released in two days
+- **THEN** the run's job ends, the run is `waiting`, its job is queued again for the earliest period's end, and the release pass runs meanwhile and releases the originals
 
 #### Scenario: An import needs the room
 - **WHEN** an import waits for room on the disk that a run is writing
@@ -1044,7 +1140,7 @@ A run SHALL write album by album in a background job, only within its hours and 
 - **THEN** there is one notice, which names the run and links to its page, and none for each album
 
 ### Requirement: Undo puts the originals back
-Within the recycle period, Undo SHALL put each original back byte for byte, holding leases on both files, after checking by SHA-256 that the file under the song's name is the one Axis wrote and that the recycled original is the one kept, by exchanging the two names in one step, and SHALL exchange them back when another program opened the song during the exchange. An album's undo SHALL be all or nothing unless a person chooses to put back the files that can be. After the period, Undo SHALL make a plan from the values stored before the write, which a person reviews first, and on which a field changed since Axis wrote it is kept by default. A file changed since Axis wrote it SHALL NOT be undone byte for byte, and SHALL be listed. Undo SHALL be offered for an album and for a run, a run's undo of an album only when no later run wrote it, and its confirmation SHALL state the bytes it reads and how long it takes.
+Within the recycle period, Undo SHALL put each original back byte for byte, holding leases on both files, after checking by SHA-256 that the file under the song's name is the one Axis wrote and that the recycled original is the one kept, by exchanging the two names in one step, and SHALL exchange them back when another program opened the song during the exchange. After a crash during an undo, Axis SHALL take both leases again and prove both files by their SHA-256 before it records the file, and SHALL put back under the song's name a file that changed since. Its look at whether a file changed since Axis wrote it SHALL take the inode and size as the change, and the times only as a hint, proven by SHA-256. An album's undo SHALL be all or nothing unless a person chooses to put back the files that can be. After the period, Undo SHALL make a plan from the values stored before the write, which a person reviews first, and on which a field changed since Axis wrote it is kept by default. A file changed since Axis wrote it SHALL NOT be undone byte for byte, and SHALL be listed. Undo SHALL be offered for an album and for a run, a run's undo of an album only when no later run wrote it, and its confirmation SHALL state the bytes it reads and how long it takes.
 
 #### Scenario: Within the period
 - **WHEN** a person undoes "Copperfen Nights" a day after its tags were written
@@ -1057,6 +1153,14 @@ Within the recycle period, Undo SHALL put each original back byte for byte, hold
 #### Scenario: Opened during the undo
 - **WHEN** another program opens a song for writing while its undo exchanges the names
 - **THEN** the names are exchanged back, the program writes into the file under the song's name, and the file's undo is refused with why
+
+#### Scenario: Killed during an undo with a writer waiting
+- **WHEN** Axis is killed just after an undo's exchange, while a program waits to write the song it had opened, Axis's file, so that its write goes into Axis's file at the recycle path
+- **THEN** the next run takes both leases, finds Axis's file changed, exchanges the two names again so that the program's write is under the song's name, and refuses the file's undo with "Another program opened it during the undo"
+
+#### Scenario: Only the times changed
+- **WHEN** a program put a file's modification time back after Axis wrote it, and its bytes are Axis's
+- **THEN** the undo proves it by SHA-256 and undoes it byte for byte
 
 #### Scenario: After the period
 - **WHEN** a person undoes the album after the recycle period, and changed one title with another tagger since Axis wrote it
@@ -1094,7 +1198,7 @@ Fix tags SHALL leave ID3v1 and APEv2 tags as they are, and say so in each plan; 
 - **THEN** the file is left as it is, and counted under its reason
 
 ### Requirement: A rename plan brings albums to the naming choice, at a person's word
-Axis SHALL rename files and folders in a library only through a rename plan that a person confirmed, while Fix tags is on. The plan SHALL show each file's and folder's path now and after, and SHALL say when most of its folders follow another naming choice than the setting's; its confirmation SHALL name the counts of files and folders, and say that playlists by path lose the renamed songs. Renames SHALL stay within a disk, SHALL be made only by renames that never replace a name (one that differs only in case or in Unicode's form counts as taken), and SHALL be undone by Undo where the old paths are free. A folder SHALL be moved only when it holds no audio file but the album's. A lyrics file named as a song SHALL be renamed with it, and no other file SHALL be renamed. A folder SHALL be removed only when the run emptied it and it holds nothing.
+Axis SHALL rename files and folders in a library only through a rename plan that a person confirmed, while Fix tags is on. The plan SHALL show each file's and folder's path now and after, and SHALL say when most of its folders follow another naming choice than the setting's; its confirmation SHALL name the counts of files and folders, and say that playlists by path lose the renamed songs. Renames SHALL stay within a disk, SHALL be made only on ext2, ext3, ext4, XFS, Btrfs and tmpfs, SHALL be made only by renames that never replace a name (one that differs only in case or in Unicode's form counts as taken), and SHALL be undone by Undo where the old paths are free. A folder SHALL be moved only when no folder below it, at any depth, holds an audio file that is not the album's or another unit of recognition's. A lyrics file named as a song SHALL be renamed with it, and no other file SHALL be renamed. A folder SHALL be removed only when the run emptied it and it holds nothing. Two albums whose folders have each other's names SHALL both be left as they are, and the plan SHALL say so of each.
 
 #### Scenario: The plan
 - **WHEN** an administrator makes a rename plan of Bo Sample's albums with the naming choice Artist/Album (Year)/NN - Title
@@ -1120,9 +1224,17 @@ Axis SHALL rename files and folders in a library only through a rename plan that
 - **WHEN** an album's disk does not support renaming without replacing a name
 - **THEN** nothing of the album is renamed, and the disk's albums are left out with why
 
+#### Scenario: A FUSE disk
+- **WHEN** an album's folder is on a mergerfs pool or a fuse2fs mount
+- **THEN** nothing of the album is renamed, with "Axis cannot rename on this disk without the risk of replacing a file"
+
 #### Scenario: A folder with other songs
 - **WHEN** an album's folder also holds songs that are not the album's
 - **THEN** the folder is not moved, and the album's files are renamed within it
+
+#### Scenario: Another album below the folder
+- **WHEN** a folder below an album's folder, two levels down, holds a unit of recognition's of another album
+- **THEN** the album's folder is not moved, and the album's files are renamed within it
 
 #### Scenario: Files beside a song
 - **WHEN** a song has a lyrics file of the same name, and its folder has a cue sheet that names the songs
@@ -1141,7 +1253,7 @@ Axis SHALL rename files and folders in a library only through a rename plan that
 - **THEN** each file and the folder are back under their old paths, where those are free
 
 ### Requirement: An album's renames are journalled and put back in reverse
-Before the first rename of an album, Axis SHALL record every move of the album, in order. It SHALL hold the scan lock from the album's first move to its record. An error during the album's renames SHALL undo every move made, in reverse order, each without replacing a name. When a move of that put-back fails, each file at a temporary name SHALL be moved to its old name or else to its new name, and a file that can take neither SHALL stay at its temporary name, named with its path in one notice for the album, which SHALL say when the index loses its record. After a crash or a power cut, the next run SHALL decide each move from where its file is, and go on in the direction recorded.
+Before the first rename of an album, Axis SHALL record every move of the album, in order, with each file's identity (its inode, size and modification time) and each folder that a move reads or makes as a row of its own. It SHALL take the scan lock at the album's start, without waiting for it, and hold it until the album's record or its put-back ends; while a scan runs, the album SHALL NOT be begun. An error during the album's renames SHALL undo every move made, in reverse order, each without replacing a name, a name that differs only in case or in Unicode's form counting as taken, and SHALL then remove each folder that the run made, when it is empty. When a move of that put-back fails, each file at a temporary name SHALL be moved to its old name or else to its new name, each such move journalled before it is made, and a file that can take neither SHALL stay at its temporary name, named with its path in one notice for the album, which SHALL say when the index loses its record. After a crash or a power cut, the next run SHALL decide each move from where its file is, read in its folder where the folder's own row says the folder now is, and go on in the direction recorded; a file whose inode is there with another size or modification time SHALL leave the album stuck.
 
 #### Scenario: An error puts the album back
 - **WHEN** the disk refuses the new name of the album's fifth file
@@ -1163,16 +1275,40 @@ Before the first rename of an album, Axis SHALL record every move of the album, 
 - **WHEN** the database records a move made that the disk did not keep after a power cut
 - **THEN** the next run finds the file at its old name, makes that move again and goes on
 
+#### Scenario: A crash after the folder's move
+- **WHEN** Axis stops after the album's folder was moved and before the album's record
+- **THEN** the next run reads each file in the folder at its new path, finds every file at its new name, and records the album
+
+#### Scenario: A crash in the put-back's last phase
+- **WHEN** Axis stops while it moves a file from its temporary name to its new name, after a put-back's move failed
+- **THEN** the next run reads that move's row, finds the file at one of the two names, and goes on with the rest of the phase without moving any file again
+
+#### Scenario: A lookalike name at the put-back
+- **WHEN** a file's old name is in NFD, and during the renames another program makes a file whose name is the same in NFC
+- **THEN** the put-back does not move the file back beside it, and the file goes to its new name or stays at its temporary name, named in the album's notice
+
+#### Scenario: A folder made by the run
+- **WHEN** a run made an artist's folder for an album and the album's renames are put back
+- **THEN** the folder that the run made is removed once it is empty, and no folder that the run did not make is removed
+
+#### Scenario: A scan at the album's start
+- **WHEN** a scan of the disk runs when an album's turn in a rename run comes
+- **THEN** the album is not begun, nothing is moved, and the album is tried again later
+
 ### Requirement: The database check accounts for the temporary names of Fix tags and of renames
-The database check SHALL account for a temporary name of Fix tags by the file row of a write not finished, and for one of a rename by the move of a journal not finished. It SHALL list apart any name of either range that no such row accounts for, as a file that may be a person's only copy, and SHALL remove none.
+The database check SHALL account for a temporary name of Fix tags by the file row of a write whose temporary name is not yet removed, or whose original Fix tags holds, and for one of a rename by the move of a journal not finished. It SHALL list apart any name of either range that no such row accounts for, as a file that may be a person's only copy, and SHALL remove none. When such a name of the renames' range holds a file whose inode the index records, the check SHALL name the path the index records and SHALL offer to move the file back there, without replacing a name, only while that path is free.
 
 #### Scenario: A write in progress
-- **WHEN** the database check runs while a Fix tags file is between its exchange and the removal of its temporary name
+- **WHEN** the database check runs while a Fix tags file is between its exchange and the removal of its temporary name at its album's end
 - **THEN** the temporary name is not listed as a leftover
 
 #### Scenario: A name no row accounts for
 - **WHEN** a file is at a temporary name of the renames' range and no unfinished journal accounts for it
 - **THEN** the check lists it apart, says that it may be the only copy of a person's song, and removes nothing
+
+#### Scenario: A database restored from before a rename
+- **WHEN** the database was restored from a backup taken before a rename, and a file of a rename is at its temporary name, with the inode that the index records for "Bo Sample/Copperfen Nights (2019)/03 - Example Light.mp3"
+- **THEN** the check names that path, and offers to move the file back there while the path is free
 
 ### Requirement: A retag and a rename are never one step
 Axis SHALL NOT rename an album while a write of its tags is not finished, nor before the media servers' notice of its folder after the tags has been sent and has been quiet, and SHALL NOT write an album's tags while a rename of it is not finished. After an album's tags are written, and again after it is renamed, Axis SHALL tell the media servers once for each folder that changed: for a rename, the new folder, and the nearest folder above the old one that still exists inside the library folder.
