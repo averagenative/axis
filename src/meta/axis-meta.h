@@ -908,6 +908,16 @@ axis_meta_share_set_clock(
 	gint64    at_us
 );
 
+/* For tests: the waits of the provider named @provider (a pause it asked
+ * for, the back-off after its failures) are over, as if their time had
+ * passed; its failures in a row are kept (axis_meta_limiter_skip_waits()).
+ * FALSE when there is no such provider. */
+gboolean
+axis_meta_skip_waits(
+	AxisMeta    *self,
+	const gchar *provider
+);
+
 typedef struct
 {
 	AxisMetaSeason *season;		/* (nullable) with its episodes */
@@ -1522,6 +1532,42 @@ axis_meta_music_fetch_releases(
  * store id. */
 gboolean
 axis_meta_music_fetch_release(
+	AxisMeta      *self,
+	const gchar   *mbid,
+	gboolean       person,
+	GCancellable  *cancellable,
+	gint64        *title_id,
+	GError       **error
+);
+
+/**
+ * axis_meta_music_find_albums:
+ * @artist: (nullable): the album's artist as a file's tags or a folder's
+ *   name give it
+ * @album: its title
+ * @title_ids: (out) (transfer full): the albums (release groups) found, as
+ *   stored, in the answer's order (its first page)
+ *
+ * A search of release groups for the recognition of a Music folder (stage
+ * 4), with each album found stored.  Without @person it is in the
+ * background lane, after every person's request.
+ */
+gboolean
+axis_meta_music_find_albums(
+	AxisMeta      *self,
+	const gchar   *artist,
+	const gchar   *album,
+	gboolean       person,
+	GCancellable  *cancellable,
+	GArray       **title_ids,
+	GError       **error
+);
+
+/* The album (release group) @mbid looked up and stored, as the
+ * recognition of a Music folder takes one its files' tags name; *@title_id
+ * is its store id. */
+gboolean
+axis_meta_music_fetch_album(
 	AxisMeta      *self,
 	const gchar   *mbid,
 	gboolean       person,

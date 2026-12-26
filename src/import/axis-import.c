@@ -188,6 +188,8 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->book_handed);
 	g_clear_pointer(&target->album_cover, g_bytes_unref);
 	g_clear_pointer(&target->album_own_inodes, g_array_unref);
+	g_clear_pointer(&target->album_person_dirs, g_ptr_array_unref);
+	g_clear_pointer(&target->album_person_inodes, g_array_unref);
 	if (target->owner_free != NULL && target->owner_data != NULL)
 		target->owner_free(target->owner_data);
 	g_free(target);
@@ -1016,6 +1018,17 @@ axis_import_question_token(
 	g_checksum_update(sum, (const guchar *)(reason_text != NULL ? reason_text : ""), -1);
 	digest = g_checksum_get_string(sum);
 	return g_strndup(digest, 32);
+}
+
+gchar *
+axis_import_held_token(
+	const gchar *reason,
+	const gchar *text
+){
+	/* (As block_with() of axis-import-run.c stores a block's text.) */
+	g_autofree gchar *cut = axis_import_text_cut(text, 2000);
+
+	return axis_import_question_token(reason, cut);
 }
 
 static gboolean
