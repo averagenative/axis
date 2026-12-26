@@ -201,6 +201,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/probe/axis-probe-map.c \
 	$(SRCDIR)/probe/axis-probe-model.c \
 	$(SRCDIR)/probe/axis-probe-run.c \
+	$(SRCDIR)/probe/axis-probe-sniff.c \
 	$(SRCDIR)/probe/axis-sandbox.c \
 	$(SRCDIR)/storage/axis-file-check.c \
 	$(SRCDIR)/storage/axis-storage-fs.c \
@@ -312,6 +313,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/disc/axis-disc-assemble.c $(SRCDIR)/transcode/axis-verify-measure.c \
                     $(SRCDIR)/probe/axis-probe-json.c $(SRCDIR)/probe/axis-probe-map.c \
                     $(SRCDIR)/probe/axis-probe-hdr.c $(SRCDIR)/probe/axis-probe-model.c \
+                    $(SRCDIR)/probe/axis-probe-sniff.c \
                     $(SRCDIR)/transcode/axis-estimate-target.c $(SRCDIR)/transcode/axis-estimate-eligibility.c \
                     $(SRCDIR)/transcode/axis-estimate-model.c $(SRCDIR)/transcode/axis-estimate-total.c \
                     $(SRCDIR)/transcode/axis-profile-definition.c $(SRCDIR)/transcode/axis-profile-lock.c \

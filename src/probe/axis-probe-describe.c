@@ -12,18 +12,20 @@
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-model.h"
 #include "probe/axis-probe-run.h"
+#include "probe/axis-probe-sniff.h"
 
 static gboolean
 run_call(
 	const gchar *const *prefix,
 	gboolean            frames,
 	gint                stream_index,
+	const gchar        *format,
 	gint                fd,
 	guint               timeout_ms,
 	GCancellable       *cancellable,
 	AxisProbeRunResult *result
 ){
-	g_auto(GStrv) argv = axis_probe_tool_argv(prefix, frames, stream_index);
+	g_auto(GStrv) argv = axis_probe_tool_argv(prefix, frames, stream_index, format);
 	AxisProbeRunSpec spec;
 
 	if (lseek(fd, 0, SEEK_SET) != 0) {
@@ -61,6 +63,7 @@ axis_probe_describe_fd(
 	g_autoptr(AxisMediaInfo) info = NULL;
 	g_autofree gchar *map_error = NULL;
 	AxisProbeRunResult result;
+	const gchar *format;
 	struct stat st;
 	gint index = 0;
 
@@ -73,7 +76,10 @@ axis_probe_describe_fd(
 		return FALSE;
 	}
 
-	if (!run_call(prefix, FALSE, 0, fd, timeout_ms, cancellable, &result)) {
+	/* As the library's probe does: the demuxer of what follows an ID3v2
+	 * tag, rather than ffprobe's guess (axis-probe-sniff.h). */
+	format = axis_probe_sniff_format(fd);
+	if (!run_call(prefix, FALSE, 0, format, fd, timeout_ms, cancellable, &result)) {
 		if (error != NULL) {
 			g_autofree gchar *raw = result.errors->len > 0 ?
 				g_strndup((const gchar *)result.errors->data, result.errors->len) : NULL;
@@ -94,7 +100,7 @@ axis_probe_describe_fd(
 	axis_probe_run_result_clear(&result);
 
 	if (axis_media_info_wants_frames(info, &index)) {
-		if (run_call(prefix, TRUE, index, fd, timeout_ms, cancellable, &result))
+		if (run_call(prefix, TRUE, index, format, fd, timeout_ms, cancellable, &result))
 			axis_probe_map_frames(info, (const gchar *)result.output->data, result.output->len);
 		else
 			axis_probe_map_frames(info, NULL, 0);
