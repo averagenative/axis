@@ -289,7 +289,7 @@ An administrator SHALL be able to follow an artist from the artist's page, by ch
 
 #### Scenario: All albums, from the list the person reviews
 - **WHEN** a person follows Bo Sample with "All albums, from a list I review", leaves the studio albums and the EPs ticked, and confirms
-- **THEN** the albums left ticked are added as an artist's list adds them, the follow is kept with its date and the chosen types, and no album that was left unticked is added then or later because of its date
+- **THEN** the albums left ticked are added as an artist's list adds them, the follow is kept with its date and the chosen types, and no album that was left unticked is added then, by a later read, or by any follow made later, whatever its date
 
 #### Scenario: Only new albums
 - **WHEN** a person follows Bo Sample with "Only new albums"
@@ -314,12 +314,20 @@ The job `music.refresh_follows` SHALL read the release groups of each followed a
 - **WHEN** MusicBrainz lists an album of the artist whose first release is before the follow's date
 - **THEN** the follow does not add it
 
-### Requirement: An album a person removed is never added again by the follow
-Removing an album from Axis SHALL record that, for each follow of an artist credited on the album, and no read of that follow SHALL add the album again. Following the artist again SHALL NOT bring the album back unless a person ticks it on the list they review.
+### Requirement: An album a person said no to is never added by a follow
+Removing an album from Axis, however it was added, and leaving an album unticked on the list a person reviews for a follow of all albums, SHALL record a refusal of that album for each artist credited on it, by each MusicBrainz id of the album that Axis knows. No follow SHALL add a refused album: not after Stop following, not a follow made again, and not a follow of another artist credited on it. A release group with the same title (as compared), type and year as an album refused for the artist, or as an album Axis manages of the artist, SHALL be taken as that album, so that one album under two ids is not added twice. A person SHALL still be able to add a refused album, by ticking it on the reviewed list or adding it from the artist's page.
 
 #### Scenario: Removed, then listed again
 - **WHEN** a person removes an album that a follow added, and the next read lists it again
 - **THEN** the follow does not add it
+
+#### Scenario: Followed again
+- **WHEN** a person removes an album of an artist, stops following the artist, and follows it again, and the album's first release is after the new follow's day
+- **THEN** the new follow does not add it, and its reviewed list shows it unticked with why
+
+#### Scenario: One album under two ids
+- **WHEN** MusicBrainz lists one album of a followed artist as two release groups with the same title, type and year
+- **THEN** the follow adds it once, and once the person removes it neither group is added
 
 ### Requirement: The refresh of follows keeps to its share of MusicBrainz's requests
 The job SHALL read each follow about once a day, spread across the day, the follow read least recently first, and SHALL ask MusicBrainz for at most the share of its requests in an hour that the setting `music.provider_share` says (half by default), counting what it asked in the last hour, so that a person's searches and the recognition go on. A restart SHALL NOT let it ask more: what it asked is kept in the database, and a follow that was not read waits for its turn. A read that the share cut short SHALL store nothing of that read and SHALL NOT count as a failure.
@@ -333,14 +341,22 @@ The job SHALL read each follow about once a day, spread across the day, the foll
 - **THEN** the job does not ask MusicBrainz again before the hour has passed
 
 ### Requirement: A follow that cannot be read three times in a row is one notice
-A follow whose read failed three times in a row SHALL be one notice, naming the artist and linking to the artist's page. A failure that is MusicBrainz's for everything (the provider paused, off or down) SHALL NOT count against a follow, and an album that a follow adds SHALL be in History and SHALL NOT be a notice.
+A read that fails for its artist (MusicBrainz answering 404 or another 4xx for it, an error or no answer to that artist's request, an answer that cannot be read) SHALL count against that follow, which goes to the back of the line, and the run SHALL go on to the next follow. A follow whose read failed three times in a row SHALL be one notice, naming the artist and linking to the artist's page; dismissed, it SHALL stay dismissed while the same failures go on. A failure that is MusicBrainz's for everything (MusicBrainz asking to be left alone, paused, off, or failing the reads of several follows in a row) SHALL stop the run and SHALL NOT count against a follow, and an album that a follow adds SHALL be in History and SHALL NOT be a notice.
 
 #### Scenario: Three failures
 - **WHEN** the reads of one followed artist fail three times in a row for that artist
 - **THEN** one notice names the artist and links to its page, and a read that works ends it
 
+#### Scenario: One artist's read fails
+- **WHEN** MusicBrainz refuses the read of one followed artist, and answers the next
+- **THEN** the failure counts against that follow alone, and the next follow is read
+
+#### Scenario: A notice dismissed
+- **WHEN** a person dismisses the notice of a follow, and its next read fails again
+- **THEN** the notice stays dismissed
+
 ### Requirement: Stop following says what happens, and touches no file
-The artist's page SHALL offer Stop following and, apart, Stop following and remove its albums without files, each leading to a confirmation that says what it does. Stop following SHALL keep every album the follow added. The second SHALL also remove the albums the follow added that have no file, and its confirmation SHALL list them by name and say how many there are. Neither SHALL touch a file.
+The artist's page SHALL offer Stop following and, apart, Stop following and remove its albums without files, each leading to a confirmation that says what it does. Stop following SHALL keep every album the follow added. The second SHALL also remove the albums the follow added that have no file, and its confirmation SHALL list them by name and say how many there are. It SHALL remove only albums its confirmation listed, and of them only those that still have no file and no download under way, as a person removes an album; its answer SHALL say which listed albums were not removed, and why. Neither SHALL touch a file.
 
 #### Scenario: Stop following
 - **WHEN** a person confirms Stop following on an artist whose follow added four albums
@@ -349,3 +365,7 @@ The artist's page SHALL offer Stop following and, apart, Stop following and remo
 #### Scenario: Stop following and remove
 - **WHEN** a person confirms Stop following and remove its albums without files, and the follow added four albums, one of which has files
 - **THEN** the confirmation listed the three albums without files, the follow ends, those three are removed, the album with files stays, and no file is touched
+
+#### Scenario: The list changed
+- **WHEN** after the confirmation was opened one album it listed gets a download and the follow adds another album, and the person confirms
+- **THEN** the listed albums without files are removed, the one with a download and the one not listed stay, and the answer names the one with a download and says why it stayed

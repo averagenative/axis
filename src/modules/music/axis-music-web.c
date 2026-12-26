@@ -1870,13 +1870,15 @@ confirm_done(
 
 		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. Its download, %s, %s, and "
 			"Axis no longer follows it or imports anything of it. If you add the album again later, Axis searches for "
-			"it and downloads it again. %s Its details stay known, and its history keeps its name.", work->facts->title,
+			"it and downloads it again. No follow of an artist adds it again. %s Its details stay known, and its "
+			"history keeps its name.", work->facts->title,
 			release, work->facts->grab_completed ? "has finished and stays where its download client put it" :
 			"was sent already and stays at its download client", work->facts->songs > 0 ? "Its files in the Music "
 			"folder stay where they are: nothing is deleted." : "It has no files in a library, so nothing is deleted.");
 	} else {
 		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. %s Its details stay known, "
-			"and its history keeps its name. You can add it again later.", work->facts->title, work->facts->songs > 0 ?
+			"and its history keeps its name. You can add it again later; no follow of an artist adds it again.",
+			work->facts->title, work->facts->songs > 0 ?
 			"Its files in the Music folder stay where they are: nothing is deleted." : "It has no files in a library, so "
 			"nothing is deleted.");
 	}
@@ -2298,6 +2300,34 @@ form_ids(
 	GArray      **out
 );
 
+/* The most album ids a list field (offered=, albums=) carries: more than an
+ * artist's list or a follow's albums hold. */
+#define MAX_LISTED 5000
+
+/* The ids of a field "1,2,3" (empty: none); FALSE when there are too many
+ * or one is not a number. */
+static gboolean
+listed_ids(
+	const gchar  *text,
+	GArray      **out
+){
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	*out = g_array_new(FALSE, FALSE, sizeof(gint64));
+	if (text == NULL || text[0] == '\0')
+		return TRUE;
+	parts = g_strsplit(text, ",", MAX_LISTED + 2);
+	for (i = 0; parts[i] != NULL; i++) {
+		gint64 id = number_of(parts[i]);
+
+		if (id <= 0 || i >= MAX_LISTED)
+			return FALSE;
+		g_array_append_val(*out, id);
+	}
+	return TRUE;
+}
+
 /* ── Following an artist (stage 5) ──────────────────────────────── */
 
 /*
@@ -2308,12 +2338,16 @@ form_ids(
  *                                         review of the artist's albums
  *                                         first, and follows when it is sent
  *                                         back with reviewed=yes
- *                                         (album-<id>=yes)
+ *                                         (album-<id>=yes for the albums
+ *                                         ticked, offered=<id>,... for every
+ *                                         album the list offered: those left
+ *                                         unticked are refused)
  * GET  /music/artists/:id/stop            what Stop following does
  * GET  /music/artists/:id/stop-and-remove what the second way does, with
  *                                         the albums it removes
  * POST /music/artists/:id/stop            confirm=yes, remove=yes|no,
- *                                         expect=<albums listed>
+ *                                         albums=<id>,... (the albums the
+ *                                         second way's page listed)
  *
  * None of them asks MusicBrainz: the review reads the albums stored, and
  * the follow is read by the refresh job (axis_music_run_refresh_follows()).
@@ -2339,18 +2373,21 @@ typedef struct
 	gint64                root_id;
 	gboolean              root_given;
 	gboolean              remove;
-	gint                  expect;
+	GArray               *listed;	/* the albums the confirmation listed */
 	GArray               *picks;
+	GArray               *offered;	/* the albums the reviewed list offered */
 	gchar                *user;
 	AxisMetaMusicArtist  *artist;
 	GPtrArray            *titles;
 	GHashTable           *albums;
+	GHashTable           *refused;	/* title id -> "removed", "unticked" */
 	GPtrArray            *profiles;
 	GPtrArray            *folders;
 	AxisMusicFollow      *follow;
 	AxisMusicFollowPlan  *plan;
 	guint                 added;
 	guint                 removed;
+	GPtrArray            *kept;	/* AxisMusicFollowAlbum: listed, not removed */
 	GError               *error;
 } FollowWork;
 
@@ -2360,6 +2397,10 @@ follow_work_free(gpointer data)
 	FollowWork *work = data;
 
 	g_clear_pointer(&work->picks, g_array_unref);
+	g_clear_pointer(&work->offered, g_array_unref);
+	g_clear_pointer(&work->listed, g_array_unref);
+	g_clear_pointer(&work->kept, g_ptr_array_unref);
+	g_clear_pointer(&work->refused, g_hash_table_unref);
 	g_free(work->user);
 	g_clear_pointer(&work->artist, axis_meta_music_artist_free);
 	g_clear_pointer(&work->titles, g_ptr_array_unref);
@@ -2400,12 +2441,13 @@ follow_run(
 		spec.profile_id = work->profile_id;
 		spec.root_id = work->root_id;
 		spec.picks = work->picks;
+		spec.offered = work->offered;
 		(void)axis_music_follow_start(self, &spec, work->user, NULL, &work->added, &work->error);
 		return;
 	}
 	if (work->step == FOLLOW_STOP) {
-		(void)axis_music_follow_stop(self, work->id, work->remove, work->expect, work->user, &work->removed,
-			&work->error);
+		(void)axis_music_follow_stop(self, work->id, work->remove, work->listed, work->user, &work->removed,
+			&work->kept, &work->error);
 		return;
 	}
 	if (!axis_meta_music_load_artist(self->meta, work->id, NULL, &work->artist, &work->error) ||
@@ -2423,12 +2465,15 @@ follow_run(
 		(void)axis_music_folders(self, &work->folders, &work->error);
 		return;
 	}
-	/* The review: the albums stored, as the artist's page lists them. */
+	/* The review: the albums stored, as the artist's page lists them, and
+	 * those a person said no to before. */
 	if (!axis_meta_music_load_artist_albums(self->meta, work->id, &work->titles, &work->error))
 		return;
 	for (i = 0; i < work->titles->len; i++)
 		g_array_append_val(ids, ((const AxisMetaTitle *)g_ptr_array_index(work->titles, i))->id);
-	(void)axis_music_find_titles(self, ids, &work->albums, &work->error);
+	if (!axis_music_find_titles(self, ids, &work->albums, &work->error))
+		return;
+	(void)axis_music_follow_refused(self, work->id, work->titles, &work->refused, &work->error);
 }
 
 /* An error of a follow, as a page that links back to the artist. */
@@ -2526,9 +2571,9 @@ follow_form_page(
 		ADD(content, h1);
 	}
 	ADD(content, axis_web_page_intro("Axis reads the artist's albums at MusicBrainz once a day, in the background, "
-		"and adds each album of the types you choose that MusicBrainz lists with a first release after today. An "
-		"album you remove from Axis is never added again by the follow. Nothing is asked of MusicBrainz while you "
-		"fill this in."));
+		"and adds each album of the types you choose that MusicBrainz lists with a first release after today (the "
+		"date in UTC). An album you remove from Axis is never added again by a follow. Nothing is asked of "
+		"MusicBrainz while you fill this in."));
 	form = post_form(request, action);
 	htmx_element_set_id(HTMX_ELEMENT(form), "follow-form");
 	ADD(form, mode_radio("new", "follow-mode-new", "Only new albums", "Axis adds nothing now. It adds each album "
@@ -2566,6 +2611,7 @@ follow_review_page(
 	g_autofree gchar *back = artist_href(work->id);
 	g_autofree gchar *profile = g_strdup_printf("%" G_GINT64_FORMAT, work->profile_id);
 	g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, work->root_id);
+	g_autoptr(GString) offered_ids = g_string_new(NULL);
 	HtmxForm *form;
 	guint offered = 0;
 	guint g;
@@ -2579,8 +2625,9 @@ follow_review_page(
 	}
 	ADD(content, heading(1, title));
 	ADD(content, axis_web_page_intro("These are the artist's albums as Axis has them stored. The ones of the types "
-		"you chose are ticked. Axis adds the ones you leave ticked now, and after that only albums that come out "
-		"later. An album you leave unticked is not added later either, unless it is first released after today."));
+		"you chose are ticked, except those you said no to before. Axis adds the ones you leave ticked now, and "
+		"after that only albums that come out later. An album you leave unticked is never added by a follow, "
+		"whatever its date."));
 	form = post_form(request, action);
 	htmx_element_set_id(HTMX_ELEMENT(form), "follow-review");
 	ADD(form, hidden("mode", "all"));
@@ -2626,9 +2673,16 @@ follow_review_page(
 			} else {
 				g_autofree gchar *id = g_strdup_printf("follow-album-%" G_GINT64_FORMAT, title_row->id);
 				g_autofree gchar *field = g_strdup_printf("album-%" G_GINT64_FORMAT, title_row->id);
+				const gchar *how = work->refused != NULL ? g_hash_table_lookup(work->refused, &title_row->id) : NULL;
 
 				ADD(item, axis_web_storage_checkbox_full(id, words->str, field, FALSE,
-					(work->types & (1u << group)) != 0));
+					(work->types & (1u << group)) != 0 && how == NULL));
+				if (how != NULL)
+					ADD(item, text_node(HTMX_NODE(htmx_span_new()), "help", g_strcmp0(how, "removed") == 0 ?
+						" - you removed it from Axis before" : " - you left it unticked before"));
+				if (offered_ids->len > 0)
+					g_string_append_c(offered_ids, ',');
+				g_string_append_printf(offered_ids, "%" G_GINT64_FORMAT, title_row->id);
 				offered++;
 			}
 			ADD(list, item);
@@ -2641,6 +2695,8 @@ follow_review_page(
 			"first, which reads its list from MusicBrainz, or follow for new albums only."));
 	else if (offered == 0)
 		ADD(form, axis_web_storage_text("help", "Every album listed is in Music already."));
+	/* What the list offered: the albums left unticked are refused. */
+	ADD(form, hidden("offered", offered_ids->str));
 	ADD(form, submit_button("Follow and add these albums", "button-primary"));
 	ADD(content, form);
 	{
@@ -2663,7 +2719,7 @@ stop_page(
 	g_autofree gchar *back = artist_href(work->id);
 	g_autofree gchar *title = NULL;
 	g_autofree gchar *outcome = NULL;
-	g_autofree gchar *expect = NULL;
+	g_autoptr(GString) listed = g_string_new(NULL);
 	HtmxForm *form;
 	const AxisMusicFollowPlan *plan = work->plan;
 	gboolean remove = work->remove;
@@ -2689,8 +2745,8 @@ stop_page(
 	} else {
 		outcome = g_strdup_printf("Axis stops looking for new albums of %s, and removes the %u albums that the "
 			"follow added and that have no file. Their details stay known, and their history keeps their names. "
-			"No file is touched.%s", work->artist->name, plan->removable->len, kept > 0 ? " The other albums the "
-			"follow added stay." : "");
+			"No follow adds them again. No file is touched.%s", work->artist->name, plan->removable->len, kept > 0 ?
+			" The other albums the follow added stay." : "");
 	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	if (remove && plan->removable->len > 0) {
@@ -2706,8 +2762,11 @@ stop_page(
 			htmx_node_set_text_content(HTMX_NODE(name), album->label);
 			ADD(item, name);
 			ADD(list, item);
+			g_string_append_printf(listed, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", album->album_id);
 		}
 		ADD(content, list);
+		ADD(content, axis_web_storage_text("help", "Axis removes these albums and no other. One that gets a file or "
+			"a download before you confirm stays, and the next page says so."));
 	}
 	if (remove && kept > 0) {
 		g_autofree gchar *stay = g_strdup_printf("%u albums stay because they have files (%u) or a download that "
@@ -2715,11 +2774,11 @@ stop_page(
 
 		ADD(content, axis_web_storage_text("help", stay));
 	}
-	expect = g_strdup_printf("%u", remove ? plan->removable->len : 0);
 	form = post_form(request, action);
 	ADD(form, hidden("confirm", "yes"));
 	ADD(form, hidden("remove", remove ? "yes" : "no"));
-	ADD(form, hidden("expect", expect));
+	if (remove)
+		ADD(form, hidden("albums", listed->str));
 	ADD(form, submit_button(remove ? "Stop following and remove albums" : "Stop following",
 		remove ? "button-danger" : "button-primary"));
 	ADD(content, form);
@@ -2730,6 +2789,42 @@ stop_page(
 		ADD(content, line);
 	}
 	return axis_web_page_respond(request, title, HTMX_NODE(content));
+}
+
+/* What Stop following and remove did when some albums it listed were not
+ * removed: those, and why each stays. */
+static HtmxResponse *
+stopped_page(
+	HtmxRequest *request,
+	FollowWork  *work
+){
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *back = artist_href(work->id);
+	g_autofree gchar *said = g_strdup_printf("Axis no longer follows this artist. It removed %u of the albums the "
+		"confirmation listed. The %u below were not removed, and stay in Music. No file was touched.", work->removed,
+		work->kept->len);
+	HtmxUl *list = htmx_ul_new();
+	HtmxP *line = htmx_p_new();
+	guint i;
+
+	ADD(content, heading(1, "No longer followed"));
+	ADD(content, axis_web_storage_text(NULL, said));
+	htmx_element_set_id(HTMX_ELEMENT(list), "stop-kept");
+	for (i = 0; i < work->kept->len; i++) {
+		const AxisMusicFollowAlbum *album = g_ptr_array_index(work->kept, i);
+		g_autofree gchar *why = g_strdup_printf(": %s.", album->why);
+		HtmxLi *item = htmx_li_new();
+		HtmxBdi *name = htmx_bdi_new();
+
+		htmx_node_set_text_content(HTMX_NODE(name), album->label);
+		ADD(item, name);
+		ADD(item, text_node(HTMX_NODE(htmx_span_new()), NULL, why));
+		ADD(list, item);
+	}
+	ADD(content, list);
+	ADD(line, axis_web_browser_link(back, "Open the artist's page"));
+	ADD(content, line);
+	return axis_web_page_respond(request, "No longer followed", HTMX_NODE(content));
 }
 
 static HtmxResponse *
@@ -2760,8 +2855,10 @@ follow_done(
 		location = artist_href(work->id);
 		return axis_web_place_redirect(request, location, "followed", NULL);
 	default:
-		axis_web_storage_audit(request, "artist %" G_GINT64_FORMAT " no longer followed, %u albums removed", work->id,
-			work->removed);
+		axis_web_storage_audit(request, "artist %" G_GINT64_FORMAT " no longer followed, %u albums removed, %u listed "
+			"kept", work->id, work->removed, work->kept != NULL ? work->kept->len : 0);
+		if (work->kept != NULL && work->kept->len > 0)
+			return stopped_page(request, work);
 		location = artist_href(work->id);
 		return axis_web_place_redirect(request, location, work->remove ? "unfollowed-removed" : "unfollowed", NULL);
 	}
@@ -2793,12 +2890,11 @@ start_follow(
 	FollowWork *work = g_new0(FollowWork, 1);
 	const gchar *root = htmx_request_get_form_value(request, "root");
 	const gchar *mode = htmx_request_get_form_value(request, "mode");
-	const gchar *expect = htmx_request_get_form_value(request, "expect");
+	const gchar *albums = htmx_request_get_form_value(request, "albums");
 
 	work->step = step;
 	work->id = param_id(params);
 	work->user = g_strdup(axis_web_request_get_username(request));
-	work->expect = -1;
 	if (work->id <= 0) {
 		follow_work_free(work);
 		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
@@ -2821,9 +2917,10 @@ start_follow(
 		/* "All albums" shows the list first; the list sent back follows. */
 		if (work->all && !axis_web_storage_form_yes(request, "reviewed"))
 			work->step = FOLLOW_REVIEW;
-		else if (work->all && !form_ids(request, "album-", &work->picks)) {
+		else if (work->all && (!form_ids(request, "album-", &work->picks) ||
+		    !listed_ids(htmx_request_get_form_value(request, "offered"), &work->offered))) {
 			follow_work_free(work);
-			return axis_web_error_respond(request, 400, "Not followed", "Too many albums were ticked.");
+			return axis_web_error_respond(request, 400, "Not followed", "Too many albums were listed or ticked.");
 		}
 	}
 	if (step == FOLLOW_STOP) {
@@ -2833,13 +2930,11 @@ start_follow(
 			return axis_web_error_respond(request, 400, "Not stopped", "Stopping a follow is confirmed on the page "
 				"that says what it does.");
 		}
-		if (work->remove) {
-			work->expect = (gint)number_of(expect);
-			if (expect == NULL || work->expect < 0) {
-				follow_work_free(work);
-				return axis_web_error_respond(request, 400, "Not stopped", "Removing the albums is confirmed on the "
-					"page that lists them.");
-			}
+		/* The albums the page listed, and no other, are removed. */
+		if (work->remove && (albums == NULL || !listed_ids(albums, &work->listed))) {
+			follow_work_free(work);
+			return axis_web_error_respond(request, 400, "Not stopped", "Removing the albums is confirmed on the "
+				"page that lists them.");
 		}
 	}
 	return axis_music_web_dispatch(user_data, request, follow_run, follow_done, work, follow_work_free);
@@ -2910,7 +3005,7 @@ follow_card(
 	{
 		g_autofree gchar *types = axis_music_follow_types_text(follow->types);
 		g_autofree gchar *said = g_strdup_printf("Axis follows %s since %s (%s). Each day it adds the albums of these "
-			"types that MusicBrainz lists with a first release after that day: %s. It adds them with the format "
+			"types that MusicBrainz lists with a first release after that day, a date in UTC: %s. It adds them with the format "
 			"profile %s. It has added %u albums so far.", follow->artist_name, follow->since, follow->all ?
 			"started from a list that you reviewed" : "new albums only", types, follow->profile_name, follow->albums);
 
@@ -4602,8 +4697,12 @@ follows_source(
 	/* Off, the artist's page answers 404: no notice links there. */
 	if (self->pool == NULL || axis_music_provider(self) == NULL)
 		return TRUE;
+	/* It began with the first of the failures in a row: newest stays while
+	 * they go on, so a dismissed notice stays dismissed, and comes back
+	 * only after a read worked and failed again. */
 	if (!axis_db_pool_query_bounded(self->pool, "SELECT f.id, f.artist_id, ar.name, f.failures, f.failed_why,"
-	        " coalesce(floor(extract(epoch FROM f.tried_at) * 1000000), 0)::bigint"
+	        " coalesce(floor(extract(epoch FROM f.failing_since) * 1000000), 0)::bigint,"
+	        " coalesce(floor(extract(epoch FROM f.failing_since)), 0)::bigint"
 	        " FROM music_follow f JOIN meta_music_artist ar ON ar.id = f.artist_id"
 	        " WHERE f.failures >= " G_STRINGIFY(AXIS_MUSIC_FOLLOW_NOTICE_AFTER)
 	        " ORDER BY f.id LIMIT " G_STRINGIFY(ATTENTION_ALBUMS), reading->deadline_ms, &result, error))
@@ -4618,16 +4717,18 @@ follows_source(
 		gint64 artist = 0;
 		gint64 failures = 0;
 		gint64 since = 0;
+		gint64 newest = 0;
 
 		axis_db_result_get_int64(result, i, 0, &follow);
 		axis_db_result_get_int64(result, i, 1, &artist);
 		axis_db_result_get_int64(result, i, 3, &failures);
 		axis_db_result_get_int64(result, i, 5, &since);
+		axis_db_result_get_int64(result, i, 6, &newest);
 		subject = g_strdup_printf("%" G_GINT64_FORMAT, follow);
 		href = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "#follow", artist);
 		tail = g_strdup_printf(" could not be read at MusicBrainz %" G_GINT64_FORMAT " times in a row, so Axis adds "
 			"no new album of it: %s", failures, why != NULL ? why : "it did not answer.");
-		item = axis_attention_item_new("music.follow", subject, AXIS_ATTENTION_LOOK, 1, since);
+		item = axis_attention_item_new("music.follow", subject, AXIS_ATTENTION_LOOK, 1, newest);
 		axis_attention_item_say(item, "The followed artist ", axis_db_result_get_text(result, i, 2), tail);
 		axis_attention_item_link(item, href, "Open the artist");
 		item->since_us = since;

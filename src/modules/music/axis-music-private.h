@@ -38,8 +38,12 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
-	/* For tests: MusicBrainz's requests in an hour (0: the real one). */
+	/* For tests: MusicBrainz's requests in an hour (0: the real one), and
+	 * what is called after a follow's list was read, before its albums are
+	 * added (axis_music_set_follow_hook()). */
 	guint         provider_hour;
+	AxisMusicFollowHook follow_hook;
+	gpointer      follow_hook_data;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -182,6 +186,40 @@ gboolean
 axis_music_artists_settle(
 	AxisDbConn  *conn,
 	GError     **error
+);
+
+/* An album's title as a follow compares it with the albums a person said
+ * no to or has (axis_release_title_key(), at most 1,000 characters; "" when
+ * it has none). */
+gchar *
+axis_music_album_key(const gchar *title);
+
+/* That a person said no to the stored album @title_id (@how: "removed" or
+ * "unticked"), in the open transaction: a row of music_follow_skip for each
+ * artist credited on it and each of its MusicBrainz ids, so that no follow
+ * adds it again, whatever follows are kept now or later. */
+gboolean
+axis_music_refuse_on(
+	AxisDbConn   *conn,
+	gint64        title_id,
+	const gchar  *how,
+	const gchar  *user,
+	GError      **error
+);
+
+/* The album @album_id (of the title @title_id, named @label, its row locked
+ * by the caller) removed as a person removes it, in the open transaction:
+ * its refusal (axis_music_refuse_on()), its row, and the event @text.  The
+ * caller settles the artists' rows (axis_music_artists_settle()) after. */
+gboolean
+axis_music_remove_on(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
 );
 
 /* The pages (axis-music-web.c). */

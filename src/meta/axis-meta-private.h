@@ -206,6 +206,11 @@ struct _AxisMetaFetch
 	 * the provider's hour with it (axis_meta_music_fetch_artist_albums_within()). */
 	guint                  request_cap;
 	guint                  requests;
+	/* The status of the provider's last answer that was an error (a 4xx or
+	 * a 5xx, axis_meta_fetch_report_failure()), 0 when none was: the
+	 * refresh tells a question the provider refused from a provider that
+	 * did not answer by it. */
+	guint                  failed_status;
 	/* Works the provider's answers held that its reader left out
 	 * (axis_meta_fetch_note_left_out()): a list of works is then not
 	 * whole. */

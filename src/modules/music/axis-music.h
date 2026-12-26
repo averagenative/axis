@@ -88,6 +88,10 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_FOLLOW_RETRY_AFTER_S     (6 * 3600)
 /* Reads of one follow that fail in a row before it is a notice. */
 #define AXIS_MUSIC_FOLLOW_NOTICE_AFTER      3
+/* Different follows whose reads fail in a row, with MusicBrainz not
+ * answering, before a run takes it as MusicBrainz's failure: it stops, and
+ * those failures count against none of them. */
+#define AXIS_MUSIC_FOLLOW_PROVIDER_DOWN_AFTER 2
 /* MusicBrainz's requests in an hour: one a second.  The share is a part of
  * this (music.provider_share, half by default). */
 #define AXIS_MUSIC_PROVIDER_HOUR            3600
@@ -832,12 +836,12 @@ axis_music_follow_types_text(guint types);
  * @artist_id: the artist (meta_music_artist)
  * @all: the follow was made with "All albums, from a list I review"
  * @types: the album types it takes, a bit set over AxisMusicGroup
- * @since: the day it was made, "2026-12-26": an album is new when its first
- *   release is after it
+ * @since: the day it was made, the date in UTC, "2026-12-26": an album is
+ *   new when its first release is after it
  * @read_us: when its list was last read, 0 for never
  * @tried_us: when it was last tried (a read cut short by the share
  *   included), 0 for never
- * @failures: reads of it that failed in a row
+ * @failures: reads of it that failed in a row and count against it
  * @albums: the albums in Music that it added
  */
 typedef struct
@@ -884,6 +888,10 @@ axis_music_follow_get(
  * @root_id: their Music folder (0: none yet)
  * @picks: (element-type gint64): with @all, the albums a person left ticked
  *   on the artist's list, each credited to the artist
+ * @offered: (element-type gint64) (nullable): with @all, every album that
+ *   list offered to tick: those of them not in @picks were left unticked,
+ *   which is a person's no (axis_music_refuse_on()), each credited to the
+ *   artist
  */
 typedef struct
 {
@@ -893,11 +901,13 @@ typedef struct
 	gint64        profile_id;
 	gint64        root_id;
 	const GArray *picks;
+	const GArray *offered;
 } AxisMusicFollowSpec;
 
-/* Follows the artist, in one transaction: the follow's row (dated today),
- * the picks added as an artist's list adds them (with the follow as the
- * album's follow), and an entry of History.  Nothing here asks MusicBrainz:
+/* Follows the artist, in one transaction: the follow's row (dated today,
+ * in UTC), the picks added as an artist's list adds them (with the follow
+ * as the album's follow), the albums offered and left unticked refused, so
+ * that no follow adds them later, and an entry of History.  Nothing here asks MusicBrainz:
  * the albums' releases are fetched afterwards by jobs, and the follow is
  * first read by the refresh.  Refused with %AXIS_MUSIC_ERROR_EXISTS when
  * the artist is followed, %AXIS_MUSIC_ERROR_INVALID for Various Artists, for
@@ -918,6 +928,7 @@ typedef struct
 {
 	gint64  album_id;
 	gchar  *label;		/* "Tidewater Almanac by Bo Sample" */
+	gchar  *why;		/* (nullable) why it was not removed */
 } AxisMusicFollowAlbum;
 
 void
@@ -957,21 +968,39 @@ axis_music_follow_plan(
 	GError               **error
 );
 
-/* Ends the follow of @artist_id; the albums it added stay.  With @remove
- * the albums it added that have no file and no download under way are
- * removed too, as the confirmation listed them: @expect (0 or more) is how
- * many it listed, and when there are not that many now nothing is done
- * (%AXIS_MUSIC_ERROR_EXPIRED).  No file is touched.  *@removed: how many
- * albums were removed.  Blocks. */
+/* Ends the follow of @artist_id; the albums it added stay.  With @remove,
+ * of the albums @listed (album ids: those the confirmation listed), each
+ * that is still one the follow added and has no file and no download under
+ * way is removed too, as a person removes an album (so no follow adds it
+ * again), its row locked before it is weighed so that a file or a download
+ * that comes meanwhile is not lost; no other album is.  No file is
+ * touched.  *@removed: how many albums were removed; *@kept (element-type
+ * AxisMusicFollowAlbum): those listed that were not, each with why.
+ * Blocks. */
 gboolean
 axis_music_follow_stop(
-	AxisMusic    *self,
-	gint64        artist_id,
-	gboolean      remove,
-	gint          expect,
-	const gchar  *user,
-	guint        *removed,
-	GError      **error
+	AxisMusic     *self,
+	gint64         artist_id,
+	gboolean       remove,
+	const GArray  *listed,
+	const gchar   *user,
+	guint         *removed,
+	GPtrArray    **kept,
+	GError       **error
+);
+
+/* Of @titles (AxisMetaTitle, the stored albums of the artist @artist_id),
+ * those a person said no to, which no follow adds: *@refused maps the
+ * title's id (gint64) to "removed" or "unticked".  One is refused by any of
+ * its MusicBrainz ids, or as the same album (its title as compared, its
+ * type group and its year) as one of the artist's refused ones.  Blocks. */
+gboolean
+axis_music_follow_refused(
+	AxisMusic         *self,
+	gint64             artist_id,
+	const GPtrArray   *titles,
+	GHashTable       **refused,
+	GError           **error
 );
 
 /**
@@ -980,11 +1009,14 @@ axis_music_follow_stop(
  * @due: those that were due and within this run's share of the day
  * @read: those read
  * @added: the albums added
- * @failed: the reads that failed for their artist
+ * @failed: the reads that failed for their artist, which count against
+ *   their follows
  * @cut: the reads left for later because the share of the hour was used,
  *   or the run's time
- * @stopped: the run ended early because MusicBrainz did not answer or asked
- *   to be left alone (it counts against no follow)
+ * @stopped: the run ended early because MusicBrainz asked to be left
+ *   alone, was not asked (off, or held after its failures), or did not
+ *   answer the reads of several follows in a row (it counts against none
+ *   of them)
  * @requests: the requests the run sent
  */
 typedef struct
@@ -1000,8 +1032,12 @@ typedef struct
 } AxisMusicRefreshReport;
 
 /* What the job music.refresh_follows does: reads the follows that are due,
- * the least recently read first, a day's share of them in each run, and
- * adds the albums they find.  It sends at most music.provider_share of
+ * the least recently read first (a read that failed for its artist counts
+ * as its turn), a day's share of them in each run, and adds the albums of
+ * the list each read found.  A read that fails for its artist counts
+ * against its follow, and the run goes on to the next: one more than the
+ * share when it is the last, so that another read tells whether
+ * MusicBrainz answers.  It sends at most music.provider_share of
  * MusicBrainz's requests in an hour, counting what the last hour's runs
  * sent (kept in the database, so that a restart does not forget it).
  * Blocks. */
@@ -1019,6 +1055,17 @@ void
 axis_music_set_provider_hour(
 	AxisMusic *self,
 	guint      requests
+);
+
+/* For tests: called on the refresh's thread after the list of the follow
+ * @follow_id was read and before its albums are added (%NULL: none). */
+typedef void (*AxisMusicFollowHook)(AxisMusic *self, gint64 follow_id, gpointer data);
+
+void
+axis_music_set_follow_hook(
+	AxisMusic            *self,
+	AxisMusicFollowHook   hook,
+	gpointer              data
 );
 
 /* ── Searches (stage 1b; axis-music-search.c) ───────────────────── */

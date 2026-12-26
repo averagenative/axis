@@ -221,7 +221,9 @@ typedef struct
  * @secondary_types: (element-type utf8) (nullable): of "compilation",
  *   "soundtrack", "spokenword", "interview", "audiobook", "audio drama",
  *   "live", "remix", "dj-mix", "mixtape/street", "demo" and "field
- *   recording", each once; %NULL when the answer did not say
+ *   recording", each once, and "unknown" (once) for any type that Axis does
+ *   not know, so that the album is not taken for a plain one of its primary
+ *   type; %NULL when the answer did not say
  * @disambiguation: (nullable): what tells it from another of its name
  * @precision: of the title's release_date (its first release)
  * @credits: (element-type AxisMetaMusicCredit) (nullable): its artist
@@ -336,7 +338,11 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMetaMusicRecording, axis_meta_music_recording_
 gboolean
 axis_meta_music_primary_valid(const gchar *type);
 
-/* Whether @type is a secondary type as stored ("live", ...). */
+/* What is stored among an album's secondary types for one that MusicBrainz
+ * gives and Axis does not know (its album is among the others). */
+#define AXIS_META_MUSIC_SECONDARY_UNKNOWN "unknown"
+
+/* Whether @type is a secondary type as stored ("live", ..., "unknown"). */
 gboolean
 axis_meta_music_secondary_valid(const gchar *type);
 

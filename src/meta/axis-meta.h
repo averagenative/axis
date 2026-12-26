@@ -1366,6 +1366,9 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  *   shape Axis does not read, or past the most Axis keeps of one page)
  * @why: (nullable): why the first was, with its id, safe to show
  * @requests: how many requests it sent, whether it worked or not
+ * @status: when it failed on the provider's answer of an error status (a
+ *   4xx or a 5xx), that status; 0 when it worked, or failed with no such
+ *   answer (not reached, too slow, an answer that could not be read)
  * @whole: the list was read to its end, the count the answers give reached
  *   by the entries they listed and by distinct ones (or, without a count, a
  *   page short of a full one), none of it left out, and no more than Axis
@@ -1382,6 +1385,7 @@ typedef struct
 	gchar    *why;
 	gboolean  whole;
 	guint     requests;
+	guint     status;
 } AxisMetaMusicRead;
 
 void

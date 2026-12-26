@@ -305,6 +305,7 @@ axis_meta_fetch_report_failure(
 	AxisMetaLimiter *limiter = fetch->provider->limiter;
 	guint status = response->status;
 
+	fetch->failed_status = g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) ? status : 0;
 	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED)) {
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "cancelled");
 		return;

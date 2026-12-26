@@ -29,6 +29,7 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read)
 	read->left_out = 0;
 	read->whole = FALSE;
 	read->requests = 0;
+	read->status = 0;
 }
 
 static guint
@@ -138,6 +139,7 @@ finish(
 	if (read != NULL) {
 		read->left_out = fetch->partly;
 		read->requests = fetch->requests;
+		read->status = ok ? 0 : fetch->failed_status;
 		g_free(read->why);
 		read->why = g_strdup(fetch->partly_why);
 	}

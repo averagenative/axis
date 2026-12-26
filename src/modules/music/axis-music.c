@@ -25,6 +25,7 @@
 #include "jobs/axis-job-registry.h"
 #include "meta/axis-meta-book.h"
 #include "quality/axis-quality-store.h"
+#include "release/axis-release.h"
 
 G_DEFINE_QUARK(axis-music-error-quark, axis_music_error)
 
@@ -2039,24 +2040,9 @@ change_on(
 	if (!album_locked(conn, change->album_id, &title_id, &label, error))
 		return FALSE;
 	params[0] = id;
-	if (change->remove) {
-		g_autofree gchar *title = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
-		const gchar *skip[1];
-
-		/* A follow of an artist credited on it never adds it again
-		 * (stage 5), whoever added it. */
-		skip[0] = title;
-		if (!axis_db_conn_exec(conn, "INSERT INTO music_follow_skip (follow_id, title_id)"
-		        " SELECT f.id, $1::bigint FROM music_follow f WHERE f.artist_id IN"
-		        " (SELECT c.artist_id FROM meta_music_credit c WHERE c.title_id = $1::bigint)"
-		        " ON CONFLICT DO NOTHING", 1, skip, NULL, error) ||
-		    !axis_db_conn_exec(conn, "DELETE FROM music_album WHERE id = $1::bigint", 1, params, NULL, error) ||
-		    !artists_settle(conn, error))
-			return FALSE;
-		/* (The album's events keep its name; this one no longer names it.) */
-		return store_event(conn, 0, title_id, label, "removed", "Removed from Music. Its details stay known.",
-			change->user, error);
-	}
+	if (change->remove)
+		return axis_music_remove_on(conn, change->album_id, title_id, label, "Removed from Music. Its details stay "
+			"known.", change->user, error) && artists_settle(conn, error);
 	if (change->choose) {
 		g_autofree gchar *release = g_strdup_printf("%" G_GINT64_FORMAT, change->release_id);
 
@@ -2191,6 +2177,101 @@ axis_music_remove(
 	what.remove = TRUE;
 	what.user = user;
 	return change(self, &what, error);
+}
+
+/* ── What a person said no to (stage 5) ─────────────────────────── */
+
+/* The secondary types of a group as the store gives them (joined by
+ * \x1f), as a list. */
+static GPtrArray *
+types_of(const gchar *joined)
+{
+	GPtrArray *types = g_ptr_array_new_with_free_func(g_free);
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	if (joined == NULL || joined[0] == '\0')
+		return types;
+	parts = g_strsplit(joined, "\x1f", -1);
+	for (i = 0; parts[i] != NULL; i++)
+		g_ptr_array_add(types, g_steal_pointer(&parts[i]));
+	return types;
+}
+
+gchar *
+axis_music_album_key(const gchar *title)
+{
+	g_autofree gchar *key = axis_release_title_key(title);
+
+	if (key == NULL)
+		return g_strdup("");
+	if (g_utf8_strlen(key, -1) > 1000)
+		return g_utf8_substring(key, 0, 1000);
+	return g_steal_pointer(&key);
+}
+
+gboolean
+axis_music_refuse_on(
+	AxisDbConn   *conn,
+	gint64        title_id,
+	const gchar  *how,
+	const gchar  *user,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GPtrArray) types = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *group = NULL;
+	const gchar *params[5];
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT t.title, g.primary_type, array_to_string(g.secondary_types, E'\\x1f')"
+	        " FROM meta_title t LEFT JOIN meta_music_group g ON g.title_id = t.id"
+	        " WHERE t.id = $1::bigint AND t.kind = 'album'", 1, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 0)
+		return TRUE;
+	types = types_of(axis_db_result_get_text(result, 0, 2));
+	key = axis_music_album_key(axis_db_result_get_text(result, 0, 0));
+	group = g_strdup_printf("%d", (gint)axis_music_group_of(axis_db_result_get_text(result, 0, 1), types));
+	params[1] = key;
+	params[2] = group;
+	params[3] = how;
+	params[4] = user_of(user);
+	/* For each artist credited on it, by each of its MusicBrainz ids (a
+	 * merged album keeps its former ones): a removal says more than an
+	 * album left unticked, and the newest says who. */
+	return axis_db_conn_exec(conn, "INSERT INTO music_follow_skip (artist_id, mbid, name_key, album_group, first_year,"
+		" how, by_user) SELECT DISTINCT c.artist_id, e.value, $2, $3::smallint, nullif(t.year, 0), $4, $5"
+		" FROM meta_title t JOIN meta_music_credit c ON c.title_id = t.id"
+		" JOIN meta_external_id e ON e.title_id = t.id AND e.kind = 'album' AND e.scheme = '"
+		AXIS_META_MUSICBRAINZ_SCHEME "' WHERE t.id = $1::bigint AND char_length(e.value) = 36"
+		" ON CONFLICT (artist_id, mbid) DO UPDATE SET name_key = EXCLUDED.name_key,"
+		" album_group = EXCLUDED.album_group, first_year = EXCLUDED.first_year,"
+		" how = CASE WHEN EXCLUDED.how = 'removed' THEN 'removed' ELSE music_follow_skip.how END,"
+		" by_user = EXCLUDED.by_user, skipped_at = now()", 5, params, NULL, error);
+}
+
+gboolean
+axis_music_remove_on(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
+	const gchar *params[1];
+
+	params[0] = id;
+	/* No follow adds it again, whoever added it (stage 5).  (The album's
+	 * events keep its name; this one no longer names it.) */
+	return axis_music_refuse_on(conn, title_id, "removed", user, error) &&
+		axis_db_conn_exec(conn, "DELETE FROM music_album WHERE id = $1::bigint", 1, params, NULL, error) &&
+		store_event(conn, 0, title_id, label, "removed", text, user, error);
 }
 
 /* ── For the follows (axis-music-follow.c) ──────────────────────── */
