@@ -1049,6 +1049,7 @@ typedef struct
 	GPtrArray      *blocks;		/* AxisAcquireBlock: its blocklist (an administrator's page) */
 	gboolean        changed;	/* File these songs: shown again, as its question changed */
 	gchar          *untagged;	/* (nullable) "Filed without tags: ..." (stage 1c's tags) */
+	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
 	GError         *error;
 } AlbumWork;
 
@@ -1069,6 +1070,7 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_free(work->untagged);
+	g_clear_pointer(&work->songs, axis_music_songs_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -1129,6 +1131,22 @@ releases_state(
 	return TRUE;
 }
 
+/* The release the songs are counted against, among @releases. */
+static const AxisMetaMusicRelease *
+counted_of(AlbumWork *work)
+{
+	gint64 counted = axis_album_counted_release(work->facts);
+	guint i;
+
+	for (i = 0; counted != 0 && work->releases != NULL && i < work->releases->len; i++) {
+		const AxisMetaMusicRelease *release = g_ptr_array_index(work->releases, i);
+
+		if (release->id == counted)
+			return release;
+	}
+	return NULL;
+}
+
 static void
 album_run(
 	AxisMusic *self,
@@ -1153,6 +1171,15 @@ album_run(
 		work->title = g_ptr_array_steal_index(titles, 0);
 	work->poster = axis_meta_artwork_find(self->meta, work->facts->provider, work->facts->poster_ref,
 		AXIS_META_ART_POSTER, TRUE);
+	/* Its songs that have a file; what a browser makes of each, for an
+	 * administrator, who plays them. */
+	{
+		const AxisMetaMusicRelease *counted = counted_of(work);
+
+		if (counted != NULL && (work->songs = axis_music_songs_load(self, work->id, work->facts->title,
+		        work->facts->artist, counted, work->admin && self->preview != NULL, &work->error)) == NULL)
+			return;
+	}
 	if (work->admin && (!axis_music_profiles(self, &work->profiles, &work->error) ||
 	    !axis_music_folders(self, &work->folders, &work->error)))
 		return;
@@ -1161,22 +1188,6 @@ album_run(
 	if (work->searches && (!axis_music_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL,
 	        &work->error) || (work->admin && !axis_music_blocklist(self, work->id, &work->blocks, &work->error))))
 		return;
-}
-
-/* The release the songs are counted against, among @releases. */
-static const AxisMetaMusicRelease *
-counted_of(AlbumWork *work)
-{
-	gint64 counted = axis_album_counted_release(work->facts);
-	guint i;
-
-	for (i = 0; counted != 0 && work->releases != NULL && i < work->releases->len; i++) {
-		const AxisMetaMusicRelease *release = g_ptr_array_index(work->releases, i);
-
-		if (release->id == counted)
-			return release;
-	}
-	return NULL;
 }
 
 /* "CD", "2 x CD", "CD + DVD-Video": a release's media in a few words. */
@@ -1333,12 +1344,16 @@ releases_card(
 }
 
 static HtmxNode *
-tracks_card(const AxisMetaMusicRelease *release)
-{
+tracks_card(
+	HtmxRequest *request,
+	AlbumWork   *work,
+	const AxisMetaMusicRelease *release
+){
 	static const AxisWebColumn columns[] = {
 		{ "#", AXIS_WEB_COL_CODE },
 		{ "Song", AXIS_WEB_COL_WIDE },
 		{ "Length", AXIS_WEB_COL_NUMBER },
+		{ "In the library", AXIS_WEB_COL_WIDE },
 		{ NULL, 0 }
 	};
 	HtmxNode *card = card_new("Songs");
@@ -1374,10 +1389,22 @@ tracks_card(const AxisMetaMusicRelease *release)
 			ADD(row, htmx_td_new_with_text(number));
 			ADD(row, htmx_td_new_with_text(track->title != NULL ? track->title : track->recording_title));
 			ADD(row, htmx_td_new_with_text(length));
+			ADD(row, axis_music_songs_cell(request, work->id, work->songs, track->id));
 			ADD(body, row);
 		}
 		ADD(table, body);
 		ADD(card, table);
+	}
+	/* One list of the songs' links for another player (an administrator's). */
+	if (work->admin && work->songs != NULL && work->songs->entries->len > 0 && work->facts != NULL) {
+		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
+		g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/play-list", work->id);
+
+		axis_web_action_row_set_small(row);
+		(void)axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, "Play in another player");
+		ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
+		ADD(card, axis_web_storage_text("help", "Downloads a list of links, each good for 4 hours, that VLC, mpv "
+			"or another player opens. Anyone who has the list can play the songs until then."));
 	}
 	return card;
 }
@@ -1800,7 +1827,7 @@ album_done(
 	ADD(content, search_card(work));
 	if (work->admin && work->searches)
 		ADD(content, blocklist_card(request, work));
-	ADD(content, tracks_card(counted));
+	ADD(content, tracks_card(request, work, counted));
 	ADD(content, releases_card(request, work));
 	if (work->admin)
 		ADD(content, settings_card(request, work));
@@ -4108,4 +4135,6 @@ axis_music_web_register(
 	 * (/music/albums/:id/manual/...). */
 	manual_info.own = axis_music_judge_info();
 	axis_web_manual_register(web, &manual_info, self);
+	/* A song's player and the list for another player (stage 2). */
+	axis_music_player_register(self, web);
 }

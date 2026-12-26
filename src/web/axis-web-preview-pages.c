@@ -40,6 +40,12 @@ struct _AxisWebPreviewTrial
 	AxisFileView            *original;	/* nullable: the original, while the last scan found it */
 };
 
+static gchar *
+absolute_address(
+	HtmxRequest *request,
+	const gchar *path
+);
+
 static gboolean
 playable_kind(const gchar *kind)
 {
@@ -293,6 +299,131 @@ axis_web_preview_trial_card(
 	add_player(card, request, src, action, &media);
 	ADD(card, axis_web_storage_text("help", LINK_HELP));
 	return card;
+}
+
+/* ── A track of an album ────────────────────────────────────────── */
+
+AxisWebPreviewAudio *
+axis_web_preview_audio_collect(
+	AxisWebPreview *self,
+	gint64          file_id,
+	const gchar    *name,
+	const gchar    *codec
+){
+	g_autoptr(AxisFileView) view = NULL;
+	AxisWebPreviewAudio *audio;
+	AxisPreviewMedia media;
+	const gchar *sound;
+	const gchar *container;
+	const gchar *type;
+
+	if (self == NULL || !axis_probe_get_file_view(self->probe, file_id, &view, NULL) || !playable_kind(view->kind) ||
+	    g_strcmp0(view->state, "present") != 0)
+		return NULL;
+	media_of_view(view, &media);
+	/* A picture inside (a cover) does not make the track a video. */
+	media.has_video = FALSE;
+	media.video_codec = NULL;
+	media.bit_depth = 0;
+	if (name != NULL)
+		media.name = name;
+	if (!media.known && codec != NULL) {
+		media.known = TRUE;
+		media.audio_codec = codec;
+	}
+	sound = media.audio_codec;
+	container = media.container;
+
+	audio = g_new0(AxisWebPreviewAudio, 1);
+	audio->file_id = file_id;
+	audio->src = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/play", file_id);
+	audio->link_action = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/play-link", file_id);
+	type = axis_preview_content_type(container, media.name, FALSE);
+	if (g_strcmp0(type, "audio/ogg") == 0 && (g_strcmp0(sound, "opus") == 0 || g_strcmp0(sound, "vorbis") == 0))
+		audio->type = g_strdup_printf("audio/ogg; codecs=%s", sound);
+	else
+		audio->type = g_strdup(type);
+	audio->note = axis_preview_playable_note(&media);
+	audio->plays = audio->note == NULL || !media.known;
+	if (g_strcmp0(sound, "alac") == 0) {
+		/* Safari plays it, and the other browsers do not. */
+		g_free(audio->note);
+		audio->note = g_strdup("Most browsers cannot play this kind of sound (ALAC): Safari can. If it does not "
+			"play, use a link for a media player, such as VLC or mpv.");
+		audio->plays = TRUE;
+	}
+	return audio;
+}
+
+void
+axis_web_preview_audio_free(AxisWebPreviewAudio *audio)
+{
+	if (audio == NULL)
+		return;
+	g_free(audio->type);
+	g_free(audio->note);
+	g_free(audio->src);
+	g_free(audio->link_action);
+	g_free(audio);
+}
+
+HtmxNode *
+axis_web_preview_audio_player(
+	const AxisWebPreviewAudio *audio,
+	const gchar               *id,
+	gboolean                   autoplay
+){
+	HtmxAudio *element = htmx_audio_new();
+	HtmxP *fallback = htmx_p_new();
+	HtmxNode *node = HTMX_NODE(element);
+
+	g_return_val_if_fail(audio != NULL, NULL);
+
+	htmx_audio_set_controls(element, TRUE);
+	/* A page of twenty tracks loads no audio until Play is pressed. */
+	htmx_audio_set_preload(element, "none");
+	if (autoplay)
+		htmx_audio_set_autoplay(element, TRUE);
+	if (id != NULL)
+		htmx_element_set_id(HTMX_ELEMENT(element), id);
+	htmx_element_add_class(HTMX_ELEMENT(element), "preview-player");
+	ADD(node, htmx_source_new_with_src(audio->src, audio->type));
+	htmx_node_set_text_content(HTMX_NODE(fallback), "This browser shows no player here. Open the track in a media "
+		"player instead: ");
+	ADD(fallback, axis_web_browser_link(audio->src, "open the track"));
+	ADD(node, fallback);
+	return node;
+}
+
+HtmxNode *
+axis_web_preview_audio_link_form(
+	HtmxRequest               *request,
+	const AxisWebPreviewAudio *audio
+){
+	HtmxNode *form;
+
+	g_return_val_if_fail(audio != NULL, NULL);
+
+	if (!axis_web_request_is_admin(request))
+		return NULL;
+	form = axis_web_auth_post_form(request, audio->link_action);
+	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+	ADD(form, axis_web_auth_button(MAKE_A_LINK, "button-small"));
+	return form;
+}
+
+gchar *
+axis_web_preview_play_address(
+	AxisWebPreview *self,
+	HtmxRequest    *request,
+	gint64          file_id
+){
+	g_autofree gchar *path = NULL;
+
+	g_return_val_if_fail(self != NULL, NULL);
+
+	path = axis_web_preview_link_path(self, FALSE, file_id, axis_web_preview_now_s(self) + AXIS_WEB_PREVIEW_LINK_S);
+	return absolute_address(request, path);
 }
 
 /* ── A new link ─────────────────────────────────────────────────── */

@@ -42,6 +42,7 @@
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
 #include "storage/axis-storage.h"
+#include "web/axis-web-preview.h"
 
 G_BEGIN_DECLS
 
@@ -417,6 +418,15 @@ axis_music_set_tag_tools_for_test(
 	const gchar *const *ffprobe,
 	guint               timeout_ms,
 	const gchar *const *sandbox_read
+);
+
+/* (Stage 2.)  The file handler that the songs' players and the list for
+ * another player go through (web/axis-web-preview.h): referenced.  Without
+ * it an album's page shows no player. */
+void
+axis_music_set_preview(
+	AxisMusic      *self,
+	AxisWebPreview *preview
 );
 
 /* (Stage 1c, axis-music-import.c.)  Whether the album's download's import
