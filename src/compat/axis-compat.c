@@ -48,6 +48,32 @@ static const AxisSettingInfo settings[] = {
 	  "Accept an https certificate that does not verify (a self-signed one on a local address). Off by "
 	  "default: certificates are verified, and a connection whose certificate is refused fails.",
 	  0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_COMPAT_NAVIDROME_ADDRESS, AXIS_SETTING_STRING, "Media server address (Navidrome)",
+	  "The Navidrome server to tell about changed music, as http://host:port or https://host:port (for example "
+	  "http://192.168.1.12:4533). Axis asks it for its music libraries and, after it files music, to scan the one "
+	  "folder that changed (\"Tell Navidrome which folder changed\" below), and nothing else. Leave it empty to "
+	  "switch the connection off. It can be used at the same time as Plex and Jellyfin.",
+	  0, NULL, 0, AXIS_COMPAT_ADDRESS_MAX_BYTES, 0, 0, NULL },
+	{ AXIS_COMPAT_NAVIDROME_USER, AXIS_SETTING_STRING, "Media server user name (Navidrome)",
+	  "The name of a Navidrome user that is an administrator, for the sign-in that takes a name and a password. "
+	  "Leave it empty to use an API key in the next setting instead. A user made for Axis alone is best.",
+	  0, NULL, 0, 128, 0, 0, NULL },
+	{ AXIS_COMPAT_NAVIDROME_TOKEN, AXIS_SETTING_STRING, "Media server API key or password (Navidrome)",
+	  "An API key of Navidrome (where it offers them), or, when a user name is set above, that user's password. "
+	  "It is never shown again, never written to a log, and sent only to the address above, in the body of a "
+	  "request where Navidrome allows that. Over plain http it crosses the network unprotected: use https where "
+	  "the server offers it. Clearing it switches the connection off.",
+	  AXIS_SETTING_SECRET, NULL, 0, 255, 0, 0, NULL },
+	{ AXIS_COMPAT_NAVIDROME_UNTRUSTED_TLS, AXIS_SETTING_BOOLEAN, "Accept an untrusted certificate (Navidrome)",
+	  "Accept an https certificate that does not verify (a self-signed one on a local address). Off by "
+	  "default: certificates are verified, and a connection whose certificate is refused fails.",
+	  0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_COMPAT_SETTING_NOTIFY_NAVIDROME, AXIS_SETTING_BOOLEAN, "Tell Navidrome which folder changed",
+	  "After Axis files, changes or restores music, ask Navidrome to scan the one folder that changed (its "
+	  "\"startScan\" request for that folder), never the whole library. Used only while the Navidrome address "
+	  "and credential above are set, and only for folders of a Music library folder that is given a Navidrome "
+	  "library on the Media servers page.",
+	  0, "true", 0, 0, 0, 0, NULL },
 	{ AXIS_COMPAT_SETTING_NOTIFY_PLEX, AXIS_SETTING_BOOLEAN, "Tell Plex which folder changed",
 	  "After an import, an upgrade or a removal, ask Plex to scan the one folder that changed (a request to its "
 	  "library section, limited to that folder), never the whole library. Used only while the Plex address and "
@@ -89,6 +115,7 @@ axis_compat_get_setting_table(void)
 	/* The addresses are checked wherever they are written. */
 	axis_setting_set_validator(AXIS_COMPAT_SETTING_ADDRESS, axis_compat_address_validate);
 	axis_setting_set_validator(AXIS_COMPAT_JELLYFIN_ADDRESS, axis_compat_address_validate);
+	axis_setting_set_validator(AXIS_COMPAT_NAVIDROME_ADDRESS, axis_compat_address_validate);
 	return settings;
 }
 
@@ -114,6 +141,9 @@ axis_compat_new(
 	self->tuning.request_timeout_ms = AXIS_HTTP_DEFAULT_TIMEOUT_MS;
 	self->tuning.max_body_bytes = AXIS_HTTP_DEFAULT_MAX_BYTES;
 	self->tuning.max_session_rows = AXIS_COMPAT_MAX_SESSION_ROWS;
+	self->tuning.navidrome_budget_ms = AXIS_COMPAT_NAVIDROME_BUDGET_MS;
+	self->tuning.navidrome_busy_wait_ms = AXIS_COMPAT_NAVIDROME_BUSY_WAIT_MS;
+	self->tuning.navidrome_poll_ms = AXIS_COMPAT_NAVIDROME_POLL_MS;
 	return self;
 }
 
@@ -150,6 +180,12 @@ axis_compat_set_tuning(
 		self->tuning.max_body_bytes = tuning->max_body_bytes;
 	if (tuning->max_session_rows != 0)
 		self->tuning.max_session_rows = tuning->max_session_rows;
+	if (tuning->navidrome_budget_ms != 0)
+		self->tuning.navidrome_budget_ms = tuning->navidrome_budget_ms;
+	if (tuning->navidrome_busy_wait_ms != 0)
+		self->tuning.navidrome_busy_wait_ms = tuning->navidrome_busy_wait_ms;
+	if (tuning->navidrome_poll_ms != 0)
+		self->tuning.navidrome_poll_ms = tuning->navidrome_poll_ms;
 }
 
 void
@@ -214,6 +250,14 @@ axis_compat_kind_has_history(const gchar *name)
 	return kind != NULL && kind->has_history;
 }
 
+gboolean
+axis_compat_kind_gives_evidence(const gchar *name)
+{
+	const AxisCompatKind *kind = axis_compat_kind_find(name);
+
+	return kind != NULL && !kind->music_only;
+}
+
 const gchar *
 axis_compat_kind_product(const gchar *name)
 {
@@ -272,6 +316,7 @@ axis_compat_connection_clear(AxisCompatConnection *connection)
 	/* The secret does not linger in freed memory. */
 	if (connection->token != NULL)
 		memset(connection->token, 0, strlen(connection->token));
+	g_clear_pointer(&connection->user, g_free);
 	if (connection->auth_value != NULL)
 		memset(connection->auth_value, 0, strlen(connection->auth_value));
 	g_clear_pointer(&connection->token, g_free);
@@ -316,8 +361,16 @@ axis_compat_connection_load(
 		return FALSE;
 	}
 	connection->kind = kind;
-	connection->auth_value = g_strconcat(kind->auth_prefix != NULL ? kind->auth_prefix : "", connection->token,
-		kind->auth_suffix != NULL ? kind->auth_suffix : "", NULL);
+	/* A kind with no header for its secret (Navidrome's goes in a form) has no
+	 * value for one: the secret is never lent to code that does not know it. */
+	if (kind->auth_header != NULL)
+		connection->auth_value = g_strconcat(kind->auth_prefix != NULL ? kind->auth_prefix : "", connection->token,
+			kind->auth_suffix != NULL ? kind->auth_suffix : "", NULL);
+	if (kind->user_setting != NULL) {
+		connection->user = axis_settings_get_string(self->settings, kind->user_setting);
+		if (connection->user != NULL && connection->user[0] == '\0')
+			g_clear_pointer(&connection->user, g_free);
+	}
 	connection->untrusted = axis_settings_get_boolean(self->settings, kind->untrusted_setting);
 	return TRUE;
 }

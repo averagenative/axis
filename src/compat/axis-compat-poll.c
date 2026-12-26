@@ -769,7 +769,9 @@ axis_compat_poll(
 	for (i = 0; axis_compat_kind_at(i) != NULL && n < G_N_ELEMENTS(jobs); i++) {
 		AxisCompatConnection connection;
 
-		if (!axis_compat_connection_load(self, axis_compat_kind_at(i), &connection, NULL))
+		/* A server of music alone gives no sessions to look at. */
+		if (axis_compat_kind_at(i)->music_only ||
+		    !axis_compat_connection_load(self, axis_compat_kind_at(i), &connection, NULL))
 			continue;
 		axis_compat_connection_clear(&connection);
 		jobs[n].self = self;

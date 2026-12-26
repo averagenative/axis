@@ -104,6 +104,7 @@ After that, each of these is optional and has its own page:
 | Get notices in Matrix, Discord, ntfy or Gotify | [Get notices outside Axis](26-get-notices-outside-axis.md) |
 | Run a Matrix server of their own for the notices | [Run your own Matrix server for notices](32-run-your-own-matrix-server.md), with the `matrix-server-setup` skill |
 | Have Plex or Jellyfin see what Axis imports | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
+| Have Navidrome see the albums that Axis files | [Listen on a phone through Navidrome](41-listen-on-a-phone-through-navidrome.md) |
 | Convert files to save space, on this server or a worker | [Convert a whole library](10-convert-a-whole-library.md), [Run conversions on a worker](11-run-conversions-on-a-worker.md) |
 | Reach Axis through a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | Back up and restore the database | [Back up, restore and repair the database](14-back-up-restore-and-repair-the-database.md) |

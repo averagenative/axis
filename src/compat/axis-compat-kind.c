@@ -328,6 +328,24 @@ static const AxisCompatKind kinds[] = {
 		.fetch_sessions = jellyfin_sessions,
 		.fetch_item_file = jellyfin_item_file,
 		.notify = axis_compat_jellyfin_notify
+	},
+	{
+		.name = AXIS_COMPAT_KIND_NAVIDROME,
+		.label = "Navidrome",
+		.product = "Navidrome",
+		.address_setting = AXIS_COMPAT_NAVIDROME_ADDRESS,
+		.token_setting = AXIS_COMPAT_NAVIDROME_TOKEN,
+		.untrusted_setting = AXIS_COMPAT_NAVIDROME_UNTRUSTED_TLS,
+		.notify_setting = AXIS_COMPAT_SETTING_NOTIFY_NAVIDROME,
+		.user_setting = AXIS_COMPAT_NAVIDROME_USER,
+		.music_only = TRUE,
+		/* No header: the credential goes in a form (the Navidrome notification) or,
+		 * where Navidrome does not take one, in a query that is blanked out of every
+		 * message. */
+		.has_history = FALSE,
+		.library_from_path = FALSE,
+		.fetch_identity = axis_compat_navidrome_identity,
+		.notify = axis_compat_navidrome_notify
 	}
 };
 

@@ -218,7 +218,7 @@ coverage_card(
 	traffic_row(body, "Download clients", all ? BOUND : NOT_BOUND,
 		all ? "To every address but this machine's." :
 		"They are usually on the same network as Axis. Set AXIS_OUTBOUND_BIND_SCOPE=all to bind them too.");
-	traffic_row(body, "Media servers (Plex, Jellyfin)", all ? BOUND : NOT_BOUND,
+	traffic_row(body, "Media servers (Plex, Jellyfin, Navidrome)", all ? BOUND : NOT_BOUND,
 		all ? "To every address but this machine's." :
 		"They are usually on the same network as Axis. Set AXIS_OUTBOUND_BIND_SCOPE=all to bind them too.");
 	traffic_row(body, "Radarr and Sonarr (Migrate)", all ? BOUND : NOT_BOUND,

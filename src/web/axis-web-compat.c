@@ -7,6 +7,7 @@
 #include "web/axis-web-compat-private.h"
 
 #include "compat/axis-compat-notify.h"
+#include "web/axis-web-setup-path.h"
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library.h"
 #include "probe/axis-probe.h"
@@ -208,7 +209,10 @@ notify_handler(
  * least.  Nothing arrives or is stored through a media server, so it is
  * "Worth a look".  A server whose connection is no longer set up has no
  * notice.  "newest" is the second of the last check that worked: an outage
- * after a later good check is a new occurrence.
+ * after a later good check is a new occurrence.  A server that is never
+ * polled (Navidrome, which is only told which folder changed) may have last
+ * answered weeks ago, so its outage is measured from its first failure in a
+ * row (failing_since), with the same wait, and said as tries that failed.
  */
 static gboolean
 attention_source(
@@ -223,7 +227,8 @@ attention_source(
 
 	if (!axis_db_pool_query_bounded(axis_compat_get_pool(self->compat),
 	        "SELECT id, server_kind, coalesce(server_name, ''), failures,"
-	        " coalesce(floor(extract(epoch FROM coalesce(last_poll_ok_at, started_at)))::bigint, 0)"
+	        " coalesce(floor(extract(epoch FROM coalesce(last_poll_ok_at, started_at)))::bigint, 0),"
+	        " coalesce(floor(extract(epoch FROM failing_since))::bigint, 0)"
 	        " FROM compat_state WHERE last_error IS NOT NULL AND failures >= 2 ORDER BY id", reading->deadline_ms,
 	        &result, error))
 		return FALSE;
@@ -237,22 +242,36 @@ attention_source(
 		gint64 id = 0;
 		gint64 failures = 0;
 		gint64 since = 0;
+		gboolean polled;
 
 		axis_db_result_get_int64(result, i, 0, &id);
 		axis_db_result_get_int64(result, i, 3, &failures);
-		axis_db_result_get_int64(result, i, 4, &since);
 		if (kind == NULL || !axis_compat_is_configured_kind(self->compat, kind))
 			continue;
+		polled = axis_compat_kind_gives_evidence(kind);
+		axis_db_result_get_int64(result, i, polled ? 4 : 5, &since);
 		if (since <= 0 || reading->now_us - since * G_USEC_PER_SEC < (gint64)AXIS_ATTENTION_SERVER_WAIT_S * G_USEC_PER_SEC)
 			continue;
 		subject = g_strdup_printf("%" G_GINT64_FORMAT, id);
 		how_long = axis_attention_duration(reading->now_us - since * G_USEC_PER_SEC);
-		tail = g_strdup_printf(" for %s (%" G_GINT64_FORMAT " failed checks in a row). Test the connection.", how_long,
-			failures);
 		item = axis_attention_item_new("compat.failing", subject, AXIS_ATTENTION_LOOK, 1, since);
-		axis_attention_item_say(item, "Axis has not reached the media server ", name != NULL && name[0] != '\0' ? name :
-			kind, tail);
-		axis_attention_item_link(item, "/compat", "Open Player compatibility");
+		if (polled) {
+			tail = g_strdup_printf(" for %s (%" G_GINT64_FORMAT " failed checks in a row). Test the connection.",
+				how_long, failures);
+			axis_attention_item_say(item, "Axis has not reached the media server ", name != NULL && name[0] != '\0' ?
+				name : kind, tail);
+		} else {
+			tail = g_strdup_printf(" have failed for %s (%" G_GINT64_FORMAT " tries in a row). Test the connection.",
+				how_long, failures);
+			axis_attention_item_say(item, "Axis's requests to the media server ", name != NULL && name[0] != '\0' ?
+				name : kind, tail);
+		}
+		/* Navidrome has no card on Player compatibility: its row is on the Media
+		 * servers page of the setup guide. */
+		if (axis_compat_kind_gives_evidence(kind))
+			axis_attention_item_link(item, "/compat", "Open Player compatibility");
+		else
+			axis_attention_item_link(item, AXIS_WEB_SETUP_PATH "/players", "Open Media servers");
 		item->since_us = since * G_USEC_PER_SEC;
 		g_ptr_array_add(items, item);
 	}
