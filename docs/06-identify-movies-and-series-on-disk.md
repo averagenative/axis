@@ -13,7 +13,7 @@ folders. See
 The **Identify** page doesn't list Music folders: Axis recognizes the
 albums in them on a page of its own, **Music on disk**, from their files'
 tags and lengths and their folders' names. See
-[Recognize the music you already have](40-recognize-the-music-you-already-have.md).
+[Recognize the music you already have](43-recognize-the-music-you-already-have.md).
 
 Matching tells Axis what you have, so it does not search for it again and
 weighs a better release against the file you own. Matching never renames,

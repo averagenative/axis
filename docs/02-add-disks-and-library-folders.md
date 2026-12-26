@@ -139,7 +139,7 @@ filesystem, whether or not that disk is online.
    ([Find and download music](39-find-and-download-music.md)). In a Music
    folder of the kind **A folder Axis keeps itself**, Axis also recognizes
    the albums that are there already, without changing a file
-   ([Recognize the music you already have](40-recognize-the-music-you-already-have.md)). An **Audiobooks**
+   ([Recognize the music you already have](43-recognize-the-music-you-already-have.md)). An **Audiobooks**
    folder is scanned, and nothing is found or downloaded for it. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).

@@ -289,7 +289,7 @@ Every notice of the Music module SHALL name its one album, folder, source or hel
 - **THEN** there are first 2 notices "Waiting for you", each naming its folder and linking to its row on Music on disk, and then one notice that counts the 40 and links to the folders that wait
 
 ### Requirement: The music already in a Music folder is recognized without changing it
-Axis SHALL find out which albums the audio files of each Music library folder of the mode Keep are, by reading them through a read guard of their disk, and SHALL NOT write, rename, move or delete any file or folder of the library, nor write a tag, a sidecar or any other file there. An album recognized on disk SHALL be added with its switch off and the way it came "Found on disk", its library folder, its folder on disk, the default format profile, its artist, and the songs of its files counted against the release they match; recognition SHALL NOT queue a search or a grab. An album that Axis manages already SHALL keep its switch and its profile, and SHALL gain the files as its songs. Each file SHALL be read once for each name, size and inode.
+Axis SHALL find out which albums the audio files of each Music library folder of the mode Keep are, by reading them through a read guard of their disk, and SHALL NOT write, rename, move or delete any file or folder of the library, nor write a tag, a sidecar or any other file there. An album recognized on disk SHALL be added with its switch off and the way it came "Found on disk", its library folder, its folder on disk where its files are at any depth, the default format profile, its artist, and the songs of its files counted against the release they match; the artist's folder SHALL be recorded only when the folder the album is in is named after the artist, never a folder of a genre or a letter; recognition SHALL NOT queue a search or a grab. An album that Axis manages already SHALL keep its switch and its profile, and SHALL gain the files as its songs. Each file SHALL be read once for each name, size, inode and modification time.
 
 #### Scenario: Nothing written
 - **WHEN** a folder of 12 MP3 files is recognized as "Copperfen Nights"
@@ -304,15 +304,27 @@ Axis SHALL find out which albums the audio files of each Music library folder of
 - **THEN** its files count as the album's songs, and its switch and profile stay as they were
 
 #### Scenario: Read once
-- **WHEN** recognition runs again over a folder whose files have the same names, sizes and inodes
+- **WHEN** recognition runs again over a folder whose files have the same names, sizes, inodes and modification times
 - **THEN** no file of it is read again
 
+#### Scenario: Rewritten in place
+- **WHEN** a file's tags are rewritten and its size stays the same
+- **THEN** its new modification time makes recognition read it again
+
+#### Scenario: Below a genre's folder
+- **WHEN** an album is recognized in "Rock/Bo Sample/Copperfen Nights"
+- **THEN** that is the album's folder, "Rock/Bo Sample" is its artist's, and "Rock" is no artist's folder
+
 ### Requirement: Recognition groups the files of a folder into one album
-One folder with audio files SHALL be one album, with the disc folders inside it ("CD1", "Disc 2") joined to it. The audio files of a folder that has album folders inside it, and those at the top of the library folder, SHALL be songs on their own, and SHALL end as not recognized without a notice. A folder SHALL end as not recognized, without a notice and without asking MusicBrainz, when it holds more than 200 audio files, when its files name two albums or two releases (each named by a quarter of its files or more), or when Axis could read none of its files.
+One folder with audio files SHALL be one album, with the disc folders inside it ("CD1", "Disc 2") and its folder of bonus songs ("Bonus") joined to it; an album tag that ends in a disc ("(Disc 1)", "[CD2]") SHALL be read as the album and that disc. A folder of another name inside an album folder SHALL be an album folder of its own, and SHALL NOT make the album songs on their own. The audio files of an artist's folder that has album folders inside it, and those at the top of the library folder, SHALL be songs on their own, and SHALL end as not recognized without a notice. A folder SHALL end as not recognized, without a notice and without asking MusicBrainz, when it holds more than 200 audio files, when its files name two albums or two releases (each named by a quarter of its files or more), or when Axis could read none of its files.
 
 #### Scenario: Disc folders
 - **WHEN** a folder "Bo Sample/Copperfen Nights" holds "CD1" and "CD2" with the tracks of each disc
 - **THEN** the two folders are one album, recognized once
+
+#### Scenario: A Bonus folder and another
+- **WHEN** an album's folder of 12 songs holds "Bonus" with 3 songs and "Live Takes" with 2 songs of another album
+- **THEN** the album is one of 15 songs, recognized as its deluxe edition, and "Live Takes" is a folder of its own
 
 #### Scenario: Two albums in one folder
 - **WHEN** half of a folder's files are tagged as one album and half as another
@@ -327,7 +339,7 @@ One folder with audio files SHALL be one album, with the disc folders inside it 
 - **THEN** it is not recognized, with the reason that it holds too many for Axis to match by itself, and none of its files is read
 
 ### Requirement: Recognition weighs the evidence in a fixed order
-Recognition SHALL take, in this order: the release id the files' tags name (one look-up of that release); else the release group id they name; else their album artist and album, through a search of release groups that keeps only a group credited to an artist of the same name whose title is the album's; else the names of the folder and its artist's folder ("Artist/Artist -2019- Album", "Album (2019)"). It SHALL then match the files to the group's releases as an import does, and the album SHALL be recognized for sure only when one group fits, the album's distance is below 0.20, no track's distance is 0.40 or more, and every file is a track; a track without a file is no fault. Text read from a file or a folder SHALL be bounded and made valid before it is stored or shown.
+Recognition SHALL take, in this order: the release id the files' tags name (one look-up of that release); else the release group id they name; else their album artist and album, through a search of release groups that keeps only a group credited to an artist of the same name whose title is the album's; else the names of the folder and its artist's folder ("Artist/Artist -2019- Album", "Album (2019)"). It SHALL then match the files that are there to the group's releases as an import does, with their track numbers and totals ("3 of 12"); a track without a file SHALL be no fault. Of a group's releases it SHALL take the one every file fits, then the one the files' totals fit, then the nearest, then the album's reference release, the earliest, and the one of the fewest tracks. The album SHALL be recognized for sure only when every file is a track of that release by title and length, the album's distance is below 0.20, no track's distance is 0.40 or more, and something beyond the tracks names the album: an id of it in the tags, album and artist tags that agree across the files and name its title and its artist, or the folders' names. Of two albums that are each sure, the one the files' totals, then their track numbers, then their ids fit SHALL be taken. A release id whose release the files do not fit SHALL NOT be trusted: the album's other releases and the albums the tags find SHALL be weighed, and a person asked. Artist names SHALL be compared whole. Text read from a file or a folder SHALL be bounded and made valid before it is stored or shown.
 
 #### Scenario: Release id
 - **WHEN** a folder's files carry the release id of the standard edition of "Copperfen Nights"
@@ -337,12 +349,28 @@ Recognition SHALL take, in this order: the release id the files' tags name (one 
 - **WHEN** a folder's files are tagged "Bo Sample" and "Copperfen Nights" without MusicBrainz ids
 - **THEN** a search of release groups finds the album, its files are matched to its releases, and it is recognized
 
+#### Scenario: One or two songs
+- **WHEN** a person kept 2 songs of a 12-song album in "Bo Sample/Bo Sample -2019- Copperfen Nights", with its release id or with its album and artist tags only
+- **THEN** the folder is recognized as the album, Partly in library, with its 2 songs
+
+#### Scenario: The edition every file fits
+- **WHEN** a folder holds 13 songs of an album whose standard edition has 12 tracks and whose deluxe edition has 15
+- **THEN** the album is recognized with the deluxe edition as the release its songs are counted against
+
+#### Scenario: An album or its single
+- **WHEN** a folder holds only the title track of an album that MusicBrainz also has as a single
+- **THEN** the folder waits for a person, unless its tag says "track 1 of 12" (the album) or "track 1 of 1" (the single)
+
+#### Scenario: A release id the files do not fit
+- **WHEN** a folder's files are songs 13 to 15 of the deluxe edition, tagged with the release id of the standard edition of 12
+- **THEN** the folder waits for a person with the album, and nothing is added on that id's word
+
 #### Scenario: Odd tags
 - **WHEN** a file's tags hold a title of 5,000 bytes, a newline and bytes that are not UTF-8
 - **THEN** the folder is read, the long value is left out, what is stored and shown is valid text without control characters, and nothing fails
 
 ### Requirement: An album recognition is unsure of waits for a person
-A folder SHALL wait for a person, with one question on Music on disk, when two groups fit alike, when its tags name one album and its tracks fit another, or when one or two of its tracks fit by length and not by title (or the other way). The answers SHALL be each candidate ("It is Copperfen Nights") and "It is none of these"; an answer SHALL be acted on by the recognition job, never by the page. A folder that fits nothing SHALL be listed as not recognized with "Search for its album", which queues a search that a person asked for. Recognition SHALL never link a folder that a person said is none of its candidates, nor change a link a person made.
+A folder SHALL wait for a person, with one question on Music on disk, when two groups fit alike, when its tags name one album and its tracks fit another, when its release id names a release its files do not fit, when its files fit an album that nothing beyond the tracks names, or when one or two of its tracks fit by length and not by title (or the other way). The answers SHALL be each candidate ("It is Copperfen Nights") and "It is none of these"; an answer SHALL be acted on by the recognition job, never by the page. "It is ..." SHALL link only the files that are tracks of that album, and SHALL name the others, which stay unlinked. A folder that fits nothing SHALL be listed as not recognized with "Search for its album", which queues a search that a person asked for. Recognition SHALL never link a folder that a person said is none of its candidates, nor change a link a person made; a scan that misses a folder SHALL NOT delete a person's answer.
 
 #### Scenario: Two groups
 - **WHEN** a folder's tags name "Copperfen Nights" by Bo Sample, and two artists named Bo Sample each have an album of that title whose tracks fit
@@ -352,12 +380,20 @@ A folder SHALL wait for a person, with one question on Music on disk, when two g
 - **WHEN** a person answers a folder that waits with "It is Copperfen Nights"
 - **THEN** the recognition job adds the album with its switch off and the folder's files as its songs, and the folder no longer waits
 
+#### Scenario: An answer that fits in part
+- **WHEN** a person answers "It is Copperfen Nights" for a folder of 11 of its songs and one other song
+- **THEN** the 11 are the album's songs, the other is named in the folder's row and stays unlinked, and the album has 11 songs
+
 #### Scenario: None of these
 - **WHEN** a person answers "It is none of these"
 - **THEN** the folder is listed as not recognized, and later runs leave it so
 
+#### Scenario: A folder a scan missed
+- **WHEN** a folder a person answered is not found by a scan, and is found by a later one
+- **THEN** the folder is left out of the lists meanwhile, and has the person's answer again
+
 ### Requirement: Recognition is paced and keeps its place
-Recognition SHALL be a job that asks MusicBrainz in its background lane, so that a person's searches go first, and that takes a bounded number of folders a run: the folders a person answered or searched for first, then those whose files carry a release id, then the others in the order of their paths. What it has done SHALL be stored for each folder, so that after a restart it goes on with the folders left. A failure to reach MusicBrainz SHALL leave the folder to the next run. No page SHALL ask MusicBrainz for recognition. Music on disk SHALL show how many folders were looked at of how many, how many wait for a person and how many were not recognized.
+Recognition SHALL be a job that asks MusicBrainz in its background lane, so that a person's searches go first, and that takes a bounded number of folders a run: the folders a person answered or searched for first, then those whose files carry a release id, then the others in the order of their paths. What it has done SHALL be stored for each folder, so that after a restart it goes on with the folders left. A run SHALL keep its time limit, and SHALL give way after the folder it is at when another job waits on the metadata queue. A folder whose file cannot be opened, or that MusicBrainz does not answer for, SHALL be recorded with why, shown on Music on disk, and tried again after a wait that grows each time, after the other folders, and SHALL NOT stop them; after 5 tries in a row a folder of files that cannot all be opened SHALL be matched with the others, and one MusicBrainz does not answer for while it answers others SHALL be not recognized with that reason. No folder SHALL be marked not recognized while MusicBrainz answers no folder. No page SHALL ask MusicBrainz for recognition. Music on disk SHALL show how many folders were looked at of how many, how many wait for a person and how many were not recognized.
 
 #### Scenario: Release ids first
 - **WHEN** a library folder holds 50 folders without ids and 5 whose files carry release ids
@@ -371,6 +407,14 @@ Recognition SHALL be a job that asks MusicBrainz in its background lane, so that
 - **WHEN** MusicBrainz does not answer during a run
 - **THEN** the folder is left as it was, to be looked at by a later run, and no folder is marked not recognized for it
 
+#### Scenario: One folder that fails
+- **WHEN** MusicBrainz answers for every folder but one
+- **THEN** that folder waits longer each time, says why on Music on disk, does not hold up the others, and after 5 tries is not recognized with that reason
+
+#### Scenario: A file that cannot be opened
+- **WHEN** one file of a folder cannot be opened
+- **THEN** the other folders are recognized, the folder waits with the file's name and why, and after 5 tries it is matched with its other files
+
 ### Requirement: Missing songs lists the albums that lack a few songs
 Missing songs SHALL list the albums that have some of their songs and lack at most 3, by default, with a filter of 1, 2, 3, 5 or any number, each row with its state and its switch. "Get the missing songs" for the albums an administrator ticked SHALL go to a confirmation that says how many songs of how many albums Axis looks for and that nothing that is there now changes, and SHALL then turn their switches on; it SHALL change no file.
 
@@ -383,7 +427,7 @@ Missing songs SHALL list the albums that have some of their songs and lack at mo
 - **THEN** the confirmation says "Axis looks for the 7 missing songs of these 3 albums. Nothing that is there now changes.", and after it the three albums' switches are on
 
 ### Requirement: Two copies of one album are listed under Duplicates
-Duplicates SHALL list two folders recognized as one release group, with both paths, their formats and sizes. "Delete this copy" SHALL go to a confirmation page that names the folder and the number of its files and says that they go into the recycle folder of their disk, for how long; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are.
+(Not built in stage 4's first pull request: it is task 6.6, with "Delete this copy". Until then a second copy SHALL be listed on Music on disk only, and nothing SHALL delete it.) Duplicates SHALL list two folders recognized as one release group, with both paths, their formats and sizes. "Delete this copy" SHALL go to a confirmation page that names the folder and the number of its files and says that they go into the recycle folder of their disk, for how long; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are.
 
 #### Scenario: Two copies
 - **WHEN** two folders are recognized as "Copperfen Nights"
