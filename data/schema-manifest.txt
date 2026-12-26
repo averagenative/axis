@@ -2354,6 +2354,12 @@ column	music_search.outcome	type=text	null=yes	default=	identity=	generated=
 column	music_search.outcome_text	type=text	null=yes	default=	identity=	generated=
 column	music_search.requested_by	type=text	null=yes	default=	identity=	generated=
 column	music_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	navidrome_library.library_id	type=text	null=no	default=	identity=	generated=
+column	navidrome_library.name	type=text	null=no	default=	identity=	generated=
+column	navidrome_library.seen_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	navidrome_root.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	navidrome_root.library_id	type=text	null=no	default=	identity=	generated=
+column	navidrome_root.root_id	type=bigint	null=no	default=	identity=	generated=
 column	plugin.about	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
 column	plugin.approved_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	plugin.approved_by	type=text	null=yes	default=	identity=	generated=
@@ -3807,6 +3813,12 @@ constraint	music_search.music_search_finished	type=check	definition=CHECK finish
 constraint	music_search.music_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	music_search.music_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_search.music_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
+constraint	navidrome_library.navidrome_library_id	type=check	definition=CHECK library_id ~ '^[A-Za-z0-9_-]{1,64}$'::text	deferrable=no	valid=yes
+constraint	navidrome_library.navidrome_library_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 128 AND name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	navidrome_library.navidrome_library_pkey	type=primary key	columns=library_id	nulls=distinct	deferrable=no	valid=yes
+constraint	navidrome_root.navidrome_root_id	type=check	definition=CHECK library_id ~ '^[A-Za-z0-9_-]{1,64}$'::text	deferrable=no	valid=yes
+constraint	navidrome_root.navidrome_root_pkey	type=primary key	columns=root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	navidrome_root.navidrome_root_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	plugin.plugin_enabled_approved	type=check	definition=CHECK NOT enabled OR sha256 IS NOT NULL	deferrable=no	valid=yes
 constraint	plugin.plugin_id_form	type=check	definition=CHECK id ~ '^[a-z][a-z0-9-]{0,39}$'::text	deferrable=no	valid=yes
 constraint	plugin.plugin_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -4770,6 +4782,8 @@ table	music_file
 table	music_grab
 table	music_profile
 table	music_search
+table	navidrome_library
+table	navidrome_root
 table	plugin
 table	plugin_data
 table	plugin_delivery

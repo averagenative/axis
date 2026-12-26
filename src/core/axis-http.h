@@ -25,7 +25,9 @@
  *    below as data (%AXIS_HTTP_RESCAN_METHOD, %AXIS_HTTP_RESCAN_PATH):
  *    axis_http_post_rescan() asks Jellyfin to rescan folders, with a body
  *    this file builds from a fixed shape.  Nothing else can be written to a
- *    media server.  The third is one pinned request to a metadata provider
+ *    media server except Navidrome's three requests, which are a form
+ *    (%AXIS_HTTP_SUBSONIC_METHOD, axis_http_post_subsonic()) so that its
+ *    credential is in no address.  The third is one pinned request to a metadata provider
  *    (%AXIS_HTTP_LOGIN_METHOD, %AXIS_HTTP_LOGIN_PATH): axis_http_post_login()
  *    exchanges TheTVDB's key (and PIN) for a token, with a body this file
  *    builds from those two values alone.  The fourth and fifth are a books
@@ -539,6 +541,94 @@ axis_http_post_rescan(
 	const AxisHttpConfig       *config,
 	const AxisHttpRescanUpdate *updates,
 	guint                       n_updates,
+	AxisHttpResponse           *response,
+	GError                    **error
+);
+
+/* ── Navidrome's requests as a form ─────────────────────────────── */
+
+/* Navidrome speaks the Subsonic API.  Where it offers OpenSubsonic's
+ * formPost extension, a request goes as a POST with the credential in a form
+ * body, so that the credential is in no address (the server's and a proxy's
+ * logs hold addresses).  Declared as data, as the rescan is: this method to
+ * exactly one of three paths (no query), with a body this file builds from
+ * fixed field names (axis_http_post_subsonic()). */
+#define AXIS_HTTP_SUBSONIC_METHOD     "POST"
+#define AXIS_HTTP_SUBSONIC_PING_PATH    "/rest/ping"
+#define AXIS_HTTP_SUBSONIC_FOLDERS_PATH "/rest/getMusicFolders"
+#define AXIS_HTTP_SUBSONIC_SCAN_PATH    "/rest/startScan"
+
+/* The longest user name, key, token, salt and target taken. */
+#define AXIS_HTTP_SUBSONIC_MAX_VALUE_BYTES 1100
+
+typedef enum
+{
+	AXIS_HTTP_SUBSONIC_PING = 1,
+	AXIS_HTTP_SUBSONIC_FOLDERS,
+	AXIS_HTTP_SUBSONIC_SCAN
+} AxisHttpSubsonicCall;
+
+/**
+ * AxisHttpSubsonicForm:
+ * @api_key: (nullable): OpenSubsonic's API key (the form field "apiKey"), or
+ *   %NULL to sign in with a user name
+ * @user: (nullable): the user name ("u"), with @token and @salt
+ * @token: (nullable): the token of Subsonic's sign-in: the hexadecimal MD5 of
+ *   the password followed by @salt ("t")
+ * @salt: (nullable): the salt ("s"): hexadecimal
+ * @target: (nullable): for the scan alone, "<library id>:<folder>" ("target")
+ */
+typedef struct
+{
+	const gchar *api_key;
+	const gchar *user;
+	const gchar *token;
+	const gchar *salt;
+	const gchar *target;
+} AxisHttpSubsonicForm;
+
+/**
+ * axis_http_subsonic_permitted:
+ * @method: a request's method
+ * @path: its path as it would be sent
+ *
+ * Whether a request without a download client's session may be sent as one of
+ * Navidrome's three: %AXIS_HTTP_SUBSONIC_METHOD to one of the three paths,
+ * exactly.
+ */
+gboolean
+axis_http_subsonic_permitted(
+	const gchar *method,
+	const gchar *path
+);
+
+/**
+ * axis_http_post_subsonic:
+ * @config: the media server's connection, as for axis_http_get(), without a
+ *   header for the secret (the secret is in the form); its @token is the
+ *   password or the key, and is blanked out of every message
+ * @call: which of the three requests
+ * @form: the credential and, for the scan, the target
+ * @body: (out) (transfer full): the body of a 2xx answer
+ * @response: (out) (optional): as for axis_http_get_full()
+ *
+ * POSTs a form of the fields "apiKey", or "u", "t" and "s"; "v", "c" and "f"
+ * (fixed: the API's version, "axis", and JSON); and for the scan "target".
+ * Every value is escaped as a form's is.  A form out of shape (no
+ * credential, both kinds of credential, a value with a control character or
+ * too long, a target for a request that takes none, no target for the scan,
+ * a token or a salt that is not hexadecimal) fails with
+ * %AXIS_HTTP_ERROR_CONFIG, sending nothing.  A redirect of any kind fails the
+ * request: the form is sent once, to the origin it was meant for.
+ *
+ * Returns: %TRUE on a 2xx answer
+ */
+gboolean
+axis_http_post_subsonic(
+	const AxisHttpConfig       *config,
+	AxisHttpSubsonicCall        call,
+	const AxisHttpSubsonicForm *form,
+	GBytes                    **body,
 	AxisHttpResponse           *response,
 	GError                    **error
 );

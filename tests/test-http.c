@@ -1782,6 +1782,87 @@ test_media_server_post_is_refused_before_it_is_sent(Fixture *fx, gconstpointer d
 	g_assert_false(axis_test_plex_saw_non_get(fx->plex));
 }
 
+/* ── The one write to Navidrome (add-music-module, stage 3) ─────── */
+
+#define SUBSONIC_SALT "0123456789abcdef"
+#define SUBSONIC_TOKEN_HEX "d41d8cd98f00b204e9800998ecf8427e"
+
+static AxisHttpConfig
+subsonic_config_for(const Fixture *fx)
+{
+	AxisHttpConfig config = config_for(fx);
+
+	config.auth_header = NULL;
+	config.auth_value = NULL;
+	config.peer = "Navidrome";
+	config.secret_name = "credential";
+	return config;
+}
+
+/* The scan arrives as a POST of a form: fixed fields in a fixed order, the
+ * credential in the body and in no address, the folder escaped. */
+static void
+test_subsonic_form_is_fixed_and_escaped(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = subsonic_config_for(fx);
+	AxisHttpSubsonicForm by_key = { TOKEN, NULL, NULL, NULL, "1:/music/Ann & Co/Caf\xc3\xa9 100%" };
+	AxisHttpSubsonicForm by_user = { NULL, "axis-sample", SUBSONIC_TOKEN_HEX, SUBSONIC_SALT, "1:/music/x" };
+	g_autoptr(GPtrArray) requests = NULL;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisHttpResponse response;
+	const gchar *text;
+
+	axis_test_plex_route_full(fx->plex, "/rest/startScan", 200, "application/json", NULL, NULL);
+	g_assert_true(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_SCAN, &by_key, &body, &response, &error));
+	g_assert_no_error(error);
+	axis_http_response_clear(&response);
+	requests = axis_test_plex_requests(fx->plex);
+	text = g_ptr_array_index(requests, 0);
+	g_assert_true(g_str_has_prefix(text, "POST /rest/startScan\n"));
+	g_assert_nonnull(strstr(text, "\n\napiKey=" TOKEN "&v=1.16.1&c=axis&f=json&target=1%3A%2Fmusic%2FAnn%20%26%20Co%2FCaf%C3%A9%20100%25"));
+	g_assert_true(strstr(text, TOKEN) > strstr(text, "\n\n"));
+	g_clear_pointer(&requests, g_ptr_array_unref);
+	axis_test_plex_reset_requests(fx->plex);
+	g_clear_pointer(&body, g_bytes_unref);
+	g_assert_true(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_SCAN, &by_user, &body, NULL, &error));
+	requests = axis_test_plex_requests(fx->plex);
+	text = g_ptr_array_index(requests, 0);
+	g_assert_nonnull(strstr(text, "\n\nu=axis-sample&t=" SUBSONIC_TOKEN_HEX "&s=" SUBSONIC_SALT "&v=1.16.1&c=axis&f=json&target="));
+}
+
+/* What is not a form of this request is refused before anything is sent. */
+static void
+test_subsonic_bad_forms_are_refused(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = subsonic_config_for(fx);
+	AxisHttpSubsonicForm both = { TOKEN, "axis-sample", SUBSONIC_TOKEN_HEX, SUBSONIC_SALT, NULL };
+	AxisHttpSubsonicForm none = { NULL, NULL, NULL, NULL, NULL };
+	AxisHttpSubsonicForm bad_hex = { NULL, "axis-sample", "not-hex", SUBSONIC_SALT, NULL };
+	AxisHttpSubsonicForm control = { TOKEN "\n", NULL, NULL, NULL, NULL };
+	AxisHttpSubsonicForm target_on_ping = { TOKEN, NULL, NULL, NULL, "1:/music" };
+	AxisHttpSubsonicForm bad_utf8 = { TOKEN, NULL, NULL, NULL, "1:/music/\xff" };
+	const AxisHttpSubsonicForm *forms[] = { &both, &none, &bad_hex, &control, &bad_utf8, NULL };
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; forms[i] != NULL; i++) {
+		g_assert_false(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_SCAN, forms[i], &body, NULL, &error));
+		assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+		g_clear_error(&error);
+	}
+	g_assert_false(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_PING, &target_on_ping, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_post_subsonic(&config, (AxisHttpSubsonicCall)99, &both, &body, NULL, &error));
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
+	g_assert_true(axis_http_subsonic_permitted("POST", "/rest/startScan"));
+	g_assert_false(axis_http_subsonic_permitted("POST", "/rest/deletePlaylist"));
+	g_assert_false(axis_http_subsonic_permitted("GET", "/rest/startScan"));
+}
+
 /* ── The one write to a metadata provider (add-metadata-tvdb) ───── */
 
 /* Obviously fake: a test key and PIN, never a real one. */
@@ -2674,6 +2755,30 @@ count_of(
 	const gchar *needle
 );
 
+/* The data of the request is named in the client and in the one Navidrome
+ * file, and nowhere else. */
+static void
+test_one_subsonic_call_site(void)
+{
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	scan_sources("src", files);
+	for (i = 0; i < files->len; i++) {
+		const gchar *path = g_ptr_array_index(files, i);
+		g_autofree gchar *text = read_source(path);
+
+		if (strcmp(path, "src/core/axis-http.c") == 0 || strcmp(path, "src/core/axis-http.h") == 0)
+			continue;
+		if (strstr(text, "axis_http_post_subsonic") != NULL || strstr(text, "AXIS_HTTP_SUBSONIC_") != NULL ||
+		    strstr(text, "axis_http_subsonic_permitted") != NULL) {
+			if (strcmp(path, "src/compat/axis-compat-notify-navidrome.c") != 0)
+				g_error("%s names the Subsonic request's data; only the client and the Navidrome file may", path);
+			g_assert_cmpuint(count_of(text, "axis_http_post_subsonic("), ==, 1);
+		}
+	}
+}
+
 /*
  * add-library-notify: the media-server connection's one write.  Outside the
  * client itself, the pinned request is made by exactly one call in the whole
@@ -2970,6 +3075,8 @@ main(int argc, char **argv)
 	ADD("rescan/body-shape", test_rescan_body_shape_is_enforced);
 	ADD("rescan/redirect-not-followed", test_rescan_is_never_followed_on_a_redirect);
 	ADD("rescan/media-server-post-refused", test_media_server_post_is_refused_before_it_is_sent);
+	ADD("subsonic/form", test_subsonic_form_is_fixed_and_escaped);
+	ADD("subsonic/bad-forms", test_subsonic_bad_forms_are_refused);
 	ADD("login/pinned-request", test_login_request_is_the_pinned_one);
 	ADD("login/body-shape", test_login_body_shape_is_enforced);
 	ADD("login/redirect-and-failures", test_login_redirect_and_failures);
@@ -3003,6 +3110,7 @@ main(int argc, char **argv)
 	g_test_add_func("/http/rescan/one-call-site", test_one_rescan_call_site);
 	g_test_add_func("/http/login/no-other-write-permitted", test_login_is_the_only_provider_write);
 	g_test_add_func("/http/login/one-call-site", test_one_login_call_site);
+	g_test_add_func("/http/subsonic/one-call-site", test_one_subsonic_call_site);
 	g_test_add_func("/http/oauth/no-other-write-permitted", test_oauth_is_the_only_signin_write);
 	g_test_add_func("/http/oauth/one-call-site", test_one_signin_call_site);
 	g_test_add_func("/http/offsite/only-from-the-release-fetch", test_offsite_only_from_the_release_fetch);

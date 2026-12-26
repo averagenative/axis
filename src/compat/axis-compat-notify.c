@@ -68,6 +68,26 @@ kind_wanted(
 	return !declared(settings, kind->notify_setting) || axis_settings_get_boolean(settings, kind->notify_setting);
 }
 
+/* Whether @folder lies in a library folder of Music (the longest library
+ * folder that holds it decides).  A database failure counts as no. */
+static gboolean
+folder_is_music(
+	AxisDbPool  *pool,
+	const gchar *folder
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[1];
+
+	params[0] = folder;
+	if (!axis_db_pool_exec(pool,
+	        "SELECT r.media_type FROM library_root r JOIN volume v ON v.id = r.volume_id,"
+	        " LATERAL (SELECT CASE WHEN r.rel_path = '' THEN v.path ELSE v.path || '/' || r.rel_path END AS base) b"
+	        " WHERE $1::text = b.base OR left($1::text, length(b.base) + 1) = b.base || '/'"
+	        " ORDER BY length(b.base) DESC, r.id LIMIT 1", 1, params, &result, NULL))
+		return FALSE;
+	return axis_db_result_get_n_rows(result) > 0 && g_strcmp0(axis_db_result_get_text(result, 0, 0), "music") == 0;
+}
+
 gboolean
 axis_compat_notify_record(
 	AxisDbPool        *pool,
@@ -79,17 +99,21 @@ axis_compat_notify_record(
 	g_autofree gchar *clean = axis_compat_path_normalize(folder, NULL);
 	g_autofree gchar *quiet = NULL;
 	g_autofree gchar *max_wait = g_strdup_printf("%d", AXIS_COMPAT_NOTIFY_MAX_WAIT_SECONDS);
+	gboolean music;
 	guint i;
 
 	if (settings == NULL || clean == NULL || strcmp(clean, "/") == 0)
 		return TRUE;
+	/* A server of music alone (Navidrome) is told about the folders of Music
+	 * and no others; the others are told of whatever changed, as before. */
+	music = folder_is_music(pool, clean);
 	quiet = g_strdup_printf("%" G_GINT64_FORMAT, declared(settings, AXIS_COMPAT_SETTING_NOTIFY_QUIET) ?
 		axis_settings_get_duration(settings, AXIS_COMPAT_SETTING_NOTIFY_QUIET) : (gint64)30);
 	for (i = 0; axis_compat_kind_at(i) != NULL; i++) {
 		const AxisCompatKind *kind = axis_compat_kind_at(i);
 		const gchar *params[5];
 
-		if (!kind_wanted(settings, kind))
+		if (!kind_wanted(settings, kind) || (kind->music_only && !music))
 			continue;
 		params[0] = kind->name;
 		params[1] = clean;
@@ -347,8 +371,11 @@ run_kind(
 		item->server_folder = axis_compat_path_map_reverse(map, item->folder);
 		if (item->server_folder == NULL) {
 			item->result = AXIS_COMPAT_NOTIFY_UNMAPPED;
-			item->note = g_strdup("No path mapping reaches this folder (or its name there would be too long), so the "
-				"server was not asked. Map it under Libraries and paths.");
+			item->note = kind->music_only ?
+				g_strdup("Axis does not know where Navidrome sees this folder, so Navidrome was not asked. On the "
+					"Media servers page, choose its library and say where Navidrome sees the Music folder.") :
+				g_strdup("No path mapping reaches this folder (or its name there would be too long), so the "
+					"server was not asked. Map it under Libraries and paths.");
 		} else {
 			g_ptr_array_add(sendable, item);
 		}
@@ -650,7 +677,7 @@ axis_compat_notify_roots(
 	*roots = g_ptr_array_new_with_free_func((GDestroyNotify)axis_compat_notify_root_free);
 	if (!axis_db_pool_exec(self->pool,
 	        "SELECT r.id, r.name, r.media_type, CASE WHEN r.rel_path = '' THEN v.path ELSE v.path || '/' || r.rel_path END"
-	        " FROM library_root r JOIN volume v ON v.id = r.volume_id WHERE r.media_type IN ('movies', 'tv')"
+	        " FROM library_root r JOIN volume v ON v.id = r.volume_id WHERE r.media_type IN ('movies', 'tv', 'music')"
 	        " ORDER BY r.id", 0, NULL, &rows, error))
 		return FALSE;
 	for (k = 0; axis_compat_kind_at(k) != NULL; k++) {
@@ -675,9 +702,15 @@ axis_compat_notify_roots(
 		if (!ok)
 			return FALSE;
 		for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-			AxisCompatNotifyRoot *root = g_new0(AxisCompatNotifyRoot, 1);
+			AxisCompatNotifyRoot *root;
+			gboolean is_music = g_strcmp0(axis_db_result_get_text(rows, i, 2), "music") == 0;
 			guint n;
 
+			/* Navidrome is told about Music alone; the others, as before, about movies
+			 * and TV. */
+			if (kind->music_only != is_music)
+				continue;
+			root = g_new0(AxisCompatNotifyRoot, 1);
 			axis_db_result_get_int64(rows, i, 0, &root->root_id);
 			root->server_kind = g_strdup(kind->name);
 			root->root_name = g_strdup(axis_db_result_get_text(rows, i, 1));
@@ -685,7 +718,22 @@ axis_compat_notify_roots(
 			root->root_path = g_strdup(axis_db_result_get_text(rows, i, 3));
 			root->server_path = axis_compat_path_map_reverse(map, root->root_path);
 			root->reach = 0;
-			if (root->server_path != NULL) {
+			if (root->server_path != NULL && kind->music_only) {
+				/* Navidrome gives no folders for its libraries: the one the person chose
+				 * for this folder holds it. */
+				g_autoptr(AxisDbResult) chosen = NULL;
+				g_autofree gchar *root_id = g_strdup_printf("%" G_GINT64_FORMAT, root->root_id);
+				const gchar *chosen_params[1] = { root_id };
+
+				root->reach = 1;
+				if (axis_db_pool_exec(self->pool,
+				        "SELECT l.name FROM navidrome_root n JOIN navidrome_library l ON l.library_id = n.library_id"
+				        " WHERE n.root_id = $1::bigint", 1, chosen_params, &chosen, NULL) &&
+				    axis_db_result_get_n_rows(chosen) > 0) {
+					root->reach = 2;
+					root->library = g_strdup(axis_db_result_get_text(chosen, 0, 0));
+				}
+			} else if (root->server_path != NULL) {
 				root->reach = 1;
 				for (n = 0; n < axis_db_result_get_n_rows(libraries); n++) {
 					const gchar *folder = axis_db_result_get_text(libraries, n, 1);

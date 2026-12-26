@@ -13,6 +13,11 @@
  *    there is no fall-back to scanning every section.
  *  - Jellyfin: its "media updated" request (a POST, the one write a
  *    media-server connection can make: core/axis-http.h).
+ *  - Navidrome (music only): its startScan request for the folder, with the
+ *    library that the person chose for the Music folder that holds it
+ *    (axis-compat-notify-navidrome.c; the credential goes in a form where
+ *    Navidrome takes one).  Only folders of Music are recorded for it, and
+ *    none of Movies or TV.
  *
  * What happened is recorded first (axis_compat_notify_record()), in the
  * compat_notify table (migration 0033), per kind of server that is set up
@@ -101,8 +106,15 @@ axis_compat_change_merge(
  * @error: (nullable): a database failure
  *
  * Notes the change for each kind of server that is set up (an address and a
- * token) and not switched off (compat.notify_plex, compat.notify_jellyfin),
- * merging it into a row still waiting for the same server and folder.  A
+ * token) and not switched off (compat.notify_plex, compat.notify_jellyfin,
+ * compat.notify_navidrome), a server of music alone only when @folder is in a
+ * Music library folder.  The change is merged into a row still waiting for
+ * the same server and folder.  This is the hook of every place that changes
+ * the files of a folder: an import files an album
+ * (axis_compat_notify_record_import()), and a restore and a rename record
+ * theirs; the tagging and the renaming of Music, and the removal of an
+ * album's files, call it when they exist (stage 3 of the Music module leaves
+ * the hook, not the calls).  A
  * folder that is not a clean absolute path is ignored.  Inside or outside a
  * transaction of the caller's: it uses a connection of its own.
  *
@@ -282,8 +294,8 @@ axis_compat_notify_root_free(AxisCompatNotifyRoot *root);
  * axis_compat_notify_roots:
  *
  * For each kind of server that is set up, each root that holds movies or TV
- * (what the servers are told about), with where the server sees it and the
- * library that holds it (AxisCompatNotifyRoot).
+ * (what the servers are told about), or, for Navidrome, music, with where the
+ * server sees it and the library that holds it (AxisCompatNotifyRoot).
  */
 gboolean
 axis_compat_notify_roots(

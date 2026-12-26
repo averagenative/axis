@@ -959,6 +959,8 @@ axis_setup_figures_free(AxisSetupFigures *f)
 	g_free(f->region_country);
 	if (f->coverage_read)
 		axis_compat_coverage_clear(&f->coverage);
+	if (f->navidrome_read)
+		axis_compat_navidrome_form_clear(&f->navidrome);
 	g_clear_pointer(&f->identify_roots, g_ptr_array_unref);
 	for (i = 0; i < AXIS_SETUP_N_STEPS; i++)
 		g_free(f->states[i].summary);
@@ -1038,6 +1040,11 @@ collect(
 			g_debug("setup guide: the media servers' state could not be read: %s", local->message);
 			g_clear_error(&local);
 		}
+		f->navidrome_read = axis_compat_navidrome_load_form(self->compat, &f->navidrome, &local);
+		if (!f->navidrome_read) {
+			g_debug("setup guide: the Navidrome form could not be read: %s", local->message);
+			g_clear_error(&local);
+		}
 	}
 	if (f->identify_on && !axis_identify_list_roots(self->identify, &f->identify_roots, &f->error))
 		return;
@@ -1061,7 +1068,8 @@ typedef enum
 	WORK_OVERVIEW,
 	WORK_STEP,
 	WORK_CHECK,
-	WORK_CHOICE
+	WORK_CHOICE,
+	WORK_NAVIDROME
 } WorkKind;
 
 typedef struct
@@ -1073,6 +1081,11 @@ typedef struct
 	gchar              *server;	/* the media server a check is of */
 	const gchar        *choice;	/* "skipped", "dismissed", or NULL to forget */
 	gchar              *user;
+	/* A choice of Navidrome library for a Music folder. */
+	gint64              root_id;
+	gchar              *library;
+	gchar              *server_path;
+	gchar              *problem;
 	AxisSetupFigures   *figures;
 } Work;
 
@@ -1084,6 +1097,9 @@ work_free(gpointer data)
 	g_free(work->done);
 	g_free(work->server);
 	g_free(work->user);
+	g_free(work->library);
+	g_free(work->server_path);
+	g_free(work->problem);
 	axis_setup_figures_free(work->figures);
 	g_free(work);
 }
@@ -1188,6 +1204,15 @@ work_run(
 
 	work->figures = f;
 	f->recycle_s = -1;
+	if (work->kind == WORK_NAVIDROME && self->compat != NULL) {
+		g_autoptr(GError) local = NULL;
+
+		if (!axis_compat_navidrome_choose(self->compat, work->root_id, work->library, work->server_path,
+		        &work->problem, &local) && work->problem == NULL)
+			f->error = g_steal_pointer(&local);
+		if (work->problem != NULL || f->error != NULL)
+			return;
+	}
 	if (work->kind == WORK_CHOICE &&
 	    !store_choice(axis_storage_get_pool(self->storage), work->step, work->choice, work->user, &f->error))
 		return;
@@ -1223,6 +1248,16 @@ work_done(
 	switch (work->kind) {
 	case WORK_OVERVIEW:
 		return axis_web_setup_overview_page(self, request, work->figures, work->done);
+	case WORK_NAVIDROME:
+		if (work->problem != NULL)
+			return axis_web_error_respond(request, 400, "That choice was not saved", work->problem);
+		axis_web_storage_audit(request, "setup guide: Navidrome library %s for Music folder %" G_GINT64_FORMAT,
+			work->library[0] != '\0' ? "chosen" : "cleared", work->root_id);
+		{
+			g_autofree gchar *location = axis_web_setup_return_location(axis_setup_step_path(AXIS_SETUP_PLAYERS), "map-added");
+
+			return axis_web_auth_redirect(request, location);
+		}
 	case WORK_CHOICE:
 		axis_web_storage_audit(request, "setup guide: step %s %s", axis_setup_step_slug(work->step),
 			work->choice != NULL ? work->choice : "asked for again");
@@ -1329,10 +1364,33 @@ handle_check(
 	if (!step_param(params, &step) || (step != AXIS_SETUP_TITLES && step != AXIS_SETUP_PLAYERS))
 		return not_found(request);
 	if (step == AXIS_SETUP_PLAYERS && (server == NULL || axis_compat_kind_label(server) == NULL))
-		return axis_web_error_respond(request, 400, "No media server chosen", "Choose Plex or Jellyfin, then test again.");
+		return axis_web_error_respond(request, 400, "No media server chosen", "Choose Plex, Jellyfin or Navidrome, then test again.");
 	work = work_new(user_data, WORK_CHECK);
 	work->step = step;
 	work->server = g_strdup(server);
+	return dispatch(user_data, request, work_run, work_done, work, work_free);
+}
+
+/* A person's choice of the Navidrome library that holds a Music folder, and
+ * the path under which Navidrome sees it. */
+static HtmxResponse *
+handle_navidrome(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	const gchar *root = htmx_request_get_form_value(request, "root_id");
+	const gchar *library = htmx_request_get_form_value(request, "library");
+	const gchar *path = htmx_request_get_form_value(request, "server_path");
+	Work *work;
+
+	if (root == NULL || root[0] == '\0' || library == NULL)
+		return axis_web_error_respond(request, 400, "Nothing to save", "Choose a Music folder and a library.");
+	work = work_new(user_data, WORK_NAVIDROME);
+	work->step = AXIS_SETUP_PLAYERS;
+	work->root_id = g_ascii_strtoll(root, NULL, 10);
+	work->library = g_strdup(library);
+	work->server_path = g_strdup(path != NULL ? path : "");
 	return dispatch(user_data, request, work_run, work_done, work, work_free);
 }
 
@@ -1390,6 +1448,8 @@ register_routes(
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_WEB_SETUP_PATH "/:step", AXIS_WEB_ROUTE_ADMIN, handle_step, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WEB_SETUP_PATH "/:step/check", AXIS_WEB_ROUTE_ADMIN, handle_check,
 		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WEB_SETUP_PATH "/players/navidrome", AXIS_WEB_ROUTE_ADMIN,
+		handle_navidrome, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WEB_SETUP_PATH "/:step/skip", AXIS_WEB_ROUTE_ADMIN, handle_skip,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WEB_SETUP_PATH "/:step/dismiss", AXIS_WEB_ROUTE_ADMIN,

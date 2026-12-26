@@ -1384,6 +1384,7 @@ typedef enum
 {
 	PINNED_NONE = 0,
 	PINNED_RESCAN,	/* axis_http_post_rescan() */
+	PINNED_SUBSONIC,	/* axis_http_post_subsonic() */
 	PINNED_LOGIN,	/* axis_http_post_login() */
 	PINNED_OAUTH_DEVICE,	/* axis_http_post_oauth() */
 	PINNED_OAUTH_TOKEN,
@@ -1860,6 +1861,137 @@ axis_http_post_rescan(
 	return ok;
 }
 
+/* ── Navidrome's requests as a form ─────────────────────────────── */
+
+static void append_form_field(GString *out, const gchar *name, const gchar *value);
+
+static const struct
+{
+	AxisHttpSubsonicCall  call;
+	const gchar          *path;
+} subsonic_requests[] = {
+	{ AXIS_HTTP_SUBSONIC_PING, AXIS_HTTP_SUBSONIC_PING_PATH },
+	{ AXIS_HTTP_SUBSONIC_FOLDERS, AXIS_HTTP_SUBSONIC_FOLDERS_PATH },
+	{ AXIS_HTTP_SUBSONIC_SCAN, AXIS_HTTP_SUBSONIC_SCAN_PATH }
+};
+
+gboolean
+axis_http_subsonic_permitted(
+	const gchar *method,
+	const gchar *path
+){
+	guint i;
+
+	if (method == NULL || path == NULL || strcmp(method, AXIS_HTTP_SUBSONIC_METHOD) != 0)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(subsonic_requests); i++) {
+		if (strcmp(path, subsonic_requests[i].path) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* A value a form field may hold: valid UTF-8, no control character, not
+ * empty, not long. */
+static gboolean
+subsonic_value_ok(const gchar *value)
+{
+	const gchar *p;
+	gsize length;
+
+	if (value == NULL || value[0] == '\0')
+		return FALSE;
+	length = strlen(value);
+	if (length > AXIS_HTTP_SUBSONIC_MAX_VALUE_BYTES || !g_utf8_validate(value, (gssize)length, NULL))
+		return FALSE;
+	for (p = value; *p != '\0'; p = g_utf8_next_char(p)) {
+		if (g_unichar_iscntrl(g_utf8_get_char(p)))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+subsonic_hex_ok(const gchar *value)
+{
+	const gchar *p;
+
+	if (value == NULL || value[0] == '\0' || strlen(value) > 128)
+		return FALSE;
+	for (p = value; *p != '\0'; p++) {
+		if (!g_ascii_isxdigit(*p))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_http_post_subsonic(
+	const AxisHttpConfig       *config,
+	AxisHttpSubsonicCall        call,
+	const AxisHttpSubsonicForm *form,
+	GBytes                    **body,
+	AxisHttpResponse           *response,
+	GError                    **error
+){
+	g_autoptr(GBytes) payload = NULL;
+	const gchar *path = NULL;
+	AxisHttpConfig copy;
+	gboolean by_key;
+	gboolean by_user;
+	gboolean ok;
+	GString *text;
+	gsize length;
+	gchar *data;
+	guint i;
+
+	g_return_val_if_fail(config != NULL && config->origin != NULL && form != NULL && body != NULL, FALSE);
+
+	*body = NULL;
+	if (response != NULL)
+		memset(response, 0, sizeof(*response));
+	for (i = 0; i < G_N_ELEMENTS(subsonic_requests); i++) {
+		if (subsonic_requests[i].call == call)
+			path = subsonic_requests[i].path;
+	}
+	by_key = form->api_key != NULL;
+	by_user = form->user != NULL || form->token != NULL || form->salt != NULL;
+	if (path == NULL || config->auth_header != NULL || by_key == by_user ||
+	    (by_key && !subsonic_value_ok(form->api_key)) ||
+	    (by_user && (!subsonic_value_ok(form->user) || !subsonic_hex_ok(form->token) || !subsonic_hex_ok(form->salt))) ||
+	    (call == AXIS_HTTP_SUBSONIC_SCAN) != (form->target != NULL) ||
+	    (form->target != NULL && !subsonic_value_ok(form->target))) {
+		g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
+			"the request to %s is not one Axis can send; nothing was sent",
+			config->peer != NULL ? config->peer : "the media server");
+		return FALSE;
+	}
+	/* The key or the password is blanked out of every message, whatever the
+	 * caller set. */
+	copy = *config;
+	if (copy.token == NULL)
+		copy.token = form->api_key;
+	text = g_string_new(NULL);
+	if (by_key) {
+		append_form_field(text, "apiKey", form->api_key);
+	} else {
+		append_form_field(text, "u", form->user);
+		append_form_field(text, "t", form->token);
+		append_form_field(text, "s", form->salt);
+	}
+	append_form_field(text, "v", "1.16.1");
+	append_form_field(text, "c", "axis");
+	append_form_field(text, "f", "json");
+	if (form->target != NULL)
+		append_form_field(text, "target", form->target);
+	length = text->len;
+	data = g_string_free(text, FALSE);
+	payload = g_bytes_new_with_free_func(data, length, (GDestroyNotify)wipe, data);
+	ok = request(&copy, NULL, AXIS_HTTP_SUBSONIC_METHOD, path, "application/x-www-form-urlencoded", payload, NULL,
+		FALSE, PINNED_SUBSONIC, form->api_key != NULL ? NULL : form->token, body, response, error);
+	return ok;
+}
+
 /* ── The one write to a metadata provider ───────────────────────── */
 
 /* The pinned login, as data: with the rescan, the only request without a
@@ -1888,6 +2020,8 @@ pinned_permitted(
 	switch (pinned) {
 	case PINNED_RESCAN:
 		return axis_http_rescan_permitted(method, path);
+	case PINNED_SUBSONIC:
+		return axis_http_subsonic_permitted(method, path);
 	case PINNED_LOGIN:
 		return axis_http_login_permitted(method, path);
 	case PINNED_OAUTH_DEVICE:

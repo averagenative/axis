@@ -56,6 +56,7 @@ test-compat-db 91
 test-compat-jellyfin 0
 test-compat-jellyfin-db 62
 test-compat-jobs 12
+test-compat-navidrome 40
 test-compat-notify 65
 test-compat-unit 0
 test-config 0
@@ -182,6 +183,7 @@ test-web-books-read 38
 test-web-browser 83
 test-web-compat 46
 test-web-compat-jellyfin 20
+test-web-compat-navidrome 20
 test-web-conversion-runs 124
 test-web-conversions 37
 test-web-definitions 17

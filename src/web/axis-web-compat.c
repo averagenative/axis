@@ -7,6 +7,7 @@
 #include "web/axis-web-compat-private.h"
 
 #include "compat/axis-compat-notify.h"
+#include "web/axis-web-setup-path.h"
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library.h"
 #include "probe/axis-probe.h"
@@ -252,7 +253,12 @@ attention_source(
 		item = axis_attention_item_new("compat.failing", subject, AXIS_ATTENTION_LOOK, 1, since);
 		axis_attention_item_say(item, "Axis has not reached the media server ", name != NULL && name[0] != '\0' ? name :
 			kind, tail);
-		axis_attention_item_link(item, "/compat", "Open Player compatibility");
+		/* Navidrome has no card on Player compatibility: its row is on the Media
+		 * servers page of the setup guide. */
+		if (axis_compat_kind_gives_evidence(kind))
+			axis_attention_item_link(item, "/compat", "Open Player compatibility");
+		else
+			axis_attention_item_link(item, AXIS_WEB_SETUP_PATH "/players", "Open Media servers");
 		item->since_us = since * G_USEC_PER_SEC;
 		g_ptr_array_add(items, item);
 	}

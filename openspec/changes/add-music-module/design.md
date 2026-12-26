@@ -738,6 +738,18 @@ Navidrome is a third kind of media server in `src/compat/`, beside Plex and Jell
 - "Test the connection" asks `ping` and `getMusicFolders`, and says what came back in one sentence.
 - A check outside the gates, `make check-navidrome`, runs a real Navidrome in a container with made-up music, as `make check-jellyfin` does for Jellyfin.
 
+### As built
+
+Where the build differs from the text above, or fixes what it left open:
+
+- **No base path.** The address is an origin (`http://host:port`), as for Plex and Jellyfin: the origin parser takes no path. A Navidrome behind a path is not supported.
+- **Which credential.** A user name in `compat.navidrome_user` means the token sign-in with the password in `compat.navidrome_token`; no user name means that setting is an API key. The test of the connection reads `getOpenSubsonicExtensions` (which takes no credential) first, and with a key and no `apiKeyAuthentication` it says so and sends nothing that would only be refused.
+- **The libraries** are read by the test of the connection and kept in `navidrome_library` (id and name). Navidrome gives no folders for them, so the form asks for each Music root the library (`navidrome_root`) and where Navidrome sees the root, which is a path map entry of the `navidrome` kind. A library that is no longer listed is dropped with its choices at the next test. Migration `20261226040003_music_navidrome.sql`.
+- **Routing.** A kind marked `music_only` (Navidrome) is recorded and sent only for a folder inside a Music root; Plex and Jellyfin are recorded for every folder, as before. The poll, the history import and the verdicts skip it, and the Player compatibility pages have no Navidrome card. Its failures raise the existing `compat.failing` notice, which links to the Media servers step, where its row is.
+- **The request** is `AXIS_HTTP_SUBSONIC_METHOD` to one of three fixed paths (`ping`, `getMusicFolders`, `startScan`), a pinned request of `src/core/axis-http.c` as the rescan and the sign-in are, with fixed fields in a fixed order. One `startScan` per folder; after the first failure to reach the server, the rest of the batch is marked "Not tried" and costs no request, so a down server costs one deadline.
+- **Recording** is by `axis_compat_notify_record`. An album filed, restored or renamed already reaches it through the import code; tagging, renaming of music and removal of files are not on main yet, and each calls it where it changes a folder.
+- **Not run.** A22 to A26 are still assumptions: `make check-navidrome` is written (`tests/navidrome/`) and was not run, and its image is not pinned.
+
 ### Notices
 
 The notice of a media server that refuses its credential or does not answer is the notify layer's, as for Plex and Jellyfin, and links to the server's row on the Media servers page.

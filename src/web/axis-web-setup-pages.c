@@ -45,6 +45,7 @@
 #define QBITTORRENT_DOCS  "https://github.com/qbittorrent/qBittorrent/wiki"
 #define PLEX_TOKEN_HELP   "https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/"
 #define JELLYFIN_DOCS     "https://jellyfin.org/docs/"
+#define NAVIDROME_DOCS    "https://www.navidrome.org/docs/"
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -1228,6 +1229,101 @@ server_check_form(
 	return form;
 }
 
+/* The form of one Music folder: which Navidrome library holds it and where
+ * Navidrome sees it. */
+static HtmxNode *
+navidrome_root_form(
+	HtmxRequest                    *request,
+	const AxisCompatNavidromeRoot  *root,
+	GPtrArray                      *libraries
+){
+	HtmxNode *form = axis_web_auth_post_form(request, AXIS_WEB_SETUP_PATH "/players/navidrome");
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, root->root_id);
+	g_autofree gchar *select_id = g_strdup_printf("navidrome-library-%" G_GINT64_FORMAT, root->root_id);
+	g_autofree gchar *path_id = g_strdup_printf("navidrome-path-%" G_GINT64_FORMAT, root->root_id);
+	g_autofree gchar *heading = g_strdup_printf("Music folder %s (%s)", root->name, root->path);
+	HtmxDiv *field = htmx_div_new();
+	HtmxLabel *label = htmx_label_new_for(select_id);
+	HtmxSelect *select = htmx_select_new_with_name("library");
+	HtmxOption *none = htmx_option_new_with_value("", "No library: do not tell Navidrome about this folder");
+	guint i;
+
+	axis_web_auth_add(form, axis_web_setup_text("help", heading));
+	axis_web_auth_add(form, axis_web_auth_hidden("root_id", id));
+	htmx_element_set_id(HTMX_ELEMENT(select), select_id);
+	htmx_element_add_class(HTMX_ELEMENT(field), "field");
+	htmx_node_set_text_content(HTMX_NODE(label), "Navidrome library that holds it");
+	htmx_option_set_selected(none, root->library_id == NULL);
+	ADD(select, none);
+	for (i = 0; i < libraries->len; i++) {
+		const AxisCompatNavidromeFolder *library = g_ptr_array_index(libraries, i);
+		HtmxOption *option = htmx_option_new_with_value(library->id, library->name);
+
+		htmx_option_set_selected(option, g_strcmp0(library->id, root->library_id) == 0);
+		ADD(select, option);
+	}
+	ADD(field, label);
+	ADD(field, select);
+	axis_web_auth_add(form, field);
+	axis_web_auth_add(form, axis_web_storage_text_field(path_id, "Where Navidrome sees this folder", "server_path",
+		root->server_path, "/music", "An absolute path as Navidrome sees it, such as /music when its container has the "
+		"folder there."));
+	axis_web_auth_add(form, axis_web_auth_button("Save this folder's library", NULL));
+	return form;
+}
+
+/* The Navidrome card: where to get the credential, the connection, and
+ * which of its libraries holds each Music folder. */
+static void
+navidrome_card(
+	AxisWebSetup     *self,
+	HtmxRequest      *request,
+	AxisSetupFigures *f,
+	HtmxNode         *body
+){
+	static const gchar *const navidrome_keys[] = {
+		AXIS_COMPAT_NAVIDROME_ADDRESS, AXIS_COMPAT_NAVIDROME_USER, AXIS_COMPAT_NAVIDROME_TOKEN,
+		AXIS_COMPAT_NAVIDROME_UNTRUSTED_TLS, NULL
+	};
+	HtmxNode *card = card_new("Navidrome");
+	HtmxNode *how = how_list();
+	HtmxNode *form;
+	guint i;
+
+	how_add_text(how, "The address: the one Axis can reach Navidrome at, with its port, such as "
+		"http://192.168.1.12:4533.");
+	how_add(how, line_with_links(NULL, "The credential: Axis signs in to Navidrome as an administrator, to "
+		"ask it to scan the one folder that changed. Make a user for Axis alone in Navidrome (sign in as an "
+		"administrator and open Users), turn on its administrator switch, and give Axis that user's name and "
+		"password. Where your Navidrome offers API keys, a key made for that user takes the "
+		"place of both: leave the user name empty and give the key. ", NAVIDROME_DOCS, "Navidrome's documentation",
+		".", NULL));
+	how_add_text(how, "Test the connection. Axis then reads Navidrome's music libraries, and the form below offers them.");
+	how_add_text(how, "For each Music folder, choose the library that holds it and say where Navidrome sees the folder.");
+	ADD(card, how);
+	form = settings_form(self, request, AXIS_COMPAT_MODULE_ID, navidrome_keys, "Save the Navidrome connection",
+		AXIS_SETUP_PLAYERS, NULL, NULL, 0);
+	if (form != NULL)
+		ADD(card, form);
+	if (f->navidrome_read && axis_compat_is_configured_kind(self->compat, AXIS_COMPAT_KIND_NAVIDROME)) {
+		HtmxNode *check = server_check_form(request, AXIS_COMPAT_KIND_NAVIDROME, "Navidrome");
+
+		ADD(card, check);
+		if (f->navidrome.roots->len == 0)
+			ADD(card, axis_web_setup_text("help", "Axis has no library folder for Music yet, so there is nothing to "
+				"tell Navidrome about. Add one on the Library step."));
+		else if (f->navidrome.libraries->len == 0)
+			ADD(card, axis_web_setup_text("help", "Navidrome's libraries are not known yet: test the connection, "
+				"and they appear here."));
+		for (i = 0; f->navidrome.libraries->len > 0 && i < f->navidrome.roots->len; i++)
+			ADD(card, navidrome_root_form(request, g_ptr_array_index(f->navidrome.roots, i), f->navidrome.libraries));
+	}
+	ADD(card, axis_web_setup_text("help", "Axis asks Navidrome to scan the one folder of an album that it filed, "
+		"restored or renamed, never the whole library, and changes nothing else on it. Navidrome gives Axis no "
+		"evidence of what a device plays."));
+	ADD(body, card);
+}
+
 static void
 step_players(
 	AxisWebSetup     *self,
@@ -1303,6 +1399,8 @@ step_players(
 	ADD(card, axis_web_setup_text("help", "Axis reads from these servers, and after an import asks them to rescan the one "
 		"folder that changed. It changes nothing else on them. Either, or both, will do."));
 	ADD(body, card);
+
+	navidrome_card(self, request, f, body);
 }
 
 /* ── Step 8: letting Axis write ─────────────────────────────────── */

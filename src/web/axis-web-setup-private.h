@@ -14,6 +14,7 @@
 
 #include <htmx-glib.h>
 
+#include "compat/axis-compat-navidrome-map.h"
 #include "compat/axis-compat-report.h"
 #include "web/axis-web.h"
 #include "web/axis-web-setup.h"
@@ -123,6 +124,8 @@ typedef struct
 	gboolean            region_chosen;
 	AxisCompatCoverage  coverage;
 	gboolean            coverage_read;
+	AxisCompatNavidromeForm navidrome;	/* the Music folders and Navidrome's libraries, when read */
+	gboolean            navidrome_read;
 	GPtrArray          *identify_roots;	/* AxisIdentifyRootInfo */
 	gint64              recycle_s;	/* how long replaced files are kept; -1: not known */
 	gboolean            read_only;

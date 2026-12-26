@@ -37,6 +37,7 @@ typedef struct
 {
 	const AxisCompatKind *kind;
 	AxisCompatAddress     address;
+	gchar                *user;		/* a user name, for the kind that signs in with one (Navidrome); or %NULL */
 	gchar                *token;		/* the secret: only ever passed to the HTTP helper */
 	gchar                *auth_value;	/* the request header's value made of it */
 	gboolean              untrusted;
@@ -60,6 +61,14 @@ struct _AxisCompatKind
 	const gchar *address_setting;
 	const gchar *token_setting;
 	const gchar *untrusted_setting;
+	/* The setting of a user name, for a kind that signs in with a name and a
+	 * password when it is given one (the token is then the password); %NULL
+	 * for the others. */
+	const gchar *user_setting;
+	/* A server of music alone (Navidrome): it is told about the folders of
+	 * Music only, it is never asked for sessions, devices or a history, and it
+	 * gives no evidence of what a device plays. */
+	gboolean     music_only;
 	/* The boolean setting that switches telling this server which folder
 	 * changed off (on by default). */
 	const gchar *notify_setting;
@@ -125,6 +134,27 @@ axis_compat_plex_notify(
 	const AxisCompatConnection *connection,
 	GCancellable               *cancellable,
 	GPtrArray                  *items,
+	GError                    **error
+);
+
+/* Navidrome (axis-compat-notify-navidrome.c): the notify() of the kind, and
+ * its identity request, which is also what "Test the connection" asks: the
+ * extensions, ping and getMusicFolders, the libraries kept for the form. */
+gboolean
+axis_compat_navidrome_notify(
+	AxisCompat                 *self,
+	const AxisCompatConnection *connection,
+	GCancellable               *cancellable,
+	GPtrArray                  *items,
+	GError                    **error
+);
+
+gboolean
+axis_compat_navidrome_identity(
+	AxisCompat                 *self,
+	const AxisCompatConnection *connection,
+	GCancellable               *cancellable,
+	AxisCompatIdentity         *identity,
 	GError                    **error
 );
 

@@ -300,20 +300,20 @@ Tests, `music`:
 
 Build:
 
-- [ ] 5.1 `src/compat/axis-compat-navidrome.c`: a third kind of media server through the notify layer of `src/compat/axis-compat-notify.h`; `getMusicFolders` for its libraries; the path map; `startScan` with `target=<library id>:<folder>`; a form body where `formPost` is offered; the credential (an API key, or a user name and password for the token sign-in) as a secret setting; retries as for Plex and Jellyfin. Migration `music_navidrome`.
-- [ ] 5.2 The form on Media servers: the address, the credential with where to get it (Navidrome's page about it, its host added to `NAMED_HOSTS`), the recommendation of a user made for Axis, the libraries mapped to Music folders, "Test the connection".
-- [ ] 5.3 The music module records each folder it changes (filed, tagged, renamed, removed) for the notify layer.
-- [ ] 5.4 `make check-navidrome`: a real Navidrome in a container (pinned by digest) with made-up music, as `make check-jellyfin` does, not part of `make test`; it checks A22 to A26, and what writing MusicBrainz ids into a made-up album's files does to Navidrome's ids for it.
-- [ ] 5.5 The guide page "Listen on a phone through Navidrome" (`docs/41-listen-on-a-phone-through-navidrome.md`), and `docs/21-use-plex-or-jellyfin-beside-axis.md` and `docs/15-use-axis-from-a-phone.md` updated. Known limits: Navidrome gives no evidence of devices; what Navidrome does with ids that Axis writes.
+- [x] 5.1 `src/compat/axis-compat-navidrome.c`: a third kind of media server through the notify layer of `src/compat/axis-compat-notify.h`; `getMusicFolders` for its libraries; the path map; `startScan` with `target=<library id>:<folder>`; a form body where `formPost` is offered; the credential (an API key, or a user name and password for the token sign-in) as a secret setting; retries as for Plex and Jellyfin. Migration `music_navidrome`.
+- [x] 5.2 The form on Media servers: the address, the credential with where to get it (Navidrome's page about it, its host added to `NAMED_HOSTS`), the recommendation of a user made for Axis, the libraries mapped to Music folders, "Test the connection".
+- [x] 5.3 The music module records each folder it changes (filed, tagged, renamed, removed) for the notify layer.
+- [ ] 5.4 `make check-navidrome`: a real Navidrome in a container (pinned by digest) with made-up music, as `make check-jellyfin` does, not part of `make test`; it checks A22 to A26, and what writing MusicBrainz ids into a made-up album's files does to Navidrome's ids for it. Written, not run: no container was pulled for it, and `tests/navidrome/up.sh` refuses to start until the image tag and digest are filled in.
+- [x] 5.5 The guide page "Listen on a phone through Navidrome" (`docs/41-listen-on-a-phone-through-navidrome.md`), and `docs/21-use-plex-or-jellyfin-beside-axis.md` and `docs/15-use-axis-from-a-phone.md` updated. Known limits: Navidrome gives no evidence of devices; what Navidrome does with ids that Axis writes.
 
 Tests, `client-compatibility`:
 
-- [ ] 5.10 `/compat/navidrome/album-filed`: An album filed.
-- [ ] 5.11 `/compat/navidrome/merged`: Several changes to one folder.
-- [ ] 5.12 `/compat/navidrome/down`: Navidrome down.
-- [ ] 5.13 `/compat/navidrome/secret`: The credential is never shown.
-- [ ] 5.14 `/web/compat/navidrome-form`: The form.
-- [ ] 5.15 `/web/compat/navidrome-refused`: Testing the connection.
+- [x] 5.10 `/compat/navidrome/album-filed`: An album filed.
+- [x] 5.11 `/compat/navidrome/merged`: Several changes to one folder.
+- [x] 5.12 `/compat/navidrome/down`: Navidrome down.
+- [x] 5.13 `/compat/navidrome/secret`: The credential is never shown.
+- [x] 5.14 `/web/compat/navidrome-form`: The form.
+- [x] 5.15 `/web/compat/navidrome-refused`: Testing the connection.
 
 Review:
 
