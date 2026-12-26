@@ -49,6 +49,7 @@
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
+#include "web/axis-web-attention-reason.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-indexers.h"
@@ -3342,6 +3343,215 @@ test_hold(Fixture *fx, gconstpointer data)
 }
 
 
+/* The <input> of id @id in @body, or NULL. */
+static gchar *
+input_tag(
+	const gchar *body,
+	const gchar *id
+){
+	g_autofree gchar *pattern = g_strdup_printf("<input[^>]*id=\"%s\"[^>]*>", id);
+	g_autoptr(GRegex) regex = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+
+	if (!g_regex_match(regex, body, 0, &match))
+		return NULL;
+	return g_match_info_fetch(match, 0);
+}
+
+/* Why a song's written file was not filed (one of the tag writer's proof,
+ * without an apostrophe, which the page writes as an entity), and why a
+ * song of a format Axis does not write tags into was not written. */
+#define NOT_PROVEN "the written file is of 20767 bytes, not the 20772 predicted"
+#define NOT_WRITTEN AXIS_MUSIC_TAG_NOT_WRITTEN
+
+/* What the probe of an ended music.untagged notice reads of @album: its
+ * state. */
+static gchar *
+untagged_state(
+	Fixture *fx,
+	gint64   album
+){
+	const AxisAttentionKind *kind = axis_attention_kind_find("music.untagged");
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album);
+	const gchar *params[1];
+
+	g_assert_nonnull(kind);
+	g_assert_nonnull(kind->probe);
+	params[0] = id;
+	g_assert_true(axis_db_pool_exec(fx->t->pool, kind->probe, 1, params, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_db_result_get_n_rows(result), ==, 1);
+	g_assert_cmpstr(axis_db_result_get_text(result, 0, 0), ==, "Copperfen Nights by Bo Sample");
+	return g_strdup(axis_db_result_get_text(result, 0, 1));
+}
+
+/*
+ * Spec (music): The audio changed; An Ogg, Opus or M4A album; The setting
+ * off (tasks 3.44 to 3.46, 3.78).  The Tags card of Music settings, on by
+ * default, turned off and on again, saying which songs Axis writes and
+ * that it keeps every other byte.  An album whose last import filed its
+ * songs without tags (every one, its written file not proven): its page
+ * says "Filed without tags:" with how many and why, and "Needs attention"
+ * has one notice for it, "Worth a look", naming it and linking to its page;
+ * once one of them has Axis's tags, the line counts the others and the
+ * notice ends.  Songs of a format Axis does not write tags into are the
+ * line alone: nothing can be done about them, so no notice.
+ */
+static void
+test_tags(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *import = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *tag = NULL;
+	g_autofree gchar *state = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	switch_music(fx, TRUE);
+
+	/* The setting. */
+	reply = get_as(fx, fx->admin, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"tags\"");
+	assert_contains(reply.body, "Write tags at import");
+	assert_contains(reply.body, "each MP3 or FLAC song an import files gets its tags");
+	assert_contains(reply.body, "keeps every other byte of the download&#39;s");
+	assert_contains(reply.body, "checks the new file byte for byte");
+	assert_contains(reply.body, "Ogg Vorbis, Opus and M4A songs are filed as they came.");
+	assert_contains(reply.body, "An import never writes into a file that is already in your library.");
+	assert_lacks(reply.body, "ffmpeg");
+	assert_contains(reply.body, ">Save the tags setting</button>");
+	tag = input_tag(reply.body, "music-tags");
+	g_assert_nonnull(tag);
+	assert_contains(tag, "checked");
+	g_clear_pointer(&tag, g_free);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "tags_form=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_tags_at_import(fx->music));
+	reply = get_as(fx, fx->admin, "/music/settings?done=saved");
+	tag = input_tag(reply.body, "music-tags");
+	g_assert_nonnull(tag);
+	assert_lacks(tag, "checked");
+	g_clear_pointer(&tag, g_free);
+	assert_contains(reply.body, "Saved.");
+	save_page("settings-tags-off.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "tags_form=yes&tags=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_music_tags_at_import(fx->music));
+	reply = get_as(fx, fx->viewer, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* Two songs of the album filed without tags by its import. */
+	album = add_copperfen(fx);
+	href = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "\"", album);
+	sql = g_strdup_printf("INSERT INTO import (module, owner_id, title_id, title_label, source_path, state,"
+		" release_name, finished_at) SELECT 'music', a.id, a.title_id, 'Copperfen Nights', 'downloads/untagged',"
+		" 'imported', 'Bo Sample - Copperfen Nights (2019) [FLAC]', now() FROM music_album a WHERE a.id = %"
+		G_GINT64_FORMAT " RETURNING id", album);
+	import = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(import);
+	for (i = 1; i <= 2; i++) {
+		g_autofree gchar *file = NULL;
+
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec,"
+			" mtime_nsec, ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state,"
+			" first_seen_generation, last_seen_generation, changed_generation, changed) SELECT r.id, r.volume_id,"
+			" 'Bo Sample/Copperfen Nights (2019)/0%u - Song.flac', 'audio', 1, 1, 0, 1, 0, %u, 1, false, false,"
+			" false, 'present', 1, 1, 1, false FROM library_root r ORDER BY r.id LIMIT 1 RETURNING id", i,
+			987660 + i);
+		file = axis_test_db_query(fx->t->db, sql);
+		g_assert_nonnull(file);
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO music_file (album_id, file_id, format, tags, tags_note, import_id) VALUES"
+			" (%" G_GINT64_FORMAT ", %s, 'FLAC', 'own', '" NOT_PROVEN "', %s)", album, file, import);
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Filed without tags: 2 songs, filed as they came. Why: " NOT_PROVEN ".");
+	assert_csp_clean(reply.body);
+	save_page("album-untagged.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> was filed without "
+		"tags: its songs are in the library as they came, because " NOT_PROVEN ".");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, "Open the album");
+	save_page("attention-untagged.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* (What the notice's ending is told by, read as the notice stands.) */
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "untagged");
+	g_clear_pointer(&state, g_free);
+
+	/* One of them with Axis's tags: the line counts the other; no notice. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL WHERE id = (SELECT min(id)"
+		" FROM music_file)");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Filed without tags: 1 song, filed as it came. Why: " NOT_PROVEN ".");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+	/* Ended so: a song of the latest import has Axis's tags. */
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "tagged");
+	g_clear_pointer(&state, g_free);
+
+	/* Every song with its tags: no line. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL");
+	reply = album_page(fx, fx->admin, album);
+	assert_lacks(reply.body, "Filed without tags");
+	axis_test_reply_clear(&reply);
+
+	/* Of a format Axis does not write: the line says why, no notice. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'own', tags_note = '" NOT_WRITTEN "'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Filed without tags: 2 songs, filed as they came. Why: " NOT_WRITTEN ".");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+	/* And one of them not proven among them: still no notice (not every
+	 * song failed). */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags_note = '" NOT_PROVEN "' WHERE id = (SELECT min(id)"
+		" FROM music_file)");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+
+	/* Filed as they came with the setting off: no notice either, and the
+	 * probe says why; no song recorded of an import, it says that. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'own', tags_note = NULL");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "own");
+	g_clear_pointer(&state, g_free);
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET import_id = NULL");
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "none");
+	g_clear_pointer(&state, g_free);
+}
+
 /* (Stage 4.)  Files of @album in its Music folder for its counted release's
  * tracks 1 to @songs, as recognition links them: rows of the index and the
  * album's songs, no file on disk. */
@@ -5528,7 +5738,6 @@ test_player_not_admin(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
-
 int
 main(int argc, char **argv)
 {
@@ -5568,6 +5777,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/remove-with-download", Fixture, NULL, test_remove_with_download);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unfound-notice", Fixture, NULL, test_unfound_notice);
 	AXIS_TEST_ADD_DB_CASE("/music/notices/held", Fixture, NULL, test_hold);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tags", Fixture, NULL, test_tags);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/only-new", Fixture, NULL, test_follow_only_new);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/types", Fixture, NULL, test_follow_types);

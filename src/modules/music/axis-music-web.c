@@ -1062,6 +1062,7 @@ typedef struct
 	GPtrArray      *candidates;	/* AxisAcquireCandidate: what it found */
 	GPtrArray      *blocks;		/* AxisAcquireBlock: its blocklist (an administrator's page) */
 	gboolean        changed;	/* File these songs: shown again, as its question changed */
+	gchar          *untagged;	/* (nullable) "Filed without tags: ..." (stage 1c's tags) */
 	const gchar    *how;		/* File these songs, shown again: the answer posted */
 	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
 	GError         *error;
@@ -1083,9 +1084,38 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->search, axis_acquire_search_info_free);
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
+	g_free(work->untagged);
 	g_clear_pointer(&work->songs, axis_music_songs_free);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* The songs of the album in the library that were filed without Axis's
+ * tags for a reason (design.md section 8), in one line: how many, and the
+ * reasons, each once; %NULL when none was. */
+static gboolean
+untagged_line(
+	AxisMusic  *self,
+	gint64      album,
+	gchar     **line,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album);
+	const gchar *params[1];
+	gint64 n = 0;
+
+	*line = NULL;
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT count(*), left(string_agg(DISTINCT f.tags_note, '; '"
+	        " ORDER BY f.tags_note), 2000) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+	        " WHERE f.album_id = $1::bigint AND f.tags = 'own' AND f.tags_note IS NOT NULL AND lf.state = 'present'",
+	        1, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1 && axis_db_result_get_int64(result, 0, 0, &n) && n > 0)
+		*line = g_strdup_printf("Filed without tags: %" G_GINT64_FORMAT " %s, filed as %s came. Why: %s.", n,
+			n == 1 ? "song" : "songs", n == 1 ? "it" : "they", axis_db_result_get_text(result, 0, 1));
+	return TRUE;
 }
 
 /* Whether the album's releases are being fetched, or failed to be a while
@@ -1149,7 +1179,8 @@ album_run(
 	g_array_append_val(ids, work->facts->title_id);
 	if (!axis_meta_load_titles(self->meta, ids, &titles, &work->error) ||
 	    !axis_meta_music_load_releases(self->meta, work->facts->title_id, TRUE, &work->releases, &work->error) ||
-	    !axis_music_history(self, work->id, 0, ALBUM_HISTORY, &work->events, &work->error))
+	    !axis_music_history(self, work->id, 0, ALBUM_HISTORY, &work->events, &work->error) ||
+	    !untagged_line(self, work->id, &work->untagged, &work->error))
 		return;
 	if (titles->len > 0)
 		work->title = g_ptr_array_steal_index(titles, 0);
@@ -1821,6 +1852,8 @@ album_done(
 
 		axis_web_browser_fact(facts, "Added", text);
 	}
+	if (work->untagged != NULL)
+		axis_web_browser_fact(facts, "Tags", work->untagged);
 	{
 		HtmxNode *card = card_new("About this album");
 
@@ -3637,11 +3670,13 @@ typedef struct
 	gchar           *naming;
 	gchar           *profile;
 	gchar           *contact;
+	gchar           *tags;		/* "true" or "false": the Tags card's */
 	gboolean         saving;
 	gchar           *refused;	/* why a value was refused */
 	AxisMusicNaming  chosen;
 	gboolean         naming_set;
 	gchar           *contact_now;
+	gboolean         tags_now;
 	GPtrArray       *profiles;
 	gint64           default_id;
 	AxisMetaProviderStatus status;
@@ -3657,6 +3692,7 @@ settings_work_free(gpointer data)
 	g_free(work->naming);
 	g_free(work->profile);
 	g_free(work->contact);
+	g_free(work->tags);
 	g_free(work->refused);
 	g_free(work->contact_now);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
@@ -3692,7 +3728,7 @@ settings_run(
 	SettingsWork *work = data;
 
 	if (work->saving && self->settings != NULL) {
-		AxisSettingChange changes[3];
+		AxisSettingChange changes[4];
 		g_autoptr(GPtrArray) problems = NULL;
 		g_autoptr(GError) local = NULL;
 		guint n = 0;
@@ -3710,6 +3746,10 @@ settings_run(
 			changes[n].key = AXIS_MUSIC_SETTING_CONTACT;
 			changes[n++].text = work->contact;
 		}
+		if (work->tags != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_TAGS_AT_IMPORT;
+			changes[n++].text = work->tags;
+		}
 		if (n > 0 && !axis_settings_set_many(self->settings, changes, n, NULL, &problems, &local)) {
 			if (!g_error_matches(local, AXIS_ERROR, AXIS_ERROR_SETTING)) {
 				work->error = g_steal_pointer(&local);
@@ -3722,6 +3762,7 @@ settings_run(
 	work->naming_set = self->settings != NULL && axis_settings_is_set(self->settings, AXIS_MUSIC_SETTING_NAMING);
 	work->contact_now = self->settings != NULL ? axis_settings_get_string(self->settings, AXIS_MUSIC_SETTING_CONTACT) :
 		NULL;
+	work->tags_now = axis_music_tags_at_import(self);
 	if (!axis_music_profiles(self, &work->profiles, &work->error))
 		return;
 	work->default_id = axis_music_default_profile(self, &work->error);
@@ -3788,6 +3829,42 @@ profile_card(
 	return card;
 }
 
+/* Whether imports write the songs' tags (design.md section 8). */
+static HtmxNode *
+tags_card(
+	HtmxRequest  *request,
+	SettingsWork *work
+){
+	HtmxNode *card = card_new("Tags");
+	HtmxForm *form = post_form(request, "/music/settings");
+	HtmxDiv *choice = htmx_div_new();
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
+	HtmxLabel *label = htmx_label_new_for("music-tags");
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "tags");
+	ADD(card, axis_web_storage_text("help", "When this is on, each MP3 or FLAC song an import files gets its tags "
+		"from MusicBrainz and the release it matched: titles, artists, track and disc numbers, dates, and "
+		"MusicBrainz's ids. Axis writes them into a new file that keeps every other byte of the download's, its "
+		"audio, pictures and other tags among them, and checks the new file byte for byte before it takes the "
+		"song's name. A song that fails the check is filed as it came, and its album's page says why. Ogg Vorbis, "
+		"Opus and M4A songs are filed as they came. An import never writes into a file that is already in your "
+		"library."));
+	ADD(form, hidden("tags_form", "yes"));
+	htmx_element_add_class(HTMX_ELEMENT(choice), "field-check");
+	htmx_element_set_id(HTMX_ELEMENT(box), "music-tags");
+	htmx_input_set_name(box, "tags");
+	htmx_input_set_value(box, "yes");
+	if (work->tags_now)
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
+	ADD(choice, box);
+	htmx_node_set_text_content(HTMX_NODE(label), "Write tags at import");
+	ADD(choice, label);
+	ADD(form, choice);
+	ADD(form, submit_button("Save the tags setting", "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
 static HtmxNode *
 musicbrainz_card(
 	HtmxRequest  *request,
@@ -3841,10 +3918,10 @@ settings_done(
 		return axis_web_internal_error(request, work->error);
 	if (work->saving && work->refused == NULL)
 		return axis_web_place_redirect(request, "/music/settings", "saved", work->naming != NULL ? "naming" :
-			work->profile != NULL ? "new-albums" : "musicbrainz");
+			work->profile != NULL ? "new-albums" : work->tags != NULL ? "tags" : "musicbrainz");
 	ADD(content, heading(1, "Music settings"));
-	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, and "
-		"how Axis asks MusicBrainz."));
+	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, "
+		"whether imports write the songs' tags, and how Axis asks MusicBrainz."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
 
@@ -3855,6 +3932,7 @@ settings_done(
 	/* The naming first: it is what to choose before anything is filed. */
 	ADD(content, naming_card(request, work));
 	ADD(content, profile_card(request, work));
+	ADD(content, tags_card(request, work));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
 }
@@ -3876,6 +3954,10 @@ start_settings(
 		work->naming = naming != NULL ? g_strdup(naming) : NULL;
 		work->profile = profile != NULL ? g_strdup(profile) : NULL;
 		work->contact = contact != NULL ? g_strstrip(g_strdup(contact)) : NULL;
+		/* (A box not ticked posts nothing: the card's hidden field says the
+		 * post is its.) */
+		if (htmx_request_get_form_value(request, "tags_form") != NULL)
+			work->tags = g_strdup(htmx_request_get_form_value(request, "tags") != NULL ? "true" : "false");
 	}
 	return axis_music_web_dispatch(user_data, request, settings_run, settings_done, work, settings_work_free);
 }
@@ -4719,6 +4801,64 @@ held_items(
 	return TRUE;
 }
 
+/* (Stage 1c's tags.)  An album whose last import filed songs, every one of
+ * them without tags for a reason other than its format (no song's tags
+ * could be written and proven): one notice, "Worth a look", naming it and
+ * linking to its page, where the line "Filed without tags:" says why.  One
+ * song filed without tags is that line alone, and so is an album of a
+ * format Axis does not write (AXIS_MUSIC_TAG_NOT_WRITTEN), about which
+ * nothing can be done yet.  Its number is the import's, so that the next
+ * import's is told again. */
+static gboolean
+untagged_items(
+	AxisMusic                   *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	guint i;
+
+	if (!axis_db_pool_query_bounded(self->pool, "SELECT a.id, t.title,"
+	        " (SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)"
+	        "   FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = t.id),"
+	        " x.import_id, x.note, coalesce((extract(epoch FROM x.at) * 1000000)::bigint, 0)"
+	        " FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+	        " JOIN LATERAL (SELECT f.import_id, count(*) AS n, count(*) FILTER (WHERE f.tags = 'own'"
+	        "  AND f.tags_note IS NOT NULL AND f.tags_note <> '" AXIS_MUSIC_TAG_NOT_WRITTEN "') AS failed,"
+	        " min(f.tags_note) AS note, max(f.filed_at) AS at"
+	        "  FROM music_file f WHERE f.album_id = a.id AND f.import_id IS NOT NULL GROUP BY f.import_id"
+	        "  ORDER BY f.import_id DESC LIMIT 1) x ON x.n = x.failed"
+	        " ORDER BY a.id LIMIT " G_STRINGIFY(ATTENTION_ALBUMS), reading->deadline_ms, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *title = axis_db_result_get_text(result, i, 1);
+		const gchar *artist = axis_db_result_get_text(result, i, 2);
+		g_autofree gchar *name = artist != NULL ? g_strdup_printf("%s by %s", title, artist) : g_strdup(title);
+		g_autofree gchar *subject = NULL;
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *tail = NULL;
+		AxisAttentionItem *item;
+		gint64 album = 0;
+		gint64 import = 0;
+		gint64 since = 0;
+
+		axis_db_result_get_int64(result, i, 0, &album);
+		axis_db_result_get_int64(result, i, 3, &import);
+		axis_db_result_get_int64(result, i, 5, &since);
+		subject = g_strdup_printf("%" G_GINT64_FORMAT, album);
+		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+		tail = g_strdup_printf(" was filed without tags: its songs are in the library as they came, because %s.",
+			axis_db_result_get_text(result, i, 4));
+		item = axis_attention_item_new("music.untagged", subject, AXIS_ATTENTION_LOOK, 1, import);
+		axis_attention_item_say(item, "The album ", name, tail);
+		axis_attention_item_link(item, href, "Open the album");
+		item->since_us = since;
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
 static gboolean
 albums_source(
 	const AxisAttentionReading  *reading,
@@ -4800,7 +4940,7 @@ albums_source(
 			g_ptr_array_add(items, item);
 		}
 	}
-	return held_items(self, reading, items, error);
+	return held_items(self, reading, items, error) && untagged_items(self, reading, items, error);
 }
 
 /* A follow whose reads failed three times in a row (stage 5): one notice

@@ -9,7 +9,10 @@
 # SECONDS of silence at 8 kHz, mono, which every codec below makes small
 # and fast.  Options, before DIR:
 #
-#   -f FORMAT   flac (the default), mp3, mp3-320, m4a, ogg or opus
+#   -f FORMAT   flac (the default), mp3, mp3-160, mp3-320, m4a, ogg, opus or
+#               opus-96 (mp3-160, mp3-320 and opus-96 at a constant rate of
+#               160, 320 and 96 kbit/s, mp3-160 and mp3-320 at the 22.05
+#               and 44.1 kHz those rates need)
 #   -e EXT      the files' extension instead of the format's (a name that
 #               claims what the stream is not)
 #   -a ARTIST   the artist and album artist tags
@@ -74,16 +77,20 @@ shift
 case $format in
 flac)    codec="-c:a flac"; own=flac ;;
 mp3)     codec="-c:a libmp3lame -b:a 64k -id3v2_version 3"; own=mp3 ;;
+mp3-160) codec="-c:a libmp3lame -b:a 160k -id3v2_version 3"; own=mp3 ;;
 mp3-320) codec="-c:a libmp3lame -b:a 320k -id3v2_version 3"; own=mp3 ;;
 m4a)     codec="-c:a aac -b:a 64k"; own=m4a ;;
 ogg)     codec="-c:a libvorbis -q:a 0"; own=ogg ;;
 opus)    codec="-c:a libopus -b:a 32k"; own=opus ;;
+opus-96) codec="-c:a libopus -b:a 96k -vbr off"; own=opus ;;
 *)       echo "$0: unknown format $format" >&2; exit 2 ;;
 esac
 ext=${ext:-$own}
-# (Opus is 48 kHz only.)
+# (Opus is 48 kHz only; MP3 at 160 and 320 kbit/s needs 22.05 and 44.1 kHz.)
 rate=8000
-[ "$format" = opus ] && rate=48000
+case $format in opus|opus-96) rate=48000 ;; esac
+[ "$format" = mp3-160 ] && rate=22050
+[ "$format" = mp3-320 ] && rate=44100
 
 mkdir -p "$dir"
 for track in "$@"; do
@@ -101,7 +108,7 @@ for track in "$@"; do
 		[ -n "$year" ] && set -- "$@" -metadata "date=$year"
 		if [ -n "$group" ]; then
 			case $format in
-			flac|ogg|opus) set -- "$@" -metadata "MUSICBRAINZ_RELEASEGROUPID=$group" ;;
+			flac|ogg|opus|opus-96) set -- "$@" -metadata "MUSICBRAINZ_RELEASEGROUPID=$group" ;;
 			*) set -- "$@" -metadata "MusicBrainz Release Group Id=$group" ;;
 			esac
 		fi
@@ -114,7 +121,7 @@ for track in "$@"; do
 		if [ -n "$recording" ]; then
 			id=$(printf '%s%012d' "$recording" "$number")
 			case $format in
-			flac|ogg|opus) set -- "$@" -metadata "MUSICBRAINZ_TRACKID=$id" ;;
+			flac|ogg|opus|opus-96) set -- "$@" -metadata "MUSICBRAINZ_TRACKID=$id" ;;
 			# (An MP3's recording id is in a UFID frame, which ffmpeg
 			# neither writes nor shows: A11.)
 			*) ;;
@@ -122,6 +129,6 @@ for track in "$@"; do
 		fi
 	fi
 	# shellcheck disable=SC2086
-	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-320) echo mp3 ;; m4a) echo ipod ;; ogg|opus) echo ogg ;; *) echo flac ;; esac)" \
+	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-160|mp3-320) echo mp3 ;; m4a) echo ipod ;; ogg|opus|opus-96) echo ogg ;; *) echo flac ;; esac)" \
 		"$dir/$name"
 done

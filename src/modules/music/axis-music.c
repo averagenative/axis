@@ -89,6 +89,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for album searches, in days",
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, AXIS_SETTING_BOOLEAN, "Write tags at import",
+	  "On: each MP3 or FLAC song an import files gets its tags from MusicBrainz and the release it matched (titles, "
+	  "artists, numbers, dates and MusicBrainz's ids), written by Axis into a new file that keeps every other byte of "
+	  "the download's, and checked byte for byte before it is filed; a song that fails the check is filed as it came, "
+	  "and the album's page says why. Ogg Vorbis, Opus and M4A songs are filed as they came. Off: every song is filed "
+	  "as it came. An import never writes into a file that is already in a library.", 0, "true", 0, 0, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
 	  "in an hour (one a second), so that your searches and the recognition of your music go on while it reads. "
@@ -164,6 +170,25 @@ axis_music_naming_get(AxisMusic *self)
 			return (AxisMusicNaming)i;
 	}
 	return AXIS_MUSIC_NAMING_ALBUM_YEAR;
+}
+
+gboolean
+axis_music_tags_at_import(AxisMusic *self)
+{
+	return !declared(self, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT) ||
+		axis_settings_get_boolean(self->settings, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT);
+}
+
+void
+axis_music_set_tag_hooks_for_test(
+	AxisMusic            *self,
+	AxisMusicTagTamper    tamper,
+	AxisMusicTagProgress  progress,
+	gpointer              progress_data
+){
+	self->tag_tamper = tamper;
+	self->tag_progress = progress;
+	self->tag_progress_data = progress_data;
 }
 
 /* ── States ─────────────────────────────────────────────────────── */

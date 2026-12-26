@@ -35,6 +35,7 @@
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-format.h"
 #include "modules/music/axis-music-names.h"
+#include "modules/music/axis-music-tag.h"
 #include "modules/music/axis-music-words.h"
 
 #include <string.h>
@@ -124,6 +125,8 @@ typedef struct
 	gint64           matched;
 	gchar           *filed_artist;
 	gchar           *filed_album;
+	/* The setting "Write tags at import", as the import began. */
+	gboolean         tags;
 } Album;
 
 /* A file to file: what link() records of it (a unit's owner_data). */
@@ -972,6 +975,7 @@ resolve(
 	album->artist_id = row_int(row, 0, 15);
 	album->various = axis_music_is_various(album->artist);
 	album->naming = axis_music_naming_get(self);
+	album->tags = axis_music_tags_at_import(self);
 	album->source = AXIS_MUSIC_SOURCE_NONE;
 	if (target->grab_release != NULL) {
 		g_autoptr(AxisReleaseMusic) name = axis_release_music_parse(target->grab_release);
@@ -2326,6 +2330,7 @@ album_decide(
 			filed->length_ms = file->media->duration_ms;
 			take->unit->owner_data = filed;
 			take->unit->owner_free = (GDestroyNotify)filed_free;
+			take->unit->album_tags = album->tags;
 			take->quality_text = g_strdup(axis_music_format_name(format_of_file(file->media)));
 			g_ptr_array_add(verdict->tracks, take);
 		}
@@ -2437,6 +2442,160 @@ album_decide(
 	axis_music_assignment_clear(&best);
 }
 
+/* ── A song's tags (design.md section 8) ────────────────────────── */
+
+/* The credit of a track, a recording or an album, and its artists' ids in
+ * the credit's order, one to a line: (credit, n, mbids) of the lateral
+ * joins. */
+#define CREDIT_OF(column) "(SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), ''" \
+	" ORDER BY c.position) AS credit, count(*) AS n, string_agg(ar.mbid::text, E'\\n' ORDER BY c.position) AS mbids" \
+	" FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c." column ")"
+
+/* A text of lines as a list, %NULL for none or an empty one. */
+static gchar **
+lines_list(const gchar *text)
+{
+	return text != NULL && text[0] != '\0' ? g_strsplit(text, "\n", -1) : NULL;
+}
+
+/* What Axis writes of a song, from the store: the track of the release it
+ * was matched to, that release, its group and the credits. */
+static gboolean
+tag_fields(
+	AxisMusic           *self,
+	const Album         *album,
+	const Filed         *filed,
+	AxisMusicTagFields  *fields,
+	gchar              **why
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *track = int_text(filed->track);
+	const gchar *params[1];
+
+	params[0] = track;
+	if (!axis_db_pool_exec(self->pool, "SELECT t.title, rel.title, t.medium, t.position, m.track_count,"
+	        " rel.media_count, CASE rel.date_precision WHEN 'day' THEN to_char(rel.release_date, 'YYYY-MM-DD')"
+	        " WHEN 'month' THEN to_char(rel.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(rel.release_date, 'YYYY')"
+	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END, rel.mbid, tt.provider_id,"
+	        " rec.mbid, t.mbid, rel.status,"
+	        /* The release's types as MusicBrainz Picard writes them, the
+	         * primary first; none when MusicBrainz gave a secondary type
+	         * Axis does not know, since the list would then lack it. */
+	        " CASE WHEN NOT 'unknown' = ANY(g.secondary_types) THEN array_to_string(array_prepend(g.primary_type,"
+	        " g.secondary_types), E'\\n') END, m.format, rel.barcode, rel.catalogue, rel.label,"
+	        " coalesce(tc.credit, rc.credit, ac.credit),"
+	        " CASE WHEN tc.n > 0 THEN tc.n WHEN rc.n > 0 THEN rc.n ELSE ac.n END,"
+	        " CASE WHEN tc.n > 0 THEN tc.mbids WHEN rc.n > 0 THEN rc.mbids ELSE ac.mbids END, ac.n, ac.mbids"
+	        " FROM meta_music_track t JOIN meta_music_release rel ON rel.id = t.release_id"
+	        " JOIN meta_title tt ON tt.id = rel.title_id LEFT JOIN meta_music_group g ON g.title_id = tt.id"
+	        " JOIN meta_music_medium m ON m.release_id = t.release_id AND m.position = t.medium"
+	        " JOIN meta_music_recording rec ON rec.id = t.recording_id"
+	        " LEFT JOIN LATERAL " CREDIT_OF("track_id = t.id") " tc ON true"
+	        " LEFT JOIN LATERAL " CREDIT_OF("recording_id = rec.id") " rc ON true"
+	        " LEFT JOIN LATERAL " CREDIT_OF("title_id = tt.id") " ac ON true"
+	        " WHERE t.id = $1::bigint", 1, params, &row, &local)) {
+		*why = g_strdup_printf("its tags could not be read from the store (%s)", local->message);
+		return FALSE;
+	}
+	if (axis_db_result_get_n_rows(row) != 1) {
+		*why = g_strdup("its track is not in the store any more");
+		return FALSE;
+	}
+	fields->title = g_strdup(axis_db_result_get_text(row, 0, 0));
+	fields->album = g_strdup(axis_db_result_get_text(row, 0, 1));
+	fields->disc = (gint)row_int(row, 0, 2);
+	fields->track = (gint)row_int(row, 0, 3);
+	fields->track_total = (gint)row_int(row, 0, 4);
+	fields->disc_total = (gint)row_int(row, 0, 5);
+	fields->date = g_strdup(axis_db_result_get_text(row, 0, 6));
+	fields->original_date = g_strdup(axis_db_result_get_text(row, 0, 7));
+	fields->release_id = g_strdup(axis_db_result_get_text(row, 0, 8));
+	fields->group_id = g_strdup(axis_db_result_get_text(row, 0, 9));
+	fields->recording_id = g_strdup(axis_db_result_get_text(row, 0, 10));
+	fields->release_track_id = g_strdup(axis_db_result_get_text(row, 0, 11));
+	fields->release_status = g_strdup(axis_db_result_get_text(row, 0, 12));
+	fields->release_types = lines_list(axis_db_result_get_text(row, 0, 13));
+	fields->media = g_strdup(axis_db_result_get_text(row, 0, 14));
+	fields->barcode = g_strdup(axis_db_result_get_text(row, 0, 15));
+	fields->catalogue = g_strdup(axis_db_result_get_text(row, 0, 16));
+	fields->label = g_strdup(axis_db_result_get_text(row, 0, 17));
+	fields->artist = g_strdup(axis_db_result_get_text(row, 0, 18));
+	/* Every artist of the credit, as MusicBrainz Picard writes them. */
+	fields->artist_ids = lines_list(axis_db_result_get_text(row, 0, 20));
+	/* The album artist as the album's folder is named by it. */
+	fields->album_artist = g_strdup(album->various ? "Various Artists" : album->artist);
+	fields->album_artist_ids = lines_list(axis_db_result_get_text(row, 0, 22));
+	fields->compilation = album->various;
+	return TRUE;
+}
+
+/* What the writer is to find in a song's file: an MP3 or a FLAC file by its
+ * codec as the probe read it and by its name; AXIS_MUSIC_TAG_NONE for any
+ * other (an Ogg Vorbis, Opus or M4A file, FLAC in Ogg or Matroska), which
+ * is filed as it came. */
+static AxisMusicTagKind
+tag_kind(
+	const Filed          *filed,
+	const AxisImportUnit *unit
+){
+	const gchar *dot = unit->album_file != NULL ? strrchr(unit->album_file, '.') : NULL;
+
+	if (filed->codec == NULL || dot == NULL)
+		return AXIS_MUSIC_TAG_NONE;
+	if (g_ascii_strcasecmp(dot, ".mp3") == 0 && (strcmp(filed->codec, "mp3") == 0 ||
+	    strcmp(filed->codec, "mp3float") == 0))
+		return AXIS_MUSIC_TAG_MP3;
+	if (g_ascii_strcasecmp(dot, ".flac") == 0 && strcmp(filed->codec, "flac") == 0)
+		return AXIS_MUSIC_TAG_FLAC;
+	return AXIS_MUSIC_TAG_NONE;
+}
+
+static gboolean
+album_tag(
+	gpointer                data,
+	const AxisImportTarget *target,
+	const AxisImportUnit   *unit,
+	gint                    source,
+	gint                    out,
+	GCancellable           *cancellable,
+	struct stat            *proven,
+	gchar                 **proven_sum,
+	gchar                 **why
+){
+	AxisMusic *self = data;
+	const Album *album = target->owner_data;
+	const Filed *filed = unit->owner_data;
+	AxisMusicTagFields fields;
+	AxisMusicTagOptions options;
+	gboolean ok;
+
+	*why = NULL;
+	*proven_sum = NULL;
+	memset(proven, 0, sizeof(*proven));
+	if (album == NULL || filed == NULL) {
+		*why = g_strdup("it is no track of the album");
+		return FALSE;
+	}
+	memset(&options, 0, sizeof(options));
+	options.expected = tag_kind(filed, unit);
+	if (options.expected == AXIS_MUSIC_TAG_NONE) {
+		*why = g_strdup(AXIS_MUSIC_TAG_NOT_WRITTEN);
+		return FALSE;
+	}
+	memset(&fields, 0, sizeof(fields));
+	if (!tag_fields(self, album, filed, &fields, why))
+		return FALSE;
+	/* Axis stopping stops the write within one piece of the audio. */
+	options.cancellable = cancellable;
+	options.tamper = self->tag_tamper;
+	options.progress = self->tag_progress;
+	options.progress_data = self->tag_progress_data;
+	ok = axis_music_tag_write(&options, &fields, source, out, proven, proven_sum, why);
+	axis_music_tag_fields_clear(&fields);
+	return ok;
+}
+
 /* ── After the decision ─────────────────────────────────────────── */
 
 static gboolean
@@ -2479,9 +2638,20 @@ link_file(
 	g_autofree gchar *import = linked->import_id > 0 ? int_text(linked->import_id) : NULL;
 	g_autofree gchar *release = linked->release_name != NULL ? axis_acquire_text_cut(linked->release_name, 300) :
 		NULL;
-	const gchar *params[14];
+	const gchar *params[16];
+	const gchar *tags = "own";
+	g_autofree gchar *tags_note = NULL;
 
 	(void)data;
+	/* What became of its tags (design.md section 8): Axis's, or its own,
+	 * with why when they were asked for. */
+	if (linked->unit != NULL && linked->unit->album_tags) {
+		if (linked->tagged)
+			tags = "axis";
+		else
+			tags_note = axis_acquire_text_cut(linked->untagged != NULL ? linked->untagged : "the tags were not written",
+				1000);
+	}
 	if (filed == NULL) {
 		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "the file is no track of %s",
 			target->label != NULL ? target->label : "the album");
@@ -2530,16 +2700,19 @@ link_file(
 	params[11] = grab;
 	params[12] = import;
 	params[13] = release;
+	params[14] = tags;
+	params[15] = tags_note;
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec,"
-	        " lossless, bit_depth, sample_rate, bitrate, length_ms, grab_id, import_id, release_name)"
+	        " lossless, bit_depth, sample_rate, bitrate, length_ms, grab_id, import_id, release_name, tags, tags_note)"
 	        " VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5, $6, $7::boolean, $8::integer, $9::integer,"
-	        " $10::bigint, $11::integer, $12::bigint, $13::bigint, $14)"
+	        " $10::bigint, $11::integer, $12::bigint, $13::bigint, $14, $15, $16)"
 	        " ON CONFLICT (file_id) DO UPDATE SET album_id = EXCLUDED.album_id, track_id = EXCLUDED.track_id,"
 	        " recording_id = EXCLUDED.recording_id, format = EXCLUDED.format, codec = EXCLUDED.codec,"
 	        " lossless = EXCLUDED.lossless, bit_depth = EXCLUDED.bit_depth, sample_rate = EXCLUDED.sample_rate,"
-	        " bitrate = EXCLUDED.bitrate, length_ms = EXCLUDED.length_ms, tags = 'pending', came = 'import',"
+	        " bitrate = EXCLUDED.bitrate, length_ms = EXCLUDED.length_ms, tags = EXCLUDED.tags,"
+	        " tags_note = EXCLUDED.tags_note, came = 'import',"
 	        " grab_id = EXCLUDED.grab_id, import_id = EXCLUDED.import_id, release_name = EXCLUDED.release_name,"
-	        " filed_at = now()", 14, params, NULL, error))
+	        " filed_at = now()", 16, params, NULL, error))
 		return FALSE;
 	/* An import by Axis of a file at a path a person unlinked by hand is a
 	 * new file: that decision does not hold for it. */
@@ -2722,7 +2895,8 @@ static const AxisImportOwnerInfo owner_info = {
 	NULL,	/* own_folder: the album's folder is the owner's (resolve()) */
 	NULL,	/* book_judge */
 	block_state,
-	album_decide
+	album_decide,
+	album_tag
 };
 
 void

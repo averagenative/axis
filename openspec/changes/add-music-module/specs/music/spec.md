@@ -236,23 +236,59 @@ An album's files SHALL be named by the naming choice, with the artist as the alb
 - **THEN** the album goes into that folder
 
 ### Requirement: Axis tags what it downloads, and nothing else unless asked
-Axis SHALL write the tags of every file it files from a download, from MusicBrainz and the matched release, through the helper `axis-music-tag` on a copy in the volume's work area, and SHALL place the result only after the probe finds the same codec, channels, sample rate and duration, and the audio is found unchanged. It SHALL keep every tag it does not own, and SHALL NOT change a tag of a file already in a library unless an administrator switched Fix tags on and a person approved the plan. When the helper cannot run, a download's files SHALL be filed as they came with their tags pending, and one notice for administrators SHALL name the helper and link to Helper programs. A file whose tags are pending SHALL be tagged by the daily tag check once the helper runs.
+While the setting "Write tags at import" is on, which it is by default, Axis SHALL write the tags of every MP3 and FLAC song it files from a download, from MusicBrainz and the matched release, itself and without another program, into the song's temporary file in the album's folder: its own tags, then every other byte of the download's file as it was, the audio, the pictures and every tag it does not own in their order. An MP3 file's ID3v2 tag SHALL keep its version (2.3 or 2.4), and a file without one SHALL get version 2.3. Axis SHALL give the written file the song's name only after reading it back and proving that its audio is the download's byte for byte, that every tag it does not own has the same bytes in the same order, that each value it wrote reads back as written, and that the file is of the size it predicted, and only after the file, flushed and read back once more from the disk, has the SHA-256 of the bytes it proved; a checksum SHALL be recorded, and a moved download's file deleted, only once so compared. Axis SHALL write every artist id of a credit and the release's types as MusicBrainz Picard writes several values, and SHALL remove a release's fact that MusicBrainz lacks only from a file whose own release id is absent or another release's. Otherwise, and for a song of another format, it SHALL file the download's file as it came, say why in one line on the album's page, and raise one notice only when every song the import filed was filed without tags for a reason other than its format. It SHALL NOT change a file already in a library unless an administrator switched Fix tags on and a person approved the plan. With the setting off, songs SHALL be filed as they came, without a line or a notice.
 
-#### Scenario: A downloaded album is tagged
-- **WHEN** a download of "Copperfen Nights" is taken
-- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers, the album artist and the front cover, and keeps its ReplayGain tags
+#### Scenario: An album is tagged
+- **WHEN** a download of "Copperfen Nights" in MP3 or FLAC is taken
+- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers with their totals, the album artist and the title, and every other byte of the download's file: its audio, its pictures, its ReplayGain and its other tags
 
-#### Scenario: A result whose audio changed
-- **WHEN** the helper's result for a FLAC file has an MD5 of its audio other than the original's
-- **THEN** the result is discarded, the file is filed as it came with its tags pending, and the album's page says why
+#### Scenario: An Ogg, Opus or M4A album
+- **WHEN** a download of "Copperfen Nights" in Ogg Vorbis, Opus or M4A is taken
+- **THEN** each song is filed as it came, the album's page says "Filed without tags:" with why, and no notice is raised for it
 
-#### Scenario: The helper cannot run
-- **WHEN** the helper cannot start, and a download is taken
-- **THEN** its files are filed as they came with their tags pending, and one notice for administrators links to Helper programs
+#### Scenario: The audio changed
+- **WHEN** the file Axis wrote for a song has one byte of audio other than the download's
+- **THEN** the written file is removed, the download's file is filed as it came, the album's page says "Filed without tags:" with the song and why, and when every song of the import was filed so, the album has one notice that links to its page
+
+#### Scenario: The file read back is not the file proven
+- **WHEN** one byte of the file Axis wrote for a song changes after its proof and before it is read back from the disk, which changes neither its inode, its size nor its times
+- **THEN** the written file is removed, the download's file is filed as it came, saying that its checksum differs, and no checksum of the written file is recorded
+
+#### Scenario: A credit of several artists
+- **WHEN** a song of "Copperfen Nights" is credited to "Bo Sample feat. Ada Example", and the album is a live album
+- **THEN** the filed MP3 file holds both artists' ids in one TXXX "MusicBrainz Artist Id" frame, joined by "/" in ID3v2.3 or separated by NUL in ID3v2.4, a FLAC file holds one MUSICBRAINZ_ARTISTID comment for each, and the release type is "album" then "live"
+
+#### Scenario: A file of the same release
+- **WHEN** a song's download was tagged for the release that Axis matched, with a label, a medium and a catalogue number that MusicBrainz does not have
+- **THEN** the filed file keeps them; a download tagged for another release, or for none, has them removed
+
+#### Scenario: A file Axis does not write
+- **WHEN** a song is an MP3 file with an ID3v2.2 or unsynchronised tag, a compressed or encrypted frame, an ASPI or SEEK frame, junk before its first frame, or a tag that takes more than 16 MiB, or a FLAC file with an ID3v2 tag before it or a padding block that is not all zeros
+- **THEN** it is filed as it came, with the reason on the album's page, and nothing is written for it
+
+#### Scenario: Filed without tags, by links
+- **WHEN** files are taken by hard links, and a song's written file fails its proof
+- **THEN** the song is filed as it came by a hard link to the download's file, saying why, and the download keeps its files
+
+#### Scenario: Filed without tags, by copies
+- **WHEN** the Music folder is on another disk than the download, and a song's written file fails its proof
+- **THEN** the song is filed as it came by a verified copy of the download's file, saying why, and the download's file is deleted after the import as after any move across disks
+
+#### Scenario: No room for the tagged copies
+- **WHEN** the download is on the disk of the Music folder, and the disk lacks room for a written copy of each song and the free space to keep when copying
+- **THEN** the album is filed by a move or a hard link as it came, the disk is not filled, and each song's row says that there was no room
+
+#### Scenario: Axis stops while a song is written
+- **WHEN** Axis stops while a song is written, proven or read back
+- **THEN** no file is left under a temporary name, the song is not filed as it came, and the next run writes it and files it
 
 #### Scenario: Files already in a library
 - **WHEN** an album with files already in a library gains a song from a download
-- **THEN** only the new song's file is tagged, and the album's other files are not written
+- **THEN** only the new song's file is written, and the album's other files are not opened for writing
+
+#### Scenario: The setting off
+- **WHEN** "Write tags at import" is off and a download is taken
+- **THEN** each song is filed as it came, and the album's page has no line about tags
 
 ### Requirement: An album's tracks can be played on its page
 An album's page SHALL give each track that has a file its own audio player, which loads nothing until Play is pressed, through the file handler that serves byte ranges. A track whose format most browsers cannot play SHALL say so in words and offer its play link for another player. "Play in another player" SHALL make a list of the album's play links, in order, by a POST, with links that expire. When a track ends, the next track's player SHALL be loaded in its place, and where the browser allows, SHALL start. The player SHALL be for administrators until a switch for listening exists.

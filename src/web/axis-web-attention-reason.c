@@ -96,6 +96,20 @@
 	" THEN 'off' ELSE 'other' END) FROM music_album a JOIN meta_title t ON t.id = a.title_id" \
 	" WHERE a.id = $1::bigint"
 
+/* An album filed without tags (the Music module, stage 1c's tags), by the
+ * album's id: its name, and how the songs of its latest import were filed
+ * ("tagged" when one has Axis's tags, "own" when one was filed as it came
+ * with no reason, the setting "Write tags at import" off, "untagged" when
+ * every one was filed without tags for a reason, "none" when no song is
+ * recorded of an import). */
+#define PROBE_ALBUM_UNTAGGED "SELECT t.title || coalesce(' by ' || (SELECT string_agg(coalesce(c.credited, ar.name)" \
+	" || coalesce(c.join_phrase, ''), '' ORDER BY c.position) FROM meta_music_credit c JOIN meta_music_artist ar" \
+	" ON ar.id = c.artist_id WHERE c.title_id = t.id), ''), (SELECT CASE WHEN count(*) = 0 THEN 'none'" \
+	" WHEN count(*) FILTER (WHERE f.tags = 'axis') > 0 THEN 'tagged' WHEN count(*) FILTER (WHERE f.tags = 'own'" \
+	" AND f.tags_note IS NULL) > 0 THEN 'own' ELSE 'untagged' END FROM music_file f WHERE f.album_id = a.id" \
+	" AND f.import_id = (SELECT max(g.import_id) FROM music_file g WHERE g.album_id = a.id))" \
+	" FROM music_album a JOIN meta_title t ON t.id = a.title_id WHERE a.id = $1::bigint"
+
 /* A followed artist of the Music module (stage 5), by the follow's id: its
  * name, and "failing" while its reads at MusicBrainz fail, else "ok". */
 #define PROBE_MUSIC_FOLLOW "SELECT ar.name, CASE WHEN f.failures > 0 THEN 'failing' ELSE 'ok' END" \
@@ -461,6 +475,29 @@ music_held(
 	if (state_is(end, "off"))
 		return say("Axis no longer looks for %s.", album);
 	return say("%s no longer waits for you.", album);
+}
+
+/* An album whose last import filed every song without tags for a reason
+ * (stage 1c's tags; the notice's subject is the album, its number the
+ * import's): a later import filed songs with Axis's tags, or as they came
+ * with the setting off, the songs are no longer recorded, the album was
+ * removed, or anything else that ended it. */
+static gchar *
+music_untagged(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *album = thing(end, "album", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", album);
+	if (state_is(end, "tagged"))
+		return say("The latest songs of %s were filed with Axis's tags.", album);
+	if (state_is(end, "own"))
+		return say("The latest songs of %s were filed as they came, with \"Write tags at import\" off.", album);
+	if (state_is(end, "none"))
+		return say("The songs of %s that were filed without tags are no longer recorded.", album);
+	return say("%s no longer needs a look for its tags.", album);
 }
 
 /* A folder of a Music folder that waited for a person (stage 4): linked to
@@ -1270,6 +1307,8 @@ static const Kind catalogue[] = {
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,
 	  "Axis can read MusicBrainz's answers again.",
 	  "Axis no longer checks whether it can read MusicBrainz's answers", NULL, NULL },
+	{ { "music.untagged", "the albums", PROBE_ALBUM_UNTAGGED, NAMED }, music_untagged, NULL,
+	  "Axis no longer checks whether %s was filed without tags", "album", NULL },
 	{ { "outbound.down", "the outbound interface", NULL, ALONE }, outbound_down, NULL,
 	  "Axis no longer checks the outbound interface", NULL, NULL },
 	{ { "plugins.held", "the plugins", NULL, ALONE }, NULL, "No action is held for a plugin's answer now%s.",

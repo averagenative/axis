@@ -152,21 +152,24 @@ links to the **Media servers** step, where the Navidrome card is.
 | "Navidrome answered without its libraries." | Navidrome answered, but not with a list of libraries. Axis keeps the libraries and the choices it had. | Test the connection again later. |
 | A request says that Navidrome has no library of the one chosen | The library was removed from Navidrome. | Test the connection, then choose the library of the Music folder again. |
 | A request is **Not sent**, and the note says no library is chosen | The Music folder has no library in the **Navidrome** card. | Choose the library, as above. |
-| An album shows in Navidrome with its old tags | Axis does not write tags in this version. Navidrome shows what the files say. | None yet. |
+| An album shows in Navidrome with its old tags | Navidrome shows what the files say. Axis writes tags only into the MP3 and FLAC songs that it files, when **Write tags at import** is on. Songs filed before, songs filed as they came, and files that were in the Music folder already keep the tags that they have. | Open the album's page in Axis. Its line says why a song was filed without tags. Axis can't fix the tags of files in your library yet. |
 
 ## Known limits
 
 - Axis tells Navidrome of an album when it files one, or restores or
-  renames one. This version does not write tags into files, and does not
-  remove files from the Music folder, so it tells Navidrome of nothing
-  else.
+  renames one. Axis writes tags only into a song as it files it, before it
+  tells Navidrome, and doesn't remove files from the Music folder, so it
+  tells Navidrome of nothing else.
 - A Navidrome that sits behind a path, such as
   `https://example.com/navidrome`, is not supported: the address has no path.
 - When a MusicBrainz album id is written into the files of an album that had
   none, Navidrome 0.66.0 gives the album a new id. Its star, its rating and
   its play count move to the new id, but a phone app or a playlist that keeps
-  the old id no longer finds the album. Axis does not write tags in this
-  version.
+  the old id no longer finds the album. Axis writes tags only into the songs
+  that it files, never into files that are in the Music folder already. When
+  Axis completes an album whose earlier songs have no MusicBrainz album id,
+  the album has songs with the id and songs without it. How Navidrome groups
+  those songs isn't verified.
 - When Navidrome starts a scan of its own in the moment between Axis's
   question and Axis's request, Navidrome ignores Axis's request, and Axis
   does not know it. Navidrome's own watcher, when it is on, then finds the

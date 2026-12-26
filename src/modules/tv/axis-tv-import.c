@@ -2637,7 +2637,8 @@ static const AxisImportOwnerInfo owner_info = {
 	own_folder,
 	NULL,	/* book_judge: not books */
 	block_state,
-	NULL	/* album_decide: the Music module's */
+	NULL,	/* album_decide: the Music module's */
+	NULL	/* album_tag: the Music module's */
 };
 
 void

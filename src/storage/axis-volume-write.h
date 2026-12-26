@@ -486,6 +486,85 @@ axis_volume_write_copy_temp(
 );
 
 /**
+ * AxisVolumeWriteFunc:
+ * @data: the caller's
+ * @source: the file read, at its start
+ * @out: the new, empty file to write, open for reading and writing, at its
+ *   start
+ * @proven: (out): on %TRUE, fstat() of @out as it was proven: the file
+ *   must be the same, of that size and those times, until it is read back
+ * @proven_sum: (out) (transfer full): on %TRUE, the SHA-256 (in lower-case
+ *   hexadecimal) of the bytes it proved, in the file's order: what is read
+ *   back from the disk must have it
+ * @why: (out) (transfer full): when it wrote nothing usable, why, in a
+ *   sentence
+ *
+ * Writes @out from @source (the caller's code, given both as descriptors:
+ * for an import's song, Axis's own tag writer, which reads @source and
+ * writes @out and proves what it wrote).  Returns: %TRUE when @out holds the
+ * file, proven as the caller proves it; %FALSE with *@why otherwise
+ */
+typedef gboolean (*AxisVolumeWriteFunc)(
+	gpointer      data,
+	gint          source,
+	gint          out,
+	struct stat  *proven,
+	gchar       **proven_sum,
+	gchar       **why
+);
+
+/**
+ * axis_volume_write_written_temp:
+ * @source, @src_dir, @src_name, @size, @dst_dir, @temp_name, @step,
+ *   @step_data, @copied: as axis_volume_write_copy_temp()'s; @step is called
+ *   once the file exists (with 0) and once it is written and flushed (with
+ *   its size), before it is read back
+ * @write: makes the file's content (an import's song written with its tags,
+ *   add-music-module stage 1c)
+ * @ino: (out): the temporary file's inode
+ * @written: (out): its size
+ * @checksum: (out) (transfer full): its SHA-256, in hexadecimal
+ * @refused: (out) (transfer full): when @write said no, its reason (the
+ *   function then returns %FALSE without @error)
+ *
+ * As axis_volume_write_copy_temp(), with the copy made by @write rather than
+ * byte for byte: @temp_name is made with O_EXCL, @source is looked at on its
+ * descriptor before @write and again after (the same file throughout, or
+ * the file is refused), the file is flushed, dropped from the cache and read
+ * back from the start, its SHA-256 computed from what was read.  What is
+ * read back must be what @write proved: not empty, the same inode, size
+ * and times as @write's @proven before the flush and after it, as many
+ * bytes read as that size, and the SHA-256 of what was read @write's
+ * @proven_sum (a fault between the proof and the disk changes no inode, no
+ * size and no time); otherwise @write's file is refused (*@refused) as
+ * though @write had said no.  *@checksum is set only then: it is the
+ * compared checksum.  On any failure, and when @write says no, the
+ * temporary file is removed and nothing else exists.
+ *
+ * Returns: %TRUE when the file is written and read back
+ */
+gboolean
+axis_volume_write_written_temp(
+	AxisVolumeGuard      *guard,
+	gint                  source,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               size,
+	gint                  dst_dir,
+	const gchar          *temp_name,
+	AxisVolumeCopyStep    step,
+	gpointer              step_data,
+	AxisVolumeWriteFunc   write,
+	gpointer              write_data,
+	guint64              *ino,
+	guint64              *written,
+	AxisVolumeSourceId   *copied,
+	gchar               **checksum,
+	gchar               **refused,
+	GError              **error
+);
+
+/**
  * axis_volume_write_direct_create:
  * @dir: a direct source's folder in the work area
  *   (axis_volume_write_direct_name_valid()), on the guard's filesystem
