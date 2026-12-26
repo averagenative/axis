@@ -278,7 +278,7 @@ DO $$
 DECLARE
 	kinds text;
 BEGIN
-	SELECT string_agg(quote_literal(k), ', ' ORDER BY k) INTO kinds FROM (
+	SELECT string_agg(quote_literal(k), ', ' ORDER BY k COLLATE "C") INTO kinds FROM (
 		SELECT replace((regexp_matches(pg_get_constraintdef(c.oid), '''((?:[^'']|'''')*)''', 'g'))[1], '''''', '''')
 			AS k
 		FROM pg_constraint c WHERE c.conrelid = 'music_event'::regclass AND c.conname = 'music_event_kind'
