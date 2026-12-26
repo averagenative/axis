@@ -244,10 +244,16 @@ take_token(
 	const AxisMetaProviderInfo *info = fetch->provider->info;
 	gint64 until = 0;
 
+	if (fetch->request_cap > 0 && fetch->requests >= fetch->request_cap) {
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_SHARE,
+			"the %u requests that this read may send to %s are used", fetch->request_cap, info->label);
+		return FALSE;
+	}
 	apply_rate(fetch->meta, fetch->provider);
 	switch (axis_meta_limiter_acquire_first(fetch->provider->limiter, fetch->first && spare_until_us == 0,
 	        spare_until_us, fetch->deadline_us, fetch->cancellable, &until)) {
 	case AXIS_META_LIMIT_OK:
+		fetch->requests++;
 		return TRUE;
 	case AXIS_META_LIMIT_CANCELLED:
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "cancelled");
@@ -299,6 +305,7 @@ axis_meta_fetch_report_failure(
 	AxisMetaLimiter *limiter = fetch->provider->limiter;
 	guint status = response->status;
 
+	fetch->failed_status = g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) ? status : 0;
 	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED)) {
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "cancelled");
 		return;

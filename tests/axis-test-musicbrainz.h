@@ -7,8 +7,9 @@
  *
  * test-meta-musicbrainz.c keeps a stand-in of its own, with the faults the
  * provider's tests need; this one answers each call of design.md section 2
- * as the fixtures do, counts what it was asked, and can answer with
- * something that cannot be read.
+ * as the fixtures do, counts what it was asked, can answer with something
+ * that cannot be read, and can be given an answer of a test's own for a
+ * request (a made-up artist's list, an error status).
  */
 
 #ifndef AXIS_TEST_MUSICBRAINZ_H
@@ -48,6 +49,8 @@ typedef struct
 	gint                  unreadable;	/* atomic: answers that cannot be read, to come */
 	gint                  failing;	/* atomic: answers of 500, to come */
 	gint                  hanging;	/* atomic: requests never answered, to come */
+	GMutex                lock;
+	GPtrArray            *answers;	/* a test's own answers, under @lock */
 } AxisTestMusicBrainz;
 
 AxisTestMusicBrainz *
@@ -80,6 +83,23 @@ axis_test_musicbrainz_hanging(
 	AxisTestMusicBrainz *self,
 	gint                 n
 );
+
+/* From now on a request to @path (as "/ws/2/release-group") whose query
+ * holds @query_part (%NULL: any query) is answered @status with @body, before
+ * the fixtures are; the first such answer given wins.  For the made-up
+ * artists of one test. */
+void
+axis_test_musicbrainz_answer(
+	AxisTestMusicBrainz *self,
+	const gchar         *path,
+	const gchar         *query_part,
+	guint                status,
+	const gchar         *body
+);
+
+/* The answers of axis_test_musicbrainz_answer() given so far, ended. */
+void
+axis_test_musicbrainz_answers_clear(AxisTestMusicBrainz *self);
 
 G_END_DECLS
 

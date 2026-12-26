@@ -39,6 +39,12 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
+	/* For tests: MusicBrainz's requests in an hour (0: the real one), and
+	 * what is called after a follow's list was read, before its albums are
+	 * added (axis_music_set_follow_hook()). */
+	guint         provider_hour;
+	AxisMusicFollowHook follow_hook;
+	gpointer      follow_hook_data;
 	/* The file handler that the songs' players use (stage 2): %NULL until
 	 * axis_music_set_preview(); owned reference. */
 	AxisWebPreview *preview;
@@ -126,6 +132,98 @@ axis_music_request_imports(
 	AxisMusic                *self,
 	AxisAcquireFollowReport  *report,
 	GError                  **error
+);
+
+/* For the follows of artists (stage 5; axis-music-follow.c): what
+ * axis-music.c does of adding albums, in an open transaction. */
+gboolean
+axis_music_in_transaction(
+	AxisMusic  *self,
+	gboolean  (*func)(AxisMusic *self, AxisDbConn *conn, gpointer data, GError **error),
+	gpointer    data,
+	GError    **error
+);
+
+/* One album added in the open transaction (axis_music_add()'s part). */
+gboolean
+axis_music_add_on(
+	AxisMusic           *self,
+	AxisDbConn          *conn,
+	const AxisMusicAdd  *add,
+	const gchar         *user,
+	gint64              *album_id,
+	GError             **error
+);
+
+/* The albums @title_ids of the artist @artist_id added in the open
+ * transaction (axis_music_add_many()'s part), as @how ("artist_list" when
+ * NULL) and by the follow @follow_id (0 for none); *@added how many were
+ * not managed already. */
+gboolean
+axis_music_add_picks_on(
+	AxisMusic     *self,
+	AxisDbConn    *conn,
+	gint64         artist_id,
+	const GArray  *title_ids,
+	gint64         profile_id,
+	gint64         root_id,
+	const gchar   *how,
+	gint64         follow_id,
+	const gchar   *user,
+	guint         *added,
+	GError       **error
+);
+
+/* That the profile and the folder may be an album's (0: the default
+ * profile, and none yet), in the open transaction. */
+gboolean
+axis_music_check_choices(
+	AxisMusic    *self,
+	AxisDbConn   *conn,
+	gint64       *profile_id,
+	gint64        root_id,
+	GError      **error
+);
+
+/* The rows of music_artist as the albums' credits are now. */
+gboolean
+axis_music_artists_settle(
+	AxisDbConn  *conn,
+	GError     **error
+);
+
+/* An album's title as a follow compares it with the albums a person said
+ * no to or has (axis_release_title_key(), at most 1,000 characters; "" when
+ * it has none). */
+gchar *
+axis_music_album_key(const gchar *title);
+
+/* That a person said no to the stored album @title_id (@how: "removed" or
+ * "unticked"), in the open transaction: a row of music_follow_skip for each
+ * artist credited on it and each of its MusicBrainz ids, so that no follow
+ * adds it again, whatever follows are kept now or later. */
+gboolean
+axis_music_refuse_on(
+	AxisDbConn   *conn,
+	gint64        title_id,
+	const gchar  *how,
+	const gchar  *user,
+	GError      **error
+);
+
+/* The album @album_id (of the title @title_id, named @label, its row locked
+ * by the caller) removed as a person removes it, in the open transaction:
+ * its refusal (axis_music_refuse_on()), its row, and the event @text.  The
+ * caller settles the artists' rows (axis_music_artists_settle()) after. */
+gboolean
+axis_music_remove_on(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
 );
 
 /* ── The player (stage 2, axis-music-player.c) ──────────────────── */
