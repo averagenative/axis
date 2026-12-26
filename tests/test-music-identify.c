@@ -1167,6 +1167,31 @@ test_single_or_album(Fixture *fx, gconstpointer data)
 	g_atomic_int_set(&fx->mb->single, 0);
 }
 
+/* Rule 1: files that fit the album cleanly, in a folder whose name says
+ * nothing, with album and artist tags on 2 of their 5 only, are asked
+ * about ("It may be ..."): nothing beyond the tracks names the album.  With
+ * the tags on 3 of the 5 they agree, and the folder is sure. */
+static void
+test_named_by_nothing(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const titles_only[] = { "-y", "2019", NULL };
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Misc/Things", plain, 1, 2);
+	make_tracks(fx, "Misc/Things", titles_only, 3, 5);
+	make_tracks(fx, "Misc/Other Things", plain, 1, 3);
+	make_tracks(fx, "Misc/Other Things", titles_only, 4, 5);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Misc/Things", "asked near");
+	assert_unit(fx, "Misc/Other Things", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file l ON l.id = f.file_id"
+		" WHERE l.rel_path LIKE 'Misc/Things/%%'"), ==, 0);
+	assert_nothing_sought(fx);
+}
+
 /* Rule 2: the edition all the files fit (13 files: the deluxe edition of
  * 15, not the standard one of 12). */
 static void
@@ -1572,6 +1597,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/restart", Fixture, NULL, test_restart);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/partial-folders", Fixture, NULL, test_partial_folders);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/single-or-album", Fixture, NULL, test_single_or_album);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/named-by-nothing", Fixture, NULL, test_named_by_nothing);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/editions", Fixture, NULL, test_editions);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/edition-standard", Fixture, NULL, test_edition_standard);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/album-parts", Fixture, NULL, test_album_parts);
