@@ -39,6 +39,16 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
+	/* The probe recognition reads files with (stage 4): %NULL until
+	 * axis_music_set_probe(). */
+	AxisProbe    *probe;
+	/* For tests: a recognition run's time (0: AXIS_MUSIC_IDENTIFY_RUN_S). */
+	guint         identify_run_ms;
+	/* Music on disk's notice of folders that wait (atomic): 1 while it is
+	 * the counted one, which it stays until at most
+	 * AXIS_MUSIC_DISK_SINGLES_BACK wait, so that a count near the line
+	 * does not raise a new notice at each change. */
+	gint          disk_counted;
 	/* For tests: MusicBrainz's requests in an hour (0: the real one), and
 	 * what is called after a follow's list was read, before its albums are
 	 * added (axis_music_set_follow_hook()). */
@@ -287,6 +297,14 @@ axis_music_player_register(
 /* The pages (axis-music-web.c). */
 void
 axis_music_web_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* Music on disk and Missing songs (axis-music-web-disk.c, stage 4); called
+ * by axis_music_web_register(). */
+void
+axis_music_web_disk_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

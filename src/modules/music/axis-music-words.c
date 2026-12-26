@@ -349,18 +349,6 @@ axis_music_artist_key(const gchar *text)
 	return without_the(folded, trailing);
 }
 
-/* Whether @needle's words are in @hay's, together and in order. */
-static gboolean
-held(
-	const gchar *needle,
-	const gchar *hay
-){
-	g_autofree gchar *n = g_strdup_printf(" %s ", needle);
-	g_autofree gchar *h = g_strdup_printf(" %s ", hay);
-
-	return needle[0] != '\0' && strstr(h, n) != NULL;
-}
-
 /* The names of a credit: split at commas, then at the words that join two
  * names. */
 static GPtrArray *
@@ -439,7 +427,8 @@ axis_music_artists_same(
 	if (key_a == NULL || key_b == NULL || first_a == NULL || first_b == NULL || key_a[0] == '\0' ||
 	    key_b[0] == '\0')
 		return FALSE;
-	if (strcmp(key_a, key_b) == 0 || held(first_a, key_b) || held(first_b, key_a))
+	/* (Whole names only: "Sample" is not "Bo Sample", stage 4's review.) */
+	if (strcmp(key_a, key_b) == 0 || strcmp(first_a, key_b) == 0 || strcmp(first_b, key_a) == 0)
 		return TRUE;
 	names_a = names_of(a);
 	names_b = names_of(b);

@@ -461,6 +461,17 @@ typedef struct
 	 * audio file of another inode, a person's own, unless a person said to
 	 * file beside them: whether the library's index has seen it or not. */
 	GArray             *album_own_inodes;
+	/* (nullable) An album's (stage 4): the folders of a person's that hold
+	 * songs of the album (bytes, "Rock/Bo Sample/Copperfen Nights"), and the
+	 * inodes (guint64) of the audio files in them that the owner counted,
+	 * as the library's index has them.  The run reads the album's folder on
+	 * disk, and for a unit filed beside a person's songs (@album_beside)
+	 * each of these folders too, before it files anything: an audio file of
+	 * another inode, which the owner did not count (one the index has not
+	 * seen), holds the import ("music_folder_unread") whatever a person
+	 * said, so that no second copy of a song Axis has not read is filed. */
+	GPtrArray          *album_person_dirs;
+	GArray             *album_person_inodes;
 } AxisImportTarget;
 
 /**
@@ -548,12 +559,21 @@ typedef struct
 	 * folders it is filed in, each one name the owner made safe from the
 	 * album's metadata, never from the download (@album_artist in the
 	 * album's Music folder, @album_folder in it, and (nullable) @album_disc
-	 * in that), and its file's name with its extension (@album_file).  The
-	 * core places the file at exactly these names, never over a file. */
+	 * in that), and its file's name with its extension (@album_file).
+	 * @album_artist may be a path of names ("Rock/Bo Sample", a person's
+	 * own folder of the album, stage 4), each checked as one name.  The
+	 * core places the file at exactly these names, never over a file.
+	 * @album_beside (stage 4): the folder of @album_artist and @album_folder
+	 * is a person's own, which a person said to file beside: the run opens
+	 * it as it is and never makes it (nor a folder on the way), and holds
+	 * the import when it is not there, holds none of the songs the owner
+	 * counted in it, or a folder of the target's @album_person_dirs is not
+	 * there or holds an audio file the owner did not count. */
 	gchar          *album_artist;
 	gchar          *album_folder;
 	gchar          *album_disc;
 	gchar          *album_file;
+	gboolean        album_beside;
 } AxisImportUnit;
 
 AxisImportUnit *
@@ -1625,6 +1645,17 @@ axis_import_act(
 	const gchar       *user,
 	gint64            *new_import,
 	GError           **error
+);
+
+/* (Stage 4.)  The token axis_import_question_token() gives for the
+ * question that an owner's block of @reason and @text becomes once the
+ * import has stored it (its text made valid and cut as a block's is): so
+ * that an owner can tell, when it decides again, whether what a person
+ * answered is what it would ask now. */
+gchar *
+axis_import_held_token(
+	const gchar *reason,
+	const gchar *text
 );
 
 /* (add-music-module, stage 1c.)  The token of an import's question, its

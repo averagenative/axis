@@ -143,6 +143,12 @@ axis_meta_limiter_failed(
 void
 axis_meta_limiter_answered(AxisMetaLimiter *self);
 
+/* For tests: the pause and the back-off end now, as if their time had
+ * passed.  The failures in a row are kept, so the next failure backs off
+ * for longer, as it would have. */
+void
+axis_meta_limiter_skip_waits(AxisMetaLimiter *self);
+
 /**
  * AxisMetaLimitStatus:
  * @rate, @burst: the budget
