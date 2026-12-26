@@ -446,6 +446,7 @@ axis_music_tag_write_argv(
 	const gchar *const *ffmpeg,
 	AxisMusicTagKind    kind,
 	gboolean            no_xing,
+	gboolean            id3v1,
 	GPtrArray          *pairs
 ){
 	GPtrArray *argv = command(ffmpeg);
@@ -472,8 +473,11 @@ axis_music_tag_write_argv(
 	if (kind == AXIS_MUSIC_TAG_MP3) {
 		add(argv, "-id3v2_version");
 		add(argv, "3");
+		/* (An ID3v1 tag at the end counts in ffprobe's estimate of the
+		 * length of an MP3 without a Xing frame: the written file has one
+		 * when the download's has.) */
 		add(argv, "-write_id3v1");
-		add(argv, "0");
+		add(argv, id3v1 ? "1" : "0");
 		if (no_xing) {
 			add(argv, "-write_xing");
 			add(argv, "0");

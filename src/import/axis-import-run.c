@@ -122,6 +122,9 @@ typedef struct
 	AxisRelease           *grab;
 	gchar                 *mode;	/* "hardlink", "copy" */
 	gchar                 *mode_text;
+	/* (An album on one disk) why its songs are not written with their
+	 * tags: the disk has no room for the copies tagging makes (tag_room()). */
+	gchar                 *untag_why;
 
 	/* Placing. */
 	gint                   root_fd;
@@ -344,6 +347,7 @@ run_clear(Run *run)
 	axis_release_free(run->grab);
 	g_free(run->mode);
 	g_free(run->mode_text);
+	g_free(run->untag_why);
 	if (run->root_fd >= 0)
 		close(run->root_fd);
 	if (run->film_fd >= 0)
@@ -2064,14 +2068,17 @@ typedef struct
 
 static gboolean
 tag_write(
-	gpointer   data,
-	gint       source,
-	gint       out,
-	gchar    **why
+	gpointer      data,
+	gint          source,
+	gint          out,
+	struct stat  *proven,
+	gchar       **why
 ){
 	TagWrite *tw = data;
+	GCancellable *cancellable = tw->run->context != NULL ? axis_job_context_get_cancellable(tw->run->context) : NULL;
 
-	return tw->run->owner->info->album_tag(tw->run->owner->data, tw->run->target, tw->unit, source, out, why);
+	return tw->run->owner->info->album_tag(tw->run->owner->data, tw->run->target, tw->unit, source, out, cancellable,
+		proven, why);
 }
 
 /*
@@ -2106,10 +2113,15 @@ place_one(
 	g_autofree gchar *stored = NULL;
 	g_autofree gchar *src_inode = axis_import_int_text((gint64)f->inode);
 	g_autofree gchar *replaced = replaced_inode > 0 ? axis_import_int_text((gint64)replaced_inode) : NULL;
-	gboolean tag = tag_unit != NULL && replaced_inode == 0;
+	/* A disk without room for the copy tagging makes (on one disk, where
+	 * the song is otherwise moved or linked, taking no room): the song is
+	 * filed as it came, saying why (tag_room()). */
+	gboolean tag = tag_unit != NULL && replaced_inode == 0 && run->untag_why == NULL;
 	const gchar *row_mode = tag ? (mode_moves(run->mode) ? "move_copy" : "copy") : run->mode;
 	gboolean copy = mode_copies(row_mode);
 	gboolean move = g_strcmp0(row_mode, "move") == 0;
+	g_autofree gchar *untagged = tag_unit != NULL && replaced_inode == 0 && run->untag_why != NULL ?
+		g_strdup(run->untag_why) : NULL;
 	gint src_dir = -1;
 	gint src_fd = -1;
 	guint64 temp_ino = 0;
@@ -2122,14 +2134,6 @@ place_one(
 	*inode = 0;
 	*checksum = NULL;
 	memset(&copied, 0, sizeof(copied));
-	if (tag) {
-		const gchar *more[1];
-
-		more[0] = id;
-		if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET tagged = false, untagged = NULL, dest_size = NULL"
-		        " WHERE id = $1::bigint", 1, more, NULL, error))
-			return FALSE;
-	}
 again:
 	{
 		GString *s = g_string_new(NULL);
@@ -2144,7 +2148,7 @@ again:
 		struct stat folder_st;
 		g_autofree gchar *folder_ino = fstat(dir, &folder_st) == 0 ? axis_import_int_text((gint64)folder_st.st_ino) :
 			NULL;
-		const gchar *more[8];
+		const gchar *more[9];
 
 		more[0] = id;
 		more[1] = dest_dir;
@@ -2154,9 +2158,14 @@ again:
 		more[5] = row_mode;
 		more[6] = replaced;
 		more[7] = folder_ino;
+		more[8] = untagged;
+		/* And nothing of an earlier filing of the song: whether it was
+		 * written with its tags, why not, its size then (whether this one
+		 * tags or not). */
 		if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET dest_dir = $2, dest_name = $3, temp_name = $4,"
 		        " temp_inode = $5::bigint, mode = $6, replaced_inode = $7::bigint, dest_dir_inode = $8::bigint,"
-		        " checksum = NULL, step = 'temp' WHERE id = $1::bigint", 8, more, NULL, error))
+		        " checksum = NULL, step = 'temp', tagged = false, untagged = left($9, 1000), dest_size = NULL"
+		        " WHERE id = $1::bigint", 9, more, NULL, error))
 			return FALSE;
 	}
 	if (!step(run, "temp", row, &local))
@@ -2178,6 +2187,10 @@ again:
 			/* (The function removed its temporary file.) */
 			if (refused == NULL || run->crashed)
 				goto fail;
+			/* Stopped (Axis shutting down stops ffmpeg): not a refusal, and
+			 * nothing is filed; the next run files the song. */
+			if (cancelled(run, &local))
+				goto fail;
 			/* Placed as it came, by the run's own mode, saying why. */
 			close(src_fd);
 			src_fd = -1;
@@ -2194,6 +2207,8 @@ again:
 			copy = mode_copies(row_mode);
 			move = g_strcmp0(row_mode, "move") == 0;
 			memset(&copied, 0, sizeof(copied));
+			g_free(untagged);
+			untagged = g_steal_pointer(&refused);
 			goto again;
 		}
 		made = TRUE;
@@ -7555,6 +7570,50 @@ album_folder_songs(
 	return 0;
 }
 
+/*
+ * An album on one disk, whose songs are written with their tags: each one
+ * so written is a copy (where it would be moved or linked, taking no room),
+ * so the disk must have room for them all and "Free space to keep when
+ * copying" besides, as for a copy across disks.  Without it the album is
+ * filed as it came, moved or linked, and each song's row says why
+ * (run->untag_why); the disk is not filled.
+ */
+static void
+tag_room(Run *run)
+{
+	g_autoptr(AxisVolumeInfo) dest = NULL;
+	struct statvfs vfs;
+	guint64 need = 0;
+	guint64 available;
+	guint i;
+
+	g_clear_pointer(&run->untag_why, g_free);
+	if (!run->album || !run->same_volume || mode_copies(run->mode) || run->owner == NULL ||
+	    run->owner->info->album_tag == NULL)
+		return;
+	for (i = 0; i < run->units.plans->len; i++) {
+		const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+
+		if (plan->unit != NULL && plan->unit->album_tags)
+			need += plan->found->size;
+	}
+	if (need == 0 || fstatvfs(axis_volume_guard_get_fd(run->dest), &vfs) != 0)
+		return;
+	available = (guint64)vfs.f_bavail * (guint64)vfs.f_frsize;
+	if (available >= need + (guint64)run->settings.free_floor)
+		return;
+	dest = axis_storage_get_volume(run->self->storage, run->root->volume_id);
+	{
+		g_autofree gchar *needed = axis_size_format(need);
+		g_autofree gchar *has = axis_size_format(available);
+		g_autofree gchar *floor = axis_size_format((guint64)run->settings.free_floor);
+
+		run->untag_why = g_strdup_printf("there was no room on %s for the copies that writing the tags makes (it has "
+			"%s free, the copies need %s, and %s more must stay free: \"Free space to keep when copying\", Settings, "
+			"Imports)", dest != NULL ? dest->name : "the library's disk", has, needed, floor);
+	}
+}
+
 static gboolean
 run_units(
 	Run     *run,
@@ -7608,6 +7667,7 @@ run_units(
 		return FALSE;
 	if (!go)
 		return TRUE;
+	tag_room(run);
 	if (!release_torrent(run, &go, error))
 		return FALSE;
 	if (!go)

@@ -30,6 +30,7 @@
 
 #include "axis-test-sandbox.h"
 #include "modules/music/axis-music-tag.h"
+#include "probe/axis-sandbox.h"
 
 #define RELEASE "c1000000-0000-4000-8000-000000000001"
 #define GROUP "b1000000-0000-4000-8000-000000000001"
@@ -269,7 +270,7 @@ test_args_hostile(void)
 			f.date = g_strdup(word);
 			f.track = 3;
 			pairs = axis_music_tag_pairs(kinds[k], &f);
-			argv = axis_music_tag_write_argv(ffmpeg, kinds[k], TRUE, pairs);
+			argv = axis_music_tag_write_argv(ffmpeg, kinds[k], TRUE, FALSE, pairs);
 			n = g_strv_length(argv);
 			g_assert_cmpstr(argv[0], ==, "/usr/bin/ffmpeg");
 			g_assert_cmpstr(argv[n - 1], ==, "fd:");
@@ -314,11 +315,13 @@ test_args_fixed(void)
 {
 	static const gchar *const ffmpeg[] = { "/opt/made-up/ffmpeg", NULL };
 	static const gchar *const ffprobe[] = { "/opt/made-up/ffprobe", NULL };
-	g_auto(GStrv) mp3 = axis_music_tag_write_argv(ffmpeg, AXIS_MUSIC_TAG_MP3, TRUE, NULL);
-	g_auto(GStrv) ogg = axis_music_tag_write_argv(ffmpeg, AXIS_MUSIC_TAG_OGG, FALSE, NULL);
+	g_auto(GStrv) mp3 = axis_music_tag_write_argv(ffmpeg, AXIS_MUSIC_TAG_MP3, TRUE, FALSE, NULL);
+	g_auto(GStrv) mp3_v1 = axis_music_tag_write_argv(ffmpeg, AXIS_MUSIC_TAG_MP3, FALSE, TRUE, NULL);
+	g_auto(GStrv) ogg = axis_music_tag_write_argv(ffmpeg, AXIS_MUSIC_TAG_OGG, FALSE, FALSE, NULL);
 	g_auto(GStrv) probe = axis_music_tag_probe_argv(ffprobe);
 	g_auto(GStrv) hash = axis_music_tag_hash_argv(ffmpeg, TRUE);
 	g_autofree gchar *mp3_line = g_strjoinv(" ", mp3);
+	g_autofree gchar *mp3_v1_line = g_strjoinv(" ", mp3_v1);
 	g_autofree gchar *ogg_line = g_strjoinv(" ", ogg);
 	g_autofree gchar *probe_line = g_strjoinv(" ", probe);
 	g_autofree gchar *hash_line = g_strjoinv(" ", hash);
@@ -326,6 +329,9 @@ test_args_fixed(void)
 	g_assert_cmpstr(mp3_line, ==, "/opt/made-up/ffmpeg -nostdin -hide_banner -v error -nostats -protocol_whitelist fd"
 		" -format_whitelist mp3,flac,ogg,mov -fd 3 -i fd: -map 0 -c copy -map_metadata 0 -map_chapters 0"
 		" -id3v2_version 3 -write_id3v1 0 -write_xing 0 -f mp3 -protocol_whitelist fd -fd 4 fd:");
+	/* A download that ends with an ID3v1 tag: so does the written file. */
+	g_assert_true(g_str_has_suffix(mp3_v1_line, " -id3v2_version 3 -write_id3v1 1 -f mp3 -protocol_whitelist fd"
+		" -fd 4 fd:"));
 	g_assert_nonnull(strstr(ogg_line, " -map 0:a -c copy "));
 	g_assert_true(g_str_has_suffix(ogg_line, " -f ogg -protocol_whitelist fd -fd 4 fd:"));
 	g_assert_null(strstr(ogg_line, "id3v2"));
@@ -492,6 +498,972 @@ test_compare(void)
 	why = axis_music_tag_compare(AXIS_MUSIC_TAG_FLAC, before, same, after, same, pairs);
 	g_assert_nonnull(strstr(why, "streams"));
 	g_free(why);
+}
+
+/* ── Axis's own reader of tags (axis_music_tag_survey()) ────────── */
+
+static gboolean
+mem_read(
+	gpointer  data,
+	guint64   offset,
+	guint8   *buffer,
+	gsize     length
+){
+	GByteArray *bytes = data;
+
+	g_assert_cmpuint(offset, <=, bytes->len);
+	g_assert_cmpuint(length, <=, bytes->len - offset);
+	memcpy(buffer, bytes->data + offset, length);
+	return TRUE;
+}
+
+/* Why the survey says no to @bytes, or %NULL when it says yes. */
+static gchar *
+survey_of(
+	AxisMusicTagKind    kind,
+	GByteArray         *bytes,
+	GPtrArray          *pairs,
+	AxisMusicTagSurvey *survey
+){
+	AxisMusicTagSurvey local;
+	gchar *why = NULL;
+	gboolean ok = axis_music_tag_survey(kind, mem_read, bytes, bytes->len, pairs, survey != NULL ? survey : &local,
+		&why);
+
+	g_assert_true(ok == (why == NULL));
+	return why;
+}
+
+static void
+put32(
+	GByteArray *b,
+	guint32     v
+){
+	guint8 p[4] = { (guint8)(v >> 24), (guint8)(v >> 16), (guint8)(v >> 8), (guint8)v };
+
+	g_byte_array_append(b, p, 4);
+}
+
+static void
+put32le(
+	GByteArray *b,
+	guint32     v
+){
+	guint8 p[4] = { (guint8)v, (guint8)(v >> 8), (guint8)(v >> 16), (guint8)(v >> 24) };
+
+	g_byte_array_append(b, p, 4);
+}
+
+static void
+put_safe(
+	GByteArray *b,
+	guint32     v
+){
+	guint8 p[4] = { (guint8)((v >> 21) & 0x7f), (guint8)((v >> 14) & 0x7f), (guint8)((v >> 7) & 0x7f),
+		(guint8)(v & 0x7f) };
+
+	g_byte_array_append(b, p, 4);
+}
+
+/* An ID3v2 frame of @version (2, 3 or 4) into @b: @id, @data of @n bytes,
+ * the format flags @flags (2.4's second flag byte, 2.3's). */
+static void
+frame(
+	GByteArray   *b,
+	guint         version,
+	const gchar  *id,
+	const void   *data,
+	gsize         n,
+	guint8        flags
+){
+	if (version == 2) {
+		guint8 h[3] = { (guint8)(n >> 16), (guint8)(n >> 8), (guint8)n };
+
+		g_byte_array_append(b, (const guint8 *)id, 3);
+		g_byte_array_append(b, h, 3);
+	} else {
+		guint8 f[2] = { 0, flags };
+
+		g_byte_array_append(b, (const guint8 *)id, 4);
+		if (version == 4)
+			put_safe(b, (guint32)n);
+		else
+			put32(b, (guint32)n);
+		g_byte_array_append(b, f, 2);
+	}
+	g_byte_array_append(b, data, (guint)n);
+}
+
+/* A text frame: ISO-8859-1, @text (with its NULs, @n bytes). */
+static void
+text_frame(
+	GByteArray  *b,
+	guint        version,
+	const gchar *id,
+	const gchar *text,
+	gsize        n
+){
+	g_autoptr(GByteArray) d = g_byte_array_new();
+	guint8 enc = 0;
+
+	g_byte_array_append(d, &enc, 1);
+	g_byte_array_append(d, (const guint8 *)text, (guint)n);
+	frame(b, version, id, d->data, d->len, 0);
+}
+
+#define TEXT(b, v, id, s) text_frame(b, v, id, s, sizeof(s) - 1)
+
+/* A whole MP3 of @frames (the tag's body) in an ID3v2 tag of @version,
+ * with @flags, and an MP3 frame of silence after it. */
+static GByteArray *
+mp3_of(
+	guint       version,
+	guint8      flags,
+	GByteArray *frames
+){
+	static const guint8 audio[] = { 0xff, 0xfb, 0x90, 0x64, 0, 0, 0, 0 };
+	GByteArray *b = g_byte_array_new();
+	guint8 h[6] = { 'I', 'D', '3', (guint8)version, 0, flags };
+
+	g_byte_array_append(b, h, 6);
+	put_safe(b, frames->len + 16);
+	g_byte_array_append(b, frames->data, frames->len);
+	g_byte_array_set_size(b, b->len + 16);
+	memset(b->data + b->len - 16, 0, 16);
+	g_byte_array_append(b, audio, sizeof(audio));
+	return b;
+}
+
+/* Pairs of the keys Axis writes into an MP3. */
+static GPtrArray *
+mp3_pairs(void)
+{
+	AxisMusicTagFields f;
+	GPtrArray *pairs;
+
+	fields_fill(&f);
+	pairs = axis_music_tag_pairs(AXIS_MUSIC_TAG_MP3, &f);
+	axis_music_tag_fields_clear(&f);
+	return pairs;
+}
+
+/*
+ * Do no harm: the ID3v2 frames that ffmpeg keeps as they are (measured,
+ * design.md section 8) pass, Axis's own frames pass whatever they hold,
+ * and every frame that ffmpeg drops or turns into another is refused by
+ * its name, in each of ID3v2.2, 2.3 and 2.4.
+ */
+static void
+test_survey_id3(void)
+{
+	static const gchar *const lost[] = { "UFID", "POPM", "WXXX", "WOAR", "WCOM", "WOAF", "GEOB", "RVA2", "SYLT",
+		"TSOP", "TSOA", "TSOT", "TSO2", "TSOC", "TCMP", "COMM", "USLT", "TIT1", "PCNT", "MCDI", "ETCO", "TIPL",
+		"TMCL", "TDEN", "TDTG", "TMOO", "TSST", "IPLS", "GRP1", "MVNM", "XYZ1", NULL };
+	g_autoptr(GPtrArray) pairs = mp3_pairs();
+	guint version;
+	guint i;
+
+	for (version = 3; version <= 4; version++) {
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		static const guint8 apic[] = { 0, 'i', 'm', 'a', 'g', 'e', '/', 'p', 'n', 'g', 0, 3, 0, 0x89, 'P', 'N', 'G' };
+		static const guint8 priv1[] = { 'w', 'w', 'w', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0, 1, 2 };
+		static const guint8 priv2[] = { 'o', 't', 'h', 'e', 'r', 0, 9 };
+		static const guint8 txxx[] = { 0, 'R', 'E', 'P', 'L', 'A', 'Y', 'G', 'A', 'I', 'N', '_', 'T', 'R', 'A', 'C',
+			'K', '_', 'G', 'A', 'I', 'N', 0, '-', '6', ' ', 'd', 'B' };
+		static const guint8 mbid[] = { 0, 'M', 'u', 's', 'i', 'c', 'B', 'r', 'a', 'i', 'n', 'z', ' ', 'A', 'l', 'b',
+			'u', 'm', ' ', 'I', 'd', 0, 'x' };
+		g_autofree gchar *why = NULL;
+
+		TEXT(frames, version, "TBPM", "120");
+		TEXT(frames, version, "TCOM", "An Example Composer");
+		TEXT(frames, version, "TCON", "Ambient");
+		TEXT(frames, version, "TSRC", "XX0000000001");
+		TEXT(frames, version, "TSSE", "Lavf");
+		frame(frames, version, "TXXX", txxx, sizeof(txxx), 0);
+		frame(frames, version, "TXXX", mbid, sizeof(mbid), 0);
+		frame(frames, version, "APIC", apic, sizeof(apic), 0);
+		frame(frames, version, "APIC", apic, sizeof(apic), 0);
+		frame(frames, version, "PRIV", priv1, sizeof(priv1), 0);
+		frame(frames, version, "PRIV", priv2, sizeof(priv2), 0);
+		/* Axis's own: written over, whatever they hold, twice too. */
+		TEXT(frames, version, "TIT2", "Old\0Title");
+		TEXT(frames, version, "TIT2", "Again");
+		TEXT(frames, version, "TPUB", "Old Label");
+		if (version == 3) {
+			TEXT(frames, version, "TYER", "2019");
+			TEXT(frames, version, "TDAT", "0403");
+			TEXT(frames, version, "TIME", "1200");
+		} else {
+			TEXT(frames, version, "TDRC", "2019-03");
+		}
+		file = mp3_of(version, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_cmpstr(why, ==, NULL);
+		/* (Without Axis's date the dates are judged as any frame:
+		 * /music-tag/survey/values.) */
+		for (i = 0; lost[i] != NULL; i++) {
+			g_autoptr(GByteArray) more = g_byte_array_new();
+			g_autoptr(GByteArray) bad = NULL;
+			g_autofree gchar *said = NULL;
+
+			g_byte_array_append(more, frames->data, frames->len);
+			TEXT(more, version, lost[i], "x");
+			bad = mp3_of(version, 0, more);
+			said = survey_of(AXIS_MUSIC_TAG_MP3, bad, pairs, NULL);
+			g_assert_nonnull(said);
+			g_assert_nonnull(strstr(said, lost[i]));
+		}
+	}
+	/* ID3v2.2. */
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		g_autofree gchar *why = NULL;
+		static const gchar *const lost22[] = { "COM", "UFI", "ULT", "WXX", "POP", "TCM", "TCP", "TPA", "TBP", "TT1",
+			NULL };
+
+		TEXT(frames, 2, "TT2", "Old Title");
+		TEXT(frames, 2, "TCO", "Ambient");
+		TEXT(frames, 2, "TEN", "An Encoder");
+		file = mp3_of(2, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_cmpstr(why, ==, NULL);
+		for (i = 0; lost22[i] != NULL; i++) {
+			g_autoptr(GByteArray) more = g_byte_array_new();
+			g_autoptr(GByteArray) bad = NULL;
+			g_autofree gchar *said = NULL;
+
+			g_byte_array_append(more, frames->data, frames->len);
+			TEXT(more, 2, lost22[i], "x");
+			bad = mp3_of(2, 0, more);
+			said = survey_of(AXIS_MUSIC_TAG_MP3, bad, pairs, NULL);
+			g_assert_nonnull(strstr(said, lost22[i]));
+		}
+	}
+}
+
+/* A tag of @frames plus @extra frame, its reason (or %NULL). */
+static gchar *
+with_frame(
+	guint        version,
+	GPtrArray   *pairs,
+	const gchar *id,
+	const void  *data,
+	gsize        n
+){
+	g_autoptr(GByteArray) frames = g_byte_array_new();
+	g_autoptr(GByteArray) file = NULL;
+
+	TEXT(frames, version, "TBPM", "120");
+	frame(frames, version, id, data, n, 0);
+	file = mp3_of(version, 0, frames);
+	return survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+}
+
+/*
+ * Values ffmpeg would cut or merge: a text frame of several values (2.4's
+ * NUL between them, or a NUL in 2.3), a frame twice, two TXXX frames of
+ * one name (in any case), two PRIV frames of one owner, a TXXX frame named
+ * as one of ffmpeg's own keys or a frame, a date of 2.4 with a month only.
+ */
+static void
+test_survey_values(void)
+{
+	g_autoptr(GPtrArray) pairs = mp3_pairs();
+	static const guint8 two[] = { 0, 'R', 'o', 'c', 'k', 0, 'P', 'o', 'p' };
+	static const guint8 two16[] = { 1, 0xff, 0xfe, 'A', 0, 0, 0, 0xff, 0xfe, 'B', 0 };
+	static const guint8 one16[] = { 1, 0xff, 0xfe, 'A', 0, 'B', 0, 0, 0 };
+	static const guint8 nobom[] = { 1, 'A', 0, 0, 0 };
+	static const guint8 badenc[] = { 7, 'A' };
+	static const guint8 composer[] = { 0, 'c', 'o', 'm', 'p', 'o', 's', 'e', 'r', 0, 'X' };
+	static const guint8 tbpm[] = { 0, 'T', 'B', 'P', 'M', 0, '9' };
+	static const guint8 multi[] = { 0, 'A', 'R', 'T', 'I', 'S', 'T', 'S', 0, 'A', 0, 'B' };
+	static const guint8 asin[] = { 0, 'A', 'S', 'I', 'N', 0, 'B', '0', '0', '0' };
+	static const gchar *const names[] = { "comment", "Compilation", "album-sort", "lyrics-eng", "TSOP", NULL };
+	gchar *why;
+	guint i;
+
+	why = with_frame(4, pairs, "TCON", two, sizeof(two));
+	g_assert_nonnull(strstr(why, "TCON holds several values"));
+	g_free(why);
+	why = with_frame(3, pairs, "TCOM", two, sizeof(two));
+	g_assert_nonnull(strstr(why, "TCOM holds several values"));
+	g_free(why);
+	why = with_frame(4, pairs, "TCOM", two16, sizeof(two16));
+	g_assert_nonnull(strstr(why, "several values"));
+	g_free(why);
+	why = with_frame(4, pairs, "TCOM", one16, sizeof(one16));
+	g_assert_null(why);
+	why = with_frame(3, pairs, "TCOM", nobom, sizeof(nobom));
+	g_assert_nonnull(strstr(why, "encoding"));
+	g_free(why);
+	why = with_frame(3, pairs, "TCOM", badenc, sizeof(badenc));
+	g_assert_nonnull(strstr(why, "encoding"));
+	g_free(why);
+	why = with_frame(3, pairs, "TXXX", composer, sizeof(composer));
+	g_assert_nonnull(strstr(why, "composer"));
+	g_free(why);
+	why = with_frame(3, pairs, "TXXX", tbpm, sizeof(tbpm));
+	g_assert_nonnull(strstr(why, "named TBPM"));
+	g_free(why);
+	why = with_frame(3, pairs, "TXXX", asin, sizeof(asin));
+	g_assert_null(why);
+	why = with_frame(4, pairs, "TXXX", multi, sizeof(multi));
+	g_assert_nonnull(strstr(why, "ARTISTS holds several values"));
+	g_free(why);
+	for (i = 0; names[i] != NULL; i++) {
+		g_autoptr(GByteArray) d = g_byte_array_new();
+		guint8 z = 0;
+
+		g_byte_array_append(d, &z, 1);
+		g_byte_array_append(d, (const guint8 *)names[i], (guint)strlen(names[i]));
+		g_byte_array_append(d, &z, 1);
+		g_byte_array_append(d, (const guint8 *)"x", 1);
+		why = with_frame(3, pairs, "TXXX", d->data, d->len);
+		g_assert_nonnull(why);
+		g_assert_nonnull(strstr(why, "as another frame"));
+		g_free(why);
+	}
+	/* Twice. */
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		static const guint8 a[] = { 0, 'M', 'o', 'o', 'd', 0, 'c', 'a', 'l', 'm' };
+		static const guint8 b[] = { 0, 'm', 'O', 'O', 'D', 0, 'w', 'a', 'r', 'm' };
+		static const guint8 p[] = { 'o', 'n', 'e', 0, 1 };
+
+		TEXT(frames, 3, "TCOM", "One");
+		TEXT(frames, 3, "TCOM", "Two");
+		file = mp3_of(3, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "two ID3v2 frames TCOM"));
+		g_free(why);
+		g_byte_array_set_size(frames, 0);
+		frame(frames, 3, "TXXX", a, sizeof(a), 0);
+		frame(frames, 3, "TXXX", b, sizeof(b), 0);
+		g_byte_array_unref(file);
+		file = mp3_of(3, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "two ID3v2 frames TXXX"));
+		g_free(why);
+		g_byte_array_set_size(frames, 0);
+		frame(frames, 4, "PRIV", p, sizeof(p), 0);
+		frame(frames, 4, "PRIV", p, sizeof(p), 0);
+		g_byte_array_unref(file);
+		file = mp3_of(4, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "two ID3v2 frames PRIV of one"));
+		g_free(why);
+	}
+	/* 2.4's dates, not Axis's: a year and a day pass, a month alone and a
+	 * time do not. */
+	why = with_frame(4, NULL, "TDRC", "\0002019", 5);
+	g_assert_null(why);
+	why = with_frame(4, NULL, "TDRC", "\0002019-03-04", 11);
+	g_assert_null(why);
+	why = with_frame(4, NULL, "TDRC", "\0002019-03", 8);
+	g_assert_nonnull(strstr(why, "TDRC"));
+	g_free(why);
+	why = with_frame(4, NULL, "TDRC", "\0002019-03-04T10:00", 17);
+	g_assert_nonnull(strstr(why, "TDRC"));
+	g_free(why);
+	/* ID3v2.3's TIME alone, not Axis's: merged into the date. */
+	why = with_frame(3, NULL, "TIME", "\0001200", 5);
+	g_assert_nonnull(strstr(why, "TIME"));
+	g_free(why);
+}
+
+/* The unsynchronisation of @in (0x00 after each 0xFF). */
+static GByteArray *
+unsync(GByteArray *in)
+{
+	GByteArray *out = g_byte_array_new();
+	guint i;
+
+	for (i = 0; i < in->len; i++) {
+		guint8 z = 0;
+
+		g_byte_array_append(out, in->data + i, 1);
+		if (in->data[i] == 0xff)
+			g_byte_array_append(out, &z, 1);
+	}
+	return out;
+}
+
+/*
+ * The tag's own forms: ID3v2.3's whole-tag unsynchronisation (a frame size
+ * of 255 unsynchronised), the extended headers of 2.3 and 2.4, a 2.4 frame
+ * unsynchronised with its data length, all read through to a frame that
+ * is refused after them; a compressed or encrypted frame, a second tag.
+ */
+static void
+test_survey_forms(void)
+{
+	g_autoptr(GPtrArray) pairs = mp3_pairs();
+	g_autofree gchar *long_text = g_strnfill(254, 'a');
+	gchar *why;
+
+	/* 2.3, unsynchronised: TCOM of 255 bytes (its size 00 00 00 FF). */
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) synced = NULL;
+		g_autoptr(GByteArray) file = NULL;
+
+		text_frame(frames, 3, "TCOM", long_text, 254);
+		synced = unsync(frames);
+		file = mp3_of(3, 0x80, synced);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_null(why);
+		TEXT(frames, 3, "COMM", "x");
+		g_byte_array_unref(synced);
+		synced = unsync(frames);
+		g_byte_array_unref(file);
+		file = mp3_of(3, 0x80, synced);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "COMM"));
+		g_free(why);
+	}
+	/* Extended headers. */
+	{
+		g_autoptr(GByteArray) body = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		static const guint8 ext23[] = { 0, 0, 0, 6, 0, 0, 0, 0, 0, 0 };
+		static const guint8 ext24[] = { 0, 0, 0, 6, 1, 0 };
+
+		g_byte_array_append(body, ext23, sizeof(ext23));
+		TEXT(body, 3, "TBPM", "120");
+		TEXT(body, 3, "USLT", "x");
+		file = mp3_of(3, 0x40, body);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "USLT"));
+		g_free(why);
+		g_byte_array_set_size(body, 0);
+		g_byte_array_append(body, ext24, sizeof(ext24));
+		TEXT(body, 4, "TBPM", "120");
+		TEXT(body, 4, "USLT", "x");
+		g_byte_array_unref(file);
+		file = mp3_of(4, 0x40, body);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "USLT"));
+		g_free(why);
+	}
+	/* 2.4: a frame unsynchronised, with its data length; one compressed;
+	 * one encrypted. */
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		static const guint8 data[] = { 0, 0, 0, 5, 0, 'R', 'o', 0xff, 0, 'k' };
+
+		frame(frames, 4, "TCOM", data, sizeof(data), 0x03);
+		TEXT(frames, 4, "WOAR", "x");
+		file = mp3_of(4, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "WOAR"));
+		g_free(why);
+		g_byte_array_set_size(frames, 0);
+		frame(frames, 4, "TCOM", data, sizeof(data), 0x09);
+		g_byte_array_unref(file);
+		file = mp3_of(4, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "compressed or encrypted"));
+		g_free(why);
+		g_byte_array_set_size(frames, 0);
+		frame(frames, 3, "TCOM", data, sizeof(data), 0x40);
+		g_byte_array_unref(file);
+		file = mp3_of(3, 0, frames);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "compressed or encrypted"));
+		g_free(why);
+	}
+	/* A second tag after the first. */
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) first = NULL;
+		g_autoptr(GByteArray) second = NULL;
+		g_autoptr(GByteArray) both = g_byte_array_new();
+
+		TEXT(frames, 3, "TBPM", "120");
+		first = mp3_of(3, 0, frames);
+		second = mp3_of(3, 0, frames);
+		g_byte_array_append(both, first->data, first->len - 8);
+		g_byte_array_append(both, second->data, second->len);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, both, pairs, NULL);
+		g_assert_nonnull(strstr(why, "second ID3v2 tag"));
+		g_free(why);
+	}
+	/* Chapters: a title and a subtitle inside pass; a link does not; one
+	 * without a title does not; a table of contents with frames inside
+	 * does not. */
+	{
+		g_autoptr(GByteArray) chap = g_byte_array_new();
+		g_autoptr(GByteArray) sub = g_byte_array_new();
+		static const guint8 times[16] = { 0 };
+		static const guint8 ctoc[] = { 't', 'o', 'c', 0, 3, 1, 'c', 'h', '1', 0 };
+
+		g_byte_array_append(chap, (const guint8 *)"ch1", 4);
+		g_byte_array_append(chap, times, 16);
+		TEXT(sub, 4, "TIT2", "Part One");
+		TEXT(sub, 4, "TIT3", "Sub");
+		g_byte_array_append(chap, sub->data, sub->len);
+		why = with_frame(4, pairs, "CHAP", chap->data, chap->len);
+		g_assert_null(why);
+		why = with_frame(4, pairs, "CTOC", ctoc, sizeof(ctoc));
+		g_assert_null(why);
+		g_byte_array_set_size(sub, 0);
+		TEXT(sub, 4, "WXXX", "x");
+		g_byte_array_append(chap, sub->data, sub->len);
+		why = with_frame(4, pairs, "CHAP", chap->data, chap->len);
+		g_assert_nonnull(strstr(why, "WXXX inside its chapter"));
+		g_free(why);
+		g_byte_array_set_size(chap, 0);
+		g_byte_array_append(chap, (const guint8 *)"ch1", 4);
+		g_byte_array_append(chap, times, 16);
+		why = with_frame(4, pairs, "CHAP", chap->data, chap->len);
+		g_assert_nonnull(strstr(why, "no title"));
+		g_free(why);
+		g_byte_array_set_size(chap, 0);
+		g_byte_array_append(chap, ctoc, sizeof(ctoc));
+		TEXT(chap, 4, "TIT2", "Contents");
+		why = with_frame(4, pairs, "CTOC", chap->data, chap->len);
+		g_assert_nonnull(strstr(why, "CTOC"));
+		g_free(why);
+	}
+}
+
+/* A FLAC file: its marker, a STREAMINFO block, @blocks (each with its
+ * header but its last flag), the last flag set on the last. */
+static GByteArray *
+flac_of(GPtrArray *blocks)
+{
+	GByteArray *b = g_byte_array_new();
+	guint8 info[38] = { 0, 0, 0, 34 };
+	guint i;
+
+	g_byte_array_append(b, (const guint8 *)"fLaC", 4);
+	if (blocks->len == 0)
+		info[0] |= 0x80;
+	g_byte_array_append(b, info, sizeof(info));
+	for (i = 0; i < blocks->len; i++) {
+		GByteArray *block = g_ptr_array_index(blocks, i);
+		guint at = b->len;
+
+		g_byte_array_append(b, block->data, block->len);
+		if (i + 1 == blocks->len)
+			b->data[at] |= 0x80;
+	}
+	return b;
+}
+
+/* A block of @type holding @data. */
+static GByteArray *
+block_of(
+	guint8      type,
+	GByteArray *data
+){
+	GByteArray *b = g_byte_array_new();
+	guint8 h[4] = { type, (guint8)(data->len >> 16), (guint8)(data->len >> 8), (guint8)data->len };
+
+	g_byte_array_append(b, h, 4);
+	g_byte_array_append(b, data->data, data->len);
+	return b;
+}
+
+/* Vorbis comments of @entries ("NAME=value"), ended by %NULL. */
+static GByteArray *
+comments_of(const gchar *const *entries)
+{
+	GByteArray *b = g_byte_array_new();
+	guint n = entries != NULL ? g_strv_length((gchar **)entries) : 0;
+	guint i;
+
+	put32le(b, 7);
+	g_byte_array_append(b, (const guint8 *)"Example", 7);
+	put32le(b, n);
+	for (i = 0; i < n; i++) {
+		put32le(b, (guint32)strlen(entries[i]));
+		g_byte_array_append(b, (const guint8 *)entries[i], (guint)strlen(entries[i]));
+	}
+	return b;
+}
+
+static gchar *
+flac_comments(
+	const gchar *const *entries,
+	GPtrArray          *pairs
+){
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+	g_autoptr(GByteArray) c = comments_of(entries);
+	g_autoptr(GByteArray) file = NULL;
+
+	g_ptr_array_add(blocks, block_of(4, c));
+	file = flac_of(blocks);
+	return survey_of(AXIS_MUSIC_TAG_FLAC, file, pairs, NULL);
+}
+
+/* An Ogg page of @serial holding @packet whole (@first: it begins the
+ * stream), into @b. */
+static void
+ogg_page(
+	GByteArray   *b,
+	guint32       serial,
+	guint32       sequence,
+	gboolean      first,
+	const guint8 *packet,
+	gsize         n
+){
+	guint8 h[27] = { 'O', 'g', 'g', 'S', 0, (guint8)(first ? 2 : 0) };
+	g_autoptr(GByteArray) lacing = g_byte_array_new();
+	gsize left = n;
+
+	h[14] = (guint8)serial;
+	h[15] = (guint8)(serial >> 8);
+	h[16] = (guint8)(serial >> 16);
+	h[17] = (guint8)(serial >> 24);
+	h[18] = (guint8)sequence;
+	for (;;) {
+		guint8 l = (guint8)MIN(left, 255);
+
+		g_byte_array_append(lacing, &l, 1);
+		if (left < 255)
+			break;
+		left -= 255;
+	}
+	g_assert_cmpuint(lacing->len, <=, 255);
+	h[26] = (guint8)lacing->len;
+	g_byte_array_append(b, h, 27);
+	g_byte_array_append(b, lacing->data, lacing->len);
+	g_byte_array_append(b, packet, (guint)n);
+}
+
+static gchar *
+ogg_comments(
+	gboolean            opus,
+	const gchar *const *entries,
+	GPtrArray          *pairs
+){
+	g_autoptr(GByteArray) file = g_byte_array_new();
+	g_autoptr(GByteArray) head = g_byte_array_new();
+	g_autoptr(GByteArray) tags = g_byte_array_new();
+	g_autoptr(GByteArray) c = comments_of(entries);
+	static const guint8 zeros[22] = { 0 };
+
+	g_byte_array_append(head, (const guint8 *)(opus ? "OpusHead" : "\001vorbis"), opus ? 8 : 7);
+	g_byte_array_append(head, zeros, sizeof(zeros));
+	g_byte_array_append(tags, (const guint8 *)(opus ? "OpusTags" : "\003vorbis"), opus ? 8 : 7);
+	g_byte_array_append(tags, c->data, c->len);
+	ogg_page(file, 77, 0, TRUE, head->data, head->len);
+	ogg_page(file, 77, 1, FALSE, tags->data, tags->len);
+	return survey_of(AXIS_MUSIC_TAG_OGG, file, pairs, NULL);
+}
+
+/*
+ * Vorbis comments, of FLAC and of Ogg Vorbis and Opus: a name twice (in
+ * any case) is refused unless Axis writes it; so are COMMENT (renamed),
+ * a picture in a comment, a comment without a name or '='; a FLAC file's
+ * APPLICATION and CUESHEET blocks, two blocks of comments, and a tag before
+ * its marker.  Pictures, padding and the seek table pass.
+ */
+static void
+test_survey_vorbis(void)
+{
+	static const gchar *const ok[] = { "TITLE=Old", "title=Older", "ARTIST=A", "ARTIST=B", "GENRE=Ambient",
+		"REPLAYGAIN_TRACK_GAIN=-6 dB", "Made Up Key=x", "ENCODER=x", "ENCODER=y", NULL };
+	static const gchar *const twice[] = { "GENRE=Ambient", "genre=Drone", NULL };
+	static const gchar *const comment[] = { "COMMENT=A note", NULL };
+	static const gchar *const picture[] = { "METADATA_BLOCK_PICTURE=AAAA", NULL };
+	static const gchar *const no_eq[] = { "JUSTWORDS", NULL };
+	static const gchar *const no_name[] = { "=value", NULL };
+	AxisMusicTagFields f;
+	g_autoptr(GPtrArray) pairs = NULL;
+	gchar *why;
+	guint opus;
+
+	fields_fill(&f);
+	pairs = axis_music_tag_pairs(AXIS_MUSIC_TAG_FLAC, &f);
+	axis_music_tag_fields_clear(&f);
+	why = flac_comments(ok, pairs);
+	g_assert_null(why);
+	why = flac_comments(twice, pairs);
+	g_assert_nonnull(strstr(why, "genre appears more than once"));
+	g_free(why);
+	why = flac_comments(comment, pairs);
+	g_assert_nonnull(strstr(why, "COMMENT"));
+	g_free(why);
+	why = flac_comments(picture, pairs);
+	g_assert_nonnull(strstr(why, "METADATA_BLOCK_PICTURE"));
+	g_free(why);
+	why = flac_comments(no_eq, pairs);
+	g_assert_nonnull(strstr(why, "NAME=value"));
+	g_free(why);
+	why = flac_comments(no_name, pairs);
+	g_assert_nonnull(strstr(why, "NAME=value"));
+	g_free(why);
+	for (opus = 0; opus <= 1; opus++) {
+		why = ogg_comments(opus, ok, pairs);
+		g_assert_null(why);
+		why = ogg_comments(opus, twice, pairs);
+		g_assert_nonnull(strstr(why, "more than once"));
+		g_free(why);
+	}
+	/* The blocks of a FLAC file. */
+	{
+		g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+		g_autoptr(GByteArray) c = comments_of(ok);
+		g_autoptr(GByteArray) small = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		g_autoptr(GByteArray) tagged = g_byte_array_new();
+
+		g_byte_array_set_size(small, 12);
+		memset(small->data, 0, small->len);
+		g_ptr_array_add(blocks, block_of(1, small));
+		g_ptr_array_add(blocks, block_of(3, small));
+		g_ptr_array_add(blocks, block_of(6, small));
+		g_ptr_array_add(blocks, block_of(4, c));
+		file = flac_of(blocks);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, file, pairs, NULL);
+		g_assert_null(why);
+		g_ptr_array_add(blocks, block_of(2, small));
+		g_byte_array_unref(file);
+		file = flac_of(blocks);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "APPLICATION"));
+		g_free(why);
+		g_ptr_array_remove_index(blocks, blocks->len - 1);
+		g_ptr_array_add(blocks, block_of(5, small));
+		g_byte_array_unref(file);
+		file = flac_of(blocks);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "CUESHEET"));
+		g_free(why);
+		g_ptr_array_remove_index(blocks, blocks->len - 1);
+		g_ptr_array_add(blocks, block_of(4, c));
+		g_byte_array_unref(file);
+		file = flac_of(blocks);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "two blocks of comments"));
+		g_free(why);
+		g_ptr_array_remove_index(blocks, blocks->len - 1);
+		g_ptr_array_add(blocks, block_of(9, small));
+		g_byte_array_unref(file);
+		file = flac_of(blocks);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "type 9"));
+		g_free(why);
+		/* An ID3v2 tag before the marker. */
+		g_byte_array_append(tagged, (const guint8 *)"ID3\003\000\000\000\000\000\000", 10);
+		g_byte_array_append(tagged, file->data, file->len);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, tagged, pairs, NULL);
+		g_assert_nonnull(strstr(why, "does not begin as a FLAC file"));
+		g_free(why);
+	}
+}
+
+/* An MPEG-1 layer III frame of @mono with a Xing (or Info) frame holding
+ * LAME's tag of @delay and @padding, after @tag bytes of ID3v2; @id3v1:
+ * an ID3v1 tag ends it. */
+static GByteArray *
+lame_of(
+	gboolean mono,
+	guint    delay,
+	guint    padding,
+	gboolean info,
+	gboolean id3v1
+){
+	GByteArray *b = g_byte_array_new();
+	guint8 h[4] = { 0xff, 0xfb, 0x90, (guint8)(mono ? 0xc4 : 0x64) };
+	guint8 lame[36] = { 'L', 'A', 'M', 'E', '3', '.', '1', '0', '0' };
+	guint side = mono ? 17 : 32;
+
+	g_byte_array_append(b, (const guint8 *)"ID3\004\000\000\000\000\000\000", 10);
+	g_byte_array_append(b, h, 4);
+	g_byte_array_set_size(b, b->len + side);
+	memset(b->data + b->len - side, 0, side);
+	g_byte_array_append(b, (const guint8 *)(info ? "Info" : "Xing"), 4);
+	put32(b, 0x01);
+	put32(b, 100);
+	lame[21] = (guint8)(delay >> 4);
+	lame[22] = (guint8)(((delay & 0x0f) << 4) | ((padding >> 8) & 0x0f));
+	lame[23] = (guint8)padding;
+	g_byte_array_append(b, lame, sizeof(lame));
+	g_byte_array_set_size(b, b->len + 400);
+	memset(b->data + b->len - 400, 0, 400);
+	if (id3v1) {
+		guint8 v1[128] = { 'T', 'A', 'G' };
+
+		g_byte_array_append(b, v1, sizeof(v1));
+	}
+	return b;
+}
+
+/*
+ * LAME's delay and padding, read by Axis (the same with any ffmpeg):
+ * mono and stereo, Xing and Info; a difference of padding alone is told;
+ * an ID3v1 tag at the end is found.
+ */
+static void
+test_survey_gapless(void)
+{
+	guint mono;
+
+	for (mono = 0; mono <= 1; mono++) {
+		g_autoptr(GByteArray) a = lame_of(mono, 576, 756, mono, FALSE);
+		g_autoptr(GByteArray) b = lame_of(mono, 576, 856, !mono, TRUE);
+		g_autoptr(GByteArray) c = lame_of(mono, 576, 756, !mono, TRUE);
+		AxisMusicTagSurvey sa;
+		AxisMusicTagSurvey sb;
+		AxisMusicTagSurvey sc;
+		g_autofree gchar *differ = NULL;
+		g_autofree gchar *same = NULL;
+		g_autofree gchar *why = NULL;
+
+		g_assert_true(axis_music_tag_survey_gapless(mem_read, a, a->len, &sa));
+		g_assert_true(axis_music_tag_survey_gapless(mem_read, b, b->len, &sb));
+		g_assert_true(axis_music_tag_survey_gapless(mem_read, c, c->len, &sc));
+		g_assert_true(sa.xing && sa.lame);
+		g_assert_cmpuint(sa.lame_delay, ==, 576);
+		g_assert_cmpuint(sa.lame_padding, ==, 756);
+		g_assert_cmpuint(sb.lame_padding, ==, 856);
+		g_assert_false(sa.id3v1);
+		g_assert_true(sb.id3v1);
+		differ = axis_music_tag_gapless_differ(&sa, &sb);
+		g_assert_nonnull(strstr(differ, "gapless"));
+		same = axis_music_tag_gapless_differ(&sa, &sc);
+		g_assert_null(same);
+		/* The survey of a whole file finds the same. */
+		why = survey_of(AXIS_MUSIC_TAG_MP3, b, NULL, &sb);
+		g_assert_null(why);
+		g_assert_true(sb.lame && sb.id3v1);
+		g_assert_cmpuint(sb.lame_padding, ==, 856);
+	}
+}
+
+/*
+ * Hostile bytes: every cut of a tag of each kind, sizes past the tag or
+ * the file, sizes that are not synchsafe, more frames than the reader
+ * reads, a frame larger than it reads: each is read without reading past
+ * its bytes (mem_read asserts it), and none is said yes to unless whole.
+ */
+static void
+test_survey_hostile(void)
+{
+	g_autoptr(GPtrArray) pairs = mp3_pairs();
+	g_autoptr(GByteArray) frames = g_byte_array_new();
+	g_autoptr(GByteArray) mp3 = NULL;
+	g_autoptr(GByteArray) flac = NULL;
+	g_autoptr(GByteArray) ogg = g_byte_array_new();
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+	static const gchar *const entries[] = { "GENRE=Ambient", "Made Up=x", NULL };
+	g_autoptr(GByteArray) c = comments_of(entries);
+	gchar *why;
+	guint n;
+
+	TEXT(frames, 4, "TBPM", "120");
+	TEXT(frames, 4, "TCOM", "A Composer");
+	mp3 = mp3_of(4, 0, frames);
+	g_ptr_array_add(blocks, block_of(4, c));
+	flac = flac_of(blocks);
+	{
+		g_autoptr(GByteArray) head = g_byte_array_new();
+		g_autoptr(GByteArray) tags = g_byte_array_new();
+		static const guint8 zeros[22] = { 0 };
+
+		g_byte_array_append(head, (const guint8 *)"\001vorbis", 7);
+		g_byte_array_append(head, zeros, sizeof(zeros));
+		g_byte_array_append(tags, (const guint8 *)"\003vorbis", 7);
+		g_byte_array_append(tags, c->data, c->len);
+		ogg_page(ogg, 5, 0, TRUE, head->data, head->len);
+		ogg_page(ogg, 5, 1, FALSE, tags->data, tags->len);
+	}
+	for (n = 0; n < flac->len; n++) {
+		g_autoptr(GByteArray) cut = g_byte_array_new();
+
+		g_byte_array_append(cut, flac->data, n);
+		why = survey_of(AXIS_MUSIC_TAG_FLAC, cut, pairs, NULL);
+		g_assert_nonnull(why);
+		g_free(why);
+	}
+	for (n = 0; n < ogg->len; n++) {
+		g_autoptr(GByteArray) cut = g_byte_array_new();
+
+		g_byte_array_append(cut, ogg->data, n);
+		why = survey_of(AXIS_MUSIC_TAG_OGG, cut, pairs, NULL);
+		g_assert_nonnull(why);
+		g_free(why);
+	}
+	/* (An MP3 cut inside its tag says no; past it, its audio is short.) */
+	for (n = 0; n < mp3->len; n++) {
+		g_autoptr(GByteArray) cut = g_byte_array_new();
+
+		g_byte_array_append(cut, mp3->data, n);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, cut, pairs, NULL);
+		if (n >= 10 && n < mp3->len - 8)
+			g_assert_nonnull(why);
+		g_free(why);
+	}
+	/* Every byte of each, changed to each of three values. */
+	for (n = 0; n < mp3->len + flac->len + ogg->len; n++) {
+		static const guint8 values[] = { 0x00, 0x7f, 0xff };
+		guint v;
+
+		for (v = 0; v < G_N_ELEMENTS(values); v++) {
+			GByteArray *which = n < mp3->len ? mp3 : n < mp3->len + flac->len ? flac : ogg;
+			AxisMusicTagKind kind = which == mp3 ? AXIS_MUSIC_TAG_MP3 : which == flac ? AXIS_MUSIC_TAG_FLAC :
+				AXIS_MUSIC_TAG_OGG;
+			guint at = which == mp3 ? n : which == flac ? n - mp3->len : n - mp3->len - flac->len;
+			g_autoptr(GByteArray) bent = g_byte_array_new();
+
+			g_byte_array_append(bent, which->data, which->len);
+			bent->data[at] = values[v];
+			g_free(survey_of(kind, bent, pairs, NULL));
+		}
+	}
+	/* A frame size past the tag; a size not synchsafe; a tag past the
+	 * file. */
+	{
+		g_autoptr(GByteArray) bad = g_byte_array_new();
+		static const guint8 h[] = { 'I', 'D', '3', 4, 0, 0, 0, 0, 0, 20, 'T', 'B', 'P', 'M', 0, 0, 1, 0, 0, 0 };
+		static const guint8 h2[] = { 'I', 'D', '3', 4, 0, 0, 0, 0, 0, 20, 'T', 'B', 'P', 'M', 0, 0, 0, 0x80, 0, 0 };
+		static const guint8 h3[] = { 'I', 'D', '3', 3, 0, 0, 0, 0, 0x7f, 0x7f, 'T' };
+
+		g_byte_array_append(bad, h, sizeof(h));
+		g_byte_array_set_size(bad, 40);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, bad, pairs, NULL);
+		g_assert_nonnull(strstr(why, "longer than its tag"));
+		g_free(why);
+		g_byte_array_set_size(bad, 0);
+		g_byte_array_append(bad, h2, sizeof(h2));
+		g_byte_array_set_size(bad, 40);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, bad, pairs, NULL);
+		g_assert_nonnull(strstr(why, "cannot read"));
+		g_free(why);
+		g_byte_array_set_size(bad, 0);
+		g_byte_array_append(bad, h3, sizeof(h3));
+		why = survey_of(AXIS_MUSIC_TAG_MP3, bad, pairs, NULL);
+		g_assert_nonnull(strstr(why, "longer than the file"));
+		g_free(why);
+	}
+	/* More frames than are read; a frame of more than 1 MiB. */
+	{
+		g_autoptr(GByteArray) many = g_byte_array_new();
+		g_autoptr(GByteArray) file = NULL;
+		g_autofree gchar *big = g_strnfill(1024 * 1024 + 1, 'a');
+		guint i;
+
+		for (i = 0; i < AXIS_MUSIC_TAG_SURVEY_ITEMS + 1; i++)
+			frame(many, 3, "APIC", "\0x\0\0", 4, 0);
+		file = mp3_of(3, 0, many);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "more than"));
+		g_free(why);
+		g_byte_array_set_size(many, 0);
+		text_frame(many, 3, "TCOM", big, strlen(big));
+		g_byte_array_unref(file);
+		file = mp3_of(3, 0, many);
+		why = survey_of(AXIS_MUSIC_TAG_MP3, file, pairs, NULL);
+		g_assert_nonnull(strstr(why, "larger than 1 MiB"));
+		g_free(why);
+	}
 }
 
 /* ── With ffmpeg ────────────────────────────────────────────────── */
@@ -682,16 +1654,39 @@ write_tags(
 	g_autofree gchar *out = g_build_filename(fx->dir, to, NULL);
 	gint in_fd = open(source, O_RDONLY | O_CLOEXEC);
 	gint out_fd = open(out, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	struct stat proven;
+	struct stat st;
 	gboolean ok;
 
 	g_assert_cmpint(in_fd, >=, 0);
 	g_assert_cmpint(out_fd, >=, 0);
-	ok = axis_music_tag_write(&fx->tools, fields, in_fd, out_fd, why);
+	ok = axis_music_tag_write(&fx->tools, fields, in_fd, out_fd, &proven, why);
 	close(in_fd);
+	/* What was proven is the file as it is. */
+	if (ok) {
+		g_assert_cmpint(fstat(out_fd, &st), ==, 0);
+		g_assert_cmpint(proven.st_size, >, 0);
+		g_assert_cmpint(proven.st_size, ==, st.st_size);
+		g_assert_cmpuint(proven.st_ino, ==, st.st_ino);
+	}
 	close(out_fd);
 	if (!ok)
 		g_test_message("%s not written: %s", source, *why);
 	return ok;
+}
+
+/* Whether this ffmpeg has the encoder @name (make-music-album.sh needs
+ * one for each format). */
+static gboolean
+has_encoder(
+	Fixture     *fx,
+	const gchar *name
+){
+	const gchar *argv[] = { fx->ffmpeg, "-hide_banner", "-encoders", NULL };
+	g_autofree gchar *out = spawn(argv);
+	g_autofree gchar *word = g_strdup_printf(" %s ", name);
+
+	return strstr(out, word) != NULL;
 }
 
 static const gchar *
@@ -743,15 +1738,16 @@ test_each_format(Fixture *fx, gconstpointer data)
 	{
 		const gchar *format;
 		const gchar *ext;
+		const gchar *encoder;
 		gboolean     picture;
 		gboolean     ids;
 		const gchar *date;
 	} cases[] = {
-		{ "mp3", "mp3", TRUE, TRUE, "2019" },
-		{ "flac", "flac", TRUE, TRUE, "2019-03" },
-		{ "ogg", "ogg", FALSE, TRUE, "2019-03" },
-		{ "opus", "opus", FALSE, TRUE, "2019-03" },
-		{ "m4a", "m4a", TRUE, FALSE, "2019-03" },
+		{ "mp3", "mp3", "libmp3lame", TRUE, TRUE, "2019" },
+		{ "flac", "flac", "flac", TRUE, TRUE, "2019-03" },
+		{ "ogg", "ogg", "libvorbis", FALSE, TRUE, "2019-03" },
+		{ "opus", "opus", "libopus", FALSE, TRUE, "2019-03" },
+		{ "m4a", "m4a", "aac", TRUE, FALSE, "2019-03" },
 	};
 	guint i;
 
@@ -773,6 +1769,12 @@ test_each_format(Fixture *fx, gconstpointer data)
 		AxisMusicTagFields f;
 		GHashTable *tags;
 
+		/* (An ffmpeg built without the format's encoder cannot make the
+		 * track: that format is left out, not failed.) */
+		if (!has_encoder(fx, cases[i].encoder)) {
+			g_test_message("%s left out: this ffmpeg has no encoder %s", cases[i].format, cases[i].encoder);
+			continue;
+		}
 		g_test_message("%s", cases[i].format);
 		source = remux(fx, made, with_name, cases[i].picture, strcmp(cases[i].ext, "ogg") == 0 ||
 			strcmp(cases[i].ext, "opus") == 0 ? rg_ogg : rg);
@@ -1090,6 +2092,343 @@ test_sandbox_allowed(Fixture *fx, gconstpointer data)
 	axis_music_tag_fields_clear(&f);
 }
 
+/* The size of @path. */
+static goffset
+size_of(const gchar *path)
+{
+	struct stat st;
+
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	return st.st_size;
+}
+
+/*
+ * Spec (music): The proof reads only.  A stand-in ffmpeg that, asked to
+ * decode the written file (the proof's run, -xerror), runs the real ffmpeg
+ * (whose hashes are right) and then cuts the file it was given to nothing,
+ * through its descriptor 3 and again by reopening that descriptor for
+ * writing: the proof is given the written file opened for reading only,
+ * so the first cannot cut it, and the file must be as it was after the
+ * proof, so the second is refused.  Whatever happens, no empty or changed
+ * file is said to be written.
+ */
+static void
+test_proof_read_only(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *python = g_find_program_in_path("python3");
+	g_autofree gchar *by_fd = NULL;
+	g_autofree gchar *by_name = NULL;
+	g_autofree gchar *source = NULL;
+	g_autofree gchar *before = NULL;
+	const gchar *argv[2] = { NULL, NULL };
+	AxisSandboxMode mode = axis_sandbox_get_mode();
+	AxisMusicTagFields f;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	if (python == NULL) {
+		g_test_skip("python3 is needed to cut a file through a descriptor");
+		return;
+	}
+	by_fd = g_strdup_printf("cut=no\nfor a; do [ \"$a\" = -xerror ] && cut=yes; done\n"
+		"'%s' \"$@\"; status=$?\n"
+		"[ $cut = yes ] && '%s' -I -c 'import os\ntry:\n os.ftruncate(3, 0)\nexcept OSError:\n pass\n'\n"
+		"exit $status\n", fx->ffmpeg, python);
+	by_name = g_strdup_printf("cut=no\nfor a; do [ \"$a\" = -xerror ] && cut=yes; done\n"
+		"'%s' \"$@\"; status=$?\n"
+		"[ $cut = yes ] && (: 1<>/proc/self/fd/3; truncate -s 0 /proc/self/fd/3) 2>/dev/null\n"
+		"exit $status\n", fx->ffmpeg);
+	source = make_track(fx, "flac", "flac");
+	before = audio_hash(source);
+	fields_fill(&f);
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *script = stand_in(fx, i == 0 ? "ffmpeg-cuts-fd" : "ffmpeg-cuts-name", i == 0 ? by_fd : by_name);
+		g_autofree gchar *to = g_strdup_printf("cut-%u.flac", i);
+		g_autofree gchar *out = g_build_filename(fx->dir, to, NULL);
+		g_autofree gchar *why = NULL;
+		gboolean ok;
+
+		argv[0] = script;
+		fx->tools.ffmpeg = argv;
+		/* (By its name: without the sandbox, which would refuse the
+		 * reopening, as Axis runs where the kernel has none.) */
+		if (i == 1)
+			axis_sandbox_set_mode(AXIS_SANDBOX_OFF);
+		ok = write_tags(fx, source, to, &f, &why);
+		axis_sandbox_set_mode(mode);
+		if (ok) {
+			g_autofree gchar *after = audio_hash(out);
+
+			g_assert_cmpint(size_of(out), >, 0);
+			g_assert_cmpstr(after, ==, before);
+		} else {
+			g_assert_nonnull(strstr(why, "changed while it was proven"));
+		}
+		/* Through descriptor 3 the file cannot be cut at all. */
+		if (i == 0)
+			g_assert_true(ok);
+		/* By its name, without a sandbox, it was: refused. */
+		if (i == 1)
+			g_assert_false(ok);
+	}
+	axis_music_tag_fields_clear(&f);
+}
+
+/* @path's ID3v2 frames as ffprobe shows them: the tag named @key. */
+static gchar *
+mp3_tag(
+	const gchar *path,
+	const gchar *key
+){
+	g_autoptr(AxisMusicTagProbe) probe = probe_path(path);
+	const gchar *value = tag_of(probe->tags, key);
+
+	return g_strdup(value);
+}
+
+/* @path's audio after a new ID3v2.3 tag of @frames, as @to: its path. */
+static gchar *
+with_id3(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *to,
+	GByteArray  *frames
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) file = NULL;
+	g_autofree gchar *data = NULL;
+	gchar *out = g_build_filename(fx->dir, to, NULL);
+	gsize n = 0;
+	gsize skip = 0;
+
+	g_assert_true(g_file_get_contents(path, &data, &n, &error));
+	g_assert_no_error(error);
+	if (n >= 10 && memcmp(data, "ID3", 3) == 0)
+		skip = 10 + (((gsize)data[6] & 0x7f) << 21 | ((gsize)data[7] & 0x7f) << 14 | ((gsize)data[8] & 0x7f) << 7 |
+			((gsize)data[9] & 0x7f));
+	g_assert_cmpuint(skip, <, n);
+	file = mp3_of(3, 0, frames);
+	/* (mp3_of()'s frame of silence is left out.) */
+	g_byte_array_set_size(file, file->len - 8);
+	g_byte_array_append(file, (const guint8 *)data + skip, (guint)(n - skip));
+	g_assert_true(g_file_set_contents(out, (const gchar *)file->data, file->len, &error));
+	g_assert_no_error(error);
+	return out;
+}
+
+/*
+ * Spec (music): Tags the write would lose.  An MP3 with a comment (COMM,
+ * which ffmpeg turns into a TXXX frame), or with a TXXX frame named
+ * "comment" (which ffmpeg would write as a COMM frame), is filed as it
+ * came, the reason naming the frame; one with a tempo (TBPM, which ffmpeg
+ * keeps) is written, the tempo kept.
+ */
+static void
+test_tags_lost(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const comment[] = { "-metadata", "comment=A note of the uploader", NULL };
+	static const gchar *const tempo[] = { "-metadata", "TBPM=120", NULL };
+	g_autofree gchar *made = NULL;
+	g_autofree gchar *with_comment = NULL;
+	g_autofree gchar *with_comm = NULL;
+	g_autofree gchar *with_tempo = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *bpm = NULL;
+	g_autofree gchar *why = NULL;
+	AxisMusicTagFields f;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	if (!has_encoder(fx, "libmp3lame")) {
+		g_test_skip("this ffmpeg has no MP3 encoder");
+		return;
+	}
+	made = make_track(fx, "mp3", "mp3");
+	with_comment = remux(fx, made, "comment.mp3", FALSE, comment);
+	with_tempo = remux(fx, made, "tempo.mp3", FALSE, tempo);
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		static const guint8 comm[] = { 0, 'e', 'n', 'g', 0, 'A', ' ', 'n', 'o', 't', 'e' };
+
+		TEXT(frames, 3, "TIT2", "Old Title");
+		frame(frames, 3, "COMM", comm, sizeof(comm), 0);
+		with_comm = with_id3(fx, made, "comm.mp3", frames);
+	}
+	fields_fill(&f);
+	g_assert_false(write_tags(fx, with_comm, "comm-out.mp3", &f, &why));
+	g_assert_nonnull(strstr(why, "frame COMM"));
+	g_clear_pointer(&why, g_free);
+	g_assert_false(write_tags(fx, with_comment, "comment-out.mp3", &f, &why));
+	g_assert_nonnull(strstr(why, "TXXX named comment"));
+	g_clear_pointer(&why, g_free);
+	g_assert_true(write_tags(fx, with_tempo, "tempo-out.mp3", &f, &why));
+	out = g_build_filename(fx->dir, "tempo-out.mp3", NULL);
+	bpm = mp3_tag(out, "TBPM");
+	g_assert_cmpstr(bpm, ==, "120");
+	axis_music_tag_fields_clear(&f);
+}
+
+/*
+ * An MP3 of a constant bit rate without a Xing frame, ending with an
+ * ID3v1 tag (ffprobe estimates its length from its size): written with an
+ * ID3v1 tag too, so that the two lengths agree and the song is not
+ * refused for a length that only the estimate changed.
+ */
+static void
+test_mp3_id3v1(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *tail = NULL;
+	gsize n = 0;
+	AxisMusicTagFields f;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	if (!has_encoder(fx, "libmp3lame")) {
+		g_test_skip("this ffmpeg has no MP3 encoder");
+		return;
+	}
+	path = g_build_filename(fx->dir, "cbr-v1.mp3", NULL);
+	{
+		const gchar *argv[] = { fx->ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+			"sine=frequency=440:duration=3:sample_rate=44100", "-c:a", "libmp3lame", "-b:a", "128k",
+			"-write_xing", "0", "-write_id3v1", "1", "-id3v2_version", "3", "-metadata", "title=Old Title", path,
+			NULL };
+
+		g_free(spawn(argv));
+	}
+	fields_fill(&f);
+	g_assert_true(write_tags(fx, path, "cbr-v1-out.mp3", &f, &why));
+	axis_music_tag_fields_clear(&f);
+	out = g_build_filename(fx->dir, "cbr-v1-out.mp3", NULL);
+	before = audio_hash(path);
+	after = audio_hash(out);
+	g_assert_cmpstr(before, ==, after);
+	g_assert_true(g_file_get_contents(out, &tail, &n, NULL));
+	g_assert_cmpuint(n, >, 128);
+	g_assert_cmpint(memcmp(tail + n - 128, "TAG", 3), ==, 0);
+}
+
+/*
+ * Spec (music): MP3 padding.  A stand-in ffmpeg that writes the file and
+ * then adds 100 samples to the padding in its LAME frame (2.3 ms, within
+ * the slack of the length compared, and a length that an older ffprobe
+ * does not change at all): the gapless information Axis reads itself
+ * differs, so the file is refused, with any ffmpeg.
+ */
+static void
+test_mp3_padding(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *python = g_find_program_in_path("python3");
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *made = NULL;
+	g_autofree gchar *why = NULL;
+	const gchar *argv[2] = { NULL, NULL };
+	AxisMusicTagFields f;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	if (python == NULL || !has_encoder(fx, "libmp3lame")) {
+		g_test_skip("python3 and an MP3 encoder are needed");
+		return;
+	}
+	body = g_strdup_printf("write=no\nfor a; do [ \"$a\" = -metadata ] && write=yes; done\n"
+		"'%s' \"$@\" || exit $?\n"
+		"[ $write = yes ] || exit 0\n"
+		"exec '%s' -I -c '\n"
+		"import os\n"
+		"d = bytearray(os.pread(4, 1 << 20, 0))\n"
+		"i = 10 + ((d[6] << 21) | (d[7] << 14) | (d[8] << 7) | d[9]) if d[:3] == b\"ID3\" else 0\n"
+		"while not (d[i] == 0xff and (d[i + 1] & 0xe0) == 0xe0): i += 1\n"
+		"mono = (d[i + 3] >> 6) == 3\n"
+		"v1 = ((d[i + 1] >> 3) & 3) == 3\n"
+		"x = i + 4 + ((17 if mono else 32) if v1 else (9 if mono else 17))\n"
+		"fl = int.from_bytes(d[x + 4:x + 8], \"big\")\n"
+		"p = x + 8 + (4 if fl & 1 else 0) + (4 if fl & 2 else 0) + (100 if fl & 4 else 0) + (4 if fl & 8 else 0)\n"
+		"pad = (((d[p + 22] & 15) << 8) | d[p + 23]) + 100\n"
+		"os.pwrite(4, bytes([(d[p + 22] & 0xf0) | (pad >> 8), pad & 0xff]), p + 22)\n"
+		"'\n", fx->ffmpeg, python);
+	script = stand_in(fx, "ffmpeg-pads", body);
+	/* (At 44.1 kHz, where 100 samples are 2.3 ms.) */
+	made = g_build_filename(fx->dir, "lame-44k.mp3", NULL);
+	{
+		const gchar *make[] = { fx->ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+			"sine=frequency=440:duration=3:sample_rate=44100", "-c:a", "libmp3lame", "-q:a", "4", "-id3v2_version",
+			"3", "-metadata", "title=Old Title", made, NULL };
+
+		g_free(spawn(make));
+	}
+	argv[0] = script;
+	fx->tools.ffmpeg = argv;
+	fields_fill(&f);
+	g_assert_false(write_tags(fx, made, "padded.mp3", &f, &why));
+	g_assert_nonnull(strstr(why, "gapless"));
+	axis_music_tag_fields_clear(&f);
+}
+
+static gboolean
+cancel_later(gpointer data)
+{
+	g_cancellable_cancel(data);
+	return G_SOURCE_REMOVE;
+}
+
+static gpointer
+cancel_thread(gpointer data)
+{
+	g_usleep(300 * 1000);
+	cancel_later(data);
+	return NULL;
+}
+
+/*
+ * Spec (music): Axis stops while a song is written.  An ffmpeg that would
+ * take 30 seconds is stopped as soon as the writer's cancellable is
+ * cancelled (Axis shutting down), long before its time limit.
+ */
+static void
+test_cancelled(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *script = NULL;
+	g_autofree gchar *source = NULL;
+	g_autofree gchar *why = NULL;
+	const gchar *argv[2] = { NULL, NULL };
+	AxisMusicTagFields f;
+	GThread *thread;
+	gint64 start;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	body = g_strdup_printf("for a; do [ \"$a\" = -metadata ] && exec sleep 30; done\nexec '%s' \"$@\"\n", fx->ffmpeg);
+	script = stand_in(fx, "ffmpeg-sleeps", body);
+	source = make_track(fx, "flac", "flac");
+	argv[0] = script;
+	fx->tools.ffmpeg = argv;
+	fx->tools.timeout_ms = 60000;
+	fx->tools.cancellable = cancellable;
+	fields_fill(&f);
+	start = g_get_monotonic_time();
+	thread = g_thread_new("cancel", cancel_thread, cancellable);
+	g_assert_false(write_tags(fx, source, "stopped.flac", &f, &why));
+	g_thread_join(thread);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 10 * G_USEC_PER_SEC);
+	g_assert_nonnull(strstr(why, "writing the tags"));
+	axis_music_tag_fields_clear(&f);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1104,6 +2443,12 @@ main(int argc, char *argv[])
 	g_test_add_func("/music-tag/read/answer", test_read);
 	g_test_add_func("/music-tag/read/hostile", test_read_hostile);
 	g_test_add_func("/music-tag/read/compare", test_compare);
+	g_test_add_func("/music-tag/survey/id3", test_survey_id3);
+	g_test_add_func("/music-tag/survey/values", test_survey_values);
+	g_test_add_func("/music-tag/survey/forms", test_survey_forms);
+	g_test_add_func("/music-tag/survey/vorbis", test_survey_vorbis);
+	g_test_add_func("/music-tag/survey/gapless", test_survey_gapless);
+	g_test_add_func("/music-tag/survey/hostile", test_survey_hostile);
 	g_test_add("/music-tag/write/each-format", Fixture, NULL, fixture_setup, test_each_format, fixture_teardown);
 	g_test_add("/music-tag/write/mp3-gapless", Fixture, NULL, fixture_setup, test_mp3_gapless, fixture_teardown);
 	g_test_add("/music-tag/write/refused", Fixture, NULL, fixture_setup, test_refused, fixture_teardown);
@@ -1111,5 +2456,11 @@ main(int argc, char *argv[])
 		fixture_teardown);
 	g_test_add("/music-tag/hostile/limits", Fixture, NULL, fixture_setup, test_limits, fixture_teardown);
 	g_test_add("/music-tag/sandbox/allowed", Fixture, NULL, fixture_setup, test_sandbox_allowed, fixture_teardown);
+	g_test_add("/music-tag/write/proof-read-only", Fixture, NULL, fixture_setup, test_proof_read_only,
+		fixture_teardown);
+	g_test_add("/music-tag/write/tags-lost", Fixture, NULL, fixture_setup, test_tags_lost, fixture_teardown);
+	g_test_add("/music-tag/write/mp3-id3v1", Fixture, NULL, fixture_setup, test_mp3_id3v1, fixture_teardown);
+	g_test_add("/music-tag/write/mp3-padding", Fixture, NULL, fixture_setup, test_mp3_padding, fixture_teardown);
+	g_test_add("/music-tag/write/cancelled", Fixture, NULL, fixture_setup, test_cancelled, fixture_teardown);
 	return g_test_run();
 }

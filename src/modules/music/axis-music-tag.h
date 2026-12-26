@@ -18,6 +18,7 @@
 
 #include <gio/gio.h>
 #include <glib.h>
+#include <sys/stat.h>
 
 G_BEGIN_DECLS
 
@@ -118,6 +119,9 @@ axis_music_tag_pairs(
  * axis_music_tag_write_argv:
  * @ffmpeg: the program and any words before its arguments, ended by %NULL
  * @no_xing: (MP3) the download's file has no LAME frame: none is written
+ * @id3v1: (MP3) the download's file ends with an ID3v1 tag: so does the
+ *   written one (with Axis's values), so that ffprobe's estimate of a
+ *   length made from the file's size is the same for both
  *
  * ffmpeg's command: the download's file as descriptor 3, the written file
  * as descriptor 4, a stream copy with the download's tags and chapters, and
@@ -131,7 +135,121 @@ axis_music_tag_write_argv(
 	const gchar *const *ffmpeg,
 	AxisMusicTagKind    kind,
 	gboolean            no_xing,
+	gboolean            id3v1,
 	GPtrArray          *pairs
+);
+
+/* ── Axis's own reader of a song's tags (axis-music-tag-read.c) ─────── */
+
+/* The most bytes of a file that one survey reads, in all. */
+#define AXIS_MUSIC_TAG_SURVEY_CAP (16 * 1024 * 1024)
+
+/* The most ID3v2 frames, FLAC metadata blocks, Vorbis comments or Ogg
+ * pages one survey reads. */
+#define AXIS_MUSIC_TAG_SURVEY_ITEMS 4096
+
+/**
+ * AxisMusicTagReadAt:
+ * @data: the caller's
+ * @offset: where to read, in bytes from the file's start
+ * @buffer: (out caller-allocates): filled with @length bytes
+ *
+ * Reads @length bytes of the file at @offset.  The survey never asks for a
+ * byte past the size it was given.
+ *
+ * Returns: %FALSE when they cannot be read
+ */
+typedef gboolean (*AxisMusicTagReadAt)(
+	gpointer  data,
+	guint64   offset,
+	guint8   *buffer,
+	gsize     length
+);
+
+/**
+ * AxisMusicTagSurvey:
+ * @id3v1: (MP3) the file ends with an ID3v1 tag
+ * @xing: (MP3) the first frame of the audio is a Xing or Info frame
+ * @lame: (MP3) and it holds an encoder's delay and padding (LAME's tag, as
+ *   LAME and ffmpeg write it)
+ * @lame_delay, @lame_padding: those, in samples
+ *
+ * What Axis's own reader found in a file besides what ffprobe shows.
+ */
+typedef struct
+{
+	gboolean id3v1;
+	gboolean xing;
+	gboolean lame;
+	guint    lame_delay;
+	guint    lame_padding;
+} AxisMusicTagSurvey;
+
+/**
+ * axis_music_tag_survey:
+ * @kind: the file's container (axis_music_tag_kind())
+ * @read_at: reads the file
+ * @read_data: (closure read_at)
+ * @size: the file's size
+ * @pairs: (nullable) (element-type AxisMusicTagPair): what Axis writes or
+ *   clears (axis_music_tag_pairs()): a frame or a comment of one of their
+ *   keys is replaced or removed by the write, whatever it holds
+ * @survey: (out): what was found
+ * @why: (out) (transfer full): on %FALSE, why the song is filed as it came,
+ *   naming the frame or the comment
+ *
+ * Do no harm (design.md section 8, What ffmpeg keeps): reads the tags of
+ * @kind's container that ffprobe does not show as they are, and says no
+ * when the write would lose or change one of them.  In an MP3, every
+ * ID3v2 frame (versions 2.2, 2.3 and 2.4, unsynchronisation and the
+ * extended header read) must be one that ffmpeg was measured to keep as it
+ * is, or one of Axis's own keys; a text frame holds one value and appears
+ * once; a TXXX frame's name appears once and is no name that ffmpeg writes
+ * as another frame.  In a FLAC or Ogg file, no Vorbis comment repeats its
+ * name or lacks one, none is one that ffmpeg renames or takes for
+ * something else, and a FLAC file has no metadata block that ffmpeg drops.
+ * M4A is not read (its limits are in the guide).  Reads at most
+ * AXIS_MUSIC_TAG_SURVEY_CAP bytes and AXIS_MUSIC_TAG_SURVEY_ITEMS items,
+ * every length checked against the bytes left, without recursion.
+ *
+ * Returns: %TRUE when the write keeps everything it does not own
+ */
+gboolean
+axis_music_tag_survey(
+	AxisMusicTagKind     kind,
+	AxisMusicTagReadAt   read_at,
+	gpointer             read_data,
+	guint64              size,
+	GPtrArray           *pairs,
+	AxisMusicTagSurvey  *survey,
+	gchar              **why
+);
+
+/**
+ * axis_music_tag_survey_gapless:
+ * @survey: (out): @id3v1, @xing, @lame and its numbers
+ *
+ * Of an MP3 file (a written one), only where its audio starts and whether
+ * its first frame holds LAME's delay and padding, by the same reader; no
+ * frame is judged.
+ *
+ * Returns: %FALSE when the file's start cannot be read
+ */
+gboolean
+axis_music_tag_survey_gapless(
+	AxisMusicTagReadAt   read_at,
+	gpointer             read_data,
+	guint64              size,
+	AxisMusicTagSurvey  *survey
+);
+
+/* Why an MP3's gapless information (LAME's delay and padding, read by
+ * Axis, the same with any ffmpeg) differs between @before and @after, or
+ * %NULL when it does not. */
+gchar *
+axis_music_tag_gapless_differ(
+	const AxisMusicTagSurvey *before,
+	const AxisMusicTagSurvey *after
 );
 
 /* ffprobe's command over descriptor 3: the container, each stream with its
@@ -271,12 +389,16 @@ typedef struct
  * axis_music_tag_write:
  * @source: the download's file, open for reading
  * @out: the new, empty file, open for reading and writing
+ * @proven: (out): on %TRUE, what @out was when it was proven (fstat() of
+ *   it right after ffmpeg wrote it, and found the same after the proof)
  * @why: (out) (transfer full): on %FALSE, why the file was not written, a
  *   sentence fragment ("ffmpeg is not installed")
  *
  * The whole write of design.md section 8: probe and hash @source, refuse
- * what Axis does not write, write @out with ffmpeg, then probe, hash and
- * decode it and compare.  Blocks.
+ * what Axis does not write (axis_music_tag_survey() among it), write @out
+ * with ffmpeg, then probe, hash and decode it and compare.  The proof's
+ * runs get @out again opened for reading only, never @out itself, and @out
+ * must be the same file of the same size and times after them.  Blocks.
  *
  * Returns: %TRUE when @out holds the written file, proven
  */
@@ -286,6 +408,7 @@ axis_music_tag_write(
 	const AxisMusicTagFields *fields,
 	gint                      source,
 	gint                      out,
+	struct stat              *proven,
 	gchar                   **why
 );
 

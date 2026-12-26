@@ -11,6 +11,7 @@
 #include "modules/music/axis-music-tag.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -148,27 +149,123 @@ hash_fd(
 	return hashes;
 }
 
+/* Axis's reader of tags reads a file through its descriptor. */
+static gboolean
+read_fd(
+	gpointer  data,
+	guint64   offset,
+	guint8   *buffer,
+	gsize     length
+){
+	gint fd = GPOINTER_TO_INT(data);
+	gsize done = 0;
+
+	while (done < length) {
+		gssize n = pread(fd, buffer + done, length - done, (off_t)(offset + done));
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			return FALSE;
+		done += (gsize)n;
+	}
+	return TRUE;
+}
+
+/* The same file, untouched: its device, inode, size and both its times to
+ * the nanosecond (a write, a truncation, or anything else done to it,
+ * changes its change time, which nobody can set back). */
+static gboolean
+same_file(
+	const struct stat *a,
+	const struct stat *b
+){
+	return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+		a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+		a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+/* @fd's file opened again for reading only (through /proc/self/fd), so
+ * that a proof's run is never given a descriptor it could write or cut the
+ * file through; -1 when it cannot be, or is not that file. */
+static gint
+open_read_only(
+	gint               fd,
+	const struct stat *st
+){
+	g_autofree gchar *path = g_strdup_printf("/proc/self/fd/%d", fd);
+	struct stat now;
+	gint ro = open(path, O_RDONLY | O_NOCTTY | O_CLOEXEC);
+
+	if (ro < 0)
+		return -1;
+	if (fstat(ro, &now) != 0 || now.st_dev != st->st_dev || now.st_ino != st->st_ino) {
+		close(ro);
+		return -1;
+	}
+	return ro;
+}
+
+/* The proof of @out (design.md section 8, step 3), through its descriptor
+ * for reading only @ro. */
+static gchar *
+prove(
+	const AxisMusicTagTools  *tools,
+	AxisMusicTagKind          kind,
+	const AxisMusicTagProbe  *before,
+	gchar                   **before_hashes,
+	const AxisMusicTagSurvey *before_survey,
+	GPtrArray                *pairs,
+	gint                      ro,
+	guint64                   size
+){
+	g_autoptr(AxisMusicTagProbe) after = NULL;
+	g_auto(GStrv) after_hashes = NULL;
+	AxisMusicTagSurvey after_survey;
+	gchar *why = NULL;
+
+	after = probe_fd(tools, ro, "the written file", &why);
+	if (after == NULL)
+		return why;
+	after_hashes = hash_fd(tools, ro, after->streams->len, TRUE, "the written file", &why);
+	if (after_hashes == NULL)
+		return why;
+	why = axis_music_tag_compare(kind, before, before_hashes, after, after_hashes, pairs);
+	if (why != NULL || kind != AXIS_MUSIC_TAG_MP3)
+		return why;
+	/* LAME's delay and padding, read by Axis: ffprobe 7.1.6 gives an MP3's
+	 * length without regard to its padding, so the length alone would not
+	 * show one lost. */
+	if (!axis_music_tag_survey_gapless(read_fd, GINT_TO_POINTER(ro), size, &after_survey))
+		return g_strdup("the start of the written file could not be read");
+	return axis_music_tag_gapless_differ(before_survey, &after_survey);
+}
+
 gboolean
 axis_music_tag_write(
 	const AxisMusicTagTools  *tools,
 	const AxisMusicTagFields *fields,
 	gint                      source,
 	gint                      out,
+	struct stat              *proven,
 	gchar                   **why
 ){
 	g_autoptr(AxisMusicTagProbe) before = NULL;
-	g_autoptr(AxisMusicTagProbe) after = NULL;
 	g_autoptr(GPtrArray) pairs = NULL;
 	g_auto(GStrv) before_hashes = NULL;
-	g_auto(GStrv) after_hashes = NULL;
 	g_auto(GStrv) argv = NULL;
 	const AxisMusicTagStream *audio;
+	AxisMusicTagSurvey survey;
 	AxisProbeRunResult result;
 	AxisMusicTagKind kind;
 	struct stat st;
+	struct stat written;
+	struct stat now;
 	gboolean no_xing;
+	gint ro;
 
 	*why = NULL;
+	memset(proven, 0, sizeof(*proven));
 	if (tools->ffmpeg == NULL || tools->ffmpeg[0] == NULL)
 		return (*why = g_strdup("ffmpeg is not installed, or not where its setting says")), FALSE;
 	if (tools->ffprobe == NULL || tools->ffprobe[0] == NULL)
@@ -181,6 +278,11 @@ axis_music_tag_write(
 	kind = axis_music_tag_kind(before, why);
 	if (kind == AXIS_MUSIC_TAG_NONE)
 		return FALSE;
+	pairs = axis_music_tag_pairs(kind, fields);
+	/* What ffprobe does not show as it is, and ffmpeg would lose or change:
+	 * read by Axis itself (do no harm). */
+	if (!axis_music_tag_survey(kind, read_fd, GINT_TO_POINTER(source), (guint64)st.st_size, pairs, &survey, why))
+		return FALSE;
 	before_hashes = hash_fd(tools, source, before->streams->len, FALSE, "the download's file", why);
 	if (before_hashes == NULL)
 		return FALSE;
@@ -189,8 +291,7 @@ axis_music_tag_write(
 	audio = axis_music_tag_first_audio(before);
 	no_xing = kind == AXIS_MUSIC_TAG_MP3 && audio != NULL && audio->has_start && audio->start < 0.0000005 &&
 		audio->start > -0.0000005;
-	pairs = axis_music_tag_pairs(kind, fields);
-	argv = axis_music_tag_write_argv(tools->ffmpeg, kind, no_xing, pairs);
+	argv = axis_music_tag_write_argv(tools->ffmpeg, kind, no_xing, kind == AXIS_MUSIC_TAG_MP3 && survey.id3v1, pairs);
 	if (!rewind_fd(source) || !rewind_fd(out))
 		return (*why = g_strdup_printf("the files could not be read (%s)", g_strerror(errno))), FALSE;
 	memset(&result, 0, sizeof(result));
@@ -203,12 +304,22 @@ axis_music_tag_write(
 		return FALSE;
 	}
 	axis_probe_run_result_clear(&result);
-	after = probe_fd(tools, out, "the written file", why);
-	if (after == NULL)
+	/* What was written, as it is proven: the proof's runs read it through a
+	 * descriptor of their own for reading only, and it must be this very
+	 * file still, of this size and these times, after them. */
+	if (fstat(out, &written) != 0 || !S_ISREG(written.st_mode))
+		return (*why = g_strdup("the written file could not be read")), FALSE;
+	if (written.st_size == 0)
+		return (*why = g_strdup("ffmpeg wrote an empty file")), FALSE;
+	ro = open_read_only(out, &written);
+	if (ro < 0)
+		return (*why = g_strdup("the written file could not be opened again for reading only")), FALSE;
+	*why = prove(tools, kind, before, before_hashes, &survey, pairs, ro, (guint64)written.st_size);
+	close(ro);
+	if (*why != NULL)
 		return FALSE;
-	after_hashes = hash_fd(tools, out, after->streams->len, TRUE, "the written file", why);
-	if (after_hashes == NULL)
-		return FALSE;
-	*why = axis_music_tag_compare(kind, before, before_hashes, after, after_hashes, pairs);
-	return *why == NULL;
+	if (fstat(out, &now) != 0 || !same_file(&written, &now))
+		return (*why = g_strdup("the written file changed while it was proven")), FALSE;
+	*proven = written;
+	return TRUE;
 }

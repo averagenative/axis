@@ -226,7 +226,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 	for (k = 0; k < G_N_ELEMENTS(kinds); k++) {
 		g_autoptr(GPtrArray) pairs = axis_music_tag_pairs(kinds[k], &f);
-		g_auto(GStrv) argv = axis_music_tag_write_argv(ffmpeg, kinds[k], (size & 1) != 0, pairs);
+		g_auto(GStrv) argv = axis_music_tag_write_argv(ffmpeg, kinds[k], (size & 1) != 0, (size & 2) != 0, pairs);
 
 		check_argv(argv, kinds[k], pairs);
 	}

@@ -1305,6 +1305,18 @@ fail:
 	return FALSE;
 }
 
+/* The written file as it was proven: the same inode, size and both
+ * times (anything done to it after changes its change time). */
+static gboolean
+same_written(
+	const struct stat *proven,
+	const struct stat *now
+){
+	return proven->st_ino == now->st_ino && proven->st_dev == now->st_dev && proven->st_size == now->st_size &&
+		proven->st_mtim.tv_sec == now->st_mtim.tv_sec && proven->st_mtim.tv_nsec == now->st_mtim.tv_nsec &&
+		proven->st_ctim.tv_sec == now->st_ctim.tv_sec && proven->st_ctim.tv_nsec == now->st_ctim.tv_nsec;
+}
+
 gboolean
 axis_volume_write_written_temp(
 	AxisVolumeGuard      *guard,
@@ -1329,6 +1341,7 @@ axis_volume_write_written_temp(
 	g_autofree guchar *buffer = NULL;
 	struct stat before;
 	struct stat after;
+	struct stat proven;
 	struct stat st;
 	guint64 offset = 0;
 	guint64 ino;
@@ -1375,9 +1388,16 @@ axis_volume_write_written_temp(
 		system_error(error, errno, "Cannot read the download's file");
 		goto fail;
 	}
-	if (!write_func(write_data, source, fd, refused)) {
+	memset(&proven, 0, sizeof(proven));
+	if (!write_func(write_data, source, fd, &proven, refused)) {
 		if (*refused == NULL)
 			*refused = g_strdup("it could not be written");
+		goto fail;
+	}
+	/* What was proven, and nothing else: a file, not empty, this one. */
+	if (!S_ISREG(proven.st_mode) || proven.st_size <= 0 || (guint64)proven.st_ino != ino) {
+		*refused = g_strdup(proven.st_size <= 0 ? "the written file is empty" :
+			"the written file is not the one that was proven");
 		goto fail;
 	}
 	/* The same file throughout, to the nanosecond of both its times. */
@@ -1394,6 +1414,10 @@ axis_volume_write_written_temp(
 	(void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
 	if (fstat(fd, &st) != 0 || (guint64)st.st_ino != ino || !S_ISREG(st.st_mode)) {
 		not_contained(error, "The written file could not be read back.");
+		goto fail;
+	}
+	if (!same_written(&proven, &st)) {
+		*refused = g_strdup("the written file changed after it was proven");
 		goto fail;
 	}
 	if (step != NULL && !step(step_data, ino, (guint64)st.st_size, error))
@@ -1425,10 +1449,19 @@ axis_volume_write_written_temp(
 		g_checksum_update(read_sum, buffer, n);
 		offset += (guint64)n;
 	}
+	if (fstat(fd, &after) != 0 || !same_written(&proven, &st) || !same_written(&proven, &after)) {
+		*refused = g_strdup("the written file changed after it was proven");
+		goto fail;
+	}
 	close(fd);
 	fd = -1;
 	if (offset != (guint64)st.st_size) {
 		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The written file read back is not of its size.");
+		goto fail;
+	}
+	if (offset == 0 || offset != (guint64)proven.st_size) {
+		*refused = g_strdup_printf("the written file read back is of %" G_GUINT64_FORMAT " bytes, not the %"
+			G_GUINT64_FORMAT " that were proven", offset, (guint64)proven.st_size);
 		goto fail;
 	}
 	*written_out = offset;

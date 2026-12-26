@@ -1419,7 +1419,7 @@ axis_import_moved_sources(
 	 * made, or it never will be). */
 	if (!axis_db_pool_exec(self->pool, "SELECT f.id, i.source_volume_id, i.source_path, f.path, f.inode, f.size,"
 	        " f.dest_dir, f.dest_name, f.dest_inode, r.volume_id, r.rel_path, f.source_mtime_ns, f.source_ctime_ns,"
-	        " coalesce(f.dest_size, f.size)"
+	        " coalesce(f.dest_size, f.size), f.dest_size IS NOT NULL AND f.dest_size <= 0"
 	        " FROM import_file f JOIN import i ON i.id = f.import_id JOIN library_root r ON r.id = i.root_id"
 	        " WHERE f.source_state = 'pending' AND f.step = 'published' AND i.state IN ('imported', 'partial')"
 	        " AND coalesce(i.client_removal, '') NOT IN ('pending', 'failed')"
@@ -1447,6 +1447,7 @@ axis_import_moved_sources(
 		gint64 dest_size = 0;
 		gint64 mtime = 0;
 		gint64 ctime = 0;
+		gboolean empty;
 		gint present;
 		gint dir = -1;
 
@@ -1469,11 +1470,18 @@ axis_import_moved_sources(
 			continue;
 		/* The library's copy first: the download's file may be the one copy
 		 * left. */
-		present = library_has(self, dest_volume, axis_db_result_get_text(rows, i, 10),
+		/* An empty file in the library is no copy of anything: never deleted
+		 * on the strength of a size of 0 recorded. */
+		empty = g_strcmp0(axis_db_result_get_text(rows, i, 14), "t") == 0;
+		present = empty ? 0 : library_has(self, dest_volume, axis_db_result_get_text(rows, i, 10),
 			axis_db_result_get_text(rows, i, 6), axis_db_result_get_text(rows, i, 7), dest_inode, dest_size);
 		if (present < 0)
 			continue;
-		if (present == 0) {
+		if (empty) {
+			state = "kept";
+			note = "The download's file was kept: the file in the library was recorded as empty, so it cannot be a "
+				"copy of the download's.";
+		} else if (present == 0) {
 			state = "kept";
 			note = "The download's file was kept: the verified copy of it is not in the library as recorded, so the "
 				"download's file may be the one copy left.";

@@ -49,6 +49,7 @@
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
+#include "web/axis-web-attention-reason.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-downloads.h"
 #include "web/axis-web-indexers.h"
@@ -3146,6 +3147,29 @@ input_tag(
  * and linking to its page; once one of them has Axis's tags, the line
  * counts the others and the notice ends.
  */
+/* What the probe of an ended music.untagged notice reads of @album: its
+ * state. */
+static gchar *
+untagged_state(
+	Fixture *fx,
+	gint64   album
+){
+	const AxisAttentionKind *kind = axis_attention_kind_find("music.untagged");
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album);
+	const gchar *params[1];
+
+	g_assert_nonnull(kind);
+	g_assert_nonnull(kind->probe);
+	params[0] = id;
+	g_assert_true(axis_db_pool_exec(fx->t->pool, kind->probe, 1, params, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_db_result_get_n_rows(result), ==, 1);
+	g_assert_cmpstr(axis_db_result_get_text(result, 0, 0), ==, "Copperfen Nights by Bo Sample");
+	return g_strdup(axis_db_result_get_text(result, 0, 1));
+}
+
 static void
 test_tags(Fixture *fx, gconstpointer data)
 {
@@ -3153,6 +3177,7 @@ test_tags(Fixture *fx, gconstpointer data)
 	g_autofree gchar *import = NULL;
 	g_autofree gchar *href = NULL;
 	g_autofree gchar *tag = NULL;
+	g_autofree gchar *state = NULL;
 	AxisTestReply reply;
 	gint64 album;
 	guint i;
@@ -3233,6 +3258,10 @@ test_tags(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Open the album");
 	save_page("attention-untagged.html", reply.body);
 	axis_test_reply_clear(&reply);
+	/* (What the notice's ending is told by, read as the notice stands.) */
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "untagged");
+	g_clear_pointer(&state, g_free);
 
 	/* One of them with Axis's tags: the line counts the other; no notice. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL WHERE id = (SELECT min(id)"
@@ -3244,12 +3273,31 @@ test_tags(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	assert_lacks(reply.body, "was filed without tags");
 	axis_test_reply_clear(&reply);
+	/* Ended so: a song of the latest import has Axis's tags. */
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "tagged");
+	g_clear_pointer(&state, g_free);
 
 	/* Every song with its tags: no line. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL");
 	reply = album_page(fx, fx->admin, album);
 	assert_lacks(reply.body, "Filed without tags");
 	axis_test_reply_clear(&reply);
+
+	/* Filed as they came with the setting off: no notice either, and the
+	 * probe says why; no song recorded of an import, it says that. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'own', tags_note = NULL");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "own");
+	g_clear_pointer(&state, g_free);
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET import_id = NULL");
+	state = untagged_state(fx, album);
+	g_assert_cmpstr(state, ==, "none");
+	g_clear_pointer(&state, g_free);
 }
 
 int

@@ -491,6 +491,8 @@ axis_volume_write_copy_temp(
  * @source: the file read, at its start
  * @out: the new, empty file to write, open for reading and writing, at its
  *   start
+ * @proven: (out): on %TRUE, fstat() of @out as it was proven: the file
+ *   must be the same, of that size and those times, until it is read back
  * @why: (out) (transfer full): when it wrote nothing usable, why, in a
  *   sentence
  *
@@ -499,10 +501,11 @@ axis_volume_write_copy_temp(
  * caller proves it; %FALSE with *@why otherwise
  */
 typedef gboolean (*AxisVolumeWriteFunc)(
-	gpointer   data,
-	gint       source,
-	gint       out,
-	gchar    **why
+	gpointer      data,
+	gint          source,
+	gint          out,
+	struct stat  *proven,
+	gchar       **why
 );
 
 /**
@@ -523,9 +526,12 @@ typedef gboolean (*AxisVolumeWriteFunc)(
  * byte for byte: @temp_name is made with O_EXCL, @source is looked at on its
  * descriptor before @write and again after (the same file throughout, or
  * the file is refused), the file is flushed, dropped from the cache and read
- * back from the start, its SHA-256 computed from what was read.  On any
- * failure, and when @write says no, the temporary file is removed and
- * nothing else exists.
+ * back from the start, its SHA-256 computed from what was read.  What is
+ * read back must be what @write proved: not empty, the same inode, size
+ * and times as @write's @proven before the flush and after it, and as many
+ * bytes read as that size; otherwise @write's file is refused (*@refused)
+ * as though @write had said no.  On any failure, and when @write says no,
+ * the temporary file is removed and nothing else exists.
  *
  * Returns: %TRUE when the file is written and read back
  */

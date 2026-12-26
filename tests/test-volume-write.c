@@ -1594,10 +1594,11 @@ test_copy_source_changed(Fixture *fx, gconstpointer data)
  * refuses; with "chmod", it changes the source's mode first. */
 static gboolean
 tag_writer(
-	gpointer   data,
-	gint       source,
-	gint       out,
-	gchar    **why
+	gpointer      data,
+	gint          source,
+	gint          out,
+	struct stat  *proven,
+	gchar       **why
 ){
 	const gchar *how = data;
 	gchar buffer[64];
@@ -1606,6 +1607,11 @@ tag_writer(
 	if (g_strcmp0(how, "no") == 0) {
 		*why = g_strdup("the audio is not the download's");
 		return FALSE;
+	}
+	/* A writer that says yes to an empty file. */
+	if (g_strcmp0(how, "empty") == 0) {
+		g_assert_cmpint(fstat(out, proven), ==, 0);
+		return TRUE;
 	}
 	if (g_strcmp0(how, "chmod") == 0)
 		g_assert_cmpint(fchmod(source, 0600), ==, 0);
@@ -1618,6 +1624,34 @@ tag_writer(
 	}
 	g_assert_cmpint(write(out, "TAGGED ", 7), ==, 7);
 	g_assert_cmpint(write(out, buffer, (gsize)n), ==, n);
+	g_assert_cmpint(fstat(out, proven), ==, 0);
+	/* One whose file is cut after it was proven (as a proof's program
+	 * given a writable descriptor could). */
+	if (g_strcmp0(how, "after") == 0) {
+		g_usleep(20 * 1000);
+		g_assert_cmpint(ftruncate(out, 3), ==, 0);
+	}
+	return TRUE;
+}
+
+/* A step that, once the written file is flushed, before it is read back,
+ * adds to it by its name. */
+static gboolean
+grow_before_read_back(
+	gpointer   data,
+	guint64    ino,
+	guint64    written,
+	GError   **error
+){
+	(void)ino;
+	(void)error;
+	if (written > 0) {
+		FILE *f = fopen(data, "a");
+
+		g_assert_nonnull(f);
+		g_assert_cmpint(fputs(" MORE", f), >=, 0);
+		g_assert_cmpint(fclose(f), ==, 0);
+	}
 	return TRUE;
 }
 
@@ -1687,6 +1721,31 @@ test_written_temp(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(content, ==, source_text);
 	g_assert_cmpint(g_unlink(temp), ==, 0);
 	g_clear_pointer(&checksum, g_free);
+
+	/* What is read back must be what was proven: not empty, not changed
+	 * after the proof, not changed between the flush and the reading
+	 * back; each is refused (the song filed as it came), nothing left. */
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"empty", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the written file is empty");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"after", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the written file changed after it was proven");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		grow_before_read_back, temp, tag_writer, NULL, &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the written file changed after it was proven");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
 
 	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
 		NULL, NULL, tag_writer, (gpointer)"chmod", &ino, &written, &copied, &checksum, &refused, &error));

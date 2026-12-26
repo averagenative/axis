@@ -38,7 +38,9 @@
 # test-portal-process, which got the tests of books in the request portal.
 # test-music-import is new (stage 1c of the Music module): set from twice
 # the 41 seconds it took on one machine, and 120 more for the tests of its
-# tags (each written song is five runs of ffmpeg and ffprobe).
+# tags (each written song is five runs of ffmpeg and ffprobe); then 400,
+# when the review of pull request 202 added eight tests of the tags, from
+# the 340 seconds it took alone on one machine with them.
 # test-music-tag is new (the tag writer): set from twice the 25 seconds it
 # took on one machine.
 
@@ -137,7 +139,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-import 200
+test-music-import 400
 test-music-tag 50
 test-outbound 21
 test-plugin-builtins 319

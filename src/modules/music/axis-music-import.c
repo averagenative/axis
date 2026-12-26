@@ -1617,6 +1617,8 @@ album_tag(
 	const AxisImportUnit   *unit,
 	gint                    source,
 	gint                    out,
+	GCancellable           *cancellable,
+	struct stat            *proven,
 	gchar                 **why
 ){
 	AxisMusic *self = data;
@@ -1631,6 +1633,7 @@ album_tag(
 	gboolean ok;
 
 	*why = NULL;
+	memset(proven, 0, sizeof(*proven));
 	if (album == NULL || filed == NULL) {
 		*why = g_strdup("it is no track of the album");
 		return FALSE;
@@ -1652,7 +1655,9 @@ album_tag(
 		tools.ffmpeg = ffmpeg != NULL ? ffmpeg_argv : NULL;
 		tools.ffprobe = ffprobe != NULL ? ffprobe_argv : NULL;
 	}
-	ok = axis_music_tag_write(&tools, &fields, source, out, why);
+	/* Axis stopping stops ffmpeg and ffprobe where they are. */
+	tools.cancellable = cancellable;
+	ok = axis_music_tag_write(&tools, &fields, source, out, proven, why);
 	axis_music_tag_fields_clear(&fields);
 	return ok;
 }
