@@ -629,7 +629,8 @@ overview_done(
 		for (k = 0; k < cov->servers->len; k++) {
 			const AxisCompatServerStatus *s = g_ptr_array_index(cov->servers, k);
 
-			others = others || (s->configured && g_strcmp0(s->kind, AXIS_COMPAT_KIND_PLEX) != 0);
+			others = others || (s->configured && g_strcmp0(s->kind, AXIS_COMPAT_KIND_PLEX) != 0 &&
+				axis_compat_kind_gives_evidence(s->kind));
 		}
 		/* Plex's card is always there, as it always was, unless another
 		 * server is the one that is set up. */
@@ -637,6 +638,10 @@ overview_done(
 			const AxisCompatServerStatus *s = g_ptr_array_index(cov->servers, k);
 			g_autofree gchar *connection_title = g_strdup_printf("Connection to %s", s->label);
 
+			/* Navidrome gives no sessions to show: its row is on the Media servers
+			 * page of the setup guide. */
+			if (!axis_compat_kind_gives_evidence(s->kind))
+				continue;
 			if (!s->configured && !(g_strcmp0(s->kind, AXIS_COMPAT_KIND_PLEX) == 0 && !others))
 				continue;
 			BROWSER_ADD(content, connection_card(request, s,

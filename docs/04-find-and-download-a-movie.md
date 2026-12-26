@@ -945,7 +945,7 @@ that no path mapping of the client reaches, is deleted by the client when
 you tick the box.
 
 If you use Plex or Jellyfin, Axis can ask it to rescan the one folder the
-import changed. The Setup guide step **Media servers (Plex, Jellyfin)** connects one.
+import changed. The Setup guide step **Media servers (Plex, Jellyfin, Navidrome)** connects one.
 
 ## Where the movie's file goes
 

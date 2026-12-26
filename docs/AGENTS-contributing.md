@@ -58,6 +58,7 @@ If you install or look after Axis for a person, read
    [See what needs your attention](19-see-what-needs-your-attention.md),
    [Let other people ask for titles](20-let-other-people-ask-for-titles.md),
    [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md),
+   [Listen on a phone through Navidrome](41-listen-on-a-phone-through-navidrome.md),
    [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md),
    [Troubleshoot by symptom](23-troubleshoot-by-symptom.md),
    [Use plugins](24-use-plugins.md), [Get notices outside

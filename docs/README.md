@@ -106,6 +106,7 @@ nothing into it yet.
 | Put Axis behind a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |
 | Send Axis's own connections through a VPN, and know what stops while the VPN is down | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
 | Let Plex or Jellyfin see what Axis imports, and map their paths to Axis's | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
+| Have a phone app play my music from Navidrome, and tell Navidrome when Axis files an album | [Listen on a phone through Navidrome](41-listen-on-a-phone-through-navidrome.md) |
 | Turn plugins on, and approve, set up and stop one | [Use plugins](24-use-plugins.md) |
 | Let an agent or a script drive conversions with an API token: profiles, trials, proving and standing runs | [Let an agent or a script drive Axis](35-drive-axis-from-an-agent-or-script.md) |
 | Run a script of mine when a download finishes or a conversion fails, or let it decide | [Run scripts on events](25-run-scripts-on-events.md) |
