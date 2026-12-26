@@ -17,7 +17,11 @@
  * a person, the album's folder with a person's songs in it, an import held
  * whose grab was closed, names taken in other letters or Unicode forms, the
  * cover, two discs, and a refusal and a removal that touch no file of the
- * library.
+ * library.  And the tags Axis writes into each song as it files it (tasks
+ * 3.43 to 3.46, 3.53, 3.78): MP3 and FLAC albums filed with them in each
+ * way files are taken, checked byte for byte by the tests' own reader
+ * (tests/axis-test-tags.c), a written file whose proof fails, a stop, and a
+ * format Axis does not write.
  *
  * The album is "Copperfen Nights" by Bo Sample from the stand-in
  * MusicBrainz (tests/axis-test-musicbrainz.h): its standard edition of 12
@@ -44,6 +48,7 @@
 #include "axis-test-download.h"
 #include "axis-test-library.h"
 #include "axis-test-musicbrainz.h"
+#include "axis-test-tags.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
@@ -61,6 +66,7 @@
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
 #define RECORDING "e1000000-0000-4000-8000-"
 #define FLAC "Bo Sample - Copperfen Nights (2019) [FLAC]"
+#define MP3_RELEASE "Bo Sample - Copperfen Nights (2019) [MP3]"
 #define ALBUM_DIR "Bo Sample/Copperfen Nights (2019)"
 
 typedef struct
@@ -177,9 +183,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
 	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, TRUE, &error));
 	g_assert_no_error(error);
-	/* The tags are written by the tests of them (and /music/import/complete):
-	 * the others file the songs as they came, which is faster (each written
-	 * song is five runs of ffmpeg and ffprobe). */
+	/* The tags are written by the tests of them: the others file the songs
+	 * as they came, the download's very files. */
 	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, "false", &error));
 	g_assert_no_error(error);
 
@@ -2083,50 +2088,21 @@ test_schedule_leaves_whole(Fixture *fx, gconstpointer data)
 
 /* ── Tags (3.43 to 3.46) ────────────────────────────────────────── */
 
-/* What ffprobe says of @rel under the Music folder (or of @path when
- * absolute), as the tag writer reads it. */
-static AxisMusicTagProbe *
-probe_of(
-	Fixture     *fx,
-	const gchar *rel
-){
-	g_autofree gchar *path = g_path_is_absolute(rel) ? g_strdup(rel) : g_build_filename(fx->music_dir, rel, NULL);
-	const gchar *argv[] = { fx->ffprobe[0], "-v", "error", "-show_entries", "format=format_name:format_tags:stream="
-		"index,codec_type,codec_name", "-of", "json", path, NULL };
+/* The bytes of @path. */
+static GBytes *
+bytes_of(const gchar *path)
+{
 	g_autoptr(GError) error = NULL;
-	g_autofree gchar *out = NULL;
-	g_autofree gchar *problem = NULL;
-	AxisMusicTagProbe *probe;
-	gint status = 0;
+	gchar *data = NULL;
+	gsize length = 0;
 
-	g_assert_true(g_spawn_sync(NULL, (gchar **)argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
-		&status, &error));
-	g_assert_no_error(error);
-	g_assert_true(g_spawn_check_wait_status(status, NULL));
-	probe = axis_music_tag_probe_read(out, strlen(out), &problem);
-	if (probe == NULL)
-		g_error("ffprobe's answer of %s: %s", path, problem);
-	return probe;
+	if (!g_file_get_contents(path, &data, &length, &error))
+		g_error("%s: %s", path, error->message);
+	return g_bytes_new_take(data, length);
 }
 
-/* The SHA-256 of the audio packets of @path. */
-static gchar *
-audio_hash(
-	Fixture     *fx,
-	const gchar *path
-){
-	const gchar *argv[] = { fx->ffmpeg, "-v", "error", "-i", path, "-map", "0:a", "-c", "copy", "-f", "streamhash",
-		"-hash", "sha256", "-", NULL };
-	g_autoptr(GError) error = NULL;
-	gchar *out = NULL;
-	gint status = 0;
-
-	g_assert_true(g_spawn_sync(NULL, (gchar **)argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
-		&status, &error));
-	g_assert_no_error(error);
-	g_assert_true(g_spawn_check_wait_status(status, NULL));
-	return out;
-}
+/* Why a written file whose audio was changed is not filed. */
+#define AUDIO_CHANGED "the written file''s audio is not the download''s, byte for byte"
 
 /* The SHA-256 of the whole file at @path. */
 static gchar *
@@ -2140,132 +2116,215 @@ file_hash(const gchar *path)
 	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)bytes, length);
 }
 
-/* The download's track @n (from 1) of @release. */
+/* The download's track @n (from 1) of @release, a file of @ext. */
+static gchar *
+track_file(
+	Fixture     *fx,
+	const gchar *release,
+	guint        n,
+	const gchar *ext
+){
+	g_autofree gchar *dir = download_dir(fx, release);
+	g_autofree gchar *name = g_strdup_printf("%02u - %s.%s", n, tracks[n - 1].title, ext);
+
+	return g_build_filename(dir, name, NULL);
+}
+
+/* The download's FLAC track @n (from 1) of @release. */
 static gchar *
 download_track(
 	Fixture     *fx,
 	const gchar *release,
 	guint        n
 ){
-	g_autofree gchar *dir = download_dir(fx, release);
-	g_autofree gchar *name = g_strdup_printf("%02u - %s.flac", n, tracks[n - 1].title);
-
-	return g_build_filename(dir, name, NULL);
+	return track_file(fx, release, n, "flac");
 }
 
+/* The setting @key of the import set to @value. */
+static void
+import_set(
+	Fixture     *fx,
+	const gchar *key,
+	const gchar *value
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->settings, key, value, &error));
+	g_assert_no_error(error);
+}
+
+/* The Music folder on a second disk for @album: a move there is a verified
+ * copy, the download's file deleted after. */
+static void
+second_disk(
+	Fixture *fx,
+	gint64   album
+){
+	g_autofree gchar *disk2 = axis_test_library_disk(fx->t, "disk2");
+	gint64 volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+	gint64 root2 = axis_test_library_add_root(fx->t, volume2, disk2, "music", AXIS_MEDIA_MUSIC);
+
+	g_free(q(fx, "UPDATE music_album SET root_id = %" G_GINT64_FORMAT " WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		root2, album));
+	g_free(fx->music_dir);
+	fx->music_dir = g_build_filename(disk2, "music", NULL);
+}
+
+/* An MP3 album as a store sells it: CBR at 160 kbit/s (which the profile
+ * "MP3 for players" takes), an ID3v2.3 tag with the generator's frames. */
+static const gchar *const tagged_mp3[] = {
+	"-f", "mp3-160", "-a", "Bo Sample", "-A", "Copperfen Nights", "-g", AXIS_TEST_MB_B1, "-y", "2019", NULL
+};
+
 /*
- * Spec (music): An album is tagged.  The twelve FLAC files are filed with
- * Axis's tags: the track's title, the album's title and artist, the numbers
- * and totals, the date, and MusicBrainz's ids of the release, the group
- * and the recording; the tags Axis does not own (the generator's year) are
- * kept; the audio packets are the download's.  The download's files are
- * not written (the filed ones are new files), and each song records that
- * its tags are Axis's.
+ * Spec (music): An album is tagged (task 3.53).  Twelve MP3 or FLAC files
+ * (@data: the format, then the way files are taken: "move", "hardlink", or
+ * "copy", a move to a Music folder on a second disk) are filed with Axis's
+ * tags: each track's title, the album's title and artist, the numbers and
+ * totals, and MusicBrainz's ids of the release, the group and the
+ * recording, read back by the tests' own reader.  Every other byte of each
+ * download's file (its audio, the generator's frames or comments that Axis
+ * does not own, such as the encoder's) is in the filed one, compared by the
+ * tests byte for byte, never by the writer's proof.  Each song is a new
+ * file, recorded as written with Axis's tags; the download's files are
+ * deleted after a move (as after any move across disks), and as they came
+ * after a link.
  */
 static void
-test_tags_downloaded(Fixture *fx, gconstpointer data)
+test_tags_filed(Fixture *fx, gconstpointer data)
 {
+	const gchar *how = data;
+	gboolean mp3 = g_str_has_prefix(how, "mp3/");
+	const gchar *take = strchr(how, '/') + 1;
+	gboolean link = g_strcmp0(take, "hardlink") == 0;
+	const gchar *release = mp3 ? MP3_RELEASE : FLAC;
+	const gchar *ext = mp3 ? "mp3" : "flac";
+	g_autoptr(GPtrArray) sources = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+	g_autoptr(GArray) inodes = g_array_new(FALSE, FALSE, sizeof(guint64));
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *said = NULL;
-	g_autofree gchar *source = NULL;
-	g_autofree gchar *source_hash = NULL;
-	g_autofree gchar *source_audio = NULL;
-	g_autofree gchar *filed = NULL;
-	g_autofree gchar *filed_audio = NULL;
 	g_autofree gchar *mode = NULL;
-	g_autoptr(AxisMusicTagProbe) probe = NULL;
 	gint64 album;
 	gint64 id;
-	GStatBuf src_st;
-	GStatBuf filed_st;
+	guint i;
 
-	(void)data;
 	if (!tools(fx))
 		return;
 	tags_on(fx, TRUE);
+	/* (The client keeps a completed job's files: Axis deletes them.) */
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	if (link)
+		import_set(fx, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK);
 	album = copperfen(fx);
-	dir = download_dir(fx, FLAC);
-	make_tracks(fx, dir, tagged, 1, 12);
-	source = download_track(fx, FLAC, 4);
-	source_hash = file_hash(source);
-	source_audio = audio_hash(fx, source);
-	g_assert_cmpint(g_stat(source, &src_st), ==, 0);
-	id = import_of(fx, download(fx, album, FLAC));
+	if (mp3)
+		axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+			" 'MP3 for players')");
+	if (g_strcmp0(take, "copy") == 0)
+		second_disk(fx, album);
+	dir = download_dir(fx, release);
+	make_tracks(fx, dir, mp3 ? tagged_mp3 : tagged, 1, 12);
+	for (i = 1; i <= 12; i++) {
+		g_autofree gchar *source = track_file(fx, release, i, ext);
+		GStatBuf st;
+
+		g_ptr_array_add(sources, bytes_of(source));
+		g_assert_cmpint(g_stat(source, &st), ==, 0);
+		g_array_append_val(inodes, st.st_ino);
+	}
+	id = import_of(fx, download(fx, album, release));
 	said = run(fx, id);
 	assert_starts(said, "imported");
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis' AND tags_note IS NULL"), ==,
-		12);
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE tagged AND untagged IS NULL"
-		" AND dest_size > 0"), ==, 12);
-	filed = g_build_filename(fx->music_dir, ALBUM_DIR "/04 - A Quiet Orchard.flac", NULL);
-	g_assert_cmpint(g_stat(filed, &filed_st), ==, 0);
-	g_assert_cmpuint((guint64)filed_st.st_ino, !=, (guint64)src_st.st_ino);
-	filed_audio = audio_hash(fx, filed);
-	g_assert_cmpstr(filed_audio, ==, source_audio);
-	/* A move: each song is a copy written anew, and the download's files
-	 * go once the import is recorded (as after a move across disks, by the
-	 * written file's size); else the download's file is as it came. */
 	mode = q(fx, "SELECT mode FROM import WHERE id = %" G_GINT64_FORMAT, id);
 	g_test_message("the import's mode: %s", mode);
-	if (g_strcmp0(mode, "move") == 0) {
-		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE mode = 'move_copy'"
-			" AND kind = 'audio'"), ==, 12);
-		g_assert_false(g_file_test(source, G_FILE_TEST_EXISTS));
-	} else {
-		g_autofree gchar *now = file_hash(source);
+	g_assert_cmpstr(mode, ==, link ? "hardlink" : g_strcmp0(take, "copy") == 0 ? "move_copy" : "move");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis' AND tags_note IS NULL"), ==,
+		12);
+	/* A copy that moves where the import moves, a copy where it links. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("SELECT count(*) FROM import_file WHERE kind = 'audio' AND tagged"
+			" AND untagged IS NULL AND dest_size > 0 AND mode = '%s'", link ? "copy" : "move_copy");
 
-		g_assert_cmpstr(now, ==, source_hash);
+		g_assert_cmpint(query_int(fx, sql), ==, 12);
 	}
-	probe = probe_of(fx, filed);
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "title"), ==, "A Quiet Orchard");
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "album"), ==, "Copperfen Nights");
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "artist"), ==, "Bo Sample");
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "track"), ==, "4");
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "tracktotal"), ==, "12");
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "musicbrainz_albumid"), ==, AXIS_TEST_MB_C1);
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "musicbrainz_releasegroupid"), ==, AXIS_TEST_MB_B1);
-	g_assert_cmpstr(g_hash_table_lookup(probe->tags, "musicbrainz_trackid"), ==, RECORDING "000000000004");
+	if (!link)
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio'"
+			" AND source_state = 'deleted'"), ==, 12);
+	for (i = 1; i <= 12; i++) {
+		GBytes *in = g_ptr_array_index(sources, i - 1);
+		g_autofree gchar *source = track_file(fx, release, i, ext);
+		g_autofree gchar *rel = g_strdup_printf(ALBUM_DIR "/%02u - %s.%s", i, tracks[i - 1].title, ext);
+		g_autofree gchar *filed = g_build_filename(fx->music_dir, rel, NULL);
+		g_autofree gchar *recording = g_strdup_printf(RECORDING "%012u", i);
+		g_autofree gchar *number = g_strdup_printf(mp3 ? "%u/12" : "%u", i);
+		g_autoptr(GBytes) out = bytes_of(filed);
+		g_autoptr(AxisTestTags) t = NULL;
+		const guint8 *a;
+		const guint8 *b;
+		gsize a_n = 0;
+		gsize b_n = 0;
+		GStatBuf st;
+
+		a = g_bytes_get_data(in, &a_n);
+		b = g_bytes_get_data(out, &b_n);
+		axis_test_tags_assert_kept(a, a_n, b, b_n, FALSE);
+		t = axis_test_tags_read(b, b_n);
+		g_assert_nonnull(t);
+		g_assert_cmpint(g_stat(filed, &st), ==, 0);
+		g_assert_cmpuint((guint64)st.st_ino, !=, g_array_index(inodes, guint64, i - 1));
+		if (mp3) {
+			g_assert_false(t->flac);
+			g_assert_cmpuint(t->version, ==, 3);
+			g_assert_cmpstr(axis_test_tags_value(t, "TIT2", NULL), ==, tracks[i - 1].title);
+			g_assert_cmpstr(axis_test_tags_value(t, "TALB", NULL), ==, "Copperfen Nights");
+			g_assert_cmpstr(axis_test_tags_value(t, "TPE1", NULL), ==, "Bo Sample");
+			g_assert_cmpstr(axis_test_tags_value(t, "TPE2", NULL), ==, "Bo Sample");
+			g_assert_cmpstr(axis_test_tags_value(t, "TRCK", NULL), ==, number);
+			g_assert_cmpstr(axis_test_tags_value(t, "TXXX", "MusicBrainz Album Id"), ==, AXIS_TEST_MB_C1);
+			g_assert_cmpstr(axis_test_tags_value(t, "TXXX", "MusicBrainz Release Group Id"), ==, AXIS_TEST_MB_B1);
+			g_assert_cmpuint(axis_test_tags_count(t, "TXXX", "MusicBrainz Release Group Id"), ==, 1);
+			g_assert_cmpstr(axis_test_tags_value(t, "UFID", "http://musicbrainz.org"), ==, recording);
+			g_assert_cmpstr(axis_test_tags_value(t, "TXXX", "MusicBrainz Track Id"), ==, recording);
+			/* The encoder's frame, the generator's, kept. */
+			g_assert_true(g_str_has_prefix(axis_test_tags_value(t, "TSSE", NULL), "Lavf"));
+		} else {
+			g_assert_true(t->flac);
+			g_assert_cmpstr(axis_test_tags_value(t, "TITLE", NULL), ==, tracks[i - 1].title);
+			g_assert_cmpuint(axis_test_tags_count(t, "TITLE", NULL), ==, 1);
+			g_assert_cmpstr(axis_test_tags_value(t, "ALBUM", NULL), ==, "Copperfen Nights");
+			g_assert_cmpstr(axis_test_tags_value(t, "ARTIST", NULL), ==, "Bo Sample");
+			g_assert_cmpstr(axis_test_tags_value(t, "ALBUMARTIST", NULL), ==, "Bo Sample");
+			g_assert_cmpstr(axis_test_tags_value(t, "TRACKNUMBER", NULL), ==, number);
+			g_assert_cmpstr(axis_test_tags_value(t, "TRACKTOTAL", NULL), ==, "12");
+			g_assert_cmpstr(axis_test_tags_value(t, "MUSICBRAINZ_ALBUMID", NULL), ==, AXIS_TEST_MB_C1);
+			g_assert_cmpstr(axis_test_tags_value(t, "MUSICBRAINZ_RELEASEGROUPID", NULL), ==, AXIS_TEST_MB_B1);
+			g_assert_cmpuint(axis_test_tags_count(t, "MUSICBRAINZ_RELEASEGROUPID", NULL), ==, 1);
+			g_assert_cmpstr(axis_test_tags_value(t, "MUSICBRAINZ_TRACKID", NULL), ==, recording);
+			g_assert_cmpuint(axis_test_tags_count(t, "MUSICBRAINZ_TRACKID", NULL), ==, 1);
+			g_assert_true(g_str_has_prefix(axis_test_tags_value(t, "ENCODER", NULL), "Lavf"));
+		}
+		/* The download's file: deleted after a move, as it came after a
+		 * link. */
+		if (link) {
+			g_autoptr(GBytes) now = bytes_of(source);
+
+			g_assert_true(g_bytes_equal(now, in));
+		} else {
+			g_assert_false(g_file_test(source, G_FILE_TEST_EXISTS));
+		}
+	}
 	g_assert_cmpint(songs_of(fx, album), ==, 12);
 }
 
-/* A stand-in ffmpeg that encodes the audio again, a tone added, when it is
- * asked to write tags (and is the real one otherwise): its path. */
-static gchar *
-changing_ffmpeg(Fixture *fx)
-{
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *path = g_build_filename(fx->t->dir, "ffmpeg-changes-audio", NULL);
-	g_autofree gchar *text = g_strdup_printf("#!/bin/sh\n"
-		"write=no\n"
-		"for a; do [ \"$a\" = -metadata ] && write=yes; done\n"
-		"prev=\n"
-		"for a; do\n"
-		"  shift\n"
-		"  if [ $write = yes ] && [ \"$prev\" = -c ] && [ \"$a\" = copy ]; then\n"
-		"    set -- \"$@\" flac -af 'aeval=val(0)+0.25*sin(2*PI*440*t)'\n"
-		"  else\n"
-		"    set -- \"$@\" \"$a\"\n"
-		"  fi\n"
-		"  prev=$a\n"
-		"done\n"
-		"exec '%s' \"$@\"\n", fx->ffmpeg);
-
-	g_assert_true(g_file_set_contents(path, text, -1, &error));
-	g_assert_no_error(error);
-	g_assert_cmpint(g_chmod(path, 0755), ==, 0);
-	return g_steal_pointer(&path);
-}
-
 /*
- * Spec (music): The audio changed.  With an ffmpeg whose written files'
- * audio is not the download's, every song is filed as it came (the
- * download's very bytes), its tags its own and why on its row, and no
- * temporary file is left in the album's folder.
+ * Spec (music): The audio changed.  With the writer made to change one byte
+ * of each written file's audio (the tests' hook), the proof refuses every
+ * written file: every song is filed as it came (the download's very bytes),
+ * its tags its own and why on its row, and no temporary file is left in
+ * the album's folder.
  */
 static void
 test_tags_audio_changed(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *script = NULL;
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *source = NULL;
@@ -2273,7 +2332,6 @@ test_tags_audio_changed(Fixture *fx, gconstpointer data)
 	g_autofree gchar *filed_hash = NULL;
 	g_autofree gchar *filed = NULL;
 	g_autofree gchar *tree = NULL;
-	const gchar *ffmpeg[2] = { NULL, NULL };
 	gint64 album;
 	gint64 id;
 
@@ -2281,9 +2339,7 @@ test_tags_audio_changed(Fixture *fx, gconstpointer data)
 	if (!tools(fx))
 		return;
 	tags_on(fx, TRUE);
-	script = changing_ffmpeg(fx);
-	ffmpeg[0] = script;
-	axis_music_set_tag_tools_for_test(fx->music, ffmpeg, (const gchar *const *)fx->ffprobe, 0, NULL);
+	axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE, NULL, NULL);
 	album = copperfen(fx);
 	dir = download_dir(fx, FLAC);
 	make_tracks(fx, dir, tagged, 1, 12);
@@ -2293,7 +2349,7 @@ test_tags_audio_changed(Fixture *fx, gconstpointer data)
 	said = run(fx, id);
 	assert_starts(said, "imported");
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'own'"
-		" AND tags_note LIKE 'the written file''s % is not the download''s%'"), ==, 12);
+		" AND tags_note = '" AUDIO_CHANGED "'"), ==, 12);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE NOT tagged AND untagged IS NOT NULL"), ==,
 		12);
 	filed = g_build_filename(fx->music_dir, ALBUM_DIR "/04 - A Quiet Orchard.flac", NULL);
@@ -2665,35 +2721,20 @@ test_tags_empty_kept(Fixture *fx, gconstpointer data)
 		==, 11);
 }
 
-/* The setting @key of the import set to @value. */
-static void
-import_set(
-	Fixture     *fx,
-	const gchar *key,
-	const gchar *value
-){
-	g_autoptr(GError) error = NULL;
-
-	g_assert_true(axis_settings_set(fx->settings, key, value, &error));
-	g_assert_no_error(error);
-}
-
 /*
  * Spec (music): Filed without tags, by links.  With "hardlink" as the way
- * files are taken (on one disk), and an ffmpeg whose written files are not
- * the download's: every song is filed as it came by a hard link (the
+ * files are taken (on one disk), and the writer made to change one byte of
+ * each written file's audio: every song is filed as it came by a hard link (the
  * download's very file, its inode), saying why, and the download keeps its
  * files.
  */
 static void
 test_tags_untagged_hardlink(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *script = NULL;
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *source = NULL;
 	g_autofree gchar *filed = NULL;
-	const gchar *ffmpeg[2] = { NULL, NULL };
 	GStatBuf src_st;
 	GStatBuf filed_st;
 	gint64 album;
@@ -2705,9 +2746,7 @@ test_tags_untagged_hardlink(Fixture *fx, gconstpointer data)
 	tags_on(fx, TRUE);
 	axis_test_download_fake_keep_completed(fx->fake, TRUE);
 	import_set(fx, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK);
-	script = changing_ffmpeg(fx);
-	ffmpeg[0] = script;
-	axis_music_set_tag_tools_for_test(fx->music, ffmpeg, (const gchar *const *)fx->ffprobe, 0, NULL);
+	axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE, NULL, NULL);
 	album = copperfen(fx);
 	dir = download_dir(fx, FLAC);
 	make_tracks(fx, dir, tagged, 1, 12);
@@ -2718,7 +2757,7 @@ test_tags_untagged_hardlink(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio' AND mode = 'hardlink'"
 		" AND NOT tagged AND untagged IS NOT NULL AND dest_size IS NULL"), ==, 12);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'own'"
-		" AND tags_note LIKE 'the written file''s % is not the download''s%'"), ==, 12);
+		" AND tags_note = '" AUDIO_CHANGED "'"), ==, 12);
 	filed = g_build_filename(fx->music_dir, ALBUM_DIR "/04 - A Quiet Orchard.flac", NULL);
 	g_assert_cmpint(g_stat(source, &src_st), ==, 0);
 	g_assert_cmpint(g_stat(filed, &filed_st), ==, 0);
@@ -2729,8 +2768,8 @@ test_tags_untagged_hardlink(Fixture *fx, gconstpointer data)
 /*
  * Spec (music): Filed without tags, by copies.  The Music folder on a
  * second disk (a move is a verified copy, and the download's file deleted
- * after): with an ffmpeg whose written files are not the download's, every
- * song is filed as it came by a byte copy (the download's very bytes),
+ * after): with the writer made to change one byte of each written file's
+ * audio, every song is filed as it came by a byte copy (the download's very bytes),
  * saying why, no size of a written file recorded for it, and the
  * download's files deleted after the import as after any move across
  * disks.
@@ -2738,8 +2777,6 @@ test_tags_untagged_hardlink(Fixture *fx, gconstpointer data)
 static void
 test_tags_untagged_copy(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *disk2 = NULL;
-	g_autofree gchar *script = NULL;
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *source = NULL;
@@ -2747,9 +2784,6 @@ test_tags_untagged_copy(Fixture *fx, gconstpointer data)
 	g_autofree gchar *filed = NULL;
 	g_autofree gchar *filed_hash = NULL;
 	g_autofree gchar *mode = NULL;
-	const gchar *ffmpeg[2] = { NULL, NULL };
-	gint64 volume2;
-	gint64 root2;
 	gint64 album;
 	gint64 id;
 
@@ -2758,17 +2792,9 @@ test_tags_untagged_copy(Fixture *fx, gconstpointer data)
 		return;
 	tags_on(fx, TRUE);
 	axis_test_download_fake_keep_completed(fx->fake, TRUE);
-	disk2 = axis_test_library_disk(fx->t, "disk2");
-	volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
-	root2 = axis_test_library_add_root(fx->t, volume2, disk2, "music", AXIS_MEDIA_MUSIC);
-	script = changing_ffmpeg(fx);
-	ffmpeg[0] = script;
-	axis_music_set_tag_tools_for_test(fx->music, ffmpeg, (const gchar *const *)fx->ffprobe, 0, NULL);
+	axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE, NULL, NULL);
 	album = copperfen(fx);
-	g_free(q(fx, "UPDATE music_album SET root_id = %" G_GINT64_FORMAT " WHERE id = %" G_GINT64_FORMAT " RETURNING id",
-		root2, album));
-	g_free(fx->music_dir);
-	fx->music_dir = g_build_filename(disk2, "music", NULL);
+	second_disk(fx, album);
 	dir = download_dir(fx, FLAC);
 	make_tracks(fx, dir, tagged, 1, 12);
 	source = download_track(fx, FLAC, 4);
@@ -2782,7 +2808,7 @@ test_tags_untagged_copy(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio' AND mode = (SELECT i.mode FROM import i WHERE i.id = import_file.import_id)"
 		" AND NOT tagged AND untagged IS NOT NULL AND dest_size IS NULL"), ==, 12);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'own'"
-		" AND tags_note LIKE 'the written file''s % is not the download''s%'"), ==, 12);
+		" AND tags_note = '" AUDIO_CHANGED "'"), ==, 12);
 	filed = g_build_filename(fx->music_dir, ALBUM_DIR "/04 - A Quiet Orchard.flac", NULL);
 	filed_hash = file_hash(filed);
 	g_assert_cmpstr(filed_hash, ==, source_hash);
@@ -2840,88 +2866,13 @@ test_tags_no_room(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(songs_of(fx, album), ==, 12);
 }
 
-typedef struct
+/* A job for a run of the import, which a test stops. */
+static AxisJobContext *
+job_context(Fixture *fx)
 {
-	AxisJobContext *context;
-	guint           after_ms;
-	GThread        *thread;
-	gint64          started;
-} Stopper;
-
-static gpointer
-stop_later(gpointer data)
-{
-	Stopper *s = data;
-
-	g_usleep((gulong)s->after_ms * 1000);
-	axis_job_context_stop(s->context, AXIS_JOB_STOP_SHUTDOWN);
-	return NULL;
-}
-
-/* As the first song's write begins ("tagging"): the job is stopped a
- * second later, while ffmpeg runs. */
-static AxisImportHookVerdict
-stop_hook(
-	const gchar *step_name,
-	gint64       import_id,
-	gint64       file_id,
-	gpointer     data
-){
-	Stopper *s = data;
-
-	(void)import_id;
-	(void)file_id;
-	if (s->thread == NULL && g_strcmp0(step_name, "tagging") == 0) {
-		s->started = g_get_monotonic_time();
-		s->thread = g_thread_new("stopper", stop_later, s);
-	}
-	return AXIS_IMPORT_HOOK_GO;
-}
-
-/*
- * Spec (music): Axis stops while a song is written.  The job of the
- * import is stopped (Axis shutting down) while ffmpeg writes the first
- * song, an ffmpeg that would take far longer than that: the run stops at
- * once, ffmpeg stopped with it, no song is filed (as it came or
- * otherwise), no temporary file is left, and the run taken up again files
- * every song with Axis's tags.
- */
-static void
-test_tags_stopped(Fixture *fx, gconstpointer data)
-{
-	g_autoptr(GError) error = NULL;
 	g_autoptr(JsonObject) payload = json_object_new();
-	g_autofree gchar *script = NULL;
-	g_autofree gchar *dir = NULL;
-	g_autofree gchar *said = NULL;
-	g_autofree gchar *tree = NULL;
-	g_autofree gchar *body = NULL;
-	const gchar *ffmpeg[2] = { NULL, NULL };
-	AxisImportReport report;
-	AxisJobContext *context;
 	AxisJobClaim claim;
-	Stopper stopper;
-	gint64 album;
-	gint64 id;
-	gint64 took;
 
-	(void)data;
-	if (!tools(fx))
-		return;
-	tags_on(fx, TRUE);
-	script = g_build_filename(fx->t->dir, "ffmpeg-sleeps", NULL);
-	body = g_strdup_printf("#!/bin/sh\nfor a; do [ \"$a\" = -metadata ] && exec sleep 60; done\nexec '%s' \"$@\"\n",
-		fx->ffmpeg);
-	g_assert_true(g_file_set_contents(script, body, -1, &error));
-	g_assert_no_error(error);
-	g_assert_cmpint(g_chmod(script, 0755), ==, 0);
-	ffmpeg[0] = script;
-	/* (A time limit of its own longer than the test waits.) */
-	axis_music_set_tag_tools_for_test(fx->music, ffmpeg, (const gchar *const *)fx->ffprobe, 30000, NULL);
-	album = copperfen(fx);
-	dir = download_dir(fx, FLAC);
-	make_tracks(fx, dir, tagged, 1, 12);
-	id = import_of(fx, download(fx, album, FLAC));
 	memset(&claim, 0, sizeof(claim));
 	claim.id = 1;
 	claim.kind = (gchar *)"import.run";
@@ -2930,59 +2881,186 @@ test_tags_stopped(Fixture *fx, gconstpointer data)
 	claim.attempt = 1;
 	claim.max_attempts = 1;
 	claim.lease_token = (gchar *)"00000000-0000-0000-0000-000000000000";
-	context = axis_job_context_new(&claim, payload, fx->t->pool, NULL, NULL, NULL);
-	memset(&stopper, 0, sizeof(stopper));
-	stopper.context = context;
-	stopper.after_ms = 1000;
-	memset(&report, 0, sizeof(report));
-	axis_import_set_hook(fx->import, stop_hook, &stopper);
-	g_assert_false(axis_import_run(fx->import, id, context, &report, &error));
-	axis_import_set_hook(fx->import, NULL, NULL);
-	g_assert_nonnull(stopper.thread);
-	took = g_get_monotonic_time() - stopper.started;
-	g_thread_join(stopper.thread);
-	axis_job_context_unref(context);
-	g_test_message("the run stopped %" G_GINT64_FORMAT " ms after the first write began: %s", took / 1000,
-		error != NULL ? error->message : "?");
-	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
-	g_clear_error(&error);
-	/* At once (a second, then ffmpeg stopped), not at ffmpeg's time limit
-	 * (30 s). */
-	g_assert_cmpint(took, <, 10 * G_USEC_PER_SEC);
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE untagged IS NOT NULL"), ==, 0);
-	tree = music_tree(fx);
-	g_assert_null(strstr(tree, ".axis-partial-"));
-	g_assert_null(strstr(tree, ".flac"));
-	/* Taken up again with an ffmpeg that writes. */
-	ffmpeg[0] = fx->ffmpeg;
-	axis_music_set_tag_tools_for_test(fx->music, ffmpeg, (const gchar *const *)fx->ffprobe, 0, NULL);
-	said = run(fx, id);
-	assert_starts(said, "imported");
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis'"), ==, 12);
+	return axis_job_context_new(&claim, payload, fx->t->pool, NULL, NULL, NULL);
+}
+
+typedef struct
+{
+	AxisJobContext *context;
+	const gchar    *at;
+	gboolean        stopped;
+} StopAt;
+
+/* The writer's step @at of the first song (its progress, the tests' hook):
+ * the job stopped there, as Axis shutting down stops it. */
+static void
+stop_at_step(
+	gpointer     data,
+	const gchar *step
+){
+	StopAt *s = data;
+
+	if (!s->stopped && g_strcmp0(step, s->at) == 0) {
+		s->stopped = TRUE;
+		axis_job_context_stop(s->context, AXIS_JOB_STOP_SHUTDOWN);
+	}
+}
+
+/* The import's step @at of the first song (its hook), likewise. */
+static AxisImportHookVerdict
+stop_at_hook(
+	const gchar *step_name,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	(void)import_id;
+	(void)file_id;
+	stop_at_step(data, step_name);
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/* How many lines of @tree name a file ending in @suffix (a space, then
+ * its size, follows a file's name). */
+static guint
+files_in(
+	const gchar *tree,
+	const gchar *suffix
+){
+	g_autofree gchar *needle = g_strdup_printf("%s ", suffix);
+	const gchar *p = tree;
+	guint n = 0;
+
+	while ((p = strstr(p, needle)) != NULL) {
+		n++;
+		p += strlen(needle);
+	}
+	return n;
 }
 
 /*
- * Spec (music): ffmpeg cannot run.  Without ffmpeg every song is filed as
- * it came, its row saying why; the album is in the library.
+ * Spec (music): Axis stops while a song is written.  The job of the
+ * import is stopped (Axis shutting down) as the writer writes the first
+ * song (@data "write"), as it proves it ("proof"), or once it is proven,
+ * as the written file is to be read back ("proven"): the run ends there,
+ * stopped; that song is not filed, as it came or otherwise, and no
+ * temporary file is left.  A stop that comes while the written file is
+ * read back is seen once it is (the import's step "tagged", which nothing
+ * between them looks for a stop before): the song is filed with its tags
+ * and recorded so, and the run ends after it.  Either way each song in the
+ * Music folder is one its row records as filed, none is recorded as filed
+ * without tags, and the run taken up again files every song with Axis's
+ * tags.  (The stop must be the job's: without the import's look for it,
+ * the stopped write is a refusal, and its song filed as it came.)
  */
 static void
-test_tags_cannot_run(Fixture *fx, gconstpointer data)
+test_tags_stopped(Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GError) error = NULL;
+	const gchar *at = data;
+	gboolean read_back = g_strcmp0(at, "tagged") == 0;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *tree = NULL;
+	AxisImportReport report;
+	AxisJobContext *context;
+	StopAt stop;
+	gint64 album;
+	gint64 id;
+	gint64 published;
+
+	if (!tools(fx))
+		return;
+	tags_on(fx, TRUE);
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	id = import_of(fx, download(fx, album, FLAC));
+	context = job_context(fx);
+	memset(&stop, 0, sizeof(stop));
+	stop.context = context;
+	stop.at = at;
+	if (read_back)
+		axis_import_set_hook(fx->import, stop_at_hook, &stop);
+	else
+		axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_NONE, stop_at_step, &stop);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(fx->import, id, context, &report, &error));
+	axis_import_set_hook(fx->import, NULL, NULL);
+	axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_NONE, NULL, NULL);
+	axis_job_context_unref(context);
+	g_assert_true(stop.stopped);
+	g_test_message("the run stopped: %s", error != NULL ? error->message : "?");
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE untagged IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags <> 'axis'"), ==, 0);
+	tree = music_tree(fx);
+	g_assert_null(strstr(tree, ".axis-partial-"));
+	published = query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio' AND step = 'published'"
+		" AND tagged");
+	g_test_message("songs filed before the stop: %" G_GINT64_FORMAT, published);
+	g_assert_cmpint((gint64)files_in(tree, ".flac"), ==, published);
+	if (read_back)
+		g_assert_cmpint(published, >=, 1);
+	else
+		g_assert_cmpint(published, ==, 0);
+	/* Taken up again. */
+	said = run(fx, id);
+	assert_starts(said, "imported");
+	g_free(tree);
+	tree = music_tree(fx);
+	g_assert_null(strstr(tree, ".axis-partial-"));
+	g_assert_cmpuint(files_in(tree, ".flac"), ==, 12);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis'"), ==, 12);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE untagged IS NOT NULL"), ==, 0);
+}
+
+/*
+ * Spec (music): An Ogg, Opus or M4A album.  Axis writes tags into MP3 and
+ * FLAC files only: an album of Opus files (for a profile that takes Opus)
+ * is filed as it came, the download's very bytes, each song's row saying
+ * why; the album is in the library.
+ */
+static void
+test_tags_other_format(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const opus[] = { "-f", "opus-96", "-a", "Bo Sample", "-A", "Copperfen Nights", "-g",
+		AXIS_TEST_MB_B1, "-r", RECORDING, "-y", "2019", NULL };
+	const gchar *release = "Bo Sample - Copperfen Nights (2019) [Opus]";
+	g_autofree gchar *dir = NULL;
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *reason = NULL;
+	g_autofree gchar *source = NULL;
+	g_autofree gchar *source_hash = NULL;
+	g_autofree gchar *filed = NULL;
+	g_autofree gchar *filed_hash = NULL;
 	gint64 album;
 
 	(void)data;
 	if (!tools(fx))
 		return;
 	tags_on(fx, TRUE);
-	axis_music_set_tag_tools_for_test(fx->music, NULL, (const gchar *const *)fx->ffprobe, 0, NULL);
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	import_set(fx, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK);
 	album = copperfen(fx);
-	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_profile (name, formats, preferred, kept_as) VALUES ('Opus',"
+		" ARRAY['Opus'], 1, ARRAY['fetched'])");
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+		" 'Opus')");
+	dir = download_dir(fx, release);
+	make_tracks(fx, dir, opus, 1, 12);
+	source = track_file(fx, release, 4, "opus");
+	source_hash = file_hash(source);
+	said = run(fx, import_of(fx, download(fx, album, release)));
 	assert_starts(said, "imported");
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'own'"
-		" AND tags_note = 'ffmpeg is not installed, or not where its setting says'"), ==, 12);
+		" AND tags_note = '" AXIS_MUSIC_TAG_NOT_WRITTEN "'"), ==, 12);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio' AND NOT tagged"
+		" AND untagged = '" AXIS_MUSIC_TAG_NOT_WRITTEN "' AND mode = 'hardlink'"), ==, 12);
+	filed = g_build_filename(fx->music_dir, ALBUM_DIR "/04 - A Quiet Orchard.opus", NULL);
+	filed_hash = file_hash(filed);
+	g_assert_cmpstr(filed_hash, ==, source_hash);
 	g_assert_cmpint(state_of(fx, album, &reason), ==, AXIS_ALBUM_IN_LIBRARY);
 }
 
@@ -3114,7 +3192,12 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/across/copy-fails", Fixture, NULL, test_across_disks_copy_fails);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/download-removed", Fixture, NULL, test_download_removed);
 	AXIS_TEST_ADD_DB_CASE("/music/schedule/leaves-whole", Fixture, NULL, test_schedule_leaves_whole);
-	AXIS_TEST_ADD_DB_CASE("/music/tags/downloaded", Fixture, NULL, test_tags_downloaded);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/mp3/move", Fixture, "mp3/move", test_tags_filed);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/mp3/hardlink", Fixture, "mp3/hardlink", test_tags_filed);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/mp3/copy", Fixture, "mp3/copy", test_tags_filed);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/flac/move", Fixture, "flac/move", test_tags_filed);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/flac/hardlink", Fixture, "flac/hardlink", test_tags_filed);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/flac/copy", Fixture, "flac/copy", test_tags_filed);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/audio-changed", Fixture, NULL, test_tags_audio_changed);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagged", Fixture, "tagged", test_tags_part_way);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagging", Fixture, "tagging", test_tags_part_way);
@@ -3126,8 +3209,11 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/tags/untagged/hardlink", Fixture, NULL, test_tags_untagged_hardlink);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/untagged/copy", Fixture, NULL, test_tags_untagged_copy);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/no-room", Fixture, NULL, test_tags_no_room);
-	AXIS_TEST_ADD_DB_CASE("/music/tags/stopped", Fixture, NULL, test_tags_stopped);
-	AXIS_TEST_ADD_DB_CASE("/music/tags/ffmpeg-cannot-run", Fixture, NULL, test_tags_cannot_run);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/stopped/write", Fixture, "write", test_tags_stopped);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/stopped/proof", Fixture, "proof", test_tags_stopped);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/stopped/proven", Fixture, "proven", test_tags_stopped);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/stopped/read-back", Fixture, "tagged", test_tags_stopped);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/other-format", Fixture, NULL, test_tags_other_format);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/library-files-untouched", Fixture, NULL, test_tags_library_untouched);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/setting-off", Fixture, NULL, test_tags_setting_off);
 	return g_test_run();

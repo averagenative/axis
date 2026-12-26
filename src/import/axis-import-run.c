@@ -2187,8 +2187,8 @@ again:
 			/* (The function removed its temporary file.) */
 			if (refused == NULL || run->crashed)
 				goto fail;
-			/* Stopped (Axis shutting down stops ffmpeg): not a refusal, and
-			 * nothing is filed; the next run files the song. */
+			/* Stopped (Axis shutting down stops the writer): not a refusal,
+			 * and nothing is filed; the next run files the song. */
 			if (cancelled(run, &local))
 				goto fail;
 			/* Placed as it came, by the run's own mode, saying why. */

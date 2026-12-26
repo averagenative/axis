@@ -1,17 +1,17 @@
 /*
- * axis-music-tag-read.c - Axis's own reader of what a song's tags hold that
- * ffprobe does not show as it is, so that a write by ffmpeg that would lose
- * or change it is not made
+ * axis-music-tag-read.c - Axis's reader of an MP3's ID3v2 tag and a FLAC
+ * file's metadata: what the file is, where its tag region ends, and each
+ * frame, block and comment with its bytes; and the decoder of the values
+ * Axis writes, for the proof
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * See axis-music-tag.h (axis_music_tag_survey()) and design.md section 8,
- * What ffmpeg keeps, measured.  The bytes are the download's, and hostile:
- * every read goes through one budget (AXIS_MUSIC_TAG_SURVEY_CAP bytes and
- * AXIS_MUSIC_TAG_SURVEY_ITEMS items in all), every length is checked
- * against the bytes left before it is used, nothing recurses, and a word of
- * the file that a reason names is checked or cleaned first.  The lists
- * below are what ffmpeg 7.1.6 and 9.0.3 were measured to keep; anything
- * else means the song is filed as it came.
+ * See axis-music-tag.h (axis_music_tag_file_read()) and design.md section
+ * 8, MP3 and FLAC.  The bytes are the download's, and hostile: the region
+ * is read through one cap (AXIS_MUSIC_TAG_REGION_CAP, refused from the
+ * header that declares it before it is read), every length is checked
+ * against the bytes left before it is used, at most AXIS_MUSIC_TAG_ITEMS
+ * items are read, and nothing recurses.  Anything that Axis cannot account
+ * for byte for byte is refused, and the song is filed as it came.
  */
 
 #include "modules/music/axis-music-tag.h"
@@ -19,24 +19,13 @@
 #include <stdarg.h>
 #include <string.h>
 
-/* The most bytes of one ID3v2 frame or Ogg page whose content is read (a
- * picture's is never read). */
-#define ITEM_CAP (1024 * 1024)
-
-/* How many bytes after the ID3v2 tag the first MP3 frame is looked for in. */
-#define SYNC_WINDOW 4096
-
-/* The most bytes of a PRIV frame read for its owner's name. */
-#define OWNER_CAP 256
-
-/* ── Reading within the budget ──────────────────────────────────── */
+/* ── Reading within the bounds ──────────────────────────────────── */
 
 typedef struct
 {
 	AxisMusicTagReadAt  read_at;
 	gpointer            data;
 	guint64             size;
-	guint64             spent;
 	guint               items;
 	gchar              *why;
 } Reader;
@@ -65,7 +54,7 @@ refuse(
 	return FALSE;
 }
 
-/* @length bytes at @offset into @buffer, within the file and the budget. */
+/* @length bytes at @offset into @buffer, within the file. */
 static gboolean
 take(
 	Reader  *r,
@@ -75,40 +64,16 @@ take(
 ){
 	if (offset > r->size || (guint64)length > r->size - offset)
 		return refuse(r, "its tags are cut short");
-	if ((guint64)length > (guint64)AXIS_MUSIC_TAG_SURVEY_CAP - r->spent)
-		return refuse(r, "its tags take more than 16 MiB, more than Axis reads");
-	r->spent += length;
 	if (length > 0 && !r->read_at(r->data, offset, buffer, length))
 		return refuse(r, "its tags could not be read");
 	return TRUE;
 }
 
-/* The same into a new buffer (freed by the caller); %NULL on a refusal. */
-static guint8 *
-take_new(
-	Reader  *r,
-	guint64  offset,
-	gsize    length
-){
-	guint8 *buffer;
-
-	if (length > AXIS_MUSIC_TAG_SURVEY_CAP) {
-		refuse(r, "its tags take more than 16 MiB, more than Axis reads");
-		return NULL;
-	}
-	buffer = g_malloc(MAX(length, 1));
-	if (!take(r, offset, buffer, length)) {
-		g_free(buffer);
-		return NULL;
-	}
-	return buffer;
-}
-
 static gboolean
 count_item(Reader *r)
 {
-	if (++r->items > AXIS_MUSIC_TAG_SURVEY_ITEMS)
-		return refuse(r, "its tags have more than %d parts, more than Axis reads", AXIS_MUSIC_TAG_SURVEY_ITEMS);
+	if (++r->items > AXIS_MUSIC_TAG_ITEMS)
+		return refuse(r, "its tags have more than %d parts, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
 	return TRUE;
 }
 
@@ -116,6 +81,12 @@ static guint32
 be32(const guint8 *p)
 {
 	return ((guint32)p[0] << 24) | ((guint32)p[1] << 16) | ((guint32)p[2] << 8) | (guint32)p[3];
+}
+
+static guint32
+be24(const guint8 *p)
+{
+	return ((guint32)p[0] << 16) | ((guint32)p[1] << 8) | (guint32)p[2];
 }
 
 static guint32
@@ -137,153 +108,87 @@ synchsafe(
 	return TRUE;
 }
 
-/* A name from the file, for a reason: valid UTF-8, cleaned, at most 60
- * bytes. */
-static gchar *
-shown(
-	const gchar *name,
-	gssize       length
-){
-	g_autofree gchar *valid = g_utf8_make_valid(name, length);
-	gchar *clean = axis_music_tag_clean(valid);
-	const gchar *end;
-
-	if (clean == NULL)
-		return g_strdup("(without a name)");
-	if (strlen(clean) <= 60)
-		return clean;
-	end = clean + 60;
-	while (end > clean && (*end & 0xc0) == 0x80)
-		end--;
-	clean[end - clean] = '\0';
-	return clean;
-}
-
-/* Whether @key is one of the pairs' (ASCII case ignored). */
-static gboolean
-owned(
-	GPtrArray   *pairs,
-	const gchar *key
-){
-	guint i;
-
-	for (i = 0; pairs != NULL && i < pairs->len; i++) {
-		const AxisMusicTagPair *pair = g_ptr_array_index(pairs, i);
-
-		if (g_ascii_strcasecmp(pair->key, key) == 0)
-			return TRUE;
-	}
-	return FALSE;
-}
-
-static gboolean
-listed(
-	const gchar *const *list,
-	const gchar        *word
-){
-	guint i;
-
-	for (i = 0; list[i] != NULL; i++) {
-		if (strcmp(list[i], word) == 0)
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/* ── ID3v2 ──────────────────────────────────────────────────────── */
-
-/* The keys ffmpeg reads these frames as, where they are Axis's (the
- * "date" of the ID3v2.3 frames of a date being one key). */
-static const struct
+static void
+item_clear(gpointer data)
 {
-	const gchar *id;
-	const gchar *key;
-} id3_keys[] = {
-	{ "TIT2", "title" }, { "TPE1", "artist" }, { "TPE2", "album_artist" }, { "TALB", "album" },
-	{ "TRCK", "track" }, { "TPOS", "disc" }, { "TYER", "date" }, { "TDAT", "date" }, { "TIME", "date" },
-	{ "TDRC", "date" }, { "TDRL", "date" }, { "TORY", "TORY" }, { "TDOR", "TDOR" }, { "TMED", "TMED" },
-	{ "TPUB", "publisher" },
-	{ "TT2", "title" }, { "TP1", "artist" }, { "TP2", "album_artist" }, { "TAL", "album" }, { "TRK", "track" },
-	{ "TYE", "date" },
-};
+	AxisMusicTagItem *item = data;
 
-/* The text frames of ID3v2.3 and 2.4 that ffmpeg 7.1.6 and 9.0.3 keep as
- * they are in the ID3v2.3 tag they write (measured, design.md section 8),
- * TSSE among them, which ffmpeg sets to its own name. */
-static const gchar *const id3_kept[] = {
-	"TALB", "TBPM", "TCOM", "TCON", "TCOP", "TDLY", "TENC", "TEXT", "TFLT", "TIT2", "TIT3", "TKEY", "TLAN",
-	"TLEN", "TMED", "TOAL", "TOFN", "TOLY", "TOPE", "TOWN", "TPE1", "TPE2", "TPE3", "TPE4", "TPOS", "TPUB",
-	"TRCK", "TRSN", "TRSO", "TSRC", "TSSE", NULL
-};
+	g_clear_pointer(&item->desc, g_free);
+}
 
-/* Those of ID3v2.3 alone, and of 2.4 alone (TDRC a year or a day). */
-static const gchar *const id3v23_kept[] = { "TYER", "TDAT", "TORY", "TRDA", "TSIZ", NULL };
-static const gchar *const id3v24_kept[] = { "TDRC", NULL };
+static GArray *
+items_new(void)
+{
+	GArray *items = g_array_new(FALSE, TRUE, sizeof(AxisMusicTagItem));
 
-/* Those of ID3v2.2 that come out as their ID3v2.3 frame. */
-static const gchar *const id3v22_kept[] = { "TT2", "TP1", "TP2", "TAL", "TRK", "TYE", "TCO", "TEN", "TP3", NULL };
+	g_array_set_clear_func(items, item_clear);
+	return items;
+}
 
-/* ffmpeg's own names of ID3v2 frames: a TXXX frame of one of them is
- * written as that frame, or lost beside it (measured with composer, date
- * and title); "lyrics" and "id3v2_priv." are prefixes. */
-static const gchar *const ffmpeg_names[] = {
-	"album", "album_artist", "album-sort", "artist", "artist-sort", "comment", "compilation", "composer",
-	"copyright", "creation_time", "date", "disc", "disc_subtitle", "encoded_by", "encoder", "genre", "grouping",
-	"language", "performer", "publisher", "title", "title-sort", "track", NULL
-};
+void
+axis_music_tag_file_free(AxisMusicTagFile *file)
+{
+	if (file == NULL)
+		return;
+	g_free(file->region);
+	if (file->frames != NULL)
+		g_array_unref(file->frames);
+	if (file->blocks != NULL)
+		g_array_unref(file->blocks);
+	if (file->comments != NULL)
+		g_array_unref(file->comments);
+	g_free(file);
+}
 
-/* Removes the unsynchronisation of @data (each 0xFF 0x00 back to 0xFF), in
- * place; its new length. */
-static gsize
-deunsync(
-	guint8 *data,
-	gsize   length
+/* ── ID3v2 text ─────────────────────────────────────────────────── */
+
+/* One UTF-16 code unit of @p. */
+static guint
+unit16(
+	const guint8 *p,
+	gboolean      le
 ){
-	gsize in;
-	gsize out = 0;
-
-	for (in = 0; in < length; in++) {
-		data[out++] = data[in];
-		if (data[in] == 0xff && in + 1 < length && data[in + 1] == 0x00)
-			in++;
-	}
-	return out;
+	return le ? ((guint)p[0] | ((guint)p[1] << 8)) : (((guint)p[0] << 8) | (guint)p[1]);
 }
 
 /*
- * The first string of an ID3v2 text in encoding @enc (0 ISO-8859-1, 1
- * UTF-16 with its byte order mark, 2 UTF-16BE, 3 UTF-8) as UTF-8 into @out
- * (an invalid sequence replaced), and in *@used the bytes it took with its
- * end.  %FALSE when the encoding is none of these, or a UTF-16 text has no
- * byte order mark.
+ * The text at @p (@n bytes) in ID3v2 encoding @enc (0 ISO-8859-1, 1 UTF-16
+ * with its byte order mark, 2 UTF-16BE, 3 UTF-8) as UTF-8.  With
+ * @terminated it ends at its terminator, which must be there, and *@used
+ * counts the bytes with it; without, it runs to @n and holds no
+ * terminator.  Strict: %NULL for an encoding of none of these, a UTF-16
+ * text without its mark (but an empty one), a lone surrogate, an odd byte,
+ * or invalid UTF-8.
  */
-static gboolean
-id3_string(
+static gchar *
+id3_decode(
 	guint8        enc,
 	const guint8 *p,
 	gsize         n,
-	GString      *out,
+	gboolean      terminated,
 	gsize        *used
 ){
+	g_autoptr(GString) out = g_string_new(NULL);
 	gsize i = 0;
 
-	g_string_truncate(out, 0);
-	*used = n;
 	if (enc == 0 || enc == 3) {
-		while (i < n && p[i] != 0)
-			i++;
+		gsize end = 0;
+
+		while (end < n && p[end] != 0)
+			end++;
+		if (terminated ? end == n : end != n)
+			return NULL;
 		if (enc == 0) {
-			gsize k;
-
-			for (k = 0; k < i; k++)
-				g_string_append_unichar(out, (gunichar)p[k]);
+			for (i = 0; i < end; i++)
+				g_string_append_unichar(out, (gunichar)p[i]);
 		} else {
-			g_autofree gchar *valid = g_utf8_make_valid((const gchar *)p, (gssize)i);
-
-			g_string_append(out, valid);
+			if (!g_utf8_validate_len((const gchar *)p, end, NULL))
+				return NULL;
+			g_string_append_len(out, (const gchar *)p, (gssize)end);
 		}
-		*used = i < n ? i + 1 : n;
-		return TRUE;
+		if (used != NULL)
+			*used = terminated ? end + 1 : end;
+		return g_string_free(g_steal_pointer(&out), FALSE);
 	}
 	if (enc == 1 || enc == 2) {
 		gboolean le = FALSE;
@@ -294,909 +199,562 @@ id3_string(
 				i = 2;
 			} else if (n >= 2 && p[0] == 0xfe && p[1] == 0xff) {
 				i = 2;
-			} else if (n < 2 || (p[0] == 0 && p[1] == 0)) {
-				/* An empty text. */
-				*used = MIN(n, 2);
-				return TRUE;
-			} else {
-				return FALSE;
+			} else if (!(n >= 2 && p[0] == 0 && p[1] == 0 && terminated) && n != 0) {
+				/* Only an empty text may lack its mark. */
+				return NULL;
 			}
 		}
-		while (i + 1 < n) {
-			guint unit = le ? ((guint)p[i] | ((guint)p[i + 1] << 8)) : (((guint)p[i] << 8) | (guint)p[i + 1]);
+		for (;;) {
+			guint unit;
 
+			if (i == n) {
+				if (terminated)
+					return NULL;
+				break;
+			}
+			if (i + 1 >= n)
+				return NULL;
+			unit = unit16(p + i, le);
 			i += 2;
 			if (unit == 0) {
-				*used = i;
-				return TRUE;
+				if (!terminated)
+					return NULL;
+				break;
 			}
-			if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
-				guint low = le ? ((guint)p[i] | ((guint)p[i + 1] << 8)) : (((guint)p[i] << 8) | (guint)p[i + 1]);
+			if (unit >= 0xd800 && unit <= 0xdbff) {
+				guint low;
 
-				if (low >= 0xdc00 && low <= 0xdfff) {
-					i += 2;
-					g_string_append_unichar(out, 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00));
-					continue;
-				}
+				if (i + 1 >= n)
+					return NULL;
+				low = unit16(p + i, le);
+				if (low < 0xdc00 || low > 0xdfff)
+					return NULL;
+				i += 2;
+				g_string_append_unichar(out, 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00));
+				continue;
 			}
-			g_string_append_unichar(out, unit >= 0xd800 && unit <= 0xdfff ? 0xfffd : (gunichar)unit);
+			if (unit >= 0xdc00 && unit <= 0xdfff)
+				return NULL;
+			g_string_append_unichar(out, (gunichar)unit);
 		}
-		*used = n;
-		return TRUE;
-	}
-	return FALSE;
-}
-
-/* Whether nothing but zeros follows @used in @n bytes (one value). */
-static gboolean
-nothing_after(
-	const guint8 *p,
-	gsize         used,
-	gsize         n
-){
-	gsize i;
-
-	for (i = used; i < n; i++) {
-		if (p[i] != 0)
-			return FALSE;
-	}
-	return TRUE;
-}
-
-/* The key ffmpeg reads frame @id as, where it is one of Axis's, else
- * %NULL. */
-static const gchar *
-id3_key(const gchar *id)
-{
-	guint i;
-
-	for (i = 0; i < G_N_ELEMENTS(id3_keys); i++) {
-		if (strcmp(id3_keys[i].id, id) == 0)
-			return id3_keys[i].key;
+		if (used != NULL)
+			*used = i;
+		return g_string_free(g_steal_pointer(&out), FALSE);
 	}
 	return NULL;
-}
-
-/* A TXXX frame (TXX in ID3v2.2): its name read; Axis's own, or one name
- * of one value, once, that ffmpeg writes back as a TXXX frame. */
-static gboolean
-id3_user_text(
-	Reader       *r,
-	const guint8 *p,
-	gsize         n,
-	GPtrArray    *pairs,
-	GHashTable   *seen
-){
-	g_autoptr(GString) name = g_string_new(NULL);
-	g_autoptr(GString) value = g_string_new(NULL);
-	g_autofree gchar *lower = NULL;
-	g_autofree gchar *said = NULL;
-	gsize used = 0;
-	gsize more = 0;
-	guint i;
-
-	if (n == 0)
-		return TRUE;
-	if (!id3_string(p[0], p + 1, n - 1, name, &used))
-		return refuse(r, "its ID3v2 frame TXXX is of a text encoding Axis cannot read");
-	if (owned(pairs, name->str))
-		return TRUE;
-	said = shown(name->str, -1);
-	lower = g_ascii_strdown(name->str, -1);
-	if (listed(ffmpeg_names, lower) || g_str_has_prefix(lower, "lyrics") || g_str_has_prefix(lower, "id3v2_priv."))
-		return refuse(r, "ffmpeg would write its ID3v2 frame TXXX named %s as another frame", said);
-	/* A name of a text frame's form (or USLT's), which ffmpeg may write as
-	 * that frame (measured: TBPM and tcom were; ASIN, Mood and WOAR were
-	 * kept). */
-	if (strlen(lower) == 4 && (lower[0] == 't' || strcmp(lower, "uslt") == 0)) {
-		gboolean id = TRUE;
-
-		for (i = 0; i < 4; i++)
-			id = id && g_ascii_isalnum(lower[i]);
-		if (id)
-			return refuse(r, "ffmpeg would write its ID3v2 frame TXXX named %s as another frame", said);
-	}
-	if (g_hash_table_contains(seen, lower))
-		return refuse(r, "it has two ID3v2 frames TXXX named %s, and ffmpeg would keep only one", said);
-	if (!id3_string(p[0], p + 1 + used, n - 1 - used, value, &more))
-		return refuse(r, "its ID3v2 frame TXXX is of a text encoding Axis cannot read");
-	if (!nothing_after(p + 1 + used, more, n - 1 - used))
-		return refuse(r, "its ID3v2 frame TXXX named %s holds several values, and ffmpeg would keep only the first",
-			said);
-	g_hash_table_add(seen, g_steal_pointer(&lower));
-	return TRUE;
-}
-
-/* A text frame that is not Axis's: one ffmpeg keeps, holding one value,
- * once. */
-static gboolean
-id3_text(
-	Reader       *r,
-	guint         version,
-	const gchar  *id,
-	const guint8 *p,
-	gsize         n,
-	GHashTable   *seen
-){
-	g_autoptr(GString) value = g_string_new(NULL);
-	gsize used = 0;
-
-	if (g_hash_table_contains(seen, id))
-		return refuse(r, "it has two ID3v2 frames %s, and ffmpeg would keep only one", id);
-	g_hash_table_add(seen, g_strdup(id));
-	if (n == 0)
-		return TRUE;
-	if (!id3_string(p[0], p + 1, n - 1, value, &used))
-		return refuse(r, "its ID3v2 frame %s is of a text encoding Axis cannot read", id);
-	if (!nothing_after(p + 1, used, n - 1))
-		return refuse(r, "its ID3v2 frame %s holds several values, and ffmpeg would keep only the first", id);
-	/* ID3v2.4's date of recording comes out as TYER and TDAT: a year, or a
-	 * day; a month or a time would be lost. */
-	if (version == 4 && strcmp(id, "TDRC") == 0 && value->len > 0 &&
-	    (!axis_music_tag_date_valid(value->str) || value->len == 7)) {
-		g_autofree gchar *said = shown(value->str, -1);
-
-		return refuse(r, "ffmpeg would not keep its ID3v2 frame TDRC as it is (it holds %s, not a year or a day)",
-			said);
-	}
-	return TRUE;
-}
-
-/* A frame's header, as read from @h: its id (letters and digits) into
- * @id, its size and its format flags.  %FALSE when it is not a frame's. */
-static gboolean
-id3_header(
-	guint         version,
-	const guint8 *h,
-	gchar        *id,
-	guint32      *size,
-	guint8       *flags
-){
-	guint idlen = version == 2 ? 3 : 4;
-	guint k;
-
-	for (k = 0; k < idlen; k++) {
-		if (!g_ascii_isupper(h[k]) && !g_ascii_isdigit(h[k]))
-			return FALSE;
-		id[k] = (gchar)h[k];
-	}
-	id[idlen] = '\0';
-	*flags = 0;
-	if (version == 2) {
-		*size = ((guint32)h[3] << 16) | ((guint32)h[4] << 8) | (guint32)h[5];
-		return TRUE;
-	}
-	*flags = h[9];
-	if (version == 3) {
-		*size = be32(h + 4);
-		return TRUE;
-	}
-	return synchsafe(h + 4, size);
-}
-
-/* A chapter (CHAP), in memory: its element's name, its times, then only
- * a title (TIT2) and a subtitle (TIT3), which ffmpeg keeps; a title it
- * must have, or ffmpeg gives it one.  One level, read in a loop. */
-static gboolean
-id3_chapter(
-	Reader       *r,
-	guint         version,
-	const guint8 *p,
-	gsize         n
-){
-	const guint8 *end = memchr(p, 0, n);
-	gboolean title = FALSE;
-	gsize at;
-
-	if (end == NULL || n - (gsize)(end - p) - 1 < 16)
-		return refuse(r, "its ID3v2 frame CHAP cannot be read");
-	at = (gsize)(end - p) + 1 + 16;
-	while (at < n) {
-		gchar id[5];
-		guint32 size = 0;
-		guint8 flags = 0;
-
-		if (!count_item(r))
-			return FALSE;
-		if (n - at < 10 || !id3_header(version, p + at, id, &size, &flags) || size > n - at - 10)
-			return refuse(r, "its ID3v2 frame CHAP cannot be read");
-		if (strcmp(id, "TIT2") == 0)
-			title = TRUE;
-		else if (strcmp(id, "TIT3") != 0)
-			return refuse(r, "ffmpeg would drop the frame %s inside its chapter (CHAP)", id);
-		at += 10 + size;
-	}
-	if (!title)
-		return refuse(r, "a chapter (CHAP) of it has no title, and ffmpeg would give it one");
-	return TRUE;
-}
-
-/* The table of contents (CTOC), in memory: its name, its flags and its
- * chapters' names, and nothing inside, which ffmpeg would drop. */
-static gboolean
-id3_contents(
-	Reader       *r,
-	const guint8 *p,
-	gsize         n
-){
-	const guint8 *end = memchr(p, 0, n);
-	gsize at;
-	guint count;
-	guint i;
-
-	if (end == NULL || n - (gsize)(end - p) - 1 < 2)
-		return refuse(r, "its ID3v2 frame CTOC cannot be read");
-	at = (gsize)(end - p) + 1;
-	count = p[at + 1];
-	at += 2;
-	for (i = 0; i < count; i++) {
-		end = at < n ? memchr(p + at, 0, n - at) : NULL;
-		if (end == NULL)
-			return refuse(r, "its ID3v2 frame CTOC cannot be read");
-		at = (gsize)(end - p) + 1;
-	}
-	if (at < n)
-		return refuse(r, "ffmpeg would drop the frames inside its table of contents (CTOC)");
-	return TRUE;
-}
-
-/* The body of an ID3v2 tag: in memory (@mem, unsynchronised already), or
- * read at @base in the file; @length bytes. */
-typedef struct
-{
-	Reader       *r;
-	const guint8 *mem;
-	guint64       base;
-	gsize         length;
-} Body;
-
-static gboolean
-body_take(
-	Body   *b,
-	gsize   offset,
-	guint8 *buffer,
-	gsize   length
-){
-	if (offset > b->length || length > b->length - offset)
-		return refuse(b->r, "its ID3v2 tag is cut short");
-	if (b->mem != NULL) {
-		memcpy(buffer, b->mem + offset, length);
-		return TRUE;
-	}
-	return take(b->r, b->base + offset, buffer, length);
-}
-
-/* The content of a frame of @length bytes at @offset of @b, unsynchronised
- * when @unsync (ID3v2.4's frames); *@n its length. */
-static guint8 *
-frame_content(
-	Body     *b,
-	const gchar *id,
-	gsize     offset,
-	gsize     length,
-	gboolean  unsync,
-	gsize    *n
-){
-	guint8 *data;
-
-	if (length > ITEM_CAP) {
-		refuse(b->r, "its ID3v2 frame %s is larger than 1 MiB", id);
-		return NULL;
-	}
-	data = g_malloc(MAX(length, 1));
-	if (!body_take(b, offset, data, length)) {
-		g_free(data);
-		return NULL;
-	}
-	*n = unsync ? deunsync(data, length) : length;
-	return data;
-}
-
-/* Every frame of the tag, from @start of its body. */
-static gboolean
-id3_frames(
-	Reader    *r,
-	Body      *b,
-	gsize      start,
-	guint      version,
-	gboolean   unsync_all,
-	GPtrArray *pairs
-){
-	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	g_autoptr(GHashTable) users = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	g_autoptr(GHashTable) owners = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	gsize hl = version == 2 ? 6 : 10;
-	gsize pos = start;
-
-	while (pos <= b->length && b->length - pos >= hl) {
-		g_autofree guint8 *data = NULL;
-		guint8 h[10];
-		gchar id[5];
-		guint32 size = 0;
-		guint8 flags = 0;
-		gboolean unsync = FALSE;
-		const gchar *key;
-		gsize at;
-		gsize length;
-		gsize n = 0;
-
-		if (!body_take(b, pos, h, hl))
-			return FALSE;
-		/* Padding. */
-		if (h[0] == 0)
-			break;
-		if (!count_item(r))
-			return FALSE;
-		if (!id3_header(version, h, id, &size, &flags))
-			return refuse(r, "it has an ID3v2 frame Axis cannot read");
-		if (size > b->length - pos - hl)
-			return refuse(r, "its ID3v2 frame %s is longer than its tag", id);
-		at = pos + hl;
-		length = size;
-		pos += hl + size;
-		if (version == 3) {
-			if (flags & 0xc0)
-				return refuse(r, "its ID3v2 frame %s is compressed or encrypted", id);
-			if (flags & 0x20) {
-				if (length < 1)
-					return refuse(r, "its ID3v2 frame %s cannot be read", id);
-				at++;
-				length--;
-			}
-		} else if (version == 4) {
-			if (flags & 0x0c)
-				return refuse(r, "its ID3v2 frame %s is compressed or encrypted", id);
-			if (flags & 0x40) {
-				if (length < 1)
-					return refuse(r, "its ID3v2 frame %s cannot be read", id);
-				at++;
-				length--;
-			}
-			if (flags & 0x01) {
-				if (length < 4)
-					return refuse(r, "its ID3v2 frame %s cannot be read", id);
-				at += 4;
-				length -= 4;
-			}
-			unsync = unsync_all || (flags & 0x02) != 0;
-		}
-		key = id3_key(id);
-		/* Axis's own: written or cleared, whatever it holds. */
-		if (key != NULL && owned(pairs, key))
-			continue;
-		if (strcmp(id, "TXXX") == 0 || strcmp(id, "TXX") == 0) {
-			data = frame_content(b, id, at, length, unsync, &n);
-			if (data == NULL || !id3_user_text(r, data, n, pairs, users))
-				return FALSE;
-		} else if (id[0] == 'T') {
-			if (version == 2 ? !listed(id3v22_kept, id) : (!listed(id3_kept, id) &&
-			    !listed(version == 3 ? id3v23_kept : id3v24_kept, id)))
-				return refuse(r, "ffmpeg would not keep its ID3v2 frame %s as it is", id);
-			data = frame_content(b, id, at, length, unsync, &n);
-			if (data == NULL || !id3_text(r, version, id, data, n, seen))
-				return FALSE;
-		} else if (strcmp(id, "APIC") == 0 || strcmp(id, "PIC") == 0) {
-			/* Every picture is kept, with its type and description. */
-			continue;
-		} else if (version > 2 && strcmp(id, "PRIV") == 0) {
-			guint8 owner[OWNER_CAP];
-			gsize want = MIN(length, (gsize)OWNER_CAP);
-			const guint8 *end;
-			gchar *name;
-
-			if (!body_take(b, at, owner, want))
-				return FALSE;
-			if (unsync)
-				want = deunsync(owner, want);
-			end = memchr(owner, 0, want);
-			if (end == NULL)
-				return refuse(r, "its ID3v2 frame PRIV cannot be read");
-			name = g_strndup((const gchar *)owner, (gsize)(end - owner));
-			if (g_hash_table_contains(owners, name)) {
-				g_autofree gchar *said = shown(name, -1);
-
-				g_free(name);
-				return refuse(r, "it has two ID3v2 frames PRIV of %s, and ffmpeg would keep only one", said);
-			}
-			g_hash_table_add(owners, name);
-		} else if (version > 2 && (strcmp(id, "CHAP") == 0 || strcmp(id, "CTOC") == 0)) {
-			if (strcmp(id, "CTOC") == 0) {
-				if (g_hash_table_contains(seen, id))
-					return refuse(r, "it has two ID3v2 frames CTOC, and ffmpeg would keep only one");
-				g_hash_table_add(seen, g_strdup(id));
-			}
-			data = frame_content(b, id, at, length, unsync, &n);
-			if (data == NULL || !(strcmp(id, "CHAP") == 0 ? id3_chapter(r, version, data, n) :
-			    id3_contents(r, data, n)))
-				return FALSE;
-		} else {
-			return refuse(r, "ffmpeg would not keep its ID3v2 frame %s as it is", id);
-		}
-	}
-	return TRUE;
-}
-
-/*
- * The ID3v2 tag at the start of an MP3, if it has one: *@audio where the
- * audio begins after it.  With @judge, its every frame is judged.
- */
-static gboolean
-mp3_tag(
-	Reader    *r,
-	GPtrArray *pairs,
-	gboolean   judge,
-	guint64   *audio
-){
-	g_autofree guint8 *mem = NULL;
-	guint8 h[10];
-	guint32 size = 0;
-	guint64 end;
-	guint version;
-	guint flags;
-	gsize start = 0;
-	Body b;
-
-	*audio = 0;
-	if (r->size < 10)
-		return TRUE;
-	if (!take(r, 0, h, 10))
-		return FALSE;
-	if (memcmp(h, "ID3", 3) != 0)
-		return TRUE;
-	version = h[3];
-	flags = h[5];
-	if (version < 2 || version > 4 || h[4] == 0xff)
-		return refuse(r, "its ID3v2 tag is of a version Axis does not read (2.%u)", version);
-	if (!synchsafe(h + 6, &size))
-		return refuse(r, "its ID3v2 tag's size cannot be read");
-	end = 10 + (guint64)size + (version == 4 && (flags & 0x10) ? 10 : 0);
-	if (end > r->size)
-		return refuse(r, "its ID3v2 tag is longer than the file");
-	*audio = end;
-	if (!judge)
-		return TRUE;
-	if (version == 2 && (flags & 0x40))
-		return refuse(r, "its ID3v2.2 tag is compressed");
-	b.r = r;
-	b.mem = NULL;
-	b.base = 10;
-	b.length = size;
-	/* ID3v2.2 and 2.3 unsynchronise the whole tag, frame headers too. */
-	if (version <= 3 && (flags & 0x80)) {
-		mem = take_new(r, 10, size);
-		if (mem == NULL)
-			return FALSE;
-		b.mem = mem;
-		b.length = deunsync(mem, size);
-	}
-	if (version == 3 && (flags & 0x40)) {
-		guint8 x[4];
-		guint32 ext;
-
-		if (!body_take(&b, 0, x, 4))
-			return FALSE;
-		ext = be32(x);
-		if (ext != 6 && ext != 10)
-			return refuse(r, "its ID3v2 tag's extended header cannot be read");
-		start = 4 + ext;
-	} else if (version == 4 && (flags & 0x40)) {
-		guint8 x[4];
-		guint32 ext = 0;
-
-		if (!body_take(&b, 0, x, 4))
-			return FALSE;
-		if (!synchsafe(x, &ext) || ext < 6)
-			return refuse(r, "its ID3v2 tag's extended header cannot be read");
-		start = ext;
-	}
-	if (start > b.length)
-		return refuse(r, "its ID3v2 tag's extended header cannot be read");
-	if (!id3_frames(r, &b, start, version, version == 4 && (flags & 0x80), pairs))
-		return FALSE;
-	/* A second tag after the first, which ffmpeg reads as well. */
-	if (end + 3 <= r->size) {
-		guint8 next[3];
-
-		if (!take(r, end, next, 3))
-			return FALSE;
-		if (memcmp(next, "ID3", 3) == 0)
-			return refuse(r, "it has a second ID3v2 tag");
-	}
-	return TRUE;
-}
-
-/* The first MP3 frame after @start: whether it is a Xing or Info frame,
- * and LAME's delay and padding in it (LAME's tag, as LAME and ffmpeg
- * write it, and as ffmpeg reads it); and whether an ID3v1 tag ends the
- * file. */
-static gboolean
-mp3_gapless(
-	Reader             *r,
-	guint64             start,
-	AxisMusicTagSurvey *survey
-){
-	g_autofree guint8 *w = NULL;
-	gsize n;
-	gsize i;
-
-	if (r->size >= 128 && r->size - 128 >= start) {
-		guint8 tag[3];
-
-		if (!take(r, r->size - 128, tag, 3))
-			return FALSE;
-		survey->id3v1 = memcmp(tag, "TAG", 3) == 0;
-	}
-	if (start >= r->size)
-		return TRUE;
-	n = (gsize)MIN((guint64)SYNC_WINDOW, r->size - start);
-	w = take_new(r, start, n);
-	if (w == NULL)
-		return FALSE;
-	for (i = 0; i + 4 <= n; i++) {
-		guint version;
-		guint layer;
-		guint bitrate;
-		guint rate;
-		gboolean mono;
-		gsize at;
-
-		if (w[i] != 0xff || (w[i + 1] & 0xe0) != 0xe0)
-			continue;
-		version = (w[i + 1] >> 3) & 3;
-		layer = (w[i + 1] >> 1) & 3;
-		bitrate = w[i + 2] >> 4;
-		rate = (w[i + 2] >> 2) & 3;
-		if (version == 1 || layer != 1 || bitrate == 0 || bitrate == 15 || rate == 3)
-			continue;
-		mono = (w[i + 3] >> 6) == 3;
-		at = i + 4 + (version == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17));
-		if (at + 8 <= n && (memcmp(w + at, "Xing", 4) == 0 || memcmp(w + at, "Info", 4) == 0)) {
-			guint32 flags = be32(w + at + 4);
-			gsize p = at + 8 + (flags & 1 ? 4 : 0) + (flags & 2 ? 4 : 0) + (flags & 4 ? 100 : 0) +
-				(flags & 8 ? 4 : 0);
-
-			survey->xing = TRUE;
-			if (p + 24 <= n && (memcmp(w + p, "LAME", 4) == 0 || memcmp(w + p, "Lavf", 4) == 0 ||
-			    memcmp(w + p, "Lavc", 4) == 0)) {
-				survey->lame = TRUE;
-				survey->lame_delay = ((guint)w[p + 21] << 4) | ((guint)w[p + 22] >> 4);
-				survey->lame_padding = (((guint)w[p + 22] & 0x0f) << 8) | (guint)w[p + 23];
-			}
-		}
-		/* The first frame alone. */
-		return TRUE;
-	}
-	return TRUE;
-}
-
-/* ── Vorbis comments, FLAC and Ogg ──────────────────────────────── */
-
-/* Whether the comment @key (in lower case) is one of Axis's: written,
- * cleared, or the writer's own (ENCODER). */
-static gboolean
-vorbis_owned(
-	GPtrArray   *pairs,
-	const gchar *key
-){
-	guint i;
-
-	if (strcmp(key, "encoder") == 0)
-		return TRUE;
-	for (i = 0; pairs != NULL && i < pairs->len; i++) {
-		const AxisMusicTagPair *pair = g_ptr_array_index(pairs, i);
-		/* ffmpeg's names of the Vorbis comments. */
-		const gchar *name = g_ascii_strcasecmp(pair->key, "album_artist") == 0 ? "albumartist" :
-			g_ascii_strcasecmp(pair->key, "track") == 0 ? "tracknumber" :
-			g_ascii_strcasecmp(pair->key, "disc") == 0 ? "discnumber" : pair->key;
-
-		if (g_ascii_strcasecmp(name, key) == 0 || g_ascii_strcasecmp(pair->key, key) == 0)
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/* A block of Vorbis comments (@n bytes at @p): every comment NAME=value,
- * and no name, that is not Axis's, twice or one that ffmpeg renames or
- * takes for something else. */
-static gboolean
-vorbis_comments(
-	Reader       *r,
-	const guint8 *p,
-	gsize         n,
-	GPtrArray    *pairs
-){
-	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	gsize at = 0;
-	guint32 count;
-	guint32 i;
-
-	if (n < 4 || le32(p) > n - 4)
-		return refuse(r, "its comments are cut short");
-	at = 4 + le32(p);
-	if (n - at < 4)
-		return refuse(r, "its comments are cut short");
-	count = le32(p + at);
-	at += 4;
-	for (i = 0; i < count; i++) {
-		g_autofree gchar *key = NULL;
-		g_autofree gchar *said = NULL;
-		const guint8 *c;
-		const guint8 *eq;
-		guint32 length;
-		gsize k;
-
-		if (!count_item(r))
-			return FALSE;
-		if (n - at < 4 || le32(p + at) > n - at - 4)
-			return refuse(r, "its comments are cut short");
-		length = le32(p + at);
-		c = p + at + 4;
-		at += 4 + (gsize)length;
-		eq = memchr(c, '=', length);
-		if (eq == NULL || eq == c)
-			return refuse(r, "it has a comment that is not NAME=value, which ffmpeg would drop");
-		for (k = 0; k < (gsize)(eq - c); k++) {
-			if (c[k] < 0x20 || c[k] > 0x7d)
-				return refuse(r, "it has a comment whose name is not as a Vorbis comment's name is written");
-		}
-		key = g_ascii_strdown((const gchar *)c, eq - c);
-		if (vorbis_owned(pairs, key))
-			continue;
-		said = shown((const gchar *)c, eq - c);
-		if (strcmp(key, "comment") == 0)
-			return refuse(r, "ffmpeg would rename its comment %s to DESCRIPTION", said);
-		if (strcmp(key, "metadata_block_picture") == 0)
-			return refuse(r, "ffmpeg would turn its comment %s into a picture of another kind", said);
-		if (strcmp(key, "waveformatextensible_channel_mask") == 0)
-			return refuse(r, "ffmpeg would not keep its comment %s as it is", said);
-		if (g_hash_table_contains(seen, key))
-			return refuse(r, "its comment %s appears more than once, and ffmpeg would join the values into one",
-				said);
-		g_hash_table_add(seen, g_steal_pointer(&key));
-	}
-	return TRUE;
-}
-
-/* A FLAC file's metadata blocks: none that ffmpeg drops (APPLICATION, a
- * cue sheet, one of a kind it does not know), and one block of comments,
- * read. */
-static gboolean
-flac_tags(
-	Reader    *r,
-	GPtrArray *pairs
-){
-	guint8 h[4];
-	guint64 pos = 4;
-	gboolean comments = FALSE;
-	gboolean last = FALSE;
-
-	if (!take(r, 0, h, 4))
-		return FALSE;
-	if (memcmp(h, "fLaC", 4) != 0)
-		return refuse(r, "it does not begin as a FLAC file does (another tag is before it)");
-	while (!last) {
-		guint type;
-		guint32 length;
-
-		if (!count_item(r) || !take(r, pos, h, 4))
-			return FALSE;
-		last = (h[0] & 0x80) != 0;
-		type = h[0] & 0x7f;
-		length = ((guint32)h[1] << 16) | ((guint32)h[2] << 8) | (guint32)h[3];
-		if ((guint64)length > r->size - pos - 4)
-			return refuse(r, "its FLAC metadata is cut short");
-		switch (type) {
-		case 0:
-			if (pos != 4)
-				return refuse(r, "its FLAC file has a second STREAMINFO block");
-			break;
-		case 1:
-		case 3:
-		case 6:
-			/* Padding, the seek table (written anew without it: seeking
-			 * still works) and a picture (kept). */
-			break;
-		case 2:
-			return refuse(r, "ffmpeg would drop its FLAC APPLICATION block");
-		case 4: {
-			g_autofree guint8 *data = NULL;
-
-			if (comments)
-				return refuse(r, "its FLAC file has two blocks of comments");
-			comments = TRUE;
-			data = take_new(r, pos + 4, length);
-			if (data == NULL || !vorbis_comments(r, data, length, pairs))
-				return FALSE;
-			break;
-		}
-		case 5:
-			return refuse(r, "ffmpeg would drop its FLAC CUESHEET block");
-		default:
-			return refuse(r, "its FLAC file has a metadata block of type %u, which ffmpeg would not keep", type);
-		}
-		pos += 4 + (guint64)length;
-	}
-	return TRUE;
-}
-
-/* The comments of an Ogg file's first stream: its second packet, in
- * Vorbis's, Opus's or FLAC's form (the kind told by its first). */
-static gboolean
-ogg_packet(
-	Reader       *r,
-	guint         index,
-	gchar        *kind,
-	const guint8 *p,
-	gsize         n,
-	GPtrArray    *pairs
-){
-	if (index == 0) {
-		if (n >= 7 && memcmp(p, "\001vorbis", 7) == 0)
-			*kind = 'v';
-		else if (n >= 8 && memcmp(p, "OpusHead", 8) == 0)
-			*kind = 'o';
-		else if (n >= 5 && memcmp(p, "\177FLAC", 5) == 0)
-			*kind = 'f';
-		else
-			return refuse(r, "its Ogg stream is of a kind Axis does not read");
-		return TRUE;
-	}
-	if (*kind == 'v') {
-		if (n < 7 || memcmp(p, "\003vorbis", 7) != 0)
-			return refuse(r, "its Ogg comments cannot be read");
-		return vorbis_comments(r, p + 7, n - 7, pairs);
-	}
-	if (*kind == 'o') {
-		if (n < 8 || memcmp(p, "OpusTags", 8) != 0)
-			return refuse(r, "its Ogg comments cannot be read");
-		return vorbis_comments(r, p + 8, n - 8, pairs);
-	}
-	/* FLAC in Ogg: a metadata block of comments, its header first. */
-	if (n < 4 || (p[0] & 0x7f) != 4)
-		return refuse(r, "its Ogg comments cannot be read");
-	return vorbis_comments(r, p + 4, n - 4, pairs);
-}
-
-static gboolean
-ogg_tags(
-	Reader    *r,
-	GPtrArray *pairs
-){
-	g_autoptr(GByteArray) packet = g_byte_array_new();
-	guint64 pos = 0;
-	guint32 serial = 0;
-	guint index = 0;
-	gchar kind = 0;
-	gboolean first = TRUE;
-
-	for (;;) {
-		g_autofree guint8 *page = NULL;
-		guint8 h[27];
-		guint8 lacing[255];
-		guint64 body = 0;
-		gsize at = 0;
-		guint nseg;
-		guint k;
-
-		if (!count_item(r))
-			return FALSE;
-		if (!take(r, pos, h, 27))
-			return FALSE;
-		if (memcmp(h, "OggS", 4) != 0 || h[4] != 0)
-			return refuse(r, "its Ogg pages cannot be read");
-		nseg = h[26];
-		if (!take(r, pos + 27, lacing, nseg))
-			return FALSE;
-		for (k = 0; k < nseg; k++)
-			body += lacing[k];
-		if (first) {
-			if (!(h[5] & 0x02))
-				return refuse(r, "its first Ogg page does not begin a stream");
-			serial = le32(h + 14);
-			first = FALSE;
-		}
-		if (le32(h + 14) != serial) {
-			/* Another stream's page. */
-			if (body > r->size - pos - 27 - nseg)
-				return refuse(r, "its Ogg pages are cut short");
-			pos += 27 + nseg + body;
-			continue;
-		}
-		page = take_new(r, pos + 27 + nseg, (gsize)body);
-		if (page == NULL)
-			return FALSE;
-		for (k = 0; k < nseg; k++) {
-			if (packet->len + lacing[k] > ITEM_CAP * 16)
-				return refuse(r, "its tags take more than 16 MiB, more than Axis reads");
-			g_byte_array_append(packet, page + at, lacing[k]);
-			at += lacing[k];
-			if (lacing[k] < 255) {
-				if (!ogg_packet(r, index, &kind, packet->data, packet->len, pairs))
-					return FALSE;
-				if (index == 1)
-					return TRUE;
-				index++;
-				g_byte_array_set_size(packet, 0);
-			}
-		}
-		pos += 27 + nseg + body;
-	}
-}
-
-/* ── The survey ─────────────────────────────────────────────────── */
-
-gboolean
-axis_music_tag_survey(
-	AxisMusicTagKind     kind,
-	AxisMusicTagReadAt   read_at,
-	gpointer             read_data,
-	guint64              size,
-	GPtrArray           *pairs,
-	AxisMusicTagSurvey  *survey,
-	gchar              **why
-){
-	Reader r;
-	gboolean ok = TRUE;
-	guint64 audio = 0;
-
-	memset(survey, 0, sizeof(*survey));
-	memset(&r, 0, sizeof(r));
-	*why = NULL;
-	r.read_at = read_at;
-	r.data = read_data;
-	r.size = size;
-	switch (kind) {
-	case AXIS_MUSIC_TAG_MP3:
-		ok = mp3_tag(&r, pairs, TRUE, &audio) && mp3_gapless(&r, audio, survey);
-		break;
-	case AXIS_MUSIC_TAG_FLAC:
-		ok = flac_tags(&r, pairs);
-		break;
-	case AXIS_MUSIC_TAG_OGG:
-		ok = ogg_tags(&r, pairs);
-		break;
-	case AXIS_MUSIC_TAG_M4A:
-	case AXIS_MUSIC_TAG_NONE:
-	default:
-		break;
-	}
-	if (!ok) {
-		*why = r.why != NULL ? g_steal_pointer(&r.why) : g_strdup("its tags could not be read");
-		return FALSE;
-	}
-	g_free(r.why);
-	return TRUE;
-}
-
-gboolean
-axis_music_tag_survey_gapless(
-	AxisMusicTagReadAt   read_at,
-	gpointer             read_data,
-	guint64              size,
-	AxisMusicTagSurvey  *survey
-){
-	Reader r;
-	guint64 audio = 0;
-	gboolean ok;
-
-	memset(survey, 0, sizeof(*survey));
-	memset(&r, 0, sizeof(r));
-	r.read_at = read_at;
-	r.data = read_data;
-	r.size = size;
-	ok = mp3_tag(&r, NULL, FALSE, &audio) && mp3_gapless(&r, audio, survey);
-	g_free(r.why);
-	return ok;
 }
 
 gchar *
-axis_music_tag_gapless_differ(
-	const AxisMusicTagSurvey *before,
-	const AxisMusicTagSurvey *after
+axis_music_tag_id3_text(
+	const guint8 *body,
+	gsize         length
 ){
-	if (before->lame != after->lame || (before->lame && (before->lame_delay != after->lame_delay ||
-	    before->lame_padding != after->lame_padding)))
-		return g_strdup("the written file's audio would start or end at another point (its gapless information "
-			"differs)");
-	return NULL;
+	if (length < 1)
+		return NULL;
+	return id3_decode(body[0], body + 1, length - 1, FALSE, NULL);
+}
+
+gboolean
+axis_music_tag_id3_user_text(
+	const guint8  *body,
+	gsize          length,
+	gchar        **desc,
+	gchar        **value
+){
+	gsize used = 0;
+
+	*desc = NULL;
+	*value = NULL;
+	if (length < 1)
+		return FALSE;
+	*desc = id3_decode(body[0], body + 1, length - 1, TRUE, &used);
+	if (*desc == NULL)
+		return FALSE;
+	*value = id3_decode(body[0], body + 1 + used, length - 1 - used, FALSE, NULL);
+	if (*value == NULL) {
+		g_clear_pointer(desc, g_free);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_music_tag_id3_ufid(
+	const guint8  *body,
+	gsize          length,
+	gchar        **owner,
+	gchar        **id
+){
+	const guint8 *nul = length > 0 ? memchr(body, 0, length) : NULL;
+	gsize rest;
+	gsize i;
+
+	*owner = NULL;
+	*id = NULL;
+	if (nul == NULL)
+		return FALSE;
+	rest = length - (gsize)(nul - body) - 1;
+	for (i = 0; i < rest; i++) {
+		if (nul[1 + i] < 0x20 || nul[1 + i] > 0x7e)
+			return FALSE;
+	}
+	*owner = g_strndup((const gchar *)body, (gsize)(nul - body));
+	*id = g_strndup((const gchar *)nul + 1, rest);
+	return TRUE;
+}
+
+/* ── MP3 ────────────────────────────────────────────────────────── */
+
+static gboolean
+frame_id_valid(const guint8 *p)
+{
+	guint i;
+
+	for (i = 0; i < 4; i++) {
+		if (!((p[i] >= 'A' && p[i] <= 'Z') || (p[i] >= '0' && p[i] <= '9')))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The frames of the ID3v2 tag in @region (@total bytes, the header's 10
+ * among them). */
+static gboolean
+id3_frames(
+	Reader           *r,
+	AxisMusicTagFile *file,
+	guint32           total
+){
+	const guint8 *region = file->region;
+	guint32 pos = 10;
+
+	while (pos < total) {
+		AxisMusicTagItem item;
+		guint32 size;
+		guint8 status;
+		guint8 format;
+
+		if (region[pos] == 0) {
+			guint32 k;
+
+			for (k = pos; k < total; k++) {
+				if (region[k] != 0)
+					return refuse(r, "its ID3v2 tag has bytes other than zero after its padding begins");
+			}
+			break;
+		}
+		if (total - pos < 10)
+			return refuse(r, "its ID3v2 tag ends in the middle of a frame's header");
+		if (!frame_id_valid(region + pos))
+			return refuse(r, "its ID3v2 tag has a frame whose name is not four capitals or digits");
+		if (file->version == 4) {
+			if (!synchsafe(region + pos + 4, &size))
+				return refuse(r, "its ID3v2.4 frame %.4s has a size that is not written as ID3v2.4 writes it",
+					(const gchar *)region + pos);
+		} else {
+			size = be32(region + pos + 4);
+		}
+		status = region[pos + 8];
+		format = region[pos + 9];
+		if (size > total - pos - 10)
+			return refuse(r, "its ID3v2 frame %.4s runs past the end of its tag", (const gchar *)region + pos);
+		if (file->version == 3) {
+			if (format & 0x80)
+				return refuse(r, "its ID3v2 frame %.4s is compressed", (const gchar *)region + pos);
+			if (format & 0x40)
+				return refuse(r, "its ID3v2 frame %.4s is encrypted", (const gchar *)region + pos);
+			if (format != 0)
+				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not write", (const gchar *)region + pos);
+			if (status & 0x1f)
+				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
+		} else {
+			if (format & 0x08)
+				return refuse(r, "its ID3v2 frame %.4s is compressed", (const gchar *)region + pos);
+			if (format & 0x04)
+				return refuse(r, "its ID3v2 frame %.4s is encrypted", (const gchar *)region + pos);
+			if (format & 0x02)
+				return refuse(r, "its ID3v2 frame %.4s is unsynchronised", (const gchar *)region + pos);
+			if (format != 0)
+				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not write", (const gchar *)region + pos);
+			if (status & 0x8f)
+				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
+		}
+		if (!count_item(r))
+			return FALSE;
+		memset(&item, 0, sizeof(item));
+		item.offset = pos;
+		item.length = 10 + size;
+		memcpy(item.id, region + pos, 4);
+		if (strcmp(item.id, "TXXX") == 0) {
+			gsize used = 0;
+
+			if (size < 1)
+				return refuse(r, "its TXXX frame is empty");
+			item.desc = id3_decode(region[pos + 10], region + pos + 11, size - 1, TRUE, &used);
+			if (item.desc == NULL)
+				return refuse(r, "it has a TXXX frame whose description Axis cannot read");
+		} else if (strcmp(item.id, "UFID") == 0) {
+			const guint8 *nul = size > 0 ? memchr(region + pos + 10, 0, size) : NULL;
+
+			if (nul == NULL)
+				return refuse(r, "it has a UFID frame without the end of its owner's name");
+			item.desc = g_strndup((const gchar *)region + pos + 10, (gsize)(nul - (region + pos + 10)));
+		}
+		g_array_append_val(file->frames, item);
+		pos += 10 + size;
+	}
+	return TRUE;
+}
+
+static const guint mp3_rates[3][3] = {
+	{ 44100, 48000, 32000 },	/* MPEG-1 */
+	{ 22050, 24000, 16000 },	/* MPEG-2 */
+	{ 11025, 12000, 8000 },		/* MPEG-2.5 */
+};
+
+static const guint mp3_kbps[2][16] = {
+	{ 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 },	/* MPEG-1 Layer III */
+	{ 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0 },	/* MPEG-2 and 2.5 Layer III */
+};
+
+/* The length of the MPEG audio Layer III frame whose header is at @p, or 0
+ * when it is no such header. */
+static guint
+layer3_frame(const guint8 *p)
+{
+	guint version;
+	guint bitrate;
+	guint rate;
+	guint row;
+
+	if (p[0] != 0xff || (p[1] & 0xe0) != 0xe0)
+		return 0;
+	version = (p[1] >> 3) & 3;	/* 3 MPEG-1, 2 MPEG-2, 0 MPEG-2.5, 1 reserved */
+	if (version == 1 || ((p[1] >> 1) & 3) != 1)
+		return 0;
+	bitrate = p[2] >> 4;
+	rate = (p[2] >> 2) & 3;
+	if (bitrate == 0 || bitrate == 15 || rate == 3)
+		return 0;
+	row = version == 3 ? 0 : (version == 2 ? 1 : 2);
+	if (version == 3)
+		return 144000 * mp3_kbps[0][bitrate] / mp3_rates[row][rate] + ((p[2] >> 1) & 1);
+	return 72000 * mp3_kbps[1][bitrate] / mp3_rates[row][rate] + ((p[2] >> 1) & 1);
+}
+
+/* After the tag (at @start): zeros, then MPEG audio Layer III frames, the
+ * next one where the first ends, within AXIS_MUSIC_TAG_SYNC_WINDOW. */
+static gboolean
+mp3_audio(
+	Reader  *r,
+	guint64  start
+){
+	g_autofree guint8 *w = NULL;
+	gsize n;
+	gsize i = 0;
+	guint length;
+
+	if (start >= r->size)
+		return refuse(r, "no MP3 audio follows its tag");
+	n = (gsize)MIN((guint64)AXIS_MUSIC_TAG_SYNC_WINDOW, r->size - start);
+	w = g_malloc(n);
+	if (!take(r, start, w, n))
+		return FALSE;
+	while (i < n && w[i] == 0)
+		i++;
+	if (i + 4 > n || (length = layer3_frame(w + i)) == 0)
+		return refuse(r, "its bytes after the tag are not MP3 audio");
+	if (i + length + 4 <= n && layer3_frame(w + i + length) == 0)
+		return refuse(r, "its bytes after the tag are not MP3 audio");
+	return TRUE;
+}
+
+/* An ID3v2 tag at the end of the file, alone or before an ID3v1 tag. */
+static gboolean
+appended_tag(
+	Reader  *r,
+	guint64  start
+){
+	guint8 b[10];
+
+	if (r->size >= start + 10) {
+		if (!take(r, r->size - 10, b, 10))
+			return FALSE;
+		if (memcmp(b, "3DI", 3) == 0)
+			return refuse(r, "it has an ID3v2 tag at its end");
+	}
+	if (r->size >= start + 138) {
+		if (!take(r, r->size - 128, b, 3))
+			return FALSE;
+		if (memcmp(b, "TAG", 3) == 0) {
+			if (!take(r, r->size - 138, b, 10))
+				return FALSE;
+			if (memcmp(b, "3DI", 3) == 0)
+				return refuse(r, "it has an ID3v2 tag at its end");
+		}
+	}
+	return TRUE;
+}
+
+static gboolean
+mp3_read(
+	Reader           *r,
+	AxisMusicTagFile *file,
+	const guint8     *head,
+	gsize             have
+){
+	guint32 size = 0;
+	guint64 total = 0;
+
+	file->kind = AXIS_MUSIC_TAG_MP3;
+	file->frames = items_new();
+	if (have >= 10 && memcmp(head, "ID3", 3) == 0) {
+		guint8 next[4];
+
+		if (head[3] == 2)
+			return refuse(r, "it has an ID3v2.2 tag, which Axis does not write");
+		if (head[3] != 3 && head[3] != 4)
+			return refuse(r, "it has an ID3v2 tag of a version Axis does not know");
+		if (head[4] == 0xff)
+			return refuse(r, "it has an ID3v2 tag of a version Axis does not know");
+		file->version = head[3];
+		if (head[5] & 0x80)
+			return refuse(r, "its ID3v2 tag is unsynchronised");
+		if (head[5] & 0x40)
+			return refuse(r, "its ID3v2 tag has an extended header");
+		if (file->version == 4 && (head[5] & 0x10))
+			return refuse(r, "its ID3v2 tag has a footer");
+		if (head[5] & 0x20)
+			return refuse(r, "its ID3v2 tag is marked experimental");
+		if (head[5] != 0)
+			return refuse(r, "its ID3v2 tag has a flag Axis does not know");
+		if (!synchsafe(head + 6, &size))
+			return refuse(r, "its ID3v2 tag's size is not written as ID3v2 writes it");
+		total = 10 + (guint64)size;
+		if (total > AXIS_MUSIC_TAG_REGION_CAP)
+			return refuse(r, "its ID3v2 tag takes more than 16 MiB, more than Axis reads");
+		if (total > r->size)
+			return refuse(r, "its ID3v2 tag is cut short");
+		file->region = g_malloc((gsize)total);
+		if (!take(r, 0, file->region, (gsize)total))
+			return FALSE;
+		if (r->size - total >= 4) {
+			if (!take(r, total, next, 4))
+				return FALSE;
+			if (memcmp(next, "fLaC", 4) == 0)
+				return refuse(r, "it is a FLAC file with an ID3v2 tag before it");
+			if (memcmp(next, "ID3", 3) == 0)
+				return refuse(r, "it has a second ID3v2 tag after the first");
+		}
+		if (!id3_frames(r, file, (guint32)total))
+			return FALSE;
+	} else {
+		file->region = g_malloc(1);
+	}
+	file->audio = total;
+	if (!appended_tag(r, total))
+		return FALSE;
+	return mp3_audio(r, total);
+}
+
+/* ── FLAC ───────────────────────────────────────────────────────── */
+
+/* Whether the @n bytes at @p are a Vorbis comment's name. */
+static gboolean
+comment_name(
+	const guint8 *p,
+	gsize         n
+){
+	gsize i;
+
+	if (n == 0)
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		if (p[i] < 0x20 || p[i] > 0x7d || p[i] == '=')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The comments of the block @block. */
+static gboolean
+flac_comments(
+	Reader                 *r,
+	AxisMusicTagFile       *file,
+	const AxisMusicTagItem *block
+){
+	const guint8 *p = file->region + block->offset + 4;
+	guint32 left = block->length - 4;
+	guint32 at = block->offset + 4;
+	guint32 vendor;
+	guint32 count;
+	guint32 i;
+
+	if (left < 4)
+		return refuse(r, "its comment block is cut short");
+	vendor = le32(p);
+	if (vendor > left - 4)
+		return refuse(r, "its comment block's vendor string runs past the block");
+	file->vendor = at;
+	file->vendor_length = 4 + vendor;
+	at += 4 + vendor;
+	left -= 4 + vendor;
+	if (left < 4)
+		return refuse(r, "its comment block is cut short");
+	count = le32(file->region + at);
+	at += 4;
+	left -= 4;
+	if (count > AXIS_MUSIC_TAG_ITEMS)
+		return refuse(r, "its comment block has more than %d comments, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
+	for (i = 0; i < count; i++) {
+		AxisMusicTagItem item;
+		guint32 length;
+		const guint8 *text;
+		const guint8 *eq;
+
+		if (left < 4)
+			return refuse(r, "its comment block is cut short");
+		length = le32(file->region + at);
+		if (length > left - 4)
+			return refuse(r, "a comment runs past the end of its comment block");
+		if (!count_item(r))
+			return FALSE;
+		memset(&item, 0, sizeof(item));
+		item.offset = at;
+		item.length = 4 + length;
+		text = file->region + at + 4;
+		eq = length > 0 ? memchr(text, '=', length) : NULL;
+		if (eq != NULL && comment_name(text, (gsize)(eq - text)))
+			item.desc = g_strndup((const gchar *)text, (gsize)(eq - text));
+		g_array_append_val(file->comments, item);
+		at += 4 + length;
+		left -= 4 + length;
+	}
+	if (left != 0)
+		return refuse(r, "its comment block has bytes after its last comment");
+	return TRUE;
+}
+
+static gboolean
+flac_read(
+	Reader           *r,
+	AxisMusicTagFile *file
+){
+	guint64 pos = 4;
+	gboolean last = FALSE;
+	guint i;
+
+	file->kind = AXIS_MUSIC_TAG_FLAC;
+	file->blocks = items_new();
+	file->comments = items_new();
+	file->comment_block = -1;
+	while (!last) {
+		AxisMusicTagItem item;
+		guint8 h[4];
+		guint32 length;
+		guint8 type;
+
+		if (pos + 4 > AXIS_MUSIC_TAG_REGION_CAP)
+			return refuse(r, "its metadata takes more than 16 MiB, more than Axis reads");
+		if (pos + 4 > r->size)
+			return refuse(r, "its metadata is cut short");
+		if (!take(r, pos, h, 4))
+			return FALSE;
+		last = (h[0] & 0x80) != 0;
+		type = h[0] & 0x7f;
+		length = be24(h + 1);
+		if (type == 127)
+			return refuse(r, "it has a metadata block of the invalid type 127");
+		if (file->blocks->len == 0 && (type != 0 || length != 34))
+			return refuse(r, "its first metadata block is not a STREAMINFO block");
+		if (file->blocks->len > 0 && type == 0)
+			return refuse(r, "it has two STREAMINFO blocks");
+		if (type == 4 && file->comment_block >= 0)
+			return refuse(r, "it has two comment blocks");
+		if (pos + 4 + length > r->size)
+			return refuse(r, "a metadata block runs past the end of the file");
+		if (pos + 4 + length > AXIS_MUSIC_TAG_REGION_CAP)
+			return refuse(r, "its metadata takes more than 16 MiB, more than Axis reads");
+		if (!count_item(r))
+			return FALSE;
+		memset(&item, 0, sizeof(item));
+		item.offset = (guint32)pos;
+		item.length = 4 + length;
+		item.type = type;
+		if (type == 4)
+			file->comment_block = (gint)file->blocks->len;
+		g_array_append_val(file->blocks, item);
+		pos += 4 + length;
+	}
+	file->audio = pos;
+	file->region = g_malloc((gsize)pos);
+	if (!take(r, 0, file->region, (gsize)pos))
+		return FALSE;
+	/* The headers read again from the region: the same bytes. */
+	for (i = 0; i < file->blocks->len; i++) {
+		const AxisMusicTagItem *b = &g_array_index(file->blocks, AxisMusicTagItem, i);
+		const guint8 *h = file->region + b->offset;
+
+		if ((h[0] & 0x7f) != b->type || be24(h + 1) != b->length - 4 || ((h[0] & 0x80) != 0) != (i + 1 ==
+		    file->blocks->len))
+			return refuse(r, "its metadata changed while it was read");
+	}
+	if (memcmp(file->region, "fLaC", 4) != 0)
+		return refuse(r, "its metadata changed while it was read");
+	if (pos < r->size) {
+		guint8 sync[2];
+
+		if (r->size - pos < 2)
+			return refuse(r, "the bytes after its metadata are not FLAC audio");
+		if (!take(r, pos, sync, 2))
+			return FALSE;
+		if (sync[0] != 0xff || (sync[1] & 0xfe) != 0xf8)
+			return refuse(r, "the bytes after its metadata are not FLAC audio");
+	}
+	if (file->comment_block >= 0)
+		return flac_comments(r, file, &g_array_index(file->blocks, AxisMusicTagItem, file->comment_block));
+	return TRUE;
+}
+
+/* ── The file ───────────────────────────────────────────────────── */
+
+AxisMusicTagFile *
+axis_music_tag_file_read(
+	AxisMusicTagReadAt   read_at,
+	gpointer             read_data,
+	guint64              size,
+	gchar              **why
+){
+	g_autoptr(AxisMusicTagFile) file = g_new0(AxisMusicTagFile, 1);
+	Reader r;
+	guint8 head[12];
+	gsize have = (gsize)MIN((guint64)sizeof(head), size);
+	gboolean ok;
+
+	*why = NULL;
+	memset(&r, 0, sizeof(r));
+	r.read_at = read_at;
+	r.data = read_data;
+	r.size = size;
+	file->size = size;
+	file->comment_block = -1;
+	memset(head, 0, sizeof(head));
+	if (!take(&r, 0, head, have)) {
+		*why = r.why;
+		return NULL;
+	}
+	if (have >= 4 && memcmp(head, "fLaC", 4) == 0) {
+		ok = flac_read(&r, file);
+	} else if ((have >= 4 && memcmp(head, "OggS", 4) == 0) || (have >= 8 && memcmp(head + 4, "ftyp", 4) == 0) ||
+	           (have >= 4 && memcmp(head, "RIFF", 4) == 0)) {
+		ok = refuse(&r, "%s", AXIS_MUSIC_TAG_NOT_WRITTEN);
+	} else {
+		ok = mp3_read(&r, file, head, have);
+	}
+	if (!ok) {
+		*why = r.why != NULL ? r.why : g_strdup("its tags could not be read");
+		return NULL;
+	}
+	g_free(r.why);
+	return g_steal_pointer(&file);
 }

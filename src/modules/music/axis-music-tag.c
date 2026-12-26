@@ -1,34 +1,17 @@
 /*
- * axis-music-tag.c - a song's tags, written with ffmpeg into a new file and
- * proven before the file is used
+ * axis-music-tag.c - a song's tag values, cleaned, and the plan of what
+ * Axis writes into an MP3 or FLAC file and which keys it owns there
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * See axis-music-tag.h and design.md section 8.  The keys come from the
- * tables below and nowhere else; each value is cleaned and goes into the one
- * argument "key=value" after -metadata, so that nothing from MusicBrainz is
- * ever read as an option or a name, and nothing passes through a shell
- * (axis_probe_run() executes the command as an array).  The download's file
- * and the written one reach ffmpeg and ffprobe as descriptors 3 and 4 only,
- * under the probe profile of the helpers' sandbox.
+ * See axis-music-tag.h and design.md section 8, What Axis writes.  The keys
+ * come from the tables below and nowhere else: never from the download,
+ * never from MusicBrainz.  Each value is cleaned and bounded before it is
+ * planned.
  */
 
 #include "modules/music/axis-music-tag.h"
 
 #include <string.h>
-
-#include "probe/axis-probe-json.h"
-
-/* The most ffmpeg's lines of hashes may take. */
-#define HASH_CAP AXIS_MUSIC_TAG_HASH_CAP
-
-/* The containers' demuxers ffmpeg and ffprobe may use here (the MP4 one is
- * named "mov,mp4,m4a,3gp,3g2,mj2", which "mov" matches). */
-#define FORMATS "mp3,flac,ogg,mov"
-
-/* The start of an audio stream, and its duration, are the same to within
- * these, in seconds (the same ffprobe reads both files). */
-#define START_SLACK 0.001
-#define DURATION_SLACK 0.005
 
 void
 axis_music_tag_fields_clear(AxisMusicTagFields *fields)
@@ -152,7 +135,7 @@ axis_music_tag_date_valid(const gchar *text)
 	return day >= 1 && day <= 31;
 }
 
-/* ── The keys of each container ─────────────────────────────────── */
+/* ── The fields and their keys ──────────────────────────────────── */
 
 typedef enum
 {
@@ -160,13 +143,12 @@ typedef enum
 	F_ARTIST,
 	F_ALBUM_ARTIST,
 	F_ALBUM,
-	F_TRACK,		/* "4", or "4/9" with @slash */
+	F_TRACK,
 	F_TRACK_TOTAL,
 	F_DISC,
 	F_DISC_TOTAL,
-	F_DATE,			/* YYYY-MM cut to YYYY with @year_or_day */
+	F_DATE,
 	F_ORIGINAL,
-	F_ORIGINAL_YEAR,
 	F_RELEASE_ID,
 	F_GROUP_ID,
 	F_RECORDING_ID,
@@ -180,86 +162,143 @@ typedef enum
 	F_CATALOGUE,
 	F_LABEL,
 	F_COMPILATION,
-	F_CLEAR			/* always cleared */
+	F_COUNT
 } Field;
+
+/* The fields that are removed when Axis has no value for them (an id, a
+ * release fact); the others stay as the file has them. */
+#define REMOVED ((1u << F_RELEASE_ID) | (1u << F_GROUP_ID) | (1u << F_RECORDING_ID) | (1u << F_RELEASE_TRACK_ID) | \
+	(1u << F_ARTIST_ID) | (1u << F_ALBUM_ARTIST_ID) | (1u << F_RELEASE_TYPE) | (1u << F_RELEASE_STATUS) | \
+	(1u << F_MEDIA) | (1u << F_BARCODE) | (1u << F_CATALOGUE) | (1u << F_LABEL))
+
+/* How a field's value is written. */
+typedef enum
+{
+	V_TEXT,		/* the value itself */
+	V_SLASH,	/* a position: "4/12", or "4" without a total */
+	V_YEAR,		/* a date's year */
+	V_DDMM,		/* a full date's day and month (ID3v2.3's TDAT) */
+	V_NONE		/* not written: owned alone */
+} Form;
+
+/* The versions of ID3v2 a row is of. */
+#define V3 1u
+#define V4 2u
+#define V34 (V3 | V4)
 
 typedef struct
 {
-	const gchar *key;
 	Field        field;
-	/* A field without a value is cleared (an id, a release fact); the
-	 * titles, artists, numbers and dates are kept as the file has them. */
-	gboolean     clear;
-} Key;
+	Form         form;
+	const gchar *id;
+	const gchar *desc;
+	guint        versions;
+} Row;
 
-/* ID3v2.3 (ffmpeg's names: title is TIT2, album_artist TPE2, publisher
- * TPUB; another name is a TXXX frame of that description, but for the
- * four-letter frame names TORY, TDOR and TMED). */
-static const Key mp3_keys[] = {
-	{ "title", F_TITLE, FALSE },
-	{ "artist", F_ARTIST, FALSE },
-	{ "album_artist", F_ALBUM_ARTIST, FALSE },
-	{ "album", F_ALBUM, FALSE },
-	{ "track", F_TRACK, FALSE },
-	{ "disc", F_DISC, FALSE },
-	{ "date", F_DATE, FALSE },
-	{ "TORY", F_ORIGINAL_YEAR, FALSE },
-	{ "TDOR", F_CLEAR, TRUE },
-	{ "MusicBrainz Album Id", F_RELEASE_ID, TRUE },
-	{ "MusicBrainz Release Group Id", F_GROUP_ID, TRUE },
-	{ "MusicBrainz Track Id", F_RECORDING_ID, TRUE },
-	{ "MusicBrainz Release Track Id", F_RELEASE_TRACK_ID, TRUE },
-	{ "MusicBrainz Artist Id", F_ARTIST_ID, TRUE },
-	{ "MusicBrainz Album Artist Id", F_ALBUM_ARTIST_ID, TRUE },
-	{ "MusicBrainz Album Type", F_RELEASE_TYPE, TRUE },
-	{ "MusicBrainz Album Status", F_RELEASE_STATUS, TRUE },
-	{ "TMED", F_MEDIA, TRUE },
-	{ "BARCODE", F_BARCODE, TRUE },
-	{ "CATALOGNUMBER", F_CATALOGUE, TRUE },
-	{ "publisher", F_LABEL, TRUE },
+#define MB "http://musicbrainz.org"
+
+/* ID3v2: what each field writes, in this order, and what else it owns. */
+static const Row mp3_rows[] = {
+	{ F_TITLE, V_TEXT, "TIT2", NULL, V34 },
+	{ F_ARTIST, V_TEXT, "TPE1", NULL, V34 },
+	{ F_ALBUM_ARTIST, V_TEXT, "TPE2", NULL, V34 },
+	{ F_ALBUM, V_TEXT, "TALB", NULL, V34 },
+	{ F_TRACK, V_SLASH, "TRCK", NULL, V34 },
+	{ F_DISC, V_SLASH, "TPOS", NULL, V34 },
+	{ F_DATE, V_YEAR, "TYER", NULL, V3 },
+	{ F_DATE, V_DDMM, "TDAT", NULL, V3 },
+	{ F_DATE, V_TEXT, "TDRC", NULL, V4 },
+	{ F_DATE, V_NONE, "TYER", NULL, V4 },
+	{ F_DATE, V_NONE, "TDAT", NULL, V4 },
+	{ F_DATE, V_NONE, "TIME", NULL, V34 },
+	{ F_DATE, V_NONE, "TDRC", NULL, V3 },
+	{ F_ORIGINAL, V_YEAR, "TORY", NULL, V3 },
+	{ F_ORIGINAL, V_TEXT, "TDOR", NULL, V4 },
+	{ F_ORIGINAL, V_NONE, "TORY", NULL, V4 },
+	{ F_ORIGINAL, V_NONE, "TDOR", NULL, V3 },
+	{ F_RELEASE_ID, V_TEXT, "TXXX", "MusicBrainz Album Id", V34 },
+	{ F_RELEASE_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMID", V34 },
+	{ F_GROUP_ID, V_TEXT, "TXXX", "MusicBrainz Release Group Id", V34 },
+	{ F_GROUP_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASEGROUPID", V34 },
+	{ F_RECORDING_ID, V_TEXT, "UFID", MB, V34 },
+	{ F_RECORDING_ID, V_TEXT, "TXXX", "MusicBrainz Track Id", V34 },
+	{ F_RECORDING_ID, V_NONE, "TXXX", "MUSICBRAINZ_TRACKID", V34 },
+	{ F_RELEASE_TRACK_ID, V_TEXT, "TXXX", "MusicBrainz Release Track Id", V34 },
+	{ F_RELEASE_TRACK_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASETRACKID", V34 },
+	{ F_ARTIST_ID, V_TEXT, "TXXX", "MusicBrainz Artist Id", V34 },
+	{ F_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ARTISTID", V34 },
+	{ F_ALBUM_ARTIST_ID, V_TEXT, "TXXX", "MusicBrainz Album Artist Id", V34 },
+	{ F_ALBUM_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMARTISTID", V34 },
+	{ F_RELEASE_TYPE, V_TEXT, "TXXX", "MusicBrainz Album Type", V34 },
+	{ F_RELEASE_STATUS, V_TEXT, "TXXX", "MusicBrainz Album Status", V34 },
+	{ F_MEDIA, V_TEXT, "TMED", NULL, V34 },
+	{ F_BARCODE, V_TEXT, "TXXX", "BARCODE", V34 },
+	{ F_CATALOGUE, V_TEXT, "TXXX", "CATALOGNUMBER", V34 },
+	{ F_LABEL, V_TEXT, "TPUB", NULL, V34 },
+	{ F_COMPILATION, V_TEXT, "TCMP", NULL, V34 },
 };
 
-/* Vorbis comments (ffmpeg's names: album_artist is ALBUMARTIST, track
- * TRACKNUMBER, disc DISCNUMBER). */
-static const Key vorbis_keys[] = {
-	{ "title", F_TITLE, FALSE },
-	{ "artist", F_ARTIST, FALSE },
-	{ "album_artist", F_ALBUM_ARTIST, FALSE },
-	{ "album", F_ALBUM, FALSE },
-	{ "track", F_TRACK, FALSE },
-	{ "TRACKTOTAL", F_TRACK_TOTAL, FALSE },
-	{ "TOTALTRACKS", F_TRACK_TOTAL, FALSE },
-	{ "disc", F_DISC, FALSE },
-	{ "DISCTOTAL", F_DISC_TOTAL, FALSE },
-	{ "TOTALDISCS", F_DISC_TOTAL, FALSE },
-	{ "date", F_DATE, FALSE },
-	{ "ORIGINALDATE", F_ORIGINAL, FALSE },
-	{ "MUSICBRAINZ_ALBUMID", F_RELEASE_ID, TRUE },
-	{ "MUSICBRAINZ_RELEASEGROUPID", F_GROUP_ID, TRUE },
-	{ "MUSICBRAINZ_TRACKID", F_RECORDING_ID, TRUE },
-	{ "MUSICBRAINZ_RELEASETRACKID", F_RELEASE_TRACK_ID, TRUE },
-	{ "MUSICBRAINZ_ARTISTID", F_ARTIST_ID, TRUE },
-	{ "MUSICBRAINZ_ALBUMARTISTID", F_ALBUM_ARTIST_ID, TRUE },
-	{ "RELEASETYPE", F_RELEASE_TYPE, TRUE },
-	{ "RELEASESTATUS", F_RELEASE_STATUS, TRUE },
-	{ "MEDIA", F_MEDIA, TRUE },
-	{ "BARCODE", F_BARCODE, TRUE },
-	{ "CATALOGNUMBER", F_CATALOGUE, TRUE },
-	{ "LABEL", F_LABEL, TRUE },
-	{ "COMPILATION", F_COMPILATION, TRUE },
+/* Vorbis comments: the same. */
+static const Row flac_rows[] = {
+	{ F_TITLE, V_TEXT, "TITLE", NULL, 0 },
+	{ F_ARTIST, V_TEXT, "ARTIST", NULL, 0 },
+	{ F_ALBUM_ARTIST, V_TEXT, "ALBUMARTIST", NULL, 0 },
+	{ F_ALBUM_ARTIST, V_NONE, "ALBUM ARTIST", NULL, 0 },
+	{ F_ALBUM_ARTIST, V_NONE, "ALBUM_ARTIST", NULL, 0 },
+	{ F_ALBUM, V_TEXT, "ALBUM", NULL, 0 },
+	{ F_TRACK, V_TEXT, "TRACKNUMBER", NULL, 0 },
+	{ F_TRACK_TOTAL, V_TEXT, "TRACKTOTAL", NULL, 0 },
+	{ F_TRACK_TOTAL, V_TEXT, "TOTALTRACKS", NULL, 0 },
+	{ F_DISC, V_TEXT, "DISCNUMBER", NULL, 0 },
+	{ F_DISC_TOTAL, V_TEXT, "DISCTOTAL", NULL, 0 },
+	{ F_DISC_TOTAL, V_TEXT, "TOTALDISCS", NULL, 0 },
+	{ F_DATE, V_TEXT, "DATE", NULL, 0 },
+	{ F_ORIGINAL, V_TEXT, "ORIGINALDATE", NULL, 0 },
+	{ F_ORIGINAL, V_YEAR, "ORIGINALYEAR", NULL, 0 },
+	{ F_RELEASE_ID, V_TEXT, "MUSICBRAINZ_ALBUMID", NULL, 0 },
+	{ F_GROUP_ID, V_TEXT, "MUSICBRAINZ_RELEASEGROUPID", NULL, 0 },
+	{ F_RECORDING_ID, V_TEXT, "MUSICBRAINZ_TRACKID", NULL, 0 },
+	{ F_RELEASE_TRACK_ID, V_TEXT, "MUSICBRAINZ_RELEASETRACKID", NULL, 0 },
+	{ F_ARTIST_ID, V_TEXT, "MUSICBRAINZ_ARTISTID", NULL, 0 },
+	{ F_ALBUM_ARTIST_ID, V_TEXT, "MUSICBRAINZ_ALBUMARTISTID", NULL, 0 },
+	{ F_RELEASE_TYPE, V_TEXT, "RELEASETYPE", NULL, 0 },
+	{ F_RELEASE_STATUS, V_TEXT, "RELEASESTATUS", NULL, 0 },
+	{ F_MEDIA, V_TEXT, "MEDIA", NULL, 0 },
+	{ F_BARCODE, V_TEXT, "BARCODE", NULL, 0 },
+	{ F_CATALOGUE, V_TEXT, "CATALOGNUMBER", NULL, 0 },
+	{ F_LABEL, V_TEXT, "LABEL", NULL, 0 },
+	{ F_COMPILATION, V_TEXT, "COMPILATION", NULL, 0 },
 };
 
-/* MP4 atoms: the ordinary ones alone (ffmpeg writes no freeform atom). */
-static const Key m4a_keys[] = {
-	{ "title", F_TITLE, FALSE },
-	{ "artist", F_ARTIST, FALSE },
-	{ "album_artist", F_ALBUM_ARTIST, FALSE },
-	{ "album", F_ALBUM, FALSE },
-	{ "track", F_TRACK, FALSE },
-	{ "disc", F_DISC, FALSE },
-	{ "date", F_DATE, FALSE },
-	{ "compilation", F_COMPILATION, TRUE },
-};
+static const Row *
+rows_of(
+	AxisMusicTagKind  kind,
+	guint            *n
+){
+	switch (kind) {
+	case AXIS_MUSIC_TAG_MP3:
+		*n = G_N_ELEMENTS(mp3_rows);
+		return mp3_rows;
+	case AXIS_MUSIC_TAG_FLAC:
+		*n = G_N_ELEMENTS(flac_rows);
+		return flac_rows;
+	case AXIS_MUSIC_TAG_NONE:
+	default:
+		*n = 0;
+		return NULL;
+	}
+}
+
+/* Whether @row is of the plan's version. */
+static gboolean
+of_version(
+	const AxisMusicTagPlan *plan,
+	const Row              *row
+){
+	if (plan->kind != AXIS_MUSIC_TAG_MP3)
+		return TRUE;
+	return (row->versions & (plan->version == 4 ? V4 : V3)) != 0;
+}
 
 static gchar *
 id_value(const gchar *text)
@@ -267,27 +306,46 @@ id_value(const gchar *text)
 	return axis_music_tag_uuid_valid(text) ? g_strdup(text) : NULL;
 }
 
+/* A number from 1 to 999, or %NULL. */
 static gchar *
-number_value(
+number_value(gint number)
+{
+	if (number <= 0 || number > 999)
+		return NULL;
+	return g_strdup_printf("%d", number);
+}
+
+/* "4/12", or "4" without a total that holds it. */
+static gchar *
+position_value(
 	gint number,
-	gint total,
-	gboolean slash
+	gint total
 ){
 	if (number <= 0 || number > 999)
 		return NULL;
-	if (slash && total >= number && total <= 999)
+	if (total >= number && total <= 999)
 		return g_strdup_printf("%d/%d", number, total);
 	return g_strdup_printf("%d", number);
 }
 
+/* A total, only beside a number it holds. */
 static gchar *
-value_of(
-	AxisMusicTagKind          kind,
+total_value(
+	gint number,
+	gint total
+){
+	if (number <= 0 || number > 999 || total < number || total > 999)
+		return NULL;
+	return g_strdup_printf("%d", total);
+}
+
+/* The field's own value, as V_TEXT writes it (or a position as V_SLASH):
+ * whether it has one decides whether the field is owned. */
+static gchar *
+field_value(
 	Field                     field,
 	const AxisMusicTagFields *f
 ){
-	gboolean slash = kind == AXIS_MUSIC_TAG_MP3 || kind == AXIS_MUSIC_TAG_M4A;
-
 	switch (field) {
 	case F_TITLE:
 		return axis_music_tag_clean(f->title);
@@ -298,25 +356,17 @@ value_of(
 	case F_ALBUM:
 		return axis_music_tag_clean(f->album);
 	case F_TRACK:
-		return number_value(f->track, f->track_total, slash);
+		return number_value(f->track);
 	case F_TRACK_TOTAL:
-		return f->track > 0 && f->track_total >= f->track ? number_value(f->track_total, 0, FALSE) : NULL;
+		return total_value(f->track, f->track_total);
 	case F_DISC:
-		return number_value(f->disc, f->disc_total, slash);
+		return number_value(f->disc);
 	case F_DISC_TOTAL:
-		return f->disc > 0 && f->disc_total >= f->disc ? number_value(f->disc_total, 0, FALSE) : NULL;
+		return total_value(f->disc, f->disc_total);
 	case F_DATE:
-		if (!axis_music_tag_date_valid(f->date))
-			return NULL;
-		/* ID3v2.3 keeps a year (TYER) and a day of the year (TDAT), not a
-		 * month alone. */
-		if (kind == AXIS_MUSIC_TAG_MP3 && strlen(f->date) == 7)
-			return g_strndup(f->date, 4);
-		return g_strdup(f->date);
+		return axis_music_tag_date_valid(f->date) ? g_strdup(f->date) : NULL;
 	case F_ORIGINAL:
 		return axis_music_tag_date_valid(f->original_date) ? g_strdup(f->original_date) : NULL;
-	case F_ORIGINAL_YEAR:
-		return axis_music_tag_date_valid(f->original_date) ? g_strndup(f->original_date, 4) : NULL;
 	case F_RELEASE_ID:
 		return id_value(f->release_id);
 	case F_GROUP_ID:
@@ -343,643 +393,139 @@ value_of(
 		return axis_music_tag_clean(f->label);
 	case F_COMPILATION:
 		return f->compilation ? g_strdup("1") : NULL;
-	case F_CLEAR:
+	case F_COUNT:
+	default:
+		return NULL;
+	}
+}
+
+/* What @row writes, or %NULL when it writes nothing here. */
+static gchar *
+row_value(
+	const Row                *row,
+	const AxisMusicTagFields *f
+){
+	g_autofree gchar *own = NULL;
+
+	switch (row->form) {
+	case V_SLASH:
+		if (row->field == F_TRACK)
+			return position_value(f->track, f->track_total);
+		if (row->field == F_DISC)
+			return position_value(f->disc, f->disc_total);
+		return NULL;
+	case V_YEAR:
+		own = field_value(row->field, f);
+		return own != NULL ? g_strndup(own, 4) : NULL;
+	case V_DDMM:
+		own = field_value(row->field, f);
+		if (own == NULL || strlen(own) != 10)
+			return NULL;
+		return g_strdup_printf("%.2s%.2s", own + 8, own + 5);
+	case V_TEXT:
+		return field_value(row->field, f);
+	case V_NONE:
 	default:
 		return NULL;
 	}
 }
 
 static void
-pair_free(gpointer data)
+value_free(gpointer data)
 {
-	AxisMusicTagPair *pair = data;
+	AxisMusicTagValue *value = data;
 
-	g_free(pair->value);
-	g_free(pair);
+	g_free(value->value);
+	g_free(value);
 }
 
-GPtrArray *
-axis_music_tag_pairs(
+AxisMusicTagPlan *
+axis_music_tag_plan_new(
 	AxisMusicTagKind          kind,
+	guint                     version,
 	const AxisMusicTagFields *fields
 ){
-	GPtrArray *pairs = g_ptr_array_new_with_free_func(pair_free);
-	const Key *keys;
+	AxisMusicTagPlan *plan = g_new0(AxisMusicTagPlan, 1);
+	const Row *rows;
 	guint n;
 	guint i;
 
-	switch (kind) {
-	case AXIS_MUSIC_TAG_MP3:
-		keys = mp3_keys;
-		n = G_N_ELEMENTS(mp3_keys);
-		break;
-	case AXIS_MUSIC_TAG_FLAC:
-	case AXIS_MUSIC_TAG_OGG:
-		keys = vorbis_keys;
-		n = G_N_ELEMENTS(vorbis_keys);
-		break;
-	case AXIS_MUSIC_TAG_M4A:
-		keys = m4a_keys;
-		n = G_N_ELEMENTS(m4a_keys);
-		break;
-	case AXIS_MUSIC_TAG_NONE:
-	default:
-		return pairs;
+	plan->kind = kind;
+	plan->version = kind == AXIS_MUSIC_TAG_MP3 ? (version == 4 ? 4 : 3) : 0;
+	plan->values = g_ptr_array_new_with_free_func(value_free);
+	rows = rows_of(kind, &n);
+	for (i = 0; i < (guint)F_COUNT; i++) {
+		g_autofree gchar *own = field_value((Field)i, fields);
+
+		if (own != NULL || (REMOVED & (1u << i)) != 0)
+			plan->owned |= 1u << i;
 	}
 	for (i = 0; i < n; i++) {
-		gchar *value = value_of(kind, keys[i].field, fields);
-		AxisMusicTagPair *pair;
+		AxisMusicTagValue *value;
+		gchar *text;
 
-		if (value == NULL && !keys[i].clear)
+		if (!of_version(plan, &rows[i]) || (plan->owned & (1u << rows[i].field)) == 0)
 			continue;
-		pair = g_new0(AxisMusicTagPair, 1);
-		pair->key = keys[i].key;
-		pair->value = value;
-		g_ptr_array_add(pairs, pair);
+		text = row_value(&rows[i], fields);
+		if (text == NULL)
+			continue;
+		value = g_new0(AxisMusicTagValue, 1);
+		value->id = rows[i].id;
+		value->desc = rows[i].desc;
+		value->value = text;
+		g_ptr_array_add(plan->values, value);
 	}
-	return pairs;
-}
-
-/* ── The commands ───────────────────────────────────────────────── */
-
-static GPtrArray *
-command(const gchar *const *prefix)
-{
-	GPtrArray *argv = g_ptr_array_new_with_free_func(g_free);
-	guint i;
-
-	for (i = 0; prefix != NULL && prefix[i] != NULL; i++)
-		g_ptr_array_add(argv, g_strdup(prefix[i]));
-	return argv;
-}
-
-static gchar **
-finish(GPtrArray *argv)
-{
-	g_ptr_array_add(argv, NULL);
-	return (gchar **)g_ptr_array_free(argv, FALSE);
-}
-
-static void
-add(
-	GPtrArray   *argv,
-	const gchar *word
-){
-	g_ptr_array_add(argv, g_strdup(word));
-}
-
-static void
-add_input(GPtrArray *argv)
-{
-	add(argv, "-protocol_whitelist");
-	add(argv, "fd");
-	add(argv, "-format_whitelist");
-	add(argv, FORMATS);
-	add(argv, "-fd");
-	add(argv, "3");
-	add(argv, "-i");
-	add(argv, "fd:");
-}
-
-gchar **
-axis_music_tag_write_argv(
-	const gchar *const *ffmpeg,
-	AxisMusicTagKind    kind,
-	gboolean            no_xing,
-	gboolean            id3v1,
-	GPtrArray          *pairs
-){
-	GPtrArray *argv = command(ffmpeg);
-	const gchar *where = kind == AXIS_MUSIC_TAG_OGG ? "-metadata:s:a:0" : "-metadata";
-	guint i;
-
-	add(argv, "-nostdin");
-	add(argv, "-hide_banner");
-	add(argv, "-v");
-	add(argv, "error");
-	add(argv, "-nostats");
-	add_input(argv);
-	/* Every stream (an Ogg file's audio alone: its writer takes no
-	 * picture, and a file with one is not written), the tags and chapters
-	 * as they are, the packets copied. */
-	add(argv, "-map");
-	add(argv, kind == AXIS_MUSIC_TAG_OGG ? "0:a" : "0");
-	add(argv, "-c");
-	add(argv, "copy");
-	add(argv, "-map_metadata");
-	add(argv, "0");
-	add(argv, "-map_chapters");
-	add(argv, "0");
-	if (kind == AXIS_MUSIC_TAG_MP3) {
-		add(argv, "-id3v2_version");
-		add(argv, "3");
-		/* (An ID3v1 tag at the end counts in ffprobe's estimate of the
-		 * length of an MP3 without a Xing frame: the written file has one
-		 * when the download's has.) */
-		add(argv, "-write_id3v1");
-		add(argv, id3v1 ? "1" : "0");
-		if (no_xing) {
-			add(argv, "-write_xing");
-			add(argv, "0");
-		}
-	}
-	for (i = 0; pairs != NULL && i < pairs->len; i++) {
-		const AxisMusicTagPair *pair = g_ptr_array_index(pairs, i);
-
-		add(argv, where);
-		g_ptr_array_add(argv, g_strconcat(pair->key, "=", pair->value != NULL ? pair->value : "", NULL));
-	}
-	add(argv, "-f");
-	add(argv, kind == AXIS_MUSIC_TAG_MP3 ? "mp3" : kind == AXIS_MUSIC_TAG_FLAC ? "flac" :
-		kind == AXIS_MUSIC_TAG_OGG ? "ogg" : "ipod");
-	add(argv, "-protocol_whitelist");
-	add(argv, "fd");
-	add(argv, "-fd");
-	add(argv, "4");
-	add(argv, "fd:");
-	return finish(argv);
-}
-
-gchar **
-axis_music_tag_probe_argv(const gchar *const *ffprobe)
-{
-	GPtrArray *argv = command(ffprobe);
-
-	add(argv, "-v");
-	add(argv, "error");
-	add(argv, "-hide_banner");
-	add_input(argv);
-	add(argv, "-count_packets");
-	add(argv, "-show_data_hash");
-	add(argv, "sha256");
-	add(argv, "-show_entries");
-	add(argv, "format=format_name:format_tags:stream=index,codec_type,codec_name,sample_rate,channels,start_time,"
-		"duration,nb_read_packets,extradata_hash:stream_disposition=attached_pic:stream_tags:chapter=id");
-	add(argv, "-of");
-	add(argv, "json");
-	return finish(argv);
-}
-
-gchar **
-axis_music_tag_hash_argv(
-	const gchar *const *ffmpeg,
-	gboolean            decode
-){
-	GPtrArray *argv = command(ffmpeg);
-
-	add(argv, "-nostdin");
-	add(argv, "-hide_banner");
-	add(argv, "-v");
-	add(argv, "error");
-	add(argv, "-nostats");
-	if (decode)
-		add(argv, "-xerror");
-	add_input(argv);
-	if (decode) {
-		add(argv, "-map");
-		add(argv, "0:a");
-		add(argv, "-f");
-		add(argv, "null");
-		add(argv, "-");
-	}
-	add(argv, "-map");
-	add(argv, "0");
-	add(argv, "-c");
-	add(argv, "copy");
-	add(argv, "-copyinkf");
-	add(argv, "-f");
-	add(argv, "streamhash");
-	add(argv, "-hash");
-	add(argv, "sha256");
-	add(argv, "-");
-	return finish(argv);
-}
-
-/* ── Reading ffprobe's answer ───────────────────────────────────── */
-
-static void
-stream_free(gpointer data)
-{
-	AxisMusicTagStream *s = data;
-
-	g_free(s->type);
-	g_free(s->codec);
-	g_free(s->header_hash);
-	g_clear_pointer(&s->tags, g_hash_table_unref);
-	g_free(s);
+	return plan;
 }
 
 void
-axis_music_tag_probe_free(AxisMusicTagProbe *probe)
+axis_music_tag_plan_free(AxisMusicTagPlan *plan)
 {
-	if (probe == NULL)
+	if (plan == NULL)
 		return;
-	g_free(probe->format);
-	g_clear_pointer(&probe->streams, g_ptr_array_unref);
-	g_clear_pointer(&probe->tags, g_hash_table_unref);
-	g_free(probe);
+	g_ptr_array_unref(plan->values);
+	g_free(plan);
 }
 
-/* An object of tags into a table of lower-case keys (the first of a key
- * that appears twice); %FALSE when it is not an object of strings. */
-static gboolean
-read_tags(
-	const AxisJsonNode *node,
-	GHashTable         *tags
+gboolean
+axis_music_tag_plan_owns_frame(
+	const AxisMusicTagPlan *plan,
+	const gchar            *id,
+	const gchar            *desc
 ){
+	guint n;
 	guint i;
 
-	if (node == NULL)
-		return TRUE;
-	if (axis_json_type(node) != AXIS_JSON_OBJECT)
+	if (plan->kind != AXIS_MUSIC_TAG_MP3 || id == NULL)
 		return FALSE;
-	for (i = 0; i < axis_json_length(node); i++) {
-		const gchar *name = axis_json_member_name(node, i);
-		const gchar *value = axis_json_string(axis_json_member_value(node, i));
-		gchar *key;
-
-		if (name == NULL || value == NULL || !g_utf8_validate(name, -1, NULL))
-			return FALSE;
-		key = g_utf8_strdown(name, -1);
-		if (g_hash_table_contains(tags, key)) {
-			g_free(key);
-			continue;
-		}
-		g_hash_table_insert(tags, key, g_strdup(value));
-	}
-	return TRUE;
-}
-
-static GHashTable *
-tags_new(void)
-{
-	return g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-}
-
-static gboolean
-read_stream(
-	const AxisJsonNode *node,
-	AxisMusicTagStream *s
-){
-	const AxisJsonNode *disposition = axis_json_member(node, "disposition");
-	const AxisJsonNode *hash = axis_json_member(node, "extradata_hash");
-	const gchar *type = axis_json_string(axis_json_member(node, "codec_type"));
-	const gchar *codec = axis_json_string(axis_json_member(node, "codec_name"));
-	gint64 picture = 0;
-
-	if (axis_json_type(node) != AXIS_JSON_OBJECT || type == NULL ||
-	    !axis_json_get_integer(axis_json_member(node, "index"), 0, AXIS_MUSIC_TAG_MAX_STREAMS - 1, &s->index))
-		return FALSE;
-	s->type = g_strdup(type);
-	s->codec = codec != NULL ? g_strdup(codec) : NULL;
-	if (!axis_json_get_integer(axis_json_member(node, "sample_rate"), 0, G_MAXINT32, &s->sample_rate))
-		s->sample_rate = 0;
-	if (!axis_json_get_integer(axis_json_member(node, "channels"), 0, 1024, &s->channels))
-		s->channels = 0;
-	if (!axis_json_get_integer(axis_json_member(node, "nb_read_packets"), 0, G_MAXINT64, &s->packets))
-		s->packets = -1;
-	s->has_start = axis_json_get_double(axis_json_member(node, "start_time"), -1e9, 1e9, &s->start);
-	s->has_duration = axis_json_get_double(axis_json_member(node, "duration"), 0, 1e9, &s->duration);
-	if (hash != NULL) {
-		const gchar *text = axis_json_string(hash);
-
-		if (text == NULL || strlen(text) > 100)
-			return FALSE;
-		s->header_hash = g_strdup(text);
-	}
-	if (disposition != NULL && axis_json_type(disposition) != AXIS_JSON_OBJECT)
-		return FALSE;
-	if (disposition != NULL && axis_json_get_integer(axis_json_member(disposition, "attached_pic"), 0, 1, &picture))
-		s->picture = picture == 1;
-	s->tags = tags_new();
-	return read_tags(axis_json_member(node, "tags"), s->tags);
-}
-
-AxisMusicTagProbe *
-axis_music_tag_probe_read(
-	const gchar  *data,
-	gsize         length,
-	gchar       **problem
-){
-	g_autoptr(AxisJsonDoc) doc = NULL;
-	g_autoptr(AxisMusicTagProbe) probe = NULL;
-	const AxisJsonNode *root;
-	const AxisJsonNode *streams;
-	const AxisJsonNode *chapters;
-	const AxisJsonNode *format;
-	const gchar *name;
-	guint i;
-
-	if (problem != NULL)
-		*problem = NULL;
-	doc = axis_json_parse(data, length, problem);
-	if (doc == NULL)
-		return NULL;
-	root = axis_json_doc_get_root(doc);
-	streams = axis_json_member(root, "streams");
-	chapters = axis_json_member(root, "chapters");
-	format = axis_json_member(root, "format");
-	name = axis_json_string(axis_json_member(format, "format_name"));
-	if (axis_json_type(root) != AXIS_JSON_OBJECT || axis_json_type(streams) != AXIS_JSON_ARRAY || name == NULL ||
-	    (chapters != NULL && axis_json_type(chapters) != AXIS_JSON_ARRAY)) {
-		if (problem != NULL && *problem == NULL)
-			*problem = g_strdup("it is not ffprobe's answer of a file");
-		return NULL;
-	}
-	if (axis_json_length(streams) > AXIS_MUSIC_TAG_MAX_STREAMS) {
-		if (problem != NULL)
-			*problem = g_strdup_printf("it has more than %d streams", AXIS_MUSIC_TAG_MAX_STREAMS);
-		return NULL;
-	}
-	probe = g_new0(AxisMusicTagProbe, 1);
-	probe->format = g_strdup(name);
-	probe->streams = g_ptr_array_new_with_free_func(stream_free);
-	probe->chapters = chapters != NULL ? axis_json_length(chapters) : 0;
-	probe->tags = tags_new();
-	for (i = 0; i < axis_json_length(streams); i++) {
-		AxisMusicTagStream *s = g_new0(AxisMusicTagStream, 1);
-
-		g_ptr_array_add(probe->streams, s);
-		/* In order: stream i is at index i. */
-		if (!read_stream(axis_json_element(streams, i), s) || s->index != (gint64)i) {
-			if (problem != NULL && *problem == NULL)
-				*problem = g_strdup("a stream of ffprobe's answer is not as ffprobe writes one");
-			return NULL;
-		}
-	}
-	if (!read_tags(axis_json_member(format, "tags"), probe->tags)) {
-		if (problem != NULL && *problem == NULL)
-			*problem = g_strdup("the tags of ffprobe's answer are not as ffprobe writes them");
-		return NULL;
-	}
-	return g_steal_pointer(&probe);
-}
-
-gchar **
-axis_music_tag_hashes_read(
-	const gchar *data,
-	gsize        length,
-	guint        n
-){
-	g_autofree gchar *text = NULL;
-	g_auto(GStrv) lines = NULL;
-	gchar **hashes = NULL;
-	guint i;
-
-	if (n == 0 || n > AXIS_MUSIC_TAG_MAX_STREAMS || length > HASH_CAP || memchr(data, '\0', length) != NULL)
-		return NULL;
-	text = g_strndup(data, length);
-	lines = g_strsplit(text, "\n", -1);
-	/* (Filled in any order: freed entry by entry, never as a vector that
-	 * ends at its first gap.) */
-	hashes = g_new0(gchar *, n + 1);
-	for (i = 0; lines[i] != NULL; i++) {
-		const gchar *at;
-		gchar *end = NULL;
-		guint64 k;
-		guint j;
-
-		g_strstrip(lines[i]);
-		if (lines[i][0] == '\0')
-			continue;
-		if (!g_ascii_isdigit(lines[i][0]))
-			goto fail;
-		k = g_ascii_strtoull(lines[i], &end, 10);
-		if (end == lines[i] || *end != ',' || k >= n || hashes[k] != NULL)
-			goto fail;
-		at = end + 1;
-		if (!g_ascii_isalpha(at[0]) || at[1] != ',' || strncmp(at + 2, "SHA256=", 7) != 0)
-			goto fail;
-		at += 9;
-		for (j = 0; at[j] != '\0'; j++) {
-			if (!g_ascii_isxdigit(at[j]))
-				goto fail;
-		}
-		if (j != 64)
-			goto fail;
-		hashes[k] = g_ascii_strdown(at, -1);
-	}
+	(void)rows_of(plan->kind, &n);
 	for (i = 0; i < n; i++) {
-		if (hashes[i] == NULL)
-			goto fail;
-	}
-	return hashes;
+		const Row *row = &mp3_rows[i];
 
-fail:
-	for (i = 0; i < n; i++)
-		g_free(hashes[i]);
-	g_free(hashes);
-	return NULL;
-}
-
-/* ── Which file Axis writes ─────────────────────────────────────── */
-
-const AxisMusicTagStream *
-axis_music_tag_first_audio(const AxisMusicTagProbe *probe)
-{
-	guint i;
-
-	for (i = 0; i < probe->streams->len; i++) {
-		const AxisMusicTagStream *s = g_ptr_array_index(probe->streams, i);
-
-		if (g_strcmp0(s->type, "audio") == 0)
-			return s;
-	}
-	return NULL;
-}
-
-AxisMusicTagKind
-axis_music_tag_kind(
-	const AxisMusicTagProbe  *probe,
-	gchar                   **why
-){
-	const AxisMusicTagStream *audio = axis_music_tag_first_audio(probe);
-	const gchar *codec = audio != NULL ? audio->codec : NULL;
-	guint i;
-
-	*why = NULL;
-	if (audio == NULL) {
-		*why = g_strdup("it has no audio stream");
-		return AXIS_MUSIC_TAG_NONE;
-	}
-	for (i = 0; i < probe->streams->len; i++) {
-		const AxisMusicTagStream *s = g_ptr_array_index(probe->streams, i);
-
-		if (g_strcmp0(s->type, "audio") != 0 && !s->picture) {
-			*why = g_strdup("it holds a stream that is neither audio nor a picture");
-			return AXIS_MUSIC_TAG_NONE;
-		}
-	}
-	if (g_strcmp0(probe->format, "mp3") == 0 && g_strcmp0(codec, "mp3") == 0)
-		return AXIS_MUSIC_TAG_MP3;
-	if (g_strcmp0(probe->format, "flac") == 0 && g_strcmp0(codec, "flac") == 0)
-		return AXIS_MUSIC_TAG_FLAC;
-	if (g_strcmp0(probe->format, "ogg") == 0 && (g_strcmp0(codec, "vorbis") == 0 || g_strcmp0(codec, "opus") == 0 ||
-	    g_strcmp0(codec, "flac") == 0)) {
-		for (i = 0; i < probe->streams->len; i++) {
-			const AxisMusicTagStream *s = g_ptr_array_index(probe->streams, i);
-
-			if (s->picture) {
-				*why = g_strdup("ffmpeg cannot keep the picture inside an Ogg file");
-				return AXIS_MUSIC_TAG_NONE;
-			}
-		}
-		return AXIS_MUSIC_TAG_OGG;
-	}
-	if (g_strcmp0(probe->format, "mov,mp4,m4a,3gp,3g2,mj2") == 0 && (g_strcmp0(codec, "aac") == 0 ||
-	    g_strcmp0(codec, "alac") == 0))
-		return AXIS_MUSIC_TAG_M4A;
-	*why = g_strdup_printf("Axis writes tags into MP3, FLAC, Ogg and M4A files only, and this is %s%s%s",
-		codec != NULL ? codec : "another codec", " in ", probe->format);
-	return AXIS_MUSIC_TAG_NONE;
-}
-
-/* ── The proof ──────────────────────────────────────────────────── */
-
-/* The tags the writer sets itself, never compared. */
-static gboolean
-writer_key(const gchar *key)
-{
-	static const gchar *const keys[] = { "encoder", "major_brand", "minor_version", "compatible_brands",
-		"handler_name", "vendor_id", NULL };
-	guint i;
-
-	for (i = 0; keys[i] != NULL; i++) {
-		if (strcmp(key, keys[i]) == 0)
+		if (!of_version(plan, row) || (plan->owned & (1u << row->field)) == 0 || strcmp(row->id, id) != 0)
+			continue;
+		if (row->desc == NULL)
+			return TRUE;
+		if (desc == NULL)
+			continue;
+		if (strcmp(id, "UFID") == 0 ? strcmp(row->desc, desc) == 0 : g_ascii_strcasecmp(row->desc, desc) == 0)
 			return TRUE;
 	}
 	return FALSE;
 }
 
-/* A key of the file in words for a page: cleaned, at most 60 bytes. */
-static void
-say_key(
-	GString     *out,
-	const gchar *key
+gboolean
+axis_music_tag_plan_owns_comment(
+	const AxisMusicTagPlan *plan,
+	const gchar            *name
 ){
-	g_autofree gchar *clean = axis_music_tag_clean(key);
-	g_autofree gchar *cut = NULL;
-
-	if (clean == NULL)
-		return;
-	if (strlen(clean) > 60) {
-		const gchar *end = clean + 60;
-
-		while (end > clean && (*end & 0xc0) == 0x80)
-			end--;
-		cut = g_strndup(clean, (gsize)(end - clean));
-	}
-	g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", cut != NULL ? cut : clean);
-}
-
-/*
- * @before's tags as @after should have them: the writer's own left out, and
- * @pairs (when given) applied.  Then the same of @after.  NULL when they are
- * the same; else why, naming the keys lost first, then those that differ.
- */
-static gchar *
-tags_differ(
-	GHashTable *before,
-	GHashTable *after,
-	GPtrArray  *pairs
-){
-	g_autoptr(GHashTable) expected = tags_new();
-	g_autoptr(GString) lost = g_string_new(NULL);
-	g_autoptr(GString) changed = g_string_new(NULL);
-	GHashTableIter iter;
-	gpointer key;
-	gpointer value;
-	guint n_lost = 0;
-	guint n_changed = 0;
 	guint i;
 
-	g_hash_table_iter_init(&iter, before);
-	while (g_hash_table_iter_next(&iter, &key, &value)) {
-		if (!writer_key(key))
-			g_hash_table_insert(expected, g_strdup(key), g_strdup(value));
+	if (plan->kind != AXIS_MUSIC_TAG_FLAC || name == NULL)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(flac_rows); i++) {
+		if ((plan->owned & (1u << flac_rows[i].field)) != 0 && g_ascii_strcasecmp(flac_rows[i].id, name) == 0)
+			return TRUE;
 	}
-	for (i = 0; pairs != NULL && i < pairs->len; i++) {
-		const AxisMusicTagPair *pair = g_ptr_array_index(pairs, i);
-		gchar *lower = g_utf8_strdown(pair->key, -1);
-
-		if (pair->value != NULL)
-			g_hash_table_insert(expected, lower, g_strdup(pair->value));
-		else {
-			g_hash_table_remove(expected, lower);
-			g_free(lower);
-		}
-	}
-	g_hash_table_iter_init(&iter, expected);
-	while (g_hash_table_iter_next(&iter, &key, &value)) {
-		const gchar *now = g_hash_table_lookup(after, key);
-
-		if (now == NULL) {
-			if (n_lost++ < 5)
-				say_key(lost, key);
-		} else if (strcmp(now, value) != 0) {
-			if (n_changed++ < 5)
-				say_key(changed, key);
-		}
-	}
-	g_hash_table_iter_init(&iter, after);
-	while (g_hash_table_iter_next(&iter, &key, &value)) {
-		if (!writer_key(key) && !g_hash_table_contains(expected, key) && n_changed++ < 5)
-			say_key(changed, key);
-	}
-	if (n_lost > 0)
-		return g_strdup_printf("ffmpeg would lose tags it cannot write into this file (%s%s)", lost->str,
-			n_lost > 5 ? ", and more" : "");
-	if (n_changed > 0)
-		return g_strdup_printf("the written file's tags are not as written (%s%s)", changed->str,
-			n_changed > 5 ? ", and more" : "");
-	return NULL;
-}
-
-gchar *
-axis_music_tag_compare(
-	AxisMusicTagKind          kind,
-	const AxisMusicTagProbe  *before,
-	gchar                   **before_hashes,
-	const AxisMusicTagProbe  *after,
-	gchar                   **after_hashes,
-	GPtrArray                *pairs
-){
-	gchar *why;
-	guint i;
-
-	if (g_strcmp0(before->format, after->format) != 0)
-		return g_strdup("the written file is not of the download's container");
-	if (before->streams->len != after->streams->len)
-		return g_strdup("the written file does not have the download's streams");
-	if (before->chapters != after->chapters)
-		return g_strdup("the written file does not have the download's chapters");
-	for (i = 0; i < before->streams->len; i++) {
-		const AxisMusicTagStream *b = g_ptr_array_index(before->streams, i);
-		const AxisMusicTagStream *a = g_ptr_array_index(after->streams, i);
-		gboolean audio = g_strcmp0(b->type, "audio") == 0;
-
-		if (g_strcmp0(b->type, a->type) != 0 || g_strcmp0(b->codec, a->codec) != 0 || b->picture != a->picture ||
-		    b->sample_rate != a->sample_rate || b->channels != a->channels)
-			return g_strdup("the written file's streams are not the download's");
-		if (g_strcmp0(b->header_hash, a->header_hash) != 0)
-			return g_strdup("the written file's codec header is not the download's");
-		if (b->packets < 0 || a->packets < 0 || b->packets != a->packets)
-			return g_strdup("the written file does not have the download's packets");
-		if (before_hashes == NULL || after_hashes == NULL || before_hashes[i] == NULL || after_hashes[i] == NULL ||
-		    strcmp(before_hashes[i], after_hashes[i]) != 0)
-			return g_strdup("the written file's audio is not the download's: its packets differ");
-		if (audio && (b->has_start != a->has_start || (b->has_start && (b->start - a->start > START_SLACK ||
-		    a->start - b->start > START_SLACK))))
-			return g_strdup("the written file's audio would start at another point (its gapless information "
-				"differs)");
-		if (audio && (b->has_duration != a->has_duration || (b->has_duration &&
-		    (b->duration - a->duration > DURATION_SLACK || a->duration - b->duration > DURATION_SLACK))))
-			return g_strdup("the written file's audio does not last as long as the download's");
-		/* The audio stream of an Ogg file holds its comments, with Axis's
-		 * tags; every other stream's tags as they were. */
-		why = tags_differ(b->tags, a->tags, kind == AXIS_MUSIC_TAG_OGG && audio && i == 0 ? pairs : NULL);
-		if (why != NULL)
-			return why;
-	}
-	return tags_differ(before->tags, after->tags, kind == AXIS_MUSIC_TAG_OGG ? NULL : pairs);
+	return FALSE;
 }

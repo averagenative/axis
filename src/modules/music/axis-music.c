@@ -89,11 +89,11 @@ static const AxisSettingInfo settings_table[] = {
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, AXIS_SETTING_BOOLEAN, "Write tags at import",
-	  "On: each song an import files gets its tags from MusicBrainz and the release it matched (titles, artists, "
-	  "numbers, dates and MusicBrainz's ids), written by ffmpeg into a new file whose audio is checked to be the "
-	  "download's before it is filed; a song that fails the check is filed as it came, and the album's page says why. "
-	  "Off: songs are filed as they came. Files already in a library are never written either way.", 0, "true", 0, 0,
-	  0, 0, NULL },
+	  "On: each MP3 or FLAC song an import files gets its tags from MusicBrainz and the release it matched (titles, "
+	  "artists, numbers, dates and MusicBrainz's ids), written by Axis into a new file that keeps every other byte of "
+	  "the download's, and checked byte for byte before it is filed; a song that fails the check is filed as it came, "
+	  "and the album's page says why. Ogg Vorbis, Opus and M4A songs are filed as they came. Off: every song is filed "
+	  "as it came. An import never writes into a file that is already in a library.", 0, "true", 0, 0, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -175,21 +175,15 @@ axis_music_tags_at_import(AxisMusic *self)
 }
 
 void
-axis_music_set_tag_tools_for_test(
-	AxisMusic          *self,
-	const gchar *const *ffmpeg,
-	const gchar *const *ffprobe,
-	guint               timeout_ms,
-	const gchar *const *sandbox_read
+axis_music_set_tag_hooks_for_test(
+	AxisMusic            *self,
+	AxisMusicTagTamper    tamper,
+	AxisMusicTagProgress  progress,
+	gpointer              progress_data
 ){
-	g_strfreev(self->tag_ffmpeg);
-	g_strfreev(self->tag_ffprobe);
-	g_strfreev(self->tag_sandbox_read);
-	self->tag_ffmpeg = g_strdupv((gchar **)ffmpeg);
-	self->tag_ffprobe = g_strdupv((gchar **)ffprobe);
-	self->tag_sandbox_read = g_strdupv((gchar **)sandbox_read);
-	self->tag_timeout_ms = timeout_ms;
-	self->tag_tools_set = TRUE;
+	self->tag_tamper = tamper;
+	self->tag_progress = progress;
+	self->tag_progress_data = progress_data;
 }
 
 /* ── States ─────────────────────────────────────────────────────── */
@@ -531,9 +525,6 @@ axis_music_unref(AxisMusic *self)
 	g_object_unref(self->cancel);
 	g_hash_table_unref(self->failures);
 	g_mutex_clear(&self->lock);
-	g_strfreev(self->tag_ffmpeg);
-	g_strfreev(self->tag_ffprobe);
-	g_strfreev(self->tag_sandbox_read);
 	g_free(self);
 }
 

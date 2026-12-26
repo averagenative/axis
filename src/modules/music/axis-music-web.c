@@ -3002,11 +3002,13 @@ tags_card(
 	HtmxLabel *label = htmx_label_new_for("music-tags");
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "tags");
-	ADD(card, axis_web_storage_text("help", "When this is on, each song an import files gets its tags from "
-		"MusicBrainz and the release it matched: titles, artists, track and disc numbers, dates, and MusicBrainz's "
-		"ids (an M4A file gets all but the ids). ffmpeg writes them into a new file, and Axis checks that its audio "
-		"is the download's before the file takes the song's name. A song that fails the check is filed as it came, "
-		"and its album's page says why. Files already in your library are never written."));
+	ADD(card, axis_web_storage_text("help", "When this is on, each MP3 or FLAC song an import files gets its tags "
+		"from MusicBrainz and the release it matched: titles, artists, track and disc numbers, dates, and "
+		"MusicBrainz's ids. Axis writes them into a new file that keeps every other byte of the download's, its "
+		"audio, pictures and other tags among them, and checks the new file byte for byte before it takes the "
+		"song's name. A song that fails the check is filed as it came, and its album's page says why. Ogg Vorbis, "
+		"Opus and M4A songs are filed as they came. An import never writes into a file that is already in your "
+		"library."));
 	ADD(form, hidden("tags_form", "yes"));
 	htmx_element_add_class(HTMX_ELEMENT(choice), "field-check");
 	htmx_element_set_id(HTMX_ELEMENT(box), "music-tags");
@@ -3945,11 +3947,13 @@ held_items(
 }
 
 /* (Stage 1c's tags.)  An album whose last import filed songs, every one of
- * them without tags for a reason (ffmpeg could not run, or no song passed
- * the check after the write): one notice, "Worth a look", naming it and
+ * them without tags for a reason other than its format (no song's tags
+ * could be written and proven): one notice, "Worth a look", naming it and
  * linking to its page, where the line "Filed without tags:" says why.  One
- * song filed without tags is that line alone.  Its number is the import's,
- * so that the next import's is told again. */
+ * song filed without tags is that line alone, and so is an album of a
+ * format Axis does not write (AXIS_MUSIC_TAG_NOT_WRITTEN), about which
+ * nothing can be done yet.  Its number is the import's, so that the next
+ * import's is told again. */
 static gboolean
 untagged_items(
 	AxisMusic                   *self,
@@ -3966,7 +3970,8 @@ untagged_items(
 	        " x.import_id, x.note, coalesce((extract(epoch FROM x.at) * 1000000)::bigint, 0)"
 	        " FROM music_album a JOIN meta_title t ON t.id = a.title_id"
 	        " JOIN LATERAL (SELECT f.import_id, count(*) AS n, count(*) FILTER (WHERE f.tags = 'own'"
-	        "  AND f.tags_note IS NOT NULL) AS failed, min(f.tags_note) AS note, max(f.filed_at) AS at"
+	        "  AND f.tags_note IS NOT NULL AND f.tags_note <> '" AXIS_MUSIC_TAG_NOT_WRITTEN "') AS failed,"
+	        " min(f.tags_note) AS note, max(f.filed_at) AS at"
 	        "  FROM music_file f WHERE f.album_id = a.id AND f.import_id IS NOT NULL GROUP BY f.import_id"
 	        "  ORDER BY f.import_id DESC LIMIT 1) x ON x.n = x.failed"
 	        " ORDER BY a.id LIMIT " G_STRINGIFY(ATTENTION_ALBUMS), reading->deadline_ms, &result, error))

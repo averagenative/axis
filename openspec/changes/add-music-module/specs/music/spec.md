@@ -236,27 +236,39 @@ An album's files SHALL be named by the naming choice, with the artist as the alb
 - **THEN** the album goes into that folder
 
 ### Requirement: Axis tags what it downloads, and nothing else unless asked
-While the setting "Write tags at import" is on, which it is by default, Axis SHALL write the tags of every song it files from a download, from MusicBrainz and the matched release, with ffmpeg by a stream copy into the song's temporary file in the album's folder, and SHALL give that file the song's name only after the written file has the same streams, each with the same codec, header, packets and packet hashes, the same start and duration, the same chapters, decodes cleanly, reads back the fields as written, and keeps every other tag of the download's file. Otherwise it SHALL file the download's file as it came, say why in one line on the album's page, and raise one notice only when every song the import filed was filed without tags for a reason. It SHALL NOT change a file already in a library unless an administrator switched Fix tags on and a person approved the plan. With the setting off, songs SHALL be filed as they came, without a line or a notice.
+While the setting "Write tags at import" is on, which it is by default, Axis SHALL write the tags of every MP3 and FLAC song it files from a download, from MusicBrainz and the matched release, itself and without another program, into the song's temporary file in the album's folder: its own tags, then every other byte of the download's file as it was, the audio, the pictures and every tag it does not own in their order. An MP3 file's ID3v2 tag SHALL keep its version (2.3 or 2.4), and a file without one SHALL get version 2.3. Axis SHALL give the written file the song's name only after reading it back and proving that its audio is the download's byte for byte, that every tag it does not own has the same bytes in the same order, that each value it wrote reads back as written, and that the file is of the size it predicted, and only after the file, flushed and read back once more, is the file it proved. Otherwise, and for a song of another format, it SHALL file the download's file as it came, say why in one line on the album's page, and raise one notice only when every song the import filed was filed without tags for a reason other than its format. It SHALL NOT change a file already in a library unless an administrator switched Fix tags on and a person approved the plan. With the setting off, songs SHALL be filed as they came, without a line or a notice.
 
-#### Scenario: A downloaded album is tagged
-- **WHEN** a download of "Copperfen Nights" in MP3, FLAC, Ogg Vorbis or Opus is taken
-- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers with their totals, the album artist and the title, and keeps its ReplayGain tags, its pictures and its audio packets
+#### Scenario: An album is tagged
+- **WHEN** a download of "Copperfen Nights" in MP3 or FLAC is taken
+- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers with their totals, the album artist and the title, and every other byte of the download's file: its audio, its pictures, its ReplayGain and its other tags
 
-#### Scenario: An M4A album
-- **WHEN** a download of "Copperfen Nights" in M4A without freeform tags is taken
-- **THEN** each filed file carries its title, artist, album artist, album, track and disc numbers and date, and no MusicBrainz id
+#### Scenario: An Ogg, Opus or M4A album
+- **WHEN** a download of "Copperfen Nights" in Ogg Vorbis, Opus or M4A is taken
+- **THEN** each song is filed as it came, the album's page says "Filed without tags:" with why, and no notice is raised for it
 
-#### Scenario: A result whose audio changed
-- **WHEN** the file ffmpeg wrote for a song has an audio packet other than the download's
-- **THEN** the written file is removed, the download's file is filed as it came, and the album's page says "Filed without tags:" with the song and why
+#### Scenario: The audio changed
+- **WHEN** the file Axis wrote for a song has one byte of audio other than the download's
+- **THEN** the written file is removed, the download's file is filed as it came, the album's page says "Filed without tags:" with the song and why, and when every song of the import was filed so, the album has one notice that links to its page
 
-#### Scenario: ffmpeg cannot run
-- **WHEN** ffmpeg cannot start, and a download is taken
-- **THEN** its files are filed as they came, and the album has one notice that links to its page
+#### Scenario: A file Axis does not write
+- **WHEN** a song is an MP3 file with an ID3v2.2 or unsynchronised tag, a compressed or encrypted frame, or a tag that takes more than 16 MiB, or a FLAC file with an ID3v2 tag before it
+- **THEN** it is filed as it came, with the reason on the album's page, and nothing is written for it
 
-#### Scenario: A write that fails part-way
-- **WHEN** ffmpeg stops part-way through a song
-- **THEN** no file is left at the song's name or under a temporary name, and the song is filed as it came
+#### Scenario: Filed without tags, by links
+- **WHEN** files are taken by hard links, and a song's written file fails its proof
+- **THEN** the song is filed as it came by a hard link to the download's file, saying why, and the download keeps its files
+
+#### Scenario: Filed without tags, by copies
+- **WHEN** the Music folder is on another disk than the download, and a song's written file fails its proof
+- **THEN** the song is filed as it came by a verified copy of the download's file, saying why, and the download's file is deleted after the import as after any move across disks
+
+#### Scenario: No room for the tagged copies
+- **WHEN** the download is on the disk of the Music folder, and the disk lacks room for a written copy of each song and the free space to keep when copying
+- **THEN** the album is filed by a move or a hard link as it came, the disk is not filled, and each song's row says that there was no room
+
+#### Scenario: Axis stops while a song is written
+- **WHEN** Axis stops while a song is written, proven or read back
+- **THEN** no file is left under a temporary name, the song is not filed as it came, and the next run writes it and files it
 
 #### Scenario: Files already in a library
 - **WHEN** an album with files already in a library gains a song from a download

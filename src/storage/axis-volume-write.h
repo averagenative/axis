@@ -496,8 +496,9 @@ axis_volume_write_copy_temp(
  * @why: (out) (transfer full): when it wrote nothing usable, why, in a
  *   sentence
  *
- * Writes @out from @source (a program of the caller's, given both as
- * descriptors).  Returns: %TRUE when @out holds the file, proven as the
+ * Writes @out from @source (the caller's code, given both as descriptors:
+ * for an import's song, Axis's own tag writer, which reads @source and
+ * writes @out and proves what it wrote).  Returns: %TRUE when @out holds the file, proven as the
  * caller proves it; %FALSE with *@why otherwise
  */
 typedef gboolean (*AxisVolumeWriteFunc)(

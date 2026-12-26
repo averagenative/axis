@@ -34,6 +34,8 @@
 #include "axis-test-db.h"
 #include "axis-test-library.h"
 #include "axis-test-storage.h"
+#include "axis-test-tags.h"
+#include "modules/music/axis-music-tag.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-volume-guard.h"
 #include "storage/axis-volume-marker.h"
@@ -1589,7 +1591,7 @@ test_copy_source_changed(Fixture *fx, gconstpointer data)
 	close(folder);
 }
 
-/* A writer of the music's tags, in miniature: "TAGGED " and the source's
+/* A writer of the music's tags, a stand-in: "TAGGED " and the source's
  * bytes; with @data "no", it refuses; with "half", it writes half and
  * refuses; with "chmod", it changes the source's mode first. */
 static gboolean
@@ -1619,7 +1621,7 @@ tag_writer(
 	g_assert_cmpint(n, >, 0);
 	if (g_strcmp0(how, "half") == 0) {
 		g_assert_cmpint(write(out, buffer, (gsize)n / 2), ==, n / 2);
-		*why = g_strdup("ffmpeg stopped");
+		*why = g_strdup("it was stopped");
 		return FALSE;
 	}
 	g_assert_cmpint(write(out, "TAGGED ", 7), ==, 7);
@@ -1701,7 +1703,7 @@ test_written_temp(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
 		NULL, NULL, tag_writer, (gpointer)"half", &ino, &written, &copied, &checksum, &refused, &error));
 	g_assert_no_error(error);
-	g_assert_cmpstr(refused, ==, "ffmpeg stopped");
+	g_assert_cmpstr(refused, ==, "it was stopped");
 	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
 	g_clear_pointer(&refused, g_free);
 
@@ -1754,6 +1756,136 @@ test_written_temp(Fixture *fx, gconstpointer data)
 	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
 	close(source);
 	close(folder);
+}
+
+/* The writer of the music's tags itself (src/modules/music): the title "A
+ * Quiet Orchard" written into the MP3 it reads; with @data "after", the
+ * written file then changed (one byte of its audio, its size the same), as
+ * something else that holds it might once the writer has proven it. */
+static gboolean
+music_writer(
+	gpointer      data,
+	gint          source,
+	gint          out,
+	struct stat  *proven,
+	gchar       **why
+){
+	AxisMusicTagFields fields;
+	gboolean ok;
+
+	memset(&fields, 0, sizeof(fields));
+	fields.title = g_strdup("A Quiet Orchard");
+	ok = axis_music_tag_write(NULL, &fields, source, out, proven, why);
+	axis_music_tag_fields_clear(&fields);
+	if (ok && g_strcmp0(data, "after") == 0) {
+		g_usleep(20 * 1000);
+		g_assert_cmpint(pwrite(out, "X", 1, proven->st_size - 100), ==, 1);
+	}
+	return ok;
+}
+
+/* An MP3 of an ID3v2.3 tag (its title "Old Title") and four MPEG frames of
+ * made-up bytes. */
+static GByteArray *
+small_mp3(void)
+{
+	GByteArray *b = g_byte_array_new();
+	static const guint8 head[] = { 'I', 'D', '3', 3, 0, 0, 0, 0, 0, 51,
+		'T', 'I', 'T', '2', 0, 0, 0, 10, 0, 0, 0, 'O', 'l', 'd', ' ', 'T', 'i', 't', 'l', 'e' };
+	guint i;
+	guint k;
+
+	g_byte_array_append(b, head, sizeof(head));
+	g_byte_array_set_size(b, 10 + 51);
+	memset(b->data + sizeof(head), 0, 10 + 51 - sizeof(head));
+	for (i = 0; i < 4; i++) {
+		static const guint8 h[] = { 0xff, 0xfb, 0x90, 0x64 };
+
+		g_byte_array_append(b, h, 4);
+		for (k = 0; k < 413; k++) {
+			guint8 c = (guint8)(i * 31 + k * 7);
+
+			g_byte_array_append(b, &c, 1);
+		}
+	}
+	return b;
+}
+
+/*
+ * The music's tags with Axis's own writer (add-music-module 3.79): the
+ * written file under its temporary name is the download's with the title
+ * written (read by the tests' reader, every other byte the download's), its
+ * checksum the written file's; a written file changed after the writer
+ * proved it, and one changed between the flush and the reading back, are
+ * refused, saying so, and nothing is left.
+ */
+static void
+test_written_temp_music(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) mp3 = small_mp3();
+	g_autoptr(AxisTestTags) tags = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *checksum = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autofree gchar *temp = NULL;
+	g_autofree gchar *content = NULL;
+	g_autofree gchar *sum = NULL;
+	AxisVolumeSourceId copied;
+	gsize length = 0;
+	guint64 ino = 0;
+	guint64 written = 0;
+	gint folder;
+	gint source;
+
+	(void)data;
+	if (fx->t == NULL)
+		return;
+	temp = g_build_filename(fx->disk, FOLDER, AXIS_VOLUME_TEMP_PREFIX "15", NULL);
+	path = g_build_filename(fx->t->dir, "song.mp3", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)mp3->data, mp3->len, &error));
+	g_assert_no_error(error);
+	guard = guard_of(fx);
+	folder = open_dir(guard, FOLDER);
+	source = open(path, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(source, >=, 0);
+
+	g_assert_true(axis_volume_write_written_temp(guard, source, -1, NULL, mp3->len, folder,
+		AXIS_VOLUME_TEMP_PREFIX "15", NULL, NULL, music_writer, NULL, &ino, &written, &copied, &checksum, &refused,
+		&error));
+	g_assert_no_error(error);
+	g_assert_null(refused);
+	g_assert_true(g_file_get_contents(temp, &content, &length, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(written, ==, length);
+	axis_test_tags_assert_kept(mp3->data, mp3->len, (const guint8 *)content, length, FALSE);
+	tags = axis_test_tags_read((const guint8 *)content, length);
+	g_assert_cmpstr(axis_test_tags_value(tags, "TIT2", NULL), ==, "A Quiet Orchard");
+	sum = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)content, length);
+	g_assert_cmpstr(checksum, ==, sum);
+	g_assert_cmpuint(inode_of(temp), ==, ino);
+	g_assert_cmpint(g_unlink(temp), ==, 0);
+	g_clear_pointer(&checksum, g_free);
+
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, mp3->len, folder,
+		AXIS_VOLUME_TEMP_PREFIX "15", NULL, NULL, music_writer, (gpointer)"after", &ino, &written, &copied, &checksum,
+		&refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the written file changed after it was proven");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, mp3->len, folder,
+		AXIS_VOLUME_TEMP_PREFIX "15", grow_before_read_back, temp, music_writer, NULL, &ino, &written, &copied,
+		&checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the written file changed after it was proven");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	close(source);
+	close(folder);
+	g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
 #define CHANGED_FILE "Changed.Job.2006.mkv"
@@ -2414,6 +2546,7 @@ main(int argc, char **argv)
 	ADD("remove-moved", test_remove_moved);
 	ADD("copy-source-changed", test_copy_source_changed);
 	ADD("written-temp", test_written_temp);
+	ADD("written-temp-music", test_written_temp_music);
 	ADD("copy-changed-during-read-back", test_copy_changed_during_read_back);
 	ADD("unlink-beside", test_unlink_beside);
 	ADD("rename-and-restore", test_rename_and_restore);

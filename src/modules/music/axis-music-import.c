@@ -43,9 +43,7 @@
 #include "acquire/axis-acquire.h"
 #include "library/axis-library-hand.h"
 #include "library/axis-library-name.h"
-#include "probe/axis-probe.h"
 #include "release/axis-release-music.h"
-#include "transcode/axis-conversion.h"
 
 /* ── What resolve() gathers ─────────────────────────────────────── */
 
@@ -1589,25 +1587,25 @@ tag_fields(
 	return TRUE;
 }
 
-/* The programs, by their settings (the conversions' ffmpeg and the probe's
- * ffprobe), as absolute paths; %NULL when one is not found. */
-static gchar *
-tool_path(
-	AxisMusic   *self,
-	const gchar *key,
-	const gchar *fallback
+/* What the writer is to find in a song's file: an MP3 or a FLAC file by its
+ * codec as the probe read it and by its name; AXIS_MUSIC_TAG_NONE for any
+ * other (an Ogg Vorbis, Opus or M4A file, FLAC in Ogg or Matroska), which
+ * is filed as it came. */
+static AxisMusicTagKind
+tag_kind(
+	const Filed          *filed,
+	const AxisImportUnit *unit
 ){
-	g_autofree gchar *named = NULL;
+	const gchar *dot = unit->album_file != NULL ? strrchr(unit->album_file, '.') : NULL;
 
-	if (self->settings != NULL && axis_settings_lookup(self->settings, key, NULL) != NULL)
-		named = axis_settings_get_string(self->settings, key);
-	if (named == NULL || named[0] == '\0') {
-		g_free(named);
-		named = g_strdup(fallback);
-	}
-	if (g_path_is_absolute(named))
-		return g_file_test(named, G_FILE_TEST_IS_EXECUTABLE) ? g_strdup(named) : NULL;
-	return g_find_program_in_path(named);
+	if (filed->codec == NULL || dot == NULL)
+		return AXIS_MUSIC_TAG_NONE;
+	if (g_ascii_strcasecmp(dot, ".mp3") == 0 && (strcmp(filed->codec, "mp3") == 0 ||
+	    strcmp(filed->codec, "mp3float") == 0))
+		return AXIS_MUSIC_TAG_MP3;
+	if (g_ascii_strcasecmp(dot, ".flac") == 0 && strcmp(filed->codec, "flac") == 0)
+		return AXIS_MUSIC_TAG_FLAC;
+	return AXIS_MUSIC_TAG_NONE;
 }
 
 static gboolean
@@ -1625,11 +1623,7 @@ album_tag(
 	const Album *album = target->owner_data;
 	const Filed *filed = unit->owner_data;
 	AxisMusicTagFields fields;
-	AxisMusicTagTools tools;
-	g_autofree gchar *ffmpeg = NULL;
-	g_autofree gchar *ffprobe = NULL;
-	const gchar *ffmpeg_argv[2] = { NULL, NULL };
-	const gchar *ffprobe_argv[2] = { NULL, NULL };
+	AxisMusicTagOptions options;
 	gboolean ok;
 
 	*why = NULL;
@@ -1638,26 +1632,21 @@ album_tag(
 		*why = g_strdup("it is no track of the album");
 		return FALSE;
 	}
+	memset(&options, 0, sizeof(options));
+	options.expected = tag_kind(filed, unit);
+	if (options.expected == AXIS_MUSIC_TAG_NONE) {
+		*why = g_strdup(AXIS_MUSIC_TAG_NOT_WRITTEN);
+		return FALSE;
+	}
 	memset(&fields, 0, sizeof(fields));
-	memset(&tools, 0, sizeof(tools));
 	if (!tag_fields(self, album, filed, &fields, why))
 		return FALSE;
-	if (self->tag_tools_set) {
-		tools.ffmpeg = (const gchar *const *)self->tag_ffmpeg;
-		tools.ffprobe = (const gchar *const *)self->tag_ffprobe;
-		tools.timeout_ms = self->tag_timeout_ms;
-		tools.sandbox_read = (const gchar *const *)self->tag_sandbox_read;
-	} else {
-		ffmpeg = tool_path(self, AXIS_CONVERSION_SETTING_FFMPEG, "ffmpeg");
-		ffprobe = tool_path(self, AXIS_PROBE_SETTING_PATH, "ffprobe");
-		ffmpeg_argv[0] = ffmpeg;
-		ffprobe_argv[0] = ffprobe;
-		tools.ffmpeg = ffmpeg != NULL ? ffmpeg_argv : NULL;
-		tools.ffprobe = ffprobe != NULL ? ffprobe_argv : NULL;
-	}
-	/* Axis stopping stops ffmpeg and ffprobe where they are. */
-	tools.cancellable = cancellable;
-	ok = axis_music_tag_write(&tools, &fields, source, out, proven, why);
+	/* Axis stopping stops the write within one piece of the audio. */
+	options.cancellable = cancellable;
+	options.tamper = self->tag_tamper;
+	options.progress = self->tag_progress;
+	options.progress_data = self->tag_progress_data;
+	ok = axis_music_tag_write(&options, &fields, source, out, proven, why);
 	axis_music_tag_fields_clear(&fields);
 	return ok;
 }

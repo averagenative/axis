@@ -1,25 +1,27 @@
 /*
- * fuzz-music-tag.c - libFuzzer target for the tag writer's commands and its
- * reading of ffprobe's and ffmpeg's answers (add-music-module, stage 1c,
- * task 3.73)
+ * fuzz-music-tag.c - libFuzzer target for Axis's own tag writer of MP3 and
+ * FLAC files: its reader, the new tag region and the proof (add-music-
+ * module, stage 1c, task 3.79)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * The input is split at its first two NUL bytes: the first part is read as
- * ffprobe's answer of a file, the second as ffmpeg's lines of hashes, and
- * the third (or the whole input, when it has no NUL) gives the words of a
- * song's fields, one per line, as MusicBrainz might send them.  Whatever
- * the bytes are, nothing may crash, read past them or take long, and:
+ * The input is split at its first NUL byte: the part before it gives a
+ * song's fields, one per line, as MusicBrainz might send them (title,
+ * artist, album artist, album, date, original date, release id, recording
+ * id, label, catalogue number, medium, then the track, its total, the disc
+ * and its total as numbers, and "1" for a compilation); the part after it
+ * (or the whole input, when it has no NUL) is the download's file.
+ * Whatever the bytes are, nothing may crash, read past them or take long,
+ * and when the reader takes the file and the writer makes its region:
  *
- *  - every command has its fixed words first and descriptor 4 last; after
- *    each -metadata comes one argument "key=value" whose key is one of the
- *    container's table, and whose value is valid UTF-8 of at most the cap,
- *    without a control character or a bidirectional mark;
- *  - a value cleaned twice is the value cleaned once;
- *  - an answer that is read has at most the streams allowed, stream i at
- *    index i, and a container named; its tags' keys are in lower case;
- *  - hashes that are read are n of 64 lower-case hex digits;
- *  - an answer compared with itself, with the same hashes and no tags
- *    asked for, is the same.
+ *  - every value planned is valid UTF-8 of at most the cap, without a
+ *    control character or a bidirectional mark;
+ *  - the written file (the region, then the file's bytes after its own) is
+ *    read back by the same reader, its region where it was written, and its
+ *    bytes after the region the download's;
+ *  - the proof passes: everything not owned the same bytes in the same
+ *    order, each owned value read back as planned, nothing else;
+ *  - writing the written file again with the same values gives the same
+ *    region, byte for byte.
  */
 
 #include <glib.h>
@@ -36,8 +38,29 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 #define FAIL(why) do { fprintf(stderr, "fuzz-music-tag: %s\n", why); abort(); } while (0)
 
-/* The input's largest part read. */
-#define MAX_PART (256 * 1024)
+/* The most bytes of a file read (the cap of a region, and some audio). */
+#define MAX_FILE (AXIS_MUSIC_TAG_REGION_CAP + 256 * 1024)
+
+typedef struct
+{
+	const guint8 *data;
+	gsize         size;
+} Memory;
+
+static gboolean
+mem_read(
+	gpointer  data,
+	guint64   offset,
+	guint8   *buffer,
+	gsize     length
+){
+	const Memory *m = data;
+
+	if (offset > m->size || length > m->size - offset)
+		FAIL("the reader asked for bytes past the file");
+	memcpy(buffer, m->data + offset, length);
+	return TRUE;
+}
 
 static gboolean
 bad_char(gunichar c)
@@ -51,185 +74,127 @@ check_value(const gchar *value)
 {
 	const gchar *p;
 
-	if (strlen(value) > AXIS_MUSIC_TAG_VALUE_MAX || !g_utf8_validate(value, -1, NULL))
-		FAIL("a value longer than the cap or not UTF-8");
+	if (strlen(value) == 0 || strlen(value) > AXIS_MUSIC_TAG_VALUE_MAX || !g_utf8_validate(value, -1, NULL))
+		FAIL("a value empty, longer than the cap or not UTF-8");
 	for (p = value; *p != '\0'; p = g_utf8_next_char(p)) {
 		if (bad_char(g_utf8_get_char(p)))
 			FAIL("a value with a control character or a bidirectional mark");
 	}
 }
 
+/* The fields of @text, one per line (see above). */
 static void
-check_argv(
-	gchar           **argv,
-	AxisMusicTagKind  kind,
-	GPtrArray        *pairs
-){
-	guint n = g_strv_length(argv);
-	guint metadata = 0;
-	guint i;
-
-	if (n < 8 || strcmp(argv[0], "/usr/bin/ffmpeg") != 0 || strcmp(argv[n - 1], "fd:") != 0 ||
-	    strcmp(argv[n - 2], "4") != 0 || strcmp(argv[n - 3], "-fd") != 0)
-		FAIL("a command without its fixed words");
-	for (i = 1; i < n; i++) {
-		const gchar *eq;
-		guint j;
-		gboolean known = FALSE;
-
-		if (strcmp(argv[i], "-metadata") != 0 && strcmp(argv[i], "-metadata:s:a:0") != 0)
-			continue;
-		if (i + 1 >= n || (eq = strchr(argv[i + 1], '=')) == NULL)
-			FAIL("-metadata without its key=value");
-		for (j = 0; j < pairs->len; j++) {
-			const AxisMusicTagPair *pair = g_ptr_array_index(pairs, j);
-			gsize k = strlen(pair->key);
-
-			if (k == (gsize)(eq - argv[i + 1]) && strncmp(pair->key, argv[i + 1], k) == 0)
-				known = TRUE;
-		}
-		if (!known)
-			FAIL("a key that is not one of the table's");
-		check_value(eq + 1);
-		if ((kind == AXIS_MUSIC_TAG_OGG) != (strcmp(argv[i], "-metadata:s:a:0") == 0))
-			FAIL("an Ogg file's tags not on its stream, or another file's on one");
-		metadata++;
-		i++;
-	}
-	if (metadata != pairs->len)
-		FAIL("not one -metadata for each pair");
-}
-
-static void
-fields_from(
+fields_of(
 	const gchar        *text,
-	gsize               length,
 	AxisMusicTagFields *f
 ){
-	g_autofree gchar *copy = g_strndup(text, length);
-	g_auto(GStrv) lines = g_strsplit(copy, "\n", 24);
-	gchar **slots[] = { &f->title, &f->artist, &f->album_artist, &f->album, &f->date, &f->original_date,
-		&f->release_id, &f->group_id, &f->recording_id, &f->release_track_id, &f->artist_id, &f->album_artist_id,
-		&f->release_type, &f->release_status, &f->media, &f->barcode, &f->catalogue, &f->label };
+	gchar **lines = g_strsplit(text, "\n", 17);
+	guint n = g_strv_length(lines);
+	gchar **texts[] = { &f->title, &f->artist, &f->album_artist, &f->album, &f->date, &f->original_date,
+		&f->release_id, &f->recording_id, &f->label, &f->catalogue, &f->media };
+	gint *numbers[] = { &f->track, &f->track_total, &f->disc, &f->disc_total };
 	guint i;
 
 	memset(f, 0, sizeof(*f));
-	for (i = 0; lines[i] != NULL && i < G_N_ELEMENTS(slots); i++)
-		*slots[i] = g_strdup(lines[i]);
-	f->track = length > 0 ? (gint)(guchar)text[0] - 8 : 0;
-	f->track_total = length > 1 ? (gint)(guchar)text[1] * 4 : 0;
-	f->disc = length > 2 ? (gint)(guchar)text[2] % 20 : 0;
-	f->disc_total = length > 3 ? (gint)(guchar)text[3] % 20 : 0;
-	f->compilation = length > 4 && (text[4] & 1) != 0;
-}
-
-static void
-check_probe(
-	const gchar *data,
-	gsize        length,
-	const gchar *hashes_text,
-	gsize        hashes_length
-){
-	g_autofree gchar *problem = NULL;
-	g_autoptr(AxisMusicTagProbe) probe = axis_music_tag_probe_read(data, length, &problem);
-	g_auto(GStrv) hashes = NULL;
-	g_autofree gchar *why = NULL;
-	GHashTableIter iter;
-	gpointer key;
-	guint i;
-
-	if (probe == NULL) {
-		if (problem == NULL)
-			FAIL("an answer refused without why");
-		return;
-	}
-	if (probe->format == NULL || probe->streams->len > AXIS_MUSIC_TAG_MAX_STREAMS)
-		FAIL("an answer read without its container, or with too many streams");
-	for (i = 0; i < probe->streams->len; i++) {
-		const AxisMusicTagStream *s = g_ptr_array_index(probe->streams, i);
-
-		if (s->index != (gint64)i || s->type == NULL || s->tags == NULL)
-			FAIL("a stream read out of order or without its type");
-	}
-	g_hash_table_iter_init(&iter, probe->tags);
-	while (g_hash_table_iter_next(&iter, &key, NULL)) {
-		g_autofree gchar *lower = g_utf8_strdown(key, -1);
-
-		if (strcmp(lower, key) != 0)
-			FAIL("a key not in lower case");
-	}
-	(void)axis_music_tag_kind(probe, &why);
-	if (probe->streams->len == 0)
-		return;
-	hashes = axis_music_tag_hashes_read(hashes_text, hashes_length, probe->streams->len);
-	if (hashes != NULL) {
-		g_autofree gchar *same = NULL;
-
-		for (i = 0; i < probe->streams->len; i++) {
-			guint j;
-
-			if (strlen(hashes[i]) != 64)
-				FAIL("a hash not of 64 digits");
-			for (j = 0; j < 64; j++) {
-				if (!g_ascii_isxdigit(hashes[i][j]) || g_ascii_isupper(hashes[i][j]))
-					FAIL("a hash not of lower-case hex digits");
-			}
-		}
-		same = axis_music_tag_compare(AXIS_MUSIC_TAG_FLAC, probe, hashes, probe, hashes, NULL);
-		/* (Packets not counted make the same file refused: only a file
-		 * whose streams were all counted can be the same.) */
-		if (same != NULL && strstr(same, "packets") == NULL && strstr(same, "start") == NULL &&
-		    strstr(same, "last as long") == NULL)
-			FAIL("an answer not the same as itself");
-	}
+	for (i = 0; i < G_N_ELEMENTS(texts) && i < n; i++)
+		*texts[i] = g_strdup(lines[i]);
+	for (i = 0; i < G_N_ELEMENTS(numbers) && G_N_ELEMENTS(texts) + i < n; i++)
+		*numbers[i] = (gint)g_ascii_strtoll(lines[G_N_ELEMENTS(texts) + i], NULL, 10);
+	if (n > 15)
+		f->compilation = g_strcmp0(lines[15], "1") == 0;
+	g_strfreev(lines);
 }
 
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	static const gchar *const ffmpeg[] = { "/usr/bin/ffmpeg", NULL };
-	static const AxisMusicTagKind kinds[] = { AXIS_MUSIC_TAG_MP3, AXIS_MUSIC_TAG_FLAC, AXIS_MUSIC_TAG_OGG,
-		AXIS_MUSIC_TAG_M4A };
-	const gchar *text = (const gchar *)data;
-	const gchar *first;
-	const gchar *second = NULL;
-	AxisMusicTagFields f;
-	gsize words_at = 0;
-	guint k;
+	const guint8 *nul = size > 0 ? memchr(data, 0, size) : NULL;
+	g_autofree gchar *fields_text = NULL;
+	g_autoptr(AxisMusicTagFile) file = NULL;
+	g_autoptr(AxisMusicTagFile) after = NULL;
+	g_autoptr(AxisMusicTagPlan) plan = NULL;
+	g_autoptr(AxisMusicTagPlan) again_plan = NULL;
+	g_autofree guint8 *region = NULL;
+	g_autofree guint8 *again = NULL;
+	g_autofree guint8 *out = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *after_why = NULL;
+	g_autofree gchar *again_why = NULL;
+	g_autofree gchar *proof = NULL;
+	AxisMusicTagFields fields;
+	Memory in;
+	Memory written;
+	gsize length = 0;
+	gsize again_length = 0;
+	gsize tail;
+	guint i;
 
-	if (size > MAX_PART)
+	if (nul != NULL) {
+		fields_text = g_strndup((const gchar *)data, (gsize)(nul - data));
+		in.data = nul + 1;
+		in.size = size - (gsize)(nul - data) - 1;
+	} else {
+		fields_text = g_strdup("A Quiet Orchard\nBo Sample\nBo Sample\nCopperfen Nights\n2019-03\n2018\n"
+			"c1000000-0000-4000-8000-000000000001\ne1000000-0000-4000-8000-000000000004\nExample Records\n"
+			"EX-001\nCD\n4\n12\n1\n2\n0");
+		in.data = data;
+		in.size = size;
+	}
+	if (in.size > MAX_FILE)
 		return 0;
-	first = memchr(text, '\0', size);
-	if (first != NULL) {
-		gsize a = (gsize)(first - text);
+	fields_of(fields_text, &fields);
 
-		second = memchr(first + 1, '\0', size - a - 1);
-		if (second != NULL) {
-			gsize b = (gsize)(second - (first + 1));
-
-			check_probe(text, a, first + 1, b);
-			words_at = (gsize)(second + 1 - text);
-		} else {
-			check_probe(text, a, first + 1, size - a - 1);
-			words_at = size;
-		}
+	file = axis_music_tag_file_read(mem_read, &in, in.size, &why);
+	if (file == NULL) {
+		if (why == NULL || !g_utf8_validate(why, -1, NULL))
+			FAIL("a refusal without a reason in UTF-8");
+		axis_music_tag_fields_clear(&fields);
+		return 0;
 	}
-	fields_from(text + words_at, size - words_at, &f);
-	{
-		g_autofree gchar *once = axis_music_tag_clean(f.title);
-		g_autofree gchar *twice = axis_music_tag_clean(once);
-
-		if (g_strcmp0(once, twice) != 0)
-			FAIL("a value cleaned twice is not the value cleaned once");
-		if (once != NULL)
-			check_value(once);
+	if (file->kind != AXIS_MUSIC_TAG_MP3 && file->kind != AXIS_MUSIC_TAG_FLAC)
+		FAIL("a file read of no kind");
+	if (file->audio > in.size)
+		FAIL("a region longer than the file");
+	plan = axis_music_tag_plan_new(file->kind, file->version, &fields);
+	for (i = 0; i < plan->values->len; i++)
+		check_value(((const AxisMusicTagValue *)g_ptr_array_index(plan->values, i))->value);
+	region = axis_music_tag_region_new(file, plan, &length, &why);
+	if (region == NULL) {
+		if (why == NULL)
+			FAIL("no region without a reason");
+		axis_music_tag_fields_clear(&fields);
+		return 0;
 	}
-	for (k = 0; k < G_N_ELEMENTS(kinds); k++) {
-		g_autoptr(GPtrArray) pairs = axis_music_tag_pairs(kinds[k], &f);
-		g_auto(GStrv) argv = axis_music_tag_write_argv(ffmpeg, kinds[k], (size & 1) != 0, (size & 2) != 0, pairs);
+	if (length > AXIS_MUSIC_TAG_REGION_CAP)
+		FAIL("a region over the cap");
 
-		check_argv(argv, kinds[k], pairs);
+	/* The written file, read back. */
+	tail = in.size - (gsize)file->audio;
+	out = g_malloc(length + tail + 1);
+	memcpy(out, region, length);
+	memcpy(out + length, in.data + file->audio, tail);
+	written.data = out;
+	written.size = length + tail;
+	after = axis_music_tag_file_read(mem_read, &written, written.size, &after_why);
+	if (after == NULL) {
+		fprintf(stderr, "fuzz-music-tag: %s\n", after_why);
+		FAIL("the written file does not read back");
 	}
-	axis_music_tag_fields_clear(&f);
+	if (after->audio != length)
+		FAIL("the written file's region is not where it was written");
+	if (memcmp(out + after->audio, in.data + file->audio, tail) != 0)
+		FAIL("the written file's bytes after its region are not the download's");
+	proof = axis_music_tag_prove(file, after, plan);
+	if (proof != NULL) {
+		fprintf(stderr, "fuzz-music-tag: %s\n", proof);
+		FAIL("the proof refuses what the writer wrote");
+	}
+
+	/* Written again, the same region. */
+	again_plan = axis_music_tag_plan_new(after->kind, after->version, &fields);
+	again = axis_music_tag_region_new(after, again_plan, &again_length, &again_why);
+	if (again == NULL || again_length != length || memcmp(again, region, length) != 0)
+		FAIL("the written file written again is not the same");
+	axis_music_tag_fields_clear(&fields);
 	return 0;
 }

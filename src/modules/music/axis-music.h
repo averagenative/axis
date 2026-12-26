@@ -41,6 +41,7 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
+#include "modules/music/axis-music-tag.h"
 #include "storage/axis-storage.h"
 #include "web/axis-web-preview.h"
 
@@ -407,17 +408,15 @@ axis_music_set_import(
 gboolean
 axis_music_tags_at_import(AxisMusic *self);
 
-/* Tests only: the programs the tag writer runs (each a command ended by
- * %NULL; %NULL for one that is not installed), its time limit (0: as
- * built), and more files a stand-in may read, instead of the settings' and
- * the PATH's.  Copied. */
+/* Tests only: the tag writer made to spoil what it writes in one way
+ * (AXIS_MUSIC_TAG_TAMPER_NONE: not), and @progress called as each step of
+ * a write begins (nullable). */
 void
-axis_music_set_tag_tools_for_test(
-	AxisMusic          *self,
-	const gchar *const *ffmpeg,
-	const gchar *const *ffprobe,
-	guint               timeout_ms,
-	const gchar *const *sandbox_read
+axis_music_set_tag_hooks_for_test(
+	AxisMusic            *self,
+	AxisMusicTagTamper    tamper,
+	AxisMusicTagProgress  progress,
+	gpointer              progress_data
 );
 
 /* (Stage 2.)  The file handler that the songs' players and the list for

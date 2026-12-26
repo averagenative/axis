@@ -1,4 +1,0 @@
--i /etc/passwd
-$(id)
-a
-b

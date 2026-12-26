@@ -3177,7 +3177,11 @@ input_tag(
 	return g_match_info_fetch(match, 0);
 }
 
-#define NO_FFMPEG "ffmpeg is not installed, or not where its setting says"
+/* Why a song's written file was not filed (one of the tag writer's proof,
+ * without an apostrophe, which the page writes as an entity), and why a
+ * song of a format Axis does not write tags into was not written. */
+#define NOT_PROVEN "the written file is of 20767 bytes, not the 20772 predicted"
+#define NOT_WRITTEN AXIS_MUSIC_TAG_NOT_WRITTEN
 
 /* What the probe of an ended music.untagged notice reads of @album: its
  * state. */
@@ -3203,13 +3207,16 @@ untagged_state(
 }
 
 /*
- * Spec (music): ffmpeg cannot run; The setting off (tasks 3.44 to 3.46).
- * The Tags card of Music settings, on by default, turned off and on again.
- * An album whose last import filed its songs without tags (every one, for
- * a reason): its page says "Filed without tags:" with how many and why,
- * and "Needs attention" has one notice for it, "Worth a look", naming it
- * and linking to its page; once one of them has Axis's tags, the line
- * counts the others and the notice ends.
+ * Spec (music): The audio changed; An Ogg, Opus or M4A album; The setting
+ * off (tasks 3.44 to 3.46, 3.78).  The Tags card of Music settings, on by
+ * default, turned off and on again, saying which songs Axis writes and
+ * that it keeps every other byte.  An album whose last import filed its
+ * songs without tags (every one, its written file not proven): its page
+ * says "Filed without tags:" with how many and why, and "Needs attention"
+ * has one notice for it, "Worth a look", naming it and linking to its page;
+ * once one of them has Axis's tags, the line counts the others and the
+ * notice ends.  Songs of a format Axis does not write tags into are the
+ * line alone: nothing can be done about them, so no notice.
  */
 static void
 test_tags(Fixture *fx, gconstpointer data)
@@ -3231,7 +3238,12 @@ test_tags(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "id=\"tags\"");
 	assert_contains(reply.body, "Write tags at import");
-	assert_contains(reply.body, "Files already in your library are never written.");
+	assert_contains(reply.body, "each MP3 or FLAC song an import files gets its tags");
+	assert_contains(reply.body, "keeps every other byte of the download&#39;s");
+	assert_contains(reply.body, "checks the new file byte for byte");
+	assert_contains(reply.body, "Ogg Vorbis, Opus and M4A songs are filed as they came.");
+	assert_contains(reply.body, "An import never writes into a file that is already in your library.");
+	assert_lacks(reply.body, "ffmpeg");
 	assert_contains(reply.body, ">Save the tags setting</button>");
 	tag = input_tag(reply.body, "music-tags");
 	g_assert_nonnull(tag);
@@ -3281,12 +3293,12 @@ test_tags(Fixture *fx, gconstpointer data)
 		g_assert_nonnull(file);
 		g_free(sql);
 		sql = g_strdup_printf("INSERT INTO music_file (album_id, file_id, format, tags, tags_note, import_id) VALUES"
-			" (%" G_GINT64_FORMAT ", %s, 'FLAC', 'own', '" NO_FFMPEG "', %s)", album, file, import);
+			" (%" G_GINT64_FORMAT ", %s, 'FLAC', 'own', '" NOT_PROVEN "', %s)", album, file, import);
 		axis_test_db_exec(fx->t->db, sql);
 	}
 	reply = album_page(fx, fx->admin, album);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Filed without tags: 2 songs, filed as they came. Why: " NO_FFMPEG ".");
+	assert_contains(reply.body, "Filed without tags: 2 songs, filed as they came. Why: " NOT_PROVEN ".");
 	assert_csp_clean(reply.body);
 	save_page("album-untagged.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -3294,7 +3306,7 @@ test_tags(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "The album </span><bdi>Copperfen Nights by Bo Sample</bdi><span> was filed without "
-		"tags: its songs are in the library as they came, because " NO_FFMPEG ".");
+		"tags: its songs are in the library as they came, because " NOT_PROVEN ".");
 	assert_contains(reply.body, href);
 	assert_contains(reply.body, "Open the album");
 	save_page("attention-untagged.html", reply.body);
@@ -3308,7 +3320,7 @@ test_tags(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL WHERE id = (SELECT min(id)"
 		" FROM music_file)");
 	reply = album_page(fx, fx->admin, album);
-	assert_contains(reply.body, "Filed without tags: 1 song, filed as it came. Why: " NO_FFMPEG ".");
+	assert_contains(reply.body, "Filed without tags: 1 song, filed as it came. Why: " NOT_PROVEN ".");
 	axis_test_reply_clear(&reply);
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
@@ -3323,6 +3335,24 @@ test_tags(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'axis', tags_note = NULL");
 	reply = album_page(fx, fx->admin, album);
 	assert_lacks(reply.body, "Filed without tags");
+	axis_test_reply_clear(&reply);
+
+	/* Of a format Axis does not write: the line says why, no notice. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags = 'own', tags_note = '" NOT_WRITTEN "'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Filed without tags: 2 songs, filed as they came. Why: " NOT_WRITTEN ".");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
+	axis_test_reply_clear(&reply);
+	/* And one of them not proven among them: still no notice (not every
+	 * song failed). */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET tags_note = '" NOT_PROVEN "' WHERE id = (SELECT min(id)"
+		" FROM music_file)");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "was filed without tags");
 	axis_test_reply_clear(&reply);
 
 	/* Filed as they came with the setting off: no notice either, and the
