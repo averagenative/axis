@@ -28,11 +28,33 @@ axis_probe_format_whitelist(void)
 	return format_whitelist;
 }
 
+gboolean
+axis_probe_format_listed(const gchar *name)
+{
+	const gchar *at = format_whitelist;
+	gsize length;
+
+	if (name == NULL || name[0] == '\0' || strchr(name, ',') != NULL)
+		return FALSE;
+	length = strlen(name);
+	for (;;) {
+		const gchar *end = strchr(at, ',');
+		gsize n = end != NULL ? (gsize)(end - at) : strlen(at);
+
+		if (n == length && strncmp(at, name, n) == 0)
+			return TRUE;
+		if (end == NULL)
+			return FALSE;
+		at = end + 1;
+	}
+}
+
 gchar **
 axis_probe_tool_argv(
 	const gchar *const *prefix,
 	gboolean            frames,
-	gint                stream_index
+	gint                stream_index,
+	const gchar        *format
 ){
 	GPtrArray *argv = g_ptr_array_new();
 	guint i;
@@ -50,6 +72,12 @@ axis_probe_tool_argv(
 	g_ptr_array_add(argv, g_strdup("fd"));
 	g_ptr_array_add(argv, g_strdup("-format_whitelist"));
 	g_ptr_array_add(argv, g_strdup(format_whitelist));
+	/* The demuxer named rather than guessed (axis-probe-sniff.h), only
+	 * ever one of the whitelist's. */
+	if (axis_probe_format_listed(format)) {
+		g_ptr_array_add(argv, g_strdup("-f"));
+		g_ptr_array_add(argv, g_strdup(format));
+	}
 	g_ptr_array_add(argv, g_strdup("-fd"));
 	g_ptr_array_add(argv, g_strdup("3"));
 	g_ptr_array_add(argv, g_strdup("-threads"));

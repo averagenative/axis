@@ -158,6 +158,7 @@ test-portal-process 53
 test-probe-job 87
 test-probe-map 0
 test-probe-run 20
+test-probe-sniff 10
 test-profile 0
 test-profile-db 21
 test-proxy-names 0

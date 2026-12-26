@@ -584,6 +584,11 @@ axis_probe_pixel_format_depth(const gchar *pixel_format);
 const gchar *
 axis_probe_format_whitelist(void);
 
+/* Whether @name (nullable) is one whole entry of
+ * axis_probe_format_whitelist(). */
+gboolean
+axis_probe_format_listed(const gchar *name);
+
 /* What ffprobe may write (per call) and use. */
 #define AXIS_PROBE_OUTPUT_CAP          (4 * 1024 * 1024)
 #define AXIS_PROBE_STDERR_CAP          (64 * 1024)
@@ -595,10 +600,15 @@ axis_probe_format_whitelist(void);
  *   own, ended by %NULL
  * @frames: the call that reads one frame of stream @stream_index, rather
  *   than the one that lists the container and streams
+ * @format: (nullable): the demuxer ffprobe is told to use (`-f`), as
+ *   axis_probe_sniff_format() of the same file names it; %NULL lets
+ *   ffprobe guess.  A name that is not on axis_probe_format_whitelist() is
+ *   not used.
  *
  * The probe's two ffprobe calls, the only form in which ffprobe is run:
  * the file is descriptor 3 (`-protocol_whitelist fd -fd 3 -i fd:`), never
- * a name.  tests/fixtures/probe/record.sh records with the same arguments.
+ * a name.  tests/fixtures/probe/record.sh records with the same arguments
+ * (and no @format).
  *
  * Returns: (transfer full): the command, ended by %NULL
  */
@@ -606,7 +616,8 @@ gchar **
 axis_probe_tool_argv(
 	const gchar *const *prefix,
 	gboolean            frames,
-	gint                stream_index
+	gint                stream_index,
+	const gchar        *format
 );
 
 /* ── HDR (axis-probe-hdr.c) ─────────────────────────────────────── */
