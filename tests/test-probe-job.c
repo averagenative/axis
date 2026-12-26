@@ -39,6 +39,7 @@
 #include "probe/axis-probe.h"
 #include "probe/axis-probe-private.h"
 #include "probe/axis-probe-run.h"
+#include "probe/axis-probe-sniff.h"
 #include "storage/axis-storage-error.h"
 
 #define SCRIPT "tests/fixtures/probe/fake-tool.sh"
@@ -693,7 +694,7 @@ test_hostile_names(Fixture *fx, gconstpointer data)
 
 	/* The command line has no room for a name: the file is descriptor 3,
 	 * and the only protocol is the descriptor protocol. */
-	argv = axis_probe_build_argv(fx->probe, "/usr/bin/ffprobe", FALSE, 0);
+	argv = axis_probe_build_argv(fx->probe, "/usr/bin/ffprobe", FALSE, 0, NULL);
 	g_assert_cmpstr(argv[0], ==, "/usr/bin/ffprobe");
 	for (i = 0; argv[i] != NULL; i++) {
 		if (strcmp(argv[i], "-protocol_whitelist") == 0)
@@ -1618,6 +1619,324 @@ test_views(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(root_view->recent->len, ==, 1);
 }
 
+/* ── Files that start with an ID3v2 tag ─────────────────────────── */
+
+/* What ffmpeg guesses a container from: the first megabyte. */
+#define PROBE_WINDOW (1024 * 1024)
+
+/* The stored failure of an MP3 whose demuxer ffprobe guessed wrong, as
+ * the migration of probe-large-id3 looks for it. */
+#define REFUSED_GUESS "ffprobe could not read the file: Invalid argument."
+
+static GByteArray *
+clip_bytes(const gchar *name)
+{
+	g_autofree gchar *path = clip_path(name);
+	gchar *bytes = NULL;
+	gsize length = 0;
+
+	g_assert_true(g_file_get_contents(path, &bytes, &length, NULL));
+	return g_byte_array_new_take((guint8 *)bytes, length);
+}
+
+/* Writes @audio behind an ID3v2.3 tag of @tag bytes as @rel in the root. */
+static void
+install_tagged(
+	Fixture     *fx,
+	GByteArray  *audio,
+	gsize        tag,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(fx->films, rel, NULL);
+	g_autofree gchar *dir = g_path_get_dirname(path);
+
+	axis_test_storage_mkdir(dir);
+	axis_test_media_write_id3v2(path, tag, audio->data, audio->len);
+}
+
+/* The demuxer the probe names for @rel in the root. */
+static const gchar *
+named_for(
+	Fixture     *fx,
+	const gchar *rel
+){
+	g_autofree gchar *path = g_build_filename(fx->films, rel, NULL);
+	const gchar *format;
+	gint fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	g_assert_cmpint(fd, >=, 0);
+	format = axis_probe_sniff_format(fd);
+	close(fd);
+	return format;
+}
+
+static void
+guess_format(
+	Fixture  *fx,
+	gboolean  guess
+){
+	fx->tuning.guess_format = guess;
+	tune(fx);
+}
+
+/* Spec: An MP3 behind a tag larger than ffmpeg's window, one whose tag
+ * ends 1454 bytes before the end of it with what ffmpeg takes for H.263
+ * there, an ordinary one whose tag ends 934 bytes before it, a FLAC behind a
+ * tag: read as what they are, with their length. */
+static void
+test_id3v2_tag_names_the_demuxer(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const wrong[] = { "Tags/Near Window.mp3", "Tags/Ordinary Near Window.mp3" };
+	g_autoptr(GByteArray) mp3 = NULL;
+	g_autoptr(GByteArray) planted = NULL;
+	g_autoptr(GByteArray) plain = NULL;
+	g_autoptr(GByteArray) flac = NULL;
+	guint i;
+
+	SKIP_WITHOUT_MEDIA(fx);
+	mp3 = clip_bytes("bare320.mp3");
+	planted = clip_bytes("bare320.mp3");
+	axis_test_media_plant_h263(planted->data, planted->len);
+	plain = clip_bytes("bare192.mp3");
+	flac = clip_bytes("tone2.flac");
+	install_tagged(fx, mp3, PROBE_WINDOW + PROBE_WINDOW / 4, "Tags/Big Tag.mp3");
+	install_tagged(fx, planted, PROBE_WINDOW - 1454, wrong[0]);
+	install_tagged(fx, plain, PROBE_WINDOW - 934, wrong[1]);
+	install_tagged(fx, flac, 64 * 1024, "Tags/Tagged.flac");
+	g_assert_cmpstr(named_for(fx, "Tags/Big Tag.mp3"), ==, "mp3");
+	g_assert_cmpstr(named_for(fx, wrong[0]), ==, "mp3");
+	g_assert_cmpstr(named_for(fx, wrong[1]), ==, "mp3");
+	g_assert_cmpstr(named_for(fx, "Tags/Tagged.flac"), ==, "flac");
+	scan(fx);
+	probe_all(fx);
+
+	assert_q(fx, "SELECT string_agg(concat_ws(' ', f.rel_path || ':', m.status, m.container, m.audio_codec,"
+	         " m.audio_streams, m.video_streams, m.error), ', ' ORDER BY f.rel_path) FROM media_info m"
+	         " JOIN library_file f ON f.id = m.file_id",
+	         "Tags/Big Tag.mp3: ok mp3 mp3 1 0, Tags/Near Window.mp3: ok mp3 mp3 1 0,"
+	         " Tags/Ordinary Near Window.mp3: ok mp3 mp3 1 0, Tags/Tagged.flac: ok flac flac 1 0");
+	/* Three seconds of MP3, one of FLAC (within what any ffmpeg makes of
+	 * the encoder's delay). */
+	assert_q(fx, "SELECT string_agg((duration_ms BETWEEN 2900 AND 3100)::text, ' ' ORDER BY file_id)"
+	         " FROM media_info WHERE container = 'mp3'", "true true true");
+	assert_q(fx, "SELECT (duration_ms BETWEEN 900 AND 1100)::text FROM media_info WHERE container = 'flac'", "true");
+	/* The tag's picture is the file's cover. */
+	assert_q(fx, "SELECT string_agg(has_embedded_art || ' ' || art_width || 'x' || art_height, ', ' ORDER BY file_id)"
+	         " FROM media_info WHERE container = 'mp3'", "true 64x64, true 64x64, true 64x64");
+
+	/* Left to ffprobe's guess, as before, the file with H.263 after its tag
+	 * was refused (raw H.263 is not on the whitelist), and the ordinary one
+	 * was read as a raw video stream that the whitelist allows (VVC), with
+	 * no sound: the two records the migration asks for again.  (Another
+	 * ffmpeg may guess better; then there was nothing to mend.) */
+	guess_format(fx, TRUE);
+	for (i = 0; i < G_N_ELEMENTS(wrong); i++) {
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *record = NULL;
+		gint64 id = file_id(fx, wrong[i]);
+
+		g_assert_true(axis_probe_request_file(fx->probe, id, NULL, &error));
+		g_assert_no_error(error);
+		probe(fx, id);
+		record = q(fx, "SELECT concat_ws(' ', status, container, audio_streams, error) FROM media_info"
+		           " WHERE file_id = %" G_GINT64_FORMAT, id);
+		if (g_str_has_prefix(record, "ok mp3 ")) {
+			g_test_message("this ffprobe reads %s right on its own", wrong[i]);
+			continue;
+		}
+		g_test_message("%s left to ffprobe's guess: %s", wrong[i], record);
+		g_assert_true(g_strcmp0(record, "failed 0 " REFUSED_GUESS) == 0 || g_str_has_suffix(record, " 0"));
+	}
+	guess_format(fx, FALSE);
+}
+
+/* Spec: Naming the demuxer changes nothing that is stored for an ordinary
+ * file, field by field; and a file for which nothing is named is read as
+ * it always was. */
+static void
+test_id3v2_stored_the_same(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *clip;
+		gsize        tag;	/* an ID3v2.3 tag of this size first; 0: the clip as it is */
+		const gchar *name;
+		const gchar *named;
+	} cases[] = {
+		{ "tone.mp3", 0, "Ordinary.mp3", "mp3" },	/* ffmpeg's own ID3v2.4 tag */
+		{ "bare320.mp3", 8192, "Small Tag.mp3", "mp3" },
+		{ "bare320.mp3", 200 * 1024, "Cover.mp3", "mp3" },
+		{ "tone2.flac", 4096, "Tagged.flac", "flac" },
+		{ "tone.aac", 4096, "Tagged.aac", "aac" },
+		{ "bare320.mp3", 0, "No Tag.mp3", NULL },
+		{ "sdr.mkv", 0, "Film.mkv", NULL },
+		{ NULL, 0, "Lying Size.mp3", NULL },
+		{ NULL, 0, "Not Audio.mp3", NULL },
+		{ NULL, 0, "Nine Bytes.mp3", NULL },
+	};
+	static const gchar *const twins[] = { "Named", "Guessed" };
+	guint i;
+	guint t;
+
+	SKIP_WITHOUT_MEDIA(fx);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		for (t = 0; t < G_N_ELEMENTS(twins); t++) {
+			g_autofree gchar *rel = g_strdup_printf("Same/%s %s", twins[t], cases[i].name);
+
+			if (cases[i].clip == NULL) {
+				g_autoptr(GByteArray) audio = clip_bytes("bare320.mp3");
+				g_autofree gchar *dir = g_build_filename(fx->films, "Same", NULL);
+				const gchar *base = rel + strlen("Same/");
+
+				axis_test_storage_mkdir(dir);
+				if (strcmp(cases[i].name, "Lying Size.mp3") == 0) {
+					/* A header that says 256 MiB, before 120 KB of audio. */
+					g_byte_array_prepend(audio, (const guint8 *)"ID3\3\0\0\177\177\177\177", 10);
+					put_bytes(dir, base, (const gchar *)audio->data, audio->len);
+				} else if (strcmp(cases[i].name, "Not Audio.mp3") == 0) {
+					g_autoptr(GByteArray) words = g_byte_array_new();
+
+					g_byte_array_append(words, (const guint8 *)"just some words\n", 16);
+					install_tagged(fx, words, 8192, rel);
+				} else {
+					put_bytes(dir, base, "ID3\3\0\0\0\0\0", 9);
+				}
+			} else if (cases[i].tag == 0) {
+				install(fx, cases[i].clip, rel);
+			} else {
+				g_autoptr(GByteArray) audio = clip_bytes(cases[i].clip);
+
+				install_tagged(fx, audio, cases[i].tag, rel);
+			}
+			g_assert_cmpstr(named_for(fx, rel), ==, cases[i].named);
+		}
+	}
+	scan(fx);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *named = g_strdup_printf("Same/Named %s", cases[i].name);
+		g_autofree gchar *guessed = g_strdup_printf("Same/Guessed %s", cases[i].name);
+		gint64 a = file_id(fx, named);
+		gint64 b = file_id(fx, guessed);
+		g_autofree gchar *info_a = NULL;
+		g_autofree gchar *info_b = NULL;
+		g_autofree gchar *streams_a = NULL;
+		g_autofree gchar *streams_b = NULL;
+
+		guess_format(fx, FALSE);
+		probe(fx, a);
+		guess_format(fx, TRUE);
+		probe(fx, b);
+		guess_format(fx, FALSE);
+#define INFO_OF "SELECT (to_jsonb(m) - '{file_id,probed_at,probe_ms,inode,mtime_sec,mtime_nsec,ctime_sec,ctime_nsec}'" \
+		"::text[])::text FROM media_info m WHERE m.file_id = %" G_GINT64_FORMAT
+#define STREAMS_OF "SELECT coalesce(jsonb_agg(to_jsonb(s) - 'file_id' ORDER BY s.idx), '[]'::jsonb)::text" \
+		" FROM media_stream s WHERE s.file_id = %" G_GINT64_FORMAT
+		info_a = q(fx, INFO_OF, a);
+		info_b = q(fx, INFO_OF, b);
+		streams_a = q(fx, STREAMS_OF, a);
+		streams_b = q(fx, STREAMS_OF, b);
+#undef INFO_OF
+#undef STREAMS_OF
+		g_assert_nonnull(info_a);
+		if (g_strcmp0(info_a, info_b) != 0 || g_strcmp0(streams_a, streams_b) != 0)
+			g_error("%s is stored otherwise when its demuxer is named:\n%s\n%s\n----\n%s\n%s", cases[i].name,
+				info_a, streams_a, info_b, streams_b);
+	}
+	/* What was named was read. */
+	assert_q(fx, "SELECT count(*) FROM media_info m JOIN library_file f ON f.id = m.file_id"
+	         " WHERE f.rel_path ~ '^Same/Named (Ordinary|Small Tag|Cover|Tagged)' AND m.status = 'ok'", "5");
+}
+
+/* Spec: An audio file whose guess was refused, or that was read as a video
+ * stream with no sound, is read again, once; other failures, other audio
+ * files and video files are left alone. */
+static void
+test_migration_reads_wrong_guesses_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) planted = NULL;
+	g_autoptr(GByteArray) plain = NULL;
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *failed = NULL;
+	g_autofree gchar *silent = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autoptr(GError) error = NULL;
+	guint64 before;
+
+	SKIP_WITHOUT_MEDIA(fx);
+	planted = clip_bytes("bare320.mp3");
+	axis_test_media_plant_h263(planted->data, planted->len);
+	plain = clip_bytes("bare192.mp3");
+	install_tagged(fx, planted, PROBE_WINDOW - 1454, "Retry/Near Window.mp3");
+	install_tagged(fx, plain, PROBE_WINDOW - 934, "Retry/Ordinary Near Window.mp3");
+	install(fx, "bare320.mp3", "Retry/Other Failure.mp3");
+	install(fx, "sdr.mkv", "Retry/Film.mkv");
+	install(fx, "short.mp4", "Retry/Silent Film.mp4");
+	install(fx, "sdr.mkv", "Retry/Silent Guess.mkv");
+	install(fx, "tone.mp3", "Retry/Fine.mp3");
+	scan(fx);
+	probe_all(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM media_info WHERE status = 'ok'"), ==, 7);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_file WHERE changed"), ==, 0);
+	/* A video with no sound of its own, left alone. */
+	assert_q(fx, "SELECT m.audio_streams::text FROM media_info m JOIN library_file f ON f.id = m.file_id"
+	         " WHERE f.rel_path = 'Retry/Silent Film.mp4'", "0");
+
+	/* What the release before stored: the first MP3 and a film refused
+	 * with -22, another MP3 with another failure, and the MP3 of ffmpeg's
+	 * own and a second film read as raw VVC; the first MP3's probe put
+	 * off. */
+	failed = q(fx, "SELECT string_agg(id::text, ',') FROM library_file WHERE rel_path IN"
+	           " ('Retry/Near Window.mp3', 'Retry/Other Failure.mp3', 'Retry/Film.mkv')");
+	silent = q(fx, "SELECT string_agg(id::text, ',') FROM library_file WHERE rel_path IN"
+	           " ('Retry/Ordinary Near Window.mp3', 'Retry/Silent Guess.mkv')");
+	sql = g_strdup_printf("DELETE FROM media_info WHERE file_id IN (%s, %s);"
+	                      " INSERT INTO media_info (file_id, status, error, probe_version, file_size, mtime_sec, mtime_nsec,"
+	                      "  ctime_sec, ctime_nsec, inode)"
+	                      " SELECT id, 'failed', CASE WHEN rel_path = 'Retry/Other Failure.mp3'"
+	                      "  THEN 'ffprobe could not read the file: Invalid data found when processing input.'"
+	                      "  ELSE '" REFUSED_GUESS "' END, %d, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, inode"
+	                      " FROM library_file WHERE id IN (%s);"
+	                      " INSERT INTO media_info (file_id, status, container, video_codec, stream_count, video_streams,"
+	                      "  audio_streams, hdr_uncertain, probe_version, file_size, mtime_sec, mtime_nsec, ctime_sec,"
+	                      "  ctime_nsec, inode)"
+	                      " SELECT id, 'ok', 'vvc', 'vvc', 1, 1, 0, true, %d, size, mtime_sec, mtime_nsec, ctime_sec,"
+	                      "  ctime_nsec, inode FROM library_file WHERE id IN (%s);"
+	                      " INSERT INTO media_probe_defer (file_id, until, attempts, reason)"
+	                      " SELECT id, now() + interval '1 hour', 1, 'The file changed while it was being probed.'"
+	                      " FROM library_file WHERE rel_path = 'Retry/Near Window.mp3'",
+	                      failed, silent, axis_probe_current_version(fx->probe), failed,
+	                      axis_probe_current_version(fx->probe), silent);
+	axis_test_db_exec(fx->t->db, sql);
+	axis_test_db_exec(fx->t->db, "DELETE FROM job");
+	g_assert_cmpuint(enqueue_due(fx, FALSE), ==, 0);
+
+	g_assert_true(g_file_get_contents("data/migrations/20261226221014_probe_tagged_audio_again.sql", &migration,
+	                                  NULL, &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->t->db, migration);
+
+	/* The two MP3s alone, and the delay let go. */
+	assert_q(fx, "SELECT string_agg(rel_path, ', ' ORDER BY rel_path) FROM library_file WHERE changed",
+	         "Retry/Near Window.mp3, Retry/Ordinary Near Window.mp3");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM media_probe_defer"), ==, 0);
+	g_assert_cmpuint(enqueue_due(fx, FALSE), ==, 2);
+	before = runs(fx);
+	probe_all(fx);
+	g_assert_cmpuint(runs(fx), ==, before + 2);
+	assert_q(fx, "SELECT string_agg(f.rel_path || ': ' || m.status || ' ' || m.container || ' ' || m.audio_streams,"
+	         " ', ' ORDER BY f.rel_path) FROM media_info m JOIN library_file f ON f.id = m.file_id"
+	         " WHERE f.rel_path LIKE '%Near Window.mp3'",
+	         "Retry/Near Window.mp3: ok mp3 1, Retry/Ordinary Near Window.mp3: ok mp3 1");
+	assert_q(fx, "SELECT string_agg(concat_ws(' ', f.rel_path || ':', m.status, m.container), ', '"
+	         " ORDER BY f.rel_path) FROM media_info m JOIN library_file f ON f.id = m.file_id"
+	         " WHERE m.status <> 'ok' OR m.container = 'vvc'",
+	         "Retry/Film.mkv: failed, Retry/Other Failure.mp3: failed, Retry/Silent Guess.mkv: ok vvc");
+
+	/* Once: run again, it asks for nothing. */
+	axis_test_db_exec(fx->t->db, migration);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_file WHERE changed"), ==, 0);
+}
+
 AXIS_TEST_DB_CASES(Fixture, fx->t != NULL)
 
 int
@@ -1653,6 +1972,9 @@ main(int argc, char **argv)
 	ADD("/probe/job/one-probe-per-volume", test_one_probe_per_volume);
 	ADD("/probe/job/queue-topped-up-in-turn", test_queue_is_topped_up_in_turn);
 	ADD("/probe/job/views", test_views);
+	ADD("/probe/job/id3v2-tag-names-the-demuxer", test_id3v2_tag_names_the_demuxer);
+	ADD("/probe/job/id3v2-stored-the-same", test_id3v2_stored_the_same);
+	ADD("/probe/job/migration-reads-wrong-guesses-again", test_migration_reads_wrong_guesses_again);
 #undef ADD
 
 	return g_test_run();
