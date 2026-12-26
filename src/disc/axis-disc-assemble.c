@@ -46,6 +46,7 @@
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-model.h"
 #include "probe/axis-probe-run.h"
+#include "probe/axis-probe-sniff.h"
 #include "probe/axis-sandbox.h"
 
 #define FEED_SECTORS      512	/* a megabyte at a time */
@@ -1529,7 +1530,8 @@ axis_disc_assemble(
 /* ── Measuring ──────────────────────────────────────────────────── */
 
 /* ffprobe's reading of the assembled file through @fd: its size, length,
- * streams and chapters. */
+ * streams and chapters.  (The file is Axis's own Matroska, which never
+ * starts with an ID3v2 tag; the probe's rule is kept all the same.) */
 static void
 probe_into(
 	const AxisDiscTools *tools,
@@ -1537,7 +1539,7 @@ probe_into(
 	gint                 fd,
 	AxisDiscEvidence    *evidence
 ){
-	g_auto(GStrv) argv = axis_probe_tool_argv(tools->ffprobe, FALSE, 0);
+	g_auto(GStrv) argv = axis_probe_tool_argv(tools->ffprobe, FALSE, 0, axis_probe_sniff_format(fd));
 	g_autoptr(AxisMediaInfo) info = NULL;
 	g_autofree gchar *problem = NULL;
 	AxisProbeRunSpec spec;

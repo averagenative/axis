@@ -9,6 +9,7 @@
 #endif
 
 #include "probe/axis-probe-private.h"
+#include "probe/axis-probe-sniff.h"
 
 #include <string.h>
 #include <unistd.h>
@@ -221,6 +222,8 @@ typedef struct
 	AxisProbeFile   file;
 	gboolean        file_open;
 	gint64          started_us;
+	/* The demuxer named for both calls (axis-probe-sniff.h), or NULL. */
+	const gchar    *format;
 } Probing;
 
 static gboolean
@@ -235,7 +238,9 @@ defer_file(
 	return axis_probe_store_defer(conn, probing->target.file_id, reason, error);
 }
 
-/* Runs the tool for the container and streams.  *@result is filled. */
+/* Runs the tool for the container and streams.  *@result is filled.  The
+ * library's probe, the import's walk and the Music module's reading of the
+ * files on disk all come here. */
 static void
 run_streams(
 	AxisProbe          *self,
@@ -244,8 +249,16 @@ run_streams(
 	GCancellable       *cancellable,
 	AxisProbeRunResult *result
 ){
-	gchar **argv = axis_probe_build_argv(self, program, FALSE, 0);
+	gboolean guess;
+	gchar **argv;
 
+	g_mutex_lock(&self->lock);
+	guess = self->tuning.guess_format;
+	g_mutex_unlock(&self->lock);
+	/* A file that starts with an ID3v2 tag: the demuxer of what follows
+	 * it, rather than ffprobe's guess (axis-probe-sniff.h). */
+	probing->format = guess ? NULL : axis_probe_sniff_format(probing->file.fd);
+	argv = axis_probe_build_argv(self, program, FALSE, 0, probing->format);
 	(void)lseek(probing->file.fd, 0, SEEK_SET);
 	axis_probe_run_tool(self, argv, probing->file.fd, cancellable, result);
 	g_strfreev(argv);
@@ -328,7 +341,7 @@ interpret(
 	/* The second call, when the signalling leaves room for HDR. */
 	if (axis_media_info_wants_frames(info, &frame_stream)) {
 		AxisProbeRunResult second;
-		gchar **argv = axis_probe_build_argv(self, program, TRUE, frame_stream);
+		gchar **argv = axis_probe_build_argv(self, program, TRUE, frame_stream, probing->format);
 
 		(void)lseek(probing->file.fd, 0, SEEK_SET);
 		axis_probe_run_tool(self, argv, probing->file.fd, cancellable, &second);
