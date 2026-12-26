@@ -71,6 +71,7 @@ The proposal lists them with their dates. Where each is in this design:
 | 2026-12-25 | MP3 V0 and MP3 320 preferred, so that nothing needs converting; a higher format only when that is all there is: the built-in profile "MP3 first", which new albums take | Section 4 |
 | 2026-12-25 | "MP3 first" waits 1 day, not 7; an album that needs attention has one notice on Needs attention, "as long as it's not too noisy", and a grab is none; a MusicBrainz id that an indexer states is not wanted now | Sections 4, 5 and 23, "Decisions for the owner" |
 | 2026-12-25 | Questions 1, 2, 7 and 8 answered with their defaults: the earliest official release is the reference, an artist's list ticks studio albums and EPs, tags are written by the sandboxed TagLib helper, as ID3v2.3 for MP3 (the writer replaced on the same day, below) | Sections 2, 3 and 8, "Decisions for the owner" |
+| 2026-12-26 | Soulseek through the slskd already running takes over Soularr's job, which is retired once Music is complete; the profile "MP3 first" decides what is taken from it; room for one or two songs of an album; nothing switched on by default; Axis says what it is, works around no ban or limit, and stops at a refusal (given with the task of stage 8's design) | Section 15, "Decisions for the owner" |
 | 2026-12-26 | Converting at import: MP3 V0 is the one target; a download in M4A is re-encoded to MP3 by the profile's rule "Convert M4A to MP3", which the owner's installation has on; a conversion runs only on a worker, sandboxed, an album is one job, and on any failure the whole album is filed as it came; nothing already in a library is converted by this stage. With the decision of 2026-12-25 that tags are written with ffmpeg, never TagLib, in pure C, as ID3v2.3 for MP3 | Sections 4 and 14, "Decisions for the owner" |
 
 ## Decisions
@@ -97,7 +98,7 @@ Each decision has its reason. The alternatives weighed are in the sections below
 | 16 | A single song is filed in its album's folder, as a song of that album, by the album's naming. Its album is the song's own album first, then a regular release that holds it, then a compilation. | Owner, 2026-12-24 (decision 10). A song then has one place, and an album that gains its other songs later is already in its folder. |
 | 17 | Shared SQL that names each module's tables (history retention, plugin triggers, the facts that notices read) gets a registry of each module's tables in stage 1c, instead of a fourth branch. | The Books design foresaw it: a third branch was the cheap road for books, and a registry is the cheaper one for music after books. |
 | 18 | A page that asks for a key, an account or an address of an outside service says where to get it, and links there or writes out the steps. | The rule of the project since the Books change (its decision 14). |
-| 19 | The order of sources is an ordered list for music, `music.protocol`, of up to four kinds: Usenet, torrent, Soulseek and YouTube, in that order by default. It is a tie-break between releases that the profile ranks equal, as it is for books. | Owner, 2026-11-17. |
+| 19 | The order of sources is an ordered list for music, `music.protocol`, of up to four kinds: Usenet, torrent, Soulseek and YouTube, in that order by default. It is a tie-break between releases that the profile ranks equal, as it is for books. Soulseek comes after Usenet and torrent in every order (stage 8). | Owner, 2026-11-17. |
 | 20 | YouTube gives single songs only in this module, kept as served, and labelled with what the probe reads of the stream. | YouTube's audio is lossy, and an album on YouTube Music is believed to be a playlist, which the downloader refuses. Question 4. |
 | 21 | Navidrome is a third kind of media server in `src/compat/`, told to rescan after Axis changes music; it gives no evidence of devices. | Owner, 2026-12-24 (decision 4). Telling a server is what Axis does for Plex and Jellyfin. |
 | 22 | Audio conversion at import (stage 7) and in the library (stage 11) converts an album as a unit, carries tags and cover over and compares them, and never converts lossy to lossy without a person's switch. At import it converts to MP3 V0 only, on a worker only, and an album whose conversion fails in any song is filed as it came (section 14). | `openspec/project.md`, "Audio conversion", and the owner's decisions of 2026-12-24 (7 and 11). |
@@ -111,7 +112,7 @@ The module joins the shared layers as Books does, through the owners' hooks:
 - **Metadata** (`src/meta/`): the kind `album` and the MusicBrainz provider, with the Cover Art Archive for images.
 - **Indexers** (`src/indexer/`): the music search, `t=music`, in the 3000 categories.
 - **Release names** (`src/release/axis-release-music.c`): the music name reader.
-- **Downloads** (`src/download/`): SABnzbd, Deluge and qBittorrent as today; slskd from stage 8.
+- **Downloads** (`src/download/`): SABnzbd, Deluge and qBittorrent as today; from stage 8 slskd, as a client and as the way to Soulseek's searches, whose key never leaves the layer (section 15).
 - **Import** (`src/import/`): many files to many tracks, checked, tagged by `axis-music-tag`, converted from stage 7, and placed through the volume write layer.
 - **Media servers** (`src/compat/`): Plex and Jellyfin as today, Navidrome from stage 3.
 
@@ -135,7 +136,7 @@ Books made many of these places ask an owner's hooks. Each row below is what rem
 | Identification | Owners are keyed by `AxisMetaKind` and added with `axis_identify_add_owner()` (read, `src/identify/axis-identify.h`); folders and file kinds are per owner since Books. | A music owner of the kind `album`: Music folders, audio files grouped into albums, evidence from tags and identifiers. | 4 |
 | History, plugins, notices | History's retention has a statement for each module's events and grabs (read: `book_events_sql` in `src/jobs/axis-history.c`). Plugin triggers and the facts of grabs and imports name the three modules' tables (read, `src/plugin/axis-plugin-catalogue.c`). | A registry of each module's tables, read by these places, so that music is a row and not a fourth branch (decision 17). | 1c |
 | Media servers | Plex and Jellyfin only (read, `src/compat/`). | Navidrome, told to rescan. | 3 |
-| Downloads | Usenet, torrent, YouTube and direct (read, `download_protocol` in the schema). The IRC source of books is the Books module's own and is no download protocol (read). | slskd as a client kind, its protocol `soulseek`. | 8 |
+| Downloads | Usenet, torrent, YouTube and direct (read, `download_protocol` in the schema). The IRC source of books is the Books module's own and is no download protocol (read). A kind lists its client's downloads by category, a download's identifier is learned after it is sent, and a client removes its own files (read, `src/download/axis-download-kind.h` and `axis-download-track.c`). A module's own sources give releases of the protocol direct, for a built-in client only (read, `AxisAcquireOwnSources` in `src/acquire/axis-acquire.h`). | slskd as a client kind, its protocol `soulseek`; an identifier that a kind knows before the send (`ref_of`); the identifiers of Axis's downloads given to a kind that cannot list by category (`axis_download_conn_get_refs()`); the folder of a download removed by Axis for a kind whose client removes none; the calls of a search made through a client, so that its key stays in the layer; and an own source whose releases go to a configured client (section 15). | 8 |
 | YouTube | One video's address, never a search, never a playlist (read, `openspec/specs/youtube/spec.md`). | An audio-only fetch kept as served, and a search written by Axis from MusicBrainz words only. | 10 |
 | Conversion | Video conversion only; the music profiles exist and are not run (read). | An album as a unit: converted, checked and placed together. | 7, 11 |
 | Requests and the portal | Kinds movie, series and book (read, `request_kind` in `20261223111735_books_requests.sql`; the decision reads titles of the kinds film, series and book, `src/requests/axis-requests-decide.c`). | The kind `album`. | 12 |
@@ -182,7 +183,7 @@ Various Artists is a special artist of MusicBrainz, known by a fixed id that the
 
 The acquire layer works on tables that each owner keeps, of the shape of the movies', so the module has its own: `music_search`, `music_candidate`, `music_grab`, `music_blocklist` and `music_event`. Downloads, imports and their files are the shared tables, with the module named on each row.
 
-Later stages add: `music_follow` (stage 5), `music_tag_plan` and `music_move_plan` (stage 6), `import_convert_unit`, `import_convert_song` and `music_kept_copy` (stage 7), `music_song` (stage 9, a song a person wants apart from its album), and slskd's searches and transfers (stage 8).
+Later stages add: `music_follow` (stage 5), `music_tag_plan` and `music_move_plan` (stage 6), `import_convert_unit`, `import_convert_song` and `music_kept_copy` (stage 7), `music_song` (stage 9, a song a person wants apart from its album), and Soulseek's searches, folders, counted uses, peers' rests and the source's state (stage 8, section 15).
 
 One file holds one track. A file of several tracks, such as an image with a cue sheet, is not taken in this change (section 6).
 
@@ -469,7 +470,7 @@ A year in the name is no reason to refuse, except a year before the group's firs
 
 ### The order of sources
 
-`music.protocol` is an ordered list of the kinds of source: Usenet, torrent, Soulseek and YouTube, in that order by default (owner, 2026-11-17). It is a tie-break between releases that the profile ranks equal, never a reason to take a lower format. Until stage 8 only the first two exist. Soulseek (stage 8) is asked after the indexers, in the same search, when they found no release of a preferred format; YouTube (stage 10) only for a single song that no other source has.
+`music.protocol` is an ordered list of the kinds of source: Usenet, torrent, Soulseek and YouTube, in that order by default (owner, 2026-11-17). It is a tie-break between releases that the profile ranks equal, never a reason to take a lower format. Until stage 8 only the first two exist. Soulseek (stage 8) is asked after the indexers, when they found no release of a preferred format, and comes after Usenet and torrent in every order. Its answer comes later, and while it is on its way, at most an hour, the album's search grabs no release that is not preferred (section 15). YouTube (stage 10) is asked only for a single song that no other source has.
 
 ### Pacing
 
@@ -1362,54 +1363,357 @@ Found on 2026-12-25 (task 9.1) on made-up generated music, by building and runni
 
 ## 15. Soulseek through slskd (stage 8)
 
-An outline; the revision that details stage 8 writes it in full, after reading the slskd that the owner runs (its version, its key roles and its downloads folder), with the owner's leave. The owner decided on 2026-12-24 that the slskd they already run is a source: Axis talks to an slskd and never runs, configures or shares through one.
+Written on 2026-12-26, before any code, as the revision that details stage 8 (task 10.1). Nobody ran slskd or connected to the Soulseek network for it. The only hosts asked were GitHub, for the public sources below, and the network's own site, for its page of rules. What was read:
 
-### slskd's API
+- **slskd's source and documents at 0.26.2** (commit `e472ecd`, of 2026-10-22), with the tags 0.24.5, 0.25.0, 0.25.1, 0.26.0 (`e42a525`, of 2026-07-18) and 0.26.1 compared where a call's presence matters. Each fact below that came from there says **read**, with the file where it helps; a fact of another version names it.
+- **Soulseek.NET 10.0.2** (commit `94fba7d`), the library that slskd 0.26.2 uses, for what slskd passes on to it: a search's timer, a transfer's size, its retries.
+- **Soularr's public source** at commit `4c80ecd`, the program that feeds slskd for the owner today. It is GPL-3.0; nothing of it is taken, only what its settings say about pace: 10 albums a run every 5 minutes, at least 5 seconds between searches, a peer's queue of at most 50, a fetch stalled after an hour, a remote queue given up after 5 minutes, and a failed peer ignored for 168 hours.
+- **The network's page of rules** ("Rules | Soulseek", on the network's own site, read on 2026-12-26; the guide links to it, and its host joins `NAMED_HOSTS` with that page, task 10.17).
 
-| Purpose | Call | Notes |
+A fact that no reading settles says **assumed**. Each is in "Assumptions to verify" (A61 to A75) with the task that measures it before the code that relies on it is merged (task 10.3): against a real slskd in a container that never logs in to Soulseek (`make check-slskd`), or, for what only the network shows, on the owner's slskd with the owner's leave.
+
+The owner's decisions bound it: Axis uses the slskd that the owner already runs and never speaks the Soulseek protocol itself (2026-12-24); Axis takes over Soularr's job, and Soularr is retired once Music is complete (2026-12-24); the format profile "MP3 first" decides what is taken (2026-12-25); no file is ever replaced by a better release; a notice is one for each thing that needs a person; Axis says truthfully what it is and stops at a refusal; and switching a source on is the person's own step.
+
+### What it does
+
+An administrator adds the slskd they run as a download client: its address, an API key made for Axis, and where its downloads folder is. On Music settings they switch on **Search Soulseek**. From then on, when a person searches an album (Search now, Search by hand) and the indexers have no release of a preferred format, Axis asks slskd to search Soulseek. The answers are grouped into folders of one peer each. A folder that holds the album's songs becomes a release, judged by the album's format profile beside the indexers' releases. When one is grabbed, Axis asks slskd to fetch that folder's audio files from that one peer into a folder of Axis's own, follows the fetch, and gives the finished files to the import of stage 1c, which checks them as it checks any download. A second switch, **Search Soulseek on the schedule**, lets the scheduled searches of wanted albums ask Soulseek too. Both switches are off until a person turns them on.
+
+### What the network asks
+
+These facts shape the design more than slskd's API does.
+
+- **The rules.** "Access to the SoulSeek server is a privilege; not a right. It may be revoked at any time, for any reason." Abuse of the server ends the connection. "Spammers, automated clients (robot/bot), combinations of such, or scripts" are not allowed to connect, and scripts that do not implement the whole range of the client's features are barred. A person shares only what they may legally share. The page says nothing about how often one may search, and nothing about having to share (read, 2026-12-26).
+- **What Axis is there.** Axis never connects. Every request reaches the network as slskd's, under the person's own account, and slskd is a whole client that a person runs. Axis sends no message, joins no room, and changes nothing of how slskd presents itself. A search driven by a schedule is still what the rules call a script, so scheduled searching is the person's own decision, behind a switch of its own, with the rule quoted beside it (question 15).
+- **What others see.** A search's words go to the server and on to many peers, under the account's name. A fetch tells one peer the account's name and which files are asked for. slskd's own Searches list and log show each search that Axis makes until Axis deletes it.
+- **Sharing.** slskd puts a peer that shares fewer than one file or one folder in its group `leechers`, whose upload limits are the same as anyone's unless that peer's operator sets them (read, `Core/Options.cs`). Other clients may limit or refuse such peers (assumed, A65). Whether the network bans an account that shares nothing is not on its page and cannot be measured without connecting (A65).
+
+So Axis is quiet, does on the network only what a person could do in slskd's own page, keeps a small budget, and stops at the first sign of a refusal.
+
+### Decisions
+
+| # | Decision | Reason |
 |---|---|---|
-| Sign in | The header `X-API-Key` | A read takes any role; a write needs read-write or administrator; each key is limited to ranges of addresses. |
-| Status | `GET /api/v0/application` | Tells any key whether slskd is connected and logged in to Soulseek. |
-| Search | `POST /api/v0/searches` with `id`, `searchText`, `searchTimeout`, `responseLimit`, `fileLimit`, `filterResponses`, `minimumResponseFileCount` | 429 while another search is being posted. |
-| A search's state | `GET /api/v0/searches/{id}` | `isComplete`, `responseCount`, `fileCount`. |
-| Its answers | `GET /api/v0/searches/{id}/responses` | For each peer: `username`, `hasFreeUploadSlot`, `uploadSpeed`, `queueLength`, `files[]` (`filename`, `size`, `bitRate`, `bitDepth`, `sampleRate`, `length`, `extension`), `lockedFiles`. |
-| End a search | `DELETE /api/v0/searches/{id}` | 204. |
-| A peer's folder | `POST /api/v0/users/{username}/directory` with `directory` | Every file of one folder. |
-| Queue files | `POST /api/v0/transfers/downloads/batches` with `id`, `searchId`, `username`, `files[]` and a destination | The older call for each user is marked obsolete. |
-| Transfers | `GET /api/v0/transfers/downloads/{username}` | `directories[].files[]` with `id`, `state`, `bytesTransferred`, `percentComplete`, `averageSpeed`. |
-| A place in a queue | `GET /api/v0/transfers/downloads/{username}/{id}/position` | |
-| Cancel and remove | `DELETE /api/v0/transfers/downloads/{username}/{id}?remove=true` | |
+| S1 | Axis uses an slskd that a person runs and speaks only slskd's HTTP API. It never changes slskd's options, shares, rooms, messages, users or its connection to the server, and never reads its events, which carry private messages (the full list of calls is below). | The owner's decision; slskd owns the network, its account and its VPN. |
+| S2 | slskd 0.26.0 or later, below 1.0.0. | The call that queues a batch of files into a folder that the caller names arrived in 0.26.0 (read: present at 0.26.0, 0.26.1 and 0.26.2, absent at 0.24.5, 0.25.0 and 0.25.1). Without it, Axis could not say where the files go. |
+| S3 | Two switches, both off: **Search Soulseek** (a person's searches) and **Search Soulseek on the schedule**. | The rules bar automated clients and scripts; the second switch is the person's decision with that rule in front of them (question 15). |
+| S4 | One search at a time, at least 30 seconds between the starts of two, and a budget of searches an hour and a UTC day, and of fetches a day, that an administrator can lower and not raise. The schedule uses at most half of each. Each use is a row, counted before the request, so a restart forgets none. | Nothing says what the network tolerates (A66), so Axis stays far below Soularr's pace, which can reach about 120 searches an hour. A person's searches keep the other half. |
+| S5 | A refusal stops the source until a person presses **Try the connection** and it passes; nothing else ends the stop. slskd that is not logged in is not a refusal: Axis waits and asks slskd's state every 5 minutes, and nothing else. | The Books IRC source's rule. Axis cannot see why slskd lost its login (A66), so it treats a loss right after its own requests as a refusal. |
+| S6 | A release is one peer's folder, with the disc folders of one parent joined: `<user>:<folder>`. | What a person on Soulseek shares is a folder; two peers' files are never mixed in one fetch. |
+| S7 | Only the folder's audio files are fetched. | The cover comes from the Cover Art Archive, as for every download (section 8), and nothing else in a peer's folder is needed. |
+| S8 | Axis names each batch it queues: its id, a UUID that Axis makes and records before it asks, and its folder, inside Axis's own folder in slskd's downloads folder. | A release is sent once: a second request with the same id is refused by slskd (read). And the files land where Axis knows, not where slskd's own setting would put them. |
+| S9 | Axis follows only its own batches, by their ids. It never reads slskd's list of every transfer, which holds other programs' downloads. | "Axis touches only downloads it added." |
+| S10 | A failure of the peer is held against the peer and the folder: the folder is on the album's blocklist for 7 days, and the peer is not asked for any file for 24 hours. A failure of slskd or of Axis is held against no one. | Soularr ignores a failed peer for 168 hours; a peer is never asked twice in a row (question 17). |
+| S11 | The finished files go to the import of stage 1c unchanged. Nothing is believed because it came from Soulseek. | Every file is from a stranger. |
+| S12 | A peer's claims (a file's bitrate, depth and length, the peer's free slot, queue and speed) only order releases that are otherwise equal, and are labelled as claims. A file's size is the one figure that is checked: Soulseek.NET refuses a transfer whose size differs from the size asked, and reads no more than it (read, `SoulseekClient.cs`). | A claim costs a peer nothing; the size is the claim that binds. |
+| S13 | Soulseek is asked after the indexers, when they found no release of a preferred format. While its answer is on its way, at most an hour, the album's search grabs no release that is not preferred. | The order of sources is a tie-break and never a reason to take a lower format (section 5). With "MP3 first", Soulseek's MP3 V0 may come where the indexers have only FLAC. |
+| S14 | Soulseek answers later: its searches are jobs of their own queue, `music.soulseek`, with a concurrency of 1, and their answer queues the album's search again. | A search takes up to a minute and a half; the Books IRC source answers the same way. |
+| S15 | The key is a secret setting, sent only in the header `X-API-Key`. | `downloaders`, "Client secrets stay with their client". |
+| S16 | The release's description lists its files, so that a release may be part of a folder. Stage 8 grabs whole folders; stage 9 uses the same description for "these tracks of this album". | The owner often wants one or two songs of an album. |
 
-A transfer's state is a set of flags: Requested, Queued, Initializing, InProgress, Completed (with one of Succeeded, Cancelled, TimedOut, Errored), Rejected, Aborted, Locally and Remotely. The API is version 0.
+### slskd's API, as read
 
-### What is known to go wrong
+Every call Axis makes, and no other: a test (`/download/slskd/endpoints`) holds the stand-in's record of every method and path to this table.
 
-- slskd can run without being logged in to Soulseek; a search then fails with "must be connected". Axis waits a minute and asks the status again.
-- One search may be posted at a time. Axis waits 5 seconds between searches and follows one at a time.
-- A search can stay incomplete. Axis gives up after 120 seconds and reads what came.
-- slskd keeps every search, so Axis deletes each one it read, a failed one too.
-- A transfer can vanish from the list. After 60 seconds Axis takes the next candidate.
-- A transfer can wait long in a peer's queue. Axis cancels it after 15 minutes by default.
-- The speed is not always given; Axis works it out from the bytes.
-- Finished files are believed to land in `<downloads>/<the remote parent folder>/<file>`, with a suffix before the extension for a name already taken (A27).
-- Other programs may share one slskd, so Axis moves a finished file out at once, through its import.
-- Sharing is slskd's own configuration. slskd throttles peers that share nothing, and the network may ban accounts that share nothing (A28). The guide page says so.
+| Purpose | Call | What was read at 0.26.2 |
+|---|---|---|
+| Whether a key is needed | `GET /api/v0/session/enabled`, no key | `true` when authentication is on. With it off, slskd takes every request as an administrator's (read, `Core/API/Controllers/SessionController.cs`). |
+| The version | `GET /api/v0/application/version` | The semantic version, the informational version before any `+`, or `0.0.0` for a development build (read, `Program.cs`). |
+| The state | `GET /api/v0/application` | `version.current`, `server.isConnected`, `server.isLoggedIn` and `server.state`, which Axis reads. The answer also holds the account's name, the VPN's public address, the rooms and the users, which Axis's reader drops unread (read, `Core/State.cs`). |
+| Search | `POST /api/v0/searches` with `id`, `searchText`, `searchTimeout`, `responseLimit`, `fileLimit`, `filterResponses`, `minimumResponseFileCount`, `maximumPeerQueueLength`, `minimumPeerUploadSpeed` | 200 at once with the search in the state `Requested`, and the search runs in the background; 429 while another search is being posted; 409 when slskd is not connected and logged in ("The server connection must be connected and logged in to perform a search"); 400 for text with no words or a repeated id; 403 for a relay agent (read, `Search/API/Controllers/SearchesController.cs`). |
+| A search's state | `GET /api/v0/searches/{id}` | `state`, `isComplete`, `responseCount`, `fileCount`, `lockedFileCount`, `startedAt`, `endedAt` (read). |
+| Cancel a search | `PUT /api/v0/searches/{id}` | Cancels it; what came so far is kept (read, `Search/SearchService.cs`). |
+| Its answers | `GET /api/v0/searches/{id}/responses` | For each peer: `username`, `fileCount`, `files[]`, `lockedFileCount`, `lockedFiles[]`, `hasFreeUploadSlot`, `queueLength`, `uploadSpeed`, `token`. A file: `filename` (the peer's full path, with its own separators), `size`, `extension` (the peer's word, often empty), `bitRate`, `bitDepth`, `sampleRate`, `length` (seconds), `isVariableBitRate`, `isLocked`, `code`. The answers are saved only when the search completes, so they are read after `isComplete` (read). |
+| Delete a search | `DELETE /api/v0/searches/{id}` | 204, or 404. slskd keeps every search unless its retention is set, and it is not by default (read). |
+| A peer's folder | `POST /api/v0/users/{username}/directory` with `directory` | A list of folders, each with `name`, `fileCount` and `files[]`, whose names are bare; slskd's own page joins the folder and a name with `\` (read, `src/web`). The asked folder is first; some clients send its subfolders too (read). 404 when the peer is offline (read). |
+| Queue a batch | `POST /api/v0/transfers/downloads/batches` with `id`, `searchId`, `username`, `files[]` (`filename`, `size`) and `options.destination` | slskd looks the peer up, makes the batch, then queues each file. 201 when all are queued; 207 when some failed, with `failures[]`; 200 when none was (the batch is made, with no transfer); 404 when the peer is offline, and no batch is made; 409 when a batch of that id exists; 429 while two others are being queued; 400 for a name or a destination with a `.` or `..` segment, a file named twice, or an id that is not a UUID (read, `Transfers/API/Controllers/TransfersController.cs`). A file that the peer is sending already to slskd, for anyone, fails with "already in progress" (read). |
+| A batch | `GET /api/v0/transfers/downloads/batches/{id}` | `id`, `searchId`, `username`, `createdAt`, `options`, and its `transfers[]`, removed ones included (read, `Transfers/Downloads/BatchService.cs`). |
+| Cancel or remove a transfer | `DELETE /api/v0/transfers/downloads/{username}/{id}?remove=true` | Cancels a transfer that is not completed, a queued one included, and removes a completed one from slskd's list (read). |
+| One peer's transfers | `GET /api/v0/transfers/downloads/{username}` | Every transfer from that peer, by folder (read). Asked only after slskd restarted (below). |
+| Axis's folder at slskd | `GET /api/v0/files/downloads/directories/{folder}?recursive=true`, the folder in base64 | The files and folders inside slskd's downloads folder, with names relative to it and sizes; 403 outside it, 404 when it does not exist (read, `Files/API/FilesController.cs`). |
 
-### What a release is
+A transfer has `id`, `batchId`, `username`, `filename` (the peer's), `size`, `state`, `requestedAt`, `enqueuedAt`, `startedAt`, `endedAt`, `bytesTransferred`, `averageSpeed`, `placeInQueue`, `exception`, `attempts` and `removed`, and no name of its file on slskd's disk (read, `Transfers/Types/Transfer.cs`). Its state is a set of flags: Requested, Queued, Initializing, InProgress, Completed, Succeeded, Cancelled, TimedOut, Errored, Rejected, Aborted, Locally and Remotely. A success is Completed with Succeeded; a failure is Completed with one of Cancelled, TimedOut, Errored, Rejected and Aborted; queued is Requested, or Queued alone or with Locally or Remotely (read). A search's state has the flags None, Requested, InProgress, Completed, Cancelled, TimedOut, ResponseLimitReached, FileLimitReached, Errored and Queued (read). Enums are written as their names (read: `JsonStringEnumConverter`); a set of flags as names joined by ", " ("Completed, Succeeded") is assumed (A62). Members that are null are left out (read), and the names are written in camel case, since slskd sets no naming policy and camel case is the framework's default (assumed, A61).
 
-- A release is one person's folder that holds the album: the user name and the remote folder's path, with its audio files. Its name in history and on the blocklist is `<user>:<remote folder>`.
-- A search's answer may not list the whole folder (A29), so Axis asks for the folder of the best three candidates before it ranks them, to count their tracks: one request to a peer each.
-- Its format comes from its files: all FLAC, or all MP3 of one class. A folder of mixed formats is refused.
-- Ranking: the profile's format order first; then completeness against any official release of the group; then the fit of the lengths; then the peer (a free slot, the queue, the speed); one candidate for each peer.
-- The fetch is the folder's audio files and its cover as one batch, and the import starts when all have completed. A failed file is asked for once more; then the next candidate is tried. Two peers are not mixed in one fetch.
+Facts beyond the calls:
 
-### In Axis
+- **Keys.** A key is 16 to 255 characters, with a role (`readonly`, `readwrite` or `administrator`; `readonly` unless set, the primary key `administrator`) and a list of address ranges, every address unless set (read, `docs/config.md`, part "API Keys"). It is sent in `X-API-Key`; slskd's hub of live updates also takes it in its address, which Axis never uses (read). In 0.26.2 the calls of searches, transfers, users and files take any role (`AuthPolicy.Any` with no role), and only some others ask for one (read). Axis cannot read a key's role.
+- **A base path.** slskd may be served under a path (`web.url_base`, read).
+- **A search's time.** `searchTimeout` is passed to Soulseek.NET as milliseconds, 15000 by default, and the timer starts again at each answer, so a search ends 15 seconds after its last answer, or at `responseLimit` (250 by default) or `fileLimit` (25000). The comment on slskd's request says seconds (read; A63). A query loses its words of one character, and a word that begins with `-` excludes (read, Soulseek.NET's `SearchQuery`).
+- **slskd's own retries.** A failed download is tried 3 times, 5 to 60 seconds apart, resuming the partial file (read: `retry` defaults).
+- **Where a file lands (A27).** While it comes, the file is `<incomplete>/<user>/<the peer's folders>/<name>`. When it succeeds, it is moved to `<downloads>/<destination>/<name>`, the destination being the batch's when it names one (read, `DeriveDestination()` in `Transfers/Downloads/DownloadService.cs`). A name already taken gets `_` and a count of ticks before its extension by default, or is overwritten if slskd is set so (read). On Linux only NUL and `/` are replaced in a name, `.` and `..` become `_`, and a name is split on both `/` and `\`, so a control character or a line break in a peer's name reaches the disk (read, `Common/FileSafety.cs`).
+- **The order of success and the move.** A transfer is recorded as succeeded before its file is moved; a move that fails turns it Errored (read).
+- **slskd's restart.** At its start slskd marks every download that was not finished Completed, Errored with the exception "Application shut down", and every unfinished search Completed, TimedOut with its answers lost. When it has logged in again, it asks again for the downloads that were active, as new transfers with no batch (read, `Application.cs`), so their files would land by slskd's own setting, outside Axis's folder.
+- **No network without a login.** Without a Soulseek name and password, or with `SLSKD_NO_CONNECT`, slskd does not connect; `SLSKD_NO_VERSION_CHECK` stops its own look at GitHub (read). The live check uses both.
+- **The default folders.** In slskd's image the application folder is `/app` and the downloads folder `/app/downloads` (read, `Dockerfile` and `Program.cs`).
+- **Removing files through slskd** is off by default (`remote_file_management`, read); Axis removes only its own folder, itself.
 
-- **A download client of the kind `slskd`,** beside SABnzbd: an address, a key as a secret setting, and slskd's downloads folder through a path map. Where to get it: slskd's page on its API keys, with the steps (the key's role, read-write, and its range of addresses).
-- **A source of the module's own** (`AxisAcquireOwnSources`) that searches through slskd and answers later, as IRC does for books. Its queries are built from the album's words, most specific first: the first artist's words and the album's core title; then the album alone when it has two words or more. A query without a word of two letters or more is dropped, since Soulseek refuses it.
-- **The protocol `soulseek`** joins `music.protocol`. Soulseek is asked in a search after the indexers, when they found no release of a preferred format.
-- **Outbound:** Axis talks to slskd only, as to any download client. The Soulseek network is slskd's, and so is any VPN around it.
-- **Files from strangers:** every name, folder and user name in slskd's answers is untrusted text: bounded, cleaned of control characters and bidirectional controls, and never used as a path. Axis computes where a finished file must be from its own record and the path map, and takes it only when it is inside slskd's downloads folder, is a regular file and not a link, and has the size slskd reported. Only audio files and a cover image are taken. Then the import checks them as any download (section 6), and the tag helper tags them.
+### Connection, key, versions and folders
+
+**The client's form** on Download clients, kind slskd:
+
+- **Address**, `http://slskd.example.org:5030` in its example (5030 is slskd's port, read), with a base path when slskd is served under one.
+- **API key**, a secret. Where to get it: slskd's configuration page, part "API Keys", linked (on GitHub, whose host is named already), with the steps: add a key of 16 to 255 characters made for Axis under `web.authentication.api_keys` in slskd's configuration, with `role: readwrite` and `cidr` limited to the address Axis reaches slskd from. Axis needs no administrator key and never asks for one. A read-only key works in 0.26.2, since searches and transfers take any role (read), and read-write is recommended so that the key stays right if a later version asks for a role.
+- **slskd's downloads folder, as slskd sees it**, `/app/downloads` unless changed (a new column, `download_client.downloads_folder`, for this kind only: Axis cannot read it from slskd without an administrator key).
+- **Axis's folder in it**, the client's category, `axis` unless changed: a name of 1 to 64 letters, digits, `.`, `_` and `-`, as every category. Nothing else may use it.
+- **Path mappings**, as for every client: slskd's downloads folder to a volume and a path on it. Axis needs to read and write there: the import moves the files out, and Axis removes its own folders.
+
+**The key** is stored as every client's secret (`download_client_secret`), read in one place, `axis_download_store_secret()`, for a connection, and sent only in the header `X-API-Key` to the client's own address. It is never in an address, a log line, a notice, a job row, a page or an error's text: an error that slskd's answer quotes is cleaned of it. When the address is plain HTTP, the form says what slskd's own page says, that a key over plain HTTP can be read by anyone on the network, and recommends HTTPS or a key limited to Axis's address.
+
+**Test the connection**, in this order, and nothing more:
+
+1. `GET /api/v0/session/enabled`: when authentication is off, the result says that slskd takes any request without a key, and goes on.
+2. `GET /api/v0/application/version`: the version gate below.
+3. `GET /api/v0/application`: connected and logged in, or not. Not logged in is not a failure: the row says "Working, not logged in to Soulseek".
+4. **The folder check.** Axis writes an empty file `.axis-check-<16 hex digits>` into Axis's folder through the path mapping and the volume write layer, asks slskd to list Axis's folder through its files call, looks for that name, and removes its file. Found: the mapping is right. Not listed, or 404: "slskd does not see the file Axis put in its downloads folder at <the place on the volume>: the path mapping does not lead to slskd's downloads folder". The check runs at the test, when the mapping changes, and before the first grab after a start.
+
+A 401 is "The API key or password was refused"; a 403 is the key's role. A version or a folder that fails is the client's setup fault (`AXIS_DOWNLOAD_SETUP_FAULT`), shown as "Setup needed" with what to change, as for other clients.
+
+**Versions.** Axis takes 0.26.0 and later, below 1.0.0, and tells them apart by `version.current` (`GET /api/v0/application/version` gives the same). It refuses a version below 0.26.0 ("Axis needs slskd 0.26.0 or later, for its batches; this slskd is 0.25.1"), `0.0.0` ("a development build of slskd, whose version Axis cannot tell"), a major version other than 0, and a version it cannot read. A version above the newest that the live check ran (0.26.2 today) is taken, and the client's row says it is newer than the versions Axis was checked with.
+
+**What slskd's downloads folder must be.** On a volume that Axis knows, mapped, readable and writable by Axis; Axis's folder in it used by nothing else. slskd's own setting of where files go (`transfers.download.destination.subdirectory`) does not matter, since Axis's batches name their folder. slskd's incomplete folder needs no mapping: Axis never reads it. If slskd is set to delete completed files after a time (`retention.files.complete`, off by default, read), a download that waits on a hold may lose its files (a known limit; the guide says so). If slskd shares its downloads folder, Axis's files are shared from the moment they land until the import moves them (the guide says so).
+
+### Searching
+
+**The queries** are written from MusicBrainz's words only, folded by `axis_release_title_words()` to letters, digits and spaces, so that no word begins with `-`; words of one character are dropped, as slskd drops them (read); at most 200 bytes. For an album: the first credited artist's words and the album's core title (without an edition's note), then, when that found no folder that fits, the album's title alone when it has two words or more. A compilation of Various Artists is asked by its title alone. A query with no word left is not sent. At most two queries for one search of an album. Stage 9 adds the artist and a track's title; this stage does not send them.
+
+**What each search sends**, fixed, not settings: `searchTimeout` 15000 (15 seconds after the last answer, if it is milliseconds, A63), `responseLimit` 100, `fileLimit` 10000, `filterResponses` true, `minimumResponseFileCount` the number of tracks of the album's shortest acceptable release (at least 1), `maximumPeerQueueLength` 50 (Soularr's), `minimumPeerUploadSpeed` 0, and an `id` that Axis makes.
+
+**One at a time.** One search is open at slskd at a time, across Axis, with at least 30 seconds between the starts of two. Axis asks the search's state every 5 seconds. At 60 seconds after its start it cancels it (`PUT`), whatever `searchTimeout` did; it reads the answers once `isComplete`, waiting at most 30 seconds more, and with no completion it records the search as lost with nothing read. Every search Axis made is then deleted at slskd, whatever its end. A search of an album thus holds slskd for at most a minute and a half, and the next waits its 30 seconds.
+
+**The budget**, in Music settings, each a setting that an administrator can lower and not raise:
+
+| Setting | Default | Ceiling |
+|---|---|---|
+| `music.soulseek_searches_hour` | 10 searches in any 60 minutes | 20 |
+| `music.soulseek_searches_day` | 100 searches a UTC day | 200 |
+| `music.soulseek_fetches_day` | 10 fetches a UTC day (a fetch is one grab, of one or more batches) | 20 |
+
+The schedule uses at most half of the hour's and the day's searches and fetches; a person's searches may use the rest. Each search and each fetch is a row of `music_soulseek_use`, written before its request and kept two days. A search that slskd did not make (429, 409, 400) is marked `not_made` and does not count; a crash after the request leaves it counted. The listing of a peer's folder (below) is counted too, at most 3 for one search of an album and 30 a UTC day, fixed. When a budget is used, Soulseek's part of a search says so and when it can be asked again; that is not a notice.
+
+**Answers that never lead to a storm:**
+
+| slskd answers | Axis |
+|---|---|
+| 429 to a search or a batch | slskd's own guard against two requests at once, perhaps the person's own search in slskd's page. Axis waits 30 seconds and asks again, at most twice; then that search or grab is passed over for this run. Not a failure, not counted, no notice. |
+| 409 to a search, or the state says not logged in | No search, batch or listing is made. Axis asks the state every 5 minutes and nothing else. When slskd is logged in again, Axis waits 10 minutes more before its first search, then keeps its budget and its 30 seconds. After an hour not logged in while something waits for Soulseek (a search's part, or a grab in flight), one notice (`music.soulseek`, "offline"). |
+| 401 | The key was refused: the client's state, as for any client (`client.failing`). |
+| 403 to a search, a batch or a listing (slskd running as a relay agent, read, or a key whose role a later version refuses) | A refusal: the source stops (S5). |
+| The login is lost within 2 minutes after a search, a batch or a listing of Axis's, twice in one UTC day | Taken as a refusal: the source stops (S5), since Axis cannot see slskd's reason (A66). |
+| 500, or an answer Axis cannot read | That request fails; the search is lost, or the grab fails as slskd's; the next search of the album may try again. After three in a row the client's state is "Failing", as for any client. |
+
+**A stop** keeps every search, batch and listing from being made, and keeps no transfer from being followed: a fetch in flight is followed to its end. It is a row (`music_soulseek_source.stopped_at`, with the refusal in Axis's words), so a restart of Axis keeps it. It makes one notice (`music.soulseek`, "stopped"). Only **Try the connection** on the Soulseek card ends it, when the test passes and slskd is logged in; switching the source off and on again does not.
+
+### From answers to releases
+
+**Reading the answers.** One `GET` of the answers, of at most 16 MiB; at most 100 peers and 10,000 files are kept, and a peer whose answer lists more than 2,000 files is left out. A peer's user name is kept only when it is valid UTF-8 of at most 100 bytes, without a control or bidirectional character, without spaces at either end, and without `/`, `\`, `%`, `?` or `#`; another peer's answer is left out. A user name in a call's path is percent-encoded. Locked files are counted and never fetched.
+
+**A file's name.** The peer's `filename` is split on `\`, or on `/` when it holds no `\`; then each segment must be valid UTF-8, without a control or bidirectional character, not empty, not `.` or `..`, without `/` or `\` inside it, of at most 200 bytes, and the whole name at most 1,024 bytes. A folder with an audio file whose name fails is refused whole: no part of a folder is fetched around a hostile name.
+
+**Folders.** The files of one peer are grouped by their folder, the name without its last segment. Folders of one peer whose names differ only in a last segment that reads as a disc (`disc_of_dir()` of stage 1c: "CD2", "Disc 2", "disk 02") are joined as one release, its discs by number; at most 6 disc folders, so that the description's identifiers fit (below). The release's name is `<user>:<folder>`, with the parent folder of the discs, cleaned as a release name is and cut at 300 characters for showing.
+
+**Which files count.** Audio files by the extension of their name, by the import's list (`axis_import_audio_extension()`); the peer's `extension` field is not read. Other files are not counted and not fetched.
+
+**A folder is refused** when it has:
+
+- no audio file, or more than 200 (the import's bound);
+- an audio file whose name fails the rules above, that is locked, of 0 bytes, or of more than 2 GiB;
+- audio files of two formats, or MP3 files of two classes (below);
+- more audio files than any candidate release of the group has tracks (the import's candidates, section 6); fewer is not a refusal yet, since an answer may not list a whole folder (A64), and such a folder is checked again on its listing (below);
+- lengths stated for its files that the assignment cannot fit to a candidate release (below);
+- a size that fails the profile's checks for the album's length (`axis_music_judge()`, "music_size");
+- or a size of a file that contradicts its stated bitrate by more than the class allows (`axis_music_format_rates()` on the file's size over its stated length): the size binds and the bitrate does not.
+
+**The format of a folder**, from its files' extension and their claims, into an `AxisReleaseMusic` that the judge reads as it reads a release name:
+
+| Files | Format |
+|---|---|
+| `.flac`, depth 24 stated on every file | FLAC 24-bit |
+| `.flac`, depth 16 or not stated | FLAC, placed as 16-bit, as a name that states no depth is |
+| `.mp3`, every file variable, the stated bitrates' mean 210 or more | MP3 V0 |
+| `.mp3`, every file variable, mean 160 to 209 | MP3 V2 |
+| `.mp3`, every file constant at 320, 256 or 192 | MP3 320, 256 or 192 |
+| `.mp3`, no bitrate stated | MP3 of a rate not stated, placed at the profile's last MP3 and never preferred |
+| `.m4a`, a depth stated | ALAC (ALAC 24-bit for 24), else AAC |
+| `.ogg`, `.opus`, `.wv`, `.ape`, `.wav` | Vorbis, Opus, WavPack, APE, WAV |
+| anything else, or MP3 otherwise | A format no profile takes |
+
+The thresholds of the MP3 classes are the project's, from LAME's usual averages (A75). Whatever the table says, the import's probe decides what the files are (section 6).
+
+**The fit to the album.** The import's assignment (`src/modules/music/axis-music-assign.c`) is run on the folder's names and stated lengths, with no tags: the length, the title from the name, and the track and disc numbers from the name and the disc folder. A folder is a release only when one candidate release of the group takes every song the album lacks with the import's thresholds (an album's distance below 0.20, a worst track's below 0.40) and leaves no audio file over. A folder whose answer lists fewer files than that is a release to be listed: its files must fit tracks of one candidate release with no file over, and it ranks after every folder whose answer is whole. A file with no stated length costs nothing for its length, as a missing fact costs nothing at import, and a folder whose lengths are all stated ranks above one whose lengths are not.
+
+**The judge and the ranking.** Each release is judged by `axis_music_judge()` with its format, its size and the album's length, as an indexer's release is, through the module's `own_read` and `own_decide` (`axis-music-search.c`). Its ranking keys: the tier (the format's place), the score (every disc), the protocol (`soulseek`, after Usenet and torrent in `music.protocol`, section 5), then, in place of a torrent's seeders, the fit's distance (lower first), the peer's free slot (one first), its queue (shorter first) and its speed (faster first). Only the best folder of each peer is kept. A folder on the album's blocklist, and every folder of a peer that rests, are listed with that reason and not grabbed.
+
+**A peer's folder listing** is asked only for a release to be listed, when it is the one about to be grabbed: one `POST` of the folder for each disc folder. The listing's files replace the answer's, and every check above runs again on them; a folder that still lacks songs is then refused. A peer offline (404) passes to the next release; nothing is held against it.
+
+**What is stored.** The search (`music_soulseek_search`) and its folders (`music_soulseek_folder`: the user name, the folder, the discs, each file's name, size and claims, the format, the fit, the peer's claims), kept 24 hours. Within that time they answer every search of the album, as the IRC source's list answers a book's; after it, the next search of the album may ask Soulseek again.
+
+**Room for stage 9.** The description of a release (below) lists the files to fetch, each with the track it was fitted to. In stage 8 a description always lists a whole folder's audio files. Stage 9 builds a description of the files of the songs it wants, "these tracks of this album", from the same folders and the same fit; the client, the fetch, the limits and the import's hand-off do not change. How the import takes a download that brings only some of the songs an album lacks is stage 9's design.
+
+### Downloading
+
+**The grab.** A grabbed Soulseek release is recorded as any grab is (`music_grab`, protocol `soulseek`), and its download is recorded at the slskd client before anything is sent, with its identifier already known: the ids of its batches, joined by `+` (at most 6, within the 255 bytes of an identifier). The release that the downloads layer gives the kind is a description of Axis's own, as an `.nzb` is a file (`AxisDownloadRelease.file`):
+
+- `v` 1; the user name; the folder; and for each disc folder, its disc number (0 for none), its batch id, and its files, each with the peer's name, its size and the track it was fitted to.
+
+The kind refuses a description of another shape, of more than 6 parts or 200 files, or with a name that fails the rules above. It writes each batch's destination itself, from its category and the first batch's id: `axis/<first batch id>` for a folder, and `axis/<first batch id>/CD<n>` for disc n, which `disc_of_dir()` reads back at import. No text of the peer's is in a destination.
+
+**Sending**, one `POST` for each batch, with a time limit of 120 seconds, since slskd looks the peer up and connects to it before it answers (read):
+
+| slskd answers | Axis |
+|---|---|
+| 201 | Queued. The next batch, if any. |
+| 207 or 200 | Some or none queued. Axis cancels what was queued and fails the fetch; when a failure is "already in progress", another program is fetching the same files from that peer, and nothing is held against the peer or the folder. |
+| 404 | The peer is offline, and no batch was made: the release is passed over for this answer and the next is taken; nothing is held against the peer, which was never asked. |
+| 409 | The batch exists: it was made by an earlier attempt. Axis reads it by its id and goes on. |
+| 429 | As in "Searching". |
+| No answer within the time limit | Axis reads the batch by its id: found, it goes on; 404, no batch was made, and the fetch fails as slskd's. |
+
+**Following.** At each poll of the client, the kind reads each of its open batches by id (the downloads layer gives a kind that cannot list by category the identifiers of Axis's downloads at the client, `axis_download_conn_get_refs()`). A batch is queued while its transfers are queued, downloading while any moves, and failed when any has failed after slskd's own retries. It is complete only when every transfer has succeeded and slskd's listing of its destination holds a file for each, of the transfer's size: a transfer is recorded as succeeded before its file is moved (read). Names on disk may differ from the peer's by slskd's suffix, so files are matched by count and size. Then the item's path is `<downloads folder>/<category>/<first batch id>`, mapped and checked through the volume guard, as for every client.
+
+**Time limits**, measured from the download's row, so that a restart of Axis keeps them:
+
+| Limit | Default | Then |
+|---|---|---|
+| The first byte after the batches were queued | `music.soulseek_queue_minutes`, 30 (5 to 240) | The fetch is cancelled: the peer's queue was too long. |
+| No new byte across the fetch after the first | 15 minutes, fixed | Stalled. |
+| The whole fetch | 6 hours, fixed | Given up. |
+| Succeeded, and the file not in Axis's folder | 1 hour, fixed | Failed as slskd's. |
+
+A failed file is not asked for again by Axis: slskd has tried it 3 times already (read). On any failure Axis cancels the fetch's other transfers (`DELETE` with `remove=true`), and the grab is closed.
+
+**Whose fault it is**, and what follows:
+
+| Fault | When | What follows |
+|---|---|---|
+| The peer's | Gone offline after its files were queued, a file denied or rejected, the queue limit, a stall, a transfer that failed after slskd's retries, a size that the peer gave otherwise | The folder goes on the album's blocklist for `music.soulseek_retry_days` (7, from 1 to 90) with the reason in words, and the peer rests for 24 hours: no batch and no listing is asked of it for any album. A search of the album is queued at once, and takes the next release from the kept answer. |
+| The folder's | The import refused the files: another album, not audio, a lossless claim over a lossy stream, mixed formats | As for every download (`handle_refused()`, section 6): the folder is blocklisted with the reason `refused` or `fake`, with no end, and the download removed. The peer does not rest. |
+| slskd's | slskd restarted, was not logged in, answered 500, or did not move a file | Nothing is blocklisted and no one rests; the grab is closed as failed by the source; the album's next search may take the same folder again, with new batches. |
+| Axis's | No room on Axis's disk, a mapping that leads nowhere | As for every client: the download waits with its problem. |
+
+**The blocklist.** A Soulseek folder's key is `soulseek:` and the SHA-256 of the user name, a NUL and the folder, in hexadecimal, so that no stranger's text is a key; its readable name is `<user>:<folder>`. An entry of the peer's fault has an end (`music_blocklist.expires_at`) and stops counting at it; a person may remove any entry on the album's page, as today. A peer's rest is a row of `music_soulseek_peer` (the user name, until when, why).
+
+**Never hammering a peer.** At most 2 fetches from Soulseek at once, never two from one peer. A peer that rests is not asked. A listing is asked once for one release. Axis never asks a peer again for a file that slskd gave up on.
+
+**The import.** A complete download is imported by stage 1c's run of an album, unchanged: the walk of four levels and 200 files that follows no link, the probe in the sandbox, the codec against the extension, the lossless claim, the assignment with the tags, the hold and its question. The files are moved out of slskd's folder, as a Usenet download's are. Then the removal: every transfer of the batches is removed from slskd's list (`DELETE` with `remove=true`, 404 counted as done), and Axis's folder of the download is removed by the volume write layer, which removes a link as a link and follows none.
+
+**After slskd restarts.** A batch whose failed transfers all carry the exception "Application shut down" (read, A74) failed by slskd's restart: slskd's fault. Axis then reads that peer's transfers once, and cancels and removes each one that slskd asked again for Axis: the same peer and the same file as a transfer of Axis's batch, with no batch, requested after Axis's transfer ended, and not completed (question 18). Without that, slskd's new transfers would fetch the files outside Axis's folder, and Axis's next batch for the same files would be refused as "already in progress". The album's next search may then take the same folder again.
+
+**Two programs on one slskd.** While Soularr still runs, it may fetch the same album. Axis's batch is then refused for those files as "already in progress", and Axis takes the next release without blocklisting anything; Axis never touches Soularr's transfers or its files. The guide says to stop Soularr before switching on the schedule.
+
+### Hostile peers
+
+Every name, folder, size, claim and file comes from a stranger. What stops each:
+
+| A peer lists or sends | What stops it |
+|---|---|
+| A name with `..` or `.` as a segment | Axis refuses the folder. slskd refuses such a name in a batch (400) and turns such a segment into `_` on disk (read). The path mapping refuses a path with such a segment (`src/download/axis-download-path.h`). |
+| A `/` inside a segment, or both separators | Axis refuses the folder. slskd splits a name on both separators and keeps only the last segment for the file's name (read), so a name cannot make a folder in Axis's. |
+| Control characters, line breaks, bidirectional controls, text that is not UTF-8 | Axis refuses the folder: on Linux they would reach the disk (read). A name is never shown before it passes, and every name shown is escaped. |
+| A very long name | Axis refuses a segment over 200 bytes and a name over 1,024. |
+| A name that ends `.mp3` and is something else | The import's probe in the sandbox: a file that does not decode, or whose codec contradicts its extension, is refused (section 6). Nothing in a download is run or unpacked. |
+| A file of 0 bytes, or an enormous one | Axis refuses a folder with an audio file of 0 bytes or over 2 GiB, and one whose size fails the profile's checks for the album's length. A transfer never exceeds the size asked (read). |
+| Thousands of files | The search's limits (100 peers, 10,000 files); a peer's answer over 2,000 files left out; a folder over 200 audio files refused; a listing over 4 MiB or 1,000 files refused; the answers' reader bounded at 16 MiB and in its depth of nesting. |
+| A file other than the one listed | Another size is refused by Soulseek.NET before a byte is written (read). The same size and other content: the import's probe and match hold or refuse it, and a refusal blocklists the folder. A fake MP3 320 made from a lower bitrate is not caught, as from any source (known limit). |
+| A link or a special file in Axis's folder | A peer sends only bytes, which slskd writes into regular files (assumed, A73). The import's walk takes regular files only, follows no link, and stays inside the mapped folder through the volume guard. |
+| A hostile user name | Left out (the rules above); percent-encoded in a path; escaped on pages; never in a notice; never a key. |
+| Lies about format, bitrate, depth or length | Claims: the size checks bind them; the import's probe decides. |
+| Lies about a free slot, the queue or the speed | They order equals only; the queue limit and the stall end a fetch that waits. |
+| Text made to read as markup | Escaped on every page, in History and in plugins' events, as every release name is. |
+
+### Sharing
+
+Axis does not change slskd's shares, its settings or anything else of slskd's, and calls nothing that could. The guide's page says plainly that the Soulseek network expects its users to share, that some peers limit or refuse those who share nothing, that what is shared must be legal to share, and that sharing is the person's own choice in slskd's configuration; it links to slskd's page about shares and to the network's rules. If slskd shares its downloads folder, the files Axis fetches are shared until the import moves them.
+
+### Pages
+
+- **Download clients.** The kind slskd with the form above; its row shows the version, Working, "Working, not logged in to Soulseek", Setup needed with what to change, or Not answering.
+- **Music settings, the card Soulseek.** **Search Soulseek** (off) and **Search Soulseek on the schedule** (off, with the network's rule quoted and linked); the slskd client it uses (only clients of the kind slskd; required to switch the source on); the budget's three settings with their ceilings stated; the queue limit and the days of a peer's fault; today's use ("4 of 100 searches today, 2 of 10 in the last hour, 1 of 10 fetches"); the state: Working, Waiting for slskd to log in, or Stopped with the refusal in Axis's words and when. Its actions: **Save** and **Try the connection**, which runs the client's test and ends a stop when it passes.
+- **An album's page, the Search card.** Soulseek is one source beside each indexer, with what happened: "Soulseek: 3 folders", "asked; the answer comes within about a minute", "not asked: no release of a preferred format was missing", "not asked: its budget for the hour is used; it can be asked again at 14:05", "not asked: stopped", or "not asked: switched off".
+- **Search by hand.** Soulseek's releases are listed with the indexers', each with the user, the folder (its last two segments, the whole in its title), the format, the size, the number of files, and the peer's claims under "the peer says": a free slot, its queue and its speed. Grab and Grab it anyway work as for any release. Grab it anyway sets the profile aside, never the rules that protect the system: a refused name, a locked file, too many files. While Soulseek's answer is on its way, the page says so, and it is shown again when the answer comes, as for the IRC source's list.
+- **History** names each search ("Asked Soulseek: 3 folders"), each grab ("Grabbed from Soulseek: <user>:<folder>"), and each failed fetch with whose fault it was and until when the peer rests.
+- **Downloads** shows a Soulseek fetch as any download, with its progress.
+
+Every row of actions follows `action-rows`: buttons of three looks, the destructive last, verbs, no cut-off label.
+
+### Notices
+
+One new kind; everything else is an existing kind or no notice:
+
+- **`music.soulseek`**, one for the source (no subject but the source), for administrators. "Stopped": a refusal stopped Soulseek (403, a relay agent, or the login lost twice right after Axis's requests); it links to the Soulseek card, where Try the connection ends it, and ends then or when the source is switched off. "Offline": slskd has not been logged in to Soulseek for an hour while something waits for it; it links to the slskd client's row on Download clients, and ends when slskd is logged in, when nothing waits, or when the source is switched off. Its reasons are in the catalogue of `src/web/axis-web-attention-reason.c`, with the rows of `tests/test-web-attention-reason.c` (task 10.16).
+- slskd not answering, its key refused, or set up so that it cannot take Axis's downloads (its version, the folder check): the existing `client.failing`, its row on Download clients.
+- A held import, an album never found, a download stuck at import, leftovers in Axis's folder: the existing `music.held`, `music.unfound`, `download.stuck` and `download.leftovers`.
+
+Not notices: a fetch that failed and the next release taken, a peer that rests, a budget used, a search that found nothing, slskd's restart. Each is in History and on the card.
+
+### Each step, what a crash leaves, and what the next run does
+
+A crash of Axis, a restart of slskd, and the source switched off, at each step:
+
+| Step | What is recorded first | A crash or a restart leaves | The next run: what recovers it, keyed on what |
+|---|---|---|---|
+| 1. The album's search decides to ask Soulseek | A `music_soulseek_search` row, `queued`, with its queries, in the search's transaction; the job `music.soulseek` queued after the commit | A queued row with no job | The source's sweep, at start and every 15 minutes, queues the job for a `queued` row that has none; keyed on the row's state. |
+| 2. Counted and posted | The use row, and the row `posting` with the search id that Axis made, committed before the `POST` | A search that slskd may or may not have | `GET` of the search by its id: found, `open`; 404, `not_made`, the use left counted; keyed on the id. |
+| 3. Open at slskd | Nothing more: polls | A search open at slskd | The job reads it by id, cancels it when past its 60 seconds, reads it when complete; keyed on the id and `posted_at`. |
+| 3, slskd restarts | | slskd marks it Completed, TimedOut, with its answers lost (read) | Read as an answer of nothing: `lost`, "slskd restarted during the search". The album's next search may ask again, within the budget. |
+| 4. Read | The folders and the row `read`, in one transaction that also queues the album's search of the cause `arrived` | A search at slskd not yet deleted | The sweep deletes at slskd every search of a row `read`, `lost` or `not_made` without `deleted_at`, 404 counted as deleted; keyed on the id. |
+| 5. A release chosen, its listing asked | The listing's use row | A listing asked and not used | The album's next search asks again if it still needs to, within the listing's cap. |
+| 6. Grabbed | The grab, and the download `sending` with its identifier (the batch ids) and its description, before any `POST` | Batches that slskd may have | The downloads layer's reconciliation after `AXIS_DOWNLOAD_RECONCILE_AFTER_S`: the kind reads each batch by its id. All found: adopted. None: failed `not_sent`, nothing blocklisted, nothing sent again. Some: those are cancelled, and the download failed `not_sent`. Keyed on the ids. |
+| 7. Transfers queued or moving, Axis restarts | The download's row: sent at, last progress | Transfers at slskd | Tracking reads each batch by id; the limits count from the row. |
+| 7, slskd restarts | | Axis's transfers failed with "Application shut down"; slskd's own new transfers of the same files, with no batch | The kind reads the restart from the exception (A74): slskd's fault. Axis cancels and removes slskd's new transfers of its files (question 18), closes the grab as failed by the source, and the album's next search may take the folder again with new batches. Keyed on the batch ids, then on the peer and the files' names. |
+| 8. Succeeded, before the move | | A transfer succeeded whose file is still in slskd's incomplete folder | The completion waits for slskd's listing of Axis's folder; after an hour, the download fails as slskd's. Keyed on the batch's transfers and the listing. |
+| 9. Complete | The download `completed` with its location | The import's records of stage 1c | The import's own recovery (section 6). |
+| 10. Imported, removal pending | `music_grab.removal` `pending` | Transfers in slskd's list and Axis's folder of the download | The removal is tried again, as for every client: each transfer removed (404 counted as done), then Axis's folder by the volume write layer; keyed on the removal's state. |
+| The source switched off | | Open searches; grabs in flight | No search, listing or grab is made from then on. The sweep cancels and deletes Axis's open searches at slskd. A grab in flight is followed to its end and imported, as a switched-off client's downloads are. |
+| The client switched off or deleted | | | As for every client ("A switched-off client's downloads are still followed"); Soulseek's part says that its client is off. |
+| The module switched off | | Searches at slskd that the sweep has not deleted | Nothing of Music runs. The sweep deletes them when Music is switched on again. |
+
+### Retiring Soularr
+
+The guide's checklist, all of it the person's own steps; Axis never stops, changes or removes another program:
+
+1. Add slskd to Axis, switch **Search Soulseek** on, and have one album found, fetched and filed through it, with Search now.
+2. Stop Soularr's container or service yourself.
+3. Switch **Search Soulseek on the schedule** on, if you want the wanted albums searched on Soulseek without asking, after reading the network's rule about automated clients.
+4. In slskd's configuration, remove the API key you made for Soularr, and keep Axis's.
+5. What Soularr fetched and never imported stays in slskd's downloads folder, outside Axis's folder; Axis never touches it. Put the albums you want into Music's import folder, or delete them.
+6. Delete Soularr's own files: its configuration, which holds keys of slskd and of Lidarr, and its lists of failed peers.
+
+While both run, both may ask the same peers for the same albums; Axis then takes another folder, and nothing is fetched twice by Axis.
+
+### Tests
+
+**A stand-in slskd** in the tests, `tests/axis-test-slskd.c`, beside the stand-in of qBittorrent (`tests/axis-test-qbittorrent.c`): an HTTP server on a loopback port that answers the calls of the table above from scripted state, checks the key in `X-API-Key`, records every method, path, header and body it is sent, and, when a scripted transfer succeeds, writes its file (audio that the test made with `ffmpeg`) into a made-up downloads folder under Axis's destination, so that the folder check, the completion, the import and the removal run on real files. Its scripts: searches that answer at once, slowly, never, or past the limits; answers with every hostile name of the table above; 429, 409, 403 and 500; batches answered 201, 207, 200, 404, 409, 429 and not at all; transfers that queue, move, stall, fail, are rejected or succeed before their file is moved; a restart that fails every transfer with "Application shut down" and asks again for them with no batch; and a login lost after a search.
+
+**Its scenarios**, by test program, each a scenario of the spec deltas:
+
+- `tests/test-download-slskd.c` (the kind): `/download/slskd/key-in-header-only`, `/download/slskd/endpoints`, `/download/slskd/test-version`, `/download/slskd/test-not-logged-in`, `/download/slskd/test-key-refused`, `/download/slskd/test-auth-off`, `/download/slskd/test-folder`, `/download/slskd/base-path`, `/download/slskd/batch-sent-once`, `/download/slskd/batch-answers`, `/download/slskd/batch-in-progress`, `/download/slskd/states`, `/download/slskd/succeeded-not-moved`, `/download/slskd/own-batches-only`, `/download/slskd/slskd-restart`, `/download/slskd/remove` and `/download/slskd/answer-bounds`.
+- `tests/test-music-soulseek.c` (the source, with a database): `/music/soulseek/off-by-default`, `/music/soulseek/schedule-off-by-default`, `/music/soulseek/query-words`, `/music/soulseek/one-at-a-time`, `/music/soulseek/gap`, `/music/soulseek/budget-hour`, `/music/soulseek/budget-day`, `/music/soulseek/budget-half-for-schedule`, `/music/soulseek/budget-ceiling`, `/music/soulseek/budget-survives-restart`, `/music/soulseek/search-bounded`, `/music/soulseek/busy`, `/music/soulseek/not-logged-in`, `/music/soulseek/refused-stops`, `/music/soulseek/login-lost-after-search`, `/music/soulseek/stop-survives-restart`, `/music/soulseek/answers-later`, `/music/soulseek/waits-for-answer`, `/music/soulseek/kept-answer`, `/music/soulseek/listing-asked`, `/music/soulseek/profile-mp3-first`, `/music/soulseek/order-of-sources`, `/music/soulseek/one-per-peer`, `/music/soulseek/peer-claims-order`, `/music/soulseek/fetch-queue-limit`, `/music/soulseek/fetch-stall`, `/music/soulseek/fetch-whole-limit`, `/music/soulseek/fetch-rejected`, `/music/soulseek/fetch-offline`, `/music/soulseek/peer-rests`, `/music/soulseek/blocklist-expires`, `/music/soulseek/refused-at-import`, `/music/soulseek/two-at-once`, `/music/soulseek/imported-unchanged`, `/music/soulseek/other-file-sent`, `/music/soulseek/link-in-folder`, `/music/soulseek/audio-only` and `/music/soulseek/part-of-folder` (a description of two files of a folder is sent as two files, for stage 9); and one for each row of the crash table: `/music/soulseek/crash-queued`, `/music/soulseek/crash-posting`, `/music/soulseek/crash-open`, `/music/soulseek/slskd-restart-during-search`, `/music/soulseek/crash-before-delete`, `/music/soulseek/crash-listing`, `/download/slskd/batch-sent-once` (above), `/music/soulseek/crash-during-fetch`, `/download/slskd/slskd-restart` (above), `/download/slskd/succeeded-not-moved` (above), `/music/soulseek/crash-during-removal`, `/music/soulseek/switched-off-mid-fetch`, `/music/soulseek/client-switched-off` and `/music/soulseek/module-off`.
+- `tests/test-music-unit.c` (no database): `/music/soulseek/names` (each rule of a file's name and a user name), `/music/soulseek/group-by-folder`, `/music/soulseek/discs-joined`, `/music/soulseek/track-count`, `/music/soulseek/mixed-formats`, `/music/soulseek/lengths-far`, `/music/soulseek/format-from-files` (each row of the table; the peer's `extension` ignored), `/music/soulseek/size-over-claim`, `/music/soulseek/locked-files`, `/music/soulseek/hostile-sizes`, `/music/soulseek/hostile-many-files`, `/music/soulseek/description` (written and read back; each way out of shape refused) and `/music/soulseek/destination` (no text of the peer's in it).
+- `tests/test-web-music.c` and `tests/test-web-downloads.c`: `/web/download/slskd-form` (the key's link and its host, the key never shown again, the plain HTTP sentence), `/web/music/soulseek-card` (the switches off, the ceilings refused above, Try the connection), `/web/music/soulseek-search-card`, `/web/music/soulseek-hand-search` (the columns, the claims under "the peer says", every name escaped) and `/web/music/soulseek-history`.
+- `tests/test-web-attention-reason.c`: the rows of `music.soulseek`, "-", "stopped", "offline", "off" and "module-off".
+
+**Fuzz targets:** `tests/fuzz/fuzz-download-slskd.c`, the readers of slskd's answers (the version, the state, a search, its answers, a batch and its answer, a peer's transfers, a folder listing, a files listing), and `tests/fuzz/fuzz-music-soulseek.c`, the answers into folders and releases: names, separators, discs, counts, formats and the description.
+
+**The live check, `make check-slskd`** (task 10.10), as `make check-navidrome` is: slskd's image pinned by tag and digest, 0.26.0 and 0.26.2 in turn, started on a container network with no route out, with no Soulseek name or password and with `SLSKD_NO_CONNECT`, `SLSKD_NO_VERSION_CHECK` and `SLSKD_NO_SHARE_SCAN` set, a key that the script makes for each run and never writes to a file of the repository, and a made-up downloads folder. It never logs in to the network. It asserts the shape of every call that answers without the network (A61, A62 where a state can be had, A68, A69, A71, A72), the version texts, the key only in its header, a read-only key's search answered 409 and not 403, the folder check, and a base path; and that slskd made no connection out (the container's network has none). Not part of `make check`.
+
+### Pull requests and reviews
+
+| Pull request | What | Review |
+|---|---|---|
+| This one | The design, its spec deltas and its tasks. | Reviewed before any code by someone who did not write it (task 10.2). |
+| 1. The client and the search | Migration `music_soulseek`; the kind `slskd` with its test, folder check, version gate, batches, following and removal; the downloads layer's calls of a search through a client; the readers and `fuzz-download-slskd`; the stand-in; the source's job, queries, budget, stops and sweep; `make check-slskd`. | Reviewed: it keeps a key, and reads strangers' text. |
+| 2. The releases and the grab | Folders from answers, the checks of names, the format and the fit, and `fuzz-music-soulseek`; the judge and the ranking; the order of sources and the wait for the answer; the description, the listing, the limits, whose fault, the blocklist's end and the rest; slskd's restart; the import's hand-off and the removal; the crash table's tests. | Reviewed: the files come from strangers, with the hostile table tried. |
+| 3. Pages and the guide | The form, the card, the Search card, Search by hand, History, the notice; the guide page "Get music from Soulseek" with sharing and the checklist; the shared pages; the known limits. | Reviewed with the stage as a whole (task 10.18), then the adversarial check of section 17 of the tasks. |
+
+### Known limits
+
+- A peer's claims are believed until the import: a folder's format is read from its files' extension and the bitrates its peer states, checked only by their sizes.
+- A fake MP3 320 made from a lower bitrate is not caught, as from any source.
+- Axis cannot tell why slskd is not logged in, so a ban and an outage look the same; a login lost right after Axis's requests twice in a day stops the source, which may also stop it for a cause that was not Axis's.
+- The budget is a guess: nothing says what the network tolerates (A66).
+- slskd's own deletion of completed files, if it is set, can remove a download that waits on a hold.
+- If slskd shares its downloads folder, Axis's files are shared until they are imported.
+- An album in more than 6 disc folders is not fetched from Soulseek.
+- slskd's searches and fetches of Axis's appear in slskd's own pages and log under the person's account until Axis removes them.
 
 ## 16. Single songs and missing songs (stage 9)
 
@@ -1502,7 +1806,7 @@ Named plainly, under Media, Music. Every row of actions follows the rule of the 
 | An artist | `/music/artists/<id>` | The artist's albums from MusicBrainz by type, ticked as section 3 says, with Add these albums; from stage 5, the card Follow this artist, or Followed with Stop following. |
 | Add music | `/music/add` | Search by artist, album or both, or a MusicBrainz address; also reached from the header's search, whose results get a Music tab of artists (asked of MusicBrainz) and stored albums, and link here. |
 | Format profiles | `/music/profiles` | The format profiles, for administrators; from stage 7 each format's **Kept as**, **Convert M4A to MP3**, **Also keep the lossless files**, and copies. |
-| Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups. |
+| Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups. From stage 8, the card Soulseek: its two switches, its slskd client, its budget, today's use, its state and Try the connection (section 15). |
 | Music on disk | `/music/on-disk` | Stage 4, for administrators: the recognition's progress, the albums that wait with their questions, and the folders not recognized. |
 | Import folder | `/music/import-folder` | Stage 4, for administrators: each import folder's files that wait, with the reason and what can be done. |
 | Tag plans | `/music/tags` | Stage 6, for administrators: the plans of tags and of names, their runs, and Undo. |
@@ -1521,7 +1825,7 @@ Each names its one album, folder, source or helper, and links to the page where 
 - Stage 4: an album on disk that waits, "Waiting for you", grouped with its kind: its row on Music on disk; a file in the import folder that waits: its row on Import folder.
 - Stage 5: a follow whose refresh failed three times in a row: the artist's page.
 - Stage 7: no worker can convert downloads to MP3, for administrators, one notice: the Workers page. An album filed as it came after a conversion failed is not a notice; its page says why (section 14).
-- Stage 8: slskd not reached, or not logged in to Soulseek, for an hour while something waits for it: its row on Download clients.
+- Stage 8 (`music.soulseek`): Soulseek stopped by a refusal, for administrators: the card Soulseek on Music settings; slskd not logged in to Soulseek for an hour while something waits for it: the slskd client's row on Download clients. slskd not answering, or refusing its key, is the existing notice of a failing client (section 15).
 
 Not notices: an album Partly in library, a refused download, an album added by a follow, and the recognition's progress. Each of them is in History, and the ones that plugins can carry are events.
 
@@ -1541,9 +1845,12 @@ Every place where Axis reads hostile files or fetches from the internet, with th
 | T8 | The player's lists | Expiring links | Made by a POST with the form's token; each link expires as a file's play link does; the list is not cached. | 2 |
 | T9 | Navidrome's credential | A secret of another service | A secret setting; sent only to the server's own address; in a form body where Navidrome offers it, otherwise in an address that is never logged and is blanked in every message; the media servers' outbound binding. | 3 |
 | T10 | The import folder | Files a person put there, possibly from anywhere | As for books: settled, leased, moved by name and SHA-256, and a crash at each step recovered; then checked as a download. | 4 |
-| T11 | slskd's answers | Names, folders and user names from strangers | Bounded and cleaned text, never a path; Axis computes each file's place, takes regular files inside slskd's folder only, of the size reported, audio and a cover only; the key in a header only; fuzz target `fuzz-download-slskd`. | 8 |
+| T11 | slskd's answers | Names, folders, user names, sizes and claims of strangers, through slskd | The readers bounded (16 MiB an answer, 100 peers, 10,000 files, 2,000 a peer; a listing 4 MiB and 1,000 files), valid UTF-8, no control or bidirectional character kept; a file's name split by Axis's rules, and a folder with a hostile name refused whole; a user name of at most 100 bytes without separators, percent-encoded in a path, escaped on pages, never in a key or a notice; claims order equals only; fuzz targets `fuzz-download-slskd` and `fuzz-music-soulseek` (section 15, "Hostile peers"). | 8 |
 | T12 | The YouTube search | MusicBrainz's words given to yt-dlp | Folded to letters, digits and spaces, after `--`; yt-dlp's sandbox and its bounded output as today. | 10 |
 | T13 | The portal's stream and the Subsonic API | Requests from the internet or from apps | Their own designs and reviews; API keys stored as hashes; the request parser fuzzed; limits for each person. | 13, 14 |
+| T15 | slskd's key | A secret of another service, that searches and fetches as the person | A secret setting, read in one place; sent only in `X-API-Key` to the client's own address, never in an address (slskd's hub, which takes it in one, is not used), a log line, a notice, a job row, a page or an error's text; the sentence about plain HTTP; a key made for Axis, limited to Axis's address, recommended. | 8 |
+| T16 | Files that peers send into slskd's folder | Files from strangers | Only the audio files of a folder that passed the checks; sizes bound by Soulseek.NET; each destination written by Axis, never from a peer's text; the import walks Axis's folder only, takes regular files, follows no link, through the volume guard; then the import's checks as for any download (T5). | 8 |
+| T17 | Axis's conduct on the network | The person's Soulseek account | Off by default, the schedule a switch of its own; one search at a time, 30 seconds apart, a budget that is lowered and not raised, counted in rows; a stop at a refusal that only a person ends; no message, room, share or setting of slskd touched. | 8 |
 | T14 | Converting at import | ffmpeg decodes a download's files, and writes files that are filed | On a worker only, never in `axisd`, under `AXIS_SANDBOX_CONVERT` with descriptors only and limits of time, memory and size; the arguments by the audio grammar, checked by the daemon and again by the worker, never through a shell; the gapless facts read by ffprobe under the probe profile; each result checked by the daemon (A1 to A12) before anything is filed, and never filed in place of its source. | 7 |
 
 ## 25. Migrations
@@ -1561,7 +1868,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 5 | `music_follow` | `music_follow`, `music_follow_skip`. |
 | 6 | `music_tags` | `music_tag_plan`, `music_tag_change`, `music_move_plan`, and their kinds of `music_event`. |
 | 7 | `music_convert` | `import_convert_unit` and `import_convert_song` (an album's conversion at import and each song's plan, result and checks); `music_profile.convert_m4a` and `music_profile.keep_lossless_root`; `music_file.converted_from` and `music_file.convert_song`; `music_kept_copy` (section 14). |
-| 8 | `music_soulseek` | The client kind `slskd` and the protocol `soulseek` in the checks of `download.protocol`, `import.protocol`, `music_grab` and `music_candidate`; the source's searches and releases. |
+| 8 | `music_soulseek` | The protocol `soulseek` in the checks of `download.protocol`, `import.protocol`, `music_grab.protocol` and `music_candidate.protocol` (the kind `slskd` fits the kinds' form already); `download_client.downloads_folder`; `music_blocklist.expires_at` and the key form `soulseek:` with 64 hexadecimal digits; `music_soulseek_search`, `music_soulseek_folder`, `music_soulseek_use`, `music_soulseek_peer` and `music_soulseek_source`; the kinds of `music_event` that it writes (section 15). |
 | 9 | `music_songs` | `music_song`. |
 | 12 | `music_requests` | The kind `album` on `request`, `request.album_id`, and the module's switch and limit on `app_user`. |
 | 13 | `music_listen` | `app_user.music_listen`. |
@@ -1582,7 +1889,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 5 | Follow an artist, with all albums from a reviewed list or only new ones. | One. | |
 | 6 | Switch Fix tags on, preview and run a plan that fixes the tags of albums already there, undo it; bring a library to the naming choice by a reviewed plan; replace an album's files by hand. | Three: the design; Fix tags with undo; names and folders. | Writes into files Axis did not make: the design reviewed before code, and the code. |
 | 7 | Keep lossless downloads as MP3 V0, and have M4A downloads re-encoded to MP3 when the profile's rule is on: each album converted as a unit at import on a worker, and filed as it came when its conversion fails. | Three: the design; audio conversion of an album in the conversion layer; the profiles and the import. | Files converted files in place of a download: the design reviewed before code, and the code. |
-| 8 | Have albums searched and fetched from Soulseek through the slskd already running, in the order of sources. | Two: the client; the source. | Keeps a key, and the files come from strangers: reviewed. |
+| 8 | Have albums searched and fetched from Soulseek through the slskd already running, in the order of sources, when a person asks and, with its own switch, on the schedule. | Three, after the design: the client and the search; the releases and the grab; the pages and the guide. | Keeps a key, and the files come from strangers: the design reviewed before code, and each pull request. |
 | 9 | Want one song, or an album's missing songs, and have each found and filed in its album's folder. | One or two. | Writes into an album's folder that holds files already: reviewed. |
 | 10 | Have a song that no other source has fetched from YouTube Music, labelled as served. | One. | A new kind of fetch: reviewed. |
 | 11 | Convert albums already in a library to save space, through conversion runs. | One or two. | Replaces files in a library: reviewed. |
@@ -1592,7 +1899,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 
 Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
 
-**Retiring Lidarr and Soularr.** Lidarr's work for the owner (wanted albums, new releases of followed artists, Usenet and torrent searches, the import, tags and names) is covered after stage 5. Soularr's (Soulseek for the wanted albums) is covered after stage 8. A household whose library is kept as MP3 from lossless sources also waits for stage 7.
+**Retiring Lidarr and Soularr.** Lidarr's work for the owner (wanted albums, new releases of followed artists, Usenet and torrent searches, the import, tags and names) is covered after stage 5. Soularr's (Soulseek for the wanted albums) is covered after stage 8, with Search Soulseek on the schedule switched on; the guide's checklist is in section 15, "Retiring Soularr". A household whose library is kept as MP3 from lossless sources also waits for stage 7.
 
 ## Where it is hard
 
@@ -1605,7 +1912,7 @@ Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks 
 - **Shared SQL that names each module's tables.** The registry of stage 1c touches history, plugins and notices of every module; their tests are the guard.
 - **"Track" and "artist" are words the code uses for other things** (an audio track of a film's file, a person of a film's cast). Every name of the catalogue says "music".
 - **Audio conversion of an album as a unit** is new to the conversion layer. Its gapless facts depend on records that ffmpeg applies by version and by where they sit, its MP3 muxer writes a short padding for one length in 25, and its checks of the sound have thresholds measured on generated sound only (section 14). The known limit of the Space saver that converted nothing was a fault of the scale test's data (task 9.1).
-- **Files from strangers through slskd,** whose names and folders are text from anyone.
+- **Files from strangers through slskd,** whose names and folders are text from anyone, and a network whose rules bar automated clients and say nothing of a pace: the budget and the stops of section 15 are guesses until the owner's slskd has run them (A66).
 - **The browser decides the player's continuity.** Whether the next track starts by itself is the browser's choice; the page says what happens.
 
 ## Assumptions to verify
@@ -1731,6 +2038,28 @@ slskd (stage 8):
 - A29. That a search's answer may not list a whole folder.
 - A39. slskd's strings of a transfer's state ("Completed, Succeeded"), the full list of a key's roles, the values of a search's state, and whether a transfer queued at a peer can be cancelled.
 
+What the reading of slskd's source at 0.26.2 (commit `e472ecd`) settled on 2026-12-26, for stage 8's design (section 15), and what it left:
+
+- A27: READ. A finished file is moved to `<downloads>/<destination>/<name>`, the destination being the batch's when it names one (read at 0.26.0 too), with `_` and a count of ticks before the extension for a name already taken, unless slskd is set to overwrite; it is recorded as succeeded before it is moved. To be seen on the owner's slskd before the second pull request is merged (task 10.3).
+- A28: STILL ASSUMED, as A65.
+- A29: STILL ASSUMED, as A64.
+- A39: READ, but for the strings. A transfer's flags are Requested, Queued, Initializing, InProgress, Completed, Succeeded, Cancelled, TimedOut, Errored, Rejected, Aborted, Locally and Remotely; a search's are None, Requested, InProgress, Completed, Cancelled, TimedOut, ResponseLimitReached, FileLimitReached, Errored and Queued; a key's roles are `readonly`, `readwrite` and `administrator`; a transfer queued at a peer is cancelled by the call that cancels any unfinished transfer. How a set of flags is written is A62.
+- A61. That slskd writes its JSON names in camel case. Read that it sets no naming policy; that camel case is the framework's default was not read. Measured by `make check-slskd` (task 10.10).
+- A62. That a set of flags is written as its names joined by ", " ("Completed, Succeeded"). Read that enums are written by name. Measured by `make check-slskd` on a search's state if a search can be had without the network (A69), and on a transfer's only on the owner's slskd (task 10.3). Axis's reader takes names joined by commas with or without spaces.
+- A63. That `searchTimeout` is in milliseconds, as the code passes it to Soulseek.NET, and not seconds, as the comment on slskd's request says. Only a search on the network shows it (the owner's slskd, task 10.3). Axis's own limit of 60 seconds holds either way.
+- A64. That a search's answer may not list a whole folder (was A29). Only the network shows it. Axis asks for the folder's listing when an answer lists fewer audio files than the album's tracks.
+- A65. Whether the network or its peers refuse an account that shares nothing (was A28). The network's page of rules says nothing about it; slskd's own group of leechers has the default group's limits unless its operator sets others (read). Not measured, since no account of the project connects; the guide says what is known.
+- A66. What pace of searches the network tolerates, and what a ban looks like through slskd. The page of rules names no pace, and slskd's state does not say why it is not logged in (read). The budget's numbers and the rule of a login lost twice right after Axis's requests are the project's guesses (question 16).
+- A67. That a peer's refusal of a file reaches slskd's transfer as Rejected, or as Errored with the peer's words in `exception`. Axis decides on the flags alone, and shows the words cleaned. Seen on the owner's slskd (task 10.3).
+- A68. What a batch's request answers when slskd is not logged in: 404 or 500 with no batch made, since the peer cannot be looked up. Measured by `make check-slskd`.
+- A69. Whether a search posted while slskd is not logged in is left behind at slskd: its record is saved before the search starts (read), and then the 409 comes. Measured by `make check-slskd`; Axis deletes its id either way.
+- A70. That slskd's own new requests after its restart land outside Axis's folder: read (they carry no batch), to be seen on the owner's slskd (task 10.3).
+- A71. That slskd's files call lists a file that Axis wrote into Axis's folder, by its name and size, through a container's mount. Measured by `make check-slskd`.
+- A72. That a user name with spaces or letters outside ASCII, percent-encoded in a path, reaches slskd as the same name. Read that slskd decodes such a part itself (`[UrlEncoded]` on the user name); measured by `make check-slskd` with the call of one peer's transfers, which answers 404 for a name it has none of.
+- A73. That slskd writes what a peer sends into a regular file, never a link or a special file: inferred from its use of a file stream, not read where the file is opened. The import's walk takes regular files only either way.
+- A74. That the exception "Application shut down" marks slskd's restart: read at 0.26.0, 0.26.1 and 0.26.2. A later version may word it otherwise; then a restart's failure is taken as a peer's, which costs that folder a week on the blocklist and no more. Its words are kept in one place, with a test of the stand-in, and checked by the live check of each version the gate is raised to.
+- A75. That LAME's V0 averages 210 kbit/s or more and V2 160 to 209, as peers' clients state an MP3's bitrate: the project's thresholds, not read. The size checks and the import's probe decide what the files are.
+
 YouTube (stage 10):
 
 - A30. YouTube's audio formats and their bitrates (Opus at about 160 kbit/s, AAC at 128 kbit/s).
@@ -1766,7 +2095,7 @@ Measured on 2026-12-25 for stage 7's design, and again on 2026-12-26 for its rew
 
 ## Independent review
 
-Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone who did not write them before they are merged, and this section is updated with the reviewer and the findings. Stages 1b, 2 and 5 are not. The designs of the tag helper (1c), of stages 6 and 7, and of stages 13 and 14 are also reviewed before their code is written. What each review tries:
+Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone who did not write them before they are merged, and this section is updated with the reviewer and the findings. Stages 1b, 2 and 5 are not. The designs of the tag helper (1c), of stages 6, 7 and 8, and of stages 13 and 14 are also reviewed before their code is written. What each review tries:
 
 - **1a:** MusicBrainz's answers of every hostile shape (too long, not UTF-8, ids that are not UUIDs, a list of another shape); a redirect of the Cover Art Archive to another host, to a private address, or a third redirect; an image that is not an image or is too large; the contact in no other request.
 - **1c:** the helper with hostile files of each format; a crash at each step of a write; a full disk; a file changed between its copy and its rename; a result whose audio differs; a helper that cannot run; an album whose names from MusicBrainz try to leave the library folder; a download of two albums, of an archive, of an image with a cue sheet; and the import's decision on every table of made-up albums.
@@ -1774,7 +2103,7 @@ Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone w
 - **4:** the import folder as Books' review tried it; recognition never writing a file; a library of thousands of made-up albums at MusicBrainz's pace.
 - **6:** a crash at each step of a plan; Undo after each.
 - **7:** before code, the design (section 14): the audio grammar against hostile tags and names; the gapless facts of hostile M4A files (two records that disagree, an edit list that lies, a time base that is not the rate); each check's catch and miss. On the code: a crash and a lost worker at each step of section 14's table; an album half converted, which must be filed as it came; a check that fails on the last song; a worker that reports wrongly; a download dismissed during the encode.
-- **8:** slskd's answers with hostile names; a finished file that is a link or outside slskd's folder; a peer that sends another size.
+- **8:** before code, the design (section 15): the calls against slskd's source; the budget, the stops and the answers that must never lead to a storm; the hostile table; the crash table. On the code: slskd's answers with every hostile name of section 15's table; a finished file that is a link or outside slskd's folder; a peer that sends another size or other content; a crash of Axis and a restart of slskd at each step of the crash table; the key followed through every request, log line, job and page; a stand-in that answers 429, 409 and 403 in turn, which must end in no storm and one notice.
 - **9:** a song filed into a folder that holds other files, and names that are taken.
 - **10:** the search's words; yt-dlp's sandbox; a video that is not the song.
 - **11, 12, 13, 14:** as their designs say.
@@ -1829,6 +2158,10 @@ Each question has the default that this design takes, and the owner may change i
 12. **Is an album filed as it came after a failed conversion a notice?** Default: no; it is in the library and playable, and its page says why. The alternative is one notice for each such album, on Needs attention.
 13. **Do a converted album's sources go to the recycle folder for two days?** Default, recommended: yes, through `import_recycle` rows on the download's disk for `import.recycle_retention`, before the download is removed, except while torrents are kept seeding. A conversion is the one import step that keeps less than it was given, its checks are measured on generated sound only, and two days of the sources let a person who hears a fault put the original back without a new download, at a cost of about 6 GB of 16-bit FLAC, or 19 GB of 24-bit FLAC at 96 kHz, for 10 converted albums a day (section 14, "When the sources go"). The alternative is today's rule, which removes them with the download at once, as for every import, in keeping with re-downloading over keeping.
 14. **May a song whose MusicBrainz track has no length be converted?** Default, recommended: no; its album is filed as it came, since the bound by MusicBrainz is what catches a record that cuts a long song short before anything is encoded. The alternative bounds such a song by its decoded count alone (check A13), which catches the same faulty records, but only after an encode, and lets a STREAMINFO of hundreds of hours reach the size limits and the wait for room.
+15. **May Axis search Soulseek on the schedule, as Soularr does, when the network's rules bar "automated clients (robot/bot), combinations of such, or scripts"?** Default, recommended: yes, behind a switch of its own, **Search Soulseek on the schedule**, off until the owner turns it on in their installation, with the rule quoted and linked beside it. With the source on and the schedule off, only a person's Search now and Search by hand ask Soulseek. Every search is still one of slskd's, a whole client that a person runs, under the person's account, within the budget of question 16 and the stops of section 15. The risk is the account's: the network may revoke access "at any time, for any reason". The alternatives: one switch for both, as Soularr has it; or no scheduled searching, which leaves Soularr's job undone.
+16. **How many searches and fetches?** Default: 10 searches in any 60 minutes and 100 a UTC day, with ceilings of 20 and 200; 10 fetches a day, with a ceiling of 20; one search at a time, 30 seconds apart; the schedule at most half of each. That is about a tenth of Soularr's most, and lets the schedule search 25 to 50 albums a day, at one or two queries an album. Nothing says what the network tolerates (A66), so the ceilings are constants of the code, which a later revision may raise once the owner's slskd has run at the defaults without trouble. The alternative is Soularr's pace, which this design does not recommend.
+17. **How long is a peer's failure held?** Default: the folder stays on the album's blocklist for 7 days (a setting from 1 to 90), and the peer is not asked for any file for 24 hours; a folder that the import refused stays on the blocklist until a person removes it, as any release does. The alternatives: no end, as for the indexers' releases, which loses folders whose peer was only away; or Soularr's 168 hours for the peer as a whole, which loses all of a peer's folders for a week.
+18. **After slskd restarts, may Axis cancel slskd's own new requests for Axis's files?** Default, recommended: yes, narrowly: those from the same peer for the same files as a transfer of Axis's batch that slskd ended at its start, with no batch, requested after it, and not finished; then Axis asks again with new batches. Without it, those files land outside Axis's folder for no one, and Axis's new batch is refused as "already in progress". The alternative leaves them, as transfers Axis did not add: the fetch fails, Axis takes another folder, and the files slskd fetches stay in its downloads folder for the person to remove.
 
 The owner's answers of 2026-12-25:
 
