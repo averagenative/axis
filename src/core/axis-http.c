@@ -1872,7 +1872,10 @@ static const struct
 } subsonic_requests[] = {
 	{ AXIS_HTTP_SUBSONIC_PING, AXIS_HTTP_SUBSONIC_PING_PATH },
 	{ AXIS_HTTP_SUBSONIC_FOLDERS, AXIS_HTTP_SUBSONIC_FOLDERS_PATH },
-	{ AXIS_HTTP_SUBSONIC_SCAN, AXIS_HTTP_SUBSONIC_SCAN_PATH }
+	{ AXIS_HTTP_SUBSONIC_SCAN, AXIS_HTTP_SUBSONIC_SCAN_PATH },
+	{ AXIS_HTTP_SUBSONIC_SCAN_STATUS, AXIS_HTTP_SUBSONIC_STATUS_PATH },
+	{ AXIS_HTTP_SUBSONIC_USER, AXIS_HTTP_SUBSONIC_USER_PATH },
+	{ AXIS_HTTP_SUBSONIC_TOKEN_INFO, AXIS_HTTP_SUBSONIC_TOKEN_INFO_PATH }
 };
 
 gboolean
@@ -1925,6 +1928,22 @@ subsonic_hex_ok(const gchar *value)
 	return TRUE;
 }
 
+/* The scan's folders: one to AXIS_HTTP_SUBSONIC_MAX_TARGETS, each a value a
+ * form may hold. */
+static gboolean
+subsonic_targets_ok(const gchar *const *targets)
+{
+	guint n;
+
+	if (targets == NULL || targets[0] == NULL)
+		return FALSE;
+	for (n = 0; targets[n] != NULL; n++) {
+		if (n >= AXIS_HTTP_SUBSONIC_MAX_TARGETS || !subsonic_value_ok(targets[n]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 gboolean
 axis_http_post_subsonic(
 	const AxisHttpConfig       *config,
@@ -1959,8 +1978,10 @@ axis_http_post_subsonic(
 	if (path == NULL || config->auth_header != NULL || by_key == by_user ||
 	    (by_key && !subsonic_value_ok(form->api_key)) ||
 	    (by_user && (!subsonic_value_ok(form->user) || !subsonic_hex_ok(form->token) || !subsonic_hex_ok(form->salt))) ||
-	    (call == AXIS_HTTP_SUBSONIC_SCAN) != (form->target != NULL) ||
-	    (form->target != NULL && !subsonic_value_ok(form->target))) {
+	    (call == AXIS_HTTP_SUBSONIC_SCAN) != (form->targets != NULL) ||
+	    (form->targets != NULL && !subsonic_targets_ok(form->targets)) ||
+	    (call == AXIS_HTTP_SUBSONIC_USER) != (form->username != NULL) ||
+	    (form->username != NULL && !subsonic_value_ok(form->username))) {
 		g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
 			"the request to %s is not one Axis can send; nothing was sent",
 			config->peer != NULL ? config->peer : "the media server");
@@ -1982,8 +2003,10 @@ axis_http_post_subsonic(
 	append_form_field(text, "v", "1.16.1");
 	append_form_field(text, "c", "axis");
 	append_form_field(text, "f", "json");
-	if (form->target != NULL)
-		append_form_field(text, "target", form->target);
+	for (i = 0; form->targets != NULL && form->targets[i] != NULL; i++)
+		append_form_field(text, "target", form->targets[i]);
+	if (form->username != NULL)
+		append_form_field(text, "username", form->username);
 	length = text->len;
 	data = g_string_free(text, FALSE);
 	payload = g_bytes_new_with_free_func(data, length, (GDestroyNotify)wipe, data);

@@ -19,9 +19,14 @@
 --    navidrome, as for the others.  A folder with no row is never sent to
 --    Navidrome (it is shown as not mapped).  The row goes with its folder,
 --    and when a later test finds the library gone.
+--  - compat_state.failing_since: when the current run of failures of a
+--    server began (NULL while it answers).  Plex and Jellyfin are polled
+--    every few minutes, so their notice measures an outage from the last
+--    poll that worked; Navidrome is never polled, and its last request that
+--    worked may be weeks old, so its notice measures from this.
 --
--- Two small new tables and nothing changed in an old one: no lock on any
--- existing table, and nothing to rewrite.
+-- Two small new tables, and one column without a default added to a table
+-- of a handful of rows: nothing to rewrite.
 
 CREATE TABLE navidrome_library (
 	library_id text        PRIMARY KEY,
@@ -39,3 +44,5 @@ CREATE TABLE navidrome_root (
 
 	CONSTRAINT navidrome_root_id CHECK (library_id ~ '^[A-Za-z0-9_-]{1,64}$')
 );
+
+ALTER TABLE compat_state ADD COLUMN failing_since timestamptz;

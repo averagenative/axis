@@ -26,7 +26,8 @@
  * row once its folder has been quiet for compat.notify_quiet; events for one
  * folder merge (created and then modified is created, anything and then
  * deleted is deleted); a failed request is tried again after one, two, four,
- * eight and sixteen minutes, then the row is dropped with a note.  Axis's
+ * eight and sixteen minutes, then the row is dropped with a note (a folder
+ * that has failed goes behind those that have not).  Axis's
  * folder is made into the server's with the path map
  * (axis-compat-path.h) when it is sent; a folder it does not reach is never
  * sent.  The servers' own scanning stays the backstop.
@@ -156,6 +157,7 @@ typedef struct
 	guint sent;
 	guint unmapped;
 	guint failed;		/* will be tried again */
+	guint deferred;		/* not sent in this run through no fault of its own: waits, its tries kept */
 	guint dropped;
 	guint skipped;
 	guint removed;		/* old finished rows deleted */

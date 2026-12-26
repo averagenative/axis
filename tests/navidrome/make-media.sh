@@ -11,7 +11,11 @@
 #   music/Test Artist/Test Album (2024)/01 Test Tone.flac
 #   music/Test Artist/Test Album (2024)/02 Test Tone Two.flac
 #
-# The folder stays writable so that the check can add an album beside them.
+# The tree is the user's own and no one else may write to it: a rootless
+# podman runs the container's root as this user, and a rootful docker's root
+# needs no permission.  The check adds its albums inside the mounted folder
+# itself (a file made elsewhere and moved in keeps a label that SELinux does
+# not let the container read).
 
 set -eu
 
@@ -30,4 +34,3 @@ $ff -f lavfi -i sine=frequency=440:duration=6 \
 $ff -f lavfi -i sine=frequency=660:duration=6 \
 	-metadata artist="Test Artist" -metadata album="Test Album" -metadata title="Test Tone Two" \
 	-metadata track=2 -metadata date=2024 "$album/02 Test Tone Two.flac"
-chmod -R a+rwX "$dir"

@@ -823,6 +823,7 @@ column	compat_session.remote	type=boolean	null=no	default=	identity=	generated=
 column	compat_session.server_id	type=text	null=no	default=	identity=	generated=
 column	compat_session.server_kind	type=text	null=no	default='plex'::text	identity=	generated=
 column	compat_session.session_key	type=text	null=no	default=	identity=	generated=
+column	compat_state.failing_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	compat_state.failures	type=integer	null=no	default=0	identity=	generated=
 column	compat_state.history_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	compat_state.history_error	type=text	null=yes	default=	identity=	generated=

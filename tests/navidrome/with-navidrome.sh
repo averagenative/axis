@@ -5,9 +5,13 @@
 # Usage: sh tests/navidrome/with-navidrome.sh COMMAND [ARG...]
 #
 # Starts the server (up.sh), runs COMMAND with AXIS_TEST_NAVIDROME_URL
-# and the other variables up.sh documents set, and
-# removes everything (down.sh) when COMMAND ends, fails or is interrupted.
-# Exits with COMMAND's status.
+# and the other variables up.sh documents set (in its environment, never on
+# a command line), and removes everything (down.sh) when COMMAND ends, fails
+# or is interrupted.  A hangup, an interrupt or a termination stops COMMAND
+# and cleans up at once: COMMAND runs in the background and the script waits
+# for it, so that its traps run while it waits.  (A kill that cannot be
+# caught leaves the container to stop by itself after 2 hours under podman;
+# see up.sh.)  Exits with COMMAND's status.
 
 set -u
 
@@ -18,8 +22,13 @@ fi
 
 here=$(dirname "$0")
 state=$(mktemp "${TMPDIR:-/tmp}/axis-navidrome-test-state.XXXXXX") || exit 1
+child=
 
 cleanup() {
+	if [ -n "$child" ]; then
+		kill "$child" 2>/dev/null
+		wait "$child" 2>/dev/null
+	fi
 	sh "$here/down.sh" "$state"
 }
 trap cleanup EXIT
@@ -38,7 +47,12 @@ fi
 . "$state"
 export AXIS_TEST_NAVIDROME_NAME AXIS_TEST_NAVIDROME_NETWORK \
 	AXIS_TEST_NAVIDROME_MEDIA AXIS_TEST_NAVIDROME_URL \
-	AXIS_TEST_NAVIDROME_USER AXIS_TEST_NAVIDROME_PASSWORD AXIS_TEST_NAVIDROME_RUNTIME
+	AXIS_TEST_NAVIDROME_USER AXIS_TEST_NAVIDROME_PASSWORD AXIS_TEST_NAVIDROME_API_KEY \
+	AXIS_TEST_NAVIDROME_LISTENER AXIS_TEST_NAVIDROME_LISTENER_PASSWORD AXIS_TEST_NAVIDROME_RUNTIME
 
-"$@"
-exit $?
+"$@" &
+child=$!
+wait "$child"
+status=$?
+child=
+exit $status

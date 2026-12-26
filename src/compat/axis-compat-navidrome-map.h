@@ -70,7 +70,9 @@ axis_compat_navidrome_load_form(
  * folder's earlier one is replaced).  Fails with %AXIS_COMPAT_ERROR_INVALID,
  * and a problem, for a folder that is not one of Music, a library that
  * Navidrome did not list, a path that is not clean and absolute, or one that
- * is mapped to another folder already.
+ * is mapped to another folder already.  Everything is checked before
+ * anything is written, and what is written is one transaction: a choice
+ * that is refused leaves the earlier one as it was.
  */
 gboolean
 axis_compat_navidrome_choose(

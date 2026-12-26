@@ -1805,8 +1805,13 @@ static void
 test_subsonic_form_is_fixed_and_escaped(Fixture *fx, gconstpointer data)
 {
 	AxisHttpConfig config = subsonic_config_for(fx);
-	AxisHttpSubsonicForm by_key = { TOKEN, NULL, NULL, NULL, "1:/music/Ann & Co/Caf\xc3\xa9 100%" };
-	AxisHttpSubsonicForm by_user = { NULL, "axis-sample", SUBSONIC_TOKEN_HEX, SUBSONIC_SALT, "1:/music/x" };
+	static const gchar *const odd[] = { "1:/music/Ann & Co/Caf\xc3\xa9 100%", NULL };
+	static const gchar *const plain[] = { "1:/music/x", NULL };
+	static const gchar *const several[] = { "1:/music/A + B", "2:/music/C:D", NULL };
+	AxisHttpSubsonicForm by_key = { TOKEN, NULL, NULL, NULL, odd, NULL };
+	AxisHttpSubsonicForm by_user = { NULL, "axis-sample", SUBSONIC_TOKEN_HEX, SUBSONIC_SALT, plain, NULL };
+	AxisHttpSubsonicForm two = { TOKEN, NULL, NULL, NULL, several, NULL };
+	AxisHttpSubsonicForm who = { TOKEN, NULL, NULL, NULL, NULL, "axis-sample" };
 	g_autoptr(GPtrArray) requests = NULL;
 	g_autoptr(GBytes) body = NULL;
 	g_autoptr(GError) error = NULL;
@@ -1829,6 +1834,26 @@ test_subsonic_form_is_fixed_and_escaped(Fixture *fx, gconstpointer data)
 	requests = axis_test_plex_requests(fx->plex);
 	text = g_ptr_array_index(requests, 0);
 	g_assert_nonnull(strstr(text, "\n\nu=axis-sample&t=" SUBSONIC_TOKEN_HEX "&s=" SUBSONIC_SALT "&v=1.16.1&c=axis&f=json&target="));
+	/* Several folders are one request, a "target" each, "+" and ":" escaped. */
+	g_clear_pointer(&requests, g_ptr_array_unref);
+	axis_test_plex_reset_requests(fx->plex);
+	g_clear_pointer(&body, g_bytes_unref);
+	g_assert_true(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_SCAN, &two, &body, NULL, &error));
+	requests = axis_test_plex_requests(fx->plex);
+	g_assert_cmpuint(requests->len, ==, 1);
+	text = g_ptr_array_index(requests, 0);
+	g_assert_nonnull(strstr(text, "&f=json&target=1%3A%2Fmusic%2FA%20%2B%20B&target=2%3A%2Fmusic%2FC%3AD\n"));
+	/* getUser names the user asked about, and goes to its own path. */
+	g_clear_pointer(&requests, g_ptr_array_unref);
+	axis_test_plex_reset_requests(fx->plex);
+	g_clear_pointer(&body, g_bytes_unref);
+	axis_test_plex_route_full(fx->plex, "/rest/getUser", 200, "application/json", NULL, NULL);
+	g_assert_true(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_USER, &who, &body, NULL, &error));
+	g_assert_no_error(error);
+	requests = axis_test_plex_requests(fx->plex);
+	text = g_ptr_array_index(requests, 0);
+	g_assert_true(g_str_has_prefix(text, "POST /rest/getUser\n"));
+	g_assert_nonnull(strstr(text, "&f=json&username=axis-sample\n"));
 }
 
 /* What is not a form of this request is refused before anything is sent. */
@@ -1836,16 +1861,32 @@ static void
 test_subsonic_bad_forms_are_refused(Fixture *fx, gconstpointer data)
 {
 	AxisHttpConfig config = subsonic_config_for(fx);
-	AxisHttpSubsonicForm both = { TOKEN, "axis-sample", SUBSONIC_TOKEN_HEX, SUBSONIC_SALT, NULL };
-	AxisHttpSubsonicForm none = { NULL, NULL, NULL, NULL, NULL };
-	AxisHttpSubsonicForm bad_hex = { NULL, "axis-sample", "not-hex", SUBSONIC_SALT, NULL };
-	AxisHttpSubsonicForm control = { TOKEN "\n", NULL, NULL, NULL, NULL };
-	AxisHttpSubsonicForm target_on_ping = { TOKEN, NULL, NULL, NULL, "1:/music" };
-	AxisHttpSubsonicForm bad_utf8 = { TOKEN, NULL, NULL, NULL, "1:/music/\xff" };
-	const AxisHttpSubsonicForm *forms[] = { &both, &none, &bad_hex, &control, &bad_utf8, NULL };
+	static const gchar *const music[] = { "1:/music", NULL };
+	static const gchar *const bad[] = { "1:/music/\xff", NULL };
+	static const gchar *const no_targets[] = { NULL };
+	static const gchar *const second_bad[] = { "1:/music", "1:/music/a\tb", NULL };
+	const gchar *many[AXIS_HTTP_SUBSONIC_MAX_TARGETS + 2];
+	AxisHttpSubsonicForm both = { TOKEN, "axis-sample", SUBSONIC_TOKEN_HEX, SUBSONIC_SALT, music, NULL };
+	AxisHttpSubsonicForm none = { NULL, NULL, NULL, NULL, music, NULL };
+	AxisHttpSubsonicForm bad_hex = { NULL, "axis-sample", "not-hex", SUBSONIC_SALT, music, NULL };
+	AxisHttpSubsonicForm control = { TOKEN "\n", NULL, NULL, NULL, music, NULL };
+	AxisHttpSubsonicForm target_on_ping = { TOKEN, NULL, NULL, NULL, music, NULL };
+	AxisHttpSubsonicForm bad_utf8 = { TOKEN, NULL, NULL, NULL, bad, NULL };
+	AxisHttpSubsonicForm empty = { TOKEN, NULL, NULL, NULL, no_targets, NULL };
+	AxisHttpSubsonicForm no_list = { TOKEN, NULL, NULL, NULL, NULL, NULL };
+	AxisHttpSubsonicForm one_bad = { TOKEN, NULL, NULL, NULL, second_bad, NULL };
+	AxisHttpSubsonicForm too_many = { TOKEN, NULL, NULL, NULL, many, NULL };
+	AxisHttpSubsonicForm user_on_scan = { TOKEN, NULL, NULL, NULL, music, "axis-sample" };
+	AxisHttpSubsonicForm no_user = { TOKEN, NULL, NULL, NULL, NULL, NULL };
+	const AxisHttpSubsonicForm *forms[] = { &both, &none, &bad_hex, &control, &bad_utf8, &empty, &no_list, &one_bad,
+		&too_many, &user_on_scan, NULL };
 	g_autoptr(GBytes) body = NULL;
 	g_autoptr(GError) error = NULL;
 	guint i;
+
+	for (i = 0; i < AXIS_HTTP_SUBSONIC_MAX_TARGETS + 1; i++)
+		many[i] = "1:/music";
+	many[i] = NULL;
 
 	for (i = 0; forms[i] != NULL; i++) {
 		g_assert_false(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_SCAN, forms[i], &body, NULL, &error));
@@ -1855,11 +1896,19 @@ test_subsonic_bad_forms_are_refused(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_PING, &target_on_ping, &body, NULL, &error));
 	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
 	g_clear_error(&error);
+	/* getUser needs the user asked about. */
+	g_assert_false(axis_http_post_subsonic(&config, AXIS_HTTP_SUBSONIC_USER, &no_user, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
 	g_assert_false(axis_http_post_subsonic(&config, (AxisHttpSubsonicCall)99, &both, &body, NULL, &error));
 	g_clear_error(&error);
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
 	g_assert_true(axis_http_subsonic_permitted("POST", "/rest/startScan"));
+	g_assert_true(axis_http_subsonic_permitted("POST", "/rest/getScanStatus"));
+	g_assert_true(axis_http_subsonic_permitted("POST", "/rest/getUser"));
+	g_assert_true(axis_http_subsonic_permitted("POST", "/rest/tokenInfo"));
 	g_assert_false(axis_http_subsonic_permitted("POST", "/rest/deletePlaylist"));
+	g_assert_false(axis_http_subsonic_permitted("POST", "/rest/createUser"));
 	g_assert_false(axis_http_subsonic_permitted("GET", "/rest/startScan"));
 }
 

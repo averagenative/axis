@@ -25,9 +25,12 @@
  *    below as data (%AXIS_HTTP_RESCAN_METHOD, %AXIS_HTTP_RESCAN_PATH):
  *    axis_http_post_rescan() asks Jellyfin to rescan folders, with a body
  *    this file builds from a fixed shape.  Nothing else can be written to a
- *    media server except Navidrome's three requests, which are a form
+ *    media server except Navidrome's six requests, which are a form
  *    (%AXIS_HTTP_SUBSONIC_METHOD, axis_http_post_subsonic()) so that its
- *    credential is in no address.  The third is one pinned request to a metadata provider
+ *    credential is in no address.  (Where a Navidrome takes no form, its
+ *    Navidrome file sends the same requests as GETs, signed in with a user
+ *    name and Subsonic's token only, never with an API key or a password:
+ *    compat/axis-compat-notify-navidrome.c.)  The third is one pinned request to a metadata provider
  *    (%AXIS_HTTP_LOGIN_METHOD, %AXIS_HTTP_LOGIN_PATH): axis_http_post_login()
  *    exchanges TheTVDB's key (and PIN) for a token, with a body this file
  *    builds from those two values alone.  The fourth and fifth are a books
@@ -551,21 +554,33 @@ axis_http_post_rescan(
  * formPost extension, a request goes as a POST with the credential in a form
  * body, so that the credential is in no address (the server's and a proxy's
  * logs hold addresses).  Declared as data, as the rescan is: this method to
- * exactly one of three paths (no query), with a body this file builds from
- * fixed field names (axis_http_post_subsonic()). */
+ * exactly one of six paths (no query), with a body this file builds from
+ * fixed field names (axis_http_post_subsonic()).  Only startScan changes
+ * anything on the server: the others read (the connection, the libraries,
+ * whether a scan runs, and whether the user is an administrator). */
 #define AXIS_HTTP_SUBSONIC_METHOD     "POST"
 #define AXIS_HTTP_SUBSONIC_PING_PATH    "/rest/ping"
 #define AXIS_HTTP_SUBSONIC_FOLDERS_PATH "/rest/getMusicFolders"
 #define AXIS_HTTP_SUBSONIC_SCAN_PATH    "/rest/startScan"
+#define AXIS_HTTP_SUBSONIC_STATUS_PATH  "/rest/getScanStatus"
+#define AXIS_HTTP_SUBSONIC_USER_PATH    "/rest/getUser"
+#define AXIS_HTTP_SUBSONIC_TOKEN_INFO_PATH "/rest/tokenInfo"
 
 /* The longest user name, key, token, salt and target taken. */
 #define AXIS_HTTP_SUBSONIC_MAX_VALUE_BYTES 1100
+
+/* The most folders one scan names (Navidrome takes "target" more than once,
+ * and scans them all in one scan). */
+#define AXIS_HTTP_SUBSONIC_MAX_TARGETS 50
 
 typedef enum
 {
 	AXIS_HTTP_SUBSONIC_PING = 1,
 	AXIS_HTTP_SUBSONIC_FOLDERS,
-	AXIS_HTTP_SUBSONIC_SCAN
+	AXIS_HTTP_SUBSONIC_SCAN,
+	AXIS_HTTP_SUBSONIC_SCAN_STATUS,
+	AXIS_HTTP_SUBSONIC_USER,
+	AXIS_HTTP_SUBSONIC_TOKEN_INFO
 } AxisHttpSubsonicCall;
 
 /**
@@ -576,15 +591,19 @@ typedef enum
  * @token: (nullable): the token of Subsonic's sign-in: the hexadecimal MD5 of
  *   the password followed by @salt ("t")
  * @salt: (nullable): the salt ("s"): hexadecimal
- * @target: (nullable): for the scan alone, "<library id>:<folder>" ("target")
+ * @targets: (nullable) (array zero-terminated=1): for the scan alone, one to
+ *   %AXIS_HTTP_SUBSONIC_MAX_TARGETS folders, each "<library id>:<folder>"
+ *   (a "target" field each)
+ * @username: (nullable): for getUser alone, the user asked about ("username")
  */
 typedef struct
 {
-	const gchar *api_key;
-	const gchar *user;
-	const gchar *token;
-	const gchar *salt;
-	const gchar *target;
+	const gchar        *api_key;
+	const gchar        *user;
+	const gchar        *token;
+	const gchar        *salt;
+	const gchar *const *targets;
+	const gchar        *username;
 } AxisHttpSubsonicForm;
 
 /**
@@ -593,7 +612,7 @@ typedef struct
  * @path: its path as it would be sent
  *
  * Whether a request without a download client's session may be sent as one of
- * Navidrome's three: %AXIS_HTTP_SUBSONIC_METHOD to one of the three paths,
+ * Navidrome's six: %AXIS_HTTP_SUBSONIC_METHOD to one of the six paths,
  * exactly.
  */
 gboolean
@@ -607,17 +626,20 @@ axis_http_subsonic_permitted(
  * @config: the media server's connection, as for axis_http_get(), without a
  *   header for the secret (the secret is in the form); its @token is the
  *   password or the key, and is blanked out of every message
- * @call: which of the three requests
- * @form: the credential and, for the scan, the target
+ * @call: which of the six requests
+ * @form: the credential and, for the scan, the targets (for getUser, the
+ *   user name asked about)
  * @body: (out) (transfer full): the body of a 2xx answer
  * @response: (out) (optional): as for axis_http_get_full()
  *
  * POSTs a form of the fields "apiKey", or "u", "t" and "s"; "v", "c" and "f"
- * (fixed: the API's version, "axis", and JSON); and for the scan "target".
- * Every value is escaped as a form's is.  A form out of shape (no
- * credential, both kinds of credential, a value with a control character or
- * too long, a target for a request that takes none, no target for the scan,
- * a token or a salt that is not hexadecimal) fails with
+ * (fixed: the API's version, "axis", and JSON); for the scan a "target" for
+ * each folder; and for getUser "username".  Every value is escaped as a
+ * form's is.  A form out of shape (no credential, both kinds of credential,
+ * a value with a control character or too long, a target for a request that
+ * takes none, no target or more than %AXIS_HTTP_SUBSONIC_MAX_TARGETS for the
+ * scan, a user name asked about by any request but getUser or none by it, a
+ * token or a salt that is not hexadecimal) fails with
  * %AXIS_HTTP_ERROR_CONFIG, sending nothing.  A redirect of any kind fails the
  * request: the form is sent once, to the origin it was meant for.
  *

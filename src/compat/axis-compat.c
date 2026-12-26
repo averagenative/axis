@@ -141,6 +141,9 @@ axis_compat_new(
 	self->tuning.request_timeout_ms = AXIS_HTTP_DEFAULT_TIMEOUT_MS;
 	self->tuning.max_body_bytes = AXIS_HTTP_DEFAULT_MAX_BYTES;
 	self->tuning.max_session_rows = AXIS_COMPAT_MAX_SESSION_ROWS;
+	self->tuning.navidrome_budget_ms = AXIS_COMPAT_NAVIDROME_BUDGET_MS;
+	self->tuning.navidrome_busy_wait_ms = AXIS_COMPAT_NAVIDROME_BUSY_WAIT_MS;
+	self->tuning.navidrome_poll_ms = AXIS_COMPAT_NAVIDROME_POLL_MS;
 	return self;
 }
 
@@ -177,6 +180,12 @@ axis_compat_set_tuning(
 		self->tuning.max_body_bytes = tuning->max_body_bytes;
 	if (tuning->max_session_rows != 0)
 		self->tuning.max_session_rows = tuning->max_session_rows;
+	if (tuning->navidrome_budget_ms != 0)
+		self->tuning.navidrome_budget_ms = tuning->navidrome_budget_ms;
+	if (tuning->navidrome_busy_wait_ms != 0)
+		self->tuning.navidrome_busy_wait_ms = tuning->navidrome_busy_wait_ms;
+	if (tuning->navidrome_poll_ms != 0)
+		self->tuning.navidrome_poll_ms = tuning->navidrome_poll_ms;
 }
 
 void

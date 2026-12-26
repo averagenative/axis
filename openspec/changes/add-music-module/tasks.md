@@ -303,7 +303,7 @@ Build:
 - [x] 5.1 `src/compat/axis-compat-navidrome.c`: a third kind of media server through the notify layer of `src/compat/axis-compat-notify.h`; `getMusicFolders` for its libraries; the path map; `startScan` with `target=<library id>:<folder>`; a form body where `formPost` is offered; the credential (an API key, or a user name and password for the token sign-in) as a secret setting; retries as for Plex and Jellyfin. Migration `music_navidrome`.
 - [x] 5.2 The form on Media servers: the address, the credential with where to get it (Navidrome's page about it, its host added to `NAMED_HOSTS`), the recommendation of a user made for Axis, the libraries mapped to Music folders, "Test the connection".
 - [x] 5.3 The music module records each folder it changes (filed, tagged, renamed, removed) for the notify layer.
-- [ ] 5.4 `make check-navidrome`: a real Navidrome in a container (pinned by digest) with made-up music, as `make check-jellyfin` does, not part of `make test`; it checks A22 to A26, and what writing MusicBrainz ids into a made-up album's files does to Navidrome's ids for it. Written, not run: no container was pulled for it, and `tests/navidrome/up.sh` refuses to start until the image tag and digest are filled in.
+- [x] 5.4 `make check-navidrome`: a real Navidrome in a container (pinned by digest) with made-up music, as `make check-jellyfin` does, not part of `make test`; it checks A22 to A26, and what writing MusicBrainz ids into a made-up album's files does to Navidrome's ids for it. Pinned to Navidrome 0.66.0 by tag and digest and run on 2026-12-26: it passed (`design.md` section 10, "As measured").
 - [x] 5.5 The guide page "Listen on a phone through Navidrome" (`docs/41-listen-on-a-phone-through-navidrome.md`), and `docs/21-use-plex-or-jellyfin-beside-axis.md` and `docs/15-use-axis-from-a-phone.md` updated. Known limits: Navidrome gives no evidence of devices; what Navidrome does with ids that Axis writes.
 
 Tests, `client-compatibility`:
@@ -314,10 +314,11 @@ Tests, `client-compatibility`:
 - [x] 5.13 `/compat/navidrome/secret`: The credential is never shown.
 - [x] 5.14 `/web/compat/navidrome-form`: The form.
 - [x] 5.15 `/web/compat/navidrome-refused`: Testing the connection.
+- [x] 5.16 The findings of the review, each with a test that fails without its fix (`design.md` section 10, "As measured" and "As built after the review"): `/compat/navidrome/burst`, `many`, `busy` and `busy-long` (a scan sent while one runs is dropped); `not-admin`, `not-admin-test` and `/web/compat/navidrome-not-admin` (a user who may not scan); `failing-since` and `/web/compat/navidrome-notice` (the notice measures from the first failure); `get-key` and `no-api-keys` (no key in an address); `choose-atomic` and `/web/compat/navidrome-form` (a refused choice changes nothing); `no-libraries` (an answer without libraries forgets nothing); `refused-folder`, `failed-folder` and `refused-in-a-row` (a folder refused fails alone); `budget` (a time budget per run); `old-version` and `not-navidrome` (no target to a server that would scan everything); and `secret`, `secret-password`, `secret-get` and `secret-get-password` searching every table, log line, job row and request line for the key, the password and each token.
 
 Review:
 
-- [ ] 5.20 The review of stage 3 by someone who did not write it: the credential followed through every request, log line, page, notice and stored job; a server that answers slowly, wrongly or not at all.
+- [x] 5.20 The review of stage 3 by someone who did not write it: the credential followed through every request, log line, page, notice and stored job; a server that answers slowly, wrongly or not at all. Done for pull request 205; its findings are fixed in 5.16.
 
 ## 6. Stage 4: the music already there, and the import folder (hard)
 

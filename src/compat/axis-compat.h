@@ -132,14 +132,30 @@ typedef struct _AxisCompat AxisCompat;
  * AxisCompatTuning:
  *
  * For tests: the request deadline and size cap, and the settings-independent
- * clock offset of the next-poll arithmetic (not used by the daemon).
+ * clock offset of the next-poll arithmetic (not used by the daemon); and
+ * Navidrome's time budget of one notify run, how long a run waits at first
+ * for a scan that Axis did not start, and how often it asks whether a scan
+ * runs.  A field left 0 keeps its value.
  */
 typedef struct
 {
 	guint  request_timeout_ms;
 	gsize  max_body_bytes;
 	gint64 max_session_rows;
+	guint  navidrome_budget_ms;
+	guint  navidrome_busy_wait_ms;
+	guint  navidrome_poll_ms;
 } AxisCompatTuning;
+
+/* Telling Navidrome (axis-compat-notify-navidrome.c): a notify run spends at
+ * most this long on it, so that a slow Navidrome cannot hold the queue that
+ * Plex's and Jellyfin's jobs share; what is not sent waits for the next run.
+ * A scan that Navidrome runs when the run begins (its own, or another
+ * client's) is waited for at most AXIS_COMPAT_NAVIDROME_BUSY_WAIT_MS, then the
+ * folders wait a minute.  Whether a scan runs is asked this often. */
+#define AXIS_COMPAT_NAVIDROME_BUDGET_MS    120000
+#define AXIS_COMPAT_NAVIDROME_BUSY_WAIT_MS 10000
+#define AXIS_COMPAT_NAVIDROME_POLL_MS      1000
 
 /* A media server that lies (or an attack on the link) could invent a new
  * session at every look; once this many are stored, new sessions are no

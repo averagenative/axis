@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "compat/axis-compat-notify.h"
 #include "compat/axis-compat-private.h"
 #include "compat/axis-compat-report.h"
 
@@ -92,6 +93,60 @@ invalid(
 	return FALSE;
 }
 
+/* The choice, written in one transaction once everything is checked: the
+ * folder's earlier path for Navidrome goes, and (unless @library_id is
+ * %NULL, for none) its new path and library come.  A path that another
+ * folder has already is a problem, and nothing is changed. */
+static gboolean
+write_choice(
+	AxisCompat   *self,
+	const gchar  *root_id,
+	const gchar  *axis_path,
+	const gchar  *library_id,
+	const gchar  *server_path,
+	gchar       **problem,
+	GError      **error
+){
+	g_autoptr(GError) local = NULL;
+	const gchar *params[3];
+	AxisDbConn *conn;
+	gboolean ok;
+
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, &local);
+	params[0] = axis_path;
+	ok = ok && axis_db_conn_exec(conn,
+		"DELETE FROM compat_path_map WHERE server_kind = 'navidrome' AND axis_path = $1::text", 1, params, NULL, &local);
+	params[0] = root_id;
+	if (ok && library_id == NULL)
+		ok = axis_db_conn_exec(conn, "DELETE FROM navidrome_root WHERE root_id = $1::bigint", 1, params, NULL, &local);
+	if (ok && library_id != NULL) {
+		params[0] = server_path;
+		params[1] = axis_path;
+		ok = axis_db_conn_exec(conn,
+			"INSERT INTO compat_path_map (server_path, axis_path, server_kind) VALUES ($1::text, $2::text, 'navidrome')",
+			2, params, NULL, &local);
+		params[0] = root_id;
+		params[1] = library_id;
+		ok = ok && axis_db_conn_exec(conn,
+			"INSERT INTO navidrome_root (root_id, library_id) VALUES ($1::bigint, $2::text)"
+			" ON CONFLICT (root_id) DO UPDATE SET library_id = EXCLUDED.library_id", 2, params, NULL, &local);
+	}
+	ok = ok && axis_db_conn_commit(conn, &local);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (ok)
+		return TRUE;
+	if (g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION))
+		return invalid(problem, error, "Another folder is mapped to that path already. Give each Music folder the "
+			"path where Navidrome sees it.");
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
+}
+
 gboolean
 axis_compat_navidrome_choose(
 	AxisCompat   *self,
@@ -103,15 +158,18 @@ axis_compat_navidrome_choose(
 ){
 	g_autoptr(AxisDbResult) root = NULL;
 	g_autoptr(AxisDbResult) listed = NULL;
+	g_autoptr(GError) local = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, root_id);
 	g_autofree gchar *axis_path = NULL;
 	g_autofree gchar *clean = NULL;
 	g_autofree gchar *why = NULL;
-	const gchar *params[3];
+	const gchar *params[1];
 	gboolean none = library_id == NULL || library_id[0] == '\0';
+	guint count = 0;
 
 	if (problem != NULL)
 		*problem = NULL;
+	/* Everything is checked first: a refused choice changes nothing. */
 	params[0] = id;
 	if (!axis_db_pool_exec(self->pool,
 	        "SELECT CASE WHEN r.rel_path = '' THEN v.path ELSE v.path || '/' || r.rel_path END"
@@ -123,20 +181,12 @@ axis_compat_navidrome_choose(
 	axis_path = axis_compat_path_normalize(axis_db_result_get_text(root, 0, 0), NULL);
 	if (axis_path == NULL)
 		return invalid(problem, error, "Axis cannot name that folder.");
-	/* The folder's earlier path for Navidrome goes, whatever follows. */
-	params[0] = axis_path;
-	if (!axis_db_pool_exec(self->pool,
-	        "DELETE FROM compat_path_map WHERE server_kind = 'navidrome' AND axis_path = $1::text", 1, params, NULL,
-	        error))
-		return FALSE;
-	params[0] = id;
 	if (none)
-		return axis_db_pool_exec(self->pool, "DELETE FROM navidrome_root WHERE root_id = $1::bigint", 1, params, NULL,
-			error);
+		return write_choice(self, id, axis_path, NULL, NULL, problem, error);
 	if (!axis_compat_navidrome_id_valid(library_id))
 		return invalid(problem, error, "That is not a Navidrome library.");
-	params[1] = library_id;
-	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM navidrome_library WHERE library_id = $1::text", 1, &params[1],
+	params[0] = library_id;
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM navidrome_library WHERE library_id = $1::text", 1, params,
 	        &listed, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(listed) == 0)
@@ -149,11 +199,11 @@ axis_compat_navidrome_choose(
 		g_set_error_literal(error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_INVALID, "invalid path");
 		return FALSE;
 	}
-	if (!axis_compat_path_map_add_kind(self, AXIS_COMPAT_KIND_NAVIDROME, clean, axis_path, problem, error))
+	if (!write_choice(self, id, axis_path, library_id, clean, problem, error))
 		return FALSE;
-	params[0] = id;
-	params[1] = library_id;
-	return axis_db_pool_exec(self->pool,
-		"INSERT INTO navidrome_root (root_id, library_id) VALUES ($1::bigint, $2::text)"
-		" ON CONFLICT (root_id) DO UPDATE SET library_id = EXCLUDED.library_id", 2, params, NULL, error);
+	/* The folders that no mapping reached may be reached now. */
+	if (!axis_compat_notify_retry_unmapped(self, AXIS_COMPAT_KIND_NAVIDROME, &count, &local))
+		g_warning("compat: the rescan requests that no path mapping reached were not looked at again: %s",
+			local->message);
+	return TRUE;
 }

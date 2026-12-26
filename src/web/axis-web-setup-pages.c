@@ -1290,15 +1290,20 @@ navidrome_card(
 	HtmxNode *form;
 	guint i;
 
+	how_add_text(how, "The version: Axis needs Navidrome " AXIS_COMPAT_NAVIDROME_MIN_VERSION " or later. An older "
+		"Navidrome scans every library when it is asked to scan one folder, so Axis does not ask it.");
 	how_add_text(how, "The address: the one Axis can reach Navidrome at, with its port, such as "
 		"http://192.168.1.12:4533.");
-	how_add(how, line_with_links(NULL, "The credential: Axis signs in to Navidrome as an administrator, to "
-		"ask it to scan the one folder that changed. Make a user for Axis alone in Navidrome (sign in as an "
-		"administrator and open Users), turn on its administrator switch, and give Axis that user's name and "
-		"password. Where your Navidrome offers API keys, a key made for that user takes the "
-		"place of both: leave the user name empty and give the key. ", NAVIDROME_DOCS, "Navidrome's documentation",
+	how_add(how, line_with_links(NULL, "The credential: Navidrome lets only an administrator ask for a scan, "
+		"and Axis asks it to scan the one folder that changed. Make a user for Axis alone in Navidrome (sign in as "
+		"an administrator and open Users), turn on its administrator switch, and give Axis that user's name and "
+		"password. Axis sends the password only as Subsonic's token, never itself. Where your Navidrome offers API "
+		"keys, a key made for that user takes the place of both: leave the user name empty and give the key. Axis "
+		"sends a key only in the body of a request, never in an address, so a Navidrome that does not take "
+		"requests as a form needs the user name and the password. ", NAVIDROME_DOCS, "Navidrome's documentation",
 		".", NULL));
-	how_add_text(how, "Test the connection. Axis then reads Navidrome's music libraries, and the form below offers them.");
+	how_add_text(how, "Test the connection: it says when the user is not an administrator, or when this Navidrome "
+		"is too old. Axis then reads Navidrome's music libraries, and the form below offers them.");
 	how_add_text(how, "For each Music folder, choose the library that holds it and say where Navidrome sees the folder.");
 	ADD(card, how);
 	form = settings_form(self, request, AXIS_COMPAT_MODULE_ID, navidrome_keys, "Save the Navidrome connection",

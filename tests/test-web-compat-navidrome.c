@@ -6,10 +6,15 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The same shell as test-web-compat-jellyfin.c, with the stand-in of
- * axis-test-navidrome.h.  Tasks 5.14 and 5.15:
+ * axis-test-navidrome.h.  Tasks 5.14 and 5.15, each with an API key and
+ * with a user name and a password (the cases ending in -password):
  *
- *   /web/compat/navidrome-form      the form
+ *   /web/compat/navidrome-form      the form; a refused choice keeps the
+ *                                   earlier one (review of PR 205, finding 5)
  *   /web/compat/navidrome-refused   testing the connection
+ *   /web/compat/navidrome-not-admin a user who may not scan (finding 2)
+ *   /web/compat/navidrome-notice    the notice of a Navidrome that fails waits
+ *                                   from the first failure (finding 3)
  */
 
 #ifndef _GNU_SOURCE
@@ -89,7 +94,10 @@ typedef struct
 	AxisTestLibrary     view;
 	AxisTestSavings     s;
 	AxisTestCompat      tc;
+	gint                flags;
 } Fixture;
+
+#define F_PASSWORD 1	/* a user name and a password, not an API key */
 
 #define SKIP_WITHOUT_DB(fx) do { if ((fx)->db == NULL) return; } while (0)
 
@@ -100,6 +108,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	AxisLibraryTuning tuning;
 
 	memset(fx, 0, sizeof(*fx));
+	fx->flags = GPOINTER_TO_INT(data);
 	axis_test_log_init();
 	axis_test_log_reset();
 	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is offline at*");
@@ -209,14 +218,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->tc.settings = fx->settings;
 	fx->tc.estimator = fx->estimator;
 	fx->tc.compat = fx->compat;
+	/* The connection is saved through the Settings form, by each test. */
 	fx->nd = axis_test_navidrome_new();
-	{
-		g_autofree gchar *base = axis_test_navidrome_base(fx->nd);
-
-		g_assert_true(axis_settings_set(fx->settings, AXIS_COMPAT_NAVIDROME_ADDRESS, base, &error));
-		g_assert_true(axis_settings_set(fx->settings, AXIS_COMPAT_NAVIDROME_TOKEN, AXIS_TEST_NAVIDROME_KEY, &error));
-		g_assert_no_error(error);
-	}
 }
 
 static void
@@ -345,25 +348,108 @@ assert_links_safe(const gchar *body)
 	}
 }
 
-/* Every page that may show the credential, as an administrator: none does. */
+/* The secret given for this test: the key, or the password. */
+static const gchar *
+secret_of(Fixture *fx)
+{
+	return (fx->flags & F_PASSWORD) != 0 ? AXIS_TEST_NAVIDROME_PASSWORD : AXIS_TEST_NAVIDROME_KEY;
+}
+
+/* The connection, saved as a person does it, through the Settings form
+ * (which writes an audit line of its own). */
+static void
+connect_through_the_form(Fixture *fx)
+{
+	g_autofree gchar *base = axis_test_navidrome_base(fx->nd);
+	g_autofree gchar *address = g_uri_escape_string(base, NULL, FALSE);
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+
+	if ((fx->flags & F_PASSWORD) != 0)
+		form = g_strdup_printf(AXIS_COMPAT_NAVIDROME_ADDRESS "=%s&" AXIS_COMPAT_NAVIDROME_USER "="
+			AXIS_TEST_NAVIDROME_USER "&" AXIS_COMPAT_NAVIDROME_TOKEN "=" AXIS_TEST_NAVIDROME_PASSWORD, address);
+	else
+		form = g_strdup_printf(AXIS_COMPAT_NAVIDROME_ADDRESS "=%s&" AXIS_COMPAT_NAVIDROME_TOKEN "="
+			AXIS_TEST_NAVIDROME_KEY, address);
+	reply = post_as(fx, fx->admin, "/admin/settings/" AXIS_COMPAT_MODULE_ID, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_lacks(reply.body, secret_of(fx));
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_compat_is_configured_kind(fx->compat, AXIS_COMPAT_KIND_NAVIDROME));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "audit: setting changed: key=" AXIS_COMPAT_NAVIDROME_TOKEN
+		" *"), ==, 1);
+}
+
+/* @needle is in no table of the database (but for the one setting row that
+ * holds the credential) and in no log line of any level, the audit lines
+ * among them. */
+static void
+assert_kept_nowhere(
+	Fixture     *fx,
+	const gchar *needle
+){
+	g_autofree gchar *names = axis_test_db_query(fx->db, "SELECT string_agg(quote_ident(tablename), ',' ORDER BY "
+		"tablename) FROM pg_tables WHERE schemaname = current_schema()");
+	g_auto(GStrv) tables = g_strsplit(names != NULL ? names : "", ",", -1);
+	g_autofree gchar *pattern = g_strconcat("*", needle, "*", NULL);
+	g_autofree gchar *like = g_strdup_printf("to_jsonb(x)::text LIKE '%%%s%%'", needle);
+	guint i;
+
+	g_assert_cmpuint(g_strv_length(tables), >, 10);
+	for (i = 0; tables[i] != NULL; i++) {
+		g_autofree gchar *table = g_strconcat(tables[i], " x", NULL);
+		g_autofree gchar *where = g_strcmp0(tables[i], "setting") == 0
+			? g_strdup_printf("%s AND x.key <> '" AXIS_COMPAT_NAVIDROME_TOKEN "'", like) : g_strdup(like);
+
+		if (axis_test_compat_count(&fx->tc, table, where) != 0)
+			g_error("a secret is in the table %s", tables[i]);
+	}
+	if (axis_test_log_count((GLogLevelFlags)G_LOG_LEVEL_MASK, pattern) != 0)
+		g_error("a secret is in a log line");
+}
+
+/* Every page that may show the credential, as an administrator: none shows
+ * the key, the password, or a token made of the password; and none of them
+ * is in a table, a log line, or a request line that Navidrome received (the
+ * requests are forms here, so no token is in an address either). */
 static void
 assert_secret_in_no_page(Fixture *fx)
 {
 	static const gchar *const paths[] = {
 		"/setup-guide", "/setup-guide/players", "/compat", "/compat/mapping", "/compat/rescans", "/admin/settings",
-		"/admin/modules", "/", NULL
+		"/admin/modules", "/attention", "/", NULL
 	};
+	g_autoptr(GPtrArray) needles = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *lines = axis_test_navidrome_request_lines(fx->nd);
+	g_autofree gchar *transcript = axis_test_plex_transcript(fx->nd->server);
 	guint i;
+	guint n;
 
+	g_ptr_array_add(needles, g_strdup(AXIS_TEST_NAVIDROME_KEY));
+	g_ptr_array_add(needles, g_strdup(AXIS_TEST_NAVIDROME_PASSWORD));
+	g_mutex_lock(&fx->nd->lock);
+	for (i = 0; i < fx->nd->salts->len; i++) {
+		g_autofree gchar *joined = g_strconcat(AXIS_TEST_NAVIDROME_PASSWORD, g_ptr_array_index(fx->nd->salts, i), NULL);
+
+		g_ptr_array_add(needles, g_compute_checksum_for_string(G_CHECKSUM_MD5, joined, -1));
+	}
+	g_mutex_unlock(&fx->nd->lock);
+	if ((fx->flags & F_PASSWORD) != 0)
+		g_assert_cmpuint(needles->len, >, 2);
 	for (i = 0; paths[i] != NULL; i++) {
 		AxisTestReply page = get_as(fx, fx->admin, paths[i]);
 
-		assert_lacks(page.body, AXIS_TEST_NAVIDROME_KEY);
-		assert_lacks(page.body, AXIS_TEST_NAVIDROME_PASSWORD);
+		g_assert_cmpuint(page.status, ==, 200);
+		for (n = 0; n < needles->len; n++)
+			assert_lacks(page.body, g_ptr_array_index(needles, n));
 		axis_test_reply_clear(&page);
 	}
-	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*" AXIS_TEST_NAVIDROME_KEY "*"), ==, 0);
-	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*" AXIS_TEST_NAVIDROME_KEY "*"), ==, 0);
+	for (n = 0; n < needles->len; n++) {
+		assert_kept_nowhere(fx, g_ptr_array_index(needles, n));
+		assert_lacks(lines, g_ptr_array_index(needles, n));
+	}
+	assert_lacks(lines, "apiKey");
+	assert_lacks(transcript, AXIS_TEST_NAVIDROME_PASSWORD);
 }
 
 /* ── Tests ──────────────────────────────────────────────────────── */
@@ -382,6 +468,7 @@ test_the_form(Fixture *fx, gconstpointer data)
 	g_autofree gchar *form = NULL;
 
 	SKIP_WITHOUT_DB(fx);
+	connect_through_the_form(fx);
 	page = get_as(fx, fx->admin, "/setup-guide/players");
 	g_assert_cmpuint(page.status, ==, 200);
 	assert_links_safe(page.body);
@@ -395,7 +482,11 @@ test_the_form(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, "href=\"https://www.navidrome.org/docs/\"");
 	assert_contains(page.body, "rel=\"noreferrer noopener\"");
 	assert_contains(page.body, "Where your Navidrome offers API keys");
-	assert_lacks(page.body, AXIS_TEST_NAVIDROME_KEY);
+	/* Which Navidrome, and when a key cannot be used. */
+	assert_contains(page.body, "Axis needs Navidrome 0.59.0 or later");
+	assert_contains(page.body, "never in an address, so a Navidrome that does not take requests as a form needs the "
+		"user name and the password");
+	assert_lacks(page.body, secret_of(fx));
 	/* The libraries are not known until the connection is tested. */
 	assert_contains(page.body, "Navidrome&#39;s libraries are not known yet");
 	assert_lacks(page.body, "Podcasts of Sample");
@@ -404,8 +495,8 @@ test_the_form(Fixture *fx, gconstpointer data)
 	/* Test the connection: it reads the libraries and says what came back. */
 	reply = post_as(fx, fx->admin, "/setup-guide/players/check", "server=navidrome");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Connected to Navidrome, with 2 music libraries, version 0.99.0-test.");
-	assert_lacks(reply.body, AXIS_TEST_NAVIDROME_KEY);
+	assert_contains(reply.body, "Connected to Navidrome, with 2 music libraries, version 0.66.0 (test).");
+	assert_lacks(reply.body, secret_of(fx));
 	/* The form of the Music folder offers them. */
 	assert_contains(reply.body, "Podcasts of Sample");
 	assert_contains(reply.body, select);
@@ -427,19 +518,26 @@ test_the_form(Fixture *fx, gconstpointer data)
 	page = get_as(fx, fx->admin, "/setup-guide/players");
 	assert_contains(page.body, "value=\"/music\"");
 	assert_contains(page.body, "selected");
-	assert_lacks(page.body, AXIS_TEST_NAVIDROME_KEY);
+	assert_lacks(page.body, secret_of(fx));
 	axis_test_reply_clear(&page);
-	/* A library that Navidrome did not list, and a path that is not one, are refused. */
+	/* A library that Navidrome did not list, and a path that is not one, are
+	 * refused, and the choice made before is kept whole: its library and its
+	 * path. */
 	g_clear_pointer(&form, g_free);
-	form = g_strdup_printf("root_id=%" G_GINT64_FORMAT "&library=9&server_path=%%2Fmusic", fx->s.music_a);
+	form = g_strdup_printf("root_id=%" G_GINT64_FORMAT "&library=9&server_path=%%2Fsrv%%2Felsewhere", fx->s.music_a);
 	reply = post_as(fx, fx->admin, "/setup-guide/players/navidrome", form);
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
 	g_clear_pointer(&form, g_free);
-	form = g_strdup_printf("root_id=%" G_GINT64_FORMAT "&library=1&server_path=music", fx->s.music_a);
+	form = g_strdup_printf("root_id=%" G_GINT64_FORMAT "&library=2&server_path=music", fx->s.music_a);
 	reply = post_as(fx, fx->admin, "/setup-guide/players/navidrome", form);
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "navidrome_root", "library_id = '1'"), ==, 1);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "navidrome_root", NULL), ==, 1);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_path_map", "server_kind = 'navidrome' AND server_path = '/music'"),
+		==, 1);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_path_map", "server_kind = 'navidrome'"), ==, 1);
 	/* A person who is not an administrator cannot choose. */
 	reply = post_as(fx, fx->viewer, "/setup-guide/players/navidrome", form);
 	g_assert_cmpuint(reply.status, ==, 403);
@@ -466,6 +564,7 @@ test_testing_a_refused_credential(Fixture *fx, gconstpointer data)
 	gint64 maps_before;
 
 	SKIP_WITHOUT_DB(fx);
+	connect_through_the_form(fx);
 	/* The libraries known from a test that worked. */
 	reply = post_as(fx, fx->admin, "/setup-guide/players/check", "server=navidrome");
 	assert_contains(reply.body, "Connected to Navidrome");
@@ -479,6 +578,7 @@ test_testing_a_refused_credential(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "The connection to Navidrome failed: Navidrome refused the credential.");
 	assert_lacks(reply.body, AXIS_TEST_NAVIDROME_KEY);
+	assert_lacks(reply.body, AXIS_TEST_NAVIDROME_PASSWORD);
 	assert_lacks(reply.body, "the server&#39;s own words");
 	axis_test_reply_clear(&reply);
 	/* Nothing else is changed. */
@@ -497,14 +597,87 @@ test_testing_a_refused_credential(Fixture *fx, gconstpointer data)
 	assert_secret_in_no_page(fx);
 }
 
-#define ADD(name, func) g_test_add("/web/compat/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
+/* A user who is not an administrator in Navidrome, which refuses such a
+ * user every scan: the test of the connection fails, says so plainly and
+ * says what to change in Navidrome, and keeps the libraries known before. */
+static void
+test_a_user_who_may_not_scan(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	connect_through_the_form(fx);
+	reply = post_as(fx, fx->admin, "/setup-guide/players/check", "server=navidrome");
+	assert_contains(reply.body, "Connected to Navidrome");
+	axis_test_reply_clear(&reply);
+	fx->nd->not_admin = TRUE;
+	reply = post_as(fx, fx->admin, "/setup-guide/players/check", "server=navidrome");
+	g_assert_cmpuint(reply.status, ==, 200);
+	if ((fx->flags & F_PASSWORD) != 0)
+		assert_contains(reply.body, "The connection to Navidrome failed: Navidrome&#39;s user " AXIS_TEST_NAVIDROME_USER
+			" is not an administrator, so Navidrome would refuse every scan. In Navidrome, open Users, turn on that "
+			"user&#39;s administrator switch, then test again.");
+	else
+		assert_contains(reply.body, "The connection to Navidrome failed: The user that this API key belongs to is not "
+			"an administrator in Navidrome, so Navidrome would refuse every scan. In Navidrome, open Users, turn on "
+			"that user&#39;s administrator switch, then test again.");
+	assert_lacks(reply.body, "Connected to Navidrome");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "navidrome_library", NULL), ==, 2);
+	assert_secret_in_no_page(fx);
+}
+
+/* The notice of a Navidrome whose requests fail: Navidrome is never polled,
+ * so the last request that worked may be weeks old.  The notice waits
+ * AXIS_ATTENTION_SERVER_WAIT_S from the first failure of this run of
+ * failures, and links to the Media servers page. */
+static void
+test_the_notice_waits_from_the_first_failure(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	connect_through_the_form(fx);
+	reply = post_as(fx, fx->admin, "/setup-guide/players/check", "server=navidrome");
+	assert_contains(reply.body, "Connected to Navidrome");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_test_compat_count(&fx->tc, "compat_state", "server_kind = 'navidrome'"), ==, 1);
+	/* Failing for a minute, after an answer 19 days ago: no notice yet. */
+	axis_test_db_exec(fx->db, "UPDATE compat_state SET failures = 3, last_error = 'As the test made it.',"
+		" last_poll_ok_at = now() - interval '19 days', started_at = now() - interval '30 days',"
+		" failing_since = now() - interval '1 minute' WHERE server_kind = 'navidrome'");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "requests to the media server");
+	axis_test_reply_clear(&reply);
+	/* Failing for two hours: a notice, which says for how long. */
+	axis_test_db_exec(fx->db, "UPDATE compat_state SET failing_since = now() - interval '2 hours'"
+		" WHERE server_kind = 'navidrome'");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<span>Axis&#39;s requests to the media server </span>");
+	assert_contains(reply.body, "have failed for 2 hours (3 tries in a row). Test the connection.");
+	assert_contains(reply.body, "<a href=\"/setup-guide/players\">Open Media servers</a>");
+	assert_lacks(reply.body, "19 days");
+	axis_test_reply_clear(&reply);
+	assert_secret_in_no_page(fx);
+}
+
+#define ADD(name, flags, func) \
+	g_test_add("/web/compat/" name, Fixture, GINT_TO_POINTER(flags), fixture_setup, func, fixture_teardown)
 
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
-	ADD("navidrome-form", test_the_form);
-	ADD("navidrome-refused", test_testing_a_refused_credential);
+	ADD("navidrome-form", 0, test_the_form);
+	ADD("navidrome-form-password", F_PASSWORD, test_the_form);
+	ADD("navidrome-refused", 0, test_testing_a_refused_credential);
+	ADD("navidrome-refused-password", F_PASSWORD, test_testing_a_refused_credential);
+	ADD("navidrome-not-admin", 0, test_a_user_who_may_not_scan);
+	ADD("navidrome-not-admin-password", F_PASSWORD, test_a_user_who_may_not_scan);
+	ADD("navidrome-notice", 0, test_the_notice_waits_from_the_first_failure);
 	return g_test_run();
 }

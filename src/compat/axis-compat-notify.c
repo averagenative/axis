@@ -231,6 +231,16 @@ finish_row(
 			"UPDATE compat_notify SET state = 'sent', done_at = now(), attempts = attempts + 1,"
 			" sent_folder = $3::text, note = NULL WHERE id = $1::bigint AND state = 'pending'"
 			" AND last_at = $2::timestamptz", 3, params, NULL, error);
+	case AXIS_COMPAT_NOTIFY_DEFERRED:
+		/* Not its fault (the run's time ran out, or the server was busy): it
+		 * keeps its tries, and waits a minute. */
+		params[2] = note;
+		params[3] = G_STRINGIFY(AXIS_COMPAT_NOTIFY_FIRST_RETRY_SECONDS);
+		summary->deferred++;
+		return axis_db_pool_exec(self->pool,
+			"UPDATE compat_notify SET note = left($3::text, 1000),"
+			" due_at = now() + $4::double precision * interval '1 second'"
+			" WHERE id = $1::bigint AND state = 'pending' AND last_at = $2::timestamptz", 4, params, NULL, error);
 	case AXIS_COMPAT_NOTIFY_UNMAPPED:
 		params[2] = note;
 		summary->unmapped++;
@@ -327,7 +337,8 @@ run_kind(
 	if (!axis_db_pool_exec(self->pool,
 	        "SELECT id, folder, change, last_at::text, attempts, first_at < now() - interval '1 hour'"
 	        " FROM compat_notify WHERE server_kind = $1::text AND state = 'pending' AND ($2::boolean OR due_at <= now())"
-	        " ORDER BY id LIMIT $3::integer", 3, params, &rows, error))
+	        /* A folder that keeps failing goes behind those that have not. */
+	        " ORDER BY attempts, id LIMIT $3::integer", 3, params, &rows, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(rows) == 0)
 		return TRUE;

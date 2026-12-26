@@ -86,7 +86,8 @@ read_reply(
 	gboolean open = FALSE;
 
 	memset(reply, 0, sizeof(*reply));
-	reply->ok = g_strcmp0(status, "ok") == 0;
+	/* "ok" with an error beside it is not taken for ok. */
+	reply->ok = g_strcmp0(status, "ok") == 0 && axis_json_type(error) != AXIS_JSON_OBJECT;
 	if (axis_json_type(error) == AXIS_JSON_OBJECT &&
 	    axis_json_get_integer(axis_json_member(error, "code"), 0, 100000, &code))
 		reply->error_code = (gint)code;
@@ -154,10 +155,15 @@ axis_compat_navidrome_parse_folders(
 
 	if (response == NULL)
 		return NULL;
-	folders = g_ptr_array_new_with_free_func((GDestroyNotify)axis_compat_navidrome_folder_free);
 	list = axis_json_member(axis_json_member(response, "musicFolders"), "musicFolder");
-	for (i = 0; axis_json_type(list) == AXIS_JSON_ARRAY && i < axis_json_length(list) &&
-	     folders->len < AXIS_COMPAT_NAVIDROME_MAX_FOLDERS; i++) {
+	/* Navidrome lists its libraries as an array, even one alone (measured,
+	 * 0.66.0): anything else is an answer without them. */
+	if (axis_json_type(list) != AXIS_JSON_ARRAY) {
+		set_problem(problem, "Navidrome answered without its libraries");
+		return NULL;
+	}
+	folders = g_ptr_array_new_with_free_func((GDestroyNotify)axis_compat_navidrome_folder_free);
+	for (i = 0; i < axis_json_length(list) && folders->len < AXIS_COMPAT_NAVIDROME_MAX_FOLDERS; i++) {
 		const AxisJsonNode *entry = axis_json_element(list, i);
 		AxisCompatNavidromeFolder *folder;
 		const gchar *raw;
@@ -174,7 +180,130 @@ axis_compat_navidrome_parse_folders(
 			folder->name = g_strdup(raw);
 		g_ptr_array_add(folders, folder);
 	}
+	if (folders->len == 0) {
+		g_ptr_array_unref(folders);
+		set_problem(problem, "Navidrome answered without its libraries");
+		return NULL;
+	}
 	return folders;
+}
+
+gboolean
+axis_compat_navidrome_parse_scan_status(
+	const gchar  *data,
+	gsize         length,
+	gboolean     *scanning,
+	gchar       **problem
+){
+	g_autoptr(AxisJsonDoc) doc = NULL;
+	const AxisJsonNode *response = response_of(data, length, &doc, problem);
+
+	*scanning = FALSE;
+	if (response == NULL)
+		return FALSE;
+	if (!axis_json_get_boolean(axis_json_member(axis_json_member(response, "scanStatus"), "scanning"), scanning)) {
+		set_problem(problem, "Navidrome did not say whether it is scanning");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_compat_navidrome_parse_user(
+	const gchar  *data,
+	gsize         length,
+	gboolean     *admin,
+	gchar       **problem
+){
+	g_autoptr(AxisJsonDoc) doc = NULL;
+	const AxisJsonNode *response = response_of(data, length, &doc, problem);
+
+	*admin = FALSE;
+	if (response == NULL)
+		return FALSE;
+	if (!axis_json_get_boolean(axis_json_member(axis_json_member(response, "user"), "adminRole"), admin)) {
+		set_problem(problem, "Navidrome did not say whether the user is an administrator");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_compat_navidrome_parse_token_info(
+	const gchar  *data,
+	gsize         length,
+	gchar       **username,
+	gchar       **problem
+){
+	g_autoptr(AxisJsonDoc) doc = NULL;
+	const AxisJsonNode *response = response_of(data, length, &doc, problem);
+
+	*username = NULL;
+	if (response == NULL)
+		return FALSE;
+	*username = text_of(axis_json_member(axis_json_member(response, "tokenInfo"), "username"),
+		AXIS_COMPAT_NAVIDROME_TEXT_CHARS);
+	if (*username == NULL) {
+		set_problem(problem, "Navidrome did not say whose API key it is");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* A number of at most six digits at *@p, which it passes. */
+static gboolean
+version_number(
+	const gchar **p,
+	guint        *number
+){
+	guint n = 0;
+	guint digits = 0;
+
+	while (g_ascii_isdigit(**p) && digits < 6) {
+		n = n * 10 + (guint)(**p - '0');
+		(*p)++;
+		digits++;
+	}
+	*number = n;
+	return digits > 0 && !g_ascii_isdigit(**p);
+}
+
+gboolean
+axis_compat_navidrome_version_parse(
+	const gchar *version,
+	guint        numbers[3]
+){
+	const gchar *p = version;
+
+	numbers[0] = numbers[1] = numbers[2] = 0;
+	if (p == NULL)
+		return FALSE;
+	if (*p == 'v')
+		p++;
+	if (!version_number(&p, &numbers[0]) || *p != '.')
+		return FALSE;
+	p++;
+	if (!version_number(&p, &numbers[1]))
+		return FALSE;
+	if (*p == '.') {
+		p++;
+		if (!version_number(&p, &numbers[2]))
+			numbers[2] = 0;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_compat_navidrome_version_ok(
+	const gchar *type,
+	const gchar *version
+){
+	guint numbers[3];
+
+	if (g_strcmp0(type, "navidrome") != 0 || !axis_compat_navidrome_version_parse(version, numbers))
+		return FALSE;
+	return numbers[0] > AXIS_COMPAT_NAVIDROME_MIN_MAJOR ||
+		(numbers[0] == AXIS_COMPAT_NAVIDROME_MIN_MAJOR && numbers[1] >= AXIS_COMPAT_NAVIDROME_MIN_MINOR);
 }
 
 gboolean

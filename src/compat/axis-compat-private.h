@@ -110,7 +110,9 @@ typedef enum
 	AXIS_COMPAT_NOTIFY_UNDECIDED,
 	AXIS_COMPAT_NOTIFY_SENT,
 	AXIS_COMPAT_NOTIFY_UNMAPPED,	/* nothing was sent: no library holds the folder */
-	AXIS_COMPAT_NOTIFY_FAILED	/* the request failed: tried again later */
+	AXIS_COMPAT_NOTIFY_FAILED,	/* the request failed: tried again later */
+	AXIS_COMPAT_NOTIFY_DEFERRED	/* not sent in this run, through no fault of its own: no try is
+					 * counted, and it waits AXIS_COMPAT_NOTIFY_FIRST_RETRY_SECONDS */
 } AxisCompatNotifyResult;
 
 /* One folder of a batch, as a kind's notify() sees it. */

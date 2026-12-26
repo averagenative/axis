@@ -72,12 +72,73 @@ axis_compat_navidrome_folder_free(AxisCompatNavidromeFolder *folder);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisCompatNavidromeFolder, axis_compat_navidrome_folder_free)
 
 /* getMusicFolders: (element-type AxisCompatNavidromeFolder), or %NULL.  A
- * folder whose id cannot be used in a target is left out. */
+ * folder whose id cannot be used in a target is left out.  An answer with no
+ * list (or a list that is not an array, or one of which no folder can be
+ * used) is %NULL too, with the problem "Navidrome answered without its
+ * libraries": a caller never takes it for a server that has none. */
 GPtrArray *
 axis_compat_navidrome_parse_folders(
 	const gchar  *data,
 	gsize         length,
 	gchar       **problem
+);
+
+/* getScanStatus: whether Navidrome is scanning now.  %FALSE, with a problem,
+ * for an answer that does not say. */
+gboolean
+axis_compat_navidrome_parse_scan_status(
+	const gchar  *data,
+	gsize         length,
+	gboolean     *scanning,
+	gchar       **problem
+);
+
+/* getUser: whether the user is an administrator ("adminRole").  %FALSE, with
+ * a problem, for an answer that does not say. */
+gboolean
+axis_compat_navidrome_parse_user(
+	const gchar  *data,
+	gsize         length,
+	gboolean     *admin,
+	gchar       **problem
+);
+
+/* tokenInfo (OpenSubsonic's API keys): the name of the user the key belongs
+ * to, cleaned and cut.  %FALSE, with a problem, for an answer without one. */
+gboolean
+axis_compat_navidrome_parse_token_info(
+	const gchar  *data,
+	gsize         length,
+	gchar       **username,
+	gchar       **problem
+);
+
+/* The first version of Navidrome whose startScan takes "target": an older one
+ * ignores it and scans every library (measured: 0.58.0 does, 0.66.0 does
+ * not; its source reads "target" from 0.59.0). */
+#define AXIS_COMPAT_NAVIDROME_MIN_MAJOR 0
+#define AXIS_COMPAT_NAVIDROME_MIN_MINOR 59
+#define AXIS_COMPAT_NAVIDROME_MIN_VERSION "0.59.0"
+
+/**
+ * axis_compat_navidrome_version_parse:
+ * @version: (nullable): a "serverVersion", such as "0.66.0 (759695ae)"
+ * @numbers: (out): its major, minor and patch numbers (patch 0 when absent)
+ *
+ * Returns: %TRUE when @version begins with "MAJOR.MINOR"
+ */
+gboolean
+axis_compat_navidrome_version_parse(
+	const gchar *version,
+	guint        numbers[3]
+);
+
+/* Whether a server that names itself @type at @version takes a scan of one
+ * folder: "navidrome", at %AXIS_COMPAT_NAVIDROME_MIN_VERSION or later. */
+gboolean
+axis_compat_navidrome_version_ok(
+	const gchar *type,
+	const gchar *version
 );
 
 /* Whether @id may be used in "<library id>:<folder>". */

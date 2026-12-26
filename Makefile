@@ -1059,10 +1059,11 @@ run-jellyfin: $(AXISD) $(LIVE_BINS)
 	@echo "The Jellyfin check passed."
 
 # The daemon's notification against a real Navidrome (tests/navidrome): the
-# container comes up with a generated music tree, the program tells the server
-# of a new album's folder as the daemon does and asserts that it lists it.
-# Written without a container being pulled and NOT YET RUN: up.sh refuses to
-# start until the image's tag and digest are filled in.
+# container (pinned by tag and digest in up.sh) comes up with a generated music
+# tree and its watcher off; the program tells the server of an album's folder
+# as the daemon does, through a forwarder that keeps every request, and asserts
+# that the server scanned that folder alone, that every request with a
+# credential was a POST, and what a MusicBrainz id does to an album's id.
 .PHONY: check-navidrome
 check-navidrome:
 	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 run-navidrome
