@@ -101,6 +101,7 @@ Each decision has its reason. The alternatives weighed are in the sections below
 | 20 | YouTube gives single songs only in this module, kept as served, and labelled with what the probe reads of the stream. | YouTube's audio is lossy, and an album on YouTube Music is believed to be a playlist, which the downloader refuses. Question 4. |
 | 21 | Navidrome is a third kind of media server in `src/compat/`, told to rescan after Axis changes music; it gives no evidence of devices. | Owner, 2026-12-24 (decision 4). Telling a server is what Axis does for Plex and Jellyfin. |
 | 22 | Audio conversion at import (stage 7) and in the library (stage 11) converts an album as a unit, carries tags and cover over and compares them, and never converts lossy to lossy without a person's switch. At import it converts to MP3 V0 only, on a worker only, and an album whose conversion fails in any song is filed as it came (section 14). | `openspec/project.md`, "Audio conversion", and the owner's decisions of 2026-12-24 (7 and 11). |
+| 23 | Phone apps reach Axis through the Subsonic API on a listener of its own, off by default, for the home network and a VPN only. They sign in with an app key that Axis makes for one account and one app, shown once and stored as its SHA-256 only, given as OpenSubsonic's `apiKey` or as Subsonic's password; the account's own password never works there, and token sign-in waits for the owner (section 21). | A key for each app is revoked alone and opens only music; a hash leaks nothing; the daemon does not face the internet. |
 
 ## Architecture
 
@@ -114,6 +115,7 @@ The module joins the shared layers as Books does, through the owners' hooks:
 - **Downloads** (`src/download/`): SABnzbd, Deluge and qBittorrent as today; slskd from stage 8.
 - **Import** (`src/import/`): many files to many tracks, checked, tagged by `axis-music-tag`, converted from stage 7, and placed through the volume write layer.
 - **Media servers** (`src/compat/`): Plex and Jellyfin as today, Navidrome from stage 3.
+- **The Subsonic API** (`src/api/axis-subsonic*.c` for the listener, its gate, its reader and its writer; `src/api/axis-app-keys.c` for app keys; `src/modules/music/axis-music-subsonic*.c` for the methods) from stage 14.
 
 An album from the metadata store is searched at the indexers. Each release name is read by the music reader and decided by the album's format profile. The best is sent to a download client once and followed until it arrives. The import then probes, matches, tags and files it. The module's files are split as Books' are: store, state, search, follow, import, identify, ask, list and web.
 
@@ -139,6 +141,7 @@ Books made many of these places ask an owner's hooks. Each row below is what rem
 | YouTube | One video's address, never a search, never a playlist (read, `openspec/specs/youtube/spec.md`). | An audio-only fetch kept as served, and a search written by Axis from MusicBrainz words only. | 10 |
 | Conversion | Video conversion only; the music profiles exist and are not run (read). | An album as a unit: converted, checked and placed together. | 7, 11 |
 | Requests and the portal | Kinds movie, series and book (read, `request_kind` in `20261223111735_books_requests.sql`; the decision reads titles of the kinds film, series and book, `src/requests/axis-requests-decide.c`). | The kind `album`. | 12 |
+| Accounts and listeners | Three classes of token, each with its own gate; `axis_user_store_set_revoke_func()` takes one function, the API tokens' (read, `src/web/axis-user-store.h`, `src/api/axis-api-tokens.h`); a switch for one kind of media is the books' only (`app_user.books_in_hand`); the budgets' algorithm is copied in two files (read, `src/api/axis-api.c`, `src/api/axis-portal-api.c`); the preview's byte answer is the main listener's, with one cap (read, `src/web/axis-web-preview.h`). | A fourth class, the app key, with its own listener and gate; a list of revokers; "May listen to music"; one shared budget file; the byte answer as a function with a cap of the caller's. | 14 |
 
 The places that will cost the most, most first:
 
@@ -1496,28 +1499,406 @@ An outline; the stage starts with a design of its own, reviewed before any code,
 
 ## 21. The Subsonic API, served by Axis (stage 14)
 
-The owner decided on 2026-12-24 that Axis speaks the Subsonic API, with the OpenSubsonic extensions, itself, after the Navidrome stage. The stage starts with a design of its own, reviewed before any code. What is known, and the decisions inside that stage with the default its design takes:
+The owner decided on 2026-12-24 that phone apps matter: Axis first tells an existing Navidrome to scan (stage 3, built), and then speaks the Subsonic API, with the OpenSubsonic extensions, itself, so that apps that speak it play straight from Axis. This section is the stage's design, written in full on 2026-12-26 in place of its outline, to be reviewed before any code: its part on who may call (21.4) has a security review of its own. Nothing here is built.
 
-### The protocol
+The owner's standing rules hold: pure C and no new dependency; no conversion in the daemon's process; no Node and no framework; the module off by default.
 
-- **Subsonic.** A client signs in with `u` and either `p` (the password, plain or hex, "for testing purposes" since API 1.13.0) or `t` and `s`, where `t` is the MD5 of the password and a salt that the client picks; `v`, `c` and `f` (`xml` or `json`) complete a request. To check `t`, a server must know the password itself.
-- **OpenSubsonic** extends Subsonic. Its API key extension passes `apiKey=<key>` without `u`; keys do not expire, a user can see and revoke them, and it recommends that servers drop the token and salt. Other extensions include `formPost`, `transcodeOffset` and `songLyrics`.
-- **The calls a client uses, by purpose:** to connect, `ping`, `getLicense` and `getOpenSubsonicExtensions` (open to all); to browse, `getMusicFolders`, `getArtists`, `getArtist`, `getAlbum`, `getSong` and `getAlbumList2` (the calls by tags; `getIndexes` browses by folders); to search, `search3`; to listen, `stream`, `download` (the original, never transcoded) and `scrobble`; covers, `getCoverArt`; a person's own state, `star` and `getPlaylists`.
-- **`stream`** takes `id`, `maxBitRate`, `format` (`raw` for the original) and `estimateContentLength`. A server transcodes when `format` or `maxBitRate` asks for it.
-- **Apps.** Symfonium (Android), substreamer (iOS and Android), Amperfy (iOS and macOS), play:Sub (iPhone and iPad), Ultrasonic and Tempo (Android) speak Subsonic or OpenSubsonic; which of them take an API key was not checked (A33).
+### What was read, and where
 
-### The decisions inside the stage
+Every fact about the protocol or a client is marked in the text: "read" names its source by the letters below; "assumed" names the assumption of "Assumptions to verify" that measures it. Pages were read on 2026-12-26 through a tool that turns a page into text and, for a long page, may summarize the part past its first 40,000 characters; the facts this design rests on are read again by task 16.2 before code.
 
-| # | Point | The default its design takes | Why |
+| Mark | Source | Version or date shown |
+|---|---|---|
+| SUB | The Subsonic API reference, the page `api.jsp` of the Subsonic project's own site | API 1.16.1, implemented by Subsonic 6.1.4; no page date |
+| OS | The OpenSubsonic documentation, on the project's GitHub Pages site (moved from its earlier site on Netlify, which redirects there): the API reference, the response, error, child, album and artist pages, the extension pages, and the endpoint pages of every method named below | Pages last modified from 2023-04-04 (the list of extensions) to 2026-11-13 (most endpoint pages) |
+| ND | Navidrome's documentation for 0.65.0 (`https://www.navidrome.org/docs/`, revision of 2026-11-30: "Subsonic API", "Configuration options", "Persistent IDs", "Security"), and its source on `master` on 2026-12-26 (`model/id/id.go`, `model/artwork_id.go`, `utils/encrypt.go`, `server/subsonic/api.go`, `persistence/sql_annotations.go`) | 0.65.0 documents; source without a tag |
+| NDM | What stage 3 measured against Navidrome 0.66.0 (section 10, "As measured") | 2026-12-26 |
+| SYM | Symfonium's documentation, its wiki page of providers (the Subsonic and OpenSubsonic provider's configuration, and the features of each provider) | Documentation 16.0.0 |
+| AMP | Amperfy's source, `AmperfyKit/Api/Subsonic/SubsonicServerApi.swift` on `master` | 2026-12-26 |
+| FEI | Feishin's source, `src/renderer/api/subsonic/subsonic-api.ts` on `development`, and its README | 2026-12-26 |
+| DSUB | DSub's source, `RESTMusicService.java` on `edge` | 2026-12-26 |
+| TEMPO | Tempo's source, `subsonic/Subsonic.java` on `main` | 2026-12-26 |
+| ULT | Ultrasonic's README and website | Website "2017-2022" |
+
+Not read: the sources of Ultrasonic, Supersonic and substreamer, and the websites of play:Sub and substreamer (their addresses were not known, and no search was sent). The OpenSubsonic pages "clarifications" and "errata", and a list of which clients take which extension, were not found (the clients page answered 404).
+
+### What Axis has that this stage stands on
+
+Read from the code at `ee3a2615`:
+
+- **Accounts.** Three roles, `admin`, `user` and `requester` (`AxisUserRole`, `src/web/axis-user-store.h`), passwords hashed with argon2id (`src/web/axis-password.c`), sessions in the database. A user's switch "May read and send books" (`app_user.books_in_hand`) is the shape of a switch for one kind of media. Stage 13 plans "May listen to music" (`app_user.music_listen`, section 20).
+- **Tokens.** Three classes, each looked at by its own gate only: a worker's, the portal's and the automation API's (`add-automation-api`). An API token is `axisapi_` and 43 characters, shown once, stored as its SHA-256, compared with every known hash in constant time, revoked in memory first and then in the database, revoked when its maker is disabled, demoted or deleted through `axis_user_store_set_revoke_func()`, which takes one function today (`src/api/axis-api-tokens.h`). A token in an address is refused there and revoked.
+- **Listeners.** The main listener (7800 in the examples), the portal API's (`server.portal_listen_port`) and the automation API's (`server.api_listen_port`), each a `HtmxServer` with its own gate, router, connection limits and thread pools, off by default but the first. The client's address is read from `X-Forwarded-For` only from a listed trusted proxy (`server.trusted_proxies`).
+- **Throttles and budgets.** `AxisLoginThrottle` (`src/web/axis-login-throttle.h`): a count of failures for each key in memory, a few free, then a delay that doubles to a cap, a bounded table. The automation API's and the portal API's budgets for each token in memory, by the generic cell rate algorithm, in a bounded table (`budget_take()` in `src/api/axis-api.c`, and its copy in `src/api/axis-portal-api.c`).
+- **Logs.** The access log never writes a query string, a header, a cookie or a body: the path only, with a part of it that is a secret masked (`src/web/axis-access-log.h`).
+- **Bytes of a file.** `GET /library/file/:id/play` (`src/web/axis-web-preview.h`): a file named by its database id, opened beneath its library folder (`axis_storage_open_file_beneath()`, no link followed, a regular file only), one byte range (206) or the whole file (200), HEAD, read in pieces on a thread, at most `AXIS_WEB_PREVIEW_MAX_STREAMS` (8) answers at once and 503 with Retry-After beyond. Its routes are the main listener's. Stage 2's player uses it for administrators.
+- **Covers.** An album's cover is its release group's front from the Cover Art Archive, at 500 pixels, in the artwork store (`meta_artwork`, with its SHA-256), served by Axis from its own copy.
+- **A Subsonic client.** `src/compat/` speaks to Navidrome: a form POST of fixed fields where `formPost` is offered, an API key or a user name with token and salt, `v` 1.16.1, `f=json`, and strict parsers of the envelope (`src/compat/axis-compat-navidrome.h`).
+
+### The decisions
+
+| # | Point | Decision | Why |
 |---|---|---|---|
-| S1 | How an app signs in | OpenSubsonic API keys only. A person makes a key for each app on their account page, sees when each was last used, and revokes it. A key is stored as a hash. No password and no token sign-in. | Axis keeps argon2id hashes of passwords (`src/web/axis-password.c`), so a token sign-in would need passwords kept in a form that can be read back. A key for each app can be revoked alone. |
-| S2 | What an app that knows only token sign-in does | It cannot connect, and the guide page lists the apps tried with keys. | The alternative is a separate app password for each app, kept so that it can be read back, which S1 avoids. |
-| S3 | Transcoding | None in the first version: originals only. A request with `format` or `maxBitRate` gets the original, with its true `Content-Type` (A45). | The daemon never encodes in its own process. A lossy copy made ahead of time on a worker is a later step. |
-| S4 | The first calls | Connect, browse by tags, search, `stream`, `download` and `getCoverArt`. Then `scrobble`, `star` and play counts. Playlists last, if ever, since playlists are a module of their own. | What a phone needs to play a library. |
-| S5 | Where it is served | By the daemon on the home network first. From outside the house only through the portal, after stage 13's design and its review. | The portal is the only program of Axis's that faces the internet. |
-| S6 | Who may | A person with "May listen to music" (stage 13's switch). | One switch for listening, wherever it is. |
+| S1 | The credential | An **app key**: a secret Axis makes for one account and one app, on the account page, shown once. The account's own password never signs in to the API. | A key for each app is revoked alone, and a phone that is lost costs one key. Axis keeps argon2id hashes of passwords, which a protocol check cannot use. |
+| S2 | How an app presents it | As OpenSubsonic's `apiKey`, or as the password with Subsonic's `u` and `p` (plain or `enc:` hexadecimal). Subsonic's token sign-in (`t` and `s`) is answered error 41 in this stage's first slices. | An app key is made by Axis and opens nothing else, so `p` reveals nothing that `t` and `s` would hide: both are bearer credentials in an address (21.4). Checking `apiKey` and `p` needs only a hash. |
+| S3 | How it is stored | Its SHA-256 only, as the API's tokens. A database leak gives no way to sign in. | Nothing that can be read back. |
+| S4 | Token sign-in | Not in the first slices. Slice 14f, only if the owner says yes (question 16), checks `t` and `s` for keys derived from a secret of the configuration file that the database never holds. | Some apps sign in only so (A33); the cost is a key outside the database, stated in 21.4. |
+| S5 | Who may | An administrator, and a user whose "May listen to music" is on. A requester never. | One switch for listening, shared with stage 13 (question 17). |
+| S6 | What a key reaches | Music only: reading the albums the Music module holds, their files' bytes and covers, and its own account's stars, ratings, plays and queue. No method of administration, no page, nothing of another module, no other account's state. | The worst a key in the wrong hands does is play a library and change one person's stars. |
+| S7 | Where | A listener of its own, `server.subsonic_listen_port`, off by default, answering `/rest/` only. It answers addresses of the home network and of a VPN only, in this stage. | A port can be allowed or refused by a firewall, a proxy and a NetworkPolicy; a path cannot. The daemon holds the database: it does not face the internet (question 18). |
+| S8 | Streaming | The file as it is, with one byte range, under caps of its own. `maxBitRate` and `format` are read and answered with the original and its true type. No transcoding in the first slices; slice 14g, if the owner says yes, serves copies made ahead of time on a worker. | The daemon never encodes. A copy made by a worker is a file, with an exact length and ranges. |
+| S9 | Formats | XML and JSON. JSONP never. | JSONP exists to let any web page read an answer across origins, and it runs the caller's text as script. No app needs it. |
+| S10 | Ids | Axis's own row ids with a kind: `ar-`, `al-`, `so-`, `co-`, and the Music folder's number. Never built from a tag or a path. | Apps cache ids. Navidrome's id of an album changed when its tags gained a MusicBrainz id (NDM, A26); a row id does not. |
+| S11 | What is served | The albums and songs that the Music module holds with a file. A file in a Music folder that Axis did not recognize is not served (question 21). | Every answer then comes from the catalogue and the module's tables, which the module already checks. |
+| S12 | Methods not offered | Reads of what Axis has none of answer valid empty lists; writes of what it does not offer answer error 0 with a sentence; administration answers 50. | An app that meets an empty list carries on; one that meets an error at sync may stop (A62). |
+| S13 | State | Stars, ratings, play counts and the play queue are the account's, in tables of the module, from slice 14d. No playlists: playlists stay a non-goal of this change, and slice 14e is written so that they can be built if the owner says yes (question 20). | Stars and plays are what apps sync and show first. The owner set "No playlist sync in this module" on 2026-11-17; playlists made in an app are a person's own state and not a sync with another service, so the owner decides. |
+| S14 | Beside Navidrome | Axis still tells a Navidrome that is set up, whether or not apps use Axis. | A household may run both while it moves. |
 
-Its size is believed to be 3,000 to 5,000 lines of C with tests and a fuzz target for the request parser, in four or five pull requests (a guess from the size of similar code, A34).
+### 21.1 The protocol Axis speaks
+
+**Requests.** A method is `/rest/<name>` or `/rest/<name>.view`, where `<name>` is 1 to 64 letters and digits; both forms are one method. Any other path of the listener is HTTP 404 with no body. GET and POST are taken for every method, and HEAD for `stream`, `download` and `getCoverArt`; any other method is 405. A POST's body is `application/x-www-form-urlencoded` (OpenSubsonic's `formPost`, read at OS), at most 64 KiB; another type is 415, and a larger body 413. The request's target is at most 8 KiB, and 414 beyond.
+
+**Parameters** are read from the query and, for a POST, from the body, by one strict reader of Axis's own (`src/api/axis-subsonic-read.c`, beside the automation API's reader, sharing its percent-decoder): `+` is a space; a broken escape, bytes that are not UTF-8, a NUL or another control character refuse the request with error 0. At most 256 pairs; a name is 1 to 32 letters, digits and `_`; a value is at most 1,024 bytes once decoded. A name Axis does not read is ignored, since apps send their own (a time stamp against caches, say). A name read once that is given twice, in either place, is error 0 naming it. The names read several times are `id` (star, unstar, scrobble, savePlayQueue), `albumId` and `artistId` (star, unstar) and, with playlists, `songId`, `songIdToAdd` and `songIndexToRemove`: at most 1,000 of `id` for savePlayQueue and 500 of each otherwise. Every parameter's bounds are in 21.2 and 21.7.
+
+**The common parameters** (read at SUB and OS): `v` is required, of the form `1.<n>.<n>`; a missing or malformed `v` is error 10. Its number is recorded and never refused: Axis answers no error 20 or 30, as Navidrome (read at ND). `c` is required, 1 to 64 bytes, cleaned of control and direction characters; missing, it is error 10. Feishin and Tempo send both (read at FEI and TEMPO); that every app does is A69. `f` is `xml` (the default) or `json`; `jsonp` and any other value are answered in JSON with error 0, "Axis answers in XML or JSON", and a `callback` is never read. The credential is in 21.4.
+
+**The envelope** (read at SUB and OS). XML:
+
+```
+<?xml version="1.0" encoding="UTF-8"?>
+<subsonic-response xmlns="(the namespace of SUB)" status="ok" version="1.16.1" type="axis" serverVersion="1.2.0" openSubsonic="true">
+  ...
+</subsonic-response>
+```
+
+The namespace is the one SUB's schema gives. It is named here by its mark because the check of made-up values takes only named hosts; slice 14a adds its host to `NAMED_HOSTS` with the code that writes it.
+
+JSON: `{"subsonic-response": {"status": "ok", "version": "1.16.1", "type": "axis", "serverVersion": "1.2.0", "openSubsonic": true, ...}}`. `version` is always `1.16.1`, the last version of the Subsonic API (read at SUB); `type` is `axis`; `serverVersion` is Axis's own version. A failure has `status` `failed` and `error` with `code` and `message`; Axis's message is its own sentence and never holds text from a request, a file or MusicBrainz, beside a parameter's name when that name is of the reader's grammar.
+
+**JSON's shape.** An element is an object; its attributes are members; a list of child elements is an array member named as the element, always present, `[]` when empty, never `null`; booleans are JSON booleans; numbers are numbers; every id is a string but a Music folder's, which is a number, as in OS's example of `getMusicFolders`. OpenSubsonic's members that Axis offers are always present, with their empty or default value when Axis has none, as OS asks: "if a server support a field it must return it with an empty / default value". OpenSubsonic's lists of plain strings (`isrc`, `releaseTypes`) are written in JSON only, since their XML form was not read (A72).
+
+**HTTP statuses.** Every envelope is answered with HTTP 200, a failure too: the binary methods also answer a failure as an envelope with 200, as OS's page of `download` says ("on error, an XML document"), which DSub tells by its content type (read at DSUB). The exceptions are refusals of HTTP itself, with no Subsonic meaning: 404 for a path that is not a method, 405, 413, 414, 415, 416 for a range with no byte in the file, 429 for a budget or a throttle, and 503 for work that cannot start now or a disk that is offline; each of 429 and 503 carries `Retry-After` and an envelope with error 0 saying why. That apps take these as Navidrome's (Navidrome answers 429, read at ND) is A61.
+
+**Headers.** `Content-Type` is `text/xml; charset=utf-8` or `application/json; charset=utf-8`; `X-Content-Type-Options: nosniff`; `Cache-Control: no-store` on an envelope; `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. No `Access-Control-*` header is sent, and OPTIONS is 405: no page in a browser reads an answer. A `Cookie` or an `Authorization` header is never read (DSub sends HTTP Basic beside its parameters, read at DSUB).
+
+**Error codes** (the list read at SUB and OS), and when Axis answers each:
+
+| Code | Meaning | Axis answers it when |
+|---|---|---|
+| 0 | A generic error | A parameter out of bounds or given twice; a method or a form that Axis does not offer; the Music module switched off; a budget, a throttle or a disk (with 429 or 503). |
+| 10 | Required parameter is missing | `v`, `c`, a credential, or a method's required parameter is missing. |
+| 20, 30 | Incompatible protocol version | Never. |
+| 40 | Wrong username or password | `u` and `p` that are not an active app key of that account. |
+| 41 | Token authentication not supported | `t` and `s`, until slice 14f, as OS requires of a server without it. |
+| 42 | Mechanism not supported | Never. |
+| 43 | Conflicting mechanisms | `apiKey` with any of `u`, `p`, `t`, `s`; or `p` with `t` or `s` (OS). |
+| 44 | Invalid API key | An `apiKey` that is no active app key. |
+| 50 | Not authorized | A method of administration, or another account's data (21.2). |
+| 60 | Trial over | Never. |
+| 70 | Data not found | An id of the grammar of 21.3 that names nothing Axis serves; an id of another grammar; a cover that is not there. |
+
+### 21.2 Which methods, in which order
+
+The slices are pull requests (21.12). "Empty" is a valid answer of the method with its lists empty. Every method but `getOpenSubsonicExtensions` needs a credential.
+
+| Method | Slice | Axis's answer |
+|---|---|---|
+| `getOpenSubsonicExtensions` | 14a | Without a credential, as OS requires ("must be publicly accessible"): `apiKeyAuthentication` [1] and `formPost` [1]. Not `transcodeOffset`, `transcoding`, `songLyrics`, `indexBasedQueue` or `playbackReport` (each read at OS). |
+| `ping` | 14a | An empty envelope. Amperfy checks a sign-in with it (read at AMP). |
+| `getLicense` | 14a | `license` with `valid` true and nothing else (read at OS: `email`, `licenseExpires`, `trialExpires` are optional). |
+| `tokenInfo` | 14a | `tokenInfo` with the key's account's `username` (read at OS). |
+| `getUser` | 14a | The key's own account: `username`; `scrobblingEnabled`, `streamRole` and `downloadRole` true; `playlistRole` true only with playlists (14e); every other role false, `adminRole` too, whatever the account's role; `folder` the ids of the Music folders. Another `username` is 50. Feishin signs in with it (read at FEI). |
+| `getUsers`, `createUser`, `updateUser`, `deleteUser`, `changePassword`, `startScan`, `jukeboxControl`, `createInternetRadioStation`, `updateInternetRadioStation`, `deleteInternetRadioStation`, `refreshPodcasts`, `createPodcastChannel`, `deletePodcastChannel`, `deletePodcastEpisode`, `downloadPodcastEpisode` | 14a | 50: "An app key does nothing of administration." |
+| `getScanStatus` | 14b | `scanStatus` with `scanning` (a scan of a Music folder runs) and `count` (the songs served). |
+| `getMusicFolders` | 14b | 21.7. |
+| `getArtists`, `getArtist`, `getAlbum`, `getSong` | 14b | 21.7. |
+| `getIndexes`, `getMusicDirectory` | 14b | The same artists and albums seen as folders: an artist's "folder" holds its albums (`isDir` true), an album's holds its songs. No real folder or path is ever shown. DSub browses so unless it is set to tags (read at DSUB). |
+| `getAlbumList2`, `getAlbumList` | 14b | 21.7; the types that need state are empty until 14d. |
+| `getRandomSongs` | 14b | Up to `size` (default 10, at most 500, read at OS) random songs, filtered by `fromYear`, `toYear` and `musicFolderId`; `genre` gives empty. |
+| `search3`, `search2` | 14b | 21.7. |
+| `search` | 14b | Empty `searchResult` (Subsonic's oldest search; Navidrome answers it 410, read at ND). |
+| `getGenres`, `getSongsByGenre` | 14b | Empty: Axis keeps no genres. |
+| `getArtistInfo`, `getArtistInfo2`, `getAlbumInfo`, `getAlbumInfo2` | 14b | `artistInfo2` (or `artistInfo`) with no biography and no images; `albumInfo` with the release group's `musicBrainzId` only. |
+| `getSimilarSongs`, `getSimilarSongs2`, `getTopSongs` | 14b | Empty. |
+| `getLyrics`, `getLyricsBySongId` | 14b | An empty `lyrics`; an empty `lyricsList`. `songLyrics` is not declared. |
+| `getPlaylists` | 14b | Empty until 14e. `getPlaylist` is 70 until then. |
+| `createPlaylist`, `updatePlaylist`, `deletePlaylist` | 14b | 0: "Axis does not offer playlists yet." Real in 14e. |
+| `getStarred`, `getStarred2`, `getNowPlaying`, `getPlayQueue` | 14b | Empty until 14d. |
+| `star`, `unstar`, `setRating` | 14b | 0: "Axis does not keep stars and ratings yet." Real in 14d. |
+| `scrobble`, `savePlayQueue` | 14b | An empty envelope, recording nothing, until 14d: an app that queues plays offline would otherwise send them again and again (A62). |
+| `getCoverArt`, `stream`, `download` | 14c | 21.6. |
+| `getPodcasts`, `getNewestPodcasts`, `getInternetRadioStations`, `getBookmarks`, `getShares`, `getChatMessages`, `getVideos` | 14b | Empty: never offered. |
+| `getPodcastEpisode`, `getVideoInfo`, `getCaptions`, `getAvatar` | 14b | 70. |
+| `createBookmark`, `deleteBookmark`, `createShare`, `updateShare`, `deleteShare`, `addChatMessage`, `hls`, `getPlayQueueByIndex`, `savePlayQueueByIndex`, `reportPlayback`, `getTranscodeDecision`, `getTranscodeStream`, `findSonicPath`, `getSonicSimilarTracks` | 14b | 0: "Axis does not offer <the method's purpose in words>." None of these extensions is declared. |
+| Any other name | 14a | 0: "Axis does not know this method." |
+
+Internet radio and podcasts are never offered: they are not music the module keeps. Bookmarks belong to audiobooks and podcasts.
+
+While the Music module is switched off, every method but `getOpenSubsonicExtensions` answers error 0, "Music is switched off in Axis"; keys and state stay. Slice 14a, built before 14b, answers 0 for every method it does not offer yet.
+
+### 21.3 Ids
+
+| Kind | Form | Built from | Changes when |
+|---|---|---|---|
+| Artist | `ar-<n>` | `meta_music_artist.id` | MusicBrainz merges the artist into another that Axis also stores: the row that goes takes its id with it (section 2, "Merges"; `music_follow_artist_gone()` in migration `20261226035609_music_follow`), and a cached `ar-` id answers 70. |
+| Album | `al-<n>` | `music_album.id` | The album is removed from Axis and added again. |
+| Song | `so-<n>` | `music_file.id` | The song's file is removed and another is filed for it. |
+| Cover | `co-<n>-<h>` | `music_album.id` and the first 8 hexadecimal digits of the cover's SHA-256 in the artwork store | The album's cover changes: a new `<h>` makes an app fetch it again. `getCoverArt` also takes `al-<n>` and `so-<n>`, for apps that send the item's id. |
+| Music folder | `<n>`, a number | `library_root.id` | The library folder is removed. |
+
+`<n>` is 1 to 18 decimal digits without a leading zero; `<h>` is 8 lower-case hexadecimal digits, read and not checked against the store. Anything else, an id of another kind where one kind is asked for, and a row that does not exist or is not served (21.7) are error 70. No id is ever mapped to a path: an id names a row, and the row names a file that the index knows.
+
+Why rows and not MusicBrainz ids: a recording is on many albums, so its id cannot name a song of one album, and a release track's id changes when an album is matched to another release, which a person may choose. A row id is short and unique, and nothing that happens to a file in the normal run of things changes it:
+
+- A rename or a move within a volume keeps the index's row (library-scan, "Moves keep identity") and so the song's.
+- Writing tags (stage 6) writes over a file through its `music_file` row, which stays.
+- A rescan reads files and changes no `music_file` row.
+- A person choosing another release keeps the album's row, and its songs' rows (their tracks change).
+- A backup restored keeps every row's id.
+
+Stages 6 and 11 must keep this: replacing an album's files (stage 6) and converting them (stage 11) update each song's `music_file` row in place, its `file_id` and its facts, and never delete it and add another. A move to another volume (stage 6's plan) does the same. Their tasks carry the rule (tasks 8.11 and 13.5). What Navidrome teaches (NDM, A26; read at ND, "Persistent IDs"): its ids are hashes of tags (`PID.Album` from `musicbrainz_albumid`, else the album artist, the album and its version), so a retag changes them, and it moves stars to the new id while apps keep the old; Axis's ids depend on no tag.
+
+### 21.4 Who may call
+
+**The app key.** `axisapp_` followed by 26 lower-case letters and digits of RFC 4648's base32 alphabet (`a` to `z`, `2` to `7`): 16 random bytes from libsodium, 34 characters in all. The prefix tells an app key from a token of another class, and gives a secret scanner one rule (`axisapp_[a-z2-7]{26}`). Lower case without symbols is easy to type on a phone's keyboard; 128 random bits cannot be guessed online, and a captured `t` and `s` (slice 14f) cannot be cracked offline. It is less than 2,048 characters, as OS asks.
+
+**Made on the account page.** The account page (`/account`) has a card **Phone apps** while the Music module is on and the person may listen (S5). It lists the person's active keys: the name, when it was made, when and from which address it was last used, and the name of the app that used it last (its `c`, cleaned, at most 64 characters). **Make an app key** asks for a name: 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter, unique among the account's active keys, since names are written in logs. At most 10 keys are active for an account, counted with the insert under the account's row lock. The answer shows the key once, with the address an app is given (21.5), the account's user name, and one line for each way an app takes it: "As the API key, where the app offers one", and "As the password, with the app's plain-password or legacy setting on". It is never shown again; a reload of the page shows the list.
+
+**Revoked.** Each key's row has **Revoke**, outlined in the warning colour, set apart, to a confirmation page that states the outcome: "The app key phone stops working at once. The app that uses it can no longer reach Axis. Your stars and plays stay." **Revoke all my app keys** is the card's last button, with its own confirmation. An administrator sees on the Users page each account's count of active keys and **Revoke this person's app keys**, with a confirmation that names the person. A key is revoked by Axis, with the reason recorded, when its account is disabled, when its role becomes `requester`, when an administrator who has no "May listen to music" becomes a user, when "May listen to music" is switched off, and when the account is deleted. A revocation takes effect in memory first, then in the transaction that changes the account, as the API's tokens do; `axis_user_store_set_revoke_func()` becomes a list of revokers so that both classes hear it. An account that is enabled again, or whose switch is turned on again, gets no key back. A change of the account's password keeps its keys, and the account page says so after a change: "Your app keys keep working. If a phone was lost, revoke its key."
+
+**Stored.** `music_app_key` (migration `music_subsonic`): the id; the account (`app_user`, deleted with it); the name; the SHA-256 of the key's text, unique; when it was made; when it was last used, from which address and by which app's `c`, written at most once a minute; when it was revoked, by whom and why (`by-hand`, `all-mine`, `by-admin`, `account-disabled`, `role-changed`, `listen-off`). A revoked key stays listed for 90 days, as a revoked API token does, so that the card says what happened. The keys are loaded into memory at start and changed afterwards by the daemon only: a key changed in the database from outside is not seen until a restart, as for accounts (`openspec/project.md`, "Accounts and sessions").
+
+**Checked.** The credential is read in this order, before the method is looked at:
+
+| The request carries | Axis answers |
+|---|---|
+| `apiKey` and any of `u`, `p`, `t`, `s` | 43 |
+| `p` and any of `t`, `s` | 43 |
+| `apiKey` alone | The key's SHA-256 compared with every active key's in time that does not depend on where or whether it matches; none: 44. |
+| `u` and `p` | `p` read as the key's text, or after `enc:` as hexadecimal (an even number of digits, of either case, at most 512 bytes once decoded); its SHA-256 compared as above; the key must be of the account whose stored name is `u` in lower case; else 40. |
+| `u`, `t` and `s` | 41, "Token sign-in is not offered: use an app key as the API key, or as the password with the app's plain-password setting." (14f below.) |
+| None of these, `u` alone, or `t` without `s` | 10 |
+
+A key's account is then checked in memory on every request: enabled, and an administrator, or a user with "May listen to music"; else 44 (or 40 for `p`), so that a role changed outside the daemon is refused even before the revocation. No password is ever hashed with argon2id on this listener, so a flood of sign-ins costs it no hashing. The account's own password is never compared: given as `p`, it is 40, as any wrong key.
+
+**Why `p` is taken, and why token sign-in is not first.** Subsonic's `p` "should only be used for testing purposes" since 1.13.0, and OpenSubsonic recommends that a server with API keys drop the token (read at SUB and OS). Both protect a password that a person also uses elsewhere. An app key is used nowhere else, and is made by Axis. Against someone who reads an address (a proxy's log, a network on plain HTTP), `p=<key>`, `apiKey=<key>` and `t` with `s` are of equal worth: a `t` and `s` read once can be sent again for ever, since apps choose their salt and send one stream address many times while seeking, so no server can refuse a salt seen before. Checking `t` needs the key itself; checking `apiKey` and `p` needs a hash. So the first slices take the two that keep nothing that can be read back, and apps that offer neither cannot connect (A33).
+
+**Which apps take which** (A33): Symfonium offers an API key and a "Legacy authentication" switch (read at SYM). Amperfy sends a token and salt, or `p` in its legacy mode, and no API key (read at AMP). Feishin sends a token and salt, or `p` with its legacy switch, in JSON, as POSTs where `formPost` is offered, and signs in with `getUser` (read at FEI). Tempo sends `p` or a token and salt by its settings, in JSON, with `v` 1.15.0 (read at TEMPO). DSub sends HTTP Basic beside parameters that were not read (read at DSUB). Ultrasonic, play:Sub and substreamer were not read.
+
+**Slice 14f: token sign-in, only if the owner says yes** (question 16). A secret of the configuration file, `subsonic.token_key` (`AXIS_SUBSONIC_TOKEN_KEY`, or `AXIS_SUBSONIC_TOKEN_KEY_FILE` for a container's secret): 64 hexadecimal characters, 32 bytes, made once with `openssl rand -hex 32`, never in the database, never on a page. Without it, `t` and `s` are 41 as before. With it:
+
+- A key made while it is set is derived: a random id `D` of 16 bytes is stored with the key's row (`music_app_key.derive_id`, migration `music_app_key_derive`), and the key's text is `axisapp_` and the base32 of the first 16 bytes of HMAC-SHA-256 under the secret of the bytes `axis app key v1` followed by `D` (libsodium's `crypto_auth_hmacsha256`). Its SHA-256 is stored as for any key, so `apiKey` and `p` work as before. The row also keeps the first 8 bytes of BLAKE2b of the secret (`derive_from`).
+- `u`, `t` and `s` are checked so: `s` must be 6 to 128 printable ASCII characters (OS asks for at least six), `t` 32 hexadecimal digits of either case; for each active derived key of the account named by `u` (at most 10), the key's text is derived again, the MD5 of the text followed by `s` (GLib's `GChecksum`) is compared with `t` in constant time, and the text is wiped. A match is that key; none is 40.
+- At start, the secret's fingerprint is compared with each derived key's `derive_from`: a key made under another secret is revoked (`token-key-changed`), and one notice says how many. A changed secret is how a person who fears a leak ends every derived key at once. A key made before the secret was set has no `derive_id`, works as an API key and a password only, and the Phone apps card says so beside it.
+- **What a leak then exposes.** The database alone: as without 14f, nothing that signs in. The database and the configuration's secret together: every derived key's text, so every app's access to music and its account's state, until the keys are revoked or the secret changed. The secret is held in memory locked from swap (`sodium_mlock`) and wiped at stop, and the daemon is not dumpable (`axis_crash_set_not_dumpable()`).
+- Why derivation and not the key stored encrypted, or as it is: the settings layer keeps a secret as it is, on the reasoning that a key on the same host protects nothing (`src/core/axis-settings.h`); a backup of the database (a `pg_dump` copied somewhere) is the leak that most often happens without the host, and derivation keeps it worthless with nothing to decrypt and no nonce to manage. Navidrome, which takes token sign-in for its own users' passwords, keeps them encrypted with a key that is "easily found in the codebase" unless a person sets one (read at ND, "Security").
+
+**Throttle and budgets.**
+
+| What | Limit | Answer |
+|---|---|---|
+| Wrong keys (answers 40 and 44; 41 and 43 check no key and are not counted) from one address (an IPv6 address by its /64) | 10 free, then a delay of 2 seconds that doubles to 15 minutes; forgotten after a day; at most 4,096 addresses, by `AxisLoginThrottle` | 429 with Retry-After, before the credential is looked at |
+| An account | Never locked: a stranger who sends wrong keys with a person's user name delays only their own address | |
+| Calls of a key, all but `stream`, `download` and `getCoverArt` | 1,200 a minute | 429 |
+| Searches with words (`search3`, `search2`) of a key | 120 a minute | 429 |
+| `getCoverArt` of a key | 1,200 a minute, 8 at once | 429 |
+| `stream` and `download` | 3 at once for a key, 6 for an account, 16 for the listener | 429 for a key or an account; 503 for the listener |
+| Writes of state (14d) of a key | 600 a minute | 429 |
+| Methods that read the database | The listener's pool: 4 threads, 64 waiting | 503 |
+
+Budgets are in memory, by the portal API's algorithm, moved into one shared file (`src/core/axis-budget.c`); a restart empties them. A call that a later budget refuses gives back what an earlier one took. Navidrome refuses after "5 failures in 20 seconds from the same IP address" (read at ND); Axis's ten free failures and doubling delay are its own login throttle's shape. That a full sync of an app stays within these budgets is A63. When an address reaches the throttle, one notice for administrators, "Wrong app keys", names the last address and the count, kept in memory as the API's is, and links to the card Phone apps on Music settings.
+
+**What is logged.** The listener writes the access log's line for each request, with the path only (`/rest/stream.view`), never the query, a header or a body, and as its user the account and the key's name (`ann/phone`). The key, its hash, `p`, `t` and `s` are written nowhere: not in a log, a page, a notice, an event or an error. An audit line is written when a key is made, revoked (with by whom and why) and when "May listen to music" changes. A debug line for each request holds the method, the key's id, the status and the time taken. **A reverse proxy's log** holds whatever address it logs: with the key in it, unless the proxy is set to leave the query out. Navidrome redacts its own log, and a proxy in front of it redacts nothing (NDM, A25). The guide page says so, and how to keep the query out of the access logs of Traefik, nginx and Caddy (A68), and says that a POST keeps the credential out of the address where the app offers it (OS, `formPost`), which a stream's address cannot.
+
+**Transport.** The listener speaks plain HTTP, as every listener of Axis does. On plain HTTP the key crosses the network in every request: anyone who can read the home network's traffic can copy it, play the person's music and change their stars until the key is revoked, and can reach nothing else of Axis with it. The guide recommends HTTPS through a reverse proxy on the home network (21.5), and the page that shows a new key says it in one sentence when the address it gives starts with `http:`. Whether apps take `http:` addresses on a home network, and which certificates they accept, is A67.
+
+**What a key in the wrong hands can and cannot do.** It can list and play every album and song the Music module serves, fetch their files whole and their covers, read and change its account's stars, ratings, plays and queue, within the budgets, from the home network or a VPN. It cannot sign in to a page of Axis, reach another module, a file that is not a song of the module, a setting, an account or another account's state, make or revoke a key, run a method of administration, or work after it is revoked or its account loses the right to listen.
+
+### 21.5 Where it is served
+
+- **A listener of its own,** `server.subsonic_listen_port` (`AXIS_SUBSONIC_LISTEN_PORT`, 0 by default: off) and `server.subsonic_listen_host` (the main listener's host when not set), a fourth `HtmxServer` in `src/axisd/main.c`, started after the accounts and the keys are loaded and stopped before them, with its own router (`/rest/` only), connection limits (the main listener's values), thread pool and access log. The port must differ from the main, the portal and the API ports, or the daemon refuses to start and says why. The examples use 7803, commented out.
+- **The home network only, in this stage.** A request whose client address is not loopback, not of RFC 1918 (10/8, 172.16/12, 192.168/16), not shared address space (100.64/10, which Tailscale uses), not link-local (169.254/16, fe80::/10) and not an IPv6 unique local address (fc00::/7) is refused with 403 and an envelope "Axis answers phone apps on the home network only", before its credential is looked at, counting nothing. A VPN to the home network gives an address of these ranges. The client's address is the connection's, or the last address of `X-Forwarded-For` added by a listed trusted proxy. A port forwarded from the internet by mistake therefore opens nothing, where the client's address reaches Axis as it was.
+- **More networks.** `server.subsonic_allow_networks` lists networks that an administrator adds, for a home network that gives its devices public IPv6 addresses: at most 16, none wider than a /48 for IPv6 or a /16 for IPv4.
+- **A second guard, not the first.** A container runtime that rewrites the client's address (a userland proxy of published ports, some forms of rootless networking) makes every request look like the runtime's own private address, which this rule lets through. The first guard is that the port is never published to the internet; the guide says so, and the card Phone apps on Music settings shows the addresses of the last requests, so that a person sees whether the real addresses reach Axis (A73).
+- **The main listener points the way.** Every path under `/rest/` on the main listener is answered, without a credential read, with an envelope of error 0 that says "Phone apps connect to Axis on port 7803" (the port set) or "Axis does not answer phone apps: an administrator sets server.subsonic_listen_port", in XML or JSON by `f`. An app given the address of the pages then says what to change.
+- **Behind a reverse proxy,** on the home network, for HTTPS: the proxy routes a host name of its own (`music.home.example.org`) to the listener's port, or a path under a host (`https://home.example.org/music/`) with the prefix stripped, since Axis answers `/rest/` at the root only (no base path setting). The proxy is listed in `server.trusted_proxies` and passes `X-Forwarded-For`. The guide shows Traefik's and nginx's form, from their documentation (A68).
+- **The address an app is given.** The setting `music.app_address` (an `http` or `https` address an administrator sets on Music settings, such as the proxy's), else `http://` with the host of the page's own request and the listener's port. The card Phone apps on Music settings shows whether the listener is on, its port, this address, the client addresses of the last 10 requests, the refusals of the last hour by kind, and links to the guide.
+- **Outside the house.** By a VPN to the home network (WireGuard, the router's own, or Tailscale): the app then connects as at home, and nothing of Axis changes. The daemon's port is never put on the internet in this stage (question 18).
+- **How it fits stage 13.** Stage 13 puts a music section in the request portal, which reaches the daemon only through the portal API, with a byte range of one file at a time (section 20). If the owner later wants apps outside the house without a VPN, the route is the portal: a change of its own, designed and reviewed after stage 13, in which `axis-portal` answers `/rest/` and passes each call, with the credential it was given and the client's address, to the daemon over new portal API operations, and streams through stage 13's operation. The daemon checks every key; the portal holds no key, no hash and no database connection, and reaches neither the Subsonic listener nor the main one. Its limits are the portal's and this section's together.
+
+### 21.6 Streaming and cover art
+
+**`stream` and `download`** (14c) take `id` (a song's, 21.3). The song's file is opened as the preview opens a library file: through its library folder by `axis_storage_open_file_beneath()`, no link followed, a regular file only, of the size and inode the index records. The answer is the preview's: `Accept-Ranges: bytes`, one range (206, `Content-Range`) or the whole file (200), several ranges answered whole, a range with no byte 416, `ETag` and `Last-Modified` with `If-Range`, HEAD with the head alone, `Content-Length` exact, the type of the song's format (the preview's mapping, `axis_preview_content_type()` in `src/web/axis-web-preview-parse.c`: `audio/flac`, `audio/mpeg`, `audio/mp4`, `audio/ogg` and the others), read in pieces on a thread. The code moves into one function that takes an opened file and a cap of its own (`axis_web_preview_answer()`), so that the player and this listener share it; the listener's cap is its own (21.4), so a phone's offline download never takes the administrators' eight. `download` adds `Content-Disposition: attachment` with the song's name of 21.7 (ASCII, and `filename*` in UTF-8). Neither counts as a play (OS: "must not count access to this endpoint as a play").
+
+- A song whose disk is offline, or whose file the index no longer holds as it was, is 503 with Retry-After 60 and the envelope "The disk that holds this song is not available": never 70, so that an app does not take a song that will come back for one that is gone (A71).
+- **`maxBitRate`** (0 to 100,000), **`format`** (1 to 16 letters and digits, `raw` included), **`estimateContentLength`** (true or false) and **`timeOffset`** (0 to 86,400) are read within those bounds, and the original is sent whatever they say, with its true type and exact length. `timeOffset` is for video only in Subsonic, and for music only with `transcodeOffset` (read at OS); Navidrome ignores it for originals (read at ND). An app seeks in an original with a range. No extension declares "originals only": Axis says it by declaring neither `transcoding` nor `transcodeOffset` and by giving no `transcodedSuffix` or `transcodedContentType` (read at OS). Navidrome's documentation tells apps to "always check the `Content-Type` header" (read at ND); that apps then play what they are given is A45. Symfonium asks for Opus unless told otherwise when it transcodes (read at SYM), and DSub sends `maxBitRate` on every stream (read at DSUB): both get the original.
+- **A file whose format a phone does not play** (APE, WavPack, WMA, DSD, which the player of stage 2 also names) is sent as it is. Whether an app plays it is the app's affair; the guide says so.
+
+**Slice 14g: copies for mobile data, only if the owner says yes** (question 19). Not designed in detail here; its design is written and reviewed before code, as a conversion is. What it is bound to:
+
+- A copy is made on a worker, this server's own or another, never in the daemon's process, by the audio machinery of stage 7 (section 14: an album as one job, the plan's grammar, the checks of a result), to one target, Opus at 128 kbit/s or MP3 V2 (the owner chooses).
+- It is made ahead of time, never while an app waits: a request whose `maxBitRate` is below the song's bitrate, or whose `format` names the target, is answered with the copy when one exists and with the original otherwise, and asks for the album's copies to be made. A setting may also make copies of every album, or of the albums played in the last 30 days.
+- Copies are files in a work area of a volume that the person chooses, never in a library folder, never indexed as library files, with a size limit (`music.app_copies_max`), the least recently served removed first, and a copy removed when its song's file changes. A copy is served with ranges and an exact length, so `transcodeOffset` is still not needed; `transcodedSuffix` and `transcodedContentType` name the copy's format in answers.
+- Nothing lossy is made from a lossless copy that is kept; a copy never replaces anything.
+
+**`getCoverArt`** (14c) takes `id` (`co-`, `al-` or `so-`, 21.3) and `size` (1 to 4,096, read and not used). It answers the album's cover from the artwork store, as the store holds it (the release group's front at 500 pixels, JPEG, PNG or WebP, at most 4 MiB), with its type, `ETag` (its SHA-256), `Cache-Control: private, max-age=604800` and `X-Content-Type-Options: nosniff`. Axis resizes nothing: it has no image library, and the stage adds none; an app scales what it gets (A66). An album with no cover is error 70, and the app shows its own placeholder; Navidrome sends a placeholder image instead (read at ND). Artists have no cover: MusicBrainz and the Cover Art Archive have no pictures of artists, so `coverArt` is left out of an artist. A cover is read from a file of the artwork store on a thread, under the cover budget.
+
+### 21.7 What apps see
+
+**What is served.** An album of the Music module (`music_album`) with at least one song (`music_file`) whose library file the index holds, in a Music library folder that Axis keeps (`library_root.media_type` `music`, `mode` `keep`). An album with no file (Wanted, Not wanted) is not served. A song is a `music_file`. A file of a Music folder that the module does not hold (not recognized, or not yet) is not served, nor is anything of another module (S11, question 21).
+
+**Music folders.** Each such library folder with a served song, by its id and its name (`library_root.name`, never its path). `musicFolderId`, where a method takes it, keeps the albums with a song in that folder and the songs in it; a number that is no served Music folder is 70.
+
+**Artists.** `getArtists` and `getIndexes` list the album artists: each artist credited on the release group of a served album (`meta_music_credit` of the group), in any place of the credit, so that "Bo Sample & The Placeholders" is under Bo Sample and under The Placeholders, as an artist's page lists such an album (section 3). Various Artists is the artist MusicBrainz keeps for it (its fixed id), listed as any other. A track's own artists ("feat.") are not album artists and are not listed, as Navidrome lists only album artists (read at ND); `getArtist` of such an artist's id answers the artist with no albums. An artist object: `id`, `name` (MusicBrainz's), `albumCount` (served albums), and OpenSubsonic's `musicBrainzId`, `sortName` and `disambiguation`.
+
+**Index letters.** By the artist's sort name from MusicBrainz ("Saltmere Lights, The"), or its name when it has none: the first character folded to ASCII as the title key folds it (section 5) and upper-cased; `A` to `Z` are their own index, anything else is `#`, which comes last. Within an index, artists by their folded sort name, then id. `ignoredArticles` is the empty text: Axis moves no article itself, since the sort names already do. That apps sort by `sortName` where it is given, and take an empty `ignoredArticles`, is A65. `getIndexes`' `lastModified` is the newest `filed_at` of a served song, in milliseconds.
+
+**Albums** (`AlbumID3`; the fields read at OS):
+
+| Field | Axis's value |
+|---|---|
+| `id`, `coverArt` | `al-<n>`; `co-<n>-<h>`, left out when the album has no cover |
+| `name` | The release group's title |
+| `artist`, `displayArtist` | The group's credit as MusicBrainz writes it, with its joining phrases |
+| `artistId`, `artists` | The first credited artist's `ar-` id; every credited artist, `id` and `name` |
+| `songCount`, `duration` | The served songs; the sum of their lengths, in whole seconds |
+| `created` | The earliest `filed_at` of its songs, in UTC, ISO 8601 with milliseconds |
+| `year`, `originalReleaseDate` | The group's first release: the year; the date to the precision MusicBrainz gives (`year`, and `month` and `day` when known) |
+| `releaseDate` | The date of the release its songs were matched to, or `{}` |
+| `musicBrainzId` | The release group's MusicBrainz id |
+| `isCompilation` | True when the group has the secondary type Compilation or is credited to Various Artists |
+| `releaseTypes` (JSON only) | The primary type and the secondary types, in MusicBrainz's words |
+| `discTitles` | For an album of several media, each medium's position and its name, the empty text when it has none |
+| `recordLabels` | The matched release's label, `[]` when none |
+| `genre`, `genres` | Left out; `[]` |
+| `starred`, `userRating`, `playCount`, `played` | From 14d (21.8) |
+
+**Songs** (`Child`):
+
+| Field | Axis's value |
+|---|---|
+| `id`, `parent`, `albumId`, `isDir`, `isVideo`, `type`, `mediaType` | `so-<n>`; `al-<album>` twice; false; false; `music`; `song` |
+| `title` | The title of the track it was matched to, or of its recording when it has no track |
+| `album`, `artist`, `displayArtist`, `artistId`, `artists` | The album's name; the track's credit, or the release's when the track has none of its own; its first artist's `ar-` id; every credited artist |
+| `displayAlbumArtist`, `albumArtists` | The album's credit; its artists |
+| `track`, `discNumber` | The track's position on its medium; the medium's position (a song with no track: both left out, and it sorts after the others) |
+| `year`, `coverArt` | The album's |
+| `duration`, `size`, `bitRate` | `music_file.length_ms` in whole seconds; the index's size; the bitrate in kbit/s |
+| `suffix`, `contentType` | The file's extension, which is one of the audio kinds of `src/library/axis-library-kind.c`; the type of its format |
+| `bitDepth`, `samplingRate`, `channelCount` | From the file's row and its probe, 0 when not known |
+| `path` | A name made by Axis, never the file's path: the album's credit, the album's name and year, the disc folder, and `NN - Title.<suffix>`, each part made safe by section 7's rules. That apps need no real path (some name offline copies by it) is A64. |
+| `created` | `filed_at` |
+| `musicBrainzId`, `isrc` (JSON only) | The recording's MusicBrainz id; its ISRCs |
+| `genre`, `genres`, `transcodedSuffix`, `transcodedContentType` | Left out; `[]`; left out (until 14g) |
+
+Every text comes from the catalogue or the module's tables, never from a file's tags, so the app sees what the album's page shows.
+
+**What Axis's model becomes:**
+
+- **An album of which only some songs are in the library** ("Partly in library") lists the songs it has, with their real positions, so an app shows 1, 3 and 7; `songCount` counts them.
+- **A song without an album** does not exist in the module: a loose song recognized on disk (stage 4) and a single song (stage 9) are each filed as a song of an album (sections 11 and 16), and are served as such. A mix that MusicBrainz knows is an album of the type DJ-mix; one it does not know is not recognized and not served.
+- **Several discs:** each song's `discNumber`, the album's `discTitles`, and the order disc, track, title, id.
+- **Several Music folders:** each a music folder; an album whose songs are in two folders is listed in both.
+- **Compilations:** under Various Artists, `isCompilation` true, each song with its own track artist.
+
+**`getAlbumList2` and `getAlbumList`** (the types read at OS; `getAlbumList` gives the same albums as folder entries): `size` 1 to 500, default 10; `offset` 0 to 1,000,000, default 0; a list past its end is empty.
+
+| `type` | In Axis |
+|---|---|
+| `random` | Served albums in random order |
+| `newest` | By `created` above, newest first: the albums whose first song was filed last |
+| `alphabeticalByName` | By the folded album name, then id |
+| `alphabeticalByArtist` | By the folded sort name of the album's first credited artist, then the first release's year, then the folded name |
+| `byYear` | Albums whose first release year is from `fromYear` to `toYear` (each 0 to 9999, both required), in that order by year; reversed when `fromYear` is larger, as OS says |
+| `byGenre` | Empty (`genre` required) |
+| `recent`, `frequent`, `highest`, `starred` | From 14d: the account's last played, most played, highest rated (then most recently rated), and starred (newest first); empty before |
+| Any other | 0, naming the parameter |
+
+**`search3` and `search2`** (read at OS; `search2` gives the same results as folder entries): `query` is required; `artistCount`, `albumCount` and `songCount` are 0 to 5,000, default 20; the offsets are 0 to 1,000,000, default 0.
+
+- **An empty query lists everything,** as OS requires: "Servers must support an empty query and return all the data ... for offline sync." The empty value, and the value `""` (two double quotes, as OS's example writes it), are empty (A70). Results are then in id order, so that paging is stable while songs are added.
+- **Otherwise** the query is cut to 200 bytes at a character's boundary, lower-cased (`g_utf8_strdown`), and split on white space into at most 6 words; a word of one character is dropped, and a query left with no word gives empty results, as Navidrome answers one letter (read at ND). Each word is matched as text anywhere in a lower-cased field, with `%`, `_` and `\` escaped so that nothing is a pattern: an artist by its name, an album by its name or its credit, a song by its title; every word must match. Results are by the folded sort name or title, then id. Accents are not folded in this stage (a known limit).
+- Each kind is one statement, run with a statement time-out of 2 seconds (`SET LOCAL statement_timeout`); a search that runs out is error 0, "The search took too long". Migration `music_subsonic_search` adds GIN trigram indexes on `lower()` of the artists' names, the albums' titles and the tracks' and recordings' titles where `pg_trgm` is available, in the way of migration `0029_title_lists`, and nothing where it is not. Symfonium syncs by an empty search (read at SYM), Amperfy by `search3` with `query=""` and `songCount` and `songOffset` (read at AMP); the page sizes they ask for are A63.
+
+**Bounds and cost, for a library of 100,000 songs.** Every list is bounded, and no method runs a statement for each row: a list is one statement with its counts, credits and the account's state joined, or two (the list, then the credits of the rows it returned, by one `= ANY` of their ids). `getArtists` and `getIndexes` give every album artist in one answer, as the protocol has no pages for them, up to 20,000 artists; `getArtist` up to 2,000 albums; `getAlbum` and `getMusicDirectory` up to 1,000 songs; `getStarred2` up to 5,000 of each kind. An answer is at most 16 MiB; a list that would pass it is cut, with a debug line. The other methods' statements run with a time-out of 5 seconds. A scale test (`/subsonic/scale/lists`, in `make check-scale`) times every list and search at 100,000 songs in 4,000 albums and counts the statements of each call.
+
+### 21.8 State written by apps
+
+From slice 14d, migration `music_listen_state`:
+
+- `music_mark`: one row for an account and an artist, an album or a song (exactly one of `artist_id` to `meta_music_artist`, `album_id` to `music_album` and `song_id` to `music_file`, each deleted with what it names, each with its index), with `starred_at`, `rating` (1 to 5) and `rated_at`, `play_count` and `played_at`. Unique for the account and the thing.
+- `music_play_queue`: one row for an account: the songs (at most 1,000 `music_file` ids, in order; a song that goes is dropped from it when read), the current song, the position in milliseconds, when it changed and by which app's `c`.
+- **`star` and `unstar`** take `id` (a song's), `albumId` and `artistId`, each given up to 500 times; an id that names nothing is skipped, and all of them naming nothing is 70. **`setRating`** takes `id` of a song, an album or an artist, and `rating` 0 to 5, 0 removing it (read at OS). **`scrobble`** takes `id` (up to 500), `time` (milliseconds since 1970, from 2000-01-01 to a day after now; default now) and `submission` (default true): true adds one to the song's and its album's `play_count` and sets `played_at` to the later of the two times; false makes it the account's "now playing" for `getNowPlaying`, in memory for 10 minutes, for the account alone. **`savePlayQueue`** takes `id` (up to 1,000), `current` and `position`; with no `id` it clears the queue (read at OS).
+- Every statement is keyed by the key's account: no method reads or writes another account's state, and `getNowPlaying` lists the account's own.
+- **On a rename, a retag, a rescan or a change of release** the state stays, since it is keyed by the row ids of 21.3. Removing an album deletes its marks and its songs'; a song whose file is removed loses its marks; a MusicBrainz merge that deletes an artist's row deletes the marks of that artist.
+- **One state for an account, whatever door.** The tables are the module's, not the listener's: stage 13's music section in the portal reads and writes the same rows for its person, and Axis's own pages may show a person's stars later. In this stage Axis's player (stage 2) records no play, and Axis's pages show no state.
+- **Playlists, slice 14e, only if the owner says yes** (question 20): `music_playlist` (the account, a name of 1 to 200 characters, a comment of up to 1,000, when made and changed; at most 200 an account) and `music_playlist_song` (the playlist, the position, the song; at most 5,000 a playlist; a song that goes leaves its playlists). `getPlaylists` lists the account's own; `username` of another is 50; `public` is read and always false, since nothing is shared. `createPlaylist`, `updatePlaylist` and `deletePlaylist` as OS writes them; `playlistRole` becomes true. Nothing is synced to or from anywhere.
+
+### 21.9 Hostile apps and input
+
+- **Every parameter is read by the one reader** (21.1), with the bounds of 21.1 and 21.7; the reader has a fuzz target, `tests/fuzz/fuzz-subsonic-request.c`, seeded with every request of the recorded suite (21.10).
+- **Ids that are not Axis's** are 70 by their grammar before any statement; an id of the grammar is a number given to a statement as a parameter, never as text in SQL.
+- **No path from an app.** No parameter names a path, an address or a file. A song's file comes from its row, and is opened beneath its library folder with no link followed; the song's `path` in answers is made, not read.
+- **Thousands of streams** are refused by the caps of 21.4 (3 for a key, 6 for an account, 16 for the listener), and the listener's connection limits bound the rest; a client that reads nothing is cut off after the preview's stall time.
+- **Text in answers.** Titles, names and credits come from MusicBrainz through the catalogue, which keeps valid UTF-8 without control or direction characters, at most 1,000 bytes (section 24, T1). The writer does not rely on it: in XML it escapes `&`, `<`, `>`, `"` and `'`, and replaces with U+FFFD every byte sequence that is not UTF-8 and every character that XML 1.0 does not allow (the C0 controls but tab, line feed and carriage return, U+FFFE and U+FFFF); in JSON it escapes `"`, `\` and every control character as `\u00XX`, and replaces what is not UTF-8 likewise; every text is cut to 1,000 bytes at a character's boundary. A fuzz target, `tests/fuzz/fuzz-subsonic-write.c`, writes random texts through both forms and parses the result with libxml2 and json-glib, both already in the build.
+- **Search** is bounded by its words, its budget, its time-out and its counts (21.7).
+- **A key in a request to the main listener** opens nothing there: no page reads an app key.
+- **Browsers.** No CORS answer, so no page reads an answer; no cookie is read, so a page that sends a request with the person's session gains nothing. Feishin in a browser, which would need CORS, is not supported (a known limit); Feishin as a desktop program is believed to work (A33).
+
+### 21.10 Apps to prove it with
+
+**Tried by hand** (task 16.12), each against a made-up library on a test installation, never against a real one: Symfonium on Android with an API key; Amperfy on iOS with its legacy setting; Feishin on a desktop with its legacy setting; and DSub or Tempo on Android with a plain password. For each, "works" means, and the guide's Verified note records which passed:
+
+1. **Sign in:** the app connects with the address, the user name and the key, and says nothing is wrong.
+2. **Browse:** artists with their index letters, an artist's albums, an album's songs in order, with two discs and with a part of an album.
+3. **Search:** an artist, an album and a song by a word of each.
+4. **Play:** a song plays, the next one follows, MP3 and FLAC.
+5. **Seek:** a jump to the middle of a song plays from there.
+6. **Cover art:** albums show their covers, and one without a cover shows the app's placeholder.
+7. **Offline:** an album downloaded for offline plays with the phone's network off.
+8. **From 14d:** a star and a rating made in the app are there after the app is signed out and in again; a song played shows in the app's recently played.
+9. **Refusals:** a revoked key and a wrong key each give the app a sentence and no crash; a song on a disk taken offline gives an error and the app keeps its offline copy.
+
+**Recorded requests** (task 16.11): `tests/fixtures/subsonic/requests/` holds requests written from the protocol documents (SUB, OS) and from the reads of the apps' code (AMP, FEI, TEMPO, DSUB): the request line, its form body if any, and the answer expected in XML and in JSON, against a made-up library made by the test (Bo Sample, The Saltmere Lights, "Copperfen Nights" on two discs, a compilation of Various Artists, a part of an album, two Music folders). `tests/test-subsonic.c` replays each against the listener and compares the answer as a tree, not as bytes, with the members that change (`serverVersion`, times) masked. Axis's own parsers of Navidrome's answers in `src/compat/` read the envelopes they know (`ping`, `getMusicFolders`, `getScanStatus`, `getUser`, `tokenInfo`) too, so Axis's server and its client agree. Every value is made up; no request of a real app was recorded, since no app was run.
+
+### 21.11 Beside Navidrome
+
+A household may run both, as many will while they move:
+
+- **Telling Navidrome goes on.** Axis tells each Navidrome set up on Media servers after it files or changes music (stage 3), whether or not apps use Axis. A person who retires Navidrome removes it there.
+- **They differ for a person:** an app pointed at both sees two servers with different ids, so moving an app from Navidrome to Axis means signing in again, and its offline copies, stars and playlists stay with Navidrome; nothing is brought over. Navidrome serves every file of its folders, transcodes, and has genres, lyrics, playlists and artists' pictures; Axis serves what the Music module holds, as it is, and has none of those in this stage. Navidrome's users and passwords are its own; Axis's apps sign in with app keys.
+- Both answer `/rest/` on their own ports, so they never meet.
+
+### 21.12 Pull requests and reviews
+
+| Pull request | What | Review |
+|---|---|---|
+| 14.0 | This design, its spec delta and its tasks (documents only) | Reviewed before any code by someone who did not write it; its part 21.4 also by a security review of its own |
+| 14a | App keys, "May listen to music", the pages, the listener, its gate and reader, the envelope, the connecting methods, and every method's answer as "not yet" or "never"; migration `music_subsonic` | Independent security review of the code |
+| 14b | Browsing and search, the lists, the folder view; migration `music_subsonic_search` | Independent review: what answers carry, the bounds, the statements |
+| 14c | `stream`, `download`, `getCoverArt`, the preview's answer shared; the apps tried by hand (task 16.12) | Independent review: the files opened, the caps |
+| 14d | Stars, ratings, plays, the queue; migration `music_listen_state` | Independent review: one account's state only |
+| 14e | Playlists, if the owner says yes; migration `music_playlists` | Independent review |
+| 14f | Token sign-in, if the owner says yes; migration `music_app_key_derive` | Its own security review, of its design delta and its code |
+| 14g | Copies for mobile data, if the owner says yes | Its own design, reviewed before code, then the code |
+
+The guide page "Connect a phone app to Axis" comes with 14a and grows with each slice. Its size is believed to be 5,000 to 7,000 lines of C with tests for 14a to 14d (A34).
+
+### 21.13 Known limits, known before code
+
+- The home network and a VPN only; a home network of public IPv6 addresses is added by hand; behind a container runtime that rewrites the client's address, the rule of the home network guards nothing.
+- No transcoding: a phone on mobile data gets the original (until 14g).
+- No token sign-in: apps that offer neither an API key nor a plain password cannot connect (until 14f).
+- Covers at 500 pixels whatever size is asked; no artist pictures.
+- No genres, lyrics, similar songs, playlists (until 14e), bookmarks, podcasts or internet radio.
+- Files Axis did not recognize are not served.
+- A search folds case and not accents, and matches each kind by its own name only.
+- An album removed and added again, and a song whose file is filed again, get new ids.
+- Budgets and the throttle are in memory; keys and accounts changed outside the daemon are not seen until it restarts.
+- OpenSubsonic's lists of plain strings are in JSON answers only.
+- Plain HTTP carries the key in every request; a reverse proxy's log holds it unless the proxy is set otherwise.
+- Feishin in a browser does not work (no CORS).
+- A song being sent is not stopped when its key is revoked, as a file being sent by the preview is not.
 
 ## 22. Pages
 
@@ -1538,6 +1919,9 @@ Named plainly, under Media, Music. Every row of actions follows the rule of the 
 | Music on disk | `/music/on-disk` | Stage 4, for administrators: the recognition's progress, the albums that wait with their questions, and the folders not recognized. |
 | Import folder | `/music/import-folder` | Stage 4, for administrators: each import folder's files that wait, with the reason and what can be done. |
 | Tag plans | `/music/tags` | Stage 6, for administrators: the plans of tags and of names, their runs, and Undo. |
+| Phone apps, on the account page | `/account`, with `/account/app-keys` (make), `/account/app-keys/<id>/revoke` and `/account/app-keys/revoke-all` | Stage 14, for a person who may listen: the card **Phone apps** with the person's app keys, when each was last used and by which app, **Make an app key**, each key's **Revoke** and **Revoke all my app keys** (section 21.4). |
+| Phone apps, on Music settings | `/music/settings` | Stage 14, for administrators: whether the listener is on, its port, the address apps are given (`music.app_address`), the client addresses of the last 10 requests, the refusals of the last hour by kind, and a link to the guide. |
+| Users | `/admin/users` | From stage 13 or 14, whichever comes first: each user's switch **May listen to music** (`/admin/users/<id>/music`), beside "May read and send books"; from stage 14 each account's count of app keys and **Revoke this person's app keys** (`/admin/users/<id>/app-keys/revoke`). |
 
 Media's second row names Music after Books. Music's third row lists, in order: All, Artists, Wanted, Missing songs (from stage 4), History, and for administrators Format profiles, Music settings, Music on disk, Import folder (while one exists) and Tag plans (from stage 6).
 
@@ -1554,6 +1938,7 @@ Each names its one album, folder, source or helper, and links to the page where 
 - Stage 5: a follow whose refresh failed three times in a row: the artist's page.
 - Stage 7: no worker can convert downloads to MP3, for administrators, one notice: the Workers page. An album filed as it came after a conversion failed is not a notice; its page says why (section 14).
 - Stage 8: slskd not reached, or not logged in to Soulseek, for an hour while something waits for it: its row on Download clients.
+- Stage 14: an address that reached the throttle of wrong app keys, "Wrong app keys", for administrators, one notice with the last address and the count: the card Phone apps on Music settings. From slice 14f, keys revoked at start because the token key changed, one notice with the count: the same card.
 
 Not notices: an album Partly in library, a refused download, an album added by a follow, and the recognition's progress. Each of them is in History, and the ones that plugins can carry are events.
 
@@ -1575,8 +1960,15 @@ Every place where Axis reads hostile files or fetches from the internet, with th
 | T10 | The import folder | Files a person put there, possibly from anywhere | As for books: settled, leased, moved by name and SHA-256, and a crash at each step recovered; then checked as a download. | 4 |
 | T11 | slskd's answers | Names, folders and user names from strangers | Bounded and cleaned text, never a path; Axis computes each file's place, takes regular files inside slskd's folder only, of the size reported, audio and a cover only; the key in a header only; fuzz target `fuzz-download-slskd`. | 8 |
 | T12 | The YouTube search | MusicBrainz's words given to yt-dlp | Folded to letters, digits and spaces, after `--`; yt-dlp's sandbox and its bounded output as today. | 10 |
-| T13 | The portal's stream and the Subsonic API | Requests from the internet or from apps | Their own designs and reviews; API keys stored as hashes; the request parser fuzzed; limits for each person. | 13, 14 |
+| T13 | The portal's stream | Requests from the internet | Its own design and review; limits for each person. | 13 |
 | T14 | Converting at import | ffmpeg decodes a download's files, and writes files that are filed | On a worker only, never in `axisd`, under `AXIS_SANDBOX_CONVERT` with descriptors only and limits of time, memory and size; the arguments by the audio grammar, checked by the daemon and again by the worker, never through a shell; the gapless facts read by ffprobe under the probe profile; each result checked by the daemon (A1 to A12) before anything is filed, and never filed in place of its source. | 7 |
+| T15 | The Subsonic API's requests | Parameters, ids and bodies from apps on the home network, any of them hostile | One strict reader of the query and the form body, with bounds on the target, the body, the pairs, each name and each value; a name read once and given twice refused; every parameter bounded (sections 21.1, 21.7); fuzz target `fuzz-subsonic-request`. | 14 |
+| T16 | App keys | A bearer secret in every request's address, in apps, on a network and in a proxy's log | Made by Axis, 128 random bits, shown once, stored as SHA-256 only, compared in constant time; one for each app, revocable alone and revoked with the account's right to listen; never logged by Axis; the account's own password never accepted; a throttle of wrong keys for each address; the home network only; the guide on proxies' logs and HTTPS (section 21.4). | 14 |
+| T17 | Text in answers | Names from MusicBrainz and the catalogue, written into XML and JSON that apps parse | Escaped for each form, U+FFFD for what is not UTF-8 or not allowed in XML 1.0, each text cut to 1,000 bytes; no text of a request or a file in a message; fuzz target `fuzz-subsonic-write`, whose output libxml2 and json-glib parse (section 21.9). | 14 |
+| T18 | Ids | Text that an app sends as an id | A fixed grammar of a kind and a number, checked before any statement; a row, never a path; a file opened beneath its library folder with no link followed (sections 21.3, 21.6). | 14 |
+| T19 | Load | Thousands of streams, searches and lists from one app or many | Budgets for each key, caps of streams for each key, account and listener, the listener's own pool and connection limits, a time-out on each statement, bounded lists and answers, one statement for each list (sections 21.4, 21.7). | 14 |
+| T20 | One account's data | A key of one person asking for another's | Every state statement keyed by the key's account; `getUser`, `getPlaylists` and the rest answer for that account alone; nothing of administration (section 21.8). | 14 |
+| T21 | The token key (slice 14f only) | A secret of the configuration that makes keys checkable by token | Never in the database or a page; locked in memory; a key made under another secret revoked at start; what a leak exposes stated (section 21.4); its own security review. | 14f |
 
 ## 25. Migrations
 
@@ -1596,8 +1988,12 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 8 | `music_soulseek` | The client kind `slskd` and the protocol `soulseek` in the checks of `download.protocol`, `import.protocol`, `music_grab` and `music_candidate`; the source's searches and releases. |
 | 9 | `music_songs` | `music_song`. |
 | 12 | `music_requests` | The kind `album` on `request`, `request.album_id`, and the module's switch and limit on `app_user`. |
-| 13 | `music_listen` | `app_user.music_listen`. |
-| 14 | `music_subsonic` | `music_api_key`: a person's key for one app, its hash, when made, when last used, when revoked. |
+| 13 | `music_listen` | `app_user.music_listen`, unless stage 14 is built first and adds it. |
+| 14a | `music_subsonic` | `music_app_key` (an account's key for one app: its name, its SHA-256, when made, when last used, from where and by which app, when revoked, by whom and why); `app_user.music_listen` if stage 13 has not added it. |
+| 14b | `music_subsonic_search` | GIN trigram indexes on `lower()` of the artists' names, the groups' titles and the tracks' and recordings' titles, where `pg_trgm` is available. |
+| 14d | `music_listen_state` | `music_mark` and `music_play_queue` (section 21.8). |
+| 14e | `music_playlists` | `music_playlist` and `music_playlist_song`, only if the owner says yes. |
+| 14f | `music_app_key_derive` | `music_app_key.derive_id` and `music_app_key.derive_from`, only if the owner says yes. |
 
 ## Stages
 
@@ -1620,9 +2016,9 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 11 | Convert albums already in a library to save space, through conversion runs. | One or two. | Replaces files in a library: reviewed. |
 | 12 | Let others ask for an album, in Axis and in the portal. | Two. | Changes the portal API: reviewed. |
 | 13 | Listen outside the house through the portal. | Its design, then two or three. | Streams a library to the internet: the design reviewed before code, and the code. |
-| 14 | Connect a phone app that speaks the Subsonic API to Axis. | Its design, then four or five. | A new API that apps sign in to: the design reviewed before code, and the code. |
+| 14 | Connect a phone app that speaks the Subsonic API to Axis on the home network or through a VPN: browse, search, play, seek, see covers and keep albums offline (14a to 14c); keep stars, ratings, plays and the play queue (14d). | Its design, then four (14a to 14d), and up to three more if the owner says yes (14e playlists, 14f token sign-in, 14g copies for mobile data, which has its own design). | A new API that apps sign in to: the design reviewed before code, with a security review of its sign-in (section 21.4); each pull request's code reviewed, 14a and 14f by a security review (section 21.12). |
 
-Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
+Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 1c and nothing after it, serves the home network and a VPN alone, and needs 13 only for a later relay through the portal (section 21.5); 14c is best after stage 7 when a library is kept as MP3, and 14g needs 7's audio conversion.
 
 **Retiring Lidarr and Soularr.** Lidarr's work for the owner (wanted albums, new releases of followed artists, Usenet and torrent searches, the import, tags and names) is covered after stage 5. Soularr's (Soulseek for the wanted albums) is covered after stage 8. A household whose library is kept as MP3 from lossless sources also waits for stage 7.
 
@@ -1771,9 +2167,22 @@ YouTube (stage 10):
 
 The Subsonic API (stage 14):
 
-- A33. Which apps take OpenSubsonic's API keys; also the platforms of Plexamp, the price of play:Sub and whether a Jellyfin server needs a paid account for its apps, none of which this design relies on.
-- A45. Whether a Subsonic server may answer a request to transcode with the original file, as S3 does.
-- A34. Its size: a guess from the size of similar code, not a design.
+- A33. Which apps sign in with an app key, as OpenSubsonic's `apiKey` or as a plain password. Read on 2026-12-26 (section 21.4): Symfonium offers an API key and a legacy setting (SYM); Amperfy a token, or `p` in its legacy mode, no API key (AMP); Feishin a token, or `p` with its legacy switch (FEI); Tempo `p` or a token by its settings (TEMPO); DSub sends HTTP Basic beside parameters that were not read (DSUB). Assumed: that each of those settings works against a server that answers a token with error 41, and that Ultrasonic, play:Sub and substreamer offer one of the two; also the platforms of Plexamp, the price of play:Sub and whether a Jellyfin server needs a paid account for its apps, none of which this design relies on. Measured by task 16.12.
+- A45. That an app plays the original that a server sends for a request with `maxBitRate` or `format`, reading its `Content-Type` and length (section 21.6, S8). Read: no OpenSubsonic extension declares "originals only", and Navidrome tells apps to "always check the `Content-Type` header" (ND). Assumed for each app; measured by task 16.12.
+- A34. Its size: 5,000 to 7,000 lines of C with tests for slices 14a to 14d, a guess from the automation API's size, not a count. Checked against the code of 14a by task 16.15.
+- A61. That apps take an envelope with `status` `failed` under HTTP 200 as a failure, and a 429 or a 503 with `Retry-After` as "try later" rather than as a broken server (section 21.1). Read: Navidrome answers 429 (ND); OpenSubsonic's `download` page answers an error as an XML document (OS); no page read states the HTTP status of an error. Measured by tasks 16.11 and 16.12.
+- A62. That apps carry on, without an error to the person, when a method answers a valid empty list (genres, lyrics, playlists, podcasts) or error 0 for a write that is not offered, and that an app that queues scrobbles offline stops sending them once they are answered "ok" (section 21.2). Measured by task 16.12.
+- A63. The page sizes of apps' full syncs (`search3` with an empty query and its counts, `getAlbumList2`'s `size`), and that a sync of 100,000 songs stays within a key's budgets of section 21.4. Read: Amperfy pages songs with `songCount` and `songOffset` (AMP); the sizes were not read. Measured by task 16.12, and the bounds of 5,000 and the budgets changed if a sync needs more.
+- A64. That apps need no real path in a song's `path`, and take one that Axis makes (section 21.7). Measured by task 16.12.
+- A65. That apps sort and index by `sortName` where it is given, and take an empty `ignoredArticles` (section 21.7). Read: Navidrome's default list of articles (ND). Measured by task 16.12.
+- A66. That apps show a cover of 500 pixels for any `size` they ask, and their own placeholder for error 70 (section 21.6). Measured by task 16.12.
+- A67. That apps take `http:` addresses on a home network, and which certificates they take behind a reverse proxy (a public one, or one of a household's own authority) (section 21.4). Measured by task 16.12; the guide says what was found.
+- A68. How Traefik, nginx and Caddy keep a request's query out of their access logs (section 21.4). Read from their own documentation by task 16.14, before the guide page is written.
+- A69. That every app sends `v` and `c` (section 21.1). Read: Feishin and Tempo do (FEI, TEMPO). Measured by task 16.12; if an app does not, a missing `c` is taken as `unknown`.
+- A70. That apps send an empty `query` for a full sync as nothing or as `""`, and nothing else such as `*` (section 21.7). Read: OpenSubsonic's example is `query=""` (OS); Amperfy sends `query=""` (AMP). Measured by task 16.12.
+- A71. That an app keeps its offline copy of a song for which `stream` answers 503, and may drop one for which it answers 70 (section 21.6). Measured by task 16.12.
+- A72. The XML form of OpenSubsonic's lists of plain strings (`isrc`, `releaseTypes`), which the pages read show in JSON only (section 21.1). Read again by task 16.2; until it is known, they are in JSON answers only.
+- A73. Which container runtimes and forms of publishing a port keep the client's address as Axis sees it (Docker and Podman, rootful and rootless, with and without a userland proxy), on which the rule of the home network depends (section 21.5). Measured by task 16.6 on the deployment examples, and written into the guide.
 
 The conversion layer (stage 7):
 
@@ -1809,7 +2218,8 @@ Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone w
 - **8:** slskd's answers with hostile names; a finished file that is a link or outside slskd's folder; a peer that sends another size.
 - **9:** a song filed into a folder that holds other files, and names that are taken.
 - **10:** the search's words; yt-dlp's sandbox; a video that is not the song.
-- **11, 12, 13, 14:** as their designs say.
+- **11, 12, 13:** as their designs say.
+- **14:** before code, the design (section 21), and its sign-in (section 21.4) by a security review of its own: the app key's form, storage and comparison; each form of credential in the table and their order; the throttle and the budgets; what a leak of the database exposes, with and without slice 14f; the rule of the home network against a forged `X-Forwarded-For`, IPv6 and a trusted proxy that faces the internet; what each log holds. On the code: the reader with hostile requests (pairs, escapes, lengths, repeats, a body and a query together); ids of every grammar and of another kind; text of every hostile shape through both writers, parsed back by libxml2 and json-glib; a key revoked during a stream and during a sync; another account's state by every method; a sync of 100,000 songs; thousands of connections and streams; the module switched off between two calls; the main listener's `/rest/` answer.
 
 **Stage 7's design, first review** (2026-12-26, by a reviewer of the Music crew who did not write it, of the branch `music-7-design` at 3fec715; measured on generated sound in both ffmpeg versions): needs rework, with 15 findings. The rework of the same day answers each in section 14:
 
@@ -1842,6 +2252,8 @@ The questions that change the design are "Decisions for the owner" below. Smalle
 5. **The User-Agent's contact when none is set.** Assumed: the project's repository address, with the recommendation to set a contact of one's own (section 2).
 6. **The default format profile.** Assumed: asked at setup with the naming choice, with "MP3 first" selected (the owner's choice of 2026-12-25 for new albums); albums recognized on disk take it for songs fetched later.
 7. **A group with no official release** (a bootleg, a broadcast). Assumed: all its releases are candidates, and its page says so (section 2).
+8. **Index letters beyond A to Z** in the Subsonic API. Assumed: one index, `#`, after Z, for every other first character once folded (section 21.7).
+9. **When a song was added,** for apps. Assumed: when Axis filed or recognized it (`filed_at`), so a collection recognized on disk shows the day of its recognition, not the files' own dates (section 21.7).
 
 ## Decisions for the owner
 
@@ -1861,6 +2273,14 @@ Each question has the default that this design takes, and the owner may change i
 12. **Is an album filed as it came after a failed conversion a notice?** Default: no; it is in the library and playable, and its page says why. The alternative is one notice for each such album, on Needs attention.
 13. **Do a converted album's sources go to the recycle folder for two days?** Default, recommended: yes, through `import_recycle` rows on the download's disk for `import.recycle_retention`, before the download is removed, except while torrents are kept seeding. A conversion is the one import step that keeps less than it was given, its checks are measured on generated sound only, and two days of the sources let a person who hears a fault put the original back without a new download, at a cost of about 6 GB of 16-bit FLAC, or 19 GB of 24-bit FLAC at 96 kHz, for 10 converted albums a day (section 14, "When the sources go"). The alternative is today's rule, which removes them with the download at once, as for every import, in keeping with re-downloading over keeping.
 14. **May a song whose MusicBrainz track has no length be converted?** Default, recommended: no; its album is filed as it came, since the bound by MusicBrainz is what catches a record that cuts a long song short before anything is encoded. The alternative bounds such a song by its decoded count alone (check A13), which catches the same faulty records, but only after an encode, and lets a STREAMINFO of hundreds of hours reach the size limits and the wait for room.
+15. **How do phone apps sign in?** Recommended: an app key for each app, made on the account page, shown once and stored as its SHA-256 only, which an app gives as OpenSubsonic's API key or as Subsonic's password (section 21.4). The account's own password never works for an app. A key is revoked alone, and opens music only. The alternative is the account's password, which Axis keeps as an argon2id hash and could check only for apps that send it plainly, and which a lost phone would then expose for every page of Axis.
+16. **Should apps that know only token sign-in connect?** Recommended: not in the first slices: they answer error 41, and the guide says which setting of each app tried sends a plain password or an API key instead. Slice 14f takes token sign-in for keys derived from a secret of the configuration file, if the owner wants it once the apps are tried (section 21.4): a stolen backup of the database still signs in nowhere, but the database and the configuration file together give every derived key.
+17. **Who may use phone apps?** Recommended: administrators, and the users whose administrator switches **May listen to music** on, which is off by default; requesters never. The switch is stage 13's, added by whichever of stages 13 and 14 comes first, and it also meets question 5's condition for Axis's own player. The alternative is administrators only, as the player is today.
+18. **Are apps reachable from outside the house?** Recommended: through a VPN to the home network only, in this stage; the listener refuses any other address. A relay through the portal, which is the only program of Axis's that faces the internet, is a later change of its own, designed and reviewed after stage 13. The daemon's port is never put on the internet. The alternative, a setting that lifts the home-network rule for a reverse proxy that faces the internet, puts the daemon, its database connection and every app key one parser away from the internet.
+19. **Does Axis make copies for mobile data?** Recommended: not in the first slices: apps get the original whatever bitrate they ask for, which suits a home network and a VPN on Wi-Fi. Slice 14g, if wanted, makes Opus or MP3 copies ahead of time on a worker, never in the daemon, kept in a bounded cache, with its own design and review (section 21.6).
+20. **May apps keep playlists in Axis?** Recommended: not in this change, since playlists are one of its non-goals ("No playlist sync in this module", 2026-11-17); apps see an empty list. Slice 14e is written so that each person's own playlists can be added if the owner wants them, kept in Axis and synced with nothing.
+21. **Does Axis serve files of a Music folder that it did not recognize?** Recommended: no; apps see the albums the Music module holds, as its pages do, and recognition (stage 4) and Fix tags (stage 6) are how a file joins them. The alternative serves every audio file of a Music folder, which needs a second model of artists and albums from tags, with ids that a retag changes, as Navidrome's do.
+22. **Do Axis's own pages show the stars and plays that apps record?** Recommended: not in this stage; the state is kept for each account so that the pages, the player and the portal can show it later without a migration. The alternative adds them to the album's page and the Music lists in slice 14d.
 
 The owner's answers of 2026-12-25:
 
@@ -1876,3 +2296,5 @@ The owner's decisions of 2026-12-26, given with the task of stage 7's design:
 - A download in M4A is re-encoded to MP3 at import, in place of being filed as it came: the profile's rule **Convert M4A to MP3**, on in the owner's installation (question 10's default).
 - When a conversion happens, the converted format is MP3 V0; tags are written with ffmpeg as ID3v2.3; a conversion runs only on a worker; an album is one job, filed as it came on any failure; nothing already in a library is converted by this stage.
 - Questions 10 to 12 are open, and are needed before the stage's third pull request (the profiles and the import). Questions 13 and 14 came from the rework of the design after its review, and are needed before the same pull request.
+
+Stage 14's design of 2026-12-26 adds questions 15 to 22. Questions 15 to 18 and 21 are needed before slice 14a; 22 before 14d; 20, 16 and 19 before 14e, 14f and 14g, which are built only on a yes.

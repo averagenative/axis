@@ -75,7 +75,7 @@ Lidarr can be retired after stage 5, and Soularr after stage 8. A household whos
 - **Stage 11: saving space in the library.** The albums already in a library converted through conversion runs, as a unit, on the machinery of stage 7.
 - **Stage 12: requests for music.** A person asks for an album in Axis's pages and in the request portal, under a quota, and an administrator approves it.
 - **Stage 13: listening outside the house.** A music section in the request portal, for the people an administrator allows, that plays albums streamed from the daemon through the portal.
-- **Stage 14: the Subsonic API served by Axis.** Phone apps that speak the Subsonic API, with the OpenSubsonic extensions, connect to Axis. Its authentication, transcoding and first endpoints are decided in its own design pass.
+- **Stage 14: the Subsonic API served by Axis.** Phone apps that speak the Subsonic API, with the OpenSubsonic extensions, connect to Axis on a listener of its own, off by default, for the home network and a VPN. A person makes an app key for each app on their account page, shown once and stored as a hash; the account's own password never works there. Apps browse and search the albums the Music module holds, play and download the original files with byte ranges, see covers, and keep their stars, ratings, plays and play queue for each account. No transcoding, no token sign-in and no playlists in the first slices; each is a later slice if the owner says yes. Its design was written on 2026-12-26 (`design.md` section 21), and is reviewed before any code, its sign-in by a security review of its own.
 
 What stays out:
 
@@ -105,7 +105,7 @@ What stays out:
 - `helper-sandbox`: the tag writer `axis-music-tag`, run under the probe profile.
 - `web-shell`: Music as a media type under Media, and its rows of actions as buttons.
 - `client-compatibility`: Navidrome as a third kind of media server, told which music folder changed (stage 3).
-- Later stages modify `library-identification` (stage 4), `import` (the import folder for music, stage 4), `conversion-execution` and `conversion-runs` (stages 7 and 11), `downloaders` (slskd, stage 8), `youtube` (a search, stage 10), `requests` and `portal` (stages 12 and 13). Their deltas are written in the revision that details each stage.
+- Later stages modify `library-identification` (stage 4), `import` (the import folder for music, stage 4), `conversion-execution` and `conversion-runs` (stages 7 and 11), `downloaders` (slskd, stage 8), `youtube` (a search, stage 10), `requests` and `portal` (stages 12 and 13). Their deltas are written in the revision that details each stage. Stage 14's requirements are in the `music` delta (2026-12-26); sharing the preview's byte answer and the list of revokers of accounts changes no requirement of `file-preview` or `web-auth`.
 
 ## Impact
 
@@ -114,8 +114,8 @@ What stays out:
 - **A helper and a library in the image.** Stage 1c adds `axis-music-tag` (`clients/music-tag/`), which links TagLib's C binding (LGPL-2.1 or MPL-1.1; the project takes it under the LGPL-2.1) and runs only through the helpers' sandbox, never inside `axisd`. Its licence texts and notice go into the image, Helper programs shows its notice, and `COPYRIGHT` names it. Whether TagLib is the writer is a decision for the owner (`design.md`, question 7).
 - **Shared code made less video-shaped.** The places that still name the movies', the series' and the books' tables (history retention, plugin triggers, the facts of notices) get a registry of each module's tables in stage 1c, as the Books design foresaw for music. Each such change keeps the other modules' behaviour and their tests.
 - **Settings.** `music.*`: the contact for MusicBrainz, the naming choice, the pace of searches, the refresh of follows and its share of the budget, the order of sources, the switch for Fix tags, and per stage what `design.md` lists.
-- **Outbound traffic.** MusicBrainz and the Cover Art Archive through `src/core/axis-http.c` under the metadata traffic kind, with the Internet Archive's hosts as the only redirect hosts of images. slskd is a download client, and Navidrome a media server, under their existing kinds. A YouTube search is YouTube's traffic. Nothing new listens on a port until stage 14.
+- **Outbound traffic.** MusicBrainz and the Cover Art Archive through `src/core/axis-http.c` under the metadata traffic kind, with the Internet Archive's hosts as the only redirect hosts of images. slskd is a download client, and Navidrome a media server, under their existing kinds. A YouTube search is YouTube's traffic. Nothing new listens on a port until stage 14, whose listener for phone apps is off by default and answers the home network and a VPN only.
 - **Review.** Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone who did not write them before they are merged. The designs of the tag writer (1c), of stages 6, 7, 13 and 14 are also reviewed before their code.
-- **Decisions for the owner.** Nine questions, each with the default the design takes, end `design.md`. They start from the survey's twelve; the owner's decisions of 2026-12-24 settled three of those and narrowed two.
+- **Decisions for the owner.** Twenty-two questions, each with the default the design takes, end `design.md`. They start from the survey's twelve; the owner's decisions of 2026-12-24 settled three of those and narrowed two.
 - **User guide.** A page for each stage, as the stage lands, and the shared pages that list modules updated by each stage.
 - **Known limits.** Each stage adds its limits to `openspec/project.md`, in a part "Music". The ones known before any code is written are in `design.md`.
