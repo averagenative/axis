@@ -592,6 +592,7 @@ test_managed_already(Fixture *fx, gconstpointer data)
 	gint64 title;
 	gint64 album = 0;
 	gint64 profile;
+	gint64 deluxe;
 
 	(void)data;
 	if (!tools(fx))
@@ -608,15 +609,23 @@ test_managed_already(Fixture *fx, gconstpointer data)
 	add.profile_id = profile;
 	g_assert_true(axis_music_add(fx->music, &add, "root", &album, &error));
 	g_assert_no_error(error);
+	/* (A release the person chose: the album still gets its folder, review
+	 * finding 12.) */
+	g_assert_true(axis_music_fetch_releases(fx->music, title, NULL, &error));
+	g_assert_no_error(error);
+	deluxe = n(fx, "SELECT id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "'");
+	g_assert_true(axis_music_choose_release(fx->music, album, deluxe, "root", &error));
+	g_assert_no_error(error);
 	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
 	scan(fx);
 	(void)identify(fx);
 	assert_unit(fx, ALBUM_DIR, "sure -");
 	g_assert_cmpint(n(fx, "SELECT album_id FROM music_disk_unit WHERE path = '" ALBUM_DIR "'"), ==, album);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE album_id = %" G_GINT64_FORMAT, album), ==, 12);
-	kept = q(fx, "SELECT get_missing || ' ' || (profile_id = %" G_GINT64_FORMAT ") || ' ' || added_how FROM"
-		" music_album WHERE id = %" G_GINT64_FORMAT, profile, album);
-	g_assert_cmpstr(kept, ==, "true true by_hand");
+	kept = q(fx, "SELECT get_missing || ' ' || (profile_id = %" G_GINT64_FORMAT ") || ' ' || added_how || ' '"
+		" || (chosen_release_id = %" G_GINT64_FORMAT ") || ' ' || coalesce(folder, '-') FROM music_album WHERE id = %"
+		G_GINT64_FORMAT, profile, deluxe, album);
+	g_assert_cmpstr(kept, ==, "true true by_hand true " ALBUM_DIR);
 }
 
 /* ── Folders ────────────────────────────────────────────────────── */
