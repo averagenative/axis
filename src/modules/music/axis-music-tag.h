@@ -36,6 +36,11 @@ G_BEGIN_DECLS
 /* The padding of each written tag region, in bytes. */
 #define AXIS_MUSIC_TAG_PADDING 4096
 
+/* The most ids of a credit's artists written (26 ids joined by "/" fit
+ * AXIS_MUSIC_TAG_VALUE_MAX), and the most release types. */
+#define AXIS_MUSIC_TAG_IDS_MAX 26
+#define AXIS_MUSIC_TAG_TYPES_MAX 8
+
 /* How many bytes after an MP3's tag its first Layer III frame is looked
  * for in. */
 #define AXIS_MUSIC_TAG_SYNC_WINDOW (64 * 1024)
@@ -61,8 +66,9 @@ typedef enum
  * AxisMusicTagFields:
  *
  * What Axis owns of a song's tags, from MusicBrainz and the matched
- * release (all text nullable; numbers 0 when not known).  Each value is
- * cleaned when the plan is made (axis_music_tag_clean()).
+ * release (all text nullable; numbers 0 when not known; the lists
+ * %NULL-terminated or %NULL).  Each value is cleaned when the plan is made
+ * (axis_music_tag_clean()).
  */
 typedef struct
 {
@@ -80,9 +86,9 @@ typedef struct
 	gchar    *group_id;
 	gchar    *recording_id;
 	gchar    *release_track_id;
-	gchar    *artist_id;		/* only of a credit of one artist */
-	gchar    *album_artist_id;	/* the same */
-	gchar    *release_type;
+	gchar   **artist_ids;		/* every artist of the track's credit, in its order */
+	gchar   **album_artist_ids;	/* the same, of the album's credit */
+	gchar   **release_types;	/* the group's primary type, then its secondary types */
 	gchar    *release_status;
 	gchar    *media;
 	gchar    *barcode;
@@ -117,13 +123,17 @@ axis_music_tag_date_valid(const gchar *text);
  *   comment's name, such as "TITLE"
  * @desc: (MP3) a TXXX frame's description or a UFID frame's owner; %NULL
  *   otherwise
- * @value: the value written, cleaned (UTF-8)
+ * @value: the value written, cleaned (UTF-8); for a list in ID3v2.4, its
+ *   values separated by NUL bytes, as 2.4 writes several values in one
+ *   frame
+ * @length: @value's bytes (its NULs among them), without its terminator
  */
 typedef struct
 {
 	const gchar *id;
 	const gchar *desc;
 	gchar       *value;
+	gsize        length;
 } AxisMusicTagValue;
 
 /**
@@ -131,24 +141,31 @@ typedef struct
  * @kind: the container
  * @version: (MP3) the ID3v2 version written, 3 or 4; 0 for FLAC
  * @values: (element-type AxisMusicTagValue): what is written, in order
+ * @other_release: whether the file describes another release than Axis's
+ *   (its own release id absent, or not Axis's)
  *
  * What Axis writes into one file and which keys it owns there (design.md
- * section 8, What Axis writes): the fields with a value, and the fields
- * removed without one.
+ * section 8, What Axis writes): the fields with a value, and, when the file
+ * describes another release, the fields of the release without one, which
+ * are removed.
  */
 typedef struct
 {
 	AxisMusicTagKind  kind;
 	guint             version;
 	GPtrArray        *values;
+	gboolean          other_release;
 	guint32           owned;	/* (private) a bit for each field owned */
 } AxisMusicTagPlan;
 
+/* The plan for a file of @kind and @version, given whether it describes
+ * another release (axis_music_tag_file_of_release()). */
 AxisMusicTagPlan *
 axis_music_tag_plan_new(
 	AxisMusicTagKind          kind,
 	guint                     version,
-	const AxisMusicTagFields *fields
+	const AxisMusicTagFields *fields,
+	gboolean                  other_release
 );
 
 void
@@ -278,6 +295,16 @@ axis_music_tag_file_read(
 	gchar              **why
 );
 
+/* Whether @file is of the release @release_id (a MusicBrainz id): it has
+ * a release id of its own, under any of the keys Axis owns for it, and every
+ * one of them reads as @release_id.  %FALSE when it has none, when one is
+ * another or cannot be read, and when @release_id is no id. */
+gboolean
+axis_music_tag_file_of_release(
+	const AxisMusicTagFile *file,
+	const gchar            *release_id
+);
+
 /* The text of an ID3v2 text frame's @body (its encoding byte, then one
  * text without a terminator) as UTF-8; %NULL when it is not that. */
 gchar *
@@ -294,6 +321,20 @@ axis_music_tag_id3_user_text(
 	gsize          length,
 	gchar        **desc,
 	gchar        **value
+);
+
+/* A TXXX frame's @body as ID3v2.4 writes several values: its description,
+ * then its values in encoding 0 or 3 separated by NUL bytes (the last
+ * without a terminator), as UTF-8 in *@values joined by NUL bytes, *@length
+ * of them; one value in any encoding as axis_music_tag_id3_user_text()
+ * reads it.  %FALSE when it is not that. */
+gboolean
+axis_music_tag_id3_user_list(
+	const guint8  *body,
+	gsize          length,
+	gchar        **desc,
+	gchar        **values,
+	gsize         *values_length
 );
 
 /* A UFID frame's @body: its owner and its id (ASCII); %FALSE when it is not
@@ -354,8 +395,34 @@ axis_music_tag_prove(
 	const AxisMusicTagPlan *plan
 );
 
+/**
+ * axis_music_tag_audio_begins:
+ * @read_at: reads the download's file
+ * @read_data: (closure read_at)
+ * @size: its size
+ * @file: the file as axis_music_tag_file_read() read it
+ *
+ * The proof's second way of finding where the download's audio begins,
+ * which shares no code with the reader: for an MP3, the end of its ID3v2 tag
+ * by the tag's header, then zeros and an MPEG audio Layer III frame's
+ * header that is valid, and the next one where that frame ends; for FLAC,
+ * the end of its metadata by the blocks' headers, then a first frame whose
+ * header is valid, numbered 0, consistent with STREAMINFO, and of the right
+ * CRC-8.
+ *
+ * Returns: %TRUE when it begins at @file's @audio
+ */
+gboolean
+axis_music_tag_audio_begins(
+	AxisMusicTagReadAt      read_at,
+	gpointer                read_data,
+	guint64                 size,
+	const AxisMusicTagFile *file
+);
+
 /* Tests only: the writer spoils what it writes in one way, so that a test
- * can show the proof refusing it. */
+ * can show the proof (or, for the last, the volume layer's reading back)
+ * refusing it. */
 typedef enum
 {
 	AXIS_MUSIC_TAG_TAMPER_NONE = 0,
@@ -363,7 +430,12 @@ typedef enum
 	AXIS_MUSIC_TAG_TAMPER_AUDIO_END,	/* the audio's last 1,024 bytes left out */
 	AXIS_MUSIC_TAG_TAMPER_SWAP,		/* two kept frames or comments swapped */
 	AXIS_MUSIC_TAG_TAMPER_PICTURE_BYTE,	/* one byte of a picture changed */
-	AXIS_MUSIC_TAG_TAMPER_OWNED_VALUE	/* one byte of an owned value changed */
+	AXIS_MUSIC_TAG_TAMPER_OWNED_VALUE,	/* one byte of an owned value changed */
+	AXIS_MUSIC_TAG_TAMPER_KEPT_SOURCE,	/* one byte of a kept item changed in the reader's
+						 * copy of the download, before it is copied */
+	AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF	/* one byte of the written file's audio changed after
+						 * the proof, before its fstat() (as a fault of the
+						 * memory or the disk would, with no stat to show) */
 } AxisMusicTagTamper;
 
 /* Tests only: called as each step of a write begins ("read", "write",
@@ -397,14 +469,21 @@ typedef struct
  * @source: the download's file, open for reading
  * @out: the new, empty file, open for reading and writing
  * @proven: (out): on %TRUE, fstat() of @out as it was proven
+ * @sha256: (out) (transfer full): on %TRUE, the SHA-256 (in hexadecimal) of
+ *   the bytes proven, in the file's order: the new tag region as it was read
+ *   back from @out, then the audio as the comparison read it from @source.
+ *   Whoever places @out reads it back and compares (the volume layer's
+ *   axis_volume_write_written_temp())
  * @why: (out) (transfer full): on %FALSE, why the file was not written, a
  *   sentence fragment; "it was stopped" when @cancellable was cancelled
  *
  * The whole write of design.md section 8: reads @source, refuses what Axis
  * does not write, writes @out (the new tag region, then @source's bytes
  * after its own, in pieces of AXIS_MUSIC_TAG_CHUNK), then proves @out from
- * the disk: its size the predicted one, its tag region read anew and
- * proven (axis_music_tag_prove()), its audio compared byte for byte with
+ * the disk: its size the predicted one; where @source's audio begins, found
+ * again by a second method of its own; @source's tag region read anew from
+ * its file, the same bytes; @out's tag region read anew and proven against
+ * it (axis_music_tag_prove()); its audio compared byte for byte with
  * @source's.  Blocks.
  *
  * Returns: %TRUE when @out holds the written file, proven
@@ -416,6 +495,7 @@ axis_music_tag_write(
 	gint                       source,
 	gint                       out,
 	struct stat               *proven,
+	gchar                    **sha256,
 	gchar                    **why
 );
 

@@ -2072,13 +2072,14 @@ tag_write(
 	gint          source,
 	gint          out,
 	struct stat  *proven,
+	gchar       **proven_sum,
 	gchar       **why
 ){
 	TagWrite *tw = data;
 	GCancellable *cancellable = tw->run->context != NULL ? axis_job_context_get_cancellable(tw->run->context) : NULL;
 
 	return tw->run->owner->info->album_tag(tw->run->owner->data, tw->run->target, tw->unit, source, out, cancellable,
-		proven, why);
+		proven, proven_sum, why);
 }
 
 /*
@@ -2215,7 +2216,10 @@ again:
 		if (!step(run, "tagged", row, &local))
 			goto fail;
 		/* As a copy's (below): what the download's file was when it was read,
-		 * the written file's checksum, and its size. */
+		 * the written file's checksum, and its size.  The checksum is the one
+		 * the volume layer compared: what it read back from the disk is what
+		 * the writer proved, so the row is a verified copy's from here on,
+		 * and only from here on. */
 		{
 			g_autofree gchar *mtime = copied.ino == f->inode ? g_strdup_printf("%" G_GINT64_FORMAT, copied.mtime_ns) :
 				NULL;

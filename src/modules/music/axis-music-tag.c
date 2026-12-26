@@ -6,7 +6,9 @@
  * See axis-music-tag.h and design.md section 8, What Axis writes.  The keys
  * come from the tables below and nowhere else: never from the download,
  * never from MusicBrainz.  Each value is cleaned and bounded before it is
- * planned.
+ * planned.  A field of the release that Axis has no value for is removed
+ * only from a file that describes another release (its own release id
+ * absent, or not Axis's), and kept as it is in a file of Axis's release.
  */
 
 #include "modules/music/axis-music-tag.h"
@@ -26,9 +28,9 @@ axis_music_tag_fields_clear(AxisMusicTagFields *fields)
 	g_free(fields->group_id);
 	g_free(fields->recording_id);
 	g_free(fields->release_track_id);
-	g_free(fields->artist_id);
-	g_free(fields->album_artist_id);
-	g_free(fields->release_type);
+	g_strfreev(fields->artist_ids);
+	g_strfreev(fields->album_artist_ids);
+	g_strfreev(fields->release_types);
 	g_free(fields->release_status);
 	g_free(fields->media);
 	g_free(fields->barcode);
@@ -162,14 +164,26 @@ typedef enum
 	F_CATALOGUE,
 	F_LABEL,
 	F_COMPILATION,
+	/* Facts of the release that Axis never has a value for: owned only to
+	 * be removed from a file of another release. */
+	F_RELEASE_COUNTRY,
+	F_ASIN,
+	F_SCRIPT,
+	F_DISC_ID,
 	F_COUNT
 } Field;
 
-/* The fields that are removed when Axis has no value for them (an id, a
- * release fact); the others stay as the file has them. */
-#define REMOVED ((1u << F_RELEASE_ID) | (1u << F_GROUP_ID) | (1u << F_RECORDING_ID) | (1u << F_RELEASE_TRACK_ID) | \
-	(1u << F_ARTIST_ID) | (1u << F_ALBUM_ARTIST_ID) | (1u << F_RELEASE_TYPE) | (1u << F_RELEASE_STATUS) | \
-	(1u << F_MEDIA) | (1u << F_BARCODE) | (1u << F_CATALOGUE) | (1u << F_LABEL))
+G_STATIC_ASSERT(F_COUNT <= 32);
+
+/* The fields of the release (its ids, the track's ids, its facts): without
+ * Axis's value, removed from a file that describes another release, since
+ * the file's value is then that release's, and kept as the file has them in
+ * a file of Axis's release.  Every other field without a value stays as
+ * the file has it. */
+#define RELEASE_FIELDS ((1u << F_RELEASE_ID) | (1u << F_GROUP_ID) | (1u << F_RECORDING_ID) | \
+	(1u << F_RELEASE_TRACK_ID) | (1u << F_ARTIST_ID) | (1u << F_ALBUM_ARTIST_ID) | (1u << F_RELEASE_TYPE) | \
+	(1u << F_RELEASE_STATUS) | (1u << F_MEDIA) | (1u << F_BARCODE) | (1u << F_CATALOGUE) | (1u << F_LABEL) | \
+	(1u << F_RELEASE_COUNTRY) | (1u << F_ASIN) | (1u << F_SCRIPT) | (1u << F_DISC_ID))
 
 /* How a field's value is written. */
 typedef enum
@@ -178,6 +192,9 @@ typedef enum
 	V_SLASH,	/* a position: "4/12", or "4" without a total */
 	V_YEAR,		/* a date's year */
 	V_DDMM,		/* a full date's day and month (ID3v2.3's TDAT) */
+	V_LIST,		/* several values, as MusicBrainz Picard writes them: joined by "/"
+			 * in ID3v2.3, separated by NUL in one frame in 2.4, one comment
+			 * each in FLAC */
 	V_NONE		/* not written: owned alone */
 } Form;
 
@@ -216,6 +233,7 @@ static const Row mp3_rows[] = {
 	{ F_ORIGINAL, V_TEXT, "TDOR", NULL, V4 },
 	{ F_ORIGINAL, V_NONE, "TORY", NULL, V4 },
 	{ F_ORIGINAL, V_NONE, "TDOR", NULL, V3 },
+	{ F_ORIGINAL, V_YEAR, "TXXX", "originalyear", V34 },
 	{ F_RELEASE_ID, V_TEXT, "TXXX", "MusicBrainz Album Id", V34 },
 	{ F_RELEASE_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMID", V34 },
 	{ F_GROUP_ID, V_TEXT, "TXXX", "MusicBrainz Release Group Id", V34 },
@@ -225,17 +243,23 @@ static const Row mp3_rows[] = {
 	{ F_RECORDING_ID, V_NONE, "TXXX", "MUSICBRAINZ_TRACKID", V34 },
 	{ F_RELEASE_TRACK_ID, V_TEXT, "TXXX", "MusicBrainz Release Track Id", V34 },
 	{ F_RELEASE_TRACK_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASETRACKID", V34 },
-	{ F_ARTIST_ID, V_TEXT, "TXXX", "MusicBrainz Artist Id", V34 },
+	{ F_ARTIST_ID, V_LIST, "TXXX", "MusicBrainz Artist Id", V34 },
 	{ F_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ARTISTID", V34 },
-	{ F_ALBUM_ARTIST_ID, V_TEXT, "TXXX", "MusicBrainz Album Artist Id", V34 },
+	{ F_ALBUM_ARTIST_ID, V_LIST, "TXXX", "MusicBrainz Album Artist Id", V34 },
 	{ F_ALBUM_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMARTISTID", V34 },
-	{ F_RELEASE_TYPE, V_TEXT, "TXXX", "MusicBrainz Album Type", V34 },
+	{ F_RELEASE_TYPE, V_LIST, "TXXX", "MusicBrainz Album Type", V34 },
 	{ F_RELEASE_STATUS, V_TEXT, "TXXX", "MusicBrainz Album Status", V34 },
 	{ F_MEDIA, V_TEXT, "TMED", NULL, V34 },
 	{ F_BARCODE, V_TEXT, "TXXX", "BARCODE", V34 },
 	{ F_CATALOGUE, V_TEXT, "TXXX", "CATALOGNUMBER", V34 },
 	{ F_LABEL, V_TEXT, "TPUB", NULL, V34 },
 	{ F_COMPILATION, V_TEXT, "TCMP", NULL, V34 },
+	{ F_RELEASE_COUNTRY, V_NONE, "TXXX", "MusicBrainz Album Release Country", V34 },
+	{ F_RELEASE_COUNTRY, V_NONE, "TXXX", "RELEASECOUNTRY", V34 },
+	{ F_ASIN, V_NONE, "TXXX", "ASIN", V34 },
+	{ F_SCRIPT, V_NONE, "TXXX", "SCRIPT", V34 },
+	{ F_DISC_ID, V_NONE, "TXXX", "MusicBrainz Disc Id", V34 },
+	{ F_DISC_ID, V_NONE, "TXXX", "MUSICBRAINZ_DISCID", V34 },
 };
 
 /* Vorbis comments: the same. */
@@ -253,21 +277,26 @@ static const Row flac_rows[] = {
 	{ F_DISC_TOTAL, V_TEXT, "DISCTOTAL", NULL, 0 },
 	{ F_DISC_TOTAL, V_TEXT, "TOTALDISCS", NULL, 0 },
 	{ F_DATE, V_TEXT, "DATE", NULL, 0 },
+	{ F_DATE, V_NONE, "YEAR", NULL, 0 },
 	{ F_ORIGINAL, V_TEXT, "ORIGINALDATE", NULL, 0 },
 	{ F_ORIGINAL, V_YEAR, "ORIGINALYEAR", NULL, 0 },
 	{ F_RELEASE_ID, V_TEXT, "MUSICBRAINZ_ALBUMID", NULL, 0 },
 	{ F_GROUP_ID, V_TEXT, "MUSICBRAINZ_RELEASEGROUPID", NULL, 0 },
 	{ F_RECORDING_ID, V_TEXT, "MUSICBRAINZ_TRACKID", NULL, 0 },
 	{ F_RELEASE_TRACK_ID, V_TEXT, "MUSICBRAINZ_RELEASETRACKID", NULL, 0 },
-	{ F_ARTIST_ID, V_TEXT, "MUSICBRAINZ_ARTISTID", NULL, 0 },
-	{ F_ALBUM_ARTIST_ID, V_TEXT, "MUSICBRAINZ_ALBUMARTISTID", NULL, 0 },
-	{ F_RELEASE_TYPE, V_TEXT, "RELEASETYPE", NULL, 0 },
+	{ F_ARTIST_ID, V_LIST, "MUSICBRAINZ_ARTISTID", NULL, 0 },
+	{ F_ALBUM_ARTIST_ID, V_LIST, "MUSICBRAINZ_ALBUMARTISTID", NULL, 0 },
+	{ F_RELEASE_TYPE, V_LIST, "RELEASETYPE", NULL, 0 },
 	{ F_RELEASE_STATUS, V_TEXT, "RELEASESTATUS", NULL, 0 },
 	{ F_MEDIA, V_TEXT, "MEDIA", NULL, 0 },
 	{ F_BARCODE, V_TEXT, "BARCODE", NULL, 0 },
 	{ F_CATALOGUE, V_TEXT, "CATALOGNUMBER", NULL, 0 },
 	{ F_LABEL, V_TEXT, "LABEL", NULL, 0 },
 	{ F_COMPILATION, V_TEXT, "COMPILATION", NULL, 0 },
+	{ F_RELEASE_COUNTRY, V_NONE, "RELEASECOUNTRY", NULL, 0 },
+	{ F_ASIN, V_NONE, "ASIN", NULL, 0 },
+	{ F_SCRIPT, V_NONE, "SCRIPT", NULL, 0 },
+	{ F_DISC_ID, V_NONE, "MUSICBRAINZ_DISCID", NULL, 0 },
 };
 
 static const Row *
@@ -376,11 +405,10 @@ field_value(
 	case F_RELEASE_TRACK_ID:
 		return id_value(f->release_track_id);
 	case F_ARTIST_ID:
-		return id_value(f->artist_id);
 	case F_ALBUM_ARTIST_ID:
-		return id_value(f->album_artist_id);
 	case F_RELEASE_TYPE:
-		return axis_music_tag_clean(f->release_type);
+		/* Lists: field_list(). */
+		return NULL;
 	case F_RELEASE_STATUS:
 		return axis_music_tag_clean(f->release_status);
 	case F_MEDIA:
@@ -393,10 +421,89 @@ field_value(
 		return axis_music_tag_clean(f->label);
 	case F_COMPILATION:
 		return f->compilation ? g_strdup("1") : NULL;
+	case F_RELEASE_COUNTRY:
+	case F_ASIN:
+	case F_SCRIPT:
+	case F_DISC_ID:
 	case F_COUNT:
 	default:
 		return NULL;
 	}
+}
+
+/* A credit's artist ids: each a MusicBrainz id, at most
+ * AXIS_MUSIC_TAG_IDS_MAX, in the credit's order; %NULL when there is none or
+ * one is no id (a list with one missing would not be the credit's). */
+static GPtrArray *
+ids_list(gchar **ids)
+{
+	g_autoptr(GPtrArray) out = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	for (i = 0; ids != NULL && ids[i] != NULL; i++) {
+		if (!axis_music_tag_uuid_valid(ids[i]) || out->len >= AXIS_MUSIC_TAG_IDS_MAX)
+			return NULL;
+		g_ptr_array_add(out, g_strdup(ids[i]));
+	}
+	return out->len > 0 ? g_steal_pointer(&out) : NULL;
+}
+
+/* The release's types as MusicBrainz Picard writes them: each cleaned and in
+ * lower case, the primary type first, each once, at most
+ * AXIS_MUSIC_TAG_TYPES_MAX; %NULL when there is none or too many. */
+static GPtrArray *
+types_list(gchar **types)
+{
+	g_autoptr(GPtrArray) out = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+	guint k;
+
+	for (i = 0; types != NULL && types[i] != NULL; i++) {
+		g_autofree gchar *clean = axis_music_tag_clean(types[i]);
+		g_autofree gchar *lower = clean != NULL ? g_utf8_strdown(clean, -1) : NULL;
+		gboolean seen = FALSE;
+
+		if (lower == NULL || lower[0] == '\0')
+			continue;
+		for (k = 0; k < out->len; k++)
+			seen = seen || strcmp(g_ptr_array_index(out, k), lower) == 0;
+		if (seen)
+			continue;
+		if (out->len >= AXIS_MUSIC_TAG_TYPES_MAX)
+			return NULL;
+		g_ptr_array_add(out, g_steal_pointer(&lower));
+	}
+	return out->len > 0 ? g_steal_pointer(&out) : NULL;
+}
+
+/* A list field's values, or %NULL (and %NULL for any other field). */
+static GPtrArray *
+field_list(
+	Field                     field,
+	const AxisMusicTagFields *f
+){
+	switch (field) {
+	case F_ARTIST_ID:
+		return ids_list(f->artist_ids);
+	case F_ALBUM_ARTIST_ID:
+		return ids_list(f->album_artist_ids);
+	case F_RELEASE_TYPE:
+		return types_list(f->release_types);
+	default:
+		return NULL;
+	}
+}
+
+/* Whether Axis has a value for @field. */
+static gboolean
+has_value(
+	Field                     field,
+	const AxisMusicTagFields *f
+){
+	g_autofree gchar *own = field_value(field, f);
+	g_autoptr(GPtrArray) list = own == NULL ? field_list(field, f) : NULL;
+
+	return own != NULL || list != NULL;
 }
 
 /* What @row writes, or %NULL when it writes nothing here. */
@@ -439,11 +546,59 @@ value_free(gpointer data)
 	g_free(value);
 }
 
+static void
+add_value(
+	AxisMusicTagPlan *plan,
+	const Row        *row,
+	gchar            *text,
+	gsize             length
+){
+	AxisMusicTagValue *value = g_new0(AxisMusicTagValue, 1);
+
+	value->id = row->id;
+	value->desc = row->desc;
+	value->value = text;
+	value->length = length;
+	g_ptr_array_add(plan->values, value);
+}
+
+/* A list's values as @plan's container writes them: one comment each in
+ * FLAC; one frame in an MP3, joined by "/" in ID3v2.3 and by NUL in 2.4
+ * (only when the whole fits AXIS_MUSIC_TAG_VALUE_MAX). */
+static void
+add_list(
+	AxisMusicTagPlan *plan,
+	const Row        *row,
+	GPtrArray        *list
+){
+	g_autoptr(GString) joined = NULL;
+	guint i;
+
+	if (plan->kind == AXIS_MUSIC_TAG_FLAC) {
+		for (i = 0; i < list->len; i++) {
+			const gchar *one = g_ptr_array_index(list, i);
+
+			add_value(plan, row, g_strdup(one), strlen(one));
+		}
+		return;
+	}
+	joined = g_string_new(NULL);
+	for (i = 0; i < list->len; i++) {
+		if (i > 0)
+			g_string_append_c(joined, plan->version == 4 ? '\0' : '/');
+		g_string_append(joined, g_ptr_array_index(list, i));
+	}
+	if (joined->len > AXIS_MUSIC_TAG_VALUE_MAX)
+		return;
+	add_value(plan, row, g_memdup2(joined->str, joined->len + 1), joined->len);
+}
+
 AxisMusicTagPlan *
 axis_music_tag_plan_new(
 	AxisMusicTagKind          kind,
 	guint                     version,
-	const AxisMusicTagFields *fields
+	const AxisMusicTagFields *fields,
+	gboolean                  other_release
 ){
 	AxisMusicTagPlan *plan = g_new0(AxisMusicTagPlan, 1);
 	const Row *rows;
@@ -453,29 +608,109 @@ axis_music_tag_plan_new(
 	plan->kind = kind;
 	plan->version = kind == AXIS_MUSIC_TAG_MP3 ? (version == 4 ? 4 : 3) : 0;
 	plan->values = g_ptr_array_new_with_free_func(value_free);
+	plan->other_release = other_release;
 	rows = rows_of(kind, &n);
 	for (i = 0; i < (guint)F_COUNT; i++) {
-		g_autofree gchar *own = field_value((Field)i, fields);
-
-		if (own != NULL || (REMOVED & (1u << i)) != 0)
+		if (has_value((Field)i, fields) || (other_release && (RELEASE_FIELDS & (1u << i)) != 0))
 			plan->owned |= 1u << i;
 	}
 	for (i = 0; i < n; i++) {
-		AxisMusicTagValue *value;
 		gchar *text;
 
 		if (!of_version(plan, &rows[i]) || (plan->owned & (1u << rows[i].field)) == 0)
 			continue;
+		if (rows[i].form == V_LIST) {
+			g_autoptr(GPtrArray) list = field_list(rows[i].field, fields);
+
+			if (list != NULL)
+				add_list(plan, &rows[i], list);
+			continue;
+		}
 		text = row_value(&rows[i], fields);
 		if (text == NULL)
 			continue;
-		value = g_new0(AxisMusicTagValue, 1);
-		value->id = rows[i].id;
-		value->desc = rows[i].desc;
-		value->value = text;
-		g_ptr_array_add(plan->values, value);
+		add_value(plan, &rows[i], text, strlen(text));
 	}
 	return plan;
+}
+
+/* The value of the TXXX frame @item of @file, read strictly, or with one
+ * terminator after it, as some taggers write it; %NULL otherwise. */
+static gchar *
+txxx_value(
+	const AxisMusicTagFile *file,
+	const AxisMusicTagItem *item
+){
+	g_autofree gchar *desc = NULL;
+	gchar *value = NULL;
+	const guint8 *body = file->region + item->offset + 10;
+	gsize length = item->length - 10;
+
+	if (axis_music_tag_id3_user_text(body, length, &desc, &value))
+		return value;
+	/* With one terminator: cut it, and read again. */
+	if (length >= 2 && body[0] != 1 && body[0] != 2 && body[length - 1] == 0)
+		return axis_music_tag_id3_user_text(body, length - 1, &desc, &value) ? value : NULL;
+	if (length >= 3 && (body[0] == 1 || body[0] == 2) && body[length - 1] == 0 && body[length - 2] == 0)
+		return axis_music_tag_id3_user_text(body, length - 2, &desc, &value) ? value : NULL;
+	return NULL;
+}
+
+gboolean
+axis_music_tag_file_of_release(
+	const AxisMusicTagFile *file,
+	const gchar            *release_id
+){
+	guint found = 0;
+	guint i;
+	guint k;
+
+	if (!axis_music_tag_uuid_valid(release_id))
+		return FALSE;
+	if (file->kind == AXIS_MUSIC_TAG_MP3) {
+		for (i = 0; file->frames != NULL && i < file->frames->len; i++) {
+			const AxisMusicTagItem *item = &g_array_index(file->frames, AxisMusicTagItem, i);
+			gboolean release = FALSE;
+			g_autofree gchar *value = NULL;
+
+			if (strcmp(item->id, "TXXX") != 0 || item->desc == NULL)
+				continue;
+			for (k = 0; k < G_N_ELEMENTS(mp3_rows); k++) {
+				if (mp3_rows[k].field == F_RELEASE_ID && g_ascii_strcasecmp(mp3_rows[k].desc, item->desc) == 0)
+					release = TRUE;
+			}
+			if (!release)
+				continue;
+			value = txxx_value(file, item);
+			if (g_strcmp0(value, release_id) != 0)
+				return FALSE;
+			found++;
+		}
+		return found > 0;
+	}
+	if (file->kind == AXIS_MUSIC_TAG_FLAC) {
+		for (i = 0; file->comments != NULL && i < file->comments->len; i++) {
+			const AxisMusicTagItem *item = &g_array_index(file->comments, AxisMusicTagItem, i);
+			const gchar *text = (const gchar *)file->region + item->offset + 4;
+			gsize name;
+			gboolean release = FALSE;
+
+			if (item->desc == NULL)
+				continue;
+			for (k = 0; k < G_N_ELEMENTS(flac_rows); k++) {
+				if (flac_rows[k].field == F_RELEASE_ID && g_ascii_strcasecmp(flac_rows[k].id, item->desc) == 0)
+					release = TRUE;
+			}
+			if (!release)
+				continue;
+			name = strlen(item->desc) + 1;
+			if (item->length - 4 != name + 36 || memcmp(text + name, release_id, 36) != 0)
+				return FALSE;
+			found++;
+		}
+		return found > 0;
+	}
+	return FALSE;
 }
 
 void

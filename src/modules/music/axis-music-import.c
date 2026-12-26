@@ -1512,11 +1512,19 @@ album_decide(
 
 /* ── A song's tags (design.md section 8) ────────────────────────── */
 
-/* The credit of a track, a recording or an album, and its one artist's id
- * when it has one artist: (credit, artists, mbid) of the lateral joins. */
+/* The credit of a track, a recording or an album, and its artists' ids in
+ * the credit's order, one to a line: (credit, n, mbids) of the lateral
+ * joins. */
 #define CREDIT_OF(column) "(SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), ''" \
-	" ORDER BY c.position) AS credit, count(*) AS n, min(ar.mbid::text) AS mbid FROM meta_music_credit c" \
-	" JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c." column ")"
+	" ORDER BY c.position) AS credit, count(*) AS n, string_agg(ar.mbid::text, E'\\n' ORDER BY c.position) AS mbids" \
+	" FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c." column ")"
+
+/* A text of lines as a list, %NULL for none or an empty one. */
+static gchar **
+lines_list(const gchar *text)
+{
+	return text != NULL && text[0] != '\0' ? g_strsplit(text, "\n", -1) : NULL;
+}
 
 /* What Axis writes of a song, from the store: the track of the release it
  * was matched to, that release, its group and the credits. */
@@ -1532,17 +1540,21 @@ tag_fields(
 	g_autoptr(GError) local = NULL;
 	g_autofree gchar *track = int_text(filed->track);
 	const gchar *params[1];
-	gint64 n = 0;
 
 	params[0] = track;
 	if (!axis_db_pool_exec(self->pool, "SELECT t.title, rel.title, t.medium, t.position, m.track_count,"
 	        " rel.media_count, CASE rel.date_precision WHEN 'day' THEN to_char(rel.release_date, 'YYYY-MM-DD')"
 	        " WHEN 'month' THEN to_char(rel.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(rel.release_date, 'YYYY')"
 	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END, rel.mbid, tt.provider_id,"
-	        " rec.mbid, t.mbid, rel.status, g.primary_type, m.format, rel.barcode, rel.catalogue, rel.label,"
+	        " rec.mbid, t.mbid, rel.status,"
+	        /* The release's types as MusicBrainz Picard writes them, the
+	         * primary first; none when MusicBrainz gave a secondary type
+	         * Axis does not know, since the list would then lack it. */
+	        " CASE WHEN NOT 'unknown' = ANY(g.secondary_types) THEN array_to_string(array_prepend(g.primary_type,"
+	        " g.secondary_types), E'\\n') END, m.format, rel.barcode, rel.catalogue, rel.label,"
 	        " coalesce(tc.credit, rc.credit, ac.credit),"
 	        " CASE WHEN tc.n > 0 THEN tc.n WHEN rc.n > 0 THEN rc.n ELSE ac.n END,"
-	        " CASE WHEN tc.n > 0 THEN tc.mbid WHEN rc.n > 0 THEN rc.mbid ELSE ac.mbid END, ac.n, ac.mbid"
+	        " CASE WHEN tc.n > 0 THEN tc.mbids WHEN rc.n > 0 THEN rc.mbids ELSE ac.mbids END, ac.n, ac.mbids"
 	        " FROM meta_music_track t JOIN meta_music_release rel ON rel.id = t.release_id"
 	        " JOIN meta_title tt ON tt.id = rel.title_id LEFT JOIN meta_music_group g ON g.title_id = tt.id"
 	        " JOIN meta_music_medium m ON m.release_id = t.release_id AND m.position = t.medium"
@@ -1571,18 +1583,17 @@ tag_fields(
 	fields->recording_id = g_strdup(axis_db_result_get_text(row, 0, 10));
 	fields->release_track_id = g_strdup(axis_db_result_get_text(row, 0, 11));
 	fields->release_status = g_strdup(axis_db_result_get_text(row, 0, 12));
-	fields->release_type = g_strdup(axis_db_result_get_text(row, 0, 13));
+	fields->release_types = lines_list(axis_db_result_get_text(row, 0, 13));
 	fields->media = g_strdup(axis_db_result_get_text(row, 0, 14));
 	fields->barcode = g_strdup(axis_db_result_get_text(row, 0, 15));
 	fields->catalogue = g_strdup(axis_db_result_get_text(row, 0, 16));
 	fields->label = g_strdup(axis_db_result_get_text(row, 0, 17));
 	fields->artist = g_strdup(axis_db_result_get_text(row, 0, 18));
-	n = row_int(row, 0, 19);
-	fields->artist_id = n == 1 ? g_strdup(axis_db_result_get_text(row, 0, 20)) : NULL;
+	/* Every artist of the credit, as MusicBrainz Picard writes them. */
+	fields->artist_ids = lines_list(axis_db_result_get_text(row, 0, 20));
 	/* The album artist as the album's folder is named by it. */
 	fields->album_artist = g_strdup(album->various ? "Various Artists" : album->artist);
-	n = row_int(row, 0, 21);
-	fields->album_artist_id = n == 1 ? g_strdup(axis_db_result_get_text(row, 0, 22)) : NULL;
+	fields->album_artist_ids = lines_list(axis_db_result_get_text(row, 0, 22));
 	fields->compilation = album->various;
 	return TRUE;
 }
@@ -1617,6 +1628,7 @@ album_tag(
 	gint                    out,
 	GCancellable           *cancellable,
 	struct stat            *proven,
+	gchar                 **proven_sum,
 	gchar                 **why
 ){
 	AxisMusic *self = data;
@@ -1627,6 +1639,7 @@ album_tag(
 	gboolean ok;
 
 	*why = NULL;
+	*proven_sum = NULL;
 	memset(proven, 0, sizeof(*proven));
 	if (album == NULL || filed == NULL) {
 		*why = g_strdup("it is no track of the album");
@@ -1646,7 +1659,7 @@ album_tag(
 	options.tamper = self->tag_tamper;
 	options.progress = self->tag_progress;
 	options.progress_data = self->tag_progress_data;
-	ok = axis_music_tag_write(&options, &fields, source, out, proven, why);
+	ok = axis_music_tag_write(&options, &fields, source, out, proven, proven_sum, why);
 	axis_music_tag_fields_clear(&fields);
 	return ok;
 }

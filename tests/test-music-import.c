@@ -2360,6 +2360,54 @@ test_tags_audio_changed(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(songs_of(fx, album), ==, 12);
 }
 
+/*
+ * Spec (music): The file read back is not the file proven.  With one byte
+ * of each written file changed after the writer's proof, before its fstat()
+ * (the tests' hook: no inode, size or time shows it, as with a fault of the
+ * memory or the disk), the volume layer's reading back finds another
+ * checksum than the one proven: every song is filed as it came by the
+ * import's move (the download's very bytes), why on its row, no checksum
+ * recorded of a written file, and no temporary file left.
+ */
+static void
+test_tags_read_back_differs(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *source = NULL;
+	g_autofree gchar *source_hash = NULL;
+	g_autofree gchar *filed_hash = NULL;
+	g_autofree gchar *filed = NULL;
+	g_autofree gchar *tree = NULL;
+	gint64 album;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	tags_on(fx, TRUE);
+	axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF, NULL, NULL);
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	source = download_track(fx, FLAC, 4);
+	source_hash = file_hash(source);
+	id = import_of(fx, download(fx, album, FLAC));
+	said = run(fx, id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'own'"
+		" AND tags_note LIKE '%its checksum differs'"), ==, 12);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio' AND NOT tagged"
+		" AND untagged LIKE '%read back from the disk is not the file that was proven%' AND mode = 'move'"), ==, 12);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE tagged"), ==, 0);
+	filed = g_build_filename(fx->music_dir, ALBUM_DIR "/04 - A Quiet Orchard.flac", NULL);
+	filed_hash = file_hash(filed);
+	g_assert_cmpstr(filed_hash, ==, source_hash);
+	tree = music_tree(fx);
+	g_assert_null(strstr(tree, ".axis-partial-"));
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+}
+
 static AxisImportHookVerdict
 crash_hook(
 	const gchar *step_name,
@@ -2436,6 +2484,160 @@ crash_at(
 	axis_import_set_hook(fx->import, NULL, NULL);
 	g_assert_nonnull(fx->crash_path);
 	return fx->crash_path;
+}
+
+/*
+ * Spec (music): A credit of several artists.  A track credited to two
+ * artists, of a live album: its file has both artists' ids in the credit's
+ * order, one comment each (as MusicBrainz Picard writes them in FLAC), and
+ * the release's types, the primary first, in lower case; a track of one
+ * artist has its one id.
+ */
+static void
+test_tags_credits(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *track = NULL;
+	g_autofree gchar *primary = NULL;
+	g_autofree gchar *four = NULL;
+	g_autofree gchar *five = NULL;
+	g_autofree gchar *ids = NULL;
+	g_autofree gchar *types = NULL;
+	g_autofree gchar *expected_ids = NULL;
+	g_autofree gchar *expected_types = NULL;
+	g_autoptr(GBytes) b4 = NULL;
+	g_autoptr(GBytes) b5 = NULL;
+	g_autoptr(AxisTestTags) t4 = NULL;
+	g_autoptr(AxisTestTags) t5 = NULL;
+	gint64 album;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	tags_on(fx, TRUE);
+	album = copperfen(fx);
+	first = q(fx, "SELECT ar.mbid FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id"
+		" JOIN meta_music_release rel ON rel.title_id = c.title_id WHERE rel.mbid = '" AXIS_TEST_MB_C1 "'"
+		" ORDER BY c.position LIMIT 1");
+	g_assert_nonnull(first);
+	track = q(fx, "SELECT t.id FROM meta_music_track t JOIN meta_music_release rel ON rel.id = t.release_id"
+		" WHERE rel.mbid = '" AXIS_TEST_MB_C1 "' AND t.medium = 1 AND t.position = 4");
+	g_assert_nonnull(track);
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_artist (mbid, name) VALUES"
+		" ('a7000000-0000-4000-8000-000000000002', 'Ada Example')");
+	{
+		g_autofree gchar *one = g_strdup_printf("INSERT INTO meta_music_credit (track_id, position, artist_id,"
+			" join_phrase) SELECT %s, 0, ar.id, ' feat. ' FROM meta_music_artist ar WHERE ar.mbid = '%s'", track,
+			first);
+		g_autofree gchar *two = g_strdup_printf("INSERT INTO meta_music_credit (track_id, position, artist_id)"
+			" SELECT %s, 1, ar.id FROM meta_music_artist ar WHERE ar.mbid = 'a7000000-0000-4000-8000-000000000002'",
+			track);
+
+		axis_test_db_exec(fx->t->db, one);
+		axis_test_db_exec(fx->t->db, two);
+	}
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_group SET secondary_types = '{live}' WHERE title_id ="
+		" (SELECT title_id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C1 "')");
+	primary = q(fx, "SELECT g.primary_type FROM meta_music_group g JOIN meta_music_release rel"
+		" ON rel.title_id = g.title_id WHERE rel.mbid = '" AXIS_TEST_MB_C1 "'");
+	g_assert_nonnull(primary);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	id = import_of(fx, download(fx, album, FLAC));
+	said = run(fx, id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis'"), ==, 12);
+	four = q(fx, "SELECT dest_name FROM import_file WHERE kind = 'audio' AND dest_name LIKE '04 %%'");
+	five = q(fx, "SELECT dest_name FROM import_file WHERE kind = 'audio' AND dest_name LIKE '05 %%'");
+	g_assert_nonnull(four);
+	g_assert_nonnull(five);
+	{
+		g_autofree gchar *p4 = g_build_filename(fx->music_dir, ALBUM_DIR, four, NULL);
+		g_autofree gchar *p5 = g_build_filename(fx->music_dir, ALBUM_DIR, five, NULL);
+
+		b4 = bytes_of(p4);
+		b5 = bytes_of(p5);
+	}
+	t4 = axis_test_tags_read(g_bytes_get_data(b4, NULL), g_bytes_get_size(b4));
+	t5 = axis_test_tags_read(g_bytes_get_data(b5, NULL), g_bytes_get_size(b5));
+	ids = axis_test_tags_values(t4, "MUSICBRAINZ_ARTISTID", NULL);
+	expected_ids = g_strconcat(first, "|a7000000-0000-4000-8000-000000000002", NULL);
+	g_assert_cmpstr(ids, ==, expected_ids);
+	g_assert_cmpuint(axis_test_tags_count(t4, "MUSICBRAINZ_ARTISTID", NULL), ==, 2);
+	g_assert_nonnull(strstr(axis_test_tags_value(t4, "ARTIST", NULL), " feat. Ada Example"));
+	g_assert_cmpstr(axis_test_tags_value(t5, "MUSICBRAINZ_ARTISTID", NULL), ==, first);
+	g_assert_cmpuint(axis_test_tags_count(t5, "MUSICBRAINZ_ARTISTID", NULL), ==, 1);
+	types = axis_test_tags_values(t5, "RELEASETYPE", NULL);
+	expected_types = g_strconcat(primary, "|live", NULL);
+	g_assert_cmpstr(types, ==, expected_types);
+	g_assert_cmpuint(axis_test_tags_count(t5, "RELEASETYPE", NULL), ==, 2);
+}
+
+/*
+ * A copy whose checksum was never recorded (as a row of a written file left
+ * before its reading back was compared): the download's file of it is not
+ * deleted after a move, by the hourly cleanup either, whatever the inode and
+ * the size of the library's file say; the others, compared, are.
+ */
+static void
+test_tags_unverified_kept(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *source = NULL;
+	g_autofree gchar *note = NULL;
+	AxisImportCleanupReport report;
+	gint64 album;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	tags_on(fx, TRUE);
+	/* (The client keeps a completed job's files: Axis deletes them.) */
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	source = download_track(fx, FLAC, 4);
+	id = import_of(fx, download(fx, album, FLAC));
+	/* The run dies once the import is recorded, before the download's
+	 * files are deleted. */
+	{
+		AxisImportReport run_report;
+
+		fx->crash_at = "recorded";
+		fx->crashed = FALSE;
+		axis_import_set_hook(fx->import, crash_hook, fx);
+		memset(&run_report, 0, sizeof(run_report));
+		g_assert_false(axis_import_run(fx->import, id, NULL, &run_report, &error));
+		g_assert_true(fx->crashed);
+		g_clear_error(&error);
+		axis_import_set_hook(fx->import, NULL, NULL);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio' AND tagged"
+		" AND checksum IS NOT NULL AND source_state = 'pending'"), ==, 12);
+	axis_test_db_exec(fx->t->db, "UPDATE import_file SET checksum = NULL WHERE kind = 'audio' AND path LIKE '%04 %'");
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(fx->import, 0, &report, &error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *states = q(fx, "SELECT string_agg(coalesce(f.source_state, '-') || ' ' || i.state || ' ' ||"
+			" coalesce(i.client_removal, '-'), ', ') FROM import_file f JOIN import i ON i.id = f.import_id"
+			" WHERE f.kind = 'audio'");
+
+		g_test_message("after the cleanup: %s", states);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_file WHERE kind = 'audio'"
+		" AND source_state = 'deleted'"), ==, 11);
+	note = q(fx, "SELECT note FROM import_file WHERE kind = 'audio' AND source_state = 'kept'");
+	g_assert_nonnull(note);
+	g_assert_nonnull(strstr(note, "never recorded as read back from the disk"));
+	g_assert_true(g_file_test(source, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
 }
 
 /*
@@ -3199,6 +3401,9 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/tags/flac/hardlink", Fixture, "flac/hardlink", test_tags_filed);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/flac/copy", Fixture, "flac/copy", test_tags_filed);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/audio-changed", Fixture, NULL, test_tags_audio_changed);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/read-back-differs", Fixture, NULL, test_tags_read_back_differs);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/credits", Fixture, NULL, test_tags_credits);
+	AXIS_TEST_ADD_DB_CASE("/music/tags/unverified-kept", Fixture, NULL, test_tags_unverified_kept);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagged", Fixture, "tagged", test_tags_part_way);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagging", Fixture, "tagging", test_tags_part_way);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/verified-download-gone", Fixture, NULL,

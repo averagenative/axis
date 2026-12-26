@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * See axis-test-tags.h.  Deliberately plain: it trusts its input, which the
- * tests make, and fails the test where it does not fit.
+ * tests make (or which Axis's writer took), and fails the test where it does
+ * not fit; text it cannot decode is no value.
  */
 
 #include "axis-test-tags.h"
@@ -18,6 +19,7 @@ item_free(gpointer data)
 	g_free(item->id);
 	g_free(item->desc);
 	g_free(item->value);
+	g_strfreev(item->values);
 	g_bytes_unref(item->bytes);
 	g_free(item);
 }
@@ -35,8 +37,8 @@ axis_test_tags_free(AxisTestTags *tags)
 	g_free(tags);
 }
 
-/* Text of ID3v2 encoding @enc into UTF-8, through GLib's converters; a
- * terminator at its end is dropped. */
+/* Text of ID3v2 encoding @enc into UTF-8, through GLib's converters, up to
+ * its first terminator; %NULL when it does not decode. */
 static gchar *
 decode(
 	guint8        enc,
@@ -45,20 +47,18 @@ decode(
 ){
 	if (enc == 0) {
 		gsize len = 0;
-		gchar *s;
 
 		while (len < n && p[len] != 0)
 			len++;
-		s = g_convert((const gchar *)p, (gssize)len, "UTF-8", "ISO-8859-1", NULL, NULL, NULL);
-		g_assert_nonnull(s);
-		return s;
+		return g_convert((const gchar *)p, (gssize)len, "UTF-8", "ISO-8859-1", NULL, NULL, NULL);
 	}
 	if (enc == 3) {
 		gsize len = 0;
 
 		while (len < n && p[len] != 0)
 			len++;
-		g_assert_true(g_utf8_validate((const gchar *)p, (gssize)len, NULL));
+		if (!g_utf8_validate((const gchar *)p, (gssize)len, NULL))
+			return NULL;
 		return g_strndup((const gchar *)p, len);
 	}
 	if (enc == 1 || enc == 2) {
@@ -66,10 +66,10 @@ decode(
 		gboolean le = FALSE;
 		gsize i = 0;
 		gsize k = 0;
-		gchar *s;
 
-		if (enc == 1 && n >= 2) {
-			g_assert_true((p[0] == 0xff && p[1] == 0xfe) || (p[0] == 0xfe && p[1] == 0xff));
+		if (enc == 1) {
+			if (n < 2 || !((p[0] == 0xff && p[1] == 0xfe) || (p[0] == 0xfe && p[1] == 0xff)))
+				return NULL;
 			le = p[0] == 0xff;
 			i = 2;
 		}
@@ -81,16 +81,44 @@ decode(
 				break;
 			units[k++] = u;
 		}
-		s = g_utf16_to_utf8(units, (glong)k, NULL, NULL, NULL);
-		g_assert_nonnull(s);
-		return s;
+		return g_utf16_to_utf8(units, (glong)k, NULL, NULL, NULL);
 	}
-	g_assert_not_reached();
 	return NULL;
 }
 
+/* The values of a text frame's @n bytes in encoding @enc: each up to its
+ * terminator, the last to the end; %NULL when one does not decode. */
+static gchar **
+decode_all(
+	guint8        enc,
+	const guint8 *p,
+	gsize         n
+){
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func(g_free);
+	gsize unit = enc == 1 || enc == 2 ? 2 : 1;
+	gsize at = 0;
+
+	for (;;) {
+		gsize end = at;
+		gchar *one;
+
+		while (end + unit <= n && !(p[end] == 0 && (unit == 1 || p[end + 1] == 0)))
+			end += unit;
+		/* (A value of UTF-16 has its own byte order mark.) */
+		one = end > at || enc != 1 ? decode(enc, p + at, end - at) : g_strdup("");
+		if (one == NULL)
+			return NULL;
+		g_ptr_array_add(all, one);
+		if (end + unit > n || end + unit == n)
+			break;
+		at = end + unit;
+	}
+	g_ptr_array_add(all, NULL);
+	return (gchar **)g_ptr_array_free(g_steal_pointer(&all), FALSE);
+}
+
 /* Where a TXXX description ends in its encoding: the bytes taken with its
- * terminator. */
+ * terminator (all of them without one). */
 static gsize
 terminator(
 	guint8        enc,
@@ -110,7 +138,6 @@ terminator(
 				return i + 2;
 		}
 	}
-	g_assert_not_reached();
 	return n;
 }
 
@@ -148,16 +175,19 @@ read_mp3(
 			gsize t = terminator(body[0], body + 1, size - 1);
 
 			item->desc = decode(body[0], body + 1, t);
-			item->value = decode(body[0], body + 1 + t, size - 1 - t);
+			item->values = decode_all(body[0], body + 1 + t, size - 1 - t);
 		} else if (strcmp(item->id, "UFID") == 0) {
 			const guint8 *nul = memchr(body, 0, size);
 
 			g_assert_nonnull(nul);
 			item->desc = g_strndup((const gchar *)body, (gsize)(nul - body));
-			item->value = g_strndup((const gchar *)nul + 1, size - (gsize)(nul - body) - 1);
+			item->values = g_new0(gchar *, 2);
+			item->values[0] = g_strndup((const gchar *)nul + 1, size - (gsize)(nul - body) - 1);
 		} else if (item->id[0] == 'T' && size > 0) {
-			item->value = decode(body[0], body + 1, size - 1);
+			item->values = decode_all(body[0], body + 1, size - 1);
 		}
+		if (item->values != NULL)
+			item->value = g_strdup(item->values[0]);
 		g_ptr_array_add(tags->items, item);
 		pos += 10 + size;
 	}
@@ -196,6 +226,8 @@ read_comments(
 		if (eq != NULL) {
 			item->id = g_strndup(text, (gsize)(eq - text));
 			item->value = g_strndup(eq + 1, len - (gsize)(eq - text) - 1);
+			item->values = g_new0(gchar *, 2);
+			item->values[0] = g_strdup(item->value);
 		} else {
 			item->id = g_strndup(text, len);
 		}
@@ -261,15 +293,27 @@ static const gchar *const owned_txxx[] = {
 	"MusicBrainz Album Id", "MusicBrainz Release Group Id", "MusicBrainz Track Id",
 	"MusicBrainz Release Track Id", "MusicBrainz Artist Id", "MusicBrainz Album Artist Id", "MusicBrainz Album Type",
 	"MusicBrainz Album Status", "BARCODE", "CATALOGNUMBER", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASEGROUPID",
-	"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_ARTISTID", "MUSICBRAINZ_ALBUMARTISTID", NULL
+	"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_ARTISTID", "MUSICBRAINZ_ALBUMARTISTID",
+	"originalyear", NULL
 };
 
 static const gchar *const owned_comments[] = {
 	"TITLE", "ARTIST", "ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST", "ALBUM", "TRACKNUMBER", "TRACKTOTAL",
-	"TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "DATE", "ORIGINALDATE", "ORIGINALYEAR",
+	"TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "DATE", "YEAR", "ORIGINALDATE", "ORIGINALYEAR",
 	"MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASEGROUPID", "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RELEASETRACKID",
 	"MUSICBRAINZ_ARTISTID", "MUSICBRAINZ_ALBUMARTISTID", "RELEASETYPE", "RELEASESTATUS", "MEDIA", "BARCODE",
 	"CATALOGNUMBER", "LABEL", NULL
+};
+
+/* The facts of a release Axis has no value for: owned in a file of another
+ * release only. */
+static const gchar *const other_txxx[] = {
+	"MusicBrainz Album Release Country", "RELEASECOUNTRY", "ASIN", "SCRIPT", "MusicBrainz Disc Id",
+	"MUSICBRAINZ_DISCID", NULL
+};
+
+static const gchar *const other_comments[] = {
+	"RELEASECOUNTRY", "ASIN", "SCRIPT", "MUSICBRAINZ_DISCID", NULL
 };
 
 static gboolean
@@ -291,17 +335,20 @@ gboolean
 axis_test_tags_owned(
 	const AxisTestTags    *tags,
 	const AxisTestTagItem *item,
-	gboolean               compilation
+	gboolean               compilation,
+	gboolean               other_release
 ){
 	if (tags->flac) {
 		if (compilation && g_ascii_strcasecmp(item->id, "COMPILATION") == 0)
+			return TRUE;
+		if (other_release && item->value != NULL && listed(other_comments, item->id, TRUE))
 			return TRUE;
 		return item->value != NULL && listed(owned_comments, item->id, TRUE);
 	}
 	if (compilation && strcmp(item->id, "TCMP") == 0)
 		return TRUE;
 	if (strcmp(item->id, "TXXX") == 0)
-		return listed(owned_txxx, item->desc, TRUE);
+		return listed(owned_txxx, item->desc, TRUE) || (other_release && listed(other_txxx, item->desc, TRUE));
 	if (strcmp(item->id, "UFID") == 0)
 		return g_strcmp0(item->desc, "http://musicbrainz.org") == 0;
 	return listed(owned_frames, item->id, FALSE);
@@ -335,6 +382,100 @@ axis_test_tags_value(
 	return NULL;
 }
 
+/* The release-id items of @tags. */
+static GPtrArray *
+release_ids(const AxisTestTags *tags)
+{
+	GPtrArray *ids = g_ptr_array_new();
+	guint i;
+
+	for (i = 0; i < tags->items->len; i++) {
+		AxisTestTagItem *item = g_ptr_array_index(tags->items, i);
+		gboolean id = tags->flac ? g_ascii_strcasecmp(item->id, "MUSICBRAINZ_ALBUMID") == 0 :
+			(strcmp(item->id, "TXXX") == 0 && item->desc != NULL &&
+			 (g_ascii_strcasecmp(item->desc, "MusicBrainz Album Id") == 0 ||
+			  g_ascii_strcasecmp(item->desc, "MUSICBRAINZ_ALBUMID") == 0));
+
+		if (id)
+			g_ptr_array_add(ids, item);
+	}
+	return ids;
+}
+
+/* Whether @item's value is the 36 bytes of @id exactly as a tagger writes
+ * them: in a TXXX of ISO-8859-1 or UTF-8, with one NUL after them or none;
+ * in a comment, alone after its "=". */
+static gboolean
+id_is(
+	const AxisTestTags    *tags,
+	const AxisTestTagItem *item,
+	const gchar           *id
+){
+	gsize n = 0;
+	const guint8 *p = g_bytes_get_data(item->bytes, &n);
+	gsize at;
+
+	if (id == NULL || strlen(id) != 36)
+		return FALSE;
+	if (tags->flac) {
+		at = 4 + strlen(item->id) + 1;
+		return n == at + 36 && memcmp(p + at, id, 36) == 0;
+	}
+	if (n < 11 || (p[10] != 0 && p[10] != 3))
+		return FALSE;
+	at = 11;
+	while (at < n && p[at] != 0)
+		at++;
+	at++;
+	return (n == at + 36 || (n == at + 37 && p[n - 1] == 0)) && at + 36 <= n && memcmp(p + at, id, 36) == 0;
+}
+
+gboolean
+axis_test_tags_other_release(
+	const AxisTestTags *in,
+	const AxisTestTags *out
+){
+	g_autoptr(GPtrArray) a = release_ids(in);
+	g_autoptr(GPtrArray) b = release_ids(out);
+	const AxisTestTagItem *written;
+	guint i;
+
+	if (b->len == 0 || a->len == 0)
+		return TRUE;
+	written = g_ptr_array_index(b, 0);
+	for (i = 0; i < a->len; i++) {
+		if (!id_is(in, g_ptr_array_index(a, i), written->value))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+gchar *
+axis_test_tags_values(
+	const AxisTestTags *tags,
+	const gchar        *id,
+	const gchar        *desc
+){
+	g_autoptr(GString) out = NULL;
+	guint i;
+	guint k;
+
+	for (i = 0; i < tags->items->len; i++) {
+		const AxisTestTagItem *item = g_ptr_array_index(tags->items, i);
+
+		if (!is(item, id, desc) || item->values == NULL)
+			continue;
+		for (k = 0; item->values[k] != NULL; k++) {
+			if (out == NULL)
+				out = g_string_new(NULL);
+			else
+				g_string_append_c(out, '|');
+			g_string_append(out, item->values[k]);
+		}
+	}
+	return out != NULL ? g_string_free(g_steal_pointer(&out), FALSE) : NULL;
+}
+
 guint
 axis_test_tags_count(
 	const AxisTestTags *tags,
@@ -355,7 +496,8 @@ axis_test_tags_count(
 static GPtrArray *
 kept_of(
 	const AxisTestTags *tags,
-	gboolean            compilation
+	gboolean            compilation,
+	gboolean            other_release
 ){
 	GPtrArray *kept = g_ptr_array_new();
 	guint i;
@@ -363,7 +505,7 @@ kept_of(
 	for (i = 0; i < tags->items->len; i++) {
 		AxisTestTagItem *item = g_ptr_array_index(tags->items, i);
 
-		if (!axis_test_tags_owned(tags, item, compilation))
+		if (!axis_test_tags_owned(tags, item, compilation, other_release))
 			g_ptr_array_add(kept, item->bytes);
 	}
 	return kept;
@@ -413,8 +555,9 @@ axis_test_tags_assert_kept(
 ){
 	g_autoptr(AxisTestTags) a = axis_test_tags_read(in, in_length);
 	g_autoptr(AxisTestTags) b = axis_test_tags_read(out, out_length);
-	g_autoptr(GPtrArray) ka = kept_of(a, compilation);
-	g_autoptr(GPtrArray) kb = kept_of(b, compilation);
+	gboolean other = axis_test_tags_other_release(a, b);
+	g_autoptr(GPtrArray) ka = kept_of(a, compilation, other);
+	g_autoptr(GPtrArray) kb = kept_of(b, compilation, other);
 
 	g_assert_cmpint(a->flac, ==, b->flac);
 	/* The bytes after the tag region, byte for byte. */
@@ -424,8 +567,20 @@ axis_test_tags_assert_kept(
 	if (a->flac) {
 		g_autoptr(GPtrArray) ba = blocks_of(a);
 		g_autoptr(GPtrArray) bb = blocks_of(b);
+		guint i;
 
 		assert_same_list(ba, bb, "the metadata blocks");
+		/* The padding of the download, which is not kept: zeros only. */
+		for (i = 0; i < a->blocks->len; i++) {
+			gsize n = 0;
+			const guint8 *p = g_bytes_get_data(g_ptr_array_index(a->blocks, i), &n);
+			gsize k;
+
+			for (k = 1; p[0] == 1 && k < n; k++) {
+				if (p[k] != 0)
+					g_error("the download's padding block %u, which is not kept, holds a byte that is not zero", i);
+			}
+		}
 		if (a->vendor != NULL)
 			g_assert_true(g_bytes_equal(a->vendor, b->vendor));
 		else

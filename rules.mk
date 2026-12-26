@@ -309,5 +309,16 @@ $(FUZZ_COPY): $(TESTDIR)/fuzz/fuzz-books-copy.c $(SRCDIR)/modules/books/axis-boo
 		$(TESTDIR)/fuzz/fuzz-books-copy.c $(SRCDIR)/modules/books/axis-books-said.c \
 		$(SRCDIR)/modules/books/axis-books-match.c $(FUZZ_LIB_OBJECTS) $(FUZZ_LIBS)
 
+# The target of the music's tag writer links the tests' own reader of tags
+# (tests/axis-test-tags.c), written apart from Axis's, to check the writer's
+# output by another hand: its own rule too.
+FUZZ_MUSIC_TAG   := $(FUZZ_OUTDIR)/fuzz-music-tag
+$(FUZZ_MUSIC_TAG): $(TESTDIR)/fuzz/fuzz-music-tag.c $(TESTDIR)/axis-test-tags.c $(TESTDIR)/axis-test-tags.h \
+                   $(FUZZ_LIB_OBJECTS) $(FUZZ_HEADERS)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZLD  $@"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(TESTDIR) -o $@ $(TESTDIR)/fuzz/fuzz-music-tag.c $(TESTDIR)/axis-test-tags.c \
+		$(FUZZ_LIB_OBJECTS) $(FUZZ_LIBS)
+
 .PHONY: FORCE
 FORCE:

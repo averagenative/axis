@@ -518,9 +518,15 @@ release that its files matched:
   the track and disc numbers with their totals;
 - the release's date, and the date or year that the album first came out;
 - MusicBrainz's ids of the release, the release group, the recording, the
-  track and the artists, and the release's type, status, medium, barcode,
-  catalogue number and label;
+  track, and every artist of the song's credit and of the album's, and the
+  release's type, status, medium, barcode, catalogue number and label;
 - for an album of various artists, the compilation flag.
+
+A song of several artists, such as "Bo Sample feat. Ada Example", gets the
+id of each artist, in the credit's order. A release of several types, such
+as a live album, gets each type in lower case, the main type first. Axis
+writes both as MusicBrainz Picard does, so that players and Navidrome read
+them the same way.
 
 Axis writes these tags itself. It doesn't run another program for them.
 It writes a new file beside the album's folder that holds Axis's tags, and
@@ -528,10 +534,20 @@ then every other byte of the download's file as it was: the audio, the
 pictures, and every tag that Axis doesn't write, such as the genre, the
 composer, comments, lyrics, ratings, ReplayGain and the encoder's tags, in
 the same order. An earlier value of a tag that Axis writes is replaced.
-When MusicBrainz has no value for an id or a fact of the release, Axis
-removes the file's old one, so that the file can't point to another
-release; a file's own title, number or date stays when MusicBrainz has
-none.
+
+When MusicBrainz has no value for an id or a fact of the release, such as
+the label, the medium or the catalogue number, what Axis does depends on
+the file's own release id:
+
+- If the file was tagged for the same release, its value stays, because
+  it's about the release that Axis matched.
+- If the file was tagged for another release, or has no release id, Axis
+  removes the old value, so that the file can't mix two releases. This
+  includes the release's country, script, ASIN and disc id, which Axis
+  doesn't write.
+
+A file's own title, artist, number or date stays when MusicBrainz has
+none, whatever release the file was tagged for.
 
 - An MP3 file keeps the version of its ID3 tag: a version 2.3 tag stays
   2.3, and a version 2.4 tag stays 2.4. An MP3 file without a tag gets a
@@ -547,37 +563,58 @@ Axis doesn't put a cover into the files. It writes the album's cover as
 `cover.jpg` in the album's folder, and the pictures that a file has stay
 in it.
 
-Before the new file takes the song's name, Axis reads it back and checks
-it against the download's file: its audio must be the download's byte for
-byte, every tag that Axis doesn't write must be there with the same bytes
-in the same order, each tag that Axis wrote must read back as written,
-and the file must be the size that Axis expected. Then the file is flushed
-to the disk and read back once more, and it must be the file that was
-checked. A song whose new file fails any check is filed as it came from
-the download, with its own tags, and the album's page says **Filed without
-tags**, with how many songs and why. When every song of an import is filed
-without tags because its file failed a check, **Needs attention** has a
-notice for the album that links to its page.
+Before Axis writes anything, it finds where the download's audio begins a
+second way, with code that is separate from the code that reads the tags,
+and the two must agree. After the write, Axis reads the new file back and
+checks it against the download's file, which it reads again from the
+disk: its audio must be the download's byte for byte, every tag that Axis
+doesn't write must be there with the same bytes in the same order, each
+tag that Axis wrote must read back as written, and the file must be the
+size that Axis expected. Then the file is flushed to the disk and read
+back once more, and its checksum must be the checksum of the bytes that
+were checked. Only then does the file take the song's name, and only then
+can a moved download's file be deleted. A song whose new file fails any
+check is filed as it came from the download, with its own tags, and the
+album's page says **Filed without tags**, with how many songs and why.
+When every song of an import is filed without tags because its file
+failed a check, **Needs attention** has a notice for the album that links
+to its page.
 
-Some files are always filed as they came, with the reason on the album's
-page:
+### When a song is filed without tags
 
-- an Ogg Vorbis, Opus or M4A file, and any file that isn't MP3 or FLAC.
-  Axis writes tags into MP3 and FLAC files only. These songs don't raise a
-  notice, because there is nothing to fix;
-- an MP3 file with an ID3 version 2.2 tag, or a tag that is
-  unsynchronised, has an extended header or a footer, or is marked
-  experimental;
-- an MP3 file with a frame that is compressed, encrypted or
-  unsynchronised, or that has another flag that Axis doesn't write;
-- an MP3 file with a second ID3 tag, or with an ID3 version 2 tag at its
-  end;
-- a FLAC file with an ID3 tag before it, or with metadata that is cut
-  short or doesn't follow the FLAC format;
-- a file whose tags take more than 16 MiB, such as a file with very large
-  pictures, or that would have more than 4,096 tags;
-- a FLAC file whose comments would grow past the largest block that FLAC
-  allows.
+Axis files a song as it came, with its own tags, in each of these cases.
+The album's page says **Filed without tags** and gives the reason. Only an
+Ogg Vorbis, Opus or M4A file raises no notice, because there is nothing to
+fix.
+
+| File | What Axis found |
+|---|---|
+| Any | A file that isn't MP3 or FLAC, such as Ogg Vorbis, Opus or M4A. Axis writes tags into MP3 and FLAC files only. |
+| Any | A file whose bytes aren't those of the kind that its name and the probe say. |
+| Any | Tags that take more than 16 MiB, such as very large pictures, or more than 4,096 tags, frames or blocks, now or once Axis's tags are added. |
+| Any | Tags that are cut short: the tag or a block says it's longer than the file. |
+| Any | Audio that doesn't begin, by the second reading, where the tags end. |
+| Any | A new file that fails a check: its audio isn't the download's, a tag that Axis doesn't write isn't kept as it was, a tag that Axis wrote doesn't read back, or its size isn't the size that Axis expected. |
+| Any | A download's file that changed while Axis wrote the song. |
+| Any | A new file that, read back from the disk, isn't the file that Axis checked: its checksum differs. |
+| Any | Not enough room on the disk for a copy of every song of the album (the whole album is filed the old way). |
+| MP3 | An ID3 version 2.2 tag, or a version that Axis doesn't know. |
+| MP3 | A tag that is unsynchronised, has an extended header or a footer, is marked experimental, or has a flag that Axis doesn't know. |
+| MP3 | A tag whose size isn't written as ID3 writes it. |
+| MP3 | A frame that is compressed, encrypted or unsynchronised, or that has another flag that Axis doesn't write or know. |
+| MP3 | A frame whose name isn't four capital letters or digits. |
+| MP3 | In an ID3 version 2.4 tag, a frame whose size is written the way that version 2.3 writes it, as old versions of iTunes did. |
+| MP3 | An ASPI or SEEK frame, whose positions in the file would be wrong once the tag changes size. |
+| MP3 | A frame that runs past the end of its tag, or a tag that ends inside a frame's header. |
+| MP3 | A byte other than zero after the tag's padding begins. |
+| MP3 | An empty TXXX frame, a TXXX frame whose name Axis can't read, or a UFID frame whose owner's name doesn't end. |
+| MP3 | A second ID3 tag right after the first, or an ID3 version 2 tag at the end of the file. |
+| MP3 | No audio after the tag, or bytes between the tag and the first audio frame that aren't zeros, such as junk that another program left. |
+| FLAC | An ID3 tag before the FLAC data. |
+| FLAC | Metadata that doesn't follow the FLAC format: a first block that isn't STREAMINFO, a second STREAMINFO or comment block, a block of an invalid type, or a block or a comment that runs past its end. |
+| FLAC | A padding block that holds anything but zeros, such as audio that a wrong length covers. |
+| FLAC | No audio after the metadata, or bytes there that aren't FLAC audio. |
+| FLAC | Comments that would grow past the largest block that FLAC allows. |
 
 Axis writes only the songs that the import is filing. It never writes a
 file that is in your library already, your own songs in an album's folder
@@ -926,18 +963,28 @@ it.
   of 15 frames, genres such as "80s" and "2 Tone", pictures of unusual
   types, a FLAC file with two pictures, a seek table, an application
   block, a cue sheet and repeated comments, and a file written twice. The
-  same tests make the writer spoil its file in five ways and check that
-  the check refuses each, check every refusal in the list above and
-  hostile values, and stop a write at each step. A fuzz target
-  (`tests/fuzz/fuzz-music-tag.c`) checks that every file the writer
-  makes reads back and passes the check. The import's part is covered by
+  same tests make the writer spoil its file in seven ways and check that
+  the check, or the checksum read back from the disk, refuses each, check
+  every refusal in the table above and hostile values, and stop a write at
+  each step. The third review's files, checked on 2026-12-26, are covered
+  by the same tests: a credit of several artists and a live album in
+  ID3 version 2.3, 2.4 and FLAC, a file of the same release and one of
+  another with a label, a medium and a catalogue number, an original year
+  and a release country, a padding block over the audio, junk before the
+  first frame, ASPI and SEEK frames, and a version 2.4 tag with 2.3's
+  sizes. A fuzz target (`tests/fuzz/fuzz-music-tag.c`) checks every file
+  that the writer makes with the tests' own reader, on files of more than
+  64 KiB. The import's part is covered by
   `tests/test-music-import.c` (`/music/tags/...`): MP3 and FLAC albums
   filed with their tags by a move, a hard link and a copy to another
   disk, the audio changed, a run stopped while a song was written,
   checked and read back, an Opus album, runs that stop after a song was
   written and are taken up again, a person's songs in the album's folder,
-  no room for the copies, and the setting off. A written file changed
-  after its check is covered by `tests/test-volume-write.c`. The album's
+  no room for the copies, the setting off, a written file whose byte
+  changes between its check and its reading back, a song of two artists,
+  and a download kept beside a copy whose checksum was never compared. A
+  written file changed after its check is covered by
+  `tests/test-volume-write.c`. The album's
   line, the notice and the setting's card are covered by
   `tests/test-web-music.c` (`/web/music/tags`).
 - Not run against a real download of music, or against files that

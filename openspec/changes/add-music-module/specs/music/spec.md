@@ -236,7 +236,7 @@ An album's files SHALL be named by the naming choice, with the artist as the alb
 - **THEN** the album goes into that folder
 
 ### Requirement: Axis tags what it downloads, and nothing else unless asked
-While the setting "Write tags at import" is on, which it is by default, Axis SHALL write the tags of every MP3 and FLAC song it files from a download, from MusicBrainz and the matched release, itself and without another program, into the song's temporary file in the album's folder: its own tags, then every other byte of the download's file as it was, the audio, the pictures and every tag it does not own in their order. An MP3 file's ID3v2 tag SHALL keep its version (2.3 or 2.4), and a file without one SHALL get version 2.3. Axis SHALL give the written file the song's name only after reading it back and proving that its audio is the download's byte for byte, that every tag it does not own has the same bytes in the same order, that each value it wrote reads back as written, and that the file is of the size it predicted, and only after the file, flushed and read back once more, is the file it proved. Otherwise, and for a song of another format, it SHALL file the download's file as it came, say why in one line on the album's page, and raise one notice only when every song the import filed was filed without tags for a reason other than its format. It SHALL NOT change a file already in a library unless an administrator switched Fix tags on and a person approved the plan. With the setting off, songs SHALL be filed as they came, without a line or a notice.
+While the setting "Write tags at import" is on, which it is by default, Axis SHALL write the tags of every MP3 and FLAC song it files from a download, from MusicBrainz and the matched release, itself and without another program, into the song's temporary file in the album's folder: its own tags, then every other byte of the download's file as it was, the audio, the pictures and every tag it does not own in their order. An MP3 file's ID3v2 tag SHALL keep its version (2.3 or 2.4), and a file without one SHALL get version 2.3. Axis SHALL give the written file the song's name only after reading it back and proving that its audio is the download's byte for byte, that every tag it does not own has the same bytes in the same order, that each value it wrote reads back as written, and that the file is of the size it predicted, and only after the file, flushed and read back once more from the disk, has the SHA-256 of the bytes it proved; a checksum SHALL be recorded, and a moved download's file deleted, only once so compared. Axis SHALL write every artist id of a credit and the release's types as MusicBrainz Picard writes several values, and SHALL remove a release's fact that MusicBrainz lacks only from a file whose own release id is absent or another release's. Otherwise, and for a song of another format, it SHALL file the download's file as it came, say why in one line on the album's page, and raise one notice only when every song the import filed was filed without tags for a reason other than its format. It SHALL NOT change a file already in a library unless an administrator switched Fix tags on and a person approved the plan. With the setting off, songs SHALL be filed as they came, without a line or a notice.
 
 #### Scenario: An album is tagged
 - **WHEN** a download of "Copperfen Nights" in MP3 or FLAC is taken
@@ -250,8 +250,20 @@ While the setting "Write tags at import" is on, which it is by default, Axis SHA
 - **WHEN** the file Axis wrote for a song has one byte of audio other than the download's
 - **THEN** the written file is removed, the download's file is filed as it came, the album's page says "Filed without tags:" with the song and why, and when every song of the import was filed so, the album has one notice that links to its page
 
+#### Scenario: The file read back is not the file proven
+- **WHEN** one byte of the file Axis wrote for a song changes after its proof and before it is read back from the disk, which changes neither its inode, its size nor its times
+- **THEN** the written file is removed, the download's file is filed as it came, saying that its checksum differs, and no checksum of the written file is recorded
+
+#### Scenario: A credit of several artists
+- **WHEN** a song of "Copperfen Nights" is credited to "Bo Sample feat. Ada Example", and the album is a live album
+- **THEN** the filed MP3 file holds both artists' ids in one TXXX "MusicBrainz Artist Id" frame, joined by "/" in ID3v2.3 or separated by NUL in ID3v2.4, a FLAC file holds one MUSICBRAINZ_ARTISTID comment for each, and the release type is "album" then "live"
+
+#### Scenario: A file of the same release
+- **WHEN** a song's download was tagged for the release that Axis matched, with a label, a medium and a catalogue number that MusicBrainz does not have
+- **THEN** the filed file keeps them; a download tagged for another release, or for none, has them removed
+
 #### Scenario: A file Axis does not write
-- **WHEN** a song is an MP3 file with an ID3v2.2 or unsynchronised tag, a compressed or encrypted frame, or a tag that takes more than 16 MiB, or a FLAC file with an ID3v2 tag before it
+- **WHEN** a song is an MP3 file with an ID3v2.2 or unsynchronised tag, a compressed or encrypted frame, an ASPI or SEEK frame, junk before its first frame, or a tag that takes more than 16 MiB, or a FLAC file with an ID3v2 tag before it or a padding block that is not all zeros
 - **THEN** it is filed as it came, with the reason on the album's page, and nothing is written for it
 
 #### Scenario: Filed without tags, by links

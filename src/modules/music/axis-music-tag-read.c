@@ -279,6 +279,59 @@ axis_music_tag_id3_user_text(
 }
 
 gboolean
+axis_music_tag_id3_user_list(
+	const guint8  *body,
+	gsize          length,
+	gchar        **desc,
+	gchar        **values,
+	gsize         *values_length
+){
+	g_autoptr(GString) out = NULL;
+	gsize used = 0;
+	gsize at;
+	guint8 enc;
+
+	*desc = NULL;
+	*values = NULL;
+	*values_length = 0;
+	if (length < 1)
+		return FALSE;
+	enc = body[0];
+	if (enc != 0 && enc != 3) {
+		if (!axis_music_tag_id3_user_text(body, length, desc, values))
+			return FALSE;
+		*values_length = strlen(*values);
+		return TRUE;
+	}
+	*desc = id3_decode(enc, body + 1, length - 1, TRUE, &used);
+	if (*desc == NULL)
+		return FALSE;
+	out = g_string_new(NULL);
+	at = 1 + used;
+	/* Each value up to its NUL; the last to the end, without one.  An empty
+	 * value (two NULs, or one at the end) is read as it is, and is then no
+	 * value Axis writes. */
+	for (;;) {
+		const guint8 *nul = at < length ? memchr(body + at, 0, length - at) : NULL;
+		gsize n = nul != NULL ? (gsize)(nul - (body + at)) : length - at;
+		g_autofree gchar *one = id3_decode(enc, body + at, n, FALSE, NULL);
+
+		if (one == NULL) {
+			g_clear_pointer(desc, g_free);
+			return FALSE;
+		}
+		g_string_append(out, one);
+		if (nul == NULL)
+			break;
+		g_string_append_c(out, '\0');
+		at += n + 1;
+	}
+	*values_length = out->len;
+	*values = g_string_free(g_steal_pointer(&out), FALSE);
+	return TRUE;
+}
+
+gboolean
 axis_music_tag_id3_ufid(
 	const guint8  *body,
 	gsize          length,
@@ -379,6 +432,13 @@ id3_frames(
 			if (status & 0x8f)
 				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
 		}
+		/* ID3v2.4's offsets into the file (from its start, and from the end
+		 * of the tag): kept as they are, they would be wrong once the tag
+		 * has another size.  (Neither belongs in 2.3; one there is refused
+		 * the same.) */
+		if (memcmp(region + pos, "ASPI", 4) == 0 || memcmp(region + pos, "SEEK", 4) == 0)
+			return refuse(r, "its ID3v2 tag has a %.4s frame, whose offsets into the file would be wrong once its tag "
+				"changes size", (const gchar *)region + pos);
 		if (!count_item(r))
 			return FALSE;
 		memset(&item, 0, sizeof(item));
@@ -701,9 +761,26 @@ flac_read(
 	}
 	if (memcmp(file->region, "fLaC", 4) != 0)
 		return refuse(r, "its metadata changed while it was read");
-	if (pos < r->size) {
+	/* A PADDING block is dropped from the written file: only zeros may go.
+	 * (One that holds anything else, such as audio frames it covers by a
+	 * wrong length, would take those bytes with it.) */
+	for (i = 0; i < file->blocks->len; i++) {
+		const AxisMusicTagItem *b = &g_array_index(file->blocks, AxisMusicTagItem, i);
+		guint32 k;
+
+		if (b->type != 1)
+			continue;
+		for (k = 4; k < b->length; k++) {
+			if (file->region[b->offset + k] != 0)
+				return refuse(r, "its metadata has a padding block whose bytes are not all zero");
+		}
+	}
+	/* FLAC audio after the metadata, beginning with a frame's sync code. */
+	{
 		guint8 sync[2];
 
+		if (pos >= r->size)
+			return refuse(r, "no FLAC audio follows its metadata");
 		if (r->size - pos < 2)
 			return refuse(r, "the bytes after its metadata are not FLAC audio");
 		if (!take(r, pos, sync, 2))

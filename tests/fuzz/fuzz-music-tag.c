@@ -1,27 +1,40 @@
 /*
  * fuzz-music-tag.c - libFuzzer target for Axis's own tag writer of MP3 and
- * FLAC files: its reader, the new tag region and the proof (add-music-
- * module, stage 1c, task 3.79)
+ * FLAC files: its reader, the second reading of where the audio begins, the
+ * new tag region and the proof, checked by the tests' own reader
+ * (add-music-module, stage 1c, tasks 3.79 and 3.80)
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The input is split at its first NUL byte: the part before it gives a
  * song's fields, one per line, as MusicBrainz might send them (title,
  * artist, album artist, album, date, original date, release id, recording
  * id, label, catalogue number, medium, then the track, its total, the disc
- * and its total as numbers, and "1" for a compilation); the part after it
+ * and its total as numbers, "1" for a compilation, then the artists' ids
+ * and the release's types, each a list separated by ","); the part after it
  * (or the whole input, when it has no NUL) is the download's file.
  * Whatever the bytes are, nothing may crash, read past them or take long,
- * and when the reader takes the file and the writer makes its region:
+ * and when the reader takes the file, the second reading finds its audio
+ * where the reader did, and the writer makes its region:
  *
  *  - every value planned is valid UTF-8 of at most the cap, without a
- *    control character or a bidirectional mark;
+ *    control character or a bidirectional mark (each of a list's values);
  *  - the written file (the region, then the file's bytes after its own) is
  *    read back by the same reader, its region where it was written, and its
  *    bytes after the region the download's;
  *  - the proof passes: everything not owned the same bytes in the same
  *    order, each owned value read back as planned, nothing else;
+ *  - by the tests' own reader (tests/axis-test-tags.c), written apart from
+ *    Axis's and with its own list of what Axis may own: every frame or
+ *    comment it does not own the same bytes in the same order, every FLAC
+ *    block but the padding and the comments the same, the vendor kept, the
+ *    bytes after the tag region the download's, and every padding block
+ *    the download had, which is not kept, all zeros (what the third review
+ *    found Axis's own proof could not see);
  *  - writing the written file again with the same values gives the same
  *    region, byte for byte.
+ *
+ * Seeds of more than 64 KiB, and tests/fuzz/fuzz-music-tag.options, take it
+ * to inputs of that size.
  */
 
 #include <glib.h>
@@ -31,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "axis-test-tags.h"
 #include "modules/music/axis-music-tag.h"
 
 int
@@ -69,16 +83,30 @@ bad_char(gunichar c)
 		(c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
 }
 
+/* @value of @length bytes: ID3v2.4's several values separated by NUL, each
+ * checked. */
 static void
-check_value(const gchar *value)
-{
+check_value(
+	const gchar *value,
+	gsize        length,
+	gboolean     list
+){
 	const gchar *p;
+	const gchar *end = value + length;
 
-	if (strlen(value) == 0 || strlen(value) > AXIS_MUSIC_TAG_VALUE_MAX || !g_utf8_validate(value, -1, NULL))
-		FAIL("a value empty, longer than the cap or not UTF-8");
-	for (p = value; *p != '\0'; p = g_utf8_next_char(p)) {
-		if (bad_char(g_utf8_get_char(p)))
-			FAIL("a value with a control character or a bidirectional mark");
+	if (length == 0 || length > AXIS_MUSIC_TAG_VALUE_MAX || value[length] != '\0')
+		FAIL("a value empty, longer than the cap or not ended");
+	for (p = value; p < end; p = p + strlen(p) + 1) {
+		const gchar *c;
+
+		if (p != value && !list)
+			FAIL("a NUL inside a value that is no list");
+		if (strlen(p) == 0 || !g_utf8_validate(p, -1, NULL))
+			FAIL("a value empty or not UTF-8");
+		for (c = p; *c != '\0'; c = g_utf8_next_char(c)) {
+			if (bad_char(g_utf8_get_char(c)))
+				FAIL("a value with a control character or a bidirectional mark");
+		}
 	}
 }
 
@@ -88,7 +116,7 @@ fields_of(
 	const gchar        *text,
 	AxisMusicTagFields *f
 ){
-	gchar **lines = g_strsplit(text, "\n", 17);
+	gchar **lines = g_strsplit(text, "\n", 19);
 	guint n = g_strv_length(lines);
 	gchar **texts[] = { &f->title, &f->artist, &f->album_artist, &f->album, &f->date, &f->original_date,
 		&f->release_id, &f->recording_id, &f->label, &f->catalogue, &f->media };
@@ -102,6 +130,12 @@ fields_of(
 		*numbers[i] = (gint)g_ascii_strtoll(lines[G_N_ELEMENTS(texts) + i], NULL, 10);
 	if (n > 15)
 		f->compilation = g_strcmp0(lines[15], "1") == 0;
+	if (n > 16 && lines[16][0] != '\0') {
+		f->artist_ids = g_strsplit(lines[16], ",", 40);
+		f->album_artist_ids = g_strsplit(lines[16], ",", 40);
+	}
+	if (n > 17 && lines[17][0] != '\0')
+		f->release_types = g_strsplit(lines[17], ",", 12);
 	g_strfreev(lines);
 }
 
@@ -136,7 +170,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	} else {
 		fields_text = g_strdup("A Quiet Orchard\nBo Sample\nBo Sample\nCopperfen Nights\n2019-03\n2018\n"
 			"c1000000-0000-4000-8000-000000000001\ne1000000-0000-4000-8000-000000000004\nExample Records\n"
-			"EX-001\nCD\n4\n12\n1\n2\n0");
+			"EX-001\nCD\n4\n12\n1\n2\n0\na1000000-0000-4000-8000-000000000001,a1000000-0000-4000-8000-000000000002\n"
+			"album,live");
 		in.data = data;
 		in.size = size;
 	}
@@ -155,9 +190,19 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		FAIL("a file read of no kind");
 	if (file->audio > in.size)
 		FAIL("a region longer than the file");
-	plan = axis_music_tag_plan_new(file->kind, file->version, &fields);
-	for (i = 0; i < plan->values->len; i++)
-		check_value(((const AxisMusicTagValue *)g_ptr_array_index(plan->values, i))->value);
+	/* The writer refuses what its second reading of where the audio begins
+	 * does not take. */
+	if (!axis_music_tag_audio_begins(mem_read, &in, in.size, file)) {
+		axis_music_tag_fields_clear(&fields);
+		return 0;
+	}
+	plan = axis_music_tag_plan_new(file->kind, file->version, &fields,
+		!axis_music_tag_file_of_release(file, fields.release_id));
+	for (i = 0; i < plan->values->len; i++) {
+		const AxisMusicTagValue *v = g_ptr_array_index(plan->values, i);
+
+		check_value(v->value, v->length, plan->kind == AXIS_MUSIC_TAG_MP3 && plan->version == 4);
+	}
 	region = axis_music_tag_region_new(file, plan, &length, &why);
 	if (region == NULL) {
 		if (why == NULL)
@@ -189,9 +234,12 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		fprintf(stderr, "fuzz-music-tag: %s\n", proof);
 		FAIL("the proof refuses what the writer wrote");
 	}
+	/* By the tests' own reader (it aborts on any difference). */
+	axis_test_tags_assert_kept(in.data, in.size, out, written.size, fields.compilation);
 
 	/* Written again, the same region. */
-	again_plan = axis_music_tag_plan_new(after->kind, after->version, &fields);
+	again_plan = axis_music_tag_plan_new(after->kind, after->version, &fields,
+		!axis_music_tag_file_of_release(after, fields.release_id));
 	again = axis_music_tag_region_new(after, again_plan, &again_length, &again_why);
 	if (again == NULL || again_length != length || memcmp(again, region, length) != 0)
 		FAIL("the written file written again is not the same");

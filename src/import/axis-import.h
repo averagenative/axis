@@ -1047,15 +1047,17 @@ typedef struct
 	 * tags, reading @source (the download's file, open for reading, at its
 	 * start) and writing @out (the track's temporary file in its folder in the
 	 * library, new and empty, open for reading and writing), and proves what
-	 * it wrote.  %TRUE: @out is the file to place, and *@proven fstat() of
-	 * it as it was proven.  %FALSE with *@why (a sentence): the download's
-	 * file is placed as it came, and @why is told to link().  @cancellable
-	 * (nullable): the import's, cancelled when the job is stopped (Axis
-	 * shutting down): the programs it runs are stopped then.  Never writes
-	 * anything but @out, never the database.  Blocks (it runs programs):
-	 * called on the import's own thread. */
+	 * it wrote.  %TRUE: @out is the file to place, *@proven fstat() of it
+	 * as it was proven, and *@proven_sum the SHA-256 (hexadecimal) of the
+	 * bytes it proved, which the volume layer's reading back must find.
+	 * %FALSE with *@why (a sentence): the download's file is placed as it
+	 * came, and @why is told to link().  @cancellable (nullable): the
+	 * import's, cancelled when the job is stopped (Axis shutting down): the
+	 * write stops then.  Never writes anything but @out, never the
+	 * database.  Blocks: called on the import's own thread. */
 	gboolean   (*album_tag)(gpointer data, const AxisImportTarget *target, const AxisImportUnit *unit, gint source,
-	                        gint out, GCancellable *cancellable, struct stat *proven, gchar **why);
+	                        gint out, GCancellable *cancellable, struct stat *proven, gchar **proven_sum,
+	                        gchar **why);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */

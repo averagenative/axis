@@ -493,19 +493,23 @@ axis_volume_write_copy_temp(
  *   start
  * @proven: (out): on %TRUE, fstat() of @out as it was proven: the file
  *   must be the same, of that size and those times, until it is read back
+ * @proven_sum: (out) (transfer full): on %TRUE, the SHA-256 (in lower-case
+ *   hexadecimal) of the bytes it proved, in the file's order: what is read
+ *   back from the disk must have it
  * @why: (out) (transfer full): when it wrote nothing usable, why, in a
  *   sentence
  *
  * Writes @out from @source (the caller's code, given both as descriptors:
  * for an import's song, Axis's own tag writer, which reads @source and
- * writes @out and proves what it wrote).  Returns: %TRUE when @out holds the file, proven as the
- * caller proves it; %FALSE with *@why otherwise
+ * writes @out and proves what it wrote).  Returns: %TRUE when @out holds the
+ * file, proven as the caller proves it; %FALSE with *@why otherwise
  */
 typedef gboolean (*AxisVolumeWriteFunc)(
 	gpointer      data,
 	gint          source,
 	gint          out,
 	struct stat  *proven,
+	gchar       **proven_sum,
 	gchar       **why
 );
 
@@ -529,10 +533,13 @@ typedef gboolean (*AxisVolumeWriteFunc)(
  * the file is refused), the file is flushed, dropped from the cache and read
  * back from the start, its SHA-256 computed from what was read.  What is
  * read back must be what @write proved: not empty, the same inode, size
- * and times as @write's @proven before the flush and after it, and as many
- * bytes read as that size; otherwise @write's file is refused (*@refused)
- * as though @write had said no.  On any failure, and when @write says no,
- * the temporary file is removed and nothing else exists.
+ * and times as @write's @proven before the flush and after it, as many
+ * bytes read as that size, and the SHA-256 of what was read @write's
+ * @proven_sum (a fault between the proof and the disk changes no inode, no
+ * size and no time); otherwise @write's file is refused (*@refused) as
+ * though @write had said no.  *@checksum is set only then: it is the
+ * compared checksum.  On any failure, and when @write says no, the
+ * temporary file is removed and nothing else exists.
  *
  * Returns: %TRUE when the file is written and read back
  */

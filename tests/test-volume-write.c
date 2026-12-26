@@ -1592,20 +1592,27 @@ test_copy_source_changed(Fixture *fx, gconstpointer data)
 }
 
 /* A writer of the music's tags, a stand-in: "TAGGED " and the source's
- * bytes; with @data "no", it refuses; with "half", it writes half and
- * refuses; with "chmod", it changes the source's mode first. */
+ * bytes, and the checksum of them; with @data "no", it refuses; with "half",
+ * it writes half and refuses; with "chmod", it changes the source's mode
+ * first; with "flip", a byte of the written file changes after its checksum
+ * was taken, before its fstat(), as a fault of the memory or the disk would
+ * (no time, no size changed that it could see); with "nosum", it gives no
+ * checksum. */
 static gboolean
 tag_writer(
 	gpointer      data,
 	gint          source,
 	gint          out,
 	struct stat  *proven,
+	gchar       **proven_sum,
 	gchar       **why
 ){
 	const gchar *how = data;
 	gchar buffer[64];
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
 	gssize n;
 
+	*proven_sum = NULL;
 	if (g_strcmp0(how, "no") == 0) {
 		*why = g_strdup("the audio is not the download's");
 		return FALSE;
@@ -1613,6 +1620,7 @@ tag_writer(
 	/* A writer that says yes to an empty file. */
 	if (g_strcmp0(how, "empty") == 0) {
 		g_assert_cmpint(fstat(out, proven), ==, 0);
+		*proven_sum = g_strdup(g_checksum_get_string(sum));
 		return TRUE;
 	}
 	if (g_strcmp0(how, "chmod") == 0)
@@ -1626,7 +1634,13 @@ tag_writer(
 	}
 	g_assert_cmpint(write(out, "TAGGED ", 7), ==, 7);
 	g_assert_cmpint(write(out, buffer, (gsize)n), ==, n);
+	g_checksum_update(sum, (const guchar *)"TAGGED ", 7);
+	g_checksum_update(sum, (const guchar *)buffer, n);
+	if (g_strcmp0(how, "flip") == 0)
+		g_assert_cmpint(pwrite(out, "t", 1, 0), ==, 1);
 	g_assert_cmpint(fstat(out, proven), ==, 0);
+	if (g_strcmp0(how, "nosum") != 0)
+		*proven_sum = g_strdup(g_checksum_get_string(sum));
 	/* One whose file is cut after it was proven (as a proof's program
 	 * given a writable descriptor could). */
 	if (g_strcmp0(how, "after") == 0) {
@@ -1748,6 +1762,23 @@ test_written_temp(Fixture *fx, gconstpointer data)
 	g_assert_null(checksum);
 	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
 	g_clear_pointer(&refused, g_free);
+	/* The bytes read back are not the bytes proven, though the inode, the
+	 * size and the times are: refused by the checksum; and a writer that
+	 * gives no checksum, refused. */
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"flip", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(refused, "its checksum differs"));
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
+		NULL, NULL, tag_writer, (gpointer)"nosum", &ino, &written, &copied, &checksum, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(refused, ==, "the writer gave no checksum of what it proved");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
 
 	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, AXIS_VOLUME_TEMP_PREFIX "14",
 		NULL, NULL, tag_writer, (gpointer)"chmod", &ino, &written, &copied, &checksum, &refused, &error));
@@ -1761,21 +1792,28 @@ test_written_temp(Fixture *fx, gconstpointer data)
 /* The writer of the music's tags itself (src/modules/music): the title "A
  * Quiet Orchard" written into the MP3 it reads; with @data "after", the
  * written file then changed (one byte of its audio, its size the same), as
- * something else that holds it might once the writer has proven it. */
+ * something else that holds it might once the writer has proven it; with
+ * "flip", one byte changed by the writer's hook for tests after its proof
+ * and before its fstat(), which the times then do not show. */
 static gboolean
 music_writer(
 	gpointer      data,
 	gint          source,
 	gint          out,
 	struct stat  *proven,
+	gchar       **proven_sum,
 	gchar       **why
 ){
 	AxisMusicTagFields fields;
+	AxisMusicTagOptions options;
 	gboolean ok;
 
 	memset(&fields, 0, sizeof(fields));
+	memset(&options, 0, sizeof(options));
 	fields.title = g_strdup("A Quiet Orchard");
-	ok = axis_music_tag_write(NULL, &fields, source, out, proven, why);
+	if (g_strcmp0(data, "flip") == 0)
+		options.tamper = AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF;
+	ok = axis_music_tag_write(&options, &fields, source, out, proven, proven_sum, why);
 	axis_music_tag_fields_clear(&fields);
 	if (ok && g_strcmp0(data, "after") == 0) {
 		g_usleep(20 * 1000);
@@ -1812,12 +1850,13 @@ small_mp3(void)
 }
 
 /*
- * The music's tags with Axis's own writer (add-music-module 3.79): the
- * written file under its temporary name is the download's with the title
- * written (read by the tests' reader, every other byte the download's), its
- * checksum the written file's; a written file changed after the writer
- * proved it, and one changed between the flush and the reading back, are
- * refused, saying so, and nothing is left.
+ * The music's tags with Axis's own writer (add-music-module 3.79, 3.80):
+ * the written file under its temporary name is the download's with the
+ * title written (read by the tests' reader, every other byte the
+ * download's), its checksum the written file's; a written file changed after
+ * the writer proved it, one changed between the flush and the reading back,
+ * and one changed by a byte between the proof and the fstat() that the times
+ * cannot show, are refused, saying so, and nothing is left.
  */
 static void
 test_written_temp_music(Fixture *fx, gconstpointer data)
@@ -1881,6 +1920,16 @@ test_written_temp_music(Fixture *fx, gconstpointer data)
 		&checksum, &refused, &error));
 	g_assert_no_error(error);
 	g_assert_cmpstr(refused, ==, "the written file changed after it was proven");
+	g_assert_null(checksum);
+	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	g_clear_pointer(&refused, g_free);
+	/* A byte changed after the proof, the times the same as the proof's:
+	 * refused by the checksum of what was proven. */
+	g_assert_false(axis_volume_write_written_temp(guard, source, -1, NULL, mp3->len, folder,
+		AXIS_VOLUME_TEMP_PREFIX "15", NULL, NULL, music_writer, (gpointer)"flip", &ino, &written, &copied, &checksum,
+		&refused, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(refused, "its checksum differs"));
 	g_assert_null(checksum);
 	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
 	close(source);

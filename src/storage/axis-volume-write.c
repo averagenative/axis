@@ -1339,6 +1339,7 @@ axis_volume_write_written_temp(
 ){
 	g_autoptr(GChecksum) read_sum = NULL;
 	g_autofree guchar *buffer = NULL;
+	g_autofree gchar *proven_sum = NULL;
 	struct stat before;
 	struct stat after;
 	struct stat proven;
@@ -1389,9 +1390,16 @@ axis_volume_write_written_temp(
 		goto fail;
 	}
 	memset(&proven, 0, sizeof(proven));
-	if (!write_func(write_data, source, fd, &proven, refused)) {
+	if (!write_func(write_data, source, fd, &proven, &proven_sum, refused)) {
+		g_clear_pointer(&proven_sum, g_free);
 		if (*refused == NULL)
 			*refused = g_strdup("it could not be written");
+		goto fail;
+	}
+	/* What it proved, by its checksum: without one there is nothing to
+	 * compare the reading back with. */
+	if (proven_sum == NULL || strlen(proven_sum) != 64) {
+		*refused = g_strdup("the writer gave no checksum of what it proved");
 		goto fail;
 	}
 	/* What was proven, and nothing else: a file, not empty, this one. */
@@ -1462,6 +1470,14 @@ axis_volume_write_written_temp(
 	if (offset == 0 || offset != (guint64)proven.st_size) {
 		*refused = g_strdup_printf("the written file read back is of %" G_GUINT64_FORMAT " bytes, not the %"
 			G_GUINT64_FORMAT " that were proven", offset, (guint64)proven.st_size);
+		goto fail;
+	}
+	/* The bytes read back from the disk are the bytes proven: compared, as a
+	 * copy's are (axis_volume_write_copy_temp()), and only then a verified
+	 * copy's checksum. */
+	if (g_ascii_strcasecmp(proven_sum, g_checksum_get_string(read_sum)) != 0) {
+		*refused = g_strdup("the written file read back from the disk is not the file that was proven: its checksum "
+			"differs");
 		goto fail;
 	}
 	*written_out = offset;

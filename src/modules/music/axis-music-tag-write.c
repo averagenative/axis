@@ -9,6 +9,9 @@
  * comment that Axis does not own is copied from the download's region as
  * its bytes; the audio is copied, and compared, from the files' descriptors
  * in pieces of AXIS_MUSIC_TAG_CHUNK, and a stop is looked for before each.
+ * The proof reads the download's tag region again from its file, finds
+ * where its audio begins by a second method of its own (audio_begins()),
+ * and hashes what it proved for the volume layer's reading back.
  */
 
 #include "modules/music/axis-music-tag.h"
@@ -20,12 +23,14 @@
 /* ── Encoding ───────────────────────────────────────────────────── */
 
 static gboolean
-ascii(const gchar *text)
-{
-	const guchar *p;
+ascii(
+	const gchar *text,
+	gsize        length
+){
+	gsize i;
 
-	for (p = (const guchar *)text; *p != '\0'; p++) {
-		if (*p >= 0x80)
+	for (i = 0; i < length; i++) {
+		if ((guchar)text[i] >= 0x80)
 			return FALSE;
 	}
 	return TRUE;
@@ -73,18 +78,21 @@ set_be24(
 	p[2] = (guint8)v;
 }
 
-/* @text (UTF-8) in ID3v2 encoding @enc: 0 its ASCII bytes, 1 UTF-16LE
- * after its byte order mark, 3 its UTF-8 bytes. */
+/* @text (UTF-8, @length bytes) in ID3v2 encoding @enc: 0 its ASCII bytes,
+ * 1 UTF-16LE after its byte order mark, 3 its UTF-8 bytes.  (Only a value
+ * of ID3v2.4 holds a NUL, between its values, and 2.4 has no encoding 1
+ * here.) */
 static void
 put_text(
 	GByteArray  *out,
 	guint8       enc,
-	const gchar *text
+	const gchar *text,
+	gsize        length
 ){
 	const gchar *p;
 
 	if (enc != 1) {
-		g_byte_array_append(out, (const guint8 *)text, (guint)strlen(text));
+		g_byte_array_append(out, (const guint8 *)text, (guint)length);
 		return;
 	}
 	g_byte_array_append(out, (const guint8 *)"\xff\xfe", 2);
@@ -127,15 +135,16 @@ put_frame(
 		g_byte_array_append(out, (const guint8 *)"", 1);
 		g_byte_array_append(out, (const guint8 *)value->value, (guint)strlen(value->value));
 	} else {
-		gboolean plain = ascii(value->value) && (value->desc == NULL || ascii(value->desc));
+		gboolean plain = ascii(value->value, value->length) && (value->desc == NULL || ascii(value->desc,
+			strlen(value->desc)));
 
 		enc = plain ? 0 : (version == 4 ? 3 : 1);
 		g_byte_array_append(out, &enc, 1);
 		if (value->desc != NULL) {
-			put_text(out, enc, value->desc);
+			put_text(out, enc, value->desc, strlen(value->desc));
 			g_byte_array_append(out, (const guint8 *)"\0\0", enc == 1 ? 2 : 1);
 		}
-		put_text(out, enc, value->value);
+		put_text(out, enc, value->value, value->length);
 	}
 	size = out->len - start - 10;
 	if (version == 4)
@@ -266,11 +275,12 @@ flac_region(
 	put_le32(out, 0);
 	for (i = 0; i < plan->values->len; i++) {
 		const AxisMusicTagValue *v = g_ptr_array_index(plan->values, i);
-		g_autofree gchar *text = g_strconcat(v->id, "=", v->value, NULL);
 		guint at = out->len;
 
-		put_le32(out, (guint32)strlen(text));
-		g_byte_array_append(out, (const guint8 *)text, (guint)strlen(text));
+		put_le32(out, (guint32)(strlen(v->id) + 1 + v->length));
+		g_byte_array_append(out, (const guint8 *)v->id, (guint)strlen(v->id));
+		g_byte_array_append(out, (const guint8 *)"=", 1);
+		g_byte_array_append(out, (const guint8 *)v->value, (guint)v->length);
 		place(layout, P_OWNED, at, out->len - at, FALSE);
 		count++;
 	}
@@ -441,7 +451,8 @@ same_kept(
 	return TRUE;
 }
 
-/* The value of the owned frame @item of @after, decoded, against @value. */
+/* The value of the owned frame @item of @after, decoded, against @value
+ * (a TXXX frame of ID3v2.4 by the decoder of 2.4's several values). */
 static gboolean
 frame_is(
 	const AxisMusicTagFile  *after,
@@ -452,6 +463,7 @@ frame_is(
 	gsize length = item->length - 10;
 	g_autofree gchar *desc = NULL;
 	g_autofree gchar *text = NULL;
+	gsize text_length = 0;
 
 	if (strcmp(item->id, value->id) != 0 || after->region[item->offset + 8] != 0 ||
 	    after->region[item->offset + 9] != 0)
@@ -459,15 +471,22 @@ frame_is(
 	if (strcmp(item->id, "UFID") == 0) {
 		if (!axis_music_tag_id3_ufid(body, length, &desc, &text))
 			return FALSE;
+		text_length = strlen(text);
+	} else if (strcmp(item->id, "TXXX") == 0 && after->version == 4) {
+		if (!axis_music_tag_id3_user_list(body, length, &desc, &text, &text_length))
+			return FALSE;
 	} else if (strcmp(item->id, "TXXX") == 0) {
 		if (!axis_music_tag_id3_user_text(body, length, &desc, &text))
 			return FALSE;
+		text_length = strlen(text);
 	} else {
 		text = axis_music_tag_id3_text(body, length);
 		if (text == NULL)
 			return FALSE;
+		text_length = strlen(text);
 	}
-	return g_strcmp0(desc, value->desc) == 0 && strcmp(text, value->value) == 0;
+	return g_strcmp0(desc, value->desc) == 0 && text_length == value->length && memcmp(text, value->value,
+		text_length) == 0;
 }
 
 /* The owned comment @item of @after against @value: "NAME=value", the
@@ -488,7 +507,7 @@ comment_is(
 	rest = length - name - 1;
 	if (memchr(text + name + 1, 0, rest) != NULL || !g_utf8_validate_len(text + name + 1, rest, NULL))
 		return FALSE;
-	return rest == strlen(value->value) && memcmp(text + name + 1, value->value, rest) == 0;
+	return rest == value->length && memcmp(text + name + 1, value->value, rest) == 0;
 }
 
 static gchar *
@@ -631,6 +650,10 @@ write_all(
 
 		if (n < 0 && errno == EINTR)
 			continue;
+		/* Nothing written and no error said: the disk took no byte, which
+		 * is said as a failure of its own, never with an earlier errno. */
+		if (n == 0)
+			errno = EIO;
 		if (n <= 0)
 			return FALSE;
 		done += (gsize)n;
@@ -695,6 +718,28 @@ tamper_region(
 	}
 }
 
+/* The tests' hook that spoils the reader's copy of the download (the
+ * buffer the new region is copied from), as a bug that wrote into it would:
+ * the last byte of the first frame or comment Axis does not own. */
+static void
+tamper_source(
+	AxisMusicTagFile       *file,
+	const AxisMusicTagPlan *plan
+){
+	GArray *items = file->kind == AXIS_MUSIC_TAG_MP3 ? file->frames : file->comments;
+	guint i;
+
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+		gboolean owned = file->kind == AXIS_MUSIC_TAG_MP3 ? frame_owned(plan, item) : comment_owned(plan, item);
+
+		if (!owned && item->length > 10) {
+			file->region[item->offset + item->length - 1] ^= 0x01;
+			return;
+		}
+	}
+}
+
 /* The download's bytes from @from to @size into @out from @at, in pieces. */
 static gboolean
 copy_audio(
@@ -736,7 +781,8 @@ copy_audio(
 	return TRUE;
 }
 
-/* The proof's first step: the audio of both, from their files. */
+/* The proof's first step: the audio of both, from their files, each piece
+ * of the download's added to @sum once it is found the same. */
 static gboolean
 same_audio(
 	const AxisMusicTagOptions  *options,
@@ -745,6 +791,7 @@ same_audio(
 	guint64                     size,
 	gint                        out,
 	guint64                     at,
+	GChecksum                  *sum,
 	gchar                     **why
 ){
 	g_autofree guint8 *a = g_malloc(AXIS_MUSIC_TAG_CHUNK);
@@ -764,11 +811,244 @@ same_audio(
 			*why = g_strdup("the written file's audio is not the download's, byte for byte");
 			return FALSE;
 		}
+		g_checksum_update(sum, a, n);
 		pos += n;
 		progress(options, "compared");
 	}
 	return TRUE;
 }
+
+/* ── Where the audio begins, found a second way ─────────────────── */
+
+/*
+ * The proof does not take the reader's word for where the download's audio
+ * begins (AxisMusicTagFile.audio, where the copy began): it finds it again
+ * from the download's file, by code of its own that shares nothing with the
+ * reader but the standards, and refuses the file when the two differ.
+ */
+
+/* The length of the MPEG audio Layer III frame whose 4 bytes of header are
+ * at @h, or 0 when they are not one: the sync's 11 bits, a version that is
+ * not the reserved one, Layer III, a bit rate that is neither "free" nor
+ * the bad one, a sampling rate that is not reserved, and an emphasis that
+ * is not reserved.  A frame is 1,152 samples (MPEG-1) or 576 (MPEG-2 and
+ * 2.5), so its bytes are the samples over 8, times the bit rate, over the
+ * sampling rate, and its padding byte. */
+static guint
+mpeg_frame_bytes(const guint8 *h)
+{
+	/* By the version bits: 0 MPEG-2.5, 1 reserved, 2 MPEG-2, 3 MPEG-1. */
+	static const guint hz[4][3] = {
+		{ 11025, 12000, 8000 }, { 0, 0, 0 }, { 22050, 24000, 16000 }, { 44100, 48000, 32000 }
+	};
+	static const guint kbit_v1[16] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 };
+	static const guint kbit_v2[16] = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0 };
+	guint version = (h[1] >> 3) & 0x03;
+	guint layer = (h[1] >> 1) & 0x03;
+	guint rate_index = (h[2] >> 2) & 0x03;
+	guint bit_index = (h[2] >> 4) & 0x0f;
+	guint emphasis = h[3] & 0x03;
+	guint samples;
+	guint bits;
+
+	if (h[0] != 0xff || (h[1] & 0xe0) != 0xe0 || version == 1 || layer != 1 || bit_index == 0 || bit_index == 15 ||
+	    rate_index == 3 || emphasis == 2)
+		return 0;
+	samples = version == 3 ? 1152 : 576;
+	bits = (version == 3 ? kbit_v1 : kbit_v2)[bit_index] * 1000;
+	return (guint)((guint64)(samples / 8) * bits / hz[version][rate_index]) + ((h[2] >> 1) & 0x01);
+}
+
+/* The MP3's audio: the end of its ID3v2 tag by the tag's own 10 bytes of
+ * header (0 without "ID3"), which must be @audio; then, within
+ * AXIS_MUSIC_TAG_SYNC_WINDOW, zeros and a frame's header, and the next
+ * frame's header where that frame ends. */
+static gboolean
+mp3_begins(
+	AxisMusicTagReadAt  read_at,
+	gpointer            data,
+	guint64             size,
+	guint64             audio
+){
+	g_autofree guint8 *w = NULL;
+	guint64 end = 0;
+	guint8 head[10];
+	gsize n;
+	gsize i = 0;
+	guint length;
+
+	if (size >= 3) {
+		if (!read_at(data, 0, head, size >= 10 ? 10 : 3))
+			return FALSE;
+		if (memcmp(head, "ID3", 3) == 0) {
+			if (size < 10 || ((head[6] | head[7] | head[8] | head[9]) & 0x80) != 0)
+				return FALSE;
+			end = 10 + (((guint64)head[6] << 21) | ((guint64)head[7] << 14) | ((guint64)head[8] << 7) |
+				(guint64)head[9]);
+		}
+	}
+	if (end != audio || end >= size)
+		return FALSE;
+	n = (gsize)MIN((guint64)AXIS_MUSIC_TAG_SYNC_WINDOW, size - end);
+	w = g_malloc(n);
+	if (!read_at(data, end, w, n))
+		return FALSE;
+	while (i < n && w[i] == 0)
+		i++;
+	if (n - i < 4 || (length = mpeg_frame_bytes(w + i)) == 0)
+		return FALSE;
+	return length > n - i - 4 || mpeg_frame_bytes(w + i + length) != 0;
+}
+
+/* FLAC's CRC-8 of a frame's header: the polynomial x^8 + x^2 + x + 1, from
+ * 0, its bits from the highest. */
+static guint8
+crc8(
+	const guint8 *p,
+	gsize         n
+){
+	guint8 crc = 0;
+	gsize i;
+	guint bit;
+
+	for (i = 0; i < n; i++) {
+		crc ^= p[i];
+		for (bit = 0; bit < 8; bit++)
+			crc = (guint8)((crc & 0x80) != 0 ? (crc << 1) ^ 0x07 : crc << 1);
+	}
+	return crc;
+}
+
+/* The FLAC file's audio: the end of its metadata by the blocks' headers
+ * alone, which must be @audio; there, its first frame: the sync code, a
+ * header whose fields are allowed values, the number 0 (the first frame's,
+ * or its first sample's), a sampling rate, channels and sample size that are
+ * STREAMINFO's when the header gives them, a block size within STREAMINFO's
+ * largest, and the header's CRC-8. */
+static gboolean
+flac_begins(
+	AxisMusicTagReadAt  read_at,
+	gpointer            data,
+	guint64             size,
+	guint64             audio
+){
+	static const guint coded_hz[12] = { 0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000,
+		96000 };
+	static const guint coded_bits[8] = { 0, 8, 12, 0, 16, 20, 24, 32 };
+	guint8 info[34];
+	guint8 h[4];
+	guint8 f[16];
+	guint64 pos = 4;
+	gboolean last = FALSE;
+	guint blocks = 0;
+	guint max_block;
+	guint hz;
+	guint channels;
+	guint bits;
+	guint block_code;
+	guint hz_code;
+	guint assignment;
+	guint bits_code;
+	guint block = 0;
+	guint frame_hz = 0;
+	gsize n;
+	gsize at = 5;
+
+	while (!last) {
+		guint32 length;
+
+		if (pos + 4 > size || pos > AXIS_MUSIC_TAG_REGION_CAP || ++blocks > AXIS_MUSIC_TAG_ITEMS ||
+		    !read_at(data, pos, h, 4))
+			return FALSE;
+		length = ((guint32)h[1] << 16) | ((guint32)h[2] << 8) | (guint32)h[3];
+		if (blocks == 1) {
+			if ((h[0] & 0x7f) != 0 || length != 34 || pos + 4 + 34 > size || !read_at(data, pos + 4, info, 34))
+				return FALSE;
+		}
+		last = (h[0] & 0x80) != 0;
+		pos += 4 + (guint64)length;
+	}
+	if (pos != audio || pos >= size)
+		return FALSE;
+	/* STREAMINFO: the largest block (16 bits from byte 2), the sampling rate
+	 * (20 bits from byte 10), the channels less one (3 bits), the bits of a
+	 * sample less one (5 bits). */
+	max_block = ((guint)info[2] << 8) | (guint)info[3];
+	hz = ((guint)info[10] << 12) | ((guint)info[11] << 4) | ((guint)info[12] >> 4);
+	channels = (((guint)info[12] >> 1) & 0x07) + 1;
+	bits = ((((guint)info[12] & 0x01) << 4) | ((guint)info[13] >> 4)) + 1;
+	memset(f, 0, sizeof(f));
+	n = (gsize)MIN((guint64)sizeof(f), size - pos);
+	if (n < 6 || !read_at(data, pos, f, n))
+		return FALSE;
+	block_code = f[2] >> 4;
+	hz_code = f[2] & 0x0f;
+	assignment = f[3] >> 4;
+	bits_code = (f[3] >> 1) & 0x07;
+	/* The sync (14 bits), its reserved bit 0; then no reserved value. */
+	if (f[0] != 0xff || (f[1] & 0xfe) != 0xf8 || block_code == 0 || hz_code == 15 || assignment > 10 ||
+	    bits_code == 3 || (f[3] & 0x01) != 0)
+		return FALSE;
+	/* The number, coded as UTF-8: the first frame's is one byte, 0. */
+	if (f[4] != 0x00)
+		return FALSE;
+	if (block_code == 1)
+		block = 192;
+	else if (block_code <= 5)
+		block = 576u << (block_code - 2);
+	else if (block_code == 6)
+		block = (guint)f[at++] + 1;
+	else if (block_code == 7) {
+		block = (((guint)f[at] << 8) | (guint)f[at + 1]) + 1;
+		at += 2;
+	} else
+		block = 256u << (block_code - 8);
+	if (hz_code == 0)
+		frame_hz = hz;
+	else if (hz_code <= 11)
+		frame_hz = coded_hz[hz_code];
+	else if (hz_code == 12)
+		frame_hz = (guint)f[at++] * 1000;
+	else {
+		frame_hz = ((guint)f[at] << 8) | (guint)f[at + 1];
+		if (hz_code == 14)
+			frame_hz *= 10;
+		at += 2;
+	}
+	if (at >= n || crc8(f, at) != f[at])
+		return FALSE;
+	if (frame_hz != hz || (assignment <= 7 ? assignment + 1 : 2) != channels ||
+	    (bits_code != 0 && coded_bits[bits_code] != bits))
+		return FALSE;
+	return max_block < 16 || block <= max_block;
+}
+
+/* Whether the download's audio begins where @file says, found again. */
+static gboolean
+audio_begins(
+	AxisMusicTagReadAt      read_at,
+	gpointer                data,
+	guint64                 size,
+	const AxisMusicTagFile *file
+){
+	if (file->kind == AXIS_MUSIC_TAG_MP3)
+		return mp3_begins(read_at, data, size, file->audio);
+	if (file->kind == AXIS_MUSIC_TAG_FLAC)
+		return flac_begins(read_at, data, size, file->audio);
+	return FALSE;
+}
+
+gboolean
+axis_music_tag_audio_begins(
+	AxisMusicTagReadAt      read_at,
+	gpointer                read_data,
+	guint64                 size,
+	const AxisMusicTagFile *file
+){
+	return audio_begins(read_at, read_data, size, file);
+}
+
+/* ── The write ──────────────────────────────────────────────────── */
 
 gboolean
 axis_music_tag_write(
@@ -777,13 +1057,16 @@ axis_music_tag_write(
 	gint                       source,
 	gint                       out,
 	struct stat               *proven,
+	gchar                    **sha256,
 	gchar                    **why
 ){
 	static const AxisMusicTagOptions none;
 	g_autoptr(AxisMusicTagFile) before = NULL;
+	g_autoptr(AxisMusicTagFile) again = NULL;
 	g_autoptr(AxisMusicTagFile) after = NULL;
 	g_autoptr(AxisMusicTagPlan) plan = NULL;
 	g_autoptr(GArray) layout = g_array_new(FALSE, TRUE, sizeof(Placed));
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
 	g_autofree guint8 *region = NULL;
 	g_autofree gchar *problem = NULL;
 	struct stat src_st;
@@ -792,6 +1075,7 @@ axis_music_tag_write(
 	guint64 predicted;
 
 	*why = NULL;
+	*sha256 = NULL;
 	memset(proven, 0, sizeof(*proven));
 	if (options == NULL)
 		options = &none;
@@ -810,7 +1094,17 @@ axis_music_tag_write(
 			"its bytes are not those of a FLAC file");
 		return FALSE;
 	}
-	plan = axis_music_tag_plan_new(before->kind, before->version, fields);
+	/* Where its audio begins, found again a second way from its file, before
+	 * anything is written: the copy starts there, and the proof compares from
+	 * there. */
+	if (!audio_begins(read_fd, &source, before->size, before)) {
+		*why = g_strdup("its audio does not begin, by a second reading, where its tags were found to end");
+		return FALSE;
+	}
+	plan = axis_music_tag_plan_new(before->kind, before->version, fields,
+		!axis_music_tag_file_of_release(before, fields->release_id));
+	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_KEPT_SOURCE)
+		tamper_source(before, plan);
 	region = region_new(before, plan, layout, &length, why);
 	if (region == NULL)
 		return FALSE;
@@ -841,27 +1135,59 @@ axis_music_tag_write(
 			" predicted", (guint64)st.st_size, predicted);
 		return FALSE;
 	}
-	/* Its tag region read anew from the disk, by the same reader. */
+	/* The download's tag region read anew from its file (not the buffer the
+	 * region was copied from), ending where it did, where its audio was found
+	 * to begin a second way. */
+	again = axis_music_tag_file_read(read_fd, &source, before->size, &problem);
+	if (again == NULL) {
+		*why = g_strdup_printf("the download's file does not read the same a second time (%s)", problem);
+		return FALSE;
+	}
+	if (again->kind != before->kind || again->version != before->version || again->audio != before->audio) {
+		*why = g_strdup("the download's file does not read the same a second time");
+		return FALSE;
+	}
+	/* The written file's tag region read anew from the disk, by the same
+	 * reader. */
 	after = axis_music_tag_file_read(read_fd, &out, (guint64)st.st_size, &problem);
 	if (after == NULL) {
 		*why = g_strdup_printf("the written file does not read back (%s)", problem);
 		return FALSE;
 	}
-	if (after->audio != (guint64)length) {
-		*why = g_strdup("the written file's tags do not end where Axis wrote them");
+	if (after->audio != (guint64)length || memcmp(after->region, region, length) != 0) {
+		*why = g_strdup("the written file's tags do not read back as Axis wrote them");
 		return FALSE;
 	}
-	*why = axis_music_tag_prove(before, after, plan);
+	*why = axis_music_tag_prove(again, after, plan);
 	if (*why != NULL)
 		return FALSE;
+	/* What is proven is hashed in the file's order: the region as it was read
+	 * back, then the audio as it was compared, for the volume layer to
+	 * compare with what it reads back from the disk. */
+	g_checksum_update(sum, after->region, (gssize)length);
 	/* Its audio, byte for byte. */
-	if (!same_audio(options, source, before->audio, before->size, out, after->audio, why) || stopped(options, why))
+	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, why) ||
+	    stopped(options, why))
 		return FALSE;
+	/* (Tests only: a byte changed after the proof, whose fstat() below then
+	 * shows nothing, as a fault of the memory or the disk would not.) */
+	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF && st.st_size > (off_t)length) {
+		guint8 b = 0;
+
+		if (pread(out, &b, 1, st.st_size - 1) == 1) {
+			b ^= 0x01;
+			if (pwrite(out, &b, 1, st.st_size - 1) != 1) {
+				*why = g_strdup("the tests' hook could not change the written file");
+				return FALSE;
+			}
+		}
+	}
 	if (fstat(out, proven) != 0 || proven->st_size != st.st_size) {
 		memset(proven, 0, sizeof(*proven));
 		*why = g_strdup("the written file changed while it was proven");
 		return FALSE;
 	}
+	*sha256 = g_strdup(g_checksum_get_string(sum));
 	progress(options, "proven");
 	return TRUE;
 }
