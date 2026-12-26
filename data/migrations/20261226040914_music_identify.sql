@@ -11,22 +11,35 @@
 --    folder's songs on their own, by its library folder and its path there
 --    (the stored form; '' for the songs at the top), with the folder in
 --    words for the pages, what the folder's names say (artist, album, year),
---    how many audio files it has and which, the stamp of their names, sizes
---    and inodes (a change makes it pending again), whether they were read
---    and whether a file names a release id (those go first), its state (pending, sure, asked, not_recognized), why
---    in a code and a sentence, what its files' tags said of their album, the
---    candidates a person is asked between (meta_title ids, at most 5), the
---    album and the release it was recognized as, its distances, a person's
---    answer or search for the job to act on, and when it was looked at and
---    may be looked at again.
+--    how many audio files it has and which, the stamp of their names, sizes,
+--    inodes and modification times (a change makes it pending again; the
+--    stamp is text the module makes, so its form needs no migration),
+--    whether they were read
+--    and whether a file names a release id (those go first), its state
+--    (pending, sure, asked, not_recognized), why in a code and a sentence,
+--    what its files' tags said of their album, the candidates a person is
+--    asked between (meta_title ids, at most 5), the album and the release it
+--    was recognized as, its distances, a person's answer or search for the
+--    job to act on, when it was looked at and may be looked at again, how
+--    many times in a row it could not be read or looked up and the last
+--    problem (a growing wait, then not recognized with that reason), and
+--    since when the index no longer has it (a folder a person answered is
+--    kept a while, so that a scan that missed it loses no answer).
 --  - music_disk_file: what one audio file said when it was read (its tags,
---    length and format), by the library file, with the size and inode it was
---    read at: a file of the same name, size and inode is not read again.
+--    length and format), by the library file, with the size, inode and
+--    modification time it was read at: a file of the same name, size, inode
+--    and time is not read again.  A file that could not be opened has its
+--    problem instead, and is tried again with the folder.
 --  - music_disk_root: the scan of each Music folder whose index the folders
 --    were last grouped from.
 --  - music_album.added_how: 'on_disk' (recognized) and 'import_folder' (the
 --    import folder, stage 4's second part); music_file.came: 'identify' and
---    'import_folder'; music_event.kind: 'identified'.
+--    'import_folder'; music_event.kind: 'identified', added to the kinds the
+--    check has, whatever another migration added to it before this one
+--    (stage 5 adds 'followed' and 'unfollowed'), so that none is dropped.
+--  - music_artist_folder.folder: a path of one name or more
+--    ("Rock/Bo Sample"), since recognition records the artist's folder
+--    where the albums really are, under a genre or a letter as well.
 --
 -- On a live database: the file runs in one transaction, so every lock a
 -- statement takes is held until it commits, and migrations run with
@@ -34,11 +47,12 @@
 -- library_root, library_file, meta_title, meta_music_release and
 -- music_album until the commit (SHARE ROW EXCLUSIVE).  The changes of the
 -- checks hold an ACCESS EXCLUSIVE lock (no reads, no writes) on music_album,
--- music_file and music_event from the first statement on each table to the
--- commit, and each VALIDATE reads its table while that lock is held: three
--- tables of one row for each album, each song's file and each event of the
--- Music module, which a library of 10,000 albums reads in well under a
--- second.  Nothing is rewritten.  Axis runs its migrations at its start,
+-- music_file, music_event and music_artist_folder from the first statement
+-- on each table to the commit, and each VALIDATE reads its table while that
+-- lock is held: tables of one row for each album, each song's file, each
+-- event of the Music module and each artist's folder, which a library of
+-- 10,000 albums reads in well under a second; the kinds of the history are
+-- read once more from its rows, as long again.  Nothing is rewritten.  Axis runs its migrations at its start,
 -- before it serves or imports, so only another program reading these tables
 -- waits.
 
@@ -85,6 +99,13 @@ CREATE TABLE music_disk_unit (
 	decided_by      text,
 	looked_at       timestamptz,
 	retry_after     timestamptz,
+	-- Tries in a row that failed (a file that could not be opened, a look-up
+	-- MusicBrainz could not answer), and the last problem.
+	attempts        integer     NOT NULL DEFAULT 0,
+	problem         text,
+	-- Since when the index no longer has the folder (only one a person
+	-- answered is kept so).
+	gone_at         timestamptz,
 	created_at      timestamptz NOT NULL DEFAULT now(),
 
 	CONSTRAINT music_disk_unit_place UNIQUE (root_id, path),
@@ -109,7 +130,9 @@ CREATE TABLE music_disk_unit (
 		AND cardinality(candidates) <= 5
 		AND (search_artist IS NULL OR char_length(search_artist) BETWEEN 1 AND 500)
 		AND (search_album IS NULL OR char_length(search_album) BETWEEN 1 AND 500)
-		AND (decided_by IS NULL OR char_length(decided_by) BETWEEN 1 AND 200))
+		AND (decided_by IS NULL OR char_length(decided_by) BETWEEN 1 AND 200)
+		AND attempts BETWEEN 0 AND 1000
+		AND (problem IS NULL OR char_length(problem) BETWEEN 1 AND 2000))
 );
 
 -- The job's order: what a person asked for, then the folders whose files
@@ -146,6 +169,11 @@ CREATE TABLE music_disk_file (
 	release_id       text,
 	release_group_id text,
 	recording_id     text,
+	-- The modification time it was read at, and why it could not be opened
+	-- (then nothing else is known of it).
+	mtime_sec        bigint,
+	mtime_nsec       integer,
+	problem          text,
 	read_at          timestamptz NOT NULL DEFAULT now(),
 
 	CONSTRAINT music_disk_file_form CHECK (
@@ -166,7 +194,9 @@ CREATE TABLE music_disk_file (
 		AND (date IS NULL OR octet_length(date) BETWEEN 1 AND 1000)
 		AND (release_id IS NULL OR release_id ~ '^[0-9a-f-]{36}$')
 		AND (release_group_id IS NULL OR release_group_id ~ '^[0-9a-f-]{36}$')
-		AND (recording_id IS NULL OR recording_id ~ '^[0-9a-f-]{36}$'))
+		AND (recording_id IS NULL OR recording_id ~ '^[0-9a-f-]{36}$')
+		AND (mtime_nsec IS NULL OR mtime_nsec BETWEEN 0 AND 999999999)
+		AND (problem IS NULL OR char_length(problem) BETWEEN 1 AND 500))
 );
 
 CREATE TABLE music_disk_root (
@@ -196,9 +226,29 @@ ALTER TABLE music_file ADD CONSTRAINT music_file_form CHECK (
 	AND (release_name IS NULL OR char_length(release_name) BETWEEN 1 AND 300)) NOT VALID;
 ALTER TABLE music_file VALIDATE CONSTRAINT music_file_form;
 
-ALTER TABLE music_event DROP CONSTRAINT music_event_kind;
-ALTER TABLE music_event ADD CONSTRAINT music_event_kind CHECK (kind IN ('added', 'removed', 'changed',
-	'release_chosen', 'searched', 'skipped', 'grabbed', 'not_sent', 'failed', 'blocklisted', 'unblocked', 'removal',
-	'completed', 'abandoned', 'attention', 'imported', 'upgraded', 'import_blocked', 'import_waiting',
-	'import_action', 'identified')) NOT VALID;
+-- The history's kinds: those the check has now and those its rows hold,
+-- with 'identified', in one order, so that a kind another migration added
+-- before this one (stage 5's 'followed' and 'unfollowed') stays, and the
+-- check reads the same whichever of the two ran first.
+DO $$
+DECLARE
+	kinds text;
+BEGIN
+	SELECT string_agg(quote_literal(k), ', ' ORDER BY k) INTO kinds FROM (
+		SELECT (regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''', 'g'))[1] AS k
+		FROM pg_constraint c WHERE c.conrelid = 'music_event'::regclass AND c.conname = 'music_event_kind'
+		UNION SELECT DISTINCT kind FROM music_event
+		UNION SELECT 'identified') x;
+	ALTER TABLE music_event DROP CONSTRAINT music_event_kind;
+	EXECUTE 'ALTER TABLE music_event ADD CONSTRAINT music_event_kind CHECK (kind IN (' || kinds || ')) NOT VALID';
+END
+$$;
 ALTER TABLE music_event VALIDATE CONSTRAINT music_event_kind;
+
+-- ── The artist's folder, at any depth ──────────────────────────────
+
+ALTER TABLE music_artist_folder DROP CONSTRAINT music_artist_folder_name;
+ALTER TABLE music_artist_folder ADD CONSTRAINT music_artist_folder_name CHECK (octet_length(folder) BETWEEN 1 AND 1024
+	AND folder !~ '[\x01-\x1f]' AND folder !~ '^/' AND folder !~ '/$' AND folder !~ '//'
+	AND folder !~ '(^|/)\.\.?(/|$)') NOT VALID;
+ALTER TABLE music_artist_folder VALIDATE CONSTRAINT music_artist_folder_name;

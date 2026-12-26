@@ -1557,21 +1557,87 @@ test_recognized_folder(Fixture *fx, gconstpointer data)
 }
 
 /*
- * The album's folder exists in the library, with the person's own copy of
+ * The album's folder exists in the library, with the person's own songs of
  * it at their own names, which Axis did not file (no song of it is the
- * album's): the import is held and touches nothing.  File these songs
- * beside them files the download's songs at the names Axis gives, beside
- * the person's, which stay as they are.
+ * album's): the import is held and touches nothing, and says which folder
+ * it files into and which songs it skips.  File these songs beside them
+ * files the download's other songs there, at the names Axis gives, and no
+ * second copy of the person's two; theirs stay as they are.  (Review of
+ * pull request 207, rule 4.)
  */
 static void
 test_folder_with_songs(Fixture *fx, gconstpointer data)
 {
+	static const guint kept[] = { 3, 7 };
 	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *said = NULL;
 	g_autofree gchar *question = NULL;
 	g_autofree gchar *before = NULL;
 	g_autofree gchar *reason = NULL;
+	AxisScanResult *scan;
+	gint64 album;
+	gint64 import_id = 0;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	for (i = 0; i < G_N_ELEMENTS(kept); i++) {
+		g_autofree gchar *name = g_strdup_printf("%s/%02u. %s.flac", folder, kept[i], tracks[kept[i] - 1].title);
+
+		g_assert_true(g_file_set_contents(name, "the person's own rip", -1, &error));
+	}
+	scan = axis_test_library_scan(fx->t, fx->root_id);
+	axis_scan_result_free(scan);
+	before = music_tree(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
+	assert_starts(said, "blocked music_folder_songs: Your library already has a folder for this album with songs Axis"
+		" did not file: " ALBUM_DIR ". Axis has not touched it. File these songs beside them puts 10 songs of the"
+		" download into that folder, and skips the 2 it has already (The Saltmere Road and Low Fen Light).");
+	{
+		g_autofree gchar *after = music_tree(fx);
+
+		g_assert_cmpstr(before, ==, after);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	g_assert_cmpint(state_of(fx, album, &reason), ==, AXIS_ALBUM_WAITING);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 1);
+
+	question = question_of(fx, import_id);
+	g_assert_true(axis_music_file_held(fx->music, album, import_id, question, "root", &error));
+	g_assert_no_error(error);
+	g_free(said);
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	assert_contains(said, "Skipped, as your folder has them: The Saltmere Road and Low Fen Light.");
+	g_assert_cmpint(songs_of(fx, album), ==, 10);
+	g_assert_true(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
+	g_assert_true(in_music(fx, ALBUM_DIR "/12 - Last Ferry.flac"));
+	g_assert_false(in_music(fx, ALBUM_DIR "/03 - The Saltmere Road.flac"));
+	g_assert_false(in_music(fx, ALBUM_DIR "/07 - Low Fen Light.flac"));
+	for (i = 0; i < G_N_ELEMENTS(kept); i++) {
+		g_autofree gchar *rel = g_strdup_printf("%s/%02u. %s.flac", ALBUM_DIR, kept[i], tracks[kept[i] - 1].title);
+		g_autofree gchar *now = music_text(fx, rel);
+
+		g_assert_cmpstr(now, ==, "the person's own rip");
+	}
+}
+
+/* The person's folder has every song of the download: held all the same,
+ * saying so (the album is not looked for again and again), and File these
+ * songs beside them files nothing and leaves the download with its
+ * client. */
+static void
+test_folder_with_every_song(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
 	AxisScanResult *scan;
 	gint64 album;
 	gint64 import_id = 0;
@@ -1591,31 +1657,174 @@ test_folder_with_songs(Fixture *fx, gconstpointer data)
 	axis_scan_result_free(scan);
 	before = music_tree(fx);
 	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
-	assert_starts(said, "blocked music_folder_songs: Your library already has a folder for this album with songs Axis"
-		" did not file: " ALBUM_DIR ". Axis has not touched it.");
-	{
-		g_autofree gchar *after = music_tree(fx);
-
-		g_assert_cmpstr(before, ==, after);
-	}
+	assert_starts(said, FOLDER_HELD " It has every song of this download already (Copperfen Nights, Lantern Weather,");
+	said = file_beside(fx, album, import_id, g_steal_pointer(&said));
+	assert_starts(said, "dismissed nothing_wanted: Nothing filed: Your folder " ALBUM_DIR " has every song of this"
+		" download already: Axis files no second copy and replaces no file.");
+	after = music_tree(fx);
+	g_assert_cmpstr(before, ==, after);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
-	g_assert_cmpint(state_of(fx, album, &reason), ==, AXIS_ALBUM_WAITING);
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 1);
+}
 
+/* One run of recognition (stage 4), the module's probe set. */
+static void
+recognize(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMusicIdentifyReport report;
+
+	axis_music_set_probe(fx->music, fx->probe);
+	if (!axis_music_identify_run(fx->music, NULL, &report, &error))
+		g_error("the recognition run failed: %s", error != NULL ? error->message : "?");
+}
+
+/*
+ * (Review of pull request 207, rule 4, through the real path.)  The
+ * person keeps two songs of the album below a genre's folder, "Rock/Bo
+ * Sample/Copperfen Nights": recognition links them, and records that
+ * folder for the album and "Rock/Bo Sample" for its artist.  A download of
+ * the album is then filed in that folder, its two songs skipped as the
+ * album's, and nothing goes to "Bo Sample/Copperfen Nights (2019)".
+ */
+static void
+test_recognized_deep(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const plain[] = { "-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", NULL };
+	const gchar *rel = "Rock/Bo Sample/Copperfen Nights";
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, rel, NULL);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *mine = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	make_tracks(fx, folder, plain, 3, 3);
+	make_tracks(fx, folder, plain, 7, 7);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	recognize(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'sure'"), ==, 1);
+	g_assert_cmpint(songs_of(fx, album), ==, 2);
+	mine = q(fx, "SELECT coalesce(folder, '-') FROM music_album WHERE id = %" G_GINT64_FORMAT, album);
+	g_assert_cmpstr(mine, ==, rel);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_artist_folder WHERE folder = 'Rock/Bo Sample'"), ==, 1);
+
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	g_assert_true(in_music(fx, "Rock/Bo Sample/Copperfen Nights/01 - Copperfen Nights.flac"));
+	g_assert_true(in_music(fx, "Rock/Bo Sample/Copperfen Nights/12 - Last Ferry.flac"));
+	g_assert_true(in_music(fx, "Rock/Bo Sample/Copperfen Nights/03 - The Saltmere Road.mp3"));
+	g_assert_false(in_music(fx, "Rock/Bo Sample/Copperfen Nights/03 - The Saltmere Road.flac"));
+	g_assert_false(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_artist_folder"), ==, 1);
+}
+
+/*
+ * (Rule 4.)  The person's two songs below a genre's folder fit two albums
+ * alike, so recognition asks and links none; the album's import is held,
+ * naming that folder and the two songs it skips, and File these songs
+ * beside them files the other ten there, wherever it is.
+ */
+static void
+test_beside_deep(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const plain[] = { "-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", NULL };
+	const gchar *rel = "Rock/Bo Sample/Copperfen Nights";
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, rel, NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 album;
+	gint64 import_id = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	g_atomic_int_set(&fx->mb->two_groups, 1);
+	make_tracks(fx, folder, plain, 3, 3);
+	make_tracks(fx, folder, plain, 7, 7);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	recognize(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'asked' AND code = 'two_groups'"),
+		==, 1);
+	g_assert_cmpint(songs_of(fx, album), ==, 0);
+	before = music_tree(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
+	assert_starts(said, "blocked music_folder_songs: Your library already has a folder for this album with songs Axis"
+		" did not file: Rock/Bo Sample/Copperfen Nights. Axis has not touched it. File these songs beside them puts 10"
+		" songs of the download into that folder, and skips the 2 it has already (The Saltmere Road and Low Fen"
+		" Light).");
+	after = music_tree(fx);
+	g_assert_cmpstr(before, ==, after);
 	question = question_of(fx, import_id);
 	g_assert_true(axis_music_file_held(fx->music, album, import_id, question, "root", &error));
 	g_assert_no_error(error);
 	g_free(said);
 	said = run(fx, import_id);
 	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 10);
+	g_assert_true(in_music(fx, "Rock/Bo Sample/Copperfen Nights/01 - Copperfen Nights.flac"));
+	g_assert_false(in_music(fx, "Rock/Bo Sample/Copperfen Nights/03 - The Saltmere Road.flac"));
+	g_assert_true(in_music(fx, "Rock/Bo Sample/Copperfen Nights/03 - The Saltmere Road.mp3"));
+	g_assert_false(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
+	/* (The genre's folder is not the artist's, and the artist's below it
+	 * is recorded.) */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_artist_folder WHERE folder = 'Rock'"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_artist_folder WHERE folder = 'Rock/Bo Sample'"), ==, 1);
+	g_atomic_int_set(&fx->mb->two_groups, 0);
+}
+
+/*
+ * (Rule 9.)  A folder recognition found holds the import only on a real
+ * likeness, its album's title and its artist both, whole names: a folder
+ * of "Sample", one named after the title alone, and one a person said is
+ * none of the albums Axis asked about hold nothing.
+ */
+static void
+test_guard_likeness(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *path;
+		const gchar *artist;
+		const gchar *code;
+	} folders[] = {
+		{ "Sample/Copperfen Nights", "'Sample'", "'far'" },
+		{ "Copperfen Nights", "NULL", "'far'" },
+		{ "Bo Sample/Copperfen Nights Rips", "'Bo Sample'", "'none_of_these'" },
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	for (i = 0; i < G_N_ELEMENTS(folders); i++) {
+		g_autofree gchar *dir = g_build_filename(fx->music_dir, folders[i].path, NULL);
+		g_autofree gchar *name = g_build_filename(dir, "01 - Something Else.mp3", NULL);
+
+		g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+		g_assert_true(g_file_set_contents(name, "another artist's song", -1, &error));
+	}
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	for (i = 0; i < G_N_ELEMENTS(folders); i++)
+		g_free(q(fx, "INSERT INTO music_disk_unit (root_id, kind, path, shown, name_artist, name_album, files, file_ids,"
+			" stamp, files_read, state, code, read_artist, read_album) SELECT %" G_GINT64_FORMAT ", 'album', '%s',"
+			" '%s', %s, 'Copperfen Nights', count(*), array_agg(id), repeat('0', 64), true, 'not_recognized', %s, %s,"
+			" 'Copperfen Nights' FROM library_file WHERE rel_path LIKE '%s/%%' RETURNING id", fx->root_id,
+			folders[i].path, folders[i].path, folders[i].artist, folders[i].code, folders[i].artist, folders[i].path));
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
 	g_assert_cmpint(songs_of(fx, album), ==, 12);
 	g_assert_true(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
-	for (i = 0; i < 12; i++) {
-		g_autofree gchar *rel = g_strdup_printf("%s/%02u. %s.flac", ALBUM_DIR, i + 1, tracks[i].title);
-		g_autofree gchar *now = music_text(fx, rel);
-
-		g_assert_cmpstr(now, ==, "the person's own rip");
-	}
 }
 
 /*
@@ -2141,6 +2350,10 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/names/taken-folded", Fixture, NULL, test_name_taken_folded);
 	AXIS_TEST_ADD_DB_CASE("/music/import/resumed-refusal", Fixture, NULL, test_resumed_refusal);
 	AXIS_TEST_ADD_DB_CASE("/music/folder/with-songs", Fixture, NULL, test_folder_with_songs);
+	AXIS_TEST_ADD_DB_CASE("/music/folder/with-every-song", Fixture, NULL, test_folder_with_every_song);
+	AXIS_TEST_ADD_DB_CASE("/music/folder/recognized-deep", Fixture, NULL, test_recognized_deep);
+	AXIS_TEST_ADD_DB_CASE("/music/folder/beside-deep", Fixture, NULL, test_beside_deep);
+	AXIS_TEST_ADD_DB_CASE("/music/folder/guard-likeness", Fixture, NULL, test_guard_likeness);
 	AXIS_TEST_ADD_DB_CASE("/music/folder/with-songs-unscanned", Fixture, NULL, test_folder_with_songs_unscanned);
 	AXIS_TEST_ADD_DB_CASE("/music/folder/link-only", Fixture, NULL, test_folder_link_only);
 	AXIS_TEST_ADD_DB_CASE("/music/folder/without-songs", Fixture, NULL, test_folder_without_songs);

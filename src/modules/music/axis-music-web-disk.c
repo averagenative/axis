@@ -258,8 +258,11 @@ unit_card(
 	htmx_element_set_id(HTMX_ELEMENT(card), id);
 	ADD(card, axis_web_storage_text(NULL, where));
 	if (g_strcmp0(unit->state, "pending") == 0) {
-		ADD(card, axis_web_storage_text(NULL, unit->person ? "Axis looks at it again in its next run, as you asked." :
-			"Axis has not looked at it yet."));
+		if (unit->problem != NULL && unit->waits)
+			ADD(card, axis_web_storage_text("notice", unit->problem));
+		else
+			ADD(card, axis_web_storage_text(NULL, unit->person ? "Axis looks at it again in its next run, as you "
+				"asked." : "Axis has not looked at it yet."));
 		return card;
 	}
 	if (unit->reason != NULL)
@@ -269,7 +272,8 @@ unit_card(
 			g_autofree gchar *href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, unit->album_id);
 
 			ADD(card, line_with_link("It is ", href, unit->album_label != NULL ? unit->album_label : "its album",
-				g_strcmp0(unit->code, "person") == 0 ? ", as you said." : "."));
+				g_strcmp0(unit->code, "person") == 0 || (g_strcmp0(unit->code, "second_copy") == 0 &&
+				unit->decided_by != NULL) ? ", as you said." : "."));
 		}
 		return card;
 	}
@@ -856,9 +860,15 @@ handle_missing_get(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 /* ── The notice ─────────────────────────────────────────────────── */
 
+/* At most this many folders that wait, and Music on disk's counted notice
+ * gives way to one for each folder again. */
+#define AXIS_MUSIC_DISK_SINGLES_BACK 3
+
 /* One notice for each album folder that waits for a person, naming it and
  * linking to its row; more than AXIS_ATTENTION_MAX_OF_A_KIND, one that
- * counts them and links to the list. */
+ * counts them and links to the list, which stays until at most
+ * AXIS_MUSIC_DISK_SINGLES_BACK wait: a count that moves between 5 and 6
+ * raises no new notice at each move. */
 static gboolean
 disk_source(
 	const AxisAttentionReading  *reading,
@@ -868,6 +878,7 @@ disk_source(
 ){
 	AxisMusic *self = user_data;
 	g_autoptr(AxisDbResult) result = NULL;
+	gboolean counted;
 	gint64 total = 0;
 	guint n;
 	guint i;
@@ -876,13 +887,18 @@ disk_source(
 	if (self->pool == NULL || axis_music_provider(self) == NULL)
 		return TRUE;
 	if (!axis_db_pool_query_bounded(self->pool, "SELECT id, shown, count(*) OVER () FROM music_disk_unit"
-	        " WHERE state = 'asked' ORDER BY id DESC LIMIT 6", reading->deadline_ms, &result, error))
+	        " WHERE state = 'asked' AND gone_at IS NULL ORDER BY id DESC LIMIT 6", reading->deadline_ms, &result,
+	        error))
 		return FALSE;
 	n = axis_db_result_get_n_rows(result);
+	if (n > 0)
+		axis_db_result_get_int64(result, 0, 2, &total);
+	counted = total > AXIS_ATTENTION_MAX_OF_A_KIND || (g_atomic_int_get(&self->disk_counted) &&
+		total > AXIS_MUSIC_DISK_SINGLES_BACK);
+	g_atomic_int_set(&self->disk_counted, counted ? 1 : 0);
 	if (n == 0)
 		return TRUE;
-	axis_db_result_get_int64(result, 0, 2, &total);
-	if (total > AXIS_ATTENTION_MAX_OF_A_KIND) {
+	if (counted) {
 		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " album folders in Music wait for you: Axis is "
 			"not sure which album each one is. Music on disk asks about each.", total);
 		AxisAttentionItem *item;

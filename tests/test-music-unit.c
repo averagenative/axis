@@ -163,6 +163,9 @@ test_words_artists(void)
 		{ "Ann Example", "Ann Sample", FALSE },
 		{ "Example & Sample", "Tom Sample", FALSE },
 		{ "Bo Sample", "Bo Samples", FALSE },
+		/* (Stage 4's review: a part of a name is not the name.) */
+		{ "Sample", "Bo Sample", FALSE },
+		{ "Bo Sample", "Bo Sample Trio", FALSE },
 		{ "Various Artists", "Bo Sample", FALSE },
 		{ "The Saltmere Lights", "The Copperfen Lights", FALSE },
 		{ "", "", FALSE },
@@ -846,7 +849,8 @@ static const AxisMusicReleaseFacts copperfen = {
 	copperfen_tracks, 3
 };
 
-static const AxisMusicFolderFacts copperfen_folder = { "Bo Sample", "Copperfen Nights", NULL, -1, -1, FALSE };
+static const AxisMusicFolderFacts copperfen_folder = { "Bo Sample", "Copperfen Nights", NULL, -1, -1, FALSE, 0,
+	FALSE };
 
 /* Spec 3.50: the assignment and the distance against cases worked by hand,
  * with the grace for CD and vinyl. */
@@ -979,11 +983,11 @@ test_assign_album_evidence(void)
 		{ 198000, 2, -1, "Copperfen Nights", NULL, NULL },
 		{ 305000, 3, -1, "Saltmere Road", NULL, NULL },
 	};
-	AxisMusicFolderFacts other = { "Ann Example", "Tidewater Almanac", NULL, 2019, 1, FALSE };
+	AxisMusicFolderFacts other = { "Ann Example", "Tidewater Almanac", NULL, 2019, 1, FALSE, 0, FALSE };
 	AxisMusicFolderFacts released = { "Bo Sample", "Copperfen Nights", "c7000000-0000-4000-8000-000000000009", 2021, 2,
-		FALSE };
+		FALSE, 0, FALSE };
 	AxisMusicReleaseFacts various = copperfen;
-	AxisMusicFolderFacts va = { "VA", "Copperfen Nights", NULL, -1, -1, FALSE };
+	AxisMusicFolderFacts va = { "VA", "Copperfen Nights", NULL, -1, -1, FALSE, 0, FALSE };
 	AxisMusicAssignment a;
 
 	g_assert_true(axis_music_assign(&other, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));

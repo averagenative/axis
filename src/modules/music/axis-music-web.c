@@ -1934,13 +1934,23 @@ file_held_done(
 		ADD(content, axis_web_storage_text("notice", "The download's question changed since the page was shown. "
 			"Nothing was filed: read it again below."));
 	ADD(content, axis_web_storage_text(NULL, work->facts->import_text != NULL ? work->facts->import_text : ""));
-	outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library%s, at the "
-		"names the naming setting gives them, and records them on the album. It replaces no file, and the release is "
-		"not put on the blocklist. A file of a song the album has already stays with the download. Afterwards the "
-		"download is removed from its client as after any import. Axis keeps searching for the songs the album still "
-		"lacks.", work->facts->grab_release != NULL ? work->facts->grab_release : "the download", work->facts->title,
-		g_strcmp0(work->facts->import_reason, "music_folder_songs") == 0 ? ", beside the songs that are there "
-		"already; a name that is taken stays as it is, and that song is not filed" : "");
+	if (g_strcmp0(work->facts->import_reason, "music_folder_songs") == 0)
+		/* (Stage 4: what the question above names is what is done.) */
+		outcome = g_strdup_printf("Axis files the songs of %s that %s lacks and that the folder named above does not "
+			"have already, into that folder, at the names the naming setting gives them, and records them on the "
+			"album. It files no second copy of a song the folder has, and replaces no file: a name that is taken "
+			"stays as it is, and that song is not filed. The release is not put on the blocklist. Afterwards the "
+			"download is removed from its client as after any import; when the folder has every song of it, nothing "
+			"is filed and the download is left with its client. Axis keeps searching for the songs the album still "
+			"lacks.", work->facts->grab_release != NULL ? work->facts->grab_release : "the download",
+			work->facts->title);
+	else
+		outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library, at "
+			"the names the naming setting gives them, and records them on the album. It replaces no file, and the "
+			"release is not put on the blocklist. A file of a song the album has already stays with the download. "
+			"Afterwards the download is removed from its client as after any import. Axis keeps searching for the "
+			"songs the album still lacks.", work->facts->grab_release != NULL ? work->facts->grab_release :
+			"the download", work->facts->title);
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	form = post_form(request, action);
 	ADD(form, hidden("confirm", "yes"));

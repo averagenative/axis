@@ -34,8 +34,11 @@ G_BEGIN_DECLS
 #define AXIS_TEST_MB_B7 "b1000000-0000-4000-8000-000000000007"	/* Orchard Lanterns */
 #define AXIS_TEST_MB_B8 "b1000000-0000-4000-8000-000000000008"	/* Copperfen Nights (Remixes), the duo's */
 #define AXIS_TEST_MB_B10 "b1000000-0000-4000-8000-000000000010"	/* Copperfen Nights, the duo's too (two_groups) */
+#define AXIS_TEST_MB_B11 "b1000000-0000-4000-8000-000000000011"	/* Copperfen Nights, the single (single) */
+#define AXIS_TEST_MB_B12 "b1000000-0000-4000-8000-000000000012"	/* Harbour Songs, a compilation (various) */
 #define AXIS_TEST_MB_C1 "c1000000-0000-4000-8000-000000000001"	/* Copperfen Nights, 12 tracks */
 #define AXIS_TEST_MB_C2 "c1000000-0000-4000-8000-000000000002"	/* its deluxe edition, 15 tracks */
+#define AXIS_TEST_MB_C3 "c1000000-0000-4000-8000-000000000003"	/* its release with a DVD */
 
 typedef struct
 {
@@ -51,6 +54,9 @@ typedef struct
 	gint                  hanging;	/* atomic: requests never answered, to come */
 	gint                  two_groups;	/* atomic: a search of release groups also finds B10, an album of
 					 * the duo's of the same title and tracks (stage 4) */
+	gint                  single;	/* atomic: it finds B11 instead, the single of the title track */
+	gint                  various;	/* atomic: it finds B12 only, a compilation of Various Artists */
+	gpointer              failing_path;	/* atomic (a string): requests of this path always answer 500 */
 } AxisTestMusicBrainz;
 
 AxisTestMusicBrainz *

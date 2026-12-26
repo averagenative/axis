@@ -6492,9 +6492,12 @@ name_unit(
 	const gchar *problem = NULL;
 
 	/* An album's track: at the names its owner made (axis-import-album.c),
-	 * each one name, checked once more here. */
+	 * each one name, checked once more here; the artist's folder may be one
+	 * below another ("Rock/Bo Sample", where a person keeps the album), each
+	 * of its names checked so. */
 	if (run->album) {
 		const AxisImportUnit *u = plan->unit;
+		g_auto(GStrv) artist = u->album_artist != NULL ? g_strsplit(u->album_artist, "/", -1) : NULL;
 		const gchar *parts[4];
 		guint i;
 
@@ -6505,8 +6508,16 @@ name_unit(
 		for (i = 0; i < G_N_ELEMENTS(parts); i++) {
 			if (i == 2 && parts[i] == NULL)
 				continue;
-			if (parts[i] == NULL || parts[i][0] == '\0' || strchr(parts[i], '/') != NULL ||
-			    strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0 || strlen(parts[i]) > 255) {
+			if (parts[i] == NULL || parts[i][0] == '\0' || (i > 0 && strchr(parts[i], '/') != NULL) ||
+			    strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0 || strlen(parts[i]) > (i == 0 ? 1024 : 255)) {
+				g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: a part of "
+					"its name is not one name.");
+				return FALSE;
+			}
+		}
+		for (i = 0; artist != NULL && artist[i] != NULL; i++) {
+			if (artist[i][0] == '\0' || strcmp(artist[i], ".") == 0 || strcmp(artist[i], "..") == 0 ||
+			    strlen(artist[i]) > 255) {
 				g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: a part of "
 					"its name is not one name.");
 				return FALSE;
@@ -6619,7 +6630,30 @@ place_unit(
 	*dir = -1;
 	*dest_dir = NULL;
 	*inode = 0;
-	series_fd = folder(run, run->root_fd, name->folder, &series_stored, &local);
+	if (run->album && strchr(name->folder, '/') != NULL) {
+		/* (An album's artist's folder below another: each name in turn.) */
+		g_auto(GStrv) names = g_strsplit(name->folder, "/", -1);
+		GString *stored = g_string_new(NULL);
+		guint k;
+
+		series_fd = run->root_fd;
+		for (k = 0; names[k] != NULL; k++) {
+			g_autofree gchar *one = NULL;
+			gint next = folder(run, series_fd, names[k], &one, &local);
+
+			if (series_fd != run->root_fd)
+				close(series_fd);
+			series_fd = next;
+			if (series_fd < 0)
+				break;
+			if (k > 0)
+				g_string_append_c(stored, '/');
+			g_string_append(stored, one);
+		}
+		series_stored = g_string_free(stored, FALSE);
+	} else {
+		series_fd = folder(run, run->root_fd, name->folder, &series_stored, &local);
+	}
 	if (series_fd < 0)
 		goto fail;
 	if (run->album) {
@@ -7321,7 +7355,6 @@ album_folder_songs(
 	g_autoptr(GHashTable) own = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	g_autoptr(GPtrArray) placed = NULL;
 	g_autoptr(GArray) pending = g_array_new(FALSE, FALSE, sizeof(gint));
-	gchar *parts[3];
 	guint64 dev = axis_volume_guard_get_dev(run->dest);
 	guint budget = ALBUM_FOLDER_ENTRIES_MAX;
 	GError *local = NULL;
@@ -7351,10 +7384,17 @@ album_folder_songs(
 			g_hash_table_add(own, key);
 		}
 	}
-	parts[0] = u->album_artist;
-	parts[1] = u->album_folder;
-	parts[2] = NULL;
-	top = open_below(run->root_fd, parts, 2, dev, &local);
+	{
+		/* (The artist's folder may be one below another.) */
+		g_auto(GStrv) artist = g_strsplit(u->album_artist, "/", -1);
+		g_autoptr(GPtrArray) path = g_ptr_array_new();
+
+		for (i = 0; artist[i] != NULL; i++)
+			g_ptr_array_add(path, artist[i]);
+		g_ptr_array_add(path, u->album_folder);
+		g_ptr_array_add(path, NULL);
+		top = open_below(run->root_fd, (gchar **)path->pdata, path->len - 1, dev, &local);
+	}
 	if (top < 0) {
 		gboolean absent = g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
 

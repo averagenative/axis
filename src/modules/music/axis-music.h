@@ -1000,8 +1000,14 @@ axis_music_block_candidate(
  * album's releases) waits at most about this long behind it. */
 #define AXIS_MUSIC_IDENTIFY_RUN_S         30
 #define AXIS_MUSIC_IDENTIFY_RUN_FOLDERS   25
-/* After MusicBrainz could not be asked, a folder waits this long. */
+/* After MusicBrainz could not be asked, or a file of it opened, a folder
+ * waits this long, twice as long after each further try that failed (at
+ * most a day). */
 #define AXIS_MUSIC_IDENTIFY_RETRY_S       600
+/* After this many tries in a row that failed, a folder whose files could
+ * not all be opened is matched with those that could, and one MusicBrainz
+ * could not answer for is not recognized, with the problem. */
+#define AXIS_MUSIC_IDENTIFY_ATTEMPTS      5
 /* The most candidates a folder that waits is asked between. */
 #define AXIS_MUSIC_IDENTIFY_CANDIDATES    5
 
@@ -1013,12 +1019,21 @@ axis_music_set_probe(
 	AxisProbe *probe
 );
 
+/* For tests: how long one run of recognition may take, in milliseconds
+ * (0: AXIS_MUSIC_IDENTIFY_RUN_S). */
+void
+axis_music_set_identify_run_ms(
+	AxisMusic *self,
+	guint      ms
+);
+
 /**
  * AxisMusicIdentifyReport:
  * @grouped: library folders whose folders were grouped again
  * @read: folders whose files were read; @looked: folders matched
  * @sure, @asked, @not_recognized: what the folders matched came to
- * @away: MusicBrainz could not be asked, and the run stopped there
+ * @away: MusicBrainz did not answer for a folder, which waits
+ * @yielded: the run gave the metadata queue up to a job that waited there
  */
 typedef struct
 {
@@ -1029,6 +1044,7 @@ typedef struct
 	guint    asked;
 	guint    not_recognized;
 	gboolean away;
+	gboolean yielded;
 } AxisMusicIdentifyReport;
 
 /* One run of the job: the library folders whose last complete scan is new
@@ -1082,6 +1098,9 @@ typedef struct
  * @candidates: (element-type AxisMusicDiskCandidate)
  * @person: a person's answer or search waits for the job
  * @decided_by: (nullable) who answered
+ * @problem: (nullable) why a folder that is not looked at yet waits (a
+ *   file that could not be opened, MusicBrainz that did not answer); @waits:
+ *   it is not tried again before a while
  */
 typedef struct
 {
@@ -1103,6 +1122,8 @@ typedef struct
 	GPtrArray *candidates;
 	gboolean   person;
 	gchar     *decided_by;
+	gchar     *problem;
+	gboolean   waits;
 } AxisMusicDiskUnit;
 
 void

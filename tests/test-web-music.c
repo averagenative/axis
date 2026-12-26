@@ -2836,7 +2836,8 @@ test_unfound_notice(Fixture *fx, gconstpointer data)
 #define HELD_TEXT_LATER "The download brings 8 of the 12 songs Copperfen Nights lacks. File these songs, and Axis " \
 	"keeps looking for the other 4; or refuse this download."
 #define FOLDER_TEXT "Your library already has a folder for this album with songs Axis did not file: Bo Sample/" \
-	"Copperfen Nights (2019). Axis has not touched it."
+	"Copperfen Nights (2019). Axis has not touched it. File these songs beside them puts 10 songs of the download " \
+	"into that folder, and skips the 2 it has already (The Saltmere Road and Low Fen Light)."
 
 /*
  * Spec (music): A held download (task 3.47), and the question's page (3.9).
@@ -3032,8 +3033,10 @@ test_hold(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, file_held);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "File these songs beside them?");
-	assert_contains(reply.body, "beside the songs that are there already; a name that is taken stays as it is, and "
-		"that song is not filed");
+	assert_contains(reply.body, "that the folder named above does not have already, into that folder, at the names "
+		"the naming setting gives them");
+	assert_contains(reply.body, "It files no second copy of a song the folder has, and replaces no file: a name that is "
+		"taken stays as it is, and that song is not filed.");
 	assert_csp_clean(reply.body);
 	save_page("album-file-held-folder.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -3340,6 +3343,30 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Axis looks at it again in its next run, as you asked.");
+	axis_test_reply_clear(&reply);
+
+	/* (Review of pull request 207, finding 6.)  A folder that waits shows
+	 * why; one the scan missed is not listed, and the counts leave it
+	 * out. */
+	g_free(sql);
+	sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read, state,"
+		" attempts, problem, retry_after) VALUES (%" G_GINT64_FORMAT ", 'album', 'Bo Sample/Waits', 'Bo Sample/Waits',"
+		" 2, '%064d', true, 'pending', 1, 'MusicBrainz did not answer for it (a made-up failure): Axis asks again"
+		" later.', now() + interval '1 hour') RETURNING id", root, 7);
+	g_free(axis_test_db_query(fx->t->db, sql));
+	g_free(sql);
+	sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read, state,"
+		" code, decided_by, gone_at) VALUES (%" G_GINT64_FORMAT ", 'album', 'Bo Sample/Missed', 'Bo Sample/Missed', 2,"
+		" '%064d', true, 'not_recognized', 'none_of_these', 'root', now()) RETURNING id", root, 8);
+	g_free(axis_test_db_query(fx->t->db, sql));
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=pending");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Bo Sample/Waits");
+	assert_contains(reply.body, "MusicBrainz did not answer for it (a made-up failure): Axis asks again later.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=not_recognized");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Bo Sample/Missed");
 	axis_test_reply_clear(&reply);
 	/* (The page asked MusicBrainz nothing.) */
 	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);

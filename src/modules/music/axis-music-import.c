@@ -99,9 +99,18 @@ typedef struct
 	AxisMusicSource  source;
 	/* The album's folder as the library index has it (load_unknown()):
 	 * how many audio files are in it that Axis did not file (no music_file
-	 * row), and the folder in words ("Artist/Album", nullable). */
+	 * row), and the folder in words ("Artist/Album", nullable).  (Stage
+	 * 4.)  The first such folder of a person's, stored ("Rock/Bo
+	 * Sample/Copperfen Nights", nullable), which "File these songs beside
+	 * them" files into, and what its songs are (PersonFile), so that a
+	 * song it has is not filed a second time. */
 	guint            unknown_songs;
 	gchar           *unknown_folder;
+	gchar           *person_path;
+	GPtrArray       *person_files;
+	/* The artist's folder is named after the artist (not a genre's or a
+	 * letter's): finished() records it for the artist. */
+	gboolean         artist_dir_fits;
 	/* Set by the decision that took files: the release matched, and the
 	 * folders' names (bytes). */
 	gint64           matched;
@@ -123,6 +132,29 @@ typedef struct
 	gint64  bitrate;
 	gint64  length_ms;
 } Filed;
+
+/* (Stage 4.)  An audio file of a person's own folder of the album: what
+ * recognition read of it, else what its name says. */
+typedef struct
+{
+	gchar  *name;
+	gchar  *title;
+	gchar  *artist;
+	gchar  *recording_id;
+	gint64  length_ms;
+	gint    number;
+	gint    disc;
+} PersonFile;
+
+static void
+person_file_free(PersonFile *file)
+{
+	g_free(file->name);
+	g_free(file->title);
+	g_free(file->artist);
+	g_free(file->recording_id);
+	g_free(file);
+}
 
 static void
 track_clear(Track *track)
@@ -160,6 +192,8 @@ album_free(Album *album)
 	g_free(album->filed_artist);
 	g_free(album->filed_album);
 	g_free(album->unknown_folder);
+	g_free(album->person_path);
+	g_clear_pointer(&album->person_files, g_ptr_array_unref);
 	g_free(album);
 }
 
@@ -223,6 +257,58 @@ bytes_stored(const gchar *bytes)
 
 	axis_library_name_encode(out, bytes, strlen(bytes));
 	return g_string_free(out, FALSE);
+}
+
+/* (Stage 4.)  The bytes of a stored path of one name or more ("Rock/Bo
+ * Sample"), each name as stored_bytes() takes it; %NULL when one is not. */
+static gchar *
+stored_path_bytes(const gchar *stored)
+{
+	g_auto(GStrv) parts = NULL;
+	GString *out;
+	guint i;
+
+	if (stored == NULL || stored[0] == '\0')
+		return NULL;
+	parts = g_strsplit(stored, "/", -1);
+	out = g_string_new(NULL);
+	for (i = 0; parts[i] != NULL; i++) {
+		g_autofree gchar *name = stored_bytes(parts[i]);
+
+		if (name == NULL || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+			g_string_free(out, TRUE);
+			return NULL;
+		}
+		if (i > 0)
+			g_string_append_c(out, '/');
+		g_string_append(out, name);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* The stored form of a path of bytes of one name or more. */
+static gchar *
+bytes_path_stored(const gchar *bytes)
+{
+	g_auto(GStrv) parts = g_strsplit(bytes, "/", -1);
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; parts[i] != NULL; i++) {
+		if (i > 0)
+			g_string_append_c(out, '/');
+		axis_library_name_encode(out, parts[i], strlen(parts[i]));
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* The last name of a path of bytes. */
+static const gchar *
+last_name(const gchar *bytes)
+{
+	const gchar *slash = strrchr(bytes, '/');
+
+	return slash != NULL ? slash + 1 : bytes;
 }
 
 /* ── resolve() ──────────────────────────────────────────────────── */
@@ -321,17 +407,19 @@ load_folders(
 	g_autofree gchar *named_stored = bytes_stored(named);
 	const gchar *params[2];
 
-	if (own != NULL) {
-		g_auto(GStrv) parts = g_strsplit(own, "/", 3);
+	/* (Its own folder at any depth, "Rock/Bo Sample/Copperfen Nights": the
+	 * folder it is in, and its name.) */
+	if (own != NULL && strchr(own, '/') != NULL) {
+		g_autofree gchar *path = stored_path_bytes(own);
+		const gchar *slash = path != NULL ? strrchr(path, '/') : NULL;
 
-		if (parts[0] != NULL && parts[1] != NULL && parts[2] == NULL) {
-			album->artist_dir = stored_bytes(parts[0]);
-			album->album_dir = stored_bytes(parts[1]);
-		}
-		if (album->artist_dir != NULL && album->album_dir != NULL)
+		if (slash != NULL && slash != path && slash[1] != '\0') {
+			album->artist_dir = g_strndup(path, (gsize)(slash - path));
+			album->album_dir = g_strdup(slash + 1);
+			album->artist_dir_fits = album->artist != NULL &&
+				axis_music_artists_same(last_name(album->artist_dir), album->artist);
 			return TRUE;
-		g_clear_pointer(&album->artist_dir, g_free);
-		g_clear_pointer(&album->album_dir, g_free);
+		}
 	}
 	params[0] = artist;
 	params[1] = root;
@@ -340,10 +428,12 @@ load_folders(
 		        " AND root_id = $2::bigint", 2, params, &rows, error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(rows) > 0)
-			album->artist_dir = stored_bytes(axis_db_result_get_text(rows, 0, 0));
+			album->artist_dir = stored_path_bytes(axis_db_result_get_text(rows, 0, 0));
 		g_clear_pointer(&rows, axis_db_result_free);
-		if (album->artist_dir != NULL)
+		if (album->artist_dir != NULL) {
+			album->artist_dir_fits = TRUE;
 			return TRUE;
+		}
 	}
 	/* (The index's folders at the top of the Music folder: what its last
 	 * complete scan saw there.) */
@@ -355,6 +445,7 @@ load_folders(
 		return FALSE;
 	if (axis_db_result_get_n_rows(rows) > 0)
 		album->artist_dir = stored_bytes(axis_db_result_get_text(rows, 0, 0));
+	album->artist_dir_fits = TRUE;
 	return TRUE;
 }
 
@@ -381,6 +472,64 @@ same_folded(
 	fa = g_utf8_casefold(da, -1);
 	fb = g_utf8_casefold(db, -1);
 	return strcmp(fa, fb) == 0;
+}
+
+/*
+ * (Stage 4.)  The person's folder at @path (stored) is the one "File these
+ * songs beside them" files into: what its audio files that are no album's
+ * are, as recognition read them (music_disk_file) or else as their names
+ * say, so that the decision skips each song the folder has.
+ */
+static gboolean
+load_person(
+	AxisDbConn   *conn,
+	Album        *album,
+	const gchar  *path,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) files = NULL;
+	g_autofree gchar *root = int_text(album->root_id);
+	const gchar *params[2];
+	guint i;
+
+	if (album->person_path != NULL || path == NULL)
+		return TRUE;
+	album->person_path = g_strdup(path);
+	album->person_files = g_ptr_array_new_with_free_func((GDestroyNotify)person_file_free);
+	params[0] = root;
+	params[1] = path;
+	if (!axis_db_conn_exec(conn, "SELECT f.base_name, m.title, m.artist, m.recording_id, coalesce(m.duration_ms, -1),"
+	        " coalesce(m.track, 0), coalesce(m.disc, 0) FROM library_dir d JOIN library_file f"
+	        " ON f.root_id = d.root_id AND f.dir_hash = d.path_hash"
+	        " LEFT JOIN music_disk_file m ON m.file_id = f.id AND m.ok AND m.size = f.size AND m.inode = f.inode"
+	        " WHERE d.root_id = $1::bigint AND (d.path = $2 OR left(d.path, length($2) + 1) = $2 || '/')"
+	        " AND f.state = 'present' AND NOT EXISTS (SELECT 1 FROM music_file mf WHERE mf.file_id = f.id)"
+	        " ORDER BY f.rel_path LIMIT 1000", 2, params, &files, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(files); i++) {
+		const gchar *base = axis_db_result_get_text(files, i, 0);
+		g_autofree gchar *name = base != NULL ? axis_library_name_display(base) : NULL;
+		PersonFile *file;
+		gint number = 0;
+		gint disc = 0;
+		gchar *title = NULL;
+
+		if (base == NULL || name == NULL || !axis_import_audio_extension(base, strlen(base)))
+			continue;
+		file = g_new0(PersonFile, 1);
+		file->name = g_steal_pointer(&name);
+		file->artist = g_strdup(axis_db_result_get_text(files, i, 2));
+		axis_music_name_facts(file->name, file->artist, &number, &disc, &title);
+		file->title = axis_db_result_is_null(files, i, 1) ? title : g_strdup(axis_db_result_get_text(files, i, 1));
+		if (file->title != title)
+			g_free(title);
+		file->recording_id = g_strdup(axis_db_result_get_text(files, i, 3));
+		file->length_ms = row_int(files, i, 4);
+		file->number = row_int(files, i, 5) > 0 ? (gint)row_int(files, i, 5) : number;
+		file->disc = row_int(files, i, 6) > 0 ? (gint)row_int(files, i, 6) : disc;
+		g_ptr_array_add(album->person_files, file);
+	}
+	return TRUE;
 }
 
 /*
@@ -415,20 +564,26 @@ load_unknown(
 
 	if (album->root_id <= 0 || artist_dir == NULL || album_dir == NULL)
 		return TRUE;
-	artist_stored = bytes_stored(artist_dir);
+	artist_stored = bytes_path_stored(artist_dir);
 	params[0] = root;
 	params[1] = artist_stored;
 	/* (library_dir.name is of the C collation, whose lower() is ASCII's only:
-	 * a name with other letters is read and compared here.) */
-	if (!axis_db_conn_exec(conn, "SELECT d.id, d.name FROM library_dir d JOIN library_dir top ON top.id = d.parent_id"
-	        " AND top.root_id = d.root_id AND top.path = '' WHERE d.root_id = $1::bigint"
+	 * a name with other letters is read and compared here.  An artist's
+	 * folder below another, "Rock/Bo Sample", is the one at that path.) */
+	if (strchr(artist_dir, '/') != NULL) {
+		if (!axis_db_conn_exec(conn, "SELECT d.id, d.name FROM library_dir d WHERE d.root_id = $1::bigint"
+		        " AND d.path = $2 LIMIT 1", 2, params, &artists, error))
+			return FALSE;
+	} else if (!axis_db_conn_exec(conn, "SELECT d.id, d.name FROM library_dir d JOIN library_dir top"
+	        " ON top.id = d.parent_id AND top.root_id = d.root_id AND top.path = '' WHERE d.root_id = $1::bigint"
 	        " AND (lower(d.name) = lower($2) OR d.name !~ '^[ -~]*$') ORDER BY d.id LIMIT 1000", 2, params, &artists,
-	        error))
+	        error)) {
 		return FALSE;
+	}
 	for (i = 0; i < axis_db_result_get_n_rows(artists); i++) {
 		g_autofree gchar *name = stored_bytes(axis_db_result_get_text(artists, i, 1));
 
-		if (name == NULL || !same_folded(name, artist_dir))
+		if (name == NULL || !same_folded(name, last_name(artist_dir)))
 			continue;
 		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, found > 0 ? "," : "", row_int(artists, i, 0));
 		found++;
@@ -465,6 +620,8 @@ load_unknown(
 		}
 		if (unknown > 0 && album->unknown_folder == NULL)
 			album->unknown_folder = axis_library_name_display(path);
+		if (unknown > 0 && !load_person(conn, album, path, error))
+			return FALSE;
 		album->unknown_songs += unknown;
 	}
 	return TRUE;
@@ -475,12 +632,13 @@ load_unknown(
  * (axis-music-identify.c) found and did not link to the album, whose files
  * name it whatever the folders are named: one that waits for a person with
  * the album among its answers or as the album its tracks fit, one whose
- * tags name its release group, and one whose tags or names give its title
- * and its artist (the title alone when they give no artist).  Their audio
- * files that are no album's are a person's own copy, as load_unknown()'s
- * are, and the import asks before it files anything (album_decide(),
- * "music_folder_songs").  A folder recognized for sure as another album is
- * not this album's.
+ * tags name its release group, and one whose tags or names give both its
+ * title and its artist (whole names: "Sample" is not "Bo Sample").  Their
+ * audio files that are no album's are a person's own copy, as
+ * load_unknown()'s are, and the import asks before it files anything
+ * (album_decide(), "music_folder_songs").  A folder recognized for sure as
+ * another album is not this album's, nor one a person said is none of the
+ * albums Axis asked about, nor one the index lost.
  */
 static gboolean
 load_recognized(
@@ -499,10 +657,11 @@ load_recognized(
 	params[0] = root;
 	params[1] = title;
 	params[2] = album->group_mbid;
-	if (!axis_db_conn_exec(conn, "SELECT u.id, u.shown, coalesce(u.read_album, u.name_album),"
-	        " coalesce(u.read_artist, u.name_artist), $2::bigint = ANY (u.candidates) OR u.title_id = $2::bigint"
-	        " OR u.answer_title_id = $2::bigint OR u.read_group_id = $3, u.name_album, u.name_artist"
+	if (!axis_db_conn_exec(conn, "SELECT u.id, u.shown, u.read_album, u.read_artist,"
+	        " $2::bigint = ANY (u.candidates) OR u.title_id = $2::bigint"
+	        " OR u.answer_title_id = $2::bigint OR u.read_group_id = $3, u.name_album, u.name_artist, u.path"
 	        " FROM music_disk_unit u WHERE u.root_id = $1::bigint AND u.kind = 'album' AND u.state <> 'sure'"
+	        " AND u.code IS DISTINCT FROM 'none_of_these' AND u.gone_at IS NULL"
 	        " ORDER BY u.id LIMIT 20000", 3, params, &units, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(units); i++) {
@@ -515,10 +674,12 @@ load_recognized(
 		gboolean names = FALSE;
 		gint64 unknown = 0;
 
-		if (album->title != NULL && read_album != NULL && axis_music_titles_same(read_album, album->title))
-			names = read_artist == NULL || album->artist == NULL || axis_music_artists_same(read_artist, album->artist);
-		if (!names && album->title != NULL && name_album != NULL && axis_music_titles_same(name_album, album->title))
-			names = name_artist == NULL || album->artist == NULL || axis_music_artists_same(name_artist, album->artist);
+		if (album->title != NULL && album->artist != NULL && read_album != NULL && read_artist != NULL &&
+		    axis_music_titles_same(read_album, album->title) && axis_music_artists_same(read_artist, album->artist))
+			names = TRUE;
+		if (!names && album->title != NULL && album->artist != NULL && name_album != NULL && name_artist != NULL &&
+		    axis_music_titles_same(name_album, album->title) && axis_music_artists_same(name_artist, album->artist))
+			names = TRUE;
 		if (!row_bool(units, i, 4) && !names)
 			continue;
 		unit = int_text(row_int(units, i, 0));
@@ -532,6 +693,8 @@ load_recognized(
 			continue;
 		if (album->unknown_folder == NULL)
 			album->unknown_folder = g_strdup(axis_db_result_get_text(units, i, 1));
+		if (!load_person(conn, album, axis_db_result_get_text(units, i, 7), error))
+			return FALSE;
 		album->unknown_songs += (guint)MIN(unknown, (gint64)G_MAXUINT / 2);
 	}
 	return TRUE;
@@ -671,6 +834,7 @@ resolve(
 			album->source = name->source;
 	}
 	album->releases = g_ptr_array_new_with_free_func((GDestroyNotify)release_free);
+	album->artist_dir_fits = TRUE;
 	album->had = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	album->counted_songs = g_array_new(FALSE, FALSE, sizeof(gint64));
 
@@ -1129,6 +1293,106 @@ profile_takes(
 	return FALSE;
 }
 
+/*
+ * (Stage 4.)  The tracks of @release that the person's folder has a file
+ * of (Album.person_files): each file matched to a track as recognition
+ * matches them, and taken when it is that song by its recording id, its
+ * title, or its length with a near distance.  Their indexes (guint) into
+ * @release's tracks in @skip, and their titles in @names.
+ */
+static void
+person_skips(
+	const Album    *album,
+	const Release  *release,
+	GHashTable     *skip,
+	GPtrArray      *names
+){
+	g_autofree AxisMusicFileFacts *facts = NULL;
+	g_autofree AxisMusicTrackFacts *tracks = NULL;
+	AxisMusicFolderFacts folder;
+	AxisMusicReleaseFacts rf;
+	AxisMusicAssignment fit;
+	guint n;
+	guint i;
+
+	if (album->person_files == NULL || album->person_files->len == 0 || release->tracks->len == 0 ||
+	    release->tracks->len > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
+		return;
+	n = MIN(album->person_files->len, AXIS_MUSIC_ASSIGN_MAX_FILES);
+	facts = g_new0(AxisMusicFileFacts, n);
+	for (i = 0; i < n; i++) {
+		const PersonFile *file = g_ptr_array_index(album->person_files, i);
+
+		facts[i].length_ms = file->length_ms > 0 ? file->length_ms : -1;
+		facts[i].number = file->number;
+		facts[i].disc = file->disc;
+		facts[i].title = file->title;
+		facts[i].artist = file->artist;
+		facts[i].recording_id = file->recording_id;
+	}
+	tracks = g_new0(AxisMusicTrackFacts, release->tracks->len);
+	for (i = 0; i < release->tracks->len; i++) {
+		const Track *t = &g_array_index(release->tracks, Track, i);
+
+		tracks[i].medium = t->medium;
+		tracks[i].position = t->position;
+		tracks[i].index = (gint)i + 1;
+		tracks[i].length_ms = t->length_ms;
+		tracks[i].title = t->title;
+		tracks[i].recording_id = t->recording_mbid;
+	}
+	memset(&folder, 0, sizeof(folder));
+	folder.present_only = TRUE;
+	memset(&rf, 0, sizeof(rf));
+	rf.release_id = release->mbid;
+	rf.artist = album->artist;
+	rf.various = album->various;
+	rf.title = release->title;
+	rf.group_title = album->title;
+	rf.year = release->year > 0 ? release->year : -1;
+	rf.first_year = album->year > 0 ? album->year : -1;
+	rf.media = release->media;
+	rf.tracks = tracks;
+	rf.n_tracks = release->tracks->len;
+	if (!axis_music_assign(&folder, facts, n, &rf, axis_music_grace_ms(AXIS_MUSIC_SOURCE_NONE), &fit))
+		return;
+	for (i = 0; i < n; i++) {
+		const AxisMusicPair *pair = &fit.pairs[i];
+		const Track *t;
+		gboolean same;
+
+		if (pair->track < 0)
+			continue;
+		t = &g_array_index(release->tracks, Track, pair->track);
+		same = (facts[i].recording_id != NULL && t->recording_mbid != NULL &&
+			g_ascii_strcasecmp(facts[i].recording_id, t->recording_mbid) == 0) || pair->title_fits ||
+			(pair->length_fits && facts[i].length_ms > 0 && t->length_ms > 0 &&
+			 pair->distance < AXIS_MUSIC_TRACK_DISTANCE_MAX);
+		if (!same || g_hash_table_contains(skip, GUINT_TO_POINTER((guint)pair->track + 1)))
+			continue;
+		g_hash_table_add(skip, GUINT_TO_POINTER((guint)pair->track + 1));
+		g_ptr_array_add(names, t->title != NULL ? t->title : "a song");
+	}
+	axis_music_assignment_clear(&fit);
+}
+
+/* "Copperfen Nights, Lantern Weather and 3 more". */
+static gchar *
+names_said(GPtrArray *names)
+{
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < names->len && i < 5; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == names->len ? " and " : ", ");
+		g_string_append(out, g_ptr_array_index(names, i));
+	}
+	if (names->len > 5)
+		g_string_append_printf(out, " and %u more", names->len - 5);
+	return g_string_free(out, FALSE);
+}
+
 static void
 album_decide(
 	gpointer                    data,
@@ -1461,7 +1725,9 @@ album_decide(
 		}
 	}
 
-	/* Taken: every file of a song the album lacks, at its names. */
+	/* Taken: every file of a song the album lacks, at its names.  Beside a
+	 * person's own songs (stage 4): into their folder, wherever it is, and
+	 * never a song that folder has. */
 	{
 		g_autofree gchar *artist_dir = album->artist_dir != NULL ? g_strdup(album->artist_dir) :
 			axis_music_name_artist(album->artist, album->various);
@@ -1469,8 +1735,27 @@ album_decide(
 			axis_music_name_album(album->naming, artist_dir, album->year, album->title);
 		g_autofree gchar *words = release_words(best_release);
 		g_autoptr(GHashTable) taking = g_hash_table_new(g_int64_hash, g_int64_equal);
+		g_autoptr(GHashTable) skip = g_hash_table_new(g_direct_hash, g_direct_equal);
+		g_autoptr(GPtrArray) skipped = g_ptr_array_new();
+		g_autofree gchar *beside = NULL;
 		gint64 widest = 0;
 		gboolean lengths = TRUE;
+
+		if (album->unknown_songs > 0) {
+			g_autofree gchar *path = stored_path_bytes(album->person_path);
+			const gchar *slash = path != NULL ? strrchr(path, '/') : NULL;
+
+			person_skips(album, best_release, skip, skipped);
+			if (slash != NULL && slash != path && slash[1] != '\0') {
+				g_free(artist_dir);
+				g_free(album_dir);
+				artist_dir = g_strndup(path, (gsize)(slash - path));
+				album_dir = g_strdup(slash + 1);
+				album->artist_dir_fits = album->artist != NULL &&
+					axis_music_artists_same(last_name(artist_dir), album->artist);
+				beside = g_strdup(path);
+			}
+		}
 
 		for (i = 0; i < audio->len; i++) {
 			const AxisImportAlbumFile *file = &files[g_array_index(audio, guint, i)];
@@ -1490,7 +1775,8 @@ album_decide(
 				widest = MAX(widest, ABS(file->media->duration_ms - t->length_ms));
 			else
 				lengths = FALSE;
-			if (song_had(album, t->recording) || g_hash_table_contains(taking, &t->recording)) {
+			if (song_had(album, t->recording) || g_hash_table_contains(taking, &t->recording) ||
+			    g_hash_table_contains(skip, GUINT_TO_POINTER((guint)pair->track + 1))) {
 				verdict->left++;
 				continue;
 			}
@@ -1532,25 +1818,54 @@ album_decide(
 			if (best.pairs[i].track < 0)
 				verdict->left++;
 		}
-		if (verdict->tracks->len == 0) {
+		if (verdict->tracks->len == 0 && (skipped->len == 0 || overridden(overrides, "music_folder_songs"))) {
 			verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
 			verdict->code = "nothing_wanted";
 			g_free(verdict->text);
-			verdict->text = g_strdup_printf("%s has every song of this download already: Axis replaces no file.",
-				album->title);
+			verdict->text = skipped->len > 0 ? g_strdup_printf("Your folder %s has every song of this download "
+				"already: Axis files no second copy and replaces no file.", album->unknown_folder != NULL ?
+				album->unknown_folder : "of the album") : g_strdup_printf("%s has every song of this download already: "
+				"Axis replaces no file.", album->title);
 			axis_music_assignment_clear(&best);
 			return;
 		}
 		/* Held: the album's folder in the library holds songs Axis did not
-		 * file, a person's own copy (load_unknown()).  Nothing is filed
-		 * beside them unless a person says so; a file of a name that is
-		 * taken is never replaced either way. */
+		 * file, a person's own copy (load_unknown(), load_recognized()).
+		 * Nothing is filed beside them unless a person says so, and then
+		 * into that folder, skipping each song it has; a file of a name that
+		 * is taken is never replaced either way.  What the hold says is
+		 * what is done. */
 		if (album->unknown_songs > 0 && !overridden(overrides, "music_folder_songs")) {
+			g_autofree gchar *shown = beside != NULL ? g_utf8_make_valid(beside, -1) : NULL;
+			g_autofree gchar *new_folder = g_strdup_printf("%s/%s", artist_dir, album_dir);
+			g_autofree gchar *named = g_utf8_make_valid(new_folder, -1);
+			g_autofree gchar *skips = skipped->len > 0 ? names_said(skipped) : NULL;
+			g_autofree gchar *skip_words = skips != NULL ? g_strdup_printf(", and skips the %u it has already (%s)",
+				skipped->len, skips) : g_strdup(", and skips none: none of its songs is a track of the download");
+			guint filing = verdict->tracks->len;
+			gchar *text;
+
 			g_ptr_array_set_size(verdict->tracks, 0);
 			verdict->left = 0;
-			hold(verdict, "music_folder_songs", g_strdup_printf("Your library already has a folder for this album "
-				"with songs Axis did not file: %s. Axis has not touched it.", album->unknown_folder != NULL ?
-				album->unknown_folder : "its folder"));
+			if (filing == 0)
+				/* (Every song of the download is there already: held all the
+				 * same, so that the album is not looked for again and again
+				 * while the person's songs are not its songs yet.) */
+				text = g_strdup_printf("Your library already has a folder for this album with songs Axis did not "
+					"file: %s. Axis has not touched it. It has every song of this download already (%s): File these "
+					"songs beside them files none. Say which album that folder is on Music on disk, and its songs are "
+					"this album's.",
+					album->unknown_folder != NULL ? album->unknown_folder : named, skips);
+			else if (shown != NULL)
+				text = g_strdup_printf("Your library already has a folder for this album with songs Axis did not file: "
+					"%s. Axis has not touched it. File these songs beside them puts %u %s of the download into that "
+					"folder%s.", shown, filing, filing == 1 ? "song" : "songs", skip_words);
+			else
+				text = g_strdup_printf("Your library already has a folder for this album with songs Axis did not file: "
+					"%s, at the top of the Music folder. Axis has not touched it. File these songs beside them puts %u "
+					"%s of the download into a new folder, %s%s.", album->unknown_folder != NULL ?
+					album->unknown_folder : "its folder", filing, filing == 1 ? "song" : "songs", named, skip_words);
+			hold(verdict, "music_folder_songs", text);
 			axis_music_assignment_clear(&best);
 			return;
 		}
@@ -1560,6 +1875,13 @@ album_decide(
 				" seconds", (widest + 999) / 1000);
 
 			verdict->record = g_strdup_printf("Matched to %s: %s; distance %.2f.", words, within, best.distance);
+		}
+		if (skipped->len > 0) {
+			g_autofree gchar *skips = names_said(skipped);
+			gchar *more = g_strdup_printf("%s Skipped, as your folder has them: %s.", verdict->record, skips);
+
+			g_free(verdict->record);
+			verdict->record = more;
 		}
 		verdict->outcome = AXIS_IMPORT_ALBUM_TAKE;
 		/* (For finished(): the release, and the folders.) */
@@ -1694,8 +2016,8 @@ finished(
 	Album *album = target->owner_data;
 	g_autofree gchar *id = int_text(target->owner_id);
 	g_autofree gchar *matched = album != NULL && album->matched > 0 ? int_text(album->matched) : NULL;
-	g_autofree gchar *artist_stored = album != NULL && album->filed_artist != NULL ? bytes_stored(album->filed_artist) :
-		NULL;
+	g_autofree gchar *artist_stored = album != NULL && album->filed_artist != NULL ?
+		bytes_path_stored(album->filed_artist) : NULL;
 	g_autofree gchar *album_stored = album != NULL && album->filed_album != NULL ? bytes_stored(album->filed_album) :
 		NULL;
 	g_autofree gchar *folder = artist_stored != NULL && album_stored != NULL ? g_strconcat(artist_stored, "/",
@@ -1712,7 +2034,10 @@ finished(
 	if (!axis_db_conn_exec(conn, "UPDATE music_album SET matched_release_id = coalesce($2::bigint, matched_release_id),"
 	        " folder = coalesce(folder, $3), updated_at = now() WHERE id = $1::bigint", 3, params, NULL, error))
 		return FALSE;
-	if (artist != NULL && root != NULL && artist_stored != NULL && strlen(artist_stored) <= 255) {
+	/* (The artist's folder, when it is named after the artist: a folder of
+	 * a genre or a letter the album is in is no artist's.) */
+	if (artist != NULL && root != NULL && artist_stored != NULL && strlen(artist_stored) <= 1024 &&
+	    album->artist_dir_fits) {
 		params[0] = artist;
 		params[1] = root;
 		params[2] = artist_stored;

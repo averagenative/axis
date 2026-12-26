@@ -78,6 +78,9 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_WEIGHT_TRACK_INDEX    1.0
 #define AXIS_MUSIC_WEIGHT_UNMATCHED      0.9
 #define AXIS_MUSIC_WEIGHT_MISSING        0.6
+/* (Stage 4.)  The files' "track 3 of 12" against the release's count, where
+ * the folder says it (AxisMusicFolderFacts.track_total). */
+#define AXIS_MUSIC_WEIGHT_TRACK_TOTAL    2.0
 
 /* The grace of a release's source (AxisMusicSource of its name). */
 gint64
@@ -136,6 +139,13 @@ typedef struct
  * @media: the discs the folder has (disc folders, or the disc totals of the
  *   tags), or -1
  * @various: the files say Various Artists
+ * @track_total: (stage 4) the number of tracks the files' tags say their
+ *   album has ("3 of 12"), as most of them say it, or 0: weighed against
+ *   the release's count, or its medium's
+ * @present_only: (stage 4) a track without a file costs nothing: the
+ *   files a person keeps of an album are judged by how well they fit, not
+ *   by how many of its tracks are not there (recognition, never an
+ *   import)
  */
 typedef struct
 {
@@ -145,6 +155,8 @@ typedef struct
 	gint         year;
 	gint         media;
 	gboolean     various;
+	gint         track_total;
+	gboolean     present_only;
 } AxisMusicFolderFacts;
 
 /**
@@ -199,6 +211,9 @@ typedef struct
  *   (-1 with nothing matched)
  * @matched, @unmatched, @missing: files with a track, files without one,
  *   tracks without a file
+ * @total_fits: 1 when the folder's @track_total is the release's number of
+ *   tracks or that of a medium its files are on, 0 when it is not, -1 when
+ *   the folder says none
  */
 typedef struct
 {
@@ -212,6 +227,7 @@ typedef struct
 	guint          matched;
 	guint          unmatched;
 	guint          missing;
+	gint           total_fits;
 } AxisMusicAssignment;
 
 void

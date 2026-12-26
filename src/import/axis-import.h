@@ -548,7 +548,9 @@ typedef struct
 	 * folders it is filed in, each one name the owner made safe from the
 	 * album's metadata, never from the download (@album_artist in the
 	 * album's Music folder, @album_folder in it, and (nullable) @album_disc
-	 * in that), and its file's name with its extension (@album_file).  The
+	 * in that), and its file's name with its extension (@album_file).
+	 * @album_artist may be a path of names ("Rock/Bo Sample", a person's
+	 * own folder of the album, stage 4), each checked as one name.  The
 	 * core places the file at exactly these names, never over a file. */
 	gchar          *album_artist;
 	gchar          *album_folder;

@@ -101,8 +101,12 @@
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
 
 /* A folder of a Music folder that recognition is not sure of (the Music
- * module, stage 4), by its id: the folder in words, and its state. */
-#define PROBE_DISK_UNIT "SELECT shown, state FROM music_disk_unit WHERE id = $1::bigint"
+ * module, stage 4), by its id: the folder in words, and its state, with
+ * "second_copy" for one recognized as a second copy of an album that has
+ * its songs, and "missed" for one the library's index no longer has. */
+#define PROBE_DISK_UNIT "SELECT shown, CASE WHEN gone_at IS NOT NULL THEN 'missed'" \
+	" WHEN state = 'sure' AND code = 'second_copy' THEN 'second_copy' ELSE state END" \
+	" FROM music_disk_unit WHERE id = $1::bigint"
 
 /* The files of an import folder of Books that one look found more than
  * three of (stage 3), by the first one's id: the import folder's name. */
@@ -466,16 +470,18 @@ music_on_disk(
 	g_autofree gchar *folder = NULL;
 
 	if (is_many(end))
-		return counted(end, end->split ? "Five or fewer album folders in Music wait for you now%s, and each has its "
-			"own notice." : "No album folder in Music waits for you now%s.");
+		return counted(end, end->split ? "Three or fewer album folders in Music wait for you now%s, and each has "
+			"its own notice." : "No album folder in Music waits for you now%s.");
 	if (name == NULL)
 		*alone = FALSE;
 	folder = name != NULL ? g_strdup_printf("the folder %s", name) : g_strdup("the folder");
 	if (end->grouped)
-		return say("%s no longer has a notice of its own: more than five album folders in Music wait for you, and "
-			"one notice counts them all.", folder);
-	if (end->probed && end->gone)
+		return say("%s no longer has a notice of its own: more album folders in Music wait for you, and one "
+			"notice counts them all.", folder);
+	if ((end->probed && end->gone) || state_is(end, "missed"))
 		return say("%s is no longer in the library.", folder);
+	if (state_is(end, "second_copy"))
+		return say("%s is a second copy of an album that has its songs in another folder.", folder);
 	if (state_is(end, "sure"))
 		return say("%s is linked to its album now.", folder);
 	if (state_is(end, "not_recognized"))

@@ -68,7 +68,7 @@ handle(
 		answer->hang = TRUE;
 		return;
 	}
-	if (take_one(&self->failing)) {
+	if (g_strcmp0(g_atomic_pointer_get(&self->failing_path), path) == 0 || take_one(&self->failing)) {
 		answer_text(answer, 500, "{\"error\": \"a made-up failure\"}");
 		return;
 	}
@@ -88,7 +88,9 @@ handle(
 	} else if (strcmp(path, "/ws/2/release-group") == 0 && strstr(query, "artist=") != NULL) {
 		answer_text(answer, 200, "{\"release-group-count\": 0, \"release-group-offset\": 0, \"release-groups\": []}");
 	} else if (strcmp(path, "/ws/2/release-group") == 0) {
-		answer_fixture(answer, g_atomic_int_get(&self->two_groups) ? "group-search-two.json" : "group-search.json");
+		answer_fixture(answer, g_atomic_int_get(&self->various) ? "group-search-various.json" :
+			g_atomic_int_get(&self->single) ? "group-search-single.json" :
+			g_atomic_int_get(&self->two_groups) ? "group-search-two.json" : "group-search.json");
 	} else if (strcmp(path, "/ws/2/release-group/" AXIS_TEST_MB_B1) == 0) {
 		answer_fixture(answer, "group-b1.json");
 	} else if (strcmp(path, "/ws/2/release-group/" AXIS_TEST_MB_B2) == 0) {
@@ -99,6 +101,10 @@ handle(
 		answer_fixture(answer, "releases-b2-0.json");
 	} else if (strcmp(path, "/ws/2/release") == 0 && strstr(query, "release-group=" AXIS_TEST_MB_B10) != NULL) {
 		answer_fixture(answer, "releases-b10-0.json");
+	} else if (strcmp(path, "/ws/2/release") == 0 && strstr(query, "release-group=" AXIS_TEST_MB_B11) != NULL) {
+		answer_fixture(answer, "releases-b11-0.json");
+	} else if (strcmp(path, "/ws/2/release") == 0 && strstr(query, "release-group=" AXIS_TEST_MB_B12) != NULL) {
+		answer_fixture(answer, "releases-b12-0.json");
 	} else if (strcmp(path, "/ws/2/release") == 0) {
 		answer_text(answer, 200, "{\"release-count\": 0, \"release-offset\": 0, \"releases\": []}");
 	} else if (strcmp(path, "/ws/2/release/" AXIS_TEST_MB_C1) == 0) {

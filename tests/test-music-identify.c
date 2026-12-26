@@ -9,7 +9,14 @@
  * on their own; Thousands of files; Release id; Tags without ids; Odd tags;
  * Two groups; An answer; None of these; Release ids first; Restart;
  * MusicBrainz away; and an album added again after it was recognized
- * (requirement 7 of the stage's brief).
+ * (requirement 7 of the stage's brief).  And the rules of the review of
+ * pull request 207: a folder of one or two songs of an album; the edition
+ * all its files fit; a Bonus folder and discs named in the album tag; an
+ * album at any depth; a person's answer that links only the files that
+ * fit; a file that cannot be opened and a folder MusicBrainz does not
+ * answer for, which wait without stopping the others; a release id the
+ * files do not fit; files rewritten in place; a folder the scan missed; a
+ * compilation of Various Artists.
  *
  * The album is "Copperfen Nights" by Bo Sample from the stand-in
  * MusicBrainz (tests/axis-test-musicbrainz.h): its standard edition of 12
@@ -22,9 +29,11 @@
 #define _GNU_SOURCE
 #endif
 
+#include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "axis-test-books.h"
@@ -272,6 +281,35 @@ make_tracks(
 	g_ptr_array_add(argv, g_strdup(dir));
 	for (i = from; i <= to; i++)
 		g_ptr_array_add(argv, g_strdup_printf("%u:%d:%s", i, tracks[i - 1].seconds, tracks[i - 1].title));
+	g_ptr_array_add(argv, NULL);
+	g_assert_true(g_spawn_sync(NULL, (gchar **)argv->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &err,
+		&status, &error));
+	g_assert_no_error(error);
+	if (!g_spawn_check_wait_status(status, NULL))
+		g_error("make-music-album.sh failed: %s", err);
+}
+
+/* One track made in @rel by the generator, @spec NUMBER:SECONDS:TITLE. */
+static void
+make_track(
+	Fixture            *fx,
+	const gchar        *rel,
+	const gchar *const *options,
+	const gchar        *spec
+){
+	g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *err = NULL;
+	g_autofree gchar *dir = g_build_filename(fx->music_dir, rel, NULL);
+	gint status = 0;
+	guint i;
+
+	g_ptr_array_add(argv, g_strdup("sh"));
+	g_ptr_array_add(argv, g_strdup("tests/tools/make-music-album.sh"));
+	for (i = 0; options != NULL && options[i] != NULL; i++)
+		g_ptr_array_add(argv, g_strdup(options[i]));
+	g_ptr_array_add(argv, g_strdup(dir));
+	g_ptr_array_add(argv, g_strdup(spec));
 	g_ptr_array_add(argv, NULL);
 	g_assert_true(g_spawn_sync(NULL, (gchar **)argv->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &err,
 		&status, &error));
@@ -825,14 +863,16 @@ test_person_search(Fixture *fx, gconstpointer data)
 
 /* ── Pace ───────────────────────────────────────────────────────── */
 
-/* Spec (music): Release ids first; MusicBrainz away; Restart: a run that
- * MusicBrainz does not answer leaves both folders as they were, the one
- * whose files carry a release id tried first; the run after it (as after a
- * restart: what was done is in the database only) takes them both. */
+/* Spec (music): Release ids first: the folder whose files carry a release
+ * id is matched first, so the one answer of 500 the stand-in gives is its
+ * look-up's; it waits, with why, and the other folder goes on. */
 static void
 test_release_ids_first(Fixture *fx, gconstpointer data)
 {
-	AxisMusicIdentifyReport report;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) units = NULL;
+	const AxisMusicDiskUnit *unit;
+	gint64 total = 0;
 
 	(void)data;
 	if (!tools(fx))
@@ -840,30 +880,632 @@ test_release_ids_first(Fixture *fx, gconstpointer data)
 	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
 	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
 	scan(fx);
-	axis_test_musicbrainz_failing(fx->mb, 1000);
-	report = identify(fx);
-	g_assert_true(report.away);
-	assert_unit(fx, "A Folder/Copperfen Nights", "pending -");
+	axis_test_musicbrainz_failing(fx->mb, 1);
+	(void)identify(fx);
 	assert_unit(fx, "Z Folder/Copperfen Nights", "pending -");
+	assert_unit(fx, "A Folder/Copperfen Nights", "sure -");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'Z Folder/Copperfen Nights'"
-		" AND retry_after IS NOT NULL AND has_release_id"), ==, 1);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'A Folder/Copperfen Nights'"
-		" AND retry_after IS NULL"), ==, 1);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'not_recognized'"), ==, 0);
-	/* Within the wait, nothing is asked again. */
-	report = identify(fx);
-	assert_unit(fx, "Z Folder/Copperfen Nights", "pending -");
+		" AND retry_after > now() AND attempts = 1 AND has_release_id AND problem LIKE 'MusicBrainz did not answer%%'"),
+		==, 1);
+	/* Shown on Music on disk, with why it waits. */
+	g_assert_true(axis_music_disk_list(fx->music, "pending", 0, 0, 10, &units, &total, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(total, ==, 1);
+	unit = g_ptr_array_index(units, 0);
+	g_assert_true(unit->waits);
+	g_assert_nonnull(unit->problem);
+	g_assert_nonnull(strstr(unit->problem, "MusicBrainz did not answer"));
 
-	g_atomic_int_set(&fx->mb->failing, 0);
+	/* Its wait over: the same album, whose songs are linked in the other
+	 * folder. */
 	g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
-	report = identify(fx);
-	g_assert_false(report.away);
-	assert_unit(fx, "Z Folder/Copperfen Nights", "sure -");
-	/* (The other is the same album: a second copy, linked to none of its
-	 * songs.) */
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"), ==, 0);
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 1);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 12);
+	assert_nothing_sought(fx);
+}
+
+/* Spec (music): MusicBrainz away: no folder is given up on while it
+ * answers none, however many runs; each waits, and the run stops after two
+ * in a row. */
+static void
+test_musicbrainz_away(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+	guint before;
+	guint k;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	axis_test_musicbrainz_failing(fx->mb, 100000);
+	report = identify(fx);
+	g_assert_true(report.away);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND retry_after > now()"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND retry_after IS NULL"), ==, 1);
+	/* Within the wait, nothing is asked again. */
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	for (k = 0; k < AXIS_MUSIC_IDENTIFY_ATTEMPTS + 2; k++) {
+		g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+		(void)identify(fx);
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'not_recognized'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND problem IS NOT NULL"), ==, 3);
+	/* (Their waits grew: MusicBrainz answering again is the test of
+	 * release-ids-first, as the stand-in's provider now waits minutes.) */
+	g_assert_cmpint(n(fx, "SELECT max(attempts) FROM music_disk_unit"), >, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	axis_test_musicbrainz_failing(fx->mb, 0);
+}
+
+/* Review finding 6: a folder MusicBrainz never answers for waits longer
+ * each time, goes after the others, never stops them, and is given up on
+ * (not recognized, with why) once MusicBrainz answered for another folder
+ * in the same run. */
+static void
+test_one_folder_fails(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const with_c3[] = {
+		"-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", "-R", AXIS_TEST_MB_C3, NULL
+	};
+	g_autofree gchar *reason = NULL;
+	gint64 wait = 0;
+	gint k;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "X Folder/Copperfen Nights", with_c3, 1, 10);
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	g_atomic_pointer_set(&fx->mb->failing_path, (gpointer)"/ws/2/release/" AXIS_TEST_MB_C3);
+	(void)identify(fx);
+	assert_unit(fx, "A Folder/Copperfen Nights", "sure -");
+	assert_unit(fx, "X Folder/Copperfen Nights", "pending -");
+	for (k = 1; k < AXIS_MUSIC_IDENTIFY_ATTEMPTS; k++) {
+		gint64 now_wait = n(fx, "SELECT extract(epoch FROM retry_after - now())::bigint FROM music_disk_unit"
+			" WHERE path = 'X Folder/Copperfen Nights'");
+
+		g_assert_cmpint(n(fx, "SELECT attempts FROM music_disk_unit WHERE path = 'X Folder/Copperfen Nights'"), ==, k);
+		g_assert_cmpint(now_wait, >, wait);
+		wait = now_wait;
+		g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+		(void)identify(fx);
+	}
+	/* Alone, it is not given up on: nothing else was answered. */
+	assert_unit(fx, "X Folder/Copperfen Nights", "pending -");
+	/* With another folder answered in the same run, it is. */
+	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+	(void)identify(fx);
+	assert_unit(fx, "B Folder/Copperfen Nights", "sure second_copy");
+	assert_unit(fx, "X Folder/Copperfen Nights", "not_recognized lookup_failed");
+	reason = q(fx, "SELECT reason FROM music_disk_unit WHERE path = 'X Folder/Copperfen Nights'");
+	g_assert_nonnull(strstr(reason, "MusicBrainz did not answer for it"));
+	g_atomic_pointer_set(&fx->mb->failing_path, NULL);
+	assert_nothing_sought(fx);
+}
+
+/* Review finding 6: the run stops at its time, and gives the metadata queue
+ * up to a person's job after the folder it is at. */
+static void
+test_run_limits(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	/* A run of no time: grouped, nothing read or asked. */
+	axis_music_set_identify_run_ms(fx->music, 1);
+	report = identify(fx);
+	g_assert_cmpuint(report.looked, ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"), ==, 2);
+	axis_music_set_identify_run_ms(fx->music, 0);
+	/* A job of a person's waits on the metadata queue: one folder, then
+	 * the run gives way. */
+	g_free(q(fx, "INSERT INTO job (queue, kind, max_attempts) VALUES ('metadata', 'meta.made_up', 1) RETURNING id"));
+	report = identify(fx);
+	g_assert_true(report.yielded);
+	g_assert_cmpuint(report.looked, ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"), ==, 1);
+	g_free(q(fx, "DELETE FROM job WHERE kind = 'meta.made_up' RETURNING id"));
+	report = identify(fx);
+	g_assert_false(report.yielded);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"), ==, 0);
+}
+
+/* Spec (music): Restart: a run cut short by its time, and then Axis started
+ * again (a new module on the same database: what was done is in the
+ * database only), which goes on where it was, and reads no file twice. */
+static void
+test_restart(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisMusic) again = NULL;
+	g_autofree gchar *read_at = NULL;
+	g_autofree gchar *read_later = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	AxisMusicIdentifyReport report;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "C Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	before = snapshot(fx);
+	axis_music_set_identify_run_ms(fx->music, 40);
+	report = identify(fx);
+	g_assert_cmpuint(report.read, <=, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"), ==, 3);
+	read_at = q(fx, "SELECT coalesce(string_agg(file_id || '@' || read_at, ',' ORDER BY file_id), '-')"
+		" FROM music_disk_file");
+
+	/* Axis again. */
+	again = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+	axis_music_set_probe(again, fx->probe);
+	/* (Its module started, as the registry does.) */
+	axis_meta_set_kind_enabled(fx->meta, AXIS_META_KIND_ALBUM, TRUE);
+	g_assert_true(axis_music_identify_run(again, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_test_message("again: grouped %u, read %u, looked %u: %u sure", report.grouped, report.read, report.looked,
+		report.sure);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'sure'"), ==, 3);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 12);
+	/* What the first run read was not read again. */
+	if (g_strcmp0(read_at, "-") != 0) {
+		read_later = q(fx, "SELECT string_agg(file_id || '@' || read_at, ',' ORDER BY file_id) FROM music_disk_file"
+			" WHERE '%s' LIKE '%%' || file_id || '@%%'", read_at);
+		g_assert_cmpstr(read_later, ==, read_at);
+	}
+	axis_music_stop(again);
+	after = snapshot(fx);
+	g_assert_cmpstr(after, ==, before);
+	assert_nothing_sought(fx);
+}
+
+/* ── Partial folders, editions, layouts (the review's rules) ───────── */
+
+/* Rule 1: one or two songs of an album, with its release id (MP3 and
+ * FLAC) or with tags of album and artist only, are that album, sure: the
+ * tracks without a file are no fault. */
+static void
+test_partial_folders(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const flac_release[] = {
+		"-a", "Bo Sample", "-A", "Copperfen Nights", "-R", AXIS_TEST_MB_C1, NULL
+	};
+	static const gchar *const mp3_plain[] = { "-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "R1/Bo Sample -2019- Copperfen Nights", with_release, 3, 3);
+	make_tracks(fx, "R2/Bo Sample -2019- Copperfen Nights", flac_release, 3, 4);
+	make_tracks(fx, "P1/Bo Sample -2019- Copperfen Nights", plain, 5, 5);
+	make_tracks(fx, "P2/Bo Sample -2019- Copperfen Nights", mp3_plain, 7, 8);
+	make_tracks(fx, "Q2/Unsorted Things", mp3_plain, 9, 10);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "R1/Bo Sample -2019- Copperfen Nights", "sure -");
+	assert_unit(fx, "R2/Bo Sample -2019- Copperfen Nights", "sure -");
+	assert_unit(fx, "P1/Bo Sample -2019- Copperfen Nights", "sure -");
+	assert_unit(fx, "P2/Bo Sample -2019- Copperfen Nights", "sure -");
+	/* (Its folder's name says nothing, its tags agree and name it.) */
+	assert_unit(fx, "Q2/Unsorted Things", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 1);
+	/* Tracks 3 and 4 once each: the second copy of track 3 is not linked. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 7);
+	album = n(fx, "SELECT id FROM music_album");
+	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_PARTLY);
+	g_assert_false(facts->get_missing);
+	assert_nothing_sought(fx);
+}
+
+/* Rule 1: a song that fits the album and the single of its title track
+ * alike is asked about, unless "track 1 of 12" or "of 1" settles it; a
+ * second song settles it too. */
+static void
+test_single_or_album(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const of12[] = { "-a", "Bo Sample", "-A", "Copperfen Nights", "-T", "12", NULL };
+	static const gchar *const of1[] = { "-a", "Bo Sample", "-A", "Copperfen Nights", "-T", "1", NULL };
+	gint64 single;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	g_atomic_int_set(&fx->mb->single, 1);
+	make_tracks(fx, "One/Bo Sample -2019- Copperfen Nights", plain, 1, 1);
+	make_tracks(fx, "Of12/Bo Sample -2019- Copperfen Nights", of12, 1, 1);
+	make_tracks(fx, "Of1/Bo Sample -2019- Copperfen Nights", of1, 1, 1);
+	make_tracks(fx, "Two/Bo Sample -2019- Copperfen Nights", plain, 1, 2);
+	scan(fx);
+	(void)identify(fx);
+	single = n(fx, "SELECT id FROM meta_title WHERE provider_id = '" AXIS_TEST_MB_B11 "'");
+	album = n(fx, "SELECT id FROM meta_title WHERE provider_id = '" AXIS_TEST_MB_B1 "'");
+	g_assert_cmpint(single, >, 0);
+	assert_unit(fx, "One/Bo Sample -2019- Copperfen Nights", "asked two_groups");
+	assert_unit(fx, "Of12/Bo Sample -2019- Copperfen Nights", "sure -");
+	assert_unit(fx, "Of1/Bo Sample -2019- Copperfen Nights", "sure -");
+	assert_unit(fx, "Two/Bo Sample -2019- Copperfen Nights", "sure -");
+	g_assert_cmpint(n(fx, "SELECT title_id FROM music_disk_unit WHERE path = 'Of12/Bo Sample -2019- Copperfen Nights'"),
+		==, album);
+	g_assert_cmpint(n(fx, "SELECT title_id FROM music_disk_unit WHERE path = 'Of1/Bo Sample -2019- Copperfen Nights'"),
+		==, single);
+	g_assert_cmpint(n(fx, "SELECT title_id FROM music_disk_unit WHERE path = 'Two/Bo Sample -2019- Copperfen Nights'"),
+		==, album);
+	g_atomic_int_set(&fx->mb->single, 0);
+}
+
+/* Rule 2: the edition all the files fit (13 files: the deluxe edition of
+ * 15, not the standard one of 12). */
+static void
+test_editions(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Bo Sample/Copperfen Nights Thirteen", plain, 1, 13);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Bo Sample/Copperfen Nights Thirteen", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album a JOIN meta_music_release r ON r.id = a.matched_release_id"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C2 "'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 13);
+}
+
+/* Rule 2: between editions that fit alike (12 files fit the standard
+ * edition and the deluxe one), the reference release, else the earliest,
+ * else the one of the fewest tracks: the standard edition. */
+static void
+test_edition_standard(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album a JOIN meta_music_release r ON r.id = a.matched_release_id"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C1 "'"), ==, 1);
+}
+
+/* Rule 3: a Bonus folder, and discs whose album tags say "(Disc 1)" and
+ * "[CD2]", are of the album; a folder below it that is not of it is a
+ * folder of its own, and does not make the album "songs on their own". */
+static void
+test_album_parts(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const d1[] = { "-a", "Bo Sample", "-A", "Copperfen Nights (Disc 1)", NULL };
+	static const gchar *const d2[] = { "-a", "Bo Sample", "-A", "Copperfen Nights [CD2]", NULL };
+	static const gchar *const other[] = { "-a", "Ann Example", "-A", "Tidewater Almanac", NULL };
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
+	make_tracks(fx, ALBUM_DIR "/Bonus", plain, 13, 15);
+	make_tracks(fx, "Bo Sample/Copperfen Nights Discs/CD1", d1, 1, 6);
+	make_tracks(fx, "Bo Sample/Copperfen Nights Discs/Disc 2", d2, 7, 12);
+	make_tracks(fx, "Zed Example/Copperfen Nights/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "Zed Example/Copperfen Nights/Live Takes", other, 1, 2);
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT files FROM music_disk_unit WHERE path = '" ALBUM_DIR "'"), ==, 15);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album a JOIN meta_music_release r ON r.id = a.matched_release_id"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C2 "'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path LIKE 'Bo Sample/Copperfen Nights Discs%%'"),
+		==, 1);
+	g_assert_cmpint(n(fx, "SELECT files FROM music_disk_unit WHERE path = 'Bo Sample/Copperfen Nights Discs'"), ==, 12);
+	assert_unit(fx, "Bo Sample/Copperfen Nights Discs", "sure second_copy");
+	/* (Its files' album tags say the disc: the album is one.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'Bo Sample/Copperfen Nights Discs'"
+		" AND read_album = 'Copperfen Nights'"), ==, 1);
+	/* (Named after the album's own folder: the folder above is the
+	 * album's, and its other folder is reported on its own.) */
+	g_assert_cmpint(n(fx, "SELECT files FROM music_disk_unit WHERE path = 'Zed Example/Copperfen Nights/Live Takes'"),
+		==, 2);
+	g_assert_cmpint(n(fx, "SELECT files FROM music_disk_unit WHERE path = 'Zed Example/Copperfen Nights/Copperfen"
+		" Nights'"), ==, 12);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE code = 'songs'"), ==, 0);
+}
+
+/* Rule 4: an album at any depth, below a genre's folder: its folder and its
+ * artist's are where its files are; the genre's is no artist's. */
+static void
+test_deep_layout(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Rock/Bo Sample/Copperfen Nights", plain, 1, 9);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Rock/Bo Sample/Copperfen Nights", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album WHERE folder = 'Rock/Bo Sample/Copperfen Nights'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_artist_folder WHERE folder = 'Rock/Bo Sample'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_artist_folder WHERE folder = 'Rock'"), ==, 0);
+}
+
+/* Rule 5: "It is ..." links the files that are its tracks, and leaves the
+ * other named and unlinked; the album's songs are those linked. */
+static void
+test_answer_links_fitting(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	g_autofree gchar *reason = NULL;
+	gint64 id;
+	gint64 title;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, plain, 1, 11);
+	make_track(fx, ALBUM_DIR, plain, "12:250:Some Other Song");
+	scan(fx);
+	(void)identify(fx);
+	/* (Its twelfth file is track 12 by its number only.) */
+	assert_unit(fx, ALBUM_DIR, "asked near");
+	id = unit_id(fx, ALBUM_DIR);
+	title = n(fx, "SELECT candidates[1] FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_true(axis_music_disk_answer(fx->music, id, title, "root", &error));
+	g_assert_no_error(error);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure person");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 11);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.rel_path LIKE '%%Some Other Song%%'"), ==, 0);
+	reason = q(fx, "SELECT reason FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_nonnull(strstr(reason, "12 - Some Other Song.flac"));
+	album = n(fx, "SELECT album_id FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(facts->songs, ==, 11);
+	g_assert_cmpint(axis_album_derive(facts, NULL), ==, AXIS_ALBUM_PARTLY);
+}
+
+/* Rule 6: a file Axis may not open is recorded with why, its folder waits
+ * and is shown, and the other folders go on; after its tries, the folder
+ * is matched with the files that were read. */
+static void
+test_unopenable_file(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) units = NULL;
+	g_autofree gchar *locked = NULL;
+	g_autofree gchar *reason = NULL;
+	gint64 total = 0;
+	gint k;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	if (geteuid() == 0) {
+		g_test_skip("a file's mode does not keep root from opening it");
+		return;
+	}
+	make_tracks(fx, "A Artist/A Album", plain, 1, 2);
+	make_tracks(fx, "B Artist/Copperfen Nights", plain, 1, 12);
+	locked = g_build_filename(fx->music_dir, "A Artist/A Album/01 - Copperfen Nights.flac", NULL);
+	scan(fx);
+	g_assert_cmpint(g_chmod(locked, 0000), ==, 0);
+	(void)identify(fx);
+	assert_unit(fx, "B Artist/Copperfen Nights", "sure -");
+	assert_unit(fx, "A Artist/A Album", "pending -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file WHERE problem IS NOT NULL AND NOT ok"), ==, 1);
+	g_assert_true(axis_music_disk_list(fx->music, "pending", 0, 0, 10, &units, &total, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(total, ==, 1);
+	g_assert_true(((const AxisMusicDiskUnit *)g_ptr_array_index(units, 0))->waits);
+	g_assert_nonnull(strstr(((const AxisMusicDiskUnit *)g_ptr_array_index(units, 0))->problem,
+		"01 - Copperfen Nights.flac"));
+	for (k = 1; k < AXIS_MUSIC_IDENTIFY_ATTEMPTS; k++) {
+		g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+		(void)identify(fx);
+	}
+	g_assert_cmpint(g_chmod(locked, 0644), ==, 0);
+	/* (Matched with the song it could read, which its tags name.) */
+	assert_unit(fx, "A Artist/A Album", "sure second_copy");
+	reason = q(fx, "SELECT coalesce(reason, '-') FROM music_disk_unit WHERE path = 'A Artist/A Album'");
+	g_test_message("%s", reason);
+}
+
+/* Rule 8: a release id the files do not fit (songs 13 to 15 tagged with
+ * the standard edition's id): its group's other editions and the tags'
+ * search are weighed, and the album is asked about, not taken. */
+static void
+test_release_id_not_fitting(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Bo Sample/Copperfen Extras", with_release, 13, 15);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Bo Sample/Copperfen Extras", "asked release_other");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+}
+
+/* Rule 7: a file rewritten in place, its size the same and its time not,
+ * is read again; a folder the scan misses keeps a person's answer, and is
+ * itself again when it is back. */
+static void
+test_changed_and_missed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = g_build_filename(fx->music_dir, ALBUM_DIR "/01 - Copperfen Nights.flac", NULL);
+	g_autofree gchar *away = g_build_filename(fx->disk, "away", NULL);
+	g_autofree gchar *album_dir = g_build_filename(fx->music_dir, ALBUM_DIR, NULL);
+	g_autofree gchar *album_away = g_build_filename(fx->disk, "away", "album", NULL);
+	g_autofree gchar *ann_dir = g_build_filename(fx->music_dir, "Ann Example", NULL);
+	g_autofree gchar *ann_away = g_build_filename(fx->disk, "away", "ann", NULL);
+	g_autofree gchar *read_at = NULL;
+	g_autofree gchar *read_again = NULL;
+	struct timespec times[2];
+	AxisMusicIdentifyReport report;
+	gint64 duo;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	g_atomic_int_set(&fx->mb->two_groups, 1);
+	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
+	make_tracks(fx, "Ann Example/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Ann Example/Copperfen Nights", "asked two_groups");
+	/* A person's answers: "none of these" for one, "It is" for the other. */
+	g_assert_true(axis_music_disk_answer(fx->music, unit_id(fx, "Ann Example/Copperfen Nights"), 0, "root", &error));
+	g_assert_no_error(error);
+	duo = n(fx, "SELECT id FROM meta_title WHERE provider_id = '" AXIS_TEST_MB_B10 "'");
+	id = unit_id(fx, ALBUM_DIR);
+	g_assert_true(axis_music_disk_answer(fx->music, id, duo, "root", &error));
+	g_assert_no_error(error);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure person");
+
+	/* Rewritten in place: the same size, another time. */
+	read_at = q(fx, "SELECT read_at FROM music_disk_file m JOIN library_file f ON f.id = m.file_id"
+		" WHERE f.rel_path = '" ALBUM_DIR "/01 - Copperfen Nights.flac'");
+	times[0].tv_sec = 1700000000;
+	times[0].tv_nsec = 0;
+	times[1] = times[0];
+	g_assert_cmpint(utimensat(AT_FDCWD, path, times, 0), ==, 0);
+	scan(fx);
+	report = identify(fx);
+	g_assert_cmpuint(report.read, >=, 1);
+	read_again = q(fx, "SELECT read_at FROM music_disk_file m JOIN library_file f ON f.id = m.file_id"
+		" WHERE f.rel_path = '" ALBUM_DIR "/01 - Copperfen Nights.flac'");
+	g_assert_cmpstr(read_again, !=, read_at);
+
+	/* Missed by a scan: kept, out of the lists. */
+	g_free(q(fx, "UPDATE music_disk_unit SET decided_by = 'root' WHERE id = %" G_GINT64_FORMAT " RETURNING id", id));
+	g_assert_cmpint(g_mkdir_with_parents(away, 0755), ==, 0);
+	g_assert_cmpint(g_rename(album_dir, album_away), ==, 0);
+	g_assert_cmpint(g_rename(ann_dir, ann_away), ==, 0);
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE gone_at IS NOT NULL"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE code = 'none_of_these'"), ==, 1);
+	/* Back. */
+	g_assert_cmpint(g_rename(album_away, album_dir), ==, 0);
+	g_assert_cmpint(g_rename(ann_away, ann_dir), ==, 0);
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE gone_at IS NOT NULL"), ==, 0);
+	assert_unit(fx, "Ann Example/Copperfen Nights", "not_recognized none_of_these");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT " AND decided_by = 'root'",
+		id), ==, 1);
+	g_atomic_int_set(&fx->mb->two_groups, 0);
+}
+
+/* A compilation of Various Artists: its album artist tag says so, each
+ * song's artist is its own. */
+static void
+test_various_artists(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *artist;
+		const gchar *spec;
+	} songs[] = {
+		{ "Bo Sample", "1:186:Tidewater" }, { "Ann Example", "2:188:Example Bay" },
+		{ "Cy Placeholder", "3:189:Paper Boats" }, { "Ann Example", "4:191:Marrowfield" },
+	};
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	g_atomic_int_set(&fx->mb->various, 1);
+	for (i = 0; i < G_N_ELEMENTS(songs); i++) {
+		const gchar *options[] = { "-f", "mp3", "-a", songs[i].artist, "-b", "VA", "-A", "Harbour Songs", NULL };
+
+		make_track(fx, "Compilations/Harbour Songs", options, songs[i].spec);
+	}
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Compilations/Harbour Songs", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 4);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album WHERE folder = 'Compilations/Harbour Songs'"), ==, 1);
+	/* (A folder of compilations is no artist's.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_artist_folder"), ==, 0);
+	g_atomic_int_set(&fx->mb->various, 0);
+}
+
+/* Spec (music): Nothing written, on every path: the job, each answer on
+ * Music on disk ("It is", "None of these", a search), and a run cut short
+ * and taken up again. */
+static void
+test_nothing_written_anywhere(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const untitled[] = { "-n", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 duo;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	g_atomic_int_set(&fx->mb->two_groups, 1);
+	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
+	make_tracks(fx, "Ann Example/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "Rock/Bo Sample/Copperfen Nights", with_release, 1, 3);
+	make_tracks(fx, "Unsorted/Folder 0001", untitled, 1, 12);
+	make_track(fx, ALBUM_DIR, plain, "13:250:Some Other Song");
+	make_file(fx, ALBUM_DIR "/folder.jpg", 64);
+	scan(fx);
+	before = snapshot(fx);
+	axis_music_set_identify_run_ms(fx->music, 40);
+	(void)identify(fx);
+	axis_music_set_identify_run_ms(fx->music, 0);
+	(void)identify(fx);
+	after = snapshot(fx);
+	g_assert_cmpstr(after, ==, before);
+	duo = n(fx, "SELECT candidates[1] FROM music_disk_unit WHERE path = '" ALBUM_DIR "'");
+	g_assert_cmpint(duo, >, 0);
+	g_assert_true(axis_music_disk_answer(fx->music, unit_id(fx, ALBUM_DIR), duo, "root", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_disk_answer(fx->music, unit_id(fx, "Ann Example/Copperfen Nights"), 0, "root", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_disk_search(fx->music, unit_id(fx, "Unsorted/Folder 0001"), "Bo Sample", "Copperfen Nights",
+		"root", &error));
+	g_assert_no_error(error);
+	(void)identify(fx);
+	g_free(after);
+	after = snapshot(fx);
+	g_assert_cmpstr(after, ==, before);
+	assert_unit(fx, ALBUM_DIR, "sure person");
+	assert_nothing_sought(fx);
+	g_atomic_int_set(&fx->mb->two_groups, 0);
 }
 
 /* ── Missing songs ──────────────────────────────────────────────── */
@@ -914,7 +1556,23 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/two-groups-asked", Fixture, NULL, test_two_groups_asked);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/none-of-these", Fixture, NULL, test_none_of_these);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/person-search", Fixture, NULL, test_person_search);
-	AXIS_TEST_ADD_DB_CASE("/music/identify/restart", Fixture, NULL, test_release_ids_first);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-ids-first", Fixture, NULL, test_release_ids_first);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/musicbrainz-away", Fixture, NULL, test_musicbrainz_away);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/one-folder-fails", Fixture, NULL, test_one_folder_fails);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/run-limits", Fixture, NULL, test_run_limits);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/restart", Fixture, NULL, test_restart);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/partial-folders", Fixture, NULL, test_partial_folders);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/single-or-album", Fixture, NULL, test_single_or_album);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/editions", Fixture, NULL, test_editions);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/edition-standard", Fixture, NULL, test_edition_standard);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/album-parts", Fixture, NULL, test_album_parts);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/deep-layout", Fixture, NULL, test_deep_layout);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/answer-links-fitting", Fixture, NULL, test_answer_links_fitting);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/unopenable-file", Fixture, NULL, test_unopenable_file);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-id-not-fitting", Fixture, NULL, test_release_id_not_fitting);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/changed-and-missed", Fixture, NULL, test_changed_and_missed);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/various-artists", Fixture, NULL, test_various_artists);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/nothing-written-anywhere", Fixture, NULL, test_nothing_written_anywhere);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/missing-list", Fixture, NULL, test_missing_list);
 	return g_test_run();
 }

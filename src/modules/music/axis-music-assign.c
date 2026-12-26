@@ -446,6 +446,7 @@ axis_music_assign(
 
 	memset(out, 0, sizeof(*out));
 	out->worst_file = -1;
+	out->total_fits = -1;
 	if (n_files == 0 || n_tracks == 0 || n_files > AXIS_MUSIC_ASSIGN_MAX_FILES ||
 	    n_tracks > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
 		return FALSE;
@@ -515,13 +516,32 @@ axis_music_assign(
 			1.0);
 	if (folder != NULL && folder->media > 0 && release->media > 0)
 		add(&d, AXIS_MUSIC_WEIGHT_MEDIA, folder->media == release->media ? 0.0 : 1.0);
+	/* (Stage 4.)  "3 of 12": the release's count, or the count of a medium
+	 * a matched file is on. */
+	if (folder != NULL && folder->track_total > 0) {
+		gboolean fits = (guint)folder->track_total == n_tracks;
+
+		for (i = 0; !fits && i < n_files; i++) {
+			gint medium;
+			guint on = 0;
+
+			if (out->pairs[i].track < 0)
+				continue;
+			medium = release->tracks[out->pairs[i].track].medium;
+			for (j = 0; j < n_tracks; j++)
+				on += release->tracks[j].medium == medium ? 1 : 0;
+			fits = (guint)folder->track_total == on;
+		}
+		out->total_fits = fits ? 1 : 0;
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_TOTAL, fits ? 0.0 : 1.0);
+	}
 	for (i = 0; i < n_files; i++) {
 		if (out->pairs[i].track >= 0)
 			add(&d, AXIS_MUSIC_WEIGHT_TRACKS, out->pairs[i].distance);
 		else
 			add(&d, AXIS_MUSIC_WEIGHT_UNMATCHED, 1.0);
 	}
-	for (j = 0; j < out->missing; j++)
+	for (j = 0; (folder == NULL || !folder->present_only) && j < out->missing; j++)
 		add(&d, AXIS_MUSIC_WEIGHT_MISSING, 1.0);
 	out->distance = value_of(&d);
 

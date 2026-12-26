@@ -404,7 +404,7 @@ static const Case cases[] = {
 	{ "music.held", "7", 3, "module-off", NULL, "Copperfen Nights by Bo Sample", 0, NULL,
 	  "Axis no longer checks whether the album Copperfen Nights by Bo Sample waits for you: its module is switched "
 	  "off.", T },
-	{ "music.on_disk", "", 6, "split", NULL, NULL, 0, NULL, "Five or fewer album folders in Music wait for you now, "
+	{ "music.on_disk", "", 6, "split", NULL, NULL, 0, NULL, "Three or fewer album folders in Music wait for you now, "
 	  "down from 6, and each has its own notice.", T },
 	{ "music.on_disk", "", 6, "-", NULL, NULL, 0, NULL, "No album folder in Music waits for you now, down from 6.", T },
 	{ "music.on_disk", "", 6, "module-off", NULL, NULL, 0, NULL, "Axis no longer asks you about the album folders: its "
@@ -415,11 +415,15 @@ static const Case cases[] = {
 	  "The folder Bo Sample/Copperfen Nights is listed as not recognized now.", T },
 	{ "music.on_disk", "12", 1, "pending", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
 	  "Axis is looking at the folder Bo Sample/Copperfen Nights again.", T },
+	{ "music.on_disk", "12", 1, "second_copy", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is a second copy of an album that has its songs in another folder.", T },
+	{ "music.on_disk", "12", 1, "missed", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is no longer in the library.", T },
 	{ "music.on_disk", "12", 1, "gone", NULL, "Bo Sample/Copperfen Nights", 0, NULL,
 	  "The folder Bo Sample/Copperfen Nights is no longer in the library.", T },
 	{ "music.on_disk", "12", 1, "grouped", NULL, "Bo Sample/Copperfen Nights", 0, NULL, "The folder Bo Sample/"
-	  "Copperfen Nights no longer has a notice of its own: more than five album folders in Music wait for you, and "
-	  "one notice counts them all.", T },
+	  "Copperfen Nights no longer has a notice of its own: more album folders in Music wait for you, and one notice "
+	  "counts them all.", T },
 	{ "music.on_disk", "12", 1, "asked", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
 	  "The folder Bo Sample/Copperfen Nights no longer waits for you.", T },
 	{ "music.on_disk", "12", 1, "-", NULL, NULL, 0, NULL, "The folder no longer waits for you.", F },

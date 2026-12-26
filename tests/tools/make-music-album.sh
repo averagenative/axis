@@ -21,6 +21,9 @@
 #   -r PREFIX   the MusicBrainz recording id of track N is PREFIX followed
 #               by N in 12 digits (the stand-in's e1000000-0000-4000-8000-)
 #   -d DISC     the disc number tag
+#   -T TOTAL    the track number tag says "N of TOTAL" (stage 4)
+#   -b ARTIST   the album artist tag instead of -a's (a compilation's
+#               "Various Artists", stage 4)
 #   -y YEAR     the date tag
 #   -n          no tags at all: a file is known by its name only
 #
@@ -40,10 +43,12 @@ release=
 fixed_title=
 recording=
 disc=
+total=
+album_artist=
 year=
 tags=yes
 
-while getopts f:e:a:A:g:R:t:r:d:y:n opt; do
+while getopts f:e:a:A:g:R:t:r:d:T:b:y:n opt; do
 	case $opt in
 	f) format=$OPTARG ;;
 	e) ext=$OPTARG ;;
@@ -54,9 +59,11 @@ while getopts f:e:a:A:g:R:t:r:d:y:n opt; do
 	t) fixed_title=$OPTARG ;;
 	r) recording=$OPTARG ;;
 	d) disc=$OPTARG ;;
+	T) total=$OPTARG ;;
+	b) album_artist=$OPTARG ;;
 	y) year=$OPTARG ;;
 	n) tags=no ;;
-	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-R id] [-t title] [-r prefix] [-d disc] [-y year] [-n] DIR TRACK..." >&2
+	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-R id] [-t title] [-r prefix] [-d disc] [-T total] [-b album-artist] [-y year] [-n] DIR TRACK..." >&2
 	   exit 2 ;;
 	esac
 done
@@ -87,8 +94,8 @@ for track in "$@"; do
 	name=$(printf '%02d - %s.%s' "$number" "$title" "$ext")
 	set -- -v error -y -f lavfi -i "anullsrc=r=$rate:cl=mono" -t "$seconds" -map_metadata -1
 	if [ "$tags" = yes ]; then
-		set -- "$@" -metadata "title=${fixed_title:-$title}" -metadata "track=$number"
-		[ -n "$artist" ] && set -- "$@" -metadata "artist=$artist" -metadata "album_artist=$artist"
+		set -- "$@" -metadata "title=${fixed_title:-$title}" -metadata "track=$number${total:+/$total}"
+		[ -n "$artist" ] && set -- "$@" -metadata "artist=$artist" -metadata "album_artist=${album_artist:-$artist}"
 		[ -n "$album" ] && set -- "$@" -metadata "album=$album"
 		[ -n "$disc" ] && set -- "$@" -metadata "disc=$disc"
 		[ -n "$year" ] && set -- "$@" -metadata "date=$year"
