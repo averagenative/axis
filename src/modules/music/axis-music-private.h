@@ -38,6 +38,9 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
+	/* The probe recognition reads files with (stage 4): %NULL until
+	 * axis_music_set_probe(). */
+	AxisProbe    *probe;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -127,6 +130,14 @@ axis_music_request_imports(
 /* The pages (axis-music-web.c). */
 void
 axis_music_web_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* Music on disk and Missing songs (axis-music-web-disk.c, stage 4); called
+ * by axis_music_web_register(). */
+void
+axis_music_web_disk_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

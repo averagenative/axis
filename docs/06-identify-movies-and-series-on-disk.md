@@ -10,8 +10,10 @@ the Books folders that Axis keeps, and recognizes each book file from
 inside it, by its ISBN, title and authors, rather than by the names of its
 folders. See
 [Recognize the books you already have](34-recognize-the-books-you-already-have.md).
-Axis doesn't recognize the music already on disk yet: the **Identify** page
-doesn't list Music folders.
+The **Identify** page doesn't list Music folders: Axis recognizes the
+albums in them on a page of its own, **Music on disk**, from their files'
+tags and lengths and their folders' names. See
+[Recognize the music you already have](40-recognize-the-music-you-already-have.md).
 
 Matching tells Axis what you have, so it does not search for it again and
 weighs a better release against the file you own. Matching never renames,

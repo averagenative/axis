@@ -755,6 +755,130 @@ axis_meta_music_fetch_release(
 	return TRUE;
 }
 
+/* ── Albums, for the recognition of a Music folder (stage 4) ────── */
+
+gboolean
+axis_meta_music_find_albums(
+	AxisMeta      *self,
+	const gchar   *artist,
+	const gchar   *album,
+	gboolean       person,
+	GCancellable  *cancellable,
+	GArray       **title_ids,
+	GError       **error
+){
+	g_autoptr(GPtrArray) titles = NULL;
+	g_autofree gchar *by = NULL;
+	g_autofree gchar *what = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	GError *local = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
+
+	*title_ids = NULL;
+	what = axis_meta_query_clean(album);
+	by = axis_meta_query_clean(artist);
+	if (what == NULL) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "there is nothing to search for");
+		return FALSE;
+	}
+	/* "Artist - Album", which the provider's search splits at its first
+	 * " - ": an artist's own " - " would split it wrong, so it is a space. */
+	if (by != NULL) {
+		gchar *dash;
+
+		while ((dash = strstr(by, " - ")) != NULL)
+			dash[1] = ' ';
+		text = g_strdup_printf("%s - %s", by, what);
+	} else {
+		text = g_strdup(what);
+	}
+	entry = music_provider(self, person, cancellable, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	ok = entry->info->search(entry->info, &fetch, AXIS_META_KIND_ALBUM, text, 0, 1, &titles, &local);
+	if (!finish(&fetch, ok, local, NULL, error))
+		return FALSE;
+	conn = acquire(self, error);
+	if (conn == NULL)
+		return FALSE;
+	for (i = 0, ok = TRUE; ok && titles != NULL && i < titles->len; i++) {
+		AxisMetaTitle *title = g_ptr_array_index(titles, i);
+		g_autofree gchar *problem = NULL;
+		gint64 id = 0;
+
+		if (title == NULL || title->kind != AXIS_META_KIND_ALBUM ||
+		    !axis_meta_title_check(title, entry->info->name, &problem))
+			continue;
+		ok = axis_meta_store_title(conn, title, &id, &local);
+		if (ok && id > 0)
+			g_array_append_val(ids, id);
+	}
+	if (!stored(self, conn, ok, local, error))
+		return FALSE;
+	*title_ids = g_steal_pointer(&ids);
+	return TRUE;
+}
+
+gboolean
+axis_meta_music_fetch_album(
+	AxisMeta      *self,
+	const gchar   *mbid,
+	gboolean       person,
+	GCancellable  *cancellable,
+	gint64        *title_id,
+	GError       **error
+){
+	g_autoptr(AxisMetaTitle) title = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	GError *local = NULL;
+	AxisDbConn *conn;
+	gint64 stored_id = 0;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (title_id != NULL)
+		*title_id = 0;
+	if (!axis_meta_mbid_valid(mbid)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a MusicBrainz id");
+		return FALSE;
+	}
+	entry = music_provider(self, person, cancellable, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	ok = entry->info->title(entry->info, &fetch, AXIS_META_KIND_ALBUM, mbid, &title, &local);
+	/* (One MusicBrainz merged into another is answered with that one, which
+	 * names the id asked for.) */
+	if (ok && (title == NULL || title->kind != AXIS_META_KIND_ALBUM ||
+	    !axis_meta_title_check(title, entry->info->name, &problem) || (g_strcmp0(title->provider_id, mbid) != 0 &&
+	    (title->album == NULL || g_strcmp0(title->album->merged_from, mbid) != 0)))) {
+		ok = FALSE;
+		g_set_error(&local, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "MusicBrainz's answer cannot be used: %s",
+			problem != NULL ? problem : "it is about another album");
+	}
+	if (!finish(&fetch, ok, local, NULL, error))
+		return FALSE;
+	title->detail = TRUE;
+	conn = acquire(self, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_meta_store_title(conn, title, &stored_id, &local);
+	if (!stored(self, conn, ok, local, error))
+		return FALSE;
+	if (title_id != NULL)
+		*title_id = stored_id;
+	return TRUE;
+}
+
 gboolean
 axis_meta_music_find_recordings(
 	AxisMeta           *self,

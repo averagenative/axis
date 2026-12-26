@@ -34,6 +34,8 @@
  *   POST /music/profiles/:id         a profile's wait (wait=, days) and the
  *                                    words it refuses (words=, one a line)
  *
+ * Music on disk and Missing songs are in axis-music-web-disk.c.
+ *
  * Anyone logged in sees the albums and their states; every action is an
  * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
  * recorded in the album's history with the user.  Only an administrator's
@@ -3969,6 +3971,8 @@ axis_music_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/search", AXIS_WEB_ROUTE_ADMIN, handle_search, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/blocklist/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
 		handle_unblock, self);
+	/* Music on disk and Missing songs (stage 4). */
+	axis_music_web_disk_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */
 	manual_info.own = axis_music_judge_info();

@@ -1,0 +1,204 @@
+-- 20261226040914_music_identify.sql - the music already in a Music folder,
+-- recognized folder by folder, and what each of its audio files said
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- (add-music-module, stage 4; design.md section 11.)  The Music module's
+-- recognition (src/modules/music/axis-music-identify.c) reads the audio
+-- files of each Music library folder of the mode Keep through a read guard,
+-- writes nothing on disk, and records here what it found:
+--
+--  - music_disk_unit: one album folder (with its disc folders joined) or one
+--    folder's songs on their own, by its library folder and its path there
+--    (the stored form; '' for the songs at the top), with the folder in
+--    words for the pages, what the folder's names say (artist, album, year),
+--    how many audio files it has and which, the stamp of their names, sizes
+--    and inodes (a change makes it pending again), whether they were read
+--    and whether a file names a release id (those go first), its state (pending, sure, asked, not_recognized), why
+--    in a code and a sentence, what its files' tags said of their album, the
+--    candidates a person is asked between (meta_title ids, at most 5), the
+--    album and the release it was recognized as, its distances, a person's
+--    answer or search for the job to act on, and when it was looked at and
+--    may be looked at again.
+--  - music_disk_file: what one audio file said when it was read (its tags,
+--    length and format), by the library file, with the size and inode it was
+--    read at: a file of the same name, size and inode is not read again.
+--  - music_disk_root: the scan of each Music folder whose index the folders
+--    were last grouped from.
+--  - music_album.added_how: 'on_disk' (recognized) and 'import_folder' (the
+--    import folder, stage 4's second part); music_file.came: 'identify' and
+--    'import_folder'; music_event.kind: 'identified'.
+--
+-- On a live database: the file runs in one transaction, so every lock a
+-- statement takes is held until it commits, and migrations run with
+-- lock_timeout off.  The new tables' foreign keys hold writes to
+-- library_root, library_file, meta_title, meta_music_release and
+-- music_album until the commit (SHARE ROW EXCLUSIVE).  The changes of the
+-- checks hold an ACCESS EXCLUSIVE lock (no reads, no writes) on music_album,
+-- music_file and music_event from the first statement on each table to the
+-- commit, and each VALIDATE reads its table while that lock is held: three
+-- tables of one row for each album, each song's file and each event of the
+-- Music module, which a library of 10,000 albums reads in well under a
+-- second.  Nothing is rewritten.  Axis runs its migrations at its start,
+-- before it serves or imports, so only another program reading these tables
+-- waits.
+
+-- ── The folders ─────────────────────────────────────────────────────
+
+CREATE TABLE music_disk_unit (
+	id              bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	root_id         bigint      NOT NULL REFERENCES library_root (id) ON DELETE CASCADE,
+	kind            text        NOT NULL,
+	path            text        COLLATE "C" NOT NULL,
+	shown           text        NOT NULL,
+	name_artist     text,
+	name_album      text,
+	name_year       integer,
+	files           integer     NOT NULL DEFAULT 0,
+	-- Its audio files (library_file ids) for an album of at most 200; none
+	-- for songs on their own or a folder of more.
+	file_ids        bigint[]    NOT NULL DEFAULT '{}',
+	stamp           text        NOT NULL,
+	-- Every file of it was read at its stamp (music_disk_file), and whether
+	-- one names a release.
+	files_read      boolean     NOT NULL DEFAULT false,
+	has_release_id  boolean     NOT NULL DEFAULT false,
+	state           text        NOT NULL DEFAULT 'pending',
+	code            text,
+	reason          text,
+	read_artist     text,
+	read_album      text,
+	read_year       integer,
+	read_release_id text,
+	read_group_id   text,
+	candidates      bigint[]    NOT NULL DEFAULT '{}',
+	title_id        bigint      REFERENCES meta_title (id) ON DELETE SET NULL,
+	release_id      bigint      REFERENCES meta_music_release (id) ON DELETE SET NULL,
+	album_id        bigint      REFERENCES music_album (id) ON DELETE SET NULL,
+	distance        real,
+	worst           real,
+	-- A person's answer ("It is ...") or search ("Search for its album"),
+	-- for the job to act on, and when and by whom.
+	answer_title_id bigint      REFERENCES meta_title (id) ON DELETE SET NULL,
+	search_artist   text,
+	search_album    text,
+	asked_at        timestamptz,
+	decided_by      text,
+	looked_at       timestamptz,
+	retry_after     timestamptz,
+	created_at      timestamptz NOT NULL DEFAULT now(),
+
+	CONSTRAINT music_disk_unit_place UNIQUE (root_id, path),
+	CONSTRAINT music_disk_unit_kind CHECK (kind IN ('album', 'songs')),
+	CONSTRAINT music_disk_unit_state CHECK (state IN ('pending', 'sure', 'asked', 'not_recognized')),
+	CONSTRAINT music_disk_unit_form CHECK (
+		octet_length(path) <= 4096 AND path !~ '^/'
+		AND char_length(shown) BETWEEN 1 AND 1100
+		AND (name_artist IS NULL OR char_length(name_artist) BETWEEN 1 AND 500)
+		AND (name_album IS NULL OR char_length(name_album) BETWEEN 1 AND 500)
+		AND (name_year IS NULL OR name_year BETWEEN 1000 AND 9999)
+		AND files >= 0
+		AND cardinality(file_ids) <= 200
+		AND stamp ~ '^[0-9a-f]{64}$'
+		AND (code IS NULL OR code ~ '^[a-z_]{1,40}$')
+		AND (reason IS NULL OR char_length(reason) BETWEEN 1 AND 2000)
+		AND (read_artist IS NULL OR char_length(read_artist) BETWEEN 1 AND 1000)
+		AND (read_album IS NULL OR char_length(read_album) BETWEEN 1 AND 1000)
+		AND (read_year IS NULL OR read_year BETWEEN 1000 AND 9999)
+		AND (read_release_id IS NULL OR read_release_id ~ '^[0-9a-f-]{36}$')
+		AND (read_group_id IS NULL OR read_group_id ~ '^[0-9a-f-]{36}$')
+		AND cardinality(candidates) <= 5
+		AND (search_artist IS NULL OR char_length(search_artist) BETWEEN 1 AND 500)
+		AND (search_album IS NULL OR char_length(search_album) BETWEEN 1 AND 500)
+		AND (decided_by IS NULL OR char_length(decided_by) BETWEEN 1 AND 200))
+);
+
+-- The job's order: what a person asked for, then the folders whose files
+-- name a release, then by path.
+CREATE INDEX music_disk_unit_pending ON music_disk_unit ((asked_at IS NULL), files_read, has_release_id DESC, path)
+	WHERE state = 'pending';
+CREATE INDEX music_disk_unit_state ON music_disk_unit (state, id);
+CREATE INDEX music_disk_unit_title ON music_disk_unit (title_id) WHERE title_id IS NOT NULL;
+CREATE INDEX music_disk_unit_release ON music_disk_unit (release_id) WHERE release_id IS NOT NULL;
+CREATE INDEX music_disk_unit_album ON music_disk_unit (album_id) WHERE album_id IS NOT NULL;
+CREATE INDEX music_disk_unit_answer ON music_disk_unit (answer_title_id) WHERE answer_title_id IS NOT NULL;
+CREATE INDEX music_disk_unit_group ON music_disk_unit (read_group_id) WHERE read_group_id IS NOT NULL;
+
+CREATE TABLE music_disk_file (
+	file_id          bigint      PRIMARY KEY REFERENCES library_file (id) ON DELETE CASCADE,
+	size             bigint      NOT NULL,
+	inode            bigint      NOT NULL,
+	ok               boolean     NOT NULL,
+	duration_ms      integer,
+	codec            text,
+	lossless         boolean,
+	bit_depth        integer,
+	sample_rate      integer,
+	bitrate          bigint,
+	track            integer,
+	track_total      integer,
+	disc             integer,
+	disc_total       integer,
+	title            text,
+	artist           text,
+	album_artist     text,
+	album            text,
+	date             text,
+	release_id       text,
+	release_group_id text,
+	recording_id     text,
+	read_at          timestamptz NOT NULL DEFAULT now(),
+
+	CONSTRAINT music_disk_file_form CHECK (
+		size >= 0
+		AND (duration_ms IS NULL OR duration_ms BETWEEN 0 AND 86399999)
+		AND (codec IS NULL OR char_length(codec) BETWEEN 1 AND 40)
+		AND (bit_depth IS NULL OR bit_depth BETWEEN 1 AND 64)
+		AND (sample_rate IS NULL OR sample_rate BETWEEN 1 AND 1536000)
+		AND (bitrate IS NULL OR bitrate >= 0)
+		AND (track IS NULL OR track BETWEEN 1 AND 999)
+		AND (track_total IS NULL OR track_total BETWEEN 1 AND 999)
+		AND (disc IS NULL OR disc BETWEEN 1 AND 999)
+		AND (disc_total IS NULL OR disc_total BETWEEN 1 AND 999)
+		AND (title IS NULL OR octet_length(title) BETWEEN 1 AND 1000)
+		AND (artist IS NULL OR octet_length(artist) BETWEEN 1 AND 1000)
+		AND (album_artist IS NULL OR octet_length(album_artist) BETWEEN 1 AND 1000)
+		AND (album IS NULL OR octet_length(album) BETWEEN 1 AND 1000)
+		AND (date IS NULL OR octet_length(date) BETWEEN 1 AND 1000)
+		AND (release_id IS NULL OR release_id ~ '^[0-9a-f-]{36}$')
+		AND (release_group_id IS NULL OR release_group_id ~ '^[0-9a-f-]{36}$')
+		AND (recording_id IS NULL OR recording_id ~ '^[0-9a-f-]{36}$'))
+);
+
+CREATE TABLE music_disk_root (
+	root_id         bigint      PRIMARY KEY REFERENCES library_root (id) ON DELETE CASCADE,
+	grouped_scan_id bigint      NOT NULL,
+	grouped_at      timestamptz NOT NULL DEFAULT now()
+);
+
+-- ── The checks that name how an album and a file came ──────────────
+
+ALTER TABLE music_album DROP CONSTRAINT music_album_added_how;
+ALTER TABLE music_album ADD CONSTRAINT music_album_added_how CHECK (added_how IN ('by_hand', 'artist_list', 'follow',
+	'request', 'song', 'on_disk', 'import_folder')) NOT VALID;
+ALTER TABLE music_album VALIDATE CONSTRAINT music_album_added_how;
+
+ALTER TABLE music_file DROP CONSTRAINT music_file_form;
+ALTER TABLE music_file ADD CONSTRAINT music_file_form CHECK (
+	char_length(format) BETWEEN 1 AND 20
+	AND (codec IS NULL OR char_length(codec) BETWEEN 1 AND 40)
+	AND (bit_depth IS NULL OR bit_depth BETWEEN 1 AND 64)
+	AND (sample_rate IS NULL OR sample_rate BETWEEN 1 AND 1536000)
+	AND (bitrate IS NULL OR bitrate >= 0)
+	AND (length_ms IS NULL OR length_ms BETWEEN 0 AND 86399999)
+	AND (sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$')
+	AND tags IN ('pending', 'axis', 'own')
+	AND came IN ('import', 'by_hand', 'identify', 'import_folder')
+	AND (release_name IS NULL OR char_length(release_name) BETWEEN 1 AND 300)) NOT VALID;
+ALTER TABLE music_file VALIDATE CONSTRAINT music_file_form;
+
+ALTER TABLE music_event DROP CONSTRAINT music_event_kind;
+ALTER TABLE music_event ADD CONSTRAINT music_event_kind CHECK (kind IN ('added', 'removed', 'changed',
+	'release_chosen', 'searched', 'skipped', 'grabbed', 'not_sent', 'failed', 'blocklisted', 'unblocked', 'removal',
+	'completed', 'abandoned', 'attention', 'imported', 'upgraded', 'import_blocked', 'import_waiting',
+	'import_action', 'identified')) NOT VALID;
+ALTER TABLE music_event VALIDATE CONSTRAINT music_event_kind;

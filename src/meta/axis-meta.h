@@ -1502,6 +1502,42 @@ axis_meta_music_fetch_release(
 	GError       **error
 );
 
+/**
+ * axis_meta_music_find_albums:
+ * @artist: (nullable): the album's artist as a file's tags or a folder's
+ *   name give it
+ * @album: its title
+ * @title_ids: (out) (transfer full): the albums (release groups) found, as
+ *   stored, in the answer's order (its first page)
+ *
+ * A search of release groups for the recognition of a Music folder (stage
+ * 4), with each album found stored.  Without @person it is in the
+ * background lane, after every person's request.
+ */
+gboolean
+axis_meta_music_find_albums(
+	AxisMeta      *self,
+	const gchar   *artist,
+	const gchar   *album,
+	gboolean       person,
+	GCancellable  *cancellable,
+	GArray       **title_ids,
+	GError       **error
+);
+
+/* The album (release group) @mbid looked up and stored, as the
+ * recognition of a Music folder takes one its files' tags name; *@title_id
+ * is its store id. */
+gboolean
+axis_meta_music_fetch_album(
+	AxisMeta      *self,
+	const gchar   *mbid,
+	gboolean       person,
+	GCancellable  *cancellable,
+	gint64        *title_id,
+	GError       **error
+);
+
 /* The recordings of the title @title (by @artist, nullable), not stored
  * (stage 9 takes them). */
 gboolean

@@ -323,15 +323,18 @@ Review:
 
 In two pull requests: recognition with Missing songs and Duplicates, then the import folder.
 
-- [ ] 6.1 The stage's spec deltas (`music`, `library-identification`, `import`) written from `design.md` section 11 before any code, with a scenario for each rule there.
-- [ ] 6.2 `src/modules/music/axis-music-identify.c`: the identification owner of the kind `album`: grouping, the order of evidence, sure, asked and not recognized; albums added with the switch off and `added_how` `on_disk`; artists and their folders; each file read once for each name, size and inode. Migration `music_identify`. Nothing is written to a file, which a test checks by the files' hashes and times.
-- [ ] 6.3 The job of recognition: albums with release ids first, its place kept across restarts, its progress on Music on disk, a person's searches first in MusicBrainz's queue.
-- [ ] 6.4 Music on disk (`/music/on-disk`): the progress, the albums that wait with their questions and their answers, the folders not recognized with "Search for its album"; one notice for each album that waits, grouped as the notice layer groups notices of one kind.
-- [ ] 6.5 Missing songs (`/music/missing`): the albums Partly in library that lack at most 3 songs by default, the filter, the switch on each row, "Get the missing songs" for the ticked albums with its confirmation.
+- [x] 6.1 The stage's spec deltas (`music`, `library-identification`, `import`) written from `design.md` section 11 before any code, with a scenario for each rule there.
+- [x] 6.2 `src/modules/music/axis-music-identify.c`: the identification owner of the kind `album`: grouping, the order of evidence, sure, asked and not recognized; albums added with the switch off and `added_how` `on_disk`; artists and their folders; each file read once for each name, size and inode. Migration `music_identify`. Nothing is written to a file, which a test checks by the files' hashes and times.
+- [x] 6.3 The job of recognition: albums with release ids first, its place kept across restarts, its progress on Music on disk, a person's searches first in MusicBrainz's queue.
+- [x] 6.4 Music on disk (`/music/on-disk`): the progress, the albums that wait with their questions and their answers, the folders not recognized with "Search for its album"; one notice for each album that waits, grouped as the notice layer groups notices of one kind.
+- [x] 6.5 Missing songs (`/music/missing`): the albums Partly in library that lack at most 3 songs by default, the filter, the switch on each row, "Get the missing songs" for the ticked albums with its confirmation.
 - [ ] 6.6 Duplicates: the module's hook lists two copies of one release group, with "Delete this copy" and its confirmation.
+  - Not in the first pull request of stage 4: a second copy is listed on Music on disk only, and nothing deletes it (`design.md` section 11, "As built").
 - [ ] 6.7 The import folder for music (`src/import/axis-import-folder.c` and the watch): a Music folder of the kind import, its destination, its profile, whether it adds albums, "Tag what this folder brings in" off by default, "Clean up after filing"; settled, leased and moved as for books; checked as a download.
 - [ ] 6.8 The guide pages "Recognize the music you already have" and "Put music into an import folder", and `docs/06-identify-movies-and-series-on-disk.md` updated. Known limits: the time recognition takes at MusicBrainz's pace; folders not recognized.
+  - "Recognize the music you already have" (`docs/40-recognize-the-music-you-already-have.md`), `docs/06` and the known limits are done; the import folder's page waits for 6.7.
 - [ ] 6.9 Tests named by the stage's scenarios, among them `/music/identify/release-id`, `/music/identify/two-groups-asked`, `/music/identify/nothing-written`, `/music/identify/switch-off`, `/music/identify/restart`, `/web/music/missing-songs`, `/music/duplicates/two-copies`, `/music/import-folder/files-an-album`, `/music/import-folder/tags-untouched`, `/music/import-folder/album-complete-already` and `/music/import-folder/missing-songs-only`.
+  - Done for recognition, Music on disk and Missing songs: `tests/test-music-identify.c` (`/music/identify/release-id`, `two-groups-asked`, `nothing-written`, `switch-off`, `restart` and the others), `/web/music/missing-songs`, `/web/music/on-disk` and `/music/import/recognized-folder`. Duplicates and the import folder's tests wait for 6.6 and 6.7.
 - [ ] 6.10 The review of stage 4 by someone who did not write it, as `design.md` "Independent review" says for 4.
 
 ## 7. Stage 5: following an artist (simple)

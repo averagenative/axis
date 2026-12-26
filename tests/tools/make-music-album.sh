@@ -15,6 +15,9 @@
 #   -a ARTIST   the artist and album artist tags
 #   -A ALBUM    the album tag
 #   -g ID       the MusicBrainz release group id tag
+#   -R ID       the MusicBrainz release id tag (stage 4)
+#   -t TITLE    the title tag of every track instead of its own (a file
+#               whose tags hold what the test makes up, such as a newline)
 #   -r PREFIX   the MusicBrainz recording id of track N is PREFIX followed
 #               by N in 12 digits (the stand-in's e1000000-0000-4000-8000-)
 #   -d DISC     the disc number tag
@@ -33,23 +36,27 @@ ext=
 artist=
 album=
 group=
+release=
+fixed_title=
 recording=
 disc=
 year=
 tags=yes
 
-while getopts f:e:a:A:g:r:d:y:n opt; do
+while getopts f:e:a:A:g:R:t:r:d:y:n opt; do
 	case $opt in
 	f) format=$OPTARG ;;
 	e) ext=$OPTARG ;;
 	a) artist=$OPTARG ;;
 	A) album=$OPTARG ;;
 	g) group=$OPTARG ;;
+	R) release=$OPTARG ;;
+	t) fixed_title=$OPTARG ;;
 	r) recording=$OPTARG ;;
 	d) disc=$OPTARG ;;
 	y) year=$OPTARG ;;
 	n) tags=no ;;
-	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-r prefix] [-d disc] [-y year] [-n] DIR TRACK..." >&2
+	*) echo "usage: $0 [-f format] [-e ext] [-a artist] [-A album] [-g id] [-R id] [-t title] [-r prefix] [-d disc] [-y year] [-n] DIR TRACK..." >&2
 	   exit 2 ;;
 	esac
 done
@@ -80,7 +87,7 @@ for track in "$@"; do
 	name=$(printf '%02d - %s.%s' "$number" "$title" "$ext")
 	set -- -v error -y -f lavfi -i "anullsrc=r=$rate:cl=mono" -t "$seconds" -map_metadata -1
 	if [ "$tags" = yes ]; then
-		set -- "$@" -metadata "title=$title" -metadata "track=$number"
+		set -- "$@" -metadata "title=${fixed_title:-$title}" -metadata "track=$number"
 		[ -n "$artist" ] && set -- "$@" -metadata "artist=$artist" -metadata "album_artist=$artist"
 		[ -n "$album" ] && set -- "$@" -metadata "album=$album"
 		[ -n "$disc" ] && set -- "$@" -metadata "disc=$disc"
@@ -89,6 +96,12 @@ for track in "$@"; do
 			case $format in
 			flac|ogg|opus) set -- "$@" -metadata "MUSICBRAINZ_RELEASEGROUPID=$group" ;;
 			*) set -- "$@" -metadata "MusicBrainz Release Group Id=$group" ;;
+			esac
+		fi
+		if [ -n "$release" ]; then
+			case $format in
+			flac|ogg|opus) set -- "$@" -metadata "MUSICBRAINZ_ALBUMID=$release" ;;
+			*) set -- "$@" -metadata "MusicBrainz Album Id=$release" ;;
 			esac
 		fi
 		if [ -n "$recording" ]; then

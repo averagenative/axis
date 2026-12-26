@@ -470,6 +470,73 @@ load_unknown(
 	return TRUE;
 }
 
+/*
+ * (Stage 4.)  The folders of the album's Music folder that recognition
+ * (axis-music-identify.c) found and did not link to the album, whose files
+ * name it whatever the folders are named: one that waits for a person with
+ * the album among its answers or as the album its tracks fit, one whose
+ * tags name its release group, and one whose tags or names give its title
+ * and its artist (the title alone when they give no artist).  Their audio
+ * files that are no album's are a person's own copy, as load_unknown()'s
+ * are, and the import asks before it files anything (album_decide(),
+ * "music_folder_songs").  A folder recognized for sure as another album is
+ * not this album's.
+ */
+static gboolean
+load_recognized(
+	AxisDbConn   *conn,
+	Album        *album,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) units = NULL;
+	g_autofree gchar *root = int_text(album->root_id);
+	g_autofree gchar *title = int_text(album->title_id);
+	const gchar *params[3];
+	guint i;
+
+	if (album->root_id <= 0)
+		return TRUE;
+	params[0] = root;
+	params[1] = title;
+	params[2] = album->group_mbid;
+	if (!axis_db_conn_exec(conn, "SELECT u.id, u.shown, coalesce(u.read_album, u.name_album),"
+	        " coalesce(u.read_artist, u.name_artist), $2::bigint = ANY (u.candidates) OR u.title_id = $2::bigint"
+	        " OR u.answer_title_id = $2::bigint OR u.read_group_id = $3, u.name_album, u.name_artist"
+	        " FROM music_disk_unit u WHERE u.root_id = $1::bigint AND u.kind = 'album' AND u.state <> 'sure'"
+	        " ORDER BY u.id LIMIT 20000", 3, params, &units, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(units); i++) {
+		g_autoptr(AxisDbResult) files = NULL;
+		g_autofree gchar *unit = NULL;
+		const gchar *read_album = axis_db_result_get_text(units, i, 2);
+		const gchar *read_artist = axis_db_result_get_text(units, i, 3);
+		const gchar *name_album = axis_db_result_get_text(units, i, 5);
+		const gchar *name_artist = axis_db_result_get_text(units, i, 6);
+		gboolean names = FALSE;
+		gint64 unknown = 0;
+
+		if (album->title != NULL && read_album != NULL && axis_music_titles_same(read_album, album->title))
+			names = read_artist == NULL || album->artist == NULL || axis_music_artists_same(read_artist, album->artist);
+		if (!names && album->title != NULL && name_album != NULL && axis_music_titles_same(name_album, album->title))
+			names = name_artist == NULL || album->artist == NULL || axis_music_artists_same(name_artist, album->artist);
+		if (!row_bool(units, i, 4) && !names)
+			continue;
+		unit = int_text(row_int(units, i, 0));
+		params[0] = unit;
+		if (!axis_db_conn_exec(conn, "SELECT count(*) FROM music_disk_unit u JOIN library_file f"
+		        " ON f.id = ANY (u.file_ids) AND f.state = 'present' WHERE u.id = $1::bigint"
+		        " AND NOT EXISTS (SELECT 1 FROM music_file m WHERE m.file_id = f.id)", 1, params, &files, error))
+			return FALSE;
+		unknown = row_int(files, 0, 0);
+		if (unknown <= 0)
+			continue;
+		if (album->unknown_folder == NULL)
+			album->unknown_folder = g_strdup(axis_db_result_get_text(units, i, 1));
+		album->unknown_songs += (guint)MIN(unknown, (gint64)G_MAXUINT / 2);
+	}
+	return TRUE;
+}
+
 /* The words of a text[] as array_to_string(..., E'\x1f') gives them. */
 static void
 read_formats(
@@ -618,7 +685,7 @@ resolve(
 		return FALSE;
 	if (!load_releases(conn, album, error) ||
 	    !load_folders(conn, album, axis_db_result_get_text(row, 0, 6), error) ||
-	    !load_unknown(conn, album, error))
+	    !load_unknown(conn, album, error) || !load_recognized(conn, album, error))
 		return FALSE;
 
 	/* Its songs: by recording, of its present files; those this download

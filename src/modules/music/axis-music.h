@@ -41,6 +41,7 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
+#include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 
 G_BEGIN_DECLS
@@ -977,6 +978,203 @@ axis_music_block_candidate(
 	gint64        album_id,
 	gint64        candidate_id,
 	const gchar  *user,
+	GError      **error
+);
+
+/* ── The music already in a Music folder (stage 4) ──────────────── */
+
+/*
+ * Recognition (axis-music-identify.c; design.md section 11): the audio
+ * files of each Music library folder of the mode Keep are grouped into
+ * album folders (disc folders joined) and folders of songs on their own,
+ * read once for each name, size and inode through a read guard, and
+ * matched to MusicBrainz's albums in the background lane.  Nothing on disk
+ * is written.  A folder recognized for sure adds its album with its switch
+ * off; one Axis is unsure of waits for a person on Music on disk.
+ */
+#define AXIS_MUSIC_IDENTIFY_KIND          "music.identify"
+#define AXIS_MUSIC_IDENTIFY_SCHEDULE      "music.identify"
+#define AXIS_MUSIC_IDENTIFY_INTERVAL_S    60
+#define AXIS_MUSIC_IDENTIFY_KEY           "music.identify"
+/* A run's bounds: so that a job of a person's on the metadata queue (an
+ * album's releases) waits at most about this long behind it. */
+#define AXIS_MUSIC_IDENTIFY_RUN_S         30
+#define AXIS_MUSIC_IDENTIFY_RUN_FOLDERS   25
+/* After MusicBrainz could not be asked, a folder waits this long. */
+#define AXIS_MUSIC_IDENTIFY_RETRY_S       600
+/* The most candidates a folder that waits is asked between. */
+#define AXIS_MUSIC_IDENTIFY_CANDIDATES    5
+
+/* The probe that reads the files (not owned); without one, recognition
+ * reads nothing. */
+void
+axis_music_set_probe(
+	AxisMusic *self,
+	AxisProbe *probe
+);
+
+/**
+ * AxisMusicIdentifyReport:
+ * @grouped: library folders whose folders were grouped again
+ * @read: folders whose files were read; @looked: folders matched
+ * @sure, @asked, @not_recognized: what the folders matched came to
+ * @away: MusicBrainz could not be asked, and the run stopped there
+ */
+typedef struct
+{
+	guint    grouped;
+	guint    read;
+	guint    looked;
+	guint    sure;
+	guint    asked;
+	guint    not_recognized;
+	gboolean away;
+} AxisMusicIdentifyReport;
+
+/* One run of the job: the library folders whose last complete scan is new
+ * grouped again, then folders read and matched within the run's bounds. */
+gboolean
+axis_music_identify_run(
+	AxisMusic                *self,
+	GCancellable             *cancellable,
+	AxisMusicIdentifyReport  *report,
+	GError                  **error
+);
+
+/* What Music on disk shows at its top. */
+typedef struct
+{
+	gint64 albums;		/* album folders */
+	gint64 looked;		/* of them, looked at */
+	gint64 sure;
+	gint64 asked;
+	gint64 not_recognized;
+	gint64 songs;		/* folders of songs on their own */
+	gint64 song_files;
+	gint64 roots;		/* Music folders of the mode Keep */
+	gint64 unscanned;	/* of them, never scanned completely */
+} AxisMusicDiskProgress;
+
+gboolean
+axis_music_disk_progress(
+	AxisMusic              *self,
+	AxisMusicDiskProgress  *progress,
+	GError                **error
+);
+
+/* An album a folder that waits may be. */
+typedef struct
+{
+	gint64  title_id;
+	gchar  *label;		/* "Copperfen Nights (2019) by Bo Sample" */
+	gchar  *note;		/* (nullable) its kind, its artist's disambiguation */
+} AxisMusicDiskCandidate;
+
+/**
+ * AxisMusicDiskUnit:
+ * @kind: "album" or "songs"
+ * @shown: the folder in words, valid text
+ * @state: "pending", "sure", "asked" or "not_recognized"; @code, @reason:
+ *   why, in a code and a sentence (nullable)
+ * @read_artist, @read_album: what its files' tags say (nullable)
+ * @name_artist, @name_album: what its folders' names say (nullable)
+ * @album_id: the album it was recognized as, 0 for none; @album_label
+ * @candidates: (element-type AxisMusicDiskCandidate)
+ * @person: a person's answer or search waits for the job
+ * @decided_by: (nullable) who answered
+ */
+typedef struct
+{
+	gint64     id;
+	gint64     root_id;
+	gchar     *root_name;
+	gchar     *kind;
+	gchar     *shown;
+	gint       files;
+	gchar     *state;
+	gchar     *code;
+	gchar     *reason;
+	gchar     *read_artist;
+	gchar     *read_album;
+	gchar     *name_artist;
+	gchar     *name_album;
+	gint64     album_id;
+	gchar     *album_label;
+	GPtrArray *candidates;
+	gboolean   person;
+	gchar     *decided_by;
+} AxisMusicDiskUnit;
+
+void
+axis_music_disk_unit_free(AxisMusicDiskUnit *unit);
+
+/* The folders of @state ("asked", "sure", "not_recognized", "pending"; or
+ * the one @unit_id, whatever its state), by path, from @offset. */
+gboolean
+axis_music_disk_list(
+	AxisMusic    *self,
+	const gchar  *state,
+	gint64        unit_id,
+	guint         offset,
+	guint         limit,
+	GPtrArray   **units,
+	gint64       *total,
+	GError      **error
+);
+
+/* A person's answer to a folder that waits: @title_id one of its
+ * candidates, or 0 for "It is none of these".  Refused
+ * (%AXIS_MUSIC_ERROR_EXPIRED) when the folder no longer waits, and
+ * (%AXIS_MUSIC_ERROR_INVALID) for an album that is not one of its answers.
+ * Writes the database only: the job acts on it, and is queued. */
+gboolean
+axis_music_disk_answer(
+	AxisMusic    *self,
+	gint64        unit_id,
+	gint64        title_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* "Search for its album" of a folder that was not recognized (or waits):
+ * the job searches MusicBrainz for @album (by @artist, nullable) as a
+ * person's search, first, and is queued.  Writes the database only. */
+gboolean
+axis_music_disk_search(
+	AxisMusic    *self,
+	gint64        unit_id,
+	const gchar  *artist,
+	const gchar  *album,
+	const gchar  *user,
+	GError      **error
+);
+
+/* An album that has some of its songs and lacks others (Missing songs). */
+typedef struct
+{
+	gint64    album_id;
+	gchar    *label;		/* "Copperfen Nights by Bo Sample" */
+	gint64    title_id;
+	gint      songs;
+	gint      tracks;
+	gboolean  get_missing;
+} AxisMusicMissing;
+
+void
+axis_music_missing_free(AxisMusicMissing *missing);
+
+/* The albums that lack at most @most songs (0: any number) and have at
+ * least one, the fewest missing first; or only those of @ids (nullable,
+ * element-type gint64), whatever they lack. */
+gboolean
+axis_music_missing_list(
+	AxisMusic    *self,
+	gint          most,
+	const GArray *ids,
+	guint         offset,
+	guint         limit,
+	GPtrArray   **albums,
+	gint64       *total,
 	GError      **error
 );
 

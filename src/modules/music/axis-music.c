@@ -780,7 +780,30 @@ schedule_handler(
 	return TRUE;
 }
 
-/* None adds an album by itself. */
+/* One run of the recognition of the music already in the Music folders
+ * (stage 4, axis-music-identify.c). */
+static gboolean
+identify_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisMusicIdentifyReport report;
+	g_autofree gchar *said = NULL;
+
+	if (!axis_music_identify_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	said = g_strdup_printf("%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized%s",
+		report.read, report.looked, report.sure, report.asked, report.not_recognized, report.away ?
+		"; MusicBrainz could not be asked, so the rest waits" : "");
+	axis_job_context_set_progress(context, 1.0, said);
+	if (report.looked + report.read > 0)
+		g_info("music: recognition: %s", said);
+	return TRUE;
+}
+
+/* None adds an album by itself, but recognition, which adds an album it
+ * found on disk with its switch off. */
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the metadata layer's queue, beside its refresh: it is a fetch of
 	 * details, in MusicBrainz's background lane. */
@@ -793,12 +816,17 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Following the albums' downloads", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_MUSIC_SCHEDULE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, schedule_handler,
 	  "Choosing albums to search for", AXIS_JOB_CLASS_UPKEEP },
+	/* On the metadata queue too, in short runs, after a person's jobs
+	 * there: it asks MusicBrainz in the background lane. */
+	{ AXIS_MUSIC_IDENTIFY_KIND, AXIS_META_QUEUE, 1, identify_handler,
+	  "Recognizing the music already in the Music folders", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
 static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_MUSIC_FOLLOW_SCHEDULE, AXIS_MUSIC_FOLLOW_KIND, NULL, AXIS_MUSIC_FOLLOW_INTERVAL_S },
 	{ AXIS_MUSIC_SCHEDULE_SCHEDULE, AXIS_MUSIC_SCHEDULE_KIND, NULL, AXIS_MUSIC_SCHEDULE_INTERVAL_S },
+	{ AXIS_MUSIC_IDENTIFY_SCHEDULE, AXIS_MUSIC_IDENTIFY_KIND, NULL, AXIS_MUSIC_IDENTIFY_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -807,10 +835,12 @@ static const AxisNavEntry nav_entries[] = {
 	{ "All", "/music", 190, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
 	{ "Artists", "/music/artists", 191, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
 	{ "Wanted", "/music/wanted", 192, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
-	{ "History", "/music/history", 193, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
-	{ "Add music", "/music/add", 194, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
-	{ "Format profiles", "/music/profiles", 195, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
-	{ "Music settings", "/music/settings", 196, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Missing songs", "/music/missing", 193, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
+	{ "History", "/music/history", 194, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
+	{ "Add music", "/music/add", 195, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Format profiles", "/music/profiles", 196, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Music settings", "/music/settings", 197, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Music on disk", "/music/on-disk", 198, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -833,8 +863,10 @@ axis_music_get_module(void)
 		info.description = "The albums Axis looks after: find an artist or an album, with details from MusicBrainz "
 			"and covers from the Cover Art Archive, add an album, or add an artist's albums from a list you review. "
 			"Each album has one switch, Get this album, and Axis adds no album by itself. Axis searches the indexers "
-			"for the albums you want, a few at a time, and sends the release the album's format profile takes to a "
-			"download client; importing the downloaded files comes in a later version.";
+			"for the albums you want, a few at a time, sends the release the album's format profile takes to a "
+			"download client, and files the songs an album lacks into its Music folder. Axis recognizes the music "
+			"already in your Music folders without changing a file, and adds each album it is sure of with its "
+			"switch off; Music on disk asks you about the ones it is not sure of.";
 		info.settings = axis_music_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;

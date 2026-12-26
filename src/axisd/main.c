@@ -1836,6 +1836,7 @@ serve(
 	 * the songs an album lacks in its Music folder (stage 1c). */
 	music = axis_music_new(pool, settings, meta, indexers, downloads, storage);
 	axis_music_set_import(music, import);
+	axis_music_set_probe(music, probe);
 	if (!axis_module_registry_register(registry, axis_music_get_module(), music, error))
 		return 1;
 	/* The Library's folders of a films or series root show the title each

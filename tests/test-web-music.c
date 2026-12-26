@@ -993,17 +993,21 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
 	/* Its jobs fetch an album's releases, search for an album, follow the
 	 * downloads and choose the albums to search for (stage 1b); none adds
-	 * an album, and the schedule queues searches only. */
+	 * an album of an artist's list, and the schedule queues searches only.
+	 * Recognition (stage 4) adds only the albums whose files are in a Music
+	 * folder already, with their switch off (tests/test-music-identify.c). */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[2].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[3].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[4].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[4].kind, ==, AXIS_MUSIC_IDENTIFY_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[5].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
-	g_assert_null(axis_music_get_module()->job_schedules[2].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_schedules[2].kind, ==, AXIS_MUSIC_IDENTIFY_KIND);
+	g_assert_null(axis_music_get_module()->job_schedules[3].kind);
 	{
 		AxisMusicScheduleReport schedule;
 
@@ -3120,6 +3124,227 @@ test_hold(Fixture *fx, gconstpointer data)
 }
 
 
+/* (Stage 4.)  Files of @album in its Music folder for its counted release's
+ * tracks 1 to @songs, as recognition links them: rows of the index and the
+ * album's songs, no file on disk. */
+static void
+own_songs(
+	Fixture *fx,
+	gint64   album,
+	guint    songs
+){
+	g_autofree gchar *sql = g_strdup_printf(
+		"WITH t AS (SELECT tr.id, tr.recording_id, row_number() OVER (ORDER BY tr.medium, tr.position) AS n"
+		"  FROM music_album a JOIN meta_music_group g ON g.title_id = a.title_id"
+		"  JOIN meta_music_track tr ON tr.release_id = g.reference_release_id WHERE a.id = %" G_GINT64_FORMAT "),"
+		" f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		"  ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation,"
+		"  last_seen_generation, changed_generation, changed)"
+		"  SELECT a.root_id, %" G_GINT64_FORMAT ", 'Bo Sample/Copperfen Nights/' || lpad(t.n::text, 2, '0') || '.flac',"
+		"  'audio', 1000, 1600000000, 0, 1600000000, 0, 900000 + t.n, 1, false, false, false, 'present', 1, 1, 1, false"
+		"  FROM t JOIN music_album a ON a.id = %" G_GINT64_FORMAT " WHERE t.n <= %u RETURNING id, rel_path)"
+		" INSERT INTO music_file (album_id, track_id, recording_id, file_id, format, tags, came)"
+		" SELECT %" G_GINT64_FORMAT ", t.id, t.recording_id, f.id, 'FLAC', 'own', 'identify' FROM t JOIN f"
+		" ON f.rel_path = 'Bo Sample/Copperfen Nights/' || lpad(t.n::text, 2, '0') || '.flac'",
+		album, fx->volume_id, album, songs, album);
+
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+/*
+ * Spec (music): The list; Get the missing songs.  An album with 10 of its
+ * 12 songs and its switch off is listed by default and not with "at most
+ * 1"; a viewer sees it without boxes or forms; "Get the missing songs" of
+ * the ticked album goes to a confirmation that says what it does and
+ * changes nothing, and only the confirmed post turns its switch on.
+ */
+static void
+test_missing_songs(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *box = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *switched = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen_with_folder(fx);
+	g_assert_true(axis_music_set_switch(fx->music, album, FALSE, "root", &error));
+	g_assert_no_error(error);
+	own_songs(fx, album, 10);
+	box = g_strdup_printf("name=\"album-%" G_GINT64_FORMAT "\"", album);
+	switched = g_strdup_printf("SELECT get_missing::int FROM music_album WHERE id = %" G_GINT64_FORMAT, album);
+
+	reply = get_as(fx, fx->admin, "/music/missing");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights");
+	assert_contains(reply.body, "10 of 12");
+	assert_contains(reply.body, box);
+	assert_contains(reply.body, "action=\"/music/missing/get\"");
+	assert_contains(reply.body, "Get the missing songs");
+	assert_csp_clean(reply.body);
+	save_page("missing.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/missing?most=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No album lacks that few songs.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/music/missing?most=any");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "10 of 12");
+	assert_lacks(reply.body, box);
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The confirmation: what it does, and nothing changed. */
+	form = g_strdup_printf("album-%" G_GINT64_FORMAT "=yes", album);
+	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis looks for the 2 missing songs of this album. Nothing that is there now "
+		"changes.");
+	assert_contains(reply.body, "name=\"confirm\"");
+	assert_csp_clean(reply.body);
+	save_page("missing-confirm.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, switched), ==, 0);
+	/* Nothing ticked, or a viewer: refused. */
+	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&album-%" G_GINT64_FORMAT "=yes", album);
+	reply = post_as(fx, fx->viewer, "/music/missing", "/music/missing/get", form);
+	g_assert_cmpuint(reply.status, !=, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, switched), ==, 0);
+
+	/* Confirmed: the switch on. */
+	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=getting");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, switched), ==, 1);
+}
+
+/*
+ * Spec (music): Albums on disk that wait; An answer; None of these.  Music
+ * on disk shows the progress and a folder that waits with its answers,
+ * for administrators only; its notice names the folder and links to its
+ * row; six folders make one notice that counts them; an answer is written
+ * for the job, and the page asks MusicBrainz nothing.
+ */
+static void
+test_on_disk(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *unit = NULL;
+	g_autofree gchar *row = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *answer = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	gint64 root;
+	gint64 title;
+	guint before;
+	guint i;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	title = find_copperfen(fx);
+	sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read, state,"
+		" code, reason, candidates, read_artist, read_album) VALUES (%" G_GINT64_FORMAT ", 'album',"
+		" 'Bo Sample/Copperfen', 'Bo Sample/Copperfen', 12, '%064d', true, 'asked', 'two_groups',"
+		" 'Its files fit 2 albums of that title. Say which it is.', '{%" G_GINT64_FORMAT "}', 'Bo Sample', 'Copperfen Nights')"
+		" RETURNING id", root, 0, title);
+	unit = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(unit);
+	row = g_strdup_printf("href=\"/music/on-disk?unit=%s\"", unit);
+	page = g_strdup_printf("/music/on-disk?unit=%s", unit);
+	answer = g_strdup_printf("/music/on-disk/%s/answer", unit);
+	before = axis_test_musicbrainz_requests(fx->mb);
+
+	reply = get_as(fx, fx->admin, "/music/on-disk");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Music on disk");
+	assert_contains(reply.body, "Axis has looked at 1 of 1 album folder: 0 recognized, 1 waits for you, 0 not "
+		"recognized.");
+	assert_contains(reply.body, "Bo Sample/Copperfen");
+	assert_contains(reply.body, "It is Copperfen Nights (2019) by Bo Sample");
+	assert_contains(reply.body, "It is none of these");
+	assert_contains(reply.body, "Search for its album");
+	assert_contains(reply.body, answer);
+	assert_csp_clean(reply.body);
+	save_page("on-disk.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/music/on-disk");
+	g_assert_cmpuint(reply.status, !=, 200);
+	axis_test_reply_clear(&reply);
+
+	/* Its notice names it and links to its row. */
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<bdi>Bo Sample/Copperfen</bdi><span> in Music waits for you: Axis is not sure which "
+		"album it is.");
+	assert_contains(reply.body, row);
+	axis_test_reply_clear(&reply);
+
+	/* Six: one notice that counts them. */
+	for (i = 1; i <= 5; i++) {
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read,"
+			" state, code, candidates) VALUES (%" G_GINT64_FORMAT ", 'album', 'Other/Folder %u', 'Other/Folder %u',"
+			" 3, '%064u', true, 'asked', 'near', '{%" G_GINT64_FORMAT "}') RETURNING id", root, i, i, i, title);
+		g_free(axis_test_db_query(fx->t->db, sql));
+	}
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "6 album folders in Music wait for you");
+	assert_contains(reply.body, "href=\"/music/on-disk?show=asked\"");
+	assert_lacks(reply.body, row);
+	axis_test_reply_clear(&reply);
+
+	/* An answer that is not one of its own, then "It is" it: written, and
+	 * the job queued. */
+	reply = post_as(fx, fx->admin, page, answer, "title=999999");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT, title);
+	reply = post_as(fx, fx->viewer, page, answer, form);
+	g_assert_cmpuint(reply.status, !=, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, answer, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=answered");
+	axis_test_reply_clear(&reply);
+	g_free(sql);
+	sql = g_strdup_printf("SELECT state || ' ' || answer_title_id || ' ' || decided_by FROM music_disk_unit"
+		" WHERE id = %s", unit);
+	{
+		g_autofree gchar *state = axis_test_db_query(fx->t->db, sql);
+		g_autofree gchar *want = g_strdup_printf("pending %" G_GINT64_FORMAT " root", title);
+
+		g_assert_cmpstr(state, ==, want);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = 'music.identify'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	/* Answered: a second answer is refused. */
+	reply = post_as(fx, fx->admin, page, answer, "title=0");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis looks at it again in its next run, as you asked.");
+	axis_test_reply_clear(&reply);
+	/* (The page asked MusicBrainz nothing.) */
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3142,6 +3367,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/album-actions", Fixture, NULL, test_album_actions);
 	AXIS_TEST_ADD_DB_CASE("/web/music/viewer", Fixture, NULL, test_viewer);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unreadable-notice", Fixture, NULL, test_unreadable_notice);
+	AXIS_TEST_ADD_DB_CASE("/web/music/missing-songs", Fixture, NULL, test_missing_songs);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk", Fixture, NULL, test_on_disk);
 	AXIS_TEST_ADD_DB_CASE("/music/add/releases-in-background", Fixture, NULL, test_releases_in_background);
 	AXIS_TEST_ADD_DB_CASE("/music/stop/prompt", Fixture, NULL, test_stop_prompt);
 	AXIS_TEST_ADD_DB_CASE("/web/music/viewer-title-stored", Fixture, NULL, test_viewer_title_stored);

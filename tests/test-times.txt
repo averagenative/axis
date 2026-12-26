@@ -38,6 +38,8 @@
 # test-portal-process, which got the tests of books in the request portal.
 # test-music-import is new (stage 1c of the Music module): set from twice
 # the 41 seconds it took on one machine.
+# test-music-identify is new (stage 4 of the Music module): set from twice
+# the 62 seconds it took on one machine.
 
 test-analysis 75
 test-analysis-name 0
@@ -134,6 +136,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
+test-music-identify 124
 test-music-import 82
 test-outbound 21
 test-plugin-builtins 319

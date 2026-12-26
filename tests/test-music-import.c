@@ -1483,6 +1483,80 @@ test_name_taken_folded(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * (Stage 4, spec (import): A folder named otherwise.)  A folder of the
+ * Music folder that is not the album's by its name, "Bo Sample/Old Rips/
+ * Copperfen", holds the person's files of the album, which recognition
+ * found and has not linked: the folder waits for a person with the album
+ * among its answers, and then has not been looked at yet but its tags name
+ * the album.  Either way the import asks before it files, naming that
+ * folder, and touches nothing; a folder recognized as another album does
+ * not hold it.
+ */
+static void
+test_recognized_folder(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->music_dir, "Bo Sample", "Old Rips", "Copperfen", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *title = NULL;
+	AxisScanResult *scan;
+	gint64 album;
+	gint64 import_id = 0;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	for (i = 0; i < 9; i++) {
+		g_autofree gchar *name = g_strdup_printf("%s/track%02u.flac", folder, i + 1);
+
+		g_assert_true(g_file_set_contents(name, "the person's own rip", -1, &error));
+	}
+	scan = axis_test_library_scan(fx->t, fx->root_id);
+	axis_scan_result_free(scan);
+	title = q(fx, "SELECT title_id FROM music_album WHERE id = %" G_GINT64_FORMAT, album);
+	/* As recognition leaves it: waiting, the album one of its answers. */
+	g_free(q(fx, "INSERT INTO music_disk_unit (root_id, kind, path, shown, files, file_ids, stamp, files_read, state,"
+		" code, candidates) SELECT %" G_GINT64_FORMAT ", 'album', 'Bo Sample/Old Rips/Copperfen',"
+		" 'Bo Sample/Old Rips/Copperfen', count(*), array_agg(id), repeat('0', 64), true, 'asked', 'near',"
+		" ARRAY[%s::bigint] FROM library_file WHERE rel_path LIKE 'Bo Sample/Old Rips/Copperfen/%%' RETURNING id",
+		fx->root_id, title));
+	before = music_tree(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &import_id);
+	assert_starts(said, "blocked music_folder_songs: Your library already has a folder for this album with songs Axis"
+		" did not file: Bo Sample/Old Rips/Copperfen. Axis has not touched it.");
+	{
+		g_autofree gchar *after = music_tree(fx);
+
+		g_assert_cmpstr(before, ==, after);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
+
+	/* Not looked at yet, its tags naming the album: held the same. */
+	g_free(q(fx, "UPDATE music_disk_unit SET state = 'pending', code = NULL, candidates = '{}',"
+		" read_artist = 'Bo Sample', read_album = 'Copperfen Nights' RETURNING id"));
+	g_assert_true(axis_music_retry_held(fx->music, album, import_id, "root", &error));
+	g_assert_no_error(error);
+	g_free(said);
+	said = run(fx, import_id);
+	assert_starts(said, "blocked music_folder_songs: Your library already has a folder for this album with songs Axis"
+		" did not file: Bo Sample/Old Rips/Copperfen.");
+
+	/* Of another title: not this album's, and the import files the
+	 * songs. */
+	g_free(q(fx, "UPDATE music_disk_unit SET read_album = 'Tidewater Almanac' RETURNING id"));
+	g_assert_true(axis_music_retry_held(fx->music, album, import_id, "root", &error));
+	g_assert_no_error(error);
+	g_free(said);
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+}
+
+/*
  * The album's folder exists in the library, with the person's own copy of
  * it at their own names, which Axis did not file (no song of it is the
  * album's): the import is held and touches nothing.  File these songs
@@ -2053,6 +2127,7 @@ main(int argc, char *argv[])
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
+	AXIS_TEST_ADD_DB_CASE("/music/import/recognized-folder", Fixture, NULL, test_recognized_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/import/other-edition", Fixture, NULL, test_other_edition);
 	AXIS_TEST_ADD_DB_CASE("/music/import/does-not-decode", Fixture, NULL, test_does_not_decode);
 	AXIS_TEST_ADD_DB_CASE("/music/import/lossless-claim", Fixture, NULL, test_lossless_claim);

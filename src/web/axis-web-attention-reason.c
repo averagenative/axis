@@ -100,6 +100,10 @@
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
 
+/* A folder of a Music folder that recognition is not sure of (the Music
+ * module, stage 4), by its id: the folder in words, and its state. */
+#define PROBE_DISK_UNIT "SELECT shown, state FROM music_disk_unit WHERE id = $1::bigint"
+
 /* The files of an import folder of Books that one look found more than
  * three of (stage 3), by the first one's id: the import folder's name. */
 #define PROBE_IMPORT_GROUP "SELECT r.name, 'settled' FROM book_import_item i JOIN library_root r" \
@@ -448,6 +452,37 @@ music_held(
 	if (state_is(end, "off"))
 		return say("Axis no longer looks for %s.", album);
 	return say("%s no longer waits for you.", album);
+}
+
+/* A folder of a Music folder that waited for a person (stage 4): linked to
+ * the album it is, not recognized (the person said it is none of these),
+ * looked at again, or gone with its files; many: fewer now. */
+static gchar *
+music_on_disk(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+	g_autofree gchar *folder = NULL;
+
+	if (is_many(end))
+		return counted(end, end->split ? "Five or fewer album folders in Music wait for you now%s, and each has its "
+			"own notice." : "No album folder in Music waits for you now%s.");
+	if (name == NULL)
+		*alone = FALSE;
+	folder = name != NULL ? g_strdup_printf("the folder %s", name) : g_strdup("the folder");
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more than five album folders in Music wait for you, and "
+			"one notice counts them all.", folder);
+	if (end->probed && end->gone)
+		return say("%s is no longer in the library.", folder);
+	if (state_is(end, "sure"))
+		return say("%s is linked to its album now.", folder);
+	if (state_is(end, "not_recognized"))
+		return say("%s is listed as not recognized now.", folder);
+	if (state_is(end, "pending"))
+		return say("Axis is looking at %s again.", folder);
+	return say("%s no longer waits for you.", folder);
 }
 
 /* A book's file handed to an ingest folder and not taken (stage 2): taken
@@ -1199,6 +1234,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks whether the release chosen for %s is one of its own", "album", NULL },
 	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,
 	  "Axis no longer checks whether %s waits for you", "album", NULL },
+	{ { "music.on_disk", "the album folders on disk", PROBE_DISK_UNIT, NAMED }, music_on_disk, NULL,
+	  "Axis no longer asks you about %s", "album folder", "album folders" },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether %s needs attention", "album", NULL },
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,

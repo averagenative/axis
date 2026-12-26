@@ -33,6 +33,7 @@ G_BEGIN_DECLS
 #define AXIS_TEST_MB_B6 "b1000000-0000-4000-8000-000000000006"	/* Harbour Clerk, a single */
 #define AXIS_TEST_MB_B7 "b1000000-0000-4000-8000-000000000007"	/* Orchard Lanterns */
 #define AXIS_TEST_MB_B8 "b1000000-0000-4000-8000-000000000008"	/* Copperfen Nights (Remixes), the duo's */
+#define AXIS_TEST_MB_B10 "b1000000-0000-4000-8000-000000000010"	/* Copperfen Nights, the duo's too (two_groups) */
 #define AXIS_TEST_MB_C1 "c1000000-0000-4000-8000-000000000001"	/* Copperfen Nights, 12 tracks */
 #define AXIS_TEST_MB_C2 "c1000000-0000-4000-8000-000000000002"	/* its deluxe edition, 15 tracks */
 
@@ -48,6 +49,8 @@ typedef struct
 	gint                  unreadable;	/* atomic: answers that cannot be read, to come */
 	gint                  failing;	/* atomic: answers of 500, to come */
 	gint                  hanging;	/* atomic: requests never answered, to come */
+	gint                  two_groups;	/* atomic: a search of release groups also finds B10, an album of
+					 * the duo's of the same title and tracks (stage 4) */
 } AxisTestMusicBrainz;
 
 AxisTestMusicBrainz *
