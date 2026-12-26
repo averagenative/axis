@@ -305,6 +305,12 @@ axis_music_tag_file_of_release(
 	const gchar            *release_id
 );
 
+/* (The three readers below read a frame exactly as Axis writes it, for the
+ * proof of what it wrote: a value with a terminator after it, as ffmpeg and
+ * many taggers end theirs, is refused.  No value of a download's frames is
+ * read with them; its release id is read allowing one terminator, by
+ * axis_music_tag_file_of_release().) */
+
 /* The text of an ID3v2 text frame's @body (its encoding byte, then one
  * text without a terminator) as UTF-8; %NULL when it is not that. */
 gchar *

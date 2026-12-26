@@ -1884,6 +1884,189 @@ test_file_of_release(void)
 	}
 }
 
+/* @s (UTF-8) in UTF-16LE after its byte order mark, then two NULs, as
+ * ffmpeg ends every UTF-16 text of an ID3v2.3 frame. */
+static void
+put_utf16_terminated(
+	GByteArray  *b,
+	const gchar *s
+){
+	g_autofree gunichar2 *units = g_utf8_to_utf16(s, -1, NULL, NULL, NULL);
+	glong i;
+
+	g_assert_nonnull(units);
+	g_byte_array_append(b, (const guint8 *)"\xff\xfe", 2);
+	for (i = 0; units[i] != 0; i++) {
+		guint8 two[2] = { (guint8)(units[i] & 0xff), (guint8)(units[i] >> 8) };
+
+		g_byte_array_append(b, two, 2);
+	}
+	g_byte_array_append(b, (const guint8 *)"\0\0", 2);
+}
+
+/* A frame @id of @version whose body is @enc and then the @n bytes @text
+ * (a NUL among them is written as one). */
+static void
+raw_frame(
+	GByteArray  *b,
+	guint        version,
+	const gchar *id,
+	guint8       enc,
+	const gchar *text,
+	gsize        n
+){
+	g_autoptr(GByteArray) d = g_byte_array_new();
+
+	g_byte_array_append(d, &enc, 1);
+	g_byte_array_append(d, (const guint8 *)text, (guint)n);
+	frame(b, version, id, d->data, d->len);
+}
+
+/*
+ * Frames whose texts end in a terminator, as ffmpeg (and many taggers)
+ * write them: ISO-8859-1 with one NUL, UTF-16 with its byte order mark and
+ * two NULs, UTF-8 of ID3v2.4 with one NUL and NULs between several values,
+ * and an empty value that is only its terminator.  (@data: "iso", the
+ * release id in ISO-8859-1; "utf16", in UTF-16; "utf8", in ID3v2.4's
+ * UTF-8.)  The download is read; its release id, with its terminator, is
+ * Axis's release, so that the fact Axis never has a value for (TXXX ASIN)
+ * stays; each frame Axis owns is replaced, never left beside Axis's; every
+ * other frame stays byte for byte; and the tests' own reader reads the
+ * download's values without their terminators.
+ */
+static void
+test_kept_terminated(gconstpointer data)
+{
+	const gchar *how = data;
+	guint version = g_strcmp0(how, "utf8") == 0 ? 4 : 3;
+	g_autoptr(GByteArray) frames = g_byte_array_new();
+	g_autoptr(GByteArray) in = g_byte_array_new();
+	g_autoptr(GByteArray) out = NULL;
+	g_autoptr(AxisMusicTagFile) file = NULL;
+	g_autoptr(AxisTestTags) a = NULL;
+	g_autoptr(AxisTestTags) b = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *artists = NULL;
+	AxisMusicTagFields f;
+	Counted c = { NULL, 0 };
+
+	if (version == 3) {
+		g_autoptr(GByteArray) artist = g_byte_array_new();
+		g_autoptr(GByteArray) group = g_byte_array_new();
+		g_autoptr(GByteArray) mine = g_byte_array_new();
+
+		raw_frame(frames, 3, "TIT2", 0, "Old Title\0", 10);
+		put_utf16_terminated(artist, "B\xc3\xb6 S\xc3\xa4mple");
+		raw_frame(frames, 3, "TPE1", 1, (const gchar *)artist->data, artist->len);
+		raw_frame(frames, 3, "TALB", 0, "\0", 1);
+		raw_frame(frames, 3, "TPE2", 1, "\xff\xfe\0\0", 4);
+		if (g_strcmp0(how, "utf16") == 0) {
+			g_autoptr(GByteArray) release = g_byte_array_new();
+
+			put_utf16_terminated(release, "MusicBrainz Album Id");
+			put_utf16_terminated(release, RELEASE);
+			raw_frame(frames, 3, "TXXX", 1, (const gchar *)release->data, release->len);
+		} else {
+			raw_frame(frames, 3, "TXXX", 0, "MusicBrainz Album Id\0" RELEASE "\0", 21 + 36 + 1);
+		}
+		put_utf16_terminated(group, "MusicBrainz Release Group Id");
+		put_utf16_terminated(group, OLD_ID);
+		raw_frame(frames, 3, "TXXX", 1, (const gchar *)group->data, group->len);
+		put_utf16_terminated(mine, "Comment Of Mine");
+		put_utf16_terminated(mine, "Kept as it is");
+		raw_frame(frames, 3, "TXXX", 1, (const gchar *)mine->data, mine->len);
+		raw_frame(frames, 3, "TXXX", 0, "ASIN\0B000EXAMPL\0", 16);
+		raw_frame(frames, 3, "TSSE", 0, "Lavf63.1.103\0", 13);
+	} else {
+		raw_frame(frames, 4, "TIT2", 3, "Old T\xc3\xadtle\0", 11);
+		raw_frame(frames, 4, "TPE1", 3, "B\xc3\xb6\0S\xc3\xa4mple\0", 12);
+		raw_frame(frames, 4, "TALB", 3, "\0", 1);
+		raw_frame(frames, 4, "TXXX", 3, "MusicBrainz Album Id\0" RELEASE "\0", 21 + 36 + 1);
+		raw_frame(frames, 4, "TXXX", 3, "MusicBrainz Artist Id\0" OLD_ID "\0" ARTIST_TWO "\0", 22 + 36 + 1 + 36 + 1);
+		raw_frame(frames, 4, "TXXX", 3, "Comment Of Mine\0Kept\0as it is\0", 30);
+		raw_frame(frames, 4, "TXXX", 3, "ASIN\0B000EXAMPL\0", 16);
+		raw_frame(frames, 4, "TSSE", 3, "Lavf63.1.103\0", 13);
+	}
+	id3(in, version, 0, frames);
+	mpeg_frames(in, 6, 37);
+
+	/* Read: nothing refused, and of Axis's release. */
+	c.data = in;
+	file = axis_music_tag_file_read(counted_read, &c, in->len, &why);
+	if (file == NULL)
+		g_error("refused: %s", why);
+	g_assert_true(axis_music_tag_file_of_release(file, RELEASE));
+	g_assert_false(axis_music_tag_file_of_release(file, OLD_ID));
+
+	/* The tests' reader: the values without their terminators. */
+	a = axis_test_tags_read(in->data, in->len);
+	g_assert_nonnull(a);
+	g_assert_cmpstr(axis_test_tags_value(a, "TSSE", NULL), ==, "Lavf63.1.103");
+	g_assert_cmpstr(axis_test_tags_value(a, "TALB", NULL), ==, "");
+	g_assert_cmpstr(axis_test_tags_value(a, "TXXX", "MusicBrainz Album Id"), ==, RELEASE);
+	if (version == 3) {
+		g_assert_cmpstr(axis_test_tags_value(a, "TIT2", NULL), ==, "Old Title");
+		g_assert_cmpstr(axis_test_tags_value(a, "TPE1", NULL), ==, "B\xc3\xb6 S\xc3\xa4mple");
+		g_assert_cmpstr(axis_test_tags_value(a, "TPE2", NULL), ==, "");
+		g_assert_cmpstr(axis_test_tags_value(a, "TXXX", "MusicBrainz Release Group Id"), ==, OLD_ID);
+	} else {
+		g_autofree gchar *two = axis_test_tags_values(a, "TPE1", NULL);
+		g_autofree gchar *ids = axis_test_tags_values(a, "TXXX", "MusicBrainz Artist Id");
+
+		g_assert_cmpstr(two, ==, "B\xc3\xb6|S\xc3\xa4mple");
+		g_assert_cmpstr(ids, ==, OLD_ID "|" ARTIST_TWO);
+	}
+
+	/* Written: every frame Axis owns once, with Axis's value; the rest kept
+	 * (written_with() checks it byte for byte). */
+	fields_fill(&f);
+	out = written_with(in, &f);
+	b = axis_test_tags_read(out->data, out->len);
+	g_assert_nonnull(b);
+	g_assert_cmpuint(b->version, ==, version);
+	g_assert_cmpuint(axis_test_tags_count(b, "TIT2", NULL), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TIT2", NULL), ==, "A Quiet Orchard");
+	g_assert_cmpuint(axis_test_tags_count(b, "TPE1", NULL), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TPE1", NULL), ==, "Bo Sample");
+	g_assert_cmpuint(axis_test_tags_count(b, "TALB", NULL), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TALB", NULL), ==, "Copperfen Nights");
+	g_assert_cmpuint(axis_test_tags_count(b, "TPE2", NULL), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TPE2", NULL), ==, "Bo Sample");
+	g_assert_cmpuint(axis_test_tags_count(b, "TXXX", "MusicBrainz Album Id"), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TXXX", "MusicBrainz Album Id"), ==, RELEASE);
+	g_assert_cmpuint(axis_test_tags_count(b, "TXXX", "MusicBrainz Release Group Id"), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TXXX", "MusicBrainz Release Group Id"), ==, GROUP);
+	g_assert_cmpuint(axis_test_tags_count(b, "TXXX", "MusicBrainz Artist Id"), ==, 1);
+	artists = axis_test_tags_values(b, "TXXX", "MusicBrainz Artist Id");
+	g_assert_cmpstr(artists, ==, ARTIST_ID);
+	/* Of Axis's release: the fact it never has a value for stays. */
+	g_assert_cmpuint(axis_test_tags_count(b, "TXXX", "ASIN"), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(b, "TXXX", "ASIN"), ==, "B000EXAMPL");
+	g_assert_cmpstr(axis_test_tags_value(b, "TSSE", NULL), ==, "Lavf63.1.103");
+	g_assert_cmpuint(axis_test_tags_count(b, "TXXX", "Comment Of Mine"), ==, 1);
+	/* Axis's own frames hold no terminator: each one's last byte is no NUL. */
+	{
+		static const gchar *const ids[] = { "TIT2", "TPE1", "TPE2", "TALB", NULL };
+		guint i;
+		guint k;
+
+		for (i = 0; ids[i] != NULL; i++) {
+			for (k = 0; k < b->items->len; k++) {
+				const AxisTestTagItem *item = g_ptr_array_index(b->items, k);
+				gsize n = 0;
+				const guint8 *p;
+
+				if (strcmp(item->id, ids[i]) != 0)
+					continue;
+				p = g_bytes_get_data(item->bytes, &n);
+				g_assert_cmpuint(n, >, 11);
+				g_assert_cmpuint(p[n - 1], !=, 0);
+			}
+		}
+	}
+	axis_music_tag_fields_clear(&f);
+}
+
 /* ── Refusals (3.79) ────────────────────────────────────────────── */
 
 /* An MP3 of @version and @flags around one frame @frames, with audio. */
@@ -2600,6 +2783,9 @@ main(int argc, char *argv[])
 	g_test_add_func("/music-tag/kept/apev2-id3v1", test_kept_apev2);
 	g_test_add_func("/music-tag/kept/frames", test_kept_frames);
 	g_test_add_func("/music-tag/kept/store", test_kept_store);
+	g_test_add_data_func("/music-tag/kept/terminated/iso", "iso", test_kept_terminated);
+	g_test_add_data_func("/music-tag/kept/terminated/utf16", "utf16", test_kept_terminated);
+	g_test_add_data_func("/music-tag/kept/terminated/utf8", "utf8", test_kept_terminated);
 	g_test_add_func("/music-tag/proof/spoilt", test_proof);
 	g_test_add_func("/music-tag/proof/sum", test_proven_sum);
 	g_test_add_func("/music-tag/lists/written", test_lists_written);
