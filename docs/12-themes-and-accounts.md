@@ -22,7 +22,9 @@ administrator can follow one or stop following it. While the Books module is
 on, a user can ask for a book as for a movie, and so can a requester, in the
 request portal. While the Music module is on, a user sees the albums, the
 artists and their states, and only an administrator can add, change or
-remove an album; nobody can ask for an album yet.
+remove an album or play its songs (see
+[Play music in Axis](40-play-music-in-axis.md)); nobody can ask for an album
+yet.
 
 ## Before you begin
 
