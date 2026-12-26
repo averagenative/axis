@@ -992,18 +992,21 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(title_of(fx, AXIS_TEST_MB_B7), >, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
 	/* Its jobs fetch an album's releases, search for an album, follow the
-	 * downloads and choose the albums to search for (stage 1b); none adds
-	 * an album, and the schedule queues searches only. */
+	 * downloads and choose the albums to search for (stage 1b), and read the
+	 * followed artists (stage 5); none adds an album of an artist that is not
+	 * followed, and the schedule queues searches only. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[2].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[3].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[4].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[4].kind, ==, AXIS_MUSIC_REFRESH_FOLLOWS_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[5].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
-	g_assert_null(axis_music_get_module()->job_schedules[2].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_schedules[2].kind, ==, AXIS_MUSIC_REFRESH_FOLLOWS_KIND);
+	g_assert_null(axis_music_get_module()->job_schedules[3].kind);
 	{
 		AxisMusicScheduleReport schedule;
 
@@ -3120,6 +3123,675 @@ test_hold(Fixture *fx, gconstpointer data)
 }
 
 
+/* ── Following an artist (stage 5) ──────────────────────────────── */
+
+/* The follow form posted from the artist's page: the answer. */
+static AxisTestReply
+post_follow(
+	Fixture     *fx,
+	gint64       artist,
+	const gchar *fields
+){
+	g_autofree gchar *page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/follow", artist);
+
+	return post_as(fx, fx->admin, page, page, fields);
+}
+
+/* "Only new albums" of the default types, posted. */
+static void
+follow_new(
+	Fixture     *fx,
+	gint64       artist,
+	const gchar *types
+){
+	AxisTestReply reply = post_follow(fx, artist, types);
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=followed");
+	axis_test_reply_clear(&reply);
+}
+
+#define TYPES_DEFAULT "mode=new&profile=0&root=0&type-0=yes&type-1=yes"
+
+/* The follows due now, whatever their day: read a day ago, nothing sent in
+ * the last hour. */
+static void
+make_due(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET read_at = now() - interval '2 days', tried_at = NULL,"
+		" tried_requests = 0 WHERE failures = 0");
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET tried_at = now() - interval '7 hours', tried_requests = 0"
+		" WHERE failures > 0");
+}
+
+static void
+run_refresh(
+	Fixture                *fx,
+	AxisMusicRefreshReport *report
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_music_run_refresh_follows(fx->music, NULL, report, &error));
+	g_assert_no_error(error);
+}
+
+
+/*
+ * Spec (music): All albums, from the list the person reviews; A page viewed
+ * asks nothing.  The form, the review and the follow itself cause no request
+ * to MusicBrainz; the albums left ticked are added as the list adds them,
+ * the one left unticked is not added then or by the next read, and the
+ * follow is kept with its day and its types.
+ */
+static void
+test_follow_all_from_list(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *form_page = NULL;
+	g_autoptr(GString) fields = g_string_new("mode=all&profile=0&root=0&type-0=yes&type-1=yes");
+	g_autoptr(GString) reviewed = g_string_new(NULL);
+	AxisMusicRefreshReport report;
+	guint before;
+	gint64 artist;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	form_page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/follow", artist);
+	before = axis_test_musicbrainz_requests(fx->mb);
+
+	/* The artist's page offers Follow; the form is of stored things. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "<h2>Follow this artist</h2>");
+		assert_contains(reply.body, ">Follow</a>");
+		axis_test_reply_clear(&reply);
+	}
+	before = axis_test_musicbrainz_requests(fx->mb);
+	reply = get_as(fx, fx->admin, form_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Only new albums");
+	assert_contains(reply.body, "All albums, from a list I review");
+	assert_contains(reply.body, "Album types to take");
+	{
+		g_autofree gchar *albums = input_named(reply.body, "type-0");
+		g_autofree gchar *eps = input_named(reply.body, "type-1");
+		g_autofree gchar *singles = input_named(reply.body, "type-2");
+
+		assert_contains(albums, "checked");
+		assert_contains(eps, "checked");
+		assert_lacks(singles, "checked");
+	}
+	assert_lacks(reply.body, "Monitor");
+	assert_lacks(reply.body, "monitor");
+	assert_csp_clean(reply.body);
+	save_page("follow-form.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* "All albums" answers the list first: nothing is followed yet. */
+	reply = post_follow(fx, artist, fields->str);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "review its albums");
+	assert_contains(reply.body, "Follow and add these albums");
+	{
+		static const gchar *const ticked[] = { AXIS_TEST_MB_B1, AXIS_TEST_MB_B2, AXIS_TEST_MB_B3, AXIS_TEST_MB_B7,
+			NULL };
+		static const gchar *const unticked[] = { AXIS_TEST_MB_B4, AXIS_TEST_MB_B5, AXIS_TEST_MB_B6, NULL };
+		guint i;
+
+		for (i = 0; ticked[i] != NULL; i++) {
+			g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, title_of(fx, ticked[i]));
+			g_autofree gchar *tag = input_named(reply.body, name);
+
+			g_assert_nonnull(tag);
+			assert_contains(tag, "checked");
+		}
+		for (i = 0; unticked[i] != NULL; i++) {
+			g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, title_of(fx, unticked[i]));
+			g_autofree gchar *tag = input_named(reply.body, name);
+
+			g_assert_nonnull(tag);
+			assert_lacks(tag, "checked");
+		}
+	}
+	assert_csp_clean(reply.body);
+	save_page("follow-review.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+
+	/* The list sent back with Orchard Lanterns left unticked. */
+	g_string_append_printf(reviewed, "mode=all&reviewed=yes&profile=0&root=0&type-0=yes&type-1=yes&album-%"
+		G_GINT64_FORMAT "=yes&album-%" G_GINT64_FORMAT "=yes&album-%" G_GINT64_FORMAT "=yes",
+		title_of(fx, AXIS_TEST_MB_B1), title_of(fx, AXIS_TEST_MB_B2), title_of(fx, AXIS_TEST_MB_B3));
+	reply = post_follow(fx, artist, reviewed->str);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=followed");
+	axis_test_reply_clear(&reply);
+	/* Nothing of this asked MusicBrainz: not the form, the review, nor the
+	 * follow (the albums' releases come by a job, after). */
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow WHERE mode = 'all' AND types = 3"
+		" AND since = current_date"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE added_how = 'follow' AND get_missing"
+		" AND follow_id = (SELECT id FROM music_follow)"), ==, 3);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B7), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'followed' AND album_id IS NULL"),
+		==, 1);
+	settle_releases(fx);
+
+	/* The artist's page says it is followed, and from when. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "<h2>Followed</h2>");
+		assert_contains(reply.body, "started from a list that you reviewed");
+		assert_contains(reply.body, "It has added 3 albums so far.");
+		assert_contains(reply.body, ">Stop following</a>");
+		assert_contains(reply.body, ">Stop following and remove its albums without files</a>");
+		g_assert_true(strstr(reply.body, ">Stop following</a>") <
+			strstr(reply.body, ">Stop following and remove its albums without files</a>"));
+		assert_csp_clean(reply.body);
+		save_page("artist-followed.html", reply.body);
+		axis_test_reply_clear(&reply);
+	}
+	/* The one left unticked is not added by the next read, as its first
+	 * release is before the day of the follow. */
+	make_due(fx);
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B7), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 3);
+}
+
+/*
+ * Spec (music): Only new albums; A new album of a chosen type; An older
+ * album.  Following adds nothing at once, and the follow's day is today.  With
+ * its day moved back to 2020 the next read adds the studio albums that came
+ * after it (Tidewater Almanac, whose date is the year 2021, and Orchard
+ * Lanterns), with the switch on, the follow's profile and folder, and says
+ * so in History; the albums before it (Copperfen Nights, the EP) are not
+ * added.
+ */
+static void
+test_follow_only_new(Fixture *fx, gconstpointer data)
+{
+	AxisMusicRefreshReport report;
+	gint64 artist;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	follow_new(fx, artist, TYPES_DEFAULT);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow WHERE mode = 'new' AND since = current_date"
+		" AND read_at IS NULL"), ==, 1);
+	/* Today is after every album of the list: nothing is added. */
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET since = '2020-01-01'");
+	make_due(fx);
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpuint(report.added, ==, 2);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B2), >, 0);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B7), >, 0);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B1), ==, 0);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B3), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE added_how = 'follow' AND get_missing"
+		" AND follow_id = (SELECT id FROM music_follow) AND profile_id = (SELECT profile_id FROM music_follow)"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'added'"
+		" AND text = 'Added by the follow of its artist, to get the whole album.'"), ==, 2);
+	/* Read again, they are managed: nothing more. */
+	make_due(fx);
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
+	settle_releases(fx);
+	/* The artist is in the Artists list, followed. */
+	{
+		AxisTestReply reply = get_as(fx, fx->admin, "/music/artists");
+
+		assert_contains(reply.body, "Bo Sample");
+		assert_contains(reply.body, " - followed");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
+ * Spec (music): An album of another type.  A follow of the live albums and
+ * the singles adds those listed after its day and not the compilation or the
+ * studio albums, whatever their dates; the default types are the studio
+ * albums and the EPs.
+ */
+static void
+test_follow_types(Fixture *fx, gconstpointer data)
+{
+	AxisMusicRefreshReport report;
+	gint64 artist;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	g_assert_cmpuint(axis_music_follow_default_types(), ==, 3);
+	follow_new(fx, artist, "mode=new&profile=0&root=0&type-2=yes&type-3=yes");
+	g_assert_cmpint(query_int(fx, "SELECT types FROM music_follow"), ==, 12);
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET since = '2000-01-01'");
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.added, ==, 2);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B4), >, 0);	/* live */
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B6), >, 0);	/* single */
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B5), ==, 0);	/* compilation */
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B1), ==, 0);	/* studio */
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B2), ==, 0);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B3), ==, 0);	/* EP */
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B7), ==, 0);
+	/* No type ticked is refused, and so is a mode that is not one. */
+	{
+		AxisTestReply reply = post_follow(fx, artist, "mode=new&profile=0&root=0");
+
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+		reply = post_follow(fx, artist, "mode=most&profile=0&root=0&type-0=yes");
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+		reply = post_follow(fx, artist, TYPES_DEFAULT);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Axis follows that artist already.");
+		axis_test_reply_clear(&reply);
+	}
+	settle_releases(fx);
+}
+
+/*
+ * Spec (music): Removed, then listed again.  An album a person removed that
+ * a follow added is not added again by the next read, which lists it again;
+ * nor is one removed that the person had added by hand.
+ */
+static void
+test_follow_removed_not_again(Fixture *fx, gconstpointer data)
+{
+	AxisMusicRefreshReport report;
+	g_autofree gchar *remove = NULL;
+	AxisTestReply reply;
+	guint before;
+	gint64 artist;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	follow_new(fx, artist, TYPES_DEFAULT);
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET since = '2020-01-01'");
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.added, ==, 2);
+	settle_releases(fx);
+	album = album_of(fx, AXIS_TEST_MB_B2);
+	g_assert_cmpint(album, >, 0);
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+	reply = post_as(fx, fx->admin, remove, remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B2), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow_skip"), ==, 1);
+
+	make_due(fx);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	run_refresh(fx, &report);
+	/* It read the list (MusicBrainz lists the album still), and added
+	 * nothing. */
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), >, before);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B2), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
+	/* An album of the artist's that is not a follow's, removed. */
+	{
+		AxisMusicAdd add;
+		gint64 added = 0;
+		g_autoptr(GError) error = NULL;
+
+		memset(&add, 0, sizeof(add));
+		add.title_id = title_of(fx, AXIS_TEST_MB_B3);
+		g_assert_true(axis_music_add(fx->music, &add, "root", &added, &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_music_remove(fx->music, added, "root", &error));
+		g_assert_no_error(error);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow_skip"), ==, 2);
+	/* Following again does not bring it back either: the skips go with the
+	 * follow, and a new one starts from its own day. */
+	settle_releases(fx);
+}
+
+/*
+ * Spec (music): The share is used up; A restart.  The job asks for at most
+ * the share of an hour's requests that music.provider_share says, counting
+ * what the last hour's runs asked, and a read that the share cuts short
+ * stores nothing and is no failure.  The count is in the database: a run of
+ * a module that began after the first (a restart) asks nothing more in the
+ * hour, and when the hour has passed the follow that was not read has its
+ * turn.  A day's share of the follows is read in each run.
+ */
+static void
+test_follow_share_of_budget(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMusicRefreshReport report;
+	AxisMusic *restarted;
+	guint before;
+	gint64 artist;
+	gint64 other;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	other = query_int(fx, "SELECT id FROM meta_music_artist WHERE mbid = '" AXIS_TEST_MB_A2 "'");
+	g_assert_cmpint(other, >, 0);
+	follow_new(fx, artist, TYPES_DEFAULT);
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/follow", other);
+		AxisTestReply reply = post_as(fx, fx->admin, page, page, TYPES_DEFAULT);
+
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 2);
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET since = '2020-01-01'");
+	/* 4 requests an hour, half of them the share: 2.  Bo Sample's list takes
+	 * three. */
+	axis_music_set_provider_hour(fx->music, 4);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	run_refresh(fx, &report);
+	/* A day's share of two follows is one. */
+	g_assert_cmpuint(report.following, ==, 2);
+	g_assert_cmpuint(report.due, ==, 1);
+	g_assert_cmpuint(report.read, ==, 0);
+	g_assert_cmpuint(report.failed, ==, 0);
+	g_assert_cmpuint(report.cut, >, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow WHERE failures = 0 AND read_at IS NULL"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT coalesce(sum(tried_requests), 0) FROM music_follow"
+		" WHERE tried_at > now() - interval '1 hour'"), ==, 2);
+	/* The same hour: nothing is asked. */
+	before = axis_test_musicbrainz_requests(fx->mb);
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+	/* After a restart: a module made anew over the same database. */
+	restarted = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+	axis_meta_set_kind_enabled(fx->meta, AXIS_META_KIND_ALBUM, TRUE);
+	axis_music_set_provider_hour(restarted, 4);
+	g_assert_true(axis_music_run_refresh_follows(restarted, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.read, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+	axis_music_unref(restarted);
+	/* An hour later, with room for it: the follow that was first in line is
+	 * read, then the other. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET tried_at = now() - interval '2 hours'");
+	axis_music_set_provider_hour(fx->music, 20);
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpuint(report.added, ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow WHERE read_at IS NOT NULL"
+		" AND artist_id = " "(SELECT id FROM meta_music_artist WHERE mbid = '" AXIS_TEST_MB_A1 "')"), ==, 1);
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow WHERE read_at IS NULL"), ==, 0);
+	settle_releases(fx);
+}
+
+/*
+ * Spec (music): Three failures.  A follow whose list cannot be read three
+ * times in a row is one notice, naming the artist and linking to its page; a
+ * read that works ends it; a failure that is MusicBrainz's for everything
+ * counts against no follow.
+ */
+static void
+test_follow_three_failures(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *link = NULL;
+	AxisMusicRefreshReport report;
+	AxisTestReply reply;
+	gint64 artist;
+	guint i;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	follow_new(fx, artist, TYPES_DEFAULT);
+	link = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "#follow", artist);
+	for (i = 1; i <= 3; i++) {
+		make_due(fx);
+		axis_test_musicbrainz_unreadable(fx->mb, 1);
+		run_refresh(fx, &report);
+		g_assert_cmpuint(report.failed, ==, 1);
+		g_assert_cmpuint(report.read, ==, 0);
+		g_assert_cmpint(query_int(fx, "SELECT failures FROM music_follow"), ==, (gint64)i);
+		axis_test_web_read_attention(fx->web);
+		reply = get_as(fx, fx->admin, "/attention");
+		if (i < 3)
+			assert_lacks(reply.body, "followed artist");
+		axis_test_reply_clear(&reply);
+	}
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<bdi>Bo Sample</bdi>");
+	assert_contains(reply.body, "could not be read at MusicBrainz 3 times in a row, so Axis adds no new album of it");
+	assert_contains(reply.body, link);
+	{
+		const gchar *first = strstr(reply.body, "followed artist");
+
+		g_assert_nonnull(first);
+		g_assert_null(strstr(first + 1, "followed artist"));
+	}
+	axis_test_reply_clear(&reply);
+	/* The artist's page says what failed. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "The last 3 reads of its albums failed");
+		axis_test_reply_clear(&reply);
+	}
+	/* MusicBrainz down is nobody's failure: it counts against no follow. */
+	make_due(fx);
+	axis_test_musicbrainz_failing(fx->mb, 50);
+	run_refresh(fx, &report);
+	axis_test_musicbrainz_failing(fx->mb, 0);
+	g_assert_true(report.stopped);
+	g_assert_cmpuint(report.failed, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT failures FROM music_follow"), ==, 3);
+	/* A read that works ends the notice. */
+	make_due(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET since = current_date");
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.read, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT failures FROM music_follow"), ==, 0);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "followed artist");
+	axis_test_reply_clear(&reply);
+}
+
+/* Albums the follow added: one with a file, one with a download under way,
+ * and the rest as they came.  Returns the follow's artist. */
+static gint64
+follow_with_albums(Fixture *fx)
+{
+	AxisMusicRefreshReport report;
+	gint64 artist;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+
+	follow_new(fx, artist, TYPES_DEFAULT);
+	axis_test_db_exec(fx->t->db, "UPDATE music_follow SET since = '2000-01-01'");
+	run_refresh(fx, &report);
+	g_assert_cmpuint(report.added, ==, 4);
+	settle_releases(fx);
+	return artist;
+}
+
+/*
+ * Spec (music): Stop following.  Its confirmation says that the albums the
+ * follow added stay and that no file is touched; confirming ends the follow,
+ * keeps the albums, and is in History.  Posting without the confirmation is
+ * refused.
+ */
+static void
+test_follow_stop_keeps(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *stop = NULL;
+	AxisTestReply reply;
+	gint64 artist;
+
+	artist = follow_with_albums(fx);
+	page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+	stop = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/stop", artist);
+	reply = get_as(fx, fx->admin, stop);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Stop following Bo Sample?");
+	assert_contains(reply.body, "The 4 albums the follow added stay in Music, with their files and downloads: "
+		"nothing is removed, and no file is touched.");
+	assert_contains(reply.body, ">Stop following</button>");
+	assert_csp_clean(reply.body);
+	save_page("follow-stop.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, stop, stop, "remove=no");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 1);
+	reply = post_as(fx, fx->admin, stop, stop, "confirm=yes&remove=no&expect=0");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=unfollowed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 4);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE follow_id IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'unfollowed'"), ==, 1);
+	reply = get_as(fx, fx->admin, stop);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "<h2>Follow this artist</h2>");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Stop following and remove.  Of four albums the follow added,
+ * one has a file and one has a download under way: the confirmation lists
+ * the other two by name, says that the two stay, and the post removes those
+ * two, ends the follow, and touches no file.
+ */
+static void
+test_follow_stop_removes(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *stop = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	gint64 artist;
+	gint64 filed;
+	gint64 flying;
+
+	artist = follow_with_albums(fx);
+	filed = album_of(fx, AXIS_TEST_MB_B1);
+	flying = album_of(fx, AXIS_TEST_MB_B3);
+	sql = g_strdup_printf("INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation,"
+		" last_seen_generation, changed_generation, changed) VALUES ((SELECT id FROM library_root ORDER BY id LIMIT 1),"
+		" %" G_GINT64_FORMAT ", 'Made Up/01 - Made Up.flac', 'audio', 1, 1, 0, 1, 0, 987651, 1, false, false, false,"
+		" 'present', 1, 1, 1, false) RETURNING id", fx->volume_id);
+	{
+		g_autofree gchar *file = axis_test_db_query(fx->t->db, sql);
+		g_autofree gchar *insert = g_strdup_printf("INSERT INTO music_file (album_id, file_id, format) VALUES (%"
+			G_GINT64_FORMAT ", %s, 'FLAC')", filed, file);
+
+		g_assert_nonnull(file);
+		axis_test_db_exec(fx->t->db, insert);
+	}
+	g_free(sql);
+	sql = g_strdup_printf("INSERT INTO music_grab (album_id, release_name, protocol, name_key) VALUES (%"
+		G_GINT64_FORMAT ", 'Bo Sample - Saltmere EP [FLAC]', 'usenet', 'bo sample saltmere ep flac')", flying);
+	axis_test_db_exec(fx->t->db, sql);
+
+	stop = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/stop-and-remove", artist);
+	reply = get_as(fx, fx->admin, stop);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Stop following Bo Sample and remove its albums without files?");
+	assert_contains(reply.body, "removes the 2 albums that the follow added and that have no file");
+	assert_contains(reply.body, "No file is touched.");
+	assert_contains(reply.body, "<bdi>Tidewater Almanac by Bo Sample</bdi>");
+	assert_contains(reply.body, "<bdi>Orchard Lanterns by Bo Sample &amp; The Placeholders</bdi>");
+	assert_lacks(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi>");
+	assert_lacks(reply.body, "<bdi>Saltmere EP by Bo Sample</bdi>");
+	assert_contains(reply.body, "2 albums stay because they have files (1) or a download that was sent or waits to "
+		"be imported (1).");
+	assert_contains(reply.body, "name=\"expect\" value=\"2\"");
+	assert_contains(reply.body, ">Stop following and remove albums</button>");
+	assert_csp_clean(reply.body);
+	save_page("follow-stop-remove.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* A list that changed since is not removed on the old word. */
+	{
+		g_autofree gchar *post = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/stop", artist);
+
+		reply = post_as(fx, fx->admin, stop, post, "confirm=yes&remove=yes&expect=3");
+		g_assert_cmpuint(reply.status, ==, 409);
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 4);
+		reply = post_as(fx, fx->admin, stop, post, "confirm=yes&remove=yes");
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, stop, post, "confirm=yes&remove=yes&expect=2");
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=unfollowed-removed");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 2);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B1), ==, filed);
+	g_assert_cmpint(album_of(fx, AXIS_TEST_MB_B3), ==, flying);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), >=, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'removed' AND text LIKE"
+		" 'Removed when the follow of Bo Sample ended%'"), ==, 2);
+}
+
+/* Following is an administrator's: a viewer's page has neither Follow nor
+ * the forms, and the forms refuse the viewer. */
+static void
+test_follow_viewer(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	gint64 artist;
+
+	switch_music(fx, TRUE);
+	artist = open_bo_sample(fx);
+	page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist);
+	form = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/follow", artist);
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Follow this artist");
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, page, form, TYPES_DEFAULT);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_follow"), ==, 0);
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -3157,5 +3829,14 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/remove-with-download", Fixture, NULL, test_remove_with_download);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unfound-notice", Fixture, NULL, test_unfound_notice);
 	AXIS_TEST_ADD_DB_CASE("/music/notices/held", Fixture, NULL, test_hold);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/only-new", Fixture, NULL, test_follow_only_new);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/types", Fixture, NULL, test_follow_types);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/removed-not-again", Fixture, NULL, test_follow_removed_not_again);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/share-of-budget", Fixture, NULL, test_follow_share_of_budget);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/three-failures", Fixture, NULL, test_follow_three_failures);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/stop-keeps", Fixture, NULL, test_follow_stop_keeps);
+	AXIS_TEST_ADD_DB_CASE("/music/follow/stop-removes", Fixture, NULL, test_follow_stop_removes);
+	AXIS_TEST_ADD_DB_CASE("/web/music/follow-viewer", Fixture, NULL, test_follow_viewer);
 	return g_test_run();
 }

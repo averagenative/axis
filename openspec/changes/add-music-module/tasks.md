@@ -337,12 +337,12 @@ In two pull requests: recognition with Missing songs and Duplicates, then the im
 ## 7. Stage 5: following an artist (simple)
 
 - [x] 7.1 The stage's spec delta (`music`) written from `design.md` section 12 before any code.
-- [ ] 7.2 Migration `music_follow`: `music_follow` and `music_follow_skip`.
-- [ ] 7.3 Follow on an artist's page: the two modes, the album types (question 2), the profile and folder; "All albums" through the reviewed list.
-- [ ] 7.4 The job `music.refresh_follows`: daily, spread across the day, within `music.provider_share` of MusicBrainz's requests in an hour; new albums of the chosen types after the follow's date, with the switch on; never an album a person removed.
-- [ ] 7.5 Stop following, and Stop following and remove its albums without files, each with its confirmation.
-- [ ] 7.6 The guide page "Follow an artist". Known limits: an album appears when MusicBrainz lists it.
-- [ ] 7.7 Tests named by the stage's scenarios, among them `/music/follow/all-from-list`, `/music/follow/only-new`, `/music/follow/types`, `/music/follow/removed-not-again`, `/music/follow/share-of-budget` and `/music/follow/three-failures`.
+- [x] 7.2 Migration `music_follow`: `music_follow` and `music_follow_skip`.
+- [x] 7.3 Follow on an artist's page: the two modes, the album types (question 2), the profile and folder; "All albums" through the reviewed list.
+- [x] 7.4 The job `music.refresh_follows`: daily, spread across the day, within `music.provider_share` (percent of MusicBrainz's 3,600 requests in an hour, counted in the database) ; new albums of the chosen types after the follow's date, with the switch on; never an album a person removed.
+- [x] 7.5 Stop following, and Stop following and remove its albums without files, each with its confirmation.
+- [x] 7.6 The guide page "Follow an artist". Known limits: an album appears when MusicBrainz lists it.
+- [x] 7.7 Tests named by the stage's scenarios, among them `/music/follow/all-from-list`, `/music/follow/only-new`, `/music/follow/types`, `/music/follow/removed-not-again`, `/music/follow/share-of-budget` and `/music/follow/three-failures`.
 
 ## 8. Stage 6: Fix tags, and names and folders (hard)
 

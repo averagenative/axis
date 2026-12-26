@@ -812,6 +812,16 @@ The owner decided on 2026-12-24 that following is wanted, in the shape of follow
 
 Table: `music_follow` (the artist, the mode, the album types, since when, the profile and folder, who followed, the last refresh and its failures) and `music_follow_skip`.
 
+**As built (stage 5).** The decisions that the text above leaves open:
+
+- **The pages.** The artist's page has a card, **Follow this artist**, which opens `/music/artists/<id>/follow`: the mode, the types (a bit set over the groups of an artist's page, 3 by default), the profile and the folder. "All albums" answers the review of the artist's stored albums, as a page of the same address; the list sent back follows. **Stop following** and **Stop following and remove its albums without files** each open a confirmation (`/stop`, `/stop-and-remove`). None of these pages asks MusicBrainz, and none of the posts: the refresh job reads the follow.
+- **The refresh.** `music.refresh_follows` runs every hour on the maintenance queue and reads a day's share of the follows (the 24th, at least one), the one read least recently first; a follow whose last read failed is tried again after 6 hours. A release group is added when its type is taken, its first release date is after the follow's day (a date that is only a month or a year counts from its first day, so a date that might be before the day is not added, and is weighed again at the next read), Axis does not manage it, and the follow has no skip for it.
+- **The share.** `music.provider_share` is a number of percent (50 by default) of MusicBrainz's 3,600 requests in an hour. A read is given what is left of it (`axis_meta_music_fetch_artist_albums_within()`: at most so many requests, then `AXIS_META_ERROR_SHARE`, having stored nothing). What the follows sent in the last hour is the sum of `music_follow.tried_requests` of those tried in it, kept in the database, so that a restart does not let the job ask more. The share counts the reads of artists' lists only: the jobs that fetch the releases of the albums that a follow adds are the module's ordinary ones, in the metadata queue, as for any album.
+- **Failures.** A read that fails for its artist (not found, an answer that cannot be read, the store) counts; MusicBrainz down, paused or off, the share used up and a stop count against no follow. The notice names the artist and links to the card on its page.
+- **Removing an album** records a skip for each follow of an artist credited on it, whoever added the album. Following again starts without the old follow's skips, from a new day.
+- **Stop following and remove** removes the albums the follow added that have no `music_file` and no open grab, which its confirmation lists by name and counts; the post carries that count and does nothing when it is not the count now. It writes no file and deletes none.
+- **Not built.** The event for plugins when a follow adds an album (Music has no plugin events yet): the album's History is the record. A button to read a follow at once.
+
 ## 13. Fix tags, and names and folders (stage 6)
 
 This stage writes into files that Axis did not make, so its design is written in full and reviewed before any code. What it holds, from the survey:
@@ -1017,7 +1027,7 @@ Named plainly, under Media, Music. Every row of actions follows the rule of the 
 | Missing songs | `/music/missing` | Stage 4: the albums that lack only a few songs, with their switch. |
 | History | `/music/history` | What Axis did for music: added, searched, grabbed, held, filed, tagged, refused. |
 | An album | `/music/albums/<id>` | The cover, the artist, the year and type, the state and why; the release (reference, matched or chosen) with Choose the release; the tracks, with their files and, from stage 2, their players; "Get the missing songs" or "Get this album", or "Stop looking"; a hold's question; the last search's releases with their verdicts; Search now and Search by hand; **Album settings** (profile, folder); from stage 6 the Tags card; Remove. |
-| An artist | `/music/artists/<id>` | The artist's albums from MusicBrainz by type, ticked as section 3 says, with Add these albums; from stage 5, Follow. |
+| An artist | `/music/artists/<id>` | The artist's albums from MusicBrainz by type, ticked as section 3 says, with Add these albums; from stage 5, the card Follow this artist, or Followed with Stop following. |
 | Add music | `/music/add` | Search by artist, album or both, or a MusicBrainz address; also reached from the header's search, whose results get a Music tab of artists (asked of MusicBrainz) and stored albums, and link here. |
 | Format profiles | `/music/profiles` | The format profiles, for administrators; changeable copies from stage 7. |
 | Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups. |
