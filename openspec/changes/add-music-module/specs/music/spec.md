@@ -285,15 +285,23 @@ Every notice of the Music module SHALL name its one album, folder, source or hel
 - **THEN** no notice is made, and the album's history and page say why
 
 ### Requirement: A profile keeps a lossless format as fetched or as MP3 V0
-A format profile SHALL say, for each format it accepts, whether that format is kept as fetched or as MP3 V0, and SHALL offer MP3 V0 only for FLAC, FLAC 24-bit, ALAC and ALAC 24-bit. Every built-in profile SHALL keep every format as fetched, with the rule "Convert M4A to MP3" off, until a person changes it. An import SHALL convert a download's songs only to MP3 V0, only when the album's profile keeps their format as MP3 V0 or its rule "Convert M4A to MP3" applies, and SHALL file them as they came, with the reason, when the profile names another target.
+A format profile SHALL say, for each format it accepts, whether that format is kept as fetched or as MP3 V0, and SHALL offer MP3 V0 only for FLAC, FLAC 24-bit, ALAC and ALAC 24-bit. Every built-in profile SHALL keep every format as fetched, with the rule "Convert M4A to MP3" off, until a person changes it. An import SHALL convert a download's songs only to MP3 V0, only when the album's profile keeps their format as MP3 V0 or its rule "Convert M4A to MP3" applies, and SHALL file them as they came, with the reason, when the profile names another target. The format that the album's decision named for the album SHALL decide for every song of it, and a song that cannot be converted SHALL make the whole album be filed as it came.
 
 #### Scenario: FLAC kept as MP3 V0
-- **WHEN** a download of the 12 FLAC files of "Copperfen Nights" is taken for an album whose profile keeps FLAC as MP3 V0
-- **THEN** 12 MP3 V0 files are filed, each recorded as converted from FLAC, and no FLAC file is filed
+- **WHEN** a download of the 12 FLAC files of "Copperfen Nights", 2 of whose lengths leave from 1 to 46 samples in the last frame of 1152, is taken for an album whose profile keeps FLAC as MP3 V0
+- **THEN** 12 MP3 V0 files are filed, each recorded as converted from FLAC, the 2 decode to at most 46 samples more than their FLAC files and the other 10 to exactly as many, and no FLAC file is filed
 
 #### Scenario: FLAC kept as fetched
 - **WHEN** the same download is taken for an album whose profile keeps FLAC as fetched
 - **THEN** the 12 FLAC files are filed as they came, and nothing is converted
+
+#### Scenario: FLAC of 16 and 24 bits in one download
+- **WHEN** a download of 10 FLAC files at 16 bits and 2 at 24 bits is taken for an album whose profile keeps FLAC 24-bit as MP3 V0 and FLAC as fetched
+- **THEN** the album is named "FLAC 24-bit", and all 12 songs are converted to MP3 V0
+
+#### Scenario: FLAC of 16 and 24 bits, the larger kept as fetched
+- **WHEN** the same download is taken for an album whose profile keeps FLAC as MP3 V0 and FLAC 24-bit as fetched
+- **THEN** all 12 FLAC files are filed as they came, and none is converted
 
 #### Scenario: The built-in profiles after the upgrade
 - **WHEN** Axis is upgraded to the release that converts at import
@@ -304,7 +312,7 @@ A format profile SHALL say, for each format it accepts, whether that format is k
 - **THEN** the album is filed as it came, and its page says "Axis converts to MP3 V0 only"
 
 ### Requirement: Convert M4A to MP3 is a rule of the profile, off unless a person turns it on
-A format profile SHALL have the rule "Convert M4A to MP3", off in every built-in profile. With it on, an import SHALL convert to MP3 V0 every song of a download that is AAC-LC or ALAC in an M4A. Switching it on SHALL ask for a confirmation that states that converting AAC to MP3 converts one lossy format into another, that the losses of the two encoders add up and cannot be undone, and that an AAC original is not kept. The rule SHALL NOT change what the search accepts. An AAC original SHALL NOT be kept; an ALAC original SHALL be kept only by "Also keep the lossless files". An M4A whose AAC is not AAC-LC SHALL be filed as it came, with the reason.
+A format profile SHALL have the rule "Convert M4A to MP3", off in every built-in profile. With it on, an import SHALL convert to MP3 V0 every song of a download that is AAC-LC or ALAC in an M4A. Switching it on SHALL ask for a confirmation that states that converting AAC to MP3 converts one lossy format into another, that the losses of the two encoders add up and cannot be undone, and that an AAC original is not kept. The rule SHALL NOT change what the search accepts. An AAC original SHALL NOT be kept; an ALAC original SHALL be kept only by "Also keep the lossless files". An M4A whose AAC is not AAC-LC SHALL be filed as it came, with the reason, and so SHALL every other song of its album.
 
 #### Scenario: AAC in M4A
 - **WHEN** the rule is on and a download of 9 AAC-LC songs in M4A is taken
@@ -318,12 +326,31 @@ A format profile SHALL have the rule "Convert M4A to MP3", off in every built-in
 - **WHEN** the rule is on and a download's songs are HE-AAC in M4A
 - **THEN** the album is filed as it came, and its page says that Axis does not convert HE-AAC
 
+#### Scenario: One HE-AAC song among AAC-LC songs
+- **WHEN** the rule is on and a download holds 8 AAC-LC songs and 1 HE-AAC song in M4A
+- **THEN** none of the 9 is converted, the 9 M4A files are filed as they came, and the album's page names the HE-AAC song as the reason
+
 #### Scenario: The search is unchanged
 - **WHEN** the rule is on in a profile that does not accept AAC, and a search finds a release whose name states AAC
 - **THEN** the release is refused as before, with the rule named
 
+### Requirement: A change of the profile during a conversion is honoured and said
+An import SHALL record the profile settings that decided a conversion (the album's profile, the format named, its Kept as, "Convert M4A to MP3" and "Also keep the lossless files" with its folder), and SHALL compare them, read under a lock that a save of the profile waits for, before the first song is published. When they differ, it SHALL remove the unit's outputs and decide the album again under the new settings, and the album's page SHALL say so. A change saved after the first song is published SHALL NOT stop the placing, and the album's page SHALL state the settings it was converted under and the change. Nothing SHALL be filed under a rule that was switched off without the album's page saying so.
+
+#### Scenario: Kept as changed before placing
+- **WHEN** a FLAC album converts under a profile that keeps FLAC as MP3 V0, and an administrator sets it back to As fetched before the first MP3 is published
+- **THEN** no MP3 is filed, the FLAC files are filed as they came, and the album's page says that the profile stopped keeping FLAC as MP3 V0 during the conversion
+
+#### Scenario: Convert M4A to MP3 switched off before placing
+- **WHEN** an AAC album converts, and an administrator switches "Convert M4A to MP3" off before the first MP3 is published
+- **THEN** no MP3 is filed, and the M4A files are filed as they came
+
+#### Scenario: A change after the first song is published
+- **WHEN** an administrator changes the album's profile after 5 of its 12 MP3 files were published
+- **THEN** the other 7 are published, and the album's page states the settings it was converted under and the time of the change
+
 ### Requirement: An album is converted whole before it is filed, or filed as it came
-An import that converts SHALL convert every song it files for one album as one unit, on this server's own worker or on a conversion worker, SHALL file the converted songs only after every song of the unit passed every check of its result, and SHALL file the album's songs as they came, with a plain reason on the album's page, when any song fails, when no worker can convert, or when the unit is not claimed within 30 minutes with no able worker connected. No import SHALL file some songs of an album converted and others as they came. A file that failed a check SHALL NOT be filed in place of its source.
+An import that converts SHALL convert every song it files for one album as one unit, on this server's own worker or on a conversion worker, SHALL file the converted songs only after every song of the unit passed every check of its result, and SHALL file the album's songs as they came, with a plain reason on the album's page, when any song fails, when no worker can convert, when the unit waited 30 minutes with no able worker connected, or when its wait for room ran out. No import SHALL file some songs of an album converted and others as they came. A file that failed a check SHALL NOT be filed in place of its source.
 
 #### Scenario: The last song fails
 - **WHEN** 11 of the 12 songs of a download pass their checks and the 12th does not decode to its length
@@ -353,26 +380,30 @@ Converting at import SHALL apply only to the songs an import files from a grab's
 - **THEN** its files are filed as they came
 
 ### Requirement: A converted song keeps its tags, its cover and its gaps
-A converted song SHALL be an MP3 with an ID3v2.3 tag and no ID3v1 tag. It SHALL carry the source's tags, less the container's own tags and the source's gapless and loudness records of iTunes, with the names of Vorbis comments written as an MP3 carries them, and with Axis's own fields when tags at import are on. It SHALL carry the source's front cover unchanged as a picture of the type front cover, and SHALL hold a LAME frame with the encoder's delay and padding. It SHALL be filed only when the tags read from it are those expected, its picture has the SHA-256 of the source's, and it decodes to the source's number of samples of music. The tags SHALL be written by ffmpeg in the encode, and by no other tag writer.
+A converted song SHALL be an MP3 with an ID3v2.3 tag and no ID3v1 tag. It SHALL carry the source's tags, less the container's own tags and the source's gapless and loudness records of iTunes, with the names of Vorbis comments written as an MP3 carries them, and with Axis's own fields when tags at import are on. It SHALL carry the source's front cover unchanged as a picture of the type front cover, and SHALL hold a LAME frame with the encoder's delay and padding. It SHALL be filed only when the tags read from it match the tags read from its source and the album's rows, its track and disc numbers are those of the album's decision, its picture has the SHA-256 of the source's, and it decodes to the source's number of samples of music, or to at most 46 more where ffmpeg's MP3 muxer writes a short padding. The tags SHALL be written by ffmpeg in the encode, and by no other tag writer.
 
 #### Scenario: Tags carried from FLAC
 - **WHEN** a FLAC song with the tags TITLE, ARTIST, ALBUM, MUSICBRAINZ_ALBUMID and REPLAYGAIN_TRACK_GAIN and a PNG cover is converted
 - **THEN** the MP3 has the title, artist and album, a TXXX "MusicBrainz Album Id" with the same value, the ReplayGain value, and an APIC picture of the type front cover with the PNG's SHA-256
 
+#### Scenario: Tags compared with a fixed expectation
+- **WHEN** the test song of fixed made-up tags is converted
+- **THEN** the MP3's frames are those of the expected list written by hand, frame for frame
+
 #### Scenario: Gapless from AAC
-- **WHEN** an AAC song's edit list and its `iTunSMPB` both say 1024 samples of priming and 145530 samples of music
-- **THEN** the MP3 decodes to 145530 samples, its first packet skips the encoder's delay, and its last packet discards the padding
+- **WHEN** an AAC song's edit list and its `iTunSMPB` both say 1024 samples of priming and 145530 samples of music, with the `iTunSMPB` before the cover in one file and after it in another
+- **THEN** each MP3 decodes to 145530 samples with ffmpeg 7.1.6 and with 9.0.3, its first packet skips the encoder's delay, and its last packet discards the padding
 
 #### Scenario: Two records that disagree
 - **WHEN** an AAC song's edit list and its `iTunSMPB` give different samples of music
 - **THEN** the album is filed as it came, and its page says that the song's two records of where its music starts and ends disagree
 
 #### Scenario: No record
-- **WHEN** an AAC song in M4A has neither an edit list that skips samples nor `iTunSMPB`
+- **WHEN** an AAC song in M4A has neither an edit list nor `iTunSMPB`
 - **THEN** the album is filed as it came, and its page says that converting it would add silence between songs
 
 ### Requirement: Also keep the lossless files keeps the originals apart
-A format profile SHALL have "Also keep the lossless files", which names a Music folder or none. When it names one, the lossless originals of a converted album SHALL be filed there under the same naming choice, after the converted songs, recorded as kept on purpose, never listed on Duplicates, and never added as an album of their own by recognition. An AAC original SHALL never be kept.
+A format profile SHALL have "Also keep the lossless files", which names a Music folder set aside for lossless copies, or none. The folder SHALL NOT be, contain or lie inside another library folder of any module, a download client's folder or an import folder, and the page SHALL refuse one that does, naming the folder it overlaps. Recognition SHALL skip it, and no import SHALL file an album into it except as a kept copy. When it names one, the lossless originals of a converted album SHALL be filed there under the same naming choice, after the converted songs, recorded as kept on purpose, and never listed on Duplicates. An AAC original SHALL never be kept.
 
 #### Scenario: ALAC kept
 - **WHEN** the rule "Convert M4A to MP3" is on, the profile keeps lossless files in the Music folder "Lossless copies", and a download of 10 ALAC songs is taken
@@ -382,11 +413,15 @@ A format profile SHALL have "Also keep the lossless files", which names a Music 
 - **WHEN** the same profile converts a download of AAC songs in M4A
 - **THEN** only the MP3 files are filed, and nothing is filed in "Lossless copies"
 
+#### Scenario: A folder inside the Music folder
+- **WHEN** an administrator names a folder inside the main Music folder, or the main Music folder itself, for lossless copies
+- **THEN** the page refuses it, names the Music folder it overlaps, and the profile is not changed
+
 ### Requirement: Converting at import has one notice, for a cause outside an album
 When no worker can convert downloads to MP3, Axis SHALL make one notice for administrators that names the cause and links to the Workers page, and SHALL end it when a worker can. An album filed as it came after a conversion failed SHALL NOT be a notice; its page and history SHALL say why.
 
 #### Scenario: No worker for three albums
-- **WHEN** this server's own worker is off, no worker of a person lists the kind, and three albums are filed as they came for that reason
+- **WHEN** this server's own worker is off, no worker of a person claims the kind, and three albums are filed as they came for that reason
 - **THEN** there is one notice, "No worker can convert downloads to MP3", linking to the Workers page, and none for each album
 
 #### Scenario: A worker again
