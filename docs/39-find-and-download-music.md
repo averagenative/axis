@@ -215,7 +215,9 @@ with why. Its cards are:
 - **Blocklist**, for administrators: the releases that no search takes for
   this album.
 - **Songs**: the songs of the release that they are counted against, disc
-  by disc, with their lengths.
+  by disc, with their lengths, and for each whether it is in the library.
+  An administrator gets a player for each song that has a file, and
+  **Play in another player**: see [Play music in Axis](40-play-music-in-axis.md).
 - **Releases**: every edition that MusicBrainz lists, with its date, its
   country, its media and its number of tracks.
 - **Album settings**, for administrators: its format profile and its
@@ -672,6 +674,8 @@ it.
 
 ## What Axis doesn't do for music yet
 
+- Play a song for someone who isn't an administrator, or convert a song
+  that a browser can't play. See [Play music in Axis](40-play-music-in-axis.md).
 - Write tags into the files that it files, or fix the tags of files in
   the library.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
