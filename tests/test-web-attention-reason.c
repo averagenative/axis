@@ -390,6 +390,15 @@ static const Case cases[] = {
 	{ "music.chosen_release", "7", 1, "module-off", NULL, "Copperfen Nights by Bo Sample", 0, NULL,
 	  "Axis no longer checks whether the release chosen for the album Copperfen Nights by Bo Sample is one of its "
 	  "own: its module is switched off.", T },
+	{ "music.follow", "3", 1, "ok", "Bo Sample", "Bo Sample", 0, NULL,
+	  "Axis read the followed artist Bo Sample at MusicBrainz again.", T },
+	{ "music.follow", "3", 1, "failing", "Bo Sample", NULL, 0, NULL,
+	  "The followed artist Bo Sample no longer needs attention.", T },
+	{ "music.follow", "3", 1, "gone", NULL, "Bo Sample", 0, NULL,
+	  "The followed artist Bo Sample is no longer followed.", T },
+	{ "music.follow", "3", 1, "gone", NULL, NULL, 0, NULL, "The followed artist is no longer followed.", F },
+	{ "music.follow", "3", 1, "module-off", NULL, "Bo Sample", 0, NULL, "Axis no longer checks whether the "
+	  "followed artist Bo Sample can be read at MusicBrainz: its module is switched off.", T },
 	{ "music.held", "7", 3, "imported", "Copperfen Nights by Bo Sample", NULL, 0, NULL,
 	  "The songs of the download that the album Copperfen Nights by Bo Sample waited on were filed.", T },
 	{ "music.held", "7", 3, "deleted", NULL, "Copperfen Nights by Bo Sample", 0, NULL,

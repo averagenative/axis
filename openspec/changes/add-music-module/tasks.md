@@ -282,19 +282,20 @@ Review:
 
 Build:
 
-- [ ] 4.1 The album's page gives each track that has a file an `<audio controls preload="none">` with one `<source>` of the file's play address and its type from the probe; a track without a file shows its title, length and "Not in the library".
-- [ ] 4.2 A track of a format that most browsers are believed not to play (`design.md` section 9) says so on its row and offers its play link.
-- [ ] 4.3 "Play in another player": a POST with the form's token that answers an `.m3u` list of the album's play links in order, each expiring as a file's play link does, not cached.
+- [x] 4.1 The album's page gives each track that has a file an `<audio controls preload="none">` with one `<source>` of the file's play address and its type from the probe; a track without a file shows its title, length and "Not in the library".
+- [x] 4.2 A track of a format that most browsers are believed not to play (`design.md` section 9) says so on its row and offers its play link.
+- [x] 4.3 "Play in another player": a POST with the form's token that answers an `.m3u` list of the album's play links in order, each expiring as a file's play link does, not cached.
 - [ ] 4.4 One track after another: `hx-trigger="ended"` on each player, a route for the next track's player, and `autoplay` on it; the fallback (the next player appears, ready) where a browser does not start it. Tried in Chrome, Firefox and Safari, and the result for each written into the guide page (A20).
-- [ ] 4.5 The players share the preview's limit of streams at once; for administrators only (question 5). A21 and A41 checked.
-- [ ] 4.6 The guide page "Play music in Axis" (`docs/40-play-music-in-axis.md`): what plays in which browser, the outside player, and what happens when a track ends. Known limits: no transcoding; formats a browser cannot play; whether the next track starts by itself depends on the browser.
+  - Built: the page of an album carries the players with `hx-trigger="ended"`, `/music/albums/:id/songs/:track/player` answers the next player with `autoplay`, and the guide page says what is believed and not tried. NOT done: the trial in Chrome, Firefox and Safari (the agent that built it had no browser): the guide's known limits say so, and A20 stays open until a person tries the album page in the three.
+- [x] 4.5 The players share the preview's limit of streams at once; for administrators only (question 5). A21 and A41 checked: A21 by a test (several ranges get the whole file with 200); A41 is not checked in a browser (the content security policy is unchanged, and the file page already plays audio from Axis's own address).
+- [x] 4.6 The guide page "Play music in Axis" (`docs/40-play-music-in-axis.md`): what plays in which browser, the outside player, and what happens when a track ends. Known limits: no transcoding; formats a browser cannot play; whether the next track starts by itself depends on the browser.
 
 Tests, `music`:
 
-- [ ] 4.10 `/web/music/player/play`: Play an album.
-- [ ] 4.11 `/web/music/player/unplayable`: A format most browsers cannot play.
-- [ ] 4.12 `/web/music/player/m3u`: Play in another player.
-- [ ] 4.13 `/web/music/player/not-admin`: Not an administrator.
+- [x] 4.10 `/web/music/player/play`: Play an album.
+- [x] 4.11 `/web/music/player/unplayable`: A format most browsers cannot play.
+- [x] 4.12 `/web/music/player/m3u`: Play in another player.
+- [x] 4.13 `/web/music/player/not-admin`: Not an administrator.
 
 ## 5. Stage 3: telling Navidrome (simple)
 
@@ -330,19 +331,19 @@ In two pull requests: recognition with Missing songs and Duplicates, then the im
 - [ ] 6.5 Missing songs (`/music/missing`): the albums Partly in library that lack at most 3 songs by default, the filter, the switch on each row, "Get the missing songs" for the ticked albums with its confirmation.
 - [ ] 6.6 Duplicates: the module's hook lists two copies of one release group, with "Delete this copy" and its confirmation.
 - [ ] 6.7 The import folder for music (`src/import/axis-import-folder.c` and the watch): a Music folder of the kind import, its destination, its profile, whether it adds albums, "Tag what this folder brings in" off by default, "Clean up after filing"; settled, leased and moved as for books; checked as a download.
-- [ ] 6.8 The guide pages "Recognize the music you already have" and "Put music into an import folder", and `docs/06-identify-movies-and-series-on-disk.md` updated. Known limits: the time recognition takes at MusicBrainz's pace; folders not recognized.
+- [ ] 6.8 The guide pages "Recognize the music you already have" and "Put music into an import folder" (`docs/43-` and `docs/44-`: 40 is the player's page, 41 is kept for Navidrome, 42 is "Follow an artist"), and `docs/06-identify-movies-and-series-on-disk.md` updated. Known limits: the time recognition takes at MusicBrainz's pace; folders not recognized.
 - [ ] 6.9 Tests named by the stage's scenarios, among them `/music/identify/release-id`, `/music/identify/two-groups-asked`, `/music/identify/nothing-written`, `/music/identify/switch-off`, `/music/identify/restart`, `/web/music/missing-songs`, `/music/duplicates/two-copies`, `/music/import-folder/files-an-album`, `/music/import-folder/tags-untouched`, `/music/import-folder/album-complete-already` and `/music/import-folder/missing-songs-only`.
 - [ ] 6.10 The review of stage 4 by someone who did not write it, as `design.md` "Independent review" says for 4.
 
 ## 7. Stage 5: following an artist (simple)
 
-- [ ] 7.1 The stage's spec delta (`music`) written from `design.md` section 12 before any code.
-- [ ] 7.2 Migration `music_follow`: `music_follow` and `music_follow_skip`.
-- [ ] 7.3 Follow on an artist's page: the two modes, the album types (question 2), the profile and folder; "All albums" through the reviewed list.
-- [ ] 7.4 The job `music.refresh_follows`: daily, spread across the day, within `music.provider_share` of MusicBrainz's requests in an hour; new albums of the chosen types after the follow's date, with the switch on; never an album a person removed.
-- [ ] 7.5 Stop following, and Stop following and remove its albums without files, each with its confirmation.
-- [ ] 7.6 The guide page "Follow an artist". Known limits: an album appears when MusicBrainz lists it.
-- [ ] 7.7 Tests named by the stage's scenarios, among them `/music/follow/all-from-list`, `/music/follow/only-new`, `/music/follow/types`, `/music/follow/removed-not-again`, `/music/follow/share-of-budget` and `/music/follow/three-failures`.
+- [x] 7.1 The stage's spec delta (`music`) written from `design.md` section 12 before any code.
+- [x] 7.2 Migration `music_follow`: `music_follow` and `music_follow_skip` (a person's no to an album, by its MusicBrainz ids and for each artist credited on it, which outlives a follow), and the trigger that gives the follow and the refusals of an artist MusicBrainz merged into another to the one kept.
+- [x] 7.3 Follow on an artist's page: the two modes, the album types (question 2), the profile and folder; "All albums" through the reviewed list.
+- [x] 7.4 The job `music.refresh_follows`: daily, spread across the day, within `music.provider_share` (percent of MusicBrainz's 3,600 requests in an hour, counted in the database); new albums of the chosen types after the follow's date, from the list just read, with the switch on; never an album a person removed or left unticked, nor one album twice under two ids; a read that fails for its artist counts against that follow alone, and the run goes on.
+- [x] 7.5 Stop following, and Stop following and remove its albums without files, each with its confirmation.
+- [x] 7.6 The guide page "Follow an artist" (`docs/42-follow-an-artist.md`). Known limits: an album appears when MusicBrainz lists it; an old album first listed with only a recent release is taken for new; two albums with the same title, type and year are one; a read takes at most 2,000 albums; the follow's day is the date in UTC.
+- [x] 7.7 Tests named by the stage's scenarios, among them `/music/follow/all-from-list`, `/music/follow/only-new`, `/music/follow/types`, `/music/follow/removed-not-again`, `/music/follow/one-album-two-ids`, `/music/follow/share-of-budget`, `/music/follow/three-failures`, `/music/follow/one-artist-fails`, `/music/follow/left-alone`, `/music/follow/stop-removes`, `/music/follow/stop-removes-refuses`, `/music/follow/stop-during-read` and `/music/follow/artist-merge`.
 
 ## 8. Stage 6: Fix tags, and names and folders (hard)
 

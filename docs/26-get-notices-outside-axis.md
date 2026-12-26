@@ -6,9 +6,10 @@ also shows how to send other events, such as a failed download, to a service
 or to a server of your own. Axis sends to up to five destinations, such as
 your phone and a chat room, and each destination gets the events you choose
 for it. The plugin **Webhook notifier** does the sending. Allow about 10
-minutes. The notices of every module go out alike: of Music in this version,
-only the notice that MusicBrainz's answers can't be read, because Axis
-doesn't download music yet.
+minutes. The notices of every module go out alike, those of Music
+included: an album that needs you, a download that waits for you, a
+followed artist that can't be read, and MusicBrainz's answers that can't be
+read.
 
 ## Before you begin
 
