@@ -513,3 +513,292 @@ When no worker can convert downloads to MP3, Axis SHALL make one notice for admi
 #### Scenario: A worker again
 - **WHEN** this server's own worker is switched on again and registers
 - **THEN** the notice ends
+
+### Requirement: Fix tags is off until an administrator switches it on
+Axis SHALL NOT write or rename a file in a Music library folder that it did not make unless the setting "Fix tags" (`music.fix_tags`), which is off by default, is on, and a person confirmed a plan that names the file. Switching it on SHALL be a confirmation page that states what it permits. While it is off, an album's Tags card SHALL show where its files' tags differ from MusicBrainz, from a comparison that opens no file for writing, and no page SHALL offer a button that writes.
+
+#### Scenario: Off by default
+- **WHEN** an administrator opens the Tags card of "Copperfen Nights", whose files' tags differ from MusicBrainz, on an installation where Fix tags was never switched on
+- **THEN** the card shows the differences of its last comparison, says that Fix tags is off with a link to Music settings, and offers no button that writes
+
+#### Scenario: Comparing writes nothing
+- **WHEN** an administrator compares the tags of every album of a Music folder
+- **THEN** no file of the folder is opened for writing, and each file's size, inode and times are as they were
+
+#### Scenario: Switching it on
+- **WHEN** an administrator switches Fix tags on
+- **THEN** a confirmation page says that Axis may then write tags and rename albums only through a plan that a person confirmed, and that each original is kept in the recycle folder of its disk for the recycle period, and nothing is written by the switch itself
+
+### Requirement: Fix tags writes only the songs of albums Axis is sure of
+Fix tags SHALL write a file only when it is an MP3 or FLAC song of an album, matched to a track of the album's release, whose album came by Axis's import or whose folder recognition is sure of, by its evidence or by a person's answer; the file has one link and its owner's write bit; Axis can give a new file its owner, group and mode; and its disk is online and writable. It SHALL leave as they are, saying why: the songs of a folder that waits for a person's answer or was not recognized, songs on their own and mixes, the songs of a folder that names two albums, a file not matched to a track, an Ogg, Opus or M4A file, a file with another hard link, and a file that the tag writer cannot account for byte for byte.
+
+#### Scenario: A folder that waits for an answer
+- **WHEN** the folder "Bo Sample/Saltmere Demos" waits for a person's answer, and a plan of Bo Sample's albums is made
+- **THEN** its files are not in the plan, and the plan counts them as a folder that recognition is not sure of
+
+#### Scenario: Songs on their own
+- **WHEN** a Music folder has songs at its top and a folder "Mixes" of songs on their own
+- **THEN** no plan includes them
+
+#### Scenario: A file with another hard link
+- **WHEN** a song of "Copperfen Nights" has a second hard link in a download client's folder
+- **THEN** it is left as it is, with "It has another hard link", and its album is left out of runs
+
+#### Scenario: A read-only file
+- **WHEN** a song of "Copperfen Nights" lacks its owner's write bit
+- **THEN** it is left as it is, with "It is read-only"
+
+#### Scenario: A file of another owner
+- **WHEN** a song belongs to another user than Axis's, and Axis cannot give a new file that owner
+- **THEN** it is left as it is, with "Axis could not give a new file its owner"
+
+#### Scenario: An Ogg file
+- **WHEN** an album recognized for sure holds Ogg Vorbis, Opus or M4A files
+- **THEN** they are left as they are, with their format as the reason
+
+### Requirement: A plan shows every change before anything is written
+For each file, a plan SHALL list each field Axis owns there with its value now and after, and whether the write adds, changes, removes or leaves it, and SHALL list every frame or comment that the write removes or replaces, with why. Its head SHALL state the outcome in numbers. Making, comparing or showing a plan SHALL write no file. When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one, the plan SHALL say that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album. A plan SHALL say how many of its files have an ID3v1 or APEv2 tag, and that it stays.
+
+#### Scenario: The preview
+- **WHEN** an administrator opens the plan of "Copperfen Nights", whose 12 files lack MusicBrainz ids and name another release's label
+- **THEN** each file lists its ids as added and the label as removed with why, every frame removed is listed by its key, and the head says how many files and fields change
+
+#### Scenario: Opening a plan writes nothing
+- **WHEN** an administrator opens a plan, keeps a field and compares the album again
+- **THEN** no file of the album is opened for writing
+
+#### Scenario: Navidrome's ids
+- **WHEN** a Navidrome is set up for the Music folder, and the plan of "Copperfen Nights" adds a MusicBrainz album id to its files
+- **THEN** the plan says that Navidrome gives the album a new id, that its star, rating and play counts move to it, that an app that kept the old id sees a new album, and recommends one album first
+
+#### Scenario: Old tags said
+- **WHEN** 2 files of the plan have an ID3v1 tag and 1 an APEv2 tag
+- **THEN** the plan says so, and that Axis leaves them as they are
+
+### Requirement: A person may keep fields as they are
+"Keep as it is" on a field SHALL add the field's group to the album's list of fields to keep, and Music settings SHALL hold a list for every album. A kept field's frames and comments SHALL stay as they are, byte for byte. The release's MusicBrainz ids and facts SHALL be one group. Fix tags SHALL NOT write or remove genre, comments, lyrics, ReplayGain, pictures, ratings, play counts, sort names or any other frame or comment that Axis does not own. "Skip this album" SHALL leave an album out of every run until a person takes it back.
+
+#### Scenario: Keep the title
+- **WHEN** a person presses Keep as it is on the title of "03 - Example Light.mp3", whose title differs from MusicBrainz, and the album is written
+- **THEN** every file's title frames have the bytes they had, and the other fields are written
+
+#### Scenario: Keep the release
+- **WHEN** "The release" is kept for every album, and an album whose files name another release is written
+- **THEN** no MusicBrainz id and no fact of a release is added, changed or removed in its files
+
+#### Scenario: Fields Axis never owns
+- **WHEN** a file with a genre, a comment, lyrics, ReplayGain values, a picture and a rating is written
+- **THEN** each of them has, in the written file, the bytes it had, in the same order
+
+#### Scenario: Skip this album
+- **WHEN** a person presses Skip this album on "Copperfen Nights", and a plan of every album runs
+- **THEN** no file of "Copperfen Nights" is written, and its card says that it is skipped
+
+### Requirement: A plan is written only to the files it was made from
+Before an album is written, and again before each of its files, Axis SHALL check that each file has the inode, the size and the tag bytes (their SHA-256) of the plan, and that the album's release and its fields to keep are those of the plan; otherwise it SHALL write none of the album's files not yet written, and SHALL say that the album changed since its plan. A run SHALL write the values stored in the plan, never values fetched again. A confirmation posted for a plan that is no longer current SHALL write nothing.
+
+#### Scenario: A file changed after its plan
+- **WHEN** another tagger changes the title of one file of "Copperfen Nights" after its plan was made, and the album's run begins
+- **THEN** no file of the album is written, and the run's page says "Copperfen Nights changed since its plan. Compare again."
+
+#### Scenario: A form of an old plan
+- **WHEN** an administrator confirms a plan from a page opened before the album was compared again
+- **THEN** nothing is written, and the current plan is shown
+
+#### Scenario: Values stored at the plan
+- **WHEN** MusicBrainz changes a track's title after the plan was made, and the plan runs
+- **THEN** the file gets the title the plan showed
+
+### Requirement: An album is written whole, unless a person chooses otherwise
+When a file of an album cannot be written, Fix tags SHALL write none of the album's files, saying why, unless a person chose "Write the files Axis can" on the album's plan, whose confirmation says that a player may show the album as two.
+
+#### Scenario: One file cannot be written
+- **WHEN** one of the 12 files of "Copperfen Nights" has an ID3v2.2 tag, and a plan of every album runs
+- **THEN** no file of the album is written, and the plan says why
+
+#### Scenario: Write the files Axis can
+- **WHEN** a person presses Write the files Axis can on that album's plan and confirms
+- **THEN** its other 11 files are written, and the confirmation had said that a player may show the album as two
+
+### Requirement: The files a run leaves as they are are counted before it starts
+A plan SHALL show, before its run, the files it leaves as they are, by reason, each reason with its count and the list of its files; the albums it leaves out, by reason; the items it removes, by field; and, for each disk, the bytes it writes, the room it needs and how long it takes at its pace.
+
+#### Scenario: Counted by reason
+- **WHEN** a plan of every album includes 40 files with ID3v2.2 tags and 3 with unsynchronised tags
+- **THEN** its page shows "It has an ID3v2.2 tag" with 40 and "Its tag is unsynchronised" with 3, each a link to its files, before anything is written
+
+### Requirement: A file is replaced only by its proven copy, and its original is kept
+For each file, Axis SHALL write the new file under a temporary name in the song's folder, prove it, flush it, read it back from the disk and compare its SHA-256 with the writer's; give it the original's owner, group, mode and extended attributes; check the original unchanged; give the original a second name in the recycle folder of its own disk; exchange the two names in one step; check the original again; and remove the original's temporary name. At every moment, the song's name SHALL name a whole file, and the original SHALL have a name until the recycle cleanup removes it after its period. A crash at any step SHALL leave either the original under the song's name, or the new file under it with the original in the recycle folder, and the next run SHALL finish or redo the step. The new file's modification time SHALL be the time of the write.
+
+#### Scenario: A file written
+- **WHEN** a run writes "03 - Example Light.mp3"
+- **THEN** under its name is a file with the plan's tags, the original's audio bytes, owner, group, mode and extended attributes, and the original is in the recycle folder with its SHA-256 recorded
+
+#### Scenario: Axis stops at any step
+- **WHEN** Axis stops at any step of a file's write
+- **THEN** the song's name names the original or the proven new file, the original has a name, and the next run ends with the new file under the song's name, the original in the recycle folder and no temporary name left
+
+#### Scenario: The read-back differs
+- **WHEN** a byte of the new file changes on the disk after its proof and before it is read back
+- **THEN** the new file is removed, the original stays under its name, and the run stops with one notice
+
+#### Scenario: Changed during the write
+- **WHEN** another program writes into the original while Axis writes its new file
+- **THEN** the new file is removed, the original is under its name as the other program left it, and the album stops with "It changed during the write"
+
+#### Scenario: Changed just before the exchange
+- **WHEN** another program writes into the original after Axis last looked at it and before the names are exchanged
+- **THEN** the names are exchanged back, the original with that write is under the song's name, Axis's file is removed, and the album stops
+
+#### Scenario: A disk that cannot exchange names
+- **WHEN** a song's disk does not support exchanging two names
+- **THEN** nothing is replaced, the original keeps its one name, and the disk's albums are left out of the run with why
+
+### Requirement: A run needs room, and waits for it
+Before each album, Axis SHALL check that the disk's free space is at least the size of the album's new files and the free space to keep; otherwise the album SHALL wait, keeping its place, while other disks' albums go on. An album that can never fit beside its originals SHALL be left out, with why. Fix tags SHALL NOT run while replaced files are kept less than a day.
+
+#### Scenario: No room
+- **WHEN** the disk of "Copperfen Nights" has less free space than its new files and the free space to keep
+- **THEN** the album waits, the run goes on with albums of other disks, and the album is written once the recycle cleanup has freed the room
+
+#### Scenario: An album that never fits
+- **WHEN** an album's new files need more than the disk's free space and the run's own originals still kept on it
+- **THEN** the album is left out with "There is not room on" the disk "to write this album beside its originals", and the run goes on
+
+#### Scenario: Replaced files kept less than a day
+- **WHEN** Keep replaced files is set to 0, and an administrator confirms a plan
+- **THEN** the run does not start, and the page says why and links to the setting
+
+### Requirement: A run of many albums is a background job that can be stopped and taken up again
+A run SHALL write album by album in a background job, only within its hours and under its rate, and SHALL keep its place when it is stopped, so that "Go on" takes it up at the first file not written. An error of a file SHALL stop its album, and the run SHALL go on; an error of a disk SHALL leave that disk's albums for later; a written file that fails its proof or its read-back SHALL stop the run. The run's page SHALL show its progress, and one notice SHALL name the run when it ends.
+
+#### Scenario: An error stops its album
+- **WHEN** the eighth file of "Copperfen Nights" cannot be read during a run of 20 albums
+- **THEN** the album's first 7 files stay written, the album's line says where it stopped and why with Undo this album and Write the rest, and the run goes on with the next album
+
+#### Scenario: An error of a disk
+- **WHEN** a disk becomes read-only during a run
+- **THEN** the album being written stops, the other albums of that disk wait, and the albums of other disks are written
+
+#### Scenario: A proof fails
+- **WHEN** a written file fails its proof
+- **THEN** the run stops, its page says why, and one notice names the run
+
+#### Scenario: Its hours
+- **WHEN** a run's window is 01:00 to 07:00 and it is 07:00
+- **THEN** the run ends its file and waits until 01:00
+
+#### Scenario: Stop and go on
+- **WHEN** a person presses Stop during the fifth file of an album, and later Go on
+- **THEN** no temporary file is left, and the run takes up the album at its fifth file
+
+#### Scenario: One notice
+- **WHEN** a run of 703 albums ends with 3 albums stopped
+- **THEN** there is one notice, which names the run and links to its page, and none for each album
+
+### Requirement: Undo puts the originals back
+Within the recycle period, Undo SHALL put each original back byte for byte, after checking by SHA-256 that the file under the song's name is the one Axis wrote and that the recycled original is the one kept, by exchanging the two names in one step. After the period, Undo SHALL make a plan from the values stored before the write, which a person reviews first. A file changed since Axis wrote it SHALL NOT be undone, and SHALL be listed. Undo SHALL be offered for an album and for a run.
+
+#### Scenario: Within the period
+- **WHEN** a person undoes "Copperfen Nights" a day after its tags were written
+- **THEN** each of its files is byte for byte the file it was before, under its name, and Axis's files are in the recycle folder
+
+#### Scenario: After the period
+- **WHEN** a person undoes the album after the recycle period
+- **THEN** a plan shows each field going back to its old value and each removed item coming back, and nothing is written until it is confirmed
+
+#### Scenario: A file changed since
+- **WHEN** another tagger changed one file of the album after Axis wrote it, and the album is undone
+- **THEN** that file is left as it is and listed, and the album's other files are undone
+
+#### Scenario: A whole run
+- **WHEN** a person undoes a run of 703 albums within the period
+- **THEN** each album of the run is undone as a background job, and the confirmation had named the files that would be left
+
+### Requirement: Old tags and the versions of ID3v2 stay as they are
+Fix tags SHALL leave ID3v1 and APEv2 tags as they are, and say so in each plan; SHALL keep an ID3v2.4 tag as ID3v2.4 and give a file without an ID3v2 tag ID3v2.3; and SHALL leave a file with an ID3v2.2 tag as it is.
+
+#### Scenario: ID3v1 and APEv2
+- **WHEN** an MP3 file with an ID3v1 and an APEv2 tag after its audio is written
+- **THEN** both are, in the written file, the bytes they were
+
+#### Scenario: ID3v2.4
+- **WHEN** an MP3 file with an ID3v2.4 tag is written
+- **THEN** its tag is ID3v2.4
+
+#### Scenario: ID3v2.2
+- **WHEN** an album holds an MP3 file with an ID3v2.2 tag
+- **THEN** the file is left as it is, and counted under its reason
+
+### Requirement: A rename plan brings albums to the naming choice, at a person's word
+Axis SHALL rename files and folders in a library only through a rename plan that a person confirmed, while Fix tags is on. The plan SHALL show each file's and folder's path now and after, and SHALL say when most of its folders follow another naming choice than the setting's; its confirmation SHALL name the counts of files and folders, and say that playlists by path lose the renamed songs. Renames SHALL stay within a disk, SHALL never be made over a name (one that differs only in case or in Unicode's form counts as taken), and SHALL be undone by Undo where the old paths are free. A folder SHALL be moved only when it holds no audio file but the album's. A lyrics file named as a song SHALL be renamed with it, and no other file SHALL be renamed. A folder SHALL be removed only when the run emptied it and it holds nothing. An error during an album's rename SHALL put the album back.
+
+#### Scenario: The plan
+- **WHEN** an administrator makes a rename plan of Bo Sample's albums with the naming choice Artist/Album (Year)/NN - Title
+- **THEN** it shows "Bo Sample/Bo Sample -2019- Copperfen Nights/3 - Example Light.mp3" becoming "Bo Sample/Copperfen Nights (2019)/03 - Example Light.mp3", and nothing is renamed until it is confirmed
+
+#### Scenario: Folders named otherwise
+- **WHEN** most of the plan's folders are named like Artist/Artist -Year- Album, and the naming choice is another
+- **THEN** the plan says so first, with how many folders it would rename
+
+#### Scenario: A taken name
+- **WHEN** the new name of a song is taken by another file, or by one that differs from it only in case
+- **THEN** the album is left as it is, and the plan names both paths
+
+#### Scenario: A change of case
+- **WHEN** a folder "bo sample" is renamed to "Bo Sample" on a disk that folds case
+- **THEN** the folder has the new name, and nothing else changed
+
+#### Scenario: Two files numbered wrongly
+- **WHEN** the files of tracks 3 and 4 have each other's names
+- **THEN** both get their right names, and neither is renamed over the other
+
+#### Scenario: A folder with other songs
+- **WHEN** an album's folder also holds songs that are not the album's
+- **THEN** the folder is not moved, and the album's files are renamed within it
+
+#### Scenario: Files beside a song
+- **WHEN** a song has a lyrics file of the same name, and its folder has a cue sheet that names the songs
+- **THEN** the lyrics file is renamed with the song, the cue sheet is not changed, and the plan said that it names the old names
+
+#### Scenario: An emptied folder
+- **WHEN** a run moves the only album out of an artist's old folder, and another folder has a hidden file left in it
+- **THEN** the emptied folder is removed, and the folder with the hidden file stays
+
+#### Scenario: An error puts the album back
+- **WHEN** the disk refuses the new name of the album's fifth file
+- **THEN** every file and the folder of the album are back under their old names, and the album says why
+
+#### Scenario: Another disk
+- **WHEN** an album's new folder would be on another disk than its files
+- **THEN** the album is left as it is, with "Its new folder is on another disk"
+
+#### Scenario: Undo of a rename
+- **WHEN** a person undoes a rename of "Copperfen Nights"
+- **THEN** each file and the folder are back under their old paths, where those are free
+
+### Requirement: A retag and a rename are never one step
+Axis SHALL NOT rename an album while a write of its tags is not finished, nor before the media servers' notice of its folder after the tags has been sent and has been quiet, and SHALL NOT write an album's tags while a rename of it is not finished. After an album's tags are written, and again after it is renamed, Axis SHALL tell the media servers once for each folder that changed: for a rename, the new folder, and the nearest folder above the old one that still exists inside the library folder.
+
+#### Scenario: The rename waits for the retag's rescan
+- **WHEN** a person confirms a rename plan of "Copperfen Nights" while the notice of its folder after its tags waits to be sent to Navidrome
+- **THEN** the album is renamed only after that notice was sent and quiet
+
+#### Scenario: Told once for each folder
+- **WHEN** an album's 12 files are written and then the album is renamed within its artist's folder
+- **THEN** Navidrome is told of the album's folder once after the tags, and of the new folder and the artist's folder once after the rename
+
+### Requirement: A person may replace an album's files with a download by hand
+For a grab by hand of an album that has every song, whose download the import would take whole, the import's page SHALL offer "Replace this album's files with these", set apart, whose confirmation states that the album's files go to the recycle folder for its period and that the download's songs are filed in their place. Axis SHALL replace an album's files only so: never automatically, never from a search, and never for an album that lacks songs.
+
+#### Scenario: Replace
+- **WHEN** a person grabbed a release of "Copperfen Nights", which has every song, by hand, and confirms Replace this album's files with these
+- **THEN** the 12 new songs are filed and named by the naming choice, the 12 old files are in the recycle folder, and the album's songs are the new files
+
+#### Scenario: Not offered
+- **WHEN** the download by hand lacks a song of the album's release
+- **THEN** the button is not offered, and the page says why
+
+#### Scenario: Never automatic
+- **WHEN** a search finds a release of "Copperfen Nights" in a format its profile prefers, and the album has every song
+- **THEN** nothing is grabbed for it, and no file of the album is replaced

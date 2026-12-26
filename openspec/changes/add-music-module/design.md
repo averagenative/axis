@@ -531,7 +531,7 @@ The import records the matched release, the file of each track and the evidence 
 
 An album that has songs already takes from a download only the songs it lacks, as above. Its release stays the one its songs were matched to. A download of another release of the group is assigned to that release's tracks, and each song that L lacks is found among them by its recording id, or by its title and length when the ids are missing. So a missing song can come from a deluxe edition into an album of the standard edition, as the same song.
 
-A download for an album that has every song can only come from a person's grab by hand. Its import is blocked with "Copperfen Nights has every song already", as a book's second download is. Replacing an album's files by hand is left to a later task (stage 6, "Replace this album's files").
+A download for an album that has every song can only come from a person's grab by hand. Its import is blocked with "Copperfen Nights has every song already", as a book's second download is. Replacing an album's files by hand is left to stage 6 (section 13, "Replacing an album's files by hand").
 
 ### As built in stage 1c, without tags
 
@@ -870,39 +870,316 @@ Table: `music_follow` (the artist, the mode, the album types, since when, the pr
 
 ## 13. Fix tags, and names and folders (stage 6)
 
-This stage writes into files that Axis did not make, so its design is written in full and reviewed before any code. What it holds, from the survey:
+The owner's decisions that this section carries:
 
-### What fixing means
+- 2026-12-24: retagging the files already in a library is off until an administrator switches it on, and "'fixing' tags should definitely be a feature", with a preview of each change before anything is written. Nothing in a library is renamed except by a plan that a person reviewed.
+- 2026-12-25: tags are written by Axis itself, in pure C and with no new dependency, and MP3 tags are ID3v2.3. Albums are named as the collection is, by the naming choice (`music.naming`, section 7).
+- The collection the design is measured against, from the owner's description: about 900 GB, mostly MP3 (about 94% ID3v2.3, 6% ID3v2.4 and a few ID3v2.2), in folders such as `Bo Sample/Bo Sample -2019- Copperfen Nights/03 - Example Light.mp3`, often with one or two songs of an album in a folder, and loose songs and mixes beside the albums.
 
-Fixing makes a file's tags say what MusicBrainz says of the release the file was matched to: the fields of section 8. Left alone by default: genre, comments, ratings, ReplayGain and lyrics; Axis never clears a file's tags. Cleaned only as a choice: ID3 tags inside FLAC files, and APEv2 tags in MP3 files.
+This text replaces the outline that stood here. Two rules hold throughout, and each step below is written to keep them:
 
-Fix tags is off until an administrator switches it on (`music.fix_tags`, owner, 2026-12-24). While it is off, an album's page still shows where its files' tags differ from MusicBrainz, in its **Tags** card, and writes nothing.
+1. **The file in a library is the only copy.** At every moment, from the plan to the end of the recycle period, the person's file is whole under a name: its own, or a second name in the recycle folder of its own disk, made before anything replaces it. Nothing in this stage deletes a person's file. The recycle cleanup does, after the period, as it does for every replaced file.
+2. **Nothing is written that a person has not seen, and a plan is written only to the files it was made from.** A file whose tag bytes changed since its plan is not written.
 
-### Seeing a change before it is written
+### What exists, and what this stage needs from pull requests 202 and 207
 
-- **An album's plan** lists each file with rows of the field, the value now and the value after. A changed row is marked in words as well as in colour; unchanged rows are folded. A cover shows the two pictures with their sizes. The head says what will happen: "12 files; 7 fields change; a cover is added."
-- Its buttons: **Write these tags**, **Skip this album**, and, for a field, **Keep as it is**, which adds that field to the album's list of tags to keep.
-- **A plan for many albums** (an artist's, or a library folder's albums whose tags differ) lists each album with its counts, opens to the album's plan, and runs as a job, album by album, stopping an album at its first error.
-- When a Navidrome serves the folder and the plan writes MusicBrainz ids into files that had none, the plan says that Navidrome may give those albums new ids, and their stars and play counts with them (section 10), and recommends one album first.
+Read on 2026-12-26 on main at ee3a261, on the branch of pull request 202 (`music-1c-tags`, at c6b18ee) and on the branch of pull request 207 (`music-4-recognize`, at 134dcf5). Neither pull request is merged. This design depends on both, and says below what it requires of each and what breaks if either changes.
+
+- **The writer (202).** `axis_music_tag_write()` (`src/modules/music/axis-music-tag.h:492` on 202) reads a file's tag region with its bounded reader (`axis_music_tag_file_read()`, line 291: at most 16 MiB of region, 4,096 items, and 64 KiB after an MP3's tag), refuses what it cannot account for byte for byte, and writes a new region: Axis's fields first, then every frame, block and comment it does not own, byte for byte and in order, then 4,096 bytes of padding, then the source's bytes after its own region. It proves the result from the disk (section 8 as 202 writes it): where the audio begins, found a second way; the audio compared byte for byte in pieces of 1 MiB; the items it does not own, the same bytes in the same order; each value it owns, decoded back; the size. It returns the SHA-256 of what it proved. An ID3v2.4 tag stays 2.4, a file without an ID3v2 tag gets 2.3, and an ID3v1, APEv2 or Lyrics3 tag after the audio is among the bytes after the region, kept as it is. It writes MP3 and FLAC only. Its refusals are sentences (`why`), not codes.
+- **The volume layer.** On 202, `axis_volume_write_written_temp()` (`src/storage/axis-volume-write.h:547` on 202) makes the temporary file with `O_EXCL`, looks at the source on its descriptor before and after the write (`AxisVolumeSourceId`: inode, size, and both times to the nanosecond), flushes the result, drops it from the cache, reads it back whole and compares its SHA-256 with the writer's. On main: `axis_volume_write_retire()` with `AXIS_VOLUME_RETIRE_LINK` gives a file a second name in the recycle folder of its own disk, never over a name, both folders flushed (`src/storage/axis-volume-write.h:781`); `axis_volume_write_swap()` exchanges two names in one folder with `RENAME_EXCHANGE`, exchanges them back when what came back is not the expected inode, and fails with `G_IO_ERROR_NOT_SUPPORTED`, changing nothing, on a filesystem that cannot exchange (line 658); `axis_volume_write_unlink_temp()` removes a temporary name, and refuses the last name of a file unless told it may (line 700); `axis_volume_write_restore()` puts a recycled file back under a free name (line 386); `axis_volume_write_rename()` renames within a folder, never over a name (line 355). A temporary name is `.axis-partial-` and 1 to 20 digits.
+- **The model of a replacement in place.** A conversion whose output keeps the original's name is placed by `step()` of `src/transcode/axis-conversion-place.c` (lines 786-945). It looks at the disk and the record first, then takes one step: the original given its recycle name by a link, the two names exchanged, the original's temporary name removed, then the bookkeeping, which updates the `library_file` row in place and keeps its id (lines 606-640). It holds the scan's volume lock, shared, while it places (`scan_lock()`, line 949), and checks the original unchanged (`original_unchanged()`, line 195) before the link and before the exchange. Fix tags places a written file by the same machine.
+- **The recycle record.** `import_recycle` (migration `0024_import.sql`, with `owner_module` from `0090_by_hand.sql` and the states `restoring` and `restored` of the restore of duplicates): a row `moving` before the file is retired, `kept` with its `remove_after` once it is, removed by `import.cleanup` after `import.recycle_retention` (2 days by default; 0 removes it at the next cleanup). Putting a recycled duplicate back (`src/import/axis-import-restore.c`) marks its row `restoring` first, so that the cleanup cannot remove it meanwhile, and a lost record is finished from where the file is (`axis_import_recover_restores()`). The cleanup's pass over rows left `moving` takes only a duplicate's rows (`label` set, `src/import/axis-import-run.c:3946`).
+- **Recognition (207).** A folder of a Music library folder is a `music_disk_unit` of kind `album` or `songs` (songs on their own are never recognized), with a state (`pending`, `sure`, `asked`, `not_recognized`) and a stamp: the SHA-256 of its kind and each file's id, size, inode and modification time (`stamp_of()`, `src/modules/music/axis-music-identify.c:495` on 207). A person's answer makes the folder `pending` with the answer, and the match that follows makes it `sure`. A folder whose stamp changes is looked at again: its state goes back to `pending` and its files are read again, and the album of a `sure` folder is kept (line 739). A folder that names two albums, or holds more than 200 audio files, is not recognized.
+- **Navidrome (stage 3).** `axis_compat_notify_record()` (`src/compat/axis-compat-notify.h:124`) records a changed folder and merges the changes of one folder, and the job sends the folders of a run in one `startScan` of up to 50 targets once they are quiet (`compat.notify_quiet`). A target that does not exist is answered "ok" and scans nothing (section 10, A24). Writing a MusicBrainz album id gives an album a new id in Navidrome; its star, rating and play count move to it, and an app that kept the old id sees a new album (A26).
+
+**What this stage requires of pull request 202.** Each is a change to 202's code that the stage's second or third pull request makes, if 202 is merged without it:
+
+- R1. **Reasons as codes.** Each refusal of the reader and the writer has a code besides its sentence (`AxisMusicTagRefusal`: `id3v22`, `unsynchronised`, `extended_header`, `footer`, `tag_flags`, `frame_flags`, `plain_size_24`, `aspi_seek`, `junk_before_audio`, `second_tag`, `tag_at_end`, `too_large`, `too_many_items`, `no_audio`, `flac_id3_before`, `flac_padding`, `flac_blocks`, `not_mp3_or_flac` and `other`), so that a plan counts its files left as they are by reason. If 202 keeps sentences only, the counts are by sentence, and a change of wording breaks them.
+- R2. **Fields a person keeps.** A public enum of the writer's fields, and a mask of the fields kept, given to `axis_music_tag_plan_new()`: a kept field is not owned, so its frames or comments are neither written nor removed. On 202, `plan_new()` owns every field of the release when the file is of another release; a person's keep of "The release" must win over that.
+- R3. **The source's checksum.** `axis_music_tag_write()` also returns the SHA-256 of the source as it read it (its region, then its audio as the comparison read it), computed in the same pass. It is the checksum of the original that undo checks (H0, below). Without it, the third pull request reads each original once more: 900 GB more on the owner's collection.
+- R4. **What a write would change.** A function that, from a file as read and a plan, lists each owned field's frames or comments with their decoded values and what the write does to each (added, changed, removed, left as is), with the bytes of each item it removes or replaces. The preview is then the writer's own rule, not a second copy of it.
+- R5. **A song's fields from the database.** 202's `tag_fields()` (`src/modules/music/axis-music-import.c:1531` on 202, static) made callable for any `music_file` of an album with a track.
+
+If 202 changes its release rule, its list of owned keys, the region it writes or its proof, the preview follows (R4 is the writer's rule), and the crash table below does not depend on the writer's inside. If 202 gave up writing byte for byte, this stage would not be built: rule 1 rests on it.
+
+**What this stage requires of pull request 207:**
+
+- R6. **The stamp, callable.** `stamp_of()` made public (`axis_music_disk_stamp()`) with its inputs unchanged, so that Fix tags writes a folder's new stamp, and its files' new `music_disk_file` rows, in the transaction that records the written files. Without it, recognition looks at every fixed folder again: its files read again, and MusicBrainz asked again in its background lane. A `sure` folder keeps its album meanwhile (line 739), so nothing is lost, but the owner's collection would be read a fifth time.
+- R7. **A folder's path, moved.** The rename plan moves `music_disk_unit.path`, and its words (`shown`, `name_artist`, `name_album`, `name_year`, by a function that 207 exposes), in the transaction that records the rename, so that the grouping after the next scan finds the folder at its new path with the same stamp. Without it, the folder at its new path is a new `pending` folder, the old one is gone (kept 30 days when a person answered it), and the album is recognized again.
+- R8. **The states keep their meaning:** `sure` for an album folder recognized by evidence or by a person's answer, and the kind `songs` for songs on their own. Fix tags' scope is written in those words. A new state of 207's is outside the scope until this design names it.
+
+### Which files Fix tags writes
+
+Fix tags writes a song's file only when all of these hold. Each is checked when the plan is made, and again when the album's run begins:
+
+- The file is a `music_file` of an album, matched to a track of the album's release (`track_id` set).
+- Its album came by Axis's import, or its folder is a `music_disk_unit` of kind `album` that is `sure`, by evidence or by a person's answer. Never a folder that is `pending`, `asked` or `not_recognized`, a folder of songs on their own (loose songs and mixes), a folder that names two albums, or a file that recognition did not match to a track.
+- It is an MP3 or a FLAC file, by its bytes and by the probe.
+- It has one link (`st_nlink` 1). A file with more is pinned (`openspec/project.md`: not converted or moved in place) and is left as it is: "It has another hard link (a download client or a backup may use it)". Replacing it would break the other link and use its size twice on the disk for as long as the other name lives. Asking would put that choice to a person for each such file, at the scale of a collection, with nothing to gain that the person can see, so the design refuses. A file under a download client's folder is pinned too.
+- Its disk is online and writable, `storage.read_only` is off, and its library folder is of the mode `keep`.
+- Its folder is writable by Axis (`faccessat()` with `AT_EACCESS`, for `W_OK` and `X_OK`), and the file has its owner's write bit: a file without it was made read-only by its owner ("It is read-only").
+- Axis can give a new file the original's owner and group: it runs as that owner, or has `CAP_CHOWN`; and for the group, Axis is a member of it, or has `CAP_CHOWN`. Otherwise: "Axis could not give a new file its owner".
+- The writer reads it (R1), without one of the refusals of section 8.
+- No conversion has the file open (a `conversion` row not finished for its library file), and no other run is writing or renaming its album.
+
+The switch is `music.fix_tags`, **Fix tags**, off by default, on the Music settings page, for administrators. While it is off, nothing of this stage writes or renames a file: plans are made and shown, read only, and their pages say "Fix tags is off. An administrator switches it on in Music settings." with a link, and offer no button that writes. Switching it on is a confirmation page that states what it permits: "Axis may then write the tags of albums in your Music folders, and rename them to the naming choice, only through a plan that a person reviewed and confirmed. Each original is kept in the recycle folder of its disk for 2 days." Renames are gated by the same switch: both write to files that Axis did not make.
+
+### The comparison and the plan
+
+A plan is made by the job `music.tags_compare`, on a queue of its own (`music.tags_compare`, one job at a time), so that a long run does not hold a comparison back. It reads and writes no file: it opens each file read-only through a read guard, one name at a time with `O_NOFOLLOW`, reads its tag region with the writer's reader, usually a few kilobytes, and compares it with the fields Axis would write (R5) under the writer's own rule (R4). It records, for each file:
+
+- its identity: the disk, the library file, the path, the inode, the size, both times, the link count, the mode, the owner and the group;
+- the SHA-256 of its tag region as read (the file's **region sum**);
+- its kind and, for an MP3, its ID3v2 version (none, 2.2, 2.3 or 2.4), and whether an ID3v1 tag (`TAG` 128 bytes from the end) or an APEv2 tag (`APETAGEX` 32 bytes from the end, or before an ID3v1 tag) follows the audio, found by those fixed bytes alone, without reading their values;
+- for each field Axis owns there: its frames or comments now, each decoded and with its bytes, the value after, and what the write does: **added**, **changed**, **removed** (by the release rule of section 8: a fact of another release that MusicBrainz lacks for this one) or **left as is** (the same value, or a field kept);
+- the fields to write, as stored values: a run writes these, never values read again from MusicBrainz, so that what is written is what the person saw;
+- or the reason it is left as it is (R1, or one of the rules above).
+
+An album's plan is complete when every file of the album is compared. It records the album's matched release and keep list at that time. A comparison is asked for by **Compare tags** on the album's Tags card, by **Compare these albums' tags** on an artist's page or a library folder's, or for every album in scope from Tag plans. For the owner's collection, a comparison of every album reads about 110,000 tag regions (A71), pictures and all, a few gigabytes, in the background at the run's pace (below). No page handler reads a file.
+
+#### The album's Tags card
+
+On an album's page, from this stage: the date of its last comparison, then one line ("12 files: 7 fields change in 9 files; 1 file is left as it is") and **Open the plan** (outlined). With no comparison, **Compare tags** (filled). With Fix tags off, the card says so and offers no button that writes. The card says where tags differ from MusicBrainz, never that they are wrong.
+
+#### An album's plan
+
+`/music/tags/albums/<id>`, for administrators. Its head states what a run would do, in numbers: "12 files of Copperfen Nights. 9 files change: 7 fields are changed, 3 added and 2 removed. 3 files are left as they are: 1 has an ID3v2.2 tag; 2 match already." Then each file, by its name, with rows of the field, the value now, the value after, and the action in words (and in colour). Rows left as is are folded. A row removed says why: "Another release's label; this file now names the release of 2019 on CD". Every frame or comment that the write replaces or removes is listed with its key, so that a person sees each item the write takes out (the third review of pull request 202).
+
+The plan also says, when they apply:
+
+- "2 files have an old ID3v1 tag, and 1 an APEv2 tag, after the audio. Axis leaves them as they are; some players show their values for fields that the new tag does not have." (Below, "ID3v1, APEv2 and the versions of ID3v2".)
+- "3 files have an ID3v2.4 tag. It stays ID3v2.4."
+- When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one: "Navidrome gives this album a new id once it scans it. Its star, rating and play counts move to the new id; an app that kept the old id, such as a phone's offline copy or a playlist saved by id, sees a new album. Try one album first." (A26.)
+- When a file of the album is left as it is: "Axis writes none of this album's files, so that a player does not show the album as two: 1 file cannot be written." (A63; question 22.)
+
+Its buttons: **Keep as it is**, on each field row that changes (outlined: adds the field's group to the album's list of fields to keep, and the album is compared again); **Write these tags** (filled; only with Fix tags on and the plan current); **Compare again** (outlined); **Skip this album** (outlined: the album is left out of every run until a person takes it back, and its card says so). For an album with a file left as it is, **Write the files Axis can** (outlined warning, apart), whose confirmation says that a player may show the album as two.
+
+**Write these tags** opens a confirmation that states the outcome: "Axis writes the tags of 9 files of Copperfen Nights. Each original goes to the recycle folder of <disk> and is kept 2 days; until then, Undo puts each back byte for byte. 3 files are left as they are. Navidrome is told of the folder." The form carries the plan's version (a token of its files' region sums and stored values), and a post for a plan that is no longer current writes nothing and shows the plan again.
+
+#### A plan of many albums
+
+`/music/tags/plans/<id>`: a plan of an artist's albums, of a library folder's, or of every album in scope. It lists each album with its counts (files that change, fields, files left as they are) and a link to the album's plan. At its head are the run's numbers, all computed before anything is written:
+
+- the albums and files it would write, and their bytes;
+- the files it leaves as they are, by reason, each reason a link to the list of those files (below);
+- the albums it leaves out, by reason (a file cannot be written; skipped by a person; recognition is not sure of it);
+- the items it removes, by field ("214 files lose another release's label"), each a link to the albums;
+- for each disk, the room it needs, and how long the run takes at its pace (below).
+
+Its confirmation names the counts: "Axis writes the tags of 8,412 files of 703 albums, 61 GB. 1,206 files are left as they are (list). Each original is kept 2 days in the recycle folder of its disk. The run writes only between 01:00 and 07:00, at most 40 MB a second: about 2 hours." A person's yes to a plan of many albums covers every album it lists, each of whose changes the person can open from it.
+
+#### Keeping a field
+
+What a person may keep, album by album (`music_album.tags_keep`) or for every album (`music.fix_tags_keep`, on the Music settings page), are groups of fields, since some fields are right only together:
+
+| Group | Its fields |
+|---|---|
+| Title | the track's title |
+| Artist | the track's artist and its MusicBrainz artist ids |
+| Album artist | the album artist and its ids |
+| Album | the album's title |
+| Track number | the track's number and the number of tracks |
+| Disc number | the disc's number and the number of discs |
+| Date | the release's date |
+| Original date | the first release's date and year |
+| The release | the MusicBrainz ids of the release, its group, the recording and the release's track; the release's type, status, country, medium, barcode, catalogue number, label, script, ASIN and disc id |
+| Compilation | the compilation flag |
+
+"The release" is one group because a file whose release id is kept while its group or its label changes would name two releases at once. A field kept is not owned (R2): its frames and comments stay as they are, byte for byte. Genre, comments, lyrics, ReplayGain, pictures, ratings and play counts (POPM), sort names, ISRC, composers and every other frame or comment are never Axis's (section 8), so they need no keeping: Fix tags never writes or removes them. Keeping a group compares the album again; the list for every album applies to each comparison made after it.
+
+#### A plan that is no longer current
+
+A file's plan holds while the file's inode and size are the plan's and its tag region is the plan's: the region is read again and its SHA-256 compared with the region sum. A file whose times changed with the same inode, size and region is still current: a backup tool's attributes change the ctime, and the writer copies the audio as it is at the write anyway. A file whose plan does not hold, or whose album's matched release or keep list changed since the plan, makes its album "changed since its plan", and no file of the album that is not yet written is written: "Copperfen Nights changed since its plan. Compare again." The check runs for every file of the album when the album's run begins, before any file is written, and again for each file just before its write.
+
+#### The files left as they are, counted first
+
+Each plan links to `/music/tags/plans/<id>/left`: its files left as they are, grouped by reason, each reason with its count and the list of its files with their albums, in pages. The reasons are those above and the writer's (R1): "It has an ID3v2.2 tag" (common in older rips), "Its tag is unsynchronised", "Its tag has an extended header", "Its ID3v2.4 tag gives frame sizes as ID3v2.3 does", "There are bytes before its first audio frame", "Its FLAC padding is not all zeros", "It has an ASPI or SEEK frame", "It is an Ogg, Opus or M4A file", "It has another hard link", "It is read-only", "Axis could not give a new file its owner", and the others. Nothing on this page writes.
+
+### ID3v1, APEv2 and the versions of ID3v2
+
+- **ID3v1 and APEv2.** The writer keeps every byte after the audio. Removing an ID3v1 tag is a cut of 128 bytes, and can be proven. Rewriting it with the new values would put a lossy copy, in Latin-1 and 30 bytes a field, into the person's file. An APEv2 tag in an MP3 usually holds ReplayGain values and MP3Gain's record for undoing its change, which are the person's. The design leaves both as they are and says so in every plan (question 15). Players that read with TagLib show an ID3v1 or APEv2 value only for a field that the ID3v2 tag lacks (assumed, A65), so the old values show only for fields Axis does not write, or for a fact it removes.
+- **ID3v2.4.** A 2.4 tag stays 2.4. Converting it to 2.3 would rewrite every frame of the person's, not only Axis's: the sizes, the text encodings (UTF-8 to UTF-16), the dates (TDRC to TYER, TDAT and TIME; TDOR to TORY), the lists of people (TIPL and TMCL to IPLS), lists of values (separated by NUL to separated by "/"), and frames that have no 2.3 form (RVA2, EQU2, ASPI, SEEK, TDEN, TDTG, TSST). None of it can be proven byte for byte, and some of it cannot be done without a loss. The owner's rule that MP3 tags are ID3v2.3 holds for every file Axis makes and for every file without an ID3v2 tag. A conversion of 2.4 to 2.3, if the owner wants one, is a choice of its own in a later stage, with its own proof of the decoded values (question 16).
+- **ID3v2.2.** Never written in this stage: counted and listed. Its frames have ids of three letters, and some have no 2.3 form. A person can convert those files with another tagger and compare again (question 17).
+
+### A run, and one file's write
+
+A run is the job `music.tags_run` (queue `music.tags`, one job at a time), album by album in the plan's order. It writes only while Fix tags is on: switching Fix tags off stops a run after the file it is writing, as **Stop** does.
+
+**At the start of each album,** in one transaction with the album's row locked `FOR UPDATE`, the run checks that the album is still in scope, that every file's plan holds (each region read again), that every file still has one link and the owner and mode of the plan, and that the disk has room for the album (below). Then it marks the album `writing`. If any check fails, the album is left unwritten with the reason, and the run goes on to the next album. Nothing is written until all of them hold.
+
+**Each file** is written by `fix_step()`. Like the conversion's `step()`, it looks at the disk and the file's row first, then takes one step, recorded before it is taken (its intent) and after (its result); a run taken up again after a stop or a crash calls it again until the file is done. The volume's scan lock is held, shared, from step 5 to step 9, as a conversion holds it, so that no scan sees the file between its two names. The temporary name of the file row `n` is `.axis-partial-` and 2,000,000,000,000,000,000 + `n` (`AXIS_MUSIC_FIX_TEMP_BASE`, 19 digits: above the conversions' base of 10^18 and below the Books import folder's of 9 x 10^18), and the database check accounts for it with the others (`src/check/axis-database-check.c:848-866`).
+
+1. **Intent.** The file's row: step `writing`, its temporary name, the original's identity as planned.
+2. **Write and prove.** `axis_volume_write_written_temp()` makes the temporary file in the song's own folder with `O_EXCL`, and its step callback records the file's inode as soon as it exists. The writer writes it from the original, with the plan's stored fields and the album's keep mask (R2), and proves it. The volume layer looks at the original on its descriptor before and after (the same file, to the nanosecond of both its times, or it is refused), flushes the new file (`fsync()`), drops it from the cache, reads it back and compares its SHA-256 with the writer's. Recorded in one transaction: step `written`, the new file's inode, size and SHA-256 (**W**), the original's SHA-256 (**H0**, R3), and the original's identity as copied.
+3. **The original's attributes.** On the new file, through its descriptor: `fchown()` to the original's owner and group (only when they differ from the new file's; it comes first, since it can clear mode bits), then `fchmod()` to the original's mode, then the original's extended attributes of the namespace `user` and its access list (`system.posix_acl_access`), copied as their bytes, at most 64 names and 64 KiB in all (a file with more is left as it is), then `fsync()`. Then `fstat()`, and the attributes read back: the owner, the group, the mode and each copied attribute must be the original's, and so must an attribute of the namespace `security` (an SELinux label, which the system sets when the file is made: A68). Otherwise the new file is removed, and the file is left as it is: "Its attributes could not be kept." Attributes of the namespace `trusted` are not read. The modification time is the time of the write (question 18). Recorded: step `ready`.
+4. **The original, looked at.** Under the song's name: the original's inode, its size and both its times as copied in step 2, and one link. Any change is "It changed during the write": the new file is removed, and the album stops (an error of the file, below).
+5. **The original's second name.** First an `import_recycle` row (`moving`, how `linked`, `owner_module` `music`, `owner_id` the album, `owner_items` empty, and no label, so that no other pass takes it), whose id the file's row records. Then `axis_volume_write_retire()` with `AXIS_VOLUME_RETIRE_LINK` gives the original a name in the disk's recycle folder, at its folder's path there, and flushes both folders. Recorded in one transaction: the row `kept` with its recycle path and its `remove_after` (`import.recycle_retention` from now), and the file's step `linked`.
+6. **The exchange.** `axis_volume_write_swap_synced()`: in one `RENAME_EXCHANGE`, the new file takes the song's name and the original the temporary name. It checks that what came back is the original's inode, and exchanges the names back when it is not. The folder is flushed. Recorded: step `swapped`.
+7. **The original, looked at again.** At the temporary name, the original must still have the size and the modification time it was copied at (its ctime changed with the link and the exchange, so it is not compared). A program that wrote into the song between steps 4 and 6 wrote into the original, which is now at the temporary name. Then the names are exchanged back, the new file (now at the temporary name, its one name) is removed, the original's recycle name is removed and its row marked `gone`, and the album stops: nothing of the other program's write is lost.
+8. **The temporary name.** `axis_volume_write_unlink_temp()` removes the original's temporary name, only while the original has another name (its recycle name), and the folder is flushed. Recorded: step `placed`.
+9. **The record,** in one transaction: the `library_file` row updated in place (its inode, size, times, one link, `changed`, `content_changed_at`), as a conversion's bookkeeping does, keeping its id; the `music_file`'s `sha256` set to W and its `tags` to `axis`; for a recognized folder, its files' `music_disk_file` rows (the new size, inode and time, and the values written) and the folder's new stamp (R6); the file's step `done`.
+
+The order of the flushes is what makes a power cut safe: the new file's data and attributes are on the disk (steps 2 and 3) before it can take the song's name, and the original's recycle name is on the disk (step 5) before the exchange, so that after a power cut the song's name holds the original, or the whole new file with the original in the recycle folder, and never a file whose data was not written.
+
+**At the end of each album:** one `music_event` (`tags_written`, with the counts), the album's folder recorded once for Navidrome and the other media servers (`axis_compat_notify_record()`, however many files changed in it; the notify layer merges the rest), and the album `written`.
+
+#### Each step, what a crash leaves, and what the next run does
+
+Each row has its test, made by a hook that stops the run at that point (task 8.7).
+
+| Step | What is recorded first | A crash leaves | The next run: what recovers it, keyed on what |
+|---|---|---|---|
+| Album start | The checks, in one transaction, then the album `writing`. Nothing is written. | An album `writing` with no file begun. | The run begins the album again, with every check, keyed on the album's state and on no file row past `planned`. Test `/music/fix/crash-album-start`. |
+| 1-2. Write and prove | The row `writing` with the temporary name, then the temporary file's inode. | A temporary file, partly written or not yet proven; the original untouched under the song's name. | `fix_step()`, keyed on the step `writing`: the temporary name is removed (`axis_volume_write_unlink_temp()` with its recorded inode, or 0 when the crash came before the inode was recorded, its last name allowed: it is Axis's copy), and the file is written again from step 1. Tests `/music/fix/crash-writing` and `/music/fix/crash-before-temp-inode`. |
+| 2, after the read-back | Step `written`, with W, H0 and the original's identity. | A proven file at the temporary name; the original untouched. | Keyed on `written`: the temporary file is read whole again, and must have W's inode, size and SHA-256 before the run goes on to step 3; another file there is removed, and the song written again. Test `/music/fix/crash-after-write`. |
+| 3. Attributes | Step `written`. | The new file with some of its attributes. | Keyed on `written`: step 3 again from its start; each call sets the whole of what it sets. Test `/music/fix/crash-during-attributes`. |
+| 4. Look at the original | Step `ready`. | Nothing changed. | Keyed on `ready`: step 4 again. Test `/music/fix/crash-before-link`. |
+| 5. Second name | The `import_recycle` row `moving`; the link; then the row `kept` and the step `linked`. | The original with two names and its row `moving` without a recycle path; or the row `moving` and no link. | Keyed on the row `moving` and on the original's inode under the song's name. With two links, its recycle name is found by its inode among the names `axis_volume_write_recycle_candidate()` gives, at a name that no other recycle row holds (as the conversions' `find_recycled()` does), and recorded, then step 6. With one link, and the recycle folder proven to hold none of those names, the link was not made: the row is deleted, and step 5 is taken again. Test `/music/fix/crash-linking`. |
+| 6. Exchange | Step `linked`. | The original under the song's name (not exchanged), or the new file (exchanged): `RENAME_EXCHANGE` is one step. | Keyed on what the song's name holds: the original's inode, step 6 again; W's inode, step 7. Test `/music/fix/crash-swapping`. |
+| 7. Look again | Step `swapped`. | The new file under the song's name, the original at the temporary name and in the recycle folder. | Keyed on `swapped`: step 7 again. Tests `/music/fix/crash-after-swap` and `/music/fix/changed-during-swap` (the test's hook writes into the original between steps 4 and 6: the names are exchanged back, and nothing is lost). |
+| 8. Temporary name | Step `swapped`. | The original's temporary name, removed or not. | Keyed on the temporary name: while it names the original, step 8 again; when it is gone, step 9. Test `/music/fix/crash-unlinking`. |
+| 9. Record | Step `placed`. | The disk done, the database not. | Keyed on `placed` and on the song's name holding W's inode: the record, from the disk as it is. A scan that ran between found the song's name with W's inode, and updated the same row by its path (A70); the record sets what the scan did not. Test `/music/fix/crash-before-record`. |
+| Album end | Every file `done`. | An album `writing` with every file done. | Keyed on the album's state: the event, the folder for Navidrome, and the album `written`. Test `/music/fix/crash-before-album-end`. |
+
+At no row is the person's file without a whole copy under a name. Before step 6, the original is under the song's name; from step 5, it also has its recycle name; after step 6, the new file, proven and compared, has the song's name. A crash in steps 1 to 4 costs the work of one file, never data.
+
+**When a step cannot go on** (as a conversion's `stuck()`): a temporary name that names neither the new file nor the original, a song's name that holds neither, or an original without its recycle name at step 8. Nothing more is done to the file: its row says what is where, the album stops, and the run's page lists the file with both paths for a person.
+
+#### Room on the disk
+
+The new file is a new inode, and the original keeps its space in the recycle folder until the cleanup removes it. So a run needs on each disk the bytes it writes, for as long as the originals are kept. The original's second name takes no room by itself: what needs room is the new file.
+
+- **Before each album,** the disk's free space (`f_bavail` x `f_frsize`) must be at least the sizes of the album's new files plus `import.free_space_floor`. Otherwise the album waits, keeping its place, and the run goes on with albums on other disks. It comes back to the disk at the next cleanup that frees room there (the earliest `remove_after` of its own originals on the disk), or within the hour.
+- **An album that can never fit** (its new files and the floor need more than the free space and the bytes of the run's own originals still kept on the disk) is left out, with "There is not room on <disk> to write this album beside its originals", and the run goes on.
+- **During the write,** a full disk (`ENOSPC`) is an error of the disk (below), and the temporary file is removed.
+- **The budget, shown before the run:** for each disk, the bytes to write, the free space, and the number of recycle periods the run needs at least. On a disk with 300 GB free and a floor of 20 GB, 900 GB of files are written 280 GB at a time, with a wait for the cleanup after each: at least three waits of two days, about a week in all, whatever the hours.
+- **Fix tags does not run while `import.recycle_retention` is under one day:** "Fix tags keeps each original in the recycle folder for at least a day. Keep replaced files is set to <value>.", with a link. At 0, an original would be removed at the next cleanup, and there would be no undo byte for byte (question 19).
+
+#### Errors, and what stops
+
+A run stops an album at its first error and goes on with the next album (owner, 2026-12-24). The errors, by what they stop:
+
+- **An error of the file** stops its album: the file changed since its plan or during the write; it cannot be read (`EIO`, a short read); the writer refuses it at the write for a reason that the plan did not see; its attributes cannot be kept; a step cannot go on. The files of the album written before it stay written, each proven and compared, and the album's line says "7 of 12 files written; stopped at 08 - Example Light.mp3: it changed during the write", with **Undo this album** and **Write the rest**. Axis does not undo the album by itself: an undo writes the person's files again just after something went wrong, and one press of Undo does it when the person wants it.
+- **An error of the disk** stops its album and leaves the run's other albums on that disk for later: no room once the album began (`ENOSPC`), a write or a flush that fails (`EIO`), the disk read-only or offline, a recycle folder that cannot be made, or a filesystem that cannot exchange names (`G_IO_ERROR_NOT_SUPPORTED`, before anything is exchanged; the original's recycle name is removed again). The run goes on with the albums of other disks, and its page says which disk and why.
+- **An error of the writer** stops the run: a written file that fails its proof, or whose SHA-256 read back from the disk is not the writer's. Either means a fault in Axis's writer, or in the machine's memory or a disk, which the next file would meet as well; a run that went on would write many more files on that evidence. The run is `stopped`, with one notice (below). This departs from "stops an album and goes on", and is put to the owner as question 20.
+- **Not errors:** a file left as it is for a reason the plan counted, a wait for room or for the hours, a stop by a person, Fix tags switched off, Axis restarted.
+
+#### Pace, stop and progress
+
+- **The hours:** a run writes only within its window (minutes after midnight, local time; any time by default), as a conversion run does (`AxisConversionRunLimits.window_start` and `window_end`, `src/transcode/axis-conversion-run.h:435-448`). Outside it, the job ends and is queued again for the window's start.
+- **The rate:** at most so many megabytes a second (40 by default), counted as the bytes read and written. After each file, the job waits until the run's bytes over its time are under the rate. The writer is not slowed inside a file.
+- **The cost,** shown before the run: each file is written once and read four times (the writer's copy and its comparison read the original; the comparison and the read-back read the new file). For 900 GB, that is 900 GB written and about 3.6 TB read: about 31 hours at 40 MB a second, spread over the window, within the room above.
+- **Stop** (outlined, on the run's page) asks the job to stop. The writer stops within one piece of 1 MiB (its cancellable), its temporary file is removed, and the run is `stopped` with its place: the album it was writing, with the files written, and the next ones. **Go on** (filled) queues it again: it begins with the album in progress, at its first file not done, after the album's checks.
+- **Progress,** on `/music/tags/runs/<id>`: the albums and files done of the plan's, the bytes, the album and file being written, what the run waits for (the hours, room on a disk) and until when, the albums stopped and why, the files left as they are, and how long the rest takes at the pace. A run is `waiting`, `running`, `stopped` or `done`.
+- **One notice,** for administrators, when a run ends: "Fix tags is done: 703 albums written", or "Fix tags stopped: a written file did not match its proof". It names the run and links to its page. There is none for each album: an album that stopped is on the run's page, on its album's page and in its History.
 
 ### Undo
 
-Neither MusicBrainz's tagger nor beets documents an undo. Axis keeps its own:
+Neither MusicBrainz Picard nor beets documents an undo. Fix tags keeps two, and each run and album says which one applies, and until when.
 
-1. **Byte for byte, for two days.** The file before the write is in the recycle folder, as any replaced file is. Undo renames it back, after checking by its SHA-256 that the file in place is still the one Axis wrote.
-2. **By the values, for as long as the record is kept.** Before a write, Axis stores each field it changes with its old value, and the hash of an embedded picture it replaces. After two days, Undo writes the old values back through the same helper, as a new plan that the person sees first. An old picture is kept only while it is in the recycle folder.
-3. **A whole run.** Undo of a run undoes each album of it. A file changed since Axis wrote it is not undone, and is listed.
-4. **Renames and moves.** The plan records the old paths. Undo moves a file back when its old place is free.
+**Byte for byte, within the recycle period.** For each file, two checks, each by reading the file whole, before anything moves: the original at its recycle path has the inode and size recorded and the SHA-256 H0; the file under the song's name is the one Axis wrote (W's inode, size and SHA-256). Then:
+
+1. The original's recycle row is marked `restoring`, only while it is `kept` and more than `AXIS_IMPORT_RESTORE_MARGIN_S` (120 seconds) from its removal, so that the cleanup does not remove it meanwhile, as for a duplicate's restore.
+2. The two names are exchanged across folders in one `RENAME_EXCHANGE`, between the recycle path and the song's name: the original is under the song's name again, and Axis's file at the original's recycle path. This needs one new function of the volume layer, `axis_volume_write_exchange_recycled()` (the recycle path as components, as `axis_volume_write_restore()` takes it; both inodes checked before and after, and the names exchanged back when either is not the one recorded; both folders flushed). Its review is part of this stage's.
+3. In one transaction: the original's row `restored`; a new row, `kept`, for Axis's file at that recycle path, with its own `remove_after`; the `library_file` row back to the original's inode, size and times; the `music_file`'s `sha256` back to H0 and its `tags` as they were; the folder's stamp (R6); the file's row `undone`.
+
+Fix tags recovers its own rows, at Axis's start and before each job of the queue `music.tags`; the cleanup's recoveries of rows left `moving` or `restoring` take only a duplicate's rows (`label` set: `src/import/axis-import-run.c:3946`, `src/import/axis-import-restore.c:956`), so they never touch these. A crash between 1 and 2 leaves the row `restoring` and the names as they were: the recovery sets it back to `kept`, keyed on the song's name still holding W's inode. A crash between 2 and 3 leaves the names exchanged: the record is made, keyed on the song's name holding the original's inode. Tests `/music/fix/undo-bytes`, `/music/fix/crash-undo-before-exchange` and `/music/fix/crash-undo-after-exchange`.
+
+A file is not undone, and is listed with why, when the file under its name is no longer Axis's (another inode, size or SHA-256: "It changed after Axis wrote it"), or when its original is not as recorded ("Its original in the recycle folder is not the file Axis kept"). Nothing is put over a file that changed.
+
+**By the values, after the period.** Before a write, the plan stored each owned item that the write removes or replaces: its key, its decoded value and its bytes (at most 16 KiB an item and 256 KiB a file; a file with more is left as it is). After the period, **Undo** makes a new plan, of the files' current tags against those stored items: each of Axis's fields back to its old value, and each removed item back. The person sees it as any plan and confirms it, and it is written by the same run, with its own originals kept. It cannot bring back the order of the frames and the padding as they were, nor the absence of an ID3v2 tag in a file that had none (the file keeps the 2.3 tag that Axis wrote, without Axis's fields). Nothing else is lost: the writer never touches a picture, or any item that it does not own. The plan's rows are kept as long as the album is in Axis.
+
+**Of an album, and of a run.** **Undo this album** (outlined warning, apart) undoes each of the album's files that the run wrote. **Undo this run** undoes each album of it, as a job of the same queue, at the run's pace. Each confirmation states the outcome: "Axis puts back the original files of 703 albums, byte for byte, from the recycle folders. 12 files changed since Axis wrote them, and are left as they are (list)." After the period, it says that the undo is by values, and opens its plan.
+
+**Undo and names.** An undo of tags never renames, and an undo of a rename never writes tags. An album renamed after its tags were written is undone in the reverse order: the rename first.
 
 ### Names and folders
 
-A **rename plan** brings an album, an artist or a library folder to the naming choice (section 7): each file with its path now and its path after, reviewed by a person, then run as renames within a volume, or as copy, verify and rename steps between volumes. Nothing is renamed otherwise (owner, 2026-12-24). A name that is taken is never written over. Media servers are told after each step: a retag and its rescan, then a move and its rescan.
+A **rename plan** brings albums to the naming choice (`music.naming`, section 7). It runs only at a person's word, while Fix tags is on; nothing else in this stage renames a file. Its scope is Fix tags' albums.
 
-### Replacing an album's files
+- **The plan** lists each album with the path of each file and folder now and after, by the names of section 7 (`axis_music_name_album()` and `axis_music_name_track()`, `src/modules/music/axis-music-names.h`), from the album's matched release. An artist's folder that exists (`music_artist_folder`) is kept, as at import. A file already at its name is left. The plan is made by a job that reads the folders through a read guard, and writes nothing.
+- **The naming already there.** For each album, the plan finds which of the four choices its folder's name and its files' names follow. When most albums of the plan follow another choice than the setting's, the plan's head says so before any count: "Most of these folders are named like Artist/Artist -Year- Album/NN - Title. The naming choice is Artist/Album (Year)/NN - Title: this plan would rename 641 of 703 folders. Change the naming choice in Music settings, or go on." So a collection named as the owner's is, is not renamed by a setting left at its default.
+- **The confirmation** names the counts: "Axis renames 1,204 files and moves 38 folders of 52 albums, all within their disks. 3 albums are left as they are (list). Players that keep playlists by file path lose these songs from them." **Rename these files** is its filled button; the form carries the plan's version, as a tag plan's does.
 
-The import of a person's grab by hand for an album that has every song is blocked (section 6). This stage gives that import's page **Replace this album's files with these**, a button of the danger kind, set apart, whose confirmation states the outcome: the album's 12 files go to the recycle folder for two days, and the 12 of the download are filed and tagged.
+**What a run does to one album,** in a job of the queue `music.tags`, one album at a time, and never in the same run as a write of its tags (below):
 
-Tables: `music_tag_plan` and `music_tag_change` (a plan, its files, each field's old and new value), `music_move_plan` (each file's old and new path), and the kinds of `music_event` that record them.
+1. **Within the folder,** two passes, each rename recorded first. Each file whose name changes is renamed to its temporary name (`.axis-partial-` and 3 x 10^18 + its row); then each, from its temporary name, to its new name, by `renameat2()` with `RENAME_NOREPLACE`, within the album's folder or into a disc folder made inside it (`axis_volume_write_mkdir()`). With two passes, names that swap (two files numbered wrongly) and a change of case alone need no rename to wait on another.
+2. **The folder.** When the album's folder is renamed, or moves under another artist's folder, and it holds no audio file but the album's own, it is moved by one rename of the folder with `RENAME_NOREPLACE` within its disk, by a new function of the volume layer, `axis_volume_write_move_folder()` (the folder's descriptor and inode checked before and after, both parents flushed). Its other files go with it: the cover, a cue sheet, a log, a playlist. A folder that holds audio files that are not the album's, a person's other songs, is not moved: its album's files are renamed within it, and the plan says so.
+3. **Files beside a song.** A lyrics file named as a song (`03 - Example Light.lrc` beside `03 - Example Light.mp3`) is renamed with it. No other file is renamed. A cue sheet or a playlist inside the folder that names songs by their old names no longer finds them, and the plan lists each such file before the run: "This folder's cue sheet names the songs by their old names."
+4. **An empty folder** left behind (an artist's old folder) is removed only when this run emptied it and it holds nothing (`axis_volume_write_remove_empty_folder()`). A folder with any entry, a hidden file among them, stays.
+5. **The record,** in one transaction for the album: each `library_file`'s `rel_path` and `moved_at`; `music_album.folder`; `music_artist_folder` when the artist's folder changed; the folder's path in recognition (R7); one `music_event` (`renamed`); and each file's and folder's old and new path in `music_move_file`.
+6. **The media servers:** the album's new folder, and the nearest folder above its old one that still exists inside the library folder, are recorded for Navidrome (`axis_compat_notify_record()`). Telling the old folder itself would scan nothing (A24). When the nearest one that exists is the library folder, which is never sent, Navidrome's own watcher or scan finds the old album gone (A64).
+
+**A name that is taken** by another file (one that differs only in case or in Unicode's form counts, as at import), a folder's name that another folder has, or one new name for two files of the plan: the album is left as it is, and the plan names both paths. Nothing is ever renamed over a name.
+
+**A change of case alone,** such as `bo sample` to `Bo Sample`: on a disk that folds case, the new name is the old one, and `RENAME_NOREPLACE` refuses it. The two passes of step 1 (and, for a folder, two renames through a temporary name) make it a rename from a name that is not the new one. On a disk that does not fold case, the same passes work as well.
+
+**Long names and refused characters.** Each part of a name is at most 180 bytes (section 7), and at most the disk's own limit (`fpathconf()` with `_PC_NAME_MAX`, read when the plan is made), cut at a character's boundary with the extension kept; a path is at most 4,000 bytes. The safe names of section 7 leave out the characters that FAT32, exFAT and NTFS refuse. A disk that still refuses a name (`EINVAL`, `EILSEQ`, `ENAMETOOLONG`) stops the album.
+
+**An error during an album's rename puts the album back:** each file renamed is renamed back to its old name, from the record, and the folder back to its old path. Renames move no byte, and a file left at a temporary name would be hidden from players. When putting back fails too, the album stops with the place of each file on the run's page, and one notice names the run.
+
+**Between disks:** not in this stage. A library folder is one disk in nearly every installation, and a move between disks is a copy, a check and the removal of the person's only copy, which names do not need. An album whose new place is on another disk than its files (a folder inside the library folder that is another mount) is left as it is: "Its new folder is on another disk." (Question 21.)
+
+**Undo of a rename** renames each file and folder back to its old path from `music_move_file`, by the same two passes, only where each old path is free and each file is the one the run moved (its inode). A file that is not is left where it is, and listed. It has no period: a rename keeps no copy.
+
+**Playlists and players.** A playlist that names files by their path (an M3U file, or a player that keeps paths) loses the renamed songs; the confirmation says so. Navidrome keeps a song's id, its star, its play count and its place in its own playlists through a rename when it can match the moved file (its persistent ids; assumed, A64, to be measured on a made-up album as A26 was).
+
+### A retag and a rename are never one step
+
+Navidrome's guide asks that tags and paths do not change in one step, since it would take a moved and retagged file for a new song. So:
+
+- A rename plan's album is left out of a run while a write of its tags is not finished, and until the media servers' notice of its folder after the tags has been sent and has been quiet for `compat.notify_quiet` (the notify layer's own row, `compat_notify`). With no media server set up, nothing is waited for.
+- A tag run's album is left out while a rename of it is not finished.
+- No run both writes tags and renames, and the pages offer them as two plans, tags first: "Write the tags first; then rename."
+
+The media servers are told once for each folder, after each step: once after an album's tags are written, and once after it is renamed (step 6 above).
+
+### Replacing an album's files by hand
+
+A download for an album that has every song can come only from a person's grab by hand, and its import ends with the reason `nothing_wanted` (section 6, as built in stage 1c). This stage gives that import's page, when the grab was by hand, **Replace this album's files with these** (outlined warning, apart from the other buttons): task 8.15, which was task 8.7 before this design.
+
+- **When it is offered:** the download, decided as though the album had no song (L is every track of the release the album is counted against), is one the import would take whole: every track has a file, nothing is held, the format is one the album's profile takes or the grab set the profile aside, and every file of the album may be replaced (one link, not pinned, its disk writable). Otherwise the page says why it is not offered.
+- **The confirmation** states the outcome: "The 12 files of Copperfen Nights go to the recycle folder of <disk>, and are deleted after 2 days. The 12 songs of this download are filed in their place, named by the naming choice, and tagged (Write tags at import is on). Navidrome is told of the folder. After 2 days, this cannot be undone."
+- **The run** is the import's own path for an upgrade (`src/import/axis-import.h:31-37`): each new file placed and verified first; then the old file retired into the recycle folder of its own disk, or, for a new file of the old one's name, the old one linked into the recycle folder and the two names exchanged. Each `music_file` row of the album moves to its new file. The album's other files (the cover, a cue sheet) stay. A song whose old file is in another folder is filed in the album's folder, and its old file is retired from where it is.
+- **Not an upgrade.** It is never automatic, never offered by a search, and never for an album that lacks songs (that is the ordinary import). "No upgrades, ever" (`openspec/project.md`, `quality.upgrades` never) forbids replacing a file by a better release without a person. Here a person grabbed the release by hand and confirms the outcome, which the project allows: "A person can still replace it from a manual search."
+
+### The record
+
+Migration `music_tags` (the stage's second pull request), and `music_moves` (its fourth):
+
+- `music_tag_plan`: what it covers (an album, an artist, a library folder, every album in scope), who made it and when, its state (`comparing`, `ready`, `running`, `waiting`, `stopped`, `done`, `undoing`, `undone`), the keep list it was compared under, its window and rate, its counts, and what it waits for and until when.
+- `music_tag_album`: the plan, the album, its place in the order, the matched release and the keep list it was compared under, its state (`planned`, `left`, `skipped`, `writing`, `written`, `stopped`, `undone`) and its reason.
+- `music_tag_file`: the plan's album, the `music_file` and the `library_file`, the identity as planned, the region sum, the kind and version, the marks of ID3v1 and APEv2, the stored fields to write, the reason it is left as it is (its code, R1), and the run's record: the step, the temporary name and inode, W, H0, the original's identity as copied, its `import_recycle` row, and when it was written and undone.
+- `music_tag_change`: the file, the field's group and key, the action, the value now with its bytes (at most 16 KiB), and the value after.
+- `music_move_plan` and `music_move_file`: each file's and folder's old and new path and inode, the step and the temporary name, and the times.
+- `music_album.tags_keep` and `music_album.tags_skipped`; the settings `music.fix_tags` and `music.fix_tags_keep`; the kinds `tags_written`, `tags_undone`, `renamed`, `rename_undone` and `files_replaced` of `music_event`.
+
+### Pages and notices
+
+- **Tag plans** (`/music/tags`, for administrators): the plans and runs with their counts and states; **Compare every album's tags**; each run's page, with its progress, and each plan's files left as they are.
+- **An album's page:** the Tags card, and a line for each run that wrote the album, with its Undo and until when.
+- **Music settings:** **Fix tags**, with its confirmation, and the fields to keep for every album.
+- **Notices:** one when a run ends (done, stopped for an error of the writer, or stopped because an album could not be put back after a rename), naming the run and linking to its page. Nothing else of this stage is a notice.
+
+### Known limits
+
+- Ogg, Opus and M4A files are left as they are, and so are ID3v2.2 tags. An ID3v2.4 tag stays 2.4.
+- Old ID3v1 and APEv2 tags stay, and some players show their values for fields that the new tag lacks.
+- A file with another hard link is left as it is.
+- After the recycle period, undo is by values: the order of the frames and the padding are not brought back.
+- A program that writes into a song between Axis's last look and the exchange (step 7) keeps its write, and the file is left as it is. A program that writes into the new file after it has the song's name is not noticed.
+- No rename between disks, and a cue sheet or a playlist that names files by their old names is not changed.
+- On a disk with little free space, a run of a large collection takes several recycle periods.
+
+### The pull requests, and what each review tries
+
+| Pull request | What it holds | Review |
+|---|---|---|
+| 1. This design | Section 13, the spec delta, tasks 8.1 to 8.16. | Before any code: the scope, the plan and its currency, each step of a file's write and its crash row, the attributes, the room, the errors, undo, the renames, the order with Navidrome. |
+| 2. Comparing tags | Migration `music_tags`; R1, R2, R4 and R5 in 202's code; `music.tags_compare`; the Tags card, an album's plan and a plan of many albums without a button that writes; the files left as they are; `music.fix_tags` and its page, which in this pull request alone permits nothing. It reads only. | Light: it writes no file. It lets the owner count, read only, on the owner's own collection, how many files a run would leave as they are and why (A61), before any code that writes is merged. |
+| 3. Writing, and undo | The run and `fix_step()`; R3 and R6; the attributes; the room; the errors, pace, stop and progress; the notice; undo byte for byte and by values; `axis_volume_write_exchange_recycled()`; the database check's accounting of the temporary names. | Full: a crash at each row of the table, and Undo after each; hostile tag regions; a file changed at each step; a full disk; a filesystem that cannot exchange names; a file of another owner; extended attributes. |
+| 4. Names and folders | Migration `music_moves`; the rename plan, its run and its undo; `axis_volume_write_move_folder()`; R7; the order with tags; telling Navidrome. | Full: a crash at each rename; taken names; a change of case on a disk that folds case; a folder replaced by a link during a run. |
+| 5. Replacing an album's files | The button, its confirmation, and the import's upgrade path for an album. | Full: it retires a person's files. |
 
 ## 14. Converting at import (stage 7)
 
@@ -1502,10 +1779,10 @@ Named plainly, under Media, Music. Every row of actions follows the rule of the 
 | An artist | `/music/artists/<id>` | The artist's albums from MusicBrainz by type, ticked as section 3 says, with Add these albums; from stage 5, the card Follow this artist, or Followed with Stop following. |
 | Add music | `/music/add` | Search by artist, album or both, or a MusicBrainz address; also reached from the header's search, whose results get a Music tab of artists (asked of MusicBrainz) and stored albums, and link here. |
 | Format profiles | `/music/profiles` | The format profiles, for administrators; from stage 7 each format's **Kept as**, **Convert M4A to MP3**, **Also keep the lossless files**, and copies. |
-| Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups. |
+| Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups; from stage 6, **Fix tags** and the fields to keep for every album. |
 | Music on disk | `/music/on-disk` | Stage 4, for administrators: the recognition's progress, the albums that wait with their questions, and the folders not recognized. |
 | Import folder | `/music/import-folder` | Stage 4, for administrators: each import folder's files that wait, with the reason and what can be done. |
-| Tag plans | `/music/tags` | Stage 6, for administrators: the plans of tags and of names, their runs, and Undo. |
+| Tag plans | `/music/tags` | Stage 6, for administrators: the plans of tags and of names, the files each leaves as they are and why, their runs with their progress, and Undo (section 13). |
 
 Media's second row names Music after Books. Music's third row lists, in order: All, Artists, Wanted, Missing songs (from stage 4), History, and for administrators Format profiles, Music settings, Music on disk, Import folder (while one exists) and Tag plans (from stage 6).
 
@@ -1520,6 +1797,7 @@ Each names its one album, folder, source or helper, and links to the page where 
 - Stage 3: a Navidrome that refuses its credential or does not answer: its row on Media servers, as for Plex and Jellyfin.
 - Stage 4: an album on disk that waits, "Waiting for you", grouped with its kind: its row on Music on disk; a file in the import folder that waits: its row on Import folder.
 - Stage 5: a follow whose refresh failed three times in a row: the artist's page.
+- Stage 6: a run of Fix tags or of renames that ended, done or stopped (for an error of the writer, or an album that could not be put back after a rename), for administrators, one notice for the run: the run's page. An album stopped within a run is not a notice; the run's page and the album's say why (section 13).
 - Stage 7: no worker can convert downloads to MP3, for administrators, one notice: the Workers page. An album filed as it came after a conversion failed is not a notice; its page says why (section 14).
 - Stage 8: slskd not reached, or not logged in to Soulseek, for an hour while something waits for it: its row on Download clients.
 
@@ -1544,6 +1822,14 @@ Every place where Axis reads hostile files or fetches from the internet, with th
 | T11 | slskd's answers | Names, folders and user names from strangers | Bounded and cleaned text, never a path; Axis computes each file's place, takes regular files inside slskd's folder only, of the size reported, audio and a cover only; the key in a header only; fuzz target `fuzz-download-slskd`. | 8 |
 | T12 | The YouTube search | MusicBrainz's words given to yt-dlp | Folded to letters, digits and spaces, after `--`; yt-dlp's sandbox and its bounded output as today. | 10 |
 | T13 | The portal's stream and the Subsonic API | Requests from the internet or from apps | Their own designs and reviews; API keys stored as hashes; the request parser fuzzed; limits for each person. | 13, 14 |
+| T15 | Fix tags: a file's tag region | A person's file, which may have come from anywhere | Pull request 202's bounded reader in the daemon (16 MiB of region, 4,096 items, 64 KiB after the tag, each length checked against the bytes left, nothing recursive), fuzzed (`fuzz-music-tag`); a file it cannot account for byte for byte is left as it is; the comparison reads through a read guard, one name at a time, `O_NOFOLLOW`. | 6 |
+| T16 | Fix tags: the values written | MusicBrainz's text, which anyone may edit | Cleaned as at import (valid UTF-8, no control characters, bounded); a run writes the values stored in the plan, which a person saw; each decoded back by the proof. | 6 |
+| T17 | Fix tags: a file or folder changed during a run | Another program or a local user, between Axis's look and its act | Every act on held folder descriptors, one name at a time, `O_NOFOLLOW`; the original's inode, size and times checked before its link and before the exchange, and its size and time after it, with the exchange undone on a change; `RENAME_EXCHANGE` checked for what came back; nothing renamed over a name. | 6 |
+| T18 | Fix tags: extended attributes | Bytes of a person's file | Only the namespace `user` and the access list copied, at most 64 names and 64 KiB; `security` compared, never set; `trusted` not read. | 6 |
+| T19 | Undo | A file at a recycle path, or under a song's name, that is not the one recorded | Both read whole and checked by SHA-256 (H0 and W) before the exchange; nothing put over a file that changed. | 6 |
+| T20 | A plan's form | A post from a page opened long ago, or from another site | The form's token; the plan's version must be the current plan's; a post for an old plan writes nothing. | 6 |
+| T21 | Rename plans | MusicBrainz's text as paths | Section 7's safe names, the disk's own limit of a name, no part `.` or `..`, the volume guard; `RENAME_NOREPLACE` only; a folder moved only within its disk. | 6 |
+| T22 | Replacing an album's files | A download's files | As T5, through the import; the download decided as a whole album; the old files only retired into the recycle folder. | 6 |
 | T14 | Converting at import | ffmpeg decodes a download's files, and writes files that are filed | On a worker only, never in `axisd`, under `AXIS_SANDBOX_CONVERT` with descriptors only and limits of time, memory and size; the arguments by the audio grammar, checked by the daemon and again by the worker, never through a shell; the gapless facts read by ffprobe under the probe profile; each result checked by the daemon (A1 to A12) before anything is filed, and never filed in place of its source. | 7 |
 
 ## 25. Migrations
@@ -1559,7 +1845,8 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 3 | `music_navidrome` | The kind `navidrome` in the media servers' checks. |
 | 4 | `music_identify` | What a file of a Music folder said (`music_disk_file`); the import folder's settings for music; the values `on_disk` and `import_folder` in the check of `music_album.added_how`, and `identify` and `import_folder` in that of `music_file.came`. |
 | 5 | `music_follow` | `music_follow`, `music_follow_skip`. |
-| 6 | `music_tags` | `music_tag_plan`, `music_tag_change`, `music_move_plan`, and their kinds of `music_event`. |
+| 6 | `music_tags` | `music_tag_plan`, `music_tag_album`, `music_tag_file`, `music_tag_change`; `music_album.tags_keep` and `tags_skipped`; the kinds `tags_written`, `tags_undone` and `files_replaced` of `music_event` (section 13). |
+| 6, names | `music_moves` | `music_move_plan`, `music_move_file`; the kinds `renamed` and `rename_undone` of `music_event`. |
 | 7 | `music_convert` | `import_convert_unit` and `import_convert_song` (an album's conversion at import and each song's plan, result and checks); `music_profile.convert_m4a` and `music_profile.keep_lossless_root`; `music_file.converted_from` and `music_file.convert_song`; `music_kept_copy` (section 14). |
 | 8 | `music_soulseek` | The client kind `slskd` and the protocol `soulseek` in the checks of `download.protocol`, `import.protocol`, `music_grab` and `music_candidate`; the source's searches and releases. |
 | 9 | `music_songs` | `music_song`. |
@@ -1580,7 +1867,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 3 | Have Navidrome told after Axis files or changes music, and listen on a phone through Navidrome. | One. | Keeps a secret of another service: reviewed. |
 | 4 | See the albums a Music folder holds added to Axis, without a change to their files; answer the few unsure ones; see Missing songs and switch some on; see duplicates; put albums into an import folder and have them filed. | Two: recognition with Missing songs; the import folder. | Moves the files a person put into the import folder: reviewed. |
 | 5 | Follow an artist, with all albums from a reviewed list or only new ones. | One. | |
-| 6 | Switch Fix tags on, preview and run a plan that fixes the tags of albums already there, undo it; bring a library to the naming choice by a reviewed plan; replace an album's files by hand. | Three: the design; Fix tags with undo; names and folders. | Writes into files Axis did not make: the design reviewed before code, and the code. |
+| 6 | See where the tags of albums already there differ from MusicBrainz, with the files a run would leave counted by reason; switch Fix tags on, preview and run a plan that fixes them, and undo it; bring a library to the naming choice by a reviewed plan; replace an album's files by hand. | Five: the design; comparing tags; writing with undo; names and folders; replacing an album's files. | Writes into files Axis did not make: the design reviewed before code, and the code of the last three. |
 | 7 | Keep lossless downloads as MP3 V0, and have M4A downloads re-encoded to MP3 when the profile's rule is on: each album converted as a unit at import on a worker, and filed as it came when its conversion fails. | Three: the design; audio conversion of an album in the conversion layer; the profiles and the import. | Files converted files in place of a download: the design reviewed before code, and the code. |
 | 8 | Have albums searched and fetched from Soulseek through the slskd already running, in the order of sources. | Two: the client; the source. | Keeps a key, and the files come from strangers: reviewed. |
 | 9 | Want one song, or an album's missing songs, and have each found and filed in its album's folder. | One or two. | Writes into an album's folder that holds files already: reviewed. |
@@ -1590,7 +1877,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 13 | Listen outside the house through the portal. | Its design, then two or three. | Streams a library to the internet: the design reviewed before code, and the code. |
 | 14 | Connect a phone app that speaks the Subsonic API to Axis. | Its design, then four or five. | A new API that apps sign in to: the design reviewed before code, and the code. |
 
-Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
+Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer (pull request 202, with the changes R1 to R5 of section 13) and 4's recognized files (pull request 207, with R6 to R8); 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
 
 **Retiring Lidarr and Soularr.** Lidarr's work for the owner (wanted albums, new releases of followed artists, Usenet and torrent searches, the import, tags and names) is covered after stage 5. Soularr's (Soulseek for the wanted albums) is covered after stage 8. A household whose library is kept as MP3 from lossless sources also waits for stage 7.
 
@@ -1598,7 +1885,7 @@ Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks 
 
 - **Many files to many tracks.** The import's assignment, its distance, its hold and its rule of filing only what an album lacks are new to Axis and write into libraries. The tests are tables of made-up albums with every shape of fault: a missing track, an extra track, two discs, a deluxe edition, a vinyl rip with long gaps, files numbered wrongly, two album tags in one folder.
 - **A release among many.** Popular albums have dozens of releases. The reference release decides what "complete" means, and a person's choice of release changes it; a test checks each rule of section 2.
-- **Writing into a person's files.** A tag write must never change the audio, never leave a half-written file under a library's name, and never lose the original before the result is checked. The design of the helper says how, and its review tries a crash at each step, a full disk, a file changed between the copy and the rename, and a helper that writes garbage.
+- **Writing into a person's files.** A tag write must never change the audio, never leave a half-written file under a library's name, and never lose the original before the result is checked. The design of the helper says how, and its review tries a crash at each step, a full disk, a file changed between the copy and the rename, and a helper that writes garbage. Fix tags (stage 6) writes the only copy of a person's file: section 13 keeps the original under a second name in the recycle folder before the exchange of names, with a crash row and a test for each step.
 - **Another project's parser in the image.** TagLib is large and parses hostile files. It stays out of the daemon by the sandbox, is fuzzed by Axis, and is linked by the helper alone.
 - **MusicBrainz at one request a second.** Recognizing a large library takes hours, and a person's searches must stay quick meanwhile. The queue of lookups gives a person the first token of each second.
 - **The metadata kind runs through everything,** as it did for books: four checks, the provider's parts, the header's search, and the branches on the kind.
@@ -1764,6 +2051,20 @@ Measured on 2026-12-25 for stage 7's design, and again on 2026-12-26 for its rew
 - A59. Measured: under `-protocol_whitelist fd` with one demuxer in `-format_whitelist` and the same demuxer forced by `-f`, a FLAC opens as `flac`, also with an ID3v2 tag before it, and an M4A as `mov`; an M4A forced as `flac`, a FLAC forced as `mov` and an HLS playlist named `.flac` forced as `flac` each end ffmpeg with exit status 183; a format forced outside the whitelist ends it with "Format not on whitelist", exit status 234. The same in both versions.
 - A60. Measured: a 16-bit FLAC reaches `libmp3lame` as `s16p`, and a 24-bit FLAC as `s32p`, also when its rate is lowered from 96 kHz to 48 kHz, in both versions (the review measured it first).
 
+Fix tags, and names and folders (stage 6), written with its design on 2026-12-26. None is measured yet; each names when it is:
+
+- A61. Assumed: the share of a collection that the writer leaves as it is, by reason. From the owner's description, about 6% of the MP3 files are ID3v2.4 (written) and a few ID3v2.2 (left), and unsynchronised tags, extended headers and bytes before the audio are rare. Measured by the stage's second pull request, on the owner's installation and read only, before the third pull request is merged; the counts go into section 13.
+- A62. Assumed: that ext4, XFS and Btrfs exchange two names with `RENAME_EXCHANGE`, and that ZFS, mergerfs, NFS, SMB and exFAT may not. Each is measured where a test machine has it; a disk that cannot exchange is left out of a run, with that reason, before anything is replaced on it.
+- A63. Assumed: that Navidrome shows an album as two when some of its files carry a MusicBrainz album id and others none, which is why an album is written whole or not at all. Measured in `make check-navidrome` on a made-up album, before the third pull request is merged.
+- A64. Assumed: that a Navidrome scan of an artist's folder finds an album folder renamed inside it (the old album gone, the new one there), and that its songs keep their ids, stars, play counts and places in Navidrome's playlists, by Navidrome's persistent ids. Measured as A26 was, on a made-up album, before the fourth pull request is merged.
+- A65. Assumed: that players that read with TagLib, Navidrome among them, take each field from the ID3v2 tag before an APEv2 or an ID3v1 tag, and show an old value of those only for a field that the ID3v2 tag lacks.
+- A66. Assumed: that `rsync -a` without `--checksum` skips a file whose size and modification time did not change, and that Navidrome's and Jellyfin's scans find a changed file by its modification time; so a new modification time is what makes backups and players see a rewritten file (question 18).
+- A67. Assumed: that some written files keep their size (a new region of the old one's length), so that keeping the old modification time would hide their change from a backup's quick check. The share is measured by the second pull request's comparison, which knows each file's size before and after.
+- A68. Assumed: that a library's files carry few extended attributes (a Mac's `user.com.apple.*` through a share, an access list), and that the SELinux label of a new file in a folder is the original's (a container's volume is labelled as a whole). Measured on made-up files by the third pull request's tests, the label where the test machine has SELinux.
+- A69. Assumed: that Axis in a container runs as the owner of the library's files (the usual user and group of the container), so that a new file can have the original's owner. A file of another owner is left as it is, and counted.
+- A70. Assumed, from a reading of `src/library/axis-library-index.c` (a file at the same path with a new inode is the same row; moves are paired by inode, then by size and time, keeping the row's id): that a scan that sees a song's name with a new inode before Fix tags records it updates the same row, and makes no new one. Checked by the test `/music/fix/crash-before-record`.
+- A71. Assumed, from the owner's description: 900 GB of music at about 8 MB a song, so about 110,000 songs. The costs in section 13 follow from them.
+
 ## Independent review
 
 Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone who did not write them before they are merged, and this section is updated with the reviewer and the findings. Stages 1b, 2 and 5 are not. The designs of the tag helper (1c), of stages 6 and 7, and of stages 13 and 14 are also reviewed before their code is written. What each review tries:
@@ -1772,7 +2073,7 @@ Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone w
 - **1c:** the helper with hostile files of each format; a crash at each step of a write; a full disk; a file changed between its copy and its rename; a result whose audio differs; a helper that cannot run; an album whose names from MusicBrainz try to leave the library folder; a download of two albums, of an archive, of an image with a cue sheet; and the import's decision on every table of made-up albums.
 - **3:** the credential followed through every request, log line and page; a server that answers slowly, wrongly or not at all.
 - **4:** the import folder as Books' review tried it; recognition never writing a file; a library of thousands of made-up albums at MusicBrainz's pace.
-- **6:** a crash at each step of a plan; Undo after each.
+- **6:** before code, the design (section 13): the scope, a plan's currency, each step of a file's write and its crash row, the order of the flushes, the attributes, the room, the errors, both undos, the renames and the order with Navidrome. On the code: a crash at each row of section 13's table and Undo after each; a file changed at each step; a full disk; a filesystem that cannot exchange names; hostile tag regions; a file of another owner; renames with taken names, a change of case on a disk that folds case, and a folder replaced by a link during a run; the replacing of an album's files.
 - **7:** before code, the design (section 14): the audio grammar against hostile tags and names; the gapless facts of hostile M4A files (two records that disagree, an edit list that lies, a time base that is not the rate); each check's catch and miss. On the code: a crash and a lost worker at each step of section 14's table; an album half converted, which must be filed as it came; a check that fails on the last song; a worker that reports wrongly; a download dismissed during the encode.
 - **8:** slskd's answers with hostile names; a finished file that is a link or outside slskd's folder; a peer that sends another size.
 - **9:** a song filed into a folder that holds other files, and names that are taken.
@@ -1798,6 +2099,8 @@ Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone w
 15. A7 compared with the plan's own expectation: "Tags and the cover", the comparison against the source's tags and the album's rows, and the test `/music/convert/tags-golden`.
 
 The review of the reworked design is to come (task 9.2).
+
+**Stage 6's design** (section 13) was written on 2026-12-26 on the branch `music-6-design`. Its review is to come (task 8.1).
 
 ## Open questions
 
@@ -1829,6 +2132,14 @@ Each question has the default that this design takes, and the owner may change i
 12. **Is an album filed as it came after a failed conversion a notice?** Default: no; it is in the library and playable, and its page says why. The alternative is one notice for each such album, on Needs attention.
 13. **Do a converted album's sources go to the recycle folder for two days?** Default, recommended: yes, through `import_recycle` rows on the download's disk for `import.recycle_retention`, before the download is removed, except while torrents are kept seeding. A conversion is the one import step that keeps less than it was given, its checks are measured on generated sound only, and two days of the sources let a person who hears a fault put the original back without a new download, at a cost of about 6 GB of 16-bit FLAC, or 19 GB of 24-bit FLAC at 96 kHz, for 10 converted albums a day (section 14, "When the sources go"). The alternative is today's rule, which removes them with the download at once, as for every import, in keeping with re-downloading over keeping.
 14. **May a song whose MusicBrainz track has no length be converted?** Default, recommended: no; its album is filed as it came, since the bound by MusicBrainz is what catches a record that cuts a long song short before anything is encoded. The alternative bounds such a song by its decoded count alone (check A13), which catches the same faulty records, but only after an encode, and lets a STREAMINFO of hundreds of hours reach the size limits and the wait for room.
+15. **What does Fix tags do with old ID3v1 and APEv2 tags?** Default, recommended: it leaves them as they are, says in each plan how many files have one, and never removes an APEv2 tag (it usually holds ReplayGain values and MP3Gain's record for undoing its change). Players that read with TagLib show their values only for fields the new tag lacks (A65). The alternatives: a later choice of its own, "Remove the old ID3v1 tags", with its own preview and undo (a cut of 128 bytes, which can be proven); or rewriting ID3v1 with the new values, not recommended, since it puts a lossy copy of 30 bytes a field in Latin-1 into the person's file.
+16. **Does Fix tags convert ID3v2.4 tags to ID3v2.3?** Default, recommended: no; a 2.4 tag stays 2.4, and the owner's rule that MP3 tags are 2.3 holds for every file Axis makes and every file without an ID3v2 tag. Converting rewrites every frame of the person's, not only Axis's, and cannot be proven byte for byte (section 13). The alternative is an explicit choice, "Convert to ID3v2.3", in a later stage with its own design and a proof of the decoded values, which the preview shows frame by frame.
+17. **Does Fix tags write files with ID3v2.2 tags?** Default, recommended: no; they are counted and listed, and a person may convert them with another tagger and compare again. The alternative is a conversion of 2.2 to 2.3 in a later stage, with its own design.
+18. **Does a written file keep its old modification time?** Default, recommended: no; it gets the time of the write. A backup's quick check (`rsync -a` compares the size and the time) and the scans of Navidrome and Jellyfin find a changed file by its time (A66), and a written file can keep its size (A67), so an old time could hide the change from a backup. The alternative keeps the old time, for a person whose player sorts by it, at that risk.
+19. **How long are the originals of a Fix tags run kept?** Default, recommended: as every replaced file, `import.recycle_retention` (2 days), and Fix tags does not run while it is under one day. On a disk with little free space, a run of a large collection then waits for the cleanup several times. The alternative is a shorter time for Fix tags alone, which goes faster on a full disk and shortens the undo byte for byte.
+20. **Does a written file that fails its proof or its read-back stop the whole run?** Default, recommended: yes; it points at a fault of the writer or of the machine, which the next file would meet as well, and the run stops with one notice. Every other error stops its album, or its disk's albums, and the run goes on (section 13, "Errors, and what stops"). The alternative is the owner's rule as said, an album stopped and the run going on, for this error too.
+21. **Does a rename plan move albums between disks?** Default, recommended: no; renames stay within a disk, and an album whose new place is on another disk is left as it is, with why. The alternative is a copy, a check and a retirement of the original into its disk's recycle folder, as an import across disks does.
+22. **Is an album with a file that Fix tags cannot write written at all?** Default, recommended: not by a run; its plan offers **Write the files Axis can**, whose confirmation says that a player may show the album as two (A63). The alternative writes the files it can in every run, which leaves such albums split in Navidrome until the other file is put right.
 
 The owner's answers of 2026-12-25:
 
@@ -1844,3 +2155,5 @@ The owner's decisions of 2026-12-26, given with the task of stage 7's design:
 - A download in M4A is re-encoded to MP3 at import, in place of being filed as it came: the profile's rule **Convert M4A to MP3**, on in the owner's installation (question 10's default).
 - When a conversion happens, the converted format is MP3 V0; tags are written with ffmpeg as ID3v2.3; a conversion runs only on a worker; an album is one job, filed as it came on any failure; nothing already in a library is converted by this stage.
 - Questions 10 to 12 are open, and are needed before the stage's third pull request (the profiles and the import). Questions 13 and 14 came from the rework of the design after its review, and are needed before the same pull request.
+
+Questions 15 to 22 came with stage 6's design (2026-12-26). They are open. Questions 15 to 20 and 22 are needed before the stage's third pull request (writing, and undo), and question 21 before its fourth (names and folders).
