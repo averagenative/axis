@@ -351,6 +351,26 @@ test_limiter_pause_and_backoff(void)
 	axis_meta_limiter_answered(limiter);
 	g_assert_cmpint(axis_meta_limiter_acquire(limiter, g_get_monotonic_time() + 100000, NULL, NULL), ==,
 		AXIS_META_LIMIT_OK);
+
+	/* Their time passed (a test's hook): the pause and the back-off are
+	 * over, and the failures in a row are kept, so the next one backs off
+	 * for longer (10 s, not 5). */
+	axis_meta_limiter_failed(limiter, "third");
+	axis_meta_limiter_failed(limiter, "fourth");
+	axis_meta_limiter_pause(limiter, 30, "asked to wait");
+	axis_meta_limiter_skip_waits(limiter);
+	axis_meta_limiter_get_status(limiter, &status);
+	g_assert_cmpuint(status.failures, ==, 2);
+	g_assert_cmpint(status.backoff_until_us, ==, 0);
+	g_assert_cmpint(status.paused_until_us, ==, 0);
+	axis_meta_limit_status_clear(&status);
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, g_get_monotonic_time() + 100000, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	axis_meta_limiter_failed(limiter, "fifth");
+	axis_meta_limiter_get_status(limiter, &status);
+	g_assert_cmpint(status.backoff_until_us, >, g_get_real_time() + (AXIS_META_LIMIT_BACKOFF_BASE_S + 1) *
+		G_USEC_PER_SEC);
+	axis_meta_limit_status_clear(&status);
 	axis_meta_limiter_free(limiter);
 }
 

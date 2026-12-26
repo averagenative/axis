@@ -686,7 +686,9 @@ it.
 - Move the files of a removed album to the recycle folder.
 - Take an album's MusicBrainz id from an indexer's answer: a release is
   matched by its name alone.
-- Recognize the music already on disk.
+- Recognize songs on their own, or list two copies of an album on
+  **Duplicates**. Axis recognizes the albums already on disk: see
+  [Recognize the music you already have](43-recognize-the-music-you-already-have.md).
 - Tell a plugin or a notice that a release of an album was grabbed. Only
   an album that needs attention is told, through **Needs attention**.
 - Find an album by its title on MusicBrainz from the search box at the

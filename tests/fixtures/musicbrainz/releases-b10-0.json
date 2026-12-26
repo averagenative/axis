@@ -1,0 +1,1683 @@
+{
+ "release-count": 3,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "c2000000-0000-4000-8000-000000000001",
+   "title": "Copperfen Nights",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2019-04-12",
+   "country": "GB",
+   "barcode": "0000000000017",
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": true,
+    "count": 1,
+    "front": true,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2019-04-12",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 001",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "made-up synth duo"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 12,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d7000000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "Copperfen Nights",
+       "length": 181000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000001",
+        "title": "Copperfen Nights",
+        "length": 181000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "Lantern Weather",
+       "length": 182000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000002",
+        "title": "Lantern Weather",
+        "length": 182000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000003",
+       "position": 3,
+       "number": "3",
+       "title": "The Saltmere Road",
+       "length": 183000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000003",
+        "title": "The Saltmere Road",
+        "length": 183000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000004",
+       "position": 4,
+       "number": "4",
+       "title": "A Quiet Orchard",
+       "length": 184000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000004",
+        "title": "A Quiet Orchard",
+        "length": 184000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000005",
+       "position": 5,
+       "number": "5",
+       "title": "Harbour Clerk",
+       "length": 185000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000005",
+        "title": "Harbour Clerk",
+        "length": 185000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000006",
+       "position": 6,
+       "number": "6",
+       "title": "Tidewater",
+       "length": 186000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000006",
+        "title": "Tidewater",
+        "length": 186000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000007",
+       "position": 7,
+       "number": "7",
+       "title": "Low Fen Light",
+       "length": 187000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000007",
+        "title": "Low Fen Light",
+        "length": 187000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000008",
+       "position": 8,
+       "number": "8",
+       "title": "Example Bay",
+       "length": 188000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000008",
+        "title": "Example Bay",
+        "length": 188000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000009",
+       "position": 9,
+       "number": "9",
+       "title": "Paper Boats",
+       "length": 189000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000009",
+        "title": "Paper Boats",
+        "length": 189000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000010",
+       "position": 10,
+       "number": "10",
+       "title": "The Ledger",
+       "length": 190000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000010",
+        "title": "The Ledger",
+        "length": 190000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000011",
+       "position": 11,
+       "number": "11",
+       "title": "Marrowfield",
+       "length": 191000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000011",
+        "title": "Marrowfield",
+        "length": 191000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d7000000-0000-4000-8000-000000000012",
+       "position": 12,
+       "number": "12",
+       "title": "Last Ferry",
+       "length": 192000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000012",
+        "title": "Last Ferry",
+        "length": 192000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "c2000000-0000-4000-8000-000000000002",
+   "title": "Copperfen Nights",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2019-04-12",
+   "country": "GB",
+   "barcode": null,
+   "disambiguation": "deluxe edition",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": true,
+    "count": 1,
+    "front": true,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2019-04-12",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 002",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "made-up synth duo"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 15,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d8000000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "Copperfen Nights",
+       "length": 181000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000001",
+        "title": "Copperfen Nights",
+        "length": 181000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "Lantern Weather",
+       "length": 182000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000002",
+        "title": "Lantern Weather",
+        "length": 182000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000003",
+       "position": 3,
+       "number": "3",
+       "title": "The Saltmere Road",
+       "length": 183000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000003",
+        "title": "The Saltmere Road",
+        "length": 183000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000004",
+       "position": 4,
+       "number": "4",
+       "title": "A Quiet Orchard",
+       "length": 184000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000004",
+        "title": "A Quiet Orchard",
+        "length": 184000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000005",
+       "position": 5,
+       "number": "5",
+       "title": "Harbour Clerk",
+       "length": 185000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000005",
+        "title": "Harbour Clerk",
+        "length": 185000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000006",
+       "position": 6,
+       "number": "6",
+       "title": "Tidewater",
+       "length": 186000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000006",
+        "title": "Tidewater",
+        "length": 186000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000007",
+       "position": 7,
+       "number": "7",
+       "title": "Low Fen Light",
+       "length": 187000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000007",
+        "title": "Low Fen Light",
+        "length": 187000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000008",
+       "position": 8,
+       "number": "8",
+       "title": "Example Bay",
+       "length": 188000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000008",
+        "title": "Example Bay",
+        "length": 188000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000009",
+       "position": 9,
+       "number": "9",
+       "title": "Paper Boats",
+       "length": 189000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000009",
+        "title": "Paper Boats",
+        "length": 189000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000010",
+       "position": 10,
+       "number": "10",
+       "title": "The Ledger",
+       "length": 190000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000010",
+        "title": "The Ledger",
+        "length": 190000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000011",
+       "position": 11,
+       "number": "11",
+       "title": "Marrowfield",
+       "length": 191000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000011",
+        "title": "Marrowfield",
+        "length": 191000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000012",
+       "position": 12,
+       "number": "12",
+       "title": "Last Ferry",
+       "length": 192000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000012",
+        "title": "Last Ferry",
+        "length": 192000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000013",
+       "position": 13,
+       "number": "13",
+       "title": "Copperfen Morning",
+       "length": 193000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000013",
+        "title": "Copperfen Morning",
+        "length": 193000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000014",
+       "position": 14,
+       "number": "14",
+       "title": "Placeholder Waltz",
+       "length": 194000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000014",
+        "title": "Placeholder Waltz",
+        "length": 194000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d8000000-0000-4000-8000-000000000015",
+       "position": 15,
+       "number": "15",
+       "title": "Almanac",
+       "length": 195000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000015",
+        "title": "Almanac",
+        "length": 195000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "c2000000-0000-4000-8000-000000000003",
+   "title": "Copperfen Nights",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2019-03-01",
+   "country": "XE",
+   "barcode": null,
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": false,
+    "count": 0,
+    "front": false,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2019-03-01",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 003",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "made-up synth duo"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 10,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d9000000-0000-4000-8000-000000000001",
+       "position": 1,
+       "number": "1",
+       "title": "Copperfen Nights",
+       "length": 181000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000001",
+        "title": "Copperfen Nights",
+        "length": 181000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000002",
+       "position": 2,
+       "number": "2",
+       "title": "Lantern Weather",
+       "length": 182000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000002",
+        "title": "Lantern Weather",
+        "length": 182000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000003",
+       "position": 3,
+       "number": "3",
+       "title": "The Saltmere Road",
+       "length": 183000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000003",
+        "title": "The Saltmere Road",
+        "length": 183000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000004",
+       "position": 4,
+       "number": "4",
+       "title": "A Quiet Orchard",
+       "length": 184000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000004",
+        "title": "A Quiet Orchard",
+        "length": 184000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000005",
+       "position": 5,
+       "number": "5",
+       "title": "Harbour Clerk",
+       "length": 185000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000005",
+        "title": "Harbour Clerk",
+        "length": 185000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000006",
+       "position": 6,
+       "number": "6",
+       "title": "Tidewater",
+       "length": 186000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000006",
+        "title": "Tidewater",
+        "length": 186000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000007",
+       "position": 7,
+       "number": "7",
+       "title": "Low Fen Light",
+       "length": 187000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000007",
+        "title": "Low Fen Light",
+        "length": 187000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000008",
+       "position": 8,
+       "number": "8",
+       "title": "Example Bay",
+       "length": 188000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000008",
+        "title": "Example Bay",
+        "length": 188000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000009",
+       "position": 9,
+       "number": "9",
+       "title": "Paper Boats",
+       "length": 189000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000009",
+        "title": "Paper Boats",
+        "length": 189000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000010",
+       "position": 10,
+       "number": "10",
+       "title": "The Ledger",
+       "length": 190000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000010",
+        "title": "The Ledger",
+        "length": 190000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "position": 2,
+     "format": "DVD-Video",
+     "title": "Live films",
+     "track-count": 2,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d9000000-0000-4000-8000-000000000011",
+       "position": 1,
+       "number": "1",
+       "title": "Lantern Weather (film)",
+       "length": 200000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000031",
+        "title": "Lantern Weather (film)",
+        "length": 200000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d9000000-0000-4000-8000-000000000012",
+       "position": 2,
+       "number": "2",
+       "title": "Paper Boats (film)",
+       "length": 210000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000002",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "made-up synth duo"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e2000000-0000-4000-8000-000000000032",
+        "title": "Paper Boats (film)",
+        "length": 210000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000002",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "made-up synth duo"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
