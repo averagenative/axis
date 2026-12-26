@@ -94,7 +94,7 @@ Each decision has its reason. The alternatives weighed are in the sections below
 | 13 | Axis tags every album and song it downloads, from MusicBrainz, at import. It changes no tag of a file already in a library until an administrator switches Fix tags on, and then only by a plan that a person reviews, file by file. | Owner, 2026-12-24 (decision 6). |
 | 14 | Names and folders follow a naming choice that a person picks when they set Music up, from built-in choices, with a folder for each disc of an album of several discs. A file already in a library is renamed only by a plan that a person reviews (stage 6). | Owner, 2026-12-24 (decision 12). |
 | 15 | The player is the file handler that exists, an `<audio>` element for each track, and htmx's `ended` trigger to load the next one. No script of Axis's own. | The project has no frontend JavaScript of its own, and the handler already serves byte ranges with the volume guard. |
-| 16 | A single song is filed in its album's folder, as a song of that album, by the album's naming. Its album is the song's own album first, then a regular release that holds it, then a compilation. | Owner, 2026-12-24 (decision 10). A song then has one place, and an album that gains its other songs later is already in its folder. |
+| 16 | A single song is filed in its album's folder, as a song of that album, by the album's naming. Its album is an album Axis has that holds it first, then the studio album, an EP, a single, a soundtrack, then compilations and the rest, the earliest within each (section 16, question 15). Wanting a song never turns its album's switch on, and a whole album is downloaded for one song only when the person allows it for that song (question 16). | Owner, 2026-12-24 (decision 10). A song then has one place, and an album that gains its other songs later is already in its folder. |
 | 17 | Shared SQL that names each module's tables (history retention, plugin triggers, the facts that notices read) gets a registry of each module's tables in stage 1c, instead of a fourth branch. | The Books design foresaw it: a third branch was the cheap road for books, and a registry is the cheaper one for music after books. |
 | 18 | A page that asks for a key, an account or an address of an outside service says where to get it, and links there or writes out the steps. | The rule of the project since the Books change (its decision 14). |
 | 19 | The order of sources is an ordered list for music, `music.protocol`, of up to four kinds: Usenet, torrent, Soulseek and YouTube, in that order by default. It is a tie-break between releases that the profile ranks equal, as it is for books. | Owner, 2026-11-17. |
@@ -182,7 +182,7 @@ Various Artists is a special artist of MusicBrainz, known by a fixed id that the
 
 The acquire layer works on tables that each owner keeps, of the shape of the movies', so the module has its own: `music_search`, `music_candidate`, `music_grab`, `music_blocklist` and `music_event`. Downloads, imports and their files are the shared tables, with the module named on each row.
 
-Later stages add: `music_follow` (stage 5), `music_tag_plan` and `music_move_plan` (stage 6), `import_convert_unit`, `import_convert_song` and `music_kept_copy` (stage 7), `music_song` (stage 9, a song a person wants apart from its album), and slskd's searches and transfers (stage 8).
+Later stages add: `music_follow` (stage 5), `music_tag_plan` and `music_move_plan` (stage 6), `import_convert_unit`, `import_convert_song` and `music_kept_copy` (stage 7), `music_song` and `music_grab_song` with the catalogue's `meta_music_recording_group` (stage 9, a song a person wants apart from its album, the songs a grab was made for, and the groups that hold a recording; section 16), and slskd's searches and transfers (stage 8).
 
 One file holds one track. A file of several tracks, such as an image with a cue sheet, is not taken in this change (section 6).
 
@@ -198,6 +198,7 @@ Lidarr keeps a monitored flag on an artist, on each album and on each release, a
 - An album with some songs and the switch off is **Partly in library**: a normal, quiet state. It is no notice and needs nothing. Its page says "9 of 12 songs" and offers the switch.
 - The **Missing songs** page (stage 4) lists the albums that lack only a few songs, with the switch on each row, so that a person turns it on for the ones they choose.
 - An artist has no switch. Its page lists its albums with their states. New albums of an artist come only through a follow (stage 5), which a person chooses for each artist.
+- From stage 9, a person can also want one song of an album, apart from its switch: Axis then searches for that song, and the album's switch stays as it was: with it off, for that song alone (section 16).
 
 The button that turns the switch on reads "Get the missing songs" when the album has songs, and "Get this album" when it has none. The one that turns it off reads "Stop looking".
 
@@ -256,7 +257,7 @@ Lidarr is published under the GPL-3.0, and Axis is AGPL-3.0-or-later. This desig
 3. **An artist's albums.** `GET /ws/2/release-group?artist=<mbid>&limit=100&offset=<n>&fmt=json`, paged until the count of release groups that the answer gives (`release-group-count`, A3) is reached. Axis sorts them by `primary-type` and `secondary-types`. The types are not filtered in the request, so that the reviewed list can show singles and live albums unticked; a large discography costs a few more pages. That a browse with no type gives every primary and secondary type is assumption A2.
 4. **The releases of an album.** `GET /ws/2/release?release-group=<rgid>&inc=recordings+media+artist-credits+labels&limit=100&offset=<n>&fmt=json`. A page holds at most 500 tracks in all, so the offset advances by the releases the page gave. Every status is read; only official releases are candidates (below). One release is looked up with `GET /ws/2/release/<mbid>?inc=recordings+artist-credits+release-groups+media+isrcs+labels&fmt=json` when a browse lacks something, such as a release id read from a file's tags.
 5. **Find an album.** `GET /ws/2/release-group?query=releasegroup:"<album>" AND artist:"<name>"&limit=25&fmt=json`. Used by the Add page for "artist - album" and by identification (stage 4), which keeps only a group credited to an artist of the same name.
-6. **A single song** (stage 9). `GET /ws/2/recording?query=recording:"<title>" AND artist:"<name>"&limit=25&fmt=json`, then the releases that hold it, `GET /ws/2/release?recording=<mbid>&inc=release-groups+media&limit=100&fmt=json`.
+6. **A single song** (stage 9). `GET /ws/2/recording?query=recording:"<title>" AND artist:"<name>"&limit=25&fmt=json`, built in stage 1a without its releases, which stage 9 reads with their groups where the answer gives them (A61); then the releases that hold a recording, `GET /ws/2/release?recording=<mbid>&inc=release-groups+media&limit=100&offset=<n>&fmt=json`, at most 3 pages, whose groups are kept in `meta_music_recording_group`, at most 50 a recording (A62, section 16).
 
 A query is MusicBrainz's search syntax. Axis writes it: the words a person typed are cut to 200 bytes, and each character that the syntax gives a meaning (`+ - & | ! ( ) { } [ ] ^ " ~ * ? : \ /`) is escaped before it is put between the quotes. A query can only change what the search finds.
 
@@ -267,6 +268,7 @@ A query is MusicBrainz's search syntax. Axis writes it: the words a person typed
 - Adding twelve albums from the list: twelve requests for their releases, about twelve seconds, made after the answer. The post adds the albums at once and queues the job `music.releases` for each (on the metadata layer's queue, in the background lane, one queued or running an album), so that no page waits for MusicBrainz. An album's page shows "Getting its releases from MusicBrainz" and fills in when they come, by a part that htmx asks for every 3 seconds, which has the page drawn again once the job ended. Only an administrator's visit queues the job for an album whose releases were never fetched; a failed ask is not made again on a visit for five minutes, and Try again on the page makes it now.
 - The refresh: each stored artist's release groups every 14 days, and each album's releases every 30 days, spread across the day. A refresh takes only its share of the second's token, so that a person's search is answered first.
 - A person's search goes before scheduled work. With the queue of music lookups busy, a search waits at most a few seconds.
+- Wanting one song (stage 9): one request for the song search, one to three for the groups that hold it when they are not stored, and the album's releases when Axis does not have the album (section 16).
 
 ### What is stored, and how it is read
 
@@ -469,7 +471,7 @@ A year in the name is no reason to refuse, except a year before the group's firs
 
 ### The order of sources
 
-`music.protocol` is an ordered list of the kinds of source: Usenet, torrent, Soulseek and YouTube, in that order by default (owner, 2026-11-17). It is a tie-break between releases that the profile ranks equal, never a reason to take a lower format. Until stage 8 only the first two exist. Soulseek (stage 8) is asked after the indexers, in the same search, when they found no release of a preferred format; YouTube (stage 10) only for a single song that no other source has.
+`music.protocol` is an ordered list of the kinds of source: Usenet, torrent, Soulseek and YouTube, in that order by default (owner, 2026-11-17). It is a tie-break between releases that the profile ranks equal, never a reason to take a lower format. Until stage 8 only the first two exist. Soulseek (stage 8) is asked after the indexers, in the same search, when they found no release of a preferred format; YouTube (stage 10) only for a single song that no other source has. From stage 9, an album's search also asks for songs one by one, as their single and EP groups (section 16).
 
 ### Pacing
 
@@ -481,7 +483,7 @@ The import gets a fourth kind of run beside films, series and books: an album, m
 
 ### What the album lacks
 
-Let **L** be the songs the album lacks: the tracks of its release (chosen, matched or reference, section 1) that have no file. For an album that has nothing, L is every track. The import's aim is to file L, and nothing that the album has already.
+Let **L** be the songs the album lacks: the tracks of its release (chosen, matched or reference, section 1) that have no file. For an album that has nothing, L is every track. The import's aim is to file L, and nothing that the album has already. From stage 9, L is the album's missing songs while its switch is on, and in any case the songs a person wanted of it that have no file; a grab made for songs is decided song by song (section 16).
 
 ### The order of evidence
 
@@ -1413,14 +1415,308 @@ A transfer's state is a set of flags: Requested, Queued, Initializing, InProgres
 
 ## 16. Single songs and missing songs (stage 9)
 
-An outline; its revision writes it in full.
+Written in full on 2026-12-26 from the outline, before any code, within the owner's decisions below. It builds on stage 1c's import (section 6) and on stage 4's recognition and its filing beside a person's copy (pull request 207, section 11, "As built: recognition"), which is not merged as this is written: "What it takes from stage 4" says what it uses and what breaks if that pull request changes. Its review comes before any code (task 11.1).
 
-- **A single song.** A person searches MusicBrainz's recordings by title and artist, and adds one. Its album is chosen by rank: the song's own album first, then a regular release that holds it, then a compilation, by the group's secondary types. That album is added with its switch off when Axis does not have it, and the song is wanted on its own (`music_song`: the album, the recording, the track of the album's release, who and when).
-- **A missing song** is a track that an album with its switch on lacks. From this stage on, Axis also looks for missing songs one by one, after a whole album's search found nothing that brings them.
-- **Where to look, in the order of sources:** a release of the song's single group on an indexer; a track on Soulseek (one file of a peer's folder); a whole album that holds it, of which only the song is filed; and YouTube (stage 10) last.
-- **Taking a song:** its title and artist fit by the rules of section 5, and its length is within 3 seconds of the recording's. Axis holds the song and asks when the length fits and the title does not, or the other way.
-- **Filing:** in its album's folder, by the album's naming, tagged with the album's release (owner, 2026-12-24). A song whose format differs from the album's other songs is filed and marked on the album's page ("1 song in MP3 320"), when the profile accepts that format (question 6).
-- **Mixing:** an album may hold songs of several downloads when its switch is on; each file records where it came from.
+### What the owner decided
+
+- "I often just have individual songs and don't want the whole album." A person can say: I want this one song.
+- A song is filed in its album's folder, named as the album's tracks are (`Bo Sample/Copperfen Nights (2019)/05 - Harbour Clerk.mp3`), never in a folder of singles (2026-12-24). Its album is then Partly in library, which is a normal finished state: it makes no notice, it is not counted as missing songs unless a person asks, and its other songs are never fetched by themselves.
+- Each album keeps its one switch, "Get the missing songs": off for an album that came for a song or was recognized on disk; on, Axis fetches the tracks the album lacks.
+- Formats: MP3 V0 or MP3 320 preferred, lossless only when that is all there is, as the profile decides for albums. No file is ever upgraded by itself.
+- Notices are not noisy: one for each thing that needs a person, none for a grab or a file.
+- Sources: indexers (Usenet and torrents) offer albums and some singles, and rarely a track alone; Soulseek (stage 8) offers single files; YouTube is stage 10. Stage 9 must be useful with indexers alone, and better with Soulseek.
+
+### Words
+
+- **A wanted song** is a recording that a person asked for, as a song of one album that Axis manages: a row of `music_song`.
+- **A missing song** is a track of an album's counted release (section 1) that has no file, of an album whose switch is on.
+- **L**, what an album lacks (section 6), becomes: the album's missing songs when its switch is on, and in any case its wanted songs that have no file. With the switch off and no wanted song, L is empty and nothing is searched for the album, as today.
+- **A song's groups** are the release groups that hold its recording, as MusicBrainz lists them: its album, its single, an EP, compilations, a soundtrack, a live album.
+- **A grab for songs** is a grab made for named songs of an album (`music_grab_song`), decided at import song by song. Every other grab is an album's grab, decided as in stage 1c.
+
+### What each source can do
+
+| Source | What it offers for a song | What stage 9 asks of it |
+|---|---|---|
+| Usenet and torrent indexers | Albums; singles and EPs as releases of their own ("Bo Sample - Harbour Clerk (Single) (2019) [MP3 320]", `Bo_Sample-Harbour_Clerk-SINGLE-WEB-2019-GRP`); a track alone rarely (A63). | A song is asked as its single and EP groups, and as its whole album only when the person allows it. Newznab's `track` parameter is not used. |
+| Soulseek through slskd (stage 8) | Single files of a peer's folder, with their length and bitrate before the download. | A song is asked as a file ("Requirements on stage 8"). |
+| YouTube (stage 10) | One video's audio, lossy, kept as served. | Last, for a song that no other source gave ("Requirements on stage 10"). |
+
+With indexers alone, a song that came out as a single is found as that single, and an album track that never did is found only as its whole album, when the person allows it. Soulseek finds most of the rest.
+
+### The data model
+
+Migration `music_songs`, made after every migration in `data/migration-order.txt` (after `20261226040914_music_identify.sql` once pull request 207 is merged). Each new foreign key has its index.
+
+| Table | Holds |
+|---|---|
+| `music_song` | A wanted song: the album (deleted with it); the recording's MusicBrainz id (a UUID) and its row in `meta_music_recording` once stored; the title, credit and length that MusicBrainz gave when it was asked for, shown while the album's releases are fetched, cleaned and bounded as T1 says; `whole_album`, whether its whole album may be downloaded for it, off by default; who asked, when, and how (`search`, `album_page`, `hold`); `asked_at`, when it was last asked by song; `searches_unfound`, the searches that asked for it, by song or as its whole album, and found nothing acceptable for it; `given_up_at`; `filed_at`. Unique by recording: a song is wanted for one album at a time. |
+| `meta_music_recording_group` | In the metadata layer, what MusicBrainz said of a recording's groups: for each recording and group, the group's MusicBrainz id, title, primary and secondary types, first release date and its precision, its first artist's MusicBrainz id, whether it has an official release whose media are all audio, and when it was read. At most 300 releases read and 50 groups kept for each recording (A62). |
+| `music_grab_song` | The songs a grab was made for: the grab (deleted with it) and a recording. `music_grab.for_songs` (false by default) marks a grab for songs, so that one whose songs were all unwanted later is still known as one. |
+
+The migration also adds the kinds `song_wanted`, `song_unwanted`, `song_not_found` and `song_looked_again` to `music_event`, rebuilding its check from the kinds it has and those in use, as stage 4's migration does. `music_album.added_how` already allows `song`. C names for wanted songs say "wanted" (`AxisMusicWantedSong`), since `AxisMusicSong` is the player's song of an album.
+
+Why a table and not a mark on a track: a song is wanted before its album's releases are stored, its recording may be on a release that is not the album's counted release (a bonus track), and the switch stays the one switch for the rest of the album. No table of singles is added, and no second kind of album.
+
+### A wanted song's state
+
+Worked out from the facts, as an album's is, never stored; the first that holds, in this order:
+
+| State | When |
+|---|---|
+| In library | The album has a present file of its recording. |
+| Waiting for you | A grab for it is held with a question. |
+| To import | A grab for it finished downloading. |
+| Downloading | A grab for it is in flight. |
+| Not found | It was given up: searched 20 times without anything acceptable (`given_up_at`). |
+| Waiting for its album | Its album's releases are not fetched yet, or the album has no Music folder. |
+| Searching | Its album's search is queued or running. |
+| Wanted | Otherwise. |
+
+"Grabbed" is Downloading and To import; "given up" is Not found, which says it in a person's words.
+
+A filed song is done. It is not searched for again by itself, even when its file goes later: a person who deletes a song is taken not to want it. Get this song asks for it again.
+
+### An album with wanted songs
+
+- **Its switch is not touched.** Wanting a song, filing it or stopping wanting it never turns "Get the missing songs" on or off. "Stop looking" keeps the wanted songs wanted, and its page says so: "Axis still looks for the 1 song you asked for: Harbour Clerk." With the switch on, every missing song is in L; the wanted songs stay rows, and turning the switch off again leaves them as they were.
+- **Its state.** An album whose switch is off and which has a wanted song with no file that is not Not found is **Wanted**, with the songs named: "Axis looks for the song you asked for, Harbour Clerk. It does not look for the album's other 11 songs: Get the missing songs is off." A grab for it is Downloading, To import or Waiting for you as for any album. Once its wanted songs are filed or Not found, it is Partly in library (Not wanted with no file), quietly: no notice, and Wanted no longer lists it.
+- **A whole release and a bonus song.** An album with a file for every song of its counted release and a wanted song that release does not hold (a bonus track of another edition) is Wanted until that song is filed or Not found. `axis_album_derive()` and the scheduler's skip (`AXIS_MUSIC_WHOLE_SQL`) read the wanted songs.
+- **The Missing songs page** (stage 4) leaves out an album added for a song (`added_how` `song`) whose only files are of wanted songs, unless its filter **Also albums I asked for one song of** is ticked, which it is not by default. Such an album lacks most of its songs, and the person asked for one.
+- **Its page** is in "The pages", below.
+
+### Finding a song, and wanting it
+
+**From the header's search.** The Music tab keeps its rule: MusicBrainz is asked at most once for a sent search, for artists. For an administrator it gains one link, **Find the song "Harbour Clerk"**, to Add music's song search with the words. The header's search does not search tracks; a song is found on Add music or on its album's page (a known limit).
+
+**On Add music.** A third kind of search beside artist and album, **Song**, with a title and, optionally, an artist ("Harbour Clerk", "Bo Sample"). It asks MusicBrainz's recording search once a sent search (call 6) and lists each recording: its title, credit, length and disambiguation ("live, 2021-05-01", "radio edit"), and the albums its answer names with their type and year (A61), or how many releases hold it where the answer names none. A recording Axis has a file of says so and links to its album. Each result has the button **Get this song**, which opens the page below.
+
+**From an album's page.** Each track without a file of an album whose switch is off has the button **Get this song**, which opens the same page with that album chosen.
+
+**From an artist's page.** The link **Find a song of Bo Sample** opens Add music's song search with the artist filled in.
+
+**The page Get this song** (`/music/songs/get?recording=<mbid>`, with `&album=<id>` from an album's page; for administrators). It reads the song's groups from `meta_music_recording_group`, read from MusicBrainz first when they are older than 7 days or were never read (call 6, one to three requests: the page waits and says so, as an artist's reviewed list does). It shows:
+
+- the song: its title, credit, length and disambiguation;
+- the albums that hold it, in the order of the rank below, each with its type, year and credit, and whether Axis has it and in what state; the first is chosen, and a person may choose another;
+- for each album that has a file of the song already: "Copperfen Nights has this song already", linked; and when the song is wanted for another album: "You asked for this song for Copperfen Nights", linked, and no button;
+- for an album Axis does not have, its format profile and Music folder, by default the artist's, else the defaults;
+- the box **If only the whole album can be found, download it and file this song**, not ticked, with its size limit and its cost in words: "A whole album is downloaded for this one song, and its other songs are not filed. A torrent from a private tracker counts the whole album against your ratio, and Axis removes it after filing the song unless torrents are kept seeding.";
+- the button **Get this song**, the page's one filled button.
+
+Its post, in one transaction, with the album's row locked when Axis has it: the album is added when Axis does not have it, with `added_how` `song`, its switch off, the profile and the folder, and its releases' job queued (section 2); the `music_song` row; one `song_wanted` event. Nothing is searched at that moment: the album is searched within the next run, as a new album is. The post reads the song's groups from the store again and refuses an album that is not one of them, nor an album Axis has that holds the recording, so that no form can want a song for any album. Wanting a song is no notice.
+
+**Which album: the rank.** Of the song's groups, those with an official release whose media are all audio are offered, or all of them when none has one (a bootleg, as section 2 says for an album). In order:
+
+1. An album Axis manages that holds the recording: one with files first, then the earliest. A song of an album the person has in part goes into that album.
+2. The groups credited to the recording's first artist, by type: a studio album (the primary type Album with no secondary type); an EP; a single; a soundtrack; then every other type (compilation, live, remix, DJ-mix, demo and the rest). A compilation of Various Artists is always in the last class.
+3. Within a class, the earliest first release date, the owner's rule of the reference release (question 1), with a group without a date last; then the group's MusicBrainz id, so that the order is stable.
+
+So a song that came out as a single in March and on its album in May goes into the album. The reference rule alone, the earliest official release of any kind, would put most songs into their single's own folder, against the owner's decision of 2026-12-24. Question 15.
+
+A recording is one version of a song. A live recording, a remix or a radio edit is a recording of its own, which the search lists with its disambiguation, and whose groups are the live album or the remix single. The person chooses the recording on Add music; on an album's page it is the track's.
+
+**What MusicBrainz costs.** The song search: one request a sent search. Get this song: at most three when the groups are not stored, none when they are; and for an album Axis does not have, its releases (one or two, in the background). The refresh of albums (section 2) reads the groups of each song wanted and not filed every 30 days, within its share. A search never asks MusicBrainz.
+
+### Stopping wanting a song, and looking again
+
+- **Stop wanting this song**, on the song's row of its album's page and on Wanted, for administrators, opens a confirmation that states the outcome: "Axis stops looking for Harbour Clerk. Nothing in the library changes." With a grab for it in flight: "A download for it, Harbour Clerk (Single) [MP3 320], is in flight. When it finishes, Axis files nothing of it and removes it from its client." With its import filing files: "A download for it is being filed now: the song may be in the library when that ends." Confirmed, the row is deleted under the album's lock (`FOR NO KEY UPDATE`, the lock the import's linking takes) with one `song_unwanted` event.
+- **A grab for songs none of which is wanted any more** is decided with L as it is then. When the download brings nothing of L, the import ends dismissed with the reason `nothing_wanted`, its grab is closed, and the follow-up removes the download from its client with its files without blocking the release: the person changed their mind, and the release was not at fault.
+- **Look again**, on a Not found song, for administrators: sets its searches to 0, clears `given_up_at`, writes `song_looked_again`, and queues its album's search as Search now does. It changes nothing in the library or at a client, so it has no confirmation.
+
+### Where a song is looked for
+
+A song is looked for within its album's search, which stays one job of one album (`music.search:<album>`): the acquire layer locks the album, keeps one open grab for each album (`music_grab_one_open`), and paces the album's row. The search's asks (`axis_acquire_want_add_ask()`) are:
+
+1. **The album's own** (stage 1b), when its switch is on, or when a wanted song that lacks a file has `whole_album`.
+2. **Songs asked by song**, at most `music.songs_per_search` (3) a search: the wanted songs that lack a file and are not Not found, the least recently asked first; then, for an album whose switch is on, that has at least one song and lacks at most 3, its missing songs, from its second search on. Each is asked as its single and EP groups credited to its first artist, at most 2, the earliest first, by the music search with the group's title as the album; a song with no such group is asked once, with its core title as the album.
+
+A search asks each indexer at most 7 times: once for the album and twice for each of 3 songs. The indexer layer's limits of each indexer (its daily limit, its rest) hold as for any search.
+
+**Matching a release to a song.** Section 5's rules with the song's group in place of the album: the release's artist fits the recording's credit; its album title fits the title of one of the song's groups that were asked, or the song's core title for a song asked by its title; its marks of a kind agree with that group's types (SINGLE, CDS, CDM and CDEP with a single, EP with an EP); and no album of the artist that the store holds fits it as well. So "Bo Sample - Copperfen Nights (2019) [MP3 V0]", with no mark of a kind, is the album Copperfen Nights and not the single of its title track. A release that fits the album is a candidate for a song only when the song has `whole_album` or the switch is on.
+
+**The size of a song's release.** The profile's check of size (section 4) is made over the recording's length for its floor, so that a release smaller than the song at its format's lowest rate is refused as a fake. A release taken as a single or an EP is refused above the size of 30 minutes at its format's top, "larger than a single", so that an album named as a single is not downloaded for one song. A whole album for a song is refused above `music.whole_album_max_mb`, 300 MB by default, with that reason: an album of MP3 and most albums of 16-bit FLAC fit; 24-bit FLAC and box sets do not.
+
+**Ranking.** The profile first, as for albums: its formats in order, then its wait. Then the release that brings the most songs of L, and then the fewest that are not in L: for one wanted song a single comes before its whole album, and for an album that lacks two songs, the album comes before a single of one of them. Then the order of sources (`music.protocol`), then the smaller size. The profile's wait counts from the album's first answered search, as today.
+
+**What a grab is for.** The claim writes `music_grab_song` in its transaction (`claimed()`): for a release matched to a song's group, that song; for a whole album taken for songs, each wanted song that lacks a file. Such a grab has `for_songs` set. A release taken for the album's switch is an album's grab, as in stage 1c. A grab by hand of a release that the matcher took for a song's single is for that song; any other grab by hand is an album's grab with the profile set aside, as today.
+
+**After a song is filed** while its album lacks other songs of L, the album's next search is due at once (`finished()` sets `next_search_at`), so that three songs of one album on three singles come one after another, not days apart.
+
+### Downloading a whole album for one song
+
+What it costs:
+
+- **Bandwidth.** An album of MP3 V0 is about 10 times its song; of FLAC, about 30 times one song in MP3.
+- **The ratio on private trackers.** A torrent counts every byte against the person's ratio, and many private trackers require seeding for some days after a download. Axis removes a torrent after its import by default (`import.torrents_after` remove), so a whole album for one song costs ten times the ratio of the song, and may count as a download that was not seeded. Usenet costs bandwidth only.
+- **Disk while it downloads.** The whole album is on the download disk until its import ends; the library takes the song alone.
+- **Not a seedbox; re-download over keep** (`openspec/project.md`). Axis keeps one copy and no download after its import. Keeping the other songs "in case" would be keeping, and filing them would be fetching the rest of the album by itself, which the owner ruled out.
+
+The rule:
+
+- **Only when the person says so, for each song**: the box on Get this song, not ticked by default, also changeable on the song's row of its album's page. Not a rule of the profile: the cost is worth it for one song and not for another, and the person who asks knows which. Question 16.
+- **Up to a size**: `music.whole_album_max_mb`, 300 MB by default, set on Music settings.
+- **After a single**: a single of an acceptable format ranks before the album (above).
+- **The other songs are never filed.** They stay with the download, which is removed after its import as any download is, and the import's record names them: "Left with the download: 11 songs of Copperfen Nights that you did not ask for."
+- **A torrent that must seed.** With `import.torrents_after` seed, the torrent stays at its client seeding the whole album, and the library gets the song as a hard link or a copy (the import's rule for seeding): the whole album stays on the download disk for as long as the client seeds it. Axis never reads that download again: turning the switch on later looks for the other songs anew. The line under the box says so when torrents are kept seeding.
+
+### Missing songs of an album that is partly in library
+
+- **Against which release.** The counted release (section 1): the one a person chose, else the one the album's files were matched to (by stage 1c's import or stage 4's recognition), else the reference release. A missing song is a track of it with no file of its recording.
+- **A song never moves the counted release.** Today `finished()` sets `matched_release_id` to the release of each import. From this stage on, it sets it only when the album had no present file before this import, and only to a release of the album's own group. A song from a single never makes the single's release the album's, and a whole album of another edition downloaded for a song does not change what the album counts. Recognition's linking keeps the same rule (pull request 207: "its counted release only while it has no file").
+- **A wanted song the counted release does not hold** (a bonus track of the deluxe edition, wanted from Add music) is filed by the numbering of a release of the album's group that holds it (below). The album's page lists it after the counted release's tracks, "Also in the library: 13 - Ledger Light (on the deluxe edition of 2020)", and it is not counted in "9 of 12 songs".
+- **An edition no source offers.** Files matched to a regional edition with a song of its own lack that song, and a download of the standard edition brings nothing of it: refused as today, and counted toward the album's searches. Asking by song gives that song its chance as a single, and on Soulseek. The reason of Needs attention for such an album names the song and its edition, and says that Choose the release counts the album against another edition.
+- **Mixed formats.** An album whose files are of several formats, as a person's collection may be, takes its missing songs in any format its profile accepts, as any album does.
+- **Another format** (question 6): yes, by the profile. A missing song may come in any format the album's profile accepts, ranked by the profile, and never replaces a present file: `link_file()` refuses a second present copy of a recording, and nothing upgrades. The album's page marks the formats when they differ: "11 songs in FLAC, 1 in MP3 320". The alternative, only the format of the album's other songs, would leave albums incomplete when their format is no longer offered.
+
+### The import of a grab for songs
+
+A grab for songs is decided song by song in `album_decide()`, with an album's checks of files and a matching of its own:
+
+1. **The files.** As section 6: a file that does not decode, a codec that contradicts its extension, a lossless claim over a lossy stream, an archive, an image with a cue sheet and mixed formats are refused; the profile is asked (`profile_takes()`) unless the grab set it aside; tags of another artist are refused.
+2. **The candidates and the assignment.** The album's group's releases, the counted release first, assigned with the files present only (`present_only`, from pull request 207): a song or two fit the album as well as twelve, and a file that is no track of the album (a single's B-side, its radio edit, its instrumental) is no fault. Such a file stays with the download.
+3. **Each song of L that the download brings** is the file assigned to its track: by its recording id in the tags, or by its title fitting the track's by section 5's rules and its length within the grace of the track's (3 seconds, 10 for vinyl and live sources), with the recording's length as evidence.
+4. **Tags that name the song's group are expected.** A single's files name the single as their album and carry its release ids, so the hold `music_tags_say_other` is not made when the tags name one of the song's groups or the album; tags of another group still hold it.
+
+The decision:
+
+- **Take** each song of L that has a clean file: those the grab was for, and any other song of L the download brings (a missing song of an album whose switch is on, another wanted song). No hold for a part: "a download of 9 of 12 songs is never filed by itself" is the rule of an album's grab, and a grab for songs brings what it was for. A song the grab was for that the download does not bring stays wanted, and the search counts for it.
+- **Hold and ask**, with one question and the album's one notice `music.held`, which names the album and the song and links to the hold, when a song the grab was for has no clean file but has:
+  - a file whose title fits and whose length is off by more than the grace (`music_song_length`): "This download has Harbour Clerk at 3:30, where the album's song is 4:05: perhaps a radio edit or the single's version." Section 5's cleaning drops "(Radio Edit)" and "(Single Version)" from a title, so this is how such a version shows;
+  - a file whose length fits and whose title does not, the release having matched the album or the song's group by its name (`music_song_near`): "This download's song "Harbor Clerk" fits Harbour Clerk by its length, not by its title."
+- **Refuse**, with the release blocked, the search going on and no notice, when the download brings no file of a song it was for, or only a file of another recording: one whose recording id is another's, or whose title names a version that the wanted title does not (live, acoustic, remix, instrumental, demo, unplugged, session, extended, karaoke, cover). A live or remix recording is a recording of its own in MusicBrainz, which a person can want itself; filed as the studio track, it would make the album's page and its tags say what it is not. Question 18.
+
+The hold's buttons are stage 1c's, tied to the question its page showed by the import's question token: **File this version** for `music_song_length`, or **File these songs** for `music_song_near`, then **Refuse this download**. A version a person filed is filed as the album's track, and its row on the album's page marks its length: "3:30, 35 seconds shorter than the album's".
+
+**Songs that nobody asked for.** Tracks of the album outside L that a download brings (the other 11 songs of a whole album, a second song of the album on a single) are never filed by themselves. Question 19.
+
+- With no hold, they stay with the download, and the import's record names them, with what gets them: Get the missing songs, or Get this song on a track.
+- On a hold that is made anyway, the hold lists them, each with a box, not ticked, under **Also file these songs it brings**. A ticked song becomes a wanted song (`music_song`, asked `hold`) and is filed with the rest when the hold's answer is pressed, in one post. Each ticked id is checked under the import's lock: it must be a track of the album that the decision found among the download's files, and the question token must still be the import's.
+- No hold is made for them alone: a notice for each download that brings other songs would be a notice for each grab.
+
+### Filing
+
+From stage 1c and pull request 207:
+
+- **The album's folder.** `music_album.folder` when the album has one, at any depth (207). Else a folder of its Music folder that recognition read and did not link and that names the album (207's `load_recognized()`), which holds the import with "File these songs beside them" and the songs it skips. Else the album's own folder by its name in its artist's folder (stage 1c's `load_unknown()`, at any depth from 207), held likewise when it holds songs that Axis did not file. Else a new folder by the naming choice, in the artist's folder (`music_artist_folder`, a path from 207) or a new one (section 7).
+- **Beside a person's copy.** The hold `music_folder_songs`, its answer and its count of the songs skipped because the folder has them (`person_skips()`, by recording id, by title, or by a length near) are 207's. When the folder has the very song the grab is for, the hold says so and offers **Stop wanting this song**, which ends the import as nothing wanted, and **Refuse this download**: filing beside would file nothing, and the song would be looked for again. Linking that folder on Music on disk makes its song the album's.
+- **Never over a name, never a second copy.** A name that is taken, also by one that differs only in case or in Unicode's form, is never written over: the song is tried again later, and the import's page names the file that is there (section 7, as built). `link_file()` refuses a second present copy of one recording for the album, under the album's lock.
+- **The numbering.** The track's position on its medium (section 7), of the release that numbers the song: the counted release when it holds the recording; else the release the download was matched to, when it is of the album's group and holds it; else the earliest official release of the group that holds it, with the fewest tracks. A release of several media puts the song in its disc's folder, as an album's tracks are; a bonus song of a two-disc edition may then sit in `Disc 2` beside an album filed as one disc (a known limit). The title is the track's as MusicBrainz writes it, made safe (section 7).
+- **Tags.** A song is tagged as a song of its album by the tag writer of stage 1c once it is merged (pull request 202): the album's title, the album artist, the numbering release's ids and track number, and the recording's id. Until it is merged, nothing is tagged, as no album is today (tags `pending`), and the stage's second pull request, which files songs from singles, waits for it: a single's files name the single as their album, so a media server would show them as an album of their own inside the album's folder (A64).
+- **The cover.** `cover.jpg` is written only when the folder has none, as for an album; a single's cover is never written.
+- **Navidrome** (stage 3) is told once for each import, as for an album: a scan of the album's folder, not one for each song.
+- **The record.** The import's record names each song filed and the release it came from ("from Harbour Clerk (Single) [MP3 320]"), and `music_file.grab_id` keeps the grab, so the page of an album whose songs came from several downloads says which came from which.
+
+### Bounds
+
+| Bound | Value | Why |
+|---|---|---|
+| Songs asked by song in one search | 3 (`music.songs_per_search`) | At most 7 asks of each indexer for a search. |
+| Groups asked for one song | 2: its earliest single and EP groups | Most songs have one single. |
+| Searches of one run | `music.searches_per_run` (5 every 15 minutes), shared by every album that is due, by its switch, by its wanted songs or as an album a follow added, the least recently searched first | One budget: an album due for a song is one album more. |
+| Searches before a song is given up | 20 (`music.song_searches_before_giving_up`) that asked for it, by song or as its whole album, and found nothing acceptable for it | An album's number before Needs attention. A song alone on its album is asked at 0, 6, 18, 42 and 90 hours, after about 8 days, and weekly from then: given up after about 15 weeks. |
+| A song given up | Not searched by the schedule; no notice; Not found on Wanted and on its album's page, with Look again | Songs are many, and a song that no indexer has as a single is never found there: weekly searches of each would spend the indexers' limits for nothing. Question 17. |
+| A new kind of source | When slskd (stage 8) or YouTube (stage 10) is first switched on, each Not found song is Wanted again with 3 searches left | A new source can find what the indexers did not have. |
+| Missing songs with the switch on | Never given up: the album's rule (Needs attention after 20 searches, weekly from then) | As stage 1b. |
+| A whole album for a song | 300 MB (`music.whole_album_max_mb`) | Above. |
+| A song's release taken as a single | At most 30 minutes at its format's top | An album named as a single. |
+| MusicBrainz for a song's groups | At most 3 requests (300 releases), 50 groups kept | A song on hundreds of compilations (A62). |
+| Wanted songs | No limit of their own: each one is paced with its album | |
+
+**A person retries** with Look again on a Not found song, with Search now (the album's search with every song in it, as a person's search), or with Search by hand, which lists the releases of every ask with their verdicts and lets a person grab one, by force when its verdict refuses it.
+
+### Each step, what a crash leaves, and what the next run does
+
+| Step | What a crash leaves | What the next run does |
+|---|---|---|
+| 1. Get this song's post | Before its commit, nothing; after it, the song, its album and the album's releases job, all or none. | The releases job runs; the album is searched in the next run. |
+| 2. Reading a song's groups (the page) | The groups of an earlier read, or none, each with when it was read. | The page reads them again when it is opened; the post refuses an album that is not among the stored groups. |
+| 3. The search | The search's rows and the songs' counts, written in one transaction by the acquire layer and the module's `candidates_stored()`: all or none. | The queue runs the job again, as any search job; a song's count rises once for each stored search. |
+| 4. The claim | `music_grab` with `for_songs` and its `music_grab_song` rows, in the claim's transaction. | As any grab (stage 1b): the acquire layer's follow-up sends a grab not sent, or fails it. |
+| 5. The download and the start of its import | As stage 1c. | As stage 1c. |
+| 6. The decision | Nothing: `album_decide()` writes nothing. | The run decides again, on the files as the probe read them (`import_file.audio`). |
+| 7. Placing a song | A song placed under its name, or a temporary name in the volume's work area. | Stage 1c's run taken up again: a placed song is rebuilt from its row and counted as filed; a temporary name is removed. |
+| 8. Linking (`link_file()`, `finished()`) | Under the album's lock, in one transaction: the `music_file`, `filed_at`, the counted release's rule and the next search. | Taken up again with step 7. |
+| 9. Stop wanting this song | The row deleted or not, under the album's lock. A song whose import was past step 6 may be filed all the same, as its confirmation said. | Nothing; a grab for songs none of which is wanted is ended at its import (above). |
+| 10. A hold's answer with songs ticked | The new `music_song` rows and the import's overrides in one transaction, under the import's lock, with the question token checked. | The import runs with the overrides. |
+| 11. Look again | One update and its event. | The album's search is queued. |
+| 12. Telling Navidrome | After the commit, as stage 3: a failure is its own notice there. | Nothing. |
+
+The tag writer's steps are those of pull request 202. Converting at import (stage 7) converts the songs of a grab for songs as it converts an album's, as one unit.
+
+### Untrusted input
+
+- **A person's words** in the song search: cut to 200 bytes and escaped, as T2 says.
+- **MusicBrainz's titles** (a recording's, a group's, a track's) are anyone's edits: read within T1's bounds, with control and bidirectional characters dropped, and escaped on every page and notice, so a title `<b>Harbour</b>` shows as that text. In a path the safe-name rules of section 7 hold: "Up/Down" is written "Up Down", ".." is "Untitled", "AUX" is "AUX_", a title of 400 bytes is cut to 180, and no name leaves the album's folder; the volume write layer refuses a path outside the library folder.
+- **The forms.** Get this song, Stop wanting this song, Look again and a hold's ticked songs are an administrator's, with the form's token. A recording id must be a UUID; the album chosen must be one of the recording's stored groups, or an album Axis has that holds it, read again at the post; a ticked song must be one the decision found in the download, checked under the import's lock.
+- **Release names and files** of singles are an indexer's and a download's, met as T4 and T5.
+
+T15 to T17 of section 24 are this stage's.
+
+### The pages
+
+- **Add music**: the search kind **Song**, as above.
+- **Get this song** (`/music/songs/get`): as above.
+- **An album's page.** The state's line names the wanted songs. The Tracks card gives each track's row, after its file: for a track that has no file, of an album whose switch is off, **Get this song**; for a wanted song, its state, and **Look again** when it is Not found, then **Stop wanting this song**, outlined as a warning, last. After the release's tracks, the wanted songs it does not hold, and the album's files of songs it does not hold ("Also in the library"). The formats' line when they differ, and a filed version's length when it differs from the track's. The box of the whole album on each wanted song's row, changed by its own small form. No button of the card is filled.
+- **Wanted** (`/music/wanted`): the card **Songs you asked for**, each with its album, its state and why, and the same buttons; a filter of Not found.
+- **Missing songs** (`/music/missing`): the filter **Also albums I asked for one song of**.
+- **Music settings**: **Largest album to download for one song** (`music.whole_album_max_mb`).
+- **History**: song wanted, song no longer wanted, song not found, looked for again, and each song filed with its download.
+
+### Tests and stand-ins
+
+The stand-ins: the stand-in MusicBrainz (`tests/axis-test-musicbrainz.h`), with new hand-made fixtures over its made-up albums: a recording search whose recordings name their releases and groups, and a browse of releases by recording in two pages, for "Harbour Clerk" on the album Copperfen Nights (B1) and its deluxe edition (C2), on the single Harbour Clerk (B6), on the compilation Ledger Songs 2015-2020 (B5), and a live recording on Live at the Example Hall (B4); the stand-in Newznab indexer (`tests/axis-test-newznab.h`) answering with single and album names; the stand-in download clients (`tests/axis-test-download.h`, `tests/axis-test-qbittorrent.h`); the stand-in Navidrome (`tests/axis-test-navidrome.h`); made-up audio from `tests/tools/make-music-album.sh` (tones of a track list's lengths, with the tags a test sets); and from stage 8, its stand-in slskd. Each scenario's test is named in tasks 11.2 to 11.11.
+
+### What it takes from stage 4, and what breaks if that changes
+
+Pull request 207 is not merged as this is written. Stage 9 uses:
+
+| From pull request 207 | Used for | If it changes |
+|---|---|---|
+| `music_album.folder` at any depth; `music_artist_folder.folder` as a path of names | A song goes into its album's folder wherever recognition found it | A song of a recognized album would go into a new folder beside the person's: two folders for one album. |
+| `load_recognized()` and `load_unknown()`; the hold `music_folder_songs` with its count of the songs skipped; `person_skips()` | Filing beside a person's copy, and knowing that the copy has the song | A song the folder has would be filed beside it as a second copy, or held with no reason given. |
+| `AxisMusicFolderFacts.present_only` | A grab for songs weighed by its files only | Stage 9 adds the same weighing of its own. |
+| Linking sets the counted release "only while it has no file" | The same rule in `finished()` | Recognition and the import would count one album against different releases. |
+| `/music/missing` | Its filter of albums added for a song | The filter moves with the page. |
+| The check of `music_event.kind` rebuilt from the kinds in use | Stage 9's migration rebuilds it the same way | A kind added by another branch could be lost. |
+| `added_how` `on_disk` with the switch off | The albums songs are most often wanted for | Nothing in stage 9 changes. |
+
+If 207 is not merged when stage 9's first pull request starts, that pull request waits for it, since it files into the folders 207 recognizes.
+
+### Requirements on stage 8 (Soulseek)
+
+What stage 9 needs of slskd's source, for stage 8's revision to design:
+
+- **R8.1** A search for one song, by its first artist's words and its core title, whose candidates are single files: the peer, the folder, the file's name, size, bitrate and length, each bounded and cleaned as T11 says.
+- **R8.2** A fetch of named files of one peer's folder, not only the whole folder: one file for a song, or an album's missing songs from a peer whose folder has the album. Its name in history and on the blocklist is `<user>:<remote path of the file>`, and blocking one file blocks no other file of its folder.
+- **R8.3** A file's length as slskd reports it, kept with its candidate, so that a song is ranked by its length within the grace before anything is downloaded; a file with no length ranks after those whose length fits.
+- **R8.4** A file's format from its extension and bitrate at the search and from its probe at import; the rule of mixed formats applies to a fetch of several files.
+- **R8.5** Asked in the same search after the indexers, when they found nothing acceptable for the song, answering later as IRC does for books, within stage 8's pace (one search at a time, 5 seconds apart), and counted as an ask of the song's.
+- **R8.6** A download of one file imported as a grab for songs, after stage 8's checks of files from strangers (a regular file inside slskd's folder, of the size it reported).
+
+### Requirements on stage 10 (YouTube)
+
+- **R10.1** YouTube is asked only for a song asked by song, wanted or missing, after the indexers, and Soulseek when it is on, found nothing acceptable for it in 3 searches, and only when the album's profile takes YouTube (question 4).
+- **R10.2** A candidate carries its video's length; stage 9's grace and holds apply, and stage 10's wider second pass labels the difference.
+- **R10.3** The file is kept as served and marked on the album's page ("1 song from YouTube, Opus 160 kbit/s"). It is never replaced by itself later; a person replaces it by hand (stage 6).
+- **R10.4** Its query is written from MusicBrainz's words only (T12); a person's words never reach yt-dlp.
+- **R10.5** A grab from YouTube is a grab for one song.
+
+### Pull requests and their reviews
+
+1. **Wanting a song.** The migration; MusicBrainz's recording search with its releases and the browse of a recording's releases, with their fixtures and A61 and A62; Add music's song search and the header's link; Get this song and the rank; the album's page, Wanted, Missing songs and Music settings; the states; Stop wanting this song, giving up, Look again and a new kind of source; the album's ask for a song with `whole_album`, its size limit and the ranking; the grab for songs and its import song by song, with its holds and refusals, from releases of the album's own group (a whole album, another edition); songs nobody asked for; filing into the album's folder and beside a person's copy, the numbering, the counted release's rule, the next search and Navidrome. Until the second pull request, a song is looked for only as its whole album, and a wanted song whose box is not ticked says so: "Axis can get this song only with its whole album, which you have not allowed." Needs questions 6 and 15 to 19, and pull request 207 merged. Its review, by someone who did not write it, before it is merged: a song filed into a folder that holds other files, names that are taken (also by case and Unicode's form), a crash at each step of the table, the forms with hostile ids, and titles with markup and path separators.
+2. **Songs from singles.** The song's groups as the matcher's targets, the asks by song and their bounds (also an album's missing songs, with its switch on), the size of a single, a single ranked before a whole album, tags that name a song's group, and each song tagged as its album's. Needs the tag writer (pull request 202) merged; when it is merged before the first pull request starts, the two may be one. Its review, by someone who did not write it: a single's files filed under another album's name; a version of another length, a live version, a single whose B-side is a track of the album, tags of a third album, and an album named as a single.
+3. **Soulseek for songs** comes with stage 8's source, or after it as a pull request of its own, under stage 8's review (files from strangers), with R8.1 to R8.6.
+
+### Known limits, for `openspec/project.md` with the stage
+
+- With indexers alone, a song that never came out as a single is found only as its whole album, and only when the person allows it.
+- The header's search does not find songs.
+- The songs of one album come one download at a time.
+- A bonus song of a two-disc edition may sit in `Disc 2` beside an album filed as one disc.
+- A song filed and later deleted is not fetched again by itself.
+- A wanted song that is not found is given up quietly, after about 15 weeks for a song alone on its album.
+- A download that brings other songs of the album files them only when a person ticks them on a hold that was made anyway.
 
 ## 17. YouTube for single songs (stage 10)
 
@@ -1495,12 +1791,13 @@ Named plainly, under Media, Music. Every row of actions follows the rule of the 
 |---|---|---|
 | All | `/music` | Every album in Axis, with its cover, artist, year, type and state; filters for state, artist and type; the three views of the other lists. |
 | Artists | `/music/artists` | The artists in Axis, with how many albums each has and in what states, and from stage 5 whether it is followed. |
-| Wanted | `/music/wanted` | The albums that are wanted, wait for a person or need attention, each with why. |
-| Missing songs | `/music/missing` | Stage 4: the albums that lack only a few songs, with their switch. |
+| Wanted | `/music/wanted` | The albums that are wanted, wait for a person or need attention, each with why; from stage 9, the card Songs you asked for, with each song's state. |
+| Missing songs | `/music/missing` | Stage 4: the albums that lack only a few songs, with their switch; from stage 9, the filter Also albums I asked for one song of. |
 | History | `/music/history` | What Axis did for music: added, searched, grabbed, held, filed, tagged, refused. |
-| An album | `/music/albums/<id>` | The cover, the artist, the year and type, the state and why; the release (reference, matched or chosen) with Choose the release; the tracks, with their files and, from stage 2, their players; "Get the missing songs" or "Get this album", or "Stop looking"; a hold's question; the last search's releases with their verdicts; Search now and Search by hand; **Album settings** (profile, folder); from stage 6 the Tags card; Remove. |
+| An album | `/music/albums/<id>` | The cover, the artist, the year and type, the state and why; the release (reference, matched or chosen) with Choose the release; the tracks, with their files and, from stage 2, their players, and from stage 9 Get this song, a wanted song's state, Look again and Stop wanting this song on a track's row; "Get the missing songs" or "Get this album", or "Stop looking"; a hold's question; the last search's releases with their verdicts; Search now and Search by hand; **Album settings** (profile, folder); from stage 6 the Tags card; Remove. |
 | An artist | `/music/artists/<id>` | The artist's albums from MusicBrainz by type, ticked as section 3 says, with Add these albums; from stage 5, the card Follow this artist, or Followed with Stop following. |
-| Add music | `/music/add` | Search by artist, album or both, or a MusicBrainz address; also reached from the header's search, whose results get a Music tab of artists (asked of MusicBrainz) and stored albums, and link here. |
+| Add music | `/music/add` | Search by artist, album or both, or a MusicBrainz address, and from stage 9 by song; also reached from the header's search, whose results get a Music tab of artists (asked of MusicBrainz) and stored albums, and link here. |
+| Get this song | `/music/songs/get` | Stage 9, for administrators: the albums that hold a song's recording, ranked, the box that allows its whole album, and Get this song (section 16). |
 | Format profiles | `/music/profiles` | The format profiles, for administrators; from stage 7 each format's **Kept as**, **Convert M4A to MP3**, **Also keep the lossless files**, and copies. |
 | Music settings | `/music/settings` | For administrators: the naming choice, the default format profile, the contact for MusicBrainz with where to read its rules, and MusicBrainz's card: the last answer read, the last that could not be read and why, and the queue of lookups. |
 | Music on disk | `/music/on-disk` | Stage 4, for administrators: the recognition's progress, the albums that wait with their questions, and the folders not recognized. |
@@ -1522,8 +1819,9 @@ Each names its one album, folder, source or helper, and links to the page where 
 - Stage 5: a follow whose refresh failed three times in a row: the artist's page.
 - Stage 7: no worker can convert downloads to MP3, for administrators, one notice: the Workers page. An album filed as it came after a conversion failed is not a notice; its page says why (section 14).
 - Stage 8: slskd not reached, or not logged in to Soulseek, for an hour while something waits for it: its row on Download clients.
+- Stage 9: a download for a song held with a question is the album's `music.held`, which names the song and links to the hold. No new kind: a wanted song, a song filed and a song given up are no notices (question 17).
 
-Not notices: an album Partly in library, a refused download, an album added by a follow, and the recognition's progress. Each of them is in History, and the ones that plugins can carry are events.
+Not notices: an album Partly in library, a refused download, an album added by a follow, the recognition's progress, and from stage 9 a song wanted, filed or not found. Each of them is in History, and the ones that plugins can carry are events.
 
 ## 24. Security: what is untrusted, and how each is met
 
@@ -1545,6 +1843,9 @@ Every place where Axis reads hostile files or fetches from the internet, with th
 | T12 | The YouTube search | MusicBrainz's words given to yt-dlp | Folded to letters, digits and spaces, after `--`; yt-dlp's sandbox and its bounded output as today. | 10 |
 | T13 | The portal's stream and the Subsonic API | Requests from the internet or from apps | Their own designs and reviews; API keys stored as hashes; the request parser fuzzed; limits for each person. | 13, 14 |
 | T14 | Converting at import | ffmpeg decodes a download's files, and writes files that are filed | On a worker only, never in `axisd`, under `AXIS_SANDBOX_CONVERT` with descriptors only and limits of time, memory and size; the arguments by the audio grammar, checked by the daemon and again by the worker, never through a shell; the gapless facts read by ffprobe under the probe profile; each result checked by the daemon (A1 to A12) before anything is filed, and never filed in place of its source. | 7 |
+| T15 | The song search and the groups that hold a recording | A person's words; JSON of a database anyone may edit | T2's and T1's rules: the words cut and escaped; the bounded reader, text cleaned, UUIDs checked; at most 3 pages of releases and 50 groups kept for each recording; the fuzz target `fuzz-meta-musicbrainz` gains seeds of both answers. | 9 |
+| T16 | Get this song, Stop wanting this song, Look again, and the songs ticked on a hold | Ids that a browser posts | For administrators, with the form's token; a recording id must be a UUID; the album must be one of the recording's stored groups, or an album Axis has that holds it, read again at the post; a ticked song must be one the decision found among the download's files, checked under the import's lock with the question token. | 9 |
+| T17 | A song from another release (a single, another edition) filed under its album's name | Files and tags that name another album | Matched by its recording id, or by its title and its length within the grace; tags that name one of the song's own groups expected, any other held; the safe names of section 7 inside the album's folder only, never over a name and never a second copy of a recording; a file that is no track of the album never filed; tagged as the album's song by the tag writer of stage 1c before songs from singles are filed. | 9 |
 
 ## 25. Migrations
 
@@ -1562,7 +1863,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 6 | `music_tags` | `music_tag_plan`, `music_tag_change`, `music_move_plan`, and their kinds of `music_event`. |
 | 7 | `music_convert` | `import_convert_unit` and `import_convert_song` (an album's conversion at import and each song's plan, result and checks); `music_profile.convert_m4a` and `music_profile.keep_lossless_root`; `music_file.converted_from` and `music_file.convert_song`; `music_kept_copy` (section 14). |
 | 8 | `music_soulseek` | The client kind `slskd` and the protocol `soulseek` in the checks of `download.protocol`, `import.protocol`, `music_grab` and `music_candidate`; the source's searches and releases. |
-| 9 | `music_songs` | `music_song`. |
+| 9 | `music_songs` | `music_song`, `music_grab_song`, `music_grab.for_songs` and the catalogue's `meta_music_recording_group` (section 16); the kinds `song_wanted`, `song_unwanted`, `song_not_found` and `song_looked_again` in the rebuilt check of `music_event.kind`. |
 | 12 | `music_requests` | The kind `album` on `request`, `request.album_id`, and the module's switch and limit on `app_user`. |
 | 13 | `music_listen` | `app_user.music_listen`. |
 | 14 | `music_subsonic` | `music_api_key`: a person's key for one app, its hash, when made, when last used, when revoked. |
@@ -1583,14 +1884,14 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 6 | Switch Fix tags on, preview and run a plan that fixes the tags of albums already there, undo it; bring a library to the naming choice by a reviewed plan; replace an album's files by hand. | Three: the design; Fix tags with undo; names and folders. | Writes into files Axis did not make: the design reviewed before code, and the code. |
 | 7 | Keep lossless downloads as MP3 V0, and have M4A downloads re-encoded to MP3 when the profile's rule is on: each album converted as a unit at import on a worker, and filed as it came when its conversion fails. | Three: the design; audio conversion of an album in the conversion layer; the profiles and the import. | Files converted files in place of a download: the design reviewed before code, and the code. |
 | 8 | Have albums searched and fetched from Soulseek through the slskd already running, in the order of sources. | Two: the client; the source. | Keeps a key, and the files come from strangers: reviewed. |
-| 9 | Want one song, or an album's missing songs, and have each found and filed in its album's folder. | One or two. | Writes into an album's folder that holds files already: reviewed. |
+| 9 | Want one song, or an album's missing songs, and have each found and filed in its album's folder. | Two, and a third with stage 8: wanting a song; songs from singles; Soulseek for songs (section 16). | Writes into an album's folder that holds files already, and files a file of another release under the album's name: each reviewed. |
 | 10 | Have a song that no other source has fetched from YouTube Music, labelled as served. | One. | A new kind of fetch: reviewed. |
 | 11 | Convert albums already in a library to save space, through conversion runs. | One or two. | Replaces files in a library: reviewed. |
 | 12 | Let others ask for an album, in Axis and in the portal. | Two. | Changes the portal API: reviewed. |
 | 13 | Listen outside the house through the portal. | Its design, then two or three. | Streams a library to the internet: the design reviewed before code, and the code. |
 | 14 | Connect a phone app that speaks the Subsonic API to Axis. | Its design, then four or five. | A new API that apps sign in to: the design reviewed before code, and the code. |
 
-Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it; 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
+Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks and names) and 3 only for telling Navidrome; 5 needs 1a and is best after 4, so that a follow knows what is on disk; 6 needs 1c's tag writer and 4's recognized files; 7 needs 1c's tag writer and the conversion layer's workers, and could move earlier, since it does not need 6, if the owner wants a library of MP3 served sooner; 8 needs 1c; 9 needs 8 for Soulseek's single tracks and works with indexers without it, its first pull request needs 4's recognition (pull request 207) and its second 1c's tag writer (pull request 202); 10 needs 9; 11 needs 7; 12 needs 4; 13 needs 12's portal work; 14 needs 13 for listening outside the house and can serve the home network before it.
 
 **Retiring Lidarr and Soularr.** Lidarr's work for the owner (wanted albums, new releases of followed artists, Usenet and torrent searches, the import, tags and names) is covered after stage 5. Soularr's (Soulseek for the wanted albums) is covered after stage 8. A household whose library is kept as MP3 from lossless sources also waits for stage 7.
 
@@ -1606,6 +1907,7 @@ Dependencies: 1b needs 1a; 1c needs 1b; 2 and 3 need 1c; 4 needs 1c (its checks 
 - **"Track" and "artist" are words the code uses for other things** (an audio track of a film's file, a person of a film's cast). Every name of the catalogue says "music".
 - **Audio conversion of an album as a unit** is new to the conversion layer. Its gapless facts depend on records that ffmpeg applies by version and by where they sit, its MP3 muxer writes a short padding for one length in 25, and its checks of the sound have thresholds measured on generated sound only (section 14). The known limit of the Space saver that converted nothing was a fault of the scale test's data (task 9.1).
 - **Files from strangers through slskd,** whose names and folders are text from anyone.
+- **A song from another release filed under its album's name** (stage 9): a single's file is the album's track only by its recording id or by its title and length, and a wrong version filed would make the album's page and tags say what it is not; the rules of section 16 decide song by song, and its tags wait for the tag writer.
 - **The browser decides the player's continuity.** Whether the next track starts by itself is the browser's choice; the page says what happens.
 
 ## Assumptions to verify
@@ -1731,6 +2033,13 @@ slskd (stage 8):
 - A29. That a search's answer may not list a whole folder.
 - A39. slskd's strings of a transfer's state ("Completed, Succeeded"), the full list of a key's roles, the values of a search's state, and whether a transfer queued at a peer can be cancelled.
 
+Single songs (stage 9):
+
+- A61. That a recording search's answer lists each recording's releases with each release's group (its id, title, primary and secondary types), status, date and country, and the track's medium and position. The stage 1a fixture `tests/fixtures/musicbrainz/recording-search.json` gives a release's id and title only, written by hand. Where the answer has no groups, Add music shows how many releases hold the song, and Get this song reads its groups.
+- A62. That `GET /ws/2/release?recording=<mbid>&inc=release-groups+media` browses every release that holds the recording, with `release-count` and `release-offset` as a browse by group gives them (A3), in pages of 100; and in what order, which decides what 3 pages hold of a song on more than 300 releases (most of them compilations).
+- A63. That indexers name a single by its title as the album ("Bo Sample - Harbour Clerk (Single) (2019) [MP3 320]", `Bo_Sample-Harbour_Clerk-SINGLE-WEB-2019-GRP`), and that few answer Newznab's `track` parameter, which Axis does not use; from the forms of section 5, not tried against an indexer.
+- A64. That a single's files carry the single as their album tag, with its release ids, and that a media server (Navidrome among them, A26) groups files by their album tags, so that a song from a single not tagged again shows as an album of its own inside the album's folder.
+
 YouTube (stage 10):
 
 - A30. YouTube's audio formats and their bitrates (Opus at about 160 kbit/s, AAC at 128 kbit/s).
@@ -1766,7 +2075,7 @@ Measured on 2026-12-25 for stage 7's design, and again on 2026-12-26 for its rew
 
 ## Independent review
 
-Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone who did not write them before they are merged, and this section is updated with the reviewer and the findings. Stages 1b, 2 and 5 are not. The designs of the tag helper (1c), of stages 6 and 7, and of stages 13 and 14 are also reviewed before their code is written. What each review tries:
+Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone who did not write them before they are merged, and this section is updated with the reviewer and the findings. Stages 1b, 2 and 5 are not. The designs of the tag helper (1c), of stages 6, 7 and 9, and of stages 13 and 14 are also reviewed before their code is written. What each review tries:
 
 - **1a:** MusicBrainz's answers of every hostile shape (too long, not UTF-8, ids that are not UUIDs, a list of another shape); a redirect of the Cover Art Archive to another host, to a private address, or a third redirect; an image that is not an image or is too large; the contact in no other request.
 - **1c:** the helper with hostile files of each format; a crash at each step of a write; a full disk; a file changed between its copy and its rename; a result whose audio differs; a helper that cannot run; an album whose names from MusicBrainz try to leave the library folder; a download of two albums, of an archive, of an image with a cue sheet; and the import's decision on every table of made-up albums.
@@ -1775,7 +2084,7 @@ Stages 1a, 1c, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13 and 14 are reviewed by someone w
 - **6:** a crash at each step of a plan; Undo after each.
 - **7:** before code, the design (section 14): the audio grammar against hostile tags and names; the gapless facts of hostile M4A files (two records that disagree, an edit list that lies, a time base that is not the rate); each check's catch and miss. On the code: a crash and a lost worker at each step of section 14's table; an album half converted, which must be filed as it came; a check that fails on the last song; a worker that reports wrongly; a download dismissed during the encode.
 - **8:** slskd's answers with hostile names; a finished file that is a link or outside slskd's folder; a peer that sends another size.
-- **9:** a song filed into a folder that holds other files, and names that are taken.
+- **9:** a song filed into a folder that holds other files, and names that are taken, also by case and Unicode's form; a crash at each step of section 16's table; the forms with ids of another album, track or download; titles with markup and path separators; and in the second pull request, a single's files filed under another album's name: a version of another length, a live version, a single whose B-side is a track of the album, tags of a third album, an album named as a single.
 - **10:** the search's words; yt-dlp's sandbox; a video that is not the song.
 - **11, 12, 13, 14:** as their designs say.
 
@@ -1829,6 +2138,11 @@ Each question has the default that this design takes, and the owner may change i
 12. **Is an album filed as it came after a failed conversion a notice?** Default: no; it is in the library and playable, and its page says why. The alternative is one notice for each such album, on Needs attention.
 13. **Do a converted album's sources go to the recycle folder for two days?** Default, recommended: yes, through `import_recycle` rows on the download's disk for `import.recycle_retention`, before the download is removed, except while torrents are kept seeding. A conversion is the one import step that keeps less than it was given, its checks are measured on generated sound only, and two days of the sources let a person who hears a fault put the original back without a new download, at a cost of about 6 GB of 16-bit FLAC, or 19 GB of 24-bit FLAC at 96 kHz, for 10 converted albums a day (section 14, "When the sources go"). The alternative is today's rule, which removes them with the download at once, as for every import, in keeping with re-downloading over keeping.
 14. **May a song whose MusicBrainz track has no length be converted?** Default, recommended: no; its album is filed as it came, since the bound by MusicBrainz is what catches a record that cuts a long song short before anything is encoded. The alternative bounds such a song by its decoded count alone (check A13), which catches the same faulty records, but only after an encode, and lets a STREAMINFO of hundreds of hours reach the size limits and the wait for room.
+15. **Which album does a wanted song go into, when several hold it?** Default, recommended: an album Axis has that holds it (one with files first); else, of the groups credited to its artist, the studio album, then an EP, a single, a soundtrack, then compilations, live albums and the rest; the earliest within each; the person may choose another on Get this song (section 16). The alternative is the earliest official release of any kind, the reference rule applied across albums, which files most songs that came out as a single first into that single's own folder.
+16. **May Axis download a whole album to file one song?** Default, recommended: only when the person ticks **If only the whole album can be found, download it and file this song** for that song, up to 300 MB, after any single of an acceptable format; the album's other songs are never filed, and the download is removed after its import as any download is (section 16, "Downloading a whole album for one song"). The alternatives are a rule of the format profile, which decides for every song of every album of the profile at once, or never, which leaves an album track that never came out as a single to Soulseek alone.
+17. **Is a wanted song that is not found given up quietly?** Default, recommended: after 20 searches that asked for it, it is Not found: no notice, no more scheduled searches, listed on Wanted and on its album's page with Look again, and looked for again when a new kind of source is switched on. The alternative is one notice for each such song on Needs attention, as an album has after 20 searches, which for a person who wants many songs is many notices.
+18. **Is a live or remix version of a wanted song held, or refused?** Default, recommended: refused as another recording, since MusicBrainz keeps it as one, which a person can want itself; a version of the same title and another length (a radio edit, a single's version) is held with one question. The alternative holds both, so that a live version can be filed as the studio track at a person's word, and the album's page and tags then name a recording that the file is not.
+19. **Are the other songs that a download brings filed?** Default, recommended: never by themselves; listed with boxes to tick only on a hold that is made anyway, and named in the import's record otherwise. The alternative holds every download that brings other songs of the album to ask about them, which is one notice for each such grab.
 
 The owner's answers of 2026-12-25:
 
@@ -1844,3 +2158,5 @@ The owner's decisions of 2026-12-26, given with the task of stage 7's design:
 - A download in M4A is re-encoded to MP3 at import, in place of being filed as it came: the profile's rule **Convert M4A to MP3**, on in the owner's installation (question 10's default).
 - When a conversion happens, the converted format is MP3 V0; tags are written with ffmpeg as ID3v2.3; a conversion runs only on a worker; an album is one job, filed as it came on any failure; nothing already in a library is converted by this stage.
 - Questions 10 to 12 are open, and are needed before the stage's third pull request (the profiles and the import). Questions 13 and 14 came from the rework of the design after its review, and are needed before the same pull request.
+
+Stage 9's design (2026-12-26) needs question 6 and questions 15 to 19 before its first pull request; its second needs none. Each has the default that section 16 is written with.

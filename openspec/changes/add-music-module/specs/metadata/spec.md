@@ -102,3 +102,18 @@ When the Music module is on, the header's search SHALL show artists and albums u
 #### Scenario: A viewer's search
 - **WHEN** a person who is not an administrator searches the header for "Bo Sample"
 - **THEN** MusicBrainz is asked nothing, and the stored artists and albums are shown, with no link to Add music
+
+### Requirement: The groups that hold a recording are read in bounded pages
+For a single song, the MusicBrainz provider SHALL read a recording search's answer with each recording's releases and their release groups where the answer gives them, and SHALL read the releases that hold one recording with their release groups and media, in pages of 100, at most 3 pages. It SHALL store, for each recording, at most 50 release groups with their titles, types, first release dates and first artists, and whether each has an official release whose media are all audio, and SHALL read them again when they are older than 7 days and a person opens the page that uses them. An entry of another shape SHALL be left out with its reason, as for every answer of MusicBrainz.
+
+#### Scenario: A recording on two pages of releases
+- **WHEN** a recording is on 150 releases of 12 groups
+- **THEN** the provider makes two requests and stores the 12 groups
+
+#### Scenario: A recording on very many releases
+- **WHEN** a recording is on 400 releases
+- **THEN** the provider makes three requests, stores at most 50 groups of the 300 releases read, and says that the list is not whole
+
+#### Scenario: Read again only when old
+- **WHEN** a recording's groups were read 2 days ago and a person opens the page that uses them
+- **THEN** MusicBrainz is asked nothing for them
