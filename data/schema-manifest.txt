@@ -2219,6 +2219,9 @@ column	music_album.get_missing	type=boolean	null=no	default=true	identity=	gener
 column	music_album.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_album.last_search_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_album.matched_release_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_album.missing_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_album.missing_by	type=text	null=yes	default=	identity=	generated=
+column	music_album.missing_folders	type=text[]	null=yes	default=	identity=	generated=
 column	music_album.next_search_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_album.profile_id	type=bigint	null=no	default=	identity=	generated=
 column	music_album.root_id	type=bigint	null=yes	default=	identity=	generated=
@@ -2238,6 +2241,12 @@ column	music_artist_folder.created_at	type=timestamp with time zone	null=no	defa
 column	music_artist_folder.folder	type=text	null=no	default=	identity=	generated=
 column	music_artist_folder.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_artist_folder.root_id	type=bigint	null=no	default=	identity=	generated=
+column	music_beside.agreed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_beside.agreed_by	type=text	null=yes	default=	identity=	generated=
+column	music_beside.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_beside.download_id	type=bigint	null=no	default=	identity=	generated=
+column	music_beside.how	type=text	null=no	default=	identity=	generated=
+column	music_beside.question	type=text	null=no	default=	identity=	generated=
 column	music_blocklist.album_id	type=bigint	null=no	default=	identity=	generated=
 column	music_blocklist.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_blocklist.created_by	type=text	null=yes	default=	identity=	generated=
@@ -2274,6 +2283,74 @@ column	music_candidate.search_id	type=bigint	null=no	default=	identity=	generate
 column	music_candidate.seeders	type=integer	null=yes	default=	identity=	generated=
 column	music_candidate.size_bytes	type=bigint	null=yes	default=	identity=	generated=
 column	music_candidate.source_id	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_file.album	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.album_artist	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.artist	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.bit_depth	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.bitrate	type=bigint	null=yes	default=	identity=	generated=
+column	music_disk_file.codec	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.date	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.disc	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.disc_total	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.duration_ms	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.file_id	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_file.inode	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_file.lossless	type=boolean	null=yes	default=	identity=	generated=
+column	music_disk_file.mtime_nsec	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.mtime_sec	type=bigint	null=yes	default=	identity=	generated=
+column	music_disk_file.ok	type=boolean	null=no	default=	identity=	generated=
+column	music_disk_file.problem	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.read_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_disk_file.recording_id	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.release_group_id	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.release_id	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.sample_rate	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.size	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_file.title	type=text	null=yes	default=	identity=	generated=
+column	music_disk_file.track	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_file.track_total	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_root.grouped_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_disk_root.grouped_scan_id	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_root.root_id	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_unit.album_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_disk_unit.answer_title_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_disk_unit.asked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_disk_unit.attempts	type=integer	null=no	default=0	identity=	generated=
+column	music_disk_unit.candidates	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
+column	music_disk_unit.code	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_disk_unit.decided_by	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.distance	type=real	null=yes	default=	identity=	generated=
+column	music_disk_unit.file_ids	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
+column	music_disk_unit.files	type=integer	null=no	default=0	identity=	generated=
+column	music_disk_unit.files_read	type=boolean	null=no	default=false	identity=	generated=
+column	music_disk_unit.gone_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_disk_unit.has_release_id	type=boolean	null=no	default=false	identity=	generated=
+column	music_disk_unit.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_disk_unit.kind	type=text	null=no	default=	identity=	generated=
+column	music_disk_unit.looked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_disk_unit.name_album	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.name_artist	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.name_year	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_unit.others	type=integer	null=no	default=0	identity=	generated=
+column	music_disk_unit.path	type=text	null=no	default=	identity=	generated=	collation=C
+column	music_disk_unit.problem	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.read_album	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.read_artist	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.read_group_id	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.read_release_id	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.read_year	type=integer	null=yes	default=	identity=	generated=
+column	music_disk_unit.reason	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.release_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_disk_unit.retry_after	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_disk_unit.root_id	type=bigint	null=no	default=	identity=	generated=
+column	music_disk_unit.search_album	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.search_artist	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.shown	type=text	null=no	default=	identity=	generated=
+column	music_disk_unit.stamp	type=text	null=no	default=	identity=	generated=
+column	music_disk_unit.state	type=text	null=no	default='pending'::text	identity=	generated=
+column	music_disk_unit.title_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_disk_unit.worst	type=real	null=yes	default=	identity=	generated=
 column	music_event.album_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_event.by_user	type=text	null=yes	default=	identity=	generated=
 column	music_event.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -3772,12 +3849,14 @@ constraint	movie_search.movie_search_outcome	type=check	definition=CHECK outcome
 constraint	movie_search.movie_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	movie_search.movie_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
 constraint	music_album.music_album_added_by	type=check	definition=CHECK added_by IS NULL OR char_lengthadded_by >= 1 AND char_lengthadded_by <= 200	deferrable=no	valid=yes
-constraint	music_album.music_album_added_how	type=check	definition=CHECK added_how = ANY ARRAY['by_hand'::text, 'artist_list'::text, 'follow'::text, 'request'::text, 'song'::text]	deferrable=no	valid=yes
+constraint	music_album.music_album_added_how	type=check	definition=CHECK added_how = ANY ARRAY['by_hand'::text, 'artist_list'::text, 'follow'::text, 'request'::text, 'song'::text, 'on_disk'::text, 'import_folder'::text]	deferrable=no	valid=yes
 constraint	music_album.music_album_chosen_release_id_fkey	type=foreign key	columns=chosen_release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_album.music_album_floor	type=check	definition=CHECK search_floor_s >= 60 AND search_floor_s <= 31536000	deferrable=no	valid=yes
 constraint	music_album.music_album_folder	type=check	definition=CHECK folder IS NULL OR octet_lengthfolder >= 1 AND octet_lengthfolder <= 1024 AND folder !~ '[\x01-\x1f]'::text AND folder !~ '^/'::text AND folder !~ '^|/\.\.?/|$'::text	deferrable=no	valid=yes
 constraint	music_album.music_album_follow	type=foreign key	columns=follow_id	references=music_follow (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_album.music_album_matched_release_id_fkey	type=foreign key	columns=matched_release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_album.music_album_missing	type=check	definition=CHECK missing_folders IS NULL OR cardinalitymissing_folders >= 1 AND cardinalitymissing_folders <= 50 AND array_positionmissing_folders, NULL::text IS NULL	deferrable=no	valid=yes
+constraint	music_album.music_album_missing_by	type=check	definition=CHECK missing_by IS NULL OR char_lengthmissing_by >= 1 AND char_lengthmissing_by <= 200	deferrable=no	valid=yes
 constraint	music_album.music_album_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_album.music_album_profile_id_fkey	type=foreign key	columns=profile_id	references=music_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	music_album.music_album_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -3791,10 +3870,16 @@ constraint	music_artist.music_artist_profile_id_fkey	type=foreign key	columns=pr
 constraint	music_artist.music_artist_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_artist.music_artist_unique	type=unique	columns=artist_id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_artist_folder.music_artist_folder_artist_id_fkey	type=foreign key	columns=artist_id	references=music_artist (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	music_artist_folder.music_artist_folder_name	type=check	definition=CHECK octet_lengthfolder >= 1 AND octet_lengthfolder <= 255 AND folder !~ '[/\x01-\x1f]'::text AND folder <> ALL ARRAY['.'::text, '..'::text]	deferrable=no	valid=yes
+constraint	music_artist_folder.music_artist_folder_name	type=check	definition=CHECK octet_lengthfolder >= 1 AND octet_lengthfolder <= 1024 AND folder !~ '[\x01-\x1f]'::text AND folder !~ '^/'::text AND folder !~ '/$'::text AND folder !~ '//'::text AND folder !~ '^|/\.\.?/|$'::text	deferrable=no	valid=yes
 constraint	music_artist_folder.music_artist_folder_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_artist_folder.music_artist_folder_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_artist_folder.music_artist_folder_unique	type=unique	columns=artist_id, root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_beside.music_beside_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_beside.music_beside_by	type=check	definition=CHECK agreed_by IS NULL OR char_lengthagreed_by >= 1 AND char_lengthagreed_by <= 200	deferrable=no	valid=yes
+constraint	music_beside.music_beside_download_id_fkey	type=foreign key	columns=download_id	references=download (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_beside.music_beside_how	type=check	definition=CHECK how = ANY ARRAY['beside'::text, 'own'::text]	deferrable=no	valid=yes
+constraint	music_beside.music_beside_pkey	type=primary key	columns=album_id, download_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_beside.music_beside_question	type=check	definition=CHECK question ~ '^[0-9a-f]{32}$'::text	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_form	type=check	definition=CHECK key ~ '^hash:[0-9a-f]{40}$'::text OR key ~~ 'name:%'::text AND char_lengthkey <= 410 AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND reason = ANY ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'unfetchable'::text, 'refused'::text, 'given_up'::text, 'blocked'::text, 'fake'::text] AND reason_text IS NULL OR char_lengthreason_text <= 1000 AND created_by IS NULL OR char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200	deferrable=no	valid=yes
 constraint	music_blocklist.music_blocklist_grab_id_fkey	type=foreign key	columns=grab_id	references=music_grab (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -3805,14 +3890,29 @@ constraint	music_candidate.music_candidate_pkey	type=primary key	columns=id	null
 constraint	music_candidate.music_candidate_position	type=unique	columns=search_id, position	nulls=distinct	deferrable=no	valid=yes
 constraint	music_candidate.music_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'FLAC'::text, 'FLAC 24-bit'::text, 'ALAC'::text, 'ALAC 24-bit'::text, 'WavPack'::text, 'APE'::text, 'WAV'::text, 'MP3 320'::text, 'MP3 V0'::text, 'MP3 V2'::text, 'MP3 256'::text, 'MP3 192'::text, 'AAC'::text, 'Opus'::text, 'Vorbis'::text, 'lossless'::text, 'MP3'::text, 'other'::text]	deferrable=no	valid=yes
 constraint	music_candidate.music_candidate_search_id_fkey	type=foreign key	columns=search_id	references=music_search (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_disk_file.music_disk_file_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_disk_file.music_disk_file_form	type=check	definition=CHECK size >= 0 AND duration_ms IS NULL OR duration_ms >= 0 AND duration_ms <= 86399999 AND codec IS NULL OR char_lengthcodec >= 1 AND char_lengthcodec <= 40 AND bit_depth IS NULL OR bit_depth >= 1 AND bit_depth <= 64 AND sample_rate IS NULL OR sample_rate >= 1 AND sample_rate <= 1536000 AND bitrate IS NULL OR bitrate >= 0 AND track IS NULL OR track >= 1 AND track <= 999 AND track_total IS NULL OR track_total >= 1 AND track_total <= 999 AND disc IS NULL OR disc >= 1 AND disc <= 999 AND disc_total IS NULL OR disc_total >= 1 AND disc_total <= 999 AND title IS NULL OR octet_lengthtitle >= 1 AND octet_lengthtitle <= 1000 AND artist IS NULL OR octet_lengthartist >= 1 AND octet_lengthartist <= 1000 AND album_artist IS NULL OR octet_lengthalbum_artist >= 1 AND octet_lengthalbum_artist <= 1000 AND album IS NULL OR octet_lengthalbum >= 1 AND octet_lengthalbum <= 1000 AND date IS NULL OR octet_lengthdate >= 1 AND octet_lengthdate <= 1000 AND release_id IS NULL OR release_id ~ '^[0-9a-f-]{36}$'::text AND release_group_id IS NULL OR release_group_id ~ '^[0-9a-f-]{36}$'::text AND recording_id IS NULL OR recording_id ~ '^[0-9a-f-]{36}$'::text AND mtime_nsec IS NULL OR mtime_nsec >= 0 AND mtime_nsec <= 999999999 AND problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 500	deferrable=no	valid=yes
+constraint	music_disk_file.music_disk_file_pkey	type=primary key	columns=file_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_disk_root.music_disk_root_pkey	type=primary key	columns=root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_disk_root.music_disk_root_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_answer_title_id_fkey	type=foreign key	columns=answer_title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_form	type=check	definition=CHECK octet_lengthpath <= 4096 AND path !~ '^/'::text AND char_lengthshown >= 1 AND char_lengthshown <= 1100 AND name_artist IS NULL OR char_lengthname_artist >= 1 AND char_lengthname_artist <= 500 AND name_album IS NULL OR char_lengthname_album >= 1 AND char_lengthname_album <= 500 AND name_year IS NULL OR name_year >= 1000 AND name_year <= 9999 AND files >= 0 AND cardinalityfile_ids <= 200 AND stamp ~ '^[0-9a-f]{64}$'::text AND code IS NULL OR code ~ '^[a-z_]{1,40}$'::text AND reason IS NULL OR char_lengthreason >= 1 AND char_lengthreason <= 2000 AND read_artist IS NULL OR char_lengthread_artist >= 1 AND char_lengthread_artist <= 1000 AND read_album IS NULL OR char_lengthread_album >= 1 AND char_lengthread_album <= 1000 AND read_year IS NULL OR read_year >= 1000 AND read_year <= 9999 AND read_release_id IS NULL OR read_release_id ~ '^[0-9a-f-]{36}$'::text AND read_group_id IS NULL OR read_group_id ~ '^[0-9a-f-]{36}$'::text AND cardinalitycandidates <= 5 AND search_artist IS NULL OR char_lengthsearch_artist >= 1 AND char_lengthsearch_artist <= 500 AND search_album IS NULL OR char_lengthsearch_album >= 1 AND char_lengthsearch_album <= 500 AND decided_by IS NULL OR char_lengthdecided_by >= 1 AND char_lengthdecided_by <= 200 AND attempts >= 0 AND attempts <= 1000 AND problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 2000 AND others >= 0	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_kind	type=check	definition=CHECK kind = ANY ARRAY['album'::text, 'songs'::text]	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_place	type=unique	columns=root_id, path	nulls=distinct	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_release_id_fkey	type=foreign key	columns=release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_state	type=check	definition=CHECK state = ANY ARRAY['pending'::text, 'sure'::text, 'asked'::text, 'not_recognized'::text]	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_event.music_event_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'release_chosen'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'upgraded'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'followed'::text, 'unfollowed'::text]	deferrable=no	valid=yes
+constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['abandoned'::text, 'added'::text, 'attention'::text, 'blocklisted'::text, 'changed'::text, 'completed'::text, 'failed'::text, 'followed'::text, 'grabbed'::text, 'identified'::text, 'import_action'::text, 'import_blocked'::text, 'import_waiting'::text, 'imported'::text, 'not_sent'::text, 'release_chosen'::text, 'removal'::text, 'removed'::text, 'searched'::text, 'skipped'::text, 'unblocked'::text, 'unfollowed'::text, 'upgraded'::text]	deferrable=no	valid=yes
 constraint	music_event.music_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_event.music_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	music_event.music_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	music_file.music_file_form	type=check	definition=CHECK char_lengthformat >= 1 AND char_lengthformat <= 20 AND codec IS NULL OR char_lengthcodec >= 1 AND char_lengthcodec <= 40 AND bit_depth IS NULL OR bit_depth >= 1 AND bit_depth <= 64 AND sample_rate IS NULL OR sample_rate >= 1 AND sample_rate <= 1536000 AND bitrate IS NULL OR bitrate >= 0 AND length_ms IS NULL OR length_ms >= 0 AND length_ms <= 86399999 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND tags = ANY ARRAY['pending'::text, 'axis'::text, 'own'::text] AND came = ANY ARRAY['import'::text, 'by_hand'::text] AND release_name IS NULL OR char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300	deferrable=no	valid=yes
+constraint	music_file.music_file_form	type=check	definition=CHECK char_lengthformat >= 1 AND char_lengthformat <= 20 AND codec IS NULL OR char_lengthcodec >= 1 AND char_lengthcodec <= 40 AND bit_depth IS NULL OR bit_depth >= 1 AND bit_depth <= 64 AND sample_rate IS NULL OR sample_rate >= 1 AND sample_rate <= 1536000 AND bitrate IS NULL OR bitrate >= 0 AND length_ms IS NULL OR length_ms >= 0 AND length_ms <= 86399999 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND tags = ANY ARRAY['pending'::text, 'axis'::text, 'own'::text] AND came = ANY ARRAY['import'::text, 'by_hand'::text, 'identify'::text, 'import_folder'::text] AND release_name IS NULL OR char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300	deferrable=no	valid=yes
 constraint	music_file.music_file_grab_id_fkey	type=foreign key	columns=grab_id	references=music_grab (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -4478,7 +4578,15 @@ index	music_album.music_album_root	unique=no	definition=USING btree (root_id)	va
 index	music_artist.music_artist_profile	unique=no	definition=USING btree (profile_id)	valid=yes
 index	music_artist.music_artist_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	music_artist_folder.music_artist_folder_root	unique=no	definition=USING btree (root_id)	valid=yes
+index	music_beside.music_beside_download	unique=no	definition=USING btree (download_id)	valid=yes
 index	music_blocklist.music_blocklist_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
+index	music_disk_unit.music_disk_unit_album	unique=no	definition=USING btree (album_id) WHERE (album_id IS NOT NULL)	valid=yes
+index	music_disk_unit.music_disk_unit_answer	unique=no	definition=USING btree (answer_title_id) WHERE (answer_title_id IS NOT NULL)	valid=yes
+index	music_disk_unit.music_disk_unit_group	unique=no	definition=USING btree (read_group_id) WHERE (read_group_id IS NOT NULL)	valid=yes
+index	music_disk_unit.music_disk_unit_pending	unique=no	definition=USING btree (((asked_at IS NULL)), files_read, has_release_id DESC, path) WHERE (state = 'pending'::text)	valid=yes
+index	music_disk_unit.music_disk_unit_release	unique=no	definition=USING btree (release_id) WHERE (release_id IS NOT NULL)	valid=yes
+index	music_disk_unit.music_disk_unit_state	unique=no	definition=USING btree (state, id)	valid=yes
+index	music_disk_unit.music_disk_unit_title	unique=no	definition=USING btree (title_id) WHERE (title_id IS NOT NULL)	valid=yes
 index	music_event.music_event_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
 index	music_event.music_event_created	unique=no	definition=USING btree (created_at DESC)	valid=yes
 index	music_event.music_event_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
@@ -4652,6 +4760,7 @@ sequence	music_artist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854
 sequence	music_artist_folder.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_blocklist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_candidate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_disk_unit.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_follow.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4834,8 +4943,12 @@ table	movie_search
 table	music_album
 table	music_artist
 table	music_artist_folder
+table	music_beside
 table	music_blocklist
 table	music_candidate
+table	music_disk_file
+table	music_disk_root
+table	music_disk_unit
 table	music_event
 table	music_file
 table	music_follow

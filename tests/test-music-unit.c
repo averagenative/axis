@@ -163,6 +163,9 @@ test_words_artists(void)
 		{ "Ann Example", "Ann Sample", FALSE },
 		{ "Example & Sample", "Tom Sample", FALSE },
 		{ "Bo Sample", "Bo Samples", FALSE },
+		/* (Stage 4's review: a part of a name is not the name.) */
+		{ "Sample", "Bo Sample", FALSE },
+		{ "Bo Sample", "Bo Sample Trio", FALSE },
 		{ "Various Artists", "Bo Sample", FALSE },
 		{ "The Saltmere Lights", "The Copperfen Lights", FALSE },
 		{ "", "", FALSE },
@@ -846,7 +849,8 @@ static const AxisMusicReleaseFacts copperfen = {
 	copperfen_tracks, 3
 };
 
-static const AxisMusicFolderFacts copperfen_folder = { "Bo Sample", "Copperfen Nights", NULL, -1, -1, FALSE };
+static const AxisMusicFolderFacts copperfen_folder = { "Bo Sample", "Copperfen Nights", NULL, -1, -1, FALSE, 0,
+	FALSE };
 
 /* Spec 3.50: the assignment and the distance against cases worked by hand,
  * with the grace for CD and vinyl. */
@@ -979,11 +983,11 @@ test_assign_album_evidence(void)
 		{ 198000, 2, -1, "Copperfen Nights", NULL, NULL },
 		{ 305000, 3, -1, "Saltmere Road", NULL, NULL },
 	};
-	AxisMusicFolderFacts other = { "Ann Example", "Tidewater Almanac", NULL, 2019, 1, FALSE };
+	AxisMusicFolderFacts other = { "Ann Example", "Tidewater Almanac", NULL, 2019, 1, FALSE, 0, FALSE };
 	AxisMusicFolderFacts released = { "Bo Sample", "Copperfen Nights", "c7000000-0000-4000-8000-000000000009", 2021, 2,
-		FALSE };
+		FALSE, 0, FALSE };
 	AxisMusicReleaseFacts various = copperfen;
-	AxisMusicFolderFacts va = { "VA", "Copperfen Nights", NULL, -1, -1, FALSE };
+	AxisMusicFolderFacts va = { "VA", "Copperfen Nights", NULL, -1, -1, FALSE, 0, FALSE };
 	AxisMusicAssignment a;
 
 	g_assert_true(axis_music_assign(&other, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
@@ -1070,6 +1074,13 @@ test_assign_name_facts(void)
 		{ "2019 - Copperfen Nights.flac", -1, -1, "2019 - Copperfen Nights" },
 		{ "103 Example Light.flac", 103, -1, "Example Light" },
 		{ "03.flac", 3, -1, NULL },
+		/* (A number in "Track NN" forms, and no title.) */
+		{ "Track 03.mp3", 3, -1, NULL },
+		{ "track03.flac", 3, -1, NULL },
+		{ "TRACK_7.ogg", 7, -1, NULL },
+		{ "Track 03 - Example Light.flac", 3, -1, "Example Light" },
+		{ "Tracker Light.flac", -1, -1, "Tracker Light" },
+		{ "Track 1234.flac", -1, -1, "Track 1234" },
 		{ "", -1, -1, NULL },
 	};
 	guint i;

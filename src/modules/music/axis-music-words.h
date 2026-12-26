@@ -132,12 +132,13 @@ axis_music_is_various(const gchar *text);
 /**
  * axis_music_artists_same:
  *
- * Whether two artist credits are one: the first credited artist of either
- * (what comes before a comma; "Ann Example & The Placeholders" stays whole)
- * is held, as whole words, in the other; or the two share a name once each
- * is split on ",", "&", "x", "and", "with", "vs" and "feat".  "Ann Example
- * & Bo Sample" is "Bo Sample & Ann Example"; "Ann Example" is not "Ann
- * Sample"; a duo "Example & Sample" is not "Tom Sample".
+ * Whether two artist credits are one: their keys are one, or the first
+ * credited artist of either (what comes before a comma; "Ann Example & The
+ * Placeholders" stays whole) is the other whole; or the two share a whole
+ * name once each is split on ",", "&", "x", "and", "with", "vs" and "feat".
+ * "Ann Example & Bo Sample" is "Bo Sample & Ann Example"; "Ann Example" is
+ * not "Ann Sample"; a duo "Example & Sample" is not "Tom Sample"; "Sample"
+ * is not "Bo Sample" (a name is never matched by a part of it).
  */
 gboolean
 axis_music_artists_same(

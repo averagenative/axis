@@ -43,11 +43,18 @@
 # the 340 seconds it took alone on one machine with them; then 350, when
 # Axis's own writer replaced ffmpeg's (2026-12-26) and the tags got tests of
 # MP3 and FLAC in each way files are taken and of a stop at each step, from
-# the 287 seconds it took alone on one machine.
+# the 287 seconds it took alone on one machine; then 1100, when the tests
+# of stage 4 (pull request 207, which had set it to 536 from twice the 268
+# seconds it took on one machine) were merged with the tags' (2026-12-26):
+# about twice the two sides' times together, the merged program having
+# taken 1,396 seconds alone on one machine that other work loaded.
 # test-music-tag is new (the tag writer): set from twice the 25 seconds it
 # took on one machine; then 2, when it was rewritten for Axis's own writer
 # (2026-12-26), which it runs on files of its own making in well under a
 # second.
+# test-music-identify is new (stage 4 of the Music module): set from twice
+# the 201 seconds it took on one machine, with that review's tests of the
+# album's folder and the history's kinds.
 
 test-analysis 75
 test-analysis-name 0
@@ -145,7 +152,8 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-import 350
+test-music-identify 402
+test-music-import 1100
 test-music-tag 2
 test-outbound 21
 test-plugin-builtins 319

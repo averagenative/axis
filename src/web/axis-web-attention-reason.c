@@ -119,6 +119,14 @@
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
 
+/* A folder of a Music folder that recognition is not sure of (the Music
+ * module, stage 4), by its id: the folder in words, and its state, with
+ * "second_copy" for one recognized as a second copy of an album that has
+ * its songs, and "missed" for one the library's index no longer has. */
+#define PROBE_DISK_UNIT "SELECT shown, CASE WHEN gone_at IS NOT NULL THEN 'missed'" \
+	" WHEN state = 'sure' AND code = 'second_copy' THEN 'second_copy' ELSE state END" \
+	" FROM music_disk_unit WHERE id = $1::bigint"
+
 /* The files of an import folder of Books that one look found more than
  * three of (stage 3), by the first one's id: the import folder's name. */
 #define PROBE_IMPORT_GROUP "SELECT r.name, 'settled' FROM book_import_item i JOIN library_root r" \
@@ -490,6 +498,39 @@ music_untagged(
 	if (state_is(end, "none"))
 		return say("The songs of %s that were filed without tags are no longer recorded.", album);
 	return say("%s no longer needs a look for its tags.", album);
+}
+
+/* A folder of a Music folder that waited for a person (stage 4): linked to
+ * the album it is, not recognized (the person said it is none of these),
+ * looked at again, or gone with its files; many: fewer now. */
+static gchar *
+music_on_disk(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+	g_autofree gchar *folder = NULL;
+
+	if (is_many(end))
+		return counted(end, end->split ? "Three or fewer album folders in Music wait for you now%s, and each has "
+			"its own notice." : "No album folder in Music waits for you now%s.");
+	if (name == NULL)
+		*alone = FALSE;
+	folder = name != NULL ? g_strdup_printf("the folder %s", name) : g_strdup("the folder");
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more album folders in Music wait for you, and one "
+			"notice counts them all.", folder);
+	if ((end->probed && end->gone) || state_is(end, "missed"))
+		return say("%s is no longer in the library.", folder);
+	if (state_is(end, "second_copy"))
+		return say("%s is a second copy of an album that has its songs in another folder.", folder);
+	if (state_is(end, "sure"))
+		return say("%s is linked to its album now.", folder);
+	if (state_is(end, "not_recognized"))
+		return say("%s is listed as not recognized now.", folder);
+	if (state_is(end, "pending"))
+		return say("Axis is looking at %s again.", folder);
+	return say("%s no longer waits for you.", folder);
 }
 
 /* A followed artist whose reads failed (the Music module, stage 5): read
@@ -1259,6 +1300,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks whether %s can be read at MusicBrainz", "followed artist", NULL },
 	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,
 	  "Axis no longer checks whether %s waits for you", "album", NULL },
+	{ { "music.on_disk", "the album folders on disk", PROBE_DISK_UNIT, NAMED }, music_on_disk, NULL,
+	  "Axis no longer asks you about %s", "album folder", "album folders" },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether %s needs attention", "album", NULL },
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,

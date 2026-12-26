@@ -1,4 +1,4 @@
--- 20261226090000_music_tags_at_import.sql - a song's tags written at its
+-- 20261226110000_music_tags_at_import.sql - a song's tags written at its
 -- import, and why a song was filed without them
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --

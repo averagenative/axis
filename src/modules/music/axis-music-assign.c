@@ -446,6 +446,7 @@ axis_music_assign(
 
 	memset(out, 0, sizeof(*out));
 	out->worst_file = -1;
+	out->total_fits = -1;
 	if (n_files == 0 || n_tracks == 0 || n_files > AXIS_MUSIC_ASSIGN_MAX_FILES ||
 	    n_tracks > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
 		return FALSE;
@@ -515,13 +516,32 @@ axis_music_assign(
 			1.0);
 	if (folder != NULL && folder->media > 0 && release->media > 0)
 		add(&d, AXIS_MUSIC_WEIGHT_MEDIA, folder->media == release->media ? 0.0 : 1.0);
+	/* (Stage 4.)  "3 of 12": the release's count, or the count of a medium
+	 * a matched file is on. */
+	if (folder != NULL && folder->track_total > 0) {
+		gboolean fits = (guint)folder->track_total == n_tracks;
+
+		for (i = 0; !fits && i < n_files; i++) {
+			gint medium;
+			guint on = 0;
+
+			if (out->pairs[i].track < 0)
+				continue;
+			medium = release->tracks[out->pairs[i].track].medium;
+			for (j = 0; j < n_tracks; j++)
+				on += release->tracks[j].medium == medium ? 1 : 0;
+			fits = (guint)folder->track_total == on;
+		}
+		out->total_fits = fits ? 1 : 0;
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_TOTAL, fits ? 0.0 : 1.0);
+	}
 	for (i = 0; i < n_files; i++) {
 		if (out->pairs[i].track >= 0)
 			add(&d, AXIS_MUSIC_WEIGHT_TRACKS, out->pairs[i].distance);
 		else
 			add(&d, AXIS_MUSIC_WEIGHT_UNMATCHED, 1.0);
 	}
-	for (j = 0; j < out->missing; j++)
+	for (j = 0; (folder == NULL || !folder->present_only) && j < out->missing; j++)
 		add(&d, AXIS_MUSIC_WEIGHT_MISSING, 1.0);
 	out->distance = value_of(&d);
 
@@ -542,6 +562,18 @@ skip_separators(const gchar *p)
 	while (*p == ' ' || *p == '.' || *p == '-' || *p == '_' || *p == ')')
 		p++;
 	return p;
+}
+
+/* How many digits @p begins with, when they are one to three (a track's
+ * number) and no more; else 0. */
+static guint
+track_digits(const gchar *p)
+{
+	guint n = 0;
+
+	while (n < 4 && g_ascii_isdigit(p[n]))
+		n++;
+	return n >= 1 && n <= 3 ? n : 0;
 }
 
 /* @p without "<artist> - " at its start when that is @artist. */
@@ -617,6 +649,15 @@ axis_music_name_facts(
 	} else if (digits == 0 && p[0] >= 'A' && p[0] <= 'H' && g_ascii_isdigit(p[1]) &&
 	           (p[2] == ' ' || p[2] == '.' || p[2] == '-' || (g_ascii_isdigit(p[2]) && (p[3] == ' ' || p[3] == '.')))) {
 		p += g_ascii_isdigit(p[2]) ? 3 : 2;
+	} else if (g_ascii_strncasecmp(p, "track", 5) == 0 && track_digits(skip_separators(p + 5)) > 0) {
+		/* "Track 03", "track03", "Track-3 Example Light": a number, and a
+		 * title only when one follows. */
+		const gchar *q = skip_separators(p + 5);
+
+		first = (gint)g_ascii_strtoll(q, NULL, 10);
+		if (first >= 1)
+			*number = first;
+		p = q + track_digits(q);
 	} else {
 		/* No number: the name is the title, an artist before it left out. */
 		*title = p[0] != '\0' ? g_strdup(p) : NULL;
