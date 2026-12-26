@@ -908,6 +908,16 @@ axis_meta_share_set_clock(
 	gint64    at_us
 );
 
+/* For tests: the waits of the provider named @provider (a pause it asked
+ * for, the back-off after its failures) are over, as if their time had
+ * passed; its failures in a row are kept (axis_meta_limiter_skip_waits()).
+ * FALSE when there is no such provider. */
+gboolean
+axis_meta_skip_waits(
+	AxisMeta    *self,
+	const gchar *provider
+);
+
 typedef struct
 {
 	AxisMetaSeason *season;		/* (nullable) with its episodes */

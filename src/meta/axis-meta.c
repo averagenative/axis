@@ -1094,6 +1094,19 @@ axis_meta_share_set_clock(
 }
 
 gboolean
+axis_meta_skip_waits(
+	AxisMeta    *self,
+	const gchar *provider
+){
+	AxisMetaProviderEntry *entry = axis_meta_entry_find(self, provider);
+
+	if (entry == NULL)
+		return FALSE;
+	axis_meta_limiter_skip_waits(entry->limiter);
+	return TRUE;
+}
+
+gboolean
 axis_meta_find(
 	AxisMeta              *self,
 	const gchar           *provider,

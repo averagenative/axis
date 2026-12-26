@@ -957,10 +957,24 @@ test_musicbrainz_away(Fixture *fx, gconstpointer data)
 	axis_test_musicbrainz_failing(fx->mb, 0);
 }
 
+/* The time that a folder waits (ten minutes and more) has passed: its wait
+ * is over, and so is the metadata layer's back-off after MusicBrainz's
+ * failures, which that time outlasts (it lasts 10 minutes at most); the
+ * failures in a row are kept.  Without the second, the next run finds
+ * MusicBrainz still held back, and whether a look-up waits for the end or
+ * is refused at once depends on how fast the test ran. */
+static void
+waits_over(Fixture *fx)
+{
+	g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+}
+
 /* Review finding 6: a folder MusicBrainz never answers for waits longer
  * each time, goes after the others, never stops them, and is given up on
  * (not recognized, with why) once MusicBrainz answered for another folder
- * in the same run. */
+ * in the same run.  Each of its tries is a request that fails, as between
+ * tries far apart. */
 static void
 test_one_folder_fails(Fixture *fx, gconstpointer data)
 {
@@ -969,6 +983,7 @@ test_one_folder_fails(Fixture *fx, gconstpointer data)
 	};
 	g_autofree gchar *reason = NULL;
 	gint64 wait = 0;
+	guint asked;
 	gint k;
 
 	(void)data;
@@ -988,15 +1003,18 @@ test_one_folder_fails(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(n(fx, "SELECT attempts FROM music_disk_unit WHERE path = 'X Folder/Copperfen Nights'"), ==, k);
 		g_assert_cmpint(now_wait, >, wait);
 		wait = now_wait;
-		g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+		waits_over(fx);
+		asked = axis_test_musicbrainz_requests(fx->mb);
 		(void)identify(fx);
+		/* (Asked, and failed: not held back by the failures before.) */
+		g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
 	}
 	/* Alone, it is not given up on: nothing else was answered. */
 	assert_unit(fx, "X Folder/Copperfen Nights", "pending -");
 	/* With another folder answered in the same run, it is. */
 	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
 	scan(fx);
-	g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
+	waits_over(fx);
 	(void)identify(fx);
 	assert_unit(fx, "B Folder/Copperfen Nights", "sure second_copy");
 	assert_unit(fx, "X Folder/Copperfen Nights", "not_recognized lookup_failed");
