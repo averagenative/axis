@@ -1,4 +1,4 @@
--- 20261226040914_music_identify.sql - the music already in a Music folder,
+-- 20261226100000_music_identify.sql - the music already in a Music folder,
 -- recognized folder by folder, and what each of its audio files said
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --

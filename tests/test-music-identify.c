@@ -1739,7 +1739,7 @@ test_event_kinds(Fixture *fx, gconstpointer data)
 
 		axis_test_db_exec(fx->t->db, sql);
 	}
-	g_assert_true(g_file_get_contents("data/migrations/20261226040914_music_identify.sql", &migration, NULL, &error));
+	g_assert_true(g_file_get_contents("data/migrations/20261226100000_music_identify.sql", &migration, NULL, &error));
 	g_assert_no_error(error);
 	start = strstr(migration, "\nDO $$\n");
 	g_assert_nonnull(start);
