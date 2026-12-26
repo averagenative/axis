@@ -1062,6 +1062,7 @@ typedef struct
 	GPtrArray      *candidates;	/* AxisAcquireCandidate: what it found */
 	GPtrArray      *blocks;		/* AxisAcquireBlock: its blocklist (an administrator's page) */
 	gboolean        changed;	/* File these songs: shown again, as its question changed */
+	const gchar    *how;		/* File these songs, shown again: the answer posted */
 	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
 	GError         *error;
 } AlbumWork;
@@ -1572,17 +1573,45 @@ blocklist_card(
 	return card;
 }
 
-/* The label of "File these songs" for @code: beside a person's own copy,
- * it says so. */
+/* The label of "File these songs" for the answer @how (stage 4: among a
+ * person's own songs, beside them or in the album's own folder). */
 static const gchar *
-file_held_label(const gchar *code)
+file_held_label(const gchar *how)
 {
-	return g_strcmp0(code, "music_folder_songs") == 0 ? "File these songs beside them" : "File these songs";
+	return g_strcmp0(how, "beside") == 0 ? "File these songs beside them" : g_strcmp0(how, "own") == 0 ?
+		"File the album in its own folder" : "File these songs";
+}
+
+/* The answer @asked (a page's ?how=) when the question @code offers it,
+ * else its first; %NULL for a question that is not of filing among a
+ * person's songs, and when @asked is one it does not offer, *@wrong. */
+static const gchar *
+file_held_how(
+	const gchar *code,
+	const gchar *asked,
+	gboolean    *wrong
+){
+	const gchar *first = NULL;
+	const gchar *second = NULL;
+
+	*wrong = FALSE;
+	axis_music_hold_hows(code, &first, &second);
+	if (asked == NULL || asked[0] == '\0')
+		return first;
+	if (g_strcmp0(asked, first) == 0)
+		return first;
+	if (g_strcmp0(asked, second) == 0)
+		return second;
+	*wrong = TRUE;
+	return NULL;
 }
 
 /* (Stage 1c.)  The album's import waits for a person: what it asks, and
  * the answers.  A question a person answers by filing: "File these songs",
- * the card's one filled button, to a page that says what it does.  One that
+ * the card's one filled button, to a page that says what it does; (stage
+ * 4) among a person's own songs, "File these songs beside them" and "File
+ * the album in its own folder", as the question offers them, the first
+ * filled and the second outlined.  One that
  * filing does not answer (a Music folder missing, a disk, a name taken):
  * "Retry the import", once what it says is put right.  "Refuse this
  * download", last, goes to the shared confirmation of Imports, which says
@@ -1608,22 +1637,41 @@ hold_card(
 		g_autofree gchar *refuse = axis_web_imports_delete_path(facts->import_id, TRUE);
 		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, facts->import_id);
 		gboolean answerable = axis_music_hold_answerable(facts->import_reason);
-		const gchar *label = file_held_label(facts->import_reason);
+		const gchar *first = NULL;
+		const gchar *second = NULL;
 		g_autofree gchar *help = NULL;
 		const gchar *refusal = facts->import_filed ? " Files of this download are in the library already, so Axis "
 			"does not offer to refuse it." : answerable ? " Refuse this download puts its release on the album's "
 			"blocklist, deletes the download with its files, and searches again." : " Or refuse this download: that "
 			"puts its release on the album's blocklist, deletes the download with its files, and searches again.";
 
-		if (answerable)
-			help = g_strdup_printf("%s files the songs of this download that the album lacks, and replaces no file.%s",
-				label, refusal);
+		axis_music_hold_hows(facts->import_reason, &first, &second);
+		if (answerable && first != NULL && second != NULL)
+			help = g_strdup_printf("File these songs beside them puts the songs named above into your folder, and File "
+				"the album in its own folder puts them into the album's own folder; neither files a song that your "
+				"folders named above have, and neither replaces a file.%s", refusal);
+		else if (answerable && first != NULL)
+			help = g_strdup_printf("%s puts the songs named above into %s, files none that your folders named above "
+				"have, and replaces no file.%s", file_held_label(first), strcmp(first, "own") == 0 ? "the album's own folder" :
+				"your folder", refusal);
+		else if (answerable)
+			help = g_strdup_printf("File these songs files the songs of this download that the album lacks, and "
+				"replaces no file.%s", refusal);
 		else
 			help = g_strdup_printf("Axis cannot file this download as it is. Put right what it says, then retry the "
 				"import.%s", refusal);
 		ADD(card, axis_web_storage_text("help", help));
-		if (answerable) {
-			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, file, label);
+		if (answerable && first != NULL) {
+			g_autofree gchar *one = g_strdup_printf("%s?how=%s", file, first);
+
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, one, file_held_label(first));
+			if (second != NULL) {
+				g_autofree gchar *two = g_strdup_printf("%s?how=%s", file, second);
+
+				axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, two, file_held_label(second));
+			}
+		} else if (answerable) {
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, file, file_held_label(NULL));
 		} else {
 			HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, retry, "Retry the import");
 
@@ -1943,6 +1991,8 @@ file_held_done(
 	g_autofree gchar *question = NULL;
 	g_autofree gchar *title = NULL;
 	const gchar *label;
+	const gchar *how;
+	gboolean wrong = FALSE;
 	HtmxResponse *response;
 	HtmxForm *form;
 
@@ -1964,10 +2014,14 @@ file_held_done(
 		htmx_response_set_status(response, 409);
 		return response;
 	}
+	how = file_held_how(work->facts->import_reason, work->how != NULL ? work->how :
+		htmx_request_get_query_param(request, "how"), &wrong);
+	if (wrong)
+		return axis_web_error_respond(request, 404, "Not found", "The download's question does not offer that answer.");
 	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/file-held", work->id);
 	import = g_strdup_printf("%" G_GINT64_FORMAT, work->facts->import_id);
 	question = axis_import_question_token(work->facts->import_reason, work->facts->import_text);
-	label = file_held_label(work->facts->import_reason);
+	label = file_held_label(how);
 	title = g_strdup_printf("%s?", label);
 	ADD(content, heading(1, title));
 	/* (Shown again: the question changed between the page and the post.) */
@@ -1975,16 +2029,29 @@ file_held_done(
 		ADD(content, axis_web_storage_text("notice", "The download's question changed since the page was shown. "
 			"Nothing was filed: read it again below."));
 	ADD(content, axis_web_storage_text(NULL, work->facts->import_text != NULL ? work->facts->import_text : ""));
-	if (g_strcmp0(work->facts->import_reason, "music_folder_songs") == 0)
-		/* (Stage 4: what the question above names is what is done.) */
-		outcome = g_strdup_printf("Axis files the songs of %s that %s lacks and that the folder named above does not "
-			"have already, into that folder, at the names the naming setting gives them, and records them on the "
-			"album. It files no second copy of a song the folder has, and replaces no file: a name that is taken "
-			"stays as it is, and that song is not filed. The release is not put on the blocklist. Afterwards the "
-			"download is removed from its client as after any import; when the folder has every song of it, nothing "
-			"is filed and the download is left with its client. Axis keeps searching for the songs the album still "
-			"lacks.", work->facts->grab_release != NULL ? work->facts->grab_release : "the download",
-			work->facts->title);
+	if (g_strcmp0(how, "beside") == 0)
+		/* (Stage 4: what the question above names is what is done, there.) */
+		outcome = g_strdup_printf("Axis files the songs of %s that the question above says it files, into the folder "
+			"of yours that it names for File these songs beside them, at the names the naming setting gives them, and "
+			"records them on %s. It skips every song that your folders named above have, and every song that a file "
+			"there it cannot tell could be, so it files no second copy of a song in those folders, and it replaces no "
+			"file: a name that is taken stays as it is, and that song is not filed. Before it files anything it reads "
+			"your folders again; when one was renamed, moved or removed, or holds songs Axis has not read, nothing is "
+			"filed and the import waits for you again, saying why. The release "
+			"is not put on the blocklist. Afterwards the download is removed from its client as after any import. "
+			"Axis keeps searching for the songs the album still lacks.", work->facts->grab_release != NULL ?
+			work->facts->grab_release : "the download", work->facts->title);
+	else if (g_strcmp0(how, "own") == 0)
+		outcome = g_strdup_printf("Axis files the songs of %s that the question above says it files, into the "
+			"album's own folder that it names for File the album in its own folder, which it makes when it is not "
+			"there, at the names the naming setting gives them, and records them on %s. Your folders stay as they "
+			"are. It skips every song that your folders named above have, and every song that a file there it cannot "
+			"tell could be, so it files no second copy of a song in those folders, and it replaces no file. Before it "
+			"files anything it reads your folders again; when one was renamed, moved or removed, or holds songs Axis "
+			"has not read, nothing is filed and the import waits for you again, saying why. The release is not put on "
+			"the blocklist. Afterwards the download is removed from its "
+			"client as after any import. Axis keeps searching for the songs the album still lacks.",
+			work->facts->grab_release != NULL ? work->facts->grab_release : "the download", work->facts->title);
 	else
 		outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library, at "
 			"the names the naming setting gives them, and records them on the album. It replaces no file, and the "
@@ -1997,6 +2064,8 @@ file_held_done(
 	ADD(form, hidden("confirm", "yes"));
 	ADD(form, hidden("import", import));
 	ADD(form, hidden("question", question));
+	if (how != NULL)
+		ADD(form, hidden("how", how));
 	ADD(form, submit_button(label, NULL));
 	ADD(content, form);
 	{
@@ -3854,6 +3923,7 @@ typedef struct
 	gint64     entry_id;	/* unblock: the blocklist's entry */
 	gint64     import_id;	/* file held, retry held: the import the page showed */
 	gchar     *question;	/* file held: the token of the question it showed */
+	gchar     *how;		/* file held (stage 4): beside, own, or NULL */
 	AxisAlbumFacts *facts;	/* out: file held, its question changed: the album as it is */
 	AxisMusicAsked asked;	/* out: search */
 	GArray    *picks;	/* add many: title ids */
@@ -3871,6 +3941,7 @@ act_work_free(gpointer data)
 	g_clear_pointer(&work->picks, g_array_unref);
 	g_free(work->user);
 	g_free(work->question);
+	g_free(work->how);
 	g_clear_pointer(&work->facts, axis_album_facts_free);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -3957,7 +4028,8 @@ act_run(
 		break;
 	case ACT_FILE_HELD:
 		/* A question that changed: the page again, as the album is now. */
-		if (!axis_music_file_held(self, work->id, work->import_id, work->question, work->user, &work->error) &&
+		if (!axis_music_file_held(self, work->id, work->import_id, work->question, work->how, work->user,
+		        &work->error) &&
 		    g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED))
 			(void)axis_music_get(self, work->id, &work->facts, NULL);
 		break;
@@ -3997,6 +4069,7 @@ act_done(
 			shown.admin = TRUE;
 			shown.facts = work->facts;
 			shown.changed = TRUE;
+			shown.how = work->how;
 			return file_held_done(self, request, &shown);
 		}
 		if (work->error->code == AXIS_MUSIC_ERROR_EXISTS && work->album_id > 0) {
@@ -4173,6 +4246,11 @@ start_act(
 	case ACT_FILE_HELD:
 		work->import_id = number_of(htmx_request_get_form_value(request, "import"));
 		work->question = g_strdup(htmx_request_get_form_value(request, "question"));
+		{
+			const gchar *how = htmx_request_get_form_value(request, "how");
+
+			work->how = how != NULL && how[0] != '\0' ? g_strdup(how) : NULL;
+		}
 		if (work->import_id <= 0 || !axis_web_storage_form_yes(request, "confirm") || work->question == NULL ||
 		    strlen(work->question) != 32) {
 			act_work_free(work);
@@ -4621,9 +4699,15 @@ held_items(
 		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#hold", album);
 		item = axis_attention_item_new("music.held", subject, AXIS_ATTENTION_WAITING, 1, import);
 		axis_attention_item_say(item, "The album ", name,
-			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_songs") == 0 ? " waits for you: your "
-			"library already has a folder for it with songs Axis did not file. Say whether to file the download's songs "
-			"beside them." :
+			g_str_has_prefix(axis_db_result_get_text(result, i, 4), "music_folder_") &&
+			axis_music_hold_answerable(axis_db_result_get_text(result, i, 4)) ? " waits for you: your library already "
+			"has songs of it that Axis did not file. Say where to file the download's songs, or refuse the download." :
+			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_has") == 0 ? " waits for you: your folders "
+			"have, or may have, every song its download brings that it lacks. Open the album to see which, or refuse "
+			"the download." :
+			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_unread") == 0 ? " waits for you: a folder "
+			"of yours for it holds songs Axis has not read, cannot be read, or is not as Axis last saw it. Open the "
+			"album to see which, and retry its import once that is put right." :
 			axis_music_hold_answerable(axis_db_result_get_text(result, i, 4)) ? " waits for you: its download brings "
 			"part of what it lacks, or fits it only in part. File its songs, or refuse the download." :
 			" waits for you: its download cannot be filed as it is. Open the album to see why, and retry its import "

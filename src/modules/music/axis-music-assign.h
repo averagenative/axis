@@ -329,7 +329,8 @@ axis_music_assign(
  * axis_music_name_facts:
  * @name: a file's name, its extension with it ("03 - Example Light.flac",
  *   "1-03 Example Light.mp3", "Bo Sample - 03 - Example Light.ogg",
- *   "A1. Example Light.flac")
+ *   "A1. Example Light.flac", "Track 03.mp3" and "track03.flac", which give
+ *   a number and no title)
  * @number: (out): its track number, or -1
  * @disc: (out): its disc, when the name says it ("1-03", "103" is not
  *   read as a disc), or -1

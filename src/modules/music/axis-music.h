@@ -442,19 +442,35 @@ axis_music_hold_answerable(const gchar *code);
 
 /* "File these songs": the import @import_id, the album's question, imports
  * anyway, overriding it.  @question: the token of the question the page
- * showed (axis_import_question_token() of its reason and words).
+ * showed (axis_import_question_token() of its reason and words).  (Stage
+ * 4.)  @how: for a question of filing among a person's own songs, the
+ * answer: "beside" (File these songs beside them) or "own" (File the album
+ * in its own folder), recorded with the question's token for the download
+ * (music_beside), so that the import files so only while it would ask that
+ * very question; %NULL for any other question.
  * %AXIS_MUSIC_ERROR_REFUSED when the import is not the album's hold any
- * more, or its question is not one a person can answer so;
- * %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the question is another
- * than the one shown (the page is shown again). */
+ * more, or its question is not one a person can answer so (or not with
+ * @how); %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the question is
+ * another than the one shown (the page is shown again). */
 gboolean
 axis_music_file_held(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        import_id,
 	const gchar  *question,
+	const gchar  *how,
 	const gchar  *user,
 	GError      **error
+);
+
+/* (Stage 4.)  The answers a question of an album's hold offers: "beside",
+ * "own", both, or neither (%NULL, %NULL) for one that is not of filing
+ * among a person's own songs. */
+void
+axis_music_hold_hows(
+	const gchar  *code,
+	const gchar **first,
+	const gchar **second
 );
 
 /* "Retry the import": the album's hold @import_id, of a question that
@@ -1455,15 +1471,27 @@ axis_music_disk_search(
 	GError      **error
 );
 
-/* An album that has some of its songs and lacks others (Missing songs). */
+/* An album that has some of its songs and lacks others (Missing songs).
+ * (Stage 4.)  For the albums of @ids (the confirmation) also where their
+ * songs go: the album's folder in words (nullable), whether it holds songs
+ * of the person's (then they go beside those), the person's other folders
+ * that hold songs of it (in words), the titles it lacks and those it has,
+ * and the token of its folders that a confirmation posts back
+ * (axis_music_missing_consent()). */
 typedef struct
 {
-	gint64    album_id;
-	gchar    *label;		/* "Copperfen Nights by Bo Sample" */
-	gint64    title_id;
-	gint      songs;
-	gint      tracks;
-	gboolean  get_missing;
+	gint64     album_id;
+	gchar     *label;		/* "Copperfen Nights by Bo Sample" */
+	gint64     title_id;
+	gint       songs;
+	gint       tracks;
+	gboolean   get_missing;
+	gchar     *folder;
+	gboolean   folder_person;
+	GPtrArray *others;
+	GPtrArray *lacking;
+	GPtrArray *having;
+	gchar     *token;
 } AxisMusicMissing;
 
 void
@@ -1481,6 +1509,22 @@ axis_music_missing_list(
 	guint         limit,
 	GPtrArray   **albums,
 	gint64       *total,
+	GError      **error
+);
+
+/* (Stage 4.)  "Get the missing songs" confirmed for album @album_id on a
+ * page that named its folders (@token, AxisMusicMissing.token): recorded
+ * (music_album.missing_folders, the album's folder first) when the album's
+ * folder holds songs of the person's, so that an import of its songs files
+ * beside them without asking while those are its folders; cleared
+ * otherwise.  %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the folders
+ * are not those any more.  Writes the database only. */
+gboolean
+axis_music_missing_consent(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *token,
+	const gchar  *user,
 	GError      **error
 );
 

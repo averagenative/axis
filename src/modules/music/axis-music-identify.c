@@ -2132,15 +2132,136 @@ path_ok(const gchar *path)
 	return TRUE;
 }
 
+/* A folder that can be an album's: a good path, below a folder of the
+ * Music folder (an import files an album in an artist's folder, so one at
+ * the top is no album's folder). */
+static gboolean
+folder_fits(const gchar *path)
+{
+	return path_ok(path) && strchr(path, '/') != NULL;
+}
+
+/*
+ * (Rule B of the second review of pull request 207.)  The album's folder,
+ * chosen again over the folders recognized as the album (sure, in the
+ * album's library folder), in the open transaction: recorded only when it
+ * is beyond doubt, since an import that a person agrees to files the songs
+ * the album lacks into it.
+ *
+ *  - A folder an import filed a song of the album into stays the album's.
+ *  - Else the one folder named for the album ("Copperfen Nights", "2019 -
+ *    Copperfen Nights", "Bo Sample - Copperfen Nights"); two so named are a
+ *    doubt.
+ *  - Else the folder holding most of the album's songs present (two at
+ *    least, more than half of them, and more than half of its own files).
+ *  - Never a folder that holds songs of several albums: one with a file
+ *    tagged as another album's song (music_disk_unit.others: a "Greatest
+ *    Hits", a playlist's folder), or one named for another album of the
+ *    artist that the catalogue has ("Tidewater Almanac"); nor a folder at
+ *    the top of the Music folder (folder_fits()).
+ *
+ * Otherwise the album has no folder (NULL), and its import asks where to
+ * file.  A song of the album in another folder is linked to it all the
+ * same, as a file the person has.
+ */
+static gboolean
+choose_album_folder(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *title,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) album = NULL;
+	g_autoptr(AxisDbResult) units = NULL;
+	g_autoptr(AxisDbResult) others = NULL;
+	g_autofree gchar *id = int_text(album_id);
+	g_autofree gchar *title_text = int_text(title_id);
+	const gchar *chosen = NULL;
+	const gchar *params[2];
+	gint64 total = 0;
+	guint named = 0;
+	guint i;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT a.folder, a.folder IS NOT NULL AND EXISTS (SELECT 1 FROM music_file m"
+	        " JOIN library_file lf ON lf.id = m.file_id WHERE m.album_id = a.id AND m.came <> 'identify'"
+	        " AND lf.root_id = a.root_id AND lf.state = 'present' AND left(lf.rel_path, length(a.folder) + 1) ="
+	        " a.folder || '/'), (SELECT count(*) FROM music_file m JOIN library_file lf ON lf.id = m.file_id"
+	        " WHERE m.album_id = a.id AND lf.state = 'present') FROM music_album a WHERE a.id = $1::bigint", 1, params,
+	        &album, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(album) == 0)
+		return TRUE;
+	{
+		gboolean filed = FALSE;
+
+		axis_db_result_get_boolean(album, 0, 1, &filed);
+		if (filed)
+			return TRUE;
+	}
+	total = row_int(album, 0, 2);
+	if (!axis_db_conn_exec(conn, "SELECT u.path, u.name_album, u.others, u.files, (SELECT count(*) FROM music_file m"
+	        " JOIN library_file lf ON lf.id = m.file_id WHERE m.album_id = $1::bigint AND lf.state = 'present'"
+	        " AND lf.id = ANY (u.file_ids)) FROM music_disk_unit u JOIN music_album a ON a.id = u.album_id"
+	        " WHERE u.album_id = $1::bigint AND u.state = 'sure' AND u.kind = 'album' AND u.gone_at IS NULL"
+	        " AND u.root_id = a.root_id ORDER BY u.path LIMIT 200", 1, params, &units, error))
+		return FALSE;
+	/* (The artist's other albums that the catalogue has, by title.) */
+	params[0] = title_text;
+	if (!axis_db_conn_exec(conn, "SELECT DISTINCT t.title FROM meta_title t JOIN meta_music_credit c ON c.title_id = t.id"
+	        " WHERE t.kind = 'album' AND t.id <> $1::bigint AND c.artist_id IN (SELECT artist_id FROM meta_music_credit"
+	        " WHERE title_id = $1::bigint) LIMIT 2000", 1, params, &others, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(units); i++) {
+		const gchar *name = axis_db_result_get_text(units, i, 1);
+
+		if (row_int(units, i, 2) > 0 || !folder_fits(axis_db_result_get_text(units, i, 0)))
+			continue;
+		if (name != NULL && title != NULL && axis_music_titles_same(name, title)) {
+			named++;
+			chosen = axis_db_result_get_text(units, i, 0);
+		}
+	}
+	if (named > 1) {
+		chosen = NULL;
+	} else if (named == 0) {
+		for (i = 0; i < axis_db_result_get_n_rows(units); i++) {
+			const gchar *name = axis_db_result_get_text(units, i, 1);
+			gint64 songs = row_int(units, i, 4);
+			gint64 files = row_int(units, i, 3);
+			gboolean another = FALSE;
+			guint o;
+
+			if (row_int(units, i, 2) > 0 || !folder_fits(axis_db_result_get_text(units, i, 0)) || songs < 2 ||
+			    songs * 2 <= total || songs * 2 <= files)
+				continue;
+			for (o = 0; name != NULL && o < axis_db_result_get_n_rows(others) && !another; o++) {
+				const gchar *other = axis_db_result_get_text(others, o, 0);
+
+				another = other != NULL && axis_music_titles_same(name, other);
+			}
+			if (!another)
+				chosen = axis_db_result_get_text(units, i, 0);
+		}
+	}
+	if (g_strcmp0(chosen, axis_db_result_get_text(album, 0, 0)) == 0)
+		return TRUE;
+	params[0] = id;
+	params[1] = chosen;
+	return axis_db_conn_exec(conn, "UPDATE music_album SET folder = $2, updated_at = now() WHERE id = $1::bigint", 2,
+		params, NULL, error);
+}
+
 /*
  * The album @group added or found, the folder's files that are its tracks
  * as its songs, and the folder sure, in one transaction.  The album's
- * folder is the folder's, at any depth ("Rock/Bo Sample/Copperfen
- * Nights"), and the artist's the one it is in when that is named after the
- * artist: the songs the album lacks are filed beside the ones there.  Only
- * a file that is one of the album's songs by its title, its length or its
- * recording id is linked (pair_fits()); the others are named in the
- * folder's sentence.
+ * folder is chosen again over the folders recognized as it
+ * (choose_album_folder()), and the artist's is the one the folder is in when
+ * that is named after the artist.  Only a file that is one of the album's
+ * songs by its title, its length or its recording id is linked
+ * (pair_fits()); the others are named in the folder's sentence, and those
+ * tagged as another album's are counted.
  */
 static gboolean
 link_unit(
@@ -2160,9 +2281,9 @@ link_unit(
 	g_autofree gchar *profile = NULL;
 	g_autofree gchar *root = int_text(unit->root_id);
 	g_autofree gchar *release = int_text(group->best->id);
-	g_autofree gchar *folder = NULL;
 	g_autofree gchar *artist_folder = NULL;
 	g_autofree gchar *album_text = NULL;
+	g_autofree gchar *others_text = NULL;
 	g_autofree gchar *label = NULL;
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *words = release_words(group->best);
@@ -2174,6 +2295,7 @@ link_unit(
 	g_autofree gchar *album_tag = clean_text(unit->album, -1, 1000);
 	const gchar *params[12];
 	const gchar *user = person ? unit->decided_by : NULL;
+	guint others = 0;
 	const gchar *code;
 	gint64 profile_id;
 	gint64 album_id = 0;
@@ -2193,14 +2315,13 @@ link_unit(
 		return FALSE;
 	}
 	profile = int_text(profile_id);
-	/* Its own folder, where the files are, at any depth; and the artist's,
-	 * the one it is in, when that one is named after the album's artist (a
-	 * folder of a genre or a letter is no artist's). */
+	/* The artist's folder, the one it is in, when that one is named after
+	 * the album's artist (a folder of a genre or a letter is no artist's).
+	 * The album's is chosen once its files are linked. */
 	if (path_ok(unit->path)) {
 		g_autofree gchar *up = dir_of(unit->path);
 		g_autofree gchar *up_name = up[0] != '\0' ? shown_of(last_of(up)) : NULL;
 
-		folder = g_strdup(unit->path);
 		if (up_name != NULL && path_ok(up) && group->artist != NULL &&
 		    (axis_music_artists_same(up_name, group->artist) || (axis_music_is_various(group->artist) &&
 		     axis_music_is_various(up_name))))
@@ -2226,21 +2347,19 @@ link_unit(
 	params[1] = profile;
 	params[2] = root;
 	params[3] = release;
-	params[4] = folder;
-	params[5] = user;
+	params[4] = user;
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_album (title_id, profile_id, root_id, get_missing,"
-	        " matched_release_id, added_how, added_by, folder) VALUES ($1::bigint, $2::bigint, $3::bigint, false,"
-	        " $4::bigint, 'on_disk', $6, $5) ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error))
+	        " matched_release_id, added_how, added_by) VALUES ($1::bigint, $2::bigint, $3::bigint, false,"
+	        " $4::bigint, 'on_disk', $5) ON CONFLICT (title_id) DO NOTHING RETURNING id", 5, params, &result, error))
 		goto failed;
 	if (axis_db_result_get_n_rows(result) == 1) {
 		album_id = row_int(result, 0, 0);
 		created = TRUE;
 	} else {
 		g_clear_pointer(&result, axis_db_result_free);
-		/* Managed already: its switch and profile stay.  Its folder is this
-		 * one when it has none, whatever release a person chose; its songs
-		 * are counted against this release only when a person chose none
-		 * and it has none yet. */
+		/* Managed already: its switch and profile stay; its songs are
+		 * counted against this release only when a person chose none and it
+		 * has none yet. */
 		if (!axis_db_conn_exec(conn, "SELECT id FROM music_album WHERE title_id = $1::bigint FOR UPDATE", 1, params,
 		        &result, error))
 			goto failed;
@@ -2253,11 +2372,10 @@ link_unit(
 		album_text = int_text(album_id);
 		params[0] = album_text;
 		params[1] = release;
-		params[2] = folder;
-		if (!axis_db_conn_exec(conn, "UPDATE music_album a SET folder = coalesce(a.folder, $3),"
+		if (!axis_db_conn_exec(conn, "UPDATE music_album a SET"
 		        " matched_release_id = CASE WHEN a.chosen_release_id IS NULL AND NOT EXISTS (SELECT 1 FROM music_file f"
 		        " JOIN library_file lf ON lf.id = f.file_id WHERE f.album_id = a.id AND lf.state = 'present')"
-		        " THEN $2::bigint ELSE a.matched_release_id END, updated_at = now() WHERE a.id = $1::bigint", 3, params,
+		        " THEN $2::bigint ELSE a.matched_release_id END, updated_at = now() WHERE a.id = $1::bigint", 2, params,
 		        NULL, error))
 			goto failed;
 	}
@@ -2317,6 +2435,10 @@ link_unit(
 
 		if (!pair_fits(pair, &facts[i], group->best)) {
 			g_ptr_array_add(unfit, f->name != NULL ? f->name : "a file");
+			/* (Tagged as a song of another album: the folder holds songs of
+			 * more than one.) */
+			if (f->album != NULL && group->title != NULL && !axis_music_titles_same(f->album, group->title))
+				others++;
 			continue;
 		}
 		matched++;
@@ -2408,11 +2530,16 @@ link_unit(
 	params[8] = album_tag;
 	params[9] = mbid_or_null(unit->release_mbid);
 	params[10] = code;
+	others_text = g_strdup_printf("%u", others);
+	params[11] = others_text;
 	if (!axis_db_conn_exec(conn, "UPDATE music_disk_unit SET state = 'sure', code = $11, reason = $7,"
 	        " title_id = $2::bigint, release_id = $3::bigint, album_id = $4::bigint, distance = $5::real,"
 	        " worst = $6::real, candidates = '{}', read_artist = $8, read_album = $9, read_release_id = $10,"
 	        " answer_title_id = NULL, search_artist = NULL, search_album = NULL, asked_at = NULL, looked_at = now(),"
-	        " retry_after = NULL, attempts = 0, problem = NULL WHERE id = $1::bigint", 11, params, NULL, error))
+	        " retry_after = NULL, attempts = 0, problem = NULL, others = $12::integer WHERE id = $1::bigint", 12, params,
+	        NULL, error))
+		goto failed;
+	if (!choose_album_folder(conn, album_id, group->title_id, group->title, error))
 		goto failed;
 	if (!axis_db_conn_commit(conn, error))
 		goto failed;
@@ -3551,7 +3678,142 @@ axis_music_missing_free(AxisMusicMissing *missing)
 	if (missing == NULL)
 		return;
 	g_free(missing->label);
+	g_free(missing->folder);
+	g_clear_pointer(&missing->others, g_ptr_array_unref);
+	g_clear_pointer(&missing->lacking, g_ptr_array_unref);
+	g_clear_pointer(&missing->having, g_ptr_array_unref);
+	g_free(missing->token);
 	g_free(missing);
+}
+
+/*
+ * (Stage 4.)  Where the missing songs of album @album_id go, for the
+ * confirmation of "Get the missing songs": its recorded folder, the folders
+ * recognition linked to it (sure, in its library folder), whether the
+ * recorded one is among them, the titles of its counted release it lacks
+ * and has, and the token of the folders (stored, the recorded first) in
+ * @folders.
+ */
+static gboolean
+missing_place(
+	AxisDbConn        *conn,
+	AxisMusicMissing  *missing,
+	GPtrArray         *folders,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) album = NULL;
+	g_autoptr(AxisDbResult) units = NULL;
+	g_autoptr(AxisDbResult) songs = NULL;
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	g_autofree gchar *id = int_text(missing->album_id);
+	const gchar *recorded;
+	const gchar *params[1];
+	guint i;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT a.folder FROM music_album a WHERE a.id = $1::bigint", 1, params, &album,
+	        error) ||
+	    !axis_db_conn_exec(conn, "SELECT u.path FROM music_disk_unit u JOIN music_album a ON a.id = u.album_id"
+	        " WHERE u.album_id = $1::bigint AND u.root_id = a.root_id AND u.state = 'sure' AND u.kind = 'album'"
+	        " AND u.gone_at IS NULL AND u.path <> '' ORDER BY u.path LIMIT 50", 1, params, &units, error) ||
+	    !axis_db_conn_exec(conn, "SELECT t.title, EXISTS (SELECT 1 FROM music_file f JOIN library_file lf"
+	        " ON lf.id = f.file_id WHERE f.album_id = a.id AND f.recording_id = t.recording_id AND lf.state = 'present')"
+	        " FROM music_album a JOIN meta_music_track t ON t.release_id = " AXIS_MUSIC_COUNTED_SQL
+	        " WHERE a.id = $1::bigint ORDER BY t.medium, t.position LIMIT 1000", 1, params, &songs, error))
+		return FALSE;
+	recorded = axis_db_result_get_n_rows(album) > 0 ? axis_db_result_get_text(album, 0, 0) : NULL;
+	missing->others = g_ptr_array_new_with_free_func(g_free);
+	missing->lacking = g_ptr_array_new_with_free_func(g_free);
+	missing->having = g_ptr_array_new_with_free_func(g_free);
+	if (recorded != NULL) {
+		missing->folder = axis_library_name_display(recorded);
+		g_ptr_array_add(folders, g_strdup(recorded));
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(units); i++) {
+		const gchar *path = axis_db_result_get_text(units, i, 0);
+
+		if (g_strcmp0(path, recorded) == 0) {
+			missing->folder_person = TRUE;
+			continue;
+		}
+		g_ptr_array_add(missing->others, axis_library_name_display(path));
+		g_ptr_array_add(folders, g_strdup(path));
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(songs); i++)
+		g_ptr_array_add(row_bool(songs, i, 1) ? missing->having : missing->lacking, db_text(songs, i, 0));
+	g_checksum_update(sum, (const guchar *)(missing->folder_person ? "beside\n" : "\n"), -1);
+	for (i = 0; i < folders->len; i++) {
+		g_checksum_update(sum, (const guchar *)g_ptr_array_index(folders, i), -1);
+		g_checksum_update(sum, (const guchar *)"\n", 1);
+	}
+	missing->token = g_strndup(g_checksum_get_string(sum), 32);
+	return TRUE;
+}
+
+gboolean
+axis_music_missing_consent(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *token,
+	const gchar  *user,
+	GError      **error
+){
+	g_autoptr(GPtrArray) folders = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GString) array = g_string_new("{");
+	g_autofree gchar *id = int_text(album_id);
+	AxisMusicMissing missing;
+	const gchar *params[3];
+	AxisDbConn *conn;
+	gboolean ok = FALSE;
+	guint i;
+
+	memset(&missing, 0, sizeof(missing));
+	missing.album_id = album_id;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	if (!axis_db_conn_begin(conn, error))
+		goto out;
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_album WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) ||
+	    !missing_place(conn, &missing, folders, error))
+		goto out;
+	if (token == NULL || g_strcmp0(token, missing.token) != 0) {
+		g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "the folders of %s changed since the page was "
+			"shown: read it again", missing.folder != NULL ? missing.folder : "an album");
+		goto out;
+	}
+	for (i = 0; i < folders->len; i++) {
+		const gchar *path = g_ptr_array_index(folders, i);
+		const gchar *p;
+
+		g_string_append(array, i > 0 ? ",\"" : "\"");
+		for (p = path; *p != '\0'; p++) {
+			if (*p == '"' || *p == '\\')
+				g_string_append_c(array, '\\');
+			g_string_append_c(array, *p);
+		}
+		g_string_append_c(array, '"');
+	}
+	g_string_append_c(array, '}');
+	params[1] = missing.folder_person ? array->str : NULL;
+	params[2] = missing.folder_person ? user : NULL;
+	if (!axis_db_conn_exec(conn, "UPDATE music_album SET missing_folders = $2::text[], missing_by = $3,"
+	        " missing_at = CASE WHEN $2::text[] IS NULL THEN NULL ELSE now() END, updated_at = now()"
+	        " WHERE id = $1::bigint", 3, params, NULL, error) ||
+	    !axis_db_conn_commit(conn, error))
+		goto out;
+	ok = TRUE;
+out:
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	g_free(missing.folder);
+	g_clear_pointer(&missing.others, g_ptr_array_unref);
+	g_clear_pointer(&missing.lacking, g_ptr_array_unref);
+	g_clear_pointer(&missing.having, g_ptr_array_unref);
+	g_free(missing.token);
+	return ok;
 }
 
 gboolean
@@ -3602,6 +3864,22 @@ axis_music_missing_list(
 		*total = row_int(result, i, 5);
 		missing->title_id = row_int(result, i, 6);
 		g_ptr_array_add(out, missing);
+	}
+	/* (The confirmation's: where their songs go.) */
+	if (ids != NULL && out->len > 0) {
+		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+
+		if (conn == NULL)
+			return FALSE;
+		for (i = 0; i < out->len; i++) {
+			g_autoptr(GPtrArray) folders = g_ptr_array_new_with_free_func(g_free);
+
+			if (!missing_place(conn, g_ptr_array_index(out, i), folders, error)) {
+				axis_db_pool_release(self->pool, conn);
+				return FALSE;
+			}
+		}
+		axis_db_pool_release(self->pool, conn);
 	}
 	*albums = g_steal_pointer(&out);
 	return TRUE;

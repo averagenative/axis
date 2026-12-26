@@ -564,6 +564,18 @@ skip_separators(const gchar *p)
 	return p;
 }
 
+/* How many digits @p begins with, when they are one to three (a track's
+ * number) and no more; else 0. */
+static guint
+track_digits(const gchar *p)
+{
+	guint n = 0;
+
+	while (n < 4 && g_ascii_isdigit(p[n]))
+		n++;
+	return n >= 1 && n <= 3 ? n : 0;
+}
+
 /* @p without "<artist> - " at its start when that is @artist. */
 static const gchar *
 skip_artist(
@@ -637,6 +649,15 @@ axis_music_name_facts(
 	} else if (digits == 0 && p[0] >= 'A' && p[0] <= 'H' && g_ascii_isdigit(p[1]) &&
 	           (p[2] == ' ' || p[2] == '.' || p[2] == '-' || (g_ascii_isdigit(p[2]) && (p[3] == ' ' || p[3] == '.')))) {
 		p += g_ascii_isdigit(p[2]) ? 3 : 2;
+	} else if (g_ascii_strncasecmp(p, "track", 5) == 0 && track_digits(skip_separators(p + 5)) > 0) {
+		/* "Track 03", "track03", "Track-3 Example Light": a number, and a
+		 * title only when one follows. */
+		const gchar *q = skip_separators(p + 5);
+
+		first = (gint)g_ascii_strtoll(q, NULL, 10);
+		if (first >= 1)
+			*number = first;
+		p = q + track_digits(q);
 	} else {
 		/* No number: the name is the title, an artist before it left out. */
 		*title = p[0] != '\0' ? g_strdup(p) : NULL;

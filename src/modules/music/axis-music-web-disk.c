@@ -105,6 +105,26 @@ line_with_link(
 	return HTMX_NODE(line);
 }
 
+/* "A, B and 3 more", at most @most named. */
+static gchar *
+names_of_list(
+	GPtrArray *names,
+	guint      most
+){
+	GString *out = g_string_new(NULL);
+	guint shown = MIN(names->len, most);
+	guint i;
+
+	for (i = 0; i < shown; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == names->len ? " and " : ", ");
+		g_string_append(out, g_ptr_array_index(names, i));
+	}
+	if (names->len > shown)
+		g_string_append_printf(out, " and %u more", names->len - shown);
+	return g_string_free(out, FALSE);
+}
+
 /* A message of an error of the module, as a sentence. */
 static gchar *
 sentence_of(const GError *error)
@@ -540,7 +560,9 @@ typedef struct
 	guint       page;
 	gboolean    admin;
 	GArray     *ticked;		/* gint64, the confirmation's albums */
+	GPtrArray  *tokens;		/* gchar *, posted with them: their folders' tokens */
 	gboolean    confirm;
+	gboolean    changed;		/* an album's folders are not those the page named: shown again */
 	gchar      *user;
 	GPtrArray  *albums;		/* AxisMusicMissing */
 	GHashTable *facts;		/* title id -> AxisAlbumFacts */
@@ -555,11 +577,27 @@ missing_work_free(gpointer data)
 	MissingWork *work = data;
 
 	g_clear_pointer(&work->ticked, g_array_unref);
+	g_clear_pointer(&work->tokens, g_ptr_array_unref);
 	g_free(work->user);
 	g_clear_pointer(&work->albums, g_ptr_array_unref);
 	g_clear_pointer(&work->facts, g_hash_table_unref);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* The token of album @album_id's folders that the confirmation posted. */
+static const gchar *
+missing_token(
+	const MissingWork *work,
+	gint64             album_id
+){
+	guint i;
+
+	for (i = 0; work->tokens != NULL && i < work->ticked->len; i++) {
+		if (g_array_index(work->ticked, gint64, i) == album_id)
+			return g_ptr_array_index(work->tokens, i);
+	}
+	return NULL;
 }
 
 static void
@@ -576,7 +614,26 @@ missing_run(
 	        &work->total, &work->error))
 		return;
 	if (work->confirm) {
-		/* The switches of those that are off, on. */
+		/* Each album's folders as the page named them (stage 4: they stand
+		 * for the person's yes to filing beside their songs): when one's are
+		 * not, nothing changes and the confirmation is shown again.  Then the
+		 * switches of those that are off, on. */
+		for (i = 0; i < work->albums->len && !work->changed; i++) {
+			const AxisMusicMissing *m = g_ptr_array_index(work->albums, i);
+
+			work->changed = g_strcmp0(missing_token(work, m->album_id), m->token) != 0;
+		}
+		if (work->changed) {
+			work->confirm = FALSE;
+			return;
+		}
+		for (i = 0; i < work->albums->len; i++) {
+			const AxisMusicMissing *m = g_ptr_array_index(work->albums, i);
+
+			if (!axis_music_missing_consent(self, m->album_id, missing_token(work, m->album_id), work->user,
+			        &work->error))
+				return;
+		}
 		for (i = 0; i < work->albums->len; i++) {
 			const AxisMusicMissing *m = g_ptr_array_index(work->albums, i);
 
@@ -725,6 +782,41 @@ missing_list_done(
 	return axis_web_page_respond(request, "Missing songs", HTMX_NODE(content));
 }
 
+/* "Get the missing songs": where an album's songs go, and which it skips
+ * (stage 4: every folder of the person's named). */
+static gchar *
+missing_where(const AxisMusicMissing *m)
+{
+	g_autoptr(GString) out = g_string_new(NULL);
+	g_autofree gchar *lacking = m->lacking != NULL ? names_of_list(m->lacking, 30) : g_strdup("");
+	g_autofree gchar *having = m->having != NULL && m->having->len > 0 ? names_of_list(m->having, 30) : NULL;
+	g_autofree gchar *others = m->others != NULL && m->others->len > 0 ? names_of_list(m->others, 10) : NULL;
+	guint lacks = m->lacking != NULL ? m->lacking->len : 0;
+
+	if (m->folder != NULL && m->folder_person)
+		g_string_append_printf(out, "Axis files the %u it lacks (%s) into your folder %s, beside your songs there",
+			lacks, lacking, m->folder);
+	else if (m->folder != NULL && others == NULL)
+		g_string_append_printf(out, "Axis files the %u it lacks (%s) into its folder %s", lacks, lacking, m->folder);
+	else if (others != NULL)
+		g_string_append_printf(out, "Axis asks you before it files the %u it lacks (%s), as it does not know which "
+			"of your folders is the album's", lacks, lacking);
+	else
+		g_string_append_printf(out, "Axis files the %u it lacks (%s) into the album's own folder, as the naming "
+			"setting names it", lacks, lacking);
+	if (having != NULL)
+		g_string_append_printf(out, ", and skips the %u it has (%s)", m->having->len, having);
+	g_string_append_c(out, '.');
+	if (others != NULL)
+		g_string_append_printf(out, " Your %s with songs of it, %s, %s left as %s, and %s songs are skipped too.",
+			m->others->len == 1 ? "other folder" : "other folders", others, m->others->len == 1 ? "is" : "are",
+			m->others->len == 1 ? "it is" : "they are", m->others->len == 1 ? "its" : "their");
+	if (m->folder == NULL && others == NULL)
+		g_string_append(out, " Where your library has songs of it that Axis has not linked, its import asks you "
+			"first.");
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
 static HtmxResponse *
 missing_done(
 	AxisMusic   *self,
@@ -767,6 +859,9 @@ missing_done(
 		songs += m->tracks - m->songs;
 	}
 	ADD(content, heading(1, "Get the missing songs?"));
+	if (work->changed)
+		ADD(content, axis_web_storage_text("notice", "The folders of an album changed since the page was shown. "
+			"Nothing was changed: read it again below."));
 	songs_words = songs == 1 ? g_strdup("the 1 missing song") : g_strdup_printf("the %" G_GINT64_FORMAT " missing "
 		"songs", songs);
 	albums_words = work->albums->len == 1 ? g_strdup("this album") : g_strdup_printf("these %u albums",
@@ -777,21 +872,26 @@ missing_done(
 	list = htmx_ul_new();
 	for (i = 0; i < work->albums->len; i++) {
 		const AxisMusicMissing *m = g_ptr_array_index(work->albums, i);
-		g_autofree gchar *text = g_strdup_printf("%s: %d of %d songs, %d missing%s", m->label, m->songs, m->tracks,
-			m->tracks - m->songs, m->get_missing ? " (Axis looks for them already)" : "");
+		g_autofree gchar *where = missing_where(m);
+		g_autofree gchar *text = g_strdup_printf("%s: %d of %d songs, %d missing%s. %s", m->label, m->songs, m->tracks,
+			m->tracks - m->songs, m->get_missing ? " (Axis looks for them already)" : "", where);
 
 		ADD(list, htmx_li_new_with_text(text));
 	}
 	ADD(content, list);
 	ADD(content, axis_web_storage_text("help", "Each album's switch is turned on: Axis searches for it on its "
-		"schedule and takes only the songs it lacks, into the album's folder. It replaces no file."));
+		"schedule and takes only the songs it lacks, where it says above. It replaces no file, and files no second "
+		"copy of a song in the folders named above. When the folders of an album are not as named above by the "
+		"time a download comes in, its import asks you first."));
 	form = axis_web_auth_post_form(request, "/music/missing/get");
 	ADD(form, axis_web_auth_hidden("confirm", "yes"));
 	for (i = 0; i < work->albums->len; i++) {
 		const AxisMusicMissing *m = g_ptr_array_index(work->albums, i);
 		g_autofree gchar *name = g_strdup_printf("album-%" G_GINT64_FORMAT, m->album_id);
+		g_autofree gchar *folders = g_strdup_printf("folders-%" G_GINT64_FORMAT, m->album_id);
 
 		ADD(form, axis_web_auth_hidden(name, "yes"));
+		ADD(form, axis_web_auth_hidden(folders, m->token != NULL ? m->token : ""));
 	}
 	ADD(form, axis_web_auth_button("Get the missing songs", axis_web_action_class(AXIS_WEB_ACTION_MAIN)));
 	ADD(content, form);
@@ -831,6 +931,7 @@ handle_missing_get(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 	(void)params;
 	work->ticked = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->tokens = g_ptr_array_new_with_free_func(g_free);
 	if (fields != NULL) {
 		g_hash_table_iter_init(&iter, fields);
 		while (g_hash_table_iter_next(&iter, &key, &value)) {
@@ -844,6 +945,12 @@ handle_missing_get(HtmxRequest *request, GHashTable *params, gpointer user_data)
 				return axis_web_error_respond(request, 400, "Not changed", "Tick at most 500 albums at a time.");
 			}
 			g_array_append_val(work->ticked, id);
+			{
+				g_autofree gchar *name = g_strdup_printf("folders-%" G_GINT64_FORMAT, id);
+				const gchar *token = g_hash_table_lookup(fields, name);
+
+				g_ptr_array_add(work->tokens, token != NULL ? g_strdup(token) : NULL);
+			}
 		}
 	}
 	if (work->ticked->len == 0) {

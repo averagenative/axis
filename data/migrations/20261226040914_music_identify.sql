@@ -32,6 +32,14 @@
 --    problem instead, and is tried again with the folder.
 --  - music_disk_root: the scan of each Music folder whose index the folders
 --    were last grouped from.
+--  - music_beside: a person's answer to an album's import that asked before
+--    it filed among the person's own songs (beside them, or in a folder of
+--    the album's own), with the token of the question it answered: the
+--    import files so only while what it would ask is that question.
+--  - music_album.missing_folders, missing_by, missing_at: the folders a
+--    confirmed "Get the missing songs" named for the album (its own first),
+--    by whom and when, which stand for that answer while they are the
+--    album's folders.
 --  - music_album.added_how: 'on_disk' (recognized) and 'import_folder' (the
 --    import folder, stage 4's second part); music_file.came: 'identify' and
 --    'import_folder'; music_event.kind: 'identified', added to the kinds the
@@ -44,17 +52,18 @@
 -- On a live database: the file runs in one transaction, so every lock a
 -- statement takes is held until it commits, and migrations run with
 -- lock_timeout off.  The new tables' foreign keys hold writes to
--- library_root, library_file, meta_title, meta_music_release and
--- music_album until the commit (SHARE ROW EXCLUSIVE).  The changes of the
--- checks hold an ACCESS EXCLUSIVE lock (no reads, no writes) on music_album,
--- music_file, music_event and music_artist_folder from the first statement
--- on each table to the commit, and each VALIDATE reads its table while that
--- lock is held: tables of one row for each album, each song's file, each
+-- library_root, library_file, meta_title, meta_music_release, download and
+-- music_album until the commit (SHARE ROW EXCLUSIVE).  The new columns and
+-- the changes of the checks hold an ACCESS EXCLUSIVE lock (no reads, no
+-- writes) on music_album, music_file, music_event and music_artist_folder
+-- from the first statement on each table to the commit, and each VALIDATE
+-- reads its table while that lock is held: tables of one row for each album, each song's file, each
 -- event of the Music module and each artist's folder, which a library of
 -- 10,000 albums reads in well under a second; the kinds of the history are
--- read once more from its rows, as long again.  Nothing is rewritten.  Axis runs its migrations at its start,
--- before it serves or imports, so only another program reading these tables
--- waits.
+-- read once more from its rows, as long again.  The new columns have no
+-- default, so nothing is rewritten.  Axis runs its migrations at its
+-- start, before it serves or imports, so only another program reading these
+-- tables waits.
 
 -- ── The folders ─────────────────────────────────────────────────────
 
@@ -106,6 +115,9 @@ CREATE TABLE music_disk_unit (
 	-- Since when the index no longer has the folder (only one a person
 	-- answered is kept so).
 	gone_at         timestamptz,
+	-- Recognized: how many of its files are tagged as songs of another
+	-- album, which no folder of the album's own holds.
+	others          integer     NOT NULL DEFAULT 0,
 	created_at      timestamptz NOT NULL DEFAULT now(),
 
 	CONSTRAINT music_disk_unit_place UNIQUE (root_id, path),
@@ -132,7 +144,8 @@ CREATE TABLE music_disk_unit (
 		AND (search_album IS NULL OR char_length(search_album) BETWEEN 1 AND 500)
 		AND (decided_by IS NULL OR char_length(decided_by) BETWEEN 1 AND 200)
 		AND attempts BETWEEN 0 AND 1000
-		AND (problem IS NULL OR char_length(problem) BETWEEN 1 AND 2000))
+		AND (problem IS NULL OR char_length(problem) BETWEEN 1 AND 2000)
+		AND others >= 0)
 );
 
 -- The job's order: what a person asked for, then the folders whose files
@@ -205,6 +218,35 @@ CREATE TABLE music_disk_root (
 	grouped_at      timestamptz NOT NULL DEFAULT now()
 );
 
+-- ── A person's answer to filing among their own songs ─────────────
+
+CREATE TABLE music_beside (
+	album_id    bigint      NOT NULL REFERENCES music_album (id) ON DELETE CASCADE,
+	download_id bigint      NOT NULL REFERENCES download (id) ON DELETE CASCADE,
+	how         text        NOT NULL,
+	question    text        NOT NULL,
+	agreed_by   text,
+	agreed_at   timestamptz NOT NULL DEFAULT now(),
+
+	PRIMARY KEY (album_id, download_id),
+	CONSTRAINT music_beside_how CHECK (how IN ('beside', 'own')),
+	CONSTRAINT music_beside_question CHECK (question ~ '^[0-9a-f]{32}$'),
+	CONSTRAINT music_beside_by CHECK (agreed_by IS NULL OR char_length(agreed_by) BETWEEN 1 AND 200)
+);
+
+CREATE INDEX music_beside_download ON music_beside (download_id);
+
+ALTER TABLE music_album ADD COLUMN missing_folders text[];
+ALTER TABLE music_album ADD COLUMN missing_by text;
+ALTER TABLE music_album ADD COLUMN missing_at timestamptz;
+ALTER TABLE music_album ADD CONSTRAINT music_album_missing CHECK (missing_folders IS NULL
+	OR (cardinality(missing_folders) BETWEEN 1 AND 50 AND array_position(missing_folders, NULL) IS NULL))
+	NOT VALID;
+ALTER TABLE music_album VALIDATE CONSTRAINT music_album_missing;
+ALTER TABLE music_album ADD CONSTRAINT music_album_missing_by CHECK (missing_by IS NULL
+	OR char_length(missing_by) BETWEEN 1 AND 200) NOT VALID;
+ALTER TABLE music_album VALIDATE CONSTRAINT music_album_missing_by;
+
 -- ── The checks that name how an album and a file came ──────────────
 
 ALTER TABLE music_album DROP CONSTRAINT music_album_added_how;
@@ -229,13 +271,16 @@ ALTER TABLE music_file VALIDATE CONSTRAINT music_file_form;
 -- The history's kinds: those the check has now and those its rows hold,
 -- with 'identified', in one order, so that a kind another migration added
 -- before this one (stage 5's 'followed' and 'unfollowed') stays, and the
--- check reads the same whichever of the two ran first.
+-- check reads the same whichever of the two ran first.  Each quoted
+-- literal of the check is a kind, whatever its characters (a digit, a
+-- capital, a quote written twice): read whole and written again as it is.
 DO $$
 DECLARE
 	kinds text;
 BEGIN
 	SELECT string_agg(quote_literal(k), ', ' ORDER BY k) INTO kinds FROM (
-		SELECT (regexp_matches(pg_get_constraintdef(c.oid), '''([a-z_]+)''', 'g'))[1] AS k
+		SELECT replace((regexp_matches(pg_get_constraintdef(c.oid), '''((?:[^'']|'''')*)''', 'g'))[1], '''''', '''')
+			AS k
 		FROM pg_constraint c WHERE c.conrelid = 'music_event'::regclass AND c.conname = 'music_event_kind'
 		UNION SELECT DISTINCT kind FROM music_event
 		UNION SELECT 'identified') x;

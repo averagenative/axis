@@ -429,6 +429,9 @@ snapshot_into(
 		if (S_ISDIR(st.st_mode)) {
 			g_string_append_c(out, '\n');
 			snapshot_into(path, sub, out);
+		} else if ((st.st_mode & 0444) == 0) {
+			/* (A file no one may read: its mode, size and time stand for it.) */
+			g_string_append(out, " unreadable\n");
 		} else {
 			g_autofree gchar *data = NULL;
 			g_autofree gchar *sum = NULL;
@@ -1496,7 +1499,8 @@ test_various_artists(Fixture *fx, gconstpointer data)
 
 /* Spec (music): Nothing written, on every path: the job, each answer on
  * Music on disk ("It is", "None of these", a search), and a run cut short
- * and taken up again. */
+ * and taken up again (second review, finding 10: the short run is seen to
+ * stop before it is done, and a file no one may read is among them). */
 static void
 test_nothing_written_anywhere(Fixture *fx, gconstpointer data)
 {
@@ -1504,6 +1508,8 @@ test_nothing_written_anywhere(Fixture *fx, gconstpointer data)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *before = NULL;
 	g_autofree gchar *after = NULL;
+	g_autofree gchar *locked = NULL;
+	AxisMusicIdentifyReport report;
 	gint64 duo;
 
 	(void)data;
@@ -1516,10 +1522,20 @@ test_nothing_written_anywhere(Fixture *fx, gconstpointer data)
 	make_tracks(fx, "Unsorted/Folder 0001", untitled, 1, 12);
 	make_track(fx, ALBUM_DIR, plain, "13:250:Some Other Song");
 	make_file(fx, ALBUM_DIR "/folder.jpg", 64);
+	make_track(fx, "Locked/Example Folder", plain, "14:251:Locked Song");
+	locked = g_build_filename(fx->music_dir, "Locked/Example Folder/14 - Locked Song.flac", NULL);
+	g_assert_true(g_file_test(locked, G_FILE_TEST_IS_REGULAR));
 	scan(fx);
+	/* (Root may read a file of mode 0000 all the same: then it is only a
+	 * file like the others.) */
+	g_assert_cmpint(g_chmod(locked, 0000), ==, 0);
 	before = snapshot(fx);
 	axis_music_set_identify_run_ms(fx->music, 40);
-	(void)identify(fx);
+	report = identify(fx);
+	/* (Cut short: five folders, each read and matched, are not all done.) */
+	g_assert_cmpuint(report.read + report.looked, <, 10);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state IN ('sure', 'asked', 'not_recognized')"),
+		<, 5);
 	axis_music_set_identify_run_ms(fx->music, 0);
 	(void)identify(fx);
 	after = snapshot(fx);
@@ -1540,7 +1556,205 @@ test_nothing_written_anywhere(Fixture *fx, gconstpointer data)
 	assert_unit(fx, ALBUM_DIR, "sure person");
 	assert_nothing_sought(fx);
 	g_atomic_int_set(&fx->mb->two_groups, 0);
+	g_assert_cmpint(g_chmod(locked, 0644), ==, 0);
 }
+
+/* ── The album's folder (second review, rule B) ─────────────────── */
+
+/* The album's recorded folder, "-" when it has none. */
+static gchar *
+album_folder(Fixture *fx)
+{
+	return q(fx, "SELECT coalesce(string_agg(coalesce(folder, '-'), ','), 'no album') FROM music_album");
+}
+
+/*
+ * (Rule B.)  The album's folder is recorded only when it is beyond doubt,
+ * layout by layout: the folder named for the album, even beside a stray
+ * song of it elsewhere; else the folder that holds most of its songs; and
+ * none for a stray song alone, a folder at the top of the Music folder, two
+ * folders named for it, or a folder that holds songs of other albums too.
+ * A stray song is linked to the album all the same.
+ */
+static void
+test_album_folder_choice(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const cn[] = { "-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", NULL };
+	static const gchar *const ta[] = { "-f", "mp3", "-a", "Bo Sample", "-A", "Tidewater Almanac", NULL };
+	const gchar *layout = data;
+	g_autofree gchar *folder = NULL;
+	const gchar *want = NULL;
+	gint64 songs = 0;
+
+	if (!tools(fx))
+		return;
+	if (strcmp(layout, "named-and-stray") == 0) {
+		make_tracks(fx, "Bo Sample/Copperfen Nights", cn, 1, 6);
+		make_tracks(fx, "Bo Sample/A Night Drive", cn, 9, 9);
+		want = "Bo Sample/Copperfen Nights";
+		songs = 7;
+	} else if (strcmp(layout, "stray-only") == 0) {
+		make_tracks(fx, "Bo Sample/A Night Drive", cn, 9, 9);
+		want = "-";
+		songs = 1;
+	} else if (strcmp(layout, "most") == 0) {
+		make_tracks(fx, "Bo Sample/Rips 2019", cn, 1, 8);
+		make_tracks(fx, "Bo Sample/A Night Drive", cn, 9, 9);
+		want = "Bo Sample/Rips 2019";
+		songs = 9;
+	} else if (strcmp(layout, "another-name") == 0) {
+		/* (The catalogue knows the artist's other album, as after the
+		 * artist's albums were fetched.) */
+		g_free(q(fx, "WITH a AS (INSERT INTO meta_music_artist (mbid, name) VALUES ('" AXIS_TEST_MB_A1 "', 'Bo Sample')"
+			" ON CONFLICT (mbid) DO UPDATE SET name = excluded.name RETURNING id), t AS (INSERT INTO meta_title (kind,"
+			" title, provider, provider_id) VALUES ('album', 'Tidewater Almanac', 'musicbrainz', '" AXIS_TEST_MB_B2 "')"
+			" RETURNING id) INSERT INTO meta_music_credit (title_id, position, artist_id) SELECT t.id, 0, a.id FROM t, a"
+			" RETURNING id"));
+		make_tracks(fx, "Bo Sample/Tidewater Almanac", cn, 1, 8);
+		make_tracks(fx, "Bo Sample/A Night Drive", cn, 9, 9);
+		want = "-";
+		songs = 9;
+	} else if (strcmp(layout, "two-named") == 0) {
+		make_tracks(fx, "Bo Sample/Copperfen Nights", cn, 1, 3);
+		make_tracks(fx, "Bo Sample/Bo Sample - Copperfen Nights", cn, 4, 6);
+		want = "-";
+		songs = 6;
+	} else if (strcmp(layout, "top") == 0) {
+		make_tracks(fx, "Copperfen Nights", cn, 1, 6);
+		want = "-";
+		songs = 6;
+	} else if (strcmp(layout, "mixed") == 0) {
+		make_tracks(fx, "Bo Sample/Copperfen Nights", cn, 1, 12);
+		make_track(fx, "Bo Sample/Copperfen Nights", ta, "13:201:Example Tide");
+		want = "-";
+		songs = 12;
+	} else {
+		g_assert_not_reached();
+	}
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	if (strcmp(layout, "mixed") == 0) {
+		/* (Its song of another album keeps it from being sure: the person
+		 * says it is the album.) */
+		g_autoptr(GError) error = NULL;
+		gint64 title = n(fx, "SELECT candidates[1] FROM music_disk_unit WHERE path = 'Bo Sample/Copperfen Nights'");
+
+		g_assert_cmpint(title, >, 0);
+		g_assert_true(axis_music_disk_answer(fx->music, unit_id(fx, "Bo Sample/Copperfen Nights"), title, "root",
+			&error));
+		g_assert_no_error(error);
+		(void)identify(fx);
+		assert_unit(fx, "Bo Sample/Copperfen Nights", "sure person");
+		g_assert_cmpint(n(fx, "SELECT others FROM music_disk_unit WHERE path = 'Bo Sample/Copperfen Nights'"), ==, 1);
+	}
+	{
+		g_autofree gchar *units = q(fx, "SELECT string_agg(path || ' ' || state || ' ' || coalesce(code, '-') || ' others '"
+			" || others, '; ' ORDER BY path) FROM music_disk_unit");
+
+		g_test_message("%s: %s", layout, units);
+	}
+	folder = album_folder(fx);
+	g_assert_cmpstr(folder, ==, want);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, songs);
+}
+
+/* ── The history's kinds (second review, finding 9) ─────────────── */
+
+/* Every kind of music_event the code writes. */
+static const gchar *const event_kinds[] = {
+	"abandoned", "added", "attention", "blocklisted", "changed", "completed", "failed", "followed", "grabbed",
+	"identified", "import_action", "import_blocked", "import_waiting", "imported", "not_sent", "release_chosen",
+	"removal", "removed", "searched", "skipped", "unblocked", "unfollowed", "upgraded",
+};
+
+/* Whether music_event's check takes @kind: a row written and taken away. */
+static gboolean
+kind_taken(
+	Fixture     *fx,
+	const gchar *kind
+){
+	g_autofree gchar *said = NULL;
+	GString *quoted = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = kind; *p != '\0'; p++) {
+		if (*p == '\'')
+			g_string_append_c(quoted, '\'');
+		g_string_append_c(quoted, *p);
+	}
+	said = q(fx, "SELECT axis_test_kind_taken('%s')::text", quoted->str);
+	g_string_free(quoted, TRUE);
+	return g_strcmp0(said, "true") == 0;
+}
+
+/*
+ * (Finding 9.)  The check of music_event.kind takes every kind the code
+ * writes, and no other; and its rebuild in this branch's migration keeps
+ * every kind it had and every kind a row holds, whatever their characters
+ * (a digit, a capital, a quote, a comma).
+ */
+static void
+test_event_kinds(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const odd[] = { "stage2_x", "Kept", "it's", "a, b" };
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *block = NULL;
+	g_autofree gchar *listed = NULL;
+	g_autoptr(GString) want = g_string_new(NULL);
+	g_autoptr(GString) all = g_string_new(NULL);
+	g_autoptr(GError) error = NULL;
+	const gchar *start;
+	const gchar *end;
+	guint i;
+
+	(void)data;
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION axis_test_kind_taken(k text) RETURNS boolean LANGUAGE plpgsql AS"
+		" $f$ BEGIN INSERT INTO music_event (title_label, kind, text) VALUES ('Example', k, 'Example');"
+		" DELETE FROM music_event WHERE kind = k; RETURN true; EXCEPTION WHEN check_violation THEN RETURN false;"
+		" END $f$");
+	for (i = 0; i < G_N_ELEMENTS(event_kinds); i++) {
+		g_assert_true(kind_taken(fx, event_kinds[i]));
+		g_string_append_printf(want, "%s%s", i > 0 ? "," : "", event_kinds[i]);
+	}
+	g_assert_false(kind_taken(fx, "made_up"));
+	listed = q(fx, "SELECT string_agg(k, ',' ORDER BY k COLLATE \"C\") FROM (SELECT (regexp_matches("
+		"pg_get_constraintdef(c.oid), '''([^'']*)''', 'g'))[1] AS k FROM pg_constraint c"
+		" WHERE c.conname = 'music_event_kind') x");
+	g_assert_cmpstr(listed, ==, want->str);
+
+	/* The rebuild, of a check with odd kinds and a row of another. */
+	for (i = 0; i < G_N_ELEMENTS(event_kinds); i++)
+		g_string_append_printf(all, "%s'%s'", i > 0 ? ", " : "", event_kinds[i]);
+	g_string_append(all, ", 'stage2_x', 'Kept', 'it''s'");
+	{
+		g_autofree gchar *sql = g_strdup_printf("ALTER TABLE music_event DROP CONSTRAINT music_event_kind;"
+			" ALTER TABLE music_event ADD CONSTRAINT music_event_kind CHECK (kind IN (%s, 'a, b'));"
+			" INSERT INTO music_event (title_label, kind, text) VALUES ('Example', 'a, b', 'Example');"
+			" ALTER TABLE music_event DROP CONSTRAINT music_event_kind;"
+			" ALTER TABLE music_event ADD CONSTRAINT music_event_kind CHECK (kind IN (%s)) NOT VALID", all->str,
+			all->str);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	g_assert_true(g_file_get_contents("data/migrations/20261226040914_music_identify.sql", &migration, NULL, &error));
+	g_assert_no_error(error);
+	start = strstr(migration, "\nDO $$\n");
+	g_assert_nonnull(start);
+	end = strstr(start + 1, "\n$$;\n");
+	g_assert_nonnull(end);
+	block = g_strndup(start + 1, (gsize)(end - start) + 3);
+	axis_test_db_exec(fx->t->db, block);
+	axis_test_db_exec(fx->t->db, "ALTER TABLE music_event VALIDATE CONSTRAINT music_event_kind");
+	for (i = 0; i < G_N_ELEMENTS(event_kinds); i++)
+		g_assert_true(kind_taken(fx, event_kinds[i]));
+	for (i = 0; i < G_N_ELEMENTS(odd); i++)
+		g_assert_true(kind_taken(fx, odd[i]));
+	g_assert_false(kind_taken(fx, "made_up"));
+	g_assert_false(kind_taken(fx, "it"));
+	g_assert_false(kind_taken(fx, "a"));
+}
+
 
 /* ── Missing songs ──────────────────────────────────────────────── */
 
@@ -1609,5 +1823,13 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/various-artists", Fixture, NULL, test_various_artists);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/nothing-written-anywhere", Fixture, NULL, test_nothing_written_anywhere);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/missing-list", Fixture, NULL, test_missing_list);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/named-and-stray", Fixture, "named-and-stray", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/stray-only", Fixture, "stray-only", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/most", Fixture, "most", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/two-named", Fixture, "two-named", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/another-name", Fixture, "another-name", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/top", Fixture, "top", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/mixed", Fixture, "mixed", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/event-kinds", Fixture, NULL, test_event_kinds);
 	return g_test_run();
 }

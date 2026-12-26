@@ -2879,9 +2879,45 @@ test_unfound_notice(Fixture *fx, gconstpointer data)
 	"looking for the other 3; or refuse this download."
 #define HELD_TEXT_LATER "The download brings 8 of the 12 songs Copperfen Nights lacks. File these songs, and Axis " \
 	"keeps looking for the other 4; or refuse this download."
-#define FOLDER_TEXT "Your library already has a folder for this album with songs Axis did not file: Bo Sample/" \
-	"Copperfen Nights (2019). Axis has not touched it. File these songs beside them puts 10 songs of the download " \
-	"into that folder, and skips the 2 it has already (The Saltmere Road and Low Fen Light)."
+#define FOLDER_TEXT "Your library already has songs of this album that Axis did not file, in 1 folder: Bo Sample/" \
+	"Copperfen Nights (2019) (2 of its songs). Axis has not touched them. Of this download, Axis skips the 2 songs " \
+	"you have already (The Saltmere Road and Low Fen Light) and files the 10 songs the album lacks (Copperfen " \
+	"Nights and 9 more). File these songs beside them puts those songs into your folder Bo Sample/Copperfen Nights " \
+	"(2019), at the names the naming setting gives them."
+#define EITHER_TEXT "Your library already has songs of this album that Axis did not file, in 1 folder: Rock/Bo " \
+	"Sample/Copperfen Nights (2 of its songs). Axis has not touched them. Of this download, Axis skips the 2 songs " \
+	"you have already (The Saltmere Road and Low Fen Light) and files the 10 songs the album lacks (Copperfen " \
+	"Nights and 9 more). File these songs beside them puts those songs into your folder Rock/Bo Sample/Copperfen " \
+	"Nights, at the names the naming setting gives them. File the album in its own folder puts those songs into " \
+	"the album's own folder, Bo Sample/Copperfen Nights (2019), which Axis makes when it is not there, and leaves " \
+	"your folders as they are."
+#define OWN_TEXT "Your library already has songs of this album that Axis did not file, in 1 folder: Copperfen " \
+	"Nights (2 of its songs). Axis has not touched them. Of this download, Axis skips the 2 songs you have already " \
+	"(The Saltmere Road and Low Fen Light) and files the 10 songs the album lacks (Copperfen Nights and 9 more). " \
+	"File the album in its own folder puts those songs into the album's own folder, Bo Sample/Copperfen Nights " \
+	"(2019), which Axis makes when it is not there, and leaves your folders as they are."
+
+/* The import held with @code and @text (no double quotes in it), which a
+ * person may answer. */
+static void
+set_hold(
+	Fixture     *fx,
+	const gchar *code,
+	const gchar *text
+){
+	g_autoptr(GString) quoted = g_string_new(NULL);
+	g_autofree gchar *sql = NULL;
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p++) {
+		if (*p == '\'')
+			g_string_append_c(quoted, '\'');
+		g_string_append_c(quoted, *p);
+	}
+	sql = g_strdup_printf("UPDATE import SET reason = '%s', reason_text = '%s', blockers = '[{\"c\": \"%s\", \"t\":"
+		" \"%s\", \"o\": true}]'", code, quoted->str, code, quoted->str);
+	axis_test_db_exec(fx->t->db, sql);
+}
 
 /*
  * Spec (music): A held download (task 3.47), and the question's page (3.9).
@@ -3063,8 +3099,9 @@ test_hold(Fixture *fx, gconstpointer data)
 	save_page("attention-held.html", reply.body);
 	axis_test_reply_clear(&reply);
 
-	/* The album's folder has songs Axis did not file: the question is the
-	 * folder's, and its button and page say "beside them". */
+	/* (Stage 4.)  The album's folder has songs Axis did not file: the
+	 * question is the folder's, and its one answer, its button and its page
+	 * say "beside them", built from the question's case. */
 	axis_test_db_exec(fx->t->db, "UPDATE import SET reason = 'music_folder_songs', reason_text = '" FOLDER_TEXT "',"
 		" blockers = '[{\"c\": \"music_folder_songs\", \"t\": \"" FOLDER_TEXT "\", \"o\": true}]'");
 	reply = album_page(fx, fx->admin, album);
@@ -3072,23 +3109,157 @@ test_hold(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(card);
 	assert_contains(card, FOLDER_TEXT);
 	assert_contains(card, ">File these songs beside them</a>");
+	assert_contains(card, "/file-held?how=beside\"");
+	assert_lacks(card, "File the album in its own folder</a>");
+	assert_contains(card, "File these songs beside them puts the songs named above into your folder, files none that "
+		"your folders named above have, and replaces no file.");
 	assert_contains(card, ">Refuse this download</a>");
 	axis_test_reply_clear(&reply);
-	reply = get_as(fx, fx->admin, file_held);
-	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "File these songs beside them?");
-	assert_contains(reply.body, "that the folder named above does not have already, into that folder, at the names "
-		"the naming setting gives them");
-	assert_contains(reply.body, "It files no second copy of a song the folder has, and replaces no file: a name that is "
-		"taken stays as it is, and that song is not filed.");
-	assert_csp_clean(reply.body);
-	save_page("album-file-held-folder.html", reply.body);
-	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *beside = g_strdup_printf("%s?how=beside", file_held);
+		g_autofree gchar *own = g_strdup_printf("%s?how=own", file_held);
+
+		reply = get_as(fx, fx->admin, beside);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "File these songs beside them?");
+		assert_contains(reply.body, "into the folder of yours that it names for File these songs beside them, at the "
+			"names the naming setting gives them");
+		assert_contains(reply.body, "so it files no second copy of a song in those folders, and it replaces no file: "
+			"a name that is taken stays as it is, and that song is not filed.");
+		assert_lacks(reply.body, "which it makes when it is not there");
+		{
+			g_autofree gchar *field = input_named(reply.body, "how");
+
+			g_assert_nonnull(field);
+			assert_contains(field, "value=\"beside\"");
+		}
+		assert_csp_clean(reply.body);
+		save_page("album-file-held-folder.html", reply.body);
+		axis_test_reply_clear(&reply);
+		/* (An answer the question does not offer: no page.) */
+		reply = get_as(fx, fx->admin, own);
+		g_assert_cmpuint(reply.status, ==, 404);
+		axis_test_reply_clear(&reply);
+	}
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
 	assert_contains(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi><span> waits for you: your library already "
-		"has a folder for it with songs Axis did not file. Say whether to file the download&#39;s songs beside them.");
+		"has songs of it that Axis did not file. Say where to file the download&#39;s songs, or refuse the download.");
 	axis_test_reply_clear(&reply);
+
+	/* Both answers: the first filled, the second outlined, each to its own
+	 * page, which says where. */
+	set_hold(fx, "music_folder_either", EITHER_TEXT);
+	reply = album_page(fx, fx->admin, album);
+	card = strstr(reply.body, "id=\"hold\"");
+	g_assert_nonnull(card);
+	{
+		const gchar *one = strstr(card, ">File these songs beside them</a>");
+		const gchar *two = strstr(card, ">File the album in its own folder</a>");
+		const gchar *last = strstr(card, ">Refuse this download</a>");
+
+		g_assert_nonnull(one);
+		g_assert_nonnull(two);
+		g_assert_nonnull(last);
+		g_assert_true(one < two && two < last);
+	}
+	assert_contains(card, "/file-held?how=beside\"");
+	assert_contains(card, "/file-held?how=own\"");
+	assert_contains(card, "File these songs beside them puts the songs named above into your folder, and File the "
+		"album in its own folder puts them into the album&#39;s own folder; neither files a song that your folders named "
+		"above have, and neither replaces a file.");
+	/* (One filled button: the first answer's.) */
+	{
+		const gchar *last = strstr(card, ">Refuse this download</a>");
+		g_autofree gchar *part = g_strndup(card, (gsize)(last - card));
+		const gchar *first = strstr(part, "button-primary");
+
+		g_assert_nonnull(first);
+		g_assert_true(first < strstr(part, ">File these songs beside them</a>"));
+		g_assert_null(strstr(first + 1, "button-primary"));
+	}
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *own = g_strdup_printf("%s?how=own", file_held);
+		g_autofree gchar *token = axis_import_question_token("music_folder_either", EITHER_TEXT);
+
+		reply = get_as(fx, fx->admin, own);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "File the album in its own folder?");
+		assert_contains(reply.body, "into the album&#39;s own folder that it names for File the album in its own "
+			"folder, which it makes when it is not there");
+		assert_contains(reply.body, "Your folders stay as they are.");
+		assert_lacks(reply.body, "into the folder of yours");
+		{
+			g_autofree gchar *field = input_named(reply.body, "how");
+			g_autofree gchar *asked = input_named(reply.body, "question");
+			g_autofree gchar *value = g_strdup_printf("value=\"%s\"", token);
+
+			g_assert_nonnull(field);
+			assert_contains(field, "value=\"own\"");
+			g_assert_nonnull(asked);
+			assert_contains(asked, value);
+		}
+		assert_csp_clean(reply.body);
+		save_page("album-file-held-own.html", reply.body);
+		axis_test_reply_clear(&reply);
+		/* (A post of an answer the question does not offer: refused.) */
+		g_free(form);
+		form = g_strdup_printf("confirm=yes&import=%s&question=%s&how=sideways", import, token);
+		reply = post_as(fx, fx->admin, file_held, file_held, form);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "not one of the answers");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE state = 'blocked'"
+			" AND coalesce(cardinality(override_codes), 0) = 0"), ==, 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_beside"), ==, 0);
+	}
+
+	/* Its own folder only: the one answer says the album's own folder. */
+	set_hold(fx, "music_folder_own", OWN_TEXT);
+	reply = album_page(fx, fx->admin, album);
+	card = strstr(reply.body, "id=\"hold\"");
+	g_assert_nonnull(card);
+	assert_contains(card, ">File the album in its own folder</a>");
+	assert_lacks(card, "File these songs beside them</a>");
+	assert_contains(card, "File the album in its own folder puts the songs named above into the album&#39;s own "
+		"folder, files none that your folders named above have, and replaces no file.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, file_held);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "File the album in its own folder?");
+	assert_lacks(reply.body, "into the folder of yours");
+	axis_test_reply_clear(&reply);
+
+	/* Not answerable: every song had, and a folder not as it was. */
+	axis_test_db_exec(fx->t->db, "UPDATE import SET reason = 'music_folder_has', reason_text = 'Your library already"
+		" has songs of this album that Axis did not file, in 1 folder: Bo Sample/Copperfen Nights (2019) (12 of its"
+		" songs). Axis has not touched them. Of this download, Axis skips the 12 songs you have already (Copperfen"
+		" Nights and 11 more): it files nothing.', blockers = '[]'");
+	reply = album_page(fx, fx->admin, album);
+	card = strstr(reply.body, "id=\"hold\"");
+	g_assert_nonnull(card);
+	assert_lacks(card, "File these songs");
+	assert_lacks(card, "File the album");
+	assert_contains(card, ">Retry the import</button>");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi><span> waits for you: your folders have, or "
+		"may have, every song its download brings that it lacks. Open the album to see which, or refuse the "
+		"download.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE import SET reason = 'music_folder_unread', reason_text = 'Your folder Bo"
+		" Sample/Copperfen Nights (2019), which holds songs of this album, is not there as Axis last saw it.',"
+		" blockers = '[]'");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<bdi>Copperfen Nights by Bo Sample</bdi><span> waits for you: a folder of yours for it"
+		" holds songs Axis has not read, cannot be read, or is not as Axis last saw it. Open the album to see which,"
+		" and retry its import once that is put right.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE import SET reason = 'music_folder_songs', reason_text = '" FOLDER_TEXT "',"
+		" blockers = '[{\"c\": \"music_folder_songs\", \"t\": \"" FOLDER_TEXT "\", \"o\": true}]'");
 
 	/* Files of the download are in the library already: the card offers no
 	 * refusal, which would put a release that filed songs on the
@@ -3198,6 +3369,25 @@ own_songs(
 	axis_test_db_exec(fx->t->db, sql);
 }
 
+/* The token of album @album's folders on a confirmation of Get the missing
+ * songs. */
+static gchar *
+folders_token(
+	const gchar *body,
+	gint64       album
+){
+	g_autofree gchar *name = g_strdup_printf("folders-%" G_GINT64_FORMAT, album);
+	g_autofree gchar *field = input_named(body, name);
+	const gchar *value;
+
+	g_assert_nonnull(field);
+	value = strstr(field, "value=\"");
+	g_assert_nonnull(value);
+	value += strlen("value=\"");
+	g_assert_true(strlen(value) >= 32);
+	return g_strndup(value, 32);
+}
+
 /*
  * Spec (music): The list; Get the missing songs.  An album with 10 of its
  * 12 songs and its switch off is listed by default and not with "at most
@@ -3209,6 +3399,7 @@ static void
 test_missing_songs(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *token = NULL;
 	g_autofree gchar *box = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *switched = NULL;
@@ -3251,7 +3442,11 @@ test_missing_songs(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Axis looks for the 2 missing songs of this album. Nothing that is there now "
 		"changes.");
+	/* (Stage 4: where the songs go, and which it skips.) */
+	assert_contains(reply.body, "Axis files the 2 it lacks (Marrowfield and Last Ferry) into the album&#39;s own folder,"
+		" as the naming setting names it, and skips the 10 it has (Copperfen Nights, Lantern Weather,");
 	assert_contains(reply.body, "name=\"confirm\"");
+	token = folders_token(reply.body, album);
 	assert_csp_clean(reply.body);
 	save_page("missing-confirm.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -3267,12 +3462,63 @@ test_missing_songs(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, switched), ==, 0);
 
-	/* Confirmed: the switch on. */
+	/* Confirmed without the folders the page named: shown again, nothing
+	 * changed. */
+	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The folders of an album changed since the page was shown. Nothing was changed: read it"
+		" again below.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, switched), ==, 0);
+
+	/* Confirmed: the switch on, and no folder of the person's recorded
+	 * (the album has none). */
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&album-%" G_GINT64_FORMAT "=yes&folders-%" G_GINT64_FORMAT "=%s", album, album,
+		token);
 	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	assert_contains(axis_test_reply_header(&reply, "Location"), "done=getting");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, switched), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE missing_folders IS NOT NULL"), ==, 0);
+
+	/* (Stage 4.)  The album's folder holds the person's songs, as
+	 * recognition linked them: the page says the songs go beside them, and
+	 * the confirmation records the folders it named for the import. */
+	g_assert_true(axis_music_set_switch(fx->music, album, FALSE, "root", &error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, file_ids,"
+			" stamp, files_read, state, album_id, name_album) SELECT a.root_id, 'album', 'Bo Sample/Copperfen Nights',"
+			" 'Bo Sample/Copperfen Nights', count(*), array_agg(f.file_id), repeat('0', 64), true, 'sure', a.id,"
+			" 'Copperfen Nights' FROM music_album a JOIN music_file f ON f.album_id = a.id WHERE a.id = %" G_GINT64_FORMAT
+			" GROUP BY a.id, a.root_id RETURNING id", album);
+
+		g_free(axis_test_db_query(fx->t->db, sql));
+		g_free(sql);
+		sql = g_strdup_printf("UPDATE music_album SET folder = 'Bo Sample/Copperfen Nights' WHERE id = %" G_GINT64_FORMAT
+			" RETURNING id", album);
+		g_free(axis_test_db_query(fx->t->db, sql));
+	}
+	g_free(form);
+	form = g_strdup_printf("album-%" G_GINT64_FORMAT "=yes", album);
+	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis files the 2 it lacks (Marrowfield and Last Ferry) into your folder Bo Sample/"
+		"Copperfen Nights, beside your songs there, and skips the 10 it has");
+	g_free(token);
+	token = folders_token(reply.body, album);
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&album-%" G_GINT64_FORMAT "=yes&folders-%" G_GINT64_FORMAT "=%s", album, album,
+		token);
+	reply = post_as(fx, fx->admin, "/music/missing", "/music/missing/get", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, switched), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE missing_folders = ARRAY['Bo Sample/Copperfen"
+		" Nights'] AND missing_by = 'root' AND missing_at IS NOT NULL"), ==, 1);
 }
 
 /*

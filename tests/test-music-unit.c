@@ -1074,6 +1074,13 @@ test_assign_name_facts(void)
 		{ "2019 - Copperfen Nights.flac", -1, -1, "2019 - Copperfen Nights" },
 		{ "103 Example Light.flac", 103, -1, "Example Light" },
 		{ "03.flac", 3, -1, NULL },
+		/* (A number in "Track NN" forms, and no title.) */
+		{ "Track 03.mp3", 3, -1, NULL },
+		{ "track03.flac", 3, -1, NULL },
+		{ "TRACK_7.ogg", 7, -1, NULL },
+		{ "Track 03 - Example Light.flac", 3, -1, "Example Light" },
+		{ "Tracker Light.flac", -1, -1, "Tracker Light" },
+		{ "Track 1234.flac", -1, -1, "Track 1234" },
 		{ "", -1, -1, NULL },
 	};
 	guint i;
