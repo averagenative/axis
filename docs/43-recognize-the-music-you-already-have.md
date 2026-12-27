@@ -107,8 +107,8 @@ that you use never waits for it.
    (and at least one) is farther off by its length alone. It links that file
    as its track, and the folder's card names it, for example "Disc 2, track
    7, The Seventh Lock, is 1:45 longer than MusicBrainz lists it." When
-   another release of the album fits every file with nothing off, that is
-   the edition that you have, and Axis takes it, as the next paragraph says.
+   another release of the album fits every file with nothing off, Axis may
+   take it instead, as the next paragraph says.
 
    Sometimes the tags name another edition of the album than the one that
    the files are. For example, one track is 16 seconds longer than on the
@@ -117,8 +117,12 @@ that you use never waits for it.
    exactly. The album isn't in doubt, so Axis recognizes the folder as the
    edition that fits, without asking, and the card says so: "The files' tags
    name another edition, which they do not fit: track 12, Glass Ferry, is 16
-   seconds longer than on that edition." Axis changes nothing in the files:
-   their tags keep the other edition's id. An import of a download doesn't
+   seconds longer than on that edition." A complete album stays complete:
+   when the edition that the tags name has a track for each file and no
+   more, Axis takes another edition only if it has as many tracks, so 12
+   songs with one length off are the CD of 12, not 12 songs of a limited
+   edition of 30. Axis changes nothing in the files: their tags keep the
+   other edition's id. An import of a download doesn't
    do this: it goes by the release id in the tags and asks you, or refuses
    the download.
 
@@ -506,7 +510,9 @@ was recorded.
   `tests/test-music-import.c`). On 2026-12-27 another edition of the same
   album: one track 16 seconds off the edition that the tags name, and a
   file that is no track of it, each recognized as the edition that fits,
-  with the sentence; two editions that fit alike, the earlier taken; the
+  with the sentence; 12 songs with one length off the CD of 12 that only a
+  limited edition of 30 fits better (the CD kept, also when checked again);
+  part of an album; two editions that fit alike, the earlier taken; the
   album named by the release id alone; a file that is no track of any
   edition (asked); tags that name another album by their release group id
   or their release id (asked); a second copy that fits another edition

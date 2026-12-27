@@ -51,7 +51,9 @@
  *     another release of that same album that the files fit cleanly is
  *     taken, its folder sure with the code edition_other and a sentence
  *     that names the edition the tags name (rule 5, the owner's decision
- *     of 2026-12-27), and anything else that fits is asked about.  Asked
+ *     of 2026-12-27), though never a larger edition over a tagged one that
+ *     is complete with an outlier, and anything else that fits is asked
+ *     about.  Asked
  *     too: the tags name another group than
  *     the one the tracks fit, or a few tracks fit only in part.  Anything
  *     else is not recognized.  MusicBrainz is asked in its background lane
@@ -3601,17 +3603,22 @@ judge(
 	 * track its title and number name): its album's other releases are
 	 * weighed too, the id still counted.  One that every file fits with
 	 * fewer off is another edition, whose track really is that long, and
-	 * the fallback below takes it (rule 5); else the tagged one is taken. */
+	 * the fallback below takes it (rule 5); else the tagged one is taken.
+	 * Only one of as many tracks as the folder has files (fit_whole()) is
+	 * taken over a tagged one that is: a complete album is never taken as
+	 * a part of a larger edition for one length. */
 	if (only != NULL && groups->len > 0 && group_clean(g_ptr_array_index(groups, 0)) &&
 	    ((Group2 *)g_ptr_array_index(groups, 0))->outliers > 0) {
 		Group2 *all = NULL;
-		gint64 title = ((Group2 *)g_ptr_array_index(groups, 0))->title_id;
+		const Group2 *tagged = g_ptr_array_index(groups, 0);
 
-		if (!weigh_title(self, unit, facts, title, NULL, person, until, cancellable, &all, &looked, &local, error))
+		if (!weigh_title(self, unit, facts, tagged->title_id, NULL, person, until, cancellable, &all, &looked, &local,
+		        error))
 			return FALSE;
 		if (looked != LOOKED_UP)
 			return lookup_failed(self, unit, looked, local, others, report, stop, failed, error);
-		other_edition = all->fitted && !is_tagged(all->best, unit->release_mbid);
+		other_edition = all->fitted && !is_tagged(all->best, unit->release_mbid) &&
+			(fit_whole(&all->fit) || !fit_whole(&tagged->fit));
 		group2_free(all);
 	}
 	/* A release id its files do not fit cleanly: its group's other releases
@@ -3778,25 +3785,37 @@ judge(
 			 * the release its tags name is another than the one its files
 			 * fit best, that release is weighed alone, from what Axis holds,
 			 * and a fit that is not clean, or clean only with outliers, is
-			 * said as above, so that the folder keeps its code.) */
+			 * said as above, so that the folder keeps its code; but a
+			 * tagged release that fits cleanly, with its outliers, and has
+			 * as many tracks as the folder has files is kept over a best
+			 * that has not, as the first pass keeps it.) */
 			if (unit->known > 0 && best->title_id == unit->known && unit->release_mbid != NULL &&
 			    !unit->release_wrong && best->best != NULL && !is_tagged(best->best, unit->release_mbid)) {
 				Group2 *tagged = NULL;
 				g_autofree gchar *note = NULL;
+				gboolean linked_ok;
 
 				if (!weigh_title(self, unit, facts, best->title_id, unit->release_mbid, person, until, cancellable,
 				        &tagged, &looked, &local, error))
 					return FALSE;
-				if (tagged != NULL && tagged->fitted && is_tagged(tagged->best, unit->release_mbid) &&
-				    (!group_clean(tagged) || tagged->outliers > 0)) {
-					guint wrong = 0;
-					g_autofree gchar *misfit = misfit_words(unit, facts, tagged, " than on that edition", &wrong);
+				if (tagged != NULL && (!tagged->fitted || !is_tagged(tagged->best, unit->release_mbid))) {
+					group2_free(tagged);
+					tagged = NULL;
+				}
+				if (tagged != NULL && group_clean(tagged) && fit_whole(&tagged->fit) && !fit_whole(&best->fit)) {
+					linked_ok = link_unit(self, unit, facts, tagged, searched && person, NULL, &linked, error);
+				} else {
+					if (tagged != NULL && (!group_clean(tagged) || tagged->outliers > 0)) {
+						guint wrong = 0;
+						g_autofree gchar *misfit = misfit_words(unit, facts, tagged, " than on that edition", &wrong);
 
-					note = edition_words(misfit);
+						note = edition_words(misfit);
+					}
+					linked_ok = link_unit(self, unit, facts, best, searched && person, note, &linked, error);
 				}
 				if (tagged != NULL)
 					group2_free(tagged);
-				if (!link_unit(self, unit, facts, best, searched && person, note, &linked, error))
+				if (!linked_ok)
 					return FALSE;
 				report->sure++;
 				return TRUE;
