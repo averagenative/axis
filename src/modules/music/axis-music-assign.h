@@ -27,6 +27,12 @@
  * are the track's is also told whether its length is within
  * %AXIS_MUSIC_GRACE_LONG_MS (AxisMusicPair.length_fits_anchored), which
  * recognition holds a pair to; its distance is the same either way.
+ * And a recording id that is not the track's is left out of such a pair's
+ * distance when its length is within that grace too, or not known, as if
+ * the file had none: the title, the place and the length say it is this
+ * track, and an id alone that disagrees is more often a stale tag than
+ * another song (AxisMusicPair.recording_differs).  The same id always
+ * counts, and another id on any other pair weighs as before.
  *
  * Every text is taken from outside (tags, names, MusicBrainz) and bounded
  * by axis-music-words.h; a title compared by its letters is cut to
@@ -226,6 +232,12 @@ typedef struct
  *   reason to doubt a track that its title and number name.  What
  *   recognition holds a pair to (design.md section 11); an import reads
  *   @length_fits.
+ * @recording_differs: (stage 4) the file states a recording id, the track
+ *   has one, and they are not the same.  On a pair that its title, its
+ *   number and its length name (@title_fits, @number_fits,
+ *   @length_fits_anchored) the id is left out of @distance, as a stale tag;
+ *   on any other pair it weighs %AXIS_MUSIC_WEIGHT_RECORDING.  Kept for
+ *   later stages (Fix tags), which may write the track's id.
  */
 typedef struct
 {
@@ -238,6 +250,7 @@ typedef struct
 	gboolean length_known;
 	gint64   longer_ms;
 	gboolean length_fits_anchored;
+	gboolean recording_differs;
 } AxisMusicPair;
 
 /**
@@ -333,7 +346,9 @@ axis_music_edit_distance(
  * @pair: (out) (optional): the pair's facts
  *
  * The distance of one file from one track: its title (always), its length,
- * its number, its artist and its recording id (when the file says them).
+ * its number, its artist and its recording id (when the file says them; a
+ * recording id that is not the track's is left out on a pair that its
+ * title, number and length name: AxisMusicPair.recording_differs).
  */
 gdouble
 axis_music_track_distance(

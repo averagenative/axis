@@ -757,6 +757,45 @@ test_complete(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (music): A stale recording id.  Twelve FLAC files with the tagger's
+ * tags, one of which (track 5) carries a recording id that MusicBrainz no
+ * longer gives its track, every title, number and length its track's: the
+ * id is left out of that file's distance, so the download is filed as a
+ * complete album, and nothing waits for a person.  (Before, that file's
+ * distance was 10 of 16, over 0.40, and the download was held.)
+ */
+static void
+test_stale_recording(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const stale[] = {
+		"-a", "Bo Sample", "-A", "Copperfen Nights", "-g", AXIS_TEST_MB_B1, "-r", "e1999999-0000-4000-8000-", "-y",
+		"2019", NULL
+	};
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *matched = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 4);
+	make_tracks(fx, dir, stale, 5, 5);
+	make_tracks(fx, dir, tagged, 6, 12);
+	said = run(fx, import_of(fx, download(fx, album, FLAC)));
+	assert_starts(said, "imported");
+	g_assert_true(in_music(fx, ALBUM_DIR "/05 - Harbour Clerk.flac"));
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_IN_LIBRARY);
+	matched = q(fx, "SELECT r.mbid FROM music_album a JOIN meta_music_release r ON r.id = a.matched_release_id"
+		" WHERE a.id = %" G_GINT64_FORMAT, album);
+	g_assert_cmpstr(matched, ==, AXIS_TEST_MB_C1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE state = 'blocked'"), ==, 0);
+}
+
+/*
  * Spec (music): Another edition.  Fifteen files are the deluxe edition's:
  * all are filed, and the album's songs are counted against it.
  */
@@ -3207,6 +3246,7 @@ main(int argc, char *argv[])
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
+	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
 	AXIS_TEST_ADD_DB_CASE("/music/import/recognized-folder", Fixture, NULL, test_recognized_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/import/other-edition", Fixture, NULL, test_other_edition);
 	AXIS_TEST_ADD_DB_CASE("/music/import/does-not-decode", Fixture, NULL, test_does_not_decode);
