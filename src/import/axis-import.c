@@ -1110,7 +1110,8 @@ act(
 	params[0] = id;
 	ok = axis_db_conn_begin(conn, error) &&
 		axis_db_conn_exec(conn, "SELECT state, module, download_id, owner_id, blockers::text, override_codes::text,"
-			" title_label, reason, reason_text FROM import WHERE id = $1::bigint FOR UPDATE", 1, params, &row, error);
+			" title_label, reason, reason_text, kind FROM import WHERE id = $1::bigint FOR UPDATE", 1, params, &row,
+			error);
 	if (!ok)
 		goto out;
 	if (axis_db_result_get_n_rows(row) == 0) {
@@ -1304,18 +1305,29 @@ act(
 			owner->info->noun : "title", opened);
 		break;
 	}
-	case AXIS_IMPORT_ACT_DISMISS:
+	case AXIS_IMPORT_ACT_DISMISS: {
+		/* (What was put into an import folder has no download, and Axis
+		 * dismisses one whose files changed while it waited: in their
+		 * words.) */
+		gboolean folder = g_strcmp0(axis_db_result_get_text(row, 0, 9), "folder") == 0;
+		gboolean by_axis = strcmp(user, "Axis") == 0;
+		g_autofree gchar *why = g_strdup_printf("Dismissed by %s; %s.", by_axis ? "Axis" : "a person", folder ?
+			"its files were left where they are, in the import folder" : "the download was left where it is");
+
+		params[1] = why;
 		ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'dismissed', finished_at = now(), updated_at = now(),"
-			" reason = 'dismissed', reason_text = 'Dismissed by a person; the download was left where it is.'"
-			" WHERE id = $1::bigint", 1, params, NULL, error) &&
+			" reason = 'dismissed', reason_text = $2 WHERE id = $1::bigint", 2, params, NULL, error) &&
 			axis_import_disc_stop(conn, import_id, "Stopped: the import was dismissed.", error);
 		if (ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
 			ok = owner->info->dismissed(owner->data, conn, target, user, error);
-		text = put_back > 0 ? g_strdup_printf("Dismissed; %u %s that an interrupted run had moved into the library %s "
-			"put back in the download first, and the download was left where it is, at its client.", put_back,
-			put_back == 1 ? "file" : "files", put_back == 1 ? "was" : "were") :
-			g_strdup("Dismissed; the download was left where it is, at its client.");
+		text = put_back > 0 ? g_strdup_printf("Dismissed%s; %u %s that an interrupted run had moved into the library %s "
+			"put back in the %s first, and %s.", by_axis ? " by Axis" : "", put_back, put_back == 1 ? "file" : "files",
+			put_back == 1 ? "was" : "were", folder ? "import folder" : "download", folder ? "its files were left where "
+			"they are" : "the download was left where it is, at its client") :
+			g_strdup_printf("Dismissed%s; %s.", by_axis ? " by Axis" : "", folder ? "its files were left where they "
+			"are, in the import folder" : "the download was left where it is, at its client");
 		break;
+	}
 	case AXIS_IMPORT_ACT_RETRY:
 	default: {
 		g_autoptr(GError) local = NULL;

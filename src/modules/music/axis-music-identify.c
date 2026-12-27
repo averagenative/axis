@@ -2720,12 +2720,14 @@ link_unit(
 		 * copy's, recorded with the recording it fits, for Duplicates, and
 		 * recognized again once the album has no file of that song at all,
 		 * AXIS_MUSIC_COPY_STALE_SQL.  Not one that could not be linked for
-		 * another reason, which no deletion of the other copy changes.) */
+		 * another reason, which no deletion of the other copy changes, such
+		 * as a file linked to another album.) */
 		if (axis_db_result_get_n_rows(inserted) == 0 && n_second < 200) {
 			g_autoptr(AxisDbResult) there = NULL;
 
 			if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_file m WHERE m.album_id = $1::bigint"
-			        " AND m.recording_id = $2::bigint AND m.file_id <> $3::bigint LIMIT 1", 3,
+			        " AND m.recording_id = $2::bigint AND m.file_id <> $3::bigint AND NOT EXISTS (SELECT 1"
+			        " FROM music_file x WHERE x.file_id = $3::bigint AND x.album_id <> $1::bigint) LIMIT 1", 3,
 			        (const gchar *[]){ album_text, recording, file }, &there, error))
 				goto failed;
 			if (axis_db_result_get_n_rows(there) > 0) {
@@ -3781,17 +3783,18 @@ next_unit(
 /* (Stage 4's second part.)  A second copy holding songs of which the album
  * has no file any more (its own copy deleted on Duplicates, by a run that
  * stopped before it recorded so, or its files gone from the disk and from
- * the index): it is recognized again before the other folders, and its
- * songs become the album's.  Until then the album's search waits
- * (axis-music-search.c). */
+ * the index): it is recognized again before the other folders, with a
+ * person's answer kept, and its songs become the album's.  Until then the
+ * album's search waits (axis-music-search.c). */
 static gboolean
 copies_again(
 	AxisMusic  *self,
 	GError    **error
 ){
 	return axis_db_pool_exec(self->pool, "UPDATE music_disk_unit u SET state = 'pending', code = NULL, reason = NULL,"
-		" looked_at = NULL, asked_at = coalesce(u.asked_at, now()) WHERE u.state = 'sure' AND u.code = 'second_copy'"
-		" AND u.gone_at IS NULL AND " AXIS_MUSIC_COPY_STALE_SQL("u"), 0, NULL, NULL, error);
+		" looked_at = NULL, asked_at = coalesce(u.asked_at, now()), " AXIS_MUSIC_COPY_ANSWER_SQL
+		" WHERE u.state = 'sure' AND u.code = 'second_copy' AND u.gone_at IS NULL AND " AXIS_MUSIC_COPY_STALE_SQL("u"),
+		0, NULL, NULL, error);
 }
 
 /* Whether a job of another kind waits on the metadata queue (a person's

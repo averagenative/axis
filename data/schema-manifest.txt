@@ -2361,6 +2361,7 @@ column	music_drop.album_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_drop.answer_title_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_drop.answered_by	type=text	null=yes	default=	identity=	generated=
 column	music_drop.attempts	type=integer	null=no	default=0	identity=	generated=
+column	music_drop.busy_attempts	type=integer	null=no	default=0	identity=	generated=
 column	music_drop.candidates	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
 column	music_drop.cleaned_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_drop.code	type=text	null=yes	default=	identity=	generated=
@@ -3958,7 +3959,7 @@ constraint	music_drop.music_drop_answer_title_id_fkey	type=foreign key	columns=a
 constraint	music_drop.music_drop_by	type=check	definition=CHECK answered_by IS NULL OR char_lengthanswered_by >= 1 AND char_lengthanswered_by <= 200 AND agreed_by IS NULL OR char_lengthagreed_by >= 1 AND char_lengthagreed_by <= 200	deferrable=no	valid=yes
 constraint	music_drop.music_drop_candidates	type=check	definition=CHECK cardinalitycandidates <= 5 AND array_positioncandidates, NULL::bigint IS NULL	deferrable=no	valid=yes
 constraint	music_drop.music_drop_code	type=check	definition=CHECK state = 'waiting'::text = code IS NOT NULL AND code IS NULL OR code ~ '^[a-z_]{1,40}$'::text	deferrable=no	valid=yes
-constraint	music_drop.music_drop_counts	type=check	definition=CHECK files >= 0 AND songs >= 0 AND songs <= files AND size >= 0 AND looks_still >= 0 AND attempts >= 0	deferrable=no	valid=yes
+constraint	music_drop.music_drop_counts	type=check	definition=CHECK files >= 0 AND songs >= 0 AND songs <= files AND size >= 0 AND looks_still >= 0 AND attempts >= 0 AND busy_attempts >= 0	deferrable=no	valid=yes
 constraint	music_drop.music_drop_how	type=check	definition=CHECK agreed_how IS NULL = agreed_question IS NULL AND agreed_how IS NULL OR agreed_how = ANY ARRAY['beside'::text, 'own'::text] AND agreed_question IS NULL OR agreed_question ~ '^[0-9a-f]{32}$'::text	deferrable=no	valid=yes
 constraint	music_drop.music_drop_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_drop.music_drop_name	type=check	definition=CHECK octet_lengthname >= 1 AND octet_lengthname <= 1024 AND name !~ '/'::text AND name <> ALL ARRAY['.'::text, '..'::text]	deferrable=no	valid=yes

@@ -106,24 +106,36 @@ axis_music_web_dispatch(
 	"(" AXIS_MUSIC_TRACKS_SQL " > 0 AND " AXIS_MUSIC_SONGS_SQL " >= " AXIS_MUSIC_TRACKS_SQL ")"
 
 /* (Stage 4's second part.)  Of the second copy @u (music_disk_unit, sure,
- * second_copy): one of its files is present and fits a song that the album
- * has in no present file of its own (its own copy was deleted, or its files
- * are gone).  Such a copy is recognized again first (axis-music-identify.c),
- * and the album's search waits for it (axis-music-search.c). */
+ * second_copy) of an album Axis still manages: one of its files is present
+ * and fits a song that the album has in no present file of its own (its own
+ * copy was deleted, or its files are gone).  Such a copy is recognized again
+ * first (axis-music-identify.c), and the album's search waits for it
+ * (axis-music-search.c).  (Of an album a person removed, album_id is NULL:
+ * never, or the album would come back by itself.) */
 #define AXIS_MUSIC_COPY_STALE_SQL(u) \
-	"EXISTS (SELECT 1 FROM unnest(" u ".second_files, " u ".second_recordings) AS cs (file_id, recording_id)" \
-	" JOIN library_file csf ON csf.id = cs.file_id AND csf.state = 'present' WHERE NOT EXISTS (SELECT 1" \
-	" FROM music_file csm WHERE csm.album_id = " u ".album_id AND csm.recording_id = cs.recording_id))"
+	"(" u ".album_id IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(" u ".second_files, " u ".second_recordings)" \
+	" AS cs (file_id, recording_id) JOIN library_file csf ON csf.id = cs.file_id AND csf.state = 'present'" \
+	" WHERE NOT EXISTS (SELECT 1 FROM music_file csm WHERE csm.album_id = " u ".album_id" \
+	" AND csm.recording_id = cs.recording_id)))"
+
+/* What a copy re-queued for recognition keeps of a person's answer: the
+ * album it is, when a person decided so (recognition asks nothing again). */
+#define AXIS_MUSIC_COPY_ANSWER_SQL \
+	"answer_title_id = CASE WHEN decided_by IS NOT NULL THEN title_id END"
+
+/* (Stage 4's second part.)  The copy @cw (music_disk_unit) of its album on
+ * disk waits to be recognized again (one a person's action or Duplicates
+ * sent back, at the front of recognition, or a second copy that is the
+ * album's songs now). */
+#define AXIS_MUSIC_COPY_WAITING_SQL(cw) \
+	"(" cw ".kind = 'album' AND " cw ".gone_at IS NULL AND ((" cw ".state = 'pending' AND " cw ".asked_at IS NOT NULL)" \
+	" OR (" cw ".state = 'sure' AND " cw ".code = 'second_copy' AND " AXIS_MUSIC_COPY_STALE_SQL(cw) ")))"
 
 /* (Stage 4's second part.)  A copy of the album @a on disk waits to be
- * recognized again (one a person's action or Duplicates sent back, at the
- * front of recognition, or a second copy that is the album's songs now):
- * the album's search waits, so that Get this album does not look for songs
- * that a folder of the library holds. */
+ * recognized again: the album's search waits, so that Get this album does
+ * not look for songs that a folder of the library holds. */
 #define AXIS_MUSIC_COPY_WAITS_SQL(a) \
-	"EXISTS (SELECT 1 FROM music_disk_unit cw WHERE cw.album_id = " a ".id AND cw.kind = 'album'" \
-	" AND cw.gone_at IS NULL AND ((cw.state = 'pending' AND cw.asked_at IS NOT NULL) OR (cw.state = 'sure'" \
-	" AND cw.code = 'second_copy' AND " AXIS_MUSIC_COPY_STALE_SQL("cw") ")))"
+	"EXISTS (SELECT 1 FROM music_disk_unit cw WHERE cw.album_id = " a ".id AND " AXIS_MUSIC_COPY_WAITING_SQL("cw") ")"
 
 /* Queues recognition now (one at a time), on @conn (in its transaction) or
  * the pool. */

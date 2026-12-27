@@ -124,6 +124,7 @@ CREATE TABLE music_drop (
 	agreed_by       text,
 	near_question   text,
 	attempts        integer     NOT NULL DEFAULT 0,
+	busy_attempts   integer     NOT NULL DEFAULT 0,
 	retry_after     timestamptz,
 	seen_pass       bigint      NOT NULL DEFAULT 0,
 	seen_at         timestamptz NOT NULL DEFAULT now(),
@@ -142,7 +143,7 @@ CREATE TABLE music_drop (
 		AND (code IS NULL OR code ~ '^[a-z_]{1,40}$')),
 	CONSTRAINT music_drop_reason CHECK (reason IS NULL OR char_length(reason) BETWEEN 1 AND 4000),
 	CONSTRAINT music_drop_counts CHECK (files >= 0 AND songs BETWEEN 0 AND files AND size >= 0
-		AND looks_still >= 0 AND attempts >= 0),
+		AND looks_still >= 0 AND attempts >= 0 AND busy_attempts >= 0),
 	CONSTRAINT music_drop_candidates CHECK (cardinality(candidates) <= 5
 		AND array_position(candidates, NULL) IS NULL),
 	CONSTRAINT music_drop_how CHECK ((agreed_how IS NULL) = (agreed_question IS NULL)
@@ -205,6 +206,8 @@ ALTER TABLE music_disk_unit ADD CONSTRAINT music_disk_unit_second CHECK (
 ALTER TABLE music_disk_unit VALIDATE CONSTRAINT music_disk_unit_second;
 
 -- (A second copy recognized before has neither: it is recognized again,
--- and listed on Duplicates once it is.)
-UPDATE music_disk_unit SET state = 'pending', code = NULL, reason = NULL, looked_at = NULL
-	WHERE state = 'sure' AND code = 'second_copy';
+-- with a person's answer kept, and listed on Duplicates once it is.  One
+-- of an album a person removed is left as it is.)
+UPDATE music_disk_unit SET state = 'pending', code = NULL, reason = NULL, looked_at = NULL,
+	answer_title_id = CASE WHEN decided_by IS NOT NULL THEN title_id END
+	WHERE state = 'sure' AND code = 'second_copy' AND album_id IS NOT NULL;

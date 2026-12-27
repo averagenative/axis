@@ -932,8 +932,10 @@ none, and removes nothing by itself.
      then how many more: the album no longer has them afterwards. For the
      album's own copy, it also names the files that Axis didn't match to a
      track of the album, which go too. For a second copy, it names the
-     audio files that aren't tracks of the album, which stay. Select
-     **Delete this copy** there to go on, or **Keep this copy**.
+     audio files that aren't tracks of the album, which stay; once Axis
+     sees that the folder changed, **Music on disk** may ask you about
+     them. Select **Delete this copy** there to go on, or **Keep this
+     copy**.
    - **Keep both** takes the album off the list while its copies stay as
      they are. The album comes back to the list when a copy changes.
    - **Open the album** opens the album's page.
@@ -949,14 +951,25 @@ What to expect:
   files, or are deleted for good when the recycle folder keeps nothing.
 - Axis refuses while an import or a download of the album is open. It
   refuses, and shows the page again as it is now, when what the deletion
-  would do changed since the page was shown: a file of the copy, or the
-  songs that only it holds. It never deletes an album's only copy.
+  would do changed since the page was shown: a file of the copy, which of
+  its files are tracks of the album, or the songs that only it holds. It
+  never deletes an album's only copy.
+- When Axis stops part-way, for example because a file was replaced on
+  the disk after the scan, the page says **Partly deleted**: how many
+  audio files went to the recycle folder, how many stay, and why Axis
+  stopped. The album's history names the songs that the album lost, if
+  any.
 - When you delete the album's own copy, Axis recognizes the other copy
   again on **Music on disk** before the other folders it has to look at,
   and links to the album the songs that copy holds. Until then, the
   album's search waits, so that **Get this album** doesn't look for those
-  songs. If Axis stops after the files went and before it records this,
-  the next recognition finds the other copy all the same.
+  songs, and the album's page says so, with a link to that folder on
+  **Music on disk**. If Axis stops after the files went and before it
+  records this, the next recognition finds the other copy all the same.
+  When you said earlier which album that folder is, your answer stays: the
+  songs are linked with no new question.
+- When you remove the album from Axis, its second copy doesn't bring it
+  back. The folder stays on **Music on disk** as it was.
 - A deleted song can be put back from **Recycled duplicates** while it is
   in the recycle folder. It comes back as a file of no album, and Axis
   recognizes its folder again.

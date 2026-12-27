@@ -63,7 +63,9 @@
 #define RETRY_MAX_S  86400
 /* After another import of its album, or with a file still being written,
  * a drop is tried again this soon, twice as long after each further try
- * (at most a quarter of an hour), and none of its files is read meanwhile. */
+ * (at most a quarter of an hour), and none of its files is read meanwhile.
+ * Its tries are counted apart from MusicBrainz's (music_drop.busy_attempts),
+ * from 0 again once it gets past them. */
 #define BUSY_S       60
 #define BUSY_MAX_S   900
 /* The names shown of each import folder. */
@@ -444,15 +446,39 @@ seen_of(
 	/* (A drop the look's bound cut is looked at whole by the next look,
 	 * which goes on after the one before it; one that alone filled the
 	 * bound is too big to be looked at whole, and the next look goes on
-	 * after it.) */
-	*cursor = g_strdup("");
-	if (!result->reached_end && seen->len > 1)
-		g_ptr_array_remove_index(seen, seen->len - 1);
-	else if (!result->reached_end && seen->len == 1)
-		((Seen *)g_ptr_array_index(seen, 0))->cut = TRUE;
-	if (!result->reached_end && seen->len > 0) {
-		g_free(*cursor);
-		*cursor = g_strdup(((Seen *)g_ptr_array_index(seen, seen->len - 1))->name);
+	 * after it.  The bound filled by names the look lists no entry for, a
+	 * folder's folders or the partial names of a copy: a folder that alone
+	 * filled it is too big as well, and after a top-level name the next look
+	 * goes on after that name, so that every look gets further.) */
+	if (result->reached_end) {
+		*cursor = g_strdup("");
+	} else {
+		g_autofree gchar *at = first_part(result->cursor != NULL ? result->cursor : "");
+		Seen *tail = seen->len > 0 ? g_ptr_array_index(seen, seen->len - 1) : NULL;
+		gboolean inside = result->cursor != NULL && strchr(result->cursor, '/') != NULL;
+		gboolean tail_cut = tail != NULL && strcmp(tail->name, at) == 0;
+
+		if (tail_cut && seen->len > 1) {
+			g_ptr_array_remove_index(seen, seen->len - 1);
+			*cursor = g_strdup(((Seen *)g_ptr_array_index(seen, seen->len - 1))->name);
+		} else if (tail_cut) {
+			tail->cut = TRUE;
+			*cursor = g_strdup(at);
+		} else if (tail != NULL && inside) {
+			/* (A folder begun after the whole drops: read from its start.) */
+			*cursor = g_strdup(tail->name);
+		} else {
+			if (inside) {
+				Seen *big = g_new0(Seen, 1);
+
+				big->name = g_strdup(at);
+				big->entries = g_ptr_array_new();
+				big->is_folder = TRUE;
+				big->cut = TRUE;
+				g_ptr_array_add(seen, big);
+			}
+			*cursor = g_strdup(at);
+		}
 	}
 	for (i = 0; i < seen->len; i++)
 		seen_sum(g_ptr_array_index(seen, i), top);
@@ -476,6 +502,7 @@ typedef struct
 	gint64    import_id;
 	gint64    album_id;
 	gint      attempts;
+	gint      busy_attempts;
 	gboolean  due;		/* retry_after passed, or none */
 	gboolean  cleaned;
 	gboolean  import_open;
@@ -502,8 +529,8 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(Drop, drop_free)
 	" d.looks_still, coalesce(d.title_id, 0), coalesce(d.answer_title_id, 0), d.answered_by, coalesce(d.import_id, 0)," \
 	" coalesce(d.album_id, 0), d.attempts, d.retry_after IS NULL OR d.retry_after <= now(), d.cleaned_at IS NOT NULL," \
 	" EXISTS (SELECT 1 FROM import i WHERE i.id = d.import_id AND i.state IN ('waiting', 'running', 'blocked'))," \
-	" d.is_folder, d.seen_pass"
-#define DROP_N_COLUMNS 18
+	" d.is_folder, d.seen_pass, d.busy_attempts"
+#define DROP_N_COLUMNS 19
 
 static Drop *
 drop_of(
@@ -530,6 +557,7 @@ drop_of(
 	drop->import_open = row_bool(rows, i, 15);
 	drop->is_folder = row_bool(rows, i, 16);
 	drop->seen_pass = row_int(rows, i, 17);
+	drop->busy_attempts = (gint)row_int(rows, i, 18);
 	return drop;
 }
 
@@ -538,7 +566,7 @@ drop_of(
 #define DROP_FORGETS "state = 'settling', code = NULL, still_since = now(), looks_still = 1, candidates = '{}'," \
 	" import_id = NULL, title_id = NULL, album_id = NULL, answer_title_id = NULL, answered_by = NULL," \
 	" agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, near_question = NULL, attempts = 0," \
-	" retry_after = NULL, waiting_since = NULL, filed_at = NULL, cleaned_at = NULL, updated_at = now()"
+	" busy_attempts = 0, retry_after = NULL, waiting_since = NULL, filed_at = NULL, cleaned_at = NULL, updated_at = now()"
 
 /* "10,000". */
 static gchar *
@@ -587,10 +615,18 @@ set_waiting(
 	params[3] = title;
 	params[4] = list->str;
 	return axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'waiting', code = $2, reason = $3,"
-		" title_id = coalesce($4::bigint, title_id), candidates = $5::bigint[], retry_after = NULL,"
+		" title_id = coalesce($4::bigint, title_id), candidates = $5::bigint[], retry_after = NULL, busy_attempts = 0,"
 		" waiting_since = coalesce(waiting_since, now()), updated_at = now() WHERE id = $1::bigint", 5, params, NULL,
 		error);
 }
+
+/* Which tries a settling counts. */
+typedef enum
+{
+	COUNT_NONE,
+	COUNT_LOOKUP,	/* MusicBrainz could not be asked (and the drop got past being busy) */
+	COUNT_BUSY	/* a file still being written, or another import of its album open */
+} Count;
 
 /* The drop settles again (still being written, or another import of its
  * album open): @reason shown, tried again after @after_s. */
@@ -600,7 +636,7 @@ set_settling(
 	gint64        drop_id,
 	const gchar  *reason,
 	gint          after_s,
-	gboolean      count,
+	Count         count,
 	GError      **error
 ){
 	g_autofree gchar *id = int_text(drop_id);
@@ -610,11 +646,24 @@ set_settling(
 	params[0] = id;
 	params[1] = reason;
 	params[2] = after;
-	params[3] = count ? "true" : "false";
+	params[3] = count == COUNT_LOOKUP ? "lookup" : count == COUNT_BUSY ? "busy" : "none";
 	return axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'settling', code = NULL, reason = left($2,"
 		" 4000), retry_after = CASE WHEN $3::integer > 0 THEN now() + $3::integer * interval '1 second' END,"
-		" attempts = attempts + CASE WHEN $4::boolean THEN 1 ELSE 0 END, waiting_since = NULL, updated_at = now()"
+		" attempts = attempts + CASE WHEN $4 = 'lookup' THEN 1 ELSE 0 END, busy_attempts = CASE $4 WHEN 'busy'"
+		" THEN busy_attempts + 1 WHEN 'lookup' THEN 0 ELSE busy_attempts END, waiting_since = NULL, updated_at = now()"
 		" WHERE id = $1::bigint", 4, params, NULL, error);
+}
+
+/* The wait of the next busy try after @tries, and "within 2 minutes". */
+static gint
+busy_wait(
+	gint     tries,
+	gchar  **words
+){
+	gint wait = MIN(BUSY_MAX_S, BUSY_S << MIN(MAX(tries, 0), 4));
+
+	*words = g_strdup_printf("%d minute%s", wait / 60, wait / 60 == 1 ? "" : "s");
+	return wait;
 }
 
 /* "a, b and 2 more". */
@@ -809,7 +858,7 @@ judge_files(
 				"waits until it is done.", partial);
 
 			*judged = JUDGED_SETTLES;
-			return set_settling(self, drop->id, why, 0, FALSE, error);
+			return set_settling(self, drop->id, why, 0, COUNT_NONE, error);
 		}
 	}
 	/* 3. What Axis does not file. */
@@ -900,7 +949,7 @@ judge_files(
 		if (fd < 0) {
 			if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
 				*judged = JUDGED_SETTLES;
-				return set_settling(self, drop->id, NULL, 0, FALSE, error);
+				return set_settling(self, drop->id, NULL, 0, COUNT_NONE, error);
 			}
 			continue;
 		}
@@ -908,11 +957,14 @@ judge_files(
 		if (!axis_import_watch_values_equal(&now, &e->values) ||
 		    axis_import_watch_lease(fd) == AXIS_IMPORT_WATCH_LEASE_WRITING) {
 			g_autofree gchar *path = shown(e->path);
-			g_autofree gchar *why = g_strdup_printf("%s is still being written. Axis waits until it is done.", path);
+			g_autofree gchar *within = NULL;
+			gint wait = busy_wait(drop->busy_attempts, &within);
+			g_autofree gchar *why = g_strdup_printf("%s is still being written. Axis waits until it is done, and looks "
+				"again within %s.", path, within);
 
 			close(fd);
 			*judged = JUDGED_SETTLES;
-			return set_settling(self, drop->id, why, MIN(BUSY_MAX_S, BUSY_S << MIN(drop->attempts, 4)), TRUE, error);
+			return set_settling(self, drop->id, why, wait, COUNT_BUSY, error);
 		}
 		close(fd);
 	}
@@ -938,7 +990,7 @@ judge_files(
 			if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
 				*judged = JUDGED_SETTLES;
 				g_clear_pointer(files, g_ptr_array_unref);
-				return set_settling(self, drop->id, NULL, 0, FALSE, error);
+				return set_settling(self, drop->id, NULL, 0, COUNT_NONE, error);
 			}
 			unreadable++;
 			continue;
@@ -952,7 +1004,7 @@ judge_files(
 			close(fd);
 			*judged = JUDGED_SETTLES;
 			g_clear_pointer(files, g_ptr_array_unref);
-			return set_settling(self, drop->id, why, 0, FALSE, error);
+			return set_settling(self, drop->id, why, 0, COUNT_NONE, error);
 		}
 		if (self->probe == NULL || !axis_probe_inspect_fd(self->probe, fd, (gint64)st.st_size, &info, &local) ||
 		    info == NULL || g_strcmp0(info->status, "ok") != 0 || info->audio_streams <= 0) {
@@ -1106,17 +1158,20 @@ file_drop(
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
 		if (g_error_matches(local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY)) {
-			g_autofree gchar *text = g_strdup_printf("This is %s, and another import of the album is open, which the "
-				"album's page shows. Axis files these songs once that import ends.", label);
 			g_autoptr(AxisDbResult) tries = NULL;
+			g_autofree gchar *within = NULL;
+			g_autofree gchar *text = NULL;
 			const gchar *one[1];
+			gint wait;
 
 			one[0] = id;
-			if (!axis_db_pool_exec(self->pool, "SELECT attempts FROM music_drop WHERE id = $1::bigint", 1, one, &tries,
-			        error))
+			if (!axis_db_pool_exec(self->pool, "SELECT busy_attempts FROM music_drop WHERE id = $1::bigint", 1, one,
+			        &tries, error))
 				return FALSE;
-			return set_settling(self, drop_id, text, MIN(BUSY_MAX_S, BUSY_S << MIN(axis_db_result_get_n_rows(tries) >
-				0 ? row_int(tries, 0, 0) : 0, 4)), TRUE, error);
+			wait = busy_wait(axis_db_result_get_n_rows(tries) > 0 ? (gint)row_int(tries, 0, 0) : 0, &within);
+			text = g_strdup_printf("This is %s, and another import of the album is open, which the album's page shows. "
+				"Axis looks again within %s, and files these songs once that import has ended.", label, within);
+			return set_settling(self, drop_id, text, wait, COUNT_BUSY, error);
 		}
 		if (local->domain == AXIS_IMPORT_ERROR) {
 			g_autofree gchar *text = g_strdup_printf("This is %s, but Axis could not start the import of these files "
@@ -1136,7 +1191,7 @@ file_drop(
 	if (!axis_db_conn_exec(conn, "UPDATE music_drop SET state = 'importing', code = NULL, reason = NULL,"
 	        " album_id = $2::bigint, import_id = $3::bigint, title_id = $4::bigint, candidates = '{}',"
 	        " agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, near_question = NULL, retry_after = NULL,"
-	        " attempts = 0,"
+	        " attempts = 0, busy_attempts = 0,"
 	        " waiting_since = NULL, updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error) ||
 	    !axis_db_conn_commit(conn, error))
 		goto out;
@@ -1683,7 +1738,7 @@ take_drop(
 	if (g_strcmp0(verdict.state, "later") == 0) {
 		gint wait = MIN(RETRY_MAX_S, RETRY_S << MIN(drop->attempts, 8));
 
-		ok = set_settling(self, drop->id, verdict.reason, wait, TRUE, error);
+		ok = set_settling(self, drop->id, verdict.reason, wait, COUNT_LOOKUP, error);
 		/* (MusicBrainz is away: the other drops wait for the next run.) */
 		*stop = TRUE;
 	} else if (g_strcmp0(verdict.state, "sure") == 0) {
@@ -1884,6 +1939,7 @@ look_folder(
 			d->title_id = 0;
 			d->album_id = 0;
 			d->attempts = 0;
+			d->busy_attempts = 0;
 			g_clear_pointer(&d->answered_by, g_free);
 			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET signature = $2, " DROP_FORGETS ", reason = NULL,"
 				" seen_at = now(), seen_pass = $3::bigint WHERE id = $1::bigint", 3, params, NULL, error);

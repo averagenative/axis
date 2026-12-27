@@ -1708,6 +1708,7 @@ typedef struct
 	gchar     *digest;		/* of its files as they are, and of @lost */
 	GPtrArray *names;		/* the names of the files Delete this copy moves */
 	GPtrArray *lost;		/* the songs only this copy holds, by title */
+	GArray    *lost_ids;	/* gint64: their recordings, in the same order */
 } AxisMusicCopy;
 
 typedef struct

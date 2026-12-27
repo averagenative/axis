@@ -1064,6 +1064,9 @@ typedef struct
 	gboolean        changed;	/* File these songs: shown again, as its question changed */
 	const gchar    *how;		/* File these songs, shown again: the answer posted */
 	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
+	gint64          copy_unit;	/* a copy on disk its search waits for (Music on disk), 0 for none */
+	gchar          *copy_folder;	/* that copy's folder, shown */
+	gchar          *copy_root;	/* and its Music folder's name */
 	GError         *error;
 } AlbumWork;
 
@@ -1084,6 +1087,8 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_clear_pointer(&work->songs, axis_music_songs_free);
+	g_free(work->copy_folder);
+	g_free(work->copy_root);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -1172,6 +1177,24 @@ album_run(
 	if (work->searches && (!axis_music_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL,
 	        &work->error) || (work->admin && !axis_music_blocklist(self, work->id, &work->blocks, &work->error))))
 		return;
+	/* (Stage 4's second part.)  A copy of it on disk that its search waits
+	 * for, as the schedule does (AXIS_MUSIC_COPY_WAITS_SQL). */
+	if (work->searches && work->facts->get_missing) {
+		g_autoptr(AxisDbResult) row = NULL;
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->id);
+		const gchar *params[1];
+
+		params[0] = id;
+		if (!axis_db_pool_exec(self->pool, "SELECT cw.id, cw.shown, r.name FROM music_disk_unit cw"
+		        " JOIN library_root r ON r.id = cw.root_id WHERE cw.album_id = $1::bigint AND "
+		        AXIS_MUSIC_COPY_WAITING_SQL("cw") " ORDER BY cw.id LIMIT 1", 1, params, &row, &work->error))
+			return;
+		if (axis_db_result_get_n_rows(row) > 0) {
+			axis_db_result_get_int64(row, 0, 0, &work->copy_unit);
+			work->copy_folder = g_strdup(axis_db_result_get_text(row, 0, 1));
+			work->copy_root = g_strdup(axis_db_result_get_text(row, 0, 2));
+		}
+	}
 }
 
 /* "CD", "2 x CD", "CD + DVD-Video": a release's media in a few words. */
@@ -1452,6 +1475,15 @@ search_card(AlbumWork *work)
 		g_autofree gchar *line = g_strdup_printf("The next scheduled search is no sooner than %s.", when);
 
 		ADD(card, axis_web_storage_text(NULL, line));
+	}
+	if (work->copy_unit > 0) {
+		g_autofree gchar *href = g_strdup_printf("/music/on-disk?unit=%" G_GINT64_FORMAT, work->copy_unit);
+		g_autofree gchar *after = g_strdup_printf(", in %s, so that Get this album does not look for songs that copy "
+			"holds.", work->copy_root != NULL ? work->copy_root : "its Music folder");
+
+		ADD(card, words_with_link(HTMX_NODE(htmx_p_new()), "The search waits until Axis has recognized the copy of "
+			"this album in ", href, work->copy_folder != NULL && work->copy_folder[0] != '\0' ? work->copy_folder :
+			"the top of the folder", after));
 	}
 	if (s == NULL) {
 		ADD(card, axis_web_storage_text(NULL, "Not searched yet."));

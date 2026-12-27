@@ -5660,6 +5660,7 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	g_autofree gchar *inbox = g_build_filename(fx->disk, "inbox", NULL);
 	g_autofree gchar *asked = NULL;
 	g_autofree gchar *loose = NULL;
+	g_autofree gchar *two = NULL;
 	g_autofree gchar *anchor = NULL;
 	g_autofree gchar *action = NULL;
 	g_autofree gchar *choices = NULL;
@@ -5695,6 +5696,23 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT ", 'Still coming', true, '%064d', 3, 3, 30) RETURNING id", root, 2));
 	g_assert_nonnull(asked);
 	g_assert_nonnull(loose);
+	/* (Of two albums Axis cannot tell apart, neither is drawn as the
+	 * answer; and one whose import waits for its turn.) */
+	two = q_text(fx, "INSERT INTO music_drop (root_id, name, is_folder, signature, state, code, reason, files, songs,"
+		" size, candidates, waiting_since) VALUES (%" G_GINT64_FORMAT ", 'Bo Sample - Two', true, '%064d',"
+		" 'waiting', 'asked', 'Axis is not sure which album this is. The files fit 2 albums of that title.', 12, 12,"
+		" 1000, '{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}', now()) RETURNING id", root, 3, title,
+		title_of(fx, AXIS_TEST_MB_B8));
+	g_assert_nonnull(two);
+	{
+		g_autofree gchar *import = q_text(fx, "INSERT INTO import (module, owner_id, title_label, source_path, state,"
+			" kind) VALUES ('music', 1, 'Copperfen Nights', 'Queued', 'waiting', 'folder') RETURNING id");
+
+		g_assert_nonnull(import);
+		g_free(q_text(fx, "INSERT INTO music_drop (root_id, name, is_folder, signature, state, import_id, files, songs,"
+			" size) VALUES (%" G_GINT64_FORMAT ", 'Queued', true, '%064d', 'importing', %s, 2, 2, 20) RETURNING id",
+			root, 4, import));
+	}
 
 	reply = get_as(fx, fx->admin, "/music/import-folder");
 	g_assert_cmpuint(reply.status, ==, 200);
@@ -5713,9 +5731,32 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Look again");
 	assert_contains(reply.body, "Settling. Axis takes this folder once it stops changing.");
 	assert_contains(reply.body, "This folder holds 3 files, 3 of them audio, ");
+	assert_contains(reply.body, "Waits to be filed. Its import waits for its turn, or for the disk, and then Axis "
+		"files these files.");
 	assert_contains(reply.body, ">What is in this import folder<");
 	anchor = g_strdup_printf("id=\"drop-%s\"", asked);
 	assert_contains(reply.body, anchor);
+	/* One candidate: its button filled; two: both outlined. */
+	{
+		g_autofree gchar *two_anchor = g_strdup_printf("id=\"drop-%s\"", two);
+		const gchar *one_card = strstr(reply.body, anchor);
+		const gchar *two_card = strstr(reply.body, two_anchor);
+		const gchar *one_end;
+		const gchar *two_end;
+		g_autofree gchar *one_part = NULL;
+		g_autofree gchar *two_part = NULL;
+
+		g_assert_nonnull(one_card);
+		g_assert_nonnull(two_card);
+		one_end = strstr(one_card + 1, "id=\"drop-");
+		two_end = strstr(two_card + 1, "id=\"drop-");
+		one_part = one_end != NULL ? g_strndup(one_card, (gsize)(one_end - one_card)) : g_strdup(one_card);
+		two_part = two_end != NULL ? g_strndup(two_card, (gsize)(two_end - two_card)) : g_strdup(two_card);
+		assert_contains(one_part, "It is Copperfen Nights");
+		assert_contains(one_part, "button-primary");
+		assert_contains(two_part, "It is Copperfen Nights (Remixes)");
+		assert_lacks(two_part, "button-primary");
+	}
 	assert_lacks(reply.body, "onitor");
 	assert_csp_clean(reply.body);
 	save_page("import-folder.html", reply.body);
@@ -5738,7 +5779,7 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 
 	/* Six: one notice that counts them. */
-	for (i = 1; i <= 4; i++)
+	for (i = 1; i <= 3; i++)
 		g_free(q_text(fx, "INSERT INTO music_drop (root_id, name, is_folder, signature, state, code, reason,"
 			" waiting_since) VALUES (%" G_GINT64_FORMAT ", 'Other %u', true, '%064u', 'waiting', 'not_music', 'No"
 			" audio file.', now()) RETURNING id", root, i, i + 10));
@@ -5839,8 +5880,10 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
  * what goes and where, the songs only that copy holds, the files of a
  * second copy that stay, and that the other copy stays; a page whose copy
  * changed is shown again, nothing deleted; Keep both takes the album off
- * the list.  A viewer has no button.  (Review of pull request 215,
- * findings 1 and 10.)
+ * the list.  A viewer has no button.  A deletion that stops part-way says
+ * what went and what stays, and while the album's search waits for the
+ * other copy, its page says so, linking to that copy on Music on disk.
+ * (Reviews of pull request 215: findings 1 and 10; second, 9, 10 and 11.)
  */
 static void
 test_duplicates_page(Fixture *fx, gconstpointer data)
@@ -5941,10 +5984,11 @@ test_duplicates_page(Fixture *fx, gconstpointer data)
 	/* Its page: exactly what goes, where, for how long, and what stays. */
 	reply = get_as(fx, fx->admin, confirm);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Axis moves the 2 audio files of B Folder/Copperfen Nights, in music, that are tracks "
-		"of the album to the recycle folder of the disk (.axis-recycle at its top). It keeps them there");
+	assert_contains(reply.body, "Axis moves the 2 audio files that are tracks of the album, from B Folder/Copperfen "
+		"Nights in music, to the recycle folder of the disk (.axis-recycle at its top). It keeps them there");
 	assert_contains(reply.body, "for 2 days");
 	assert_contains(reply.body, "1 other audio file of this folder is not a track of the album, so it stays: ");
+	assert_contains(reply.body, ". Once Axis sees that the folder changed, Music on disk may ask you about it.");
 	assert_contains(reply.body, "03 - Song.flac");
 	assert_lacks(reply.body, "in this copy only");
 	assert_contains(reply.body, "A Folder/Copperfen Nights, in music stays as it is. The folder itself stays too, "
@@ -6027,6 +6071,59 @@ test_duplicates_page(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "B Folder/Copperfen Nights");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), ==, 7);
+
+	/* The own copy deleted, and a file of it replaced on disk since the
+	 * scan: Axis stops there, and the reply says what went and what
+	 * stays.  (The jobs stop first: the recognition it queues stays
+	 * queued, to be seen.) */
+	if (fx->jobs != NULL) {
+		axis_job_queue_stop(fx->jobs, 10000);
+		g_assert_true(axis_job_queue_wait_threads(fx->jobs, AXIS_TEST_WAIT_MS));
+		g_clear_object(&fx->jobs);
+	}
+	g_free(q_text(fx, "UPDATE music_album SET get_missing = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", album));
+	{
+		g_autoptr(GPtrArray) albums = NULL;
+		g_autofree gchar *action = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete", album);
+		g_autofree gchar *form = NULL;
+		g_autofree gchar *replaced = g_strdup_printf("%s/music/A Folder/Copperfen Nights/02 - Song.flac", fx->disk);
+		const AxisMusicCopies *copies;
+
+		g_assert_true(axis_music_copies_list(fx->music, album, &albums, &error));
+		g_assert_no_error(error);
+		copies = g_ptr_array_index(albums, 0);
+		for (i = 0; i < copies->copies->len; i++) {
+			const AxisMusicCopy *copy = g_ptr_array_index(copies->copies, i);
+
+			if (copy->own)
+				form = g_strdup_printf("copy=%s&digest=%s", copy->key, copy->digest);
+		}
+		g_assert_nonnull(form);
+		g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+		g_assert_no_error(error);
+		g_assert_true(g_file_set_contents(replaced, "another flac", -1, &error));
+		g_assert_no_error(error);
+		reply = post_as(fx, fx->admin, "/duplicates", action, form);
+		assert_contains(reply.body, "Partly deleted");
+		assert_contains(reply.body, "1 of the 4 audio files of this copy went to the recycle folder of the disk, and "
+			"the other 3 stay where they are. Axis stopped there: the file on disk is not the one the library records");
+		assert_lacks(reply.body, "Not deleted");
+		assert_lacks(reply.body, "look again..");
+		axis_test_reply_clear(&reply);
+	}
+	/* Meanwhile the album's search waits for the other copy, and its page
+	 * says so. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+		g_autofree gchar *href = g_strdup_printf("href=\"/music/on-disk?unit=%s\"", second);
+
+		reply = get_as(fx, fx->admin, page);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "The search waits until Axis has recognized the copy of this album in ");
+		assert_contains(reply.body, href);
+		assert_contains(reply.body, ", in music, so that Get this album does not look for songs that copy holds.");
+		axis_test_reply_clear(&reply);
+	}
 }
 
 int

@@ -265,9 +265,10 @@ drop_card(
 				i));
 			g_autofree gchar *label = g_strdup_printf("It is %s", (const gchar *)g_ptr_array_index(
 				drop->candidate_labels, i));
-			/* (The best candidate first, drawn as the answer.) */
-			HtmxNode *form = axis_web_action_row_post(row, i == 0 ? AXIS_WEB_ACTION_MAIN : AXIS_WEB_ACTION_PLAIN,
-				action, label);
+			/* (The only candidate drawn as the answer; of several, which
+			 * Axis could not tell apart, none.) */
+			HtmxNode *form = axis_web_action_row_post(row, drop->candidates->len == 1 ? AXIS_WEB_ACTION_MAIN :
+				AXIS_WEB_ACTION_PLAIN, action, label);
 
 			axis_web_auth_add(form, axis_web_auth_hidden("act", "answer"));
 			axis_web_auth_add(form, axis_web_auth_hidden("title", title));

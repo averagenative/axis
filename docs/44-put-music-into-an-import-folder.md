@@ -129,7 +129,11 @@ that ends in `.part`, `.partial`, `.crdownload`, `.download`, `.tmp`,
 `.temp` or `~`), or a song that a program still has open for writing,
 waits until the file is done. While a song is open for writing, Axis reads
 none of the folder's files and tries again after a minute, then after longer
-each time, up to 15 minutes.
+each time, up to 15 minutes. The same wait holds an album's folder while
+another import of that album is open, such as a download that is being
+filed. The card says how long until Axis looks again. Once the file is
+done, or the other import has ended, the next wait starts at a minute
+again.
 
 Some programs write each file under a name that begins with a dot first,
 such as `.01 - Copperfen Nights.flac.Xa8f2`, and rename it when it is done:
@@ -195,7 +199,7 @@ three or fewer wait.
 
 | The card says | What to do |
 | --- | --- |
-| Axis isn't sure which album this is | Select the album it is, such as **It is Copperfen Nights by Bo Sample**. |
+| Axis isn't sure which album this is | Select the album it is, such as **It is Copperfen Nights by Bo Sample**. When more than one album fits, no answer is drawn as the main one: read each before you select it. |
 | This is an album that isn't in Axis | Select **Add the album and file it**, or turn on **Add albums that are not in Axis yet**. |
 | Your library already has songs of this album that Axis didn't file | Read the question, then select **File these songs beside them** or **File the album in its own folder**. Each answer says what it does. |
 | Choose a Music folder for new albums | Choose it in the import folder's card, then select **Save the choices**. Axis looks again by itself. |
@@ -211,7 +215,7 @@ three or fewer wait.
 | The name holds a control character | Rename it. The page shows the character as an escape. |
 | This folder holds more than 200 audio files | Put each album's folder at the top on its own. |
 | This folder holds more than 10,000 files and folders | Put each album's folder at the top of the import folder on its own, or copy the albums in a few at a time. Axis takes nothing from a folder this big. |
-| The import ended without filing these files | Read the reason, then select **Look again**. This happens, for example, when someone dismisses the import on the **Imports** page. |
+| The import ended without filing these files | Read the reason, then select **Look again**. This happens, for example, when someone dismisses the import on the **Imports** page. When Axis dismissed it, because the folder changed while a question waited, the reason says "Dismissed by Axis". |
 | Axis couldn't read any of the audio files in this folder | Check the files. They may be damaged, or not what their names say. |
 | Some tracks fit the album only in part | Check the files that the card names. Select **File these songs** if they are the album's songs, or **Leave it there**. Your answer is for the files that the question was about: when they change before Axis files them, Axis asks again about the files as they are. |
 
@@ -238,12 +242,13 @@ a Mac's `._` files, each 20 MiB at most. Any other file, such as a PDF
 booklet, stays, and so does its folder. The cue sheet and the rip log go to
 the recycle folder with the cover; Axis doesn't move them into the album's
 folder. They stay in the recycle folder for the time set in
-**Keep files replaced by an upgrade for**, two days by default, and an
-administrator can put them back from **Duplicates**, then **Recycled
-duplicates**. When an audio file is left in the folder, such as a song that
-the album has already, Axis cleans up nothing of that folder, so that no
-song of yours goes, and the card says so. Axis never removes the import
-folder itself.
+**Keep files replaced by an upgrade for**, two days by default. They aren't
+listed on the **Duplicates** page under **Recycled duplicates**, so Axis
+doesn't put them back for you: take a file back from the recycle folder
+yourself before its time is over. When an audio file is left in the
+folder, such as a song that the album has already, Axis cleans up nothing
+of that folder, so that no song of yours goes, and the card says so. Axis
+never removes the import folder itself.
 
 ## Two copies of an album
 
@@ -308,8 +313,11 @@ between them. See
   question waits, and an import dismissed elsewhere; songs that came while
   the album was filed, taken again; a folder that brings no song the album
   lacks; an answer forgotten when the folder changes or on **Look again**;
-  a folder of more than the look's bound, and the names after it; and a
-  Mac's `.DS_Store` and `._` files cleaned up.
+  a folder of more than the look's bound, and the names after it, also
+  when the folder holds only names that Axis passes by; a folder held
+  while another import of its album is open, with the wait on its card;
+  an import dismissed by Axis, in the import folder's words; and a Mac's
+  `.DS_Store` and `._` files cleaned up.
 - The **Import folder** page, its notices, and two copies of an album on
   **Duplicates** are covered by `tests/test-web-music.c` on 2026-12-26.
 - Not verified on a running installation.
