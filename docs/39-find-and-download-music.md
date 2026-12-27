@@ -777,8 +777,11 @@ Axis moves only the files that it linked to the album's songs into the
 recycle folder (`.axis-recycle` at the top of their disk), one at a time,
 and then removes the album, as **Remove** does. The folder stays, even when
 it's left empty. Until the time is up, an administrator can put a file back
-from **Duplicates**, then **Recycled duplicates**, as a file of no album. The album's
-**History** says how many files went. No notice is made: you did it.
+from **Duplicates**, then **Recycled duplicates**, as a file of no album.
+The album's **History** says how many files went. No notice is made: you
+did it. If **Keep files replaced by an upgrade for** is `0`, the recycle
+folder keeps nothing, and the button reads **Remove and delete its files
+for good**.
 
 - If the album's files changed after the page was drawn, for example
   because a song was filed into its folder, nothing is moved, and the page
