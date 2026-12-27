@@ -1164,7 +1164,8 @@ static const AxisImportOwnerInfo owner_info = {
 	NULL,	/* own_folder: a book is filed under the names Axis gives */
 	book_judge,
 	block_state,
-	NULL	/* album_decide: the Music module's */
+	NULL,	/* album_decide: the Music module's */
+	NULL	/* album_tag: the Music module's */
 };
 
 void

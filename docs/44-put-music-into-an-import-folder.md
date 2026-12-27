@@ -260,7 +260,8 @@ between them. See
 ## Known limits
 
 - Axis doesn't write tags into the songs that it files from an import
-  folder yet.
+  folder yet, even with **Write tags at import** on. Each song is filed
+  as you put it there, byte for byte.
 - The settle time is two minutes, and you can't change it.
 - A folder that Axis doesn't recognize has **Look again**, not a search
   for its album. Tag its files or rename its folder first.
