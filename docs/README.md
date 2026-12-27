@@ -78,6 +78,7 @@ folder.
 | Find out whether Calibre-Web-Automated took a book, or take its file back | [What "Handed over" does and doesn't say](30-hand-books-to-calibre-web-automated.md#what-handed-over-does-and-doesnt-say) |
 | Read a book in my browser, or download its file to read elsewhere | [Read a book, download it, or send it to a Kindle](31-read-or-download-a-book.md) |
 | Send a book to my Kindle by mail, now or when it arrives | [Send a book to your Kindle](31-read-or-download-a-book.md#send-a-book-to-your-kindle) |
+| Send books to a family member's Kindle from my own account | [Add a family member's Kindle to your account](31-read-or-download-a-book.md#add-a-family-members-kindle-to-your-account) |
 | Set up the mail server that sends books to a Kindle | [Set up sending books to a Kindle](31-read-or-download-a-book.md#set-up-sending-books-to-a-kindle) |
 | Let a user read and download books | [Let a user read and download books](31-read-or-download-a-book.md#let-a-user-read-and-download-books) |
 | Keep a list of the albums I want, found by artist or title in MusicBrainz, or ticked on an artist's list, and have Axis download them into a Music folder | [Find and download music](39-find-and-download-music.md) |

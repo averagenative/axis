@@ -290,6 +290,7 @@ typedef struct
 	GPtrArray *waiting;	/* AxisBooksDevice: the person's that wait */
 	GPtrArray *sends;	/* AxisBooksSend: the last ones */
 	GPtrArray *wishes;	/* AxisBooksDevice: the devices of the person's wishes for this book */
+	GArray    *last_press;	/* gint64: the devices of the person's last send by hand, of any book, in one press */
 	gint64     person_day;	/* the person's sends of the last 24 hours */
 	gint64     installation_day;
 	gint64     per_person;
@@ -322,20 +323,43 @@ axis_books_send_offer(
 );
 
 /**
- * AxisBooksAskAnswer:
- * @id: the send made, 0 when none was
- * @refused: (nullable): why none was, a sentence
- * @confirm: a send of the book to the address by the person was made
- *   within 24 hours: none is made until @again is given
- * @open: one is on its way already
+ * AxisBooksAskDevice:
+ * @id: the device
+ * @name: its name
+ * @last_us: when the person last sent the book to its address (a send that
+ *   may have reached it), 0 for never
+ * @recent: that was within 24 hours
+ * @send_id: the send made to it, 0 when none was
+ *
+ * One device of a send asked for, as the confirmation lists it.
  */
 typedef struct
 {
 	gint64    id;
-	gchar    *refused;
-	gboolean  confirm;
-	gboolean  open;
-	gboolean  not_found;	/* no such book, or no such device of the person */
+	gchar    *name;
+	gint64    last_us;
+	gboolean  recent;
+	gint64    send_id;
+} AxisBooksAskDevice;
+
+/**
+ * AxisBooksAskAnswer:
+ * @id: the send made (the first, when several were), 0 when none was
+ * @refused: (nullable): why none was, a sentence
+ * @confirm: a send of the book to one of the addresses by the person was
+ *   made within 24 hours: none is made until @again is given
+ * @open: a send to each of them is on its way already
+ * @devices: (nullable): #AxisBooksAskDevice, each device asked for that is
+ *   the person's, in the order of their names
+ */
+typedef struct
+{
+	gint64     id;
+	gchar     *refused;
+	gboolean   confirm;
+	gboolean   open;
+	gboolean   not_found;	/* no such book, or a device that is not the person's */
+	GPtrArray *devices;
 } AxisBooksAskAnswer;
 
 void
@@ -348,6 +372,30 @@ axis_books_send_ask(
 	gint64                  book_id,
 	const AxisBooksPerson  *who,
 	gint64                  device_id,
+	gboolean                again,
+	AxisBooksAskAnswer     *answer,
+	GError                **error
+);
+
+/**
+ * axis_books_send_ask_several:
+ * @device_ids: (array length=n_devices): the devices ticked, each once
+ *
+ * A send by hand of @book_id to each of @device_ids, in one transaction:
+ * one send for each device, or none.  Each device is checked as one alone
+ * is, and the limits of the last 24 hours count each device as one send:
+ * when they leave room for fewer than @n_devices, none is made and
+ * @refused says how many were asked for and how many are left.  When the
+ * book went to one of the addresses within 24 hours, none is made until
+ * @again is given, and @devices says of each what was sent when.
+ */
+gboolean
+axis_books_send_ask_several(
+	AxisBooks              *self,
+	gint64                  book_id,
+	const AxisBooksPerson  *who,
+	const gint64           *device_ids,
+	guint                   n_devices,
 	gboolean                again,
 	AxisBooksAskAnswer     *answer,
 	GError                **error

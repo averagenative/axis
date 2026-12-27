@@ -999,6 +999,7 @@ axis_books_send_offer_clear(AxisBooksSendOffer *offer)
 	g_clear_pointer(&offer->waiting, g_ptr_array_unref);
 	g_clear_pointer(&offer->sends, g_ptr_array_unref);
 	g_clear_pointer(&offer->wishes, g_ptr_array_unref);
+	g_clear_pointer(&offer->last_press, g_array_unref);
 	memset(offer, 0, sizeof(*offer));
 }
 
@@ -1269,6 +1270,23 @@ axis_books_send_offer(
 		for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 			g_ptr_array_add(offer->wishes, device_from(result, i));
 	}
+	{
+		/* The devices of the person's last press of Send, of any book: the
+		 * sends of one press share their transaction's time. */
+		g_autoptr(AxisDbResult) result = NULL;
+		const gchar *mine[1] = { user };
+
+		offer->last_press = g_array_new(FALSE, FALSE, sizeof(gint64));
+		if (!axis_db_conn_exec(conn, "SELECT s.device_id FROM book_send s WHERE s.user_id = $1::bigint"
+		        " AND s.why = 'by_hand' AND s.device_id IS NOT NULL AND s.created_at = (SELECT max(l.created_at)"
+		        " FROM book_send l WHERE l.user_id = $1::bigint AND l.why = 'by_hand')", 1, mine, &result, error))
+			goto out;
+		for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+			gint64 device = int_at(result, i, 0);
+
+			g_array_append_val(offer->last_press, device);
+		}
+	}
 	if (!sends_of(conn, book_id, who, &offer->sends, &offer->open, error))
 		goto out;
 	/* Why there is no Send, the first that holds. */
@@ -1340,10 +1358,20 @@ out:
 
 /* ── A send asked for ───────────────────────────────────────────── */
 
+static void
+ask_device_free(AxisBooksAskDevice *device)
+{
+	if (device == NULL)
+		return;
+	g_free(device->name);
+	g_free(device);
+}
+
 void
 axis_books_ask_answer_clear(AxisBooksAskAnswer *answer)
 {
 	g_free(answer->refused);
+	g_clear_pointer(&answer->devices, g_ptr_array_unref);
 	memset(answer, 0, sizeof(*answer));
 }
 
@@ -1428,12 +1456,32 @@ typedef struct
 	AxisBooks              *self;
 	gint64                  book_id;
 	const AxisBooksPerson  *who;
-	gint64                  device_id;
+	gchar                  *devices;	/* the ids, each once, as an array's text: "{3,5}" */
+	guint                   n_devices;
 	gboolean                again;
 	MailSettings           *s;
 	AxisBooksAskAnswer     *answer;
 } Ask;
 
+static AxisBooksAskDevice *
+ask_device_of(
+	AxisBooksAskAnswer *answer,
+	gint64              id
+){
+	guint i;
+
+	for (i = 0; i < answer->devices->len; i++) {
+		AxisBooksAskDevice *d = g_ptr_array_index(answer->devices, i);
+
+		if (d->id == id)
+			return d;
+	}
+	return NULL;
+}
+
+/* One transaction for every device asked for: each is checked, then the
+ * sends are made, one for each device, or none (the savepoint takes back
+ * those made when one cannot be). */
 static gboolean
 ask_work(
 	AxisDbConn  *conn,
@@ -1445,30 +1493,35 @@ ask_work(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *book = int_text(ask->book_id);
 	g_autofree gchar *user = int_text(ask->who->id);
-	g_autofree gchar *device = int_text(ask->device_id);
+	g_autofree gchar *file = NULL;
 	g_autofree gchar *label = NULL;
-	const gchar *params[8];
+	const gchar *params[2];
 	const gchar *why = NULL;
+	gboolean several = ask->n_devices > 1;
+	gboolean recent = FALSE;
 	SendFile f;
 	gint64 person = 0;
 	gint64 day = 0;
 	gint64 title_id = 0;
 	gboolean ok = FALSE;
+	guint i;
 
+	/* (A transaction tried again begins from nothing.) */
 	g_clear_pointer(&answer->refused, g_free);
+	g_clear_pointer(&answer->devices, g_ptr_array_unref);
+	answer->devices = g_ptr_array_new_with_free_func((GDestroyNotify)ask_device_free);
 	answer->confirm = FALSE;
 	answer->open = FALSE;
 	answer->not_found = FALSE;
 	answer->id = 0;
+	memset(&f, 0, sizeof(f));
 	/* Every send of the installation is counted and made under one lock. */
 	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(" AXIS_BOOKS_SEND_LOCK ")", 0, NULL, NULL, error))
 		return FALSE;
 	params[0] = book;
 	params[1] = user;
-	params[2] = device;
-	if (!axis_db_conn_exec(conn, "SELECT b.title_id, u.disabled, u.role, u.books_in_hand, d.id IS NOT NULL, d.state,"
-	        " d.address FROM book b, app_user u LEFT JOIN book_device d ON d.id = $3::bigint AND d.user_id = u.id"
-	        " WHERE b.id = $1::bigint AND u.id = $2::bigint", 3, params, &result, error))
+	if (!axis_db_conn_exec(conn, "SELECT b.title_id, u.disabled, u.role, u.books_in_hand FROM book b, app_user u"
+	        " WHERE b.id = $1::bigint AND u.id = $2::bigint", 2, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0) {
 		answer->not_found = TRUE;
@@ -1476,17 +1529,39 @@ ask_work(
 	}
 	title_id = int_at(result, 0, 0);
 	why = person_reason(TRUE, bool_at(result, 0, 1), axis_db_result_get_text(result, 0, 2), bool_at(result, 0, 3));
-	if (why == NULL && !bool_at(result, 0, 4)) {
-		/* Another person's device is one that does not exist. */
-		answer->not_found = TRUE;
-		return TRUE;
-	}
-	if (why == NULL)
-		why = device_reason(TRUE, axis_db_result_get_text(result, 0, 5), axis_db_result_get_text(result, 0, 6),
-			(const gchar *const *)ask->s->domains);
 	if (why != NULL) {
 		answer->refused = g_strdup_printf("Not sent: %s.", axis_books_send_reason_words(why));
 		return TRUE;
+	}
+	/* Each device, the person's own: another person's is one that does not
+	 * exist, and then none is sent. */
+	g_clear_pointer(&result, axis_db_result_free);
+	{
+		const gchar *mine[2] = { user, ask->devices };
+
+		if (!axis_db_conn_exec(conn, "SELECT d.id, d.name, d.state, d.address FROM book_device d"
+		        " WHERE d.id = ANY($2::bigint[]) AND d.user_id = $1::bigint ORDER BY lower(d.name), d.id", 2, mine,
+		        &result, error))
+			return FALSE;
+	}
+	if (axis_db_result_get_n_rows(result) != ask->n_devices) {
+		answer->not_found = TRUE;
+		return TRUE;
+	}
+	for (i = 0; i < ask->n_devices; i++) {
+		AxisBooksAskDevice *d = g_new0(AxisBooksAskDevice, 1);
+
+		d->id = int_at(result, i, 0);
+		d->name = text_at(result, i, 1);
+		g_ptr_array_add(answer->devices, d);
+		why = device_reason(TRUE, axis_db_result_get_text(result, i, 2), axis_db_result_get_text(result, i, 3),
+			(const gchar *const *)ask->s->domains);
+		if (why != NULL) {
+			answer->refused = several ? g_strdup_printf("Nothing was sent. %s: %s. Untick it to send to the other "
+				"devices.", d->name, axis_books_send_reason_words(why)) : g_strdup_printf("Not sent: %s.",
+				axis_books_send_reason_words(why));
+			return TRUE;
+		}
 	}
 	if (!send_file_read(conn, SEND_FILE_SQL, params, 1, &f, error))
 		return FALSE;
@@ -1529,19 +1604,19 @@ ask_work(
 			goto out;
 		}
 	}
-	/* A send of this file to this address by this person that its job left
-	 * behind holds nobody back. */
+	file = int_text(f.id);
+	/* A send of this file to one of these addresses by this person that its
+	 * job left behind holds nobody back. */
 	{
-		const gchar *left[3] = { g_strdup_printf("%" G_GINT64_FORMAT, f.id), user, device };
+		const gchar *left[3] = { file, user, ask->devices };
 
-		ok = end_left_behind(conn, "s.book_file_id = $1::bigint AND s.user_id = $2::bigint AND s.address_key ="
-			" (SELECT sha256(convert_to(address, 'UTF8')) FROM book_device WHERE id = $3::bigint)", 3, left, NULL,
-			error);
-		g_free((gchar *)left[0]);
-		if (!ok)
+		if (!end_left_behind(conn, "s.book_file_id = $1::bigint AND s.user_id = $2::bigint AND s.address_key IN"
+		        " (SELECT sha256(convert_to(address, 'UTF8')) FROM book_device WHERE id = ANY($3::bigint[]))", 3, left,
+		        NULL, error))
 			goto out;
-		ok = FALSE;
 	}
+	/* Each device is one send of the limits: all of them pass, or none is
+	 * made. */
 	if (!counts_of(conn, ask->who->id, 0, &person, &day, error))
 		goto out;
 	if (person >= ask->s->per_person || day >= ask->s->per_day) {
@@ -1550,52 +1625,107 @@ ask_work(
 		ok = TRUE;
 		goto out;
 	}
+	if (person + ask->n_devices > ask->s->per_person || day + ask->n_devices > ask->s->per_day) {
+		gboolean own = ask->s->per_person - person <= ask->s->per_day - day;
+
+		answer->refused = g_strdup_printf("Nothing was sent: you asked for %u sends, one to each device you ticked, "
+			"and %s of sends in the last 24 hours allows %" G_GINT64_FORMAT " more. Tick fewer devices, or send "
+			"again later.", ask->n_devices, own ? "your limit" : "this Axis's limit", own ? ask->s->per_person -
+			person : ask->s->per_day - day);
+		ok = TRUE;
+		goto out;
+	}
+	/* Of each device: a send of the file on its way, and the last send of the
+	 * book that may have reached it. */
 	g_clear_pointer(&result, axis_db_result_free);
 	{
-		g_autofree gchar *file = int_text(f.id);
+		const gchar *mine[4] = { file, user, book, ask->devices };
+		GString *open = g_string_new(NULL);
+		guint n_open = 0;
 
-		params[0] = file;
-		params[1] = user;
-		params[2] = device;
-		params[3] = book;
-		if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM book_send WHERE book_file_id = $1::bigint"
-		        " AND user_id = $2::bigint AND state IN " OPEN_STATES " AND address_key ="
-		        " (SELECT sha256(convert_to(address, 'UTF8')) FROM book_device WHERE id = $3::bigint)),"
-		        " EXISTS (SELECT 1 FROM book_send WHERE book_id = $4::bigint AND user_id = $2::bigint"
-		        " AND created_at > now() - interval '24 hours' AND " MAY_HAVE_SENT " AND address_key ="
-		        " (SELECT sha256(convert_to(address, 'UTF8')) FROM book_device WHERE id = $3::bigint))",
-		        4, params, &result, error))
+		if (!axis_db_conn_exec(conn, "SELECT d.id,"
+		        " EXISTS (SELECT 1 FROM book_send s WHERE s.book_file_id = $1::bigint AND s.user_id = $2::bigint"
+		        "  AND s.state IN " OPEN_STATES " AND s.address_key = k.key),"
+		        " (SELECT " US("max(s.created_at)") " FROM book_send s WHERE s.book_id = $3::bigint"
+		        "  AND s.user_id = $2::bigint AND s.address_key = k.key AND " MAY_HAVE_SENT "),"
+		        " EXISTS (SELECT 1 FROM book_send s WHERE s.book_id = $3::bigint AND s.user_id = $2::bigint"
+		        "  AND s.address_key = k.key AND s.created_at > now() - interval '24 hours' AND " MAY_HAVE_SENT ")"
+		        " FROM book_device d, LATERAL (SELECT sha256(convert_to(d.address, 'UTF8')) AS key) k"
+		        " WHERE d.id = ANY($4::bigint[])", 4, mine, &result, error)) {
+			g_string_free(open, TRUE);
 			goto out;
-		if (bool_at(result, 0, 0)) {
+		}
+		for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+			AxisBooksAskDevice *d = ask_device_of(answer, int_at(result, i, 0));
+
+			if (d == NULL)
+				continue;
+			if (bool_at(result, i, 1)) {
+				if (open->len > 0)
+					g_string_append(open, ", ");
+				g_string_append(open, d->name);
+				n_open++;
+			}
+			d->last_us = int_at(result, i, 2);
+			d->recent = bool_at(result, i, 3);
+			recent = recent || d->recent;
+		}
+		if (n_open == ask->n_devices)
 			answer->open = TRUE;
+		else if (n_open == 1)
+			answer->refused = g_strdup_printf("Nothing was sent: a send of this book to %s is already on its way. "
+				"Untick it to send to the other devices.", open->str);
+		else if (n_open > 1)
+			answer->refused = g_strdup_printf("Nothing was sent: sends of this book to %s are already on their way. "
+				"Untick them to send to the other devices.", open->str);
+		g_string_free(open, TRUE);
+		if (n_open > 0) {
 			ok = TRUE;
 			goto out;
 		}
-		if (bool_at(result, 0, 1) && !ask->again) {
-			answer->confirm = TRUE;
-			ok = TRUE;
-			goto out;
-		}
+	}
+	if (recent && !ask->again) {
+		answer->confirm = TRUE;
+		ok = TRUE;
+		goto out;
+	}
+	label = axis_books_label_of(conn, title_id, error);
+	if (label == NULL)
+		goto out;
+	if (!axis_db_conn_exec(conn, "SAVEPOINT book_send_ask", 0, NULL, NULL, error))
+		goto out;
+	for (i = 0; i < answer->devices->len; i++) {
+		AxisBooksAskDevice *d = g_ptr_array_index(answer->devices, i);
+		g_autofree gchar *device = int_text(d->id);
+		const gchar *row[6] = { book, file, user, device, label, ask->who->name };
+
 		g_clear_pointer(&result, axis_db_result_free);
-		label = axis_books_label_of(conn, title_id, error);
-		if (label == NULL)
-			goto out;
-		params[4] = label;
-		params[5] = ask->who->name;
 		if (!axis_db_conn_exec(conn, "INSERT INTO book_send (book_id, book_file_id, user_id, device_id, address_key,"
 		        " book_label, user_label, device_label, why, way)"
-		        " SELECT $4::bigint, $1::bigint, d.user_id, d.id, sha256(convert_to(d.address, 'UTF8')), left($5, 600),"
+		        " SELECT $1::bigint, $2::bigint, d.user_id, d.id, sha256(convert_to(d.address, 'UTF8')), left($5, 600),"
 		        " left($6, 200), left(d.name, 60), 'by_hand', 'smtp' FROM book_device d"
-		        " WHERE d.id = $3::bigint AND d.user_id = $2::bigint RETURNING id", 6, params, &result, error))
+		        " WHERE d.id = $4::bigint AND d.user_id = $3::bigint RETURNING id", 6, row, &result, error))
 			goto out;
 		if (axis_db_result_get_n_rows(result) == 0) {
+			guint k;
+
+			/* Removed since it was read: the sends made are taken back. */
+			if (!axis_db_conn_exec(conn, "ROLLBACK TO SAVEPOINT book_send_ask", 0, NULL, NULL, error))
+				goto out;
+			for (k = 0; k < answer->devices->len; k++)
+				((AxisBooksAskDevice *)g_ptr_array_index(answer->devices, k))->send_id = 0;
+			answer->id = 0;
 			answer->not_found = TRUE;
 			ok = TRUE;
 			goto out;
 		}
-		answer->id = int_at(result, 0, 0);
-		ok = send_job(conn, answer->id, error);
+		d->send_id = int_at(result, 0, 0);
+		if (answer->id == 0)
+			answer->id = d->send_id;
+		if (!send_job(conn, d->send_id, error))
+			goto out;
 	}
+	ok = TRUE;
 out:
 	send_file_clear(&f);
 	return ok;
@@ -1611,13 +1741,53 @@ axis_books_send_ask(
 	AxisBooksAskAnswer     *answer,
 	GError                **error
 ){
+	return axis_books_send_ask_several(self, book_id, who, &device_id, 1, again, answer, error);
+}
+
+gboolean
+axis_books_send_ask_several(
+	AxisBooks              *self,
+	gint64                  book_id,
+	const AxisBooksPerson  *who,
+	const gint64           *device_ids,
+	guint                   n_devices,
+	gboolean                again,
+	AxisBooksAskAnswer     *answer,
+	GError                **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	GString *text;
 	MailSettings s;
 	Ask ask;
 	gboolean ok;
+	guint i;
 
 	memset(answer, 0, sizeof(*answer));
 	if (!who->may) {
 		answer->refused = g_strdup("You may not read or send books.");
+		return TRUE;
+	}
+	/* Each device once; a person holds at most AXIS_BOOKS_MAX_DEVICES, so
+	 * more are not all theirs. */
+	for (i = 0; i < n_devices; i++) {
+		guint k;
+		gboolean known = FALSE;
+
+		if (device_ids[i] <= 0) {
+			answer->not_found = TRUE;
+			return TRUE;
+		}
+		for (k = 0; k < ids->len && !known; k++)
+			known = g_array_index(ids, gint64, k) == device_ids[i];
+		if (!known)
+			g_array_append_val(ids, device_ids[i]);
+	}
+	if (ids->len > AXIS_BOOKS_MAX_DEVICES) {
+		answer->not_found = TRUE;
+		return TRUE;
+	}
+	if (ids->len == 0) {
+		answer->refused = g_strdup("Tick at least one device.");
 		return TRUE;
 	}
 	mail_settings_read(self, &s);
@@ -1627,15 +1797,21 @@ axis_books_send_ask(
 		mail_settings_clear(&s);
 		return TRUE;
 	}
+	text = g_string_new("{");
+	for (i = 0; i < ids->len; i++)
+		g_string_append_printf(text, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
+	g_string_append_c(text, '}');
 	memset(&ask, 0, sizeof(ask));
 	ask.self = self;
 	ask.book_id = book_id;
 	ask.who = who;
-	ask.device_id = device_id;
+	ask.devices = text->str;
+	ask.n_devices = ids->len;
 	ask.again = again;
 	ask.s = &s;
 	ask.answer = answer;
 	ok = axis_db_pool_transact(self->pool, "make a send to a Kindle", ask_work, &ask, error);
+	g_string_free(text, TRUE);
 	mail_settings_clear(&s);
 	return ok;
 }
