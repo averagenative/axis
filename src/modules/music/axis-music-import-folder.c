@@ -61,8 +61,11 @@
  * long after each further try (at most a day). */
 #define RETRY_S      600
 #define RETRY_MAX_S  86400
-/* After another import of its album, a drop is tried again this soon. */
+/* After another import of its album, or with a file still being written,
+ * a drop is tried again this soon, twice as long after each further try
+ * (at most a quarter of an hour), and none of its files is read meanwhile. */
 #define BUSY_S       60
+#define BUSY_MAX_S   900
 /* The names shown of each import folder. */
 #define DROPS_SHOWN  200
 /* Names said in one sentence. */
@@ -133,6 +136,22 @@ axis_music_set_import_settle_ms(
 	self->import_settle_ms = ms;
 }
 
+void
+axis_music_set_import_look_max(
+	AxisMusic *self,
+	guint      entries
+){
+	g_return_if_fail(self != NULL);
+
+	self->import_look_max = entries;
+}
+
+static guint
+look_max(AxisMusic *self)
+{
+	return self->import_look_max > 0 ? self->import_look_max : AXIS_IMPORT_WATCH_MAX_ENTRIES;
+}
+
 static gint64
 settle_us(AxisMusic *self)
 {
@@ -176,6 +195,7 @@ axis_music_drop_agreed(
 	gint64       album_id,
 	gchar      **how,
 	gchar      **question,
+	gchar      **near,
 	gchar      **folder,
 	GError     **error
 ){
@@ -185,11 +205,12 @@ axis_music_drop_agreed(
 
 	*how = NULL;
 	*question = NULL;
+	*near = NULL;
 	*folder = NULL;
 	params[0] = album;
 	/* (One open import of an album at a time: its drop is the one.) */
-	if (!axis_db_conn_exec(conn, "SELECT d.agreed_how, d.agreed_question, r.name FROM music_drop d JOIN import i"
-	        " ON i.id = d.import_id JOIN library_root r ON r.id = d.root_id WHERE d.album_id = $1::bigint"
+	if (!axis_db_conn_exec(conn, "SELECT d.agreed_how, d.agreed_question, r.name, d.near_question FROM music_drop d"
+	        " JOIN import i ON i.id = d.import_id JOIN library_root r ON r.id = d.root_id WHERE d.album_id = $1::bigint"
 	        " AND i.kind = 'folder' AND i.state IN ('waiting', 'running', 'blocked')"
 	        " ORDER BY d.agreed_how IS NULL LIMIT 1", 1, params, &row, error))
 		return FALSE;
@@ -197,6 +218,7 @@ axis_music_drop_agreed(
 		*how = row_text(row, 0, 0);
 		*question = row_text(row, 0, 1);
 		*folder = row_text(row, 0, 2);
+		*near = row_text(row, 0, 3);
 	}
 	return TRUE;
 }
@@ -214,6 +236,12 @@ typedef struct
 	gint64    profile_id;
 	gboolean  add_albums;
 	gboolean  cleanup;
+	/* Where the looks are (music_import_folder): the stored name of the
+	 * last whole drop of the last look ("" from the top), the pass, and
+	 * whether each look of it read every folder. */
+	gchar    *cursor;
+	gint64    pass;
+	gboolean  pass_clean;
 } Folder;
 
 static void
@@ -221,7 +249,35 @@ folder_free(Folder *folder)
 {
 	g_free(folder->rel_path);
 	g_free(folder->name);
+	g_free(folder->cursor);
 	g_free(folder);
+}
+
+#define FOLDER_COLUMNS "r.id, r.volume_id, r.rel_path, r.name, coalesce(f.dest_root_id, 0), coalesce(f.profile_id, 0)," \
+	" coalesce(f.add_albums, true), coalesce(f.cleanup, false), coalesce(f.look_cursor, ''), coalesce(f.look_pass, 0)," \
+	" coalesce(f.pass_clean, true)"
+
+static Folder *
+folder_from(
+	AxisDbResult *rows,
+	guint         i
+){
+	Folder *folder = g_new0(Folder, 1);
+
+	folder->id = row_int(rows, i, 0);
+	folder->volume_id = row_int(rows, i, 1);
+	folder->rel_path = row_text(rows, i, 2);
+	folder->name = row_text(rows, i, 3);
+	folder->dest_root_id = row_int(rows, i, 4);
+	folder->profile_id = row_int(rows, i, 5);
+	folder->add_albums = row_bool(rows, i, 6);
+	folder->cleanup = row_bool(rows, i, 7);
+	folder->cursor = row_text(rows, i, 8);
+	if (folder->cursor == NULL)
+		folder->cursor = g_strdup("");
+	folder->pass = row_int(rows, i, 9);
+	folder->pass_clean = row_bool(rows, i, 10);
+	return folder;
 }
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(Folder, folder_free)
@@ -231,6 +287,8 @@ typedef struct
 {
 	gchar      *name;		/* stored */
 	gboolean    is_folder;
+	/* It alone filled the look's bound: what was seen of it is part of it. */
+	gboolean    cut;
 	GPtrArray  *entries;	/* AxisImportWatchEntry, borrowed */
 	gchar      *signature;
 	gint64      newest_ns;
@@ -323,6 +381,9 @@ seen_sum(
 	struct stat st;
 	guint i;
 
+	/* (What a cut look saw is never the signature of the whole.) */
+	if (seen->cut)
+		g_checksum_update(sum, (const guchar *)"cut\n", -1);
 	if (bytes != NULL && fstatat(top, bytes, &st, AT_SYMLINK_NOFOLLOW) == 0) {
 		AxisImportWatchValues values;
 		g_autofree gchar *line = NULL;
@@ -353,19 +414,19 @@ seen_sum(
 	g_checksum_free(sum);
 }
 
-/* The drops of one look, in its order; *@whole: the look went to the end
- * and read every folder. */
+/* The drops of one look, in its order, and *@cursor: where the next look
+ * goes on (the stored name of this look's last whole drop; "" when it
+ * reached the end). */
 static GPtrArray *
 seen_of(
 	const AxisImportWatchResult *result,
 	gint                         top,
-	gboolean                    *whole
+	gchar                      **cursor
 ){
 	GPtrArray *seen = g_ptr_array_new_with_free_func((GDestroyNotify)seen_free);
 	Seen *last = NULL;
 	guint i;
 
-	*whole = result->reached_end && result->clean;
 	for (i = 0; i < result->entries->len; i++) {
 		AxisImportWatchEntry *e = g_ptr_array_index(result->entries, i);
 		g_autofree gchar *name = first_part(e->path);
@@ -380,9 +441,19 @@ seen_of(
 			last->is_folder = TRUE;
 		g_ptr_array_add(last->entries, e);
 	}
-	/* (A drop the look's bound cut is looked at whole next time.) */
-	if (!result->reached_end && seen->len > 0)
+	/* (A drop the look's bound cut is looked at whole by the next look,
+	 * which goes on after the one before it; one that alone filled the
+	 * bound is too big to be looked at whole, and the next look goes on
+	 * after it.) */
+	*cursor = g_strdup("");
+	if (!result->reached_end && seen->len > 1)
 		g_ptr_array_remove_index(seen, seen->len - 1);
+	else if (!result->reached_end && seen->len == 1)
+		((Seen *)g_ptr_array_index(seen, 0))->cut = TRUE;
+	if (!result->reached_end && seen->len > 0) {
+		g_free(*cursor);
+		*cursor = g_strdup(((Seen *)g_ptr_array_index(seen, seen->len - 1))->name);
+	}
 	for (i = 0; i < seen->len; i++)
 		seen_sum(g_ptr_array_index(seen, i), top);
 	return seen;
@@ -409,6 +480,7 @@ typedef struct
 	gboolean  cleaned;
 	gboolean  import_open;
 	gboolean  is_folder;
+	gint64    seen_pass;
 	gboolean  seen;
 	gboolean  gone;		/* not in the folder now, and still followed */
 } Drop;
@@ -430,7 +502,8 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(Drop, drop_free)
 	" d.looks_still, coalesce(d.title_id, 0), coalesce(d.answer_title_id, 0), d.answered_by, coalesce(d.import_id, 0)," \
 	" coalesce(d.album_id, 0), d.attempts, d.retry_after IS NULL OR d.retry_after <= now(), d.cleaned_at IS NOT NULL," \
 	" EXISTS (SELECT 1 FROM import i WHERE i.id = d.import_id AND i.state IN ('waiting', 'running', 'blocked'))," \
-	" d.is_folder"
+	" d.is_folder, d.seen_pass"
+#define DROP_N_COLUMNS 18
 
 static Drop *
 drop_of(
@@ -456,7 +529,32 @@ drop_of(
 	drop->cleaned = row_bool(rows, i, 14);
 	drop->import_open = row_bool(rows, i, 15);
 	drop->is_folder = row_bool(rows, i, 16);
+	drop->seen_pass = row_int(rows, i, 17);
 	return drop;
+}
+
+/* What the drop's row forgets when what is in it changed: it is new, and
+ * so are a person's answers (which album it is, and yes to a question). */
+#define DROP_FORGETS "state = 'settling', code = NULL, still_since = now(), looks_still = 1, candidates = '{}'," \
+	" import_id = NULL, title_id = NULL, album_id = NULL, answer_title_id = NULL, answered_by = NULL," \
+	" agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, near_question = NULL, attempts = 0," \
+	" retry_after = NULL, waiting_since = NULL, filed_at = NULL, cleaned_at = NULL, updated_at = now()"
+
+/* "10,000". */
+static gchar *
+thousands(guint n)
+{
+	g_autofree gchar *plain = g_strdup_printf("%u", n);
+	GString *out = g_string_new(NULL);
+	gsize len = strlen(plain);
+	gsize i;
+
+	for (i = 0; i < len; i++) {
+		if (i > 0 && (len - i) % 3 == 0)
+			g_string_append_c(out, ',');
+		g_string_append_c(out, plain[i]);
+	}
+	return g_string_free(out, FALSE);
 }
 
 /* The drop waits for a person: @code and @reason, and the album it is when
@@ -781,8 +879,44 @@ judge_files(
 		return set_waiting(self, drop->id, code, text, 0, NULL, error);
 	*album_dir = g_strdup(g_ptr_array_index(dirs, 0));
 
-	/* 5. Each song read: open without following a link or blocking, not
-	 * open for writing, and as the look found it. */
+	/* 5. Each song open without following a link or blocking, not open for
+	 * writing, and as the look found it, before any of them is read (a
+	 * drop still being written is read once it is done, not each time it
+	 * is tried). */
+	for (i = 0; i < seen->entries->len; i++) {
+		const AxisImportWatchEntry *e = g_ptr_array_index(seen->entries, i);
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *bytes_name = NULL;
+		AxisImportWatchValues now;
+		struct stat st;
+		gint dir = -1;
+		gint fd;
+
+		if (e->kind != AXIS_IMPORT_WATCH_FILE || !is_audio(e->name))
+			continue;
+		fd = axis_import_watch_open(top, e->path, &dir, &bytes_name, &st, &local);
+		if (dir >= 0)
+			close(dir);
+		if (fd < 0) {
+			if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+				*judged = JUDGED_SETTLES;
+				return set_settling(self, drop->id, NULL, 0, FALSE, error);
+			}
+			continue;
+		}
+		axis_import_watch_values_of(&st, &now);
+		if (!axis_import_watch_values_equal(&now, &e->values) ||
+		    axis_import_watch_lease(fd) == AXIS_IMPORT_WATCH_LEASE_WRITING) {
+			g_autofree gchar *path = shown(e->path);
+			g_autofree gchar *why = g_strdup_printf("%s is still being written. Axis waits until it is done.", path);
+
+			close(fd);
+			*judged = JUDGED_SETTLES;
+			return set_settling(self, drop->id, why, MIN(BUSY_MAX_S, BUSY_S << MIN(drop->attempts, 4)), TRUE, error);
+		}
+		close(fd);
+	}
+	/* Then each song read. */
 	*files = g_ptr_array_new_with_free_func((GDestroyNotify)drop_file_free);
 	for (i = 0; i < seen->entries->len; i++) {
 		const AxisImportWatchEntry *e = g_ptr_array_index(seen->entries, i);
@@ -972,10 +1106,17 @@ file_drop(
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
 		if (g_error_matches(local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY)) {
-			g_autofree gchar *text = g_strdup_printf("This is %s, and another import of the album is open. Axis "
-				"files these songs once that import ends.", label);
+			g_autofree gchar *text = g_strdup_printf("This is %s, and another import of the album is open, which the "
+				"album's page shows. Axis files these songs once that import ends.", label);
+			g_autoptr(AxisDbResult) tries = NULL;
+			const gchar *one[1];
 
-			return set_settling(self, drop_id, text, BUSY_S, FALSE, error);
+			one[0] = id;
+			if (!axis_db_pool_exec(self->pool, "SELECT attempts FROM music_drop WHERE id = $1::bigint", 1, one, &tries,
+			        error))
+				return FALSE;
+			return set_settling(self, drop_id, text, MIN(BUSY_MAX_S, BUSY_S << MIN(axis_db_result_get_n_rows(tries) >
+				0 ? row_int(tries, 0, 0) : 0, 4)), TRUE, error);
 		}
 		if (local->domain == AXIS_IMPORT_ERROR) {
 			g_autofree gchar *text = g_strdup_printf("This is %s, but Axis could not start the import of these files "
@@ -994,7 +1135,8 @@ file_drop(
 	params[3] = title;
 	if (!axis_db_conn_exec(conn, "UPDATE music_drop SET state = 'importing', code = NULL, reason = NULL,"
 	        " album_id = $2::bigint, import_id = $3::bigint, title_id = $4::bigint, candidates = '{}',"
-	        " agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, retry_after = NULL, attempts = 0,"
+	        " agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, near_question = NULL, retry_after = NULL,"
+	        " attempts = 0,"
 	        " waiting_since = NULL, updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error) ||
 	    !axis_db_conn_commit(conn, error))
 		goto out;
@@ -1009,11 +1151,58 @@ out:
 	return ok;
 }
 
-/* What the import of a drop came to, on the drop's row. */
+/* Of the audio files of the drop as the look saw it (@seen, %NULL when it
+ * is gone), how many the import @import never listed, or that changed
+ * since (*@came), and how many it listed and did not file (*@stay). */
+static gboolean
+files_after(
+	AxisMusic    *self,
+	const Drop   *drop,
+	const Seen   *seen,
+	const gchar  *import,
+	guint        *came,
+	guint        *stay,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GHashTable) listed = g_hash_table_new(g_str_hash, g_str_equal);
+	gsize skip = strlen(drop->name) + 1;
+	const gchar *params[1];
+	guint i;
+
+	*came = 0;
+	*stay = 0;
+	if (seen == NULL || !seen->is_folder)
+		return TRUE;
+	params[0] = import;
+	if (!axis_db_pool_exec(self->pool, "SELECT path, coalesce(inode, -1), coalesce(size, -1), step = 'published'"
+	        " IS TRUE FROM import_file WHERE import_id = $1::bigint", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+		g_hash_table_insert(listed, (gpointer)axis_db_result_get_text(rows, i, 0), GUINT_TO_POINTER(i + 1));
+	for (i = 0; i < seen->entries->len; i++) {
+		const AxisImportWatchEntry *e = g_ptr_array_index(seen->entries, i);
+		guint at;
+
+		if (e->kind != AXIS_IMPORT_WATCH_FILE || !is_audio(e->name) || strlen(e->path) <= skip)
+			continue;
+		at = GPOINTER_TO_UINT(g_hash_table_lookup(listed, e->path + skip));
+		if (at == 0 || row_int(rows, at - 1, 1) != (gint64)e->values.ino ||
+		    row_int(rows, at - 1, 2) != (gint64)e->values.size)
+			(*came)++;
+		else if (!row_bool(rows, at - 1, 3))
+			(*stay)++;
+	}
+	return TRUE;
+}
+
+/* What the import of a drop came to, on the drop's row (@seen: the drop as
+ * this look saw it, %NULL when it is not in the folder now). */
 static gboolean
 follow_import(
 	AxisMusic                    *self,
 	const Drop                   *drop,
+	const Seen                   *seen,
 	AxisMusicImportFolderReport  *report,
 	GError                      **error
 ){
@@ -1049,21 +1238,58 @@ follow_import(
 		return set_waiting(self, drop->id, code, axis_db_result_get_text(row, 0, 2), 0, NULL, error);
 	}
 	if (g_strcmp0(state, "imported") == 0 || g_strcmp0(state, "partial") == 0) {
-		g_autofree gchar *text = g_strdup_printf("Filed %" G_GINT64_FORMAT " song%s of %s.%s", row_int(row, 0, 4),
-			row_int(row, 0, 4) == 1 ? "" : "s", axis_db_result_get_text(row, 0, 3), g_strcmp0(state, "partial") == 0 ?
-			" Some files could not be placed, and the import says which." : "");
-
+		gint64 filed = row_int(row, 0, 4);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *stays = NULL;
 		const gchar *one[1];
+		guint came = 0;
+		guint stay = 0;
 
-		params[1] = text;
+		/* What is in the folder now that the import never listed came while
+		 * it ran: the drop is taken again, for what is left. */
+		if (!files_after(self, drop, seen, import, &came, &stay, error))
+			return FALSE;
+		if (stay > 0)
+			stays = g_strdup_printf(" %u audio file%s of this folder %s not filed, such as songs the album already "
+				"has or files that are not tracks of it, so %s in this folder.", stay, stay == 1 ? "" : "s", stay == 1 ?
+				"was" : "were", stay == 1 ? "it stays" : "they stay");
+		text = g_strdup_printf("Filed %" G_GINT64_FORMAT " song%s of %s.%s%s", filed, filed == 1 ? "" : "s",
+			axis_db_result_get_text(row, 0, 3), g_strcmp0(state, "partial") == 0 ? " Some files could not be placed, "
+			"and the import says which." : "", stays != NULL && came == 0 ? stays : "");
 		one[0] = import;
 		report->filed++;
 		/* (The songs say they came from the import folder.) */
-		return axis_db_pool_exec(self->pool, "UPDATE music_file SET came = 'import_folder' WHERE import_id ="
-			" $1::bigint AND came = 'import'", 1, one, NULL, error) &&
-			axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'filed', code = NULL, reason = left($2, 4000),"
-			" agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, filed_at = now(), waiting_since = NULL,"
-			" updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error);
+		if (!axis_db_pool_exec(self->pool, "UPDATE music_file SET came = 'import_folder' WHERE import_id ="
+		        " $1::bigint AND came = 'import'", 1, one, NULL, error))
+			return FALSE;
+		if (came > 0) {
+			g_autofree gchar *again = g_strdup_printf("%s %u more audio file%s came into this folder while Axis filed "
+				"it, so Axis takes it again for %s once it stops changing.", text, came, came == 1 ? "" : "s",
+				came == 1 ? "that file" : "those files");
+
+			params[1] = again;
+			return axis_db_pool_exec(self->pool, "UPDATE music_drop SET " DROP_FORGETS ", reason = left($2, 4000)"
+				" WHERE id = $1::bigint", 2, params, NULL, error);
+		}
+		params[1] = text;
+		return axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'filed', code = NULL, reason = left($2,"
+			" 4000), agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, near_question = NULL,"
+			" filed_at = now(), waiting_since = NULL, updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error);
+	}
+	/* Files that bring none of the songs the album lacks (the import ends
+	 * by itself, filing nothing): looking at them again changes nothing, so
+	 * the drop waits as one whose album has every song does. */
+	if (g_strcmp0(state, "dismissed") == 0 && g_strcmp0(axis_db_result_get_text(row, 0, 1), "nothing_wanted") == 0) {
+		g_autofree gchar *text = g_strdup_printf("These files bring none of the songs %s lacks: the album has each "
+			"song they hold already. Axis files nothing from this folder and replaces no file, and looking again would "
+			"not change that. Delete this folder yourself when you no longer want it, or select Leave it there. If "
+			"what is in it changes, Axis looks at it again.", axis_db_result_get_text(row, 0, 3) != NULL ?
+			axis_db_result_get_text(row, 0, 3) : "the album");
+
+		if (g_strcmp0(drop->state, "waiting") == 0 && g_strcmp0(drop->code, "nothing_new") == 0)
+			return TRUE;
+		report->waiting++;
+		return set_waiting(self, drop->id, "nothing_new", text, 0, NULL, error);
 	}
 	/* Dismissed, or failed: nothing more is filed unless a person asks. */
 	{
@@ -1200,7 +1426,9 @@ static const gchar *const companion_endings[] = {
 	".accurip", ".url", ".nzb", ".torrent", NULL
 };
 
-static const gchar *const companion_names[] = { "thumbs.db", ".ds_store", "desktop.ini", NULL };
+/* (A Mac's .DS_Store and ._ files, which the look does not list, are seen to
+ * by remove_empty_tree().) */
+static const gchar *const companion_names[] = { "thumbs.db", "desktop.ini", NULL };
 
 static gboolean
 is_companion(
@@ -1212,9 +1440,6 @@ is_companion(
 
 	if (size > COMPANION_MAX_BYTES)
 		return FALSE;
-	/* (A Mac's AppleDouble file, "._cover.jpg".) */
-	if (name[0] == '.' && name[1] == '_' && name[2] != '\0')
-		return TRUE;
 	for (i = 0; companion_names[i] != NULL; i++) {
 		if (strcmp(lower, companion_names[i]) == 0)
 			return TRUE;
@@ -1249,17 +1474,32 @@ remove_if_empty(
 	close(fd);
 }
 
-/* The folder @stored and each folder below it that is empty, deepest
- * first: what holds anything (a file Axis does not list, such as a name
- * that begins with a dot) stays. */
-static void
+/* What a Mac leaves in a folder, which the look never lists (its name
+ * begins with a dot): .DS_Store, and an AppleDouble file such as
+ * "._cover.jpg". */
+static gboolean
+is_mac_leftover(const gchar *name)
+{
+	return g_ascii_strcasecmp(name, ".ds_store") == 0 || (name[0] == '.' && name[1] == '_' && name[2] != '\0');
+}
+
+/* The folder @stored and each folder below it, deepest first: what a Mac
+ * left in it to the recycle folder (*@moved counted), then the folder
+ * removed when it is empty.  What holds anything else (a file Axis does not
+ * list, such as another name that begins with a dot) stays. */
+static gboolean
 remove_empty_tree(
-	AxisVolumeGuard *guard,
-	gint             top,
-	const gchar     *stored,
-	guint            depth
+	AxisMusic        *self,
+	const Folder     *folder,
+	AxisVolumeGuard  *guard,
+	gint              top,
+	const gchar      *stored,
+	guint             depth,
+	guint            *moved,
+	GError          **error
 ){
 	g_autoptr(GPtrArray) below = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) leftovers = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_watch_entry_free);
 	gint fd = -1;
 	gint saved = 0;
 	guint read = 0;
@@ -1274,23 +1514,47 @@ remove_empty_tree(
 			close(fd);
 		while (dir != NULL && read++ < AXIS_IMPORT_WATCH_MAX_ENTRIES && (d = readdir(dir)) != NULL) {
 			struct stat st;
+			GString *path;
 
 			if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
 				continue;
-			if (fstatat(dirfd(dir), d->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
-				GString *path = g_string_new(stored);
-
-				g_string_append_c(path, '/');
-				axis_library_name_encode(path, d->d_name, strlen(d->d_name));
+			if (fstatat(dirfd(dir), d->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+				continue;
+			if (!S_ISDIR(st.st_mode) && !(S_ISREG(st.st_mode) && is_mac_leftover(d->d_name) &&
+			    (guint64)st.st_size <= COMPANION_MAX_BYTES))
+				continue;
+			path = g_string_new(stored);
+			g_string_append_c(path, '/');
+			axis_library_name_encode(path, d->d_name, strlen(d->d_name));
+			if (S_ISDIR(st.st_mode)) {
 				g_ptr_array_add(below, g_string_free(path, FALSE));
+			} else {
+				AxisImportWatchEntry *e = g_new0(AxisImportWatchEntry, 1);
+
+				e->kind = AXIS_IMPORT_WATCH_FILE;
+				e->path = g_string_free(path, FALSE);
+				e->name = g_strdup(d->d_name);
+				e->depth = depth + 1;
+				axis_import_watch_values_of(&st, &e->values);
+				g_ptr_array_add(leftovers, e);
 			}
 		}
 		if (dir != NULL)
 			closedir(dir);
 	}
-	for (i = 0; i < below->len; i++)
-		remove_empty_tree(guard, top, g_ptr_array_index(below, i), depth + 1);
+	for (i = 0; i < below->len; i++) {
+		if (!remove_empty_tree(self, folder, guard, top, g_ptr_array_index(below, i), depth + 1, moved, error))
+			return FALSE;
+	}
+	for (i = 0; i < leftovers->len; i++) {
+		gboolean one = FALSE;
+
+		if (!recycle_one(self, folder, guard, top, g_ptr_array_index(leftovers, i), &one, error))
+			return FALSE;
+		*moved += one ? 1 : 0;
+	}
 	remove_if_empty(guard, top, stored);
+	return TRUE;
 }
 
 /* After filing: what is left of the drop to the recycle folder, when no
@@ -1325,9 +1589,8 @@ clean_up(
 		return TRUE;
 	params[0] = id;
 	if (seen != NULL && seen->songs > 0) {
-		note = g_strdup_printf(" This folder still holds %u audio file%s, such as songs the album already has or "
-			"files that are not tracks of it, so Axis cleans up nothing in it.", seen->songs, seen->songs == 1 ? "" :
-			"s");
+		note = g_strdup_printf(" This folder still holds %u audio file%s, so Axis cleans up nothing in it.",
+			seen->songs, seen->songs == 1 ? "" : "s");
 		params[1] = note;
 		return axis_db_pool_exec(self->pool, "UPDATE music_drop SET cleaned_at = now(), reason = left(coalesce(reason,"
 			" '') || $2, 4000), updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error);
@@ -1355,8 +1618,10 @@ clean_up(
 			}
 			moved += one ? 1 : 0;
 		}
-		if (drop->is_folder)
-			remove_empty_tree(guard, top, drop->name, 1);
+		if (drop->is_folder && !remove_empty_tree(self, folder, guard, top, drop->name, 1, &moved, error)) {
+			close(top);
+			return FALSE;
+		}
 		close(top);
 	}
 	report->cleaned += moved;
@@ -1443,10 +1708,30 @@ take_drop(
 	return ok;
 }
 
+/* The drop @drop changed while its import holds a question: that import
+ * ends (its question was about other files), and the drop is new. */
+static void
+changed_while_held(
+	AxisMusic  *self,
+	Drop       *drop,
+	gboolean   *reset
+){
+	g_autoptr(GError) local = NULL;
+
+	*reset = FALSE;
+	if (!axis_import_act(self->import, drop->import_id, AXIS_IMPORT_ACT_DISMISS, -1, 0, "Axis", NULL, &local)) {
+		g_debug("music: the import %" G_GINT64_FORMAT " of %s is not dismissed: %s", drop->import_id, drop->name,
+			local->message);
+		return;
+	}
+	drop->import_open = FALSE;
+	*reset = TRUE;
+}
+
 static gboolean
 look_folder(
 	AxisMusic                    *self,
-	const Folder                 *folder,
+	Folder                       *folder,
 	GCancellable                 *cancellable,
 	AxisMusicImportFolderReport  *report,
 	gint64                        until,
@@ -1459,10 +1744,15 @@ look_folder(
 	g_autoptr(GPtrArray) drops = g_ptr_array_new_with_free_func((GDestroyNotify)drop_free);
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autofree gchar *root = int_text(folder->id);
+	g_autofree gchar *cursor = NULL;
+	g_autofree gchar *pass_text = NULL;
 	AxisImportWatchResult result;
 	AxisImportWatchLook look;
-	const gchar *params[3];
-	gboolean whole = FALSE;
+	const gchar *params[4];
+	gboolean starts = folder->cursor[0] == '\0';
+	gint64 pass = starts ? folder->pass + 1 : folder->pass;
+	gboolean clean;
+	gboolean pass_end;
 	gboolean stop = FALSE;
 	gint64 now = g_get_real_time();
 	gint top = -1;
@@ -1481,17 +1771,22 @@ look_folder(
 		g_debug("music: the import folder %s cannot be opened now", folder->name);
 		return TRUE;
 	}
+	/* The look goes on after the last whole drop of the one before (a pass
+	 * of the folder is the looks from its top to its end). */
 	memset(&look, 0, sizeof(look));
 	memset(&result, 0, sizeof(result));
-	look.cursor = "";
-	look.max_entries = AXIS_IMPORT_WATCH_MAX_ENTRIES;
+	look.cursor = folder->cursor;
+	look.max_entries = look_max(self);
 	look.wanted = take_all;
 	if (!axis_import_watch_look(top, &look, &result, &local)) {
 		g_message("music: the import folder %s cannot be read: %s", folder->name, local->message);
 		close(top);
 		return TRUE;
 	}
-	seen = seen_of(&result, top, &whole);
+	seen = seen_of(&result, top, &cursor);
+	clean = (starts || folder->pass_clean) && result.clean;
+	pass_end = result.reached_end && clean;
+	pass_text = int_text(pass);
 	for (i = 0; i < seen->len; i++) {
 		Seen *s = g_ptr_array_index(seen, i);
 
@@ -1510,36 +1805,72 @@ look_folder(
 		Drop *d = g_ptr_array_index(drops, i);
 		Seen *s = g_hash_table_lookup(by_name, d->name);
 		g_autofree gchar *id = int_text(d->id);
+		gboolean reset = FALSE;
+		gboolean same_filed = FALSE;
 
 		params[0] = id;
 		if (s == NULL) {
-			/* Gone from the folder (its import moved every file of it out, or a
-			 * person took it): followed while its import is, and cleaned up
-			 * after (its empty folders); else its row goes, a filed one a day
-			 * after, unless the look did not read the whole folder. */
-			if ((d->import_id > 0 && (d->import_open || g_strcmp0(d->state, "importing") == 0)) ||
-			    (g_strcmp0(d->state, "filed") == 0 && folder->cleanup && !d->cleaned && d->is_folder)) {
+			/* Not in this look: followed while its import is (it moved every
+			 * file of it out, or a person took it).  At the end of a pass that
+			 * read every folder, one no look of the pass saw is gone: cleaned
+			 * up after (its empty folders), else its row goes, a filed one a
+			 * day after. */
+			if (d->import_id > 0 && (d->import_open || g_strcmp0(d->state, "importing") == 0)) {
 				d->gone = TRUE;
 				continue;
 			}
-			if (whole)
-				ok = axis_db_pool_exec(self->pool, "DELETE FROM music_drop WHERE id = $1::bigint AND (state <> 'filed'"
-					" OR filed_at IS NULL OR filed_at < now() - interval '1 day')", 1, params, NULL, error);
+			if (!pass_end || d->seen_pass >= pass)
+				continue;
+			if (g_strcmp0(d->state, "filed") == 0 && folder->cleanup && !d->cleaned && d->is_folder) {
+				d->gone = TRUE;
+				continue;
+			}
+			ok = axis_db_pool_exec(self->pool, "DELETE FROM music_drop WHERE id = $1::bigint AND (state <> 'filed'"
+				" OR filed_at IS NULL OR filed_at < now() - interval '1 day')", 1, params, NULL, error);
 			continue;
 		}
 		d->seen = TRUE;
+		d->seen_pass = pass;
 		g_hash_table_remove(by_name, d->name);
 		params[1] = s->signature;
+		params[2] = pass_text;
+		/* (Changed while its import holds a question for a person: that
+		 * question was about what was there before.) */
+		if (g_strcmp0(d->signature, s->signature) != 0 && d->import_open && g_strcmp0(d->state, "waiting") == 0) {
+			changed_while_held(self, d, &reset);
+			/* (Its import moved on meanwhile: the change is seen to by the
+			 * next look.) */
+			if (!reset) {
+				ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET seen_at = now(), seen_pass = $2::bigint"
+					" WHERE id = $1::bigint", 2, (const gchar *[]){ id, pass_text }, NULL, error);
+				continue;
+			}
+		}
+		/* (A filed one is the same drop while each audio file in it is one
+		 * its import listed: its import deletes the copies it moved to
+		 * another disk, or a song it did not file is taken out.) */
+		if (g_strcmp0(d->signature, s->signature) != 0 && !reset && g_strcmp0(d->state, "filed") == 0 &&
+		    d->import_id > 0) {
+			g_autofree gchar *import = int_text(d->import_id);
+			guint came = 0;
+			guint stay = 0;
+
+			if (!files_after(self, d, s, import, &came, &stay, error)) {
+				ok = FALSE;
+				continue;
+			}
+			same_filed = came == 0;
+		}
 		if (g_strcmp0(d->signature, s->signature) == 0) {
 			d->looks_still++;
-			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET looks_still = looks_still + 1, seen_at = now()"
-				" WHERE id = $1::bigint", 1, params, NULL, error);
-		} else if (d->import_open || g_strcmp0(d->state, "importing") == 0 ||
-		    (g_strcmp0(d->state, "filed") == 0 && s->songs == 0)) {
+			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET looks_still = looks_still + 1, seen_at = now(),"
+				" seen_pass = $2::bigint WHERE id = $1::bigint", 2, (const gchar *[]){ id, pass_text }, NULL, error);
+		} else if (!reset && (d->import_open || g_strcmp0(d->state, "importing") == 0 || same_filed)) {
 			/* (Its import moves its files out, or what is left after it is
-			 * filed changes: it is the same drop.) */
-			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET signature = $2, seen_at = now() WHERE id ="
-				" $1::bigint", 2, params, NULL, error);
+			 * filed changes: it is the same drop.  What came while it was
+			 * filed is seen to once its import ends, follow_import().) */
+			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET signature = $2, seen_at = now(),"
+				" seen_pass = $3::bigint WHERE id = $1::bigint", 3, params, NULL, error);
 		} else {
 			/* Changed: settles again, as new. */
 			g_free(d->state);
@@ -1548,11 +1879,14 @@ look_folder(
 			d->still_since_us = now;
 			d->due = TRUE;
 			d->cleaned = FALSE;
-			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET signature = $2, state = 'settling', code = NULL,"
-				" reason = NULL, still_since = now(), looks_still = 1, candidates = '{}', import_id = NULL,"
-				" agreed_how = NULL, agreed_question = NULL, agreed_by = NULL, attempts = 0, retry_after = NULL,"
-				" waiting_since = NULL, filed_at = NULL, cleaned_at = NULL, seen_at = now(), updated_at = now()"
-				" WHERE id = $1::bigint", 2, params, NULL, error);
+			d->import_id = 0;
+			d->answer = 0;
+			d->title_id = 0;
+			d->album_id = 0;
+			d->attempts = 0;
+			g_clear_pointer(&d->answered_by, g_free);
+			ok = axis_db_pool_exec(self->pool, "UPDATE music_drop SET signature = $2, " DROP_FORGETS ", reason = NULL,"
+				" seen_at = now(), seen_pass = $3::bigint WHERE id = $1::bigint", 3, params, NULL, error);
 		}
 		if (ok) {
 			g_autofree gchar *files = g_strdup_printf("%u", s->files);
@@ -1575,7 +1909,7 @@ look_folder(
 		g_autofree gchar *files = g_strdup_printf("%u", s->files);
 		g_autofree gchar *songs = g_strdup_printf("%u", s->songs);
 		g_autofree gchar *size = g_strdup_printf("%" G_GUINT64_FORMAT, s->size);
-		const gchar *p[7];
+		const gchar *p[8];
 
 		if (!g_hash_table_contains(by_name, s->name))
 			continue;
@@ -1586,11 +1920,40 @@ look_folder(
 		p[4] = files;
 		p[5] = songs;
 		p[6] = size;
+		p[7] = pass_text;
 		if (strlen(s->name) > 1024)
 			continue;
 		ok = axis_db_pool_exec(self->pool, "INSERT INTO music_drop (root_id, name, is_folder, signature, files, songs,"
-			" size) VALUES ($1::bigint, $2, $3::boolean, $4, $5::integer, LEAST($6::integer, $5::integer), $7::bigint)"
-			" ON CONFLICT (root_id, name) DO NOTHING RETURNING " "id", 7, p, &made, error);
+			" size, seen_pass) VALUES ($1::bigint, $2, $3::boolean, $4, $5::integer, LEAST($6::integer, $5::integer),"
+			" $7::bigint, $8::bigint) ON CONFLICT (root_id, name) DO NOTHING RETURNING id", 8, p, &made, error);
+		/* (One that alone fills the look's bound is said at once.) */
+		if (ok && s->cut && axis_db_result_get_n_rows(made) > 0) {
+			Drop *d = g_new0(Drop, 1);
+
+			d->id = row_int(made, 0, 0);
+			d->name = g_strdup(s->name);
+			d->state = g_strdup("settling");
+			d->seen = TRUE;
+			d->seen_pass = pass;
+			g_ptr_array_add(drops, d);
+		}
+	}
+	/* Where the next look goes on. */
+	if (ok) {
+		params[0] = root;
+		params[1] = cursor;
+		params[2] = pass_text;
+		params[3] = clean ? "true" : "false";
+		ok = axis_db_pool_exec(self->pool, "INSERT INTO music_import_folder (root_id, look_cursor, look_pass,"
+			" pass_clean) VALUES ($1::bigint, $2, $3::bigint, $4::boolean) ON CONFLICT (root_id) DO UPDATE SET"
+			" look_cursor = EXCLUDED.look_cursor, look_pass = EXCLUDED.look_pass, pass_clean = EXCLUDED.pass_clean", 4,
+			params, NULL, error);
+		if (ok) {
+			g_free(folder->cursor);
+			folder->cursor = g_strdup(cursor);
+			folder->pass = pass;
+			folder->pass_clean = clean;
+		}
 	}
 	if (!ok)
 		goto out;
@@ -1608,13 +1971,34 @@ look_folder(
 			if (strcmp(c->name, d->name) == 0)
 				s = c;
 		}
-		if (d->import_id > 0 && (d->import_open || g_strcmp0(d->state, "importing") == 0)) {
-			ok = follow_import(self, d, report, error);
+		/* Followed: while its import is open, and once it was closed
+		 * elsewhere (dismissed on the Imports page, say) while its question
+		 * or refusal waited here. */
+		if (d->import_id > 0 && (d->import_open || g_strcmp0(d->state, "importing") == 0 ||
+		    (g_strcmp0(d->state, "waiting") == 0 && (g_strcmp0(d->code, "held") == 0 ||
+		    g_strcmp0(d->code, "refused") == 0)))) {
+			ok = follow_import(self, d, s, report, error);
 			continue;
 		}
 		if (g_strcmp0(d->state, "filed") == 0) {
 			if (folder->cleanup && !d->cleaned)
 				ok = clean_up(self, folder, d, s, report, error);
+			continue;
+		}
+		/* Too big to be looked at whole: it waits, and says why. */
+		if (s != NULL && s->cut) {
+			g_autofree gchar *bound = thousands(look_max(self));
+			g_autofree gchar *text = NULL;
+
+			if (g_strcmp0(d->state, "waiting") == 0 && g_strcmp0(d->code, "too_big") == 0)
+				continue;
+			if (g_strcmp0(d->state, "left") == 0)
+				continue;
+			text = g_strdup_printf("This folder holds more than %s files and folders, more than Axis reads of one "
+				"folder of an import folder, so Axis takes nothing from it. Put each album's folder at the top of the "
+				"import folder on its own, or copy the albums in a few at a time.", bound);
+			report->waiting++;
+			ok = set_waiting(self, d->id, "too_big", text, 0, NULL, error);
 			continue;
 		}
 		if (g_strcmp0(d->state, "settling") != 0 || !d->due || s == NULL)
@@ -1652,24 +2036,12 @@ axis_music_import_folder_run(
 	memset(report, 0, sizeof(*report));
 	if (self->import == NULL)
 		return TRUE;
-	if (!axis_db_pool_exec(self->pool, "SELECT r.id, r.volume_id, r.rel_path, r.name, coalesce(f.dest_root_id, 0),"
-	        " coalesce(f.profile_id, 0), coalesce(f.add_albums, true), coalesce(f.cleanup, false) FROM library_root r"
+	if (!axis_db_pool_exec(self->pool, "SELECT " FOLDER_COLUMNS " FROM library_root r"
 	        " LEFT JOIN music_import_folder f ON f.root_id = r.id WHERE r.media_type = 'music' AND r.mode = 'import'"
 	        " ORDER BY r.id", 0, NULL, &rows, error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-		Folder *folder = g_new0(Folder, 1);
-
-		folder->id = row_int(rows, i, 0);
-		folder->volume_id = row_int(rows, i, 1);
-		folder->rel_path = row_text(rows, i, 2);
-		folder->name = row_text(rows, i, 3);
-		folder->dest_root_id = row_int(rows, i, 4);
-		folder->profile_id = row_int(rows, i, 5);
-		folder->add_albums = row_bool(rows, i, 6);
-		folder->cleanup = row_bool(rows, i, 7);
-		g_ptr_array_add(folders, folder);
-	}
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+		g_ptr_array_add(folders, folder_from(rows, i));
 	for (i = 0; i < folders->len; i++) {
 		if (g_cancellable_is_cancelled(cancellable))
 			break;
@@ -1768,11 +2140,9 @@ folder_of(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = int_text(root_id);
 	const gchar *params[1];
-	Folder *folder;
 
 	params[0] = id;
-	if (!axis_db_pool_exec(self->pool, "SELECT r.id, r.volume_id, r.rel_path, r.name, coalesce(f.dest_root_id, 0),"
-	        " coalesce(f.profile_id, 0), coalesce(f.add_albums, true), coalesce(f.cleanup, false) FROM library_root r"
+	if (!axis_db_pool_exec(self->pool, "SELECT " FOLDER_COLUMNS " FROM library_root r"
 	        " LEFT JOIN music_import_folder f ON f.root_id = r.id WHERE r.id = $1::bigint AND r.media_type = 'music'"
 	        " AND r.mode = 'import'", 1, params, &row, error))
 		return NULL;
@@ -1781,16 +2151,7 @@ folder_of(
 			"folder of Music");
 		return NULL;
 	}
-	folder = g_new0(Folder, 1);
-	folder->id = row_int(row, 0, 0);
-	folder->volume_id = row_int(row, 0, 1);
-	folder->rel_path = row_text(row, 0, 2);
-	folder->name = row_text(row, 0, 3);
-	folder->dest_root_id = row_int(row, 0, 4);
-	folder->profile_id = row_int(row, 0, 5);
-	folder->add_albums = row_bool(row, 0, 6);
-	folder->cleanup = row_bool(row, 0, 7);
-	return folder;
+	return folder_from(row, 0);
 }
 
 gboolean
@@ -1825,14 +2186,14 @@ axis_music_drop_act(
 		return FALSE;
 	}
 	drop = drop_of(row, 0);
-	root_id = row_int(row, 0, 17);
+	root_id = row_int(row, 0, DROP_N_COLUMNS);
 	switch (action) {
 	case AXIS_MUSIC_DROP_ANSWER:
 		if (g_strcmp0(drop->state, "waiting") != 0 || g_strcmp0(drop->code, "asked") != 0)
 			return refused(error, "Axis no longer asks which album this is");
 		{
 			g_auto(GStrv) ids = NULL;
-			const gchar *text = axis_db_result_get_text(row, 0, 18);
+			const gchar *text = axis_db_result_get_text(row, 0, DROP_N_COLUMNS + 1);
 			g_autofree gchar *inner = text != NULL && strlen(text) >= 2 ? g_strndup(text + 1, strlen(text) - 2) :
 				g_strdup("");
 
@@ -1910,6 +2271,17 @@ axis_music_drop_act(
 			if (!axis_db_pool_exec(self->pool, "UPDATE music_drop SET agreed_how = $2, agreed_question = $3,"
 			        " agreed_by = $4, updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error))
 				return FALSE;
+		} else if (g_strcmp0(reason, "music_near") == 0) {
+			/* (The yes holds for the files this question was about: the
+			 * import asks again when they changed, axis-music-import.c.) */
+			if (g_str_has_prefix(text, AXIS_MUSIC_NEAR_ASKED_AGAIN))
+				text += strlen(AXIS_MUSIC_NEAR_ASKED_AGAIN);
+			token = axis_import_question_token(reason, text);
+			params[0] = id;
+			params[1] = token;
+			if (!axis_db_pool_exec(self->pool, "UPDATE music_drop SET near_question = $2, updated_at = now()"
+			        " WHERE id = $1::bigint", 2, params, NULL, error))
+				return FALSE;
 		}
 		if (!axis_import_act_on_question(self->import, drop->import_id, AXIS_IMPORT_ACT_ANYWAY, question, user,
 		        &local)) {
@@ -1943,9 +2315,9 @@ axis_music_drop_act(
 				return FALSE;
 			break;
 		}
-		if (!axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'settling', code = NULL, reason = NULL,"
-		        " import_id = NULL, retry_after = NULL, attempts = 0, waiting_since = NULL, updated_at = now()"
-		        " WHERE id = $1::bigint", 1, params, NULL, error))
+		/* (Looked at again from the start: which album it is too.) */
+		if (!axis_db_pool_exec(self->pool, "UPDATE music_drop SET " DROP_FORGETS ", reason = NULL WHERE id ="
+		        " $1::bigint", 1, params, NULL, error))
 			return FALSE;
 		break;
 	case AXIS_MUSIC_DROP_LEAVE:
@@ -1988,6 +2360,7 @@ axis_music_drop_free(AxisMusicDrop *drop)
 		g_ptr_array_unref(drop->candidate_labels);
 	g_free(drop->import_reason);
 	g_free(drop->question);
+	g_free(drop->import_state);
 	g_free(drop);
 }
 
@@ -2016,7 +2389,8 @@ axis_music_import_folders(
 
 	*folders = NULL;
 	if (!axis_db_pool_exec(self->pool, "SELECT r.id, r.name, coalesce(f.dest_root_id, 0), coalesce(f.profile_id, 0),"
-	        " coalesce(f.add_albums, true), coalesce(f.cleanup, false), f.root_id IS NOT NULL FROM library_root r"
+	        " coalesce(f.add_albums, true), coalesce(f.cleanup, false), f.updated_by IS NOT NULL,"
+	        " (SELECT count(*) FROM music_drop c WHERE c.root_id = r.id) FROM library_root r"
 	        " LEFT JOIN music_import_folder f ON f.root_id = r.id WHERE r.media_type = 'music' AND r.mode = 'import'"
 	        " ORDER BY r.name, r.id", 0, NULL, &roots, error))
 		return FALSE;
@@ -2034,6 +2408,7 @@ axis_music_import_folders(
 		folder->add_albums = row_bool(roots, i, 4);
 		folder->cleanup = row_bool(roots, i, 5);
 		folder->chosen = row_bool(roots, i, 6);
+		folder->total = (guint)row_int(roots, i, 7);
 		folder->drops = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_drop_free);
 		g_ptr_array_add(out, folder);
 		params[0] = root;
@@ -2044,7 +2419,7 @@ axis_music_import_folders(
 		        " (SELECT t.title || coalesce(' by ' || (SELECT string_agg(coalesce(c.credited, ar.name)"
 		        "   || coalesce(c.join_phrase, ''), '' ORDER BY c.position) FROM meta_music_credit c"
 		        "   JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = t.id), '')"
-		        "  FROM meta_title t WHERE t.id = d.title_id)"
+		        "  FROM meta_title t WHERE t.id = d.title_id), i.state"
 		        " FROM music_drop d LEFT JOIN import i ON i.id = d.import_id WHERE d.root_id = $1::bigint"
 		        " ORDER BY d.state = 'waiting' DESC, d.state = 'left', d.waiting_since, d.name LIMIT "
 		        G_STRINGIFY(DROPS_SHOWN), 1, params, &rows, error))
@@ -2093,6 +2468,7 @@ axis_music_import_folders(
 				drop->question = axis_import_question_token(drop->import_reason, axis_db_result_get_text(rows, k,
 					14));
 			drop->title_label = row_text(rows, k, 15);
+			drop->import_state = row_text(rows, k, 16);
 			g_ptr_array_add(folder->drops, drop);
 		}
 	}

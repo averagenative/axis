@@ -16,7 +16,9 @@
 --  - music_import_folder: the choices of each import folder of Music: the
 --    Music folder it files into, the profile of an album it adds, whether it
 --    adds an album that is not in Axis yet, and whether it cleans up after
---    filing.
+--    filing; and where its looks are: the name after which the next look
+--    goes on (a look reads at most 10,000 entries), the pass that look is
+--    part of, and whether every look of that pass could read every folder.
 --  - music_drop: one name at the top of an import folder (an album's folder,
 --    or a file on its own), by the import folder and its stored name: what
 --    Axis saw of it last (a SHA-256 of its files' names and values, which
@@ -26,8 +28,16 @@
 --    and their size, the album it was recognized as and the candidates a
 --    person is asked between, a person's answer, the import that files it,
 --    a person's answer to filing among their own songs with the token of
---    the question it answers, how many times in a row it could not be
---    looked up, and when it was filed and cleaned up after.
+--    the question it answers, the token of the question of songs that fit
+--    only in part that a person said yes to, how many times in a row it
+--    could not be looked up, the pass of the looks it was last seen in, and
+--    when it was filed and cleaned up after.
+--  - music_disk_unit: of a folder recognized for sure, its files that fit a
+--    track of the album whose song the album has in another folder (a
+--    second copy's songs), and the recording each of them fits, in the same
+--    order: Duplicates tells by them which songs only one copy holds, and
+--    deletes only those files of a second copy.  The second copies
+--    recognized before are recognized again, so that each has them.
 --  - music_copies_kept: an album whose copies a person chose to keep (Keep
 --    both, on Duplicates), with the names of the copies they kept: a new
 --    copy lists the album again.
@@ -44,9 +54,12 @@
 -- imports reads in well under a second.  The new tables' foreign keys hold
 -- writes to library_root, music_profile, meta_title, music_album and import
 -- until the commit (SHARE ROW EXCLUSIVE).  The kinds of the history are
--- read once from its rows.  Axis runs its migrations at its start, before
--- it serves or imports, so only another program reading these tables
--- waits.
+-- read once from its rows.  The new columns of music_disk_unit have a
+-- constant default, so adding them rewrites nothing (ACCESS EXCLUSIVE on
+-- music_disk_unit, held to the commit), and the second copies are written
+-- again in one UPDATE (a few rows of a collection).  Axis runs its
+-- migrations at its start, before it serves or imports, so only another
+-- program reading these tables waits.
 
 -- ── An import folder of Music ───────────────────────────────────────
 
@@ -70,9 +83,15 @@ CREATE TABLE music_import_folder (
 	cleanup      boolean     NOT NULL DEFAULT false,
 	updated_by   text,
 	updated_at   timestamptz NOT NULL DEFAULT now(),
+	-- Where the looks are: the stored name of the last whole drop of the
+	-- last look ("" from the top), the pass, and whether it read cleanly.
+	look_cursor  text        COLLATE "C" NOT NULL DEFAULT '',
+	look_pass    bigint      NOT NULL DEFAULT 0,
+	pass_clean   boolean     NOT NULL DEFAULT true,
 
 	CONSTRAINT music_import_folder_by CHECK (updated_by IS NULL OR char_length(updated_by) BETWEEN 1 AND 200),
-	CONSTRAINT music_import_folder_other CHECK (dest_root_id IS NULL OR dest_root_id <> root_id)
+	CONSTRAINT music_import_folder_other CHECK (dest_root_id IS NULL OR dest_root_id <> root_id),
+	CONSTRAINT music_import_folder_look CHECK (octet_length(look_cursor) <= 1024 AND look_pass >= 0)
 );
 
 CREATE INDEX music_import_folder_dest ON music_import_folder (dest_root_id);
@@ -103,8 +122,10 @@ CREATE TABLE music_drop (
 	agreed_how      text,
 	agreed_question text,
 	agreed_by       text,
+	near_question   text,
 	attempts        integer     NOT NULL DEFAULT 0,
 	retry_after     timestamptz,
+	seen_pass       bigint      NOT NULL DEFAULT 0,
 	seen_at         timestamptz NOT NULL DEFAULT now(),
 	waiting_since   timestamptz,
 	filed_at        timestamptz,
@@ -127,6 +148,8 @@ CREATE TABLE music_drop (
 	CONSTRAINT music_drop_how CHECK ((agreed_how IS NULL) = (agreed_question IS NULL)
 		AND (agreed_how IS NULL OR agreed_how IN ('beside', 'own'))
 		AND (agreed_question IS NULL OR agreed_question ~ '^[0-9a-f]{32}$')),
+	CONSTRAINT music_drop_near CHECK (near_question IS NULL OR near_question ~ '^[0-9a-f]{32}$'),
+	CONSTRAINT music_drop_pass CHECK (seen_pass >= 0),
 	CONSTRAINT music_drop_by CHECK ((answered_by IS NULL OR char_length(answered_by) BETWEEN 1 AND 200)
 		AND (agreed_by IS NULL OR char_length(agreed_by) BETWEEN 1 AND 200))
 );
@@ -170,3 +193,18 @@ BEGIN
 END
 $$;
 ALTER TABLE music_event VALIDATE CONSTRAINT music_event_kind;
+
+-- ── The songs of a second copy ───────────────────────────────────────
+
+ALTER TABLE music_disk_unit
+	ADD COLUMN second_files      bigint[] NOT NULL DEFAULT '{}',
+	ADD COLUMN second_recordings bigint[] NOT NULL DEFAULT '{}';
+ALTER TABLE music_disk_unit ADD CONSTRAINT music_disk_unit_second CHECK (
+	cardinality(second_files) = cardinality(second_recordings) AND cardinality(second_files) <= 200
+	AND array_position(second_files, NULL) IS NULL AND array_position(second_recordings, NULL) IS NULL) NOT VALID;
+ALTER TABLE music_disk_unit VALIDATE CONSTRAINT music_disk_unit_second;
+
+-- (A second copy recognized before has neither: it is recognized again,
+-- and listed on Duplicates once it is.)
+UPDATE music_disk_unit SET state = 'pending', code = NULL, reason = NULL, looked_at = NULL
+	WHERE state = 'sure' AND code = 'second_copy';

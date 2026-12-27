@@ -66,6 +66,9 @@ struct _AxisMusic
 	 * waits (atomic), counted as Music on disk's is. */
 	gint          import_settle_ms;
 	gint          drops_counted;
+	/* For tests: the entries one look at an import folder reads at most (0:
+	 * AXIS_IMPORT_WATCH_MAX_ENTRIES). */
+	guint         import_look_max;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -101,6 +104,35 @@ axis_music_web_dispatch(
 	"coalesce((SELECT ct.track_count FROM meta_music_release ct WHERE ct.id = " AXIS_MUSIC_COUNTED_SQL "), 0)"
 #define AXIS_MUSIC_WHOLE_SQL \
 	"(" AXIS_MUSIC_TRACKS_SQL " > 0 AND " AXIS_MUSIC_SONGS_SQL " >= " AXIS_MUSIC_TRACKS_SQL ")"
+
+/* (Stage 4's second part.)  Of the second copy @u (music_disk_unit, sure,
+ * second_copy): one of its files is present and fits a song that the album
+ * has in no present file of its own (its own copy was deleted, or its files
+ * are gone).  Such a copy is recognized again first (axis-music-identify.c),
+ * and the album's search waits for it (axis-music-search.c). */
+#define AXIS_MUSIC_COPY_STALE_SQL(u) \
+	"EXISTS (SELECT 1 FROM unnest(" u ".second_files, " u ".second_recordings) AS cs (file_id, recording_id)" \
+	" JOIN library_file csf ON csf.id = cs.file_id AND csf.state = 'present' WHERE NOT EXISTS (SELECT 1" \
+	" FROM music_file csm WHERE csm.album_id = " u ".album_id AND csm.recording_id = cs.recording_id))"
+
+/* (Stage 4's second part.)  A copy of the album @a on disk waits to be
+ * recognized again (one a person's action or Duplicates sent back, at the
+ * front of recognition, or a second copy that is the album's songs now):
+ * the album's search waits, so that Get this album does not look for songs
+ * that a folder of the library holds. */
+#define AXIS_MUSIC_COPY_WAITS_SQL(a) \
+	"EXISTS (SELECT 1 FROM music_disk_unit cw WHERE cw.album_id = " a ".id AND cw.kind = 'album'" \
+	" AND cw.gone_at IS NULL AND ((cw.state = 'pending' AND cw.asked_at IS NOT NULL) OR (cw.state = 'sure'" \
+	" AND cw.code = 'second_copy' AND " AXIS_MUSIC_COPY_STALE_SQL("cw") ")))"
+
+/* Queues recognition now (one at a time), on @conn (in its transaction) or
+ * the pool. */
+gboolean
+axis_music_identify_queue(
+	AxisMusic   *self,
+	AxisDbConn  *conn,
+	GError     **error
+);
 
 /* The module's settings. */
 const AxisSettingInfo *
@@ -324,6 +356,12 @@ axis_music_web_disk_register(
 #define AXIS_MUSIC_ASKED_AGAIN \
 	"Your folders changed since you answered, so Axis asks again. "
 
+/* (Stage 4's second part.)  What the question of tracks that fit only in
+ * part begins with when the files put into an import folder changed after a
+ * person said yes to it. */
+#define AXIS_MUSIC_NEAR_ASKED_AGAIN \
+	"These files changed since you answered, so Axis asks again. "
+
 /* One audio file of what was put into an import folder, as it was read:
  * its name and its disc folder's (shown), and what the probe said (%NULL
  * when it could not be read). */
@@ -370,7 +408,10 @@ axis_music_identify_drop(
 
 /* The answer a person gave to filing among their own songs for the album
  * @album_id's open import of what was put into an import folder (*@how and
- * *@question %NULL for none), and the name of that import folder (*@folder,
+ * *@question %NULL for none), the token of the question of songs that fit
+ * only in part they said yes to (*@near, %NULL for none: a yes to that
+ * question counts for that question only), and the name of that import
+ * folder (*@folder,
  * %NULL when the album has no such import open), on @conn
  * (axis-music-import-folder.c, for the import's resolve()). */
 gboolean
@@ -379,6 +420,7 @@ axis_music_drop_agreed(
 	gint64       album_id,
 	gchar      **how,
 	gchar      **question,
+	gchar      **near,
 	gchar      **folder,
 	GError     **error
 );

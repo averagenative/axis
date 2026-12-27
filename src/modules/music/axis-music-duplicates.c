@@ -12,10 +12,18 @@
  * Nothing is ever chosen for a person, and no copy is said to be the
  * better one (Axis replaces no file, ever).  Delete this copy opens a page
  * that says exactly what happens: which folder, how many files and which,
- * that they go to the recycle folder of the disk for the recycle period,
- * that the other copy stays, and which of the files Axis did not match to a
- * track.  Keep both takes the album off the list while its copies stay as
- * they are.
+ * that they go to the recycle folder of the disk for the recycle period (or
+ * for good when it keeps nothing), the songs only that copy holds, which
+ * the album no longer has afterwards, that the other copy stays, and which
+ * of the files Axis did not match to a track (of the album's own copy, they
+ * go too; of a second copy, only its files matched to a track go, and the
+ * others stay).  The deletion is the page's: when what it would do differs
+ * from what the page said, it is refused and the page is shown again.  Once
+ * the own copy is gone, its second copies are recognized again before any
+ * other folder (and, should a run stop before it records so, by the next
+ * recognition: AXIS_MUSIC_COPY_STALE_SQL), and the album's search waits
+ * for them.  Keep both takes the album off the list while its copies stay
+ * as they are.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -34,9 +42,11 @@
 
 #define ADD axis_web_storage_add
 
-/* At most so many albums are listed, and so many names said of a copy. */
+/* At most so many albums are listed, and so many names said of a copy
+ * (and of the songs only it holds). */
 #define ALBUMS_SHOWN 300
 #define NAMES_SHOWN  50
+#define SONGS_SHOWN  20
 
 static gchar *
 int_text(gint64 value)
@@ -56,6 +66,25 @@ row_int(
 		return 0;
 	axis_db_result_get_int64(result, row, column, &value);
 	return value;
+}
+
+/* "a, b and 3 more": at most @most of @names. */
+static gchar *
+names_said(
+	GPtrArray *names,
+	guint      most
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < names->len && i < most; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == names->len ? " and " : ", ");
+		g_string_append(out, g_ptr_array_index(names, i));
+	}
+	if (names->len > most)
+		g_string_append_printf(out, " and %u more", names->len - most);
+	return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
 /* The copies of the albums that have a second one (or of @album only):
@@ -79,15 +108,38 @@ row_int(
 	" ORDER BY 1, 3 DESC, 2"
 
 /* The audio files of one copy: id, root, volume, root path, path, inode,
- * size, codec, matched to a track of the album. */
+ * size, codec, matched to a track of the album (linked to it, or, of a
+ * second copy, fitting a song the album has elsewhere), the recording it is
+ * of, that song's title, and its place on the album (0 when not known). */
 #define FILES_SQL \
-	"SELECT lf.id, lf.root_id, r.volume_id, r.rel_path, lf.rel_path, lf.inode, lf.size," \
-	" coalesce(f.codec, m.codec), f.id IS NOT NULL FROM library_file lf JOIN library_root r ON r.id = lf.root_id" \
+	"SELECT lf.id, lf.root_id, r.volume_id, r.rel_path AS root_path, lf.rel_path AS file_path, lf.inode, lf.size," \
+	" coalesce(f.codec, m.codec) AS codec, f.id IS NOT NULL OR lf.id = ANY (u.second_files) AS matched," \
+	" coalesce(f.recording_id, u.second_recordings[array_position(u.second_files, lf.id)]) AS recording," \
+	" coalesce(t.title, (SELECT mr.title FROM meta_music_recording mr WHERE mr.id = coalesce(f.recording_id," \
+	"  u.second_recordings[array_position(u.second_files, lf.id)]))) AS title," \
+	" coalesce(t.medium * 1000 + t.position, 0) AS place" \
+	" FROM library_file lf JOIN library_root r ON r.id = lf.root_id" \
+	" LEFT JOIN music_disk_unit u ON $2 <> 'a' AND u.id = substr($2, 2)::bigint AND u.album_id = $1::bigint" \
 	" LEFT JOIN music_file f ON f.file_id = lf.id AND f.album_id = $1::bigint" \
+	" LEFT JOIN meta_music_track t ON t.id = f.track_id" \
 	" LEFT JOIN music_disk_file m ON m.file_id = lf.id WHERE lf.state = 'present' AND (CASE WHEN $2 = 'a'" \
-	" THEN EXISTS (SELECT 1 FROM music_file o WHERE o.file_id = lf.id AND o.album_id = $1::bigint)" \
-	" ELSE lf.id = ANY (coalesce((SELECT u.file_ids FROM music_disk_unit u WHERE u.id = substr($2, 2)::bigint" \
-	"  AND u.album_id = $1::bigint), '{}'::bigint[])) END) ORDER BY lf.id"
+	" THEN f.id IS NOT NULL ELSE lf.id = ANY (coalesce(u.file_ids, '{}'::bigint[])) END)"
+#define FILES_ORDERED FILES_SQL " ORDER BY lf.id"
+
+/* The songs only the copy holds: of its files matched to a track, the
+ * recordings no other present file of the album is linked to and no other
+ * second copy of it holds in a present file (recording, title), in the
+ * album's order. */
+#define LOST_SQL \
+	"WITH x AS (" FILES_SQL ") SELECT l.recording, l.title FROM (SELECT DISTINCT ON (x.recording) x.recording," \
+	" x.title, x.place, x.file_path FROM x WHERE x.matched AND x.recording IS NOT NULL" \
+	" AND NOT EXISTS (SELECT 1 FROM music_file o JOIN library_file ol ON ol.id = o.file_id WHERE o.album_id = $1::bigint" \
+	"  AND ol.state = 'present' AND o.recording_id = x.recording AND ol.id NOT IN (SELECT y.id FROM x y))" \
+	" AND NOT EXISTS (SELECT 1 FROM music_disk_unit s, unnest(s.second_files, s.second_recordings) AS sc (file_id," \
+	"  recording_id) JOIN library_file sl ON sl.id = sc.file_id AND sl.state = 'present' WHERE s.album_id = $1::bigint" \
+	"  AND s.state = 'sure' AND s.code = 'second_copy' AND s.gone_at IS NULL AND s.kind = 'album'" \
+	"  AND sc.recording_id = x.recording AND sl.id NOT IN (SELECT y.id FROM x y))" \
+	" ORDER BY x.recording, x.place, x.file_path) l ORDER BY l.place = 0, l.place, l.file_path"
 
 void
 axis_music_copies_free(AxisMusicCopies *copies)
@@ -114,10 +166,15 @@ copy_free(AxisMusicCopy *copy)
 	g_free(copy->digest);
 	if (copy->names != NULL)
 		g_ptr_array_unref(copy->names);
+	if (copy->lost != NULL)
+		g_ptr_array_unref(copy->lost);
 	g_free(copy);
 }
 
-/* The copy @key's files read on @conn, its figures and digest filled. */
+/* The copy @key's files read on @conn (FILES_ORDERED's rows in *@files),
+ * its figures filled, and its digest: of its files, and of the songs only
+ * it holds (LOST_SQL), so that a page shown and a deletion done agree on
+ * both. */
 static gboolean
 copy_read(
 	AxisDbConn     *conn,
@@ -127,6 +184,7 @@ copy_read(
 	GError        **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(AxisDbResult) lost = NULL;
 	g_autofree gchar *album = int_text(album_id);
 	g_autoptr(GPtrArray) formats = g_ptr_array_new_with_free_func(g_free);
 	GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
@@ -135,15 +193,27 @@ copy_read(
 
 	params[0] = album;
 	params[1] = copy->key;
-	if (!axis_db_conn_exec(conn, FILES_SQL, 2, params, &rows, error)) {
+	if (!axis_db_conn_exec(conn, FILES_ORDERED, 2, params, &rows, error) ||
+	    !axis_db_conn_exec(conn, LOST_SQL, 2, params, &lost, error)) {
 		g_checksum_free(sum);
 		return FALSE;
 	}
+	g_clear_pointer(&copy->names, g_ptr_array_unref);
+	g_clear_pointer(&copy->unmatched_names, g_ptr_array_unref);
+	g_clear_pointer(&copy->lost, g_ptr_array_unref);
+	g_clear_pointer(&copy->formats, g_free);
+	g_clear_pointer(&copy->digest, g_free);
+	copy->songs = 0;
+	copy->matched = 0;
+	copy->unmatched = 0;
+	copy->size = 0;
 	copy->unmatched_names = g_ptr_array_new_with_free_func(g_free);
 	copy->names = g_ptr_array_new_with_free_func(g_free);
+	copy->lost = g_ptr_array_new_with_free_func(g_free);
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gchar *path = axis_db_result_get_text(rows, i, 4);
 		const gchar *codec = axis_db_result_get_text(rows, i, 7);
+		gboolean matched = g_strcmp0(axis_db_result_get_text(rows, i, 8), "t") == 0;
 		g_autofree gchar *line = g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT "\n",
 			row_int(rows, i, 0), row_int(rows, i, 5), row_int(rows, i, 6));
 		const gchar *slash = path != NULL ? strrchr(path, '/') : NULL;
@@ -154,11 +224,17 @@ copy_read(
 		g_checksum_update(sum, (const guchar *)line, -1);
 		copy->songs++;
 		copy->size += (guint64)MAX(row_int(rows, i, 6), 0);
-		if (g_strcmp0(axis_db_result_get_text(rows, i, 8), "t") != 0 && copy->own) {
+		if (matched) {
+			copy->matched++;
+		} else {
 			copy->unmatched++;
 			g_ptr_array_add(copy->unmatched_names, g_strdup(shown));
 		}
-		g_ptr_array_add(copy->names, shown);
+		/* (Of a second copy, only the files matched to a track go.) */
+		if (matched || copy->own)
+			g_ptr_array_add(copy->names, shown);
+		else
+			g_free(shown);
 		if (codec != NULL) {
 			g_autofree gchar *upper = g_ascii_strup(codec, -1);
 
@@ -167,6 +243,13 @@ copy_read(
 			if (!known)
 				g_ptr_array_add(formats, g_steal_pointer(&upper));
 		}
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(lost); i++) {
+		const gchar *title = axis_db_result_get_text(lost, i, 1);
+		g_autofree gchar *line = g_strdup_printf("lost:%" G_GINT64_FORMAT "\n", row_int(lost, i, 0));
+
+		g_checksum_update(sum, (const guchar *)line, -1);
+		g_ptr_array_add(copy->lost, g_strdup(title != NULL ? title : "a song"));
 	}
 	g_ptr_array_add(formats, NULL);
 	copy->formats = formats->len > 1 ? g_strjoinv(", ", (gchar **)formats->pdata) : g_strdup("");
@@ -221,8 +304,9 @@ copies_on(
 			copy_free(copy);
 			return FALSE;
 		}
-		/* (A copy whose files are all gone since is no copy.) */
-		if (copy->songs == 0) {
+		/* (A copy whose files are all gone since, or none of whose files is
+		 * a song of the album, is no copy.) */
+		if (copy->matched == 0) {
 			copy_free(copy);
 			continue;
 		}
@@ -354,19 +438,12 @@ axis_music_copy_delete(
 			"deletes an album's only copy");
 		goto out;
 	}
+	/* (What the page said: these files, and these songs lost, or none.) */
 	if (digest == NULL || strcmp(digest, copy->digest) != 0) {
-		refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "the copy changed after the page was shown. Read it again");
+		refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "what deleting this copy does changed after the page was shown: a "
+			"copy of the album changed. Read what it does now, and confirm again");
 		goto out;
 	}
-	g_clear_pointer(&copy->names, g_ptr_array_unref);
-	g_clear_pointer(&copy->unmatched_names, g_ptr_array_unref);
-	copy->songs = 0;
-	copy->size = 0;
-	copy->unmatched = 0;
-	g_free(copy->formats);
-	g_free(copy->digest);
-	copy->formats = NULL;
-	copy->digest = NULL;
 	if (!copy_read(conn, album_id, copy, &files, error))
 		goto out;
 	/* (The links of its songs held, as the import holds them.) */
@@ -378,6 +455,9 @@ axis_music_copy_delete(
 		AxisImportExisting existing;
 		gboolean one = FALSE;
 
+		/* (Of a second copy, a file that is not a track of the album stays.) */
+		if (!copy->own && g_strcmp0(axis_db_result_get_text(files, i, 8), "t") != 0)
+			continue;
 		memset(&existing, 0, sizeof(existing));
 		existing.library_file_id = row_int(files, i, 0);
 		existing.root_id = row_int(files, i, 1);
@@ -398,17 +478,28 @@ axis_music_copy_delete(
 		(*moved)++;
 	}
 	/* What is left of the album: its own copy gone, the second copies are
-	 * recognized again (one of them is its folder then). */
+	 * recognized again, before any other folder (one of them is its folder
+	 * then), in the transaction that records the files' going, with the job
+	 * queued in it.  (A run that stops after a file went and before this
+	 * commits leaves a second copy whose songs the album lacks: the next
+	 * recognition finds it, AXIS_MUSIC_COPY_STALE_SQL.) */
 	if (copy->own && *moved > 0 &&
 	    (!axis_db_conn_exec(conn, "UPDATE music_album SET folder = NULL, updated_at = now() WHERE id = $1::bigint", 1,
 	        params, NULL, error) ||
-	     !axis_db_conn_exec(conn, "UPDATE music_disk_unit SET state = 'pending', code = NULL, looked_at = NULL"
-	        " WHERE album_id = $1::bigint AND state = 'sure' AND code = 'second_copy'", 1, params, NULL, error)))
+	     !axis_db_conn_exec(conn, "UPDATE music_disk_unit SET state = 'pending', code = NULL, reason = NULL,"
+	        " looked_at = NULL, asked_at = now() WHERE album_id = $1::bigint AND state = 'sure'"
+	        " AND code = 'second_copy'", 1, params, NULL, error) ||
+	     !axis_music_identify_queue(self, conn, error)))
 		goto out;
 	if (*moved > 0) {
+		g_autofree gchar *songs = names_said(copy->lost, SONGS_SHOWN);
+		g_autofree gchar *lost = copy->lost->len > 0 && local == NULL ? g_strdup_printf(" %u song%s %s in this copy "
+			"only, so the album no longer has %s: %s.", copy->lost->len, copy->lost->len == 1 ? "" : "s",
+			copy->lost->len == 1 ? "was" : "were", copy->lost->len == 1 ? "it" : "them", songs) : g_strdup("");
+
 		text = g_strdup_printf("Deleted a copy of this album on Duplicates. %u audio file%s from %s%s in %s went to "
-			"the recycle folder of the disk.%s", *moved, *moved == 1 ? "" : "s", copy->folder[0] != '\0' ?
-			"the folder " : "the top of the folder", copy->folder, copy->root_name, local != NULL ?
+			"the recycle folder of the disk.%s%s", *moved, *moved == 1 ? "" : "s", copy->folder[0] != '\0' ?
+			"the folder " : "the top of the folder", copy->folder, copy->root_name, lost, local != NULL ?
 			" Axis stopped before the rest, so the copy's other files stay where they are." : "");
 		if (!axis_db_conn_exec(conn, "DELETE FROM music_copies_kept WHERE album_id = $1::bigint", 1, params, NULL,
 		        error) ||
@@ -563,7 +654,7 @@ album_card(
 		const AxisMusicCopy *copy = g_ptr_array_index(copies->copies, i);
 		g_autofree gchar *where = folder_words(copy);
 		g_autofree gchar *size = axis_size_format(copy->size);
-		g_autofree gchar *songs = g_strdup_printf("%u", copy->songs);
+		g_autofree gchar *songs = g_strdup_printf("%u", copy->matched);
 		HtmxTr *tr = htmx_tr_new();
 		HtmxTd *folder = htmx_td_new();
 		HtmxTd *action = htmx_td_new();
@@ -574,9 +665,12 @@ album_card(
 		if (admin) {
 			g_autofree gchar *href = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete?copy=%s",
 				copies->album_id, copy->key);
+			AxisWebActionRow *row = axis_web_action_row_new(request);
 
-			/* Its page confirms: drawn as what deletes. */
-			ADD(action, axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, "Delete this copy"));
+			/* The copy's own row of actions: what deletes, last, to its page
+			 * that confirms. */
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, href, "Delete this copy");
+			ADD(action, axis_web_action_row_end(row));
 		}
 		ADD(tr, folder);
 		ADD(tr, htmx_td_new_with_text(copy->formats[0] != '\0' ? copy->formats : "Not read"));
@@ -622,8 +716,9 @@ render(
 	ADD(part, axis_web_storage_text(NULL, "Albums that the library holds more than one copy of: the album's own "
 		"copy, where its songs are linked, and each folder that Axis recognized as a second copy of it. Axis never "
 		"chooses between them and removes nothing by itself. Delete this copy opens a page that says what happens "
-		"before anything is deleted: every audio file of that copy goes to the recycle folder of its disk, and the "
-		"other copy stays. Keep both takes the album off this list and leaves its copies as they are."));
+		"before anything is deleted: which audio files of that copy go to the recycle folder of its disk, which "
+		"songs only that copy holds, and what stays. Keep both takes the album off this list and leaves its copies "
+		"as they are."));
 	if (figures == NULL || figures->error != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Axis could not read the duplicates of music (%s).", figures != NULL &&
 			figures->error != NULL ? figures->error->message : "unknown");
@@ -685,10 +780,11 @@ copy_run(
 		work->retention_s = 2 * 86400;
 	if (work->keep)
 		(void)axis_music_copies_keep(self, work->album_id, work->signature, work->user, &work->error);
-	else if (work->post)
-		(void)axis_music_copy_delete(self, work->album_id, work->key, work->digest, work->user, &work->moved,
-			&work->error);
-	else
+	else if (work->post) {
+		if (!axis_music_copy_delete(self, work->album_id, work->key, work->digest, work->user, &work->moved,
+		        &work->error) && g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED))
+			(void)axis_music_copies_list(self, work->album_id, &work->albums, NULL);
+	} else
 		(void)axis_music_copies_list(self, work->album_id, &work->albums, &work->error);
 }
 
@@ -702,31 +798,15 @@ kept_for(gint64 seconds)
 	return g_strdup_printf("%" G_GINT64_FORMAT " seconds", seconds);
 }
 
-static gchar *
-names_said(
-	GPtrArray *names,
-	guint      most
-){
-	g_autoptr(GString) out = g_string_new(NULL);
-	guint i;
-
-	for (i = 0; i < names->len && i < most; i++) {
-		if (i > 0)
-			g_string_append(out, i + 1 == names->len ? " and " : ", ");
-		g_string_append(out, g_ptr_array_index(names, i));
-	}
-	if (names->len > most)
-		g_string_append_printf(out, " and %u more", names->len - most);
-	return g_string_free(g_steal_pointer(&out), FALSE);
-}
-
-/* The confirmation: what happens, exactly. */
+/* The confirmation: what happens, exactly.  @changed: shown again after a
+ * deletion that was refused because what it does changed. */
 static HtmxResponse *
 confirm_page(
 	HtmxRequest      *request,
 	CopyWork         *work,
 	AxisMusicCopies  *copies,
-	AxisMusicCopy    *copy
+	AxisMusicCopy    *copy,
+	gboolean          changed
 ){
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	g_autofree gchar *title = g_strdup_printf("Delete a copy of %s", copies->label);
@@ -737,9 +817,13 @@ confirm_page(
 	g_autofree gchar *action = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete", copies->album_id);
 	g_autofree gchar *what = NULL;
 	g_autofree gchar *others = NULL;
+	g_autofree gchar *which = copy->own ? g_strdup(where) : g_strdup_printf("%s, that %s", where,
+		copy->names->len == 1 ? "is a track of the album" : "are tracks of the album");
 	g_autoptr(GPtrArray) stay = g_ptr_array_new_with_free_func(g_free);
 	HtmxNode *card = axis_web_storage_card("What happens");
 	HtmxNode *form;
+	HtmxResponse *response;
+	guint going = copy->names->len;
 	guint i;
 
 	for (i = 0; i < copies->copies->len; i++) {
@@ -755,39 +839,65 @@ confirm_page(
 		htmx_node_set_text_content(HTMX_NODE(h1), title);
 		ADD(content, h1);
 	}
+	if (changed)
+		ADD(content, axis_web_storage_text("notice notice-warning", "Nothing was deleted: a copy of the album changed "
+			"after this page was shown, so what deleting this copy does changed too. This is what it does now. "
+			"Read it again, and confirm if you still want it."));
 	what = work->retention_s == 0 ? g_strdup_printf("Axis deletes the %u audio file%s of %s: %s go%s to the recycle "
 		"folder of the disk, which keeps nothing (import.recycle_retention is 0), so %s %s deleted for good at the "
-		"next cleanup.", copy->songs, copy->songs == 1 ? "" : "s", where, copy->songs == 1 ? "it" : "they",
-		copy->songs == 1 ? "es" : "", copy->songs == 1 ? "it" : "they", copy->songs == 1 ? "is" : "are") :
+		"next cleanup.", going, going == 1 ? "" : "s", which, going == 1 ? "it" : "they", going == 1 ? "es" : "",
+		going == 1 ? "it" : "they", going == 1 ? "is" : "are") :
 		g_strdup_printf("Axis moves the %u audio file%s of %s%s to the recycle folder of the disk (.axis-recycle at "
 		"its top). It keeps %s there for %s, then deletes %s for good. Until then, an administrator can put %s back "
-		"from Recycled duplicates, as files of no album, and Axis then recognizes their folder again.", copy->songs,
-		copy->songs == 1 ? "" : "s", where, formats, copy->songs == 1 ? "it" : "them", kept, copy->songs == 1 ?
-		"it" : "them", copy->songs == 1 ? "it" : "them");
+		"from Recycled duplicates, as files of no album, and Axis then recognizes their folder again.", going,
+		going == 1 ? "" : "s", which, formats, going == 1 ? "it" : "them", kept, going == 1 ? "it" : "them",
+		going == 1 ? "it" : "them");
 	ADD(card, axis_web_storage_text(NULL, what));
 	{
 		g_autofree gchar *list = g_strdup_printf("The files: %s.", names);
 
 		ADD(card, axis_web_storage_text(NULL, list));
 	}
+	/* The songs only this copy holds: named, and what becomes of them. */
+	if (copy->lost->len > 0) {
+		g_autofree gchar *songs = names_said(copy->lost, SONGS_SHOWN);
+		guint n = copy->lost->len;
+		g_autofree gchar *text = g_strdup_printf("%u song%s of the album %s in this copy only: %s. No other copy "
+			"holds %s, so the album will no longer have %s. %s", n, n == 1 ? "" : "s", n == 1 ? "is" : "are", songs,
+			n == 1 ? "it" : "them", n == 1 ? "it" : "them", work->retention_s == 0 ? (n == 1 ? "It is deleted for good "
+			"with the other files." : "They are deleted for good with the other files.") : n == 1 ? "It goes to the "
+			"recycle folder with the other files, and is deleted for good after that time." : "They go to the "
+			"recycle folder with the other files, and are deleted for good after that time.");
+
+		ADD(card, axis_web_storage_text("notice notice-warning", text));
+	}
 	if (copy->own && copy->unmatched > 0) {
 		g_autofree gchar *unmatched = names_said(copy->unmatched_names, NAMES_SHOWN);
-		g_autofree gchar *text = g_strdup_printf("%u of them %s not matched to a track of the album: %s. They go "
-			"too.", copy->unmatched, copy->unmatched == 1 ? "is a file Axis has" : "are files Axis has", unmatched);
+		g_autofree gchar *text = g_strdup_printf("%u of them %s not matched to a track of the album: %s. %s too.",
+			copy->unmatched, copy->unmatched == 1 ? "is a file Axis has" : "are files Axis has", unmatched,
+			copy->unmatched == 1 ? "It goes" : "They go");
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
 	} else if (!copy->own) {
 		g_autofree gchar *text = g_strdup_printf("This is a second copy. Axis linked none of its files to the album's "
-			"songs, which are linked to the other copy. Every audio file in this folder goes, including any file "
-			"that is not a track of the album. What Axis found when it recognized this folder: %s", copy->reason !=
-			NULL ? copy->reason : "nothing more.");
+			"songs, which are linked to the other copy. What Axis found when it recognized this folder: %s",
+			copy->reason != NULL ? copy->reason : "nothing more.");
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
+		if (copy->unmatched > 0) {
+			g_autofree gchar *unmatched = names_said(copy->unmatched_names, NAMES_SHOWN);
+			g_autofree gchar *stays = g_strdup_printf("%u other audio file%s of this folder %s not a track of the "
+				"album, so %s: %s.", copy->unmatched, copy->unmatched == 1 ? "" : "s", copy->unmatched == 1 ? "is" :
+				"are", copy->unmatched == 1 ? "it stays" : "they stay", unmatched);
+
+			ADD(card, axis_web_storage_text(NULL, stays));
+		}
 	}
 	{
 		g_autofree gchar *text = g_strdup_printf("%s stays as it is. The folder itself stays too, with any file in "
-			"it that is not an audio file, such as a cover or a log.%s", others, copy->own ? " Once Axis recognizes "
-			"the other copy again, within minutes, the album's songs are linked to it." : "");
+			"it that is not an audio file, such as a cover or a log.%s", others, copy->own ? " Axis then recognizes "
+			"the other copy again, before the other folders it has to look at, and links to the album the songs it "
+			"holds. Until then, the album's search waits, so that Get this album does not look for them." : "");
 
 		ADD(card, axis_web_storage_text(NULL, text));
 	}
@@ -803,7 +913,36 @@ confirm_page(
 		axis_web_auth_add(form, axis_web_auth_hidden("digest", copy->digest));
 		ADD(content, axis_web_action_row_end(row));
 	}
-	return axis_web_page_respond(request, title, HTMX_NODE(content));
+	response = axis_web_page_respond(request, title, HTMX_NODE(content));
+	if (changed)
+		htmx_response_set_status(response, 409);
+	return response;
+}
+
+/* The copy @key of the one album listed in @albums, or %NULL. */
+static gboolean
+copy_found(
+	GPtrArray         *albums,
+	const gchar       *key,
+	AxisMusicCopies  **copies,
+	AxisMusicCopy    **copy
+){
+	guint i;
+
+	*copies = NULL;
+	*copy = NULL;
+	if (albums == NULL || albums->len == 0)
+		return FALSE;
+	*copies = g_ptr_array_index(albums, 0);
+	for (i = 0; i < (*copies)->copies->len; i++) {
+		AxisMusicCopy *c = g_ptr_array_index((*copies)->copies, i);
+
+		if (strcmp(c->key, key) == 0) {
+			*copy = c;
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 static HtmxResponse *
@@ -813,12 +952,19 @@ copy_done(
 	gpointer     data
 ){
 	CopyWork *work = data;
+	AxisMusicCopies *copies = NULL;
+	AxisMusicCopy *copy = NULL;
 
 	(void)self;
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
 		guint status;
 
+		/* Refused because what it does changed: the page again, as it is
+		 * now. */
+		if (work->post && !work->keep && g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED) &&
+		    copy_found(work->albums, work->key, &copies, &copy))
+			return confirm_page(request, work, copies, copy, TRUE);
 		if (work->error->domain != AXIS_MUSIC_ERROR && !(work->post && work->moved > 0))
 			return axis_web_internal_error(request, work->error);
 		message = g_strdup_printf("%c%s.", g_ascii_toupper(work->error->message[0]), work->error->message + 1);
@@ -838,17 +984,8 @@ copy_done(
 	}
 	if (work->albums == NULL || work->albums->len == 0)
 		return axis_web_error_respond(request, 404, "Not found", "This album has only one copy now.");
-	{
-		AxisMusicCopies *copies = g_ptr_array_index(work->albums, 0);
-		guint i;
-
-		for (i = 0; i < copies->copies->len; i++) {
-			AxisMusicCopy *copy = g_ptr_array_index(copies->copies, i);
-
-			if (strcmp(copy->key, work->key) == 0)
-				return confirm_page(request, work, copies, copy);
-		}
-	}
+	if (copy_found(work->albums, work->key, &copies, &copy))
+		return confirm_page(request, work, copies, copy, FALSE);
 	return axis_web_error_respond(request, 404, "Not found", "This album no longer has that copy.");
 }
 

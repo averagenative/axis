@@ -99,6 +99,7 @@ typedef struct
 	 * that holds it (never a downloads folder). */
 	gint64    root_id;
 	gchar    *root_path;
+	gchar    *root_media;	/* what it holds: movies, tv, music... */
 	gchar    *rel;	/* stored, in the library folder */
 } Recycled;
 
@@ -112,6 +113,7 @@ recycled_free(Recycled *r)
 	g_free(r->state);
 	g_free(r->label);
 	g_free(r->module);
+	g_free(r->root_media);
 	g_clear_pointer(&r->items, g_array_unref);
 	g_free(r->quality);
 	g_free(r->release);
@@ -205,16 +207,17 @@ read_row(
 	volume = axis_import_int_text(r->volume_id);
 	params[0] = volume;
 	params[1] = r->original;
-	if (!(conn != NULL ? axis_db_conn_exec(conn, "SELECT id, rel_path FROM library_root WHERE volume_id = $1::bigint"
+	if (!(conn != NULL ? axis_db_conn_exec(conn, "SELECT id, rel_path, media_type FROM library_root WHERE volume_id = $1::bigint"
 	        " AND media_type <> 'downloads' AND (rel_path = '' OR left($2, char_length(rel_path) + 1) = rel_path || '/')"
 	        " ORDER BY char_length(rel_path) DESC, id LIMIT 1", 2, params, &roots, error) :
-	      axis_db_pool_exec(self->pool, "SELECT id, rel_path FROM library_root WHERE volume_id = $1::bigint"
+	      axis_db_pool_exec(self->pool, "SELECT id, rel_path, media_type FROM library_root WHERE volume_id = $1::bigint"
 	        " AND media_type <> 'downloads' AND (rel_path = '' OR left($2, char_length(rel_path) + 1) = rel_path || '/')"
 	        " ORDER BY char_length(rel_path) DESC, id LIMIT 1", 2, params, &roots, error)))
 		return FALSE;
 	if (axis_db_result_get_n_rows(roots) > 0) {
 		axis_db_result_get_int64(roots, 0, 0, &r->root_id);
 		r->root_path = text_at(roots, 0, 1);
+		r->root_media = text_at(roots, 0, 2);
 		r->rel = g_strdup(r->original + (r->root_path[0] != '\0' ? strlen(r->root_path) + 1 : 0));
 	}
 	*out = g_steal_pointer(&r);
@@ -257,6 +260,13 @@ link_of(
 	g_autofree gchar *reason = NULL;
 
 	memset(l, 0, sizeof(*l));
+	/* (Music links no file it puts back: Music on disk recognizes it, as it
+	 * recognizes any file of a Music folder.) */
+	if ((r->module == NULL || r->owner_id <= 0) && g_strcmp0(r->root_media, "music") == 0) {
+		l->why = g_strdup("It goes back as a file of no album, and Axis then recognizes its folder again, as it "
+			"recognizes any folder of a Music folder, and links the songs it finds to their album.");
+		return TRUE;
+	}
 	if (r->module == NULL || r->owner_id <= 0) {
 		l->why = g_strdup("Axis did not record what it was a file of when it was removed (a version of Axis before "
 			"this one removed it), so it goes back unlinked. Link it on the title's links page afterwards.");

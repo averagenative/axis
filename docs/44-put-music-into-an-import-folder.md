@@ -65,6 +65,13 @@ Axis refuses an import folder, and says why, when:
 - The folder holds files that Axis keeps in its library, or an album has it
   as its folder.
 
+Don't make the folder that holds your collection an import folder. Axis
+moves every album out of an import folder into a Music folder, so an import
+folder is a place that music passes through, never a place where it stays.
+That is why Axis refuses a Music folder that holds files or albums: add an
+empty folder beside your collection instead, and keep the collection in a
+Music folder of the kind **A folder Axis keeps itself**.
+
 A Music folder that an import folder files into stays a folder that Axis
 keeps: Axis refuses to change its kind until you choose another folder for
 the import folder. Axis also refuses to change the kind of an import folder
@@ -120,7 +127,20 @@ has changed for two minutes, and two looks in a row saw it the same. A
 folder that holds a file with a name that a program writes to first (one
 that ends in `.part`, `.partial`, `.crdownload`, `.download`, `.tmp`,
 `.temp` or `~`), or a song that a program still has open for writing,
-waits until the file is done.
+waits until the file is done. While a song is open for writing, Axis reads
+none of the folder's files and tries again after a minute, then after longer
+each time, up to 15 minutes.
+
+Some programs write each file under a name that begins with a dot first,
+such as `.01 - Copperfen Nights.flac.Xa8f2`, and rename it when it is done:
+rsync without `--inplace`, and Syncthing, do. Axis doesn't list a name that
+begins with a dot, so a folder that such a program fills looks finished
+with the files already there. When the program pauses for more than two
+minutes, Axis can take the album in part. To avoid this, copy one album at
+a time, or copy the album to another folder on the same disk first and then
+move it into the import folder with one rename, such as `mv`. Songs that
+come into a folder while Axis files it aren't lost: once the import ends,
+Axis takes the folder again for them, and its card says so.
 
 ## What Axis does with each folder
 
@@ -153,14 +173,17 @@ waits until the file is done.
    [When a download comes for an album that you have songs of](43-recognize-the-music-you-already-have.md#when-a-download-comes-for-an-album-that-you-have-songs-of).
 6. **Files only what the album lacks.** An album with some songs already
    gets the others, with no question: you brought what you have. A song
-   that the album has stays in the import folder. Axis never replaces a
-   file.
+   that the album has stays in the import folder, and the card says how
+   many audio files stayed. Axis never replaces a file.
 
 On the same disk, a song moves by one rename. To another disk, Axis copies
 the song, checks the copy, and then deletes the song in the import folder.
 
 An album that has every song already isn't filed. Its card says so, and its
-folder stays where it is.
+folder stays where it is. A folder that brings only songs that the album
+has already isn't filed either, and its card offers **Leave it there** and
+no **Look again**, because looking again changes nothing. When what is in
+the folder changes, Axis looks at it again by itself.
 
 ## What waits for you
 
@@ -177,6 +200,7 @@ three or fewer wait.
 | Your library already has songs of this album that Axis didn't file | Read the question, then select **File these songs beside them** or **File the album in its own folder**. Each answer says what it does. |
 | Choose a Music folder for new albums | Choose it in the import folder's card, then select **Save the choices**. Axis looks again by itself. |
 | Axis already has every song of the album | Delete the folder yourself when you don't want it, or select **Leave it there**. |
+| These files bring none of the songs that the album lacks | Delete the folder yourself when you don't want it, or select **Leave it there**. |
 | Axis doesn't recognize this folder | Tag the files with MusicBrainz Picard, or name the folder `Artist - Album (Year)`, then select **Look again**. |
 | This file isn't an audio file, or this folder holds no audio file | Take it out of the import folder. |
 | This folder holds the songs of more than one album folder | Put each album's folder at the top of the import folder on its own. |
@@ -186,13 +210,17 @@ three or fewer wait.
 | This folder has folders more than 4 levels deep | Put each album's folder at the top of the import folder. |
 | The name holds a control character | Rename it. The page shows the character as an escape. |
 | This folder holds more than 200 audio files | Put each album's folder at the top on its own. |
+| This folder holds more than 10,000 files and folders | Put each album's folder at the top of the import folder on its own, or copy the albums in a few at a time. Axis takes nothing from a folder this big. |
+| The import ended without filing these files | Read the reason, then select **Look again**. This happens, for example, when someone dismisses the import on the **Imports** page. |
 | Axis couldn't read any of the audio files in this folder | Check the files. They may be damaged, or not what their names say. |
-| Some tracks fit the album only in part | Check the files that the card names. Select **File these songs** if they are the album's songs, or **Leave it there**. |
+| Some tracks fit the album only in part | Check the files that the card names. Select **File these songs** if they are the album's songs, or **Leave it there**. Your answer is for the files that the question was about: when they change before Axis files them, Axis asks again about the files as they are. |
 
 Select **Leave it there** to stop a card from asking: Axis files nothing of
 it and asks nothing until it changes. When a folder that waits changes,
-Axis looks at it again by itself. When you take a folder out of the import
-folder, its card goes too.
+Axis looks at it again by itself, from the start: which album it is, too,
+even if you answered that before. **Look again** starts from the start the
+same way. When you take a folder out of the import folder, its card goes
+too, once Axis has looked at the whole import folder again.
 
 ## Clean up after filing
 
@@ -207,7 +235,9 @@ The small files are images, `.nfo`, `.log`, `.cue`, `.m3u`, `.m3u8`,
 `.sfv`, `.md5`, `.ffp`, `.accurip`, `.url`, `.nzb` and `.torrent` files,
 `.txt` files of 64 KiB at most, `Thumbs.db`, `.DS_Store`, `desktop.ini` and
 a Mac's `._` files, each 20 MiB at most. Any other file, such as a PDF
-booklet, stays, and so does its folder. They stay in the recycle folder for the time set in
+booklet, stays, and so does its folder. The cue sheet and the rip log go to
+the recycle folder with the cover; Axis doesn't move them into the album's
+folder. They stay in the recycle folder for the time set in
 **Keep files replaced by an upgrade for**, two days by default, and an
 administrator can put them back from **Duplicates**, then **Recycled
 duplicates**. When an audio file is left in the folder, such as a song that
@@ -236,13 +266,26 @@ between them. See
   the import's checks then refuse it.
 - A card of a filed album stays on the page for a day after its folder is
   gone, and then goes.
+- Axis reads at most 10,000 files and folders of an import folder in one
+  look. It goes on where it stopped at the next look, so a big import
+  folder takes several minutes to be looked at whole. One folder that alone
+  holds more than 10,000 files and folders waits, with a card that says
+  so.
+- The page shows the first 200 names of each import folder, those that wait
+  for you first, and says how many there are when there are more.
+- A name that begins with a dot isn't listed, and a program that writes to
+  such a name first can have an album taken in part. See
+  [Put albums into the folder](#put-albums-into-the-folder).
+- **Look again** doesn't help a folder that brings only songs that the
+  album has; its card doesn't offer it.
 
 ## Troubleshooting
 
 | What you see | What to do |
 | --- | --- |
 | Nothing is listed for a folder that you put there | Wait a minute for the next look. A name that begins with a dot isn't listed. Check that the folder is inside the import folder, not beside it. |
-| A folder stays **Settling** | Something in it still changes, or a file name ends in `.part` or a similar ending. Its card says which file. |
+| A folder stays **Settling** | Something in it still changes, a file name ends in `.part` or a similar ending, or a program has a song open for writing. Its card says which file. |
+| A folder waits with "more than 10,000 files and folders" | It holds more than an album. Put each album's folder at the top of the import folder. |
 | The page says **Music has no import folder yet** | Add one, or change a Music folder's kind on its page. |
 | An album waits with "Choose a Music folder for new albums" | Choose **Music folder for new albums**, then select **Save the choices**. |
 
@@ -259,7 +302,14 @@ between them. See
   folder chosen; **Leave it there**; and each hostile case: no music, two
   albums' folders, a song on its own, folders too deep, an archive, a file
   still being written, a symbolic link and a name with a control
-  character.
+  character. Also: a song 6 seconds off its track, recognized for sure and
+  held by the import with its question until **File these songs**; an
+  answer given after the files changed, asked again; a change seen while the
+  question waits, and an import dismissed elsewhere; songs that came while
+  the album was filed, taken again; a folder that brings no song the album
+  lacks; an answer forgotten when the folder changes or on **Look again**;
+  a folder of more than the look's bound, and the names after it; and a
+  Mac's `.DS_Store` and `._` files cleaned up.
 - The **Import folder** page, its notices, and two copies of an album on
   **Duplicates** are covered by `tests/test-web-music.c` on 2026-12-26.
 - Not verified on a running installation.

@@ -318,6 +318,17 @@ queue_job(
 	return ok;
 }
 
+gboolean
+axis_music_identify_queue(
+	AxisMusic   *self,
+	AxisDbConn  *conn,
+	GError     **error
+){
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	return queue_job(self, conn, error);
+}
+
 void
 axis_music_set_probe(
 	AxisMusic *self,
@@ -2462,9 +2473,12 @@ link_unit(
 	g_autofree gchar *apart = NULL;
 	g_autofree gchar *album_words = group_words(group);
 	g_autoptr(GString) lengths = g_string_new(NULL);
+	g_autoptr(GString) second_files = g_string_new("{");
+	g_autoptr(GString) second_recordings = g_string_new("{");
+	guint n_second = 0;
 	g_autofree gchar *artist = clean_text(unit->artist, -1, 1000);
 	g_autofree gchar *album_tag = clean_text(unit->album, -1, 1000);
-	const gchar *params[12];
+	const gchar *params[14];
 	const gchar *user = person ? unit->decided_by : NULL;
 	guint others = 0;
 	const gchar *code;
@@ -2677,7 +2691,27 @@ link_unit(
 		        " AND lf.state = 'present') ON CONFLICT DO NOTHING RETURNING id", 12, fp, &inserted, error))
 			goto failed;
 		*linked += axis_db_result_get_n_rows(inserted);
+		/* (A song the album has in another file: this file is a second
+		 * copy's, recorded with the recording it fits, for Duplicates, and
+		 * recognized again once the album has no file of that song at all,
+		 * AXIS_MUSIC_COPY_STALE_SQL.  Not one that could not be linked for
+		 * another reason, which no deletion of the other copy changes.) */
+		if (axis_db_result_get_n_rows(inserted) == 0 && n_second < 200) {
+			g_autoptr(AxisDbResult) there = NULL;
+
+			if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_file m WHERE m.album_id = $1::bigint"
+			        " AND m.recording_id = $2::bigint AND m.file_id <> $3::bigint LIMIT 1", 3,
+			        (const gchar *[]){ album_text, recording, file }, &there, error))
+				goto failed;
+			if (axis_db_result_get_n_rows(there) > 0) {
+				g_string_append_printf(second_files, "%s%s", second_files->len > 1 ? "," : "", file);
+				g_string_append_printf(second_recordings, "%s%s", second_recordings->len > 1 ? "," : "", recording);
+				n_second++;
+			}
+		}
 	}
+	g_string_append_c(second_files, '}');
+	g_string_append_c(second_recordings, '}');
 	second = matched - *linked - already;
 	label = axis_music_label_of(conn, group->title_id, error);
 	if (label == NULL)
@@ -2738,12 +2772,14 @@ link_unit(
 	params[10] = code;
 	others_text = g_strdup_printf("%u", others);
 	params[11] = others_text;
+	params[12] = second_files->str;
+	params[13] = second_recordings->str;
 	if (!axis_db_conn_exec(conn, "UPDATE music_disk_unit SET state = 'sure', code = $11, reason = $7,"
 	        " title_id = $2::bigint, release_id = $3::bigint, album_id = $4::bigint, distance = $5::real,"
 	        " worst = $6::real, candidates = '{}', read_artist = $8, read_album = $9, read_release_id = $10,"
 	        " answer_title_id = NULL, search_artist = NULL, search_album = NULL, asked_at = NULL, looked_at = now(),"
-	        " retry_after = NULL, attempts = 0, problem = NULL, others = $12::integer WHERE id = $1::bigint", 12, params,
-	        NULL, error))
+	        " retry_after = NULL, attempts = 0, problem = NULL, others = $12::integer, second_files = $13::bigint[],"
+	        " second_recordings = $14::bigint[] WHERE id = $1::bigint", 14, params, NULL, error))
 		goto failed;
 	if (!choose_album_folder(conn, album_id, group->title_id, group->title, error))
 		goto failed;
@@ -3697,6 +3733,22 @@ next_unit(
 	return axis_db_result_get_n_rows(result) > 0 ? row_int(result, 0, 0) : 0;
 }
 
+/* (Stage 4's second part.)  A second copy holding songs of which the album
+ * has no file any more (its own copy deleted on Duplicates, by a run that
+ * stopped before it recorded so, or its files gone from the disk and from
+ * the index): it is recognized again before the other folders, and its
+ * songs become the album's.  Until then the album's search waits
+ * (axis-music-search.c). */
+static gboolean
+copies_again(
+	AxisMusic  *self,
+	GError    **error
+){
+	return axis_db_pool_exec(self->pool, "UPDATE music_disk_unit u SET state = 'pending', code = NULL, reason = NULL,"
+		" looked_at = NULL, asked_at = coalesce(u.asked_at, now()) WHERE u.state = 'sure' AND u.code = 'second_copy'"
+		" AND u.gone_at IS NULL AND " AXIS_MUSIC_COPY_STALE_SQL("u"), 0, NULL, NULL, error);
+}
+
 /* Whether a job of another kind waits on the metadata queue (a person's
  * album's releases, a refresh): the run gives the queue up to it after the
  * folder it is at, and goes on in its next run. */
@@ -3738,7 +3790,7 @@ axis_music_identify_run(
 	/* (The module off: nothing is grouped, read or asked.) */
 	if (axis_music_provider(self) == NULL)
 		return TRUE;
-	if (!group_roots(self, report, error))
+	if (!group_roots(self, report, error) || !copies_again(self, error))
 		return FALSE;
 	if (self->probe == NULL)
 		return TRUE;

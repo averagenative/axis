@@ -9146,8 +9146,10 @@ album_left(
 	AxisDbConn *conn;
 	gboolean ok;
 
-	text = g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is not put on "
-		"the blocklist.", said);
+	/* (An import of a folder put into an import folder has no download.) */
+	text = g_strcmp0(run->kind, "folder") == 0 ? g_strdup_printf("Nothing filed: %s Its files were left where they "
+		"are.", said) : g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is "
+		"not put on the blocklist.", said);
 	cut = axis_import_text_cut(text, 2000);
 	params[0] = id;
 	params[1] = cut;

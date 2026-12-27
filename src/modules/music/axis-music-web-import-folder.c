@@ -162,9 +162,9 @@ choices_form(
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	dest = select_of(dest_id, "Music folder for new albums", "dest", "None yet", folder->dest_root_id,
-		"When this import folder adds an album to Axis, Axis files it into this Music folder, one of the mode A folder "
-		"Axis keeps itself. An album that is already in Axis goes into its own Music folder, which the album's page "
-		"shows.", &select);
+		"When this import folder adds an album to Axis, Axis files it into this Music folder, which must be of the kind "
+		"A folder Axis keeps itself. An album that is already in Axis goes into its own Music folder, which the "
+		"album's page shows.", &select);
 	for (i = 0; work->dests != NULL && i < work->dests->len; i++) {
 		const AxisMusicFolder *f = g_ptr_array_index(work->dests, i);
 
@@ -209,6 +209,8 @@ state_words(const AxisMusicDrop *drop)
 	if (g_strcmp0(drop->state, "settling") == 0)
 		return drop->is_folder ? "Settling. Axis takes this folder once it stops changing." :
 			"Settling. Axis takes this file once it stops changing.";
+	if (g_strcmp0(drop->state, "importing") == 0 && g_strcmp0(drop->import_state, "waiting") == 0)
+		return "Waits to be filed. Its import waits for its turn, or for the disk, and then Axis files these files.";
 	if (g_strcmp0(drop->state, "importing") == 0)
 		return "Being filed. Axis is filing these files now.";
 	if (g_strcmp0(drop->state, "filed") == 0)
@@ -263,7 +265,9 @@ drop_card(
 				i));
 			g_autofree gchar *label = g_strdup_printf("It is %s", (const gchar *)g_ptr_array_index(
 				drop->candidate_labels, i));
-			HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, label);
+			/* (The best candidate first, drawn as the answer.) */
+			HtmxNode *form = axis_web_action_row_post(row, i == 0 ? AXIS_WEB_ACTION_MAIN : AXIS_WEB_ACTION_PLAIN,
+				action, label);
 
 			axis_web_auth_add(form, axis_web_auth_hidden("act", "answer"));
 			axis_web_auth_add(form, axis_web_auth_hidden("title", title));
@@ -293,8 +297,9 @@ drop_card(
 				axis_web_auth_add(form, axis_web_auth_hidden("how", hows[i]));
 		}
 	}
+	/* (Not where looking again changes nothing: what it brings Axis has.) */
 	if (g_strcmp0(drop->code, "asked") != 0 && g_strcmp0(drop->code, "not_in_axis") != 0 &&
-	    g_strcmp0(drop->code, "held") != 0) {
+	    g_strcmp0(drop->code, "held") != 0 && g_strcmp0(drop->code, "nothing_new") != 0) {
 		HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, "Look again");
 
 		axis_web_auth_add(form, axis_web_auth_hidden("act", "again"));
@@ -373,6 +378,13 @@ page_done(
 			ADD(content, axis_web_storage_text("no-results", "Nothing is in this import folder now."));
 		for (k = 0; k < folder->drops->len; k++)
 			ADD(content, drop_card(request, g_ptr_array_index(folder->drops, k)));
+		if (folder->total > folder->drops->len) {
+			g_autofree gchar *more = g_strdup_printf("This page shows %u of the %u names in this import folder, those "
+				"that wait for you first. The others are listed once some of these are filed, left there or taken "
+				"out.", folder->drops->len, folder->total);
+
+			ADD(content, axis_web_storage_text("help", more));
+		}
 	}
 	return axis_web_page_respond(request, "Import folder", HTMX_NODE(content));
 }
@@ -548,8 +560,8 @@ drops_source(
 	if (n == 0)
 		return TRUE;
 	if (counted) {
-		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " folders put into an import folder of Music "
-			"wait for you. Axis has not filed them, and the Import folder page says why for each.", total);
+		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " folders and files put into an import folder of "
+			"Music wait for you. Axis has not filed them, and the Import folder page says why for each.", total);
 		AxisAttentionItem *item;
 
 		item = axis_attention_item_new("music.import_folder", "", AXIS_ATTENTION_WAITING, (guint64)total,

@@ -1577,6 +1577,14 @@ axis_music_set_import_settle_ms(
 	gint       ms
 );
 
+/* For tests: the entries one look at an import folder reads at most (0: the
+ * bound, AXIS_IMPORT_WATCH_MAX_ENTRIES). */
+void
+axis_music_set_import_look_max(
+	AxisMusic *self,
+	guint      entries
+);
+
 /**
  * AxisMusicImportFolderChoices:
  * @dest_root_id: the Music folder (of the kind Keep) an album it adds files
@@ -1650,6 +1658,7 @@ typedef struct
 	gint64     import_id;
 	gchar     *import_reason;	/* the import's blocker's code, while blocked */
 	gchar     *question;	/* the token of the import's question */
+	gchar     *import_state;	/* its import's state (waiting, running...), %NULL for none */
 } AxisMusicDrop;
 
 void
@@ -1663,8 +1672,9 @@ typedef struct
 	gint64     profile_id;
 	gboolean   add_albums;
 	gboolean   cleanup;
-	gboolean   chosen;		/* its choices were saved once */
+	gboolean   chosen;		/* its choices were saved once, by a person */
 	GPtrArray *drops;		/* AxisMusicDrop: waiting first */
+	guint      total;		/* the names it holds, of which @drops are the first */
 } AxisMusicImportFolder;
 
 void
@@ -1689,13 +1699,15 @@ typedef struct
 	gchar     *folder;		/* shown */
 	gchar     *formats;		/* "FLAC", "FLAC, MP3" */
 	guint      songs;		/* its audio files */
+	guint      matched;		/* of them, files matched to a track of the album */
 	guint      unmatched;	/* of them, files Axis did not match to a track */
 	GPtrArray *unmatched_names;
 	guint64    size;
 	gboolean   own;		/* the album's own copy (its songs are linked) */
 	gchar     *reason;		/* what recognition said of it */
-	gchar     *digest;		/* of its files as they are */
-	GPtrArray *names;		/* its audio files' names, as shown */
+	gchar     *digest;		/* of its files as they are, and of @lost */
+	GPtrArray *names;		/* the names of the files Delete this copy moves */
+	GPtrArray *lost;		/* the songs only this copy holds, by title */
 } AxisMusicCopy;
 
 typedef struct
@@ -1720,10 +1732,13 @@ axis_music_copies_list(
 	GError     **error
 );
 
-/* Delete this copy: every audio file of the copy @key moved into the
- * recycle folder of its disk, while the copy is as @digest says and another
- * copy stays.  Refused while an import or a grab of the album is open.
- * *@moved: how many files went. */
+/* Delete this copy: the audio files of the copy @key moved into the
+ * recycle folder of its disk (all of the album's own copy; of a second copy,
+ * those matched to a track of the album), while the copy and the songs only
+ * it holds are as @digest says (AXIS_MUSIC_ERROR_EXPIRED otherwise) and
+ * another copy stays.  Refused while an import or a grab of the album is
+ * open.  Once the own copy is gone, its second copies are recognized again
+ * first.  *@moved: how many files went. */
 gboolean
 axis_music_copy_delete(
 	AxisMusic    *self,

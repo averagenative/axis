@@ -303,6 +303,33 @@ make_tracks(
 		g_error("make-music-album.sh failed: %s", err);
 }
 
+/* One track made in @dir, as @spec says ("NUMBER:SECONDS:TITLE"). */
+static void
+make_spec(
+	const gchar        *dir,
+	const gchar *const *options,
+	const gchar        *spec
+){
+	g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *err = NULL;
+	gint status = 0;
+	guint i;
+
+	g_ptr_array_add(argv, g_strdup("sh"));
+	g_ptr_array_add(argv, g_strdup("tests/tools/make-music-album.sh"));
+	for (i = 0; options != NULL && options[i] != NULL; i++)
+		g_ptr_array_add(argv, g_strdup(options[i]));
+	g_ptr_array_add(argv, g_strdup(dir));
+	g_ptr_array_add(argv, g_strdup(spec));
+	g_ptr_array_add(argv, NULL);
+	g_assert_true(g_spawn_sync(NULL, (gchar **)argv->pdata, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &err,
+		&status, &error));
+	g_assert_no_error(error);
+	if (!g_spawn_check_wait_status(status, NULL))
+		g_error("make-music-album.sh failed: %s", err);
+}
+
 static gchar *
 in_inbox(
 	Fixture     *fx,
@@ -483,6 +510,22 @@ file_through(
 	g_assert_true(g_str_has_prefix(said, "imported"));
 	(void)look(fx);
 	assert_drop(fx, name, "filed -");
+}
+
+/* The token of the question the import folder's page shows for its first
+ * row. */
+static gchar *
+question_of(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) folders = NULL;
+	const AxisMusicImportFolder *folder;
+
+	g_assert_true(axis_music_import_folders(fx->music, &folders, &error));
+	g_assert_no_error(error);
+	folder = g_ptr_array_index(folders, 0);
+	g_assert_cmpuint(folder->drops->len, >, 0);
+	return g_strdup(((const AxisMusicDrop *)g_ptr_array_index(folder->drops, 0))->question);
 }
 
 static gboolean
@@ -748,8 +791,9 @@ test_asks_before_a_persons_folder(Fixture *fx, gconstpointer data)
 }
 
 /* Spec (music): Clean up after filing: what is left of the album's folder
- * (its cover) goes to the recycle folder of the disk, and the folders left
- * empty are removed; with an audio file left, nothing of it goes. */
+ * (its cover, and what a Mac left, which the look never lists) goes to the
+ * recycle folder of the disk, and the folders left empty are removed; with
+ * an audio file left, nothing of it goes. */
 static void
 test_clean_up(Fixture *fx, gconstpointer data)
 {
@@ -766,6 +810,8 @@ test_clean_up(Fixture *fx, gconstpointer data)
 	make_tracks(drop, tagged, 1, 12);
 	put(fx, "Bo Sample/" DROP "/cover.jpg", "a cover");
 	put(fx, "Bo Sample/" DROP "/rip.log", "a log");
+	put(fx, "Bo Sample/" DROP "/.DS_Store", "a Mac's folder settings");
+	put(fx, "Bo Sample/" DROP "/._cover.jpg", "a Mac's AppleDouble file");
 	file_through(fx, "Bo Sample");
 	(void)look(fx);
 	g_assert_false(exists(drop));
@@ -776,10 +822,13 @@ test_clean_up(Fixture *fx, gconstpointer data)
 	}
 	g_assert_true(found_below(recycle, "cover.jpg"));
 	g_assert_true(found_below(recycle, "rip.log"));
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after > now()"), ==, 2);
+	g_assert_true(found_below(recycle, ".DS_Store"));
+	g_assert_true(found_below(recycle, "._cover.jpg"));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after > now()"), ==, 4);
 	reason = reason_of(fx, "Bo Sample");
-	if (reason != NULL)
-		assert_contains(reason, "Axis cleaned up afterwards: 2 files");
+	assert_contains(reason, "Filed 12 songs of Copperfen Nights by Bo Sample.");
+	assert_contains(reason, "Axis cleaned up afterwards: 4 files from this folder went to the recycle folder of the "
+		"disk, and the folders left empty were removed.");
 	/* (The import folder itself stays.) */
 	g_assert_true(g_file_test(fx->inbox_dir, G_FILE_TEST_IS_DIR));
 }
@@ -840,6 +889,9 @@ test_missing_songs_only(Fixture *fx, gconstpointer data)
 	(void)look(fx);
 	reason = reason_of(fx, "The rest");
 	assert_contains(reason, "Filed 6 songs");
+	/* (How many stay, with the switch on or off.) */
+	assert_contains(reason, " 2 audio files of this folder were not filed, such as songs the album already has or "
+		"files that are not tracks of it, so they stay in this folder.");
 	assert_contains(reason, "so Axis cleans up nothing in it");
 	{
 		g_autofree gchar *cover = g_build_filename(again, "cover.jpg", NULL);
@@ -852,6 +904,19 @@ test_missing_songs_only(Fixture *fx, gconstpointer data)
 	}
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 12);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import WHERE state = 'blocked'"), ==, 0);
+	/* A song its import did not file taken out (as its import deletes the
+	 * copies it moved to another disk): the same drop, still filed. */
+	{
+		g_autofree gchar *kept = g_build_filename(again, "05 - Harbour Clerk.flac", NULL);
+
+		g_assert_cmpint(g_unlink(kept), ==, 0);
+	}
+	settle(fx);
+	assert_drop(fx, "The rest", "filed -");
+	/* An audio file its import never listed: new, taken again. */
+	make_tracks(again, tagged, 7, 7);
+	(void)look(fx);
+	assert_drop(fx, "The rest", "settling -");
 }
 
 static gchar *
@@ -1033,12 +1098,20 @@ test_still_being_written(Fixture *fx, gconstpointer data)
 		g_free(reason);
 		reason = reason_of(fx, DROP);
 		assert_contains(reason, "is still being written");
+		/* (Not read again each minute meanwhile: it is tried again later,
+		 * and later after each try.) */
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE attempts = 1 AND retry_after >"
+			" now() + interval '50 seconds'"), ==, 1);
+		settle(fx);
+		g_assert_cmpint(n(fx, "SELECT attempts FROM music_drop"), ==, 1);
 	} else {
 		g_test_message("the kernel gives no read lease here: the writer was not seen");
 	}
 	close(fd);
-	if (n(fx, "SELECT count(*) FROM import") == 0)
+	if (n(fx, "SELECT count(*) FROM import") == 0) {
+		axis_test_db_exec(fx->t->db, "UPDATE music_drop SET retry_after = NULL");
 		settle(fx);
+	}
 	assert_drop(fx, DROP, "importing -");
 }
 
@@ -1139,6 +1212,305 @@ test_no_folder_chosen(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album WHERE added_how = 'import_folder'"), ==, 1);
 }
 
+/* Copperfen Nights put into the import folder by plain tags, its track 5
+ * six seconds longer than MusicBrainz lists it: Music on disk's loose rule
+ * (title and number its track's, length within 10 seconds) is sure of the
+ * album, and the import's (3 seconds) is not. */
+static gchar *
+near_drop(Fixture *fx)
+{
+	gchar *drop = in_inbox(fx, DROP);
+
+	make_tracks(drop, plain, 1, 4);
+	make_spec(drop, plain, "5:191:Harbour Clerk");
+	make_tracks(drop, plain, 6, 12);
+	return drop;
+}
+
+/* Settled, sent to its import, held with its question: the row waits. */
+static void
+held_near(Fixture *fx)
+{
+	g_autofree gchar *said = NULL;
+
+	settle(fx);
+	assert_drop(fx, DROP, "importing -");
+	said = run_import(fx, DROP);
+	if (!g_str_has_prefix(said, "blocked music_near"))
+		g_error("the import was not held with music_near: %s", said);
+	(void)look(fx);
+	assert_drop(fx, DROP, "waiting held");
+}
+
+/* Spec (music): A track that fits only in part: recognized for sure by the
+ * loose rule of Music on disk, the import holds it with its question, which
+ * names the farthest file and the import folder; nothing is filed until File
+ * these songs, which files them. */
+static void
+test_near_drop(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *drop = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *said = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	(void)copperfen(fx, TRUE);
+	choose(fx, TRUE, FALSE, FALSE);
+	drop = near_drop(fx);
+	held_near(fx);
+	reason = reason_of(fx, DROP);
+	assert_contains(reason, "1 of its tracks fit Copperfen Nights only in part (by length and not by title, or the "
+		"other way); the farthest is 05 - Harbour Clerk.flac. File these songs if they are its, or leave these files "
+		"from the import folder Music inbox where they are.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	question = question_of(fx);
+	g_assert_nonnull(question);
+	g_assert_true(axis_music_drop_act(fx->music, drop_id(fx, DROP), AXIS_MUSIC_DROP_FILE, 0, NULL, question, "root",
+		&error));
+	g_assert_no_error(error);
+	assert_drop(fx, DROP, "importing -");
+	said = run_import(fx, DROP);
+	g_assert_true(g_str_has_prefix(said, "imported"));
+	(void)look(fx);
+	assert_drop(fx, DROP, "filed -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'import_folder'"), ==, 12);
+	g_assert_true(in_music(fx, ALBUM_DIR "/05 - Harbour Clerk.flac"));
+}
+
+/* Spec (music): What is in the import folder changes while its question
+ * waits: a yes given to the question as it was is not applied, and the
+ * import asks again about the files as they are; a change the look sees
+ * ends the import and settles the drop again; and an import dismissed
+ * elsewhere leaves the row saying so, not its old question. */
+static void
+test_near_drop_changes(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *drop = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *question = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *seventh = NULL;
+	gint64 import_id;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	(void)copperfen(fx, TRUE);
+	choose(fx, TRUE, FALSE, FALSE);
+	drop = near_drop(fx);
+	held_near(fx);
+	id = drop_id(fx, DROP);
+	question = question_of(fx);
+	/* Track 7 replaced by one eight seconds longer, before the answer and
+	 * before a look: the answer is to the question shown, which is not the
+	 * question these files raise. */
+	seventh = g_build_filename(drop, "07 - Low Fen Light.flac", NULL);
+	g_assert_cmpint(g_unlink(seventh), ==, 0);
+	make_spec(drop, plain, "7:195:Low Fen Light");
+	g_assert_true(axis_music_drop_act(fx->music, id, AXIS_MUSIC_DROP_FILE, 0, NULL, question, "root", &error));
+	g_assert_no_error(error);
+	said = run_import(fx, DROP);
+	if (!g_str_has_prefix(said, "blocked music_near"))
+		g_error("the answer was applied to other files: %s", said);
+	assert_contains(said, "These files changed since you answered, so Axis asks again. 2 of its tracks fit "
+		"Copperfen Nights only in part");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	(void)look(fx);
+	assert_drop(fx, DROP, "waiting held");
+
+	/* A change the look sees while the question waits: that import ends, and
+	 * the drop is taken again as it is now. */
+	import_id = n(fx, "SELECT import_id FROM music_drop WHERE id = %" G_GINT64_FORMAT, id);
+	put(fx, DROP "/cover.jpg", "a cover");
+	(void)look(fx);
+	assert_drop(fx, DROP, "settling -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import WHERE id = %" G_GINT64_FORMAT " AND state = 'dismissed'",
+		import_id), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE import_id IS NULL AND title_id IS NULL"), ==, 1);
+	held_near(fx);
+
+	/* Its import dismissed elsewhere (on the Imports page): the row says the
+	 * import ended, and offers Look again. */
+	import_id = n(fx, "SELECT import_id FROM music_drop WHERE id = %" G_GINT64_FORMAT, id);
+	g_assert_true(axis_import_act(fx->import, import_id, AXIS_IMPORT_ACT_DISMISS, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	(void)look(fx);
+	assert_drop(fx, DROP, "waiting ended");
+	reason = reason_of(fx, DROP);
+	assert_contains(reason, "The import ended without filing these files");
+	assert_contains(reason, "To try again, select Look again.");
+}
+
+/* Spec (music): Files that come while the album is filed: the import files
+ * what it listed, and the drop is taken again for the rest, its row saying
+ * so; then those are filed too. */
+static void
+test_files_come_while_filing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *drop = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	(void)copperfen(fx, TRUE);
+	choose(fx, TRUE, FALSE, FALSE);
+	drop = in_inbox(fx, DROP);
+	make_tracks(drop, tagged, 1, 6);
+	settle(fx);
+	assert_drop(fx, DROP, "importing -");
+	said = run_import(fx, DROP);
+	g_assert_true(g_str_has_prefix(said, "imported"));
+	/* (The rest copied in after the import listed the folder.) */
+	make_tracks(drop, tagged, 7, 12);
+	(void)look(fx);
+	assert_drop(fx, DROP, "settling -");
+	reason = reason_of(fx, DROP);
+	assert_contains(reason, "Filed 6 songs of Copperfen Nights by Bo Sample. 6 more audio files came into this folder "
+		"while Axis filed it, so Axis takes it again for those files once it stops changing.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 6);
+	file_through(fx, DROP);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'import_folder'"), ==, 12);
+}
+
+/* Spec (music): A drop that brings only songs the album has: it waits with
+ * Leave it there, its import ended, and is not looked at again until it
+ * changes. */
+static void
+test_brings_nothing_new(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	(void)copperfen(fx, TRUE);
+	choose(fx, TRUE, FALSE, FALSE);
+	first = in_inbox(fx, DROP);
+	make_tracks(first, tagged, 1, 6);
+	file_through(fx, DROP);
+	again = in_inbox(fx, "The first half again");
+	make_tracks(again, tagged, 1, 6);
+	settle(fx);
+	assert_drop(fx, "The first half again", "importing -");
+	said = run_import(fx, "The first half again");
+	if (!g_str_has_prefix(said, "dismissed nothing_wanted: Nothing filed: It brings none of the 6 songs Copperfen "
+	    "Nights lacks. Its files were left where they are."))
+		g_error("the import was not ended as bringing nothing: %s", said);
+	(void)look(fx);
+	assert_drop(fx, "The first half again", "waiting nothing_new");
+	reason = reason_of(fx, "The first half again");
+	assert_contains(reason, "These files bring none of the songs Copperfen Nights by Bo Sample lacks: the album has "
+		"each song they hold already. Axis files nothing from this folder and replaces no file, and looking again "
+		"would not change that.");
+	settle(fx);
+	assert_drop(fx, "The first half again", "waiting nothing_new");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 6);
+}
+
+/* Spec (music): A person's answer is for what they answered about: once
+ * the drop changes, or with Look again, which album it is is asked anew. */
+static void
+test_answer_forgotten(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *drop = NULL;
+	gint64 title;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	(void)copperfen(fx, FALSE);
+	choose(fx, TRUE, FALSE, FALSE);
+	g_atomic_int_set(&fx->mb->two_groups, 1);
+	drop = in_inbox(fx, DROP);
+	make_tracks(drop, plain, 1, 12);
+	settle(fx);
+	assert_drop(fx, DROP, "waiting asked");
+	id = drop_id(fx, DROP);
+	title = n(fx, "SELECT id FROM meta_title WHERE kind = 'album' AND provider_id = '" AXIS_TEST_MB_B1 "'");
+	g_assert_true(axis_music_drop_act(fx->music, id, AXIS_MUSIC_DROP_ANSWER, title, NULL, NULL, "root", &error));
+	g_assert_no_error(error);
+	(void)look(fx);
+	assert_drop(fx, DROP, "waiting not_in_axis");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE answer_title_id IS NOT NULL AND title_id IS NOT NULL"),
+		==, 1);
+	/* Look again: from the start. */
+	g_assert_true(axis_music_drop_act(fx->music, id, AXIS_MUSIC_DROP_AGAIN, 0, NULL, NULL, "root", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE answer_title_id IS NULL AND answered_by IS NULL"
+		" AND title_id IS NULL AND album_id IS NULL"), ==, 1);
+	settle(fx);
+	assert_drop(fx, DROP, "waiting asked");
+	g_assert_true(axis_music_drop_act(fx->music, id, AXIS_MUSIC_DROP_ANSWER, title, NULL, NULL, "root", &error));
+	g_assert_no_error(error);
+	(void)look(fx);
+	assert_drop(fx, DROP, "waiting not_in_axis");
+	/* Changed: new, and asked about anew. */
+	put(fx, DROP "/cover.jpg", "a cover");
+	(void)look(fx);
+	assert_drop(fx, DROP, "settling -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE answer_title_id IS NULL AND answered_by IS NULL"
+		" AND title_id IS NULL AND album_id IS NULL"), ==, 1);
+	(void)look(fx);
+	assert_drop(fx, DROP, "waiting asked");
+}
+
+/* Spec (music): A folder too big to be looked at whole: it waits, saying
+ * so, and the names after it are looked at all the same, by the next looks;
+ * a name taken out goes once a whole pass of the folder did not see it. */
+static void
+test_too_big(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *path = NULL;
+	guint i;
+
+	(void)data;
+	(void)copperfen(fx, TRUE);
+	choose(fx, TRUE, FALSE, FALSE);
+	axis_music_set_import_look_max(fx->music, 20);
+	for (i = 1; i <= 25; i++) {
+		g_autofree gchar *rel = g_strdup_printf("A Big Pile/note %02u.txt", i);
+
+		put(fx, rel, "notes");
+	}
+	put(fx, "readme.txt", "notes");
+	(void)look(fx);
+	assert_drop(fx, "A Big Pile", "waiting too_big");
+	reason = reason_of(fx, "A Big Pile");
+	assert_contains(reason, "This folder holds more than 20 files and folders, more than Axis reads of one folder of "
+		"an import folder, so Axis takes nothing from it.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE name = 'readme.txt'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_import_folder WHERE look_cursor = 'A Big Pile'"), ==, 1);
+	/* The next look goes on after it. */
+	(void)look(fx);
+	assert_drop(fx, "readme.txt", "settling -");
+	(void)look(fx);
+	(void)look(fx);
+	assert_drop(fx, "readme.txt", "waiting not_music");
+	assert_drop(fx, "A Big Pile", "waiting too_big");
+	/* Taken out: kept until a pass from the top to the end did not see it. */
+	path = in_inbox(fx, "readme.txt");
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	(void)look(fx);
+	(void)look(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE name = 'readme.txt'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_drop WHERE name = 'A Big Pile'"), ==, 1);
+}
+
 /* ── Duplicates ─────────────────────────────────────────────────── */
 
 static void
@@ -1154,18 +1526,40 @@ scan_and_identify(Fixture *fx)
 }
 
 /* Two copies of the album in the Music folder: the one recognized first is
- * its own, the other a second copy. */
+ * its own (tracks 1 to 12), the other a second copy (tracks 1 to @last, and
+ * with @bonus an audio file that is no track of the album). */
 static gint64
-two_copies(Fixture *fx)
-{
+two_copies(
+	Fixture  *fx,
+	guint     last,
+	gboolean  bonus
+){
 	g_autofree gchar *a = g_build_filename(fx->music_dir, "A Folder/Copperfen Nights", NULL);
 	g_autofree gchar *b = g_build_filename(fx->music_dir, "B Folder/Copperfen Nights", NULL);
 
 	make_tracks(a, plain, 1, 12);
-	make_tracks(b, plain, 1, 12);
+	make_tracks(b, plain, 1, last);
+	if (bonus)
+		make_spec(b, plain, "13:300:An Interview");
 	scan_and_identify(fx);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'sure' AND code = 'second_copy'"), ==,
-		1);
+	/* (With a file that is no track, recognition asks: a person says yes.) */
+	if (bonus) {
+		g_autoptr(GError) error = NULL;
+		gint64 unit = n(fx, "SELECT id FROM music_disk_unit WHERE path = 'B Folder/Copperfen Nights' AND state ="
+			" 'asked'");
+		gint64 title = n(fx, "SELECT id FROM meta_title WHERE kind = 'album' AND provider_id = '" AXIS_TEST_MB_B1 "'");
+
+		g_assert_cmpint(unit, >, 0);
+		g_assert_true(axis_music_disk_answer(fx->music, unit, title, "root", &error));
+		g_assert_no_error(error);
+		scan_and_identify(fx);
+	}
+	if (n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'sure' AND code = 'second_copy'") != 1) {
+		g_autofree gchar *units = q(fx, "SELECT string_agg(path || ': ' || state || ' ' || coalesce(code, '-') || ' '"
+			" || coalesce(reason, '-'), E'\n') FROM music_disk_unit");
+
+		g_error("no second copy: %s", units != NULL ? units : "(none)");
+	}
 	return n(fx, "SELECT id FROM music_album");
 }
 
@@ -1186,10 +1580,12 @@ copy_at(
 }
 
 /* Spec (music): Two copies: listed with folder, format, songs and size,
- * neither said to be better; Delete this copy moves every audio file of it
- * into the recycle folder, the other stays, and the album is no longer
- * listed.  A copy changed since the page was shown, and the album's only
- * copy, are refused. */
+ * neither said to be better; Delete this copy on the second copy moves its
+ * audio files that are tracks of the album into the recycle folder, and the
+ * others stay, as does the other copy; the album is no longer listed.  A
+ * copy changed since the page was shown, the album's only copy, and a
+ * deletion while an import or a download of the album is open, are
+ * refused. */
 static void
 test_two_copies(Fixture *fx, gconstpointer data)
 {
@@ -1209,7 +1605,7 @@ test_two_copies(Fixture *fx, gconstpointer data)
 	(void)data;
 	if (!tools(fx))
 		return;
-	album = two_copies(fx);
+	album = two_copies(fx, 12, TRUE);
 	if (!axis_music_copies_list(fx->music, 0, &albums, &error))
 		g_error("the copies were not listed: %s", error != NULL ? error->message : "?");
 	g_assert_cmpuint(albums->len, ==, 1);
@@ -1221,10 +1617,18 @@ test_two_copies(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(own);
 	g_assert_nonnull(second);
 	g_assert_cmpuint(own->songs, ==, 12);
-	g_assert_cmpuint(second->songs, ==, 12);
+	g_assert_cmpuint(own->matched, ==, 12);
+	g_assert_cmpuint(second->songs, ==, 13);
+	g_assert_cmpuint(second->matched, ==, 12);
+	g_assert_cmpuint(second->unmatched, ==, 1);
+	g_assert_cmpuint(second->names->len, ==, 12);
+	g_assert_cmpstr(g_ptr_array_index(second->unmatched_names, 0), ==, "13 - An Interview.flac");
 	g_assert_cmpstr(own->formats, ==, "FLAC");
 	g_assert_cmpuint(second->size, >, 0);
 	g_assert_cmpuint(own->unmatched, ==, 0);
+	/* (Each copy holds every song: neither loses one.) */
+	g_assert_cmpuint(own->lost->len, ==, 0);
+	g_assert_cmpuint(second->lost->len, ==, 0);
 	key = g_strdup(second->key);
 	digest = g_strdup(second->digest);
 	own_key = g_strdup(own->key);
@@ -1237,6 +1641,37 @@ test_two_copies(Fixture *fx, gconstpointer data)
 	g_clear_error(&error);
 	g_assert_cmpuint(moved, ==, 0);
 
+	/* Not while a download of the album is open, nor an import. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_grab (album_id, release_name, protocol, name_key) SELECT id,"
+		" 'Bo.Sample-Copperfen.Nights-FLAC', 'usenet', 'bo sample copperfen nights' FROM music_album");
+	g_assert_false(axis_music_copy_delete(fx->music, album, key, digest, "root", &moved, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
+	assert_contains(error->message, "an import or a download of this album is open");
+	g_clear_error(&error);
+	axis_test_db_exec(fx->t->db, "UPDATE music_grab SET closed_at = now(), close_reason = 'abandoned'");
+	{
+		AxisImportManualSpec spec;
+		gint64 import_id = 0;
+
+		put(fx, "Waiting album/notes.txt", "notes");
+		memset(&spec, 0, sizeof(spec));
+		spec.module = AXIS_MUSIC_MODULE_ID;
+		spec.owner_id = album;
+		spec.root_id = fx->inbox_id;
+		spec.path = "Waiting album";
+		spec.position = -1;
+		spec.user = "root";
+		spec.folder = TRUE;
+		g_assert_true(axis_import_manual(fx->import, &spec, &import_id, &error));
+		g_assert_no_error(error);
+		g_assert_false(axis_music_copy_delete(fx->music, album, key, digest, "root", &moved, &error));
+		g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
+		g_clear_error(&error);
+		g_assert_cmpuint(moved, ==, 0);
+		g_assert_true(axis_import_act(fx->import, import_id, AXIS_IMPORT_ACT_DISMISS, -1, 0, "root", NULL, &error));
+		g_assert_no_error(error);
+	}
+
 	g_assert_true(axis_music_copy_delete(fx->music, album, key, digest, "root", &moved, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(moved, ==, 12);
@@ -1245,9 +1680,13 @@ test_two_copies(Fixture *fx, gconstpointer data)
 			NULL);
 		g_autofree gchar *kept = g_build_filename(fx->music_dir, "A Folder/Copperfen Nights/01 - Copperfen Nights.flac",
 			NULL);
+		g_autofree gchar *bonus = g_build_filename(fx->music_dir, "B Folder/Copperfen Nights/13 - An Interview.flac",
+			NULL);
 
 		g_assert_false(exists(gone));
 		g_assert_true(exists(kept));
+		/* (No track of the album: it stays.) */
+		g_assert_true(exists(bonus));
 	}
 	g_assert_true(found_below(recycle, "01 - Copperfen Nights.flac"));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 12);
@@ -1265,6 +1704,114 @@ test_two_copies(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE album_id = %" G_GINT64_FORMAT, album), ==, 12);
 }
 
+/* Spec (music): Deleting the album's own copy when the other copy lacks
+ * songs: the page names the songs only this copy holds, which the album no
+ * longer has afterwards; a deletion after what it would lose changed is
+ * refused.  Done, the other copy is recognized again before any other
+ * folder, the album's search waits until it is, and then its songs are the
+ * album's. */
+static void
+test_own_copy_deleted(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) albums = NULL;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *folder = NULL;
+	const AxisMusicCopies *copies;
+	const AxisMusicCopy *own;
+	AxisMusicScheduleReport schedule;
+	guint moved = 0;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = two_copies(fx, 6, FALSE);
+	g_assert_true(axis_music_copies_list(fx->music, 0, &albums, &error));
+	g_assert_no_error(error);
+	copies = g_ptr_array_index(albums, 0);
+	own = copy_at(copies, TRUE);
+	g_assert_nonnull(own);
+	g_assert_cmpuint(own->lost->len, ==, 6);
+	g_assert_cmpstr(g_ptr_array_index(own->lost, 0), ==, "Low Fen Light");
+	g_assert_cmpstr(g_ptr_array_index(own->lost, 5), ==, "Last Ferry");
+	g_assert_cmpuint(copy_at(copies, FALSE)->lost->len, ==, 0);
+	key = g_strdup(own->key);
+	digest = g_strdup(own->digest);
+	g_clear_pointer(&albums, g_ptr_array_unref);
+
+	/* The other copy holds a song fewer meanwhile (as its recognition
+	 * again records it): this copy's own files are as they were, but it
+	 * would lose one more song than the page said. */
+	g_assert_cmpint(n(fx, "WITH c AS (UPDATE music_disk_unit SET second_files = second_files[1:5],"
+		" second_recordings = second_recordings[1:5] WHERE code = 'second_copy' RETURNING 1) SELECT count(*) FROM c"),
+		==, 1);
+	g_assert_false(axis_music_copy_delete(fx->music, album, key, digest, "root", &moved, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED);
+	g_clear_error(&error);
+	g_assert_cmpuint(moved, ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE album_id = %" G_GINT64_FORMAT, album), ==, 12);
+	g_assert_true(axis_music_copies_list(fx->music, 0, &albums, &error));
+	g_assert_no_error(error);
+	own = copy_at(g_ptr_array_index(albums, 0), TRUE);
+	g_assert_cmpuint(own->lost->len, ==, 7);
+	g_free(digest);
+	digest = g_strdup(own->digest);
+	g_clear_pointer(&albums, g_ptr_array_unref);
+
+	g_assert_true(axis_music_copy_delete(fx->music, album, key, digest, "root", &moved, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(moved, ==, 12);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE album_id = %" G_GINT64_FORMAT, album), ==, 0);
+	/* Recognized again first, with the job queued in the same commit. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND asked_at IS NOT NULL"
+		" AND path = 'B Folder/Copperfen Nights'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_IDENTIFY_KIND "'"), >=, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album WHERE folder IS NULL"), ==, 1);
+	/* Meanwhile its search waits, so as not to look for songs a copy holds. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET get_missing = true");
+	memset(&schedule, 0, sizeof(schedule));
+	g_assert_true(axis_music_run_schedule(fx->music, &schedule, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(schedule.queued, ==, 0);
+	scan_and_identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id WHERE"
+		" lf.rel_path LIKE 'B Folder/%%' AND f.album_id = %" G_GINT64_FORMAT, album), ==, 6);
+	folder = q(fx, "SELECT folder FROM music_album");
+	g_assert_cmpstr(folder, ==, "B Folder/Copperfen Nights");
+	g_assert_true(axis_music_run_schedule(fx->music, &schedule, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(schedule.queued, ==, 1);
+}
+
+/* A run that stopped after the own copy's files went and before it recorded
+ * what that means: the next recognition finds the second copy whose songs
+ * the album no longer has, and recognizes it again. */
+static void
+test_second_copy_again(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *a = g_build_filename(fx->music_dir, "A Folder", NULL);
+	g_autofree gchar *away = g_build_filename(fx->disk, "A Folder moved away", NULL);
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = two_copies(fx, 12, FALSE);
+	/* (The own copy's files gone, with their rows in the index, as Delete
+	 * this copy leaves them, and the second copy still recorded as one.) */
+	g_assert_cmpint(g_rename(a, away), ==, 0);
+	axis_test_db_exec(fx->t->db, "DELETE FROM library_file WHERE rel_path LIKE 'A Folder/%'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE code = 'second_copy' AND cardinality(second_files)"
+		" = 12"), ==, 1);
+	scan_and_identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE code = 'second_copy'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id WHERE"
+		" lf.state = 'present' AND lf.rel_path LIKE 'B Folder/%%' AND f.album_id = %" G_GINT64_FORMAT, album), ==, 12);
+}
+
 /* Spec (music): Keep both: the album is no longer listed, and its copies
  * stay as they are; refused when the copies changed since. */
 static void
@@ -1278,7 +1825,7 @@ test_keep_both(Fixture *fx, gconstpointer data)
 	(void)data;
 	if (!tools(fx))
 		return;
-	album = two_copies(fx);
+	album = two_copies(fx, 12, FALSE);
 	if (!axis_music_copies_list(fx->music, 0, &albums, &error))
 		g_error("the copies were not listed: %s", error != NULL ? error->message : "?");
 	g_assert_cmpuint(albums->len, ==, 1);
@@ -1338,7 +1885,16 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/control-characters", Fixture, NULL, test_control_characters);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/leave-it-there", Fixture, NULL, test_leave_it_there);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/no-folder-chosen", Fixture, NULL, test_no_folder_chosen);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/near-drop", Fixture, NULL, test_near_drop);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/near-drop-changes", Fixture, NULL, test_near_drop_changes);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/files-come-while-filing", Fixture, NULL,
+		test_files_come_while_filing);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/brings-nothing-new", Fixture, NULL, test_brings_nothing_new);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/answer-forgotten", Fixture, NULL, test_answer_forgotten);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/too-big", Fixture, NULL, test_too_big);
 	AXIS_TEST_ADD_DB_CASE("/music/duplicates/two-copies", Fixture, NULL, test_two_copies);
+	AXIS_TEST_ADD_DB_CASE("/music/duplicates/own-copy-deleted", Fixture, NULL, test_own_copy_deleted);
+	AXIS_TEST_ADD_DB_CASE("/music/duplicates/second-copy-again", Fixture, NULL, test_second_copy_again);
 	AXIS_TEST_ADD_DB_CASE("/music/duplicates/keep-both", Fixture, NULL, test_keep_both);
 	return g_test_run();
 }
