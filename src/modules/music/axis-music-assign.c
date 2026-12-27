@@ -138,7 +138,8 @@ key_distance(
 }
 
 /* The distance of two titles from their forms: 0 when they are one title,
- * else their folded forms' edit distance over the longer's length. */
+ * else their folded forms' edit distance over the longer's length (1 for a
+ * title of signs alone, which has no folded form). */
 static gdouble
 titles_apart(
 	const AxisMusicTitleForm *a,
@@ -163,6 +164,120 @@ axis_music_title_distance(
 	gboolean same = FALSE;
 
 	return titles_apart(fa, fb, &same);
+}
+
+/* ── Two titles close to one another (rule 4) ──────────────────── */
+
+/* The words that tell two songs apart however few letters they differ by:
+ * numbers in words and in roman numerals (with the digits of a title, below),
+ * and the words that name another recording or another part of the album
+ * (axis-music-words.c keeps such a note when it cleans a title). */
+static const gchar *const counted_words[] = {
+	"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+	"thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
+	"fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "first", "second", "third", "fourth",
+	"fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+	"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii",
+	"xviii", "xix", "xx",
+	"live", "acoustic", "remix", "remixed", "mix", "instrumental", "demo", "unplugged", "session", "sessions",
+	"acapella", "cappella", "karaoke", "reprise", "rehearsal", "edit", "extended", "version", "dub", "intro", "outro",
+	"interlude", "prelude", "overture", "coda", "skit", "medley",
+};
+
+/* What of folded title @folded counts whole (each run of digits, and each
+ * word of counted_words, in order), one "\x1f" after each. */
+static gchar *
+counted_of(const gchar *folded)
+{
+	GString *out = g_string_new(NULL);
+	g_auto(GStrv) words = g_strsplit(folded, " ", -1);
+	guint i;
+	guint k;
+
+	for (i = 0; words[i] != NULL; i++) {
+		const gchar *p = words[i];
+
+		while (*p != '\0') {
+			gsize run = 0;
+
+			while (g_ascii_isdigit(p[run]))
+				run++;
+			if (run > 0) {
+				g_string_append_len(out, p, (gssize)run);
+				g_string_append_c(out, '\x1f');
+				p += run;
+			} else {
+				p++;
+			}
+		}
+		for (k = 0; k < G_N_ELEMENTS(counted_words); k++) {
+			if (strcmp(words[i], counted_words[k]) == 0) {
+				g_string_append(out, words[i]);
+				g_string_append_c(out, '\x1f');
+				break;
+			}
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* @folded without its spaces. */
+static gchar *
+spaceless(const gchar *folded)
+{
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = folded; *p != '\0'; p++) {
+		if (*p != ' ')
+			g_string_append_c(out, *p);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* Whether two titles that are not one are close (rule 4): both have a
+ * folded form (a title of signs alone is the same or not), the same numbers,
+ * roman numerals and words of another recording or part in the same order
+ * (counted_of()), and their folded forms are the same once their spaces are
+ * gone, or @apart, their edit distance over the longer's length, is at most
+ * AXIS_MUSIC_TITLE_NEAR_MAX. */
+static gboolean
+titles_close(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b,
+	gdouble                   apart
+){
+	const gchar *fa = axis_music_title_form_folded(a);
+	const gchar *fb = axis_music_title_form_folded(b);
+	g_autofree gchar *ca = NULL;
+	g_autofree gchar *cb = NULL;
+	g_autofree gchar *sa = NULL;
+	g_autofree gchar *sb = NULL;
+
+	if (fa == NULL || fb == NULL || fa[0] == '\0' || fb[0] == '\0')
+		return FALSE;
+	ca = counted_of(fa);
+	cb = counted_of(fb);
+	if (strcmp(ca, cb) != 0)
+		return FALSE;
+	if (apart <= AXIS_MUSIC_TITLE_NEAR_MAX)
+		return TRUE;
+	sa = spaceless(fa);
+	sb = spaceless(fb);
+	return strcmp(sa, sb) == 0;
+}
+
+gboolean
+axis_music_titles_near(
+	const gchar *a,
+	const gchar *b
+){
+	g_autoptr(AxisMusicTitleForm) fa = axis_music_title_form_new(a);
+	g_autoptr(AxisMusicTitleForm) fb = axis_music_title_form_new(b);
+	gboolean same = FALSE;
+	gdouble apart = titles_apart(fa, fb, &same);
+
+	return same || titles_close(fa, fb, apart);
 }
 
 gdouble
@@ -356,6 +471,7 @@ pair_distance(
 ){
 	Distance d = { 0.0, 0.0 };
 	gboolean title_fits = FALSE;
+	gboolean title_fits_anchored;
 	gboolean length_fits = TRUE;
 	gboolean length_near = TRUE;
 	gboolean number_fits = FALSE;
@@ -363,8 +479,9 @@ pair_distance(
 	gboolean length_fits_anchored;
 	gboolean recording_differs = FALSE;
 	gint64 longer_ms = 0;
+	gdouble title_apart = titles_apart(fk->title, tk->title, &title_fits);
 
-	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, titles_apart(fk->title, tk->title, &title_fits));
+	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, title_apart);
 	if (file->length_ms >= 0 && track->length_ms >= 0) {
 		gint64 diff = ABS(file->length_ms - track->length_ms);
 		gdouble penalty = 0.0;
@@ -383,30 +500,41 @@ pair_distance(
 			(file->disc <= 0 && file->number == track->index);
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, number_fits ? 0.0 : 1.0);
 	}
-	/* (Stage 4.)  Its title and its number name the track: a length up to
-	 * the long grace is that track's, as rounded or entered by hand. */
+	/* (Stage 4, rule 1.)  Its title and its number name the track: a length
+	 * up to the long grace is that track's, as rounded or entered by hand.
+	 * The title must be the track's exactly: a close title (rule 4) leans on
+	 * the plain grace, and the one may not lean on the other. */
 	length_fits_anchored = length_fits || (title_fits && number_fits && length_known &&
 		ABS(longer_ms) <= AXIS_MUSIC_GRACE_LONG_MS);
+	/* (Stage 4, rule 4.)  Its number (on its disc, when it states one) and
+	 * its length, known on both sides and within the plain grace, name the
+	 * track: a title close to the track's is a tag typed a little otherwise
+	 * ("Saltmere 214", "Saltglass"), not another song.  Its soft distance stays
+	 * in the pair's. */
+	title_fits_anchored = title_fits || (number_fits && length_known && length_fits &&
+		titles_close(fk->title, tk->title, title_apart));
 	if (file->artist != NULL && track->artist != NULL)
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_ARTIST, memo_artist_distance(memo, file->artist, fk->artist_key,
 			track->artist, tk->artist_key));
-	/* (Stage 4.)  The same recording id is strong evidence.  Another one is
-	 * left out, as if the file had none, when the title, the number (on the
-	 * file's disc, when it states one) and the length (within the anchored
-	 * grace, or not known) say the file is this track: an id alone that
-	 * disagrees with them is more often a stale tag (MusicBrainz merges
-	 * recordings and points tracks at others) than another song, and a file
-	 * with no recording id, nearly every MP3, is taken on exactly that
-	 * evidence.  Otherwise it weighs as before. */
+	/* (Stage 4, rule 3.)  The same recording id is strong evidence.  Another
+	 * one is left out, as if the file had none, when the title (the track's,
+	 * or close to it by rule 4), the number (on the file's disc, when it
+	 * states one) and the length (within the anchored grace, or not known)
+	 * say the file is this track: an id alone that disagrees with them is
+	 * more often a stale tag (MusicBrainz merges recordings and points tracks
+	 * at others) than another song, and a file with no recording id, nearly
+	 * every MP3, is taken on exactly that evidence.  Otherwise it weighs as
+	 * before. */
 	if (file->recording_id != NULL && track->recording_id != NULL) {
 		recording_differs = g_ascii_strcasecmp(file->recording_id, track->recording_id) != 0;
 		if (!recording_differs)
 			add(&d, AXIS_MUSIC_WEIGHT_RECORDING, 0.0);
-		else if (!(title_fits && number_fits && length_fits_anchored))
+		else if (!(title_fits_anchored && number_fits && length_fits_anchored))
 			add(&d, AXIS_MUSIC_WEIGHT_RECORDING, 1.0);
 	}
 	if (pair != NULL) {
 		pair->title_fits = title_fits;
+		pair->title_fits_anchored = title_fits_anchored;
 		pair->length_fits = length_fits;
 		pair->length_near = length_near;
 		pair->number_fits = number_fits;

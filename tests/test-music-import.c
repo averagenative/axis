@@ -3240,6 +3240,40 @@ test_missing_consent(Fixture *fx, gconstpointer data)
 	g_assert_false(in_music(fx, "Bo Sample/Copperfen Nights/09 - Paper Boats.flac"));
 }
 
+/*
+ * (Stage 4, rule 4.)  A download whose track 8 is tagged "Example Bey" for
+ * "Example Bay", with no recording id, its number and length the track's:
+ * recognition takes such a title as its track's, and the import does not.
+ * It is held "music_near" as before, nothing filed, and the question names
+ * the file, its title tag and the track's title, so that a file's name that
+ * looks like the track's title is not taken for what differs.
+ */
+static void
+test_title_close_held(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const no_ids[] = {
+		"-a", "Bo Sample", "-A", "Copperfen Nights", "-g", AXIS_TEST_MB_B1, "-y", "2019", NULL
+	};
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 album;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 7);
+	make_spec(fx, dir, no_ids, "8:188:Example Bey");
+	make_tracks(fx, dir, tagged, 9, 12);
+	said = run(fx, import_of(fx, download(fx, album, FLAC)));
+	assert_starts(said, "blocked music_near: 1 of its tracks fit Copperfen Nights only in part (by length and not by "
+		"title, or the other way); the farthest is 08 - Example Bey.flac, which is titled \"Example Bey\", and track 8 "
+		"is \"Example Bay\". File these songs if they are its, or refuse this download.");
+	g_assert_cmpint(songs_of(fx, album), ==, 0);
+	g_assert_false(in_music(fx, ALBUM_DIR "/08 - Example Bey.flac"));
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -3247,6 +3281,7 @@ main(int argc, char *argv[])
 
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
+	AXIS_TEST_ADD_DB_CASE("/music/import/title-close-held", Fixture, NULL, test_title_close_held);
 	AXIS_TEST_ADD_DB_CASE("/music/import/recognized-folder", Fixture, NULL, test_recognized_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/import/other-edition", Fixture, NULL, test_other_edition);
 	AXIS_TEST_ADD_DB_CASE("/music/import/does-not-decode", Fixture, NULL, test_does_not_decode);

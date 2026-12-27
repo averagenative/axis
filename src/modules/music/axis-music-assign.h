@@ -32,7 +32,11 @@
  * the file had none: the title, the place and the length say it is this
  * track, and an id alone that disagrees is more often a stale tag than
  * another song (AxisMusicPair.recording_differs).  The same id always
- * counts, and another id on any other pair weighs as before.
+ * counts, and another id on any other pair weighs as before.  And a title
+ * that is not the track's is taken as the track's
+ * (AxisMusicPair.title_fits_anchored) when it is close to it
+ * (axis_music_titles_near()) and the number and the length within the plain
+ * grace name the track; its soft distance is the same.
  *
  * Every text is taken from outside (tags, names, MusicBrainz) and bounded
  * by axis-music-words.h; a title compared by its letters is cut to
@@ -72,6 +76,12 @@ G_BEGIN_DECLS
 
 /* The bytes of a folded title that its edit distance reads. */
 #define AXIS_MUSIC_TITLE_COMPARE_BYTES   64
+
+/* (Stage 4, rule 4.)  Two titles whose folded forms' edit distance over the
+ * longer's length is at most this are close (axis_music_titles_near()): one
+ * letter of 5, two of 10.  "Saltglass" and "Saltgrass" are 1 of 9, 0.11;
+ * "Intro" and "Outro" 2 of 5, 0.4. */
+#define AXIS_MUSIC_TITLE_NEAR_MAX        0.20
 
 /* The weights. */
 #define AXIS_MUSIC_WEIGHT_RECORDING      10.0
@@ -234,16 +244,26 @@ typedef struct
  *   @length_fits.
  * @recording_differs: (stage 4) the file states a recording id, the track
  *   has one, and they are not the same.  On a pair that its title, its
- *   number and its length name (@title_fits, @number_fits,
+ *   number and its length name (@title_fits_anchored, @number_fits,
  *   @length_fits_anchored) the id is left out of @distance, as a stale tag;
  *   on any other pair it weighs %AXIS_MUSIC_WEIGHT_RECORDING.  Kept for
  *   later stages (Fix tags), which may write the track's id.
+ * @title_fits_anchored: (stage 4, rule 4) @title_fits, or the title is
+ *   close to the track's (axis_music_titles_near()), the number is the
+ *   track's (@number_fits) and both lengths are known and within the plain
+ *   grace (@length_known, @length_fits; not the long grace of
+ *   @length_fits_anchored, so that a close title and a long length never
+ *   vouch for each other): a title tag typed a little otherwise, not another
+ *   song.  What recognition holds a pair to; an import reads @title_fits,
+ *   and so does whoever needs the exact fact (Fix tags corrects such a
+ *   title).
  */
 typedef struct
 {
 	gint     track;
 	gdouble  distance;
 	gboolean title_fits;
+	gboolean title_fits_anchored;
 	gboolean length_fits;
 	gboolean length_near;
 	gboolean number_fits;
@@ -314,6 +334,28 @@ axis_music_hungarian(
  */
 gdouble
 axis_music_title_distance(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
+ * axis_music_titles_near:
+ *
+ * (Stage 4, rule 4.)  Whether two song titles are one
+ * (axis_music_titles_same()) or close: each has a folded form (a title of
+ * signs alone is only ever the same), they hold the same numbers (each run
+ * of digits), roman numerals, numbers in words and words that name another
+ * recording or part ("live", "remix", "reprise", "intro", "outro" and the
+ * like) in the same order, and their folded forms are the same once their
+ * spaces are removed ("Saltmere 214" and "Saltmere214", "Wadin'In" and "Wadin'
+ * In") or their edit distance over the longer's length is at most
+ * %AXIS_MUSIC_TITLE_NEAR_MAX ("Saltglass" and "Saltgrass").  "Part 1" is not
+ * "Part 2", "Intro" not "Outro", and "Example Light (Live)" not "Example
+ * Light".  A pair's title is taken by this only when its number and its
+ * length name the track too (AxisMusicPair.title_fits_anchored).
+ */
+gboolean
+axis_music_titles_near(
 	const gchar *a,
 	const gchar *b
 );
