@@ -158,7 +158,9 @@ typedef enum
  * probe's own (a test points it at `/bin/sh script`).  The hooks are
  * called on the probing thread: @after_run once the tool has ended and
  * before the file and the volume are checked again, @before_store just
- * before the result is stored.
+ * before the result is stored.  @guess_format leaves every file's demuxer
+ * to ffprobe's guess, as before axis-probe-sniff.h, so that a test can
+ * compare the two.
  */
 typedef struct
 {
@@ -171,6 +173,7 @@ typedef struct
 	void              (*after_run)(gint64 file_id, gpointer data);
 	void              (*before_store)(gint64 file_id, gpointer data);
 	gpointer            hook_data;
+	gboolean            guess_format;
 } AxisProbeTuning;
 
 /**

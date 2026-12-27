@@ -89,6 +89,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for album searches, in days",
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, AXIS_SETTING_BOOLEAN, "Write tags at import",
+	  "On: each MP3 or FLAC song an import files gets its tags from MusicBrainz and the release it matched (titles, "
+	  "artists, numbers, dates and MusicBrainz's ids), written by Axis into a new file that keeps every other byte of "
+	  "the download's, and checked byte for byte before it is filed; a song that fails the check is filed as it came, "
+	  "and the album's page says why. Ogg Vorbis, Opus and M4A songs are filed as they came. Off: every song is filed "
+	  "as it came. An import never writes into a file that is already in a library.", 0, "true", 0, 0, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
 	  "in an hour (one a second), so that your searches and the recognition of your music go on while it reads. "
@@ -164,6 +170,25 @@ axis_music_naming_get(AxisMusic *self)
 			return (AxisMusicNaming)i;
 	}
 	return AXIS_MUSIC_NAMING_ALBUM_YEAR;
+}
+
+gboolean
+axis_music_tags_at_import(AxisMusic *self)
+{
+	return !declared(self, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT) ||
+		axis_settings_get_boolean(self->settings, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT);
+}
+
+void
+axis_music_set_tag_hooks_for_test(
+	AxisMusic            *self,
+	AxisMusicTagTamper    tamper,
+	AxisMusicTagProgress  progress,
+	gpointer              progress_data
+){
+	self->tag_tamper = tamper;
+	self->tag_progress = progress;
+	self->tag_progress_data = progress_data;
 }
 
 /* ── States ─────────────────────────────────────────────────────── */
@@ -470,6 +495,7 @@ axis_music_new(
 	g_mutex_init(&self->lock);
 	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)music_failure_free);
 	self->retry_wait_us = (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
+	self->import_settle_ms = -1;
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
 	if (indexers != NULL && downloads != NULL)
@@ -816,8 +842,53 @@ schedule_handler(
 	return TRUE;
 }
 
-/* None adds an album by itself, except the refresh of follows, and only
- * for an artist that a person followed. */
+/* One run of the recognition of the music already in the Music folders
+ * (stage 4, axis-music-identify.c). */
+static gboolean
+identify_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisMusicIdentifyReport report;
+	g_autofree gchar *said = NULL;
+
+	if (!axis_music_identify_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	said = g_strdup_printf("%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized%s",
+		report.read, report.looked, report.sure, report.asked, report.not_recognized, report.away ?
+		"; MusicBrainz could not be asked, so the rest waits" : "");
+	axis_job_context_set_progress(context, 1.0, said);
+	if (report.looked + report.read > 0)
+		g_info("music: recognition: %s", said);
+	return TRUE;
+}
+
+/* (Stage 4.)  The import folders of Music: what was put into them,
+ * looked at, recognized and filed. */
+static gboolean
+import_folder_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisMusicImportFolderReport report;
+	g_autofree gchar *said = NULL;
+
+	if (!axis_music_import_folder_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	said = g_strdup_printf("%u import folders looked at: %u albums sent to their import, %u filed, %u wait for you",
+		report.folders, report.opened, report.filed, report.waiting);
+	axis_job_context_set_progress(context, 1.0, said);
+	if (report.opened + report.filed > 0)
+		g_info("music: import folder: %s", said);
+	return TRUE;
+}
+
+/* None adds an album by itself, except recognition, which adds an album
+ * it found on disk with its switch off, the import folder, which adds one
+ * put into it when its page says so, also with its switch off, and the
+ * refresh of follows, only for an artist that a person followed. */
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the metadata layer's queue, beside its refresh: it is a fetch of
 	 * details, in MusicBrainz's background lane. */
@@ -830,19 +901,29 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Following the albums' downloads", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_MUSIC_SCHEDULE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, schedule_handler,
 	  "Choosing albums to search for", AXIS_JOB_CLASS_UPKEEP },
+	/* On the metadata queue too, in short runs, after a person's jobs
+	 * there: it asks MusicBrainz in the background lane. */
+	{ AXIS_MUSIC_IDENTIFY_KIND, AXIS_META_QUEUE, 1, identify_handler,
+	  "Recognizing the music already in the Music folders", AXIS_JOB_CLASS_WORK },
 	/* On the maintenance queue, as the books' follows are: a run of up to
 	 * two minutes would hold the metadata queue's workers from the
 	 * albums' releases.  It asks MusicBrainz in its background lane. */
 	{ AXIS_MUSIC_REFRESH_FOLLOWS_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, refresh_follows_handler,
 	  "Looking for new albums of followed artists", AXIS_JOB_CLASS_UPKEEP },
+	/* On the maintenance queue, as the books' import folder is; it asks
+	 * MusicBrainz in its background lane. */
+	{ AXIS_MUSIC_IMPORT_FOLDER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, import_folder_handler,
+	  "Filing the music put into the import folders", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
 static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_MUSIC_FOLLOW_SCHEDULE, AXIS_MUSIC_FOLLOW_KIND, NULL, AXIS_MUSIC_FOLLOW_INTERVAL_S },
 	{ AXIS_MUSIC_SCHEDULE_SCHEDULE, AXIS_MUSIC_SCHEDULE_KIND, NULL, AXIS_MUSIC_SCHEDULE_INTERVAL_S },
+	{ AXIS_MUSIC_IDENTIFY_SCHEDULE, AXIS_MUSIC_IDENTIFY_KIND, NULL, AXIS_MUSIC_IDENTIFY_INTERVAL_S },
 	{ AXIS_MUSIC_REFRESH_FOLLOWS_SCHEDULE, AXIS_MUSIC_REFRESH_FOLLOWS_KIND, NULL,
 	  AXIS_MUSIC_REFRESH_FOLLOWS_INTERVAL_S },
+	{ AXIS_MUSIC_IMPORT_FOLDER_SCHEDULE, AXIS_MUSIC_IMPORT_FOLDER_KIND, NULL, AXIS_MUSIC_IMPORT_FOLDER_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -851,10 +932,13 @@ static const AxisNavEntry nav_entries[] = {
 	{ "All", "/music", 190, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
 	{ "Artists", "/music/artists", 191, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
 	{ "Wanted", "/music/wanted", 192, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
-	{ "History", "/music/history", 193, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
-	{ "Add music", "/music/add", 194, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
-	{ "Format profiles", "/music/profiles", 195, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
-	{ "Music settings", "/music/settings", 196, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Missing songs", "/music/missing", 193, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
+	{ "History", "/music/history", 194, AXIS_NAV_GROUP_MEDIA, FALSE, "Music", 0 },
+	{ "Add music", "/music/add", 195, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Format profiles", "/music/profiles", 196, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Music settings", "/music/settings", 197, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Music on disk", "/music/on-disk", 198, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Import folder", AXIS_MUSIC_IMPORT_FOLDER_PATH, 199, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -877,8 +961,10 @@ axis_music_get_module(void)
 		info.description = "The albums Axis looks after: find an artist or an album, with details from MusicBrainz "
 			"and covers from the Cover Art Archive, add an album, or add an artist's albums from a list you review. "
 			"Each album has one switch, Get this album, and Axis adds no album by itself. Axis searches the indexers "
-			"for the albums you want, a few at a time, and sends the release the album's format profile takes to a "
-			"download client; importing the downloaded files comes in a later version.";
+			"for the albums you want, a few at a time, sends the release the album's format profile takes to a "
+			"download client, and files the songs an album lacks into its Music folder. Axis recognizes the music "
+			"already in your Music folders without changing a file, and adds each album it is sure of with its "
+			"switch off; Music on disk asks you about the ones it is not sure of.";
 		info.settings = axis_music_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
@@ -1744,9 +1830,11 @@ add_on(
 	params[3] = user_of(user);
 	params[4] = how;
 	params[5] = follow;
+	/* (Stage 4.)  An album the import folder adds comes with the songs put
+	 * there: its switch is off, as one recognized on disk. */
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_album (title_id, profile_id, root_id, get_missing, added_by,"
-	        " added_how, follow_id) VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), true, $4, $5,"
-	        " nullif($6::bigint, 0)) ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error))
+	        " added_how, follow_id) VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), $5 <> 'import_folder', $4,"
+	        " $5, nullif($6::bigint, 0)) ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0) {
 		g_autoptr(AxisDbResult) existing = NULL;
@@ -1785,6 +1873,8 @@ add_on(
 	text = g_strcmp0(how, "artist_list") == 0 ? "Added from the artist's list, to get the whole album." :
 		g_strcmp0(how, "follow") == 0 ? "Added by the follow of its artist, to get the whole album." :
 		g_strcmp0(how, "request") == 0 ? "Added by a request, to get the whole album." :
+		g_strcmp0(how, "import_folder") == 0 ? "Added by the import folder, with the songs put into it. Its switch is "
+		"off: Axis does not look for the songs it lacks until you turn it on." :
 		"Added by hand, to get the whole album.";
 	if (!store_event(conn, *album_id, add->title_id, label, "added", text, user, error))
 		goto failed;

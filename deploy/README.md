@@ -204,15 +204,17 @@ container-debug` writes the split-off symbols (`axisd.debug`,
 `axis-worker.debug`, `axis-portal.debug`) to `build/container-debug/` for
 reading crash reports (see "When a program crashes").
 
-`Containerfile` names Debian stable (slim) by digest, with the date the
-digest was read: the digest of the image index, which holds every
-architecture of one Debian build, so each build takes its own from it. To
-move to a newer base on purpose, pull the tag, read its digest with `podman
-image inspect --format '{{.Digest}}' docker.io/library/debian:stable-slim`,
+`Containerfile` names Debian 13 (slim) by digest: the digest of the image
+index, which holds every architecture of one Debian build, so each build
+takes its own from it. Renovate proposes the newer build of that Debian
+release once a month, as a pull request; see
+[Keep what Axis is built on current](../docs/CONTRIBUTING-dependencies.md).
+To move to a newer base by hand, pull the tag, read its digest with `podman
+image inspect --format '{{.Digest}}' docker.io/library/debian:trixie-slim`,
 check that `podman manifest inspect docker.io/library/debian@sha256:<it>`
 lists both `linux/amd64` and `linux/arm64` (one architecture's image cannot
-build the other), paste it in, change the date, and run `make
-check-container`.
+build the other), paste it into `Containerfile` and
+`tests/convert/Containerfile.check`, and run `make check-container`.
 
 The image's `ffmpeg` (Debian's) has the NVENC, VA-API, Quick Sync, Vulkan and
 V4L2 encoders compiled in; using one needs the device given to the

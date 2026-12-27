@@ -36,6 +36,8 @@
  *   POST /music/profiles/:id         a profile's wait (wait=, days) and the
  *                                    words it refuses (words=, one a line)
  *
+ * Music on disk and Missing songs are in axis-music-web-disk.c.
+ *
  * Anyone logged in sees the albums and their states; every action is an
  * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
  * recorded in the album's history with the user.  Only an administrator's
@@ -1060,7 +1062,12 @@ typedef struct
 	GPtrArray      *candidates;	/* AxisAcquireCandidate: what it found */
 	GPtrArray      *blocks;		/* AxisAcquireBlock: its blocklist (an administrator's page) */
 	gboolean        changed;	/* File these songs: shown again, as its question changed */
+	gchar          *untagged;	/* (nullable) "Filed without tags: ..." (stage 1c's tags) */
+	const gchar    *how;		/* File these songs, shown again: the answer posted */
 	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
+	gint64          copy_unit;	/* a copy on disk its search waits for (Music on disk), 0 for none */
+	gchar          *copy_folder;	/* that copy's folder, shown */
+	gchar          *copy_root;	/* and its Music folder's name */
 	GError         *error;
 } AlbumWork;
 
@@ -1080,9 +1087,40 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->search, axis_acquire_search_info_free);
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
+	g_free(work->untagged);
 	g_clear_pointer(&work->songs, axis_music_songs_free);
+	g_free(work->copy_folder);
+	g_free(work->copy_root);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* The songs of the album in the library that were filed without Axis's
+ * tags for a reason (design.md section 8), in one line: how many, and the
+ * reasons, each once; %NULL when none was. */
+static gboolean
+untagged_line(
+	AxisMusic  *self,
+	gint64      album,
+	gchar     **line,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album);
+	const gchar *params[1];
+	gint64 n = 0;
+
+	*line = NULL;
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT count(*), left(string_agg(DISTINCT f.tags_note, '; '"
+	        " ORDER BY f.tags_note), 2000) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+	        " WHERE f.album_id = $1::bigint AND f.tags = 'own' AND f.tags_note IS NOT NULL AND lf.state = 'present'",
+	        1, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 1 && axis_db_result_get_int64(result, 0, 0, &n) && n > 0)
+		*line = g_strdup_printf("Filed without tags: %" G_GINT64_FORMAT " %s, filed as %s came. Why: %s.", n,
+			n == 1 ? "song" : "songs", n == 1 ? "it" : "they", axis_db_result_get_text(result, 0, 1));
+	return TRUE;
 }
 
 /* Whether the album's releases are being fetched, or failed to be a while
@@ -1146,7 +1184,8 @@ album_run(
 	g_array_append_val(ids, work->facts->title_id);
 	if (!axis_meta_load_titles(self->meta, ids, &titles, &work->error) ||
 	    !axis_meta_music_load_releases(self->meta, work->facts->title_id, TRUE, &work->releases, &work->error) ||
-	    !axis_music_history(self, work->id, 0, ALBUM_HISTORY, &work->events, &work->error))
+	    !axis_music_history(self, work->id, 0, ALBUM_HISTORY, &work->events, &work->error) ||
+	    !untagged_line(self, work->id, &work->untagged, &work->error))
 		return;
 	if (titles->len > 0)
 		work->title = g_ptr_array_steal_index(titles, 0);
@@ -1169,6 +1208,24 @@ album_run(
 	if (work->searches && (!axis_music_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL,
 	        &work->error) || (work->admin && !axis_music_blocklist(self, work->id, &work->blocks, &work->error))))
 		return;
+	/* (Stage 4's second part.)  A copy of it on disk that its search waits
+	 * for, as the schedule does (AXIS_MUSIC_COPY_WAITS_SQL). */
+	if (work->searches && work->facts->get_missing) {
+		g_autoptr(AxisDbResult) row = NULL;
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->id);
+		const gchar *params[1];
+
+		params[0] = id;
+		if (!axis_db_pool_exec(self->pool, "SELECT cw.id, cw.shown, r.name FROM music_disk_unit cw"
+		        " JOIN library_root r ON r.id = cw.root_id WHERE cw.album_id = $1::bigint AND "
+		        AXIS_MUSIC_COPY_WAITING_SQL("cw") " ORDER BY cw.id LIMIT 1", 1, params, &row, &work->error))
+			return;
+		if (axis_db_result_get_n_rows(row) > 0) {
+			axis_db_result_get_int64(row, 0, 0, &work->copy_unit);
+			work->copy_folder = g_strdup(axis_db_result_get_text(row, 0, 1));
+			work->copy_root = g_strdup(axis_db_result_get_text(row, 0, 2));
+		}
+	}
 }
 
 /* "CD", "2 x CD", "CD + DVD-Video": a release's media in a few words. */
@@ -1450,6 +1507,15 @@ search_card(AlbumWork *work)
 
 		ADD(card, axis_web_storage_text(NULL, line));
 	}
+	if (work->copy_unit > 0) {
+		g_autofree gchar *href = g_strdup_printf("/music/on-disk?unit=%" G_GINT64_FORMAT, work->copy_unit);
+		g_autofree gchar *after = g_strdup_printf(", in %s, so that Get this album does not look for songs that copy "
+			"holds.", work->copy_root != NULL ? work->copy_root : "its Music folder");
+
+		ADD(card, words_with_link(HTMX_NODE(htmx_p_new()), "The search waits until Axis has recognized the copy of "
+			"this album in ", href, work->copy_folder != NULL && work->copy_folder[0] != '\0' ? work->copy_folder :
+			"the top of the folder", after));
+	}
 	if (s == NULL) {
 		ADD(card, axis_web_storage_text(NULL, "Not searched yet."));
 		return card;
@@ -1570,17 +1636,45 @@ blocklist_card(
 	return card;
 }
 
-/* The label of "File these songs" for @code: beside a person's own copy,
- * it says so. */
+/* The label of "File these songs" for the answer @how (stage 4: among a
+ * person's own songs, beside them or in the album's own folder). */
 static const gchar *
-file_held_label(const gchar *code)
+file_held_label(const gchar *how)
 {
-	return g_strcmp0(code, "music_folder_songs") == 0 ? "File these songs beside them" : "File these songs";
+	return g_strcmp0(how, "beside") == 0 ? "File these songs beside them" : g_strcmp0(how, "own") == 0 ?
+		"File the album in its own folder" : "File these songs";
+}
+
+/* The answer @asked (a page's ?how=) when the question @code offers it,
+ * else its first; %NULL for a question that is not of filing among a
+ * person's songs, and when @asked is one it does not offer, *@wrong. */
+static const gchar *
+file_held_how(
+	const gchar *code,
+	const gchar *asked,
+	gboolean    *wrong
+){
+	const gchar *first = NULL;
+	const gchar *second = NULL;
+
+	*wrong = FALSE;
+	axis_music_hold_hows(code, &first, &second);
+	if (asked == NULL || asked[0] == '\0')
+		return first;
+	if (g_strcmp0(asked, first) == 0)
+		return first;
+	if (g_strcmp0(asked, second) == 0)
+		return second;
+	*wrong = TRUE;
+	return NULL;
 }
 
 /* (Stage 1c.)  The album's import waits for a person: what it asks, and
  * the answers.  A question a person answers by filing: "File these songs",
- * the card's one filled button, to a page that says what it does.  One that
+ * the card's one filled button, to a page that says what it does; (stage
+ * 4) among a person's own songs, "File these songs beside them" and "File
+ * the album in its own folder", as the question offers them, the first
+ * filled and the second outlined.  One that
  * filing does not answer (a Music folder missing, a disk, a name taken):
  * "Retry the import", once what it says is put right.  "Refuse this
  * download", last, goes to the shared confirmation of Imports, which says
@@ -1606,22 +1700,41 @@ hold_card(
 		g_autofree gchar *refuse = axis_web_imports_delete_path(facts->import_id, TRUE);
 		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, facts->import_id);
 		gboolean answerable = axis_music_hold_answerable(facts->import_reason);
-		const gchar *label = file_held_label(facts->import_reason);
+		const gchar *first = NULL;
+		const gchar *second = NULL;
 		g_autofree gchar *help = NULL;
 		const gchar *refusal = facts->import_filed ? " Files of this download are in the library already, so Axis "
 			"does not offer to refuse it." : answerable ? " Refuse this download puts its release on the album's "
 			"blocklist, deletes the download with its files, and searches again." : " Or refuse this download: that "
 			"puts its release on the album's blocklist, deletes the download with its files, and searches again.";
 
-		if (answerable)
-			help = g_strdup_printf("%s files the songs of this download that the album lacks, and replaces no file.%s",
-				label, refusal);
+		axis_music_hold_hows(facts->import_reason, &first, &second);
+		if (answerable && first != NULL && second != NULL)
+			help = g_strdup_printf("File these songs beside them puts the songs named above into your folder, and File "
+				"the album in its own folder puts them into the album's own folder; neither files a song that your "
+				"folders named above have, and neither replaces a file.%s", refusal);
+		else if (answerable && first != NULL)
+			help = g_strdup_printf("%s puts the songs named above into %s, files none that your folders named above "
+				"have, and replaces no file.%s", file_held_label(first), strcmp(first, "own") == 0 ? "the album's own folder" :
+				"your folder", refusal);
+		else if (answerable)
+			help = g_strdup_printf("File these songs files the songs of this download that the album lacks, and "
+				"replaces no file.%s", refusal);
 		else
 			help = g_strdup_printf("Axis cannot file this download as it is. Put right what it says, then retry the "
 				"import.%s", refusal);
 		ADD(card, axis_web_storage_text("help", help));
-		if (answerable) {
-			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, file, label);
+		if (answerable && first != NULL) {
+			g_autofree gchar *one = g_strdup_printf("%s?how=%s", file, first);
+
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, one, file_held_label(first));
+			if (second != NULL) {
+				g_autofree gchar *two = g_strdup_printf("%s?how=%s", file, second);
+
+				axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, two, file_held_label(second));
+			}
+		} else if (answerable) {
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, file, file_held_label(NULL));
 		} else {
 			HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, retry, "Retry the import");
 
@@ -1771,6 +1884,8 @@ album_done(
 
 		axis_web_browser_fact(facts, "Added", text);
 	}
+	if (work->untagged != NULL)
+		axis_web_browser_fact(facts, "Tags", work->untagged);
 	{
 		HtmxNode *card = card_new("About this album");
 
@@ -1941,6 +2056,8 @@ file_held_done(
 	g_autofree gchar *question = NULL;
 	g_autofree gchar *title = NULL;
 	const gchar *label;
+	const gchar *how;
+	gboolean wrong = FALSE;
 	HtmxResponse *response;
 	HtmxForm *form;
 
@@ -1962,10 +2079,14 @@ file_held_done(
 		htmx_response_set_status(response, 409);
 		return response;
 	}
+	how = file_held_how(work->facts->import_reason, work->how != NULL ? work->how :
+		htmx_request_get_query_param(request, "how"), &wrong);
+	if (wrong)
+		return axis_web_error_respond(request, 404, "Not found", "The download's question does not offer that answer.");
 	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/file-held", work->id);
 	import = g_strdup_printf("%" G_GINT64_FORMAT, work->facts->import_id);
 	question = axis_import_question_token(work->facts->import_reason, work->facts->import_text);
-	label = file_held_label(work->facts->import_reason);
+	label = file_held_label(how);
 	title = g_strdup_printf("%s?", label);
 	ADD(content, heading(1, title));
 	/* (Shown again: the question changed between the page and the post.) */
@@ -1973,18 +2094,43 @@ file_held_done(
 		ADD(content, axis_web_storage_text("notice", "The download's question changed since the page was shown. "
 			"Nothing was filed: read it again below."));
 	ADD(content, axis_web_storage_text(NULL, work->facts->import_text != NULL ? work->facts->import_text : ""));
-	outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library%s, at the "
-		"names the naming setting gives them, and records them on the album. It replaces no file, and the release is "
-		"not put on the blocklist. A file of a song the album has already stays with the download. Afterwards the "
-		"download is removed from its client as after any import. Axis keeps searching for the songs the album still "
-		"lacks.", work->facts->grab_release != NULL ? work->facts->grab_release : "the download", work->facts->title,
-		g_strcmp0(work->facts->import_reason, "music_folder_songs") == 0 ? ", beside the songs that are there "
-		"already; a name that is taken stays as it is, and that song is not filed" : "");
+	if (g_strcmp0(how, "beside") == 0)
+		/* (Stage 4: what the question above names is what is done, there.) */
+		outcome = g_strdup_printf("Axis files the songs of %s that the question above says it files, into the folder "
+			"of yours that it names for File these songs beside them, at the names the naming setting gives them, and "
+			"records them on %s. It skips every song that your folders named above have, and every song that a file "
+			"there it cannot tell could be, so it files no second copy of a song in those folders, and it replaces no "
+			"file: a name that is taken stays as it is, and that song is not filed. Before it files anything it reads "
+			"your folders again; when one was renamed, moved or removed, or holds songs Axis has not read, nothing is "
+			"filed and the import waits for you again, saying why. The release "
+			"is not put on the blocklist. Afterwards the download is removed from its client as after any import. "
+			"Axis keeps searching for the songs the album still lacks.", work->facts->grab_release != NULL ?
+			work->facts->grab_release : "the download", work->facts->title);
+	else if (g_strcmp0(how, "own") == 0)
+		outcome = g_strdup_printf("Axis files the songs of %s that the question above says it files, into the "
+			"album's own folder that it names for File the album in its own folder, which it makes when it is not "
+			"there, at the names the naming setting gives them, and records them on %s. Your folders stay as they "
+			"are. It skips every song that your folders named above have, and every song that a file there it cannot "
+			"tell could be, so it files no second copy of a song in those folders, and it replaces no file. Before it "
+			"files anything it reads your folders again; when one was renamed, moved or removed, or holds songs Axis "
+			"has not read, nothing is filed and the import waits for you again, saying why. The release is not put on "
+			"the blocklist. Afterwards the download is removed from its "
+			"client as after any import. Axis keeps searching for the songs the album still lacks.",
+			work->facts->grab_release != NULL ? work->facts->grab_release : "the download", work->facts->title);
+	else
+		outcome = g_strdup_printf("Axis files the songs of %s that %s lacks in its folder in the Music library, at "
+			"the names the naming setting gives them, and records them on the album. It replaces no file, and the "
+			"release is not put on the blocklist. A file of a song the album has already stays with the download. "
+			"Afterwards the download is removed from its client as after any import. Axis keeps searching for the "
+			"songs the album still lacks.", work->facts->grab_release != NULL ? work->facts->grab_release :
+			"the download", work->facts->title);
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	form = post_form(request, action);
 	ADD(form, hidden("confirm", "yes"));
 	ADD(form, hidden("import", import));
 	ADD(form, hidden("question", question));
+	if (how != NULL)
+		ADD(form, hidden("how", how));
 	ADD(form, submit_button(label, NULL));
 	ADD(content, form);
 	{
@@ -3556,11 +3702,13 @@ typedef struct
 	gchar           *naming;
 	gchar           *profile;
 	gchar           *contact;
+	gchar           *tags;		/* "true" or "false": the Tags card's */
 	gboolean         saving;
 	gchar           *refused;	/* why a value was refused */
 	AxisMusicNaming  chosen;
 	gboolean         naming_set;
 	gchar           *contact_now;
+	gboolean         tags_now;
 	GPtrArray       *profiles;
 	gint64           default_id;
 	AxisMetaProviderStatus status;
@@ -3576,6 +3724,7 @@ settings_work_free(gpointer data)
 	g_free(work->naming);
 	g_free(work->profile);
 	g_free(work->contact);
+	g_free(work->tags);
 	g_free(work->refused);
 	g_free(work->contact_now);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
@@ -3611,7 +3760,7 @@ settings_run(
 	SettingsWork *work = data;
 
 	if (work->saving && self->settings != NULL) {
-		AxisSettingChange changes[3];
+		AxisSettingChange changes[4];
 		g_autoptr(GPtrArray) problems = NULL;
 		g_autoptr(GError) local = NULL;
 		guint n = 0;
@@ -3629,6 +3778,10 @@ settings_run(
 			changes[n].key = AXIS_MUSIC_SETTING_CONTACT;
 			changes[n++].text = work->contact;
 		}
+		if (work->tags != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_TAGS_AT_IMPORT;
+			changes[n++].text = work->tags;
+		}
 		if (n > 0 && !axis_settings_set_many(self->settings, changes, n, NULL, &problems, &local)) {
 			if (!g_error_matches(local, AXIS_ERROR, AXIS_ERROR_SETTING)) {
 				work->error = g_steal_pointer(&local);
@@ -3641,6 +3794,7 @@ settings_run(
 	work->naming_set = self->settings != NULL && axis_settings_is_set(self->settings, AXIS_MUSIC_SETTING_NAMING);
 	work->contact_now = self->settings != NULL ? axis_settings_get_string(self->settings, AXIS_MUSIC_SETTING_CONTACT) :
 		NULL;
+	work->tags_now = axis_music_tags_at_import(self);
 	if (!axis_music_profiles(self, &work->profiles, &work->error))
 		return;
 	work->default_id = axis_music_default_profile(self, &work->error);
@@ -3707,6 +3861,42 @@ profile_card(
 	return card;
 }
 
+/* Whether imports write the songs' tags (design.md section 8). */
+static HtmxNode *
+tags_card(
+	HtmxRequest  *request,
+	SettingsWork *work
+){
+	HtmxNode *card = card_new("Tags");
+	HtmxForm *form = post_form(request, "/music/settings");
+	HtmxDiv *choice = htmx_div_new();
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
+	HtmxLabel *label = htmx_label_new_for("music-tags");
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "tags");
+	ADD(card, axis_web_storage_text("help", "When this is on, each MP3 or FLAC song an import files gets its tags "
+		"from MusicBrainz and the release it matched: titles, artists, track and disc numbers, dates, and "
+		"MusicBrainz's ids. Axis writes them into a new file that keeps every other byte of the download's, its "
+		"audio, pictures and other tags among them, and checks the new file byte for byte before it takes the "
+		"song's name. A song that fails the check is filed as it came, and its album's page says why. Ogg Vorbis, "
+		"Opus and M4A songs are filed as they came. An import never writes into a file that is already in your "
+		"library."));
+	ADD(form, hidden("tags_form", "yes"));
+	htmx_element_add_class(HTMX_ELEMENT(choice), "field-check");
+	htmx_element_set_id(HTMX_ELEMENT(box), "music-tags");
+	htmx_input_set_name(box, "tags");
+	htmx_input_set_value(box, "yes");
+	if (work->tags_now)
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
+	ADD(choice, box);
+	htmx_node_set_text_content(HTMX_NODE(label), "Write tags at import");
+	ADD(choice, label);
+	ADD(form, choice);
+	ADD(form, submit_button("Save the tags setting", "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
 static HtmxNode *
 musicbrainz_card(
 	HtmxRequest  *request,
@@ -3760,10 +3950,10 @@ settings_done(
 		return axis_web_internal_error(request, work->error);
 	if (work->saving && work->refused == NULL)
 		return axis_web_place_redirect(request, "/music/settings", "saved", work->naming != NULL ? "naming" :
-			work->profile != NULL ? "new-albums" : "musicbrainz");
+			work->profile != NULL ? "new-albums" : work->tags != NULL ? "tags" : "musicbrainz");
 	ADD(content, heading(1, "Music settings"));
-	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, and "
-		"how Axis asks MusicBrainz."));
+	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, "
+		"whether imports write the songs' tags, and how Axis asks MusicBrainz."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
 
@@ -3774,6 +3964,7 @@ settings_done(
 	/* The naming first: it is what to choose before anything is filed. */
 	ADD(content, naming_card(request, work));
 	ADD(content, profile_card(request, work));
+	ADD(content, tags_card(request, work));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
 }
@@ -3795,6 +3986,10 @@ start_settings(
 		work->naming = naming != NULL ? g_strdup(naming) : NULL;
 		work->profile = profile != NULL ? g_strdup(profile) : NULL;
 		work->contact = contact != NULL ? g_strstrip(g_strdup(contact)) : NULL;
+		/* (A box not ticked posts nothing: the card's hidden field says the
+		 * post is its.) */
+		if (htmx_request_get_form_value(request, "tags_form") != NULL)
+			work->tags = g_strdup(htmx_request_get_form_value(request, "tags") != NULL ? "true" : "false");
 	}
 	return axis_music_web_dispatch(user_data, request, settings_run, settings_done, work, settings_work_free);
 }
@@ -3842,6 +4037,7 @@ typedef struct
 	gint64     entry_id;	/* unblock: the blocklist's entry */
 	gint64     import_id;	/* file held, retry held: the import the page showed */
 	gchar     *question;	/* file held: the token of the question it showed */
+	gchar     *how;		/* file held (stage 4): beside, own, or NULL */
 	AxisAlbumFacts *facts;	/* out: file held, its question changed: the album as it is */
 	AxisMusicAsked asked;	/* out: search */
 	GArray    *picks;	/* add many: title ids */
@@ -3859,6 +4055,7 @@ act_work_free(gpointer data)
 	g_clear_pointer(&work->picks, g_array_unref);
 	g_free(work->user);
 	g_free(work->question);
+	g_free(work->how);
 	g_clear_pointer(&work->facts, axis_album_facts_free);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -3945,7 +4142,8 @@ act_run(
 		break;
 	case ACT_FILE_HELD:
 		/* A question that changed: the page again, as the album is now. */
-		if (!axis_music_file_held(self, work->id, work->import_id, work->question, work->user, &work->error) &&
+		if (!axis_music_file_held(self, work->id, work->import_id, work->question, work->how, work->user,
+		        &work->error) &&
 		    g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED))
 			(void)axis_music_get(self, work->id, &work->facts, NULL);
 		break;
@@ -3985,6 +4183,7 @@ act_done(
 			shown.admin = TRUE;
 			shown.facts = work->facts;
 			shown.changed = TRUE;
+			shown.how = work->how;
 			return file_held_done(self, request, &shown);
 		}
 		if (work->error->code == AXIS_MUSIC_ERROR_EXISTS && work->album_id > 0) {
@@ -4161,6 +4360,11 @@ start_act(
 	case ACT_FILE_HELD:
 		work->import_id = number_of(htmx_request_get_form_value(request, "import"));
 		work->question = g_strdup(htmx_request_get_form_value(request, "question"));
+		{
+			const gchar *how = htmx_request_get_form_value(request, "how");
+
+			work->how = how != NULL && how[0] != '\0' ? g_strdup(how) : NULL;
+		}
 		if (work->import_id <= 0 || !axis_web_storage_form_yes(request, "confirm") || work->question == NULL ||
 		    strlen(work->question) != 32) {
 			act_work_free(work);
@@ -4609,13 +4813,77 @@ held_items(
 		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#hold", album);
 		item = axis_attention_item_new("music.held", subject, AXIS_ATTENTION_WAITING, 1, import);
 		axis_attention_item_say(item, "The album ", name,
-			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_songs") == 0 ? " waits for you: your "
-			"library already has a folder for it with songs Axis did not file. Say whether to file the download's songs "
-			"beside them." :
+			g_str_has_prefix(axis_db_result_get_text(result, i, 4), "music_folder_") &&
+			axis_music_hold_answerable(axis_db_result_get_text(result, i, 4)) ? " waits for you: your library already "
+			"has songs of it that Axis did not file. Say where to file the download's songs, or refuse the download." :
+			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_has") == 0 ? " waits for you: your folders "
+			"have, or may have, every song its download brings that it lacks. Open the album to see which, or refuse "
+			"the download." :
+			g_strcmp0(axis_db_result_get_text(result, i, 4), "music_folder_unread") == 0 ? " waits for you: a folder "
+			"of yours for it holds songs Axis has not read, cannot be read, or is not as Axis last saw it. Open the "
+			"album to see which, and retry its import once that is put right." :
 			axis_music_hold_answerable(axis_db_result_get_text(result, i, 4)) ? " waits for you: its download brings "
 			"part of what it lacks, or fits it only in part. File its songs, or refuse the download." :
 			" waits for you: its download cannot be filed as it is. Open the album to see why, and retry its import "
 			"once that is put right.");
+		axis_attention_item_link(item, href, "Open the album");
+		item->since_us = since;
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
+/* (Stage 1c's tags.)  An album whose last import filed songs, every one of
+ * them without tags for a reason other than its format (no song's tags
+ * could be written and proven): one notice, "Worth a look", naming it and
+ * linking to its page, where the line "Filed without tags:" says why.  One
+ * song filed without tags is that line alone, and so is an album of a
+ * format Axis does not write (AXIS_MUSIC_TAG_NOT_WRITTEN), about which
+ * nothing can be done yet.  Its number is the import's, so that the next
+ * import's is told again. */
+static gboolean
+untagged_items(
+	AxisMusic                   *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	guint i;
+
+	if (!axis_db_pool_query_bounded(self->pool, "SELECT a.id, t.title,"
+	        " (SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)"
+	        "   FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = t.id),"
+	        " x.import_id, x.note, coalesce((extract(epoch FROM x.at) * 1000000)::bigint, 0)"
+	        " FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+	        " JOIN LATERAL (SELECT f.import_id, count(*) AS n, count(*) FILTER (WHERE f.tags = 'own'"
+	        "  AND f.tags_note IS NOT NULL AND f.tags_note <> '" AXIS_MUSIC_TAG_NOT_WRITTEN "') AS failed,"
+	        " min(f.tags_note) AS note, max(f.filed_at) AS at"
+	        "  FROM music_file f WHERE f.album_id = a.id AND f.import_id IS NOT NULL GROUP BY f.import_id"
+	        "  ORDER BY f.import_id DESC LIMIT 1) x ON x.n = x.failed"
+	        " ORDER BY a.id LIMIT " G_STRINGIFY(ATTENTION_ALBUMS), reading->deadline_ms, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *title = axis_db_result_get_text(result, i, 1);
+		const gchar *artist = axis_db_result_get_text(result, i, 2);
+		g_autofree gchar *name = artist != NULL ? g_strdup_printf("%s by %s", title, artist) : g_strdup(title);
+		g_autofree gchar *subject = NULL;
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *tail = NULL;
+		AxisAttentionItem *item;
+		gint64 album = 0;
+		gint64 import = 0;
+		gint64 since = 0;
+
+		axis_db_result_get_int64(result, i, 0, &album);
+		axis_db_result_get_int64(result, i, 3, &import);
+		axis_db_result_get_int64(result, i, 5, &since);
+		subject = g_strdup_printf("%" G_GINT64_FORMAT, album);
+		href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, album);
+		tail = g_strdup_printf(" was filed without tags: its songs are in the library as they came, because %s.",
+			axis_db_result_get_text(result, i, 4));
+		item = axis_attention_item_new("music.untagged", subject, AXIS_ATTENTION_LOOK, 1, import);
+		axis_attention_item_say(item, "The album ", name, tail);
 		axis_attention_item_link(item, href, "Open the album");
 		item->since_us = since;
 		g_ptr_array_add(items, item);
@@ -4704,7 +4972,7 @@ albums_source(
 			g_ptr_array_add(items, item);
 		}
 	}
-	return held_items(self, reading, items, error);
+	return held_items(self, reading, items, error) && untagged_items(self, reading, items, error);
 }
 
 /* A follow whose reads failed three times in a row (stage 5): one notice
@@ -4820,6 +5088,10 @@ axis_music_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/search", AXIS_WEB_ROUTE_ADMIN, handle_search, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/blocklist/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
 		handle_unblock, self);
+	/* Music on disk and Missing songs (stage 4). */
+	axis_music_web_disk_register(self, web);
+	axis_music_web_import_folder_register(self, web);
+	axis_music_duplicates_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */
 	manual_info.own = axis_music_judge_info();

@@ -201,6 +201,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/probe/axis-probe-map.c \
 	$(SRCDIR)/probe/axis-probe-model.c \
 	$(SRCDIR)/probe/axis-probe-run.c \
+	$(SRCDIR)/probe/axis-probe-sniff.c \
 	$(SRCDIR)/probe/axis-sandbox.c \
 	$(SRCDIR)/storage/axis-file-check.c \
 	$(SRCDIR)/storage/axis-storage-fs.c \
@@ -312,6 +313,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/disc/axis-disc-assemble.c $(SRCDIR)/transcode/axis-verify-measure.c \
                     $(SRCDIR)/probe/axis-probe-json.c $(SRCDIR)/probe/axis-probe-map.c \
                     $(SRCDIR)/probe/axis-probe-hdr.c $(SRCDIR)/probe/axis-probe-model.c \
+                    $(SRCDIR)/probe/axis-probe-sniff.c \
                     $(SRCDIR)/transcode/axis-estimate-target.c $(SRCDIR)/transcode/axis-estimate-eligibility.c \
                     $(SRCDIR)/transcode/axis-estimate-model.c $(SRCDIR)/transcode/axis-estimate-total.c \
                     $(SRCDIR)/transcode/axis-profile-definition.c $(SRCDIR)/transcode/axis-profile-lock.c \
@@ -353,7 +355,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/release/axis-release-parse.c $(SRCDIR)/release/axis-release-match.c \
                     $(SRCDIR)/release/axis-release-episodes.c $(SRCDIR)/release/axis-release-after.c \
                     $(SRCDIR)/release/axis-release-book.c $(SRCDIR)/release/axis-release-music.c \
-                    $(SRCDIR)/modules/music/axis-music-format.c \
+                    $(SRCDIR)/modules/music/axis-music-format.c $(SRCDIR)/modules/music/axis-music-tag.c \
+                    $(SRCDIR)/modules/music/axis-music-tag-read.c $(SRCDIR)/modules/music/axis-music-tag-write.c \
                     $(SRCDIR)/quality/axis-quality-ladder.c $(SRCDIR)/quality/axis-quality-rule.c \
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \
                     $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \

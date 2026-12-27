@@ -182,6 +182,12 @@ axis_web_storage_address_field(
 	"https://github.com/averagenative/axis/blob/main/docs/33-put-books-into-an-import-folder.md"
 #define AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME "Put books into an import folder"
 
+/* The guide page of the import folder of Music (add-music-module, stage
+ * 4's second part). */
+#define AXIS_WEB_MUSIC_IMPORT_FOLDER_GUIDE_URL \
+	"https://github.com/averagenative/axis/blob/main/docs/44-put-music-into-an-import-folder.md"
+#define AXIS_WEB_MUSIC_IMPORT_FOLDER_GUIDE_NAME "Put music into an import folder"
+
 /* The guide page of the books already on disk and a Calibre library
  * (add-books-module, stage 3, tasks 5.1 to 5.4). */
 #define AXIS_WEB_BOOKS_ON_DISK_GUIDE_URL \
@@ -204,6 +210,15 @@ axis_web_storage_address_field(
  * makes the ids. */
 HtmxNode *
 axis_web_storage_root_kind_field(
+	const gchar  *prefix,
+	AxisRootMode  mode
+);
+
+/* The kind of a library folder for Music (add-music-module, stage 4's
+ * second part): one Axis keeps, or an import folder, as the radio buttons
+ * above. */
+HtmxNode *
+axis_web_storage_root_kind_field_music(
 	const gchar  *prefix,
 	AxisRootMode  mode
 );

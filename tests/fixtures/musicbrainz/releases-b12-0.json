@@ -1,0 +1,220 @@
+{
+ "release-count": 1,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "c1000000-0000-4000-8000-000000000012",
+   "title": "Harbour Songs",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2020-06-01",
+   "country": "GB",
+   "barcode": "0000000000123",
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": false,
+    "count": 0,
+    "front": false,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2020-06-01",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 012",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Various Artists",
+     "joinphrase": "",
+     "artist": {
+      "id": "89ad4ac3-39f7-470e-963a-56509c546377",
+      "name": "Various Artists",
+      "sort-name": "Various Artists",
+      "disambiguation": "add compilations to this artist"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 4,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d1000000-0000-4000-8000-000000001201",
+       "position": 1,
+       "number": "1",
+       "title": "Tidewater",
+       "length": 186000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e3000000-0000-4000-8000-000000000001",
+        "title": "Tidewater",
+        "length": 186000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d1000000-0000-4000-8000-000000001202",
+       "position": 2,
+       "number": "2",
+       "title": "Example Bay",
+       "length": 188000,
+       "artist-credit": [
+        {
+         "name": "Ann Example",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000003",
+          "name": "Ann Example",
+          "sort-name": "Example, Ann",
+          "disambiguation": "made-up singer"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e3000000-0000-4000-8000-000000000002",
+        "title": "Example Bay",
+        "length": 188000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Ann Example",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000003",
+           "name": "Ann Example",
+           "sort-name": "Example, Ann",
+           "disambiguation": "made-up singer"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d1000000-0000-4000-8000-000000001203",
+       "position": 3,
+       "number": "3",
+       "title": "Paper Boats",
+       "length": 189000,
+       "artist-credit": [
+        {
+         "name": "Cy Placeholder",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000004",
+          "name": "Cy Placeholder",
+          "sort-name": "Placeholder, Cy",
+          "disambiguation": "made-up band"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e3000000-0000-4000-8000-000000000003",
+        "title": "Paper Boats",
+        "length": 189000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Cy Placeholder",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000004",
+           "name": "Cy Placeholder",
+           "sort-name": "Placeholder, Cy",
+           "disambiguation": "made-up band"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "d1000000-0000-4000-8000-000000001204",
+       "position": 4,
+       "number": "4",
+       "title": "Marrowfield",
+       "length": 191000,
+       "artist-credit": [
+        {
+         "name": "Ann Example",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000003",
+          "name": "Ann Example",
+          "sort-name": "Example, Ann",
+          "disambiguation": "made-up singer"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e3000000-0000-4000-8000-000000000004",
+        "title": "Marrowfield",
+        "length": 191000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Ann Example",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000003",
+           "name": "Ann Example",
+           "sort-name": "Example, Ann",
+           "disambiguation": "made-up singer"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

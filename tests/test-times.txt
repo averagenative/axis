@@ -37,7 +37,31 @@
 # beside the others on one machine.  So are test-portal-api, test-portal and
 # test-portal-process, which got the tests of books in the request portal.
 # test-music-import is new (stage 1c of the Music module): set from twice
-# the 41 seconds it took on one machine.
+# the 41 seconds it took on one machine, and 120 more for the tests of its
+# tags (each written song is five runs of ffmpeg and ffprobe); then 400,
+# when the review of pull request 202 added eight tests of the tags, from
+# the 340 seconds it took alone on one machine with them; then 350, when
+# Axis's own writer replaced ffmpeg's (2026-12-26) and the tags got tests of
+# MP3 and FLAC in each way files are taken and of a stop at each step, from
+# the 287 seconds it took alone on one machine; then 1100, when the tests
+# of stage 4 (pull request 207, which had set it to 536 from twice the 268
+# seconds it took on one machine, with the tests of a person's own folders
+# of stage 4) were merged with the tags' (2026-12-26): about twice the two
+# sides' times together, the merged program having taken 1,396 seconds
+# alone on one machine that other work loaded.
+# test-music-tag is new (the tag writer): set from twice the 25 seconds it
+# took on one machine; then 2, when it was rewritten for Axis's own writer
+# (2026-12-26), which it runs on files of its own making in well under a
+# second.
+# test-music-identify is new (stage 4 of the Music module): set from the
+# 424 seconds it took on a GitHub runner with the tests of the lengths of a
+# real collection's first folders (/music/identify/lengths/*), after that
+# review's tests of the album's folder and the history's kinds.
+# test-music-import-folder is new (stage 4 of the Music module, the import
+# folder and Duplicates): set from twice the 107 seconds it took on one
+# machine, and the 50 seconds that the eight tests of the review of pull
+# request 215 took there, each run alone; test-web-music is raised for its
+# two tests of those pages, from the 100 seconds it took there.
 
 test-analysis 75
 test-analysis-name 0
@@ -135,7 +159,10 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-import 82
+test-music-identify 424
+test-music-import 1100
+test-music-import-folder 320
+test-music-tag 2
 test-outbound 21
 test-plugin-builtins 319
 test-plugin-compile 13
@@ -153,6 +180,7 @@ test-portal-process 53
 test-probe-job 87
 test-probe-map 0
 test-probe-run 20
+test-probe-sniff 10
 test-profile 0
 test-profile-db 21
 test-proxy-names 0
@@ -201,7 +229,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
-test-web-music 70
+test-web-music 100
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0

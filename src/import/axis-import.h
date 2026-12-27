@@ -461,6 +461,17 @@ typedef struct
 	 * audio file of another inode, a person's own, unless a person said to
 	 * file beside them: whether the library's index has seen it or not. */
 	GArray             *album_own_inodes;
+	/* (nullable) An album's (stage 4): the folders of a person's that hold
+	 * songs of the album (bytes, "Rock/Bo Sample/Copperfen Nights"), and the
+	 * inodes (guint64) of the audio files in them that the owner counted,
+	 * as the library's index has them.  The run reads the album's folder on
+	 * disk, and for a unit filed beside a person's songs (@album_beside)
+	 * each of these folders too, before it files anything: an audio file of
+	 * another inode, which the owner did not count (one the index has not
+	 * seen), holds the import ("music_folder_unread") whatever a person
+	 * said, so that no second copy of a song Axis has not read is filed. */
+	GPtrArray          *album_person_dirs;
+	GArray             *album_person_inodes;
 } AxisImportTarget;
 
 /**
@@ -548,12 +559,26 @@ typedef struct
 	 * folders it is filed in, each one name the owner made safe from the
 	 * album's metadata, never from the download (@album_artist in the
 	 * album's Music folder, @album_folder in it, and (nullable) @album_disc
-	 * in that), and its file's name with its extension (@album_file).  The
-	 * core places the file at exactly these names, never over a file. */
+	 * in that), and its file's name with its extension (@album_file).
+	 * @album_artist may be a path of names ("Rock/Bo Sample", a person's
+	 * own folder of the album, stage 4), each checked as one name.  The
+	 * core places the file at exactly these names, never over a file.
+	 * @album_beside (stage 4): the folder of @album_artist and @album_folder
+	 * is a person's own, which a person said to file beside: the run opens
+	 * it as it is and never makes it (nor a folder on the way), and holds
+	 * the import when it is not there, holds none of the songs the owner
+	 * counted in it, or a folder of the target's @album_person_dirs is not
+	 * there or holds an audio file the owner did not count. */
 	gchar          *album_artist;
 	gchar          *album_folder;
 	gchar          *album_disc;
 	gchar          *album_file;
+	gboolean        album_beside;
+	/* The owner writes this track's tags as it is placed (its album_tag();
+	 * add-music-module, stage 1c's tags): the file placed is then the one
+	 * album_tag() wrote, a copy, when it says yes, and the download's file as
+	 * it came when it says no. */
+	gboolean        album_tags;
 } AxisImportUnit;
 
 AxisImportUnit *
@@ -615,6 +640,12 @@ typedef struct
 	const gchar          *handed_folder_name;
 	guint64               handed_inode;
 	guint64               handed_size;
+	/* An album's track whose tags its unit asked for (@unit's album_tags):
+	 * whether the file placed is the one album_tag() wrote (@tagged), else
+	 * (nullable) why the download's file was placed as it came (@untagged,
+	 * a sentence). */
+	gboolean              tagged;
+	const gchar          *untagged;
 } AxisImportLinked;
 
 /**
@@ -1031,6 +1062,22 @@ typedef struct
 	 * finished() ends it.  Pure: no database, no file. */
 	void       (*album_decide)(gpointer data, const AxisImportTarget *target, const AxisImportAlbumFile *files,
 	                           guint n_files, gchar **overrides, AxisImportAlbumVerdict *verdict);
+	/* (nullable; the last member; add-music-module, stage 1c's tags) For a
+	 * unit whose @album_tags is set: writes its track anew with the owner's
+	 * tags, reading @source (the download's file, open for reading, at its
+	 * start) and writing @out (the track's temporary file in its folder in the
+	 * library, new and empty, open for reading and writing), and proves what
+	 * it wrote.  %TRUE: @out is the file to place, *@proven fstat() of it
+	 * as it was proven, and *@proven_sum the SHA-256 (hexadecimal) of the
+	 * bytes it proved, which the volume layer's reading back must find.
+	 * %FALSE with *@why (a sentence): the download's file is placed as it
+	 * came, and @why is told to link().  @cancellable (nullable): the
+	 * import's, cancelled when the job is stopped (Axis shutting down): the
+	 * write stops then.  Never writes anything but @out, never the
+	 * database.  Blocks: called on the import's own thread. */
+	gboolean   (*album_tag)(gpointer data, const AxisImportTarget *target, const AxisImportUnit *unit, gint source,
+	                        gint out, GCancellable *cancellable, struct stat *proven, gchar **proven_sum,
+	                        gchar **why);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -1627,6 +1674,17 @@ axis_import_act(
 	GError           **error
 );
 
+/* (Stage 4.)  The token axis_import_question_token() gives for the
+ * question that an owner's block of @reason and @text becomes once the
+ * import has stored it (its text made valid and cut as a block's is): so
+ * that an owner can tell, when it decides again, whether what a person
+ * answered is what it would ask now. */
+gchar *
+axis_import_held_token(
+	const gchar *reason,
+	const gchar *text
+);
+
 /* (add-music-module, stage 1c.)  The token of an import's question, its
  * reason and its words as a page shows them: what a confirmation posts back
  * to axis_import_act_on_question().  32 hexadecimal digits. */
@@ -1816,6 +1874,15 @@ axis_import_delete_download(
  * @assign: the import is opened to be assigned by hand: its run reads the
  *   files and then waits for the assignment (blocked, with the reason
  *   "assign"), instead of deciding by the names
+ * @folder: (add-music-module, stage 4) what a person put into an import
+ *   folder: @root_id is that folder (a library folder of the kind Import),
+ *   @path a name in it, and the import is of the kind "folder", whose files
+ *   are moved into the library as a download's are (putting them there is
+ *   the person's leave to)
+ * @overrides: (nullable) with @folder, the codes of the owner's objections
+ *   that the person's putting the files there answers already, as an array
+ *   of PostgreSQL ("{music_part}": an album of which they have only some
+ *   songs)
  */
 typedef struct
 {
@@ -1827,6 +1894,8 @@ typedef struct
 	gint         position;
 	const gchar *user;
 	gboolean     assign;
+	gboolean     folder;
+	const gchar *overrides;
 } AxisImportManualSpec;
 
 /* Opens a manual import and queues its job.  Fails with
@@ -1835,6 +1904,17 @@ typedef struct
 gboolean
 axis_import_manual(
 	AxisImport                 *self,
+	const AxisImportManualSpec *spec,
+	gint64                     *import_id,
+	GError                    **error
+);
+
+/* axis_import_manual() inside the caller's transaction on @conn: so that a
+ * module records what the import is for in the same commit. */
+gboolean
+axis_import_manual_on(
+	AxisImport                 *self,
+	AxisDbConn                 *conn,
 	const AxisImportManualSpec *spec,
 	gint64                     *import_id,
 	GError                    **error
@@ -3638,8 +3718,10 @@ typedef enum
 /**
  * AxisImportHook:
  * @step: "decided", "folder", "temp", "copying", "copied", "published",
- *   "linked", "retired", "recorded"; "fake_release" once the files of a
- *   download that holds a program are recorded, before the import ends
+ *   "linked", "retired", "recorded"; "tagging" and "tagged" before and after
+ *   the owner writes a file's tags into its temporary copy (album units
+ *   with @album_tags); "fake_release" once the files of a download that
+ *   holds a program are recorded, before the import ends
  * @import_id: the import
  * @file_id: the import_file being placed, 0 for none
  *

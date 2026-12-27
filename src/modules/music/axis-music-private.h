@@ -10,6 +10,8 @@
 
 #include <htmx-glib.h>
 
+#include "jobs/axis-job-context.h"
+#include "probe/axis-probe-model.h"
 #include "web/axis-web.h"
 #include "web/axis-web-preview.h"
 
@@ -39,6 +41,21 @@ struct _AxisMusic
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
+	/* Tests only (axis_music_set_tag_hooks_for_test()): the tag writer
+	 * made to spoil what it writes, and called as each step begins. */
+	AxisMusicTagTamper    tag_tamper;
+	AxisMusicTagProgress  tag_progress;
+	gpointer              tag_progress_data;
+	/* The probe recognition reads files with (stage 4): %NULL until
+	 * axis_music_set_probe(). */
+	AxisProbe    *probe;
+	/* For tests: a recognition run's time (0: AXIS_MUSIC_IDENTIFY_RUN_S). */
+	guint         identify_run_ms;
+	/* Music on disk's notice of folders that wait (atomic): 1 while it is
+	 * the counted one, which it stays until at most
+	 * AXIS_MUSIC_DISK_SINGLES_BACK wait, so that a count near the line
+	 * does not raise a new notice at each change. */
+	gint          disk_counted;
 	/* For tests: MusicBrainz's requests in an hour (0: the real one), and
 	 * what is called after a follow's list was read, before its albums are
 	 * added (axis_music_set_follow_hook()). */
@@ -48,6 +65,15 @@ struct _AxisMusic
 	/* The file handler that the songs' players use (stage 2): %NULL until
 	 * axis_music_set_preview(); owned reference. */
 	AxisWebPreview *preview;
+	/* (Stage 4's import folder.)  For tests: how long what was put into an
+	 * import folder must stay unchanged, in milliseconds (-1: the default,
+	 * AXIS_MUSIC_IMPORT_SETTLE_S); and the import folder's notice of what
+	 * waits (atomic), counted as Music on disk's is. */
+	gint          import_settle_ms;
+	gint          drops_counted;
+	/* For tests: the entries one look at an import folder reads at most (0:
+	 * AXIS_IMPORT_WATCH_MAX_ENTRIES). */
+	guint         import_look_max;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -83,6 +109,47 @@ axis_music_web_dispatch(
 	"coalesce((SELECT ct.track_count FROM meta_music_release ct WHERE ct.id = " AXIS_MUSIC_COUNTED_SQL "), 0)"
 #define AXIS_MUSIC_WHOLE_SQL \
 	"(" AXIS_MUSIC_TRACKS_SQL " > 0 AND " AXIS_MUSIC_SONGS_SQL " >= " AXIS_MUSIC_TRACKS_SQL ")"
+
+/* (Stage 4's second part.)  Of the second copy @u (music_disk_unit, sure,
+ * second_copy) of an album Axis still manages: one of its files is present
+ * and fits a song that the album has in no present file of its own (its own
+ * copy was deleted, or its files are gone).  Such a copy is recognized again
+ * first (axis-music-identify.c), and the album's search waits for it
+ * (axis-music-search.c).  (Of an album a person removed, album_id is NULL:
+ * never, or the album would come back by itself.) */
+#define AXIS_MUSIC_COPY_STALE_SQL(u) \
+	"(" u ".album_id IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(" u ".second_files, " u ".second_recordings)" \
+	" AS cs (file_id, recording_id) JOIN library_file csf ON csf.id = cs.file_id AND csf.state = 'present'" \
+	" WHERE NOT EXISTS (SELECT 1 FROM music_file csm WHERE csm.album_id = " u ".album_id" \
+	" AND csm.recording_id = cs.recording_id)))"
+
+/* What a copy re-queued for recognition keeps of a person's answer: the
+ * album it is, when a person decided so (recognition asks nothing again). */
+#define AXIS_MUSIC_COPY_ANSWER_SQL \
+	"answer_title_id = CASE WHEN decided_by IS NOT NULL THEN title_id END"
+
+/* (Stage 4's second part.)  The copy @cw (music_disk_unit) of its album on
+ * disk waits to be recognized again (one a person's action or Duplicates
+ * sent back, at the front of recognition, or a second copy that is the
+ * album's songs now). */
+#define AXIS_MUSIC_COPY_WAITING_SQL(cw) \
+	"(" cw ".kind = 'album' AND " cw ".gone_at IS NULL AND ((" cw ".state = 'pending' AND " cw ".asked_at IS NOT NULL)" \
+	" OR (" cw ".state = 'sure' AND " cw ".code = 'second_copy' AND " AXIS_MUSIC_COPY_STALE_SQL(cw) ")))"
+
+/* (Stage 4's second part.)  A copy of the album @a on disk waits to be
+ * recognized again: the album's search waits, so that Get this album does
+ * not look for songs that a folder of the library holds. */
+#define AXIS_MUSIC_COPY_WAITS_SQL(a) \
+	"EXISTS (SELECT 1 FROM music_disk_unit cw WHERE cw.album_id = " a ".id AND " AXIS_MUSIC_COPY_WAITING_SQL("cw") ")"
+
+/* Queues recognition now (one at a time), on @conn (in its transaction) or
+ * the pool. */
+gboolean
+axis_music_identify_queue(
+	AxisMusic   *self,
+	AxisDbConn  *conn,
+	GError     **error
+);
 
 /* The module's settings. */
 const AxisSettingInfo *
@@ -287,6 +354,111 @@ axis_music_player_register(
 /* The pages (axis-music-web.c). */
 void
 axis_music_web_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* Music on disk and Missing songs (axis-music-web-disk.c, stage 4); called
+ * by axis_music_web_register(). */
+void
+axis_music_web_disk_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* ── The import folder (stage 4's second part) ───────────────────── */
+
+/* (Stage 4.)  What a question begins with when a person's answer to filing
+ * among their songs no longer fits it (album_decide()). */
+#define AXIS_MUSIC_ASKED_AGAIN \
+	"Your folders changed since you answered, so Axis asks again. "
+
+/* (Stage 4's second part.)  What the question of tracks that fit only in
+ * part begins with when the files put into an import folder changed after a
+ * person said yes to it. */
+#define AXIS_MUSIC_NEAR_ASKED_AGAIN \
+	"These files changed since you answered, so Axis asks again. "
+
+/* One audio file of what was put into an import folder, as it was read:
+ * its name and its disc folder's (shown), and what the probe said (%NULL
+ * when it could not be read). */
+typedef struct
+{
+	gchar         *name;
+	gchar         *dir;
+	AxisMediaInfo *info;
+} AxisMusicDropFile;
+
+/*
+ * What recognition (axis-music-identify.c) made of the files of one name in
+ * an import folder, by the rules of Music on disk (design.md section 11):
+ * @state "sure" (@title_id the album), "asked" (@code, @candidates of
+ * meta_title ids, @title_id the nearest), "not_recognized" (@code), or
+ * "later" (MusicBrainz could not be asked now: @reason says why).
+ */
+typedef struct
+{
+	gchar  *state;
+	gchar  *code;
+	gchar  *reason;
+	GArray *candidates;	/* gint64 */
+	gint64  title_id;
+} AxisMusicDropVerdict;
+
+void
+axis_music_drop_verdict_clear(AxisMusicDropVerdict *verdict);
+
+/* Recognition of @files (AxisMusicDropFile), the files of the folder whose
+ * stored path from the import folder's top is @path (what its names say is
+ * evidence as a folder's on disk is), with a person's @answer (a meta_title
+ * id, or 0).  Nothing is written. */
+gboolean
+axis_music_identify_drop(
+	AxisMusic             *self,
+	const gchar           *path,
+	GPtrArray             *files,
+	gint64                 answer,
+	GCancellable          *cancellable,
+	AxisMusicDropVerdict  *verdict,
+	GError               **error
+);
+
+/* The answer a person gave to filing among their own songs for the album
+ * @album_id's open import of what was put into an import folder (*@how and
+ * *@question %NULL for none), the token of the question of songs that fit
+ * only in part they said yes to (*@near, %NULL for none: a yes to that
+ * question counts for that question only), and the name of that import
+ * folder (*@folder,
+ * %NULL when the album has no such import open), on @conn
+ * (axis-music-import-folder.c, for the import's resolve()). */
+gboolean
+axis_music_drop_agreed(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gchar      **how,
+	gchar      **question,
+	gchar      **near,
+	gchar      **folder,
+	GError     **error
+);
+
+/* Whether a folder of the stored name @name is a part of the album of the
+ * folder it is in: a disc's ("CD2") or its bonus tracks' (recognition's
+ * rule, axis-music-identify.c). */
+gboolean
+axis_music_part_of_album(const gchar *name);
+
+/* The import folder's page and notices (axis-music-web-import-folder.c). */
+void
+axis_music_web_import_folder_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* Duplicates of music (axis-music-duplicates.c); called by
+ * axis_music_web_register(). */
+void
+axis_music_duplicates_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

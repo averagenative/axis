@@ -279,6 +279,18 @@ axis_meta_limiter_answered(AxisMetaLimiter *self)
 }
 
 void
+axis_meta_limiter_skip_waits(AxisMetaLimiter *self)
+{
+	g_mutex_lock(&self->lock);
+	self->paused_until = 0;
+	self->paused_until_real = 0;
+	self->backoff_until = 0;
+	self->backoff_until_real = 0;
+	g_cond_broadcast(&self->changed);
+	g_mutex_unlock(&self->lock);
+}
+
+void
 axis_meta_limiter_get_status(
 	AxisMetaLimiter     *self,
 	AxisMetaLimitStatus *status

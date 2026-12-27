@@ -34,6 +34,14 @@ axis_music_grace_ms(AxisMusicSource source)
 	}
 }
 
+guint
+axis_music_outliers_allowed(guint n_files)
+{
+	if (n_files < AXIS_MUSIC_OUTLIERS_FROM)
+		return 0;
+	return MAX(1, n_files / AXIS_MUSIC_OUTLIERS_PER);
+}
+
 /* ── A distance ─────────────────────────────────────────────────── */
 
 typedef struct
@@ -130,7 +138,8 @@ key_distance(
 }
 
 /* The distance of two titles from their forms: 0 when they are one title,
- * else their folded forms' edit distance over the longer's length. */
+ * else their folded forms' edit distance over the longer's length (1 for a
+ * title of signs alone, which has no folded form). */
 static gdouble
 titles_apart(
 	const AxisMusicTitleForm *a,
@@ -155,6 +164,120 @@ axis_music_title_distance(
 	gboolean same = FALSE;
 
 	return titles_apart(fa, fb, &same);
+}
+
+/* ── Two titles close to one another (rule 4) ──────────────────── */
+
+/* The words that tell two songs apart however few letters they differ by:
+ * numbers in words and in roman numerals (with the digits of a title, below),
+ * and the words that name another recording or another part of the album
+ * (axis-music-words.c keeps such a note when it cleans a title). */
+static const gchar *const counted_words[] = {
+	"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+	"thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
+	"fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "first", "second", "third", "fourth",
+	"fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+	"i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii",
+	"xviii", "xix", "xx",
+	"live", "acoustic", "remix", "remixed", "mix", "instrumental", "demo", "unplugged", "session", "sessions",
+	"acapella", "cappella", "karaoke", "reprise", "rehearsal", "edit", "extended", "version", "dub", "intro", "outro",
+	"interlude", "prelude", "overture", "coda", "skit", "medley",
+};
+
+/* What of folded title @folded counts whole (each run of digits, and each
+ * word of counted_words, in order), one "\x1f" after each. */
+static gchar *
+counted_of(const gchar *folded)
+{
+	GString *out = g_string_new(NULL);
+	g_auto(GStrv) words = g_strsplit(folded, " ", -1);
+	guint i;
+	guint k;
+
+	for (i = 0; words[i] != NULL; i++) {
+		const gchar *p = words[i];
+
+		while (*p != '\0') {
+			gsize run = 0;
+
+			while (g_ascii_isdigit(p[run]))
+				run++;
+			if (run > 0) {
+				g_string_append_len(out, p, (gssize)run);
+				g_string_append_c(out, '\x1f');
+				p += run;
+			} else {
+				p++;
+			}
+		}
+		for (k = 0; k < G_N_ELEMENTS(counted_words); k++) {
+			if (strcmp(words[i], counted_words[k]) == 0) {
+				g_string_append(out, words[i]);
+				g_string_append_c(out, '\x1f');
+				break;
+			}
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* @folded without its spaces. */
+static gchar *
+spaceless(const gchar *folded)
+{
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = folded; *p != '\0'; p++) {
+		if (*p != ' ')
+			g_string_append_c(out, *p);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* Whether two titles that are not one are close (rule 4): both have a
+ * folded form (a title of signs alone is the same or not), the same numbers,
+ * roman numerals and words of another recording or part in the same order
+ * (counted_of()), and their folded forms are the same once their spaces are
+ * gone, or @apart, their edit distance over the longer's length, is at most
+ * AXIS_MUSIC_TITLE_NEAR_MAX. */
+static gboolean
+titles_close(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b,
+	gdouble                   apart
+){
+	const gchar *fa = axis_music_title_form_folded(a);
+	const gchar *fb = axis_music_title_form_folded(b);
+	g_autofree gchar *ca = NULL;
+	g_autofree gchar *cb = NULL;
+	g_autofree gchar *sa = NULL;
+	g_autofree gchar *sb = NULL;
+
+	if (fa == NULL || fb == NULL || fa[0] == '\0' || fb[0] == '\0')
+		return FALSE;
+	ca = counted_of(fa);
+	cb = counted_of(fb);
+	if (strcmp(ca, cb) != 0)
+		return FALSE;
+	if (apart <= AXIS_MUSIC_TITLE_NEAR_MAX)
+		return TRUE;
+	sa = spaceless(fa);
+	sb = spaceless(fb);
+	return strcmp(sa, sb) == 0;
+}
+
+gboolean
+axis_music_titles_near(
+	const gchar *a,
+	const gchar *b
+){
+	g_autoptr(AxisMusicTitleForm) fa = axis_music_title_form_new(a);
+	g_autoptr(AxisMusicTitleForm) fb = axis_music_title_form_new(b);
+	gboolean same = FALSE;
+	gdouble apart = titles_apart(fa, fb, &same);
+
+	return same || titles_close(fa, fb, apart);
 }
 
 gdouble
@@ -347,40 +470,80 @@ pair_distance(
 	AxisMusicPair             *pair
 ){
 	Distance d = { 0.0, 0.0 };
-	gboolean same = FALSE;
+	gboolean title_fits = FALSE;
+	gboolean title_fits_anchored;
+	gboolean length_fits = TRUE;
+	gboolean length_near = TRUE;
+	gboolean number_fits = FALSE;
+	gboolean length_known = FALSE;
+	gboolean length_fits_anchored;
+	gboolean recording_differs = FALSE;
+	gint64 longer_ms = 0;
+	gdouble title_apart = titles_apart(fk->title, tk->title, &title_fits);
 
-	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, titles_apart(fk->title, tk->title, &same));
-	if (pair != NULL) {
-		pair->title_fits = same;
-		pair->length_fits = TRUE;
-		pair->length_near = TRUE;
-	}
+	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, title_apart);
 	if (file->length_ms >= 0 && track->length_ms >= 0) {
 		gint64 diff = ABS(file->length_ms - track->length_ms);
 		gdouble penalty = 0.0;
 
+		/* (The soft penalty from the grace on, whatever the number says.) */
 		if (diff > grace_ms)
 			penalty = (gdouble)(diff - grace_ms) / (gdouble)MAX(AXIS_MUSIC_LENGTH_FULL_MS - grace_ms, 1);
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_LENGTH, penalty);
-		if (pair != NULL) {
-			pair->length_fits = diff <= grace_ms;
-			pair->length_near = diff <= 2 * grace_ms;
-		}
+		length_fits = diff <= grace_ms;
+		length_near = diff <= 2 * grace_ms;
+		length_known = TRUE;
+		longer_ms = file->length_ms - track->length_ms;
 	}
 	if (file->number > 0) {
-		gboolean fits = (file->number == track->position && (file->disc <= 0 || file->disc == track->medium)) ||
+		number_fits = (file->number == track->position && (file->disc <= 0 || file->disc == track->medium)) ||
 			(file->disc <= 0 && file->number == track->index);
-
-		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, fits ? 0.0 : 1.0);
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, number_fits ? 0.0 : 1.0);
 	}
+	/* (Stage 4, rule 1.)  Its title and its number name the track: a length
+	 * up to the long grace is that track's, as rounded or entered by hand.
+	 * The title must be the track's exactly: a close title (rule 4) leans on
+	 * the plain grace, and the one may not lean on the other. */
+	length_fits_anchored = length_fits || (title_fits && number_fits && length_known &&
+		ABS(longer_ms) <= AXIS_MUSIC_GRACE_LONG_MS);
+	/* (Stage 4, rule 4.)  Its number (on its disc, when it states one) and
+	 * its length, known on both sides and within the plain grace, name the
+	 * track: a title close to the track's is a tag typed a little otherwise
+	 * ("Saltmere 214", "Saltglass"), not another song.  Its soft distance stays
+	 * in the pair's. */
+	title_fits_anchored = title_fits || (number_fits && length_known && length_fits &&
+		titles_close(fk->title, tk->title, title_apart));
 	if (file->artist != NULL && track->artist != NULL)
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_ARTIST, memo_artist_distance(memo, file->artist, fk->artist_key,
 			track->artist, tk->artist_key));
-	if (file->recording_id != NULL && track->recording_id != NULL)
-		add(&d, AXIS_MUSIC_WEIGHT_RECORDING, g_ascii_strcasecmp(file->recording_id, track->recording_id) == 0 ? 0.0 :
-			1.0);
-	if (pair != NULL)
+	/* (Stage 4, rule 3.)  The same recording id is strong evidence.  Another
+	 * one is left out, as if the file had none, when the title (the track's,
+	 * or close to it by rule 4), the number (on the file's disc, when it
+	 * states one) and the length (within the anchored grace, or not known)
+	 * say the file is this track: an id alone that disagrees with them is
+	 * more often a stale tag (MusicBrainz merges recordings and points tracks
+	 * at others) than another song, and a file with no recording id, nearly
+	 * every MP3, is taken on exactly that evidence.  Otherwise it weighs as
+	 * before. */
+	if (file->recording_id != NULL && track->recording_id != NULL) {
+		recording_differs = g_ascii_strcasecmp(file->recording_id, track->recording_id) != 0;
+		if (!recording_differs)
+			add(&d, AXIS_MUSIC_WEIGHT_RECORDING, 0.0);
+		else if (!(title_fits_anchored && number_fits && length_fits_anchored))
+			add(&d, AXIS_MUSIC_WEIGHT_RECORDING, 1.0);
+	}
+	if (pair != NULL) {
+		pair->title_fits = title_fits;
+		pair->title_fits_anchored = title_fits_anchored;
+		pair->length_fits = length_fits;
+		pair->length_near = length_near;
+		pair->number_fits = number_fits;
+		pair->length_known = length_known;
+		pair->longer_ms = longer_ms;
+		pair->length_fits_anchored = length_fits_anchored;
+		pair->recording_differs = recording_differs;
 		pair->distance = value_of(&d);
+	}
 	return value_of(&d);
 }
 
@@ -446,6 +609,7 @@ axis_music_assign(
 
 	memset(out, 0, sizeof(*out));
 	out->worst_file = -1;
+	out->total_fits = -1;
 	if (n_files == 0 || n_tracks == 0 || n_files > AXIS_MUSIC_ASSIGN_MAX_FILES ||
 	    n_tracks > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
 		return FALSE;
@@ -515,13 +679,32 @@ axis_music_assign(
 			1.0);
 	if (folder != NULL && folder->media > 0 && release->media > 0)
 		add(&d, AXIS_MUSIC_WEIGHT_MEDIA, folder->media == release->media ? 0.0 : 1.0);
+	/* (Stage 4.)  "3 of 12": the release's count, or the count of a medium
+	 * a matched file is on. */
+	if (folder != NULL && folder->track_total > 0) {
+		gboolean fits = (guint)folder->track_total == n_tracks;
+
+		for (i = 0; !fits && i < n_files; i++) {
+			gint medium;
+			guint on = 0;
+
+			if (out->pairs[i].track < 0)
+				continue;
+			medium = release->tracks[out->pairs[i].track].medium;
+			for (j = 0; j < n_tracks; j++)
+				on += release->tracks[j].medium == medium ? 1 : 0;
+			fits = (guint)folder->track_total == on;
+		}
+		out->total_fits = fits ? 1 : 0;
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_TOTAL, fits ? 0.0 : 1.0);
+	}
 	for (i = 0; i < n_files; i++) {
 		if (out->pairs[i].track >= 0)
 			add(&d, AXIS_MUSIC_WEIGHT_TRACKS, out->pairs[i].distance);
 		else
 			add(&d, AXIS_MUSIC_WEIGHT_UNMATCHED, 1.0);
 	}
-	for (j = 0; j < out->missing; j++)
+	for (j = 0; (folder == NULL || !folder->present_only) && j < out->missing; j++)
 		add(&d, AXIS_MUSIC_WEIGHT_MISSING, 1.0);
 	out->distance = value_of(&d);
 
@@ -542,6 +725,18 @@ skip_separators(const gchar *p)
 	while (*p == ' ' || *p == '.' || *p == '-' || *p == '_' || *p == ')')
 		p++;
 	return p;
+}
+
+/* How many digits @p begins with, when they are one to three (a track's
+ * number) and no more; else 0. */
+static guint
+track_digits(const gchar *p)
+{
+	guint n = 0;
+
+	while (n < 4 && g_ascii_isdigit(p[n]))
+		n++;
+	return n >= 1 && n <= 3 ? n : 0;
 }
 
 /* @p without "<artist> - " at its start when that is @artist. */
@@ -617,6 +812,15 @@ axis_music_name_facts(
 	} else if (digits == 0 && p[0] >= 'A' && p[0] <= 'H' && g_ascii_isdigit(p[1]) &&
 	           (p[2] == ' ' || p[2] == '.' || p[2] == '-' || (g_ascii_isdigit(p[2]) && (p[3] == ' ' || p[3] == '.')))) {
 		p += g_ascii_isdigit(p[2]) ? 3 : 2;
+	} else if (g_ascii_strncasecmp(p, "track", 5) == 0 && track_digits(skip_separators(p + 5)) > 0) {
+		/* "Track 03", "track03", "Track-3 Example Light": a number, and a
+		 * title only when one follows. */
+		const gchar *q = skip_separators(p + 5);
+
+		first = (gint)g_ascii_strtoll(q, NULL, 10);
+		if (first >= 1)
+			*number = first;
+		p = q + track_digits(q);
 	} else {
 		/* No number: the name is the title, an artist before it left out. */
 		*title = p[0] != '\0' ? g_strdup(p) : NULL;

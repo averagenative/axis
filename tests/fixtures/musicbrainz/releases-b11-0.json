@@ -1,0 +1,106 @@
+{
+ "release-count": 1,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "c1000000-0000-4000-8000-000000000011",
+   "title": "Copperfen Nights",
+   "status": "Official",
+   "status-id": "f6000000-0000-4000-8000-000000000001",
+   "date": "2019-02-01",
+   "country": "GB",
+   "barcode": "0000000000099",
+   "disambiguation": "",
+   "packaging": "Jewel Case",
+   "quality": "normal",
+   "text-representation": {
+    "language": "eng",
+    "script": "Latn"
+   },
+   "cover-art-archive": {
+    "artwork": true,
+    "count": 1,
+    "front": true,
+    "back": false,
+    "darkened": false
+   },
+   "release-events": [
+    {
+     "date": "2019-02-01",
+     "area": null
+    }
+   ],
+   "label-info": [
+    {
+     "catalog-number": "EXA 001",
+     "label": {
+      "id": "f7000000-0000-4000-8000-000000000001",
+      "name": "Example Records"
+     }
+    }
+   ],
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    }
+   ],
+   "media": [
+    {
+     "position": 1,
+     "format": "Digital Media",
+     "format-id": "f5000000-0000-4000-8000-000000000001",
+     "title": "",
+     "track-count": 1,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "d1000000-0000-4000-8000-000000000099",
+       "position": 1,
+       "number": "1",
+       "title": "Copperfen Nights",
+       "length": 181000,
+       "artist-credit": [
+        {
+         "name": "Bo Sample",
+         "joinphrase": "",
+         "artist": {
+          "id": "a1000000-0000-4000-8000-000000000001",
+          "name": "Bo Sample",
+          "sort-name": "Sample, Bo",
+          "disambiguation": "folk singer from Example Bay"
+         }
+        }
+       ],
+       "recording": {
+        "id": "e1000000-0000-4000-8000-000000000001",
+        "title": "Copperfen Nights",
+        "length": 181000,
+        "video": false,
+        "disambiguation": "",
+        "artist-credit": [
+         {
+          "name": "Bo Sample",
+          "joinphrase": "",
+          "artist": {
+           "id": "a1000000-0000-4000-8000-000000000001",
+           "name": "Bo Sample",
+           "sort-name": "Sample, Bo",
+           "disambiguation": "folk singer from Example Bay"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

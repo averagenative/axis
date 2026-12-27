@@ -122,6 +122,9 @@ typedef struct
 	AxisRelease           *grab;
 	gchar                 *mode;	/* "hardlink", "copy" */
 	gchar                 *mode_text;
+	/* (An album on one disk) why its songs are not written with their
+	 * tags: the disk has no room for the copies tagging makes (tag_room()). */
+	gchar                 *untag_why;
 
 	/* Placing. */
 	gint                   root_fd;
@@ -344,6 +347,7 @@ run_clear(Run *run)
 	axis_release_free(run->grab);
 	g_free(run->mode);
 	g_free(run->mode_text);
+	g_free(run->untag_why);
 	if (run->root_fd >= 0)
 		close(run->root_fd);
 	if (run->film_fd >= 0)
@@ -2055,33 +2059,70 @@ copy_step(
 	return TRUE;
 }
 
+/* An album's track written anew with its owner's tags (album_tag()). */
+typedef struct
+{
+	Run                  *run;
+	const AxisImportUnit *unit;
+} TagWrite;
+
+static gboolean
+tag_write(
+	gpointer      data,
+	gint          source,
+	gint          out,
+	struct stat  *proven,
+	gchar       **proven_sum,
+	gchar       **why
+){
+	TagWrite *tw = data;
+	GCancellable *cancellable = tw->run->context != NULL ? axis_job_context_get_cancellable(tw->run->context) : NULL;
+
+	return tw->run->owner->info->album_tag(tw->run->owner->data, tw->run->target, tw->unit, source, out, cancellable,
+		proven, proven_sum, why);
+}
+
 /*
  * The film's (or a sidecar's) file placed under its temporary name in @dir
  * and given @final_name.  @replaced_inode: for an upgrade to the same name,
- * the old file there (already linked into the recycle folder).  *@inode: the
+ * the old file there (already linked into the recycle folder).  @tag_unit:
+ * (nullable) an album's track whose owner writes it anew with its tags
+ * (album_tag()): its copy is the file the owner wrote, the row's mode 'copy'
+ * (the run's mode leaves the download's file) or 'move_copy' (it moves it:
+ * the download's file is deleted after the import, as after a move across
+ * disks), and when the owner says no, the file is placed as it came, by the
+ * run's own mode, its reason on the row (import_file.untagged).  *@inode: the
  * placed file's.  On failure the temporary name is gone again (unless the
  * run crashed).
  */
 static gboolean
 place_one(
-	Run              *run,
-	AxisImportFound  *f,
-	gint64            row,
-	gint              dir,
-	const gchar      *dest_dir,
-	const gchar      *final_name,
-	guint64           replaced_inode,
-	guint64          *inode,
-	gchar           **checksum,
-	GError          **error
+	Run                   *run,
+	AxisImportFound       *f,
+	gint64                 row,
+	gint                   dir,
+	const gchar           *dest_dir,
+	const gchar           *final_name,
+	guint64                replaced_inode,
+	const AxisImportUnit  *tag_unit,
+	guint64               *inode,
+	gchar                **checksum,
+	GError               **error
 ){
 	g_autofree gchar *temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GINT64_FORMAT, row);
 	g_autofree gchar *id = axis_import_int_text(row);
 	g_autofree gchar *stored = NULL;
 	g_autofree gchar *src_inode = axis_import_int_text((gint64)f->inode);
 	g_autofree gchar *replaced = replaced_inode > 0 ? axis_import_int_text((gint64)replaced_inode) : NULL;
-	gboolean copy = mode_copies(run->mode);
-	gboolean move = g_strcmp0(run->mode, "move") == 0;
+	/* A disk without room for the copy tagging makes (on one disk, where
+	 * the song is otherwise moved or linked, taking no room): the song is
+	 * filed as it came, saying why (tag_room()). */
+	gboolean tag = tag_unit != NULL && replaced_inode == 0 && run->untag_why == NULL;
+	const gchar *row_mode = tag ? (mode_moves(run->mode) ? "move_copy" : "copy") : run->mode;
+	gboolean copy = mode_copies(row_mode);
+	gboolean move = g_strcmp0(row_mode, "move") == 0;
+	g_autofree gchar *untagged = tag_unit != NULL && replaced_inode == 0 && run->untag_why != NULL ?
+		g_strdup(run->untag_why) : NULL;
 	gint src_dir = -1;
 	gint src_fd = -1;
 	guint64 temp_ino = 0;
@@ -2094,10 +2135,12 @@ place_one(
 	*inode = 0;
 	*checksum = NULL;
 	memset(&copied, 0, sizeof(copied));
+again:
 	{
 		GString *s = g_string_new(NULL);
 
 		axis_library_name_encode(s, final_name, strlen(final_name));
+		g_free(stored);
 		stored = g_string_free(s, FALSE);
 	}
 	/* Recorded before anything is made: a run that dies after it knows
@@ -2106,26 +2149,95 @@ place_one(
 		struct stat folder_st;
 		g_autofree gchar *folder_ino = fstat(dir, &folder_st) == 0 ? axis_import_int_text((gint64)folder_st.st_ino) :
 			NULL;
-		const gchar *more[8];
+		const gchar *more[9];
 
 		more[0] = id;
 		more[1] = dest_dir;
 		more[2] = stored;
 		more[3] = temp;
 		more[4] = copy ? NULL : src_inode;
-		more[5] = run->mode;
+		more[5] = row_mode;
 		more[6] = replaced;
 		more[7] = folder_ino;
+		more[8] = untagged;
+		/* And nothing of an earlier filing of the song: whether it was
+		 * written with its tags, why not, its size then (whether this one
+		 * tags or not). */
 		if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET dest_dir = $2, dest_name = $3, temp_name = $4,"
 		        " temp_inode = $5::bigint, mode = $6, replaced_inode = $7::bigint, dest_dir_inode = $8::bigint,"
-		        " checksum = NULL, step = 'temp' WHERE id = $1::bigint", 8, more, NULL, error))
+		        " checksum = NULL, step = 'temp', tagged = false, untagged = left($9, 1000), dest_size = NULL"
+		        " WHERE id = $1::bigint", 9, more, NULL, error))
 			return FALSE;
 	}
 	if (!step(run, "temp", row, &local))
 		goto fail;
 	if (!axis_import_open_found(run->source, run->source_path, f, &src_dir, copy ? &src_fd : NULL, &local))
 		goto fail;
-	if (copy) {
+	if (tag) {
+		CopyStep cs = { run, row, f->size, FALSE, FALSE };
+		TagWrite tw = { run, tag_unit };
+		g_autofree gchar *refused = NULL;
+		guint64 written = 0;
+
+		if (!step(run, "tagging", row, &local))
+			goto fail;
+		if (!axis_volume_write_written_temp(run->dest, src_fd, src_dir, f->name, f->size, dir, temp, copy_step, &cs,
+		        tag_write, &tw, &temp_ino, &written, &copied, checksum, &refused, &local)) {
+			const gchar *more[2];
+
+			/* (The function removed its temporary file.) */
+			if (refused == NULL || run->crashed)
+				goto fail;
+			/* Stopped (Axis shutting down stops the writer): not a refusal,
+			 * and nothing is filed; the next run files the song. */
+			if (cancelled(run, &local))
+				goto fail;
+			/* Placed as it came, by the run's own mode, saying why. */
+			close(src_fd);
+			src_fd = -1;
+			close(src_dir);
+			src_dir = -1;
+			temp_ino = 0;
+			more[0] = id;
+			more[1] = refused;
+			if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET untagged = left($2, 1000), step = NULL,"
+			        " temp_inode = NULL WHERE id = $1::bigint", 2, more, NULL, error))
+				return FALSE;
+			tag = FALSE;
+			row_mode = run->mode;
+			copy = mode_copies(row_mode);
+			move = g_strcmp0(row_mode, "move") == 0;
+			memset(&copied, 0, sizeof(copied));
+			g_free(untagged);
+			untagged = g_steal_pointer(&refused);
+			goto again;
+		}
+		made = TRUE;
+		if (!step(run, "tagged", row, &local))
+			goto fail;
+		/* As a copy's (below): what the download's file was when it was read,
+		 * the written file's checksum, and its size.  The checksum is the one
+		 * the volume layer compared: what it read back from the disk is what
+		 * the writer proved, so the row is a verified copy's from here on,
+		 * and only from here on. */
+		{
+			g_autofree gchar *mtime = copied.ino == f->inode ? g_strdup_printf("%" G_GINT64_FORMAT, copied.mtime_ns) :
+				NULL;
+			g_autofree gchar *ctime = mtime != NULL ? g_strdup_printf("%" G_GINT64_FORMAT, copied.ctime_ns) : NULL;
+			g_autofree gchar *size = g_strdup_printf("%" G_GUINT64_FORMAT, written);
+			const gchar *more[5];
+
+			more[0] = id;
+			more[1] = mtime;
+			more[2] = ctime;
+			more[3] = *checksum;
+			more[4] = size;
+			if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET source_mtime_ns = $2::bigint,"
+			        " source_ctime_ns = $3::bigint, checksum = $4, tagged = true, dest_size = $5::bigint"
+			        " WHERE id = $1::bigint", 5, more, NULL, &local))
+				goto fail;
+		}
+	} else if (copy) {
 		CopyStep cs = { run, row, f->size, FALSE, FALSE };
 
 		if (!axis_volume_write_copy_temp(run->dest, src_fd, src_dir, f->name, f->size, dir, temp, copy_step, &cs,
@@ -2204,7 +2316,7 @@ place_one(
 		 * import is recorded, only if the folder that names the copy is on
 		 * the disk, and the folders that hold it (one this run made among
 		 * them); else it is kept, saying why. */
-		if (synced && g_strcmp0(run->mode, "move_copy") == 0 &&
+		if (synced && g_strcmp0(row_mode, "move_copy") == 0 &&
 		    (run->folders_unsynced || !ancestors_flushed(run, dest_dir))) {
 			synced = FALSE;
 			kept = FOLDER_NOT_FLUSHED;
@@ -2925,7 +3037,7 @@ place_film(
 		run->recycled++;
 	}
 	if (!place_one(run, film, run->film_row, run->film_fd, run->dest_dir, name->file,
-	        same != NULL ? (guint64)same->inode : 0, &inode, &checksum, &local))
+	        same != NULL ? (guint64)same->inode : 0, NULL, &inode, &checksum, &local))
 		goto fail;
 	run->film_inode = inode;
 	if (run->report != NULL)
@@ -3196,7 +3308,7 @@ place_sidecars(
 		}
 		g_ptr_array_add(names, g_strdup(name));
 		was_stranded = run->stranded;
-		if (!place_one(run, f, row, dir, dest_dir, name, 0, &inode, &checksum, &local)) {
+		if (!place_one(run, f, row, dir, dest_dir, name, 0, NULL, &inode, &checksum, &local)) {
 			close(dir);
 			if (run->crashed) {
 				g_propagate_error(error, local);
@@ -5278,6 +5390,12 @@ moves(
 
 	*moving = FALSE;
 	*why = NULL;
+	/* (Stage 4 of Music.)  What a person put into an import folder is moved:
+	 * putting it there was their leave to, as for a book's import folder. */
+	if (g_strcmp0(run->kind, "folder") == 0) {
+		*moving = TRUE;
+		return TRUE;
+	}
 	/* A built-in client's download is in a folder of Axis's own, and nothing
 	 * else has it (a YouTube video fetched for an episode, where yt-dlp worked
 	 * in the title's library root; a direct source's file, in the work area
@@ -5783,7 +5901,9 @@ choose_mode(
 		return FALSE;
 	if (run->same_volume && moving) {
 		run->mode = g_strdup("move");
-		run->mode_text = g_strdup_printf("a move on %s: the download's file was renamed into the library, so nothing "
+		run->mode_text = g_strcmp0(run->kind, "folder") == 0 ? g_strdup_printf("a move on %s: the file was renamed "
+			"from the import folder into the library", dest != NULL ? dest->name : "its disk") :
+			g_strdup_printf("a move on %s: the download's file was renamed into the library, so nothing "
 			"of it is left in the download's folder", dest != NULL ? dest->name : "its disk");
 		*go = TRUE;
 		return TRUE;
@@ -5837,9 +5957,10 @@ choose_mode(
 	}
 	if (moving) {
 		run->mode = g_strdup("move_copy");
-		run->mode_text = g_strdup_printf("a move from %s to %s: a verified copy, and the download's file deleted once "
+		run->mode_text = g_strdup_printf("a move from %s to %s: a verified copy, and the %s file deleted once "
 			"the import was recorded (different disks: a rename cannot cross them)", source != NULL ? source->name :
-			"another disk", dest != NULL ? dest->name : "its disk");
+			"another disk", dest != NULL ? dest->name : "its disk", g_strcmp0(run->kind, "folder") == 0 ?
+			"import folder's" : "download's");
 		*go = TRUE;
 		return TRUE;
 	}
@@ -6492,9 +6613,12 @@ name_unit(
 	const gchar *problem = NULL;
 
 	/* An album's track: at the names its owner made (axis-import-album.c),
-	 * each one name, checked once more here. */
+	 * each one name, checked once more here; the artist's folder may be one
+	 * below another ("Rock/Bo Sample", where a person keeps the album), each
+	 * of its names checked so. */
 	if (run->album) {
 		const AxisImportUnit *u = plan->unit;
+		g_auto(GStrv) artist = u->album_artist != NULL ? g_strsplit(u->album_artist, "/", -1) : NULL;
 		const gchar *parts[4];
 		guint i;
 
@@ -6505,8 +6629,16 @@ name_unit(
 		for (i = 0; i < G_N_ELEMENTS(parts); i++) {
 			if (i == 2 && parts[i] == NULL)
 				continue;
-			if (parts[i] == NULL || parts[i][0] == '\0' || strchr(parts[i], '/') != NULL ||
-			    strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0 || strlen(parts[i]) > 255) {
+			if (parts[i] == NULL || parts[i][0] == '\0' || (i > 0 && strchr(parts[i], '/') != NULL) ||
+			    strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0 || strlen(parts[i]) > (i == 0 ? 1024 : 255)) {
+				g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: a part of "
+					"its name is not one name.");
+				return FALSE;
+			}
+		}
+		for (i = 0; artist != NULL && artist[i] != NULL; i++) {
+			if (artist[i][0] == '\0' || strcmp(artist[i], ".") == 0 || strcmp(artist[i], "..") == 0 ||
+			    strlen(artist[i]) > 255) {
 				g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: a part of "
 					"its name is not one name.");
 				return FALSE;
@@ -6619,10 +6751,75 @@ place_unit(
 	*dir = -1;
 	*dest_dir = NULL;
 	*inode = 0;
-	series_fd = folder(run, run->root_fd, name->folder, &series_stored, &local);
-	if (series_fd < 0)
+	if (run->album && plan->unit->album_beside) {
+		/* (Stage 4.)  A person's own folder, which a person said to file
+		 * beside: opened as it is, below the root without following a link
+		 * and on its disk, never made, nor a folder on the way; only a disc's
+		 * folder in it may be made. */
+		g_auto(GStrv) names = g_strsplit(name->folder, "/", -1);
+		g_auto(GStrv) parts = g_strsplit(name->season_folder, "/", 2);
+		g_autoptr(GPtrArray) path = g_ptr_array_new();
+		g_autofree gchar *album_stored = NULL;
+		g_autofree gchar *disc_stored = NULL;
+		GString *stored = g_string_new(NULL);
+		gint album_fd;
+		guint k;
+
+		for (k = 0; names[k] != NULL; k++) {
+			g_autofree gchar *one = stored_of(names[k]);
+
+			if (k > 0)
+				g_string_append_c(stored, '/');
+			g_string_append(stored, one);
+			g_ptr_array_add(path, names[k]);
+		}
+		series_stored = g_string_free(stored, FALSE);
+		g_ptr_array_add(path, parts[0]);
+		g_ptr_array_add(path, NULL);
+		album_fd = open_below(run->root_fd, (gchar **)path->pdata, path->len - 1,
+			axis_volume_guard_get_dev(run->dest), &local);
+		if (album_fd < 0)
+			goto fail;
+		album_stored = stored_of(parts[0]);
+		if (parts[1] != NULL) {
+			season_fd = folder(run, album_fd, parts[1], &disc_stored, &local);
+			close(album_fd);
+			if (season_fd < 0)
+				goto fail;
+			season_stored = g_strconcat(album_stored, "/", disc_stored, NULL);
+		} else {
+			season_fd = album_fd;
+			season_stored = g_steal_pointer(&album_stored);
+		}
+	} else if (run->album && strchr(name->folder, '/') != NULL) {
+		/* (An album's artist's folder below another: each name in turn.) */
+		g_auto(GStrv) names = g_strsplit(name->folder, "/", -1);
+		GString *stored = g_string_new(NULL);
+		guint k;
+
+		series_fd = run->root_fd;
+		for (k = 0; names[k] != NULL; k++) {
+			g_autofree gchar *one = NULL;
+			gint next = folder(run, series_fd, names[k], &one, &local);
+
+			if (series_fd != run->root_fd)
+				close(series_fd);
+			series_fd = next;
+			if (series_fd < 0)
+				break;
+			if (k > 0)
+				g_string_append_c(stored, '/');
+			g_string_append(stored, one);
+		}
+		series_stored = g_string_free(stored, FALSE);
+	} else {
+		series_fd = folder(run, run->root_fd, name->folder, &series_stored, &local);
+	}
+	if (season_fd >= 0) {
+		/* (Beside a person's songs: opened above.) */
+	} else if (series_fd < 0) {
 		goto fail;
-	if (run->album) {
+	} else if (run->album) {
 		/* An album's: its folder in the artist's, and the disc's in that
 		 * (each one name: name_unit()). */
 		g_auto(GStrv) parts = g_strsplit(name->season_folder, "/", 2);
@@ -6712,7 +6909,8 @@ place_unit(
 		run->recycled++;
 	}
 	if (!place_one(run, f, f->row_id, season_fd, *dest_dir, name->file, same != NULL ? (guint64)same->inode : 0,
-	        inode, &checksum, &local))
+	        run->album && plan->unit != NULL && plan->unit->album_tags && run->owner != NULL &&
+	        run->owner->info->album_tag != NULL ? plan->unit : NULL, inode, &checksum, &local))
 		goto fail;
 	if (run->report != NULL)
 		run->report->placed++;
@@ -6748,6 +6946,7 @@ link_unit(
 	g_autofree gchar *root = axis_import_int_text(run->root->id);
 	g_autofree gchar *volume = axis_import_int_text(run->root->volume_id);
 	g_autofree gchar *series_dir = NULL;
+	g_autoptr(AxisDbResult) tags = NULL;
 	const gchar *params[9];
 	Linking l;
 
@@ -6781,6 +6980,20 @@ link_unit(
 	if (plan->assigned) {
 		l.linked.hand_how = "assigned";
 		l.linked.hand_by = run->assigned_by;
+	}
+	/* An album's track: whether the file placed is the one its owner wrote
+	 * with tags, as its row records it (also for a run taken up again). */
+	if (run->album && plan->unit != NULL && plan->unit->album_tags) {
+		const gchar *more[1];
+
+		more[0] = row;
+		if (!axis_db_pool_exec(run->self->pool, "SELECT tagged, untagged FROM import_file WHERE id = $1::bigint", 1,
+		        more, &tags, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(tags) == 1) {
+			axis_db_result_get_boolean(tags, 0, 0, &l.linked.tagged);
+			l.linked.untagged = axis_db_result_get_text(tags, 0, 1);
+		}
 	}
 	params[0] = id;
 	params[1] = run->mode;
@@ -6856,7 +7069,7 @@ place_unit_subtitles(
 		if (copy < 0)
 			continue;
 		was_stranded = run->stranded;
-		if (!place_one(run, f, f->row_id, copy, dest_dir, name, 0, &inode, &checksum, &local)) {
+		if (!place_one(run, f, f->row_id, copy, dest_dir, name, 0, NULL, &inode, &checksum, &local)) {
 			close(copy);
 			if (run->crashed || (local->domain == AXIS_STORAGE_ERROR && (local->code == AXIS_STORAGE_ERROR_UNAVAILABLE ||
 			    local->code == AXIS_STORAGE_ERROR_READ_ONLY))) {
@@ -7182,17 +7395,33 @@ ask_again(
 
 /* The file-by-file import, from the decision on (the gate passed, the
  * guards taken, recover() done). */
-/* An album's folder (stored, relative to the root) from the folder a track
- * went to ("Artist/Album" or "Artist/Album/Disc 2"). */
+/* An album's folder (stored, relative to the root) from the names of the
+ * track @u ("Artist/Album", "Rock/Artist/Album": its artist's folder may be
+ * one below another), for its cover.  %NULL for a track filed beside a
+ * person's own songs: Axis writes no cover.jpg among them. */
 static gchar *
-album_dir_of(const gchar *dest_dir)
+album_dir_of(const AxisImportUnit *u)
 {
-	const gchar *slash = dest_dir != NULL ? strchr(dest_dir, '/') : NULL;
+	g_auto(GStrv) names = NULL;
+	GString *out;
+	guint i;
 
-	if (slash == NULL)
+	if (u == NULL || u->album_artist == NULL || u->album_folder == NULL || u->album_beside)
 		return NULL;
-	slash = strchr(slash + 1, '/');
-	return slash != NULL ? g_strndup(dest_dir, (gsize)(slash - dest_dir)) : g_strdup(dest_dir);
+	names = g_strsplit(u->album_artist, "/", -1);
+	out = g_string_new(NULL);
+	for (i = 0; names[i] != NULL; i++) {
+		g_autofree gchar *one = stored_of(names[i]);
+
+		g_string_append(out, one);
+		g_string_append_c(out, '/');
+	}
+	{
+		g_autofree gchar *one = stored_of(u->album_folder);
+
+		g_string_append(out, one);
+	}
+	return g_string_free(out, FALSE);
 }
 
 /* Whether @dir holds a picture a player takes for the album's cover:
@@ -7286,7 +7515,7 @@ album_cover(
 }
 
 /* At most this many names are read in an album's folder and its folders
- * (album_folder_songs()); a folder of more is not filed into. */
+ * (album_folder_read()); a folder of more is not filed into. */
 #define ALBUM_FOLDER_ENTRIES_MAX 4000
 
 /* Closes every descriptor of @fds (gint). */
@@ -7300,28 +7529,47 @@ close_fds(GArray *fds)
 	g_array_set_size(fds, 0);
 }
 
+/* What album_folder_read() found in one folder of a person's, or the
+ * album's: whether it is there, its audio files of an inode the owner and
+ * the import counted and of another (the first few names of those), and
+ * why it cannot be told. */
+typedef struct
+{
+	gboolean   absent;
+	guint      known;
+	guint      unknown;
+	GPtrArray *names;
+	gchar     *why;
+} FolderLook;
+
+static void
+folder_look_clear(FolderLook *look)
+{
+	g_clear_pointer(&look->names, g_ptr_array_unref);
+	g_clear_pointer(&look->why, g_free);
+}
+
 /*
- * Whether the album's folder on disk (the folder of @u's artist and album
- * under the root, and each folder in it, as a disc's) holds an audio file
- * (a regular file of an audio extension) that is not one of the album's
- * own songs (the target's album_own_inodes, and the files this import
- * placed): 1 when it does, 0 when it does not or is not there, -1 when it
- * cannot be told (a folder that cannot be read, one on the way that is a
- * link or on another file system, more than ALBUM_FOLDER_ENTRIES_MAX
- * names), with *@why.  Reads only, through descriptors opened below the
- * root without following a link; a link in the folder is not followed.
- * Whether the library's index has seen the folder plays no part.
+ * What the folder @parts (bytes, @n names below the root) and each folder
+ * in it (a disc's) hold on disk: regular files of an audio extension whose
+ * inode is in @own (the album's own songs, the person's songs the owner
+ * counted, the files this import placed) or not.  Reads only, through
+ * descriptors opened below the root without following a link; a link in
+ * the folder is not followed.  -1 when it cannot be told (a folder that
+ * cannot be read, one on the way that is a link or on another file system,
+ * more than ALBUM_FOLDER_ENTRIES_MAX names), with @look's @why; a folder
+ * that is not there is @absent.  Whether the library's index has seen the
+ * folder plays no part.
  */
 static gint
-album_folder_songs(
-	Run                  *run,
-	const AxisImportUnit *u,
-	gchar               **why
+album_folder_read(
+	Run          *run,
+	gchar       **parts,
+	guint         n,
+	GHashTable   *own,
+	FolderLook   *look
 ){
-	g_autoptr(GHashTable) own = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
-	g_autoptr(GPtrArray) placed = NULL;
 	g_autoptr(GArray) pending = g_array_new(FALSE, FALSE, sizeof(gint));
-	gchar *parts[3];
 	guint64 dev = axis_volume_guard_get_dev(run->dest);
 	guint budget = ALBUM_FOLDER_ENTRIES_MAX;
 	GError *local = NULL;
@@ -7329,13 +7577,168 @@ album_folder_songs(
 	guint i;
 	gint top;
 
-	*why = NULL;
+	memset(look, 0, sizeof(*look));
+	look->names = g_ptr_array_new_with_free_func(g_free);
+	top = open_below(run->root_fd, parts, n, dev, &local);
+	if (top < 0) {
+		look->absent = g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+		if (!look->absent)
+			look->why = g_strdup(local->message);
+		g_error_free(local);
+		return look->absent ? 0 : -1;
+	}
+	g_array_append_val(pending, top);
+	/* The folder (level 0), then the folders in it (level 1). */
+	while (pending->len > 0) {
+		g_autoptr(GArray) next = g_array_new(FALSE, FALSE, sizeof(gint));
+
+		for (i = 0; i < pending->len; i++) {
+			gint fd = g_array_index(pending, gint, i);
+			DIR *listing = fdopendir(fd);
+			struct dirent *entry;
+			gint failed = 0;
+
+			g_array_index(pending, gint, i) = -1;
+			if (listing == NULL) {
+				look->why = g_strdup_printf("a folder of it cannot be read (%s)", g_strerror(errno));
+				close(fd);
+				failed = -1;
+			}
+			while (failed == 0 && listing != NULL) {
+				struct stat st;
+
+				errno = 0;
+				entry = readdir(listing);
+				if (entry == NULL) {
+					if (errno != 0) {
+						look->why = g_strdup_printf("a folder of it cannot be read to its end (%s)", g_strerror(errno));
+						failed = -1;
+					}
+					break;
+				}
+				if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+					continue;
+				if (budget-- == 0) {
+					look->why = g_strdup_printf("it holds more than %d names", ALBUM_FOLDER_ENTRIES_MAX);
+					failed = -1;
+					break;
+				}
+				if (fstatat(dirfd(listing), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+					if (errno == ENOENT)
+						continue;
+					look->why = g_strdup_printf("a name in it cannot be looked at (%s)", g_strerror(errno));
+					failed = -1;
+					break;
+				}
+				if (S_ISDIR(st.st_mode) && level == 0) {
+					gint sub = openat(dirfd(listing), entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY |
+						O_CLOEXEC);
+					struct stat sub_st;
+
+					if (sub < 0 || fstat(sub, &sub_st) != 0 || (guint64)sub_st.st_dev != dev) {
+						look->why = g_strdup_printf("a folder in it cannot be opened, or is on another disk (%s)",
+							sub < 0 ? g_strerror(errno) : "another file system");
+						if (sub >= 0)
+							close(sub);
+						failed = -1;
+						break;
+					}
+					g_array_append_val(next, sub);
+					continue;
+				}
+				if (!S_ISREG(st.st_mode) || !axis_import_audio_extension(entry->d_name, strlen(entry->d_name)))
+					continue;
+				if (g_hash_table_contains(own, &(gint64){ (gint64)st.st_ino })) {
+					look->known++;
+				} else {
+					look->unknown++;
+					g_ptr_array_add(look->names, g_utf8_make_valid(entry->d_name, -1));
+				}
+			}
+			if (listing != NULL)
+				closedir(listing);
+			if (failed != 0) {
+				guint j;
+
+				for (j = i + 1; j < pending->len; j++)
+					close(g_array_index(pending, gint, j));
+				g_array_set_size(pending, 0);
+				close_fds(next);
+				return -1;
+			}
+		}
+		g_array_set_size(pending, 0);
+		g_array_append_vals(pending, next->data, next->len);
+		g_array_set_size(next, 0);
+		level++;
+	}
+	return 0;
+}
+
+/* "a.flac, b.flac and 3 more" of @look's unknown files, in the order of
+ * their names. */
+static gchar *
+look_names(FolderLook *look)
+{
+	GString *out = g_string_new(NULL);
+	guint shown = MIN(look->names->len, 5);
+	guint i;
+
+	g_ptr_array_sort_values(look->names, (GCompareFunc)g_strcmp0);
+	for (i = 0; i < shown; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == look->names->len ? " and " : ", ");
+		g_string_append(out, g_ptr_array_index(look->names, i));
+	}
+	if (look->names->len > shown)
+		g_string_append_printf(out, " and %u more", look->names->len - shown);
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * (Stage 4.)  Before an album's run files anything: the album's folder on
+ * disk, and when its songs go beside a person's (the unit's album_beside)
+ * every folder of the person's that the owner counted, read as they are now
+ * (album_folder_read()).  The import is held ("music_folder_unread", which
+ * no answer lifts: Retry the import, after a scan) when a folder holds an
+ * audio file that neither the album, nor the owner's count of the person's
+ * songs, nor this import has (one the library's index has not seen), or
+ * cannot be read whole; and for a person's folder, when it is not there, or
+ * the folder the songs go into holds none of the songs counted in it (not
+ * the folder a person agreed to).  *@held: the import was held.  The
+ * owner's question is the Music owner's: the core only reads.
+ */
+static gboolean
+album_folders_hold(
+	Run                  *run,
+	const AxisImportUnit *u,
+	gboolean             *held,
+	GError              **error
+){
+	g_autoptr(GHashTable) own = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	g_autoptr(GPtrArray) placed = NULL;
+	g_autoptr(GPtrArray) path = g_ptr_array_new();
+	g_auto(GStrv) artist = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *text = NULL;
+	FolderLook look;
+	gint got;
+	guint i;
+
+	*held = FALSE;
 	if (u->album_artist == NULL || u->album_folder == NULL)
-		return 0;
+		return TRUE;
 	for (i = 0; run->target->album_own_inodes != NULL && i < run->target->album_own_inodes->len; i++) {
 		gint64 *key = g_new(gint64, 1);
 
 		*key = (gint64)g_array_index(run->target->album_own_inodes, guint64, i);
+		g_hash_table_add(own, key);
+	}
+	for (i = 0; run->target->album_person_inodes != NULL && i < run->target->album_person_inodes->len; i++) {
+		gint64 *key = g_new(gint64, 1);
+
+		*key = (gint64)g_array_index(run->target->album_person_inodes, guint64, i);
 		g_hash_table_add(own, key);
 	}
 	/* (A file an earlier run of this import named and did not record yet is
@@ -7351,99 +7754,115 @@ album_folder_songs(
 			g_hash_table_add(own, key);
 		}
 	}
-	parts[0] = u->album_artist;
-	parts[1] = u->album_folder;
-	parts[2] = NULL;
-	top = open_below(run->root_fd, parts, 2, dev, &local);
-	if (top < 0) {
-		gboolean absent = g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+	/* (The artist's folder may be one below another.) */
+	artist = g_strsplit(u->album_artist, "/", -1);
+	for (i = 0; artist[i] != NULL; i++)
+		g_ptr_array_add(path, artist[i]);
+	g_ptr_array_add(path, u->album_folder);
+	g_ptr_array_add(path, NULL);
+	folder = g_strconcat(u->album_artist, "/", u->album_folder, NULL);
+	shown = g_utf8_make_valid(folder, -1);
+	got = album_folder_read(run, (gchar **)path->pdata, path->len - 1, own, &look);
+	if (got < 0) {
+		text = u->album_beside ? g_strdup_printf("Axis cannot read your folder %s whole: %s. Nothing was filed, and "
+			"Axis has not touched it. Select Retry the import once it can be read.", shown, look.why) :
+			g_strdup_printf("Axis cannot read your library's folder for this album, %s, whole: %s. Nothing was filed, "
+			"and Axis has not touched it. Select Retry the import once it can be read.", shown, look.why);
+	} else if (u->album_beside && look.absent) {
+		text = g_strdup_printf("Your folder %s, which these songs were to be filed beside, is not there as it was when "
+			"Axis asked: it was renamed, moved or removed since. Nothing was filed, and Axis has not touched your "
+			"folders. Once the Music folder's next scan has seen where it is now, select Retry the import, and Axis "
+			"asks again.", shown);
+	} else if (u->album_beside && look.known == 0) {
+		text = g_strdup_printf("Your folder %s, which these songs were to be filed beside, holds none of the songs Axis "
+			"counted in it when it asked, so it is not the same folder. Nothing was filed, and Axis has not touched "
+			"your folders. Once the Music folder's next scan has seen your folders as they are now, select Retry the "
+			"import, and Axis asks again.", shown);
+	} else if (look.unknown > 0) {
+		g_autofree gchar *names = look_names(&look);
 
-		if (!absent)
-			*why = g_strdup(local->message);
-		g_error_free(local);
-		return absent ? 0 : -1;
+		text = g_strdup_printf("Your library already has a folder for this album with songs Axis has not read yet: %s "
+			"(%s). Axis cannot tell which songs they are, so it files nothing into that folder, and has not touched "
+			"it. Once the Music folder's next scan has read them, select Retry the import, and Axis asks again with "
+			"them.", shown, names);
 	}
-	g_array_append_val(pending, top);
-	/* The album's folder (level 0), then the folders in it (level 1). */
-	while (pending->len > 0) {
-		g_autoptr(GArray) next = g_array_new(FALSE, FALSE, sizeof(gint));
+	folder_look_clear(&look);
+	/* (Beside a person's songs: every folder of theirs that the owner
+	 * counted, so that a song of one that the index has not seen is never
+	 * filed again into the other.) */
+	for (i = 0; text == NULL && run->target->album_person_dirs != NULL && i < run->target->album_person_dirs->len;
+	     i++) {
+		const gchar *dir = g_ptr_array_index(run->target->album_person_dirs, i);
+		g_auto(GStrv) parts = g_strsplit(dir, "/", -1);
+		g_autofree gchar *its = g_utf8_make_valid(dir, -1);
 
-		for (i = 0; i < pending->len; i++) {
-			gint fd = g_array_index(pending, gint, i);
-			DIR *listing = fdopendir(fd);
-			struct dirent *entry;
-			gint found = 0;
+		if (strcmp(dir, folder) == 0)
+			continue;
+		got = album_folder_read(run, parts, g_strv_length(parts), own, &look);
+		if (got < 0)
+			text = g_strdup_printf("Axis cannot read your folder %s whole: %s. Nothing was filed, and Axis has not "
+				"touched it. Select Retry the import once it can be read.", its, look.why);
+		else if (look.absent)
+			text = g_strdup_printf("Your folder %s, which holds songs of this album, is not there as Axis last saw "
+				"it: it was renamed, moved or removed since. Nothing was filed, and Axis has not touched your folders. "
+				"Once the Music folder's next scan has seen where it is now, select Retry the import.", its);
+		else if (look.unknown > 0) {
+			g_autofree gchar *names = look_names(&look);
 
-			g_array_index(pending, gint, i) = -1;
-			if (listing == NULL) {
-				*why = g_strdup_printf("a folder of it cannot be read (%s)", g_strerror(errno));
-				close(fd);
-				found = -1;
-			}
-			while (found == 0 && listing != NULL) {
-				struct stat st;
-
-				errno = 0;
-				entry = readdir(listing);
-				if (entry == NULL) {
-					if (errno != 0) {
-						*why = g_strdup_printf("a folder of it cannot be read to its end (%s)", g_strerror(errno));
-						found = -1;
-					}
-					break;
-				}
-				if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-					continue;
-				if (budget-- == 0) {
-					*why = g_strdup_printf("it holds more than %d names", ALBUM_FOLDER_ENTRIES_MAX);
-					found = -1;
-					break;
-				}
-				if (fstatat(dirfd(listing), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-					if (errno == ENOENT)
-						continue;
-					*why = g_strdup_printf("a name in it cannot be looked at (%s)", g_strerror(errno));
-					found = -1;
-					break;
-				}
-				if (S_ISDIR(st.st_mode) && level == 0) {
-					gint sub = openat(dirfd(listing), entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY |
-						O_CLOEXEC);
-					struct stat sub_st;
-
-					if (sub < 0 || fstat(sub, &sub_st) != 0 || (guint64)sub_st.st_dev != dev) {
-						*why = g_strdup_printf("a folder in it cannot be opened, or is on another disk (%s)",
-							sub < 0 ? g_strerror(errno) : "another file system");
-						if (sub >= 0)
-							close(sub);
-						found = -1;
-						break;
-					}
-					g_array_append_val(next, sub);
-					continue;
-				}
-				if (S_ISREG(st.st_mode) && axis_import_audio_extension(entry->d_name, strlen(entry->d_name)) &&
-				    !g_hash_table_contains(own, &(gint64){ (gint64)st.st_ino }))
-					found = 1;
-			}
-			if (listing != NULL)
-				closedir(listing);
-			if (found != 0) {
-				guint j;
-
-				for (j = i + 1; j < pending->len; j++)
-					close(g_array_index(pending, gint, j));
-				g_array_set_size(pending, 0);
-				close_fds(next);
-				return found;
-			}
+			text = g_strdup_printf("Your folder %s, which holds songs of this album, holds songs Axis has not read "
+				"yet (%s). Axis cannot tell which songs they are, so it files nothing, and has not touched your "
+				"folders. Once the Music folder's next scan has read them, select Retry the import.", its, names);
 		}
-		g_array_set_size(pending, 0);
-		g_array_append_vals(pending, next->data, next->len);
-		g_array_set_size(next, 0);
-		level++;
+		folder_look_clear(&look);
 	}
-	return 0;
+	if (text == NULL)
+		return TRUE;
+	*held = TRUE;
+	return block_one(run, "music_folder_unread", FALSE, text, error);
+}
+
+/*
+ * An album on one disk, whose songs are written with their tags: each one
+ * so written is a copy (where it would be moved or linked, taking no room),
+ * so the disk must have room for them all and "Free space to keep when
+ * copying" besides, as for a copy across disks.  Without it the album is
+ * filed as it came, moved or linked, and each song's row says why
+ * (run->untag_why); the disk is not filled.
+ */
+static void
+tag_room(Run *run)
+{
+	g_autoptr(AxisVolumeInfo) dest = NULL;
+	struct statvfs vfs;
+	guint64 need = 0;
+	guint64 available;
+	guint i;
+
+	g_clear_pointer(&run->untag_why, g_free);
+	if (!run->album || !run->same_volume || mode_copies(run->mode) || run->owner == NULL ||
+	    run->owner->info->album_tag == NULL)
+		return;
+	for (i = 0; i < run->units.plans->len; i++) {
+		const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+
+		if (plan->unit != NULL && plan->unit->album_tags)
+			need += plan->found->size;
+	}
+	if (need == 0 || fstatvfs(axis_volume_guard_get_fd(run->dest), &vfs) != 0)
+		return;
+	available = (guint64)vfs.f_bavail * (guint64)vfs.f_frsize;
+	if (available >= need + (guint64)run->settings.free_floor)
+		return;
+	dest = axis_storage_get_volume(run->self->storage, run->root->volume_id);
+	{
+		g_autofree gchar *needed = axis_size_format(need);
+		g_autofree gchar *has = axis_size_format(available);
+		g_autofree gchar *floor = axis_size_format((guint64)run->settings.free_floor);
+
+		run->untag_why = g_strdup_printf("there was no room on %s for the copies that writing the tags makes (it has "
+			"%s free, the copies need %s, and %s more must stay free: \"Free space to keep when copying\", Settings, "
+			"Imports)", dest != NULL ? dest->name : "the library's disk", has, needed, floor);
+	}
 }
 
 static gboolean
@@ -7464,25 +7883,19 @@ run_units(
 		return FALSE;
 	if (!go)
 		return TRUE;
-	/* The album's folder on disk holds songs Axis did not file, a person's
-	 * own copy that the index may not have seen yet: nothing is filed into
-	 * it unless a person says to file beside them (the code is the Music
-	 * owner's, whose question it is). */
-	if (run->album && run->target->album_own_inodes != NULL && run->units.plans->len > 0 &&
-	    !axis_import_overridden(run->overrides, "music_folder_songs")) {
+	/* The album's folder on disk, and a person's folders that its songs go
+	 * beside, as they are now: a song there that no one counted (one the
+	 * index has not seen yet), a folder of a person's that is gone or is
+	 * another, holds the import whatever a person said before
+	 * (album_folders_hold()). */
+	if (run->album && run->target->album_own_inodes != NULL && run->units.plans->len > 0) {
 		const AxisImportPlan *first = g_ptr_array_index(run->units.plans, 0);
-		g_autofree gchar *why = NULL;
-		gint songs = album_folder_songs(run, first->unit, &why);
+		gboolean held = FALSE;
 
-		if (songs != 0) {
-			g_autofree gchar *folder = g_strconcat(first->unit->album_artist, "/", first->unit->album_folder, NULL);
-			g_autofree gchar *shown = g_utf8_make_valid(folder, -1);
-			g_autofree gchar *text = songs > 0 ? g_strdup_printf("Your library already has a folder for this album "
-				"with songs Axis did not file: %s. Axis has not touched it.", shown) : g_strdup_printf("Axis cannot "
-				"read your library's folder for this album, %s, whole: %s. Axis has not touched it.", shown, why);
-
-			return block_one(run, "music_folder_songs", TRUE, text, error);
-		}
+		if (!album_folders_hold(run, first->unit, &held, error))
+			return FALSE;
+		if (held)
+			return TRUE;
 	}
 	for (i = 0; i < run->units.plans->len; i++) {
 		const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
@@ -7499,6 +7912,7 @@ run_units(
 		return FALSE;
 	if (!go)
 		return TRUE;
+	tag_room(run);
 	if (!release_torrent(run, &go, error))
 		return FALSE;
 	if (!go)
@@ -7569,7 +7983,7 @@ run_units(
 			g_clear_error(&local);
 			placed_unit(run, plan->unit);
 			if (run->album && album_dest == NULL)
-				album_dest = album_dir_of(p->dest_dir);
+				album_dest = album_dir_of(plan->unit);
 			done++;
 			continue;
 		}
@@ -7673,7 +8087,7 @@ run_units(
 		note_row(run, plan->found->row_id, NULL);
 		placed_unit(run, plan->unit);
 		if (run->album && album_dest == NULL)
-			album_dest = album_dir_of(dest_dir);
+			album_dest = album_dir_of(plan->unit);
 		done++;
 	}
 	/* An album's cover, beside its songs. */
@@ -8905,8 +9319,10 @@ album_left(
 	AxisDbConn *conn;
 	gboolean ok;
 
-	text = g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is not put on "
-		"the blocklist.", said);
+	/* (An import of a folder put into an import folder has no download.) */
+	text = g_strcmp0(run->kind, "folder") == 0 ? g_strdup_printf("Nothing filed: %s Its files were left where they "
+		"are.", said) : g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is "
+		"not put on the blocklist.", said);
 	cut = axis_import_text_cut(text, 2000);
 	params[0] = id;
 	params[1] = cut;

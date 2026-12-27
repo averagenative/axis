@@ -96,6 +96,20 @@
 	" THEN 'off' ELSE 'other' END) FROM music_album a JOIN meta_title t ON t.id = a.title_id" \
 	" WHERE a.id = $1::bigint"
 
+/* An album filed without tags (the Music module, stage 1c's tags), by the
+ * album's id: its name, and how the songs of its latest import were filed
+ * ("tagged" when one has Axis's tags, "own" when one was filed as it came
+ * with no reason, the setting "Write tags at import" off, "untagged" when
+ * every one was filed without tags for a reason, "none" when no song is
+ * recorded of an import). */
+#define PROBE_ALBUM_UNTAGGED "SELECT t.title || coalesce(' by ' || (SELECT string_agg(coalesce(c.credited, ar.name)" \
+	" || coalesce(c.join_phrase, ''), '' ORDER BY c.position) FROM meta_music_credit c JOIN meta_music_artist ar" \
+	" ON ar.id = c.artist_id WHERE c.title_id = t.id), ''), (SELECT CASE WHEN count(*) = 0 THEN 'none'" \
+	" WHEN count(*) FILTER (WHERE f.tags = 'axis') > 0 THEN 'tagged' WHEN count(*) FILTER (WHERE f.tags = 'own'" \
+	" AND f.tags_note IS NULL) > 0 THEN 'own' ELSE 'untagged' END FROM music_file f WHERE f.album_id = a.id" \
+	" AND f.import_id = (SELECT max(g.import_id) FROM music_file g WHERE g.album_id = a.id))" \
+	" FROM music_album a JOIN meta_title t ON t.id = a.title_id WHERE a.id = $1::bigint"
+
 /* A followed artist of the Music module (stage 5), by the follow's id: its
  * name, and "failing" while its reads at MusicBrainz fail, else "ok". */
 #define PROBE_MUSIC_FOLLOW "SELECT ar.name, CASE WHEN f.failures > 0 THEN 'failing' ELSE 'ok' END" \
@@ -104,6 +118,18 @@
 /* A file of an import folder of Books (stage 3), by its row's id: its path
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
+
+/* A folder of a Music folder that recognition is not sure of (the Music
+ * module, stage 4), by its id: the folder in words, and its state, with
+ * "second_copy" for one recognized as a second copy of an album that has
+ * its songs, and "missed" for one the library's index no longer has. */
+#define PROBE_DISK_UNIT "SELECT shown, CASE WHEN gone_at IS NOT NULL THEN 'missed'" \
+	" WHEN state = 'sure' AND code = 'second_copy' THEN 'second_copy' ELSE state END" \
+	" FROM music_disk_unit WHERE id = $1::bigint"
+
+/* What was put into an import folder of Music (stage 4's second part), by
+ * its id: its name there, and its state. */
+#define PROBE_DROP "SELECT d.name, d.state FROM music_drop d WHERE d.id = $1::bigint"
 
 /* The files of an import folder of Books that one look found more than
  * three of (stage 3), by the first one's id: the import folder's name. */
@@ -453,6 +479,95 @@ music_held(
 	if (state_is(end, "off"))
 		return say("Axis no longer looks for %s.", album);
 	return say("%s no longer waits for you.", album);
+}
+
+/* An album whose last import filed every song without tags for a reason
+ * (stage 1c's tags; the notice's subject is the album, its number the
+ * import's): a later import filed songs with Axis's tags, or as they came
+ * with the setting off, the songs are no longer recorded, the album was
+ * removed, or anything else that ended it. */
+static gchar *
+music_untagged(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *album = thing(end, "album", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", album);
+	if (state_is(end, "tagged"))
+		return say("The latest songs of %s were filed with Axis's tags.", album);
+	if (state_is(end, "own"))
+		return say("The latest songs of %s were filed as they came, with \"Write tags at import\" off.", album);
+	if (state_is(end, "none"))
+		return say("The songs of %s that were filed without tags are no longer recorded.", album);
+	return say("%s no longer needs a look for its tags.", album);
+}
+
+/* What was put into an import folder of Music that waited for a person
+ * (stage 4's second part): filed, being filed, looked at again, left there
+ * by the person's choice, or gone from the folder; many: fewer now. */
+static gchar *
+music_import_folder(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+
+	if (is_many(end))
+		return counted(end, end->split ? "Three or fewer folders put into an import folder of Music wait for you "
+			"now%s, and each has its own notice." : "Nothing put into an import folder of Music waits for you now%s.");
+	if (name == NULL) {
+		*alone = FALSE;
+		name = "What was put into the import folder";
+	}
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more of what was put into an import folder of Music waits "
+			"for you, and one notice counts them all.", name);
+	if (end->probed && end->gone)
+		return say("%s is no longer in the import folder.", name);
+	if (state_is(end, "filed"))
+		return say("%s was filed into the library.", name);
+	if (state_is(end, "importing"))
+		return say("%s is being filed now.", name);
+	if (state_is(end, "settling"))
+		return say("Axis checks %s again.", name);
+	if (state_is(end, "left"))
+		return say("%s is left in the import folder, as you chose.", name);
+	return say("%s no longer waits for you.", name);
+}
+
+/* A folder of a Music folder that waited for a person (stage 4): linked to
+ * the album it is, not recognized (the person said it is none of these),
+ * looked at again, or gone with its files; many: fewer now. */
+static gchar *
+music_on_disk(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+	g_autofree gchar *folder = NULL;
+
+	if (is_many(end))
+		return counted(end, end->split ? "Three or fewer album folders in Music wait for you now%s, and each has "
+			"its own notice." : "No album folder in Music waits for you now%s.");
+	if (name == NULL)
+		*alone = FALSE;
+	folder = name != NULL ? g_strdup_printf("the folder %s", name) : g_strdup("the folder");
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more album folders in Music wait for you, and one "
+			"notice counts them all.", folder);
+	if ((end->probed && end->gone) || state_is(end, "missed"))
+		return say("%s is no longer in the library.", folder);
+	if (state_is(end, "second_copy"))
+		return say("%s is a second copy of an album that has its songs in another folder.", folder);
+	if (state_is(end, "sure"))
+		return say("%s is linked to its album now.", folder);
+	if (state_is(end, "not_recognized"))
+		return say("%s is listed as not recognized now.", folder);
+	if (state_is(end, "pending"))
+		return say("Axis checks %s again on its next pass.", folder);
+	return say("%s no longer waits for you.", folder);
 }
 
 /* A followed artist whose reads failed (the Music module, stage 5): read
@@ -1222,11 +1337,17 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks whether %s can be read at MusicBrainz", "followed artist", NULL },
 	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,
 	  "Axis no longer checks whether %s waits for you", "album", NULL },
+	{ { "music.import_folder", "the music put into the import folders", PROBE_DROP, NAMED }, music_import_folder,
+	  NULL, "Axis no longer asks you about %s in an import folder", "folder", "folders" },
+	{ { "music.on_disk", "the album folders on disk", PROBE_DISK_UNIT, NAMED }, music_on_disk, NULL,
+	  "Axis no longer asks you about %s", "album folder", "album folders" },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether %s needs attention", "album", NULL },
 	{ { "music.unreadable", "the music provider's answers", NULL, ALONE }, NULL,
 	  "Axis can read MusicBrainz's answers again.",
 	  "Axis no longer checks whether it can read MusicBrainz's answers", NULL, NULL },
+	{ { "music.untagged", "the albums", PROBE_ALBUM_UNTAGGED, NAMED }, music_untagged, NULL,
+	  "Axis no longer checks whether %s was filed without tags", "album", NULL },
 	{ { "outbound.down", "the outbound interface", NULL, ALONE }, outbound_down, NULL,
 	  "Axis no longer checks the outbound interface", NULL, NULL },
 	{ { "plugins.held", "the plugins", NULL, ALONE }, NULL, "No action is held for a plugin's answer now%s.",

@@ -136,7 +136,10 @@ filesystem, whether or not that disk is online.
    A **Music** folder is where Axis files the albums it downloads, as
    Artist/Album/NN - Title, into an artist's folder that is there already
    when it has one; it never replaces a file in it
-   ([Find and download music](39-find-and-download-music.md)). An **Audiobooks**
+   ([Find and download music](39-find-and-download-music.md)). In a Music
+   folder of the kind **A folder Axis keeps itself**, Axis also recognizes
+   the albums that are there already, without changing a file
+   ([Recognize the music you already have](43-recognize-the-music-you-already-have.md)). An **Audiobooks**
    folder is scanned, and nothing is found or downloaded for it. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).
@@ -145,7 +148,7 @@ filesystem, whether or not that disk is online.
    - **An ingest folder that a library application watches**: Axis hands
      each book to that application. See
      [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
-   - **An import folder: Axis takes the books put here and files them**:
+   - **An import folder: Axis takes the books or the music put here and files them**:
      you copy ebook files into it, and Axis files each one in a folder
      that it keeps. See
      [Put books into an import folder](33-put-books-into-an-import-folder.md).
@@ -158,10 +161,16 @@ filesystem, whether or not that disk is online.
      the library is the whole disk.
      See [Recognize the books you already have](34-recognize-the-books-you-already-have.md).
 
+   For a **Music** folder, choose one of two kinds: **A folder Axis keeps
+   itself**, where Axis files its albums, or **An import folder: Axis takes
+   the books or the music put here and files them**, which you copy album
+   folders into, and that Axis files each album from. See
+   [Put music into an import folder](44-put-music-into-an-import-folder.md).
+
    A folder that holds anything else is always one that Axis keeps, and
    Axis refuses an ingest folder, an import folder or a Calibre library for
    another kind of media. Movies and TV have no import folder and no
-   Calibre library. A folder that holds `metadata.db` at its top can only
+   Calibre library, and Music has no ingest folder and no Calibre library. A folder that holds `metadata.db` at its top can only
    be a Calibre library, for any kind of media, and a Calibre library stays
    one: to use its folder as another kind, remove the library folder
    (nothing on the disk is deleted) and add the folder again.
