@@ -420,6 +420,45 @@ When a send is asked for, and again when its job begins, Axis SHALL check the fi
 - **WHEN** a person has sent 20 books in the last 24 hours and asks for another
 - **THEN** it is not sent, and the page says when the person can send again
 
+### Requirement: A book is sent to several of a person's devices in one press
+A person with two or more approved device addresses SHALL be able to send a book to several of them with one Send: the Send to Kindle card SHALL offer a box for each approved device, labelled with its name, and one Send, the card's one filled button; a person with one approved device SHALL see the card as before, without boxes. When the card is drawn, the boxes of the devices of that person's last send by hand, of any book, made with one Send SHALL be ticked, or, when none of them is offered, the box of the device that the person added first. A Send with no box ticked SHALL send nothing and SHALL show the card again saying to tick at least one device. The form SHALL still take the one device field of a page drawn before the boxes. Each device ticked SHALL be checked as a device alone is, and SHALL count as one send of the limits of the last 24 hours. Axis SHALL make one send and its job for each device ticked in one transaction, or none: when one device cannot be sent to, when one is not the person's, when a send of the book to one of them is already on its way, or when the limits leave room for fewer sends than devices ticked, no send SHALL be made, and the page SHALL say why, naming the device, or saying how many sends were asked for and how many the limit still allows. When the person sent the book to one of the devices within 24 hours, Axis SHALL make no send until the person confirms on one page that lists each device ticked with what becomes of it. After the sends are made, the card SHALL show each send as a row of its own that names its device. A device MAY be anyone's Kindle, such as a family member's, kept under the account of the person who sends to it, and Your devices SHALL say so, with the step that its owner takes on their own Amazon account.
+
+#### Scenario: Two devices with one Send
+- **WHEN** a person ticks "Kitchen tablet" and "Hall reader" on the page of "The Saltmere Ledger" and clicks Send
+- **THEN** two sends are made together, each with its job, each message goes to its own device's address alone, and the card shows a row for each
+
+#### Scenario: The boxes ticked when the card is drawn
+- **WHEN** a person with the devices "Kitchen tablet", "Hall reader" and "Den paperwhite" last sent a book to "Hall reader" and "Den paperwhite" with one Send
+- **THEN** the card of every book has those two ticked; and before the person's first send, only "Kitchen tablet", the device added first
+
+#### Scenario: One device
+- **WHEN** a person has one approved device
+- **THEN** the card offers it as before, without boxes
+
+#### Scenario: No box ticked
+- **WHEN** a person clicks Send with no box ticked
+- **THEN** nothing is sent, and the card says "Tick at least one device."
+
+#### Scenario: Room for fewer sends than devices
+- **WHEN** the person's limit of the last 24 hours leaves room for one send, and the person ticks two devices
+- **THEN** nothing is sent, and the page says that 2 sends were asked for and that the limit allows 1 more
+
+#### Scenario: A device that cannot be sent to, among those ticked
+- **WHEN** an administrator revoked "Hall reader", and the person ticks it and "Kitchen tablet"
+- **THEN** nothing is sent, and the page names "Hall reader" and why
+
+#### Scenario: Another person's device among those ticked
+- **WHEN** a post names one of the person's devices and an approved device of another person
+- **THEN** nothing is sent, and the post is refused as a post of another person's device alone is
+
+#### Scenario: Sent again to one device, and for the first time to another
+- **WHEN** "Kitchen tablet" got "The Saltmere Ledger" an hour ago, and the person ticks it and "Hall reader"
+- **THEN** one page lists "Kitchen tablet: sent on" its day and time, "it is sent again", and "Hall reader: not sent yet; it is sent now.", and nothing is sent until the person clicks "Send to these 2 devices"
+
+#### Scenario: A family member's Kindle
+- **WHEN** a person opens Your devices
+- **THEN** the page says that a device can be anyone's Kindle, such as a family member's, added under the person's own account with a name of their choosing, and that its owner puts the address Axis sends from on the approved list of their own Amazon account
+
 ### Requirement: A book can be sent to a person's device when it arrives
 A person SHALL be able to ask, on a book's page or on a followed series or author, that a book be sent to one of their own approved device addresses when it arrives. The choice SHALL be off by default and SHALL be each person's own: it SHALL send to that person's device only. It SHALL NOT be taken while sending books is off or the mail server is not set. When an import files the book in a folder that Axis keeps, Axis SHALL make the send and its job in the transaction that records the file, and SHALL send it once, for that person, with the same checks, limits and record as a send by hand, made when its job begins. A send SHALL NOT fail an import or roll back its record of the file: an open send of that file to that address by that person SHALL give no new send, two choices of one person that name one device SHALL give one send, both without an error, and sends that cannot be made with the file's record SHALL be made later, within 2 days of it, and never for a file whose send the history's clean-up removed. A file that Axis links by identification or by hand SHALL NOT fulfil the choice. A file of the MOBI family SHALL be sent once its EPUB copy is ready: while the copy is not ready, the send's job SHALL try again on its attempts, and the book SHALL NOT be sent when the copy failed or was not ready by the last. A book handed over to a library application, one that cannot be sent as it is, or one whose send fails those checks SHALL NOT be sent, the book's page SHALL say why to that person, and no notice SHALL be made.
 

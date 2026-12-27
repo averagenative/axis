@@ -8,7 +8,10 @@
  * Send part), /web/books/device-ids-of-others, /web/books/mail-off,
  * /web/books/send-state, /web/books/history-private, /web/books/check-server,
  * /web/books/mobi-not-sent, /web/books/device-address-where and
- * /web/books/mail-app-password-where.  Made-up books, people and addresses
+ * /web/books/mail-app-password-where; and /web/books/send-several/... of the
+ * books-send-to-several tasks (one press, several devices; with
+ * test-books-kindle.c's /books/kindle/several/...).  Made-up books, people
+ * and addresses
  * only.  No message is sent: the sends are made, and their states are set by
  * hand, or the stand-in mail server answers the check.
  */
@@ -934,6 +937,277 @@ test_send_retry_elsewhere(
 	g_assert_true(found);
 }
 
+/* ── One press, several devices (books-send-to-several) ─────────── */
+
+/* An approved device of the reader's, added @minutes after the fixture's
+ * Kitchen tablet. */
+static gint64
+reader_device(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *address,
+	gint         minutes
+){
+	return axis_test_library_n(fx->t, "INSERT INTO book_device (user_id, name, address, state, decided_by,"
+		" decided_by_name, decided_at, added_at) VALUES (3, '%s', '%s', 'approved', 1, 'root', now(), now() + interval"
+		" '%d minutes') RETURNING id", name, address, minutes);
+}
+
+/* Whether the box of @device in @html is ticked; the test fails when there
+ * is none. */
+static gboolean
+ticked(
+	const gchar *html,
+	gint64       device
+){
+	g_autofree gchar *id = g_strdup_printf("send-device-%" G_GINT64_FORMAT, device);
+	g_autofree gchar *tag = input_tag(html, id);
+
+	g_assert_nonnull(tag);
+	g_assert_nonnull(strstr(tag, "type=\"checkbox\""));
+	return strstr(tag, "checked") != NULL;
+}
+
+/* How often @needle is in @haystack. */
+static guint
+count_of(
+	const gchar *haystack,
+	const gchar *needle
+){
+	const gchar *p;
+	guint seen = 0;
+
+	for (p = haystack; (p = strstr(p, needle)) != NULL; p += strlen(needle))
+		seen++;
+	return seen;
+}
+
+/* Spec: The card of one device, and of several */
+static void
+test_several_card(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *one = page(fx, fx->reader, path, 200);
+	g_autofree gchar *several = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *box = NULL;
+	gint64 hall;
+
+	/* One approved device: the card as it was, without boxes. */
+	g_assert_nonnull(strstr(one, "id=\"send-device\""));
+	g_assert_null(strstr(one, "name=\"device-"));
+	g_assert_null(strstr(one, "send-devices"));
+	/* Two: a box of each, named, and one Send, the card's one filled button. */
+	hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	several = page(fx, fx->reader, path, 200);
+	g_assert_null(strstr(several, "id=\"send-device\""));
+	box = g_strdup_printf("name=\"device-%" G_GINT64_FORMAT "\"", fx->device);
+	g_assert_nonnull(strstr(several, box));
+	g_clear_pointer(&box, g_free);
+	box = g_strdup_printf("name=\"device-%" G_GINT64_FORMAT "\"", hall);
+	g_assert_nonnull(strstr(several, box));
+	g_assert_nonnull(strstr(several, ">Kitchen tablet</label>"));
+	g_assert_nonnull(strstr(several, ">Hall reader</label>"));
+	g_assert_nonnull(strstr(several, "<legend>Send to</legend>"));
+	{
+		const gchar *start = strstr(several, "id=\"send\"");
+		const gchar *end;
+
+		g_assert_nonnull(start);
+		start = strstr(start, "<form");
+		g_assert_nonnull(start);
+		end = strstr(start, "</form>");
+		g_assert_nonnull(end);
+		form = g_strndup(start, (gsize)(end - start));
+	}
+	g_assert_nonnull(strstr(form, "send-devices"));
+	g_assert_cmpuint(count_of(form, "<button"), ==, 1);
+	g_assert_cmpuint(count_of(form, "button-primary"), ==, 1);
+	g_assert_nonnull(strstr(form, ">Send</button>"));
+	no_script_no_style(several);
+	/* Your devices says that a device may be anyone's. */
+	{
+		g_autofree gchar *devices = page(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, 200);
+
+		g_assert_nonnull(strstr(devices, "A device can be anyone"));
+		g_assert_nonnull(strstr(devices, "under your own account, with a name you choose"));
+		g_assert_nonnull(strstr(devices, "on their own Amazon account"));
+	}
+}
+
+/* Spec: The boxes ticked when the card is drawn */
+static void
+test_several_default_ticks(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *pdf = book_path(fx->pdf);
+	g_autofree gchar *send = g_strdup_printf("%s/send", path);
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *location = NULL;
+	/* (Added after the fixture's device, and listed before it by name.) */
+	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	gint64 den = reader_device(fx, "Den paperwhite", "den@kindle.example", 2);
+
+	/* No send yet: the device added first. */
+	before = page(fx, fx->reader, path, 200);
+	g_assert_true(ticked(before, fx->device));
+	g_assert_false(ticked(before, hall));
+	g_assert_false(ticked(before, den));
+	/* After a press to two of them: those two, on any book's page. */
+	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes&device-%" G_GINT64_FORMAT "=yes", hall, den);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, &location, NULL), ==, 303);
+	g_assert_nonnull(strstr(location, "done=send-queued-several"));
+	after = page(fx, fx->reader, pdf, 200);
+	g_assert_false(ticked(after, fx->device));
+	g_assert_true(ticked(after, hall));
+	g_assert_true(ticked(after, den));
+	/* A send that arrived is no press. */
+	exec_sql(fx, "INSERT INTO book_send (book_id, book_file_id, user_id, device_id, address_key, book_label,"
+		" user_label, device_label, why, state, lease, ended_at) SELECT %" G_GINT64_FORMAT ", (SELECT id FROM book_file"
+		" WHERE book_id = %" G_GINT64_FORMAT "), 3, %" G_GINT64_FORMAT ", sha256(convert_to('" DEVICE "', 'UTF8')),"
+		" 'The Gull Road by Ann Example', 'reader', 'Kitchen tablet', 'arrived', 'failed', gen_random_uuid(), now()",
+		fx->pdf, fx->pdf, fx->device);
+	g_clear_pointer(&after, g_free);
+	after = page(fx, fx->reader, pdf, 200);
+	g_assert_false(ticked(after, fx->device));
+	g_assert_true(ticked(after, hall));
+}
+
+/* Spec: One device ticked of three, none ticked, and the field of before */
+static void
+test_several_post(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *send = g_strdup_printf("%s/send", path);
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *refused = NULL;
+	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	gint64 den = reader_device(fx, "Den paperwhite", "den@kindle.example", 2);
+
+	/* None ticked: the card again, saying so, and nothing sent. */
+	g_assert_cmpuint(post(fx, fx->reader, path, send, NULL, &location, NULL), ==, 303);
+	g_assert_nonnull(strstr(location, "done=send-none"));
+	{
+		g_autofree gchar *card = page(fx, fx->reader, location, 200);
+
+		g_assert_nonnull(strstr(card, "Tick at least one device."));
+		g_assert_nonnull(strstr(card, "send-devices"));
+	}
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 0);
+	/* One of three. */
+	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes", den);
+	g_clear_pointer(&location, g_free);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, &location, NULL), ==, 303);
+	g_assert_nonnull(strstr(location, "done=send-queued"));
+	g_assert_null(strstr(location, "several"));
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 1);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send WHERE device_id = %" G_GINT64_FORMAT,
+		den), ==, 1);
+	/* The one field of a page drawn before the boxes, on another book. */
+	{
+		g_autofree gchar *pdf = book_path(fx->pdf);
+		g_autofree gchar *pdf_send = g_strdup_printf("%s/send", pdf);
+		g_autofree gchar *old = g_strdup_printf("device=%" G_GINT64_FORMAT, hall);
+
+		g_clear_pointer(&location, g_free);
+		g_assert_cmpuint(post(fx, fx->reader, pdf, pdf_send, old, &location, NULL), ==, 303);
+		g_assert_nonnull(strstr(location, "done=send-queued"));
+		g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send WHERE device_id = %" G_GINT64_FORMAT
+			" AND book_id = %" G_GINT64_FORMAT, hall, fx->pdf), ==, 1);
+	}
+	/* A revoked device among those ticked: none, and the page names it. */
+	exec_sql(fx, "UPDATE book_device SET state = 'revoked' WHERE id = %" G_GINT64_FORMAT, hall);
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes&device-%" G_GINT64_FORMAT "=yes", fx->device, hall);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, NULL, &refused), ==, 409);
+	g_assert_nonnull(strstr(refused, "Nothing was sent. Hall reader: an administrator revoked the address."));
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 2);
+	/* A box that is not a number: not one this page made. */
+	g_assert_cmpuint(post(fx, fx->reader, path, send, "device-x=yes", NULL, NULL), ==, 404);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 2);
+}
+
+/* Spec: Another person's device among those ticked */
+static void
+test_several_others(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *send = g_strdup_printf("%s/send", path);
+	g_autofree gchar *form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes&device-%" G_GINT64_FORMAT "=yes",
+		fx->device, fx->admin_device);
+
+	reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, NULL, NULL), ==, 404);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 0);
+}
+
+/* Spec: Send it again, to one device sent to and one not */
+static void
+test_several_again(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *send = g_strdup_printf("%s/send", path);
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *field = NULL;
+	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+
+	send_in(fx, "sent", NULL);
+	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes&device-%" G_GINT64_FORMAT "=yes", fx->device, hall);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, NULL, &body), ==, 200);
+	g_assert_nonnull(strstr(body, "Send it again?"));
+	g_assert_nonnull(strstr(body, "Kitchen tablet: sent on "));
+	g_assert_nonnull(strstr(body, "; it is sent again."));
+	g_assert_nonnull(strstr(body, "Hall reader: not sent yet; it is sent now."));
+	g_assert_nonnull(strstr(body, ">Send to these 2 devices</button>"));
+	g_assert_nonnull(strstr(body, "Back to the book"));
+	field = g_strdup_printf("name=\"device-%" G_GINT64_FORMAT "\"", hall);
+	g_assert_nonnull(strstr(body, field));
+	g_assert_nonnull(strstr(body, "name=\"again\""));
+	no_script_no_style(body);
+	/* Nothing is sent before its button. */
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 1);
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes&device-%" G_GINT64_FORMAT "=yes&again=yes", fx->device,
+		hall);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, &location, NULL), ==, 303);
+	g_assert_nonnull(strstr(location, "done=send-queued-several"));
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send WHERE state = 'queued'"), ==, 2);
+	/* The card then has a row of each send, each naming its device. */
+	{
+		g_autofree gchar *card = page(fx, fx->reader, location, 200);
+
+		g_assert_cmpuint(count_of(card, "class=\"send-row\""), ==, 3);
+		g_assert_nonnull(strstr(card, ", to Hall reader, by hand:"));
+		g_assert_nonnull(strstr(card, ", to Kitchen tablet, by hand:"));
+		g_assert_nonnull(strstr(card, "Queued: Axis mails it to each device you ticked"));
+	}
+	/* One device alone: the page as it was, with its one button. */
+	exec_sql(fx, "UPDATE book_send SET state = 'sent', lease = gen_random_uuid(), ending_at = now(), ended_at = now()"
+		" WHERE state = 'queued'");
+	g_clear_pointer(&form, g_free);
+	g_clear_pointer(&body, g_free);
+	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes", hall);
+	g_assert_cmpuint(post(fx, fx->reader, path, send, form, NULL, &body), ==, 200);
+	g_assert_nonnull(strstr(body, ">Send it again</button>"));
+	g_assert_nonnull(strstr(body, "Hall reader: sent on "));
+	g_assert_nonnull(strstr(body, "name=\"device\""));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -954,6 +1228,11 @@ main(int argc, char **argv)
 	ADD_CASE("/web/books/history-private", test_history_private);
 	ADD_CASE("/web/jobs/send-retry-elsewhere", test_send_retry_elsewhere);
 	ADD_CASE("/books/kindle/send-when-it-arrives-series/choice", test_follow_wish);
+	ADD_CASE("/web/books/send-several/card", test_several_card);
+	ADD_CASE("/web/books/send-several/default-ticks", test_several_default_ticks);
+	ADD_CASE("/web/books/send-several/post", test_several_post);
+	ADD_CASE("/web/books/send-several/others", test_several_others);
+	ADD_CASE("/web/books/send-several/again", test_several_again);
 
 	return g_test_run();
 }
