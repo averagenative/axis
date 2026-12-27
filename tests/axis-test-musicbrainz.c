@@ -107,8 +107,17 @@ handle(
 	const gchar *query = request->query != NULL ? request->query : "";
 
 	g_atomic_int_inc(&self->requests);
+	if (take_one(&self->slow))
+		g_usleep((gulong)g_atomic_int_get(&self->slow_ms) * 1000);
 	if (take_one(&self->hanging)) {
 		answer->hang = TRUE;
+		return;
+	}
+	if (g_atomic_int_get(&self->busy) > 0 && !take_one(&self->busy_skip) && take_one(&self->busy)) {
+		answer_text(answer, 503, "{\"error\": \"a made-up slow-down\"}");
+		answer->headers = g_new0(gchar *, 3);
+		answer->headers[0] = g_strdup("Retry-After");
+		answer->headers[1] = g_strdup_printf("%d", g_atomic_int_get(&self->busy_wait_s));
 		return;
 	}
 	if (g_strcmp0(g_atomic_pointer_get(&self->failing_path), path) == 0 || take_one(&self->failing)) {
@@ -229,6 +238,28 @@ axis_test_musicbrainz_hanging(
 	gint                 n
 ){
 	g_atomic_int_set(&self->hanging, n);
+}
+
+void
+axis_test_musicbrainz_busy(
+	AxisTestMusicBrainz *self,
+	gint                 skip,
+	gint                 n,
+	gint                 wait_s
+){
+	g_atomic_int_set(&self->busy_wait_s, wait_s);
+	g_atomic_int_set(&self->busy_skip, skip);
+	g_atomic_int_set(&self->busy, n);
+}
+
+void
+axis_test_musicbrainz_slow(
+	AxisTestMusicBrainz *self,
+	gint                 n,
+	gint                 ms
+){
+	g_atomic_int_set(&self->slow_ms, ms);
+	g_atomic_int_set(&self->slow, n);
 }
 
 void

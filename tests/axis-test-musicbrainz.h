@@ -8,8 +8,9 @@
  * test-meta-musicbrainz.c keeps a stand-in of its own, with the faults the
  * provider's tests need; this one answers each call of design.md section 2
  * as the fixtures do, counts what it was asked, can answer with something
- * that cannot be read, and can be given an answer of a test's own for a
- * request (a made-up artist's list, an error status).
+ * that cannot be read, can ask Axis to slow down or answer late, and can be
+ * given an answer of a test's own for a request (a made-up artist's list, an
+ * error status).
  */
 
 #ifndef AXIS_TEST_MUSICBRAINZ_H
@@ -58,6 +59,11 @@ typedef struct
 	gint                  single;	/* atomic: it finds B11 instead, the single of the title track */
 	gint                  various;	/* atomic: it finds B12 only, a compilation of Various Artists */
 	gpointer              failing_path;	/* atomic (a string): requests of this path always answer 500 */
+	gint                  busy;	/* atomic: answers of 503 with Retry-After (asked to slow down), to come */
+	gint                  busy_skip;	/* atomic: answers given as usual before them */
+	gint                  busy_wait_s;	/* atomic: their Retry-After, in seconds */
+	gint                  slow;	/* atomic: answers that come late, to come */
+	gint                  slow_ms;	/* atomic: how late, in milliseconds */
 	GMutex                lock;
 	GPtrArray            *answers;	/* a test's own answers, under @lock */
 } AxisTestMusicBrainz;
@@ -91,6 +97,26 @@ void
 axis_test_musicbrainz_hanging(
 	AxisTestMusicBrainz *self,
 	gint                 n
+);
+
+/* After @skip answers as usual, the next @n are a 503 with "Retry-After:
+ * @wait_s" (0 for none to wait), as MusicBrainz asks an address to slow
+ * down. */
+void
+axis_test_musicbrainz_busy(
+	AxisTestMusicBrainz *self,
+	gint                 skip,
+	gint                 n,
+	gint                 wait_s
+);
+
+/* The next @n answers come @ms milliseconds late (the stand-in answers one
+ * request at a time). */
+void
+axis_test_musicbrainz_slow(
+	AxisTestMusicBrainz *self,
+	gint                 n,
+	gint                 ms
 );
 
 /* From now on a request to @path (as "/ws/2/release-group") whose query

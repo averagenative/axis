@@ -49,8 +49,11 @@ struct _AxisMusic
 	/* The probe recognition reads files with (stage 4): %NULL until
 	 * axis_music_set_probe(). */
 	AxisProbe    *probe;
-	/* For tests: a recognition run's time (0: AXIS_MUSIC_IDENTIFY_RUN_S). */
+	/* For tests: a recognition run's time (0: AXIS_MUSIC_IDENTIFY_RUN_S),
+	 * and its first pause after MusicBrainz asked it to slow down (0:
+	 * AXIS_MUSIC_IDENTIFY_SLOW_S). */
 	guint         identify_run_ms;
+	guint         identify_slow_ms;
 	/* Music on disk's notice of folders that wait (atomic): 1 while it is
 	 * the counted one, which it stays until at most
 	 * AXIS_MUSIC_DISK_SINGLES_BACK wait, so that a count near the line

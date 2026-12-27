@@ -737,12 +737,13 @@ fetch_releases_now(
 
 gboolean
 axis_meta_music_fetch_release(
-	AxisMeta      *self,
-	const gchar   *mbid,
-	gboolean       person,
-	GCancellable  *cancellable,
-	gint64        *title_id,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *mbid,
+	gboolean            person,
+	GCancellable       *cancellable,
+	gint64             *title_id,
+	AxisMetaMusicRead  *read,
+	GError            **error
 ){
 	g_autoptr(AxisMetaMusicRelease) release = NULL;
 	g_autoptr(AxisMetaTitle) group = NULL;
@@ -759,6 +760,8 @@ axis_meta_music_fetch_release(
 
 	if (title_id != NULL)
 		*title_id = 0;
+	if (read != NULL)
+		axis_meta_music_read_clear(read);
 	if (!axis_meta_mbid_valid(mbid)) {
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a MusicBrainz id");
 		return FALSE;
@@ -772,7 +775,7 @@ axis_meta_music_fetch_release(
 		g_set_error_literal(&local, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "MusicBrainz's answer cannot be "
 			"read: the release names no album");
 	}
-	if (!finish(&fetch, ok, local, NULL, error))
+	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
 	region = axis_region_country(self->settings);
 	conn = acquire(self, error);
@@ -792,13 +795,14 @@ axis_meta_music_fetch_release(
 
 gboolean
 axis_meta_music_find_albums(
-	AxisMeta      *self,
-	const gchar   *artist,
-	const gchar   *album,
-	gboolean       person,
-	GCancellable  *cancellable,
-	GArray       **title_ids,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *artist,
+	const gchar        *album,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
 ){
 	g_autoptr(GPtrArray) titles = NULL;
 	g_autofree gchar *by = NULL;
@@ -815,6 +819,8 @@ axis_meta_music_find_albums(
 	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
 
 	*title_ids = NULL;
+	if (read != NULL)
+		axis_meta_music_read_clear(read);
 	what = axis_meta_query_clean(album);
 	by = axis_meta_query_clean(artist);
 	if (what == NULL) {
@@ -836,7 +842,7 @@ axis_meta_music_find_albums(
 	if (entry == NULL)
 		return FALSE;
 	ok = entry->info->search(entry->info, &fetch, AXIS_META_KIND_ALBUM, text, 0, 1, &titles, &local);
-	if (!finish(&fetch, ok, local, NULL, error))
+	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
 	conn = acquire(self, error);
 	if (conn == NULL)
@@ -861,12 +867,13 @@ axis_meta_music_find_albums(
 
 gboolean
 axis_meta_music_fetch_album(
-	AxisMeta      *self,
-	const gchar   *mbid,
-	gboolean       person,
-	GCancellable  *cancellable,
-	gint64        *title_id,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *mbid,
+	gboolean            person,
+	GCancellable       *cancellable,
+	gint64             *title_id,
+	AxisMetaMusicRead  *read,
+	GError            **error
 ){
 	g_autoptr(AxisMetaTitle) title = NULL;
 	g_autofree gchar *problem = NULL;
@@ -881,6 +888,8 @@ axis_meta_music_fetch_album(
 
 	if (title_id != NULL)
 		*title_id = 0;
+	if (read != NULL)
+		axis_meta_music_read_clear(read);
 	if (!axis_meta_mbid_valid(mbid)) {
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a MusicBrainz id");
 		return FALSE;
@@ -898,7 +907,7 @@ axis_meta_music_fetch_album(
 		g_set_error(&local, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "MusicBrainz's answer cannot be used: %s",
 			problem != NULL ? problem : "it is about another album");
 	}
-	if (!finish(&fetch, ok, local, NULL, error))
+	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
 	title->detail = TRUE;
 	conn = acquire(self, error);
