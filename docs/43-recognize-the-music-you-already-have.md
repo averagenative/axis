@@ -110,6 +110,14 @@ that you use never waits for it.
    another release of the album fits every file with nothing off, Axis asks
    you instead, because that may be the edition that you have.
 
+   A file's recording id is strong evidence when it's the track's. When it
+   isn't, but the file's title, its disc and number, and its length (within
+   10 seconds) are the track's, Axis matches the file as if it had no
+   recording id. MusicBrainz merges recordings and points tracks at the
+   recording it keeps, so an id in older tags can go stale. Without that
+   rule, one such file kept a whole album folder from being recognized. An
+   import of a download weighs recording ids the same way.
+
 Axis looks at folders whose files carry a release id first, because each
 costs one question to MusicBrainz. It asks MusicBrainz at most one question
 a second, in the lane that leaves room for people's own searches. What it
@@ -450,7 +458,12 @@ was recorded.
   far off (recognized), with three (asked), and with one whose title
   differs too (asked); 3 files with one 25 seconds off; files without track
   numbers; the folders checked again after the update; and a file that
-  couldn't be read as audio, read again.
+  couldn't be read as audio, read again. Also on 2026-12-26: a folder of
+  two discs in which one file's recording id isn't the one that MusicBrainz
+  gives its track (recognized, every file linked), the folders checked again
+  after that update, the reason of a folder of one file and of two files
+  that don't fit, and a download with one such file (filed, by
+  `tests/test-music-import.c`).
 - **Music on disk**, its notice for one folder and for six, an answer, a
   folder that waits and says why, a folder that a scan missed,
   **Missing songs**, its filter and its confirmation are covered by

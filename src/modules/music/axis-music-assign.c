@@ -355,17 +355,16 @@ pair_distance(
 	AxisMusicPair             *pair
 ){
 	Distance d = { 0.0, 0.0 };
-	gboolean same = FALSE;
+	gboolean title_fits = FALSE;
+	gboolean length_fits = TRUE;
+	gboolean length_near = TRUE;
+	gboolean number_fits = FALSE;
+	gboolean length_known = FALSE;
+	gboolean length_fits_anchored;
+	gboolean recording_differs = FALSE;
+	gint64 longer_ms = 0;
 
-	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, titles_apart(fk->title, tk->title, &same));
-	if (pair != NULL) {
-		pair->title_fits = same;
-		pair->length_fits = TRUE;
-		pair->length_near = TRUE;
-		pair->number_fits = FALSE;
-		pair->length_known = FALSE;
-		pair->longer_ms = 0;
-	}
+	add(&d, AXIS_MUSIC_WEIGHT_TRACK_TITLE, titles_apart(fk->title, tk->title, &title_fits));
 	if (file->length_ms >= 0 && track->length_ms >= 0) {
 		gint64 diff = ABS(file->length_ms - track->length_ms);
 		gdouble penalty = 0.0;
@@ -374,34 +373,49 @@ pair_distance(
 		if (diff > grace_ms)
 			penalty = (gdouble)(diff - grace_ms) / (gdouble)MAX(AXIS_MUSIC_LENGTH_FULL_MS - grace_ms, 1);
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_LENGTH, penalty);
-		if (pair != NULL) {
-			pair->length_fits = diff <= grace_ms;
-			pair->length_near = diff <= 2 * grace_ms;
-			pair->length_known = TRUE;
-			pair->longer_ms = file->length_ms - track->length_ms;
-		}
+		length_fits = diff <= grace_ms;
+		length_near = diff <= 2 * grace_ms;
+		length_known = TRUE;
+		longer_ms = file->length_ms - track->length_ms;
 	}
 	if (file->number > 0) {
-		gboolean fits = (file->number == track->position && (file->disc <= 0 || file->disc == track->medium)) ||
+		number_fits = (file->number == track->position && (file->disc <= 0 || file->disc == track->medium)) ||
 			(file->disc <= 0 && file->number == track->index);
-
-		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, fits ? 0.0 : 1.0);
-		if (pair != NULL)
-			pair->number_fits = fits;
+		add(&d, AXIS_MUSIC_WEIGHT_TRACK_INDEX, number_fits ? 0.0 : 1.0);
 	}
 	/* (Stage 4.)  Its title and its number name the track: a length up to
 	 * the long grace is that track's, as rounded or entered by hand. */
-	if (pair != NULL)
-		pair->length_fits_anchored = pair->length_fits || (pair->title_fits && pair->number_fits &&
-			pair->length_known && ABS(pair->longer_ms) <= AXIS_MUSIC_GRACE_LONG_MS);
+	length_fits_anchored = length_fits || (title_fits && number_fits && length_known &&
+		ABS(longer_ms) <= AXIS_MUSIC_GRACE_LONG_MS);
 	if (file->artist != NULL && track->artist != NULL)
 		add(&d, AXIS_MUSIC_WEIGHT_TRACK_ARTIST, memo_artist_distance(memo, file->artist, fk->artist_key,
 			track->artist, tk->artist_key));
-	if (file->recording_id != NULL && track->recording_id != NULL)
-		add(&d, AXIS_MUSIC_WEIGHT_RECORDING, g_ascii_strcasecmp(file->recording_id, track->recording_id) == 0 ? 0.0 :
-			1.0);
-	if (pair != NULL)
+	/* (Stage 4.)  The same recording id is strong evidence.  Another one is
+	 * left out, as if the file had none, when the title, the number (on the
+	 * file's disc, when it states one) and the length (within the anchored
+	 * grace, or not known) say the file is this track: an id alone that
+	 * disagrees with them is more often a stale tag (MusicBrainz merges
+	 * recordings and points tracks at others) than another song, and a file
+	 * with no recording id, nearly every MP3, is taken on exactly that
+	 * evidence.  Otherwise it weighs as before. */
+	if (file->recording_id != NULL && track->recording_id != NULL) {
+		recording_differs = g_ascii_strcasecmp(file->recording_id, track->recording_id) != 0;
+		if (!recording_differs)
+			add(&d, AXIS_MUSIC_WEIGHT_RECORDING, 0.0);
+		else if (!(title_fits && number_fits && length_fits_anchored))
+			add(&d, AXIS_MUSIC_WEIGHT_RECORDING, 1.0);
+	}
+	if (pair != NULL) {
+		pair->title_fits = title_fits;
+		pair->length_fits = length_fits;
+		pair->length_near = length_near;
+		pair->number_fits = number_fits;
+		pair->length_known = length_known;
+		pair->longer_ms = longer_ms;
+		pair->length_fits_anchored = length_fits_anchored;
+		pair->recording_differs = recording_differs;
 		pair->distance = value_of(&d);
+	}
 	return value_of(&d);
 }
 
