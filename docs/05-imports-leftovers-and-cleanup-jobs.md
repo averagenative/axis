@@ -981,7 +981,10 @@ What to expect:
 
 Until a removed file is deleted from the recycle folder, an administrator
 can put it back. This works the same way for a file that you deleted from
-its own page.
+its own page, and for a song of an album that you removed with **Remove
+and recycle its files** (see
+[Change or remove an album](39-find-and-download-music.md#change-or-remove-an-album)):
+such a song comes back as a file of no album.
 
 1. Open **Duplicates**, then **Recycled duplicates**.
 2. Select **Put it back** under the file. The link is there while the file

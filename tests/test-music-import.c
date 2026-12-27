@@ -4686,6 +4686,145 @@ test_title_close_held(Fixture *fx, gconstpointer data)
 	g_assert_false(in_music(fx, ALBUM_DIR "/08 - Example Bey.flac"));
 }
 
+/* ── Two albums (3.31, 3.37) ────────────────────────────────────── */
+
+/* The duo's Copperfen Nights, of the same title and tracks as the singer's
+ * (the stand-in's B10), added with the Music folder and the profile
+ * "Lossless", its releases fetched: the album's id. */
+static gint64
+duo_album(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaSearchAnswer answer;
+	AxisMusicAdd add;
+	gint64 title;
+	gint64 album = 0;
+
+	g_atomic_int_set(&fx->mb->two_groups, 1);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_MUSICBRAINZ_NAME, AXIS_META_KIND_ALBUM, "Copperfen Nights", 0,
+		WAIT, &answer, &error));
+	g_assert_no_error(error);
+	axis_meta_search_answer_clear(&answer);
+	g_atomic_int_set(&fx->mb->two_groups, 0);
+	title = query_int(fx, "SELECT id FROM meta_title WHERE kind = 'album' AND provider_id = '" AXIS_TEST_MB_B10 "'");
+	g_assert_cmpint(title, >, 0);
+	memset(&add, 0, sizeof(add));
+	add.title_id = title;
+	add.root_id = fx->root_id;
+	add.profile_id = query_int(fx, "SELECT id FROM music_profile WHERE name = 'Lossless'");
+	g_assert_true(axis_music_add(fx->music, &add, "root", &album, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_fetch_releases(fx->music, title, NULL, &error));
+	g_assert_no_error(error);
+	return album;
+}
+
+/* The tags of the duo's album's files, as MusicBrainz's tagger writes them. */
+static const gchar *const duo_tagged[] = {
+	"-a", "Bo Sample", "-A", "Copperfen Nights", "-g", AXIS_TEST_MB_B10, "-r", "e2000000-0000-4000-8000-", "-y", "2019",
+	NULL
+};
+
+#define DUO_FLAC "Bo Sample - Copperfen Nights (2019) [FLAC] [duo]"
+
+/*
+ * Task 3.31, spec (music): Other work goes on.  One album's download is
+ * held for a person's answer; another album's download finishes meanwhile
+ * and is imported, without waiting for that answer, which is still asked.
+ */
+static void
+test_other_work_goes_on(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *other = NULL;
+	g_autofree gchar *still = NULL;
+	gint64 album;
+	gint64 duo;
+	gint64 held = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	/* (The duo's first: the search that finds it finds the singer's too.) */
+	duo = duo_album(fx);
+	album = copperfen(fx);
+	g_assert_cmpint(duo, !=, album);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 9, &held);
+	assert_starts(said, "blocked music_part: The download brings 9 of the 12 songs Copperfen Nights lacks.");
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_WAITING);
+
+	/* The other album's download, while the first waits: imported. */
+	other = import_tracks(fx, duo, DUO_FLAC, duo_tagged, 1, 12, NULL);
+	assert_starts(other, "imported");
+	g_assert_cmpint(songs_of(fx, duo), ==, 12);
+	g_assert_cmpint(state_of(fx, duo, NULL), ==, AXIS_ALBUM_IN_LIBRARY);
+	g_assert_true(in_music(fx, ALBUM_DIR "/01 - Copperfen Nights.flac"));
+
+	/* The first still waits for its answer, nothing of it filed. */
+	still = q(fx, "SELECT state || ' ' || coalesce(reason, '-') FROM import WHERE id = %" G_GINT64_FORMAT, held);
+	g_assert_cmpstr(still, ==, "blocked music_part");
+	g_assert_cmpint(songs_of(fx, album), ==, 0);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_WAITING);
+	{
+		g_autofree gchar *open = q(fx, "SELECT count(*) FROM music_grab WHERE album_id = %" G_GINT64_FORMAT
+			" AND closed_at IS NULL", album);
+
+		g_assert_cmpstr(open, ==, "1");
+	}
+}
+
+/*
+ * Task 3.37, spec (music): The choice changed.  An album is filed by the
+ * first naming choice; the choice is changed while it is in the library:
+ * none of its files is renamed or moved, and the next album Axis files is
+ * named by the new choice.
+ */
+static void
+test_naming_changed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *between = NULL;
+	g_autofree gchar *folder = NULL;
+	gint64 album;
+	gint64 duo;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	/* (The duo's first: the search that finds it finds the singer's too.) */
+	duo = duo_album(fx);
+	album = copperfen(fx);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_true(in_music(fx, ALBUM_DIR "/03 - The Saltmere Road.flac"));
+	before = music_tree(fx);
+
+	/* The choice changed: nothing in the library moves. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_NAMING, "year-album", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_music_naming_get(fx->music), ==, AXIS_MUSIC_NAMING_YEAR_ALBUM);
+	between = music_tree(fx);
+	g_assert_cmpstr(between, ==, before);
+	folder = q(fx, "SELECT folder FROM music_album WHERE id = %" G_GINT64_FORMAT, album);
+	g_assert_cmpstr(folder, ==, ALBUM_DIR);
+
+	/* The next album filed is named by the new choice; the first stays. */
+	g_free(said);
+	said = import_tracks(fx, duo, DUO_FLAC, duo_tagged, 1, 12, NULL);
+	assert_starts(said, "imported");
+	g_assert_true(in_music(fx, "Bo Sample/2019 - Copperfen Nights/03 - The Saltmere Road.flac"));
+	g_assert_true(in_music(fx, ALBUM_DIR "/03 - The Saltmere Road.flac"));
+	g_assert_false(in_music(fx, "Bo Sample/2019 - Copperfen Nights (2019)/03 - The Saltmere Road.flac"));
+	g_free(folder);
+	folder = q(fx, "SELECT folder FROM music_album WHERE id = %" G_GINT64_FORMAT, album);
+	g_assert_cmpstr(folder, ==, ALBUM_DIR);
+	g_free(folder);
+	folder = q(fx, "SELECT folder FROM music_album WHERE id = %" G_GINT64_FORMAT, duo);
+	g_assert_cmpstr(folder, ==, "Bo Sample/2019 - Copperfen Nights");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -4703,6 +4842,8 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import/every-song-already", Fixture, NULL, test_every_song_already);
 	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-release-only", Fixture, NULL, test_chosen_release_only);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/part", Fixture, NULL, test_part_then_rest);
+	AXIS_TEST_ADD_DB_CASE("/music/hold/other-work-goes-on", Fixture, NULL, test_other_work_goes_on);
+	AXIS_TEST_ADD_DB_CASE("/music/setup/naming-changed", Fixture, NULL, test_naming_changed);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/refuse", Fixture, NULL, test_refuse_held);
 	AXIS_TEST_ADD_DB_CASE("/music/names/taken", Fixture, NULL, test_name_taken);
 	AXIS_TEST_ADD_DB_CASE("/music/names/taken-folded", Fixture, NULL, test_name_taken_folded);

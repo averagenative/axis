@@ -35,6 +35,7 @@
 #include "axis-test-db.h"
 #include "axis-test-library.h"
 #include "axis-test-musicbrainz.h"
+#include "axis-test-tags.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
@@ -944,12 +945,14 @@ digest_of(const gchar *path)
 	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)bytes, length);
 }
 
-/* Spec (music): Tags untouched: the import folder writes no tag (its switch
- * waits for the tag writer): each song filed is the file put there, byte for
- * byte. */
+/* Spec (music): Tags untouched, task 6.7: "Tag what this folder brings in"
+ * is off by default, and while it is off the import folder writes no tag,
+ * even with "Write tags at import" on: each song filed is the file put
+ * there, byte for byte, its tags its own, with no note. */
 static void
 test_tags_untouched(Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GError) error = NULL;
 	g_autoptr(GPtrArray) before = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *drop = NULL;
 	guint i;
@@ -957,8 +960,12 @@ test_tags_untouched(Fixture *fx, gconstpointer data)
 	(void)data;
 	if (!tools(fx))
 		return;
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, "true", &error));
+	g_assert_no_error(error);
 	(void)copperfen(fx, TRUE);
 	choose(fx, TRUE, FALSE, FALSE);
+	/* (Off by default: the choices saved never named it.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_import_folder WHERE NOT tags"), ==, 1);
 	drop = in_inbox(fx, DROP);
 	make_tracks(drop, tagged, 1, 12);
 	for (i = 0; i < G_N_ELEMENTS(tracks); i++) {
@@ -975,7 +982,86 @@ test_tags_untouched(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpstr(after, ==, g_ptr_array_index(before, i));
 	}
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE tags <> 'pending'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE tags = 'own' AND tags_note IS NULL"), ==, 12);
+}
+
+/* The bytes of the file at @path. */
+static GBytes *
+bytes_at(const gchar *path)
+{
+	g_autoptr(GError) error = NULL;
+	gchar *bytes = NULL;
+	gsize length = 0;
+
+	g_assert_true(g_file_get_contents(path, &bytes, &length, &error));
+	g_assert_no_error(error);
+	return g_bytes_new_take(bytes, length);
+}
+
+/* Task 6.7: with "Tag what this folder brings in" on, each song the import
+ * folder files is written with the album's facts from MusicBrainz, as a
+ * download's song is at its import: the audio and every tag Axis does not
+ * own are the bytes put there, and the album's, the release's and the
+ * song's tags are Axis's.  The folder's switch decides, so "Write tags at
+ * import" is off here. */
+static void
+test_tags_written(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) before = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+	g_autofree gchar *drop = NULL;
+	g_autofree gchar *matched = NULL;
+	AxisMusicImportFolderChoices choices;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_TAGS_AT_IMPORT, "false", &error));
+	g_assert_no_error(error);
+	(void)copperfen(fx, TRUE);
+	memset(&choices, 0, sizeof(choices));
+	choices.dest_root_id = fx->root_id;
+	choices.tags = TRUE;
+	g_assert_true(axis_music_import_folder_save(fx->music, fx->inbox_id, &choices, "root", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_import_folder WHERE tags"), ==, 1);
+	drop = in_inbox(fx, DROP);
+	make_tracks(drop, tagged, 1, 12);
+	for (i = 0; i < G_N_ELEMENTS(tracks); i++) {
+		g_autofree gchar *name = g_strdup_printf("%02u - %s.flac", i + 1, tracks[i].title);
+		g_autofree gchar *path = g_build_filename(drop, name, NULL);
+
+		g_ptr_array_add(before, bytes_at(path));
+	}
+	file_through(fx, DROP);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis' AND tags_note IS NULL"), ==, 12);
+	matched = q(fx, "SELECT r.mbid FROM music_album a JOIN meta_music_release r ON r.id = a.matched_release_id");
+	g_assert_nonnull(matched);
+	for (i = 0; i < G_N_ELEMENTS(tracks); i++) {
+		g_autofree gchar *rel = g_strdup_printf(ALBUM_DIR "/%02u - %s.flac", i + 1, tracks[i].title);
+		g_autofree gchar *path = g_build_filename(fx->music_dir, rel, NULL);
+		g_autofree gchar *number = g_strdup_printf("%u", i + 1);
+		g_autoptr(GBytes) out = bytes_at(path);
+		g_autoptr(AxisTestTags) t = NULL;
+		const guint8 *a;
+		const guint8 *b;
+		gsize a_n = 0;
+		gsize b_n = 0;
+
+		a = g_bytes_get_data(g_ptr_array_index(before, i), &a_n);
+		b = g_bytes_get_data(out, &b_n);
+		axis_test_tags_assert_kept(a, a_n, b, b_n, FALSE);
+		t = axis_test_tags_read(b, b_n);
+		g_assert_nonnull(t);
+		g_assert_true(t->flac);
+		g_assert_cmpstr(axis_test_tags_value(t, "TITLE", NULL), ==, tracks[i].title);
+		g_assert_cmpstr(axis_test_tags_value(t, "ALBUM", NULL), ==, "Copperfen Nights");
+		g_assert_cmpstr(axis_test_tags_value(t, "ALBUMARTIST", NULL), ==, "Bo Sample");
+		g_assert_cmpstr(axis_test_tags_value(t, "TRACKNUMBER", NULL), ==, number);
+		g_assert_cmpstr(axis_test_tags_value(t, "MUSICBRAINZ_ALBUMID", NULL), ==, matched);
+		g_assert_cmpstr(axis_test_tags_value(t, "MUSICBRAINZ_RELEASEGROUPID", NULL), ==, AXIS_TEST_MB_B1);
+	}
 }
 
 /* The hostile cases: each waits with its code, and nothing is filed. */
@@ -2117,6 +2203,7 @@ main(int argc, char *argv[])
 		test_clean_up_leaves_other_files);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/missing-songs-only", Fixture, NULL, test_missing_songs_only);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/tags-untouched", Fixture, NULL, test_tags_untouched);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/tags-written", Fixture, NULL, test_tags_written);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/not-music", Fixture, NULL, test_not_music);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/several-albums", Fixture, NULL, test_several_albums);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/loose-song", Fixture, NULL, test_loose_song);

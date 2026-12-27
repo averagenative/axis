@@ -128,7 +128,9 @@ typedef struct
 	gint64           matched;
 	gchar           *filed_artist;
 	gchar           *filed_album;
-	/* The setting "Write tags at import", as the import began. */
+	/* Whether its songs are written with tags: the setting "Write tags at
+	 * import" as the import began, or for what was put into an import
+	 * folder, that folder's "Tag what this folder brings in". */
 	gboolean         tags;
 } Album;
 
@@ -488,8 +490,9 @@ load_folders(
 	params[0] = artist;
 	params[1] = root;
 	if (album->artist_id > 0) {
-		if (!axis_db_conn_exec(conn, "SELECT folder FROM music_artist_folder WHERE artist_id = $1::bigint"
-		        " AND root_id = $2::bigint", 2, params, &rows, error))
+		if (!axis_db_conn_exec(conn, "SELECT f.folder FROM music_artist_folder f JOIN music_artist m"
+		        " ON m.id = f.artist_id WHERE m.artist_id = $1::bigint AND f.root_id = $2::bigint", 2, params, &rows,
+		        error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(rows) > 0)
 			album->artist_dir = stored_path_bytes(axis_db_result_get_text(rows, 0, 0));
@@ -1012,6 +1015,7 @@ resolve(
 	{
 		g_autoptr(AxisDbResult) agreed = NULL;
 		g_autoptr(AxisDbResult) folders = NULL;
+		gboolean folder_tags = FALSE;
 
 		params[0] = album_text;
 		params[1] = download;
@@ -1024,17 +1028,19 @@ resolve(
 				album->agreed_question = g_strdup(axis_db_result_get_text(agreed, 0, 1));
 			}
 		} else if (!axis_music_drop_agreed(conn, album_id, &album->agreed_how, &album->agreed_question,
-		        &album->near_question, &album->drop_folder, error)) {
+		        &album->near_question, &album->drop_folder, &folder_tags, error)) {
 			/* (What was put into an import folder: its answer is on its row.) */
 			return FALSE;
 		}
 		/* What a person put into an import folder is filed as it is, byte
 		 * for byte: putting it there is their leave to move it, not to tag
-		 * it.  Its tags wait for the folder's own switch, "Tag what this
-		 * folder brings in" (task 6.7, not built), whatever "Write tags at
-		 * import" says (design.md section 8, "Which files Axis writes"). */
+		 * it, unless that folder's own switch, "Tag what this folder brings
+		 * in" (off by default, task 6.7), is on: then its songs are written
+		 * as a download's are.  The folder's switch decides, whatever "Write
+		 * tags at import" says (design.md section 8, "Which files Axis
+		 * writes"). */
 		if (album->drop_folder != NULL)
-			album->tags = FALSE;
+			album->tags = folder_tags;
 		if (!axis_db_conn_exec(conn, "SELECT f FROM music_album a, unnest(a.missing_folders) WITH ORDINALITY AS x (f, n)"
 		        " WHERE a.id = $1::bigint ORDER BY x.n", 1, params, &folders, error))
 			return FALSE;
@@ -2720,13 +2726,12 @@ link_file(
 	g_autofree gchar *import = linked->import_id > 0 ? int_text(linked->import_id) : NULL;
 	g_autofree gchar *release = linked->release_name != NULL ? axis_acquire_text_cut(linked->release_name, 300) :
 		NULL;
-	const Album *owner = target->owner_data;
 	const gchar *params[16];
 	/* What became of its tags (design.md section 8): Axis's, or its own,
-	 * with why when they were asked for.  A song put into an import folder
-	 * was not tagged (resolve()): its tags stay 'pending', for the folder's
-	 * switch of a later task, as before Axis wrote tags. */
-	const gchar *tags = owner != NULL && owner->drop_folder != NULL ? "pending" : "own";
+	 * with why when they were asked for (by "Write tags at import" for a
+	 * download, by the folder's "Tag what this folder brings in" for a song
+	 * put into an import folder: resolve()). */
+	const gchar *tags = "own";
 	g_autofree gchar *tags_note = NULL;
 
 	(void)data;
@@ -2852,8 +2857,11 @@ finished(
 		params[0] = artist;
 		params[1] = root;
 		params[2] = artist_stored;
+		/* (music_artist_folder names the artist's row in Music, as
+		 * recognition records it, not the artist of the catalogue.) */
 		if (!axis_db_conn_exec(conn, "INSERT INTO music_artist_folder (artist_id, root_id, folder)"
-		        " VALUES ($1::bigint, $2::bigint, $3) ON CONFLICT (artist_id, root_id) DO NOTHING", 3, params, NULL, error))
+		        " SELECT m.id, $2::bigint, $3 FROM music_artist m WHERE m.artist_id = $1::bigint"
+		        " ON CONFLICT (artist_id, root_id) DO NOTHING", 3, params, NULL, error))
 			return FALSE;
 	}
 	if (grab == NULL)

@@ -68,9 +68,8 @@ row_int(
 	return value;
 }
 
-/* "a, b and 3 more": at most @most of @names. */
-static gchar *
-names_said(
+gchar *
+axis_music_names_said(
 	GPtrArray *names,
 	guint      most
 ){
@@ -428,9 +427,7 @@ axis_music_copy_delete(
 		refuse(error, AXIS_MUSIC_ERROR_NOT_FOUND, "Axis no longer manages this album");
 		goto out;
 	}
-	if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM import WHERE module = 'music' AND owner_id = $1::bigint"
-	        " AND state IN ('waiting', 'running', 'blocked')), (SELECT count(*) FROM music_grab WHERE album_id ="
-	        " $1::bigint AND closed_at IS NULL)", 1, params, &open, error))
+	if (!axis_db_conn_exec(conn, AXIS_MUSIC_ALBUM_OPEN_SQL, 1, params, &open, error))
 		goto out;
 	if (row_int(open, 0, 0) > 0 || row_int(open, 0, 1) > 0) {
 		refuse(error, AXIS_MUSIC_ERROR_REFUSED, "an import or a download of this album is open. Let it finish or "
@@ -523,7 +520,7 @@ axis_music_copy_delete(
 			g_ptr_array_add(gone, g_strdup(g_ptr_array_index(copy->lost, i)));
 	}
 	if (gone->len > 0) {
-		g_autofree gchar *songs = names_said(gone, SONGS_SHOWN);
+		g_autofree gchar *songs = axis_music_names_said(gone, SONGS_SHOWN);
 
 		lost = g_strdup_printf(" %u song%s %s in this copy only, so the album no longer has %s: %s.", gone->len,
 			gone->len == 1 ? "" : "s", gone->len == 1 ? "was" : "were", gone->len == 1 ? "it" : "them", songs);
@@ -813,10 +810,7 @@ copy_run(
 ){
 	CopyWork *work = data;
 
-	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_RETENTION, NULL) != NULL)
-		work->retention_s = axis_settings_get_duration(self->settings, AXIS_IMPORT_SETTING_RETENTION);
-	else
-		work->retention_s = 2 * 86400;
+	work->retention_s = axis_music_recycle_retention(self);
 	if (work->keep)
 		(void)axis_music_copies_keep(self, work->album_id, work->signature, work->user, &work->error);
 	else if (work->post) {
@@ -827,8 +821,16 @@ copy_run(
 		(void)axis_music_copies_list(self, work->album_id, &work->albums, &work->error);
 }
 
-static gchar *
-kept_for(gint64 seconds)
+gint64
+axis_music_recycle_retention(AxisMusic *self)
+{
+	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_RETENTION, NULL) != NULL)
+		return axis_settings_get_duration(self->settings, AXIS_IMPORT_SETTING_RETENTION);
+	return 2 * 86400;
+}
+
+gchar *
+axis_music_kept_for(gint64 seconds)
 {
 	if (seconds % 86400 == 0)
 		return g_strdup_printf("%" G_GINT64_FORMAT " %s", seconds / 86400, seconds == 86400 ? "day" : "days");
@@ -850,8 +852,8 @@ confirm_page(
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	g_autofree gchar *title = g_strdup_printf("Delete a copy of %s", copies->label);
 	g_autofree gchar *where = folder_words(copy);
-	g_autofree gchar *names = names_said(copy->names, NAMES_SHOWN);
-	g_autofree gchar *kept = kept_for(work->retention_s);
+	g_autofree gchar *names = axis_music_names_said(copy->names, NAMES_SHOWN);
+	g_autofree gchar *kept = axis_music_kept_for(work->retention_s);
 	g_autofree gchar *formats = copy->formats[0] != '\0' ? g_strdup_printf(" (%s)", copy->formats) : g_strdup("");
 	g_autofree gchar *action = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete", copies->album_id);
 	g_autofree gchar *what = NULL;
@@ -874,7 +876,7 @@ confirm_page(
 		if (other != copy)
 			g_ptr_array_add(stay, folder_words(other));
 	}
-	others = names_said(stay, 5);
+	others = axis_music_names_said(stay, 5);
 	{
 		HtmxHeading *h1 = htmx_h1_new();
 
@@ -902,7 +904,7 @@ confirm_page(
 	}
 	/* The songs only this copy holds: named, and what becomes of them. */
 	if (copy->lost->len > 0) {
-		g_autofree gchar *songs = names_said(copy->lost, SONGS_SHOWN);
+		g_autofree gchar *songs = axis_music_names_said(copy->lost, SONGS_SHOWN);
 		guint n = copy->lost->len;
 		g_autofree gchar *text = g_strdup_printf("%u song%s of the album %s in this copy only: %s. No other copy "
 			"holds %s, so the album will no longer have %s. %s", n, n == 1 ? "" : "s", n == 1 ? "is" : "are", songs,
@@ -914,7 +916,7 @@ confirm_page(
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
 	}
 	if (copy->own && copy->unmatched > 0) {
-		g_autofree gchar *unmatched = names_said(copy->unmatched_names, NAMES_SHOWN);
+		g_autofree gchar *unmatched = axis_music_names_said(copy->unmatched_names, NAMES_SHOWN);
 		g_autofree gchar *text = g_strdup_printf("%u of them %s not matched to a track of the album: %s. %s too.",
 			copy->unmatched, copy->unmatched == 1 ? "is a file Axis has" : "are files Axis has", unmatched,
 			copy->unmatched == 1 ? "It goes" : "They go");
@@ -927,7 +929,7 @@ confirm_page(
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
 		if (copy->unmatched > 0) {
-			g_autofree gchar *unmatched = names_said(copy->unmatched_names, NAMES_SHOWN);
+			g_autofree gchar *unmatched = axis_music_names_said(copy->unmatched_names, NAMES_SHOWN);
 			g_autofree gchar *stays = g_strdup_printf("%u other audio file%s of this folder %s not a track of the "
 				"album, so %s: %s. Once Axis sees that the folder changed, Music on disk may ask you about %s.",
 				copy->unmatched, copy->unmatched == 1 ? "" : "s", copy->unmatched == 1 ? "is" : "are",

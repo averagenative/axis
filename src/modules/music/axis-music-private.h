@@ -126,6 +126,16 @@ axis_music_web_dispatch(
 	" WHERE NOT EXISTS (SELECT 1 FROM music_file csm WHERE csm.album_id = " u ".album_id" \
 	" AND csm.recording_id = cs.recording_id)))"
 
+/* Of the album $1: its imports that are open (waiting, running or held),
+ * and its grabs that are open (a download sent, or waiting To import).
+ * While either is, the album's files may be changing, so nothing moves them
+ * into the recycle folder (Delete this copy, and Remove and recycle its
+ * files). */
+#define AXIS_MUSIC_ALBUM_OPEN_SQL \
+	"SELECT (SELECT count(*) FROM import WHERE module = 'music' AND owner_id = $1::bigint" \
+	" AND state IN ('waiting', 'running', 'blocked')), (SELECT count(*) FROM music_grab WHERE album_id =" \
+	" $1::bigint AND closed_at IS NULL)"
+
 /* What a copy re-queued for recognition keeps of a person's answer: the
  * album it is, when a person decided so (recognition asks nothing again). */
 #define AXIS_MUSIC_COPY_ANSWER_SQL \
@@ -430,9 +440,10 @@ axis_music_identify_drop(
  * @album_id's open import of what was put into an import folder (*@how and
  * *@question %NULL for none), the token of the question of songs that fit
  * only in part they said yes to (*@near, %NULL for none: a yes to that
- * question counts for that question only), and the name of that import
+ * question counts for that question only), the name of that import
  * folder (*@folder,
- * %NULL when the album has no such import open), on @conn
+ * %NULL when the album has no such import open), and whether that folder's
+ * "Tag what this folder brings in" is on (*@tags), on @conn
  * (axis-music-import-folder.c, for the import's resolve()). */
 gboolean
 axis_music_drop_agreed(
@@ -442,6 +453,7 @@ axis_music_drop_agreed(
 	gchar      **question,
 	gchar      **near,
 	gchar      **folder,
+	gboolean    *tags,
 	GError     **error
 );
 
@@ -462,6 +474,32 @@ axis_music_web_import_folder_register(
  * axis_music_web_register(). */
 void
 axis_music_duplicates_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* What the pages that move an album's files into the recycle folder say
+ * (axis-music-duplicates.c, for Duplicates and for Remove and recycle its
+ * files): "a, b and 3 more" (at most @most of @names); how long the
+ * recycle folder keeps a file now, in seconds (the import's setting
+ * import.recycle_retention as it is set, else its default of 2 days); and
+ * such a time in words ("2 days", "12 hours"). */
+gchar *
+axis_music_names_said(
+	GPtrArray *names,
+	guint      most
+);
+
+gint64
+axis_music_recycle_retention(AxisMusic *self);
+
+gchar *
+axis_music_kept_for(gint64 seconds);
+
+/* Remove and recycle its files (axis-music-remove.c, task 3.12); called by
+ * axis_music_web_register(). */
+void
+axis_music_remove_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

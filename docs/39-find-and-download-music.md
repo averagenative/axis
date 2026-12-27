@@ -524,8 +524,9 @@ release that its files matched:
 - for an album of various artists, the compilation flag.
 
 Songs that you put into an import folder are filed as they are, byte for
-byte, even with **Write tags at import** on. See
-[Put music into an import folder](44-put-music-into-an-import-folder.md).
+byte, even with **Write tags at import** on, unless the folder's own
+switch **Tag what this folder brings in** is on. See
+[Tag what this folder brings in](44-put-music-into-an-import-folder.md#tag-what-this-folder-brings-in).
 
 A song of several artists, such as "Bo Sample feat. Ada Example", gets the
 id of each artist, in the credit's order. A release of several types, such
@@ -690,6 +691,15 @@ the download brings:
   question.
 - **Retry the import** is there instead when the download can't be filed
   as it is. Put right what the card says, then select it.
+
+A download of more than 200 audio files waits for you this way, because
+Axis doesn't match that many files by itself. The card says how many audio
+files the download holds. If the download holds more than this album, such
+as several albums of the artist, take the files that aren't this album's
+out of the download's folder, so that 200 audio files or fewer are left,
+then select **Retry the import**. Otherwise, select **Refuse this
+download**. The same happens when you chose a release of more than 200
+tracks.
 - **Refuse this download** opens the confirmation page of the import,
   which says that the release goes on the album's blocklist and that the
   download's files are deleted. Confirm it, and Axis searches for the album
@@ -739,16 +749,51 @@ Both are recorded in its **History** with your name.
 To change its format profile or its library folder, select **Album
 settings** on its page, change them, and select **Save**.
 
-To remove it:
+To remove it and keep its files:
 
 1. On its page, select **Remove**.
-2. Read what removing does, then select **Remove**.
+2. Read what removing does. The page says how many audio files the album
+   has and the folder they're in. Select **Remove**.
 
 Axis stops looking after the album. Its files in the Music folder stay
 where they are: nothing is deleted. Its details stay known, and
 **History** keeps its name. You can add it again later. No follow of an
 artist adds it again; see
 [What no follow adds](42-follow-an-artist.md#what-no-follow-adds).
+
+To remove it and move its files to the recycle folder:
+
+1. On its page, select **Remove**.
+2. Select **Remove and recycle its files**. This button is there only
+   when the album has files in a library.
+3. Read the page. It says how many audio files of the album go, from
+   which folder, and how long the recycle folder of their disk keeps them
+   (the setting **Keep files replaced by an upgrade for**, two days by
+   default). It names the other files in that folder, such as a cover or
+   a song that Axis didn't match to the album: they stay. Select **Remove
+   and recycle its files**.
+
+Axis moves only the files that it linked to the album's songs into the
+recycle folder (`.axis-recycle` at the top of their disk), one at a time,
+and then removes the album, as **Remove** does. The folder stays, even when
+it's left empty. Until the time is up, an administrator can put a file back
+from **Duplicates**, then **Recycled duplicates**, as a file of no album. The album's
+**History** says how many files went. No notice is made: you did it.
+
+- If the album's files changed after the page was drawn, for example
+  because a song was filed into its folder, nothing is moved, and the page
+  shows what removing does now. Read it again, and confirm if you still
+  want it.
+- A file that isn't on the disk any more is skipped.
+- If a file can't be moved, for example because another file has its name
+  now, Axis stops there. The page is titled **Partly recycled** and says
+  how many files went and why it stopped. The files that went stay in the
+  recycle folder, and the album stays in Music with the rest of its songs.
+  Its **History** says what happened.
+- While a download or an import of the album is open, or when a file has
+  another name on its disk (a hard link, as a download that still seeds
+  has), the page says why and has no button. **Remove**, which keeps the
+  files, still works.
 
 When a download of the album was sent, or has finished and waits **To
 import**, the confirmation page names it. The download stays at its
@@ -832,7 +877,6 @@ it.
   into Ogg Vorbis, Opus or M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
-- Move the files of a removed album to the recycle folder.
 - Take an album's MusicBrainz id from an indexer's answer: a release is
   matched by its name alone.
 - Recognize songs on their own, or list two copies of an album on
@@ -997,6 +1041,19 @@ it.
   `tests/test-volume-write.c`. The album's
   line, the notice and the setting's card are covered by
   `tests/test-web-music.c` (`/web/music/tags`).
+- Removing an album with its files is covered by `tests/test-web-music.c`
+  on 2026-12-27 (`/web/music/remove-keeps-files`,
+  `/web/music/remove-and-files`, `/web/music/remove-and-files-stops`):
+  Remove keeping every file, the page of the second button with the
+  recycle folder's time as set, the files that stay, a file with another
+  name on its disk, files that changed after the page was drawn, the
+  album's songs moved and the others left, a second press, a file that
+  isn't on the disk any more, and a file that can't be moved. A held
+  download that doesn't stop another album's import, a changed naming
+  choice, and a refused download that makes no notice are covered by
+  `tests/test-music-import.c` (`/music/hold/other-work-goes-on`,
+  `/music/setup/naming-changed`) and `tests/test-web-music.c`
+  (`/music/notices/refused-none`).
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

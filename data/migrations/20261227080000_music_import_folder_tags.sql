@@ -1,0 +1,21 @@
+-- 20261227080000_music_import_folder_tags.sql - an import folder of Music's
+-- switch "Tag what this folder brings in"
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- (add-music-module, task 6.7; design.md section 11, "As built: Tag what
+-- this folder brings in".)  music_import_folder.tags: whether each song
+-- that Axis files from the import folder is written with the album's facts
+-- from MusicBrainz, as a download's song is at its import.  Off by default,
+-- and off for every import folder there is: putting files there is a
+-- person's leave to move them, not to retag them (owner, 2026-12-24,
+-- decision 6).  The folder's settings page stores it, as it stores "Clean
+-- up after filing", and the import of what was put into the folder reads
+-- it when it begins.
+--
+-- On a live database: ADD COLUMN holds an ACCESS EXCLUSIVE lock (no reads,
+-- no writes) on music_import_folder until the commit.  Nothing is
+-- rewritten: the default (false) is a constant, which PostgreSQL keeps
+-- without rewriting the table, and the table has one row an import folder.
+-- Axis runs its migrations at its start, before it serves or imports.
+
+ALTER TABLE music_import_folder ADD COLUMN tags boolean NOT NULL DEFAULT false;

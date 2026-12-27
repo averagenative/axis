@@ -3639,6 +3639,8 @@ axis_import_retire_duplicate(
 	gboolean                  *moved,
 	GError                   **error
 ){
+	static const gchar not_the_file[] = "The file on disk is not the one the library records (it is gone, or "
+		"another file has its name): it was left alone. Scan the library, then look again.";
 	g_auto(GStrv) parts = NULL;
 	g_autofree gchar *path = NULL;
 	AxisVolumeGuard *guard;
@@ -3684,11 +3686,17 @@ axis_import_retire_duplicate(
 		close(root);
 	}
 	ok = dir >= 0;
-	if (ok && (fstatat(dir, last, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
-	    (gint64)st.st_ino != file->inode || (gint64)st.st_size != file->size)) {
-		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, "The file on disk is not the one "
-			"the library records (it is gone, or another file has its name): it was left alone. Scan the library, then "
-			"look again.");
+	if (ok && fstatat(dir, last, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		gint err = errno;
+
+		/* (Nothing at its name: G_IO_ERROR_NOT_FOUND, as for a folder on its
+		 * way that is not there, so that a caller can tell a file gone
+		 * already from one it must not touch.) */
+		g_set_error_literal(error, err == ENOENT ? G_IO_ERROR : AXIS_STORAGE_ERROR, err == ENOENT ?
+			G_IO_ERROR_NOT_FOUND : AXIS_STORAGE_ERROR_NOT_CONTAINED, not_the_file);
+		ok = FALSE;
+	} else if (ok && (!S_ISREG(st.st_mode) || (gint64)st.st_ino != file->inode || (gint64)st.st_size != file->size)) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, not_the_file);
 		ok = FALSE;
 	}
 	if (ok && st.st_nlink != 1) {

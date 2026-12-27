@@ -152,7 +152,7 @@ links to the **Media servers** step, where the Navidrome card is.
 | "Navidrome answered without its libraries." | Navidrome answered, but not with a list of libraries. Axis keeps the libraries and the choices it had. | Test the connection again later. |
 | A request says that Navidrome has no library of the one chosen | The library was removed from Navidrome. | Test the connection, then choose the library of the Music folder again. |
 | A request is **Not sent**, and the note says no library is chosen | The Music folder has no library in the **Navidrome** card. | Choose the library, as above. |
-| An album shows in Navidrome with its old tags | Navidrome shows what the files say. Axis writes tags only into the MP3 and FLAC songs that it files from a download, when **Write tags at import** is on. Songs filed before, songs filed as they came, songs filed from an import folder, and files that were in the Music folder already keep the tags that they have. | Open the album's page in Axis. Its line says why a song was filed without tags. Axis can't fix the tags of files in your library yet. |
+| An album shows in Navidrome with its old tags | Navidrome shows what the files say. Axis writes tags only into the MP3 and FLAC songs that it files from a download, when **Write tags at import** is on, and from an import folder whose **Tag what this folder brings in** is on. Songs filed before, songs filed as they came, songs filed from another import folder, and files that were in the Music folder already keep the tags that they have. | Open the album's page in Axis. Its line says why a song was filed without tags. Axis can't fix the tags of files in your library yet. |
 
 ## Known limits
 

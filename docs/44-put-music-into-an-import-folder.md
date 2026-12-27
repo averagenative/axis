@@ -99,6 +99,8 @@ as its folder.
      album waits for **Add the album and file it**.
    - **Clean up after filing**: off by default. See
      [Clean up after filing](#clean-up-after-filing).
+   - **Tag what this folder brings in**: off by default. See
+     [Tag what this folder brings in](#tag-what-this-folder-brings-in).
 3. Select **Save the choices**.
 
 ## Put albums into the folder
@@ -226,6 +228,24 @@ even if you answered that before. **Look again** starts from the start the
 same way. When you take a folder out of the import folder, its card goes
 too, once Axis has looked at the whole import folder again.
 
+## Tag what this folder brings in
+
+When **Tag what this folder brings in** is off, which is the default, each
+song is filed as you put it there, byte for byte. Its tags stay as they
+are, even when **Write tags at import** is on.
+
+When you turn it on, Axis writes the album's facts from MusicBrainz into
+the tags of each file that it files from this folder, as it does for a
+download: the titles, the artists, the numbers, the dates and MusicBrainz's
+ids. Axis writes the tags into a new file that keeps every other byte of
+yours, checks it, and files that file. It writes MP3 and FLAC files only;
+an Ogg Vorbis, Opus or M4A song is filed as it is. A song whose tags fail
+the check is filed as it is, and the album's page says why. See
+[How Axis writes an album's tags](39-find-and-download-music.md#how-axis-writes-an-albums-tags).
+
+The switch is the folder's own: **Write tags at import** doesn't turn it on
+or off. A change applies to the albums that Axis files after it.
+
 ## Clean up after filing
 
 **Clean up after filing** is off by default. With it off, Axis moves only
@@ -259,9 +279,9 @@ between them. See
 
 ## Known limits
 
-- Axis doesn't write tags into the songs that it files from an import
-  folder yet, even with **Write tags at import** on. Each song is filed
-  as you put it there, byte for byte.
+- Axis writes tags into the songs that it files from an import folder
+  only when the folder's **Tag what this folder brings in** is on. It
+  doesn't write tags into a song that it filed before.
 - The settle time is two minutes, and you can't change it.
 - A folder that Axis doesn't recognize has **Look again**, not a search
   for its album. Tag its files or rename its folder first.
@@ -321,4 +341,10 @@ between them. See
   `.DS_Store` and `._` files cleaned up.
 - The **Import folder** page, its notices, and two copies of an album on
   **Duplicates** are covered by `tests/test-web-music.c` on 2026-12-26.
+- **Tag what this folder brings in** is covered on 2026-12-27: off by
+  default, with each song filed byte for byte even with **Write tags at
+  import** on (`/music/import-folder/tags-untouched`); on, with each FLAC
+  song written with the album's tags and its audio kept, even with **Write
+  tags at import** off (`/music/import-folder/tags-written`); and the
+  switch on the page, stored and cleared (`/web/music/import-folder`).
 - Not verified on a running installation.
