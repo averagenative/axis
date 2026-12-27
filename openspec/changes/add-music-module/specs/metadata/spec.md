@@ -104,7 +104,7 @@ When the Music module is on, the header's search SHALL show artists and albums u
 - **THEN** MusicBrainz is asked nothing, and the stored artists and albums are shown, with no link to Add music
 
 ### Requirement: The groups that hold a recording are read in bounded pages
-For a single song, the MusicBrainz provider SHALL read a recording search's answer with each recording's releases and their release groups where the answer gives them, and SHALL read the releases that hold one recording with their release groups, media and artist credits, in pages of 100, at most 3 pages. It SHALL store, for each recording and each group, the group's id, title, types, first release date and credit, and whether this recording is on an official release of the group whose media are all audio; it SHALL keep at most 50 groups for each recording, chosen by the rank of a song's album and not by the order read, and SHALL record whether the list is whole. When 3 pages do not reach the release count, it SHALL also keep the artist's groups that the store holds and whose stored releases hold the recording. It SHALL read them again when they are older than 7 days and a person opens the page that uses them. An entry of another shape SHALL be left out with its reason, as for every answer of MusicBrainz, and the list SHALL then be marked as not whole. An answer larger than the reader's limit SHALL fail as larger than the limit.
+For a single song, the MusicBrainz provider SHALL read a recording search's answer with each recording's releases and their release groups where the answer gives them, and SHALL read the releases that hold one recording with their release groups, media and artist credits, in pages of 100, at most 3 pages. It SHALL store, for each recording and each group, the group's id, title, types, first release date and credit, and whether this recording is on a release of the group that the music import takes as a candidate, that is, whose media are all audio and whose status is official or not given; it SHALL keep at most 50 groups for each recording, chosen by the rank of a song's album and not by the order read, and SHALL record whether the list is whole. When 3 pages do not reach the release count, it SHALL also keep the artist's groups that the store holds and whose stored releases hold the recording. It SHALL read them again when they are older than 7 days and a person opens the page that uses them. An entry of another shape SHALL be left out with its reason, as for every answer of MusicBrainz, and the list SHALL then be marked as not whole. An answer larger than the reader's limit SHALL fail as larger than the limit.
 
 #### Scenario: A recording on two pages of releases
 - **WHEN** a recording is on 150 releases of 12 groups
@@ -116,7 +116,7 @@ For a single song, the MusicBrainz provider SHALL read a recording search's answ
 
 #### Scenario: A bonus track on an edition with a DVD
 - **WHEN** a recording is on an album's group only on its edition whose media are a CD and a DVD
-- **THEN** the group is stored for the recording with the mark that the recording is on no official audio-only release of it
+- **THEN** the group is stored for the recording with the mark that the recording is on no release of it that the import takes
 
 #### Scenario: Read again only when old
 - **WHEN** a recording's groups were read 2 days ago and a person opens the page that uses them

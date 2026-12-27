@@ -1547,7 +1547,7 @@ An administrator SHALL be able to want one song: from Add music's song search, w
 - **THEN** the album takes the title of the full read, as any refresh does
 
 ### Requirement: A song's album is chosen by rank, and a person may choose another
-Of the release groups on whose official, audio-only releases the song's recording is (of all its groups, when it is on none), Get this song SHALL rank first an album Axis manages that holds the recording and has a present file of any song; then the groups credited first to the recording's first artist, by type: a studio album, an EP, a single, a soundtrack, then every other type; then the groups credited first to another artist; within a class, the earliest first release date, a group without a date last, then the group's id. An album Axis manages without a file SHALL be ranked in its class. The first SHALL be chosen, and a person SHALL be able to choose another of those listed. The post SHALL read the recording's groups from the store again and SHALL refuse an album that is not one of them nor an album Axis has that holds the recording.
+Get this song SHALL offer only the release groups with a release that holds the song's recording and that the import takes as a candidate (audio only, and official or of no status), and when there is none SHALL offer no album and say why. Of those, it SHALL rank first an album Axis manages that holds the recording and has a present file of any song; then the groups credited first to the recording's first artist, by type: a studio album, an EP, a single, a soundtrack, then every other type; then the groups credited first to another artist; within a class, the earliest first release date, a group without a date last, then the group's id. An album Axis manages without a file SHALL be ranked in its class. The first SHALL be chosen, and a person SHALL be able to choose another of those listed. The post SHALL read the recording's groups from the store again and SHALL refuse an album that is not one of them nor an album Axis has that holds the recording.
 
 #### Scenario: The studio album before an earlier single
 - **WHEN** a recording is on the single Harbour Clerk, first released in March 2019, and on the studio album Copperfen Nights, first released in May 2019, and Axis has neither
@@ -1564,6 +1564,10 @@ Of the release groups on whose official, audio-only releases the song's recordin
 #### Scenario: A bonus track on an edition with a DVD only
 - **WHEN** a recording is a bonus track only on an edition of Copperfen Nights whose media are a CD and a DVD, and is also on the single Ledger Light
 - **THEN** Copperfen Nights is not offered, and the single is chosen
+
+#### Scenario: A song on no release Axis files
+- **WHEN** a recording is only on a bootleg and on an edition whose media are a CD and a DVD
+- **THEN** Get this song offers no album and no button, and says that MusicBrainz lists the song on no release that Axis files
 
 #### Scenario: A guest appearance
 - **WHEN** Bo Sample's recording is also on the album Tidewater, credited to Ann Example with Bo Sample as a guest, and on Bo Sample's single Harbour Clerk
@@ -1617,7 +1621,7 @@ A wanted song SHALL be open while it is neither filed nor given up, and every ru
 - **THEN** the confirmation says "Copperfen Nights stays: you asked for Harbour Clerk of it.", and Copperfen Nights and its wanted song stay
 
 ### Requirement: A wanted song's state is worked out and shown
-Each wanted song SHALL have one state worked out from the facts, never stored: In library, Not in the library any more, Waiting for you, To import, Downloading, Not found, Waits for the album's download, Waiting for its album, Not on this album, Searching or Wanted. An album's page SHALL show each wanted song's state on its track's row with its buttons, SHALL say when a held grab holds back its other songs, and SHALL list a wanted song that the album's counted release does not hold after that release's tracks, without counting it among the release's songs. The Wanted page SHALL list the songs asked for, each with its album and state. A song once filed SHALL NOT be searched for again by itself, also when its file goes later; Get this song SHALL ask for it again.
+Each wanted song SHALL have one state worked out from the facts, never stored: In library, Not in the library any more, Waiting for you, To import, Downloading, Not found, Waits for the album's download, Waiting for its album, Not on this album, Searching or Wanted. An album's page SHALL show each wanted song's state on its track's row with its buttons, SHALL say when a held grab holds back its other songs and its whole album until a person answers, and SHALL list a wanted song that the album's counted release does not hold after that release's tracks, without counting it among the release's songs. The Wanted page SHALL list the songs asked for, each with its album and state. A song once filed SHALL NOT be searched for again by itself, also when its file goes later; Get this song SHALL ask for it again.
 
 #### Scenario: Downloading
 - **WHEN** a single of Harbour Clerk is downloading for the wanted song
@@ -1633,14 +1637,14 @@ Each wanted song SHALL have one state worked out from the facts, never stored: I
 
 #### Scenario: Held back by another song's hold
 - **WHEN** a grab for Harbour Clerk waits for a person's answer, and the album has the open wanted song Ledger Light
-- **THEN** Ledger Light is Waits for the album's download, it is not searched, and the album's page says "Axis waits for your answer about Harbour Clerk before it looks for the album's other songs."
+- **THEN** Ledger Light is Waits for the album's download, it is not searched, nor is the whole album when a person turns Get the missing songs on, and the album's page says "Axis waits for your answer about Harbour Clerk before it looks for anything else of this album. The download waits until you answer."
 
 #### Scenario: Not on this album
 - **WHEN** the releases of the album a song was wanted for, read in full, hold no track of its recording
 - **THEN** the song is Not on this album, and Get this song offers the albums that hold it
 
 ### Requirement: Stopping wanting a song states the outcome
-"Stop wanting this song" SHALL open a confirmation that states the outcome: that Axis stops looking for the song and that nothing in the library changes; with a download for it in flight, that Axis files nothing of it and removes it from its client with its files when it finishes, without blocking the release; with its import filing files, that the song may be in the library when that ends; and for the last wanted song of an album added for it that has no file, that the album stays in Axis with no song. A grab for songs none of which is open any more SHALL end with nothing filed, its download removed from its client with its files, and its release not blocked. A download that the import leaves because the album has every song it brings SHALL keep today's behaviour and stay with its client.
+"Stop wanting this song" SHALL open a confirmation that states the outcome: that Axis stops looking for the song and that nothing in the library changes; with a download for it in flight, that Axis files nothing of it and removes it from its client with its files when it finishes, without blocking the release; with its import filing files, that the song may be in the library when that ends; and for the last wanted song of an album added for it that has no file, that the album stays in Axis with no song. A grab for songs none of which is open any more SHALL file the songs of L it brings, and when it brings none SHALL end with nothing filed, its download removed from its client with its files, or left seeding at its client while torrents are kept seeding, and its release not blocked; the confirmation SHALL say which. A download that the import leaves because the album has every song it brings SHALL keep today's behaviour and stay with its client.
 
 #### Scenario: Nothing in flight
 - **WHEN** a person presses Stop wanting this song on Harbour Clerk, which has no grab
@@ -1649,6 +1653,10 @@ Each wanted song SHALL have one state worked out from the facts, never stored: I
 #### Scenario: A download in flight
 - **WHEN** a person stops wanting Harbour Clerk while a whole album of 280 MB downloads for it
 - **THEN** the confirmation says that Axis files nothing of the download and removes it from its client when it finishes; when it finishes nothing is filed, the download is removed with its files, and its release is not on the blocklist
+
+#### Scenario: A torrent kept seeding, no longer wanted
+- **WHEN** torrents are kept seeding, a person stops wanting Harbour Clerk while a torrent of its single downloads, and it finishes
+- **THEN** the confirmation said that the torrent stays seeding; nothing is filed, the grab is closed, the torrent stays at its client, and its release is not on the blocklist
 
 #### Scenario: While its import files songs
 - **WHEN** a person stops wanting Harbour Clerk while an import of a download for it places files
@@ -1659,7 +1667,7 @@ Each wanted song SHALL have one state worked out from the facts, never stored: I
 - **THEN** the confirmation says that Copperfen Nights stays in Axis with no song and that Remove on its page takes it out, and once it is confirmed the album is Not wanted and is not removed
 
 ### Requirement: A whole album is downloaded for one song only when the person allows it
-A release of a whole album SHALL be a candidate for a wanted song only when the song's box "If only the whole album can be found, download it and file this song" is ticked, or the album's switch is on. A whole album for songs SHALL be refused above the setting `music.whole_album_max_mb`, 300 MB by default, with that reason, and a release for songs whose size is not known SHALL be refused. A single of an acceptable format SHALL rank before a whole album of the same format. Of a whole album downloaded for songs, only the songs the album lacks that are wanted, or missing with its switch on, SHALL be filed; the others SHALL stay with the download, which SHALL be removed after its import as any download is unless torrents are kept seeding, and the import's record SHALL name them.
+A release of a whole album SHALL be a candidate for a wanted song only when the song's box "If only the whole album can be found, download it and file this song" is ticked, or the album's switch is on. The box SHALL be offered only for a song that the album's counted release holds; a song it does not hold SHALL be looked for by song only, and Get this song SHALL say why. A whole album for songs SHALL meet the album's own size rule over the counted release's length, and SHALL also be refused above the setting `music.whole_album_max_mb`, 300 MB by default, with that reason; a release for songs whose size is not known SHALL be refused. A single of an acceptable format SHALL rank before a whole album of the same format. Of a whole album downloaded for songs, only the songs the album lacks that are wanted, or missing with its switch on, SHALL be filed; the others SHALL stay with the download, which SHALL be removed after its import as any download is unless torrents are kept seeding, and the import's record SHALL name them.
 
 #### Scenario: Not allowed by default
 - **WHEN** Harbour Clerk is wanted with its box not ticked, its album's switch is off, and a search for its single finds only the album Copperfen Nights
@@ -1677,6 +1685,10 @@ A release of a whole album SHALL be a candidate for a wanted song only when the 
 - **WHEN** the box is ticked, and the only release is the album listed with no size
 - **THEN** it is refused because its size is not known, and a person may grab it by force
 
+#### Scenario: A bonus song is not asked as its whole album
+- **WHEN** Ledger Light is wanted, it is only on the deluxe edition, and the album counts against the standard edition
+- **THEN** Get this song offers no box of the whole album and says that Axis looks for the song as a single, and the album's own request is never made for it
+
 #### Scenario: A single first
 - **WHEN** the box is ticked, and an indexer has both the album and the single in MP3 320
 - **THEN** the single is grabbed
@@ -1685,8 +1697,31 @@ A release of a whole album SHALL be a candidate for a wanted song only when the 
 - **WHEN** torrents are kept seeding and a whole album is downloaded for one song
 - **THEN** the song is filed as a hard link or a copy, the torrent stays at its client with the whole album, and no other song of it is filed
 
+### Requirement: A release is downloaded at most once for a song
+A grab for songs whose download brings none of the songs it was for, for a reason of the song's (no file of it, only a version, only another recording, or a format Axis cannot tag), SHALL put its release on the tried list of each song it did not bring and SHALL NOT put it on the album's blocklist; so SHALL a person's refusal of such a download. A release with a fault of its own (a file that does not decode, mixed formats, an archive, another artist) SHALL still be blocked for the album. A search SHALL NOT take for a song a release on its tried list, unless a person grabs it by force, and SHALL count for the song as a search that found nothing acceptable. A song's tried list SHALL hold at most 20 releases, the 20th giving the song up quietly. The album's page SHALL name the releases tried for each song, with "Forget the downloads tried", whose confirmation states the outcome. A release that the album's own request finds while the album lacks no song of its counted release SHALL be a grab for its open wanted songs.
+
+#### Scenario: The standard edition for a bonus song
+- **WHEN** Ledger Light is wanted for an album that has every song of its standard edition, and a download of the standard edition is made for it
+- **THEN** nothing is filed, the download is removed or left seeding, the release is on Ledger Light's tried list and not on the album's blocklist, and no later search downloads it for Ledger Light, with the album's switch off or on
+
+#### Scenario: Every release tried
+- **WHEN** every release a search finds for Harbour Clerk is on its tried list
+- **THEN** nothing is grabbed, and Harbour Clerk's count rises as for a search that found nothing
+
+#### Scenario: Twenty releases tried
+- **WHEN** a 20th release is put on Harbour Clerk's tried list
+- **THEN** Harbour Clerk is Not found, and no notice is made
+
+#### Scenario: Forget the downloads tried
+- **WHEN** a person presses Forget the downloads tried on Harbour Clerk's row and confirms
+- **THEN** its tried list is empty, the confirmation said that Axis may download those releases again for it, and one event records it
+
+#### Scenario: A fault of the release still blocks it
+- **WHEN** a single downloaded for Harbour Clerk has a file that does not decode
+- **THEN** the release is refused and blocked as today
+
 ### Requirement: A single is matched to the song it holds
-A release SHALL be a candidate for a song asked by song when its artist fits the recording's credit, its album title fits the title of one of the song's single or EP groups that were asked (or the song's core title, for a song with none), its marks of a kind agree with that group's types, and no other album fits it as well, the others being the artist's albums in the store and the song's other groups. A release whose title fits both the album and a single of the same title SHALL be the single only with a single's mark. A release taken as a single SHALL be refused above the size of 30 minutes at its format's top, below its format's lowest rate over the song's length, and when its size is not known. A grab by hand of a release that the matcher took for a song's group SHALL be a grab for that song.
+A release SHALL be a candidate for a song asked by song when its artist fits the recording's credit, its album title fits the title of one of the song's single or EP groups that were asked (or the song's core title, for a song with none), its marks of a kind agree with that group's types, and no other album fits it as well, the others being the artist's albums in the store and the song's other groups. A release whose title fits both the album and a single of the same title SHALL be the single only with a single's mark. A release taken as a single or an EP SHALL be refused above the lesser of 30 minutes at its format's top and `music.whole_album_max_mb`, below its format's lowest rate over the length of the songs it was matched for, and when its size is not known. Its marks of a kind and the year its name gives SHALL be judged against the song's group, not against the album. A grab by hand of a release that the matcher took for a song's group, a stored candidate among them, SHALL be a grab for that song.
 
 #### Scenario: The single by its name
 - **WHEN** Harbour Clerk is asked by song and an indexer has "Bo_Sample-Harbour_Clerk-SINGLE-WEB-2019-GRP"
@@ -1704,6 +1739,18 @@ A release SHALL be a candidate for a song asked by song when its artist fits the
 - **WHEN** a release named as the single Harbour Clerk in MP3 320 is 120 MB
 - **THEN** it is refused as larger than a single
 
+#### Scenario: A maxi single
+- **WHEN** a release named as the CD maxi single Harbour Clerk holds 4 tracks of 16 minutes in MP3 320, 38 MB
+- **THEN** it is not refused for its size
+
+#### Scenario: A single of unknown size
+- **WHEN** a release named as the single Harbour Clerk is listed with no size
+- **THEN** it is refused because its size is not known, and a person may grab it by force
+
+#### Scenario: A single of the year before its album
+- **WHEN** Copperfen Nights first came out in 2020, and a release is named "Bo Sample - Harbour Clerk (Single) (2019) [MP3 320]"
+- **THEN** it is not refused for its year or its mark of a single, and is a candidate for Harbour Clerk
+
 #### Scenario: Too small to be the song
 - **WHEN** a release named as the single Harbour Clerk in MP3 320 is 200 KB, for a song of 4 minutes
 - **THEN** it is refused as smaller than the song at its format's lowest rate
@@ -1720,8 +1767,8 @@ A release SHALL be a candidate for a song asked by song when its artist fits the
 - **WHEN** a person grabs by hand the release "Bo Sample - Harbour Clerk (Single) (2019) [MP3 320]" from Copperfen Nights' Search by hand, and Harbour Clerk is wanted
 - **THEN** the grab is a grab for Harbour Clerk, and its import decides song by song
 
-### Requirement: Songs are searched within their album's search, and counted only when every indexer answered
-Songs SHALL be looked for within their album's search, which SHALL stay one job of the album with one open grab for each album, and SHALL make at most 4 requests of each indexer: the search's first request and at most 3 asks. The album's own request SHALL be made only when the album is out and its switch is on with songs missing, or an open wanted song has its box ticked; otherwise the first song's request SHALL be first. Songs SHALL be asked by song, each as at most 2 of its single and EP groups or once by its title when it has none, the least recently asked first, a song taken only when all its requests fit; then, for an album whose switch is on, that has at least one song and lacks at most 3, its missing songs, from its second search on. An album that is not out yet SHALL be asked by song only. The acquire layer SHALL record for each request how many enabled indexers were asked and how many answered. A song's count of fruitless searches SHALL rise only for a search, not a person's look, in which every enabled indexer answered every request made for it, and SHALL be taken back when the search found a release acceptable for it, in the search's own transaction. A search that did not make the album's own request SHALL NOT count for the album. Searches that asked for songs without the album's own request SHALL be at most `music.song_searches_per_day`, 50 by default, a day, and albums due only for songs SHALL take at most 2 of a run's searches while an album due by its switch waits. After a song is filed while its album has another open song without a file, the album's next search SHALL be due at once. A search SHALL NOT ask MusicBrainz.
+### Requirement: Songs are searched within their album's search, and counted only when every indexer asked answered
+Songs SHALL be looked for within their album's search, which SHALL stay one job of the album with one open grab for each album, and SHALL make at most 4 requests of each indexer: the search's first request and at most 3 asks. The album's own request SHALL be made only when the album is out and its switch is on with songs of its counted release missing, or an open wanted song that the counted release holds has its box ticked; otherwise the first song's request SHALL be first. Songs SHALL be asked by song, each as at most 2 of its single and EP groups or once by its title when it has none, the least recently asked first, a song taken only when all its requests fit; then, for an album whose switch is on, that has at least one song and lacks at most 3, its missing songs, from its second search on. An album that is not out yet SHALL be asked by song only. The acquire layer SHALL record for each request how many indexers were asked and how many answered, leaving out indexers that have nothing for music and those passed over for good (an indexer that a Prowlarr's own covers, a definition no longer shipped, a plugin's deny, a hold for drift or a challenge), and counting as asked and not answered one that failed or was passed over for a while. A song's count of fruitless searches SHALL rise only for a search, other than Search by hand, in which each request made for it reached at least one indexer and every indexer asked answered, and SHALL be taken back when the search found a release acceptable for it, in the search's own transaction. A search SHALL NOT count for a song when it asked no indexer. A search that did not make the album's own request SHALL NOT count for the album. Every search made because of songs, whichever request it made first, SHALL count against `music.song_searches_per_day`, 50 by default, counted from the stored searches; once the day's count is reached, an automatic search of an album due only for songs SHALL NOT be made, an album due by its switch SHALL be searched with its own request alone, and a search a person asks for SHALL still be made and counted. Of each run's searches, 2 SHALL go to albums due only for songs whenever any is due and the cap is not reached, and the rest to albums due by their switch, a share that its list cannot fill going to the other. After a song is filed while its album has another open song without a file, the album's next search SHALL be due at once. A search SHALL NOT ask MusicBrainz.
 
 #### Scenario: Songs only, with the switch off
 - **WHEN** an album whose switch is off has 5 open wanted songs without files, none with its box ticked, each with one single group
@@ -1734,6 +1781,14 @@ Songs SHALL be looked for within their album's search, which SHALL stay one job 
 #### Scenario: An indexer that did not answer
 - **WHEN** a search for Harbour Clerk is answered by one of two indexers, the other resting for its allowance
 - **THEN** Harbour Clerk's count does not rise
+
+#### Scenario: No indexer asked
+- **WHEN** every indexer fails for a search that asks for Harbour Clerk
+- **THEN** Harbour Clerk's count does not rise
+
+#### Scenario: An indexer left out for good
+- **WHEN** one of two indexers is passed over because Axis no longer ships its definition, and the other answers every request for Harbour Clerk with nothing
+- **THEN** Harbour Clerk's count rises by one
 
 #### Scenario: Nothing found counts
 - **WHEN** every indexer answers every request for Harbour Clerk with nothing
@@ -1748,12 +1803,20 @@ Songs SHALL be looked for within their album's search, which SHALL stay one job 
 - **THEN** the album's search asks for the single only, and the song is filed into the album's folder when it is found
 
 #### Scenario: The daily cap
-- **WHEN** 50 searches that asked for songs without the album's own request were made today
-- **THEN** no album due only for songs is searched until tomorrow, and albums due by their switch are searched as before
+- **WHEN** 50 searches made because of songs were made today, among them searches whose first request was the album's own, made for a ticked box
+- **THEN** no album due only for songs is searched automatically until midnight UTC, and albums due by their switch are searched with their own request alone
+
+#### Scenario: The cap across a restart
+- **WHEN** Axis restarts after 50 searches made because of songs today
+- **THEN** the cap is still reached, since it is counted from the stored searches
+
+#### Scenario: Look again when the cap is spent
+- **WHEN** the day's searches for songs are spent and a person presses Look again on Harbour Clerk
+- **THEN** its album is searched, and the search counts toward the day's searches for songs
 
 #### Scenario: A run's share
 - **WHEN** 30 albums are due, 20 of them only for wanted songs, and a run searches 5
-- **THEN** at most 2 of the 5 are albums due only for songs
+- **THEN** 2 of the 5 are albums due only for songs and 3 are albums due by their switch; with only 1 album due by its switch, the run searches it and 4 albums due only for songs
 
 #### Scenario: Nothing wanted
 - **WHEN** an album's switch is off and it has no open wanted song
@@ -1764,15 +1827,31 @@ Songs SHALL be looked for within their album's search, which SHALL stay one job 
 - **THEN** the album's next search is due at once, and asks for the second
 
 ### Requirement: A downloaded song is matched to the wanted track
-A grab for songs SHALL be decided song by song, without counting the tracks it does not bring against it and without the album's own evidence. Its files SHALL be refused as an album's are: a file that does not decode, a codec that contradicts its extension, a lossless claim over a lossy stream, an archive, an image with a cue sheet, mixed formats, a format the profile does not accept unless the grab set the profile aside, and tags of another artist. A file SHALL be the song when its recording id is the song's and its length is within the grace of the track's, or when it has no recording id and its title fits the track's and its length is within the grace, and in both cases when its title names no version that the track's title does not. Each song of L that has such a file SHALL be filed, with no hold for a part, and files that are no track of the album SHALL NOT be filed and SHALL NOT refuse the download. The download SHALL be held with one question and one notice that names the album and the song, when a song it was for has no such file but has a version of the same song: a title that names a clean, explicit, edited, single, re-recorded, mono or remastered version, a file with the song's recording id and a length outside the grace, a file whose title fits and whose length is outside the grace, or a file whose length fits and whose title is close to the track's without fitting. A song SHALL be asked about a version once: after a person refused a version of it, a download that brings only a version of it SHALL be refused without a question. It SHALL be refused, with no notice, when it brings no file of a song it was for, or only files of another recording: another recording id, or a title that names a live, acoustic, remixed, instrumental, demo, extended or other such version. Tags that name one of the song's groups SHALL NOT hold the download. Tracks of the album that nobody asked for SHALL NOT be filed by themselves; on a hold made for another reason they SHALL be offered with boxes, not ticked, and a ticked one SHALL become a wanted song and be filed with the rest.
+A grab for songs SHALL be decided song by song, against the releases of the album's group that hold its songs, the counted release first, whatever release a person chose and however many releases the group has, without counting the tracks it does not bring against it and, for a single or an EP, without the album's own evidence. Its files SHALL be refused as an album's are: a file that does not decode, a codec that contradicts its extension, a lossless claim over a lossy stream, an archive, an image with a cue sheet, mixed formats, a format the profile does not accept unless the grab set the profile aside, and tags of another artist. A length not known, of the file or of the track and its recording, SHALL prove nothing. A file SHALL be the song when its recording id is the song's and its length is known and within the grace of the track's, whatever version its title names; or when it has no recording id, its title fits the track's, its length is known and within the grace, and its title names no version that the track's title does not; or, for a file of a whole album only, when the album's rules of a stale id or a near title, anchored by the file's number and its known length, make it the track. Version words SHALL decide only when the recording id is absent or differs, and a word that the track's title has too SHALL be no difference. Each song of L that has such a file SHALL be filed, with no hold for a part, and files that are no track of the album SHALL NOT be filed and SHALL NOT refuse the download. The download SHALL be held with one question and one notice that names the album and the song, when a song it was for has no such file but has a file whose title fits and one of whose lengths is not known; a file with the song's recording id and a length outside the grace; a file with no id whose title fits and whose length is outside the grace; a file of a single whose title fits and whose recording id is another, with no refused version word; a title that names a clean, explicit, edited, single, re-recorded, mono or remastered version; or a file whose known length fits and whose title is close to the track's without fitting, which SHALL NOT be filed without a person's word. Each answer to such a hold SHALL open a confirmation that states what it does now and what it does for good, and the album's page SHALL offer the way to undo what lasts. A song SHALL be asked about a version once: after a person refused a version of it, a download that brings only a version of it SHALL be refused without a question until a person presses "Ask about versions again" on the song's row. It SHALL be refused for the song, with no notice and its release on the song's tried list, when it brings no file of a song it was for, or only files of another recording: a title that names a live, acoustic, remixed, instrumental, demo, extended or other such version without the song's recording id. Tags that name one of the song's groups SHALL NOT hold the download, and tags that name a third group SHALL. Tracks of the album that nobody asked for SHALL NOT be filed by themselves; on a hold made for another reason they SHALL be offered with boxes, not ticked, and a ticked one SHALL become a wanted song and be filed with the rest.
 
 #### Scenario: By its recording id and length
 - **WHEN** a single's file carries the recording id of the wanted Harbour Clerk and is 1 second longer than the album's track
 - **THEN** it is filed as the album's track Harbour Clerk
 
+#### Scenario: A matching id whatever its words
+- **WHEN** a single's file is titled "Harbour Clerk (Radio Edit)", carries the recording id of the wanted Harbour Clerk, and is within the grace of the album's track
+- **THEN** it is filed as the album's track Harbour Clerk
+
 #### Scenario: By its title and length
 - **WHEN** a single's file has no ids, its title is "Harbour Clerk" and it is 2 seconds longer than the album's track
 - **THEN** it is filed as the album's track Harbour Clerk
+
+#### Scenario: No length to compare
+- **WHEN** a single's file has no ids and its title is "Harbour Clerk", and MusicBrainz gives no length for the album's track or its recording
+- **THEN** the download is held with one question, "This download has Harbour Clerk, and Axis cannot compare its length with the album's song.", and nothing is filed until a person answers
+
+#### Scenario: Another recording id on a single
+- **WHEN** a single's file titled "Harbour Clerk", within the grace of the album's track, carries another recording id than the song's
+- **THEN** the download is held with one question that says so, and nothing is filed until a person answers
+
+#### Scenario: A word the track's title has too
+- **WHEN** the wanted song is "Harbour Clerk (Live)", and a single's file with no ids is titled "Harbour Clerk (Live)" within the grace
+- **THEN** it is filed as the album's track
 
 #### Scenario: A recording id with a length off
 - **WHEN** a single's file carries the recording id of Harbour Clerk and is 40 seconds shorter than the album's track
@@ -1788,11 +1867,19 @@ A grab for songs SHALL be decided song by song, without counting the tracks it d
 
 #### Scenario: Asked once
 - **WHEN** a person refused a radio edit of Harbour Clerk, and a later download brings only "Harbour Clerk (Clean)"
-- **THEN** that download is refused without a question or a notice, and the song's row says "You refused a version of this song: Axis files only the song itself."
+- **THEN** that download is refused without a question or a notice, its release goes on the song's tried list, and the song's row says "You refused a version of this song: Axis files only the song itself." with Ask about versions again
+
+#### Scenario: Ask about versions again
+- **WHEN** a person presses Ask about versions again on Harbour Clerk's row and confirms
+- **THEN** a later download that brings only a version of Harbour Clerk is held with a question again
 
 #### Scenario: Tags that name the single
 - **WHEN** the file's tags name the single Harbour Clerk as its album, with the single's release id
 - **THEN** the download is not held for tags that say another album, and the song is filed
+
+#### Scenario: Tags of a third group
+- **WHEN** a single's file for Harbour Clerk has tags that name the compilation Ledger Songs 2015-2020, which is neither the album nor one of the song's groups
+- **THEN** the download is held for tags that say another album
 
 #### Scenario: A version of another length
 - **WHEN** a single brings "Harbour Clerk" of 3:30 where the album's track is 4:05, and nothing else of the song
@@ -1800,15 +1887,23 @@ A grab for songs SHALL be decided song by song, without counting the tracks it d
 
 #### Scenario: File this version
 - **WHEN** a person presses File this version on that hold
-- **THEN** the file is filed as the album's track, and the track's row says "3:30, 35 seconds shorter than the album's"
+- **THEN** its confirmation says that Axis stops looking for the song and never replaces the file by another version; once confirmed, the file is filed as the album's track, and the track's row says "3:30, 35 seconds shorter than the album's"
+
+#### Scenario: File only the exact songs
+- **WHEN** a download held for "Harbour Clerk (Radio Edit)" also brings Ledger Light exactly, and a person presses File only the exact songs
+- **THEN** its confirmation says that every later version of Harbour Clerk is refused without asking and that Ask about versions again undoes it; once confirmed, Ledger Light is filed, the radio edit is not, and Harbour Clerk stays wanted
+
+#### Scenario: Refuse on a version hold
+- **WHEN** a person presses Refuse this download on a hold for "Harbour Clerk (Radio Edit)"
+- **THEN** its confirmation states the outcome; once confirmed, the download is removed from its client, its release is on Harbour Clerk's tried list and not on the album's blocklist, and later versions of Harbour Clerk are refused without asking
 
 #### Scenario: A title that does not fit
 - **WHEN** a download for Harbour Clerk brings one file, "Harbor Clerk", whose length is within the grace of the album's track
 - **THEN** the download is held with one question, "This download's song "Harbor Clerk" fits Harbour Clerk by its length, not by its title.", and one notice that links to it
 
 #### Scenario: A live version
-- **WHEN** a download for Harbour Clerk brings only "Harbour Clerk (Live)"
-- **THEN** it is refused as another recording, its release is blocked, no notice is made, and the song stays wanted
+- **WHEN** a download for Harbour Clerk brings only "Harbour Clerk (Live)" with no recording id
+- **THEN** it is refused as another recording, its release goes on Harbour Clerk's tried list and is not blocked for the album, no notice is made, and the song stays wanted
 
 #### Scenario: A B-side
 - **WHEN** a single for Harbour Clerk brings Harbour Clerk and a B-side that is no track of the album
@@ -1823,7 +1918,7 @@ A grab for songs SHALL be decided song by song, without counting the tracks it d
 - **THEN** that track becomes a wanted song and is filed with Harbour Clerk
 
 ### Requirement: A song is filed into its album's folder by the album's names
-A song SHALL be filed into its album's folder by the import's rules, nothing among a person's songs without their yes. It SHALL be named and tagged as the track of the release that the decision chose of the album's group: the album's counted release when it holds the recording, else the closest of the group's releases that hold it, a tie going by the reference rule. A song SHALL NOT be written over a name that is taken, also by one that differs only in case or in Unicode's form, and SHALL NOT be a second present copy of a recording of the album. A grab for songs SHALL NOT set the album's counted release; an album's grab and a grab by hand SHALL keep the import's rule, and SHALL file every song the counted release lacks. A song from a release of another group SHALL be taken only in a format Axis's tag writer writes, or that the import converts to one. Navidrome SHALL be told once for each import.
+A song SHALL be filed into its album's folder by the import's rules, nothing among a person's songs without their yes. It SHALL be named and numbered as the track of the release that the decision chose of the album's group: the album's counted release when it holds the recording, else the closest of the group's releases that hold it, a tie going by the reference rule. It SHALL be tagged with the counted release's album title, release id, date and release facts; a song the counted release does not hold SHALL keep its own disc and track number with no totals and SHALL carry no release-track id. A song SHALL NOT be written over a name that is taken, also by one that differs only in case or in Unicode's form, and SHALL NOT be a second present copy of a recording of the album. A grab for songs SHALL NOT set the album's counted release; an album's grab and a grab by hand SHALL keep the import's rule, and SHALL file every song the counted release lacks. A song from a release of another group SHALL be taken only in a format Axis's tag writer writes, or in M4A while the import converts M4A to MP3; when that conversion fails, the download SHALL be held, and the song SHALL NOT be filed as M4A. Navidrome SHALL be told once for each import.
 
 #### Scenario: Into the album's folder
 - **WHEN** a download for the wanted song Harbour Clerk finishes, and the songs of Copperfen Nights are in "/music/Bo Sample/Copperfen Nights (2019)"
@@ -1855,11 +1950,15 @@ A song SHALL be filed into its album's folder by the import's rules, nothing amo
 
 #### Scenario: Numbered by another release of the group
 - **WHEN** a wanted song is track 13 of the deluxe edition only, of an album counted against the standard edition
-- **THEN** it is filed as "13 - Ledger Light.mp3" in the album's folder, numbered by the deluxe edition
+- **THEN** it is filed as "13 - Ledger Light.mp3" in the album's folder, numbered by the deluxe edition, and tagged with the standard edition's album title and release id, as track 13 with no total and no release-track id
 
 #### Scenario: A format the writer does not tag
 - **WHEN** a single of Harbour Clerk is in Ogg Vorbis, which the profile accepts
 - **THEN** it is refused, and its verdict says that its own tags would name another album and that Axis cannot write that format's
+
+#### Scenario: An M4A whose conversion fails
+- **WHEN** a single of Harbour Clerk in M4A is downloaded while Convert M4A to MP3 is on, and its conversion fails
+- **THEN** the import is held with a question that says so, offering Retry the import and Refuse this download, and nothing is filed as M4A
 
 #### Scenario: Navidrome told once
 - **WHEN** an import files two songs of one album
@@ -1885,10 +1984,10 @@ A missing or wanted song SHALL be taken in any format its album's profile accept
 - **THEN** that file is not filed, and the MP3 stays
 
 ### Requirement: A wanted song that is not found is given up quietly, and a person can look again
-After 20 counted searches for a wanted song, the song SHALL be Not found: the schedule SHALL NOT search for it, it SHALL NOT be a notice, and it SHALL be listed on Wanted and on its album's page with "Look again". Look again SHALL set its count to 0 and queue its album's search as a person's search, or, when the album was searched less than a minute before, make its next search due at once and say so. When a source of a new kind is first switched on, each Not found song SHALL be open again with 3 searches left. The missing songs of an album whose switch is on SHALL NOT be given up, and SHALL keep the album's rule of Needs attention. A refused or failed grab for songs SHALL be followed by another search of its album, as a grab for an album whose switch is on is.
+After 20 counted searches for a wanted song, or once 20 releases are on its tried list, the song SHALL be Not found: the schedule SHALL NOT search for it, it SHALL NOT be a notice, and it SHALL be listed on Wanted and on its album's page with "Look again". Look again SHALL set its count to 0, forget its tried list when the list gave it up and say so in a confirmation, and queue its album's search as a person's search, which the daily cap SHALL NOT refuse and which SHALL count, or, when the album was searched less than a minute before, make its next search due at once and say so. When a source of a new kind is first switched on, each Not found song SHALL be open again with 3 searches left. The missing songs of an album whose switch is on SHALL NOT be given up, and SHALL keep the album's rule of Needs attention. A refused or failed grab for songs SHALL be followed by another search of its album, as a grab for an album whose switch is on is.
 
 #### Scenario: Given up
-- **WHEN** Harbour Clerk has been asked for in 20 searches that every indexer answered, without anything acceptable
+- **WHEN** Harbour Clerk has been asked for in 20 searches that reached an indexer for each request and that every indexer asked answered, without anything acceptable
 - **THEN** it is Not found, no notice is made, no scheduled search asks for it, and Wanted lists it with Look again
 
 #### Scenario: Look again
