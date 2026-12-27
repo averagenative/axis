@@ -36,7 +36,7 @@ has a description that says why it is there.
 | GitHub Actions | `.github/workflows/`, each by commit | Renovate proposes a newer release once it is a week old, all actions in one pull request. |
 | The runner images of the checks | `runs-on` in `.github/workflows/` | Renovate proposes a newer runner image. A newer release of the runner's system is a major version, and waits on the dashboard. |
 | `deps/htmx-glib` and `deps/crispy` | `.gitmodules`, each at a commit | Renovate proposes their newer commits weekly, both in one pull request. |
-| The images of other programs in the examples (PostgreSQL, Traefik, Synapse, Tuwunel) | `deploy/examples/` | Renovate proposes newer minor and patch versions in one pull request. A new major version waits on the dashboard. |
+| The images of other programs in the examples and the guide (PostgreSQL, Traefik, Synapse, Tuwunel) | `deploy/examples/` and the compose examples in the pages under `docs/` | Renovate proposes newer minor and patch versions in one pull request. A new major version waits on the dashboard. When a guide page's image moves, read the page's steps against the new version before you merge. |
 
 ## What Renovate does not move
 
