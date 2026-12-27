@@ -494,7 +494,7 @@ music_import_folder(
 	if (state_is(end, "importing"))
 		return say("%s is being filed now.", name);
 	if (state_is(end, "settling"))
-		return say("Axis is looking at %s again.", name);
+		return say("Axis checks %s again.", name);
 	if (state_is(end, "left"))
 		return say("%s is left in the import folder, as you chose.", name);
 	return say("%s no longer waits for you.", name);

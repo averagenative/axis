@@ -4407,7 +4407,7 @@ axis_music_identify_drop(
 	/* (A run that stopped before it decided: asked again later.) */
 	if (verdict->state == NULL) {
 		verdict->state = g_strdup("later");
-		verdict->reason = g_strdup("Axis did not finish looking it up in this run: it looks again in a minute.");
+		verdict->reason = g_strdup("Axis did not finish looking this folder up. It looks again in a minute.");
 	}
 	return TRUE;
 }

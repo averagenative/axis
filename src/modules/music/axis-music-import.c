@@ -113,6 +113,9 @@ typedef struct
 	gchar           *agreed_how;
 	gchar           *agreed_question;
 	gchar          **missing_folders;
+	/* (Stage 4.)  What was put into an import folder: that folder's name,
+	 * for the questions (%NULL for a download). */
+	gchar           *drop_folder;
 	/* The artist's folder is named after the artist (not a genre's or a
 	 * letter's): finished() records it for the artist. */
 	gboolean         artist_dir_fits;
@@ -247,6 +250,7 @@ album_free(Album *album)
 	g_free(album->agreed_how);
 	g_free(album->agreed_question);
 	g_strfreev(album->missing_folders);
+	g_free(album->drop_folder);
 	g_free(album);
 }
 
@@ -1011,7 +1015,8 @@ resolve(
 				album->agreed_how = g_strdup(axis_db_result_get_text(agreed, 0, 0));
 				album->agreed_question = g_strdup(axis_db_result_get_text(agreed, 0, 1));
 			}
-		} else if (!axis_music_drop_agreed(conn, album_id, &album->agreed_how, &album->agreed_question, error)) {
+		} else if (!axis_music_drop_agreed(conn, album_id, &album->agreed_how, &album->agreed_question,
+		        &album->drop_folder, error)) {
 			/* (What was put into an import folder: its answer is on its row.) */
 			return FALSE;
 		}
@@ -1856,8 +1861,9 @@ folder_question(
 					filing->len == 1 ? "song" : "songs", names));
 			}
 			list = names_capped(said, 3);
-			g_string_append_printf(out, " Of this download, Axis %s%s.", list, filing->len == 0 ? ": it files nothing" :
-				"");
+			g_string_append_printf(out, " Of %s%s, Axis %s%s.", album->drop_folder != NULL ?
+				"these files from the import folder " : "this download", album->drop_folder != NULL ?
+				album->drop_folder : "", list, filing->len == 0 ? ": it files nothing" : "");
 		}
 		/* What each answer does. */
 		if (filing->len > 0 && plan->beside != NULL && strcmp(plan->code, "music_folder_doubt") != 0) {
@@ -2216,8 +2222,11 @@ album_decide(
 				&files[g_array_index(audio, guint, best.worst_file)] : NULL;
 
 			hold(verdict, "music_near", g_strdup_printf("%u of its tracks fit %s only in part (by length and not by "
-				"title, or the other way)%s%s. File these songs if they are its, or refuse this download.", MAX(bad, 1),
-				album->title, worst != NULL ? "; the farthest is " : "", worst != NULL ? worst->name : ""));
+				"title, or the other way)%s%s. File these songs if they are its, or %s%s%s.", MAX(bad, 1),
+				album->title, worst != NULL ? "; the farthest is " : "", worst != NULL ? worst->name : "",
+				album->drop_folder != NULL ? "leave these files from the import folder " : "refuse this download",
+				album->drop_folder != NULL ? album->drop_folder : "", album->drop_folder != NULL ? " where they are" :
+				""));
 			axis_music_assignment_clear(&best);
 			return;
 		}

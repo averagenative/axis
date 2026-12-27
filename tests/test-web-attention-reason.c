@@ -424,7 +424,7 @@ static const Case cases[] = {
 	{ "music.import_folder", "4", 1, "importing", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
 	  "Bo Sample - Copperfen Nights is being filed now.", T },
 	{ "music.import_folder", "4", 1, "settling", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
-	  "Axis is looking at Bo Sample - Copperfen Nights again.", T },
+	  "Axis checks Bo Sample - Copperfen Nights again.", T },
 	{ "music.import_folder", "4", 1, "left", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
 	  "Bo Sample - Copperfen Nights is left in the import folder, as you chose.", T },
 	{ "music.import_folder", "4", 1, "waiting", "Bo Sample - Copperfen Nights", NULL, 0, NULL,

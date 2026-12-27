@@ -161,35 +161,37 @@ choices_form(
 	guint i;
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
-	dest = select_of(dest_id, "Music folder an album it adds is filed into", "dest", "None yet", folder->dest_root_id,
-		"A Music folder that Axis keeps itself. An album that is in Axis already is filed into its own Music folder, "
-		"as its page says.", &select);
+	dest = select_of(dest_id, "Music folder for new albums", "dest", "None yet", folder->dest_root_id,
+		"When this import folder adds an album to Axis, Axis files it into this Music folder, one of the mode A folder "
+		"Axis keeps itself. An album that is already in Axis goes into its own Music folder, which the album's page "
+		"shows.", &select);
 	for (i = 0; work->dests != NULL && i < work->dests->len; i++) {
 		const AxisMusicFolder *f = g_ptr_array_index(work->dests, i);
 
 		option_of(select, f->id, f->label, f->id == folder->dest_root_id);
 	}
 	axis_web_auth_add(form, dest);
-	profile = select_of(profile_id, "Format profile of an album it adds", "profile", "The default profile",
-		folder->profile_id, "It also says which formats the import takes from this folder.", &select);
+	profile = select_of(profile_id, "Format profile for new albums", "profile", "The default profile",
+		folder->profile_id, "The profile of an album that this import folder adds. It also decides which formats the "
+		"import takes for that album.", &select);
 	for (i = 0; work->profiles != NULL && i < axis_db_result_get_n_rows(work->profiles); i++)
 		option_of(select, row_int(work->profiles, i, 0), axis_db_result_get_text(work->profiles, i, 1),
 			row_int(work->profiles, i, 0) == folder->profile_id);
 	axis_web_auth_add(form, profile);
 	axis_web_auth_add(form, axis_web_storage_checkbox_full(add_id, "Add albums that are not in Axis yet", "add_albums",
 		FALSE, folder->add_albums));
-	axis_web_auth_add(form, axis_web_storage_text("help", "Off: an album Axis recognizes but does not have waits "
-		"here for Add the album and file it. On: Axis adds it with its switch off (it does not look for the songs "
-		"the album lacks) and files the songs put here."));
+	axis_web_auth_add(form, axis_web_storage_text("help", "When this is off, an album that Axis recognizes but does "
+		"not have waits here until you select Add the album and file it. When it is on, Axis adds the album to Music "
+		"with Get this album off, so it does not look for the songs the album lacks, and files the songs put here."));
 	axis_web_auth_add(form, axis_web_storage_checkbox_full(cleanup_id, "Clean up after filing", "cleanup", FALSE,
 		folder->cleanup));
-	axis_web_auth_add(form, axis_web_storage_text("help", "Once an album is filed and no audio file is left in its "
-		"folder here, the small files that go with an album go to the recycle folder of the disk (.axis-recycle at "
-		"its top), and the folders left empty are removed: images, .nfo, .log, .cue, .m3u, .sfv, .md5, .ffp, "
-		".accurip, .url, .nzb and .torrent files, .txt files of 64 KiB at most, Thumbs.db, .DS_Store, desktop.ini "
-		"and a Mac's ._ files, each 20 MiB at most. Any other file stays, and so does its folder. When an audio file "
-		"is left (a song the album has already, or a file that is no track of it), Axis cleans up nothing of that "
-		"folder."));
+	axis_web_auth_add(form, axis_web_storage_text("help", "When an album is filed and no audio file is left in its "
+		"folder here, Axis moves the small files that go with an album to the recycle folder of the disk "
+		"(.axis-recycle at its top) and removes the folders left empty. The small files are images, .nfo, .log, .cue, "
+		".m3u, .sfv, .md5, .ffp, .accurip, .url, .nzb and .torrent files, .txt files of 64 KiB at most, Thumbs.db, "
+		".DS_Store, desktop.ini and a Mac's ._ files, each 20 MiB at most. Any other file stays, and so does its "
+		"folder. When an audio file is left, such as a song the album already has or a file that is not a track of "
+		"it, Axis cleans up nothing in that folder."));
 	axis_web_auth_add(form, axis_web_auth_button("Save the choices", axis_web_action_class(AXIS_WEB_ACTION_MAIN)));
 	return form;
 }
@@ -205,13 +207,14 @@ static const gchar *
 state_words(const AxisMusicDrop *drop)
 {
 	if (g_strcmp0(drop->state, "settling") == 0)
-		return "Settling: Axis takes it once it stops changing.";
+		return drop->is_folder ? "Settling. Axis takes this folder once it stops changing." :
+			"Settling. Axis takes this file once it stops changing.";
 	if (g_strcmp0(drop->state, "importing") == 0)
-		return "Being filed: its import is running.";
+		return "Being filed. Axis is filing these files now.";
 	if (g_strcmp0(drop->state, "filed") == 0)
 		return "Filed.";
 	if (g_strcmp0(drop->state, "left") == 0)
-		return "Left there: Axis files nothing of it, and asks nothing, until it changes.";
+		return "Left there. Axis does not file it or ask about it until it changes.";
 	return "Waits for you.";
 }
 
@@ -224,8 +227,9 @@ drop_card(
 	g_autofree gchar *action = g_strdup_printf(AXIS_MUSIC_IMPORT_FOLDER_PATH "/drops/%" G_GINT64_FORMAT,
 		drop->id);
 	g_autofree gchar *size = axis_size_format(drop->size);
-	g_autofree gchar *what = drop->is_folder ? g_strdup_printf("A folder: %u file%s, %u of them audio, %s.",
-		drop->files, drop->files == 1 ? "" : "s", drop->songs, size) : g_strdup_printf("A file of %s.", size);
+	g_autofree gchar *what = drop->is_folder ? g_strdup_printf("This folder holds %u file%s, %u of them audio, %s in "
+		"all.", drop->files, drop->files == 1 ? "" : "s", drop->songs, size) :
+		g_strdup_printf("This file is %s.", size);
 	HtmxNode *card = axis_web_storage_card(drop->shown);
 	gboolean waiting = g_strcmp0(drop->state, "waiting") == 0;
 	AxisWebActionRow *row;
@@ -311,12 +315,11 @@ page_notice(HtmxRequest *request)
 	const gchar *text = NULL;
 
 	if (g_strcmp0(done, "saved") == 0)
-		text = "The choices are saved. They apply to what Axis files from this folder from now on.";
+		text = "Saved. These choices apply to what Axis files from this import folder from now on.";
 	else if (g_strcmp0(done, "answered") == 0)
-		text = "Saved. Axis acts on your answer in its next run, within a minute; the row then says what became of "
-			"it.";
+		text = "Saved. Axis applies your answer within a minute. Its card then says what became of it.";
 	else if (g_strcmp0(done, "left") == 0)
-		text = "Left there: Axis files nothing of it and asks nothing more, until it changes.";
+		text = "Left there. Axis does not file it or ask about it until it changes.";
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -338,16 +341,16 @@ page_done(
 	htmx_node_set_text_content(HTMX_NODE(h1), "Import folder");
 	ADD(content, h1);
 	ADD(content, axis_web_page_intro("Put album folders into an import folder of Music, and Axis files each album it "
-		"recognizes into your library, as it files a download: the same checks, the same names, and the same "
-		"question before it puts songs into a folder of yours. What it is not sure of waits here for you."));
+		"recognizes into your library as it files a download, with the same checks, the same names, and the same "
+		"question before it puts songs into a folder of yours. Anything Axis is not sure of waits here for you."));
 	notice = page_notice(request);
 	if (notice != NULL)
 		ADD(content, notice);
 	if (work->folders->len == 0) {
 		HtmxP *line = htmx_p_new();
 
-		ADD(line, axis_web_storage_text(NULL, "No library folder for Music is an import folder. Add one under "
-			"Storage, with What it holds set to Music and Kind of folder set to An import folder."));
+		ADD(line, axis_web_storage_text(NULL, "Music has no import folder yet. Add one under Storage, with What it "
+			"holds set to Music and Kind of folder set to An import folder."));
 		ADD(content, line);
 		ADD(content, axis_web_browser_link("/storage/roots", "Open Library folders"));
 	}
@@ -360,11 +363,11 @@ page_done(
 
 		htmx_element_set_id(HTMX_ELEMENT(card), folder_id);
 		if (folder->dest_root_id <= 0)
-			ADD(card, axis_web_storage_text("notice notice-warning", "Choose the Music folder an album it adds is "
-				"filed into. Until then, Axis files only albums that are in Axis already."));
+			ADD(card, axis_web_storage_text("notice notice-warning", "Choose a Music folder for new albums. Until "
+				"then, Axis files only albums that are already in Axis."));
 		ADD(card, choices_form(request, work, folder));
 		ADD(content, card);
-		htmx_node_set_text_content(HTMX_NODE(h2), "What is in it");
+		htmx_node_set_text_content(HTMX_NODE(h2), "What is in this import folder");
 		ADD(content, h2);
 		if (folder->drops->len == 0)
 			ADD(content, axis_web_storage_text("no-results", "Nothing is in this import folder now."));
@@ -546,7 +549,7 @@ drops_source(
 		return TRUE;
 	if (counted) {
 		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " folders put into an import folder of Music "
-			"wait for you: Axis did not file them. The Import folder page under Music says why for each.", total);
+			"wait for you. Axis has not filed them, and the Import folder page says why for each.", total);
 		AxisAttentionItem *item;
 
 		item = axis_attention_item_new("music.import_folder", "", AXIS_ATTENTION_WAITING, (guint64)total,
@@ -560,7 +563,7 @@ drops_source(
 		const gchar *id = axis_db_result_get_text(result, i, 0);
 		g_autofree gchar *href = g_strdup_printf(AXIS_MUSIC_IMPORT_FOLDER_PATH "#drop-%s", id);
 		g_autofree gchar *name = axis_library_name_display(axis_db_result_get_text(result, i, 1));
-		g_autofree gchar *after = g_strdup_printf(" in the import folder %s waits for you: Axis did not file it.",
+		g_autofree gchar *after = g_strdup_printf(" in the import folder %s waits for you. Axis has not filed it.",
 			axis_db_result_get_text(result, i, 2));
 		AxisAttentionItem *item;
 

@@ -700,6 +700,9 @@ test_asks_before_a_persons_folder(Fixture *fx, gconstpointer data)
 	reason = reason_of(fx, DROP);
 	assert_contains(reason, "Axis has not touched them");
 	assert_contains(reason, "File these songs beside them");
+	/* (It says what the files are: what was put into the import folder.) */
+	assert_contains(reason, " Of these files from the import folder Music inbox, Axis ");
+	g_assert_null(strstr(reason, "download"));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
 	g_assert_true(axis_music_import_folders(fx->music, &folders, &error));
 	g_assert_no_error(error);
@@ -776,7 +779,7 @@ test_clean_up(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after > now()"), ==, 2);
 	reason = reason_of(fx, "Bo Sample");
 	if (reason != NULL)
-		assert_contains(reason, "Cleaned up after it: 2 files");
+		assert_contains(reason, "Axis cleaned up afterwards: 2 files");
 	/* (The import folder itself stays.) */
 	g_assert_true(g_file_test(fx->inbox_dir, G_FILE_TEST_IS_DIR));
 }
@@ -806,7 +809,7 @@ test_clean_up_leaves_other_files(Fixture *fx, gconstpointer data)
 	booklet = g_build_filename(drop, "booklet.pdf", NULL);
 	g_assert_true(exists(booklet));
 	reason = reason_of(fx, DROP);
-	assert_contains(reason, "Cleaned up after it: 1 file");
+	assert_contains(reason, "Axis cleaned up afterwards: 1 file");
 	assert_contains(reason, "Files that do not go with an album stay");
 }
 
@@ -837,7 +840,7 @@ test_missing_songs_only(Fixture *fx, gconstpointer data)
 	(void)look(fx);
 	reason = reason_of(fx, "The rest");
 	assert_contains(reason, "Filed 6 songs");
-	assert_contains(reason, "Axis cleans up nothing of it");
+	assert_contains(reason, "so Axis cleans up nothing in it");
 	{
 		g_autofree gchar *cover = g_build_filename(again, "cover.jpg", NULL);
 		g_autofree gchar *kept = g_build_filename(again, "05 - Harbour Clerk.flac", NULL);
@@ -951,7 +954,7 @@ test_several_albums(Fixture *fx, gconstpointer data)
 	put(fx, "Discs/CD1/01 - Copperfen Nights.flac", "audio");
 	put(fx, "Discs/CD2/01 - Lantern Weather.flac", "audio");
 	settle(fx);
-	assert_waits(fx, "Mixed", "several", "more than one album's folder");
+	assert_waits(fx, "Mixed", "several", "more than one album folder");
 	assert_drop(fx, "Discs", "waiting unreadable");
 }
 
@@ -964,7 +967,7 @@ test_loose_song(Fixture *fx, gconstpointer data)
 	choose(fx, TRUE, FALSE, FALSE);
 	put(fx, "01 - Copperfen Nights.flac", "audio");
 	settle(fx);
-	assert_waits(fx, "01 - Copperfen Nights.flac", "loose", "a song on its own");
+	assert_waits(fx, "01 - Copperfen Nights.flac", "loose", "This loose song is not in an album folder.");
 }
 
 /* Spec (music): Folders nested deeper than Axis looks: it waits; an

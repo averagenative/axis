@@ -370,14 +370,16 @@ axis_music_identify_drop(
 
 /* The answer a person gave to filing among their own songs for the album
  * @album_id's open import of what was put into an import folder (*@how and
- * *@question %NULL for none), on @conn (axis-music-import-folder.c, for
- * the import's resolve()). */
+ * *@question %NULL for none), and the name of that import folder (*@folder,
+ * %NULL when the album has no such import open), on @conn
+ * (axis-music-import-folder.c, for the import's resolve()). */
 gboolean
 axis_music_drop_agreed(
 	AxisDbConn  *conn,
 	gint64       album_id,
 	gchar      **how,
 	gchar      **question,
+	gchar      **folder,
 	GError     **error
 );
 

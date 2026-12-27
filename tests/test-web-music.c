@@ -5668,7 +5668,7 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	switch_music(fx, TRUE);
 	reply = get_as(fx, fx->admin, "/music/import-folder");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "No library folder for Music is an import folder.");
+	assert_contains(reply.body, "Music has no import folder yet.");
 	assert_contains(reply.body, "href=\"/storage/roots\"");
 	axis_test_reply_clear(&reply);
 
@@ -5680,11 +5680,11 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	title = find_copperfen(fx);
 	asked = q_text(fx, "INSERT INTO music_drop (root_id, name, is_folder, signature, state, code, reason, files, songs,"
 		" size, candidates, waiting_since) VALUES (%" G_GINT64_FORMAT ", 'Bo Sample - Copperfen', true, '%064d',"
-		" 'waiting', 'asked', 'Axis is not sure which album it is: its files fit 2 albums.', 12, 12, 1000, '{%"
+		" 'waiting', 'asked', 'Axis is not sure which album this is. The files fit 2 albums.', 12, 12, 1000, '{%"
 		G_GINT64_FORMAT "}', now()) RETURNING id", root, 0, title);
 	loose = q_text(fx, "INSERT INTO music_drop (root_id, name, is_folder, signature, state, code, reason, files, songs,"
 		" size, waiting_since) VALUES (%" G_GINT64_FORMAT ", 'readme.txt', false, '%064d', 'waiting', 'not_music',"
-		" 'readme.txt is not an audio file Axis files.', 1, 0, 10, now()) RETURNING id", root, 1);
+		" 'This file is not an audio file that Axis files.', 1, 0, 10, now()) RETURNING id", root, 1);
 	g_free(q_text(fx, "INSERT INTO music_drop (root_id, name, is_folder, signature, files, songs, size) VALUES (%"
 		G_GINT64_FORMAT ", 'Still coming', true, '%064d', 3, 3, 30) RETURNING id", root, 2));
 	g_assert_nonnull(asked);
@@ -5693,7 +5693,11 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/import-folder");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Music inbox");
-	assert_contains(reply.body, "Choose the Music folder an album it adds is filed into.");
+	assert_contains(reply.body, "Choose a Music folder for new albums.");
+	assert_contains(reply.body, ">Music folder for new albums<");
+	assert_contains(reply.body, ">Format profile for new albums<");
+	assert_contains(reply.body, "When this is off, an album that Axis recognizes but does not have waits here until "
+		"you select Add the album and file it. When it is on, Axis adds the album to Music with Get this album off");
 	assert_contains(reply.body, "Add albums that are not in Axis yet");
 	assert_contains(reply.body, "Clean up after filing");
 	assert_contains(reply.body, "Save the choices");
@@ -5701,7 +5705,9 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "It is Copperfen Nights");
 	assert_contains(reply.body, "Leave it there");
 	assert_contains(reply.body, "Look again");
-	assert_contains(reply.body, "Settling: Axis takes it once it stops changing.");
+	assert_contains(reply.body, "Settling. Axis takes this folder once it stops changing.");
+	assert_contains(reply.body, "This folder holds 3 files, 3 of them audio, ");
+	assert_contains(reply.body, ">What is in this import folder<");
 	anchor = g_strdup_printf("id=\"drop-%s\"", asked);
 	assert_contains(reply.body, anchor);
 	assert_lacks(reply.body, "onitor");
@@ -5717,7 +5723,7 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "<bdi>Bo Sample - Copperfen</bdi><span> in the import folder Music inbox waits for "
-		"you: Axis did not file it.");
+		"you. Axis has not filed it.");
 	assert_contains(reply.body, "<bdi>readme.txt</bdi><span> in the import folder Music inbox waits for you");
 	g_free(anchor);
 	anchor = g_strdup_printf("href=\"/music/import-folder#drop-%s\"", asked);
@@ -5733,7 +5739,8 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "6 folders put into an import folder of Music wait for you");
+	assert_contains(reply.body, "6 folders put into an import folder of Music wait for you. Axis has not filed them, "
+		"and the Import folder page says why for each.");
 	assert_contains(reply.body, "href=\"/music/import-folder\"");
 	assert_lacks(reply.body, anchor);
 	axis_test_reply_clear(&reply);
@@ -5835,10 +5842,12 @@ test_duplicates_page(Fixture *fx, gconstpointer data)
 
 	reply = get_as(fx, fx->admin, "/duplicates");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Albums of which the library holds more than one copy");
+	assert_contains(reply.body, "Albums that the library holds more than one copy of");
+	assert_contains(reply.body, "The library holds 2 copies of this album. Axis does not choose between them, and "
+		"each stays until you delete it.");
 	assert_contains(reply.body, "A Folder/Copperfen Nights");
 	assert_contains(reply.body, "B Folder/Copperfen Nights");
-	assert_contains(reply.body, "own copy: its songs are linked here.");
+	assert_contains(reply.body, "own copy. Its songs are linked here.");
 	assert_contains(reply.body, "A second copy, recognized on disk.");
 	assert_contains(reply.body, "Keep both");
 	confirm = g_strdup_printf("/music/duplicates/%s/delete?copy=u%s", album, second);
@@ -5859,11 +5868,12 @@ test_duplicates_page(Fixture *fx, gconstpointer data)
 	/* Its page: exactly what goes, where, for how long, and what stays. */
 	reply = get_as(fx, fx->admin, confirm);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "The 3 audio files of B Folder/Copperfen Nights, in music");
-	assert_contains(reply.body, "moved into the recycle folder of their disk");
+	assert_contains(reply.body, "Axis moves the 3 audio files of B Folder/Copperfen Nights, in music");
+	assert_contains(reply.body, "to the recycle folder of the disk (.axis-recycle at its top). It keeps them there");
 	assert_contains(reply.body, "for 2 days");
-	assert_contains(reply.body, "A Folder/Copperfen Nights, in music stays as it is.");
-	assert_contains(reply.body, "This is a second copy");
+	assert_contains(reply.body, "A Folder/Copperfen Nights, in music stays as it is. The folder itself stays too, "
+		"with any file in it that is not an audio file, such as a cover or a log.");
+	assert_contains(reply.body, "This is a second copy. Axis linked none of its files");
 	assert_contains(reply.body, "Keep this copy");
 	assert_contains(reply.body, "Delete this copy");
 	assert_csp_clean(reply.body);

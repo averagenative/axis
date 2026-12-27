@@ -176,6 +176,7 @@ axis_music_drop_agreed(
 	gint64       album_id,
 	gchar      **how,
 	gchar      **question,
+	gchar      **folder,
 	GError     **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
@@ -184,16 +185,18 @@ axis_music_drop_agreed(
 
 	*how = NULL;
 	*question = NULL;
+	*folder = NULL;
 	params[0] = album;
 	/* (One open import of an album at a time: its drop is the one.) */
-	if (!axis_db_conn_exec(conn, "SELECT d.agreed_how, d.agreed_question FROM music_drop d JOIN import i"
-	        " ON i.id = d.import_id WHERE d.album_id = $1::bigint AND i.kind = 'folder'"
-	        " AND i.state IN ('waiting', 'running', 'blocked') AND d.agreed_how IS NOT NULL LIMIT 1", 1, params, &row,
-	        error))
+	if (!axis_db_conn_exec(conn, "SELECT d.agreed_how, d.agreed_question, r.name FROM music_drop d JOIN import i"
+	        " ON i.id = d.import_id JOIN library_root r ON r.id = d.root_id WHERE d.album_id = $1::bigint"
+	        " AND i.kind = 'folder' AND i.state IN ('waiting', 'running', 'blocked')"
+	        " ORDER BY d.agreed_how IS NULL LIMIT 1", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) > 0) {
 		*how = row_text(row, 0, 0);
 		*question = row_text(row, 0, 1);
+		*folder = row_text(row, 0, 2);
 	}
 	return TRUE;
 }
@@ -636,7 +639,6 @@ judge_files(
 	gchar        **album_dir,
 	GError       **error
 ){
-	g_autofree gchar *name = shown(seen->name);
 	g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GPtrArray) albums = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *text = NULL;
@@ -655,28 +657,30 @@ judge_files(
 
 		if (has_control(e->path)) {
 			code = "name";
-			text = g_strdup_printf("The name %s holds a control character (shown as an escape), which Axis does "
-				"not file from an import folder. Rename it, and Axis looks at it again.", path);
+			text = g_strdup_printf("The name %s holds a control character, shown here as an escape. Axis does not "
+				"file such a name from an import folder. Rename it, and Axis checks it again.", path);
 		} else if (e->kind == AXIS_IMPORT_WATCH_LINK) {
 			code = "link";
-			text = strchr(e->path, '/') == NULL ? g_strdup_printf("%s is a symbolic link: Axis never follows a link "
-				"out of the import folder. Put the album's folder itself here.", name) :
-				g_strdup_printf("%s holds a symbolic link, %s: Axis never follows a link out of the import folder, so "
-				"it takes nothing of this folder. Put the files themselves here.", name, path);
+			text = strchr(e->path, '/') == NULL ? g_strdup("This is a symbolic link. Axis never follows a link out "
+				"of the import folder, so put the album's folder itself here.") :
+				g_strdup_printf("This folder holds a symbolic link, %s. Axis never follows a link out of the import "
+				"folder, so it takes nothing from this folder. Put the files themselves here.", path);
 		} else if (e->kind == AXIS_IMPORT_WATCH_NOT_FILE) {
 			code = "not_file";
-			text = g_strdup_printf("%s holds %s, which is not a regular file (a device, a pipe, a socket, or a "
-				"folder of another file system): Axis takes nothing of this folder. Take it out, and Axis looks again.",
-				name, path);
+			text = strchr(e->path, '/') == NULL ? g_strdup("This is not a regular file: it is a device, a pipe, a "
+				"socket, or a folder on another file system. Axis takes nothing of it. Take it out of the import "
+				"folder.") : g_strdup_printf("This folder holds %s, which is not a regular file: it is a device, a "
+				"pipe, a socket, or a folder on another file system. Axis takes nothing from this folder. Take that "
+				"out, and Axis checks this folder again.", path);
 		} else if (e->kind == AXIS_IMPORT_WATCH_TOO_DEEP) {
 			code = "too_deep";
-			text = g_strdup_printf("%s has folders more than %d levels deep (%s): Axis files an album's folder with "
-				"its disc folders, and takes nothing of this one. Put each album's folder at the top of the import "
-				"folder.", name, AXIS_IMPORT_WATCH_MAX_DEPTH, path);
+			text = g_strdup_printf("This folder has folders more than %d levels deep (%s). Axis files an album's "
+				"folder with its disc folders, and takes nothing from this one. Put each album's folder at the top of "
+				"the import folder.", AXIS_IMPORT_WATCH_MAX_DEPTH, path);
 		} else if (e->kind == AXIS_IMPORT_WATCH_TOO_LONG) {
 			code = "too_long";
-			text = g_strdup_printf("A path in %s is longer than Axis takes (%s): shorten its names, and Axis looks "
-				"again.", name, path);
+			text = g_strdup_printf("A path in this folder is too long for Axis (%s). Shorten the names, and Axis "
+				"checks this folder again.", path);
 		}
 	}
 	if (code != NULL)
@@ -703,8 +707,8 @@ judge_files(
 			}
 		}
 		if (partial != NULL) {
-			g_autofree gchar *why = g_strdup_printf("%s holds %s, a file that is still being written: Axis waits "
-				"for it.", name, partial);
+			g_autofree gchar *why = g_strdup_printf("This folder holds %s, a file that is still being written. Axis "
+				"waits until it is done.", partial);
 
 			*judged = JUDGED_SETTLES;
 			return set_settling(self, drop->id, why, 0, FALSE, error);
@@ -718,32 +722,33 @@ judge_files(
 			g_autofree gchar *path = shown(e->path);
 
 			code = "archive";
-			text = g_strdup_printf("%s is an archive, or holds one (%s): Axis does not unpack archives in an import "
-				"folder. Unpack it here yourself and take the archive out; Axis looks at the album's folder then.",
-				name, path);
+			text = seen->is_folder ? g_strdup_printf("This folder holds an archive, %s. Axis does not unpack "
+				"archives in an import folder. Unpack it here yourself and take the archive out, and Axis then checks "
+				"the album's folder.", path) : g_strdup("This is an archive. Axis does not unpack archives in an "
+				"import folder. Unpack it here yourself and take the archive out, and Axis then checks the album's "
+				"folder.");
 		}
 	}
 	if (code == NULL && !seen->is_folder) {
 		if (seen->songs > 0) {
 			code = "loose";
-			text = g_strdup_printf("%s is a song on its own at the top of the import folder: Axis files albums from "
-				"an import folder. Put it into a folder of its album (named Artist - Album), and Axis looks at that.",
-				name);
+			text = g_strdup("This loose song is not in an album folder. Axis files only albums from an import "
+				"folder, so put the song into a folder of its album, named Artist - Album, and Axis checks that "
+				"folder.");
 		} else {
 			code = "not_music";
-			text = g_strdup_printf("%s is not an audio file Axis files (FLAC, MP3, Ogg, Opus, AAC and the like).",
-				name);
+			text = g_strdup("This file is not an audio file that Axis files, such as FLAC, MP3, Ogg, Opus or AAC.");
 		}
 	}
 	if (code == NULL && seen->songs == 0) {
 		code = "not_music";
-		text = g_strdup_printf("%s holds no audio file Axis files (FLAC, MP3, Ogg, Opus, AAC and the like): nothing "
-			"in it is music.", name);
+		text = g_strdup("This folder holds no audio file that Axis files, such as FLAC, MP3, Ogg, Opus or AAC.");
 	}
 	if (code == NULL && seen->songs > AXIS_MUSIC_IMPORT_SONGS_MAX) {
 		code = "too_many";
-		text = g_strdup_printf("%s holds %u audio files, more than one album's %d: put each album's folder at the top "
-			"of the import folder on its own.", name, seen->songs, AXIS_MUSIC_IMPORT_SONGS_MAX);
+		text = g_strdup_printf("This folder holds %u audio files, which is too many for one album (at most %d). Put "
+			"each album's folder at the top of the import folder on its own.", seen->songs,
+			AXIS_MUSIC_IMPORT_SONGS_MAX);
 	}
 	/* 4. The songs of one album's folder (its disc folders joined). */
 	if (code == NULL) {
@@ -767,9 +772,9 @@ judge_files(
 			g_autofree gchar *list = names_said(albums);
 
 			code = "several";
-			text = g_strdup_printf("%s holds the songs of more than one album's folder (%s): Axis files one album "
-				"from each folder at the top. Put each album's folder at the top of the import folder on its own.",
-				name, list);
+			text = g_strdup_printf("This folder holds the songs of more than one album folder (%s). Axis files one "
+				"album from each folder at the top, so put each album's folder at the top of the import folder on its "
+				"own.", list);
 		}
 	}
 	if (code != NULL)
@@ -808,7 +813,7 @@ judge_files(
 		if (!axis_import_watch_values_equal(&now, &e->values) ||
 		    axis_import_watch_lease(fd) == AXIS_IMPORT_WATCH_LEASE_WRITING) {
 			g_autofree gchar *path = shown(e->path);
-			g_autofree gchar *why = g_strdup_printf("%s is still being written: Axis waits for it.", path);
+			g_autofree gchar *why = g_strdup_printf("%s is still being written. Axis waits until it is done.", path);
 
 			close(fd);
 			*judged = JUDGED_SETTLES;
@@ -833,8 +838,8 @@ judge_files(
 		g_ptr_array_add(*files, file);
 	}
 	if ((*files)->len == 0) {
-		text = g_strdup_printf("Axis could not read any of the %u audio files of %s as audio: they may be damaged, "
-			"or not the kind of file their names say.", seen->songs, name);
+		text = g_strdup_printf("Axis could not read any of the %u audio files in this folder as audio. They may be "
+			"damaged, or not the kind of file their names say.", seen->songs);
 		g_clear_pointer(files, g_ptr_array_unref);
 		g_clear_pointer(album_dir, g_free);
 		return set_waiting(self, drop->id, "unreadable", text, 0, NULL, error);
@@ -905,9 +910,9 @@ file_drop(
 		AxisMusicAdd spec_add;
 
 		if (!add && !folder->add_albums) {
-			g_autofree gchar *text = g_strdup_printf("It is %s, which is not in Axis. Select Add the album and file "
-				"it to add it (with its switch off: Axis does not look for the songs it lacks) and file these songs, "
-				"or turn on Add albums that are not in Axis yet for this import folder.", label);
+			g_autofree gchar *text = g_strdup_printf("This is %s, which is not in Axis. Select Add the album and file "
+				"it to add the album with Get this album off and file these songs, or turn on Add albums that are not "
+				"in Axis yet for this import folder.", label);
 
 			axis_db_conn_rollback(conn, NULL);
 			axis_db_pool_release(self->pool, conn);
@@ -916,8 +921,8 @@ file_drop(
 		if (folder->dest_root_id <= 0) {
 			axis_db_conn_rollback(conn, NULL);
 			axis_db_pool_release(self->pool, conn);
-			return set_waiting(self, drop_id, "no_folder", "Choose the Music folder this import folder files into, "
-				"on this page: Axis adds no album without one.", title_id, NULL, error);
+			return set_waiting(self, drop_id, "no_folder", "Choose a Music folder for new albums on this page. Axis "
+				"adds no album until you do.", title_id, NULL, error);
 		}
 		memset(&spec_add, 0, sizeof(spec_add));
 		spec_add.title_id = title_id;
@@ -925,7 +930,7 @@ file_drop(
 		spec_add.root_id = folder->dest_root_id;
 		spec_add.how = "import_folder";
 		if (!axis_music_add_on(self, conn, &spec_add, user, &album_id, &local)) {
-			g_autofree gchar *text = g_strdup_printf("It is %s, and Axis could not add it: %s.", label,
+			g_autofree gchar *text = g_strdup_printf("This is %s, but Axis could not add the album (%s).", label,
 				local->message);
 
 			axis_db_conn_rollback(conn, NULL);
@@ -935,8 +940,8 @@ file_drop(
 	} else {
 		album_id = row_int(album, 0, 0);
 		if (row_bool(album, 0, 1)) {
-			g_autofree gchar *text = g_strdup_printf("Axis has every song of %s already: nothing of this folder is "
-				"filed, and no file is replaced. Delete the folder yourself when you no longer want it, or select "
+			g_autofree gchar *text = g_strdup_printf("Axis already has every song of %s, so it files nothing from "
+				"this folder and replaces no file. Delete this folder yourself when you no longer want it, or select "
 				"Leave it there.", label);
 
 			axis_db_conn_rollback(conn, NULL);
@@ -944,8 +949,8 @@ file_drop(
 			return set_waiting(self, drop_id, "has_album", text, title_id, NULL, error);
 		}
 		if (row_bool(album, 0, 2)) {
-			g_autofree gchar *text = g_strdup_printf("It is %s, which has no Music folder in Axis: choose one on the "
-				"album's page, and select Look again.", label);
+			g_autofree gchar *text = g_strdup_printf("This is %s, which has no Music folder in Axis. Choose one on "
+				"the album's page, then select Look again.", label);
 
 			axis_db_conn_rollback(conn, NULL);
 			axis_db_pool_release(self->pool, conn);
@@ -967,14 +972,14 @@ file_drop(
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
 		if (g_error_matches(local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY)) {
-			g_autofree gchar *text = g_strdup_printf("It is %s, and another import of it is open: Axis files these "
-				"songs once that one ends.", label);
+			g_autofree gchar *text = g_strdup_printf("This is %s, and another import of the album is open. Axis "
+				"files these songs once that import ends.", label);
 
 			return set_settling(self, drop_id, text, BUSY_S, FALSE, error);
 		}
 		if (local->domain == AXIS_IMPORT_ERROR) {
-			g_autofree gchar *text = g_strdup_printf("It is %s, and its import could not be opened: %s", label,
-				local->message);
+			g_autofree gchar *text = g_strdup_printf("This is %s, but Axis could not start the import of these files "
+				"(%s).", label, local->message);
 
 			return set_waiting(self, drop_id, "refused", text, title_id, NULL, error);
 		}
@@ -1024,8 +1029,8 @@ follow_import(
 	        params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
-		return set_waiting(self, drop->id, "ended", "Its import is no longer recorded. Select Look again to file it.",
-			0, NULL, error);
+		return set_waiting(self, drop->id, "ended", "Axis no longer has a record of the import of these files. To "
+			"file them, select Look again.", 0, NULL, error);
 	state = axis_db_result_get_text(row, 0, 0);
 	params[0] = id;
 	if (g_strcmp0(state, "waiting") == 0 || g_strcmp0(state, "running") == 0) {
@@ -1044,9 +1049,9 @@ follow_import(
 		return set_waiting(self, drop->id, code, axis_db_result_get_text(row, 0, 2), 0, NULL, error);
 	}
 	if (g_strcmp0(state, "imported") == 0 || g_strcmp0(state, "partial") == 0) {
-		g_autofree gchar *text = g_strdup_printf("Filed %" G_GINT64_FORMAT " song%s of %s%s", row_int(row, 0, 4),
+		g_autofree gchar *text = g_strdup_printf("Filed %" G_GINT64_FORMAT " song%s of %s.%s", row_int(row, 0, 4),
 			row_int(row, 0, 4) == 1 ? "" : "s", axis_db_result_get_text(row, 0, 3), g_strcmp0(state, "partial") == 0 ?
-			": some files could not be placed, and its import says which." : ".");
+			" Some files could not be placed, and the import says which." : "");
 
 		const gchar *one[1];
 
@@ -1063,8 +1068,8 @@ follow_import(
 	/* Dismissed, or failed: nothing more is filed unless a person asks. */
 	{
 		const gchar *why = axis_db_result_get_text(row, 0, 2);
-		g_autofree gchar *text = g_strdup_printf("Its import ended without filing it%s%s Select Look again to try "
-			"again.", why != NULL ? ": " : ".", why != NULL ? why : "");
+		g_autofree gchar *text = g_strdup_printf("The import ended without filing these files%s%s To try again, "
+			"select Look again.", why != NULL ? ": " : ".", why != NULL ? why : "");
 
 		if (g_strcmp0(drop->state, "waiting") == 0 && g_strcmp0(drop->code, "ended") == 0)
 			return TRUE;
@@ -1320,9 +1325,9 @@ clean_up(
 		return TRUE;
 	params[0] = id;
 	if (seen != NULL && seen->songs > 0) {
-		note = g_strdup_printf(" %u audio file%s %s left in the folder (songs the album has, or that were no track "
-			"of it): Axis cleans up nothing of it, so that no song of yours goes.", seen->songs, seen->songs == 1 ?
-			"" : "s", seen->songs == 1 ? "is" : "are");
+		note = g_strdup_printf(" This folder still holds %u audio file%s, such as songs the album already has or "
+			"files that are not tracks of it, so Axis cleans up nothing in it.", seen->songs, seen->songs == 1 ? "" :
+			"s");
 		params[1] = note;
 		return axis_db_pool_exec(self->pool, "UPDATE music_drop SET cleaned_at = now(), reason = left(coalesce(reason,"
 			" '') || $2, 4000), updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error);
@@ -1355,10 +1360,10 @@ clean_up(
 		close(top);
 	}
 	report->cleaned += moved;
-	note = moved > 0 ? g_strdup_printf(" Cleaned up after it: %u file%s left in its folder went to the recycle folder "
-		"of its disk, and the folders left empty were removed.%s", moved, moved == 1 ? "" : "s", kept > 0 ?
+	note = moved > 0 ? g_strdup_printf(" Axis cleaned up afterwards: %u file%s from this folder went to the recycle "
+		"folder of the disk, and the folders left empty were removed.%s", moved, moved == 1 ? "" : "s", kept > 0 ?
 		" Files that do not go with an album stay, and so do their folders." : "") : kept > 0 ?
-		g_strdup(" Its folder holds files that do not go with an album, so they stay, and so does the folder.") :
+		g_strdup(" This folder holds files that do not go with an album, so they stay, and so does the folder.") :
 		g_strdup("");
 	params[1] = note;
 	return axis_db_pool_exec(self->pool, "UPDATE music_drop SET cleaned_at = now(), reason = left(coalesce(reason, '')"
@@ -1421,15 +1426,15 @@ take_drop(
 		if (ok && opened)
 			report->opened++;
 	} else if (g_strcmp0(verdict.state, "asked") == 0) {
-		g_autofree gchar *text = g_strdup_printf("Axis is not sure which album it is: %s",
-			verdict.reason != NULL ? verdict.reason : "say which it is.");
+		g_autofree gchar *text = g_strdup_printf("Axis is not sure which album this is. %s",
+			verdict.reason != NULL ? verdict.reason : "Choose the album it is.");
 
 		report->waiting++;
 		ok = set_waiting(self, drop->id, "asked", text, verdict.title_id, verdict.candidates, error);
 	} else {
-		g_autofree gchar *text = g_strdup_printf("Axis does not recognize it: %s To have it filed, tag its files "
-			"with MusicBrainz Picard, or name its folder Artist - Album (Year), and select Look again.",
-			verdict.reason != NULL ? verdict.reason : "nothing says which album it is.");
+		g_autofree gchar *text = g_strdup_printf("Axis does not recognize this folder. %s To have it filed, tag the "
+			"files with MusicBrainz Picard, or name this folder Artist - Album (Year), then select Look again.",
+			verdict.reason != NULL ? verdict.reason : "Nothing says which album this is.");
 
 		report->waiting++;
 		ok = set_waiting(self, drop->id, "not_recognized", text, 0, NULL, error);
@@ -1697,8 +1702,7 @@ axis_music_import_folder_save(
 	        " AND mode = 'import'", 1, params, &root, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(root) == 0) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "there is no such import folder of "
-			"Music");
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "Music has no such import folder");
 		return FALSE;
 	}
 	if (choices->dest_root_id > 0) {
@@ -1773,8 +1777,8 @@ folder_of(
 	        " AND r.mode = 'import'", 1, params, &row, error))
 		return NULL;
 	if (axis_db_result_get_n_rows(row) == 0) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "that is no import folder of Music "
-			"any more");
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "that folder is no longer an import "
+			"folder of Music");
 		return NULL;
 	}
 	folder = g_new0(Folder, 1);
@@ -1816,7 +1820,7 @@ axis_music_drop_act(
 	        " WHERE d.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "it is no longer in the import "
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "this is no longer in the import "
 			"folder");
 		return FALSE;
 	}
@@ -1825,7 +1829,7 @@ axis_music_drop_act(
 	switch (action) {
 	case AXIS_MUSIC_DROP_ANSWER:
 		if (g_strcmp0(drop->state, "waiting") != 0 || g_strcmp0(drop->code, "asked") != 0)
-			return refused(error, "Axis does not ask which album it is now");
+			return refused(error, "Axis no longer asks which album this is");
 		{
 			g_auto(GStrv) ids = NULL;
 			const gchar *text = axis_db_result_get_text(row, 0, 18);
@@ -1837,7 +1841,7 @@ axis_music_drop_act(
 				candidate = g_ascii_strtoll(ids[i], NULL, 10) == title_id;
 		}
 		if (!candidate)
-			return refused(error, "that album is not one of those Axis asked about");
+			return refused(error, "that album is not one of the albums Axis asked about for this folder");
 		params[1] = title;
 		params[2] = user;
 		if (!axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'settling', code = NULL, reason = NULL,"
@@ -1851,12 +1855,12 @@ axis_music_drop_act(
 
 		if (g_strcmp0(drop->state, "waiting") != 0 || g_strcmp0(drop->code, "not_in_axis") != 0 ||
 		    drop->title_id <= 0)
-			return refused(error, "Axis does not offer to add its album now");
+			return refused(error, "Axis no longer offers to add this album");
 		folder = folder_of(self, root_id, error);
 		if (folder == NULL)
 			return FALSE;
 		if (folder->dest_root_id <= 0)
-			return refused(error, "choose the Music folder this import folder files into first, on this page");
+			return refused(error, "first choose a Music folder for new albums on this page");
 		if (!file_drop(self, folder, drop->id, drop->title_id, TRUE, user, &opened, error))
 			return FALSE;
 		break;
@@ -1873,27 +1877,28 @@ axis_music_drop_act(
 		GError *local = NULL;
 
 		if (g_strcmp0(drop->state, "waiting") != 0 || g_strcmp0(drop->code, "held") != 0 || drop->import_id <= 0)
-			return refused(error, "its import asks nothing now");
+			return refused(error, "Axis no longer asks anything about these files");
 		params[0] = import_text;
 		if (!axis_db_pool_exec(self->pool, "SELECT reason, reason_text FROM import WHERE id = $1::bigint"
 		        " AND state = 'blocked'", 1, params, &import, error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(import) == 0)
-			return refused(error, "its import asks nothing now");
+			return refused(error, "Axis no longer asks anything about these files");
 		reason = axis_db_result_get_text(import, 0, 0);
 		text = axis_db_result_get_text(import, 0, 1) != NULL ? axis_db_result_get_text(import, 0, 1) : "";
 		if (!axis_music_hold_answerable(reason))
-			return refused(error, "Axis cannot file it as it is: select Look again once what it says is put right");
+			return refused(error, "Axis cannot file these files as they are. Put right what the card says, then "
+				"select Look again");
 		now = axis_import_question_token(reason, text);
 		if (question == NULL || strcmp(now, question) != 0) {
-			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "the question changed since the "
-				"page was shown: read it again");
+			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "the question changed after the "
+				"page was shown. Read it again");
 			return FALSE;
 		}
 		axis_music_hold_hows(reason, &first, &second);
 		if ((first != NULL || how != NULL) && (how == NULL || (g_strcmp0(how, first) != 0 &&
 		    g_strcmp0(how, second) != 0)))
-			return refused(error, "that is not one of the answers its question offers");
+			return refused(error, "that is not one of the answers the question offers");
 		if (how != NULL) {
 			if (g_str_has_prefix(text, AXIS_MUSIC_ASKED_AGAIN))
 				text += strlen(AXIS_MUSIC_ASKED_AGAIN);
@@ -1909,8 +1914,8 @@ axis_music_drop_act(
 		if (!axis_import_act_on_question(self->import, drop->import_id, AXIS_IMPORT_ACT_ANYWAY, question, user,
 		        &local)) {
 			if (g_error_matches(local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_CHANGED)) {
-				g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "the question changed since "
-					"the page was shown: read it again");
+				g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "the question changed after "
+					"the page was shown. Read it again");
 				g_error_free(local);
 				return FALSE;
 			}
@@ -1925,7 +1930,7 @@ axis_music_drop_act(
 	}
 	case AXIS_MUSIC_DROP_AGAIN:
 		if (g_strcmp0(drop->state, "waiting") != 0 && g_strcmp0(drop->state, "left") != 0)
-			return refused(error, "Axis is looking at it already");
+			return refused(error, "Axis is already checking this");
 		if (drop->import_open) {
 			GError *local = NULL;
 
@@ -1945,7 +1950,7 @@ axis_music_drop_act(
 		break;
 	case AXIS_MUSIC_DROP_LEAVE:
 		if (g_strcmp0(drop->state, "waiting") != 0)
-			return refused(error, "it does not wait for you");
+			return refused(error, "this no longer waits for you");
 		if (drop->import_open) {
 			GError *local = NULL;
 

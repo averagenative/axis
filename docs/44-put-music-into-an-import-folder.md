@@ -78,17 +78,18 @@ as its folder.
 
 1. Open **Media**, then **Import folder** under **Music**.
 2. In the card of the import folder, set its choices:
-   - **Music folder an album it adds is filed into**: a Music folder that
-     Axis keeps. It is **None yet** until you choose one. An album that is
-     in Axis already is always filed into its own Music folder, the one
-     its page shows.
-   - **Format profile of an album it adds**: the profile of an album that
-     the folder adds to Axis. It also says which formats the import takes.
+   - **Music folder for new albums**: a Music folder that Axis keeps. It
+     is **None yet** until you choose one. An album that is already in
+     Axis is always filed into its own Music folder, the one its page
+     shows.
+   - **Format profile for new albums**: the profile of an album that the
+     import folder adds to Axis. It also decides which formats the import
+     takes for that album.
    - **Add albums that are not in Axis yet**: on by default. Axis adds an
      album that it recognizes and doesn't have, into the Music folder
-     chosen above, with its switch off, so that Axis doesn't look for the
-     songs that the album lacks. When it's off, the folder of that album
-     waits for **Add the album and file it**.
+     chosen above, with **Get this album** off, so that Axis doesn't look
+     for the songs that the album lacks. When it's off, the folder of that
+     album waits for **Add the album and file it**.
    - **Clean up after filing**: off by default. See
      [Clean up after filing](#clean-up-after-filing).
 3. Select **Save the choices**.
@@ -124,7 +125,7 @@ waits until the file is done.
 ## What Axis does with each folder
 
 1. **Checks the folder.** A folder that isn't one album's folder waits for
-   you, and its row says why. See [What waits for you](#what-waits-for-you).
+   you, and its card says why. See [What waits for you](#what-waits-for-you).
 2. **Reads each audio file** with ffprobe, without following a link and
    without changing a file.
 3. **Recognizes the album** by the rules of Music on disk: release ids in
@@ -139,9 +140,16 @@ waits until the file is done.
    the naming setting gives them, in the album's folder. The import is
    listed on the **Imports** page, and the album's history says what was
    filed.
+
+   The import holds each song to its track's length more strictly than
+   recognition does: within 3 seconds, as for a download. When Axis
+   recognizes an album whose song is, for example, 5 seconds longer than
+   MusicBrainz lists it, the import files nothing and the card shows its
+   question, which names the song. Select **File these songs** if they are
+   the album's songs, or **Leave it there**.
 5. **Asks before your folders.** When the album's folder, or a folder of
    its artist, holds songs that Axis didn't file, the import files nothing
-   and the row asks you first, naming the folder and the songs. See
+   and the card asks you first, naming the folder and the songs. See
    [When a download comes for an album that you have songs of](43-recognize-the-music-you-already-have.md#when-a-download-comes-for-an-album-that-you-have-songs-of).
 6. **Files only what the album lacks.** An album with some songs already
    gets the others, with no question: you brought what you have. A song
@@ -151,39 +159,40 @@ waits until the file is done.
 On the same disk, a song moves by one rename. To another disk, Axis copies
 the song, checks the copy, and then deletes the song in the import folder.
 
-An album that has every song already isn't filed. Its row says so, and its
+An album that has every song already isn't filed. Its card says so, and its
 folder stays where it is.
 
 ## What waits for you
 
 A folder or a file that Axis doesn't file waits on the **Import folder**
 page, with its reason and the answers that fit it. Each one makes one
-notice on **Needs attention**, which names it and links to its row. More
+notice on **Needs attention**, which names it and links to its card. More
 than five make one notice that counts them, which stays one notice until
 three or fewer wait.
 
-| The row says | What to do |
+| The card says | What to do |
 | --- | --- |
-| Axis isn't sure which album it is | Select the album it is, such as **It is Copperfen Nights by Bo Sample**. |
-| It is an album that isn't in Axis | Select **Add the album and file it**, or turn on **Add albums that are not in Axis yet**. |
+| Axis isn't sure which album this is | Select the album it is, such as **It is Copperfen Nights by Bo Sample**. |
+| This is an album that isn't in Axis | Select **Add the album and file it**, or turn on **Add albums that are not in Axis yet**. |
 | Your library already has songs of this album that Axis didn't file | Read the question, then select **File these songs beside them** or **File the album in its own folder**. Each answer says what it does. |
-| Choose the Music folder this import folder files into | Choose it in the folder's card, then select **Save the choices**. Axis looks again by itself. |
-| Axis has every song of the album already | Delete the folder yourself when you don't want it, or select **Leave it there**. |
-| Axis doesn't recognize it | Tag its files with MusicBrainz Picard, or name its folder `Artist - Album (Year)`, then select **Look again**. |
-| It isn't music, or holds no audio file | Take it out of the import folder. |
-| It holds the songs of more than one album's folder | Put each album's folder at the top of the import folder on its own. |
-| It is a song on its own at the top | Put it into a folder of its album, named `Artist - Album`. |
-| It is an archive, or holds one | Unpack it in the import folder yourself, and take the archive out. Axis never unpacks an archive. |
-| It is a symbolic link, or holds one | Put the files themselves into the import folder. Axis never follows a link. |
-| It holds folders more than 4 levels deep | Put each album's folder at the top of the import folder. |
-| Its name holds a control character | Rename it. The page shows the character as an escape. |
-| It holds more than 200 audio files | Put each album's folder at the top on its own. |
-| Axis couldn't read any of its audio files | Check the files. They may be damaged, or not what their names say. |
+| Choose a Music folder for new albums | Choose it in the import folder's card, then select **Save the choices**. Axis looks again by itself. |
+| Axis already has every song of the album | Delete the folder yourself when you don't want it, or select **Leave it there**. |
+| Axis doesn't recognize this folder | Tag the files with MusicBrainz Picard, or name the folder `Artist - Album (Year)`, then select **Look again**. |
+| This file isn't an audio file, or this folder holds no audio file | Take it out of the import folder. |
+| This folder holds the songs of more than one album folder | Put each album's folder at the top of the import folder on its own. |
+| This loose song isn't in an album folder | Put it into a folder of its album, named `Artist - Album`. |
+| This is an archive, or this folder holds one | Unpack it in the import folder yourself, and take the archive out. Axis never unpacks an archive. |
+| This is a symbolic link, or this folder holds one | Put the files themselves into the import folder. Axis never follows a link. |
+| This folder has folders more than 4 levels deep | Put each album's folder at the top of the import folder. |
+| The name holds a control character | Rename it. The page shows the character as an escape. |
+| This folder holds more than 200 audio files | Put each album's folder at the top on its own. |
+| Axis couldn't read any of the audio files in this folder | Check the files. They may be damaged, or not what their names say. |
+| Some tracks fit the album only in part | Check the files that the card names. Select **File these songs** if they are the album's songs, or **Leave it there**. |
 
-Select **Leave it there** to stop a row from asking: Axis files nothing of
+Select **Leave it there** to stop a card from asking: Axis files nothing of
 it and asks nothing until it changes. When a folder that waits changes,
 Axis looks at it again by itself. When you take a folder out of the import
-folder, its row goes too.
+folder, its card goes too.
 
 ## Clean up after filing
 
@@ -203,7 +212,7 @@ booklet, stays, and so does its folder. They stay in the recycle folder for the 
 administrator can put them back from **Duplicates**, then **Recycled
 duplicates**. When an audio file is left in the folder, such as a song that
 the album has already, Axis cleans up nothing of that folder, so that no
-song of yours goes, and the row says so. Axis never removes the import
+song of yours goes, and the card says so. Axis never removes the import
 folder itself.
 
 ## Two copies of an album
@@ -225,9 +234,7 @@ between them. See
   program on another machine that writes to the folder over a network file
   system, and pauses for more than two minutes, can leave a song cut short;
   the import's checks then refuse it.
-- The question of a held import speaks of "this download", as it does for
-  a download.
-- A row of a filed album stays on the page for a day after its folder is
+- A card of a filed album stays on the page for a day after its folder is
   gone, and then goes.
 
 ## Troubleshooting
@@ -235,9 +242,9 @@ between them. See
 | What you see | What to do |
 | --- | --- |
 | Nothing is listed for a folder that you put there | Wait a minute for the next look. A name that begins with a dot isn't listed. Check that the folder is inside the import folder, not beside it. |
-| A folder stays **Settling** | Something in it still changes, or a file name ends in `.part` or a similar ending. Its row says which file. |
-| The page says **No library folder for Music is an import folder** | Add one, or change a Music folder's kind on its page. |
-| An album waits with "Choose the Music folder" | Choose **Music folder an album it adds is filed into**, then select **Save the choices**. |
+| A folder stays **Settling** | Something in it still changes, or a file name ends in `.part` or a similar ending. Its card says which file. |
+| The page says **Music has no import folder yet** | Add one, or change a Music folder's kind on its page. |
+| An album waits with "Choose a Music folder for new albums" | Choose **Music folder for new albums**, then select **Save the choices**. |
 
 ## Verified
 
