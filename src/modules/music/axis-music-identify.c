@@ -47,8 +47,14 @@
  *     artist, or the folders' names.  Of two groups that are sure, the one
  *     whose track count, then track numbers, then ids the files fit; else
  *     a person is asked.  A release id whose release the files do not fit is not
- *     trusted: its group's other releases and the tags' search are weighed,
- *     and a person is asked.  Asked too: the tags name another group than
+ *     trusted: its group's other releases and the tags' search are weighed;
+ *     another release of that same album that the files fit cleanly is
+ *     taken, its folder sure with the code edition_other and a sentence
+ *     that names the edition the tags name (rule 5, the owner's decision
+ *     of 2026-12-27), though never a larger edition over a tagged one that
+ *     is complete with an outlier, and anything else that fits is asked
+ *     about.  Asked
+ *     too: the tags name another group than
  *     the one the tracks fit, or a few tracks fit only in part.  Anything
  *     else is not recognized.  MusicBrainz is asked in its background lane
  *     only, unless a person answered or searched for that folder; a folder
@@ -2512,6 +2518,22 @@ release_other_words(
 }
 
 /*
+ * (Rule 5.)  What the reason and the history of a folder say when its files
+ * fit another edition of the album than the one their tags name: "The
+ * files' tags name another edition, which they do not fit: track 8, Example
+ * Tide, is 16 seconds longer than on that edition." (@misfit, misfit_words()
+ * of the edition the tags name), or without @misfit "... which they fit less
+ * closely."
+ */
+static gchar *
+edition_words(const gchar *misfit)
+{
+	if (misfit != NULL)
+		return g_strdup_printf("The files' tags name another edition, which they do not fit: %s.", misfit);
+	return g_strdup("The files' tags name another edition, which they fit less closely.");
+}
+
+/*
  * The album @group added or found, the folder's files that are its tracks
  * as its songs, and the folder sure, in one transaction.  The album's
  * folder is chosen again over the folders recognized as it
@@ -2519,7 +2541,10 @@ release_other_words(
  * that is named after the artist.  Only a file that is one of the album's
  * songs by its title, its length or its recording id is linked
  * (pair_fits()); the others are named in the folder's sentence, and those
- * tagged as another album's are counted.
+ * tagged as another album's are counted.  @edition (rule 5, %NULL for
+ * none): the files fit another edition of the album than the one their tags
+ * name, said in the folder's reason and its history (edition_words()), and
+ * the folder's code is edition_other, unless it is a second copy.
  */
 static gboolean
 link_unit(
@@ -2528,6 +2553,7 @@ link_unit(
 	const AxisMusicFileFacts *facts,
 	const Group2             *group,
 	gboolean                  person,
+	const gchar              *edition,
 	guint                    *linked,
 	GError                  **error
 ){
@@ -2550,6 +2576,7 @@ link_unit(
 	g_autofree gchar *reason = NULL;
 	g_autofree gchar *left = NULL;
 	g_autofree gchar *apart = NULL;
+	g_autofree gchar *ed = NULL;
 	g_autofree gchar *album_words = group_words(group);
 	g_autoptr(GString) lengths = g_string_new(NULL);
 	g_autoptr(GPtrArray) close_titles = g_ptr_array_new_with_free_func(g_free);
@@ -2832,43 +2859,51 @@ link_unit(
 			g_string_append_printf(lengths, " %s", close);
 	}
 	apart = g_strdup(lengths->str);
+	/* (Rule 5: the edition the tags name, which the files do not fit, said
+	 * right after the release they were matched to, in the history and the
+	 * reason alike.) */
+	ed = edition != NULL ? g_strdup_printf(" %s", edition) : g_strdup("");
 	if (second == 0) {
 		g_autofree gchar *are = files_counted(*linked + already, unit->files->len, "its", "is a song of this album",
 			"are this album's songs", TRUE);
 
-		text = g_strdup_printf("%s the folder %s in %s. %s, matched to %s.%s%s%s", person ? "Linked by hand:" :
+		text = g_strdup_printf("%s the folder %s in %s. %s, matched to %s.%s%s%s%s", person ? "Linked by hand:" :
 			"Recognized", unit->shown, unit->root_name != NULL ? unit->root_name : "the library folder", are, words,
-			apart, left, created ? " Get this album is off, so Axis does not look for the songs the album lacks until "
-			"you turn it on." : "");
+			ed, apart, left, created ? " Get this album is off, so Axis does not look for the songs the album lacks "
+			"until you turn it on." : "");
 	} else {
 		g_autofree gchar *match = files_counted(matched, unit->files->len, "its", "matches", "match", TRUE);
 		g_autofree gchar *has = second == 1 ? g_strdup(matched == 1 ? "a file for it, so it stays where it is" :
 			"a file for 1 of them, so that one stays where it is") : g_strdup_printf("files for %u of them, so these "
 			"stay where they are", second);
 
-		text = g_strdup_printf("%s the folder %s in %s. %s %s, and the album already has %s as a second copy.%s%s",
+		text = g_strdup_printf("%s the folder %s in %s. %s %s, and the album already has %s as a second copy.%s%s%s",
 			person ? "Linked by hand:" : "Recognized", unit->shown, unit->root_name != NULL ? unit->root_name :
-			"the library folder", match, words, has, left, created ? " Get this album is off, so Axis does not look "
-			"for the songs the album lacks until you turn it on." : "");
+			"the library folder", match, words, has, ed, left, created ? " Get this album is off, so Axis does not "
+			"look for the songs the album lacks until you turn it on." : "");
 	}
 	/* (Looked at again after an import filed songs into it: no new entry.) */
 	if ((*linked > 0 || created || second > 0) &&
 	    !axis_music_store_event(conn, album_id, group->title_id, label, "identified", text, user, 0, 0, error))
 		goto failed;
 	/* A second copy (none of its songs linked: the album has them in
-	 * another folder) says so, and its notice ends with its own reason. */
-	code = *linked == 0 && already == 0 && second > 0 ? "second_copy" : person ? "person" : NULL;
+	 * another folder) says so, and its notice ends with its own reason; it
+	 * stays a second copy when its files fit another edition than the one
+	 * their tags name (Duplicates and AXIS_MUSIC_COPY_STALE_SQL read
+	 * second_copy), and the reason says that too. */
+	code = *linked == 0 && already == 0 && second > 0 ? "second_copy" : person ? "person" : edition != NULL ?
+		"edition_other" : NULL;
 	if (second == 0) {
 		g_autofree gchar *match = files_counted(matched, unit->files->len, "this folder's", "matches a track of",
 			"match tracks of", TRUE);
 
-		reason = g_strdup_printf("%s %s, %s.%s%s", match, album_words, words, apart, left);
+		reason = g_strdup_printf("%s %s, %s.%s%s%s", match, album_words, words, ed, apart, left);
 	} else {
 		g_autofree gchar *songs = second == 1 && unit->files->len == 1 ? g_strdup("a file for this folder's one song") :
 			second == 1 ? g_strdup_printf("a file for 1 of this folder's %u songs", unit->files->len) :
 			g_strdup_printf("files for %u of this folder's %u songs", second, unit->files->len);
 
-		reason = g_strdup_printf("A second copy: the album already has %s, in another folder.%s", songs, left);
+		reason = g_strdup_printf("A second copy: the album already has %s, in another folder.%s%s", songs, ed, left);
 	}
 	{
 		gchar *cut = clean_text(reason, -1, 2000);
@@ -3424,12 +3459,14 @@ judge(
 	g_autofree AxisMusicFileFacts *facts = NULL;
 	g_autofree gchar *unopened = NULL;
 	g_autofree gchar *tagged_misfit = NULL;
+	g_autofree gchar *edition_misfit = NULL;
 	g_autoptr(GError) local = NULL;
 	const gchar *only = NULL;
 	gboolean person = FALSE;
 	gboolean searched = FALSE;
 	gboolean fallback = FALSE;
 	gboolean other_edition = FALSE;
+	gint64 tagged_title = 0;
 	Looked looked = LOOKED_UP;
 	Outcome outcome;
 	guint i;
@@ -3566,30 +3603,40 @@ judge(
 	 * track its title and number name): its album's other releases are
 	 * weighed too, the id still counted.  One that every file fits with
 	 * fewer off is another edition, whose track really is that long, and
-	 * the fallback below asks about it; else the tagged one is taken. */
+	 * the fallback below takes it (rule 5); else the tagged one is taken.
+	 * Only one of as many tracks as the folder has files (fit_whole()) is
+	 * taken over a tagged one that is: a complete album is never taken as
+	 * a part of a larger edition for one length. */
 	if (only != NULL && groups->len > 0 && group_clean(g_ptr_array_index(groups, 0)) &&
 	    ((Group2 *)g_ptr_array_index(groups, 0))->outliers > 0) {
 		Group2 *all = NULL;
-		gint64 title = ((Group2 *)g_ptr_array_index(groups, 0))->title_id;
+		const Group2 *tagged = g_ptr_array_index(groups, 0);
 
-		if (!weigh_title(self, unit, facts, title, NULL, person, until, cancellable, &all, &looked, &local, error))
+		if (!weigh_title(self, unit, facts, tagged->title_id, NULL, person, until, cancellable, &all, &looked, &local,
+		        error))
 			return FALSE;
 		if (looked != LOOKED_UP)
 			return lookup_failed(self, unit, looked, local, others, report, stop, failed, error);
-		other_edition = all->fitted && !is_tagged(all->best, unit->release_mbid);
+		other_edition = all->fitted && !is_tagged(all->best, unit->release_mbid) &&
+			(fit_whole(&all->fit) || !fit_whole(&tagged->fit));
 		group2_free(all);
 	}
 	/* A release id its files do not fit cleanly: its group's other releases
-	 * are weighed, and the albums the tags and the names find; what fits is
-	 * asked about, never taken on that id's word. */
+	 * are weighed, and the albums the tags and the names find; another
+	 * edition of that album that fits cleanly is taken (rule 5, below), and
+	 * anything else that fits is asked about, never taken on that id's
+	 * word. */
 	if (only != NULL && groups->len > 0 && (other_edition || !group_clean(g_ptr_array_index(groups, 0)))) {
 		Group2 *group = NULL;
 		gint64 title = ((Group2 *)g_ptr_array_index(groups, 0))->title_id;
 		g_autoptr(GArray) more = g_array_new(FALSE, FALSE, sizeof(gint64));
 		guint wrong = 0;
 
-		/* (What the files do not fit of that release, for the question.) */
+		/* (What the files do not fit of that release, for the question, and
+		 * for the reason of a folder taken as another edition.) */
 		tagged_misfit = misfit_words(unit, facts, g_ptr_array_index(groups, 0), " than on that release", &wrong);
+		edition_misfit = misfit_words(unit, facts, g_ptr_array_index(groups, 0), " than on that edition", &wrong);
+		tagged_title = title;
 		fallback = TRUE;
 		only = NULL;
 		/* (The id its tags carry no longer weighs in the distance: every
@@ -3633,6 +3680,11 @@ judge(
 		    axis_music_titles_same(unit->search_album, group->title) && (unit->search_artist == NULL ||
 		    (group->artist != NULL && axis_music_artists_same(unit->search_artist, group->artist))))
 			group->named = TRUE;
+		/* (Rule 5.)  The album of the release the tags name is named by that
+		 * id, though its files do not fit that release: an id of its in the
+		 * tags. */
+		if (fallback && tagged_title > 0 && group->title_id == tagged_title)
+			group->named = TRUE;
 	}
 
 	/* A person's "It is ...": the files that are its songs linked, the
@@ -3645,7 +3697,7 @@ judge(
 		for (i = 0; group->fitted && i < group->fit.n_files; i++)
 			fits += pair_fits(&group->fit.pairs[i], &facts[i], group->best) ? 1 : 0;
 		if (fits > 0) {
-			if (!link_unit(self, unit, facts, group, TRUE, &linked, error))
+			if (!link_unit(self, unit, facts, group, TRUE, NULL, &linked, error))
 				return FALSE;
 			report->sure++;
 			return TRUE;
@@ -3684,8 +3736,24 @@ judge(
 			g_autofree gchar *edition = best->best != NULL ? release_words(best->best) : g_strdup("another release");
 			guint linked = 0;
 
-			/* The release its tags name does not fit: asked, not taken on
-			 * the id's word. */
+			/* (Rule 5, the owner's decision of 2026-12-27.)  The release its
+			 * tags name does not fit cleanly, and another release of that
+			 * same album does (it is sure: group_clean(), by the order of
+			 * fit_better()), and no group id in the tags names another
+			 * album: the album is not in doubt, and the edition that fits is
+			 * taken and said. */
+			if (fallback && best->title_id == tagged_title && !is_tagged(best->best, unit->release_mbid) &&
+			    (unit->group_mbid == NULL || (best->mbid != NULL && strcmp(unit->group_mbid, best->mbid) == 0))) {
+				g_autofree gchar *note = edition_words(edition_misfit);
+
+				if (!link_unit(self, unit, facts, best, FALSE, note, &linked, error))
+					return FALSE;
+				report->sure++;
+				return TRUE;
+			}
+			/* The release its tags name does not fit, and what fits is
+			 * another album, or one whose group the tags do not name: asked,
+			 * not taken on the id's word. */
 			if (fallback) {
 				outcome.state = "asked";
 				outcome.code = "release_other";
@@ -3712,7 +3780,47 @@ judge(
 				report->asked++;
 				goto done;
 			}
-			if (!link_unit(self, unit, facts, best, searched && person, &linked, error))
+			/* (Rule 5, of a folder recognized before as this album, which is
+			 * weighed again for it alone, its release id not looked up: when
+			 * the release its tags name is another than the one its files
+			 * fit best, that release is weighed alone, from what Axis holds,
+			 * and a fit that is not clean, or clean only with outliers, is
+			 * said as above, so that the folder keeps its code; but a
+			 * tagged release that fits cleanly, with its outliers, and has
+			 * as many tracks as the folder has files is kept over a best
+			 * that has not, as the first pass keeps it.) */
+			if (unit->known > 0 && best->title_id == unit->known && unit->release_mbid != NULL &&
+			    !unit->release_wrong && best->best != NULL && !is_tagged(best->best, unit->release_mbid)) {
+				Group2 *tagged = NULL;
+				g_autofree gchar *note = NULL;
+				gboolean linked_ok;
+
+				if (!weigh_title(self, unit, facts, best->title_id, unit->release_mbid, person, until, cancellable,
+				        &tagged, &looked, &local, error))
+					return FALSE;
+				if (tagged != NULL && (!tagged->fitted || !is_tagged(tagged->best, unit->release_mbid))) {
+					group2_free(tagged);
+					tagged = NULL;
+				}
+				if (tagged != NULL && group_clean(tagged) && fit_whole(&tagged->fit) && !fit_whole(&best->fit)) {
+					linked_ok = link_unit(self, unit, facts, tagged, searched && person, NULL, &linked, error);
+				} else {
+					if (tagged != NULL && (!group_clean(tagged) || tagged->outliers > 0)) {
+						guint wrong = 0;
+						g_autofree gchar *misfit = misfit_words(unit, facts, tagged, " than on that edition", &wrong);
+
+						note = edition_words(misfit);
+					}
+					linked_ok = link_unit(self, unit, facts, best, searched && person, note, &linked, error);
+				}
+				if (tagged != NULL)
+					group2_free(tagged);
+				if (!linked_ok)
+					return FALSE;
+				report->sure++;
+				return TRUE;
+			}
+			if (!link_unit(self, unit, facts, best, searched && person, NULL, &linked, error))
 				return FALSE;
 			report->sure++;
 			return TRUE;
