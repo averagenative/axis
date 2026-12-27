@@ -12,8 +12,10 @@
   ],
   "timezone": "Etc/UTC",
   "schedule": ["before 6am on monday"],
-  "dependencyDashboard": true,
-  "dependencyDashboardTitle": "Dependencies: what is behind, and what waits for a decision",
+  "dependencyDashboard": {
+    "enabled": true,
+    "title": "Dependencies: what is behind, and what waits for a decision"
+  },
   "labels": ["dependencies"],
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
