@@ -274,6 +274,12 @@ typedef struct
  *   when it is printable ASCII of at most %AXIS_HTTP_RATELIMIT_BYTES bytes;
  *   untrusted text, for the caller's parser
  * @ratelimit: (nullable): its RateLimit header, likewise
+ * @ratelimit_zone: of an answer other than 2xx, its X-RateLimit-Zone header
+ *   in lower case: a word that names the limit that refused the request
+ *   (MusicBrainz's "global" is everyone's together); "" when it carried
+ *   none, "?" for one that is not a printable word of fewer than
+ *   %AXIS_HTTP_RATELIMIT_ZONE_BYTES bytes.  Untrusted text, to be compared
+ *   with only
  *
  * For a pinned OAuth or GraphQL request (axis_http_post_oauth(),
  * axis_http_post_graphql()), @refusal holds the first
@@ -285,6 +291,8 @@ typedef struct
  * whether a request that failed may still have arrived, or read what a
  * redirect it was not allowed to follow pointed at.
  */
+#define AXIS_HTTP_RATELIMIT_ZONE_BYTES 32
+
 typedef struct
 {
 	guint     status;
@@ -298,6 +306,7 @@ typedef struct
 	gboolean  challenged;
 	gchar    *ratelimit_policy;
 	gchar    *ratelimit;
+	gchar     ratelimit_zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES];
 } AxisHttpResponse;
 
 /* How much of a 403's body is kept in AxisHttpResponse.refusal. */

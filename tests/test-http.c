@@ -490,6 +490,8 @@ test_the_response_is_reported(Fixture *fx, gconstpointer data)
 	g_autoptr(GError) error = NULL;
 	AxisHttpResponse response;
 	const gchar *const wait[] = { "Retry-After", "7", NULL };
+	const gchar *const zone[] = { "X-RateLimit-Zone", "Global", NULL };
+	const gchar *const odd[] = { "X-RateLimit-Zone", "two words", NULL };
 
 	axis_test_plex_standard(fx->plex);
 	g_assert_true(axis_http_get_full(&config, "/identity", NULL, &body, &response, &error));
@@ -505,6 +507,19 @@ test_the_response_is_reported(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(response.status, ==, 429);
 	g_assert_cmpint(response.retry_after_s, ==, 7);
 	g_assert_null(response.content_type);
+	g_assert_cmpstr(response.ratelimit_zone, ==, "");
+	axis_http_response_clear(&response);
+
+	/* The limit that refused it, by its zone; one that is no word is "?". */
+	axis_test_plex_route_full(fx->plex, "/zone", 503, "text/plain", NULL, zone);
+	g_clear_error(&error);
+	g_assert_false(axis_http_get_full(&config, "/zone", NULL, &body, &response, &error));
+	g_assert_cmpstr(response.ratelimit_zone, ==, "global");
+	axis_http_response_clear(&response);
+	axis_test_plex_route_full(fx->plex, "/odd-zone", 503, "text/plain", NULL, odd);
+	g_clear_error(&error);
+	g_assert_false(axis_http_get_full(&config, "/odd-zone", NULL, &body, &response, &error));
+	g_assert_cmpstr(response.ratelimit_zone, ==, "?");
 	axis_http_response_clear(&response);
 }
 

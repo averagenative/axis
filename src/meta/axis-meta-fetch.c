@@ -306,6 +306,8 @@ axis_meta_fetch_report_failure(
 	guint status = response->status;
 
 	fetch->failed_status = g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) ? status : 0;
+	fetch->failed_wait_s = response->retry_after_s;
+	g_strlcpy(fetch->failed_zone, response->ratelimit_zone, sizeof(fetch->failed_zone));
 	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED)) {
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "cancelled");
 		return;

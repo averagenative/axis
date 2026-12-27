@@ -62,6 +62,10 @@ typedef struct
 	gint                  busy;	/* atomic: answers of 503 with Retry-After (asked to slow down), to come */
 	gint                  busy_skip;	/* atomic: answers given as usual before them */
 	gint                  busy_wait_s;	/* atomic: their Retry-After, in seconds */
+	gpointer              busy_zone;	/* atomic (a string): the X-RateLimit-Zone of those and of the pattern's */
+	gpointer              busy_pattern;	/* atomic (a string): the next requests, 'x' turned away, '.' answered */
+	gint                  busy_at;	/* atomic: how many of its places were used */
+	gint                  turned_away;	/* atomic: requests answered 503 by either */
 	gint                  slow;	/* atomic: answers that come late, to come */
 	gint                  slow_ms;	/* atomic: how late, in milliseconds */
 	GMutex                lock;
@@ -108,6 +112,25 @@ axis_test_musicbrainz_busy(
 	gint                 skip,
 	gint                 n,
 	gint                 wait_s
+);
+
+/* The zone those 503s name (a string that lives as long as the stand-in;
+ * %NULL: none, as at first): "global" when MusicBrainz is busy with
+ * everyone's requests, anything of a test's own for this address's limit. */
+void
+axis_test_musicbrainz_busy_zone(
+	AxisTestMusicBrainz *self,
+	const gchar         *zone
+);
+
+/* From the next request on, one by one as @pattern says (a string that lives
+ * as long as the stand-in): 'x' is turned away, a 503 with "Retry-After: 0"
+ * and the zone, and anything else is answered as usual, as is every request
+ * past its end. */
+void
+axis_test_musicbrainz_busy_pattern(
+	AxisTestMusicBrainz *self,
+	const gchar         *pattern
 );
 
 /* The next @n answers come @ms milliseconds late (the stand-in answers one

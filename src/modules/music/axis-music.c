@@ -856,12 +856,9 @@ identify_handler(
 
 	if (!axis_music_identify_run(user_data, axis_job_context_get_cancellable(context), &report, error))
 		return FALSE;
-	said = g_strdup_printf("%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized%s%s",
-		report.read, report.looked, report.sure, report.asked, report.not_recognized, report.away ?
-		"; MusicBrainz could not be asked, so the rest waits" : "", report.slowed ? "; MusicBrainz asked Axis to "
-		"slow down, so the next run starts with the folder it was at" : "");
+	said = axis_music_identify_said(&report);
 	axis_job_context_set_progress(context, 1.0, said);
-	if (report.looked + report.read > 0 || report.slowed)
+	if (report.looked + report.read > 0 || report.slowed || report.busy)
 		g_info("music: recognition: %s", said);
 	return TRUE;
 }
@@ -1770,6 +1767,9 @@ axis_music_fetch_releases(
 	if (axis_db_result_get_n_rows(result) == 0)
 		return TRUE;
 	memset(&read, 0, sizeof(read));
+	/* A busy MusicBrainz is asked again for as long as a run of recognition
+	 * may be, so that its page shows no failure for that. */
+	read.busy_until_us = g_get_monotonic_time() + (gint64)AXIS_MUSIC_IDENTIFY_RUN_S * G_USEC_PER_SEC;
 	/* In the background lane: a person's look-ups go first. */
 	ok = axis_meta_music_fetch_releases(self->meta, title_id, FALSE, cancellable, &read, &local);
 	axis_meta_music_read_clear(&read);

@@ -211,6 +211,21 @@ struct _AxisMetaFetch
 	 * refresh tells a question the provider refused from a provider that
 	 * did not answer by it. */
 	guint                  failed_status;
+	/* Beside it, what that answer said of the limit that refused it: its
+	 * Retry-After in seconds, -1 for none, and its X-RateLimit-Zone
+	 * (AxisHttpResponse.ratelimit_zone).  MusicBrainz's provider tells a
+	 * busy service from a limit on this address by them. */
+	gint64                 failed_wait_s;
+	gchar                  failed_zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES];
+	/* MusicBrainz's provider alone (axis-meta-musicbrainz.c, get()).  Until
+	 * when (monotonic) a request turned away because the service is busy
+	 * may be sent again; 0: a person's a few times, the background's once.
+	 * Then the requests answered and those turned away so, and whether the
+	 * last look-up failed for it. */
+	gint64                 busy_until_us;
+	guint                  answered;
+	guint                  turned_away;
+	gboolean               busy;
 	/* Works the provider's answers held that its reader left out
 	 * (axis_meta_fetch_note_left_out()): a list of works is then not
 	 * whole. */

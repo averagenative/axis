@@ -2637,6 +2637,21 @@ test_header_search_asks_once(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The artists shown are those Axis has stored.");
 	assert_contains(reply.body, one);
 	axis_test_reply_clear(&reply);
+	/* Busy with everyone's requests: asked again, and the result; busy
+	 * each time, so said, and not as Axis's doing. */
+	axis_test_musicbrainz_busy_zone(fx->mb, "global");
+	axis_test_musicbrainz_busy_pattern(fx->mb, "xxxxx.xxxxxx");
+	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "MusicBrainz did not answer:");
+	assert_contains(reply.body, one);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "MusicBrainz did not answer: MusicBrainz is busy, and Axis asked again by itself, 6 "
+		"times in all. The artists shown are those Axis has stored.");
+	assert_contains(reply.body, one);
+	axis_test_reply_clear(&reply);
 	asked = axis_test_musicbrainz_requests(fx->mb);
 
 	/* The module off: no Music, and nothing asked. */
