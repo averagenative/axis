@@ -3423,7 +3423,7 @@ test_lengths_titles_migration(Fixture *fx, gconstpointer data)
 }
 
 /*
- * The migration 20261227040000_music_recognize_editions_again (rule 5):
+ * The migration 20261227060000_music_recognize_editions_again (rule 5):
  * every album folder asked about with the code release_other that no
  * person answered or searched for and that the index has is pending again
  * and checked again; each guard alone keeps its folder (a person's
@@ -3519,7 +3519,7 @@ test_lengths_editions_migration(Fixture *fx, gconstpointer data)
 	/* A folder the index lost, kept for a person's answer: left. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET gone_at = now() WHERE path = 'X/release-other-gone'");
 
-	g_assert_true(g_file_get_contents("data/migrations/20261227040000_music_recognize_editions_again.sql", &migration,
+	g_assert_true(g_file_get_contents("data/migrations/20261227060000_music_recognize_editions_again.sql", &migration,
 		NULL, &error));
 	g_assert_no_error(error);
 	start = strstr(migration, "\nUPDATE music_disk_unit ");

@@ -1,4 +1,4 @@
--- 20261227040000_music_recognize_editions_again.sql - recognition's album
+-- 20261227060000_music_recognize_editions_again.sql - recognition's album
 -- folders checked again under the rule of another edition of the same album
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --
