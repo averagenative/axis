@@ -691,6 +691,12 @@ the download brings:
   question.
 - **Retry the import** is there instead when the download can't be filed
   as it is. Put right what the card says, then select it.
+- **Refuse this download** opens the confirmation page of the import,
+  which says that the release goes on the album's blocklist and that the
+  download's files are deleted. Confirm it, and Axis searches for the album
+  again. It isn't offered when songs of the download are in the library
+  already.
+- **Open the import** shows the import's files and their reasons.
 
 A download of more than 200 audio files waits for you this way, because
 Axis doesn't match that many files by itself. The card says how many audio
@@ -700,12 +706,6 @@ out of the download's folder, so that 200 audio files or fewer are left,
 then select **Retry the import**. Otherwise, select **Refuse this
 download**. The same happens when you chose a release of more than 200
 tracks.
-- **Refuse this download** opens the confirmation page of the import,
-  which says that the release goes on the album's blocklist and that the
-  download's files are deleted. Confirm it, and Axis searches for the album
-  again. It isn't offered when songs of the download are in the library
-  already.
-- **Open the import** shows the import's files and their reasons.
 
 When the grab of a download that waits for you is closed, for example
 because the download was removed at its download client, nothing waits
@@ -769,9 +769,9 @@ To remove it and move its files to the recycle folder:
 3. Read the page. It says how many audio files of the album go, from
    which folder, and how long the recycle folder of their disk keeps them
    (the setting **Keep files replaced by an upgrade for**, two days by
-   default). It names the other files in that folder, such as a cover or
-   a song that Axis didn't match to the album: they stay. Select **Remove
-   and recycle its files**.
+   default). It names the other files in that folder and in the folders
+   below it, such as a cover or a song that Axis didn't link to the
+   album: they stay. Select **Remove and recycle its files**.
 
 Axis moves only the files that it linked to the album's songs into the
 recycle folder (`.axis-recycle` at the top of their disk), one at a time,
@@ -780,19 +780,32 @@ it's left empty. Until the time is up, an administrator can put a file back
 from **Duplicates**, then **Recycled duplicates**, as a file of no album.
 The album's **History** says how many files went. No notice is made: you
 did it. If **Keep files replaced by an upgrade for** is `0`, the recycle
-folder keeps nothing, and the button reads **Remove and delete its files
+folder keeps nothing, and both buttons read **Remove and delete its files
 for good**.
 
-- If the album's files changed after the page was drawn, for example
-  because a song was filed into its folder, nothing is moved, and the page
-  shows what removing does now. Read it again, and confirm if you still
-  want it.
-- A file that isn't on the disk any more is skipped.
-- If a file can't be moved, for example because another file has its name
-  now, Axis stops there. The page is titled **Partly recycled** and says
-  how many files went and why it stopped. The files that went stay in the
-  recycle folder, and the album stays in Music with the rest of its songs.
-  Its **History** says what happened.
+- Before the first file moves, Axis switches **Get this album** off. If
+  the removal ends part-way, Axis doesn't download again the songs that
+  went. If nothing was moved, Axis switches it on again.
+- If what the page says changed after it was drawn, for example because a
+  song was filed into the album's folder or the recycle folder's time was
+  changed, nothing is moved, and the page shows what removing does now.
+  Read it again, and confirm if you still want it.
+- If a file isn't where Axis recorded it, for example because you renamed
+  the album's folder, nothing is moved and the album stays. Scan the
+  library, so that Axis looks at the disk again, then open the page again.
+- If a file can't be moved, for example because another program changed it
+  meanwhile, Axis stops there. The page is titled **Partly recycled** and
+  says how many files went and why it stopped. The files that went are in
+  the recycle folder, and the album stays in Music with the rest of its
+  songs and with **Get this album** off. Its **History** says what
+  happened. The same page says so when the database fails after files went:
+  to remove the album then, select **Remove** on its page.
+- Axis can add the album to Music again by itself in one way: it
+  recognizes a folder as the album. That can happen when songs of the
+  album stay in its folder, when a second copy of it is in another folder,
+  or when you put a file back. The page says which of these there are. An
+  album added this way has **Get this album** off, so nothing is
+  downloaded. No follow of an artist adds it again.
 - While a download or an import of the album is open, or when a file has
   another name on its disk (a hard link, as a download that still seeds
   has), the page says why and has no button. **Remove**, which keeps the
@@ -1046,12 +1059,15 @@ it.
   `tests/test-web-music.c` (`/web/music/tags`).
 - Removing an album with its files is covered by `tests/test-web-music.c`
   on 2026-12-27 (`/web/music/remove-keeps-files`,
-  `/web/music/remove-and-files`, `/web/music/remove-and-files-stops`):
-  Remove keeping every file, the page of the second button with the
-  recycle folder's time as set, the files that stay, a file with another
-  name on its disk, files that changed after the page was drawn, the
-  album's songs moved and the others left, a second press, a file that
-  isn't on the disk any more, and a file that can't be moved. A held
+  `/web/music/remove-and-files`, and the tests whose names begin with
+  `/web/music/remove-and-files-`): Remove keeping every file, the page of
+  the second button with the recycle folder's time as set, the files that
+  stay, those in folders below, a second copy, a file with another name on
+  its disk, files or a time that changed after the page was drawn, the
+  album's songs moved and the others left, a second press, an open import
+  or download, a renamed folder or song, a file that can't be moved, and a
+  database that fails after files went. Not covered: a second copy or a
+  leftover song that recognition then adds as the album again. A held
   download that doesn't stop another album's import, a changed naming
   choice, and a refused download that makes no notice are covered by
   `tests/test-music-import.c` (`/music/hold/other-work-goes-on`,

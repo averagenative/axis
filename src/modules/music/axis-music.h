@@ -783,16 +783,22 @@ axis_music_remove(
  * @names: their names, shown, in the order they go
  * @folders: the folders they are in, shown ("Bo Sample/Copperfen Nights
  *   (2019) in music")
- * @stay: every other present file in those folders and in the album's own
- *   folder, which stays: a cover, a log, a song Axis did not match to the
- *   album, a file of another album
- * @stay_names: their names, shown
+ * @top: one of them is the top of a Music folder, whose folders below are
+ *   not the album's: @stay counts only the files right in it
+ * @stay: every other present file in those folders, in the album's own
+ *   folder and in the folders below them, which stays: a cover, a log, a
+ *   song Axis did not link to the album's songs, a file of another album
+ * @stay_audio: of those, the audio files: recognition looks at their folder
+ *   again once the others went, and may add the album again
+ * @stay_names: their names, shown, from the folder that they are in or below
+ * @copies: the folders of the album's second copies, shown, which stay
  * @linked: of the files that go, those that the index records with another
  *   name on their disk (a hard link), which Axis never moves
  * @busy: an import or a download of the album is open
  * @retention_s: how long the recycle folder keeps a file, as set now
- * @digest: of every file that goes (its id, inode, size and names) and of
- *   every file that stays (its id)
+ * @digest: of what the page states: the album's name, @retention_s, every
+ *   file that goes (its id, inode, size, number of names and path), every
+ *   file that stays (its id and path) and every second copy
  *
  * What Remove and recycle its files does to one album (task 3.12), as the
  * page shows it and as the action reads it again before it moves anything.
@@ -806,8 +812,11 @@ typedef struct
 	guint64    size;
 	GPtrArray *names;
 	GPtrArray *folders;
+	gboolean   top;
 	guint      stay;
+	guint      stay_audio;
 	GPtrArray *stay_names;
+	GPtrArray *copies;
 	guint      linked;
 	gboolean   busy;
 	gint64     retention_s;
@@ -830,13 +839,15 @@ axis_music_removal_read(
 );
 
 /* What Remove and recycle its files did: of the @going files, @moved went
- * to the recycle folder and @gone were not on the disk any more (nothing
- * to move); @removed, the album is no longer in Music. */
+ * to the recycle folder (of which @unrecorded, those whose record the
+ * clean-up job finishes); @retention_s, how long it keeps them; @removed,
+ * the album is no longer in Music. */
 typedef struct
 {
 	guint    going;
 	guint    moved;
-	guint    gone;
+	guint    unrecorded;
+	gint64   retention_s;
 	gboolean removed;
 } AxisMusicRecycled;
 
@@ -849,17 +860,23 @@ typedef struct
  * must be what @digest says (%AXIS_MUSIC_ERROR_EXPIRED, nothing moved,
  * otherwise); refused (%AXIS_MUSIC_ERROR_REFUSED, nothing moved) while an
  * import or a download of the album is open, when a file that goes has
- * another name on its disk, and when the album has no file.  Each file that
- * goes is moved into the recycle folder of its disk by
- * axis_import_retire_duplicate(), the one way Duplicates moves a file there,
- * one at a time in the order of the page; a file that is not on the disk any
- * more is counted as gone, not as a failure.  When every file went or was
- * gone, the album is removed as Remove removes it, in the same transaction,
- * with one event in its history.  When one cannot be moved, Axis stops
- * there: the files moved stay in the recycle folder, the album stays in
- * Music with the rest of its songs, its history says what happened, and
- * the error says what went, what stays and why.  The media servers are told
- * once of each folder files went from.  No notice: a person did it.
+ * another name on its disk, when the album has no file, and when a file is
+ * not where the index has it (it or its folder deleted, renamed or moved
+ * since the last scan).  Then "Get this album" is switched off and that
+ * committed, before the first file moves, so that nothing downloads again
+ * the songs of a run that ends part-way, however it ends; it is switched on
+ * again when nothing moved.  Each file that goes is moved into the recycle
+ * folder of its disk by axis_import_retire_duplicate(), the one way
+ * Duplicates moves a file there, one at a time in the order of the page.
+ * When every file went, the album is removed as Remove removes it, in the
+ * same transaction, with one event in its history.  When one cannot be
+ * moved, Axis stops there: the files moved stay in the recycle folder, the
+ * album stays in Music with the rest of its songs, its history says what
+ * happened, and the error (%AXIS_MUSIC_ERROR_FAILED, @done with what moved)
+ * says what went, what stays and why.  When the transaction is lost after
+ * files moved, their records and the history are written on connections of
+ * their own, and the error says so in the same way.  The media servers are
+ * told once of each folder files went from.  No notice: a person did it.
  */
 gboolean
 axis_music_remove_and_recycle(

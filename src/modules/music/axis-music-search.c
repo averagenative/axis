@@ -87,6 +87,7 @@ typedef struct
 	GPtrArray        *secondary;	/* utf8: "live", "soundtrack", ... */
 	gboolean          official;	/* it has an official release */
 	gint64            wait_since_us;	/* the start of the profile's wait, 0 for now */
+	gboolean          by_switch;	/* Axis's own search, for "Get this album": not a person's look or grab */
 	/* Its format profile. */
 	AxisMusicProfile *profile;
 	AxisMusicRules    rules;
@@ -169,6 +170,7 @@ load(
 	album->title = g_strdup(facts->title);
 	album->credit = g_strdup(facts->artist);
 	album->year = facts->year;
+	album->by_switch = !target->by_hand;
 	album->primary_type = g_strdup(facts->primary_type);
 	if (!axis_music_profile_get(self, facts->profile_id, &album->profile, error)) {
 		album_free(album);
@@ -871,20 +873,31 @@ claim_check(
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, want->owner_id);
+	const Album *album = want->data;
 	const gchar *params[1];
+	gboolean on = FALSE;
 
 	(void)data;
-	(void)grab;
 	*gone = FALSE;
 	*in_flight = FALSE;
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM music_grab g WHERE g.album_id = a.id"
-	        " AND g.closed_at IS NULL) FROM music_album a WHERE a.id = $1::bigint", 1, params, &row, error))
+	        " AND g.closed_at IS NULL), a.get_missing FROM music_album a WHERE a.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(row) == 0)
+	if (axis_db_result_get_n_rows(row) == 0) {
 		*gone = TRUE;
-	else
-		axis_db_result_get_boolean(row, 0, 0, in_flight);
+		return TRUE;
+	}
+	axis_db_result_get_boolean(row, 0, 0, in_flight);
+	axis_db_result_get_boolean(row, 0, 1, &on);
+	/* Switched off since the search began, by a person or by Remove and
+	 * recycle its files before it moves the first song: a search of Axis's
+	 * own downloads nothing for it any more. */
+	if (!*in_flight && !on && !grab->manual && album != NULL && album->by_switch) {
+		g_free(want->refusal);
+		want->refusal = g_strdup("Get this album was switched off meanwhile");
+		*in_flight = TRUE;
+	}
 	return TRUE;
 }
 

@@ -77,7 +77,7 @@ Each managed album SHALL show one state worked out from the facts, never stored:
 - **THEN** its state is In library, and no scheduled search looks for it
 
 ### Requirement: Removing an album states the outcome
-Removing an album SHALL keep its files where they are, and its confirmation SHALL say so with the folder. Removing an album and moving its files to the recycle folder SHALL be a second button of its own, of the danger kind and set apart, never a box to tick, and its confirmation SHALL say how many files of which album go, that the recycle folder of their disk deletes them after the time it keeps them (two days by default), and which files of their folder stay. Only the files Axis linked to the album's songs SHALL be moved. A removed album SHALL NOT be added again by a follow.
+Removing an album SHALL keep its files where they are, and its confirmation SHALL say so with the folder. Removing an album and moving its files to the recycle folder SHALL be a second button of its own, of the danger kind and set apart, never a box to tick, and its confirmation SHALL say how many files of which album go, that the recycle folder of their disk deletes them after the time it keeps them (two days by default), which files of their folder and of the folders below it stay, and when recognition may add the album again (songs that stay, a second copy, a file put back). Only the files Axis linked to the album's songs SHALL be moved, and nothing SHALL be moved when anything the confirmation states has changed since it was shown. "Get this album" SHALL be switched off, and that recorded, before the first file moves, so that a removal that ends part-way, however it ends, never leads to a download of the songs that went; it SHALL be switched on again when nothing moved. When a file is not where Axis recorded it, nothing SHALL be moved, the album SHALL stay, and the answer SHALL say to scan the library first. When the removal ends after files moved, the person SHALL be told how many went, how many stay and why, their records SHALL survive a failed transaction, and the album SHALL stay in Music. A removed album SHALL NOT be added again by a follow.
 
 #### Scenario: Removing an album with files
 - **WHEN** a person presses Remove on an album with 12 files
@@ -85,7 +85,15 @@ Removing an album SHALL keep its files where they are, and its confirmation SHAL
 
 #### Scenario: Removing an album and its files
 - **WHEN** a person presses the button that removes an album and moves its files
-- **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, names the files of the folder that Axis did not match to the album, which stay, and after it is confirmed the 12 files are in the recycle folder and the others are where they were
+- **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, names the files of the folder that Axis did not link to the album, which stay, and after it is confirmed the 12 files are in the recycle folder and the others are where they were
+
+#### Scenario: A removal with files that ends part-way
+- **WHEN** 8 of the 12 files went to the recycle folder and the ninth cannot be moved, or the database fails
+- **THEN** the answer says that 8 went, that 4 stay and why, the album stays in Music with "Get this album" off, and no scheduled search looks for it
+
+#### Scenario: The album's folder was renamed since the last scan
+- **WHEN** a person confirms the removal with files and none of the 12 files is where Axis recorded it
+- **THEN** nothing is moved, the album stays in Music, and the answer says that the files were not found there and to scan the library first
 
 ### Requirement: A format profile decides which release is acceptable and which is best
 An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "MP3 first", "Lossless" and "MP3 for players", and an album added with no profile named SHALL take "MP3 first" unless the setting of new albums names another.

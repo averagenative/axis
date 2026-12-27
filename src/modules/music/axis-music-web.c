@@ -480,6 +480,10 @@ done_notice(HtmxRequest *request)
 		text = "Removed with its files: Axis does not manage that album any more, and the files it had linked to the "
 			"album's songs are in the recycle folder of their disk. Its history keeps its name, and says how many "
 			"went.";
+	else if (g_strcmp0(done, "removed-deleted") == 0)
+		text = "Removed with its files: Axis does not manage that album any more. The recycle folder keeps nothing now, "
+			"so the files Axis had linked to the album's songs are deleted for good at its next cleanup. Its history "
+			"keeps its name, and says how many went.";
 	else if (g_strcmp0(done, "search-queued") == 0)
 		text = "Axis is searching the indexers for this album. The Search card below shows what they answered.";
 	else if (g_strcmp0(done, "search-in-hand") == 0)
@@ -2015,6 +2019,7 @@ remove_page_done(
 	g_autofree gchar *action = NULL;
 	g_autofree gchar *outcome = NULL;
 	g_autofree gchar *files = NULL;
+	gboolean for_good;
 	guint n;
 
 	if (work->error != NULL)
@@ -2031,6 +2036,7 @@ remove_page_done(
 	 * adding the album again downloads it again, since nothing then ties
 	 * that download to the album. */
 	n = work->removal->files;
+	for_good = work->removal->retention_s == 0;
 	if (n > 0) {
 		g_autofree gchar *where = axis_music_names_said(work->removal->folders, 5);
 
@@ -2055,9 +2061,11 @@ remove_page_done(
 	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	if (n > 0)
-		ADD(content, axis_web_storage_text(NULL, "To remove it and move those files to the recycle folder of their "
-			"disk as well, select Remove and recycle its files. Its own page says what goes and what stays before "
-			"anything is moved."));
+		ADD(content, axis_web_storage_text(NULL, for_good ? "To remove it and delete those files for good as well, "
+			"select Remove and delete its files for good: the recycle folder keeps nothing now "
+			"(import.recycle_retention is 0). Its own page says what goes and what stays before anything is moved." :
+			"To remove it and move those files to the recycle folder of their disk as well, select Remove and recycle "
+			"its files. Its own page says what goes and what stays before anything is moved."));
 	{
 		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 		HtmxNode *form;
@@ -2068,7 +2076,8 @@ remove_page_done(
 		if (n > 0) {
 			g_autofree gchar *recycle = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove-files", work->id);
 
-			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, recycle, "Remove and recycle its files");
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, recycle, for_good ?
+				"Remove and delete its files for good" : "Remove and recycle its files");
 		}
 		ADD(content, axis_web_action_row_end(g_steal_pointer(&row)));
 	}
