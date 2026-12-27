@@ -46,19 +46,23 @@
 # again when YTDLP_REFRESH changes (the build passes today's date), so a
 # layer cache does not keep an old "latest".
 
-# Debian stable (13, "trixie"), slim variant.  Pinned by digest so that the
-# build does not change under us; the tag is only a note of what it was.
+# Debian 13 ("trixie"), slim variant.  Pinned by digest so that the
+# build does not change under us; the tag says which Debian release it is
+# and is what Renovate reads to find a newer build (renovate.json).
 # The digest is the image INDEX's (every architecture of one Debian build),
 # not one architecture's image: each build takes its own architecture from
-# it.  This is the stable-slim index of the 2026-11-04 build (read on
-# 2026-11-12); its linux/amd64 image is sha256:cd9f2189..., which this line
-# named until 2026-11-16, and its linux/arm64 image sha256:04bba436....  To
-# move to a newer base, pull the tag, read the index's digest with
-# `podman image inspect --format '{{.Digest}}' docker.io/library/debian:stable-slim`,
+# it.  Renovate proposes the newer build of this release once a month, in
+# one pull request with tests/convert/Containerfile.check, which names the
+# same image; that pull request's date is the record of when the base
+# moved.  By hand: pull the tag, read the index's digest with
+# `podman image inspect --format '{{.Digest}}' docker.io/library/debian:trixie-slim`,
 # check that `podman manifest inspect docker.io/library/debian@sha256:<it>`
-# lists linux/amd64 and linux/arm64 (a single image fails there), paste it
-# here and change the dates: a deliberate change, reviewed like code.
-ARG DEBIAN_IMAGE=docker.io/library/debian:stable-slim@sha256:fbfb4059d2127120aa05b6e6064523d2102552f0cf0026ddf0701c12f1f8f3e0
+# lists linux/amd64 and linux/arm64 (a single image fails there), and paste
+# it here and there.  The tag names the release, not "stable", so that the
+# next Debian release does not arrive as a routine digest change: moving to
+# it is a planned change that a person makes
+# (docs/CONTRIBUTING-dependencies.md).
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:fbfb4059d2127120aa05b6e6064523d2102552f0cf0026ddf0701c12f1f8f3e0
 
 
 FROM ${DEBIAN_IMAGE} AS build

@@ -132,6 +132,7 @@ folder.
 | Repair a site definition when a torrent site changes its pages, with a test | [How to repair an indexer definition](CONTRIBUTING-definitions.md) |
 | Write or repair the definition of a direct source of books | [Definitions of direct sources](CONTRIBUTING-definitions.md#definitions-of-direct-sources) |
 | Write a plugin in C | [Write a plugin](28-write-a-plugin.md) |
+| Keep what Axis is built on current, or review a pull request from Renovate | [Keep what Axis is built on current](CONTRIBUTING-dependencies.md) |
 | Look up a function of the plugin interface | [The plugin interface](PLUGIN-API.md) |
 | Look up an event, a decision, or a variable of a script | [Plugin events and decisions](PLUGIN-EVENTS.md) |
 | Change how plugins work inside Axis | [How plugins work inside](PLUGIN-INTERNALS.md) |
