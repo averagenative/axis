@@ -1008,6 +1008,31 @@ names_said(GPtrArray *names)
 	return g_string_free(out, FALSE);
 }
 
+/* @count of @total files and the verb that follows them, @one for one file
+ * and @more for more: "3 of the folder's 12 files differ", "1 of the
+ * folder's 12 files differs", and "the folder's one file differs" when the
+ * folder has one; @whose ("the folder's", "its", "this folder's") as it
+ * reads inside a sentence, its first letter upper case for @start. */
+static gchar *
+files_counted(
+	guint        count,
+	guint        total,
+	const gchar *whose,
+	const gchar *one,
+	const gchar *more,
+	gboolean     start
+){
+	gchar *out;
+
+	if (count == 1 && total == 1)
+		out = g_strdup_printf("%s one file %s", whose, one);
+	else
+		out = g_strdup_printf("%u of %s %u files %s", count, whose, total, count == 1 ? one : more);
+	if (start)
+		out[0] = g_ascii_toupper(out[0]);
+	return out;
+}
+
 /*
  * Reads the files of folder @unit_id that were not read at their size,
  * inode and modification time, then marks it read.  What cannot be done
@@ -2641,17 +2666,25 @@ link_unit(
 			OUTLIERS_SAID, outliers_said - OUTLIERS_SAID == 1 ? "song is" : "songs are", outliers_said - OUTLIERS_SAID
 			== 1 ? "it" : "them");
 	apart = g_strdup(lengths->str);
-	if (second == 0)
-		text = g_strdup_printf("%s the folder %s in %s. %u of its %u files are this album's songs, matched to %s.%s%s%s",
+	if (second == 0) {
+		g_autofree gchar *are = files_counted(*linked + already, unit->files->len, "its", "is a song of this album",
+			"are this album's songs", TRUE);
+
+		text = g_strdup_printf("%s the folder %s in %s. %s, matched to %s.%s%s%s", person ? "Linked by hand:" :
+			"Recognized", unit->shown, unit->root_name != NULL ? unit->root_name : "the library folder", are, words,
+			apart, left, created ? " Get this album is off, so Axis does not look for the songs the album lacks until "
+			"you turn it on." : "");
+	} else {
+		g_autofree gchar *match = files_counted(matched, unit->files->len, "its", "matches", "match", TRUE);
+		g_autofree gchar *has = second == 1 ? g_strdup(matched == 1 ? "a file for it, so it stays where it is" :
+			"a file for 1 of them, so that one stays where it is") : g_strdup_printf("files for %u of them, so these "
+			"stay where they are", second);
+
+		text = g_strdup_printf("%s the folder %s in %s. %s %s, and the album already has %s as a second copy.%s%s",
 			person ? "Linked by hand:" : "Recognized", unit->shown, unit->root_name != NULL ? unit->root_name :
-			"the library folder", *linked + already, unit->files->len, words, apart, left, created ? " Get this album "
-			"is off, so Axis does not look for the songs the album lacks until you turn it on." : "");
-	else
-		text = g_strdup_printf("%s the folder %s in %s. %u of its %u files match %s, and the album already has files "
-			"for %u of them, so these stay where they are as a second copy.%s%s", person ? "Linked by hand:" :
-			"Recognized", unit->shown, unit->root_name != NULL ? unit->root_name : "the library folder", matched,
-			unit->files->len, words, second, left, created ? " Get this album is off, so Axis does not look for the "
-			"songs the album lacks until you turn it on." : "");
+			"the library folder", match, words, has, left, created ? " Get this album is off, so Axis does not look "
+			"for the songs the album lacks until you turn it on." : "");
+	}
 	/* (Looked at again after an import filed songs into it: no new entry.) */
 	if ((*linked > 0 || created || second > 0) &&
 	    !axis_music_store_event(conn, album_id, group->title_id, label, "identified", text, user, 0, 0, error))
@@ -2659,12 +2692,18 @@ link_unit(
 	/* A second copy (none of its songs linked: the album has them in
 	 * another folder) says so, and its notice ends with its own reason. */
 	code = *linked == 0 && already == 0 && second > 0 ? "second_copy" : person ? "person" : NULL;
-	if (second == 0)
-		reason = g_strdup_printf("%u of this folder's %u files match tracks of %s, %s.%s%s", matched,
-			unit->files->len, album_words, words, apart, left);
-	else
-		reason = g_strdup_printf("A second copy: the album already has files for %u of this folder's %u songs, in "
-			"another folder.%s", second, unit->files->len, left);
+	if (second == 0) {
+		g_autofree gchar *match = files_counted(matched, unit->files->len, "this folder's", "matches a track of",
+			"match tracks of", TRUE);
+
+		reason = g_strdup_printf("%s %s, %s.%s%s", match, album_words, words, apart, left);
+	} else {
+		g_autofree gchar *songs = second == 1 && unit->files->len == 1 ? g_strdup("a file for this folder's one song") :
+			second == 1 ? g_strdup_printf("a file for 1 of this folder's %u songs", unit->files->len) :
+			g_strdup_printf("files for %u of this folder's %u songs", second, unit->files->len);
+
+		reason = g_strdup_printf("A second copy: the album already has %s, in another folder.%s", songs, left);
+	}
 	{
 		gchar *cut = clean_text(reason, -1, 2000);
 
@@ -3543,9 +3582,15 @@ examine(
 
 			/* (What is wrong, by name and number: the distance stays in its
 			 * column.) */
-			if (what != NULL) {
-				outcome.reason = g_strdup_printf("The files do not match the tracks of %s closely enough. %u of the "
-					"folder's %u files differ: %s.", words, wrong, unit->files->len, what);
+			if (what != NULL && unit->files->len == 1) {
+				outcome.reason = g_strdup_printf("The folder's one file does not match the tracks of %s closely "
+					"enough: %s.", words, what);
+			} else if (what != NULL) {
+				g_autofree gchar *differ = files_counted(wrong, unit->files->len, "the folder's", "differs", "differ",
+					TRUE);
+
+				outcome.reason = g_strdup_printf("The files do not match the tracks of %s closely enough. %s: %s.", words,
+					differ, what);
 			} else {
 				g_autofree gchar *album = album_misfit_words(unit, nearest);
 

@@ -1783,8 +1783,10 @@ test_event_kinds(Fixture *fx, gconstpointer data)
  * stand-in as each test says (axis_test_musicbrainz_answer()): Ferrowmoor
  * (2012), of 12 songs, whose limited edition of two discs (16 and 14
  * tracks) has its last song at another length; Quillmarsh (2015), whose 16
- * lengths MusicBrainz has in whole seconds; and Oxbowmere (2019), whose
- * reissue of two discs (10 and 17 tracks) has one length wrong.  The shapes
+ * lengths MusicBrainz has in whole seconds; Oxbowmere (2019), whose
+ * reissue of two discs (10 and 17 tracks) has one length wrong; and
+ * Larchwell (2014), of two discs, one of whose files carries a recording id
+ * that MusicBrainz no longer gives its track.  The shapes
  * are those of the first folders of a real collection; the names and the
  * values are made up.
  */
@@ -1816,6 +1818,9 @@ typedef struct
 static const Album ferrowmoor = { "b1000000-0000-4000-8000-000000000030", "Ferrowmoor", "2012-03-05", 1000 };
 static const Album quillmarsh = { "b1000000-0000-4000-8000-000000000031", "Quillmarsh", "2015-06-01", 2000 };
 static const Album oxbowmere = { "b1000000-0000-4000-8000-000000000032", "Oxbowmere", "2019-09-09", 3000 };
+/* (Its recordings from 1, so that disc 1's track N is the generator's
+ * recording id N: tests/tools/make-music-album.sh -r.) */
+static const Album larchwell = { "b1000000-0000-4000-8000-000000000033", "Larchwell", "2014-04-04", 0 };
 
 /* Ferrowmoor's 12 songs, then the limited edition's 4 more on its first
  * disc and 14 on its second. */
@@ -1862,6 +1867,13 @@ static const Song oxbow_songs[27] = {
 static const gint64 oxbow_longer[27] = {
 	1200, -800, 2400, -2100, 300, 1900, -2450, 50, 2200, -1500,
 	900, -300, 2450, 1100, -2000, 700, 104588, -1200, 1800, 400, -900, 2100, -60, 1300, -2300, 800, 1500,
+};
+
+/* Larchwell: 5 tracks on its first disc, 4 on its second. */
+static const Song larch_songs[9] = {
+	{ "Larchwell", 201500 }, { "Moth Lantern", 187250 }, { "The Flint Road", 233400 }, { "Example Hollow", 198800 },
+	{ "Kestrel Yard", 176100 }, { "Under Larches", 244000 }, { "A Sorrel Field", 210300 }, { "Gannet Light", 189900 },
+	{ "Larchwell Coda", 150700 },
 };
 
 static void
@@ -2566,6 +2578,251 @@ test_lengths_migration(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
 }
 
+#define LARCH_DIR   "Mira Example/Larchwell"
+#define LARCH_STALE "e3999999-0000-4000-8000-000000000004"
+
+/* Larchwell's 9 songs in LARCH_DIR, each tagged with its release (number
+ * 40), its disc and "N of" its disc's tracks, and within a tenth of a second
+ * of its track: disc 1's files with their recordings' ids, except track 4,
+ * whose id is one MusicBrainz no longer gives it (LARCH_STALE), and disc 2's
+ * with none, as a tagger that writes none leaves them. */
+static void
+make_larchwell(Fixture *fx)
+{
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 40u);
+	const gchar *disc1[] = { "-a", "Mira Example", "-A", "Larchwell", "-y", "2014", "-d", "1", "-T", "5", "-R", id,
+		"-r", "e3000000-0000-4000-8000-", NULL };
+	const gchar *stale[] = { "-a", "Mira Example", "-A", "Larchwell", "-y", "2014", "-d", "1", "-T", "5", "-R", id,
+		"-r", "e3999999-0000-4000-8000-", NULL };
+	const gchar *disc2[] = { "-a", "Mira Example", "-A", "Larchwell", "-y", "2014", "-d", "2", "-T", "4", "-R", id,
+		NULL };
+	g_autoptr(GPtrArray) one = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) fourth = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) two = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	for (i = 0; i < 9; i++) {
+		gchar *spec = spec_of(i < 5 ? i + 1 : i - 4, larch_songs[i].ms + (i % 2 == 0 ? 40 : -60), larch_songs[i].title);
+
+		g_ptr_array_add(i == 3 ? fourth : i < 5 ? one : two, spec);
+	}
+	make_specs(fx, LARCH_DIR, disc1, one);
+	make_specs(fx, LARCH_DIR, stale, fourth);
+	make_specs(fx, LARCH_DIR, disc2, two);
+}
+
+/*
+ * A folder of 9 files on two discs, tagged with their release, each its
+ * track by title, disc, number and length, one of whose recording ids (disc
+ * 1, track 4) is not the one MusicBrainz now gives that track (it merges
+ * recordings and points tracks at others): the id is left out of that
+ * file's distance, so the folder is sure for the tagged release, with every
+ * file linked and the stale one as its own track's recording.  (Before, that
+ * pair's distance was 10 of 16, over 0.40, and the folder not recognized,
+ * "far".)
+ */
+static void
+test_lengths_recording_stale(Fixture *fx, gconstpointer data)
+{
+	const Edition editions[] = { { 40, "2014-04-04", { 5, 4, 0 }, larch_songs } };
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *linked = NULL;
+	guint before;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_album(fx, &larchwell, editions, G_N_ELEMENTS(editions));
+	make_larchwell(fx);
+	scan(fx);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	/* (The ids as read: disc 1's five, one of them stale.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file WHERE recording_id IS NOT NULL"), ==, 5);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file WHERE recording_id = '" LARCH_STALE "'"), ==, 1);
+	assert_unit(fx, LARCH_DIR, "sure -");
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 1);
+	g_assert_cmpuint(release_of(fx, LARCH_DIR), ==, 40);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 9);
+	g_assert_cmpint(album_state(fx, LARCH_DIR), ==, AXIS_ALBUM_IN_LIBRARY);
+	linked = q(fx, "SELECT rec.mbid FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+		" JOIN meta_music_recording rec ON rec.id = f.recording_id WHERE t.title = 'Example Hollow'");
+	g_assert_cmpstr(linked, ==, "e3000000-0000-4000-8000-000000000004");
+	reason = reason_of(fx, LARCH_DIR);
+	g_assert_true(g_str_has_prefix(reason, "9 of this folder's 9 files match tracks of Larchwell (2014) by Mira "
+		"Example, the 2014 CD release (9 tracks)."));
+}
+
+/* A folder far off names its files in the singular when there is one:
+ * @data "one" (the folder's one file, a title that is not its track's),
+ * "two" (1 of its 2 files differs). */
+static void
+test_lengths_far_wording(Fixture *fx, gconstpointer data)
+{
+	const Edition editions[] = { { 40, "2014-04-04", { 5, 4, 0 }, larch_songs } };
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 40u);
+	const gchar *disc2[] = { "-a", "Mira Example", "-A", "Larchwell", "-y", "2014", "-d", "2", "-T", "4", "-R", id,
+		NULL };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	gboolean two = g_strcmp0(data, "two") == 0;
+	g_autofree gchar *reason = NULL;
+
+	if (!tools(fx))
+		return;
+	answer_album(fx, &larchwell, editions, G_N_ELEMENTS(editions));
+	g_ptr_array_add(specs, spec_of(1, larch_songs[5].ms, "Under Larch"));
+	if (two)
+		g_ptr_array_add(specs, spec_of(2, larch_songs[6].ms, larch_songs[6].title));
+	make_specs(fx, LARCH_DIR, disc2, specs);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, LARCH_DIR, "not_recognized far");
+	reason = reason_of(fx, LARCH_DIR);
+	g_assert_cmpstr(reason, ==, two ? "The files do not match the tracks of Larchwell (2014) by Mira Example closely "
+		"enough. 1 of the folder's 2 files differs: the title of 01 - Under Larch.flac is not that of disc 2, track 1, "
+		"Under Larches." : "The folder's one file does not match the tracks of Larchwell (2014) by Mira Example "
+		"closely enough: the title of 01 - Under Larch.flac is not that of disc 2, track 1, Under Larches.");
+}
+
+/*
+ * The migration 20261227013000_music_recognize_far_again: every album folder
+ * that waits for a person or was not recognized for a reason that a stale
+ * recording id can give, that no person answered or searched for, that the
+ * index has, and a file of which carries a recording id, is pending again
+ * and checked again; one whose files carry none, a person's answer or
+ * search, a folder Axis is sure of, one the index lost and the other reasons
+ * are left as they are.  The real folder, not recognized under the old rule,
+ * is recognized on the next pass, its files not read again.
+ */
+static void
+test_lengths_recording_migration(Fixture *fx, gconstpointer data)
+{
+	/* A row's files: the real folder's (ALL), those of it without a
+	 * recording id (NONE: disc 2's), or those and the stale one (ONE). */
+	enum { ALL, NONE, ONE };
+	static const struct
+	{
+		const gchar *path;
+		const gchar *state;
+		const gchar *code;
+		const gchar *decided_by;
+		const gchar *search_album;
+		gint         files;
+		gboolean     again;
+	} rows[] = {
+		{ "X/far", "not_recognized", "far", NULL, NULL, ALL, TRUE },
+		{ "X/far-one-id", "not_recognized", "far", NULL, NULL, ONE, TRUE },
+		{ "X/near", "asked", "near", NULL, NULL, ALL, TRUE },
+		{ "X/extra", "asked", "extra", NULL, NULL, ALL, TRUE },
+		{ "X/release-other", "asked", "release_other", NULL, NULL, ALL, TRUE },
+		{ "X/tags-other", "asked", "tags_other", NULL, NULL, ALL, TRUE },
+		{ "X/two-groups", "asked", "two_groups", NULL, NULL, ALL, TRUE },
+		{ "X/far-no-ids", "not_recognized", "far", NULL, NULL, NONE, FALSE },
+		{ "X/near-no-ids", "asked", "near", NULL, NULL, NONE, FALSE },
+		{ "X/no-match", "not_recognized", "no_match", NULL, NULL, ALL, FALSE },
+		{ "X/lookup-failed", "not_recognized", "lookup_failed", NULL, NULL, ALL, FALSE },
+		{ "X/none-of-these", "not_recognized", "none_of_these", "admin", NULL, ALL, FALSE },
+		{ "X/far-searched", "not_recognized", "far", "admin", "Larchwell", ALL, FALSE },
+		{ "X/near-answered", "asked", "near", "admin", NULL, ALL, FALSE },
+		{ "X/sure", "sure", NULL, NULL, NULL, ALL, FALSE },
+		{ "X/far-gone", "not_recognized", "far", NULL, NULL, ALL, FALSE },
+	};
+	static const gchar *const files_of[] = {
+		"u.file_ids",
+		"(SELECT array_agg(m.file_id) FROM music_disk_file m WHERE m.file_id = ANY (u.file_ids)"
+		" AND m.recording_id IS NULL)",
+		"(SELECT array_agg(m.file_id) FROM music_disk_file m WHERE m.file_id = ANY (u.file_ids)"
+		" AND (m.recording_id IS NULL OR m.recording_id = '" LARCH_STALE "'))",
+	};
+	const Edition editions[] = { { 40, "2014-04-04", { 5, 4, 0 }, larch_songs } };
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *update = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *start;
+	const gchar *end;
+	gint64 unit;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_album(fx, &larchwell, editions, G_N_ELEMENTS(editions));
+	make_larchwell(fx);
+	scan(fx);
+	/* (Its files read, and its look-up not answered: the folder is there,
+	 * and pending.) */
+	axis_test_musicbrainz_failing(fx->mb, 1);
+	(void)identify(fx);
+	assert_unit(fx, LARCH_DIR, "pending -");
+	unit = unit_id(fx, LARCH_DIR);
+	g_assert_cmpint(unit, >, 0);
+	/* As the old rule left it: not recognized, far off. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_disk_unit SET state = 'not_recognized', code = 'far',"
+			" reason = 'The files do not match Larchwell closely enough.', distance = 0.0175, worst = 0.625,"
+			" problem = 'A made-up problem.', attempts = 1, retry_after = now() + interval '1 hour',"
+			" looked_at = now() WHERE id = %" G_GINT64_FORMAT, unit);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files,"
+			" file_ids, stamp, files_read, state, code, reason, distance, worst, decided_by, search_album, asked_at,"
+			" looked_at) SELECT u.root_id, 'album', '%s', '%s', u.files, %s, u.stamp, true, '%s', %s%s%s,"
+			" 'A made-up reason.', 0.1, 0.2, %s%s%s, %s%s%s, %s, now() FROM music_disk_unit u WHERE u.id = %"
+			G_GINT64_FORMAT, rows[i].path, rows[i].path, files_of[rows[i].files], rows[i].state, rows[i].code != NULL ?
+			"'" : "", rows[i].code != NULL ? rows[i].code : "NULL", rows[i].code != NULL ? "'" : "",
+			rows[i].decided_by != NULL ? "'" : "", rows[i].decided_by != NULL ? rows[i].decided_by : "NULL",
+			rows[i].decided_by != NULL ? "'" : "", rows[i].search_album != NULL ? "'" : "", rows[i].search_album != NULL ?
+			rows[i].search_album : "NULL", rows[i].search_album != NULL ? "'" : "", rows[i].decided_by != NULL ? "now()" :
+			"NULL", unit);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	/* (Disc 2's 4 files carry no recording id; with the stale one, 5.) */
+	g_assert_cmpint(n(fx, "SELECT cardinality(file_ids) FROM music_disk_unit WHERE path = 'X/far-no-ids'"), ==, 4);
+	g_assert_cmpint(n(fx, "SELECT cardinality(file_ids) FROM music_disk_unit WHERE path = 'X/far-one-id'"), ==, 5);
+	/* A folder the index lost, kept for a person's answer: left. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET gone_at = now() WHERE path = 'X/far-gone'");
+
+	g_assert_true(g_file_get_contents("data/migrations/20261227013000_music_recognize_far_again.sql", &migration,
+		NULL, &error));
+	g_assert_no_error(error);
+	start = strstr(migration, "\nUPDATE music_disk_unit ");
+	g_assert_nonnull(start);
+	end = strstr(start, ";\n");
+	g_assert_nonnull(end);
+	update = g_strndup(start + 1, (gsize)(end - start));
+	axis_test_db_exec(fx->t->db, update);
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = q(fx, "SELECT state || ' ' || coalesce(code, '-') || ' ' || coalesce(reason, '-') ||"
+			" ' ' || coalesce(distance::text, '-') || ' ' || coalesce(decided_by, '-') || ' ' ||"
+			" coalesce(search_album, '-') || ' ' || files_read FROM music_disk_unit WHERE path = '%s'", rows[i].path);
+		g_autofree gchar *want = rows[i].again ? g_strdup("pending - - - - - true") :
+			g_strdup_printf("%s %s A made-up reason. 0.1 %s %s true", rows[i].state, rows[i].code != NULL ?
+			rows[i].code : "-", rows[i].decided_by != NULL ? rows[i].decided_by : "-", rows[i].search_album != NULL ?
+			rows[i].search_album : "-");
+
+		g_test_message("%s: %s", rows[i].path, got);
+		g_assert_cmpstr(got, ==, want);
+	}
+	assert_unit(fx, LARCH_DIR, "pending -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT " AND title_id IS NULL"
+		" AND asked_at IS NULL AND candidates = '{}' AND attempts = 0 AND problem IS NULL AND retry_after IS NULL"
+		" AND distance IS NULL AND worst IS NULL AND files_read", unit), ==, 1);
+
+	/* The next pass: the real folder recognized, with what its files said.
+	 * (The made-up rows are set aside: they share its files.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'not_recognized', code = 'no_match',"
+		" reason = 'A made-up reason.' WHERE path LIKE 'X/%%' AND state = 'pending'");
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	(void)identify(fx);
+	assert_unit(fx, LARCH_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, LARCH_DIR), ==, 40);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 9);
+}
+
 
 /* ── Missing songs ──────────────────────────────────────────────── */
 
@@ -2649,6 +2906,11 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/no-numbers", Fixture, NULL, test_lengths_no_numbers);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/outlier-unnumbered", Fixture, NULL, test_lengths_outlier_unnumbered);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/migration", Fixture, NULL, test_lengths_migration);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/recording-stale", Fixture, NULL, test_lengths_recording_stale);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/recording-migration", Fixture, NULL,
+		test_lengths_recording_migration);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/far-one-file", Fixture, "one", test_lengths_far_wording);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/far-two-files", Fixture, "two", test_lengths_far_wording);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/named-and-stray", Fixture, "named-and-stray", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/stray-only", Fixture, "stray-only", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/most", Fixture, "most", test_album_folder_choice);
