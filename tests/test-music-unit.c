@@ -947,12 +947,16 @@ test_assign_distance(void)
 	g_assert_cmpfloat_with_epsilon(axis_music_title_distance(NULL, "Example Light"), 1.0, 1e-12);
 	files[1].title = "Example Light";
 
-	/* A recording id that is another's weighs 10: over 3 + 2 + 1 + 2 + 10. */
+	/* A recording id that is another's weighs 10 on a pair that no number
+	 * anchors: over 3 + 2 + 2 + 10 (with its number, /music/assign/
+	 * recording-stale). */
 	files[1].recording_id = "e7000000-0000-4000-8000-000000000009";
+	files[1].number = -1;
 	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
-	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 10.0 / 18.0, 1e-9);
+	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 10.0 / 17.0, 1e-9);
 	g_assert_cmpfloat(a.worst, >, AXIS_MUSIC_TRACK_DISTANCE_MAX);
 	axis_music_assignment_clear(&a);
+	files[1].number = 1;
 	/* Its own recording id costs nothing. */
 	files[1].recording_id = "E7000000-0000-4000-8000-000000000001";
 	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
@@ -969,6 +973,240 @@ test_assign_distance(void)
 	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
 	g_assert_cmpint(a.pairs[1].track, ==, 0);
 	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 3.0 / 5.0, 1e-9);
+	axis_music_assignment_clear(&a);
+}
+
+/*
+ * (Stage 4, design.md section 11.)  A pair whose title and number (on its
+ * disc, when the file says one) are its track's has its length taken as
+ * fitting up to the long grace of 10 seconds, on a CD as on vinyl
+ * (length_fits_anchored), while length_fits and the distance stay as the
+ * grace gives them; without the number, with another disc, or with another
+ * title, it does not.  And how many outliers a folder may have.
+ */
+static void
+test_assign_anchored(void)
+{
+	static const AxisMusicTrackFacts two_discs[] = {
+		{ 1, 1, 1, 241000, "Example Light", "Bo Sample", NULL },
+		{ 1, 2, 2, 198000, "Copperfen Nights", "Bo Sample", NULL },
+		{ 2, 1, 3, 305000, "Saltmere Road", "Bo Sample", NULL },
+	};
+	AxisMusicReleaseFacts release = copperfen;
+	AxisMusicFileFacts files[3] = {
+		{ 245071, 1, -1, "Example Light", "Bo Sample", NULL },
+		{ 198000, 2, -1, "Copperfen Nights", "Bo Sample", NULL },
+		{ 309000, 1, 2, "Saltmere Road", "Bo Sample", NULL },
+	};
+	AxisMusicAssignment a;
+	gdouble pair;
+
+	release.tracks = two_discs;
+	release.n_tracks = G_N_ELEMENTS(two_discs);
+	release.media = 2;
+
+	/* 4,071 ms longer, its title and number its track's: fits; the
+	 * distance is the penalty from the grace of 3 seconds on. */
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_true(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].number_fits);
+	g_assert_true(a.pairs[0].length_known);
+	g_assert_cmpint(a.pairs[0].longer_ms, ==, 4071);
+	g_assert_false(a.pairs[0].length_fits);
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	pair = 2.0 * (1071.0 / 37000.0) / 8.0;
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, pair, 1e-9);
+	/* Disc 2, track 1, 4 seconds longer: its disc and number. */
+	g_assert_cmpint(a.pairs[2].track, ==, 2);
+	g_assert_true(a.pairs[2].number_fits);
+	g_assert_true(a.pairs[2].length_fits_anchored);
+	g_assert_true(a.pairs[1].length_fits);
+	g_assert_true(a.pairs[1].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+
+	/* 10 seconds longer, and 10 shorter: within; 10.001 seconds: not. */
+	files[0].length_ms = 251000;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].length_ms = 231000;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].longer_ms, ==, -10000);
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].length_ms = 251001;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_true(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+
+	/* No number: the grace of 3 seconds. */
+	files[0].length_ms = 245071;
+	files[0].number = -1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	/* Another number. */
+	files[0].number = 3;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].number = 1;
+	/* Another disc: disc 1 has no Saltmere Road at 1. */
+	files[2].disc = 1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[2].track, ==, 2);
+	g_assert_false(a.pairs[2].number_fits);
+	g_assert_false(a.pairs[2].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[2].disc = 2;
+	/* Another title. */
+	files[0].title = "Example Light (Demo)";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].number_fits);
+	g_assert_false(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+	files[0].title = "Example Light";
+	/* A length not known fits, as before. */
+	files[0].length_ms = -1;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &release, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_false(a.pairs[0].length_known);
+	g_assert_true(a.pairs[0].length_fits);
+	g_assert_true(a.pairs[0].length_fits_anchored);
+	axis_music_assignment_clear(&a);
+
+	/* Outliers: none below 4 files, then one, then one in ten. */
+	g_assert_cmpuint(axis_music_outliers_allowed(0), ==, 0);
+	g_assert_cmpuint(axis_music_outliers_allowed(3), ==, 0);
+	g_assert_cmpuint(axis_music_outliers_allowed(4), ==, 1);
+	g_assert_cmpuint(axis_music_outliers_allowed(19), ==, 1);
+	g_assert_cmpuint(axis_music_outliers_allowed(20), ==, 2);
+	g_assert_cmpuint(axis_music_outliers_allowed(27), ==, 2);
+	g_assert_cmpuint(axis_music_outliers_allowed(30), ==, 3);
+	g_assert_cmpuint(axis_music_outliers_allowed(200), ==, 20);
+}
+
+/*
+ * (Stage 4, design.md section 11.)  A recording id that is not the track's,
+ * on a pair whose title, number (on the file's disc, when it states one)
+ * and length (within the anchored grace, or not known) are the track's, is
+ * left out of the pair's distance, as a stale tag, and recorded on the pair
+ * (recording_differs); with another title, another number or disc, or a
+ * length beyond the anchored grace, it weighs 10 as before; the same id
+ * weighs as before.  The assignment uses the same distance, so a file whose
+ * stale id is another track's is still its own track's.
+ */
+static void
+test_assign_recording_stale(void)
+{
+	static const gchar *const stale = "e7000000-0000-4000-8000-000000000009";
+	AxisMusicFileFacts files[3] = {
+		{ 241000, 1, -1, "Example Light", "Bo Sample", NULL },
+		{ 198000, 2, -1, "Copperfen Nights", "Bo Sample", "e7000000-0000-4000-8000-000000000002" },
+		{ 305000, 3, -1, "Saltmere Road", "Bo Sample", "e7000000-0000-4000-8000-000000000003" },
+	};
+	AxisMusicPair pair;
+	AxisMusicAssignment a;
+
+	/* Anchored: left out, the pair as close as with no id. */
+	files[0].recording_id = stale;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_true(a.pairs[0].recording_differs);
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, 0.0, 1e-12);
+	g_assert_false(a.pairs[1].recording_differs);
+	g_assert_cmpfloat_with_epsilon(a.worst, 0.0, 1e-12);
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+	/* (The cost of the assignment's matrix, with no pair to fill.) */
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		NULL), 0.0, 1e-12);
+	/* 5 seconds longer, within the anchored grace: the length's penalty
+	 * over 3 + 2 + 1 + 2, as with no id. */
+	files[0].length_ms = 246000;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 2.0 * (2000.0 / 37000.0) / 8.0, 1e-9);
+	g_assert_true(pair.recording_differs);
+	g_assert_false(pair.length_fits);
+	g_assert_true(pair.length_fits_anchored);
+	/* 10 seconds longer: still within; 10.001 seconds: the id weighs. */
+	files[0].length_ms = 251000;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 2.0 * (7000.0 / 37000.0) / 8.0, 1e-9);
+	files[0].length_ms = 251001;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), (2.0 * (7001.0 / 37000.0) + 10.0) / 18.0, 1e-9);
+	g_assert_true(pair.recording_differs);
+	g_assert_false(pair.length_fits_anchored);
+	/* No length known: left out. */
+	files[0].length_ms = -1;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 0.0, 1e-12);
+	g_assert_true(pair.recording_differs);
+	files[0].length_ms = 241000;
+
+	/* Another title (one letter of 13): the id weighs, over 3 + 2 + 1 + 2 +
+	 * 10. */
+	files[0].title = "Example Night";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].recording_differs);
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, (3.0 / 13.0 + 10.0) / 18.0, 1e-9);
+	g_assert_cmpfloat(a.worst, >, AXIS_MUSIC_TRACK_DISTANCE_MAX);
+	axis_music_assignment_clear(&a);
+	files[0].title = "Example Light";
+	/* Another number: the id weighs, with the number's 1. */
+	files[0].number = 3;
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].number_fits);
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, 11.0 / 18.0, 1e-9);
+	axis_music_assignment_clear(&a);
+	/* No number: no place says it, and the id weighs, over 3 + 2 + 2 + 10. */
+	files[0].number = -1;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 10.0 / 17.0, 1e-9);
+	g_assert_true(pair.recording_differs);
+	files[0].number = 1;
+	/* Its number on another disc than the track's. */
+	files[0].disc = 2;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 11.0 / 18.0, 1e-9);
+	g_assert_false(pair.number_fits);
+	files[0].disc = -1;
+
+	/* The same id, in another case: weighed as before, 0 of 10, so 5
+	 * seconds off is the length's penalty over 3 + 2 + 1 + 2 + 10. */
+	files[0].recording_id = "E7000000-0000-4000-8000-000000000001";
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 0.0, 1e-12);
+	g_assert_false(pair.recording_differs);
+	files[0].length_ms = 246000;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), 2.0 * (2000.0 / 37000.0) / 18.0, 1e-9);
+	g_assert_false(pair.recording_differs);
+	files[0].length_ms = 241000;
+
+	/* A stale id that is another track's recording (MusicBrainz merged
+	 * them): the file is still assigned to its own track, at 0, and that
+	 * other track keeps its own file. */
+	files[0].recording_id = "e7000000-0000-4000-8000-000000000002";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_cmpint(a.pairs[1].track, ==, 1);
+	g_assert_cmpint(a.pairs[2].track, ==, 2);
+	g_assert_true(a.pairs[0].recording_differs);
+	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
 	axis_music_assignment_clear(&a);
 }
 
@@ -1301,6 +1539,8 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/edit-distance", test_assign_edit_distance);
 	g_test_add_func("/music/assign/hungarian", test_assign_hungarian);
 	g_test_add_func("/music/assign/distance", test_assign_distance);
+	g_test_add_func("/music/assign/anchored", test_assign_anchored);
+	g_test_add_func("/music/assign/recording-stale", test_assign_recording_stale);
 	g_test_add_func("/music/assign/album-evidence", test_assign_album_evidence);
 	g_test_add_func("/music/assign/largest", test_assign_largest);
 	g_test_add_func("/music/assign/name-facts", test_assign_name_facts);

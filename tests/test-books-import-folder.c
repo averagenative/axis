@@ -1546,7 +1546,7 @@ test_kind_refused(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(axis_storage_root_mode_refusal(AXIS_MEDIA_BOOKS, "", AXIS_ROOT_MODE_IMPORT),
 		"The import folder must be a folder inside the disk, not the top of the disk"));
 	g_assert_nonnull(strstr(axis_storage_root_mode_refusal(AXIS_MEDIA_MOVIES, "Inbox", AXIS_ROOT_MODE_IMPORT),
-		"Only a library folder for Books can be an import folder."));
+		"Only a library folder for Books or Music can be an import folder."));
 	g_assert_null(axis_storage_root_mode_refusal(AXIS_MEDIA_BOOKS, "Inbox", AXIS_ROOT_MODE_IMPORT));
 	{
 		static const gchar *const axis_own[] = { ".axis-work", ".axis-work/in", ".axis-recycle/books",
@@ -1604,7 +1604,7 @@ test_kind_refused(Fixture *fx, gconstpointer data)
 		axis_test_db_exec(fx->t->db, sql);
 	}
 	g_assert_false(axis_storage_set_root_mode(fx->t->storage, shelf2, AXIS_ROOT_MODE_IMPORT, &error));
-	g_assert_nonnull(strstr(error->message, "that Axis keeps in its library, and Axis moves the books put into an "
+	g_assert_nonnull(strstr(error->message, "that Axis keeps in its library, and Axis moves what is put into an "
 		"import folder out of it"));
 	g_clear_error(&error);
 	axis_test_db_exec(fx->t->db, "DELETE FROM library_file");

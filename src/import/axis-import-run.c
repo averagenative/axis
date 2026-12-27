@@ -5390,6 +5390,12 @@ moves(
 
 	*moving = FALSE;
 	*why = NULL;
+	/* (Stage 4 of Music.)  What a person put into an import folder is moved:
+	 * putting it there was their leave to, as for a book's import folder. */
+	if (g_strcmp0(run->kind, "folder") == 0) {
+		*moving = TRUE;
+		return TRUE;
+	}
 	/* A built-in client's download is in a folder of Axis's own, and nothing
 	 * else has it (a YouTube video fetched for an episode, where yt-dlp worked
 	 * in the title's library root; a direct source's file, in the work area
@@ -5895,7 +5901,9 @@ choose_mode(
 		return FALSE;
 	if (run->same_volume && moving) {
 		run->mode = g_strdup("move");
-		run->mode_text = g_strdup_printf("a move on %s: the download's file was renamed into the library, so nothing "
+		run->mode_text = g_strcmp0(run->kind, "folder") == 0 ? g_strdup_printf("a move on %s: the file was renamed "
+			"from the import folder into the library", dest != NULL ? dest->name : "its disk") :
+			g_strdup_printf("a move on %s: the download's file was renamed into the library, so nothing "
 			"of it is left in the download's folder", dest != NULL ? dest->name : "its disk");
 		*go = TRUE;
 		return TRUE;
@@ -5949,9 +5957,10 @@ choose_mode(
 	}
 	if (moving) {
 		run->mode = g_strdup("move_copy");
-		run->mode_text = g_strdup_printf("a move from %s to %s: a verified copy, and the download's file deleted once "
+		run->mode_text = g_strdup_printf("a move from %s to %s: a verified copy, and the %s file deleted once "
 			"the import was recorded (different disks: a rename cannot cross them)", source != NULL ? source->name :
-			"another disk", dest != NULL ? dest->name : "its disk");
+			"another disk", dest != NULL ? dest->name : "its disk", g_strcmp0(run->kind, "folder") == 0 ?
+			"import folder's" : "download's");
 		*go = TRUE;
 		return TRUE;
 	}
@@ -9310,8 +9319,10 @@ album_left(
 	AxisDbConn *conn;
 	gboolean ok;
 
-	text = g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is not put on "
-		"the blocklist.", said);
+	/* (An import of a folder put into an import folder has no download.) */
+	text = g_strcmp0(run->kind, "folder") == 0 ? g_strdup_printf("Nothing filed: %s Its files were left where they "
+		"are.", said) : g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is "
+		"not put on the blocklist.", said);
 	cut = axis_import_text_cut(text, 2000);
 	params[0] = id;
 	params[1] = cut;

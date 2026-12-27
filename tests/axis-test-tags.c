@@ -297,12 +297,16 @@ static const gchar *const owned_txxx[] = {
 	"originalyear", NULL
 };
 
+/* (With the names of the MP3's TXXX as comments, "MUSICBRAINZ ALBUM ID" and
+ * the others, which some taggers write in FLAC.) */
 static const gchar *const owned_comments[] = {
 	"TITLE", "ARTIST", "ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST", "ALBUM", "TRACKNUMBER", "TRACKTOTAL",
 	"TOTALTRACKS", "DISCNUMBER", "DISCTOTAL", "TOTALDISCS", "DATE", "YEAR", "ORIGINALDATE", "ORIGINALYEAR",
 	"MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASEGROUPID", "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RELEASETRACKID",
 	"MUSICBRAINZ_ARTISTID", "MUSICBRAINZ_ALBUMARTISTID", "RELEASETYPE", "RELEASESTATUS", "MEDIA", "BARCODE",
-	"CATALOGNUMBER", "LABEL", NULL
+	"CATALOGNUMBER", "LABEL", "MusicBrainz Album Id", "MusicBrainz Release Group Id", "MusicBrainz Track Id",
+	"MusicBrainz Release Track Id", "MusicBrainz Artist Id", "MusicBrainz Album Artist Id", "MusicBrainz Album Type",
+	"MusicBrainz Album Status", NULL
 };
 
 /* The facts of a release Axis has no value for: owned in a file of another
@@ -313,7 +317,8 @@ static const gchar *const other_txxx[] = {
 };
 
 static const gchar *const other_comments[] = {
-	"RELEASECOUNTRY", "ASIN", "SCRIPT", "MUSICBRAINZ_DISCID", NULL
+	"RELEASECOUNTRY", "ASIN", "SCRIPT", "MUSICBRAINZ_DISCID", "MusicBrainz Album Release Country",
+	"MusicBrainz Disc Id", NULL
 };
 
 static gboolean
@@ -391,7 +396,8 @@ release_ids(const AxisTestTags *tags)
 
 	for (i = 0; i < tags->items->len; i++) {
 		AxisTestTagItem *item = g_ptr_array_index(tags->items, i);
-		gboolean id = tags->flac ? g_ascii_strcasecmp(item->id, "MUSICBRAINZ_ALBUMID") == 0 :
+		gboolean id = tags->flac ? (g_ascii_strcasecmp(item->id, "MUSICBRAINZ_ALBUMID") == 0 ||
+			g_ascii_strcasecmp(item->id, "MusicBrainz Album Id") == 0) :
 			(strcmp(item->id, "TXXX") == 0 && item->desc != NULL &&
 			 (g_ascii_strcasecmp(item->desc, "MusicBrainz Album Id") == 0 ||
 			  g_ascii_strcasecmp(item->desc, "MUSICBRAINZ_ALBUMID") == 0));

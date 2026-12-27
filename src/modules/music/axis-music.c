@@ -495,6 +495,7 @@ axis_music_new(
 	g_mutex_init(&self->lock);
 	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)music_failure_free);
 	self->retry_wait_us = (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
+	self->import_settle_ms = -1;
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
 	if (indexers != NULL && downloads != NULL)
@@ -863,9 +864,31 @@ identify_handler(
 	return TRUE;
 }
 
+/* (Stage 4.)  The import folders of Music: what was put into them,
+ * looked at, recognized and filed. */
+static gboolean
+import_folder_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisMusicImportFolderReport report;
+	g_autofree gchar *said = NULL;
+
+	if (!axis_music_import_folder_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	said = g_strdup_printf("%u import folders looked at: %u albums sent to their import, %u filed, %u wait for you",
+		report.folders, report.opened, report.filed, report.waiting);
+	axis_job_context_set_progress(context, 1.0, said);
+	if (report.opened + report.filed > 0)
+		g_info("music: import folder: %s", said);
+	return TRUE;
+}
+
 /* None adds an album by itself, except recognition, which adds an album
- * it found on disk with its switch off, and the refresh of follows, only
- * for an artist that a person followed. */
+ * it found on disk with its switch off, the import folder, which adds one
+ * put into it when its page says so, also with its switch off, and the
+ * refresh of follows, only for an artist that a person followed. */
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the metadata layer's queue, beside its refresh: it is a fetch of
 	 * details, in MusicBrainz's background lane. */
@@ -887,6 +910,10 @@ static const AxisJobHandlerInfo handlers[] = {
 	 * albums' releases.  It asks MusicBrainz in its background lane. */
 	{ AXIS_MUSIC_REFRESH_FOLLOWS_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, refresh_follows_handler,
 	  "Looking for new albums of followed artists", AXIS_JOB_CLASS_UPKEEP },
+	/* On the maintenance queue, as the books' import folder is; it asks
+	 * MusicBrainz in its background lane. */
+	{ AXIS_MUSIC_IMPORT_FOLDER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, import_folder_handler,
+	  "Filing the music put into the import folders", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -896,6 +923,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_MUSIC_IDENTIFY_SCHEDULE, AXIS_MUSIC_IDENTIFY_KIND, NULL, AXIS_MUSIC_IDENTIFY_INTERVAL_S },
 	{ AXIS_MUSIC_REFRESH_FOLLOWS_SCHEDULE, AXIS_MUSIC_REFRESH_FOLLOWS_KIND, NULL,
 	  AXIS_MUSIC_REFRESH_FOLLOWS_INTERVAL_S },
+	{ AXIS_MUSIC_IMPORT_FOLDER_SCHEDULE, AXIS_MUSIC_IMPORT_FOLDER_KIND, NULL, AXIS_MUSIC_IMPORT_FOLDER_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -910,6 +938,7 @@ static const AxisNavEntry nav_entries[] = {
 	{ "Format profiles", "/music/profiles", 196, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ "Music settings", "/music/settings", 197, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ "Music on disk", "/music/on-disk", 198, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Import folder", AXIS_MUSIC_IMPORT_FOLDER_PATH, 199, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 
@@ -1801,9 +1830,11 @@ add_on(
 	params[3] = user_of(user);
 	params[4] = how;
 	params[5] = follow;
+	/* (Stage 4.)  An album the import folder adds comes with the songs put
+	 * there: its switch is off, as one recognized on disk. */
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_album (title_id, profile_id, root_id, get_missing, added_by,"
-	        " added_how, follow_id) VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), true, $4, $5,"
-	        " nullif($6::bigint, 0)) ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error))
+	        " added_how, follow_id) VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), $5 <> 'import_folder', $4,"
+	        " $5, nullif($6::bigint, 0)) ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0) {
 		g_autoptr(AxisDbResult) existing = NULL;
@@ -1842,6 +1873,8 @@ add_on(
 	text = g_strcmp0(how, "artist_list") == 0 ? "Added from the artist's list, to get the whole album." :
 		g_strcmp0(how, "follow") == 0 ? "Added by the follow of its artist, to get the whole album." :
 		g_strcmp0(how, "request") == 0 ? "Added by a request, to get the whole album." :
+		g_strcmp0(how, "import_folder") == 0 ? "Added by the import folder, with the songs put into it. Its switch is "
+		"off: Axis does not look for the songs it lacks until you turn it on." :
 		"Added by hand, to get the whole album.";
 	if (!store_event(conn, *album_id, add->title_id, label, "added", text, user, error))
 		goto failed;

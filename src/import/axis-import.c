@@ -1110,7 +1110,8 @@ act(
 	params[0] = id;
 	ok = axis_db_conn_begin(conn, error) &&
 		axis_db_conn_exec(conn, "SELECT state, module, download_id, owner_id, blockers::text, override_codes::text,"
-			" title_label, reason, reason_text FROM import WHERE id = $1::bigint FOR UPDATE", 1, params, &row, error);
+			" title_label, reason, reason_text, kind FROM import WHERE id = $1::bigint FOR UPDATE", 1, params, &row,
+			error);
 	if (!ok)
 		goto out;
 	if (axis_db_result_get_n_rows(row) == 0) {
@@ -1304,18 +1305,29 @@ act(
 			owner->info->noun : "title", opened);
 		break;
 	}
-	case AXIS_IMPORT_ACT_DISMISS:
+	case AXIS_IMPORT_ACT_DISMISS: {
+		/* (What was put into an import folder has no download, and Axis
+		 * dismisses one whose files changed while it waited: in their
+		 * words.) */
+		gboolean folder = g_strcmp0(axis_db_result_get_text(row, 0, 9), "folder") == 0;
+		gboolean by_axis = strcmp(user, "Axis") == 0;
+		g_autofree gchar *why = g_strdup_printf("Dismissed by %s; %s.", by_axis ? "Axis" : "a person", folder ?
+			"its files were left where they are, in the import folder" : "the download was left where it is");
+
+		params[1] = why;
 		ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'dismissed', finished_at = now(), updated_at = now(),"
-			" reason = 'dismissed', reason_text = 'Dismissed by a person; the download was left where it is.'"
-			" WHERE id = $1::bigint", 1, params, NULL, error) &&
+			" reason = 'dismissed', reason_text = $2 WHERE id = $1::bigint", 2, params, NULL, error) &&
 			axis_import_disc_stop(conn, import_id, "Stopped: the import was dismissed.", error);
 		if (ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
 			ok = owner->info->dismissed(owner->data, conn, target, user, error);
-		text = put_back > 0 ? g_strdup_printf("Dismissed; %u %s that an interrupted run had moved into the library %s "
-			"put back in the download first, and the download was left where it is, at its client.", put_back,
-			put_back == 1 ? "file" : "files", put_back == 1 ? "was" : "were") :
-			g_strdup("Dismissed; the download was left where it is, at its client.");
+		text = put_back > 0 ? g_strdup_printf("Dismissed%s; %u %s that an interrupted run had moved into the library %s "
+			"put back in the %s first, and %s.", by_axis ? " by Axis" : "", put_back, put_back == 1 ? "file" : "files",
+			put_back == 1 ? "was" : "were", folder ? "import folder" : "download", folder ? "its files were left where "
+			"they are" : "the download was left where it is, at its client") :
+			g_strdup_printf("Dismissed%s; %s.", by_axis ? " by Axis" : "", folder ? "its files were left where they "
+			"are, in the import folder" : "the download was left where it is, at its client");
 		break;
+	}
 	case AXIS_IMPORT_ACT_RETRY:
 	default: {
 		g_autoptr(GError) local = NULL;
@@ -1678,7 +1690,7 @@ open_manual(
 	const gchar *release = NULL;
 	const gchar *protocol = NULL;
 	const AxisImportOwner *owner = axis_import_find_owner(self, spec->module);
-	const gchar *params[13];
+	const gchar *params[15];
 
 	*import_id = 0;
 	if (owner == NULL) {
@@ -1734,10 +1746,12 @@ open_manual(
 		g_autofree gchar *normal = NULL;
 		const gchar *why = NULL;
 
+		/* (Stage 4 of Music: what a person put into an import folder, which
+		 * is a library folder of the kind Import.) */
 		if (!axis_storage_get_root(self->storage, spec->root_id, &root, NULL) ||
-		    root->media_type != AXIS_MEDIA_DOWNLOADS) {
-			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID,
-				"Choose a folder of a downloads root.");
+		    (spec->folder ? root->mode != AXIS_ROOT_MODE_IMPORT : root->media_type != AXIS_MEDIA_DOWNLOADS)) {
+			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, spec->folder ?
+				"Choose a name in an import folder." : "Choose a folder of a downloads root.");
 			return FALSE;
 		}
 		if (!axis_storage_path_normalize(spec->path, FALSE, &normal, &why) || normal[0] == '\0') {
@@ -1767,16 +1781,34 @@ open_manual(
 	params[11] = spec->user;
 	/* Opened to be assigned by hand: its run reads the files and waits. */
 	params[12] = spec->assign ? "true" : "false";
+	params[13] = spec->folder ? "folder" : "manual";
+	params[14] = spec->folder && spec->overrides != NULL ? spec->overrides : "{}";
 	if (!axis_db_conn_exec(conn, "INSERT INTO import (module, owner_id, grab_id, title_id, title_label, download_id,"
 	        " source_volume_id, source_path, release_name, protocol, kind, state, chosen_position, requested_by,"
-	        " assign_first)"
-	        " VALUES ($1, $2::bigint, $3::bigint, $4::bigint, $5, $6::bigint, $7::bigint, $8, $9, $10, 'manual', 'waiting',"
-	        " $11::integer, $12, $13::boolean) RETURNING id", 13, params, &inserted, error))
+	        " assign_first, override_codes, override_by)"
+	        " VALUES ($1, $2::bigint, $3::bigint, $4::bigint, $5, $6::bigint, $7::bigint, $8, $9, $10, $14, 'waiting',"
+	        " $11::integer, $12, $13::boolean, $15::text[], CASE WHEN cardinality($15::text[]) > 0 THEN $12 END)"
+	        " RETURNING id", 15, params, &inserted, error))
 		return FALSE;
 	*import_id = row_int(inserted, 0, 0, 0);
 	return record_action(conn, *import_id, "manual", spec->user != NULL ? spec->user : "root",
+		spec->folder ? "Opened for what was put into an import folder." :
 		spec->assign ? "Opened by hand, to be assigned by hand." : "Opened by hand.", error) &&
 		axis_import_enqueue(conn, *import_id, 10, error);
+}
+
+gboolean
+axis_import_manual_on(
+	AxisImport                 *self,
+	AxisDbConn                 *conn,
+	const AxisImportManualSpec *spec,
+	gint64                     *import_id,
+	GError                    **error
+){
+	g_return_val_if_fail(self != NULL && conn != NULL && spec != NULL && spec->user != NULL && import_id != NULL,
+		FALSE);
+
+	return open_manual(self, conn, spec, import_id, error);
 }
 
 gboolean

@@ -36,6 +36,7 @@
 
 #include "axis-test-tags.h"
 #include "modules/music/axis-music-tag.h"
+#include "probe/axis-probe-sniff.h"
 
 #define RELEASE "c1000000-0000-4000-8000-000000000001"
 #define GROUP "b1000000-0000-4000-8000-000000000001"
@@ -1884,6 +1885,161 @@ test_file_of_release(void)
 	}
 }
 
+/* A FLAC file whose ids, type, status, country and disc id are comments
+ * named as an MP3's TXXX frames are described, with spaces, as some taggers
+ * and ffmpeg's copy of an MP3's tags write them; its release id @release. */
+static GByteArray *
+flac_spaced(const gchar *release)
+{
+	g_autofree gchar *id = g_strconcat("MUSICBRAINZ ALBUM ID=", release, NULL);
+	const gchar *entries[] = { "TITLE=Old Title", id, "MusicBrainz Release Group Id=" OLD_ID,
+		"MusicBrainz Track Id=" OLD_ID, "musicbrainz release track id=" OLD_ID, "MUSICBRAINZ ARTIST ID=" OLD_ID,
+		"MUSICBRAINZ ALBUM ARTIST ID=" OLD_ID, "MusicBrainz Album Type=live", "MusicBrainz Album Status=bootleg",
+		"MUSICBRAINZ ALBUM RELEASE COUNTRY=XE", "MusicBrainz Disc Id=made-up-disc-id-0001", "GENRE=Folk",
+		"MUSICBRAINZ ALBUM COMMENT=a made-up note", NULL };
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+
+	g_ptr_array_add(blocks, comments_of("Example", entries));
+	return flac_of(blocks);
+}
+
+/*
+ * Those comments, with spaces in their names, are Axis's as the names
+ * MusicBrainz Picard writes are, in any ASCII case: removed when Axis
+ * writes the field, so that no file has both spellings; "MUSICBRAINZ ALBUM
+ * ID" is the file's release id for the release rule (a file of Axis's
+ * release keeps its country and disc id, one of another release does not);
+ * a name with spaces that is no field of Axis's is kept.
+ */
+static void
+test_kept_spaced(void)
+{
+	static const gchar *const spaced[] = { "MUSICBRAINZ ALBUM ID", "MUSICBRAINZ RELEASE GROUP ID",
+		"MUSICBRAINZ TRACK ID", "MUSICBRAINZ RELEASE TRACK ID", "MUSICBRAINZ ARTIST ID",
+		"MUSICBRAINZ ALBUM ARTIST ID", "MUSICBRAINZ ALBUM TYPE", "MUSICBRAINZ ALBUM STATUS", NULL };
+	g_autoptr(GByteArray) other = flac_spaced(OLD_ID);
+	g_autoptr(GByteArray) same = flac_spaced(RELEASE);
+	g_autoptr(GByteArray) oo = NULL;
+	g_autoptr(GByteArray) so = NULL;
+	g_autoptr(AxisTestTags) ot = NULL;
+	g_autoptr(AxisTestTags) st = NULL;
+	g_autoptr(AxisMusicTagPlan) plan = NULL;
+	g_autoptr(AxisMusicTagFile) file = NULL;
+	g_autofree gchar *why = NULL;
+	AxisMusicTagFields f;
+	AxisMusicTagFields none;
+	Counted c = { same, 0 };
+	guint i;
+
+	fields_fill(&f);
+	memset(&none, 0, sizeof(none));
+	plan = axis_music_tag_plan_new(AXIS_MUSIC_TAG_FLAC, 0, &f, FALSE);
+	for (i = 0; spaced[i] != NULL; i++)
+		g_assert_true(axis_music_tag_plan_owns_comment(plan, spaced[i]));
+	g_assert_true(axis_music_tag_plan_owns_comment(plan, "MusicBrainz Track Id"));
+	g_assert_false(axis_music_tag_plan_owns_comment(plan, "MUSICBRAINZ ALBUM COMMENT"));
+	g_assert_false(axis_music_tag_plan_owns_comment(plan, "MUSICBRAINZ ALBUM ID "));
+	g_clear_pointer(&plan, axis_music_tag_plan_free);
+	plan = axis_music_tag_plan_new(AXIS_MUSIC_TAG_FLAC, 0, &none, TRUE);
+	g_assert_true(axis_music_tag_plan_owns_comment(plan, "MUSICBRAINZ ALBUM RELEASE COUNTRY"));
+	g_assert_true(axis_music_tag_plan_owns_comment(plan, "musicbrainz disc id"));
+	/* Every field written: the spaced names gone, Axis's once. */
+	oo = written_with(other, &f);
+	ot = axis_test_tags_read(oo->data, oo->len);
+	for (i = 0; spaced[i] != NULL; i++)
+		g_assert_cmpuint(axis_test_tags_count(ot, spaced[i], NULL), ==, 0);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ ALBUM RELEASE COUNTRY", NULL), ==, 0);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ DISC ID", NULL), ==, 0);
+	g_assert_cmpstr(axis_test_tags_value(ot, "MUSICBRAINZ_ALBUMID", NULL), ==, RELEASE);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ_ALBUMID", NULL), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(ot, "MUSICBRAINZ_TRACKID", NULL), ==, RECORDING);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ_TRACKID", NULL), ==, 1);
+	g_assert_cmpstr(axis_test_tags_value(ot, "RELEASESTATUS", NULL), ==, "official");
+	g_assert_cmpstr(axis_test_tags_value(ot, "GENRE", NULL), ==, "Folk");
+	g_assert_cmpstr(axis_test_tags_value(ot, "MUSICBRAINZ ALBUM COMMENT", NULL), ==, "a made-up note");
+	/* The release rule reads the spaced release id. */
+	file = axis_music_tag_file_read(counted_read, &c, same->len, &why);
+	g_assert_nonnull(file);
+	g_assert_true(axis_music_tag_file_of_release(file, RELEASE));
+	axis_music_tag_fields_clear(&f);
+	fields_little(&f);
+	so = written_with(same, &f);
+	st = axis_test_tags_read(so->data, so->len);
+	g_assert_cmpstr(axis_test_tags_value(st, "MUSICBRAINZ ALBUM RELEASE COUNTRY", NULL), ==, "XE");
+	g_assert_cmpstr(axis_test_tags_value(st, "MUSICBRAINZ DISC ID", NULL), ==, "made-up-disc-id-0001");
+	g_assert_cmpstr(axis_test_tags_value(st, "MUSICBRAINZ ALBUM TYPE", NULL), ==, "live");
+	g_assert_cmpuint(axis_test_tags_count(st, "MUSICBRAINZ ALBUM ID", NULL), ==, 0);
+	g_clear_pointer(&oo, g_byte_array_unref);
+	g_clear_pointer(&ot, axis_test_tags_free);
+	oo = written_with(other, &f);
+	ot = axis_test_tags_read(oo->data, oo->len);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ ALBUM RELEASE COUNTRY", NULL), ==, 0);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ DISC ID", NULL), ==, 0);
+	g_assert_cmpuint(axis_test_tags_count(ot, "MUSICBRAINZ ALBUM TYPE", NULL), ==, 0);
+	axis_music_tag_fields_clear(&f);
+}
+
+/*
+ * (The probe's look past an ID3v2 tag, probe-large-id3.)  An MP3 written
+ * with a cover so large that its tag ends 1,454 bytes before the end of the
+ * first megabyte, as in the report that change answers, in ID3v2.3 and in
+ * a download's ID3v2.4: the probe names the demuxer "mp3" for the written
+ * file, so ffmpeg's guess from what is left of that megabyte never decides
+ * how it is read.  The writer's tag has no flag, and its padding is inside
+ * its size.
+ */
+static void
+test_probe_sniff(void)
+{
+	static const guint versions[] = { 3, 4 };
+	const gsize end = 1048576 - 1454;
+	guint v;
+
+	for (v = 0; v < G_N_ELEMENTS(versions); v++) {
+		gsize picture = 1000000;
+		guint round;
+
+		for (round = 0; round < 2; round++) {
+			g_autoptr(GByteArray) frames = g_byte_array_new();
+			g_autoptr(GByteArray) pic = g_byte_array_new();
+			g_autoptr(GByteArray) in = g_byte_array_new();
+			g_autoptr(GByteArray) out = NULL;
+			g_autoptr(AxisTestTags) t = NULL;
+			g_autoptr(GError) error = NULL;
+			g_autofree gchar *path = g_strdup_printf("%s/sniff-%u-%u.mp3", scratch, versions[v], round);
+			AxisMusicTagFields f;
+			gint fd;
+
+			text(frames, versions[v], "TIT2", 0, "Old Title");
+			g_byte_array_append(pic, (const guint8 *)"\0image/jpeg\0\003Front\0", 19);
+			put_noise(pic, picture, 900 + v);
+			frame(frames, versions[v], "APIC", pic->data, pic->len);
+			id3(in, versions[v], 0, frames);
+			info_frame(in);
+			mpeg_frames(in, 40, 9);
+			fields_fill(&f);
+			out = written_with(in, &f);
+			axis_music_tag_fields_clear(&f);
+			t = axis_test_tags_read(out->data, out->len);
+			g_assert_cmpuint(t->version, ==, versions[v]);
+			if (round == 0) {
+				/* The picture's size that puts the tag's end there. */
+				g_assert_cmpuint(t->region, <, end);
+				picture += end - t->region;
+				continue;
+			}
+			g_assert_cmpuint(t->region, ==, end);
+			g_assert_true(g_file_set_contents(path, (const gchar *)out->data, (gssize)out->len, &error));
+			g_assert_no_error(error);
+			fd = open(path, O_RDONLY | O_CLOEXEC);
+			g_assert_cmpint(fd, >=, 0);
+			g_assert_cmpstr(axis_probe_sniff_format(fd), ==, "mp3");
+			close(fd);
+			g_assert_cmpint(g_unlink(path), ==, 0);
+		}
+	}
+}
+
 /* @s (UTF-8) in UTF-16LE after its byte order mark, then two NULs, as
  * ffmpeg ends every UTF-16 text of an ID3v2.3 frame. */
 static void
@@ -2792,6 +2948,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/music-tag/release/mp3", test_release_facts_mp3);
 	g_test_add_func("/music-tag/release/flac", test_release_facts_flac);
 	g_test_add_func("/music-tag/release/of-file", test_file_of_release);
+	g_test_add_func("/music-tag/kept/spaced-names", test_kept_spaced);
+	g_test_add_func("/music-tag/probe-sniff/large-cover", test_probe_sniff);
 	g_test_add_func("/music-tag/refuse/mp3", test_refuse_mp3);
 	g_test_add_func("/music-tag/refuse/oversize", test_refuse_oversize);
 	g_test_add_func("/music-tag/refuse/flac", test_refuse_flac);

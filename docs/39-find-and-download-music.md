@@ -522,6 +522,10 @@ release that its files matched:
   release's type, status, medium, barcode, catalogue number and label;
 - for an album of various artists, the compilation flag.
 
+Songs that you put into an import folder are filed as they are, byte for
+byte, even with **Write tags at import** on. See
+[Put music into an import folder](44-put-music-into-an-import-folder.md).
+
 A song of several artists, such as "Bo Sample feat. Ada Example", gets the
 id of each artist, in the credit's order. A release of several types, such
 as a live album, gets each type in lower case, the main type first. Axis
@@ -533,7 +537,10 @@ It writes a new file beside the album's folder that holds Axis's tags, and
 then every other byte of the download's file as it was: the audio, the
 pictures, and every tag that Axis doesn't write, such as the genre, the
 composer, comments, lyrics, ratings, ReplayGain and the encoder's tags, in
-the same order. An earlier value of a tag that Axis writes is replaced.
+the same order. An earlier value of a tag that Axis writes is replaced,
+in each spelling that taggers use for it. For example, a FLAC file's
+`MUSICBRAINZ_ALBUMID` and `MUSICBRAINZ ALBUM ID` are both replaced by
+Axis's one `MUSICBRAINZ_ALBUMID`.
 
 When MusicBrainz has no value for an id or a fact of the release, such as
 the label, the medium or the catalogue number, what Axis does depends on
