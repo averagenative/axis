@@ -2232,6 +2232,36 @@ a.pager-item:hover {
 	margin: 0;
 }
 
+/* Send to Kindle: a box for each device, side by side where there is room
+ * and wrapping on a phone; a long name wraps, never cut off. */
+.send-devices {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.send-devices > legend {
+	margin: 0 0 var(--label-gap);
+	padding: 0;
+	font-weight: 600;
+}
+
+.send-device-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem 1.25rem;
+}
+
+.send-device-list > .field-check {
+	min-width: 0;
+}
+
+.send-device-list label {
+	font-weight: 400;
+	overflow-wrap: anywhere;
+}
+
 /* One choice of a set, with help under it: the radio and its label on one
  * line, the help at the full width of the set, indented to the label. */
 .kind-option {

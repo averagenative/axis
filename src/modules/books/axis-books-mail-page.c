@@ -12,7 +12,8 @@
  *   POST /books/sending                       its settings
  *   POST /books/sending/check                 Check the server
  *   POST /books/sending/devices/:n/:decision  approve, refuse or revoke
- *   POST /books/:id/send                      a send (device=, again=yes)
+ *   POST /books/:id/send                      a send (device-<n>=yes for each device
+ *                                             ticked, or device=<n>; again=yes)
  *   GET  /books/:id/sends                     the sends alone, polled
  *   POST /books/:id/arrival                   "when it arrives" (device=, on=yes|no)
  *
@@ -317,6 +318,9 @@ devices_done(
 	ADD(add, para(NULL, work->on ? "Axis mails a book to the address you choose on the book's page, from the address "
 		"below." : "Sending books to a Kindle is not set up on this Axis yet; you can add your devices meanwhile."));
 	ADD(add, amazon_steps(work->from));
+	ADD(add, para(NULL, "A device can be anyone's Kindle, such as a family member's: add it here under your own "
+		"account, with a name you choose, and you can send books to it. Its owner then does the steps above on "
+		"their own Amazon account, so that the address Axis sends from is on their approved list."));
 	form = axis_web_auth_post_form(request, AXIS_BOOKS_DEVICES_PATH);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	ADD(form, axis_web_storage_text_field("device-name", "Name", "name", NULL, "Kitchen tablet",
@@ -1232,6 +1236,68 @@ sends_node(
 	return block;
 }
 
+/* A field of a box ticked for a device: device-<id>=yes. */
+#define DEVICE_BOX "device-"
+
+static gboolean
+in_last_press(
+	const AxisBooksSendOffer *offer,
+	gint64                    id
+){
+	guint i;
+
+	for (i = 0; offer->last_press != NULL && i < offer->last_press->len; i++) {
+		if (g_array_index(offer->last_press, gint64, i) == id)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The boxes of two devices or more: those of the person's last press of
+ * Send, of any book, ticked; when none of them is offered, the device added
+ * first. */
+static HtmxNode *
+send_boxes(
+	HtmxRequest              *request,
+	gint64                    book_id,
+	const AxisBooksSendOffer *offer,
+	gboolean                  again
+){
+	g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/send", book_id);
+	HtmxNode *form = axis_web_auth_post_form(request, action);
+	HtmxNode *set = htmx_node_new("fieldset");
+	HtmxNode *legend = htmx_node_new("legend");
+	HtmxNode *boxes = HTMX_NODE(htmx_div_new());
+	const AxisBooksDevice *first = NULL;
+	gboolean any = FALSE;
+	guint i;
+
+	for (i = 0; i < offer->devices->len; i++) {
+		const AxisBooksDevice *d = g_ptr_array_index(offer->devices, i);
+
+		any = any || in_last_press(offer, d->id);
+		if (first == NULL || d->added_us < first->added_us || (d->added_us == first->added_us && d->id < first->id))
+			first = d;
+	}
+	htmx_element_add_class(HTMX_ELEMENT(form), "form");
+	htmx_element_add_class(HTMX_ELEMENT(set), "send-devices");
+	htmx_node_set_text_content(legend, "Send to");
+	ADD(set, legend);
+	htmx_element_add_class(HTMX_ELEMENT(boxes), "send-device-list");
+	for (i = 0; i < offer->devices->len; i++) {
+		const AxisBooksDevice *d = g_ptr_array_index(offer->devices, i);
+		g_autofree gchar *id = g_strdup_printf("send-device-%" G_GINT64_FORMAT, d->id);
+		g_autofree gchar *name = g_strdup_printf(DEVICE_BOX "%" G_GINT64_FORMAT, d->id);
+
+		ADD(boxes, axis_web_storage_checkbox_full(id, d->name, name, FALSE, any ? in_last_press(offer, d->id) :
+			d == first));
+	}
+	ADD(set, boxes);
+	ADD(form, set);
+	ADD(form, axis_web_auth_button(again ? "Send again" : "Send", "button-primary"));
+	return form;
+}
+
 static HtmxNode *
 send_form(
 	HtmxRequest              *request,
@@ -1240,11 +1306,16 @@ send_form(
 	gboolean                  again
 ){
 	g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/send", book_id);
-	HtmxNode *form = axis_web_auth_post_form(request, action);
-	HtmxNode *select = htmx_node_new("select");
-	HtmxNode *label = htmx_node_new("label");
+	HtmxNode *form;
+	HtmxNode *select;
+	HtmxNode *label;
 	guint i;
 
+	if (offer->devices->len > 1)
+		return send_boxes(request, book_id, offer, again);
+	form = axis_web_auth_post_form(request, action);
+	select = htmx_node_new("select");
+	label = htmx_node_new("label");
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	htmx_element_set_attribute(HTMX_ELEMENT(label), "for", "send-device");
 	htmx_node_set_text_content(label, "Send to");
@@ -1317,6 +1388,9 @@ axis_books_mail_card(
 			"and Amazon up to 50 MB of attachment. You sent %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " books in the "
 			"last 24 hours.", what, (gdouble)offer->limit_bytes / 1e6, offer->person_day, offer->per_person);
 
+		/* A Send with no box ticked comes back to the card. */
+		if (g_strcmp0(htmx_request_get_query_param(request, AXIS_WEB_PLACE_DONE), "send-none") == 0)
+			ADD(card, axis_web_browser_warning("Tick at least one device."));
 		ADD(card, send_form(request, book_id, offer, again));
 		if (warn)
 			ADD(card, para("help", "If the mail server took the last send after all, Send again delivers a second "
@@ -1362,6 +1436,7 @@ typedef struct
 	gchar              *user;
 	gint64              book;
 	gint64              device;
+	GArray             *devices;	/* gint64, of a send: each device ticked, once */
 	gboolean            again;
 	gboolean            on;
 	AxisBooksAskAnswer  answer;
@@ -1378,6 +1453,7 @@ send_act_free(gpointer data)
 	SendAct *act = data;
 
 	g_free(act->user);
+	g_clear_pointer(&act->devices, g_array_unref);
 	axis_books_ask_answer_clear(&act->answer);
 	g_free(act->refused);
 	g_clear_pointer(&act->sends, g_ptr_array_unref);
@@ -1406,7 +1482,68 @@ send_run(
 ){
 	SendAct *act = data;
 
-	(void)axis_books_send_ask(self, act->book, &act->who, act->device, act->again, &act->answer, &act->error);
+	(void)axis_books_send_ask_several(self, act->book, &act->who, (const gint64 *)(gpointer)act->devices->data,
+		act->devices->len, act->again, &act->answer, &act->error);
+}
+
+/* "27 December at 14:05", in the daemon's time zone. */
+static gchar *
+day_text(gint64 us)
+{
+	g_autoptr(GDateTime) at = us > 0 ? g_date_time_new_from_unix_local(us / G_USEC_PER_SEC) : NULL;
+
+	return at != NULL ? g_date_time_format(at, "%-d %B at %H:%M") : g_strdup("?");
+}
+
+/* "Send it again?": each device asked for, with what becomes of it; nothing
+ * is sent before its button. */
+static HtmxResponse *
+again_page(
+	HtmxRequest *request,
+	SendAct     *act
+){
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *book = g_strdup_printf("/books/%" G_GINT64_FORMAT, act->book);
+	g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/send", act->book);
+	g_autofree gchar *button = NULL;
+	const GPtrArray *devices = act->answer.devices;
+	HtmxHeading *h1 = htmx_h1_new();
+	HtmxNode *card = axis_web_storage_card("Send it again?");
+	HtmxNode *form = axis_web_auth_post_form(request, action);
+	HtmxNode *list = HTMX_NODE(htmx_ul_new());
+	gboolean one = devices->len == 1;
+	guint i;
+
+	htmx_node_set_text_content(HTMX_NODE(h1), "Send it again?");
+	ADD(content, h1);
+	ADD(card, para(NULL, one ? "You sent this book to this device within the last 24 hours. If that send reached the "
+		"device, sending it again delivers a second copy. Look on the device first." : "You sent this book to at "
+		"least one of these devices within the last 24 hours. If that send reached the device, sending it again "
+		"delivers a second copy. Look on the device first."));
+	for (i = 0; i < devices->len; i++) {
+		const AxisBooksAskDevice *d = g_ptr_array_index(devices, i);
+		g_autofree gchar *when = d->last_us > 0 ? day_text(d->last_us) : NULL;
+		g_autofree gchar *line = when != NULL ? g_strdup_printf("%s: sent on %s; it is sent again.", d->name, when) :
+			g_strdup_printf("%s: not sent yet; it is sent now.", d->name);
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, d->id);
+
+		ADD(list, htmx_li_new_with_text(line));
+		if (one) {
+			ADD(form, axis_web_auth_hidden("device", id));
+		} else {
+			g_autofree gchar *name = g_strdup_printf(DEVICE_BOX "%s", id);
+
+			ADD(form, axis_web_auth_hidden(name, "yes"));
+		}
+	}
+	ADD(card, list);
+	ADD(form, axis_web_auth_hidden("again", "yes"));
+	button = one ? g_strdup("Send it again") : g_strdup_printf("Send to these %u devices", devices->len);
+	ADD(form, axis_web_auth_button(button, "button-primary"));
+	ADD(card, form);
+	ADD(card, words_link(NULL, axis_web_browser_link(book, "Back to the book"), NULL));
+	ADD(content, card);
+	return axis_web_page_respond(request, "Send it again?", HTMX_NODE(content));
 }
 
 static HtmxResponse *
@@ -1417,6 +1554,7 @@ send_done(
 ){
 	SendAct *act = data;
 	g_autofree gchar *book = g_strdup_printf("/books/%" G_GINT64_FORMAT, act->book);
+	gboolean several = act->devices->len > 1;
 
 	if (act->error != NULL)
 		return axis_web_internal_error(request, act->error);
@@ -1425,28 +1563,58 @@ send_done(
 	if (act->answer.refused != NULL)
 		return axis_web_error_respond_link(request, 409, "Not sent", act->answer.refused, book, "Back to the book");
 	if (act->answer.open)
-		return axis_web_place_redirect(request, book, "send-open", "send");
-	if (act->answer.confirm) {
-		g_autoptr(HtmxDiv) content = htmx_div_new();
-		HtmxHeading *h1 = htmx_h1_new();
-		HtmxNode *card = axis_web_storage_card("Send it again?");
-		g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/send", act->book);
-		g_autofree gchar *device = g_strdup_printf("%" G_GINT64_FORMAT, act->device);
-		HtmxNode *form = axis_web_auth_post_form(request, action);
+		return axis_web_place_redirect(request, book, several ? "send-open-several" : "send-open", "send");
+	if (act->answer.confirm)
+		return act->answer.devices != NULL && act->answer.devices->len > 0 ? again_page(request, act) :
+			not_found(request);
+	return axis_web_place_redirect(request, book, several ? "send-queued-several" : "send-queued", "send");
+}
 
-		htmx_node_set_text_content(HTMX_NODE(h1), "Send it again?");
-		ADD(content, h1);
-		ADD(card, para(NULL, "You sent this book to this device within the last 24 hours. If that send reached the "
-			"device, sending it again delivers a second copy. Look on the device first."));
-		ADD(form, axis_web_auth_hidden("device", device));
-		ADD(form, axis_web_auth_hidden("again", "yes"));
-		ADD(form, axis_web_auth_button("Send it again", "button-primary"));
-		ADD(card, form);
-		ADD(card, words_link(NULL, axis_web_browser_link(book, "Back to the book"), NULL));
-		ADD(content, card);
-		return axis_web_page_respond(request, "Send it again?", HTMX_NODE(content));
+/* The devices of a send: each box ticked (device-<id>=yes), and the one
+ * field of the card of one device, which pages drawn before the boxes send
+ * too (device=<id>), each once.  FALSE when one is not a number, or when
+ * there are more than a person holds. */
+static gboolean
+form_devices(
+	HtmxRequest  *request,
+	GArray      **out
+){
+	GHashTable *fields = htmx_request_get_form_data(request);
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+
+	*out = g_array_new(FALSE, FALSE, sizeof(gint64));
+	if (htmx_request_get_form_value(request, "device") != NULL) {
+		gint64 id = form_number(request, "device");
+
+		if (id == 0)
+			return FALSE;
+		g_array_append_val(*out, id);
 	}
-	return axis_web_place_redirect(request, book, "send-queued", "send");
+	if (fields == NULL)
+		return TRUE;
+	g_hash_table_iter_init(&iter, fields);
+	while (g_hash_table_iter_next(&iter, &key, &value)) {
+		const gchar *digits = (const gchar *)key + strlen(DEVICE_BOX);
+		guint64 n = 0;
+		gboolean known = FALSE;
+		gint64 id;
+		guint i;
+
+		if (!g_str_has_prefix(key, DEVICE_BOX) || g_strcmp0(value, "yes") != 0)
+			continue;
+		if (digits[0] == '0' || !g_ascii_string_to_unsigned(digits, 10, 1, G_MAXINT64, &n, NULL))
+			return FALSE;
+		id = (gint64)n;
+		for (i = 0; i < (*out)->len && !known; i++)
+			known = g_array_index(*out, gint64, i) == id;
+		if (!known)
+			g_array_append_val(*out, id);
+		if ((*out)->len > AXIS_BOOKS_MAX_DEVICES)
+			return FALSE;
+	}
+	return TRUE;
 }
 
 static HtmxResponse *
@@ -1464,11 +1632,17 @@ handle_send(
 		return axis_web_error_respond(request, 403, "Not allowed", "You may not read or send books. An administrator "
 			"decides who may, under Users.");
 	act = send_act_new(request, book);
-	act->device = form_number(request, "device");
 	act->again = g_strcmp0(htmx_request_get_form_value(request, "again"), "yes") == 0;
-	if (act->device == 0) {
+	if (!form_devices(request, &act->devices)) {
 		send_act_free(act);
 		return not_found(request);
+	}
+	/* No box ticked: the card again, saying so, and nothing sent. */
+	if (act->devices->len == 0) {
+		g_autofree gchar *path = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+
+		send_act_free(act);
+		return axis_web_place_redirect(request, path, "send-none", "send");
 	}
 	return axis_books_web_dispatch(user_data, request, send_run, send_done, act, send_act_free);
 }

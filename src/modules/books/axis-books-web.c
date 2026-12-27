@@ -445,8 +445,12 @@ done_notice(HtmxRequest *request)
 		text = "Axis is making an EPUB copy of this book. Read below says where it stands.";
 	else if (g_strcmp0(done, "send-queued") == 0)
 		text = "Queued: Axis mails it to the device in a moment. Send to Kindle below follows it.";
+	else if (g_strcmp0(done, "send-queued-several") == 0)
+		text = "Queued: Axis mails it to each device you ticked in a moment. Send to Kindle below follows each send.";
 	else if (g_strcmp0(done, "send-open") == 0)
 		text = "Nothing new was sent: a send of this book to that device is already on its way.";
+	else if (g_strcmp0(done, "send-open-several") == 0)
+		text = "Nothing new was sent: a send of this book to each of those devices is already on its way.";
 	else if (g_strcmp0(done, "wish-on") == 0)
 		text = "Axis sends the book to the device once it is filed.";
 	else if (g_strcmp0(done, "wish-off") == 0)

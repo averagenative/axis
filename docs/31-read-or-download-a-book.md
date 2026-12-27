@@ -2,12 +2,14 @@
 
 This page shows you how to read a book in your browser, on Axis's own
 pages, how to download a book's file to read it in another program or on a
-reader, and how to have Axis mail a book to your Kindle. It also shows an
-administrator how to let a user do all three and how to set up the mail
-server, and explains what the reader shows of a book and what it leaves
-out. The example book is "The Saltmere Ledger" by Ann Example, and the
-example Kindle is "Kitchen tablet". Allow about 5 minutes to read, and 15
-minutes to set up sending.
+reader, and how to have Axis mail a book to your Kindle, to several Kindles
+at once, or to a family member's Kindle from your own account. It also
+shows an administrator how to let a user do all three and how to set up the
+mail server, and explains what the reader shows of a book and what it
+leaves out. The example book is "The Saltmere Ledger" by Ann Example, the
+example Kindle is "Kitchen tablet", and the example family member's Kindle
+is "Mira's Kindle". Allow about 5 minutes to read, and 15 minutes to set up
+sending.
 
 Axis shows the text and the pictures of an EPUB or a KEPUB, a chapter at a
 time, cut into pages. It keeps your place in each book for you alone. A
@@ -32,7 +34,8 @@ You need:
 - To send a book to a Kindle: a mail account that Axis sends from, which an
   administrator sets up once (see
   [Set up sending books to a Kindle](#set-up-sending-books-to-a-kindle)),
-  and your Kindle's address, which an administrator approves (see
+  and the address of each Kindle that you send to, yours or a family
+  member's, which an administrator approves (see
   [Add your Kindle's address](#add-your-kindles-address)).
 
 ## Let a user read and download books
@@ -344,18 +347,61 @@ history keep the name that the device had then. An administrator can **Revoke** 
 approved address, and a send to it that is on its way stops before its
 end.
 
+## Add a family member's Kindle to your account
+
+A device in Axis doesn't have to be your own Kindle. When a family member
+doesn't use Axis, you can add their Kindle as one of your devices and send
+books to it from your account. Amazon delivers to a Kindle only mail from
+an address on the approved list of the Amazon account that the Kindle
+belongs to, so your family member does one step on their own account. For
+example, for a Kindle of Mira's:
+
+1. Mira opens Amazon with her own account, then **Manage Your Content and
+   Devices**, then **Preferences**, then **Personal Document Settings**,
+   and gives you her Kindle's Send to Kindle e-mail address, which ends in
+   `@kindle.com`.
+2. On the same page of her account, under **Approved Personal Document
+   E-mail List**, Mira adds the address that Axis sends from. Your
+   **Your devices** page shows that address. An address on your own
+   Amazon account's list doesn't count for her Kindle.
+3. In Axis, open **Your devices**, type a **Name** of your choosing, such
+   as `Mira's Kindle`, and her address, and click **Add the device**.
+4. An administrator approves the address on **Sending books**, as for any
+   device.
+5. On a book's page, tick **Mira's Kindle** in the **Send to Kindle** card,
+   and click **Send**.
+
+Mira doesn't need an account in Axis. The device is yours: you send to it,
+and an administrator sees it under your name on **Sending books**.
+
 ## Send a book to your Kindle
 
 1. Open the book's page, for example "The Saltmere Ledger".
-2. In the **Send to Kindle** card, choose the device in **Send to**, and
-   click **Send**.
-3. The card follows the send while it runs: "Waiting to be sent.",
-   "Preparing the book for a Kindle.", "Sending.", and then what became of it.
+2. In the **Send to Kindle** card, choose where the book goes:
+   - With one approved device, it is in **Send to**.
+   - With two approved devices or more, tick each device that gets the
+     book, for example **Kitchen tablet** and **Mira's Kindle**. When the
+     page opens, the devices that you last sent a book to in one click are
+     ticked; before your first send, the device that you added first.
+3. Click **Send**.
+4. The card follows each send while it runs: "Waiting to be sent.",
+   "Preparing the book for a Kindle.", "Sending.", and then what became of
+   it. A send to two devices is two rows, each naming its device.
+
+Axis sends one message to each device ticked, all of them or none. When one
+device can't take the book, for example because an administrator revoked
+its address, nothing is sent, and the page names the device: untick it and
+click **Send** again. Each device counts as one send toward the limits of
+the last 24 hours. When a limit leaves room for fewer sends than the
+devices you ticked, nothing is sent, and the page says how many sends you
+asked for and how many the limit still allows.
 
 When the mail server took the message, the card says "Sent to Kitchen
 tablet at 14:02: the mail server took it." That is all that "sent" means.
-Amazon delivers the book when the address that Axis sends from is on your
-approved list. When a book doesn't arrive, Amazon may have refused it:
+Amazon delivers the book when the address that Axis sends from is on the
+approved list of the Amazon account that the Kindle belongs to: yours, or
+your family member's for their Kindle. When a book doesn't arrive, Amazon
+may have refused it:
 Amazon says so by mail to the address that Axis sends from, which Axis
 doesn't read. Look in that mailbox.
 
@@ -372,8 +418,15 @@ Axis never sends one send's message twice by itself. When the mail server
 refused the end of the message, or when Axis can't tell whether the server
 took it (the connection was lost at the end, say), the card says so, and
 **Send again** can deliver a second copy if the server took the first
-after all. Look on the device first. A second send of the same book to the
-same device within 24 hours asks you to confirm.
+after all. Look on the device first.
+
+A second send of the same book to the same device within 24 hours asks you
+to confirm. When you tick several devices and one of them got the book in
+the last 24 hours, one page lists each device with what happens to it, for
+example "Kitchen tablet: sent on 27 December at 14:02; it is sent again."
+and "Mira's Kindle: not sent yet; it is sent now." Click **Send to these 2
+devices**, or **Send it again** for one device, to send; or click **Back to
+the book**. Nothing is sent before you click.
 
 A server that answers, or closes the connection, before Axis sends the end
 of the message can't have taken it. Axis then doesn't send the end, and
@@ -473,6 +526,10 @@ a user with **May read and send books** on.
 | "the mail server's certificate is not valid for its name" | The certificate names another server, or an authority that Axis doesn't trust signed it. | Use the name that the provider gives, or add your relay's authority to the trust store. |
 | "the outbound interface is down" | Axis sends its connections through a VPN that is down. | Bring the VPN up: Axis tries again. See [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md). |
 | "Sent to Kitchen tablet ... the mail server took it", and nothing arrives | Amazon refused the document, or the address that Axis sends from isn't on the approved list. | Look in the mailbox of the address that Axis sends from for Amazon's answer, and check the approved list. |
+| "Sent to Mira's Kindle ... the mail server took it", and nothing arrives on a family member's Kindle | The address that Axis sends from is on your Amazon account's approved list, not on theirs. | Your family member adds it on their own Amazon account. See [Add a family member's Kindle to your account](#add-a-family-members-kindle-to-your-account). |
+| "Tick at least one device." | You clicked **Send** with no device ticked. Nothing was sent. | Tick each device that gets the book, and click **Send**. |
+| "Nothing was sent. Mira's Kindle: an administrator revoked the address. ..." | One of the devices that you ticked can't take a book. Axis sends to all the devices ticked, or to none. | Untick that device and click **Send** again, or ask an administrator about the address. |
+| "Nothing was sent: you asked for 2 sends, one to each device you ticked, ..." | Each device counts as one send, and the limit of the last 24 hours leaves room for fewer. | Tick fewer devices, or send later. |
 | "Axis cannot tell whether the mail server took it" | The connection was lost at the end of the message, or the server's answer could not be read. | Look on the device. Click **Send again** only when the book isn't there. |
 | "Tried: the mail server answered or closed the connection before the end of the message, so it took nothing." | The server broke off the session while Axis wrote the message. | Nothing: Axis tries again in a few minutes. When it keeps failing, click **Check the server**. |
 | "Not sent: the message is larger than the ... MB that the mail server said it takes when Axis last connected to it." | The server announced a smaller limit in the last day. | An administrator clicks **Check the server** on **Sending books**; when the server takes more now, send the book again. |
@@ -529,6 +586,17 @@ a user with **May read and send books** on.
   and `test-web-books-kindle`, as HTML and headers, on made-up books and
   addresses. No phone or browser was used, so that a phone's keyboard
   leaves the fields alone is believed from the attributes, not seen.
+- Sending one book to several devices in one click was checked by
+  `test-books-kindle` and `test-web-books-kindle` on made-up books and
+  addresses: two sends made together, two messages at the stand-in mail
+  server each to its own address, the boxes ticked when the card opens,
+  no box ticked, a revoked device or another person's device among those
+  ticked (nothing sent), a limit with room for one of two (nothing sent),
+  the confirmation page with nothing sent before its button, and a page of
+  before that posts one device. No browser or phone was used, so how the
+  boxes wrap on a phone is believed from the style sheet, not seen. That
+  Amazon delivers to a family member's Kindle once their own account
+  approves the address that Axis sends from is believed, not tried.
 - Axis's mail client, the sends, the devices and the pages were checked by
   the test programs `test-mail`, `test-books-kindle` and
   `test-web-books-kindle`, against a stand-in mail server on this machine
