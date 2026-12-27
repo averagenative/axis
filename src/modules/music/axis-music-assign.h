@@ -23,7 +23,10 @@
  * costs nothing within the grace and the whole penalty at
  * %AXIS_MUSIC_LENGTH_FULL_MS; the grace is %AXIS_MUSIC_GRACE_MS for a CD, a
  * web source and a source that is not stated, %AXIS_MUSIC_GRACE_LONG_MS for
- * vinyl and the live sources.
+ * vinyl and the live sources.  (Stage 4.)  A pair whose title and number
+ * are the track's is also told whether its length is within
+ * %AXIS_MUSIC_GRACE_LONG_MS (AxisMusicPair.length_fits_anchored), which
+ * recognition holds a pair to; its distance is the same either way.
  *
  * Every text is taken from outside (tags, names, MusicBrainz) and bounded
  * by axis-music-words.h; a title compared by its letters is cut to
@@ -82,9 +85,27 @@ G_BEGIN_DECLS
  * the folder says it (AxisMusicFolderFacts.track_total). */
 #define AXIS_MUSIC_WEIGHT_TRACK_TOTAL    2.0
 
+/* (Stage 4.)  A folder of at least this many files may have outliers, and
+ * at most one file in this many of it (design.md section 11). */
+#define AXIS_MUSIC_OUTLIERS_FROM         4
+#define AXIS_MUSIC_OUTLIERS_PER          10
+
 /* The grace of a release's source (AxisMusicSource of its name). */
 gint64
 axis_music_grace_ms(AxisMusicSource source);
+
+/**
+ * axis_music_outliers_allowed:
+ * @n_files: the files of a folder, every one a track of the release by its
+ *   title and by its disc and number
+ *
+ * (Stage 4.)  How many of them recognition takes although their length is
+ * farther from their track's than %AXIS_MUSIC_GRACE_LONG_MS: none below
+ * %AXIS_MUSIC_OUTLIERS_FROM files, then one, then one in
+ * %AXIS_MUSIC_OUTLIERS_PER (2 of 27, 20 of 200).
+ */
+guint
+axis_music_outliers_allowed(guint n_files);
 
 /**
  * AxisMusicFileFacts:
@@ -192,6 +213,19 @@ typedef struct
  * @length_fits: its length is within the grace of the track's, or one of
  *   the two is not known
  * @length_near: within twice the grace
+ * @number_fits: (stage 4) the file states a number, and it is the track's:
+ *   its position on its medium (on the file's disc, when the file states
+ *   one), or its position on the release when the file states no disc
+ * @length_known: (stage 4) both lengths are known
+ * @longer_ms: (stage 4) how much longer the file is than the track (less
+ *   than 0: shorter), 0 when @length_known is not
+ * @length_fits_anchored: (stage 4) @length_fits, or the title and the
+ *   number are the track's (@title_fits, @number_fits) and the length is
+ *   within %AXIS_MUSIC_GRACE_LONG_MS of the track's, whatever the grace: a
+ *   length entered by hand in whole seconds, or a ripper's gap, is no
+ *   reason to doubt a track that its title and number name.  What
+ *   recognition holds a pair to (design.md section 11); an import reads
+ *   @length_fits.
  */
 typedef struct
 {
@@ -200,6 +234,10 @@ typedef struct
 	gboolean title_fits;
 	gboolean length_fits;
 	gboolean length_near;
+	gboolean number_fits;
+	gboolean length_known;
+	gint64   longer_ms;
+	gboolean length_fits_anchored;
 } AxisMusicPair;
 
 /**

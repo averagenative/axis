@@ -39,9 +39,10 @@
 # test-music-import is new (stage 1c of the Music module): set from twice
 # the 268 seconds it took on one machine, with the tests of a person's own
 # folders of stage 4 (the second review of pull request 207).
-# test-music-identify is new (stage 4 of the Music module): set from twice
-# the 201 seconds it took on one machine, with that review's tests of the
-# album's folder and the history's kinds.
+# test-music-identify is new (stage 4 of the Music module): set from the
+# 424 seconds it took on a GitHub runner with the tests of the lengths of a
+# real collection's first folders (/music/identify/lengths/*), after that
+# review's tests of the album's folder and the history's kinds.
 # test-music-import-folder is new (stage 4 of the Music module, the import
 # folder and Duplicates): set from twice the 107 seconds it took on one
 # machine; test-web-music is raised for its two tests of those pages, from
@@ -143,7 +144,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-identify 402
+test-music-identify 424
 test-music-import 536
 test-music-import-folder 214
 test-outbound 21

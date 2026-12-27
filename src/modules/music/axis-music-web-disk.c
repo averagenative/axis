@@ -141,10 +141,10 @@ static const struct
 	const gchar *none;
 } shows[] = {
 	{ "asked", "Waiting for you", "No folder waits for you." },
-	{ "sure", "Recognized", "No folder was recognized yet." },
-	{ "not_recognized", "Not recognized", "No album folder is listed as not recognized." },
-	{ "pending", "Not looked at yet", "Axis has looked at every folder." },
-	{ "songs", "Songs on their own", "No songs on their own were found." },
+	{ "sure", "Recognized", "Axis has not recognized a folder yet." },
+	{ "not_recognized", "Not recognized", "Axis has recognized every folder it checked, or asked you about it." },
+	{ "pending", "Not checked yet", "Axis has checked every folder." },
+	{ "songs", "Loose songs", "No loose songs were found." },
 };
 
 typedef struct
@@ -184,33 +184,33 @@ disk_run(
 static HtmxNode *
 progress_card(const AxisMusicDiskProgress *p)
 {
-	HtmxNode *card = axis_web_storage_card("How far Axis is");
+	HtmxNode *card = axis_web_storage_card("Progress");
 	g_autofree gchar *text = NULL;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "progress");
 	if (p->roots == 0) {
-		ADD(card, axis_web_storage_text(NULL, "There is no library folder for Music of the mode Keep. Axis recognizes "
-			"the music in such a folder once you add one under Storage and it is scanned."));
+		ADD(card, axis_web_storage_text(NULL, "Music has no library folder of the mode A folder Axis keeps itself. "
+			"Axis checks the music in such a folder once you add one under Storage and it is scanned."));
 		return card;
 	}
-	text = g_strdup_printf("Axis has looked at %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " album %s: %" G_GINT64_FORMAT
+	text = g_strdup_printf("Axis has checked %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " album %s: %" G_GINT64_FORMAT
 		" recognized, %" G_GINT64_FORMAT " %s for you, %" G_GINT64_FORMAT " not recognized.", p->looked, p->albums,
 		p->albums == 1 ? "folder" : "folders", p->sure, p->asked, p->asked == 1 ? "waits" : "wait", p->not_recognized);
 	ADD(card, axis_web_storage_text(NULL, text));
 	if (p->songs > 0) {
-		g_autofree gchar *songs = g_strdup_printf("%" G_GINT64_FORMAT " %s on their own, in %" G_GINT64_FORMAT " %s "
-			"beside album folders or at the top of a library folder, %s left as %s: Axis recognizes albums.",
-			p->song_files, p->song_files == 1 ? "song" : "songs", p->songs, p->songs == 1 ? "folder" : "folders",
-			p->song_files == 1 ? "is" : "are", p->song_files == 1 ? "it is" : "they are");
+		g_autofree gchar *songs = g_strdup_printf("%" G_GINT64_FORMAT " loose %s in %" G_GINT64_FORMAT " %s %s not in "
+			"an album folder. Axis leaves %s alone.", p->song_files, p->song_files == 1 ? "song" : "songs", p->songs,
+			p->songs == 1 ? "folder" : "folders", p->song_files == 1 ? "is" : "are", p->song_files == 1 ? "it" :
+			"them");
 
 		ADD(card, axis_web_storage_text(NULL, songs));
 	}
 	if (p->unscanned > 0)
-		ADD(card, axis_web_storage_text("help", "A library folder for Music was not scanned completely yet. Axis "
-			"looks at its folders after its first complete scan."));
-	ADD(card, axis_web_storage_text("help", "Axis reads the files' tags and the folders' names and changes nothing on "
-		"disk. It adds each album it is sure of with its switch off, so nothing is searched for or downloaded until "
-		"you turn it on. It asks MusicBrainz a little at a time, after your own searches, so a large collection takes "
+		ADD(card, axis_web_storage_text("help", "A library folder for Music has not been scanned completely yet. Axis "
+			"checks its folders after the first complete scan."));
+	ADD(card, axis_web_storage_text("help", "Axis only reads tags and folder names here. It changes nothing on disk. "
+		"When it is sure of an album, it adds the album to Music with Get this album off, so nothing is searched for "
+		"or downloaded until you turn that on. It looks albums up at MusicBrainz's pace, so a large collection takes "
 		"hours or days."));
 	return card;
 }
@@ -258,9 +258,9 @@ search_form(
 
 	ADD(form, axis_web_storage_text_field(artist_id, "Artist", "artist", artist != NULL ? artist : "", NULL, NULL));
 	ADD(form, axis_web_storage_text_field(album_id, "Album", "album", album != NULL ? album : "", NULL,
-		"Axis asks MusicBrainz for albums of that title in its next run, ahead of the other folders, and matches the "
-		"folder's files to them. It adds nothing that does not fit without asking you."));
-	ADD(form, axis_web_auth_button("Search for its album", main ? axis_web_action_class(AXIS_WEB_ACTION_MAIN) :
+		"Axis looks the album up at MusicBrainz on its next pass, ahead of the other folders, and compares what it "
+		"finds with this folder's files. If nothing fits clearly, it asks you again."));
+	ADD(form, axis_web_auth_button("Search for the album", main ? axis_web_action_class(AXIS_WEB_ACTION_MAIN) :
 		axis_web_action_class(AXIS_WEB_ACTION_PLAIN)));
 	return HTMX_NODE(form);
 }
@@ -272,8 +272,8 @@ unit_card(
 ){
 	HtmxNode *card = axis_web_storage_card(unit->shown != NULL ? unit->shown : "A folder");
 	g_autofree gchar *id = g_strdup_printf("unit-%" G_GINT64_FORMAT, unit->id);
-	g_autofree gchar *where = g_strdup_printf("In %s: %d audio %s.", unit->root_name != NULL ? unit->root_name :
-		"a library folder", unit->files, unit->files == 1 ? "file" : "files");
+	g_autofree gchar *where = g_strdup_printf("%d audio %s in the library folder %s.", unit->files, unit->files == 1 ?
+		"file" : "files", unit->root_name != NULL ? unit->root_name : "of Music");
 
 	htmx_element_set_id(HTMX_ELEMENT(card), id);
 	ADD(card, axis_web_storage_text(NULL, where));
@@ -281,53 +281,69 @@ unit_card(
 		if (unit->problem != NULL && unit->waits)
 			ADD(card, axis_web_storage_text("notice", unit->problem));
 		else
-			ADD(card, axis_web_storage_text(NULL, unit->person ? "Axis looks at it again in its next run, as you "
-				"asked." : "Axis has not looked at it yet."));
+			ADD(card, axis_web_storage_text(NULL, unit->person ? "Axis checks this folder again on its next pass, "
+				"as you asked." : "Axis has not checked this folder yet."));
 		return card;
 	}
-	if (unit->reason != NULL)
-		ADD(card, axis_web_storage_text(NULL, unit->reason));
+	/* Recognized: the album first, then what Axis found, as information. */
 	if (g_strcmp0(unit->state, "sure") == 0) {
 		if (unit->album_id > 0) {
 			g_autofree gchar *href = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT, unit->album_id);
 
-			ADD(card, line_with_link("It is ", href, unit->album_label != NULL ? unit->album_label : "its album",
-				g_strcmp0(unit->code, "person") == 0 || (g_strcmp0(unit->code, "second_copy") == 0 &&
+			ADD(card, line_with_link("Recognized as ", href, unit->album_label != NULL ? unit->album_label :
+				"its album", g_strcmp0(unit->code, "person") == 0 || (g_strcmp0(unit->code, "second_copy") == 0 &&
 				unit->decided_by != NULL) ? ", as you said." : "."));
 		}
+		if (unit->reason != NULL)
+			ADD(card, axis_web_storage_text("help", unit->reason));
 		return card;
 	}
+	if (unit->reason != NULL)
+		ADD(card, axis_web_storage_text(NULL, unit->reason));
 	if (g_strcmp0(unit->state, "asked") == 0) {
 		AxisWebActionRow *row = axis_web_action_row_new(request);
 		g_autofree gchar *action = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/answer", unit->id);
 		HtmxNode *form;
 		guint i;
 
-		if (unit->candidates != NULL && unit->candidates->len > 0) {
-			HtmxUl *list = htmx_ul_new();
-
-			for (i = 0; i < unit->candidates->len; i++) {
-				const AxisMusicDiskCandidate *c = g_ptr_array_index(unit->candidates, i);
-				g_autofree gchar *text = c->note != NULL ? g_strdup_printf("%s: %s", c->label, c->note) :
-					g_strdup(c->label);
-
-				ADD(list, htmx_li_new_with_text(text));
-			}
-			ADD(card, list);
-		}
-		for (i = 0; unit->candidates != NULL && i < unit->candidates->len; i++) {
-			const AxisMusicDiskCandidate *c = g_ptr_array_index(unit->candidates, i);
-			g_autofree gchar *label = g_strdup_printf("It is %s", c->label);
+		/* One album asked about: the reason names it, and the answer is
+		 * yes or no.  Several: each listed, and one button each. */
+		if (unit->candidates != NULL && unit->candidates->len == 1) {
+			const AxisMusicDiskCandidate *c = g_ptr_array_index(unit->candidates, 0);
 			g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, c->title_id);
 
-			form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, label);
+			form = axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, action, "Yes, it is this album");
 			ADD(form, axis_web_auth_hidden("title", value));
+			form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, "No, it is another album");
+			ADD(form, axis_web_auth_hidden("title", "0"));
+		} else {
+			if (unit->candidates != NULL && unit->candidates->len > 0) {
+				HtmxUl *list = htmx_ul_new();
+
+				for (i = 0; i < unit->candidates->len; i++) {
+					const AxisMusicDiskCandidate *c = g_ptr_array_index(unit->candidates, i);
+					g_autofree gchar *text = c->note != NULL ? g_strdup_printf("%s: %s", c->label, c->note) :
+						g_strdup(c->label);
+
+					ADD(list, htmx_li_new_with_text(text));
+				}
+				ADD(card, list);
+			}
+			for (i = 0; unit->candidates != NULL && i < unit->candidates->len; i++) {
+				const AxisMusicDiskCandidate *c = g_ptr_array_index(unit->candidates, i);
+				g_autofree gchar *label = g_strdup_printf("It is %s", c->label);
+				g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, c->title_id);
+
+				form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, label);
+				ADD(form, axis_web_auth_hidden("title", value));
+			}
+			form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, "None of these");
+			ADD(form, axis_web_auth_hidden("title", "0"));
 		}
-		form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, "It is none of these");
-		ADD(form, axis_web_auth_hidden("title", "0"));
 		ADD(card, axis_web_action_row_end(row));
-		ADD(card, axis_web_storage_text("help", "Your answer is acted on in the recognition's next run: the album is "
-			"added with its switch off and the folder's files as its songs. Nothing on disk changes either way."));
+		ADD(card, axis_web_storage_text("help", "Axis applies your answer on its next pass, usually within a minute: it "
+			"adds the album to Music with this folder's files as its songs. Nothing on disk changes either way."));
+		ADD(card, axis_web_storage_text(NULL, "If it is another album, search for it:"));
 		ADD(card, search_form(request, unit, FALSE));
 		return card;
 	}
@@ -352,11 +368,11 @@ disk_notice(HtmxRequest *request)
 	const gchar *text = NULL;
 
 	if (g_strcmp0(done, "answered") == 0)
-		text = "Saved. Axis acts on your answer in its next run; this folder's row then says what became of it.";
+		text = "Saved. Axis applies your answer on its next pass. This folder's card then says what became of it.";
 	else if (g_strcmp0(done, "none") == 0)
-		text = "Saved: the folder is listed as not recognized, and Axis leaves it so.";
+		text = "Saved. Axis lists this folder as not recognized and leaves it alone. To name the album, search for it.";
 	else if (g_strcmp0(done, "searching") == 0)
-		text = "Axis searches MusicBrainz for that album in its next run, ahead of the other folders.";
+		text = "Axis looks the album up at MusicBrainz on its next pass, ahead of the other folders.";
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -376,16 +392,16 @@ disk_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	ADD(content, heading(1, "Music on disk"));
-	ADD(content, axis_web_page_intro("The albums Axis found in your Music folders: the ones it recognized, the ones "
-		"it is not sure of, and the ones it could not recognize."));
+	ADD(content, axis_web_page_intro("The album folders Axis found in your Music library folders: the ones it "
+		"recognized, the ones it is not sure of, and the ones it could not recognize."));
 	notice = disk_notice(request);
 	if (notice != NULL)
 		ADD(content, notice);
 	ADD(content, progress_card(&work->progress));
 	if (work->unit_id > 0) {
 		if (work->units == NULL || work->units->len == 0)
-			return axis_web_error_respond(request, 404, "Not found", "There is no such folder on Music on disk. A "
-				"scan may have found it gone.");
+			return axis_web_error_respond(request, 404, "Not found", "Music on disk has no such folder. A scan may "
+				"have found that it is gone.");
 		ADD(content, line_with_link(NULL, "/music/on-disk?show=asked", "Every folder that waits for you", NULL));
 		ADD(content, unit_card(request, g_ptr_array_index(work->units, 0)));
 		return axis_web_page_respond(request, "Music on disk", HTMX_NODE(content));
@@ -507,7 +523,7 @@ handle_answer(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	if (id <= 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
 	if (title == NULL || (number_of(title) == 0 && g_strcmp0(title, "0") != 0))
-		return axis_web_error_respond(request, 400, "Not saved", "Choose one of the folder's answers.");
+		return axis_web_error_respond(request, 400, "Not saved", "Choose one of the albums Axis asked about.");
 	work = g_new0(AnswerWork, 1);
 	work->unit_id = id;
 	work->title_id = number_of(title);
@@ -527,8 +543,8 @@ handle_search(HtmxRequest *request, GHashTable *params, gpointer user_data)
 		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
 	if (album == NULL || album[0] == '\0' || strlen(album) > MAX_SEARCH || (artist != NULL && strlen(artist) >
 	        MAX_SEARCH))
-		return axis_web_error_respond(request, 400, "Not searched", "Write the album's title, and its artist if you "
-			"know it, in at most 200 bytes each.");
+		return axis_web_error_respond(request, 400, "Not searched", "Enter the title of the album, and its artist if "
+			"you know it, in at most 200 bytes each.");
 	work = g_new0(AnswerWork, 1);
 	work->search = TRUE;
 	work->unit_id = id;
@@ -1006,8 +1022,8 @@ disk_source(
 	if (n == 0)
 		return TRUE;
 	if (counted) {
-		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " album folders in Music wait for you: Axis is "
-			"not sure which album each one is. Music on disk asks about each.", total);
+		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " album folders in Music wait for you. Axis is "
+			"not sure which album each one is.", total);
 		AxisAttentionItem *item;
 		gint64 newest = 0;
 
@@ -1026,7 +1042,7 @@ disk_source(
 
 		axis_db_result_get_int64(result, i, 0, &number);
 		item = axis_attention_item_new("music.on_disk", id, AXIS_ATTENTION_WAITING, 1, number);
-		axis_attention_item_say(item, "The folder ", axis_db_result_get_text(result, i, 1), " in Music waits for you: "
+		axis_attention_item_say(item, "The folder ", axis_db_result_get_text(result, i, 1), " in Music waits for you. "
 			"Axis is not sure which album it is.");
 		axis_attention_item_link(item, href, "Answer on Music on disk");
 		g_ptr_array_add(items, item);
