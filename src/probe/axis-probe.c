@@ -243,7 +243,8 @@ axis_probe_build_argv(
 	AxisProbe   *self,
 	const gchar *program,
 	gboolean     frames,
-	gint         stream_index
+	gint         stream_index,
+	const gchar *format
 ){
 	g_auto(GStrv) prefix = NULL;
 	const gchar *own[2];
@@ -254,7 +255,8 @@ axis_probe_build_argv(
 
 	own[0] = program;
 	own[1] = NULL;
-	return axis_probe_tool_argv(prefix != NULL ? (const gchar *const *)prefix : own, frames, stream_index);
+	return axis_probe_tool_argv(prefix != NULL ? (const gchar *const *)prefix : own, frames, stream_index,
+		format);
 }
 
 void

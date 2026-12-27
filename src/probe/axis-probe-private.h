@@ -91,6 +91,8 @@ axis_probe_tool_version(
  * axis_probe_build_argv:
  * @frames: the call that reads one frame of stream @stream_index, rather
  *   than the one that lists the container and streams
+ * @format: (nullable): the demuxer to name, axis_probe_sniff_format() of
+ *   the file; %NULL lets ffprobe guess
  *
  * Returns: (transfer full): the command, ended by %NULL.  The file is not
  *   in it: the child reads descriptor 3.
@@ -100,7 +102,8 @@ axis_probe_build_argv(
 	AxisProbe   *self,
 	const gchar *program,
 	gboolean     frames,
-	gint         stream_index
+	gint         stream_index,
+	const gchar *format
 );
 
 /* Runs the tool with @fd as its descriptor 3 and counts the run. */
