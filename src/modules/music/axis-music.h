@@ -41,6 +41,7 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
+#include "modules/music/axis-music-tag.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 #include "web/axis-web-preview.h"
@@ -71,6 +72,10 @@ G_BEGIN_DECLS
 /* Following an artist (stage 5): the share of MusicBrainz's requests in an
  * hour that the refresh of follows may use, in percent. */
 #define AXIS_MUSIC_SETTING_PROVIDER_SHARE "music.provider_share"
+
+/* (Stage 1c.)  Whether an import writes the tags of the songs it files
+ * (design.md section 8): on by default. */
+#define AXIS_MUSIC_SETTING_TAGS_AT_IMPORT "music.tags_at_import"
 
 /* An album's search: on the acquisition layer's queue, beside the films',
  * the series' and the books'.  Its de-duplication key is the prefix and the
@@ -420,6 +425,21 @@ void
 axis_music_set_import(
 	AxisMusic  *self,
 	AxisImport *import
+);
+
+/* Whether imports write the tags of the songs they file (the setting). */
+gboolean
+axis_music_tags_at_import(AxisMusic *self);
+
+/* Tests only: the tag writer made to spoil what it writes in one way
+ * (AXIS_MUSIC_TAG_TAMPER_NONE: not), and @progress called as each step of
+ * a write begins (nullable). */
+void
+axis_music_set_tag_hooks_for_test(
+	AxisMusic            *self,
+	AxisMusicTagTamper    tamper,
+	AxisMusicTagProgress  progress,
+	gpointer              progress_data
 );
 
 /* (Stage 2.)  The file handler that the songs' players and the list for

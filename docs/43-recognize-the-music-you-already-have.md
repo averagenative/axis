@@ -429,7 +429,10 @@ that the question didn't count, Axis asks again.
 
 A song that an import placed counts as the album's own, never as yours,
 also when Axis stopped part-way and a scan saw the song before the import
-was recorded.
+was recorded. This holds for a song that Axis wrote with its tags too.
+With **Write tags at import** on, Axis writes the tags into a new copy of
+each MP3 or FLAC song as it files it, never into a file of yours, and
+recognition reads that copy as the album it was imported as.
 
 ## Limits
 
@@ -442,6 +445,8 @@ was recorded.
   recognized. Put each album in a folder of its own.
 - MP3 files keep their recording ids in a frame that Axis doesn't read, so
   an MP3 is matched by its release id, its tags, its name and its length.
+  An MP3 that Axis tagged at import also has its recording id in a frame
+  that Axis reads.
 - A song that Axis linked although its length is far from what MusicBrainz
   lists is counted as a song that you have. Axis records the difference,
   but no other page shows it yet.

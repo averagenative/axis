@@ -167,4 +167,5 @@
 20261227013000_music_recognize_far_again.sql
 20261227020000_music_import_folder.sql
 20261227030000_music_recognize_titles_again.sql
+20261227050000_music_tags_at_import.sql
 20261227060000_music_recognize_editions_again.sql
