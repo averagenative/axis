@@ -496,7 +496,7 @@ A folder SHALL wait for a person, with one question on Music on disk, when two g
 - **THEN** the folder is left out of the lists meanwhile, and has the person's answer again
 
 ### Requirement: Recognition is paced and keeps its place
-Recognition SHALL be a job that asks MusicBrainz in its background lane, so that a person's searches go first, and that takes a bounded number of folders a run: the folders a person answered or searched for first, then those whose files carry a release id, then the others in the order of their paths. What it has done SHALL be stored for each folder, so that after a restart it goes on with the folders left. A run SHALL keep its time limit, and SHALL give way after the folder it is at when another job waits on the metadata queue. A folder whose file cannot be opened, or that MusicBrainz does not answer for, SHALL be recorded with why, shown on Music on disk, and tried again after a wait that grows each time, after the other folders, and SHALL NOT stop them; after 5 tries in a row a folder of files that cannot all be opened SHALL be matched with the others, and one MusicBrainz does not answer for while it answers others SHALL be not recognized with that reason. No folder SHALL be marked not recognized while MusicBrainz answers no folder. No page SHALL ask MusicBrainz for recognition. Music on disk SHALL show how many folders were looked at of how many, how many wait for a person and how many were not recognized.
+Recognition SHALL be a job that asks MusicBrainz in its background lane, so that a person's searches go first, and that takes a bounded number of folders a run: the folders a person answered or searched for first, then those whose files carry a release id, then the others in the order of their paths. What it has done SHALL be stored for each folder, so that after a restart it goes on with the folders left. A run SHALL keep its time limit, SHALL start no look-up in its last 5 seconds, SHALL never cut a request that is under way, and SHALL give way after the folder it is at when another job waits on the metadata queue. A folder whose file cannot be opened, or that MusicBrainz does not answer for, SHALL be recorded with why, shown on Music on disk, and tried again after a wait that grows each time, after every folder never tried, the one whose wait ended first before the others, and SHALL NOT stop them; MusicBrainz asking Axis to slow down, and a look-up refused before any request was sent (MusicBrainz held back after its failures, a wait it asked for), SHALL NOT count as a try, SHALL NOT leave a problem or a wait on the folder, and SHALL leave it first for the next run; after 5 tries in a row a folder of files that cannot all be opened SHALL be matched with the others, and one MusicBrainz does not answer for while it answers others SHALL be not recognized with that reason. No folder SHALL be marked not recognized while MusicBrainz answers no folder. No page SHALL ask MusicBrainz for recognition. Music on disk SHALL show how many folders were looked at of how many, how many wait for a person and how many were not recognized.
 
 #### Scenario: Release ids first
 - **WHEN** a library folder holds 50 folders without ids and 5 whose files carry release ids
@@ -507,8 +507,24 @@ Recognition SHALL be a job that asks MusicBrainz in its background lane, so that
 - **THEN** the next run takes only the other 3
 
 #### Scenario: MusicBrainz away
-- **WHEN** MusicBrainz does not answer during a run
-- **THEN** the folder is left as it was, to be looked at by a later run, and no folder is marked not recognized for it
+- **WHEN** MusicBrainz does not answer two folders in a row during a run
+- **THEN** the two wait, counted, the run stops, no folder is asked about while MusicBrainz is held back past the run's time, none is charged for that, no folder is marked not recognized for it, and one answer after the hold ends it
+
+#### Scenario: Asked to slow down during recognition
+- **WHEN** MusicBrainz answers a folder's look-up 503 with `Retry-After`, and again after the wait
+- **THEN** the run waits a little longer, asks again for the same folder and goes on with the others, and nothing is stored against the folder
+
+#### Scenario: Asked to slow down to the run's end
+- **WHEN** MusicBrainz answers 503 to every look-up until the run's time is up
+- **THEN** the folder is left as it was, with no try, problem or wait, and the next run starts with it
+
+#### Scenario: The run's end during a request
+- **WHEN** a look-up is answered after the run's time is up
+- **THEN** its answer is used, nothing is stored as a failure, and no other look-up starts
+
+#### Scenario: Folders that failed
+- **WHEN** two folders failed before, the one whose wait ended an hour ago named before the one whose wait ended two hours ago, and a third was never tried
+- **THEN** the third is looked at first, then the one whose wait ended two hours ago
 
 #### Scenario: One folder that fails
 - **WHEN** MusicBrainz answers for every folder but one

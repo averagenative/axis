@@ -11,9 +11,11 @@
  * (AXIS_META_KIND_ALBUM), whose MusicBrainz id is its own id in the scheme
  * "musicbrainz".
  *
- * MusicBrainz allows one request a second from one address: the provider's
- * rate is 1 with no burst, and its rate setting cannot be raised above it
- * (AxisMetaProviderInfo.max_rate).  It asks every application to name
+ * MusicBrainz allows one request a second from one address, on average, and
+ * declines every request from an address above that with 503 until its rate
+ * drops: the provider asks clearly under it, one request every
+ * AXIS_META_MUSICBRAINZ_INTERVAL_MS with no burst, and its rate setting
+ * cannot be raised above that (AxisMetaProviderInfo.max_rate).  It asks every application to name
  * itself, its version and a contact in its User-Agent, as
  * "Axis/<version> ( <contact> )": the contact is the setting music.contact
  * (the Music module's), an e-mail address or a web address, and the
@@ -44,8 +46,19 @@ G_BEGIN_DECLS
  * repository, never anything of the installation. */
 #define AXIS_META_MUSICBRAINZ_CONTACT_DEFAULT "https://github.com/averagenative/axis"
 
-/* One request a second for the whole installation, whatever the setting. */
-#define AXIS_META_MUSICBRAINZ_RATE 1.0
+/* One request every 1.25 seconds for the whole installation, whatever the
+ * setting: 0.8 a second, a fifth under MusicBrainz's one a second.  Axis
+ * times its requests where it sends them, and MusicBrainz measures them where
+ * they arrive: each opens its own connection, whose set-up varies by tens to
+ * hundreds of milliseconds, so two requests sent exactly a second apart can
+ * arrive closer than that.  The quarter second between them takes that up,
+ * and every request counts in it: one sent again after MusicBrainz asked Axis
+ * to wait, a cover's, a person's search.  (Until the first real collection,
+ * 2026-12-27, it was 1.0, at the edge.) */
+#define AXIS_META_MUSICBRAINZ_INTERVAL_MS 1250
+#define AXIS_META_MUSICBRAINZ_RATE        (1000.0 / AXIS_META_MUSICBRAINZ_INTERVAL_MS)
+/* The requests of an hour at that pace: 2,880. */
+#define AXIS_META_MUSICBRAINZ_HOUR        (3600 * 1000 / AXIS_META_MUSICBRAINZ_INTERVAL_MS)
 
 /* The most bytes of one answer read (design.md section 2): 4 MB, 4,000,000
  * bytes.  An honest answer of MusicBrainz's spends 15 to 21 bytes a value

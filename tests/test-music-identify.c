@@ -352,8 +352,9 @@ identify(Fixture *fx)
 
 	if (!axis_music_identify_run(fx->music, NULL, &report, &error))
 		g_error("the run failed: %s", error != NULL ? error->message : "(no error)");
-	g_test_message("identify: grouped %u, read %u, looked %u: %u sure, %u asked, %u not recognized%s", report.grouped,
-		report.read, report.looked, report.sure, report.asked, report.not_recognized, report.away ? ", away" : "");
+	g_test_message("identify: grouped %u, read %u, looked %u: %u sure, %u asked, %u not recognized%s%s",
+		report.grouped, report.read, report.looked, report.sure, report.asked, report.not_recognized, report.away ?
+		", away" : "", report.slowed ? ", slowed" : "");
 	return report;
 }
 
@@ -918,13 +919,61 @@ test_release_ids_first(Fixture *fx, gconstpointer data)
 	assert_nothing_sought(fx);
 }
 
-/* Spec (music): MusicBrainz away: no folder is given up on while it
- * answers none, however many runs; each waits, and the run stops after two
- * in a row. */
+/* The stand-in MusicBrainz's state in the metadata layer: its failures in
+ * a row, and whether its back-off after them and a pause it asked for hold
+ * it now. */
+static guint
+mb_state(
+	Fixture  *fx,
+	gboolean *backoff,
+	gboolean *paused
+){
+	gint64 now = g_get_real_time();
+	guint failures = G_MAXUINT;
+	guint i;
+
+	*backoff = FALSE;
+	*paused = FALSE;
+	for (i = 0; i < axis_meta_n_providers(fx->meta); i++) {
+		AxisMetaProviderStatus status;
+
+		if (g_strcmp0(axis_meta_provider_at(fx->meta, i)->name, fx->mb->info.name) != 0)
+			continue;
+		axis_meta_provider_status(fx->meta, i, &status);
+		failures = status.limit.failures;
+		*backoff = status.limit.backoff_until_us > now;
+		*paused = status.limit.paused_until_us > now;
+		axis_meta_provider_status_clear(&status);
+	}
+	g_assert_cmpuint(failures, !=, G_MAXUINT);
+	return failures;
+}
+
+/* The folder at @path as a run that did not decide it left it: pending, no
+ * try counted, no problem, no wait. */
+static void
+assert_untouched(
+	Fixture     *fx,
+	const gchar *path
+){
+	assert_unit(fx, path, "pending -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = '%s' AND attempts = 0 AND problem IS NULL"
+		" AND retry_after IS NULL", path), ==, 1);
+}
+
+/* Spec (music): MusicBrainz away: a real outage (a request that ran out of
+ * its own time, answers of 500) counts against the folders asked about,
+ * which wait, and trips the breaker after two in a row; while it holds
+ * past the run's time nothing is asked and no folder is charged, however
+ * many runs; after its time one answer closes it, and no folder was given
+ * up on. */
 static void
 test_musicbrainz_away(Fixture *fx, gconstpointer data)
 {
 	AxisMusicIdentifyReport report;
+	AxisMetaTuning tuning;
+	gboolean backoff = FALSE;
+	gboolean paused = FALSE;
 	guint before;
 	guint k;
 
@@ -935,26 +984,68 @@ test_musicbrainz_away(Fixture *fx, gconstpointer data)
 	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
 	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
 	scan(fx);
+	/* (A request's own time short, so that the one that is never answered
+	 * runs out of it soon.) */
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 300;
+	tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	axis_test_musicbrainz_hanging(fx->mb, 1);
 	axis_test_musicbrainz_failing(fx->mb, 100000);
 	report = identify(fx);
 	g_assert_true(report.away);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND retry_after > now()"), ==, 2);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND retry_after IS NULL"), ==, 1);
-	/* Within the wait, nothing is asked again. */
+	g_assert_false(report.slowed);
+	/* Z's look-up ran out of its time and A's was answered 500: both
+	 * counted, and the run stopped after two in a row. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'Z Folder/Copperfen Nights' AND attempts = 1"
+		" AND retry_after > now() AND problem LIKE '%%did not finish answering in time%%'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'A Folder/Copperfen Nights' AND attempts = 1"
+		" AND retry_after > now() AND problem LIKE 'MusicBrainz did not answer for this folder%%'"), ==, 1);
+	assert_untouched(fx, "B Folder/Copperfen Nights");
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 2);
+	g_assert_true(backoff);
+	g_assert_false(paused);
+
+	/* The breaker holds past the run's time: nothing is asked, and no
+	 * folder is charged, however many runs. */
+	axis_music_set_identify_run_ms(fx->music, 600);
 	before = axis_test_musicbrainz_requests(fx->mb);
-	(void)identify(fx);
-	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
 	for (k = 0; k < AXIS_MUSIC_IDENTIFY_ATTEMPTS + 2; k++) {
-		g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL RETURNING id"));
-		(void)identify(fx);
+		g_free(q(fx, "UPDATE music_disk_unit SET retry_after = NULL WHERE attempts > 0 RETURNING id"));
+		report = identify(fx);
+		g_assert_true(report.away);
+		g_assert_cmpuint(report.looked, ==, 0);
 	}
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+	g_assert_cmpint(n(fx, "SELECT max(attempts) FROM music_disk_unit"), ==, 1);
+	assert_untouched(fx, "B Folder/Copperfen Nights");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'not_recognized'"), ==, 0);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND problem IS NOT NULL"), ==, 3);
-	/* (Their waits grew: MusicBrainz answering again is the test of
-	 * release-ids-first, as the stand-in's provider now waits minutes.) */
-	g_assert_cmpint(n(fx, "SELECT max(attempts) FROM music_disk_unit"), >, 1);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 2);
+	g_assert_true(backoff);
+	/* Held within the run's time but past the look-up's own: the metadata
+	 * layer refuses it unsent, which is not the folder's either. */
+	axis_music_set_identify_run_ms(fx->music, 0);
+	tuning.background_ms = 100;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	report = identify(fx);
+	g_assert_true(report.away);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+	assert_untouched(fx, "B Folder/Copperfen Nights");
+	g_assert_cmpint(n(fx, "SELECT max(attempts) FROM music_disk_unit"), ==, 1);
+	tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &tuning);
+
+	/* Its time over, and MusicBrainz back: one answer closes it, and every
+	 * folder is recognized. */
 	axis_test_musicbrainz_failing(fx->mb, 0);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	report = identify(fx);
+	g_assert_false(report.away);
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 0);
+	g_assert_false(backoff);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'sure'"), ==, 3);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE problem IS NOT NULL OR attempts > 0"), ==, 0);
+	assert_nothing_sought(fx);
 }
 
 /* The time that a folder waits (ten minutes and more) has passed: its wait
@@ -1054,6 +1145,239 @@ test_run_limits(Fixture *fx, gconstpointer data)
 	report = identify(fx);
 	g_assert_false(report.yielded);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending'"), ==, 0);
+}
+
+/* Spec (music): Asked to slow down, within the run: MusicBrainz answers
+ * the first folder's look-up 503 with Retry-After, and again when Axis asks
+ * once more after the wait; the run waits a little longer, asks again for
+ * the same folder, and goes on with the rest.  No folder is charged, nothing
+ * is stored as a problem, and the breaker does not count it. */
+static void
+test_slow_down_mid_run(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+	gboolean backoff = FALSE;
+	gboolean paused = FALSE;
+	guint before;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "B Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	axis_music_set_identify_slow_ms(fx->music, 20);
+	axis_test_musicbrainz_busy(fx->mb, 0, 2, 0);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_false(report.slowed);
+	g_assert_false(report.away);
+	/* (Z counted once.) */
+	g_assert_cmpuint(report.looked, ==, 3);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'sure'"), ==, 3);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE problem IS NOT NULL OR attempts > 0"
+		" OR retry_after IS NOT NULL"), ==, 0);
+	/* Z's look-up was sent three times: twice declined, then answered. */
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), >=, before + 3);
+	g_assert_cmpint(g_atomic_int_get(&fx->mb->busy), ==, 0);
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 0);
+	g_assert_false(backoff);
+	assert_nothing_sought(fx);
+}
+
+/* Spec (music): Asked to slow down to the run's end: a long wait asked for
+ * (Retry-After of an hour), then repeated 503s until the run's time is up.
+ * The folder stays as it was (no try counted, no problem, no wait), the
+ * breaker stays closed, and the next run starts with that folder. */
+static void
+test_slow_down_to_the_end(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+	gboolean backoff = FALSE;
+	gboolean paused = FALSE;
+	guint before;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	axis_music_set_identify_slow_ms(fx->music, 20);
+	/* An hour's wait asked for: the repeat is not sent, and the run stops
+	 * without a mark. */
+	axis_test_musicbrainz_busy(fx->mb, 0, 1, 3600);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_false(report.away);
+	g_assert_cmpuint(report.looked, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+	assert_untouched(fx, "A Folder/Copperfen Nights");
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 0);
+	g_assert_false(backoff);
+	g_assert_true(paused);
+	/* Within that wait, nothing is asked. */
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+
+	/* The wait over: declined again and again, until the run's time. */
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	axis_test_musicbrainz_busy(fx->mb, 0, 100000, 0);
+	axis_music_set_identify_run_ms(fx->music, 900);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_false(report.away);
+	g_assert_cmpuint(report.looked, ==, 0);
+	/* (Asked again after each pause, the provider's repeat each time.) */
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), >=, before + 4);
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+	assert_untouched(fx, "A Folder/Copperfen Nights");
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 0);
+	g_assert_false(backoff);
+
+	/* A job waits on the metadata queue while the run waits out a
+	 * slow-down: the run gives the queue up, and Z stays as it was. */
+	axis_music_set_identify_run_ms(fx->music, 0);
+	g_free(q(fx, "INSERT INTO job (queue, kind, max_attempts) VALUES ('metadata', 'meta.made_up', 1) RETURNING id"));
+	axis_test_musicbrainz_busy(fx->mb, 0, 2, 0);
+	report = identify(fx);
+	g_assert_true(report.yielded);
+	g_assert_true(report.slowed);
+	g_assert_cmpuint(report.looked, ==, 0);
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+
+	/* MusicBrainz answers again: the next run starts with Z (it gives the
+	 * queue up after one folder to the job that waits there). */
+	axis_test_musicbrainz_busy(fx->mb, 0, 0, 0);
+	report = identify(fx);
+	g_assert_true(report.yielded);
+	g_assert_cmpuint(report.looked, ==, 1);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure -");
+	assert_untouched(fx, "A Folder/Copperfen Nights");
+	g_free(q(fx, "DELETE FROM job WHERE kind = 'meta.made_up' RETURNING id"));
+	(void)identify(fx);
+	assert_unit(fx, "A Folder/Copperfen Nights", "sure second_copy");
+	assert_nothing_sought(fx);
+}
+
+/* Spec (music): The run's end: a request that is under way when the run's
+ * time is up is never cut, and what it answers is used; nothing is stored
+ * as a failure.  No look-up starts in the run's last part
+ * (AXIS_MUSIC_IDENTIFY_ROOM_S of its AXIS_MUSIC_IDENTIFY_RUN_S). */
+static void
+test_run_end_during_request(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+	gboolean backoff = FALSE;
+	gboolean paused = FALSE;
+	guint before;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	make_tracks(fx, "X Folder/Copperfen Nights", with_release, 1, 12);
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	/* (Every file read first, by a run MusicBrainz asks to wait an hour,
+	 * which leaves every folder as it was.) */
+	axis_music_set_identify_slow_ms(fx->music, 20);
+	axis_test_musicbrainz_busy(fx->mb, 0, 1, 3600);
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+
+	/* A run of 400 ms whose first look-up is answered after 500 ms: used. */
+	axis_music_set_identify_run_ms(fx->music, 400);
+	axis_test_musicbrainz_slow(fx->mb, 1, 500);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_false(report.away);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	assert_unit(fx, "X Folder/Copperfen Nights", "sure -");
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+	assert_untouched(fx, "A Folder/Copperfen Nights");
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 0);
+
+	/* A run of 900 ms whose first look-up is answered after 790 ms, past
+	 * the last 150 ms (5 of 30 seconds): no look-up starts after it. */
+	axis_music_set_identify_run_ms(fx->music, 900);
+	axis_test_musicbrainz_slow(fx->mb, 1, 790);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	assert_untouched(fx, "A Folder/Copperfen Nights");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE problem IS NOT NULL OR attempts > 0"), ==, 0);
+	assert_nothing_sought(fx);
+}
+
+/* Spec (music): Release ids first, and the order of the folders that
+ * failed: a folder never tried goes before any that failed, and of those
+ * the one due longest goes first, whatever its name, so that one that
+ * fails again goes to the back. */
+static void
+test_failed_order(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const with_c2[] = {
+		"-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", "-R", AXIS_TEST_MB_C2, NULL
+	};
+	static const gchar *const with_c3[] = {
+		"-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", "-R", AXIS_TEST_MB_C3, NULL
+	};
+	g_autoptr(GPtrArray) requests = NULL;
+	AxisMusicIdentifyReport report;
+	const gchar *first = NULL;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "B Folder/Copperfen Nights", with_c3, 1, 12);
+	make_tracks(fx, "C Folder/Copperfen Nights", with_c2, 1, 12);
+	make_tracks(fx, "N Folder/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	/* (Every file read first, by a run MusicBrainz asks to wait an hour.) */
+	axis_music_set_identify_slow_ms(fx->music, 20);
+	axis_test_musicbrainz_busy(fx->mb, 0, 1, 3600);
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	/* B and C failed before, C's wait over the longest. */
+	g_free(q(fx, "UPDATE music_disk_unit SET attempts = 1, problem = 'A made-up problem.', retry_after = now() -"
+		" interval '1 hour' WHERE path = 'B Folder/Copperfen Nights' RETURNING id"));
+	g_free(q(fx, "UPDATE music_disk_unit SET attempts = 1, problem = 'A made-up problem.', retry_after = now() -"
+		" interval '2 hours' WHERE path = 'C Folder/Copperfen Nights' RETURNING id"));
+	/* One folder a run (it gives the queue up to the job that waits there). */
+	g_free(q(fx, "INSERT INTO job (queue, kind, max_attempts) VALUES ('metadata', 'meta.made_up', 1) RETURNING id"));
+	report = identify(fx);
+	g_assert_cmpuint(report.looked, ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'N Folder/Copperfen Nights'"
+		" AND state = 'sure'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND attempts = 1"), ==, 2);
+	/* Then C, due longest, before B, whose name comes first. */
+	axis_test_plex_reset_requests(fx->mb->api);
+	report = identify(fx);
+	g_assert_cmpuint(report.looked, ==, 1);
+	requests = axis_test_plex_requests(fx->mb->api);
+	for (i = 0; i < requests->len && first == NULL; i++) {
+		const gchar *one = g_ptr_array_index(requests, i);
+
+		if (g_str_has_prefix(one, "GET /ws/2/release/"))
+			first = one;
+	}
+	g_assert_nonnull(first);
+	g_assert_true(g_str_has_prefix(first, "GET /ws/2/release/" AXIS_TEST_MB_C2));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = 'B Folder/Copperfen Nights'"
+		" AND state = 'pending' AND attempts = 1"), ==, 1);
+	g_free(q(fx, "DELETE FROM job WHERE kind = 'meta.made_up' RETURNING id"));
 }
 
 /* Spec (music): Restart: a run cut short by its time, and then Axis started
@@ -3613,6 +3937,10 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/musicbrainz-away", Fixture, NULL, test_musicbrainz_away);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/one-folder-fails", Fixture, NULL, test_one_folder_fails);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/run-limits", Fixture, NULL, test_run_limits);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/slow-down-mid-run", Fixture, NULL, test_slow_down_mid_run);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/slow-down-to-the-end", Fixture, NULL, test_slow_down_to_the_end);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/run-end-during-request", Fixture, NULL, test_run_end_during_request);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/failed-order", Fixture, NULL, test_failed_order);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/restart", Fixture, NULL, test_restart);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/partial-folders", Fixture, NULL, test_partial_folders);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/single-or-album", Fixture, NULL, test_single_or_album);

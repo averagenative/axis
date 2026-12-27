@@ -152,18 +152,27 @@ that you use never waits for it.
 
 Axis looks at folders whose files carry a release id first, because each
 costs one question to MusicBrainz. It asks MusicBrainz at most one question
-a second, in the lane that leaves room for people's own searches. What it
-found is saved for each folder as it goes, so after a restart it goes on
-with the folders that are left.
+every 1.25 seconds, in the lane that leaves room for people's own searches,
+and starts no question in the last 5 seconds of a run. What it found is
+saved for each folder as it goes, so after a restart it goes on with the
+folders that are left.
+
+When MusicBrainz asks Axis to slow down, which it does when it's busy, Axis
+waits a little longer each time, from 2 seconds up to 16, and asks again
+about the same folder. This doesn't count against the folder: it gets no
+problem and no wait. When the run's time is up first, the next run starts
+with that folder.
 
 When MusicBrainz doesn't answer for a folder, the folder waits, and
 **Music on disk** shows why. Axis tries it again after 10 minutes, then
 after twice as long each time, at most a day, and after the other folders.
-A folder never stops the others. When MusicBrainz answers for other folders
-but not for this one 5 times in a row, the folder is listed as not
-recognized with that reason, and you can search for its album. When
-MusicBrainz answers for no folder at all, it's away: no folder is marked as
-not recognized, and each one only waits.
+A folder never stops the others, and the folder that has waited longest is
+tried first. When MusicBrainz answers for other folders but not for this
+one 5 times in a row, the folder is listed as not recognized with that
+reason, and you can search for its album. When MusicBrainz answers for no
+folder at all, it's away: after two folders in a row, Axis stops asking for
+a while, from 5 seconds up to 10 minutes. No folder is charged for that
+time, and no folder is marked as not recognized.
 
 When an update of Axis changes how it matches albums, Axis may check again
 the folders that wait for you or that it didn't recognize. It never undoes
@@ -436,9 +445,10 @@ recognition reads that copy as the album it was imported as.
 
 ## Limits
 
-- Recognition takes time on a large collection: about an hour for 2,000
-  albums whose files carry release ids, and several hours or days for many
-  thousands without ids, at one question a second.
+- Recognition takes time on a large collection: about two hours for 2,000
+  albums whose files carry release ids, once their files are read, and
+  several hours or days for many thousands without ids, at one question
+  every 1.25 seconds.
 - Loose songs, such as a folder of singles or mixes, aren't recognized.
   Axis lists them and leaves them alone.
 - A folder that holds two albums, or more than 200 audio files, isn't

@@ -91,8 +91,9 @@ to its Cover Art Archive, and to no one else: when the Cover Art Archive
 sends Axis on to the Internet Archive for a cover, Axis names itself there
 without the contact.
 
-Axis asks MusicBrainz at most once a second for the whole installation, as
-MusicBrainz's rules ask. A look-up that a person waits for goes before the
+MusicBrainz's rules allow one request a second. Axis asks MusicBrainz at
+most once every 1.25 seconds for the whole installation, which keeps it
+clearly under that rule. A look-up that a person waits for goes before the
 work that Axis does in the background. A person's look-up waits at most
 four seconds for its turn, and then the page says that MusicBrainz didn't
 answer. When MusicBrainz asks Axis to slow down, Axis waits as long as
@@ -120,9 +121,9 @@ album itself, whatever its edition: Axis stores every edition that
 MusicBrainz lists, and you can choose one on the album's page.
 
 Axis gets the album's releases from MusicBrainz after the page opens, in
-the background, at most one request a second. Until they come, **Releases**
-says "Getting its releases from MusicBrainz", and the page fills in by
-itself when they come. You can also reload the page.
+the background, at most one request every 1.25 seconds. Until they come,
+**Releases** says "Getting its releases from MusicBrainz", and the page
+fills in by itself when they come. You can also reload the page.
 
 An album that Axis manages already shows its state on its card instead of
 **Add**, and its card opens its page. Adding it again is refused, with a
@@ -145,8 +146,8 @@ the Music module is on.
 2. Select an artist's name to open its page in Music, where you can add its
    albums, or an album to open its page.
 
-MusicBrainz takes one request a second from the whole installation, so the
-search box asks it little:
+Axis asks MusicBrainz at most once every 1.25 seconds for the whole
+installation, so the search box asks it little:
 
 - When an administrator presses Enter, or chooses a tab or a kind, Axis
   asks MusicBrainz once, for the artists of that name. The albums are those
@@ -857,7 +858,7 @@ it.
 | The search box shows no album that you know exists | The search box shows only the albums that Axis has stored, and asks MusicBrainz for artists alone. | Select **Find "..." on Add music** below the results, or open the artist's page. |
 | "Press Enter to look for artists on MusicBrainz too." | The results were the ones that appear as you type, which ask MusicBrainz nothing. | Press Enter. |
 | "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
-| "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about a second. |
+| "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about 1.25 seconds. |
 | "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |
 | "No provider of music details is set up, so nothing can be found." | The module was switched off while the page was open. | Switch it on, and open **Add music** again. |
 | "Axis manages that album already." | The album is in Music. | Follow **Open the album**. |

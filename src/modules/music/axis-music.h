@@ -99,9 +99,10 @@ G_BEGIN_DECLS
  * answering, before a run takes it as MusicBrainz's failure: it stops, and
  * those failures count against none of them. */
 #define AXIS_MUSIC_FOLLOW_PROVIDER_DOWN_AFTER 2
-/* MusicBrainz's requests in an hour: one a second.  The share is a part of
- * this (music.provider_share, half by default). */
-#define AXIS_MUSIC_PROVIDER_HOUR            3600
+/* MusicBrainz's requests in an hour at Axis's pace (2,880, one every 1.25
+ * seconds).  The share is a part of this (music.provider_share, half by
+ * default). */
+#define AXIS_MUSIC_PROVIDER_HOUR            AXIS_META_MUSICBRAINZ_HOUR
 /* After the grab: failures, stalls and completions (every minute). */
 #define AXIS_MUSIC_FOLLOW_KIND            "music.follow"
 #define AXIS_MUSIC_FOLLOW_SCHEDULE        "music.follow"
@@ -1321,6 +1322,19 @@ axis_music_block_candidate(
  * album's releases) waits at most about this long behind it. */
 #define AXIS_MUSIC_IDENTIFY_RUN_S         30
 #define AXIS_MUSIC_IDENTIFY_RUN_FOLDERS   25
+/* No look-up starts in the last this many seconds of a run's
+ * AXIS_MUSIC_IDENTIFY_RUN_S (in proportion, for a shorter run): four of
+ * MusicBrainz's requests, so that the last one ends about when the run does.
+ * The run's end never cuts a request. */
+#define AXIS_MUSIC_IDENTIFY_ROOM_S        5
+/* When MusicBrainz asks Axis to slow down for a folder (a 503 with
+ * Retry-After, or a 429, again after the wait it asked for), the run waits
+ * this long more, twice as long each further time in a row, at most
+ * AXIS_MUSIC_IDENTIFY_SLOW_MAX_S, and asks again for the same folder; one
+ * the run's time does not leave room for stays as it was, and the next run
+ * starts with it. */
+#define AXIS_MUSIC_IDENTIFY_SLOW_S        2
+#define AXIS_MUSIC_IDENTIFY_SLOW_MAX_S    16
 /* After MusicBrainz could not be asked, or a file of it opened, a folder
  * waits this long, twice as long after each further try that failed (at
  * most a day). */
@@ -1348,12 +1362,24 @@ axis_music_set_identify_run_ms(
 	guint      ms
 );
 
+/* For tests: the run's first pause after MusicBrainz asked Axis to slow
+ * down, in milliseconds (0: AXIS_MUSIC_IDENTIFY_SLOW_S seconds); it grows as
+ * that does. */
+void
+axis_music_set_identify_slow_ms(
+	AxisMusic *self,
+	guint      ms
+);
+
 /**
  * AxisMusicIdentifyReport:
  * @grouped: library folders whose folders were grouped again
  * @read: folders whose files were read; @looked: folders matched
  * @sure, @asked, @not_recognized: what the folders matched came to
- * @away: MusicBrainz did not answer for a folder, which waits
+ * @away: MusicBrainz did not answer, or was held back after its failures:
+ *   the rest waits
+ * @slowed: MusicBrainz asked Axis to slow down past the run's time: the
+ *   folder it was at stays as it was, the next run's first
  * @yielded: the run gave the metadata queue up to a job that waited there
  */
 typedef struct
@@ -1365,6 +1391,7 @@ typedef struct
 	guint    asked;
 	guint    not_recognized;
 	gboolean away;
+	gboolean slowed;
 	gboolean yielded;
 } AxisMusicIdentifyReport;
 

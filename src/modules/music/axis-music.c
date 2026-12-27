@@ -97,7 +97,8 @@ static const AxisSettingInfo settings_table[] = {
 	  "as it came. An import never writes into a file that is already in a library.", 0, "true", 0, 0, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
-	  "in an hour (one a second), so that your searches and the recognition of your music go on while it reads. "
+	  "in an hour (2,880, one every 1.25 seconds), so that your searches and the recognition of your music go on while "
+	  "it reads. "
 	  "Half is enough for a few hundred followed artists.", 0, "50", 1, 100, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
@@ -855,11 +856,12 @@ identify_handler(
 
 	if (!axis_music_identify_run(user_data, axis_job_context_get_cancellable(context), &report, error))
 		return FALSE;
-	said = g_strdup_printf("%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized%s",
+	said = g_strdup_printf("%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized%s%s",
 		report.read, report.looked, report.sure, report.asked, report.not_recognized, report.away ?
-		"; MusicBrainz could not be asked, so the rest waits" : "");
+		"; MusicBrainz could not be asked, so the rest waits" : "", report.slowed ? "; MusicBrainz asked Axis to "
+		"slow down, so the next run starts with the folder it was at" : "");
 	axis_job_context_set_progress(context, 1.0, said);
-	if (report.looked + report.read > 0)
+	if (report.looked + report.read > 0 || report.slowed)
 		g_info("music: recognition: %s", said);
 	return TRUE;
 }

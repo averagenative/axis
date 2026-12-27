@@ -836,7 +836,7 @@ test_reference_not_video(void)
 	g_assert_false(axis_meta_music_format_is_video(NULL));
 }
 
-/* The provider's table: albums only, one request a second at most, the
+/* The provider's table: albums only, one request every 1.25 seconds at most, the
  * project's address as the contact it names unless one is set, its
  * covers' hosts, and the sizes of a cover. */
 static void
@@ -854,8 +854,10 @@ test_declaration(void)
 	g_assert_cmpuint(info->kinds, ==, AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM));
 	g_assert_cmpstr(info->api_origin, ==, "https://musicbrainz.org");
 	g_assert_cmpstr(info->image_origin, ==, "https://coverartarchive.org");
-	g_assert_cmpfloat(info->default_rate, ==, 1.0);
-	g_assert_cmpfloat(info->max_rate, ==, 1.0);
+	/* One request every 1.25 seconds, under MusicBrainz's one a second. */
+	g_assert_cmpfloat(info->default_rate, ==, 0.8);
+	g_assert_cmpfloat(info->max_rate, ==, 0.8);
+	g_assert_cmpfloat(info->max_rate, <, 1.0);
 	g_assert_cmpstr(info->contact_setting, ==, "music.contact");
 	g_assert_cmpstr(info->contact_default, ==, REPOSITORY);
 	g_assert_true(info->contact_spaced);
@@ -952,7 +954,7 @@ queue_answer(
 	g_mutex_unlock(&fx->lock);
 }
 
-/* The real pace (one a second), for the tests of it. */
+/* The real pace (one request every 1.25 seconds), for the tests of it. */
 #define REAL_RATE GINT_TO_POINTER(1)
 
 /* The Music module's contact setting, as this test registers it (the
@@ -1415,7 +1417,7 @@ test_group_releases(Fixture *fx, gconstpointer data)
 	{
 		gint64 title_id = 0;
 
-		ASSERT_OK(axis_meta_music_fetch_release(fx->meta, C1, TRUE, NULL, &title_id, &error));
+		ASSERT_OK(axis_meta_music_fetch_release(fx->meta, C1, TRUE, NULL, &title_id, NULL, &error));
 		g_assert_cmpint(title_id, ==, id);
 		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release"), ==, 3);
 		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_recording WHERE isrcs = '{XXA001900005}'"), ==,
@@ -1594,8 +1596,8 @@ test_one_fetch_an_album(Fixture *fx, gconstpointer data)
 }
 
 /* Spec (metadata): A burst of look-ups.  Ten asked within a second are
- * sent one a second; a person's, asked while the background's wait, goes
- * next, after at most the next free second. */
+ * sent one every 1.25 seconds; a person's, asked while the background's
+ * wait, goes next, at the next free turn. */
 typedef struct
 {
 	Fixture  *fx;
@@ -1656,22 +1658,25 @@ test_burst(Fixture *fx, gconstpointer data)
 	for (i = 1; i < times->len; i++) {
 		gint64 gap = g_array_index(times, gint64, i) - g_array_index(times, gint64, i - 1);
 
-		/* A second apart, less the scheduler's slack. */
-		if (gap < 900 * 1000)
+		/* 1.25 seconds apart, less the scheduler's slack: never under
+		 * MusicBrainz's one a second. */
+		if (gap < 1150 * 1000)
 			g_error("requests %u and %u were %" G_GINT64_FORMAT " ms apart", i - 1, i, gap / 1000);
 	}
 	for (i = 0; i < requests->len; i++) {
 		if (g_str_has_prefix(g_ptr_array_index(requests, i), "GET /ws/2/artist?"))
 			person = i;
 	}
-	/* Asked at 1.5 s, while seven waited: sent at the next second, third. */
+	/* Asked at 1.5 s, while seven waited: sent at the next turn (2.5 s),
+	 * third. */
 	g_assert_cmpuint(person, ==, 2);
 	g_assert_cmpint(g_array_index(times, gint64, person) - asks[G_N_ELEMENTS(asks) - 1].asked_us, <, 1300 * 1000);
 }
 
 /* Spec (metadata): Without a contact.  The User-Agent names Axis, its
  * version and the project's address; with music.contact set, that contact.
- * Either way the pace stays one request a second, whatever the setting. */
+ * Either way the pace stays one request every 1.25 seconds, whatever the
+ * setting. */
 static void
 test_without_contact(Fixture *fx, gconstpointer data)
 {
@@ -1684,7 +1689,7 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	agent = axis_test_plex_last_header(fx->api, "/ws/2/artist/" A1, "User-Agent");
 	g_assert_cmpstr(agent, ==, "Axis/" AXIS_VERSION " ( " REPOSITORY " )");
 	axis_meta_provider_status(fx->meta, 0, &status);
-	g_assert_cmpfloat(status.limit.rate, ==, 1.0);
+	g_assert_cmpfloat(status.limit.rate, ==, AXIS_META_MUSICBRAINZ_RATE);
 	axis_meta_provider_status_clear(&status);
 
 	g_assert_true(axis_settings_set(fx->settings, "music.contact", CONTACT, &error));
@@ -1694,7 +1699,7 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	agent = axis_test_plex_last_header(fx->api, "/ws/2/artist/" A1, "User-Agent");
 	g_assert_cmpstr(agent, ==, "Axis/" AXIS_VERSION " ( " CONTACT " )");
 	axis_meta_provider_status(fx->meta, 0, &status);
-	g_assert_cmpfloat(status.limit.rate, ==, 1.0);
+	g_assert_cmpfloat(status.limit.rate, ==, AXIS_META_MUSICBRAINZ_RATE);
 	axis_meta_provider_status_clear(&status);
 
 	/* No faster for a setting.  (The setting's own maximum is the table's,
@@ -1704,7 +1709,7 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	g_clear_error(&error);
 	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, TRUE, NULL, &id, &error));
 	axis_meta_provider_status(fx->meta, 0, &status);
-	g_assert_cmpfloat(status.limit.rate, ==, 1.0);
+	g_assert_cmpfloat(status.limit.rate, ==, AXIS_META_MUSICBRAINZ_RATE);
 	axis_meta_provider_status_clear(&status);
 }
 

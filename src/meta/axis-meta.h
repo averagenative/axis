@@ -1516,7 +1516,7 @@ axis_meta_music_fetch_artist_albums_within(
  * album is under way asks nothing, waits for it (until @cancellable or the
  * stop ends the wait, %AXIS_META_ERROR_CANCELLED) and returns its outcome,
  * so that no two lists of one album are stored between each other and an
- * older one cannot mark a newer release gone.
+ * older one cannot mark a newer release gone; @read's requests are then 0.
  */
 gboolean
 axis_meta_music_fetch_releases(
@@ -1529,15 +1529,18 @@ axis_meta_music_fetch_releases(
 );
 
 /* The release @mbid with its album, both stored; *@title_id is the album's
- * store id. */
+ * store id.  @read (nullable) says how many requests it sent (0 when it
+ * failed before one reached the provider: held back, or switched off), as
+ * for the three below. */
 gboolean
 axis_meta_music_fetch_release(
-	AxisMeta      *self,
-	const gchar   *mbid,
-	gboolean       person,
-	GCancellable  *cancellable,
-	gint64        *title_id,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *mbid,
+	gboolean            person,
+	GCancellable       *cancellable,
+	gint64             *title_id,
+	AxisMetaMusicRead  *read,
+	GError            **error
 );
 
 /**
@@ -1554,13 +1557,14 @@ axis_meta_music_fetch_release(
  */
 gboolean
 axis_meta_music_find_albums(
-	AxisMeta      *self,
-	const gchar   *artist,
-	const gchar   *album,
-	gboolean       person,
-	GCancellable  *cancellable,
-	GArray       **title_ids,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *artist,
+	const gchar        *album,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
 );
 
 /* The album (release group) @mbid looked up and stored, as the
@@ -1568,12 +1572,13 @@ axis_meta_music_find_albums(
  * is its store id. */
 gboolean
 axis_meta_music_fetch_album(
-	AxisMeta      *self,
-	const gchar   *mbid,
-	gboolean       person,
-	GCancellable  *cancellable,
-	gint64        *title_id,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *mbid,
+	gboolean            person,
+	GCancellable       *cancellable,
+	gint64             *title_id,
+	AxisMetaMusicRead  *read,
+	GError            **error
 );
 
 /* The recordings of the title @title (by @artist, nullable), not stored
