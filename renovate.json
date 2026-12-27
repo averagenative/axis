@@ -12,20 +12,30 @@
   ],
   "timezone": "Etc/UTC",
   "schedule": ["before 6am on monday"],
-  "dependencyDashboard": true,
-  "dependencyDashboardTitle": "Dependencies: what is behind, and what waits for a decision",
+  "dependencyDashboard": {
+    "enabled": true,
+    "title": "Dependencies: what is behind, and what waits for a decision"
+  },
   "labels": ["dependencies"],
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
   "automerge": false,
-  "commitMessageSuffix": "; no migration",
   "ignorePaths": ["deps/**"],
   "git-submodules": {
     "enabled": true
   },
   "kubernetes": {
-    "managerFilePatterns": ["/^deploy/examples/kubernetes/.+\\.yaml$/"]
+    "managerFilePatterns": ["deploy/examples/kubernetes/*.yaml"]
   },
+  "customManagers": [
+    {
+      "description": "The images that the guide pages name in their compose examples (docs/32: PostgreSQL, Synapse, Tuwunel).",
+      "customType": "regex",
+      "managerFilePatterns": ["docs/*.md"],
+      "matchStrings": ["\\bimage:\\s+(?<depName>[a-z0-9][a-z0-9./_-]*[a-z0-9]):(?<currentValue>v?\\d[A-Za-z0-9._-]*)\\s"],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "description": "A new major version is a planned change: it waits on the dashboard until a person ticks it.",
@@ -62,10 +72,10 @@
       "enabled": false
     },
     {
-      "description": "Other programs' images in the examples (PostgreSQL, Traefik, Synapse, Tuwunel) in one pull request.",
-      "matchManagers": ["docker-compose", "kubernetes"],
+      "description": "Other programs' images in the examples and the guide pages (PostgreSQL, Traefik, Synapse, Tuwunel) in one pull request.",
+      "matchManagers": ["docker-compose", "kubernetes", "custom.regex"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
-      "groupName": "images in the examples"
+      "groupName": "images in the examples and guides"
     }
   ]
 }
