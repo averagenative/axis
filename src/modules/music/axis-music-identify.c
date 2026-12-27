@@ -40,12 +40,13 @@
  *     releases the one that every file fits is taken, then the one the
  *     files' "3 of 12" fits, then the nearest, then the reference release,
  *     the earliest and the one of the fewest tracks.  Sure: the files fit
- *     one group cleanly (each a track by title and length, below the
- *     import's two distances), and something beyond the tracks names it:
- *     an id of its, tags that agree and name its title and artist, or the
- *     folders' names.  Of two groups that are sure, the one whose track
- *     count, then track numbers, then ids the files fit; else a person is
- *     asked.  A release id whose release the files do not fit is not
+ *     one group cleanly (each a track by title and length, a title close
+ *     to its track's taken when its number and length name the track,
+ *     below the import's two distances), and something beyond the tracks
+ *     names it: an id of its, tags that agree and name its title and
+ *     artist, or the folders' names.  Of two groups that are sure, the one
+ *     whose track count, then track numbers, then ids the files fit; else
+ *     a person is asked.  A release id whose release the files do not fit is not
  *     trusted: its group's other releases and the tags' search are weighed,
  *     and a person is asked.  Asked too: the tags name another group than
  *     the one the tracks fit, or a few tracks fit only in part.  Anything
@@ -106,6 +107,11 @@
 #define NAMES_SAID         3
 /* The songs whose length a recognized folder's reason names at most. */
 #define OUTLIERS_SAID      10
+/* The files whose title a recognized folder's reason quotes at most (rule
+ * 4); more are counted. */
+#define CLOSE_TITLES_SAID  3
+/* The characters of a title that a sentence quotes at most. */
+#define TITLE_SAID_CHARS   200
 
 /* ── Small pieces ───────────────────────────────────────────────── */
 
@@ -1818,7 +1824,9 @@ file_facts(
 /* How many of @fit's matched files fit their track only in part (by
  * length and not by title, or the other way).  A length counts as fitting
  * up to the long grace when the file's title and number are the track's
- * (AxisMusicPair.length_fits_anchored, design.md section 11). */
+ * (AxisMusicPair.length_fits_anchored, rule 1), and a title close to the
+ * track's when the number and the length within the plain grace are
+ * (AxisMusicPair.title_fits_anchored, rule 4; design.md section 11). */
 static guint
 bad_of(const AxisMusicAssignment *fit)
 {
@@ -1828,7 +1836,7 @@ bad_of(const AxisMusicAssignment *fit)
 	for (j = 0; j < fit->n_files; j++) {
 		const AxisMusicPair *pair = &fit->pairs[j];
 
-		if (pair->track >= 0 && (!pair->title_fits || !pair->length_fits_anchored))
+		if (pair->track >= 0 && (!pair->title_fits_anchored || !pair->length_fits_anchored))
 			bad++;
 	}
 	return bad;
@@ -1854,8 +1862,8 @@ outliers_of(const AxisMusicAssignment *fit)
 	return n;
 }
 
-/* Whether every file of @fit is a track of its release by its title and
- * by its disc and number. */
+/* Whether every file of @fit is a track of its release by its title (its
+ * own, or one close to it that rule 4 takes) and by its disc and number. */
 static gboolean
 all_anchored(const AxisMusicAssignment *fit)
 {
@@ -1864,7 +1872,7 @@ all_anchored(const AxisMusicAssignment *fit)
 	if (fit->n_files == 0 || fit->unmatched > 0)
 		return FALSE;
 	for (j = 0; j < fit->n_files; j++) {
-		if (fit->pairs[j].track < 0 || !fit->pairs[j].title_fits || !fit->pairs[j].number_fits)
+		if (fit->pairs[j].track < 0 || !fit->pairs[j].title_fits_anchored || !fit->pairs[j].number_fits)
 			return FALSE;
 	}
 	return TRUE;
@@ -1936,7 +1944,8 @@ fit_better(
 }
 
 /* Whether a file of @facts and the track of @release @pair matched it to
- * are one song: the same recording id; or the title; or, the title being
+ * are one song: the same recording id; or the title (or one close to it
+ * that its number and length vouch for, rule 4); or, the title being
  * another, the length within the grace with a near distance.  A person's
  * "It is ..." links only those, and the import skips them. */
 static gboolean
@@ -1953,7 +1962,7 @@ pair_fits(
 	if (facts->recording_id != NULL && t->recording_mbid != NULL &&
 	    g_ascii_strcasecmp(facts->recording_id, t->recording_mbid) == 0)
 		return TRUE;
-	if (pair->title_fits)
+	if (pair->title_fits_anchored)
 		return TRUE;
 	return pair->length_fits && facts->length_ms > 0 && t->length_ms > 0 &&
 		pair->distance < AXIS_MUSIC_TRACK_DISTANCE_MAX;
@@ -2440,6 +2449,51 @@ track_words(
 }
 
 /*
+ * What a recognized folder's reason says of the files whose titles rule 4
+ * took (@where: each one's track, track_words(); @quoted: each one's title as
+ * the file gives it), or %NULL for none: "Track 8's title tag differs
+ * slightly ("Lantern fall").", "The title tags of track 3 ("Saltmere 214") and
+ * track 8 ("Lantern fall") differ slightly.", and of more than
+ * CLOSE_TITLES_SAID files "The title tags of 5 files differ slightly from
+ * their tracks' titles."  @named: a title was read from a file's name, that
+ * file having no title tag.
+ */
+static gchar *
+close_words(
+	GPtrArray *where,
+	GPtrArray *quoted,
+	gboolean   named
+){
+	const gchar *what = named ? "file titles" : "title tags";
+	GString *out;
+	guint i;
+
+	if (where->len == 0)
+		return NULL;
+	if (where->len > CLOSE_TITLES_SAID)
+		return g_strdup_printf("The %s of %u files differ slightly from their tracks' titles.", what, where->len);
+	if (where->len == 1) {
+		const gchar *track = g_ptr_array_index(where, 0);
+		const gchar *title = g_ptr_array_index(quoted, 0);
+
+		if (named)
+			return g_strdup_printf("The title in the file name of %s differs slightly (\"%s\").", track, title);
+		return g_strdup_printf("%c%s's title tag differs slightly (\"%s\").", g_ascii_toupper(track[0]), track + 1,
+			title);
+	}
+	out = g_string_new(NULL);
+	g_string_append_printf(out, "The %s of ", what);
+	for (i = 0; i < where->len; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == where->len ? " and " : ", ");
+		g_string_append_printf(out, "%s (\"%s\")", (const gchar *)g_ptr_array_index(where, i),
+			(const gchar *)g_ptr_array_index(quoted, i));
+	}
+	g_string_append(out, " differ slightly.");
+	return g_string_free(out, FALSE);
+}
+
+/*
  * The question of a folder whose tags name a release its files do not fit,
  * when they fit another of the album (@words, @edition): what they do not
  * fit of the one the tags name (@misfit, misfit_words()) said when known.
@@ -2498,6 +2552,9 @@ link_unit(
 	g_autofree gchar *apart = NULL;
 	g_autofree gchar *album_words = group_words(group);
 	g_autoptr(GString) lengths = g_string_new(NULL);
+	g_autoptr(GPtrArray) close_titles = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) close_quoted = g_ptr_array_new_with_free_func(g_free);
+	gboolean close_named = FALSE;
 	g_autoptr(GString) second_files = g_string_new("{");
 	g_autoptr(GString) second_recordings = g_string_new("{");
 	guint n_second = 0;
@@ -2669,6 +2726,16 @@ link_unit(
 			continue;
 		}
 		matched++;
+		/* A title close to its track's, taken by rule 4: said, as a length
+		 * that rule 2 takes is. */
+		if (pair->title_fits_anchored && !pair->title_fits) {
+			const Track *near = &g_array_index(group->best->tracks, Track, pair->track);
+			gchar *quoted = clean_text(facts[i].title, -1, TITLE_SAID_CHARS);
+
+			g_ptr_array_add(close_titles, track_words(group->best, near));
+			g_ptr_array_add(close_quoted, quoted != NULL ? quoted : g_strdup(""));
+			close_named = close_named || f->title == NULL;
+		}
 		if (g_hash_table_contains(own, &f->file_id)) {
 			already++;
 			continue;
@@ -2755,6 +2822,15 @@ link_unit(
 		g_string_append_printf(lengths, " %u more %s longer or shorter than MusicBrainz lists %s.", outliers_said -
 			OUTLIERS_SAID, outliers_said - OUTLIERS_SAID == 1 ? "song is" : "songs are", outliers_said - OUTLIERS_SAID
 			== 1 ? "it" : "them");
+	/* (Rule 4.)  "Track 8's title tag differs slightly ("Lantern fall")."; a
+	 * title read from a file's name, the file having no title tag, is said
+	 * so. */
+	{
+		g_autofree gchar *close = close_words(close_titles, close_quoted, close_named);
+
+		if (close != NULL)
+			g_string_append_printf(lengths, " %s", close);
+	}
 	apart = g_strdup(lengths->str);
 	if (second == 0) {
 		g_autofree gchar *are = files_counted(*linked + already, unit->files->len, "its", "is a song of this album",
@@ -3144,19 +3220,43 @@ unfit_words(
 	return names->len > 0 ? names_said(names) : NULL;
 }
 
-/* @parts joined: "a", "a, and b", "a; b; and c". */
+/* @parts joined: "a", "a, and b", "a; b; and c"; with @semicolons (a part
+ * says ", and" itself), "a; and b" too. */
 static gchar *
-parts_joined(GPtrArray *parts)
-{
+parts_joined(
+	GPtrArray *parts,
+	gboolean   semicolons
+){
 	GString *out = g_string_new(NULL);
 	guint i;
 
 	for (i = 0; i < parts->len; i++) {
 		if (i > 0)
-			g_string_append(out, parts->len == 2 ? ", and " : i + 1 == parts->len ? "; and " : "; ");
+			g_string_append(out, parts->len == 2 && !semicolons ? ", and " : i + 1 == parts->len ? "; and " : "; ");
 		g_string_append(out, g_ptr_array_index(parts, i));
 	}
 	return g_string_free(out, FALSE);
+}
+
+/* A file whose title is not its track's, in words, by its title tag and the
+ * track's title, so that two names that look alike are not taken for the
+ * same: "08 - Lanternfall.mp3 is titled "Lantern fall", and track 8 is
+ * "Lanternfall"", or "... has no title tag, and track 8 is ...". */
+static gchar *
+title_misfit_words(
+	const DiskFile *f,
+	const gchar    *name,
+	const gchar    *track,
+	const gchar    *title
+){
+	g_autofree gchar *tag = clean_text(f->title, -1, TITLE_SAID_CHARS);
+	g_autofree gchar *theirs = clean_text(title, -1, TITLE_SAID_CHARS);
+	g_autofree gchar *is = theirs != NULL ? g_strdup_printf("%s is \"%s\"", track, theirs) :
+		g_strdup_printf("MusicBrainz gives %s no title", track);
+
+	if (tag == NULL)
+		return g_strdup_printf("%s has no title tag, and %s", name, is);
+	return g_strdup_printf("%s is titled \"%s\", and %s", name, tag, is);
 }
 
 /*
@@ -3164,12 +3264,13 @@ parts_joined(GPtrArray *parts)
  * name and number: the files that are not tracks of it ("01 - Example.flac
  * and 02 - Other.flac are not tracks of it"), then each track that a file
  * fits only in part ("track 12, Last Ferry, is 25 seconds longer than on the
- * release the files' tags name", "the title of 05 - Odd.flac is not that of
- * track 5, Harbour Clerk"), at most NAMES_SAID of those and how many more;
- * %NULL when nothing is.  @there: what the first length is weighed against,
- * in words (" than on that release"), or %NULL for " than on" the release by
- * its words or as the one the tags name.  *@wrong: how many files are
- * wrong.
+ * release the files' tags name", "05 - Odd.flac is titled "Odd", and track 5
+ * is "Harbour Clerk"", title_misfit_words()), at most NAMES_SAID of those
+ * and how many more; %NULL when nothing is.  A title close to its track's
+ * that rule 4 takes is not wrong.  @there: what the first length is weighed
+ * against, in words (" than on that release"), or %NULL for " than on" the
+ * release by its words or as the one the tags name.  *@wrong: how many
+ * files are wrong.
  */
 static gchar *
 misfit_words(
@@ -3183,6 +3284,7 @@ misfit_words(
 	g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *where = NULL;
 	gboolean than = FALSE;
+	gboolean titled = FALSE;
 	guint said = 0;
 	guint more = 0;
 	guint i;
@@ -3209,7 +3311,7 @@ misfit_words(
 			g_ptr_array_add(unfit, (gpointer)name);
 			continue;
 		}
-		if (pair->title_fits && pair->length_fits_anchored)
+		if (pair->title_fits_anchored && pair->length_fits_anchored)
 			continue;
 		if (said >= NAMES_SAID) {
 			more++;
@@ -3218,8 +3320,9 @@ misfit_words(
 		said++;
 		t = &g_array_index(group->best->tracks, Track, pair->track);
 		track = track_words(group->best, t);
-		if (!pair->title_fits) {
-			g_ptr_array_add(parts, g_strdup_printf("the title of %s is not that of %s, %s", name, track, t->title));
+		if (!pair->title_fits_anchored) {
+			g_ptr_array_add(parts, title_misfit_words(f, name, track, t->title));
+			titled = TRUE;
 		} else {
 			g_autofree gchar *seconds = apart_words(pair->longer_ms);
 
@@ -3238,7 +3341,7 @@ misfit_words(
 			"are not tracks of it"));
 	}
 	*wrong = unfit->len + said + more;
-	return parts->len > 0 ? parts_joined(parts) : NULL;
+	return parts->len > 0 ? parts_joined(parts, titled) : NULL;
 }
 
 /* What the folder's tags say against @group when every file fits a track:
@@ -3263,7 +3366,7 @@ album_misfit_words(
 			group->numbers_off == 1 ? "has" : "have", group->numbers_off == 1 ? "its" : "their"));
 	if (parts->len == 0)
 		g_ptr_array_add(parts, g_strdup("their titles and lengths are too far from its tracks"));
-	return parts_joined(parts);
+	return parts_joined(parts, FALSE);
 }
 
 /*

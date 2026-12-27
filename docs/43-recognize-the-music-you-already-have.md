@@ -118,6 +118,22 @@ that you use never waits for it.
    rule, one such file kept a whole album folder from being recognized. An
    import of a download weighs recording ids the same way.
 
+   A title tag that differs slightly from MusicBrainz's title also fits,
+   when the file's track number (and disc) and its length within 3 seconds
+   are the track's. Slightly means a space more or less, such as
+   "Saltmere 214" for "Saltmere214", or at most one mistyped letter in every
+   five, such as "Saltglass" for "Saltgrass". Numbers and words that make
+   another song must be the same on both sides, so "Part 1" never fits
+   "Part 2", "Intro" never fits "Outro", and "Example Light (Live)" never
+   fits "Example Light". Axis also reads the multiplication sign that
+   MusicBrainz writes in some titles as the letter x, takes MusicBrainz's
+   "[untitled]", "[unknown]" and "[no title]" as one title, and matches a
+   title made only of signs, such as ten slashes, when it is exactly the
+   same. The folder's card names each file whose title differs slightly,
+   for example "Track 8's title tag differs slightly ("Example Tyde")." An
+   import of a download is stricter: it asks you before it files a download
+   with such a title.
+
 Axis looks at folders whose files carry a release id first, because each
 costs one question to MusicBrainz. It asks MusicBrainz at most one question
 a second, in the lane that leaves room for people's own searches. What it
@@ -194,7 +210,12 @@ example "12 audio files in the library folder Music."
   - One or two files fit a track only in part, or are no track of it, or
     more lengths are off than Axis takes. The question names each file or
     track and what is wrong, for example "track 2, Lantern Weather, is 25
-    seconds longer than on the 2019 CD release (12 tracks)."
+    seconds longer than on the 2019 CD release (12 tracks)." When a title
+    is what differs, the question quotes the file's title tag and the
+    track's title, because a file's name can look like the track's title
+    while its tag says something else: for example "08 - Example
+    Tidings.flac is titled "Example Tidings", and track 8 is "Example
+    Tide"." A file without a title tag "has no title tag".
 - **Not recognized**: nothing fits, the folder's files name two albums,
   the folder holds more than 200 audio files, Axis couldn't read any of
   its files, or MusicBrainz didn't answer for it 5 times in a row. The card

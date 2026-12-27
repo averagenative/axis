@@ -233,24 +233,86 @@ words_same(
 
 struct _AxisMusicTitleForm
 {
-	gchar  *folded;	/* the folded, cleaned title */
-	gchar **words;	/* its words, censoring marks kept */
+	gchar    *folded;	/* the folded, cleaned title; a title of signs alone: its text, trimmed */
+	gchar   **words;	/* its words, censoring marks kept (%NULL for signs alone) */
+	gboolean  signs;	/* nothing is left of it folded: compared whole, as written */
+	gboolean  placeholder;	/* MusicBrainz's word for a title not known */
 };
+
+/* The multiplication sign (U+00D7), which MusicBrainz writes where a file's
+ * tag has the letter x ("tallow x amber"). */
+#define TIMES_SIGN "\xc3\x97"
+
+/* The words of a song's title (axis_release_title_words() with @keep), the
+ * multiplication sign read as the letter x.  Only the music title form reads
+ * it so: what other modules fold is left as it is. */
+static gchar *
+title_words(
+	const gchar *text,
+	const gchar *keep
+){
+	g_autoptr(GString) times = NULL;
+	const gchar *at;
+
+	if (text == NULL || strstr(text, TIMES_SIGN) == NULL)
+		return axis_release_title_words(text, keep);
+	times = g_string_new(NULL);
+	for (at = text; *at != '\0'; ) {
+		if (strncmp(at, TIMES_SIGN, 2) == 0) {
+			g_string_append_c(times, 'x');
+			at += 2;
+		} else {
+			g_string_append_c(times, *at);
+			at++;
+		}
+	}
+	return axis_release_title_words(times->str, keep);
+}
+
+/* Whether @text, trimmed, is one of MusicBrainz's titles for a track whose
+ * title is not known ("[untitled]", "[unknown]", "[no title]"), or a bare
+ * "untitled", in any case. */
+static gboolean
+placeholder_of(const gchar *text)
+{
+	static const gchar *const placeholders[] = { "[untitled]", "[unknown]", "[no title]", "untitled" };
+	g_autofree gchar *trimmed = g_strstrip(g_strdup(text));
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(placeholders); i++) {
+		if (g_ascii_strcasecmp(trimmed, placeholders[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
 
 AxisMusicTitleForm *
 axis_music_title_form_new(const gchar *text)
 {
 	g_autofree gchar *clean = axis_music_clean_title(text);
-	g_autofree gchar *folded = clean != NULL ? axis_release_title_words(clean, NULL) : NULL;
+	g_autofree gchar *folded = clean != NULL ? title_words(clean, NULL) : NULL;
 	g_autofree gchar *marked = NULL;
 	AxisMusicTitleForm *form;
 
-	if (folded == NULL || folded[0] == '\0')
+	if (folded == NULL)
 		return NULL;
+	if (folded[0] == '\0') {
+		/* (A title of signs alone, "\\\\\\\\\\" or "++++": its text, trimmed,
+		 * compared whole.) */
+		g_autofree gchar *trimmed = g_strstrip(g_strdup(text));
+
+		if (trimmed[0] == '\0')
+			return NULL;
+		form = g_new0(AxisMusicTitleForm, 1);
+		form->folded = g_steal_pointer(&trimmed);
+		form->signs = TRUE;
+		return form;
+	}
 	form = g_new0(AxisMusicTitleForm, 1);
-	marked = axis_release_title_words(clean, CENSOR_MARKS);
+	marked = title_words(clean, CENSOR_MARKS);
 	form->folded = g_steal_pointer(&folded);
 	form->words = marked != NULL ? g_strsplit(marked, " ", -1) : NULL;
+	form->placeholder = placeholder_of(text);
 	return form;
 }
 
@@ -267,7 +329,7 @@ axis_music_title_form_free(AxisMusicTitleForm *form)
 const gchar *
 axis_music_title_form_folded(const AxisMusicTitleForm *form)
 {
-	return form != NULL ? form->folded : NULL;
+	return form != NULL && !form->signs ? form->folded : NULL;
 }
 
 gboolean
@@ -279,7 +341,9 @@ axis_music_title_forms_same(
 
 	if (a == NULL || b == NULL)
 		return FALSE;
-	if (strcmp(a->folded, b->folded) == 0)
+	if (a->signs || b->signs)
+		return a->signs && b->signs && strcmp(a->folded, b->folded) == 0;
+	if (strcmp(a->folded, b->folded) == 0 || (a->placeholder && b->placeholder))
 		return TRUE;
 	if (a->words == NULL || b->words == NULL || g_strv_length(a->words) != g_strv_length(b->words))
 		return FALSE;
