@@ -7,7 +7,7 @@
 # reuses those layers (nothing is downloaded); keep them the same.  Only the
 # one test program is built, so that this check does not depend on every
 # other test passing in that stage.
-ARG DEBIAN_IMAGE=docker.io/library/debian:stable-slim@sha256:cd9f2189b62dc5ce003b22ad8cb109bbc3cef8ddcc8bc13771472a6edeb16980
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:fbfb4059d2127120aa05b6e6064523d2102552f0cf0026ddf0701c12f1f8f3e0
 
 
 FROM ${DEBIAN_IMAGE} AS build
