@@ -72,7 +72,13 @@ axis_music_core_title(const gchar *text);
  * censoring mark ("*", "%", "#", "@") stands for one letter, or where a
  * word of four letters or more that ends in "in" is the same word ending in
  * "ing" ("Goin'" and "Going").  "Example Light (Live Bonus Track)" is not
- * "Example Light", and "Sin" is not "Sing".
+ * "Example Light", and "Sin" is not "Sing".  (Stage 4.)  The multiplication
+ * sign (U+00D7) is the letter x, as a tag writes it; MusicBrainz's titles
+ * of a track whose title is not known, "[untitled]", "[unknown]" and "[no
+ * title]", and a bare "untitled", in any case, are one title; and a title of
+ * which nothing is left folded, signs alone ("\\\\\\", "++++"), is compared
+ * whole as written, trimmed: the same only as the same text.  Album titles
+ * are compared by the same rules.
  */
 gboolean
 axis_music_titles_same(
@@ -88,8 +94,9 @@ axis_music_titles_same(
  */
 typedef struct _AxisMusicTitleForm AxisMusicTitleForm;
 
-/* The forms of @text, or %NULL when it is no title (nothing is left of it
- * folded). */
+/* The forms of @text, or %NULL when it is no title (%NULL, text that is not
+ * readable, or nothing but spaces).  A title of which nothing is left
+ * folded (signs alone) has a form of its text as written, trimmed. */
 AxisMusicTitleForm *
 axis_music_title_form_new(const gchar *text);
 
@@ -98,7 +105,9 @@ axis_music_title_form_free(AxisMusicTitleForm *form);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicTitleForm, axis_music_title_form_free)
 
-/* Its folded, cleaned form (as axis_music_fold() of the cleaned title). */
+/* Its folded, cleaned form (as axis_music_fold() of the cleaned title, the
+ * multiplication sign read as x); %NULL for a title of signs alone, which
+ * has none and is compared whole. */
 const gchar *
 axis_music_title_form_folded(const AxisMusicTitleForm *form);
 

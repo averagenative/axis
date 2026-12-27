@@ -1333,6 +1333,45 @@ release_words(const Release *release)
 		"track" : "tracks");
 }
 
+/* At most @chars characters of @text (valid UTF-8, as the probe gives a
+ * tag), cut at a character. */
+static gchar *
+cut_text(
+	const gchar *text,
+	glong        chars
+){
+	return g_utf8_strlen(text, -1) > chars ? g_utf8_substring(text, 0, chars) : g_strdup(text);
+}
+
+/* (Stage 4.)  When the title of @file is what differs from its track's in
+ * @pair, its title tag and the track's title, so that a file's name that
+ * looks like the track's title is not taken for what was compared: ",
+ * which is titled "Lantern fall", and track 8 is "Lanternfall"", or ",
+ * which has no title tag, and ..."; else "". */
+static gchar *
+title_apart_words(
+	const AxisImportAlbumFile *file,
+	const AxisMusicPair       *pair,
+	const Release             *release
+){
+	const gchar *tag = file->media != NULL ? file->media->music.title : NULL;
+	g_autofree gchar *tagged = NULL;
+	g_autofree gchar *theirs = NULL;
+	g_autofree gchar *where = NULL;
+	const Track *t;
+
+	if (pair->track < 0 || pair->title_fits || (guint)pair->track >= release->tracks->len)
+		return g_strdup("");
+	t = &g_array_index(release->tracks, Track, pair->track);
+	where = release->media > 1 ? g_strdup_printf("disc %d, track %d", t->medium, t->position) :
+		g_strdup_printf("track %d", t->position);
+	theirs = t->title != NULL ? cut_text(t->title, 200) : NULL;
+	if (tag == NULL || tag[0] == '\0')
+		return g_strdup_printf(", which has no title tag, and %s is \"%s\"", where, theirs != NULL ? theirs : "");
+	tagged = cut_text(tag, 200);
+	return g_strdup_printf(", which is titled \"%s\", and %s is \"%s\"", tagged, where, theirs != NULL ? theirs : "");
+}
+
 static void
 refuse(
 	AxisImportAlbumVerdict *verdict,
@@ -2214,10 +2253,15 @@ album_decide(
 		    !overridden(overrides, "music_near") && !overridden(overrides, "music_far")) {
 			const AxisImportAlbumFile *worst = best.worst_file >= 0 ?
 				&files[g_array_index(audio, guint, best.worst_file)] : NULL;
+			g_autofree gchar *titled = worst != NULL ? title_apart_words(worst, &best.pairs[best.worst_file],
+				best_release) : g_strdup("");
 
+			/* (A title close to its track's, which recognition takes by rule
+			 * 4, is held here as before: a download is filed only when each
+			 * title fits exactly.) */
 			hold(verdict, "music_near", g_strdup_printf("%u of its tracks fit %s only in part (by length and not by "
-				"title, or the other way)%s%s. File these songs if they are its, or refuse this download.", MAX(bad, 1),
-				album->title, worst != NULL ? "; the farthest is " : "", worst != NULL ? worst->name : ""));
+				"title, or the other way)%s%s%s. File these songs if they are its, or refuse this download.", MAX(bad,
+				1), album->title, worst != NULL ? "; the farthest is " : "", worst != NULL ? worst->name : "", titled));
 			axis_music_assignment_clear(&best);
 			return;
 		}

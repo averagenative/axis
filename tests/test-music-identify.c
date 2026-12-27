@@ -2654,8 +2654,10 @@ test_lengths_recording_stale(Fixture *fx, gconstpointer data)
 }
 
 /* A folder far off names its files in the singular when there is one:
- * @data "one" (the folder's one file, a title that is not its track's),
- * "two" (1 of its 2 files differs). */
+ * @data "one" (the folder's one file, a title that is not its track's nor
+ * close to it, "Under Elms" for "Under Larches"), "two" (1 of its 2 files
+ * differs).  The sentence quotes the file's title tag and the track's
+ * title. */
 static void
 test_lengths_far_wording(Fixture *fx, gconstpointer data)
 {
@@ -2670,7 +2672,7 @@ test_lengths_far_wording(Fixture *fx, gconstpointer data)
 	if (!tools(fx))
 		return;
 	answer_album(fx, &larchwell, editions, G_N_ELEMENTS(editions));
-	g_ptr_array_add(specs, spec_of(1, larch_songs[5].ms, "Under Larch"));
+	g_ptr_array_add(specs, spec_of(1, larch_songs[5].ms, "Under Elms"));
 	if (two)
 		g_ptr_array_add(specs, spec_of(2, larch_songs[6].ms, larch_songs[6].title));
 	make_specs(fx, LARCH_DIR, disc2, specs);
@@ -2679,9 +2681,10 @@ test_lengths_far_wording(Fixture *fx, gconstpointer data)
 	assert_unit(fx, LARCH_DIR, "not_recognized far");
 	reason = reason_of(fx, LARCH_DIR);
 	g_assert_cmpstr(reason, ==, two ? "The files do not match the tracks of Larchwell (2014) by Mira Example closely "
-		"enough. 1 of the folder's 2 files differs: the title of 01 - Under Larch.flac is not that of disc 2, track 1, "
-		"Under Larches." : "The folder's one file does not match the tracks of Larchwell (2014) by Mira Example "
-		"closely enough: the title of 01 - Under Larch.flac is not that of disc 2, track 1, Under Larches.");
+		"enough. 1 of the folder's 2 files differs: 01 - Under Elms.flac is titled \"Under Elms\", and disc 2, track "
+		"1 is \"Under Larches\"." : "The folder's one file does not match the tracks of Larchwell (2014) by Mira "
+		"Example closely enough: 01 - Under Elms.flac is titled \"Under Elms\", and disc 2, track 1 is \"Under "
+		"Larches\".");
 }
 
 /*
@@ -2823,6 +2826,284 @@ test_lengths_recording_migration(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 9);
 }
 
+/* A song of Ferrowmoor whose title tag is typed otherwise: its index (from
+ * 0) and its tag. */
+typedef struct
+{
+	guint        index;
+	const gchar *title;
+} Retitled;
+
+/* Ferrowmoor's 12 songs in FERROW_DIR, tagged "N of 12" with its first
+ * release, each within a tenth of a second of its track, with the title tags
+ * of @retitled (ended by a NULL title) in place of their tracks' titles. */
+static void
+make_ferrowmoor_titled(
+	Fixture        *fx,
+	const Retitled *retitled
+){
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 1u);
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", "-R", id, NULL };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+	guint k;
+
+	for (i = 0; i < 12; i++) {
+		const gchar *title = ferrow_songs[i].title;
+
+		for (k = 0; retitled[k].title != NULL; k++) {
+			if (retitled[k].index == i)
+				title = retitled[k].title;
+		}
+		g_ptr_array_add(specs, spec_of(i + 1, ferrow_songs[i].ms + (i % 2 == 0 ? 40 : -60), title));
+	}
+	make_specs(fx, FERROW_DIR, options, specs);
+}
+
+/* Track 8's title tag one letter off (rule 4's shape b). */
+static const Retitled tyde[] = { { 7, "Example Tyde" }, { 0, NULL } };
+
+/*
+ * (Rule 4.)  12 files tagged with their release, each its track by disc,
+ * number and length, whose title tags differ slightly from MusicBrainz's
+ * titles: before, asked about ("the title of 08 - Example Tyde.flac is not
+ * that of track 8"), and with more than two such files not recognized.
+ * Now sure for the tagged release, every file linked, and the reason says
+ * it: @data "one" (one letter off, the tag quoted), "four" (spacing and
+ * single letters on four files, counted).
+ */
+static void
+test_lengths_title_close(Fixture *fx, gconstpointer data)
+{
+	static const Retitled four[] = {
+		{ 1, "SlateLantern" }, { 4, "Low marsh" }, { 7, "Example Tyde" }, { 9, "The Weir Clok" }, { 0, NULL }
+	};
+	gboolean many = g_strcmp0(data, "four") == 0;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+	guint before;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor_titled(fx, many ? four : tyde);
+	scan(fx);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 1);
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
+	g_assert_cmpint(album_state(fx, FERROW_DIR), ==, AXIS_ALBUM_IN_LIBRARY);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+		" WHERE t.title = 'Example Tide' AND t.position = 8"), ==, 1);
+	reason = reason_of(fx, FERROW_DIR);
+	g_assert_cmpstr(reason, ==, many ? "12 of this folder's 12 files match tracks of Ferrowmoor (2012) by Mira Example, "
+		"the 2012 CD release (12 tracks). The title tags of 4 files differ slightly from their tracks' titles." :
+		"12 of this folder's 12 files match tracks of Ferrowmoor (2012) by Mira Example, the 2012 CD release (12 "
+		"tracks). Track 8's title tag differs slightly (\"Example Tyde\").");
+	/* (The album's history says it too.) */
+	said = q(fx, "SELECT text FROM music_event WHERE kind = 'identified'");
+	g_assert_nonnull(strstr(said, many ? " The title tags of 4 files differ slightly" :
+		" Track 8's title tag differs slightly (\"Example Tyde\")."));
+}
+
+/* Tallowmere: three songs whose titles MusicBrainz writes with the
+ * multiplication sign. */
+static const Album tallowmere = { "b1000000-0000-4000-8000-000000000034", "Tallowmere", "2016-06-06", 4000 };
+static const Song tallow_songs[3] = {
+	{ "tallow \xc3\x97 amber", 201500 }, { "slate \xc3\x97 amber", 187250 }, { "fen \xc3\x97 copper", 233400 },
+};
+
+#define TALLOW_DIR "Mira Example/Tallowmere"
+
+/*
+ * (Rule 4's shape c.)  A folder of three files tagged with their release,
+ * each its track by number and length, whose title tags write "x" where
+ * MusicBrainz writes the multiplication sign: before, none of the three
+ * fitted by title and the folder was not recognized; now the sign is the
+ * letter x, the titles are their tracks' own, and the folder is sure with
+ * nothing to say of its titles.
+ */
+static void
+test_lengths_title_sign(Fixture *fx, gconstpointer data)
+{
+	const Edition editions[] = { { 50, "2016-06-06", { 3, 0 }, tallow_songs } };
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 50u);
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Tallowmere", "-y", "2016", "-T", "3", "-R", id, NULL };
+	static const gchar *const tags[] = { "tallow x amber", "slate x amber", "fen x copper" };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *reason = NULL;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_album(fx, &tallowmere, editions, G_N_ELEMENTS(editions));
+	for (i = 0; i < 3; i++)
+		g_ptr_array_add(specs, spec_of(i + 1, tallow_songs[i].ms + 300, tags[i]));
+	make_specs(fx, TALLOW_DIR, options, specs);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, TALLOW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, TALLOW_DIR), ==, 50);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 3);
+	reason = reason_of(fx, TALLOW_DIR);
+	g_assert_cmpstr(reason, ==, "3 of this folder's 3 files match tracks of Tallowmere (2016) by Mira Example, the "
+		"2016 CD release (3 tracks).");
+}
+
+/*
+ * (Rule 4.)  A title tag farther from its track's than the bound (track 8,
+ * "Example Tidings" for "Example Tide", 4 letters of 15), the file's number
+ * and length its track's: still asked, and the question names the file, its
+ * title tag and the track's title, so that a name that looks like the
+ * track's is not taken for what was compared.
+ */
+static void
+test_lengths_title_far(Fixture *fx, gconstpointer data)
+{
+	static const Retitled tidings[] = { { 7, "Example Tidings" }, { 0, NULL } };
+	g_autofree gchar *reason = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor_titled(fx, tidings);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "asked near");
+	reason = reason_of(fx, FERROW_DIR);
+	g_assert_cmpstr(reason, ==, "This may be Ferrowmoor (2012) by Mira Example, but 08 - Example Tidings.flac is "
+		"titled \"Example Tidings\", and track 8 is \"Example Tide\".");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+}
+
+/*
+ * The migration 20261227030000_music_recognize_titles_again: every album
+ * folder that waits for a person or was not recognized for a reason a title
+ * close to its track's can give (extra, far, near, release_other,
+ * tags_other), that no person answered or searched for and that the index
+ * has, is pending again and checked again, whether its files carry
+ * recording ids or not; a person's answer or search, a folder Axis is sure
+ * of, one the index lost, two albums alike and the other reasons are left
+ * as they are.  The real folder, asked about under the old rule, is
+ * recognized on the next pass, its files not read again.
+ */
+static void
+test_lengths_titles_migration(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *path;
+		const gchar *state;
+		const gchar *code;
+		const gchar *decided_by;
+		const gchar *search_album;
+		gboolean     again;
+	} rows[] = {
+		{ "X/far", "not_recognized", "far", NULL, NULL, TRUE },
+		{ "X/near", "asked", "near", NULL, NULL, TRUE },
+		{ "X/extra", "asked", "extra", NULL, NULL, TRUE },
+		{ "X/release-other", "asked", "release_other", NULL, NULL, TRUE },
+		{ "X/tags-other", "asked", "tags_other", NULL, NULL, TRUE },
+		{ "X/two-groups", "asked", "two_groups", NULL, NULL, FALSE },
+		{ "X/no-match", "not_recognized", "no_match", NULL, NULL, FALSE },
+		{ "X/lookup-failed", "not_recognized", "lookup_failed", NULL, NULL, FALSE },
+		{ "X/none-of-these", "not_recognized", "none_of_these", "admin", NULL, FALSE },
+		{ "X/far-searched", "not_recognized", "far", "admin", "Ferrowmoor", FALSE },
+		{ "X/near-answered", "asked", "near", "admin", NULL, FALSE },
+		{ "X/sure", "sure", NULL, NULL, NULL, FALSE },
+		{ "X/far-gone", "not_recognized", "far", NULL, NULL, FALSE },
+	};
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *update = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *start;
+	const gchar *end;
+	gint64 unit;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor_titled(fx, tyde);
+	scan(fx);
+	/* (Its files read, and its look-up not answered: the folder is there,
+	 * and pending.) */
+	axis_test_musicbrainz_failing(fx->mb, 1);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "pending -");
+	unit = unit_id(fx, FERROW_DIR);
+	g_assert_cmpint(unit, >, 0);
+	/* (Its files carry no recording id: the migration does not ask.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file WHERE recording_id IS NOT NULL"), ==, 0);
+	/* As the old rule left it: asked about, track 8's title not its own. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_disk_unit SET state = 'asked', code = 'near',"
+			" reason = 'This may be Ferrowmoor, but a title differs.', distance = 0.0021, worst = 0.0577,"
+			" problem = 'A made-up problem.', attempts = 1, retry_after = now() + interval '1 hour',"
+			" asked_at = now(), looked_at = now() WHERE id = %" G_GINT64_FORMAT, unit);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files,"
+			" file_ids, stamp, files_read, state, code, reason, distance, worst, decided_by, search_album, asked_at,"
+			" looked_at) SELECT u.root_id, 'album', '%s', '%s', u.files, u.file_ids, u.stamp, true, '%s', %s%s%s,"
+			" 'A made-up reason.', 0.1, 0.2, %s%s%s, %s%s%s, %s, now() FROM music_disk_unit u WHERE u.id = %"
+			G_GINT64_FORMAT, rows[i].path, rows[i].path, rows[i].state, rows[i].code != NULL ? "'" : "",
+			rows[i].code != NULL ? rows[i].code : "NULL", rows[i].code != NULL ? "'" : "",
+			rows[i].decided_by != NULL ? "'" : "", rows[i].decided_by != NULL ? rows[i].decided_by : "NULL",
+			rows[i].decided_by != NULL ? "'" : "", rows[i].search_album != NULL ? "'" : "", rows[i].search_album != NULL ?
+			rows[i].search_album : "NULL", rows[i].search_album != NULL ? "'" : "", rows[i].decided_by != NULL ? "now()" :
+			"NULL", unit);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	/* A folder the index lost, kept for a person's answer: left. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET gone_at = now() WHERE path = 'X/far-gone'");
+
+	g_assert_true(g_file_get_contents("data/migrations/20261227030000_music_recognize_titles_again.sql", &migration,
+		NULL, &error));
+	g_assert_no_error(error);
+	start = strstr(migration, "\nUPDATE music_disk_unit ");
+	g_assert_nonnull(start);
+	end = strstr(start, ";\n");
+	g_assert_nonnull(end);
+	update = g_strndup(start + 1, (gsize)(end - start));
+	axis_test_db_exec(fx->t->db, update);
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = q(fx, "SELECT state || ' ' || coalesce(code, '-') || ' ' || coalesce(reason, '-') ||"
+			" ' ' || coalesce(distance::text, '-') || ' ' || coalesce(decided_by, '-') || ' ' ||"
+			" coalesce(search_album, '-') || ' ' || files_read FROM music_disk_unit WHERE path = '%s'", rows[i].path);
+		g_autofree gchar *want = rows[i].again ? g_strdup("pending - - - - - true") :
+			g_strdup_printf("%s %s A made-up reason. 0.1 %s %s true", rows[i].state, rows[i].code != NULL ?
+			rows[i].code : "-", rows[i].decided_by != NULL ? rows[i].decided_by : "-", rows[i].search_album != NULL ?
+			rows[i].search_album : "-");
+
+		g_test_message("%s: %s", rows[i].path, got);
+		g_assert_cmpstr(got, ==, want);
+	}
+	assert_unit(fx, FERROW_DIR, "pending -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT " AND title_id IS NULL"
+		" AND asked_at IS NULL AND candidates = '{}' AND attempts = 0 AND problem IS NULL AND retry_after IS NULL"
+		" AND distance IS NULL AND worst IS NULL AND files_read", unit), ==, 1);
+
+	/* The next pass: the real folder recognized, with what its files said.
+	 * (The made-up rows are set aside: they share its files.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'not_recognized', code = 'no_match',"
+		" reason = 'A made-up reason.' WHERE path LIKE 'X/%%' AND state = 'pending'");
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
+}
+
 
 /* ── Missing songs ──────────────────────────────────────────────── */
 
@@ -2911,6 +3192,11 @@ main(int argc, char *argv[])
 		test_lengths_recording_migration);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/far-one-file", Fixture, "one", test_lengths_far_wording);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/far-two-files", Fixture, "two", test_lengths_far_wording);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-close", Fixture, "one", test_lengths_title_close);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-close-four", Fixture, "four", test_lengths_title_close);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-sign", Fixture, NULL, test_lengths_title_sign);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-far", Fixture, NULL, test_lengths_title_far);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/titles-migration", Fixture, NULL, test_lengths_titles_migration);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/named-and-stray", Fixture, "named-and-stray", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/stray-only", Fixture, "stray-only", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/most", Fixture, "most", test_album_folder_choice);

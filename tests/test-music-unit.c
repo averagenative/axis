@@ -120,6 +120,20 @@ test_words_titles_same(void)
 		{ "Sh*t Sample", "Shit Sample", TRUE },
 		{ "F**k Example", "Fuck Example", TRUE },
 		{ "Caf\xc3\xa9 Sample", "Cafe Sample", TRUE },
+		/* (Stage 4.)  The multiplication sign is the letter x. */
+		{ "tallow x amber", "tallow \xc3\x97 amber", TRUE },
+		{ "2x4 Example", "2\xc3\x97" "4 Example", TRUE },
+		/* MusicBrainz's titles of a track whose title is not known, and a
+		 * bare "untitled", are one title. */
+		{ "[untitled]", "[unknown]", TRUE },
+		{ "[unknown]", "[no title]", TRUE },
+		{ "Untitled", "[unknown]", TRUE },
+		{ " UNTITLED ", "[No Title]", TRUE },
+		{ "[unknown]", "Unknown", TRUE },
+		/* Signs alone: the same text is the same title. */
+		{ "\\\\\\\\\\\\\\\\\\\\", "\\\\\\\\\\\\\\\\\\\\", TRUE },
+		{ ">>>>>>>>>>", " >>>>>>>>>> ", TRUE },
+		{ "//////////", "//////////", TRUE },
 		/* Not the same. */
 		{ "Example Light (Live Bonus Track)", "Example Light", FALSE },
 		{ "Example Light (Live)", "Example Light", FALSE },
@@ -129,6 +143,18 @@ test_words_titles_same(void)
 		{ "Copperfen Nights", "Copperfen Nights Live", FALSE },
 		{ "Sh*t Sample", "Shut Samples", FALSE },
 		{ "", "", FALSE },
+		{ "   ", "   ", FALSE },
+		/* (Stage 4.)  A placeholder is not a title that only begins like
+		 * one, nor "Unknown" another placeholder (a song may be called so). */
+		{ "[untitled]", "Untitled Example", FALSE },
+		{ "[untitled]", "Unknown", FALSE },
+		{ "tallow x amber", "tallow amber", FALSE },
+		/* Signs alone: another text is another title, and no title of
+		 * letters is one of signs. */
+		{ "\\\\\\\\\\\\\\\\\\\\", ">>>>>>>>>>", FALSE },
+		{ "++++++++++", "//////////", FALSE },
+		{ ">>>>>>>>>>", ">>>>>>>>>", FALSE },
+		{ "++++++++++", "Example Light", FALSE },
 	};
 	guint i;
 
@@ -926,10 +952,13 @@ test_assign_distance(void)
 	g_assert_cmpfloat_with_epsilon(a.distance, 0.6 / 10.6, 1e-9);
 	axis_music_assignment_clear(&a);
 
-	/* A title one letter off: 1 of 13 letters, times 3 over 3 + 2 + 1 + 2. */
+	/* A title one letter off: 1 of 13 letters, times 3 over 3 + 2 + 1 + 2.
+	 * (Rule 4 takes it, its number and length the track's: the distance is
+	 * the same, /music/assign/title-anchored.) */
 	files[1].title = "Example Night";
 	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
 	g_assert_false(a.pairs[1].title_fits);
+	g_assert_true(a.pairs[1].title_fits_anchored);
 	g_assert_cmpfloat_with_epsilon(a.pairs[1].distance, 3.0 * (1.0 / 13.0) / 8.0, 1e-9);
 	axis_music_assignment_clear(&a);
 	/* A title with censoring marks is the track's own, by the rules of
@@ -1100,8 +1129,10 @@ test_assign_anchored(void)
  * on a pair whose title, number (on the file's disc, when it states one)
  * and length (within the anchored grace, or not known) are the track's, is
  * left out of the pair's distance, as a stale tag, and recorded on the pair
- * (recording_differs); with another title, another number or disc, or a
- * length beyond the anchored grace, it weighs 10 as before; the same id
+ * (recording_differs), and so is it when the title is close to the track's
+ * and taken by rule 4 (title_fits_anchored); with another title, another
+ * number or disc, or a length beyond the anchored grace (beyond the plain
+ * grace with a close title), it weighs 10 as before; the same id
  * weighs as before.  The assignment uses the same distance, so a file whose
  * stale id is another track's is still its own track's.
  */
@@ -1154,14 +1185,34 @@ test_assign_recording_stale(void)
 	g_assert_true(pair.recording_differs);
 	files[0].length_ms = 241000;
 
-	/* Another title (one letter of 13): the id weighs, over 3 + 2 + 1 + 2 +
-	 * 10. */
+	/* A title close to the track's (one letter of 13), taken by rule 4 as
+	 * its number and its length within 3 seconds name the track: the id is
+	 * left out too, the title's soft penalty over 3 + 2 + 1 + 2. */
 	files[0].title = "Example Night";
 	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
 	g_assert_cmpint(a.pairs[0].track, ==, 0);
 	g_assert_false(a.pairs[0].title_fits);
+	g_assert_true(a.pairs[0].title_fits_anchored);
 	g_assert_true(a.pairs[0].recording_differs);
-	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, (3.0 / 13.0 + 10.0) / 18.0, 1e-9);
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, (3.0 / 13.0) / 8.0, 1e-9);
+	axis_music_assignment_clear(&a);
+	/* A close title 5 seconds off: rule 4 asks for the plain grace, so the
+	 * title is not taken and the id weighs, over 3 + 2 + 1 + 2 + 10. */
+	files[0].length_ms = 246000;
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&files[0], &copperfen_tracks[0], AXIS_MUSIC_GRACE_MS,
+		&pair), (3.0 / 13.0 + 2.0 * (2000.0 / 37000.0) + 10.0) / 18.0, 1e-9);
+	g_assert_false(pair.title_fits_anchored);
+	g_assert_false(pair.length_fits_anchored);
+	files[0].length_ms = 241000;
+	/* Another title, beyond the bound ("example nights out", 6 of 18): the
+	 * id weighs, over 3 + 2 + 1 + 2 + 10. */
+	files[0].title = "Example Nights Out";
+	g_assert_true(axis_music_assign(&copperfen_folder, files, 3, &copperfen, AXIS_MUSIC_GRACE_MS, &a));
+	g_assert_cmpint(a.pairs[0].track, ==, 0);
+	g_assert_false(a.pairs[0].title_fits);
+	g_assert_false(a.pairs[0].title_fits_anchored);
+	g_assert_true(a.pairs[0].recording_differs);
+	g_assert_cmpfloat_with_epsilon(a.pairs[0].distance, (3.0 * (6.0 / 18.0) + 10.0) / 18.0, 1e-9);
 	g_assert_cmpfloat(a.worst, >, AXIS_MUSIC_TRACK_DISTANCE_MAX);
 	axis_music_assignment_clear(&a);
 	files[0].title = "Example Light";
@@ -1207,6 +1258,233 @@ test_assign_recording_stale(void)
 	g_assert_cmpint(a.pairs[2].track, ==, 2);
 	g_assert_true(a.pairs[0].recording_differs);
 	g_assert_cmpfloat_with_epsilon(a.distance, 0.0, 1e-12);
+	axis_music_assignment_clear(&a);
+}
+
+/*
+ * (Stage 4, rule 4.)  Two titles close to one another.  The shapes of a real
+ * collection's title tags against MusicBrainz's titles, with made-up names,
+ * are close: (a) spacing, (b) one letter mistyped; or the same: (c) the
+ * multiplication sign, (d) the placeholders, (e) signs alone, the same text.
+ * The pairs that are two songs are not, however few letters they differ by:
+ * another number in digits, in words or in roman numerals, an intro and an
+ * outro, a reprise, a live version, a remix.  The bound is pinned from both
+ * sides: 2 of 10 letters is close, 2 of 9 is not.
+ */
+static void
+test_assign_titles_near(void)
+{
+	static const struct { const gchar *a; const gchar *b; gboolean same; gboolean near; } rows[] = {
+		/* (a) */
+		{ "Saltmere 214", "Saltmere214", FALSE, TRUE },
+		{ "Wadin'In", "Wadin\xe2\x80\x99 In", FALSE, TRUE },
+		{ "Fen light", "Fenlight", FALSE, TRUE },
+		{ "B D Q", "BDQ", FALSE, TRUE },
+		/* (b) */
+		{ "Saltglass", "Saltgrass", FALSE, TRUE },
+		{ "Example Night", "Example Light", FALSE, TRUE },
+		{ "Copperfens", "Coppervans", FALSE, TRUE },
+		{ "Ferry", "Furry", FALSE, TRUE },
+		/* (c), (d), (e) */
+		{ "tallow x amber", "tallow \xc3\x97 amber", TRUE, TRUE },
+		{ "[untitled]", "[unknown]", TRUE, TRUE },
+		{ "\\\\\\\\\\\\\\\\\\\\", "\\\\\\\\\\\\\\\\\\\\", TRUE, TRUE },
+		{ ">>>>>>>>>>", ">>>>>>>>>", FALSE, FALSE },
+		{ "//////////", "++++++++++", FALSE, FALSE },
+		{ "++++++++++", "Example Light", FALSE, FALSE },
+		/* Beyond the bound. */
+		{ "Copperfen", "Coppervan", FALSE, FALSE },
+		{ "Sin", "Sing", FALSE, FALSE },
+		{ "Example Nights Out", "Example Light", FALSE, FALSE },
+		/* Two songs: each but "Intro" and "Outro" (2 of 5) within the bound
+		 * by its letters. */
+		{ "Part 1", "Part 2", FALSE, FALSE },
+		{ "Saltmere 214", "Saltmere 215", FALSE, FALSE },
+		{ "Part I", "Part II", FALSE, FALSE },
+		{ "Chapter Nine", "Chapter Five", FALSE, FALSE },
+		{ "Intro", "Outro", FALSE, FALSE },
+		{ "Copperfen Intro", "Copperfen Outro", FALSE, FALSE },
+		{ "The Slow and Silted Copperfen Lane", "The Slow and Silted Copperfen Lane (Reprise)", FALSE, FALSE },
+		{ "The Slow and Silted Copperfen Lane", "The Slow and Silted Copperfen Lane (Live)", FALSE, FALSE },
+		{ "The Slow and Silted Copperfen Lane", "The Slow and Silted Copperfen Lane (Remix)", FALSE, FALSE },
+		{ "Example Alive", "Example A Live", FALSE, FALSE },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		gboolean same = axis_music_titles_same(rows[i].a, rows[i].b);
+		gboolean near = axis_music_titles_near(rows[i].a, rows[i].b);
+
+		if (same != rows[i].same || near != rows[i].near || axis_music_titles_near(rows[i].b, rows[i].a) != near)
+			g_error("\"%s\" and \"%s\": same %d, near %d", rows[i].a, rows[i].b, same, near);
+	}
+	/* (Each of the two songs is within the bound by its letters: what keeps
+	 * them apart is what they count.) */
+	g_assert_cmpfloat(axis_music_title_distance("Part 1", "Part 2"), <=, AXIS_MUSIC_TITLE_NEAR_MAX);
+	g_assert_cmpfloat(axis_music_title_distance("Part I", "Part II"), <=, AXIS_MUSIC_TITLE_NEAR_MAX);
+	g_assert_cmpfloat(axis_music_title_distance("Chapter Nine", "Chapter Five"), <=, AXIS_MUSIC_TITLE_NEAR_MAX);
+	g_assert_cmpfloat(axis_music_title_distance("Copperfen Intro", "Copperfen Outro"), <=, AXIS_MUSIC_TITLE_NEAR_MAX);
+	g_assert_cmpfloat(axis_music_title_distance("The Slow and Silted Copperfen Lane",
+		"The Slow and Silted Copperfen Lane (Reprise)"), <=, AXIS_MUSIC_TITLE_NEAR_MAX);
+	g_assert_cmpfloat(axis_music_title_distance("The Slow and Silted Copperfen Lane",
+		"The Slow and Silted Copperfen Lane (Live)"), <=, AXIS_MUSIC_TITLE_NEAR_MAX);
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance("Copperfens", "Coppervans"), 0.2, 1e-12);
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance("Copperfen", "Coppervan"), 2.0 / 9.0, 1e-12);
+	/* Spaces alone, beyond the bound by its letters (2 of 5). */
+	g_assert_cmpfloat(axis_music_title_distance("B D Q", "BDQ"), >, AXIS_MUSIC_TITLE_NEAR_MAX);
+	/* Signs alone have no folded form: the same text is at 0, another at 1. */
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance(">>>>>>>>>>", ">>>>>>>>>>"), 0.0, 1e-12);
+	g_assert_cmpfloat_with_epsilon(axis_music_title_distance(">>>>>>>>>>", ">>>>>>>>>"), 1.0, 1e-12);
+	{
+		g_autoptr(AxisMusicTitleForm) signs = axis_music_title_form_new(" ++++++++++ ");
+		g_autoptr(AxisMusicTitleForm) times = axis_music_title_form_new("tallow \xc3\x97 amber");
+
+		g_assert_nonnull(signs);
+		g_assert_null(axis_music_title_form_folded(signs));
+		g_assert_cmpstr(axis_music_title_form_folded(times), ==, "tallow x amber");
+		g_assert_null(axis_music_title_form_new("   "));
+		g_assert_null(axis_music_title_form_new(NULL));
+	}
+	g_assert_false(axis_music_titles_near(NULL, "Example Light"));
+	g_assert_false(axis_music_titles_near("Example Light", NULL));
+	/* (What other modules fold is as it was: the shared folding drops the
+	 * sign.) */
+	{
+		g_autofree gchar *shared = axis_music_fold("tallow \xc3\x97 amber");
+
+		g_assert_cmpstr(shared, ==, "tallow amber");
+	}
+}
+
+/*
+ * (Stage 4, rule 4.)  A title close to its track's is taken as the track's
+ * (title_fits_anchored) only when the number is the track's (on its disc,
+ * when the file states one) and both lengths are known and within the plain
+ * grace of the source, never the long grace of rule 1; title_fits stays
+ * the exact fact, and the distance keeps the title's soft penalty.  The
+ * shapes of a real collection's tags, numbered and timed as their tracks,
+ * are all taken; an intro for an outro is not.
+ */
+static void
+test_assign_title_anchored(void)
+{
+	static const AxisMusicTrackFacts two_discs[] = {
+		{ 1, 1, 1, 241000, "Example Light", "Bo Sample", NULL },
+		{ 2, 1, 2, 241000, "Example Light", "Bo Sample", NULL },
+	};
+	static const AxisMusicTrackFacts shapes[] = {
+		{ 1, 1, 1, 201000, "Saltmere214", NULL, NULL },
+		{ 1, 2, 2, 202000, "Wadin\xe2\x80\x99 In", NULL, NULL },
+		{ 1, 3, 3, 203000, "Saltgrass", NULL, NULL },
+		{ 1, 4, 4, 204000, "tallow \xc3\x97 amber", NULL, NULL },
+		{ 1, 5, 5, 205000, "[unknown]", NULL, NULL },
+		{ 1, 6, 6, 206000, "\\\\\\\\\\\\\\\\\\\\", NULL, NULL },
+		{ 1, 7, 7, 207000, ">>>>>>>>>>", NULL, NULL },
+		{ 1, 8, 8, 208000, "Copperfen Outro", NULL, NULL },
+	};
+	static const struct { const gchar *title; gboolean exact; gboolean taken; } tags[] = {
+		{ "Saltmere 214", FALSE, TRUE },
+		{ "Wadin'In", FALSE, TRUE },
+		{ "Saltglass", FALSE, TRUE },
+		{ "tallow x amber", TRUE, TRUE },
+		{ "[untitled]", TRUE, TRUE },
+		{ "\\\\\\\\\\\\\\\\\\\\", TRUE, TRUE },
+		{ ">>>>>>>>>>", TRUE, TRUE },
+		{ "Copperfen Intro", FALSE, FALSE },
+	};
+	AxisMusicTrackFacts t = copperfen_tracks[0];
+	AxisMusicFileFacts file = { 241000, 1, -1, "Example Night", "Bo Sample", NULL };
+	AxisMusicReleaseFacts release = copperfen;
+	AxisMusicFileFacts files[G_N_ELEMENTS(shapes)];
+	AxisMusicPair pair;
+	AxisMusicAssignment a;
+	guint i;
+
+	t.recording_id = NULL;
+	/* Number and length the track's: taken, at the title's soft penalty, 1
+	 * of 13 letters times 3 over 3 + 2 + 1 + 2. */
+	g_assert_cmpfloat_with_epsilon(axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair),
+		3.0 * (1.0 / 13.0) / 8.0, 1e-9);
+	g_assert_false(pair.title_fits);
+	g_assert_true(pair.title_fits_anchored);
+	/* The number: none, or another. */
+	file.number = -1;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+	file.number = 2;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+	file.number = 1;
+	/* The disc, when the file states one: its own, taken; another, not. */
+	file.disc = 2;
+	(void)axis_music_track_distance(&file, &two_discs[1], AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_true(pair.number_fits);
+	g_assert_true(pair.title_fits_anchored);
+	(void)axis_music_track_distance(&file, &two_discs[0], AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.number_fits);
+	g_assert_false(pair.title_fits_anchored);
+	file.disc = -1;
+	/* The length known on both sides. */
+	file.length_ms = -1;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_true(pair.length_fits);
+	g_assert_false(pair.title_fits_anchored);
+	file.length_ms = 241000;
+	t.length_ms = -1;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+	t.length_ms = 241000;
+	/* The plain grace: 3 seconds off, taken; 3.001, not; 10 seconds, within
+	 * rule 1's long grace, not either, and rule 1 does not take the length
+	 * of a close title. */
+	file.length_ms = 244000;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_true(pair.title_fits_anchored);
+	file.length_ms = 244001;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+	g_assert_false(pair.length_fits_anchored);
+	file.length_ms = 251000;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+	g_assert_false(pair.length_fits_anchored);
+	/* The grace is the source's: on vinyl, 10 seconds is plain. */
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_LONG_MS, &pair);
+	g_assert_true(pair.length_fits);
+	g_assert_true(pair.title_fits_anchored);
+	file.length_ms = 241000;
+	/* Close: beyond the bound, not taken. */
+	file.title = "Example Nights Out";
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+	file.title = "Example Light";
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_true(pair.title_fits);
+	g_assert_true(pair.title_fits_anchored);
+	/* A file with no title is not close to any. */
+	file.title = NULL;
+	(void)axis_music_track_distance(&file, &t, AXIS_MUSIC_GRACE_MS, &pair);
+	g_assert_false(pair.title_fits_anchored);
+
+	/* The shapes, each numbered and timed as its track. */
+	release.tracks = shapes;
+	release.n_tracks = G_N_ELEMENTS(shapes);
+	for (i = 0; i < G_N_ELEMENTS(shapes); i++) {
+		files[i].length_ms = shapes[i].length_ms + 1200;
+		files[i].number = (gint)i + 1;
+		files[i].disc = -1;
+		files[i].title = tags[i].title;
+		files[i].artist = NULL;
+		files[i].recording_id = NULL;
+	}
+	g_assert_true(axis_music_assign(NULL, files, G_N_ELEMENTS(shapes), &release, AXIS_MUSIC_GRACE_MS, &a));
+	for (i = 0; i < G_N_ELEMENTS(shapes); i++) {
+		const AxisMusicPair *p = &a.pairs[i];
+
+		if (p->track != (gint)i || p->title_fits != tags[i].exact || p->title_fits_anchored != tags[i].taken)
+			g_error("\"%s\" against \"%s\": track %d, exact %d, taken %d", tags[i].title, shapes[i].title, p->track,
+				p->title_fits, p->title_fits_anchored);
+	}
 	axis_music_assignment_clear(&a);
 }
 
@@ -1541,6 +1819,8 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/distance", test_assign_distance);
 	g_test_add_func("/music/assign/anchored", test_assign_anchored);
 	g_test_add_func("/music/assign/recording-stale", test_assign_recording_stale);
+	g_test_add_func("/music/assign/titles-near", test_assign_titles_near);
+	g_test_add_func("/music/assign/title-anchored", test_assign_title_anchored);
 	g_test_add_func("/music/assign/album-evidence", test_assign_album_evidence);
 	g_test_add_func("/music/assign/largest", test_assign_largest);
 	g_test_add_func("/music/assign/name-facts", test_assign_name_facts);
