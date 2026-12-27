@@ -3550,7 +3550,8 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read, state,"
 		" code, reason, candidates, read_artist, read_album) VALUES (%" G_GINT64_FORMAT ", 'album',"
 		" 'Bo Sample/Copperfen', 'Bo Sample/Copperfen', 12, '%064d', true, 'asked', 'two_groups',"
-		" 'Its files fit 2 albums of that title. Say which it is.', '{%" G_GINT64_FORMAT "}', 'Bo Sample', 'Copperfen Nights')"
+		" 'The files fit 2 albums of that title. Choose the one it is.', '{%" G_GINT64_FORMAT "}', 'Bo Sample',"
+		" 'Copperfen Nights')"
 		" RETURNING id", root, 0, title);
 	unit = axis_test_db_query(fx->t->db, sql);
 	g_assert_nonnull(unit);
@@ -3562,15 +3563,41 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/on-disk");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Music on disk");
-	assert_contains(reply.body, "Axis has looked at 1 of 1 album folder: 0 recognized, 1 waits for you, 0 not "
+	assert_contains(reply.body, ">Progress<");
+	assert_contains(reply.body, "Axis has checked 1 of 1 album folder: 0 recognized, 1 waits for you, 0 not "
 		"recognized.");
+	assert_contains(reply.body, "Axis only reads tags and folder names here. It changes nothing on disk. When it is "
+		"sure of an album, it adds the album to Music with Get this album off, so nothing is searched for or downloaded "
+		"until you turn that on. It looks albums up at MusicBrainz&#39;s pace, so a large collection takes hours or days.");
+	assert_contains(reply.body, ">Waiting for you<");
+	assert_contains(reply.body, ">Not checked yet<");
+	assert_contains(reply.body, ">Loose songs<");
 	assert_contains(reply.body, "Bo Sample/Copperfen");
-	assert_contains(reply.body, "It is Copperfen Nights (2019) by Bo Sample");
-	assert_contains(reply.body, "It is none of these");
-	assert_contains(reply.body, "Search for its album");
+	assert_contains(reply.body, "12 audio files in the library folder ");
+	assert_contains(reply.body, "The files fit 2 albums of that title. Choose the one it is.");
+	/* One album asked about: yes or no, and it is not listed again. */
+	assert_contains(reply.body, ">Yes, it is this album</button>");
+	assert_contains(reply.body, ">No, it is another album</button>");
+	assert_lacks(reply.body, "It is Copperfen Nights (2019) by Bo Sample");
+	assert_lacks(reply.body, "None of these");
+	assert_contains(reply.body, "Axis applies your answer on its next pass, usually within a minute: it adds the "
+		"album to Music with this folder&#39;s files as its songs. Nothing on disk changes either way.");
+	assert_contains(reply.body, "If it is another album, search for it:");
+	assert_contains(reply.body, "Axis looks the album up at MusicBrainz on its next pass, ahead of the other "
+		"folders, and compares what it finds with this folder&#39;s files. If nothing fits clearly, it asks you "
+		"again.");
+	assert_contains(reply.body, ">Search for the album</button>");
 	assert_contains(reply.body, answer);
 	assert_csp_clean(reply.body);
 	save_page("on-disk.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=pending");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis has checked every folder.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=songs");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No loose songs were found.");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->viewer, "/music/on-disk");
 	g_assert_cmpuint(reply.status, !=, 200);
@@ -3580,7 +3607,7 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "<bdi>Bo Sample/Copperfen</bdi><span> in Music waits for you: Axis is not sure which "
+	assert_contains(reply.body, "<bdi>Bo Sample/Copperfen</bdi><span> in Music waits for you. Axis is not sure which "
 		"album it is.");
 	assert_contains(reply.body, row);
 	axis_test_reply_clear(&reply);
@@ -3596,10 +3623,42 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "6 album folders in Music wait for you");
+	assert_contains(reply.body, "6 album folders in Music wait for you. Axis is not sure which album each one is.");
 	assert_contains(reply.body, "href=\"/music/on-disk?show=asked\"");
 	assert_lacks(reply.body, row);
 	axis_test_reply_clear(&reply);
+
+	/* Two albums asked about: each listed, a button for each, and None of
+	 * these. */
+	{
+		gint64 remixes = title_of(fx, AXIS_TEST_MB_B8);
+		g_autofree gchar *two = NULL;
+		g_autofree gchar *two_page = NULL;
+
+		g_assert_cmpint(remixes, >, 0);
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read,"
+			" state, code, reason, candidates) VALUES (%" G_GINT64_FORMAT ", 'album', 'Bo Sample/Two', 'Bo Sample/Two',"
+			" 4, '%064d', true, 'asked', 'two_groups', 'The files fit 2 albums of that title. Choose the one it is.',"
+			" '{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}') RETURNING id", root, 9, title, remixes);
+		two = axis_test_db_query(fx->t->db, sql);
+		g_assert_nonnull(two);
+		two_page = g_strdup_printf("/music/on-disk?unit=%s", two);
+		reply = get_as(fx, fx->admin, two_page);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "<li>Copperfen Nights (2019) by Bo Sample");
+		assert_contains(reply.body, ">It is Copperfen Nights (2019) by Bo Sample</button>");
+		assert_contains(reply.body, ">It is Copperfen Nights (Remixes) (2020) by Bo Sample</button>");
+		assert_contains(reply.body, ">None of these</button>");
+		assert_lacks(reply.body, "Yes, it is this album");
+		assert_contains(reply.body, ">Every folder that waits for you</a>");
+		assert_csp_clean(reply.body);
+		axis_test_reply_clear(&reply);
+		g_free(sql);
+		sql = g_strdup_printf("UPDATE music_disk_unit SET state = 'not_recognized', code = 'none_of_these' WHERE id ="
+			" %s RETURNING id", two);
+		g_free(axis_test_db_query(fx->t->db, sql));
+	}
 
 	/* An answer that is not one of its own, then "It is" it: written, and
 	 * the job queued. */
@@ -3632,7 +3691,7 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Axis looks at it again in its next run, as you asked.");
+	assert_contains(reply.body, "Axis checks this folder again on its next pass, as you asked.");
 	axis_test_reply_clear(&reply);
 
 	/* (Review of pull request 207, finding 6.)  A folder that waits shows
@@ -3641,8 +3700,8 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	g_free(sql);
 	sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read, state,"
 		" attempts, problem, retry_after) VALUES (%" G_GINT64_FORMAT ", 'album', 'Bo Sample/Waits', 'Bo Sample/Waits',"
-		" 2, '%064d', true, 'pending', 1, 'MusicBrainz did not answer for it (a made-up failure): Axis asks again"
-		" later.', now() + interval '1 hour') RETURNING id", root, 7);
+		" 2, '%064d', true, 'pending', 1, 'MusicBrainz did not answer for this folder (a made-up failure). Axis asks"
+		" again later.', now() + interval '1 hour') RETURNING id", root, 7);
 	g_free(axis_test_db_query(fx->t->db, sql));
 	g_free(sql);
 	sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, files_read, state,"
@@ -3652,7 +3711,8 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/on-disk?show=pending");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Bo Sample/Waits");
-	assert_contains(reply.body, "MusicBrainz did not answer for it (a made-up failure): Axis asks again later.");
+	assert_contains(reply.body, "MusicBrainz did not answer for this folder (a made-up failure). Axis asks again "
+		"later.");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/on-disk?show=not_recognized");
 	g_assert_cmpuint(reply.status, ==, 200);

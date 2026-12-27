@@ -59,9 +59,9 @@ that you use never waits for it.
    album folder of its own, and the album around it stays an album.
    Songs in a folder whose own folders hold more songs than it does, such as
    three songs straight in `Bo Sample/` beside its albums, and songs at the
-   top of the Music folder are **songs on their own**. Axis lists them and
-   leaves them as they are: it doesn't recognize single songs, and it makes
-   no notice for them.
+   top of the Music folder are **loose songs**. Axis lists them and leaves
+   them alone: it doesn't recognize single songs, and it makes no notice for
+   them.
 2. **It reads each file once.** Axis reads each file's tags and length
    through the same read-only access that it uses for imports. It reads a
    file again only when its name, size, inode or modification time changes,
@@ -89,8 +89,26 @@ that you use never waits for it.
    Of an album's releases, Axis takes the one that every file fits. For
    example, a folder of 13 songs is the deluxe edition of 15 songs, not the
    standard edition of 12. When several releases fit alike, it takes the
-   album's main release, then the earliest, then the one with the fewest
-   tracks.
+   one that the tags' "of 12" names, then one with as many tracks as the
+   folder has files, then the one that the tags name, then the album's
+   main release, then the earliest, then the one with the fewest tracks.
+
+   A file's length fits its track within 3 seconds. When the file's title
+   and its track number (and disc, when the file says one) are the track's,
+   it fits within 10 seconds, because a length that someone typed into
+   MusicBrainz in whole seconds, or a short pause after the last song, is no
+   reason to doubt it. So 12 files "of 12" whose last song is 4 seconds
+   longer than on the CD of 12 tracks are that CD, and not a limited edition
+   of 30 tracks that has the song at their length.
+
+   Sometimes MusicBrainz has one length simply wrong. When every file of a
+   folder of 4 or more is a track of the release by its title, disc and
+   number, Axis still recognizes the album when at most one file in ten
+   (and at least one) is farther off by its length alone. It links that file
+   as its track, and the folder's card names it, for example "Disc 2, track
+   7, The Seventh Lock, is 1:45 longer than MusicBrainz lists it." When
+   another release of the album fits every file with nothing off, Axis asks
+   you instead, because that may be the edition that you have.
 
 Axis looks at folders whose files carry a release id first, because each
 costs one question to MusicBrainz. It asks MusicBrainz at most one question
@@ -107,21 +125,36 @@ recognized with that reason, and you can search for its album. When
 MusicBrainz answers for no folder at all, it's away: no folder is marked as
 not recognized, and each one only waits.
 
+When an update of Axis changes how it matches albums, Axis may check again
+the folders that wait for you or that it didn't recognize. It never undoes
+your answers or searches, and it doesn't read the files again. It asks
+MusicBrainz again: one question for a folder whose files carry a release
+id, and a search for one whose files don't.
+
+When an update of Axis reads more files as audio, for example MP3 files
+with very large tags, Axis reads again each file that it couldn't read as
+audio before. A folder that holds such a file is checked again, even one
+that Axis recognized: it keeps the album that it was recognized as. A
+folder that you answered or searched for keeps your answer, and its files
+aren't read again.
+
 ## What comes of each folder
 
-Open **Music**, then **Music on disk**. The **How far Axis is** card says,
-for example, "Axis has looked at 240 of 1,200 album folders: 220
-recognized, 4 wait for you, 16 not recognized." The tabs list the folders
-by what came of them.
+Open **Music**, then **Music on disk**. The **Progress** card says, for
+example, "Axis has checked 240 of 1200 album folders: 220 recognized, 4
+wait for you, 16 not recognized." The tabs list the folders by what came of
+them. Each folder's card starts with how many audio files it has, for
+example "12 audio files in the library folder Music."
 
 - **Recognized**: one album fits, every file is a track of one of its
   releases by title and length, and something beyond the tracks names that
   album: a MusicBrainz id in the tags, album and artist tags that agree on
   every file and name it, or the folders' names. A track without a file is
   no fault: one or two songs that you kept of an album are that album.
-  Axis adds the album to Music with:
-  - its switch off, so that Axis neither searches for it nor downloads
-    anything for it until you turn the switch on;
+  The card says "Recognized as" and the album, and how many of the
+  folder's files match its tracks. Axis adds the album to Music with:
+  - **Get this album** off, so that Axis neither searches for it nor
+    downloads anything for it until you turn that on;
   - **Found on disk** as how it came, the folder as its library folder, and
     the default format profile from **Music settings**;
   - the album's own folder, such as `Rock/Bo Sample/Copperfen Nights`, only
@@ -150,14 +183,17 @@ by what came of them.
     tags name, and asks rather than trusting the id.
   - The files fit an album, but their tags don't all name it and the
     folders' names don't either.
-  - One or two files fit a track only in part, or are no track of it.
+  - One or two files fit a track only in part, or are no track of it, or
+    more lengths are off than Axis takes. The question names each file or
+    track and what is wrong, for example "track 2, Lantern Weather, is 25
+    seconds longer than on the 2019 CD release (12 tracks)."
 - **Not recognized**: nothing fits, the folder's files name two albums,
   the folder holds more than 200 audio files, Axis couldn't read any of
-  its files, or MusicBrainz didn't answer for it 5 times in a row. Axis
-  makes no notice for these.
-- **Not looked at yet**: the folders that are left. A folder that waits to
+  its files, or MusicBrainz didn't answer for it 5 times in a row. The card
+  says which. Axis makes no notice for these.
+- **Not checked yet**: the folders that are left. A folder that waits to
   be tried again says why.
-- **Songs on their own**: the folders of loose songs from step 1.
+- **Loose songs**: the folders of loose songs from step 1.
 
 ### The album's own folder
 
@@ -193,7 +229,8 @@ of the lists. When the folder is back, so is your answer.
 ### Notices
 
 Each folder that waits for you makes one notice, "The folder ... in Music
-waits for you", that links to its row on **Music on disk**. When more than
+waits for you. Axis is not sure which album it is.", that links to its card
+on **Music on disk**. When more than
 five folders wait, one notice counts them all and links to the
 **Waiting for you** tab, and it stays one notice until three or fewer wait,
 so that answering a few doesn't turn it back into many. A first look at a
@@ -203,28 +240,29 @@ large collection makes one notice, not thousands. See
 ## Answer a folder that waits
 
 1. Open the notice, or open **Music on disk** and the **Waiting for you**
-   tab. Each folder shows why Axis asks and the albums that may be it, each
+   tab. Each folder says why Axis asks. When Axis asks about one album, the
+   sentence names it. When it asks about several, the card lists them, each
    with its year, its artist and what MusicBrainz says to tell them apart.
 2. Select one of these:
-   - **It is** and the album's name, for the album that the folder is.
-     Axis links the files that are tracks of that album as its songs. A
-     file that is no track of it is left as it is and isn't linked, and the
-     folder's row names it.
-   - **It is none of these**, when no album listed is it. The folder is
-     then listed as not recognized, and Axis leaves it so, even when its
-     files change.
-   - **Search for its album**, with the artist and the album's title, when
-     the right album isn't listed.
+   - **Yes, it is this album**, or **It is** and the album's name when
+     there are several. Axis links the files that are tracks of that album
+     as its songs. A file that isn't a track of it is left alone and isn't
+     linked, and the folder's card names it.
+   - **No, it is another album**, or **None of these** when there are
+     several. The folder is then listed as not recognized, and Axis leaves
+     it so, even when its files change. To name the album, search for it.
+   - Under "If it is another album, search for it:", enter the **Artist**
+     and the **Album**, and select **Search for the album**.
 
-Axis acts on your answer in the job's next run, within about a minute, and
-the folder's row then says what came of it. The page itself asks
-MusicBrainz nothing.
+Axis applies your answer on its next pass, usually within a minute, and the
+folder's card then says what came of it. The page itself asks MusicBrainz
+nothing.
 
 ## Search for a folder that wasn't recognized
 
 1. Open **Music on disk**, then the **Not recognized** tab.
-2. On the folder's card, write the **Artist** and the **Album**, and select
-   **Search for its album**.
+2. On the folder's card, enter the **Artist** and the **Album**, and select
+   **Search for the album**.
 
 The job searches MusicBrainz for that album ahead of the other folders,
 and matches the folder's files to it. If the files fit, the album is added
@@ -289,8 +327,8 @@ of the album:
   answers, or whose tags name the album's MusicBrainz id.
 - A folder whose tags or names give both the album's title and its artist.
   Names are compared whole: a folder of the artist "Sample" isn't one of
-  "Bo Sample". A folder that you answered **It is none of these** for is
-  never one.
+  "Bo Sample". A folder that you answered **None of these** or **No, it is
+  another album** for is never one.
 
 When one of these holds songs of yours, the import waits for you, files
 nothing, and makes one notice that links to the album. The album's page
@@ -346,12 +384,15 @@ was recorded.
 - Recognition takes time on a large collection: about an hour for 2,000
   albums whose files carry release ids, and several hours or days for many
   thousands without ids, at one question a second.
-- Songs on their own, such as a folder of singles or mixes, aren't
-  recognized. Axis lists them and leaves them as they are.
+- Loose songs, such as a folder of singles or mixes, aren't recognized.
+  Axis lists them and leaves them alone.
 - A folder that holds two albums, or more than 200 audio files, isn't
   recognized. Put each album in a folder of its own.
 - MP3 files keep their recording ids in a frame that Axis doesn't read, so
   an MP3 is matched by its release id, its tags, its name and its length.
+- A song that Axis linked although its length is far from what MusicBrainz
+  lists is counted as a song that you have. Axis records the difference,
+  but no other page shows it yet.
 - Axis groups files by their folders before it reads them. Two folders
   whose names aren't disc names, such as `One` and `Two`, are two album
   folders even when their tags say "Disc 1" and "Disc 2". Each is
@@ -386,19 +427,27 @@ was recorded.
   after a run cut short and taken up again; the switch off and no search
   or grab queued; an album managed already; disc folders, a Bonus folder,
   album tags that end in "(Disc 1)" and "[CD2]", and a folder of another
-  name inside an album; two albums in one folder; songs on their own; a
+  name inside an album; two albums in one folder; loose songs; a
   folder of 201 files; tags with a newline, a value of 5,000 bytes and
   bytes that aren't UTF-8; one and two songs of an album, with a release id
   and with tags only, in MP3 and FLAC; an album and the single of its title
   track, with and without "track 1 of 12"; 13 files of the deluxe edition
   and 12 of the standard one; an album under a genre's folder; two albums
   that fit alike, answered; an answer that links only the files that fit;
-  **It is none of these**; a person's search; release ids first;
+  **None of these**; a person's search; release ids first;
   MusicBrainz away for every folder, and for one folder only; a file that
   can't be opened; a release id that the files don't fit; a file rewritten
   in place; a folder that a scan missed, and its answers kept; the run's
   time limit and another job on the metadata queue; a restart; a
-  compilation of Various Artists; and Missing songs.
+  compilation of Various Artists; and Missing songs. On 2026-12-26 also the
+  lengths: a last song 4 seconds longer than the CD of 12 has it, with and
+  without its release id; 14 files of 16 each about 3 seconds longer than
+  lengths in whole seconds; another edition whose last song really is 25
+  seconds longer; a reissue of 27 files with one length and with two lengths
+  far off (recognized), with three (asked), and with one whose title
+  differs too (asked); 3 files with one 25 seconds off; files without track
+  numbers; the folders checked again after the update; and a file that
+  couldn't be read as audio, read again.
 - **Music on disk**, its notice for one folder and for six, an answer, a
   folder that waits and says why, a folder that a scan missed,
   **Missing songs**, its filter and its confirmation are covered by
@@ -423,7 +472,7 @@ was recorded.
   is taken up again; a folder at the top of the Music folder; **Get the
   missing songs** for the album's folder, and a new folder after it; and
   folders that hold no import (an artist "Sample", a title alone,
-  **It is none of these**).
+  **None of these**).
 - The answers on the album's page, their confirmations and notices are
   covered by `tests/test-web-music.c`.
 - Not run against a real collection, nor against the real MusicBrainz.

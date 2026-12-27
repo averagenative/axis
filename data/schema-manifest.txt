@@ -2370,6 +2370,7 @@ column	music_file.grab_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_file.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_file.import_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_file.length_ms	type=integer	null=yes	default=	identity=	generated=
+column	music_file.length_off_ms	type=integer	null=yes	default=	identity=	generated=
 column	music_file.lossless	type=boolean	null=yes	default=	identity=	generated=
 column	music_file.recording_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_file.release_name	type=text	null=yes	default=	identity=	generated=
@@ -3909,6 +3910,7 @@ constraint	music_file.music_file_file_id_fkey	type=foreign key	columns=file_id	r
 constraint	music_file.music_file_form	type=check	definition=CHECK char_lengthformat >= 1 AND char_lengthformat <= 20 AND codec IS NULL OR char_lengthcodec >= 1 AND char_lengthcodec <= 40 AND bit_depth IS NULL OR bit_depth >= 1 AND bit_depth <= 64 AND sample_rate IS NULL OR sample_rate >= 1 AND sample_rate <= 1536000 AND bitrate IS NULL OR bitrate >= 0 AND length_ms IS NULL OR length_ms >= 0 AND length_ms <= 86399999 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND tags = ANY ARRAY['pending'::text, 'axis'::text, 'own'::text] AND came = ANY ARRAY['import'::text, 'by_hand'::text, 'identify'::text, 'import_folder'::text] AND release_name IS NULL OR char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300	deferrable=no	valid=yes
 constraint	music_file.music_file_grab_id_fkey	type=foreign key	columns=grab_id	references=music_grab (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_file.music_file_length_off	type=check	definition=CHECK length_off_ms IS NULL OR length_off_ms >= '-86399999'::integer AND length_off_ms <= 86399999	deferrable=no	valid=yes
 constraint	music_file.music_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_file.music_file_recording_id_fkey	type=foreign key	columns=recording_id	references=meta_music_recording (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_file.music_file_track_id_fkey	type=foreign key	columns=track_id	references=meta_music_track (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes

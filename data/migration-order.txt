@@ -163,3 +163,4 @@
 20261226040003_music_navidrome.sql
 20261226100000_music_identify.sql
 20261226221014_probe_tagged_audio_again.sql
+20261227010000_music_recognize_again.sql

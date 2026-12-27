@@ -423,7 +423,7 @@ static const Case cases[] = {
 	{ "music.on_disk", "12", 1, "not_recognized", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
 	  "The folder Bo Sample/Copperfen Nights is listed as not recognized now.", T },
 	{ "music.on_disk", "12", 1, "pending", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
-	  "Axis is looking at the folder Bo Sample/Copperfen Nights again.", T },
+	  "Axis checks the folder Bo Sample/Copperfen Nights again on its next pass.", T },
 	{ "music.on_disk", "12", 1, "second_copy", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
 	  "The folder Bo Sample/Copperfen Nights is a second copy of an album that has its songs in another folder.", T },
 	{ "music.on_disk", "12", 1, "missed", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
