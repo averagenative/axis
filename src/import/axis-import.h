@@ -1847,6 +1847,15 @@ axis_import_delete_download(
  * @assign: the import is opened to be assigned by hand: its run reads the
  *   files and then waits for the assignment (blocked, with the reason
  *   "assign"), instead of deciding by the names
+ * @folder: (add-music-module, stage 4) what a person put into an import
+ *   folder: @root_id is that folder (a library folder of the kind Import),
+ *   @path a name in it, and the import is of the kind "folder", whose files
+ *   are moved into the library as a download's are (putting them there is
+ *   the person's leave to)
+ * @overrides: (nullable) with @folder, the codes of the owner's objections
+ *   that the person's putting the files there answers already, as an array
+ *   of PostgreSQL ("{music_part}": an album of which they have only some
+ *   songs)
  */
 typedef struct
 {
@@ -1858,6 +1867,8 @@ typedef struct
 	gint         position;
 	const gchar *user;
 	gboolean     assign;
+	gboolean     folder;
+	const gchar *overrides;
 } AxisImportManualSpec;
 
 /* Opens a manual import and queues its job.  Fails with
@@ -1866,6 +1877,17 @@ typedef struct
 gboolean
 axis_import_manual(
 	AxisImport                 *self,
+	const AxisImportManualSpec *spec,
+	gint64                     *import_id,
+	GError                    **error
+);
+
+/* axis_import_manual() inside the caller's transaction on @conn: so that a
+ * module records what the import is for in the same commit. */
+gboolean
+axis_import_manual_on(
+	AxisImport                 *self,
+	AxisDbConn                 *conn,
 	const AxisImportManualSpec *spec,
 	gint64                     *import_id,
 	GError                    **error

@@ -1528,6 +1528,240 @@ axis_music_missing_consent(
 	GError      **error
 );
 
+/* ── The import folder and duplicates (stage 4's second part) ───── */
+
+/*
+ * The import folder (axis-music-import-folder.c; design.md section 11, "The
+ * import folder"): a library folder for Music of the kind Import.  Each name
+ * at its top (an album's folder, or a file on its own) is looked at every
+ * minute; once it has stayed unchanged for AXIS_MUSIC_IMPORT_SETTLE_S, its
+ * hostile cases are judged, its audio files read and recognized by the
+ * rules of Music on disk, and an album recognized for sure is filed by the
+ * import of a download (an import of the kind "folder", which moves the
+ * files): the same checks, the same naming and the same question before
+ * filing among a person's own songs.  Anything less waits on the Import
+ * folder page under Music, with one notice for each that waits.
+ */
+#define AXIS_MUSIC_IMPORT_FOLDER_KIND       "music.import-folder"
+#define AXIS_MUSIC_IMPORT_FOLDER_SCHEDULE   "music.import-folder"
+#define AXIS_MUSIC_IMPORT_FOLDER_INTERVAL_S 60
+#define AXIS_MUSIC_IMPORT_FOLDER_KEY        "music.import-folder"
+#define AXIS_MUSIC_IMPORT_FOLDER_PATH       "/music/import-folder"
+#define AXIS_MUSIC_IMPORT_SETTLE_S          120
+/* The most audio files one album's folder may hold (more: it waits). */
+#define AXIS_MUSIC_IMPORT_SONGS_MAX         200
+
+typedef struct
+{
+	guint folders;		/* import folders looked at */
+	guint opened;		/* albums whose import was opened */
+	guint filed;		/* imports that ended filed */
+	guint waiting;		/* names that wait for a person now */
+	guint cleaned;		/* files sent to the recycle folder after filing */
+} AxisMusicImportFolderReport;
+
+/* One run of the job: every import folder of Music looked at once. */
+gboolean
+axis_music_import_folder_run(
+	AxisMusic                    *self,
+	GCancellable                 *cancellable,
+	AxisMusicImportFolderReport  *report,
+	GError                      **error
+);
+
+/* For tests: how long a name must stay unchanged, in milliseconds (-1: the
+ * default). */
+void
+axis_music_set_import_settle_ms(
+	AxisMusic *self,
+	gint       ms
+);
+
+/* For tests: the entries one look at an import folder reads at most (0: the
+ * bound, AXIS_IMPORT_WATCH_MAX_ENTRIES). */
+void
+axis_music_set_import_look_max(
+	AxisMusic *self,
+	guint      entries
+);
+
+/**
+ * AxisMusicImportFolderChoices:
+ * @dest_root_id: the Music folder (of the kind Keep) an album it adds files
+ *   into; 0 for none yet
+ * @profile_id: the profile of an album it adds; 0 for the default one
+ * @add_albums: an album that is not in Axis is added with its switch off
+ *   (else it waits for a person's Add the album and file it)
+ * @cleanup: once an album is filed and no audio file is left in its
+ *   folder, the files left in it go to the recycle folder of the disk and
+ *   the folders left empty are removed
+ */
+typedef struct
+{
+	gint64   dest_root_id;
+	gint64   profile_id;
+	gboolean add_albums;
+	gboolean cleanup;
+} AxisMusicImportFolderChoices;
+
+gboolean
+axis_music_import_folder_save(
+	AxisMusic                          *self,
+	gint64                              root_id,
+	const AxisMusicImportFolderChoices *choices,
+	const gchar                        *user,
+	GError                            **error
+);
+
+typedef enum
+{
+	AXIS_MUSIC_DROP_ANSWER,		/* it is the album @title_id */
+	AXIS_MUSIC_DROP_ADD,		/* add the album it is, and file it */
+	AXIS_MUSIC_DROP_FILE,		/* the import's question answered: @how, @question */
+	AXIS_MUSIC_DROP_AGAIN,		/* look at it again */
+	AXIS_MUSIC_DROP_LEAVE		/* leave it there: no notice, nothing filed */
+} AxisMusicDropAction;
+
+/* A person's answer about what was put into an import folder, refused with
+ * %AXIS_MUSIC_ERROR_REFUSED when it is not one its state offers, and
+ * %AXIS_MUSIC_ERROR_EXPIRED when the question changed since the page was
+ * shown.  The job is queued. */
+gboolean
+axis_music_drop_act(
+	AxisMusic            *self,
+	gint64                drop_id,
+	AxisMusicDropAction   action,
+	gint64                title_id,
+	const gchar          *how,
+	const gchar          *question,
+	const gchar          *user,
+	GError              **error
+);
+
+/* One name in an import folder, for its page. */
+typedef struct
+{
+	gint64     id;
+	gchar     *shown;		/* its name, as shown */
+	gboolean   is_folder;
+	gchar     *state;		/* settling, waiting, importing, filed, left */
+	gchar     *code;		/* why it waits */
+	gchar     *reason;
+	guint      files;
+	guint      songs;
+	guint64    size;
+	gint64     title_id;
+	gchar     *title_label;	/* "Copperfen Nights by Bo Sample" */
+	gint64     album_id;
+	GArray    *candidates;	/* gint64 meta_title ids */
+	GPtrArray *candidate_labels;
+	gint64     import_id;
+	gchar     *import_reason;	/* the import's blocker's code, while blocked */
+	gchar     *question;	/* the token of the import's question */
+	gchar     *import_state;	/* its import's state (waiting, running...), %NULL for none */
+} AxisMusicDrop;
+
+void
+axis_music_drop_free(AxisMusicDrop *drop);
+
+typedef struct
+{
+	gint64     root_id;
+	gchar     *name;
+	gint64     dest_root_id;
+	gint64     profile_id;
+	gboolean   add_albums;
+	gboolean   cleanup;
+	gboolean   chosen;		/* its choices were saved once, by a person */
+	GPtrArray *drops;		/* AxisMusicDrop: waiting first */
+	guint      total;		/* the names it holds, of which @drops are the first */
+} AxisMusicImportFolder;
+
+void
+axis_music_import_folder_free(AxisMusicImportFolder *folder);
+
+/* The import folders of Music and what is in each (at most 200 names of
+ * each, those that wait first). */
+gboolean
+axis_music_import_folders(
+	AxisMusic   *self,
+	GPtrArray  **folders,
+	GError     **error
+);
+
+/* Duplicates (axis-music-duplicates.c; design.md section 11, "Duplicates"):
+ * the copies of one album in the library, the album's own and each folder
+ * recognized as a second copy of it.  Nothing is ever chosen for a person. */
+typedef struct
+{
+	gchar     *key;		/* "u<unit id>", or "a" for the album's songs */
+	gchar     *root_name;
+	gchar     *folder;		/* shown */
+	gchar     *formats;		/* "FLAC", "FLAC, MP3" */
+	guint      songs;		/* its audio files */
+	guint      matched;		/* of them, files matched to a track of the album */
+	guint      unmatched;	/* of them, files Axis did not match to a track */
+	GPtrArray *unmatched_names;
+	guint64    size;
+	gboolean   own;		/* the album's own copy (its songs are linked) */
+	gchar     *reason;		/* what recognition said of it */
+	gchar     *digest;		/* of its files as they are, and of @lost */
+	GPtrArray *names;		/* the names of the files Delete this copy moves */
+	GPtrArray *lost;		/* the songs only this copy holds, by title */
+	GArray    *lost_ids;	/* gint64: their recordings, in the same order */
+} AxisMusicCopy;
+
+typedef struct
+{
+	gint64     album_id;
+	gchar     *label;
+	gchar     *signature;	/* of the copies, for Keep both */
+	GPtrArray *copies;		/* AxisMusicCopy */
+} AxisMusicCopies;
+
+void
+axis_music_copies_free(AxisMusicCopies *copies);
+
+/* The albums that have two copies or more, that a person did not keep
+ * both of as they are (at most 300); or with @album_id one album's
+ * copies, kept or not. */
+gboolean
+axis_music_copies_list(
+	AxisMusic   *self,
+	gint64       album_id,
+	GPtrArray  **albums,
+	GError     **error
+);
+
+/* Delete this copy: the audio files of the copy @key moved into the
+ * recycle folder of its disk (all of the album's own copy; of a second copy,
+ * those matched to a track of the album), while the copy and the songs only
+ * it holds are as @digest says (AXIS_MUSIC_ERROR_EXPIRED otherwise) and
+ * another copy stays.  Refused while an import or a grab of the album is
+ * open.  Once the own copy is gone, its second copies are recognized again
+ * first.  *@moved: how many files went. */
+gboolean
+axis_music_copy_delete(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *key,
+	const gchar  *digest,
+	const gchar  *user,
+	guint        *moved,
+	GError      **error
+);
+
+/* Keep both: the album is no longer listed while its copies are as
+ * @signature says. */
+gboolean
+axis_music_copies_keep(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *signature,
+	const gchar  *user,
+	GError      **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_MUSIC_H */

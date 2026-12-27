@@ -1683,7 +1683,8 @@ test_album_folder_choice(Fixture *fx, gconstpointer data)
 
 /* Every kind of music_event the code writes. */
 static const gchar *const event_kinds[] = {
-	"abandoned", "added", "attention", "blocklisted", "changed", "completed", "failed", "followed", "grabbed",
+	"abandoned", "added", "attention", "blocklisted", "changed", "completed", "copies_kept", "copy_deleted", "failed",
+	"followed", "grabbed",
 	"identified", "import_action", "import_blocked", "import_waiting", "imported", "not_sent", "release_chosen",
 	"removal", "removed", "searched", "skipped", "unblocked", "unfollowed", "upgraded",
 };
@@ -1712,12 +1713,16 @@ kind_taken(
  * (Finding 9.)  The check of music_event.kind takes every kind the code
  * writes, and no other; and its rebuild in this branch's migration keeps
  * every kind it had and every kind a row holds, whatever their characters
- * (a digit, a capital, a quote, a comma).
+ * (a digit, a capital, a quote, a comma); and so does the rebuild of the
+ * import folder's migration (stage 4's second part).
  */
 static void
 test_event_kinds(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const odd[] = { "stage2_x", "Kept", "it's", "a, b" };
+	static const gchar *const migrations[] = {
+		"data/migrations/20261226100000_music_identify.sql", "data/migrations/20261227020000_music_import_folder.sql"
+	};
 	g_autofree gchar *migration = NULL;
 	g_autofree gchar *block = NULL;
 	g_autofree gchar *listed = NULL;
@@ -1727,6 +1732,7 @@ test_event_kinds(Fixture *fx, gconstpointer data)
 	const gchar *start;
 	const gchar *end;
 	guint i;
+	guint m;
 
 	(void)data;
 	axis_test_db_exec(fx->t->db, "CREATE FUNCTION axis_test_kind_taken(k text) RETURNS boolean LANGUAGE plpgsql AS"
@@ -1757,22 +1763,26 @@ test_event_kinds(Fixture *fx, gconstpointer data)
 
 		axis_test_db_exec(fx->t->db, sql);
 	}
-	g_assert_true(g_file_get_contents("data/migrations/20261226100000_music_identify.sql", &migration, NULL, &error));
-	g_assert_no_error(error);
-	start = strstr(migration, "\nDO $$\n");
-	g_assert_nonnull(start);
-	end = strstr(start + 1, "\n$$;\n");
-	g_assert_nonnull(end);
-	block = g_strndup(start + 1, (gsize)(end - start) + 3);
-	axis_test_db_exec(fx->t->db, block);
-	axis_test_db_exec(fx->t->db, "ALTER TABLE music_event VALIDATE CONSTRAINT music_event_kind");
-	for (i = 0; i < G_N_ELEMENTS(event_kinds); i++)
-		g_assert_true(kind_taken(fx, event_kinds[i]));
-	for (i = 0; i < G_N_ELEMENTS(odd); i++)
-		g_assert_true(kind_taken(fx, odd[i]));
-	g_assert_false(kind_taken(fx, "made_up"));
-	g_assert_false(kind_taken(fx, "it"));
-	g_assert_false(kind_taken(fx, "a"));
+	for (m = 0; m < G_N_ELEMENTS(migrations); m++) {
+		g_clear_pointer(&migration, g_free);
+		g_clear_pointer(&block, g_free);
+		g_assert_true(g_file_get_contents(migrations[m], &migration, NULL, &error));
+		g_assert_no_error(error);
+		start = strstr(migration, "\nDO $$\n");
+		g_assert_nonnull(start);
+		end = strstr(start + 1, "\n$$;\n");
+		g_assert_nonnull(end);
+		block = g_strndup(start + 1, (gsize)(end - start) + 3);
+		axis_test_db_exec(fx->t->db, block);
+		axis_test_db_exec(fx->t->db, "ALTER TABLE music_event VALIDATE CONSTRAINT music_event_kind");
+		for (i = 0; i < G_N_ELEMENTS(event_kinds); i++)
+			g_assert_true(kind_taken(fx, event_kinds[i]));
+		for (i = 0; i < G_N_ELEMENTS(odd); i++)
+			g_assert_true(kind_taken(fx, odd[i]));
+		g_assert_false(kind_taken(fx, "made_up"));
+		g_assert_false(kind_taken(fx, "it"));
+		g_assert_false(kind_taken(fx, "a"));
+	}
 }
 
 

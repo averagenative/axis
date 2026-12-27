@@ -511,7 +511,9 @@ axis_web_storage_media_select(
 	"folder page. Once a book is filed, Axis cleans up after it (a setting on that page, on unless you turn it off): " \
 	"a second copy of the book, and the covers and other small files left in its folder, go to the recycle folder of " \
 	"the disk, and a folder left empty is removed. The folder must be a folder inside the disk, not the disk's top; " \
-	"Axis does not scan it, and no book has it as its folder."
+	"Axis does not scan it, and no book has it as its folder. A library folder for Music can be an import folder too: " \
+	"put album folders into it, and Axis files each album it recognizes into the Music folder you choose for it on " \
+	"the Import folder page under Music."
 
 /* (Stage 3.)  Which books it holds is on the Calibre library page under
  * Books. */
@@ -529,10 +531,29 @@ const gchar *
 axis_web_storage_root_kind_label(AxisRootMode mode)
 {
 	return mode == AXIS_ROOT_MODE_HANDOVER ? "An ingest folder that a library application watches" :
-		mode == AXIS_ROOT_MODE_IMPORT ? "An import folder: Axis takes the books put here and files them" :
+		mode == AXIS_ROOT_MODE_IMPORT ? "An import folder: Axis takes the books or the music put here and files them" :
 		mode == AXIS_ROOT_MODE_CALIBRE ? "A Calibre library that Axis only reads" :
 		"A folder Axis keeps itself";
 }
+
+/* (add-music-module, stage 4's second part.)  The two kinds of a folder
+ * for Music. */
+#define KIND_MUSIC_KEEP_TEXT "Axis files each album's songs in it as Artist/Album (Year)/NN - Title and keeps them " \
+	"there; it also recognizes the albums you put into it yourself. An album's page shows its folder."
+#define KIND_MUSIC_IMPORT_TEXT "Put album folders here. Axis takes each folder once it stops changing, checks its " \
+	"songs as it checks a download, recognizes its album, and moves the songs into the album's Music folder. What " \
+	"it is not sure of, and anything that is not an album's folder, stays here and waits for you on the Import " \
+	"folder page under Music. The folder must be a folder inside the disk, not the disk's top; Axis does not scan " \
+	"it, and no album has it as its folder."
+
+static HtmxNode *
+kind_option_full(
+	const gchar  *prefix,
+	AxisRootMode  mode,
+	const gchar  *help,
+	gboolean      checked,
+	gboolean      music
+);
 
 static HtmxNode *
 kind_option(
@@ -540,6 +561,17 @@ kind_option(
 	AxisRootMode  mode,
 	const gchar  *help,
 	gboolean      checked
+){
+	return kind_option_full(prefix, mode, help, checked, FALSE);
+}
+
+static HtmxNode *
+kind_option_full(
+	const gchar  *prefix,
+	AxisRootMode  mode,
+	const gchar  *help,
+	gboolean      checked,
+	gboolean      music
 ){
 	HtmxDiv *div = htmx_div_new();
 	HtmxInput *input = htmx_input_new(HTMX_INPUT_RADIO);
@@ -564,7 +596,8 @@ kind_option(
 		HtmxP *line = htmx_p_new();
 		HtmxSpan *before = htmx_span_new();
 		HtmxSpan *after = htmx_span_new();
-		HtmxA *link = htmx_a_new_with_href(mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_URL :
+		HtmxA *link = htmx_a_new_with_href(music ? AXIS_WEB_MUSIC_IMPORT_FOLDER_GUIDE_URL :
+			mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_URL :
 			mode == AXIS_ROOT_MODE_CALIBRE ? AXIS_WEB_BOOKS_ON_DISK_GUIDE_URL : AXIS_WEB_HANDOVER_GUIDE_URL);
 
 		/* Where the folder and the application are set up: the guide. */
@@ -573,7 +606,8 @@ kind_option(
 			"import folder, and what it leaves there for you, is in the guide " : mode == AXIS_ROOT_MODE_CALIBRE ?
 			"How to add the library read-only, and what Axis reads in it, is in the guide " : "How to share the folder "
 			"with the library application, and which owner and mode it needs, is in the guide ");
-		htmx_node_set_text_content(HTMX_NODE(link), mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME :
+		htmx_node_set_text_content(HTMX_NODE(link), music ? AXIS_WEB_MUSIC_IMPORT_FOLDER_GUIDE_NAME :
+			mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME :
 			mode == AXIS_ROOT_MODE_CALIBRE ? AXIS_WEB_BOOKS_ON_DISK_GUIDE_NAME : AXIS_WEB_HANDOVER_GUIDE_NAME);
 		htmx_a_set_target(link, "_blank");
 		htmx_a_set_rel(link, "noreferrer noopener");
@@ -595,15 +629,30 @@ axis_web_storage_root_kind_field(
 	HtmxP *note = htmx_p_new();
 
 	htmx_element_add_class(HTMX_ELEMENT(set), "field");
-	ADD(set, htmx_legend_new_with_text("Kind of folder (Books only)"));
+	ADD(set, htmx_legend_new_with_text("Kind of folder (Books and Music only)"));
 	htmx_element_add_class(HTMX_ELEMENT(note), "help");
-	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of four kinds. A folder that "
-		"holds anything else is always one Axis keeps.");
+	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of four kinds, and one for Music "
+		"is one Axis keeps or an import folder. A folder that holds anything else is always one Axis keeps.");
 	ADD(set, note);
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_KEEP, KIND_KEEP_TEXT, mode == AXIS_ROOT_MODE_KEEP));
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_HANDOVER, KIND_HANDOVER_TEXT, mode == AXIS_ROOT_MODE_HANDOVER));
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_IMPORT, KIND_IMPORT_TEXT, mode == AXIS_ROOT_MODE_IMPORT));
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_CALIBRE, KIND_CALIBRE_TEXT, mode == AXIS_ROOT_MODE_CALIBRE));
+	return HTMX_NODE(set);
+}
+
+HtmxNode *
+axis_web_storage_root_kind_field_music(
+	const gchar  *prefix,
+	AxisRootMode  mode
+){
+	HtmxFieldset *set = htmx_fieldset_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(set), "field");
+	ADD(set, htmx_legend_new_with_text("Kind of folder"));
+	ADD(set, kind_option_full(prefix, AXIS_ROOT_MODE_KEEP, KIND_MUSIC_KEEP_TEXT, mode != AXIS_ROOT_MODE_IMPORT, FALSE));
+	ADD(set, kind_option_full(prefix, AXIS_ROOT_MODE_IMPORT, KIND_MUSIC_IMPORT_TEXT, mode == AXIS_ROOT_MODE_IMPORT,
+		TRUE));
 	return HTMX_NODE(set);
 }
 

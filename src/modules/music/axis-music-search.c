@@ -157,7 +157,7 @@ load(
 	}
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT r.name, coalesce(r.volume_id, 0), v.name,"
-	        " coalesce(floor(extract(epoch FROM a.waiting_since) * 1000000)::bigint, 0)"
+	        " coalesce(floor(extract(epoch FROM a.waiting_since) * 1000000)::bigint, 0), " AXIS_MUSIC_COPY_WAITS_SQL("a")
 	        " FROM music_album a LEFT JOIN library_root r ON r.id = a.root_id LEFT JOIN volume v ON v.id = r.volume_id"
 	        " WHERE a.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
@@ -215,6 +215,11 @@ load(
 		*skip = "it has every song in the library";
 	else if (!target->by_hand && !facts->get_missing)
 		*skip = "Get this album is off for it";
+	/* (Stage 4's second part.)  A copy of it in a Music folder waits to be
+	 * recognized again: its songs may be there. */
+	else if (!target->by_hand && axis_db_result_get_n_rows(row) > 0 &&
+	         g_strcmp0(axis_db_result_get_text(row, 0, 4), "t") == 0)
+		*skip = "a copy of it in a Music folder waits to be recognized again";
 	else if (!target->by_hand && facts->future)
 		*skip = "it is not out yet";
 	*want_out = want;
@@ -1253,6 +1258,9 @@ axis_music_run_schedule(
 		"  AND j.state IN ('queued', 'running'))"
 		/* (Task 3.16.)  One whose every song is filed, as load() skips it. */
 		" AND NOT " AXIS_MUSIC_WHOLE_SQL
+		/* (Stage 4's second part.)  Nor one a copy of which waits to be
+		 * recognized again, as load() skips it. */
+		" AND NOT " AXIS_MUSIC_COPY_WAITS_SQL("a")
 		" ORDER BY a.last_search_at ASC NULLS FIRST, a.added_at, a.id LIMIT 500", 0, NULL, &rows, error);
 	for (i = 0; ok && i < axis_db_result_get_n_rows(rows); i++) {
 		AxisVolumeState state = AXIS_VOLUME_OFFLINE;
