@@ -46,11 +46,8 @@
 
 /* ── What resolve() gathers ─────────────────────────────────────── */
 
-/* (Stage 4.)  What a question begins with when a person's answer to filing
- * among their songs no longer fits it (album_decide()), and the most
- * folders of theirs one question names. */
-#define AXIS_MUSIC_ASKED_AGAIN \
-	"Your folders changed since you answered, so Axis asks again. "
+/* (Stage 4.)  The most folders of a person's one question names (what it
+ * begins with when it is asked again: AXIS_MUSIC_ASKED_AGAIN). */
 #define AXIS_MUSIC_PERSON_DIRS_ASKED 8
 
 typedef struct
@@ -116,6 +113,12 @@ typedef struct
 	gchar           *agreed_how;
 	gchar           *agreed_question;
 	gchar          **missing_folders;
+	/* (Stage 4.)  What was put into an import folder: that folder's name,
+	 * for the questions (%NULL for a download), and the token of the
+	 * question of tracks that fit only in part that a person said yes to
+	 * (%NULL for none): the yes counts for that question only. */
+	gchar           *drop_folder;
+	gchar           *near_question;
 	/* The artist's folder is named after the artist (not a genre's or a
 	 * letter's): finished() records it for the artist. */
 	gboolean         artist_dir_fits;
@@ -250,6 +253,8 @@ album_free(Album *album)
 	g_free(album->agreed_how);
 	g_free(album->agreed_question);
 	g_strfreev(album->missing_folders);
+	g_free(album->drop_folder);
+	g_free(album->near_question);
 	g_free(album);
 }
 
@@ -1014,6 +1019,10 @@ resolve(
 				album->agreed_how = g_strdup(axis_db_result_get_text(agreed, 0, 0));
 				album->agreed_question = g_strdup(axis_db_result_get_text(agreed, 0, 1));
 			}
+		} else if (!axis_music_drop_agreed(conn, album_id, &album->agreed_how, &album->agreed_question,
+		        &album->near_question, &album->drop_folder, error)) {
+			/* (What was put into an import folder: its answer is on its row.) */
+			return FALSE;
 		}
 		if (!axis_db_conn_exec(conn, "SELECT f FROM music_album a, unnest(a.missing_folders) WITH ORDINALITY AS x (f, n)"
 		        " WHERE a.id = $1::bigint ORDER BY x.n", 1, params, &folders, error))
@@ -1895,8 +1904,9 @@ folder_question(
 					filing->len == 1 ? "song" : "songs", names));
 			}
 			list = names_capped(said, 3);
-			g_string_append_printf(out, " Of this download, Axis %s%s.", list, filing->len == 0 ? ": it files nothing" :
-				"");
+			g_string_append_printf(out, " Of %s%s, Axis %s%s.", album->drop_folder != NULL ?
+				"these files from the import folder " : "this download", album->drop_folder != NULL ?
+				album->drop_folder : "", list, filing->len == 0 ? ": it files nothing" : "");
 		}
 		/* What each answer does. */
 		if (filing->len > 0 && plan->beside != NULL && strcmp(plan->code, "music_folder_doubt") != 0) {
@@ -2232,7 +2242,12 @@ album_decide(
 		 * next looked for; a person's grab is left as it is, with nothing
 		 * filed, not refused.) */
 		if (lacks > 0 && lacking == lacks) {
-			if (target->grab_set_aside) {
+			/* (What was put into an import folder is held as a person's
+			 * grab is, so that its import ends filing nothing and is not
+			 * refused, album_left() of axis-import-run.c: looking at it
+			 * again changes nothing, and the drop waits as one whose album
+			 * has every song does, axis-music-import-folder.c.) */
+			if (target->grab_set_aside || album->drop_folder != NULL) {
 				hold(verdict, "nothing_wanted", g_strdup_printf("It brings none of the %u songs %s lacks.", lacks,
 					album->title));
 				verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
@@ -2250,20 +2265,36 @@ album_decide(
 			return;
 		}
 		if ((bad > 0 || best.distance >= AXIS_MUSIC_ALBUM_DISTANCE_MAX || best.worst >= AXIS_MUSIC_TRACK_DISTANCE_MAX) &&
-		    !overridden(overrides, "music_near") && !overridden(overrides, "music_far")) {
+		    !overridden(overrides, "music_far")) {
 			const AxisImportAlbumFile *worst = best.worst_file >= 0 ?
 				&files[g_array_index(audio, guint, best.worst_file)] : NULL;
-			g_autofree gchar *titled = worst != NULL ? title_apart_words(worst, &best.pairs[best.worst_file],
-				best_release) : g_strdup("");
-
 			/* (A title close to its track's, which recognition takes by rule
 			 * 4, is held here as before: a download is filed only when each
 			 * title fits exactly.) */
-			hold(verdict, "music_near", g_strdup_printf("%u of its tracks fit %s only in part (by length and not by "
-				"title, or the other way)%s%s%s. File these songs if they are its, or refuse this download.", MAX(bad,
-				1), album->title, worst != NULL ? "; the farthest is " : "", worst != NULL ? worst->name : "", titled));
-			axis_music_assignment_clear(&best);
-			return;
+			g_autofree gchar *titled = worst != NULL ? title_apart_words(worst, &best.pairs[best.worst_file],
+				best_release) : g_strdup("");
+			g_autofree gchar *text = g_strdup_printf("%u of its tracks fit %s only in part (by length and not by "
+				"title, or the other way)%s%s%s. File these songs if they are its, or %s%s%s.", MAX(bad, 1),
+				album->title, worst != NULL ? "; the farthest is " : "", worst != NULL ? worst->name : "", titled,
+				album->drop_folder != NULL ? "leave these files from the import folder " : "refuse this download",
+				album->drop_folder != NULL ? album->drop_folder : "", album->drop_folder != NULL ? " where they are" :
+				"");
+			gboolean agreed = overridden(overrides, "music_near");
+
+			/* (What was put into an import folder can change while it waits:
+			 * a person's yes holds for the question they read, and the files
+			 * as they are now are asked about again.) */
+			if (agreed && album->drop_folder != NULL) {
+				g_autofree gchar *token = axis_import_held_token("music_near", text);
+
+				agreed = g_strcmp0(album->near_question, token) == 0;
+			}
+			if (!agreed) {
+				hold(verdict, "music_near", album->drop_folder != NULL && album->near_question != NULL ?
+					g_strconcat(AXIS_MUSIC_NEAR_ASKED_AGAIN, text, NULL) : g_steal_pointer(&text));
+				axis_music_assignment_clear(&best);
+				return;
+			}
 		}
 	}
 

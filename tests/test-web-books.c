@@ -1070,9 +1070,9 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 	 * are checked with the import folder's cases). */
 	reply = get_as(fx, fx->admin, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "<legend>Kind of folder (Books only)</legend>");
-	assert_contains(reply.body, "A library folder for Books is one of four kinds. A folder that holds anything else "
-		"is always one Axis keeps.");
+	assert_contains(reply.body, "<legend>Kind of folder (Books and Music only)</legend>");
+	assert_contains(reply.body, "A library folder for Books is one of four kinds, and one for Music is one Axis keeps "
+		"or an import folder. A folder that holds anything else is always one Axis keeps.");
 	assert_contains(reply.body, "<input id=\"roots-mode-keep\" checked=\"checked\" type=\"radio\" name=\"mode\" "
 		"value=\"keep\" />");
 	assert_contains(reply.body, "<label for=\"roots-mode-keep\">A folder Axis keeps itself</label>");
@@ -1508,8 +1508,9 @@ import_folders(Fixture *fx)
 	/* The form offers the kind, with its words and its guide. */
 	reply = get_as(fx, fx->admin, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "A library folder for Books is one of four kinds.");
-	assert_contains(reply.body, "An import folder: Axis takes the books put here and files them");
+	assert_contains(reply.body, "A library folder for Books is one of four kinds, and one for Music is one Axis keeps "
+		"or an import folder.");
+	assert_contains(reply.body, "An import folder: Axis takes the books or the music put here and files them");
 	assert_contains(reply.body, "Put book files here, or folders of them. Axis takes each file once it stops changing, "
 		"checks it, finds its book, and moves it into the Books folder you choose for it on the Import folder page");
 	assert_contains(reply.body, "Once a book is filed, Axis cleans up after it (a setting on that page, on unless you "

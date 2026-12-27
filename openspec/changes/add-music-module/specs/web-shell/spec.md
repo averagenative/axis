@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Music is a media type under Media
-When the Music module is on, Media's second row SHALL name Music after Movies, TV and Books, and Music's third row SHALL list its pages in this order: All, Artists, Wanted, Missing songs (from the stage that recognizes music on disk), History, and for administrators Format profiles, Music settings, Music on disk, Import folder (while a Music import folder exists) and Tag plans (from the stage of Fix tags). Wherever the interface names the type (navigation, headings, the search's kind and its results' tabs, the dashboard and its checklist, form labels), it SHALL say "Music", and an album's page and an artist's page SHALL be the module's own.
+When the Music module is on, Media's second row SHALL name Music after Movies, TV and Books, and Music's third row SHALL list its pages in this order: All, Artists, Wanted, Missing songs (from the stage that recognizes music on disk), History, and for administrators Format profiles, Music settings, Music on disk, Import folder and Tag plans (from the stage of Fix tags). Wherever the interface names the type (navigation, headings, the search's kind and its results' tabs, the dashboard and its checklist, form labels), it SHALL say "Music", and an album's page and an artist's page SHALL be the module's own.
 
 #### Scenario: Four media types
 - **WHEN** the movies, TV, Books and Music modules are on and an album's page is open

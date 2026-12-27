@@ -482,11 +482,46 @@ Missing songs SHALL list the albums that have some of their songs and lack at mo
 - **THEN** the confirmation says that the 2 songs it lacks go into that folder, beside the person's songs, and the album's next download files them there without asking
 
 ### Requirement: Two copies of one album are listed under Duplicates
-(Not built in stage 4's first pull request: it is task 6.6, with "Delete this copy". Until then a second copy SHALL be listed on Music on disk only, and nothing SHALL delete it.) Duplicates SHALL list two folders recognized as one release group, with both paths, their formats and sizes. "Delete this copy" SHALL go to a confirmation page that names the folder and the number of its files and says that they go into the recycle folder of their disk, for how long; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are.
+Duplicates SHALL list each album of which the library holds two copies: the folder its songs are linked in and each folder recognized for sure as a second copy of its release group, with each copy's folder, format, number of songs and size. Axis SHALL NOT say which copy is better, SHALL NOT choose one, and SHALL NOT delete a copy by itself. "Delete this copy" SHALL go to a confirmation page that names the folder, the number and the names of its audio files, the files of the album's own copy that Axis did not match to a track, that they go into the recycle folder of their disk and for how long, and that the other copy stays; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are. It SHALL be refused while an import or a grab of the album is open, and when the copy changed since the page was shown. "Keep both" SHALL take the album off the list until one of its copies changes.
 
 #### Scenario: Two copies
 - **WHEN** two folders are recognized as "Copperfen Nights"
 - **THEN** Duplicates lists both, and no file of either is moved until a person confirms "Delete this copy" for one
+
+#### Scenario: Delete this copy
+- **WHEN** a person confirms "Delete this copy" for the second copy of "Copperfen Nights"
+- **THEN** its 12 audio files are in the recycle folder of their disk, the album's own copy is as it was, and the album is no longer listed
+
+#### Scenario: Keep both
+- **WHEN** a person selects "Keep both" for "Copperfen Nights"
+- **THEN** the album is no longer listed, no file is moved, and the album is listed again once a file of either copy changes
+
+### Requirement: A Music import folder files the albums put into it
+A Music library folder SHALL be able to be of the kind import, with the Music folder an album it adds is filed into, the format profile of such an album, whether it adds an album that Axis does not have (on by default) and "Clean up after filing" (off by default). A name put at its top SHALL be taken once it has settled as a Books import folder's is, and its songs SHALL be filed by an import of the shared pipeline, checked as a download is checked, into the album's folder by the naming choice; no other path SHALL file them. An album SHALL be filed only when recognition is sure of it; anything else SHALL wait on the import folder page with its reason and the answers that fit, with one notice for each name that waits. An album that has every song already SHALL NOT be filed, and its row SHALL say so; an album that has some SHALL get only the songs it lacks. Nothing SHALL be filed into a folder that holds the person's own files without their yes, as an album's import asks it. A song on its own, the songs of several album folders, an archive, a symbolic link, a name with a control character, folders deeper than the watch reads, a name that is no music and a file still being written SHALL each wait with its reason and file nothing. No tag SHALL be written into a song it files. "Clean up after filing" SHALL move only the small files that go with an album, and only when no audio file is left in the name's folder, into the recycle folder, and remove the folders left empty.
+
+#### Scenario: An album filed
+- **WHEN** a person puts the folder "Bo Sample - Copperfen Nights (2019)" with its 12 songs into the import folder, and the album is in Axis with no songs
+- **THEN** once it has settled, an import of the kind folder files the 12 songs into the album's folder at the naming choice's names, and the import folder holds none of them
+
+#### Scenario: The album is complete already
+- **WHEN** the album has its 12 songs and a person puts another copy of them into the import folder
+- **THEN** nothing is filed, and the row says that Axis has every song of it
+
+#### Scenario: Waits for an answer
+- **WHEN** the songs fit two albums alike
+- **THEN** nothing is filed, the row asks which album it is with a button for each, one notice links to it, and after the answer the songs are filed
+
+#### Scenario: Missing songs only
+- **WHEN** the album has 6 of its 12 songs and the folder put there holds all 12
+- **THEN** the 6 it lacks are filed with no question, and the other 6 stay in the import folder
+
+#### Scenario: Tags untouched
+- **WHEN** an album is filed from the import folder
+- **THEN** each song filed is the file put there, byte for byte
+
+#### Scenario: A hostile name
+- **WHEN** a person puts an archive, a symbolic link, or a folder with a control character in its name into the import folder
+- **THEN** it waits with its reason, nothing is unpacked, followed or filed, and the name is shown escaped
 
 ### Requirement: An artist is followed by a person's choice
 An administrator SHALL be able to follow an artist from the artist's page, by choosing one of two modes, the album types to take (the studio albums and the EPs unless changed), and the format profile and Music folder of what the follow adds. An artist SHALL NOT be followed until a person chooses it, and a follow SHALL NOT be a monitored flag: it adds albums, each with its own switch on, and it has no other effect on the albums it added. Pressing Follow, and opening or posting any page of a follow, SHALL NOT make a request to MusicBrainz; the work that needs MusicBrainz SHALL be done by a background job.

@@ -698,7 +698,7 @@ done_message(const gchar *key)
 	if (g_strcmp0(key, "settings-saved") == 0)
 		return "The scan settings have been saved. They apply from the next scan.";
 	if (g_strcmp0(key, "kind-saved") == 0)
-		return "The kind of folder has been saved. It applies to the next book imported into it.";
+		return "The kind of folder has been saved. It applies to what is imported into it next.";
 	return NULL;
 }
 
@@ -716,6 +716,30 @@ kind_card(
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "root-kind");
 	axis_web_notice_put(placed, card, "root-kind");
+	/* (add-music-module, stage 4's second part.)  A folder for Music is one
+	 * Axis keeps, or an import folder. */
+	if (root->media_type == AXIS_MEDIA_MUSIC) {
+		ADD(card, axis_web_storage_text("help", root->mode == AXIS_ROOT_MODE_IMPORT ?
+			"This is an import folder: Axis takes each album folder put here once it stops changing, checks its songs "
+			"as it checks a download, recognizes its album, and moves the songs into the album's Music folder. What "
+			"waits for you, and the folder's choices, are on the Import folder page under Music. Axis does not scan "
+			"it." : "Axis keeps the music it imports in this folder, and recognizes the albums you put into it."));
+		if (root->mode == AXIS_ROOT_MODE_IMPORT) {
+			g_autofree gchar *href = g_strdup_printf("/music/import-folder#folder-%" G_GINT64_FORMAT, root->id);
+			HtmxP *line = htmx_p_new();
+
+			ADD(line, link_to(href, "Open the Import folder page"));
+			ADD(card, line);
+		}
+		if (!axis_web_request_is_admin(request))
+			return card;
+		form = axis_web_auth_post_form(request, action);
+		htmx_element_add_class(HTMX_ELEMENT(form), "form");
+		ADD(form, axis_web_storage_root_kind_field_music("root-mode", root->mode));
+		axis_web_auth_add(form, axis_web_auth_button("Save the kind of folder", NULL));
+		ADD(card, form);
+		return card;
+	}
 	ADD(card, axis_web_storage_text("help", root->mode == AXIS_ROOT_MODE_HANDOVER ?
 		"This is an ingest folder: Axis hands each book it imports to the library application that watches it, and "
 		"keeps no copy. Axis does not scan it." :
@@ -812,7 +836,7 @@ root_page(
 	card = axis_web_storage_card("Location and scan schedule");
 	facts = facts_new();
 	fact(facts, "Holds", axis_media_type_label(root->media_type));
-	if (root->media_type == AXIS_MEDIA_BOOKS)
+	if (root->media_type == AXIS_MEDIA_BOOKS || root->media_type == AXIS_MEDIA_MUSIC)
 		fact(facts, "Kind", axis_web_storage_root_kind_label(root->mode));
 	if (volume != NULL) {
 		g_autofree gchar *state = g_strdup_printf("%s (%s)", volume->name,
@@ -826,8 +850,9 @@ root_page(
 		g_strdup_printf("Every %u hours", view->interval_seconds / 3600) :
 		g_strdup_printf("Every %u minutes", view->interval_seconds / 60);
 	fact(facts, "Scanned", root->mode == AXIS_ROOT_MODE_HANDOVER ? "Never: another program takes what is in an "
-		"ingest folder" : root->mode == AXIS_ROOT_MODE_IMPORT ? "Never: Axis looks at an import folder every minute "
-		"for book files to file elsewhere" : root->mode == AXIS_ROOT_MODE_CALIBRE ? "Never: Axis reads a Calibre "
+		"ingest folder" : root->mode == AXIS_ROOT_MODE_IMPORT ? root->media_type == AXIS_MEDIA_MUSIC ?
+		"Never: Axis looks at an import folder every minute for album folders to file elsewhere" : "Never: Axis looks at "
+		"an import folder every minute for book files to file elsewhere" : root->mode == AXIS_ROOT_MODE_CALIBRE ? "Never: Axis reads a Calibre "
 		"library's metadata.opf files once a day, and when you ask, on the Calibre library page under Books" : every);
 	if (view->patterns[0] != NULL) {
 		g_autofree gchar *joined = g_strjoinv("  ", view->patterns);
@@ -845,7 +870,7 @@ root_page(
 	ADD(card, facts);
 	ADD(content, card);
 
-	if (root->media_type == AXIS_MEDIA_BOOKS)
+	if (root->media_type == AXIS_MEDIA_BOOKS || root->media_type == AXIS_MEDIA_MUSIC)
 		ADD(content, kind_card(request, root, &placed));
 	/* An ingest folder or an import folder is never scanned: no scan to
 	 * show or ask for. */
