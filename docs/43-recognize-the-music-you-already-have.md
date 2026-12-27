@@ -107,8 +107,24 @@ that you use never waits for it.
    (and at least one) is farther off by its length alone. It links that file
    as its track, and the folder's card names it, for example "Disc 2, track
    7, The Seventh Lock, is 1:45 longer than MusicBrainz lists it." When
-   another release of the album fits every file with nothing off, Axis asks
-   you instead, because that may be the edition that you have.
+   another release of the album fits every file with nothing off, Axis may
+   take it instead, as the next paragraph says.
+
+   Sometimes the tags name another edition of the album than the one that
+   the files are. For example, one track is 16 seconds longer than on the
+   edition that the release id in the tags names, or one file is no track of
+   that edition, and every file fits another edition of the same album
+   exactly. The album isn't in doubt, so Axis recognizes the folder as the
+   edition that fits, without asking, and the card says so: "The files' tags
+   name another edition, which they do not fit: track 12, Glass Ferry, is 16
+   seconds longer than on that edition." A complete album stays complete:
+   when the edition that the tags name has a track for each file and no
+   more, Axis takes another edition only if it has as many tracks, so 12
+   songs with one length off are the CD of 12, not 12 songs of a limited
+   edition of 30. Axis changes nothing in the files: their tags keep the
+   other edition's id. An import of a download doesn't
+   do this: it goes by the release id in the tags and asks you, or refuses
+   the download.
 
    A file's recording id is strong evidence when it's the track's. When it
    isn't, but the file's title, its disc and number, and its length (within
@@ -195,16 +211,23 @@ example "12 audio files in the library folder Music."
   An album that Axis manages already keeps its switch and its profile, and
   gains the files as its songs. A second folder of an album that has its
   songs already is listed as **Recognized** with "A second copy", and its
-  files stay as they are.
+  files stay as they are. A folder whose files fit another edition of the
+  album than the one their tags name is listed as **Recognized** too, as
+  the edition that they fit, and its card names the edition that the tags
+  name.
 - **Waiting for you**: Axis isn't sure, and asks. This happens when:
   - Two albums fit alike, such as two artists of the same name with an
     album of that title, or an album and the single of its title track
     when a folder holds only that song. A tag such as "track 1 of 12"
     settles it for the album, and "track 1 of 1" for the single.
-  - The tags name one album and the tracks fit another.
-  - The release id in the tags names a release that the files don't fit.
-    Axis then weighs the album's other releases and the albums that the
-    tags name, and asks rather than trusting the id.
+  - The tags name one album and the tracks fit another: their release
+    group id names another album, or their release id is a release of
+    another album.
+  - The release id in the tags names a release that the files don't fit,
+    and no other edition of that album fits every file. Axis then weighs
+    the album's other releases and the albums that the tags name, and asks
+    rather than trusting the id. When another edition of the same album
+    fits every file, Axis doesn't ask: it takes that edition.
   - The files fit an album, but their tags don't all name it and the
     folders' names don't either.
   - One or two files fit a track only in part, or are no track of it, or
@@ -480,7 +503,7 @@ recognition reads that copy as the album it was imported as.
   lengths: a last song 4 seconds longer than the CD of 12 has it, with and
   without its release id; 14 files of 16 each about 3 seconds longer than
   lengths in whole seconds; another edition whose last song really is 25
-  seconds longer; a reissue of 27 files with one length and with two lengths
+  seconds longer (asked then, taken since 2026-12-27); a reissue of 27 files with one length and with two lengths
   far off (recognized), with three (asked), and with one whose title
   differs too (asked); 3 files with one 25 seconds off; files without track
   numbers; the folders checked again after the update; and a file that
@@ -489,7 +512,18 @@ recognition reads that copy as the album it was imported as.
   gives its track (recognized, every file linked), the folders checked again
   after that update, the reason of a folder of one file and of two files
   that don't fit, and a download with one such file (filed, by
-  `tests/test-music-import.c`).
+  `tests/test-music-import.c`). On 2026-12-27 another edition of the same
+  album: one track 16 seconds off the edition that the tags name, and a
+  file that is no track of it, each recognized as the edition that fits,
+  with the sentence; 12 songs with one length off the CD of 12 that only a
+  limited edition of 30 fits better (the CD kept, also when checked again);
+  part of an album; two editions that fit alike, the earlier taken; the
+  album named by the release id alone; a file that is no track of any
+  edition (asked); tags that name another album by their release group id
+  or their release id (asked); a second copy that fits another edition
+  (still a second copy, on Duplicates, and recognized again as the album's
+  songs once the other copy is gone); and the folders checked again after
+  that update.
 - **Music on disk**, its notice for one folder and for six, an answer, a
   folder that waits and says why, a folder that a scan missed,
   **Missing songs**, its filter and its confirmation are covered by

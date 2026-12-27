@@ -1392,19 +1392,31 @@ test_unopenable_file(Fixture *fx, gconstpointer data)
 
 /* Rule 8: a release id the files do not fit (songs 13 to 15 tagged with
  * the standard edition's id): its group's other editions and the tags'
- * search are weighed, and the album is asked about, not taken. */
+ * search are weighed, and not taken on that id's word.  Since rule 5 of
+ * design.md section 11 (the owner's decision of 2026-12-27), the deluxe
+ * edition of the same album, which every file fits, is taken, and the
+ * reason says which edition the tags name; before, the folder was asked
+ * about (release_other). */
 static void
 test_release_id_not_fitting(Fixture *fx, gconstpointer data)
 {
+	g_autofree gchar *reason = NULL;
+
 	(void)data;
 	if (!tools(fx))
 		return;
 	make_tracks(fx, "Bo Sample/Copperfen Extras", with_release, 13, 15);
 	scan(fx);
 	(void)identify(fx);
-	assert_unit(fx, "Bo Sample/Copperfen Extras", "asked release_other");
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	assert_unit(fx, "Bo Sample/Copperfen Extras", "sure edition_other");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album a JOIN meta_music_release r ON r.id = a.matched_release_id"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C2 "'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 3);
+	reason = q(fx, "SELECT reason FROM music_disk_unit WHERE path = 'Bo Sample/Copperfen Extras'");
+	g_test_message("%s", reason);
+	g_assert_true(g_str_has_prefix(reason, "3 of this folder's 3 files match tracks of Copperfen Nights (2019) by Bo "
+		"Sample, "));
+	g_assert_nonnull(strstr(reason, " The files' tags name another edition, which they do not fit: "));
 }
 
 /* Rule 7: a file rewritten in place, its size the same and its time not,
@@ -2070,14 +2082,18 @@ release_of(
 
 /* Ferrowmoor's releases: four of its 12 songs (the first, of 2012, and
  * three later ones), and two limited editions of 30 tracks that have its
- * last song at @long_last, the first of them of @limited (a date). */
+ * last song at @long_last, the first of them of @limited (a date); with
+ * @reissue, also a reissue of its 12 songs (release 5, of 2021) that has
+ * the last one at @long_last too. */
 static void
-answer_ferrowmoor(
+answer_ferrowmoor_with(
 	Fixture     *fx,
 	gint64       long_last,
-	const gchar *limited
+	const gchar *limited,
+	gboolean     reissue
 ){
 	static Song thirty[30];
+	static Song twelve[12];
 	const Edition editions[] = {
 		{ 1, "2012-03-05", { 12, 0 }, ferrow_songs },
 		{ 2, "2013-11-11", { 12, 0 }, ferrow_songs },
@@ -2085,11 +2101,23 @@ answer_ferrowmoor(
 		{ 4, "2020-07-07", { 12, 0 }, ferrow_songs },
 		{ 7, limited != NULL ? limited : "2013-05-05", { 16, 14, 0 }, thirty },
 		{ 8, "2018-08-08", { 16, 14, 0 }, thirty },
+		{ 5, "2021-09-09", { 12, 0 }, twelve },
 	};
 
 	memcpy(thirty, ferrow_songs, sizeof(thirty));
 	thirty[11].ms = long_last;
-	answer_album(fx, &ferrowmoor, editions, G_N_ELEMENTS(editions));
+	memcpy(twelve, ferrow_songs, sizeof(twelve));
+	twelve[11].ms = long_last;
+	answer_album(fx, &ferrowmoor, editions, G_N_ELEMENTS(editions) - (reissue ? 0 : 1));
+}
+
+static void
+answer_ferrowmoor(
+	Fixture     *fx,
+	gint64       long_last,
+	const gchar *limited
+){
+	answer_ferrowmoor_with(fx, long_last, limited, FALSE);
 }
 
 /* Ferrowmoor's 12 songs in @rel, tagged "N of 12" (unless @untotalled)
@@ -2191,27 +2219,307 @@ test_lengths_twelve_or_thirty(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(album_state(fx, FERROW_DIR), ==, AXIS_ALBUM_IN_LIBRARY);
 }
 
-/* Another edition whose last song really is 25 seconds longer: the files,
- * tagged with the CD's id, fit the limited edition with nothing off and the
- * CD with one length off, so the edition is found and asked about, and the
- * sentence names the track. */
+/* (Rule 5, the owner's decision of 2026-12-27.)  The sentence a folder's
+ * reason and its history give of the edition its tags name, which its files
+ * do not fit. */
+#define EDITION_SAID "The files' tags name another edition, which they do not fit: "
+
+/*
+ * (Rule 5.)  Another edition whose last song really is 16 seconds longer:
+ * the files, tagged with the CD's id, fit the CD of 12 with one length off
+ * (an outlier, rule 2) and the limited editions of 30 tracks with nothing
+ * off.  A complete album is not taken as a part of a larger edition: sure
+ * for the CD the tags name, no code, the outlier named, the album In
+ * library, no question; and so again when the folder is weighed again for
+ * its album (Unit.known).  @data "reissue": a reissue of 12 tracks (release
+ * 5) also has the last song at that length, and the files fit it with
+ * nothing off: sure for the reissue, with the code edition_other, and the
+ * reason and the history say which edition the tags name and what the files
+ * do not fit of it; "reissue-id-only": the same, the files with no artist
+ * and album tags and their folders' names naming nothing, so that only the
+ * release id names the album; "part": the last 6 of the 12 songs, so that
+ * neither the CD nor the limited edition has a track for each file and no
+ * more: sure for the limited edition, edition_other, as rule 5 takes it.
+ */
 static void
 test_lengths_other_edition(Fixture *fx, gconstpointer data)
 {
+	gboolean reissue = g_str_has_prefix(data != NULL ? data : "", "reissue");
+	gboolean id_only = g_strcmp0(data, "reissue-id-only") == 0;
+	gboolean part = g_strcmp0(data, "part") == 0;
+	const gchar *dir = id_only ? "Misc/Unsorted Seven" : FERROW_DIR;
 	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor_with(fx, 168186 + 16000, NULL, reissue);
+	if (id_only) {
+		g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 1u);
+		const gchar *options[] = { "-y", "2012", "-T", "12", "-R", id, NULL };
+		g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+		guint i;
+
+		for (i = 0; i < 12; i++)
+			g_ptr_array_add(specs, spec_of(i + 1, i == 11 ? 168186 + 16000 : ferrow_songs[i].ms + (i % 2 == 0 ? 40 :
+				-60), ferrow_songs[i].title));
+		make_specs(fx, dir, options, specs);
+	} else if (part) {
+		g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 1u);
+		const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", "-R", id, NULL };
+		g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+		guint i;
+
+		for (i = 6; i < 12; i++)
+			g_ptr_array_add(specs, spec_of(i + 1, i == 11 ? 168186 + 16000 : ferrow_songs[i].ms + (i % 2 == 0 ? 40 :
+				-60), ferrow_songs[i].title));
+		make_specs(fx, dir, options, specs);
+	} else {
+		make_ferrowmoor(fx, dir, 1, 168186 + 16000);
+	}
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE candidates = '{}' AND asked_at IS NULL"
+		" AND path = '%s'", dir), ==, 1);
+	if (part) {
+		assert_unit(fx, dir, "sure edition_other");
+		g_assert_cmpuint(release_of(fx, dir), ==, 7);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 6);
+		reason = reason_of(fx, dir);
+		g_assert_cmpstr(reason, ==, "6 of this folder's 6 files match tracks of Ferrowmoor (2012) by Mira Example, the "
+			"2013 CD release (30 tracks). " EDITION_SAID "track 12, Glass Ferry, is 16 seconds longer than on that "
+			"edition.");
+		assert_nothing_sought(fx);
+		return;
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
+	g_assert_cmpint(album_state(fx, dir), ==, AXIS_ALBUM_IN_LIBRARY);
+	reason = reason_of(fx, dir);
+	said = q(fx, "SELECT text FROM music_event WHERE kind = 'identified'");
+	if (!reissue) {
+		assert_unit(fx, dir, "sure -");
+		g_assert_cmpuint(release_of(fx, dir), ==, 1);
+		g_assert_cmpstr(reason, ==, "12 of this folder's 12 files match tracks of Ferrowmoor (2012) by Mira Example, "
+			"the 2012 CD release (12 tracks). Track 12, Glass Ferry, is 16 seconds longer than MusicBrainz lists it.");
+		g_assert_null(strstr(said, "another edition"));
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+			" WHERE f.length_off_ms = 16000 AND t.title = 'Glass Ferry'"), ==, 1);
+		/* (Weighed again for the album it was recognized as, as after a
+		 * change of its files: the same.) */
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'pending' WHERE path = '" FERROW_DIR "'");
+		(void)identify(fx);
+		assert_unit(fx, dir, "sure -");
+		g_assert_cmpuint(release_of(fx, dir), ==, 1);
+		g_assert_cmpint(album_state(fx, dir), ==, AXIS_ALBUM_IN_LIBRARY);
+		g_clear_pointer(&reason, g_free);
+		reason = reason_of(fx, dir);
+		g_assert_null(strstr(reason, "another edition"));
+	} else {
+		assert_unit(fx, dir, "sure edition_other");
+		g_assert_cmpuint(release_of(fx, dir), ==, 5);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE length_off_ms IS NOT NULL"), ==, 0);
+		g_assert_cmpstr(reason, ==, "12 of this folder's 12 files match tracks of Ferrowmoor (2012) by Mira Example, "
+			"the 2021 CD release (12 tracks). " EDITION_SAID "track 12, Glass Ferry, is 16 seconds longer than on that "
+			"edition.");
+		/* (The album's history says it too.) */
+		g_assert_nonnull(strstr(said, " " EDITION_SAID "track 12, Glass Ferry, is 16 seconds longer than on that "
+			"edition."));
+	}
+	assert_nothing_sought(fx);
+}
+
+/* (Rule 5.)  13 files tagged with the CD's id, the thirteenth no track of
+ * the CD of 12 and track 13 of the limited editions: the CD does not fit,
+ * and the limited editions are the only ones that fit every file, so sure
+ * for the earlier of them (the order of fit_better()), every file linked,
+ * and the file named.  @data "later": the first limited edition is dated
+ * after the second, so the second is taken. */
+static void
+test_lengths_edition_extra(Fixture *fx, gconstpointer data)
+{
+	gboolean later = g_strcmp0(data, "later") == 0;
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 1u);
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-R", id, NULL };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *want = NULL;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, later ? "2019-01-01" : NULL);
+	for (i = 0; i < 13; i++)
+		g_ptr_array_add(specs, spec_of(i + 1, ferrow_songs[i].ms + (i % 2 == 0 ? 40 : -60), ferrow_songs[i].title));
+	make_specs(fx, FERROW_DIR, options, specs);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure edition_other");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, later ? 8 : 7);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 13);
+	reason = reason_of(fx, FERROW_DIR);
+	want = g_strdup_printf("13 of this folder's 13 files match tracks of Ferrowmoor (2012) by Mira Example, the %s CD "
+		"release (30 tracks). " EDITION_SAID "13 - Ferrowmoor Demo.flac is not a track of it.", later ? "2018" : "2013");
+	g_assert_cmpstr(reason, ==, want);
+}
+
+/* (Rule 5.)  13 files tagged with the CD's id, the thirteenth no track of
+ * any release of the album: no edition fits every file cleanly, so the
+ * folder is asked about as before, and nothing is linked. */
+static void
+test_lengths_edition_none(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 1u);
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-R", id, NULL };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *reason = NULL;
+	guint i;
 
 	(void)data;
 	if (!tools(fx))
 		return;
-	answer_ferrowmoor(fx, 168186 + 25000, NULL);
-	make_ferrowmoor(fx, FERROW_DIR, 1, 168186 + 25000);
+	answer_ferrowmoor(fx, 168186, NULL);
+	for (i = 0; i < 12; i++)
+		g_ptr_array_add(specs, spec_of(i + 1, ferrow_songs[i].ms + (i % 2 == 0 ? 40 : -60), ferrow_songs[i].title));
+	g_ptr_array_add(specs, spec_of(13, 96500, "Oddment Example"));
+	make_specs(fx, FERROW_DIR, options, specs);
 	scan(fx);
 	(void)identify(fx);
-	assert_unit(fx, FERROW_DIR, "asked release_other");
+	assert_unit(fx, FERROW_DIR, "asked near");
 	reason = reason_of(fx, FERROW_DIR);
-	g_assert_nonnull(strstr(reason, "(30 tracks), and not the release their tags name: track 12, Glass Ferry, is 25 "
-		"seconds longer than on that release."));
+	g_assert_true(g_str_has_prefix(reason, "This may be Ferrowmoor (2012) by Mira Example, but "));
+	g_assert_nonnull(strstr(reason, "13 - Oddment Example.flac"));
+	g_assert_null(strstr(reason, "another edition"));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
+}
+
+/*
+ * (Rule 5.)  What the tags say of another album is still asked about.
+ * @data "group": the files fit the CD their release id names, and their
+ * release group id is another album's (asked, tags_other); "group-edition":
+ * the same with the last song 16 seconds longer, which a reissue of 12
+ * tracks fits (asked, release_other: the album their group id names is not
+ * the one the files fit); "album": their release id is another album's, and
+ * they fit Ferrowmoor, which their album tag names (asked, release_other).
+ */
+static void
+test_lengths_edition_tags(Fixture *fx, gconstpointer data)
+{
+	const gchar *variant = data;
+	const Edition quill[] = { { 20, "2015-06-01", { 16, 0 }, quill_songs } };
+	gboolean album = strcmp(variant, "album") == 0;
+	gint64 last = strcmp(variant, "group-edition") == 0 ? 168186 + 16000 : 168186;
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, album ? 20u : 1u);
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", "-R", id,
+		album ? NULL : "-g", quillmarsh.group, NULL };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *reason = NULL;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor_with(fx, last, NULL, strcmp(variant, "group-edition") == 0);
+	answer_album(fx, &quillmarsh, quill, G_N_ELEMENTS(quill));
+	for (i = 0; i < 12; i++)
+		g_ptr_array_add(specs, spec_of(i + 1, i == 11 ? last : ferrow_songs[i].ms + (i % 2 == 0 ? 40 : -60),
+			ferrow_songs[i].title));
+	make_specs(fx, FERROW_DIR, options, specs);
+	scan(fx);
+	(void)identify(fx);
+	reason = reason_of(fx, FERROW_DIR);
+	if (strcmp(variant, "group") == 0) {
+		assert_unit(fx, FERROW_DIR, "asked tags_other");
+		g_assert_cmpstr(reason, ==, "The files match the tracks of Ferrowmoor (2012) by Mira Example, but their tags "
+			"name a different album.");
+	} else {
+		assert_unit(fx, FERROW_DIR, "asked release_other");
+		g_assert_true(g_str_has_prefix(reason, "The files match the tracks of Ferrowmoor (2012) by Mira Example, the "));
+		g_assert_nonnull(strstr(reason, ", and not the release their tags name"));
+	}
+	g_assert_null(strstr(reason, "another edition"));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+}
+
+#define FERROW_COPY "Mira Example/Ferrowmoor (Copy)"
+
+/*
+ * (Rule 5.)  A second copy whose files fit another edition than the one
+ * their tags name stays a second copy (Duplicates and the rule of a stale
+ * copy read the code second_copy): Ferrowmoor's 12 songs with no ids, the
+ * last 16 seconds longer, are recognized as its reissue of 12 tracks that
+ * has the song at that length; the same songs tagged with the CD's id, in
+ * another folder, are a second copy of it, whose reason says the edition,
+ * and Duplicates lists both.  Once the album has no file of those songs any
+ * more, the second copy is found and recognized again, now as the album's
+ * songs, edition_other.
+ */
+static void
+test_lengths_edition_copy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) albums = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *reason = NULL;
+	AxisMusicCopies *copies;
+	const AxisMusicCopy *own = NULL;
+	const AxisMusicCopy *second = NULL;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor_with(fx, 168186 + 16000, NULL, TRUE);
+	make_ferrowmoor_as(fx, FERROW_DIR, 0, FALSE, -60, 168186 + 16000);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 5);
+
+	make_ferrowmoor(fx, FERROW_COPY, 1, 168186 + 16000);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_COPY, "sure second_copy");
+	reason = reason_of(fx, FERROW_COPY);
+	g_assert_cmpstr(reason, ==, "A second copy: the album already has files for 12 of this folder's 12 songs, in "
+		"another folder. " EDITION_SAID "track 12, Glass Ferry, is 16 seconds longer than on that edition.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE path = '" FERROW_COPY "'"), ==,
+		12);
+
+	/* Duplicates: the album, its own copy and the second one. */
+	if (!axis_music_copies_list(fx->music, 0, &albums, &error))
+		g_error("the copies were not listed: %s", error != NULL ? error->message : "?");
+	g_assert_cmpuint(albums->len, ==, 1);
+	copies = g_ptr_array_index(albums, 0);
+	g_assert_cmpuint(copies->copies->len, ==, 2);
+	for (i = 0; i < copies->copies->len; i++) {
+		const AxisMusicCopy *c = g_ptr_array_index(copies->copies, i);
+
+		if (c->own)
+			own = c;
+		else
+			second = c;
+	}
+	g_assert_nonnull(own);
+	g_assert_nonnull(second);
+	g_assert_cmpuint(own->matched, ==, 12);
+	g_assert_cmpuint(second->matched, ==, 12);
+	g_assert_nonnull(strstr(second->folder, "Ferrowmoor (Copy)"));
+
+	/* The album's songs gone (its own copy deleted): the second copy is
+	 * found by the next run and is the album's songs now. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file WHERE file_id IN (SELECT unnest(file_ids) FROM"
+		" music_disk_unit WHERE path = '" FERROW_DIR "')");
+	(void)identify(fx);
+	if (n(fx, "SELECT count(*) FROM music_disk_unit WHERE path = '" FERROW_COPY "' AND state = 'pending'") == 1)
+		(void)identify(fx);
+	assert_unit(fx, FERROW_COPY, "sure edition_other");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.rel_path LIKE '" FERROW_COPY "/%%'"), ==, 12);
+	g_clear_pointer(&reason, g_free);
+	reason = reason_of(fx, FERROW_COPY);
+	g_assert_cmpstr(reason, ==, "12 of this folder's 12 files match tracks of Ferrowmoor (2012) by Mira Example, the "
+		"2021 CD release (12 tracks). " EDITION_SAID "track 12, Glass Ferry, is 16 seconds longer than on that "
+		"edition.");
 }
 
 /* Two lengths 25 seconds off of 12 files tagged with the id of a later CD
@@ -3114,6 +3422,144 @@ test_lengths_titles_migration(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
 }
 
+/*
+ * The migration 20261227060000_music_recognize_editions_again (rule 5):
+ * every album folder asked about with the code release_other that no
+ * person answered or searched for and that the index has is pending again
+ * and checked again; each guard alone keeps its folder (a person's
+ * decision, answer or search, a folder the index lost, one not recognized,
+ * folders of songs on their own), and the other codes, a folder Axis is
+ * sure of and one already taken as another edition are left as they are.
+ * The real folder, 12 songs tagged with the CD of 12 and asked about under
+ * the old rule because the limited editions of 30 tracks fit its last song
+ * more closely, is sure for that CD on the next pass, complete, its files
+ * not read again.
+ */
+static void
+test_lengths_editions_migration(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *path;
+		const gchar *kind;
+		const gchar *state;
+		const gchar *code;
+		const gchar *decided_by;
+		gboolean     answer;
+		const gchar *search_album;
+		gboolean     again;
+	} rows[] = {
+		{ "X/release-other", "album", "asked", "release_other", NULL, FALSE, NULL, TRUE },
+		{ "X/release-other-decided", "album", "asked", "release_other", "admin", FALSE, NULL, FALSE },
+		{ "X/release-other-answer", "album", "asked", "release_other", NULL, TRUE, NULL, FALSE },
+		{ "X/release-other-searched", "album", "asked", "release_other", NULL, FALSE, "Ferrowmoor", FALSE },
+		{ "X/release-other-gone", "album", "asked", "release_other", NULL, FALSE, NULL, FALSE },
+		{ "X/release-other-songs", "songs", "asked", "release_other", NULL, FALSE, NULL, FALSE },
+		{ "X/release-other-not-recognized", "album", "not_recognized", "release_other", NULL, FALSE, NULL, FALSE },
+		{ "X/near", "album", "asked", "near", NULL, FALSE, NULL, FALSE },
+		{ "X/extra", "album", "asked", "extra", NULL, FALSE, NULL, FALSE },
+		{ "X/tags-other", "album", "asked", "tags_other", NULL, FALSE, NULL, FALSE },
+		{ "X/two-groups", "album", "asked", "two_groups", NULL, FALSE, NULL, FALSE },
+		{ "X/far", "album", "not_recognized", "far", NULL, FALSE, NULL, FALSE },
+		{ "X/sure", "album", "sure", NULL, NULL, FALSE, NULL, FALSE },
+		{ "X/sure-edition", "album", "sure", "edition_other", NULL, FALSE, NULL, FALSE },
+	};
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *update = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *start;
+	const gchar *end;
+	gint64 unit;
+	gint64 title;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186 + 16000, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186 + 16000);
+	scan(fx);
+	/* (Its files read, and its look-up not answered: the folder is there,
+	 * and pending.) */
+	axis_test_musicbrainz_failing(fx->mb, 1);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "pending -");
+	unit = unit_id(fx, FERROW_DIR);
+	g_assert_cmpint(unit, >, 0);
+	/* As the old rule left it: asked about the limited edition. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_disk_unit SET state = 'asked', code = 'release_other',"
+			" reason = 'The files match the tracks of Ferrowmoor, and not the release their tags name.',"
+			" distance = 0.0021, worst = 0.0577, problem = 'A made-up problem.', attempts = 1,"
+			" retry_after = now() + interval '1 hour', asked_at = now(), looked_at = now() WHERE id = %"
+			G_GINT64_FORMAT, unit);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	/* (An album a person may have named, for the answer alone.) */
+	title = n(fx, "INSERT INTO meta_title (kind, title, provider, provider_id) VALUES ('album', 'Made-up Answer',"
+		" 'fixture', 'made-up-answer') RETURNING id");
+	g_assert_cmpint(title, >, 0);
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *code = rows[i].code != NULL ? g_strdup_printf("'%s'", rows[i].code) : g_strdup("NULL");
+		g_autofree gchar *by = rows[i].decided_by != NULL ? g_strdup_printf("'%s'", rows[i].decided_by) :
+			g_strdup("NULL");
+		g_autofree gchar *search = rows[i].search_album != NULL ? g_strdup_printf("'%s'", rows[i].search_album) :
+			g_strdup("NULL");
+		g_autofree gchar *answer = rows[i].answer ? g_strdup_printf("%" G_GINT64_FORMAT, title) : g_strdup("NULL");
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files,"
+			" file_ids, stamp, files_read, state, code, reason, distance, worst, decided_by, answer_title_id,"
+			" search_album, asked_at, looked_at) SELECT u.root_id, '%s', '%s', '%s', u.files, u.file_ids, u.stamp,"
+			" true, '%s', %s, 'A made-up reason.', 0.1, 0.2, %s, %s, %s, %s, now() FROM music_disk_unit u"
+			" WHERE u.id = %" G_GINT64_FORMAT, rows[i].kind, rows[i].path, rows[i].path, rows[i].state, code, by,
+			answer, search, rows[i].decided_by != NULL || rows[i].answer ? "now()" : "NULL", unit);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	/* A folder the index lost, kept for a person's answer: left. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET gone_at = now() WHERE path = 'X/release-other-gone'");
+
+	g_assert_true(g_file_get_contents("data/migrations/20261227060000_music_recognize_editions_again.sql", &migration,
+		NULL, &error));
+	g_assert_no_error(error);
+	start = strstr(migration, "\nUPDATE music_disk_unit ");
+	g_assert_nonnull(start);
+	end = strstr(start, ";\n");
+	g_assert_nonnull(end);
+	update = g_strndup(start + 1, (gsize)(end - start));
+	axis_test_db_exec(fx->t->db, update);
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = q(fx, "SELECT state || ' ' || coalesce(code, '-') || ' ' || coalesce(reason, '-') ||"
+			" ' ' || coalesce(distance::text, '-') || ' ' || coalesce(decided_by, '-') || ' ' ||"
+			" (answer_title_id IS NOT NULL) || ' ' || coalesce(search_album, '-') || ' ' || files_read"
+			" FROM music_disk_unit WHERE path = '%s'", rows[i].path);
+		g_autofree gchar *want = rows[i].again ? g_strdup("pending - - - - false - true") :
+			g_strdup_printf("%s %s A made-up reason. 0.1 %s %s %s true", rows[i].state, rows[i].code != NULL ?
+			rows[i].code : "-", rows[i].decided_by != NULL ? rows[i].decided_by : "-", rows[i].answer ? "true" :
+			"false", rows[i].search_album != NULL ? rows[i].search_album : "-");
+
+		g_test_message("%s: %s", rows[i].path, got);
+		g_assert_cmpstr(got, ==, want);
+	}
+	assert_unit(fx, FERROW_DIR, "pending -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT " AND title_id IS NULL"
+		" AND asked_at IS NULL AND candidates = '{}' AND attempts = 0 AND problem IS NULL AND retry_after IS NULL"
+		" AND distance IS NULL AND worst IS NULL AND files_read", unit), ==, 1);
+
+	/* The next pass: the real folder sure for the CD, complete, with what
+	 * its files said.  (The made-up rows are set aside: they share its
+	 * files.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'not_recognized', code = 'no_match',"
+		" reason = 'A made-up reason.' WHERE path LIKE 'X/%%' AND state = 'pending'");
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE came = 'identify'"), ==, 12);
+	g_assert_cmpint(album_state(fx, FERROW_DIR), ==, AXIS_ALBUM_IN_LIBRARY);
+}
+
 
 /* ── Missing songs ──────────────────────────────────────────────── */
 
@@ -3188,6 +3634,19 @@ main(int argc, char *argv[])
 		test_lengths_twelve_or_thirty);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/tagged-alike", Fixture, NULL, test_lengths_tagged_alike);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/other-edition", Fixture, NULL, test_lengths_other_edition);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/other-edition-reissue", Fixture, "reissue",
+		test_lengths_other_edition);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/other-edition-reissue-id-only", Fixture, "reissue-id-only",
+		test_lengths_other_edition);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/other-edition-part", Fixture, "part", test_lengths_other_edition);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-extra", Fixture, NULL, test_lengths_edition_extra);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-extra-later", Fixture, "later", test_lengths_edition_extra);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-none", Fixture, NULL, test_lengths_edition_none);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-tags-group", Fixture, "group", test_lengths_edition_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-tags-group-edition", Fixture, "group-edition",
+		test_lengths_edition_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-tags-album", Fixture, "album", test_lengths_edition_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/edition-copy", Fixture, NULL, test_lengths_edition_copy);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/whole-seconds", Fixture, NULL, test_lengths_whole_seconds);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/outlier-one", Fixture, "one", test_lengths_outliers);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/outlier-two", Fixture, "two", test_lengths_outliers);
@@ -3207,6 +3666,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-sign", Fixture, NULL, test_lengths_title_sign);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-far", Fixture, NULL, test_lengths_title_far);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/titles-migration", Fixture, NULL, test_lengths_titles_migration);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/editions-migration", Fixture, NULL, test_lengths_editions_migration);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/named-and-stray", Fixture, "named-and-stray", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/stray-only", Fixture, "stray-only", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/most", Fixture, "most", test_album_folder_choice);
