@@ -38,7 +38,10 @@
  *   POST /music/artists/:id/fetch    Try again: its list asked for now
  *   GET/POST /music/artists/:id/follow, /stop, /stop-and-remove
  *                                    following an artist (stage 5), below
- *   POST /music/settings             naming=, profile=, contact=
+ *   POST /music/settings             naming=, profile=, contact=; tags_form=
+ *                                    and tags=; keep_form=, keep_<group>=
+ *                                    and room_share= (Fix tags, whose switch
+ *                                    is in axis-music-web-fix.c)
  *   POST /music/profiles/:id         a profile's wait (wait=, days) and the
  *                                    words it refuses (words=, one a line)
  *
@@ -3852,6 +3855,8 @@ typedef struct
 	gchar           *profile;
 	gchar           *contact;
 	gchar           *tags;		/* "true" or "false": the Tags card's */
+	gchar           *keep;		/* what Fix tags keeps, one group a line */
+	gchar           *room_share;
 	gboolean         saving;
 	gchar           *refused;	/* why a value was refused */
 	AxisMusicNaming  chosen;
@@ -3874,6 +3879,8 @@ settings_work_free(gpointer data)
 	g_free(work->profile);
 	g_free(work->contact);
 	g_free(work->tags);
+	g_free(work->keep);
+	g_free(work->room_share);
 	g_free(work->refused);
 	g_free(work->contact_now);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
@@ -3909,7 +3916,7 @@ settings_run(
 	SettingsWork *work = data;
 
 	if (work->saving && self->settings != NULL) {
-		AxisSettingChange changes[4];
+		AxisSettingChange changes[6];
 		g_autoptr(GPtrArray) problems = NULL;
 		g_autoptr(GError) local = NULL;
 		guint n = 0;
@@ -3930,6 +3937,14 @@ settings_run(
 		if (work->tags != NULL) {
 			changes[n].key = AXIS_MUSIC_SETTING_TAGS_AT_IMPORT;
 			changes[n++].text = work->tags;
+		}
+		if (work->keep != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_FIX_TAGS_KEEP;
+			changes[n++].text = work->keep;
+		}
+		if (work->room_share != NULL) {
+			changes[n].key = AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE;
+			changes[n++].text = work->room_share;
 		}
 		if (n > 0 && !axis_settings_set_many(self->settings, changes, n, NULL, &problems, &local)) {
 			if (!g_error_matches(local, AXIS_ERROR, AXIS_ERROR_SETTING)) {
@@ -4099,10 +4114,12 @@ settings_done(
 		return axis_web_internal_error(request, work->error);
 	if (work->saving && work->refused == NULL)
 		return axis_web_place_redirect(request, "/music/settings", "saved", work->naming != NULL ? "naming" :
-			work->profile != NULL ? "new-albums" : work->tags != NULL ? "tags" : "musicbrainz");
+			work->profile != NULL ? "new-albums" : work->tags != NULL ? "tags" :
+			work->keep != NULL ? "fix-tags-keep" : "musicbrainz");
 	ADD(content, heading(1, "Music settings"));
 	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, "
-		"whether imports write the songs' tags, and how Axis asks MusicBrainz."));
+		"whether imports write the songs' tags, whether Axis may fix the tags of files in your library, and how Axis "
+		"asks MusicBrainz."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
 
@@ -4114,6 +4131,8 @@ settings_done(
 	ADD(content, naming_card(request, work));
 	ADD(content, profile_card(request, work));
 	ADD(content, tags_card(request, work));
+	ADD(content, axis_music_web_fix_card(self, request));
+	ADD(content, axis_music_web_fix_keep_card(self, request, work->refused != NULL && work->keep != NULL));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
 }
@@ -4139,6 +4158,12 @@ start_settings(
 		 * post is its.) */
 		if (htmx_request_get_form_value(request, "tags_form") != NULL)
 			work->tags = g_strdup(htmx_request_get_form_value(request, "tags") != NULL ? "true" : "false");
+		if (htmx_request_get_form_value(request, "keep_form") != NULL) {
+			const gchar *share = htmx_request_get_form_value(request, "room_share");
+
+			work->keep = axis_music_web_fix_keep_posted(request);
+			work->room_share = share != NULL ? g_strstrip(g_strdup(share)) : NULL;
+		}
 	}
 	return axis_music_web_dispatch(user_data, request, settings_run, settings_done, work, settings_work_free);
 }
@@ -5338,6 +5363,7 @@ axis_music_web_register(
 	axis_music_web_disk_register(self, web);
 	axis_music_web_import_folder_register(self, web);
 	axis_music_duplicates_register(self, web);
+	axis_music_web_fix_register(self, web);
 	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */

@@ -22,6 +22,10 @@
 
 #define ADD axis_web_settings_add
 
+/* What the page neither shows nor takes: what Axis keeps itself, and what a
+ * page of its module's sets. */
+#define NOT_ON_PAGE (AXIS_SETTING_INTERNAL | AXIS_SETTING_OWN_PAGE)
+
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
 static const gchar *
@@ -431,8 +435,9 @@ axis_web_settings_form_new(
 		const gchar *submitted = form != NULL && form->texts != NULL ?
 			g_hash_table_lookup(form->texts, table[i].key) : NULL;
 
-		/* What Axis keeps itself is never on the page. */
-		if (!form_shows(form, table[i].key) || (table[i].flags & AXIS_SETTING_INTERNAL))
+		/* What Axis keeps itself, and what has a page of its own, is never on
+		 * this one. */
+		if (!form_shows(form, table[i].key) || (table[i].flags & NOT_ON_PAGE))
 			continue;
 		if (form != NULL && form->choice_key != NULL && strcmp(form->choice_key, table[i].key) == 0 &&
 		    form->n_choices > 0 && (table[i].flags & AXIS_SETTING_SECRET) == 0) {
@@ -472,7 +477,7 @@ clear_forms(
 		const gchar *source = axis_settings_follows(self->settings, table[i].key);
 
 		/* A stored secret, and a follower set here (add-region-rule). */
-		if ((!(table[i].flags & AXIS_SETTING_SECRET) && source == NULL) || (table[i].flags & AXIS_SETTING_INTERNAL) ||
+		if ((!(table[i].flags & AXIS_SETTING_SECRET) && source == NULL) || (table[i].flags & NOT_ON_PAGE) ||
 		    !axis_settings_is_set(self->settings, table[i].key))
 			continue;
 
@@ -777,14 +782,14 @@ handle_save(
 	work->texts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_secret_free);
 
 	for (i = 0; table[i].key != NULL; i++) {
-		const gchar *text = (table[i].flags & AXIS_SETTING_INTERNAL) ? NULL :
+		const gchar *text = (table[i].flags & NOT_ON_PAGE) ? NULL :
 			htmx_request_get_form_value(request, table[i].key);
 		g_autofree gchar *rows_text = NULL;
 		AxisSettingProblem *problem = NULL;
 
 		/* A list of languages is posted as one row for each language,
 		 * each a name chosen from the list. */
-		if (!(table[i].flags & AXIS_SETTING_INTERNAL) && table[i].type == AXIS_SETTING_STRING_LIST &&
+		if (!(table[i].flags & NOT_ON_PAGE) && table[i].type == AXIS_SETTING_STRING_LIST &&
 		    (table[i].flags & AXIS_SETTING_LANGUAGES)) {
 			g_auto(GStrv) stored = axis_settings_get_string_list(self->settings, table[i].key);
 			g_auto(GStrv) codes = NULL;
@@ -814,7 +819,7 @@ handle_save(
 			}
 		}
 
-		/* A value posted for what Axis keeps itself is not read. */
+		/* A value posted for what is not on the page is not read. */
 		if (text == NULL)
 			continue;
 		/* A secret is replaced by typing a new value; empty keeps it. */
@@ -925,7 +930,7 @@ handle_clear(
 	 * another, can be removed from here. */
 	for (i = 0; table[i].key != NULL; i++) {
 		if (strcmp(table[i].key, key) == 0 && ((table[i].flags & AXIS_SETTING_SECRET) ||
-		    axis_settings_follows(self->settings, key) != NULL) && !(table[i].flags & AXIS_SETTING_INTERNAL))
+		    axis_settings_follows(self->settings, key) != NULL) && !(table[i].flags & NOT_ON_PAGE))
 			break;
 	}
 	if (table[i].key == NULL)

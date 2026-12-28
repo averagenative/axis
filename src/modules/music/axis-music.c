@@ -95,6 +95,22 @@ static const AxisSettingInfo settings_table[] = {
 	  "the download's, and checked byte for byte before it is filed; a song that fails the check is filed as it came, "
 	  "and the album's page says why. Ogg Vorbis, Opus and M4A songs are filed as they came. Off: every song is filed "
 	  "as it came. An import never writes into a file that is already in a library.", 0, "true", 0, 0, 0, 0, NULL },
+	/* (Not on the Settings page: Music settings leads to the page that says
+	 * what switching it on permits.) */
+	{ AXIS_MUSIC_SETTING_FIX_TAGS, AXIS_SETTING_BOOLEAN, "Fix tags",
+	  "Whether Axis may write the tags of files that are already in a Music folder, and rename them, through a plan "
+	  "that a person reviewed and confirmed.", AXIS_SETTING_OWN_PAGE, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_FIX_TAGS_KEEP, AXIS_SETTING_STRING_LIST, "Fields that Fix tags keeps in every album",
+	  "What Fix tags leaves as it is in the files of every album, one on each line: title, artist, album_artist, album, "
+	  "track, disc, date, original_date, release or compilation. Music settings has them as boxes to tick, and the "
+	  "switch of Fix tags. This version of Axis cannot compare or write the tags of files in your library yet.", 0, "", 0,
+	  AXIS_MUSIC_FIX_N_GROUPS, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE, AXIS_SETTING_INTEGER, "Share of a disk's free room for Fix tags' "
+	  "originals, in percent",
+	  "Fix tags keeps each original in the recycle folder of its disk for a while. This is the most of the disk's free "
+	  "room, in percent, that those originals may take. The rest stays for imports.", 0, "50", 10, 90, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, AXIS_SETTING_STRING, "The first album that Fix tags wrote and a person checked",
+	  NULL, AXIS_SETTING_OWN_PAGE, "", 0, 400, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
 	  "in an hour (2,880, one every 1.25 seconds), so that your searches and the recognition of your music go on while "
@@ -508,6 +524,7 @@ axis_music_new(
 	/* The albums are kept fresh, and their covers kept. */
 	axis_meta_add_reference(meta, "music", "SELECT title_id FROM music_album");
 	axis_setting_set_validator(AXIS_MUSIC_SETTING_CONTACT, contact_validate);
+	axis_music_fix_add_validators();
 	return self;
 }
 

@@ -2322,12 +2322,14 @@ test_album_folder_choice(Fixture *fx, gconstpointer data)
 
 /* ── The history's kinds (second review, finding 9) ─────────────── */
 
-/* Every kind of music_event the code writes. */
+/* Every kind of music_event the code writes, and those of Fix tags' runs and
+ * of a replaced album (stage 6), which come with their code. */
 static const gchar *const event_kinds[] = {
 	"abandoned", "added", "attention", "blocklisted", "changed", "completed", "copies_kept", "copy_deleted", "failed",
-	"followed", "grabbed",
+	"files_replaced", "followed", "grabbed",
 	"identified", "import_action", "import_blocked", "import_waiting", "imported", "not_sent", "release_chosen",
-	"removal", "removed", "searched", "skipped", "unblocked", "unfollowed", "upgraded",
+	"removal", "removed", "searched", "skipped", "tags_put_back", "tags_undone", "tags_written", "unblocked",
+	"unfollowed", "upgraded",
 };
 
 /* Whether music_event's check takes @kind: a row written and taken away. */
@@ -2355,14 +2357,16 @@ kind_taken(
  * writes, and no other; and its rebuild in this branch's migration keeps
  * every kind it had and every kind a row holds, whatever their characters
  * (a digit, a capital, a quote, a comma); and so does the rebuild of the
- * import folder's migration (stage 4's second part).
+ * import folder's migration (stage 4's second part) and of Fix tags' (stage
+ * 6).
  */
 static void
 test_event_kinds(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const odd[] = { "stage2_x", "Kept", "it's", "a, b" };
 	static const gchar *const migrations[] = {
-		"data/migrations/20261226100000_music_identify.sql", "data/migrations/20261227020000_music_import_folder.sql"
+		"data/migrations/20261226100000_music_identify.sql", "data/migrations/20261227020000_music_import_folder.sql",
+		"data/migrations/20261228145728_music_tags.sql"
 	};
 	g_autofree gchar *migration = NULL;
 	g_autofree gchar *block = NULL;

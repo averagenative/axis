@@ -791,6 +791,13 @@ entry_declare(
 			"setting '%s' is kept by Axis itself, so it must be a secret the deployment cannot give", info->key);
 		return NULL;
 	}
+	/* (Any secret can be given: axis_settings_give().) */
+	if ((info->flags & AXIS_SETTING_OWN_PAGE) && (info->flags & (AXIS_SETTING_DEPLOYMENT | AXIS_SETTING_SECRET))) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
+			"setting '%s' is set on a page of its own, so it must be neither a secret nor one the deployment can give",
+			info->key);
+		return NULL;
+	}
 	if ((info->flags & AXIS_SETTING_LANGUAGES) && info->type != AXIS_SETTING_STRING_LIST) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
 			"setting '%s' is a list of languages, so it must be a list", info->key);
@@ -1442,7 +1449,7 @@ axis_settings_give(
 
 	entry = key != NULL ? g_hash_table_lookup(self->entries, key) : NULL;
 	if (entry == NULL || !(entry->info->flags & (AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT)) ||
-	    (entry->info->flags & AXIS_SETTING_INTERNAL)) {
+	    (entry->info->flags & (AXIS_SETTING_INTERNAL | AXIS_SETTING_OWN_PAGE))) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING, "%s: %s is not a setting that can be given",
 			origin, key != NULL ? key : "(null)");
 		return FALSE;

@@ -174,3 +174,4 @@
 20261228073714_music_recognize_among_artist.sql
 20261228115242_list_sort.sql
 20261228125348_music_release_how.sql
+20261228145728_music_tags.sql

@@ -533,8 +533,18 @@ test_bad_declarations(void)
 		{ "m.name", AXIS_SETTING_STRING, "x", NULL, AXIS_SETTING_ZERO_OFF, "a", 0, 0, 0, 0, NULL },
 		{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 	};
+	/* What a page of its own says first, the environment would pass by. */
+	static const AxisSettingInfo own_page_given[] = {
+		{ "m.flag", AXIS_SETTING_BOOLEAN, "x", NULL, AXIS_SETTING_OWN_PAGE | AXIS_SETTING_DEPLOYMENT, NULL, 0, 0, 0, 0,
+		  NULL },
+		{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
+	};
+	static const AxisSettingInfo own_page_secret[] = {
+		{ "m.key", AXIS_SETTING_STRING, "x", NULL, AXIS_SETTING_OWN_PAGE | AXIS_SETTING_SECRET, NULL, 0, 0, 0, 0, NULL },
+		{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
+	};
 	const AxisSettingInfo *cases[] = { bad_key, bad_default, needs_default, secret_default,
-		secret_number, no_choices, no_label, inverted, zero_off_text };
+		secret_number, no_choices, no_label, inverted, zero_off_text, own_page_given, own_page_secret };
 	g_autoptr(AxisSettings) settings = axis_settings_new();
 	g_autoptr(GError) error = NULL;
 	guint i;
