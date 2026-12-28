@@ -72,7 +72,11 @@ typedef struct
 	AxisProbe            *probe;
 	gchar                *ffprobe[2];
 	gchar                *ffmpeg;
+	GSocketListener      *stalled;	/* STALLED: connected to, and never answered */
 } Fixture;
+
+/* A case whose MusicBrainz takes connections and never does a handshake. */
+#define STALLED GINT_TO_POINTER(77)
 
 static AxisModuleInfo meta_stand_in;
 
@@ -108,6 +112,19 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
 	g_assert_no_error(error);
 	fx->mb = axis_test_musicbrainz_new();
+	if (data == STALLED) {
+		g_autoptr(GInetAddress) loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+		g_autoptr(GSocketAddress) address = g_inet_socket_address_new(loopback, 0);
+		g_autoptr(GSocketAddress) bound = NULL;
+
+		fx->stalled = g_socket_listener_new();
+		g_assert_true(g_socket_listener_add_address(fx->stalled, address, G_SOCKET_TYPE_STREAM,
+			G_SOCKET_PROTOCOL_TCP, NULL, &bound, NULL));
+		g_free(fx->mb->api_origin);
+		fx->mb->api_origin = g_strdup_printf("https://127.0.0.1:%u",
+			g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound)));
+		fx->mb->info.api_origin = fx->mb->api_origin;
+	}
 	g_assert_true(axis_meta_add_provider(fx->meta, &fx->mb->info, &error));
 	memset(&tuning, 0, sizeof(tuning));
 	tuning.request_timeout_ms = 3000;
@@ -176,6 +193,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->disk);
 	axis_test_library_free(fx->t);
 	axis_test_log_reset();
+	g_clear_object(&fx->stalled);
 }
 
 AXIS_TEST_DB_CASES(Fixture, fx->t != NULL)
@@ -1198,6 +1216,8 @@ test_busy_scattered(Fixture *fx, gconstpointer data)
 		report.turned_away);
 	g_assert_true(g_str_has_suffix(said, counts));
 	assert_nothing_sought(fx);
+	/* Every request of the run went on one connection. */
+	g_assert_cmpuint(axis_test_plex_n_connections(fx->mb->api), ==, 1);
 }
 
 /* Spec (music): Busy to the run's end: every request turned away.  It is
@@ -1259,6 +1279,120 @@ test_busy_to_the_end(Fixture *fx, gconstpointer data)
 	assert_unit(fx, "Z Folder/Copperfen Nights", "sure -");
 	assert_untouched(fx, "A Folder/Copperfen Nights");
 	assert_nothing_sought(fx);
+}
+
+/* The first hours of asking a busy MusicBrainz again (2026-12-27): requests
+ * that ran out of their own time, with busy answers between them.  A busy
+ * answer is an answer, so the two time-outs are not two failures in a row and
+ * MusicBrainz is not held back; the run counts every request it sent; and
+ * the look-up that met only busy answers is not charged. */
+static void
+test_timeouts_between_busy(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	AxisMusicIdentifyReport report;
+	AxisMetaTuning tuning;
+	gboolean backoff = FALSE;
+	gboolean paused = FALSE;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "X Folder/Copperfen Nights", with_release, 1, 12);
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 300;
+	tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	axis_test_musicbrainz_busy_zone(fx->mb, "global");
+	/* X: busy, then never answered.  Z: busy twice, then never answered. */
+	axis_test_musicbrainz_busy_pattern(fx->mb, "xhxxh");
+	report = identify(fx);
+	g_assert_cmpuint(report.sent, ==, 5);
+	g_assert_cmpuint(report.answered, ==, 0);
+	g_assert_cmpuint(report.turned_away, ==, 3);
+	g_assert_cmpuint(mb_state(fx, &backoff, &paused), ==, 1);
+	g_assert_false(backoff);
+	said = axis_music_identify_said(&report);
+	g_assert_nonnull(strstr(said, "; MusicBrainz's requests: 0 answered, 3 turned away as busy, 2 failed"));
+}
+
+/* MusicBrainz's handshake is never done (its front end took 8 seconds for
+ * one on 2026-12-27, and every request opened a connection): the request was
+ * not sent, so nothing is counted against the folder, and the run says why. */
+static void
+test_handshake_too_slow(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	AxisMusicIdentifyReport report;
+	AxisMetaTuning tuning;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 300;
+	tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	report = identify(fx);
+	said = axis_music_identify_said(&report);
+	g_assert_nonnull(strstr(said, ", 1 not sent because MusicBrainz took too long to connect"));
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+}
+
+/* A run whose one request was never answered still says that it sent it. */
+static void
+test_counts_of_a_timeout(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	AxisMusicIdentifyReport report;
+	AxisMetaTuning tuning;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 300;
+	tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	axis_test_musicbrainz_busy_pattern(fx->mb, "h");
+	report = identify(fx);
+	said = axis_music_identify_said(&report);
+	g_assert_nonnull(strstr(said, "; MusicBrainz's requests: 0 answered, 0 turned away as busy, 1 failed"));
+}
+
+/* Spec (music): The run's end inside a folder's look-ups: the release its
+ * tags name is not known, which is answered past the run's last look-up, and
+ * the search that would follow is not sent.  The folder is as it was. */
+static void
+test_run_end_between_requests(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+	guint before;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	axis_test_musicbrainz_busy(fx->mb, 0, 1, 3600);
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	axis_test_musicbrainz_answer(fx->mb, "/ws/2/release/" AXIS_TEST_MB_C1, NULL, 404, "{\"error\": \"Not Found\"}");
+	axis_music_set_identify_run_ms(fx->music, 400);
+	axis_test_musicbrainz_slow(fx->mb, 1, 500);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	g_assert_false(report.away);
+	g_assert_false(report.slowed);
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
 }
 
 /* An album's releases, which its page waits for in the background: a busy
@@ -4089,6 +4223,11 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/run-limits", Fixture, NULL, test_run_limits);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/busy-scattered", Fixture, NULL, test_busy_scattered);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/busy-to-the-end", Fixture, NULL, test_busy_to_the_end);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/timeouts-between-busy", Fixture, NULL, test_timeouts_between_busy);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/handshake-too-slow", Fixture, STALLED, test_handshake_too_slow);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/counts-of-a-timeout", Fixture, NULL, test_counts_of_a_timeout);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/run-end-between-requests", Fixture, NULL,
+		test_run_end_between_requests);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/busy-releases-job", Fixture, NULL, test_busy_releases_job);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/slow-down-mid-run", Fixture, NULL, test_slow_down_mid_run);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/slow-down-to-the-end", Fixture, NULL, test_slow_down_to_the_end);

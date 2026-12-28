@@ -279,6 +279,17 @@ axis_meta_limiter_answered(AxisMetaLimiter *self)
 }
 
 void
+axis_meta_limiter_sent(
+	AxisMetaLimiter *self,
+	gint64           sent_us
+){
+	g_mutex_lock(&self->lock);
+	if (self->burst == 1)
+		self->tat = MAX(self->tat, sent_us + self->interval_us);
+	g_mutex_unlock(&self->lock);
+}
+
+void
 axis_meta_limiter_skip_waits(AxisMetaLimiter *self)
 {
 	g_mutex_lock(&self->lock);

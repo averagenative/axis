@@ -143,6 +143,14 @@ axis_meta_limiter_failed(
 void
 axis_meta_limiter_answered(AxisMetaLimiter *self);
 
+/* A request that had its token went out at @sent_us (monotonic), later than
+ * its turn: with no burst, the next token is an interval after that. */
+void
+axis_meta_limiter_sent(
+	AxisMetaLimiter *self,
+	gint64           sent_us
+);
+
 /* For tests: the pause and the back-off end now, as if their time had
  * passed.  The failures in a row are kept, so the next failure backs off
  * for longer, as it would have. */

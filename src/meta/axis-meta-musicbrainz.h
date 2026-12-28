@@ -49,9 +49,10 @@ G_BEGIN_DECLS
 /* One request every 1.25 seconds for the whole installation, whatever the
  * setting: 0.8 a second, a fifth under MusicBrainz's one a second.  Axis
  * times its requests where it sends them, and MusicBrainz measures them where
- * they arrive: each opens its own connection, whose set-up varies by tens to
- * hundreds of milliseconds, so two requests sent exactly a second apart can
- * arrive closer than that.  The quarter second between them takes that up,
+ * they arrive, so two requests sent exactly a second apart can arrive closer
+ * than that.  One connection is kept for them (AxisHttpKept): its TLS
+ * handshake took 8 seconds on 2026-12-27, so a request that opened it is
+ * paced from when it was sent (axis_meta_limiter_sent()).  The quarter second between them takes that up,
  * and every request counts in it: one sent again after MusicBrainz asked Axis
  * to wait, a cover's, a person's search.  (Until the first real collection,
  * 2026-12-27, it was 1.0, at the edge.) */

@@ -96,21 +96,20 @@ answer_own(
 	return found;
 }
 
-/* The next place of the pattern of busy answers: whether it turns the
- * request away.  (The stand-in answers one request at a time.) */
-static gboolean
-pattern_busy(AxisTestMusicBrainz *self)
+/* The next place of the pattern of busy answers, '.' past its end.  (The stand-in answers one request at a time.) */
+static gchar
+pattern_next(AxisTestMusicBrainz *self)
 {
 	const gchar *pattern = g_atomic_pointer_get(&self->busy_pattern);
 	gint at;
 
 	if (pattern == NULL)
-		return FALSE;
+		return '.';
 	at = g_atomic_int_get(&self->busy_at);
 	if ((gsize)at >= strlen(pattern))
-		return FALSE;
+		return '.';
 	g_atomic_int_inc(&self->busy_at);
-	return pattern[at] == 'x';
+	return pattern[at];
 }
 
 static void
@@ -153,9 +152,15 @@ handle(
 		turn_away(self, answer, g_atomic_int_get(&self->busy_wait_s));
 		return;
 	}
-	if (pattern_busy(self)) {
+	switch (pattern_next(self)) {
+	case 'x':
 		turn_away(self, answer, 0);
 		return;
+	case 'h':
+		answer->hang = TRUE;
+		return;
+	default:
+		break;
 	}
 	if (g_strcmp0(g_atomic_pointer_get(&self->failing_path), path) == 0 || take_one(&self->failing)) {
 		answer_text(answer, 500, "{\"error\": \"a made-up failure\"}");

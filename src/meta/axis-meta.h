@@ -86,6 +86,9 @@ G_BEGIN_DECLS
 
 /* One request's deadline at the provider. */
 #define AXIS_META_REQUEST_TIMEOUT_MS  10000
+/* And one for opening the connection, before it, of a provider whose
+ * connection is kept (AxisMetaProviderInfo.keep_connection). */
+#define AXIS_META_CONNECT_TIMEOUT_MS  30000
 
 /* The largest answer read from a provider's API. */
 #define AXIS_META_MAX_ANSWER_BYTES    (2 * 1024 * 1024)
@@ -1389,6 +1392,11 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  *   provider's pace; 0 for the default, a person's
  *   %AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all and the background's
  *   twice.  axis_meta_music_read_clear() leaves it as it is
+ * @end_us: (in): no request starts at or after this time
+ *   (g_get_monotonic_time()); 0 for no such end.  Left as it is too
+ * @unconnected: it failed because no connection was open in time: the
+ *   request was not sent
+ * @late: it failed because that time came before it was done
  * @whole: the list was read to its end, the count the answers give reached
  *   by the entries they listed and by distinct ones (or, without a count, a
  *   page short of a full one), none of it left out, and no more than Axis
@@ -1410,6 +1418,9 @@ typedef struct
 	guint     turned_away;
 	gboolean  busy;
 	gint64    busy_until_us;
+	gint64    end_us;
+	gboolean  late;
+	gboolean  unconnected;
 } AxisMetaMusicRead;
 
 void

@@ -36,6 +36,26 @@ axis_meta_musicbrainz_is_busy(
 	return zone == NULL || zone[0] == '\0' || strcmp(zone, "global") == 0 || strcmp(zone, "search") == 0;
 }
 
+/* Whether @fetch's end came before the request got its turn: it is there, or
+ * nothing but the pace (or a busy service's second) held the request. */
+static gboolean
+ended(AxisMetaFetch *fetch)
+{
+	AxisMetaLimitStatus status;
+	gint64 soon = g_get_real_time() + (gint64)AXIS_META_MUSICBRAINZ_BUSY_WAIT_S * G_USEC_PER_SEC;
+	gboolean held;
+
+	if (fetch->end_us == 0)
+		return FALSE;
+	if (g_get_monotonic_time() >= fetch->end_us)
+		return TRUE;
+	memset(&status, 0, sizeof(status));
+	axis_meta_limiter_get_status(fetch->provider->limiter, &status);
+	held = MAX(status.paused_until_us, status.backoff_until_us) > soon;
+	axis_meta_limit_status_clear(&status);
+	return !held;
+}
+
 /*
  * One GET, sent again when MusicBrainz turns it away (spec: "Busy", "Asked to
  * slow down"); the limiter holds every request for the wait asked for, and
@@ -46,6 +66,10 @@ axis_meta_musicbrainz_is_busy(
  *    AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all, the background's twice.
  *  - Any other wait asked for (this address's): once more when the wait ends
  *    within the caller's time.
+ *
+ * A busy answer is an answer: it ends the failures in a row that hold
+ * MusicBrainz back, as any answer does (the wait it asks for is kept).  No
+ * request starts at the caller's end (end_us) or later.
  */
 static gboolean
 get(
@@ -56,7 +80,8 @@ get(
 	gsize          *length,
 	GError        **error
 ){
-	const gint64 deadline = fetch->deadline_us;
+	const gint64 turn = fetch->deadline_us;
+	const gint64 deadline = fetch->end_us != 0 ? MIN(turn, fetch->end_us) : turn;
 	const gint64 until = fetch->busy_until_us != 0 ? fetch->busy_until_us : fetch->first ?
 		g_get_monotonic_time() + (gint64)AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS * 1000 : 0;
 	const guint tries = fetch->busy_until_us != 0 ? G_MAXUINT : fetch->first ? AXIS_META_MUSICBRAINZ_PERSON_TRIES : 2;
@@ -65,6 +90,15 @@ get(
 	gboolean ok;
 
 	fetch->busy = FALSE;
+	fetch->late = FALSE;
+	fetch->unconnected = FALSE;
+	if (fetch->end_us != 0 && g_get_monotonic_time() >= fetch->end_us) {
+		fetch->late = TRUE;
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED, "there was no time left to ask "
+			"MusicBrainz");
+		return FALSE;
+	}
+	fetch->deadline_us = deadline;
 	for (;;) {
 		g_autoptr(GError) local = NULL;
 		const guint before = fetch->requests;
@@ -81,6 +115,7 @@ get(
 		}
 		if (fetch->requests > before && axis_meta_musicbrainz_is_busy(fetch->failed_status, fetch->failed_wait_s,
 		        fetch->failed_zone)) {
+			axis_meta_limiter_answered(fetch->provider->limiter);
 			fetch->turned_away++;
 			fetch->busy = TRUE;
 			if (++busy < tries && (until == 0 || g_get_monotonic_time() < until)) {
@@ -97,6 +132,8 @@ get(
 				continue;
 			}
 		}
+		if (!fetch->busy && fetch->requests == before)
+			fetch->late = ended(fetch);
 		/* (No turn left for a repeat: what turned the last one away.) */
 		if (!fetch->busy)
 			g_propagate_error(error, g_steal_pointer(&local));
@@ -108,7 +145,7 @@ get(
 				"MusicBrainz is busy, and there was no time to ask it again");
 		break;
 	}
-	fetch->deadline_us = deadline;
+	fetch->deadline_us = turn;
 	if (ok) {
 		fetch->busy = FALSE;
 		*data = g_bytes_get_data(*body, length);
@@ -618,6 +655,8 @@ static const AxisMetaProviderInfo musicbrainz_info = {
 	AXIS_META_MUSICBRAINZ_RATE,
 	AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES,
 	/* MusicBrainz takes a web address as the contact too. */
+	TRUE,
+	/* One connection, kept. */
 	TRUE
 };
 

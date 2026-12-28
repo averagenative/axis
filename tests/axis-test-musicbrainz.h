@@ -125,7 +125,7 @@ axis_test_musicbrainz_busy_zone(
 
 /* From the next request on, one by one as @pattern says (a string that lives
  * as long as the stand-in): 'x' is turned away, a 503 with "Retry-After: 0"
- * and the zone, and anything else is answered as usual, as is every request
+ * and the zone, 'h' is never answered, and anything else is answered as usual, as is every request
  * past its end. */
 void
 axis_test_musicbrainz_busy_pattern(

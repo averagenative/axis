@@ -1496,7 +1496,7 @@ axis_music_set_identify_slow_ms(
  * @slowed: MusicBrainz asked this address to slow down past the run's time:
  *   likewise
  * @yielded: the run gave the metadata queue up to a job that waited there
- * @answered, @turned_away: the run's requests that MusicBrainz answered, and
+ * @sent: the requests the run sent; @answered, @turned_away: of them, those that MusicBrainz answered, and
  *   those it turned away because it was busy
  */
 typedef struct
@@ -1511,6 +1511,8 @@ typedef struct
 	gboolean busy;
 	gboolean slowed;
 	gboolean yielded;
+	guint    sent;
+	guint    unconnected;	/* of @sent: no connection was open in time */
 	guint    answered;
 	guint    turned_away;
 } AxisMusicIdentifyReport;
