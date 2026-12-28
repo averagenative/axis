@@ -1739,7 +1739,7 @@ Music settings SHALL have two switches for Soulseek through slskd, both off by d
 - **THEN** no new search or fetch is made, the queued search is dropped, and the fetch in flight is followed and imported
 
 ### Requirement: Soulseek is asked after the indexers, and its answer comes later
-Soulseek SHALL be asked for an album only when the indexers found no release of a preferred format. Its search SHALL be a turn of a job of its own queue, and its answer SHALL queue the album's search again (cause `arrived`). While its answer is on its way, at most an hour, the album's search SHALL NOT grab a release of a format that is not preferred, and the album's search SHALL run again when the hour ends without an answer, and at once when the Soulseek search is lost or not made. The wait for the hour's end SHALL NOT delay a search that a person asks for meanwhile, or the search that an answer brings. An album of which MusicBrainz lists no candidate release SHALL NOT be asked of Soulseek. The answer SHALL be kept for the profile's wait plus a day, at most 8 days, and replaced by the album's next answer; while it is kept, the album's searches SHALL take its folders and SHALL NOT ask Soulseek again. A queued Soulseek search or fetch whose album no longer needs it, by the same conditions under which Axis searches an album at all, SHALL be dropped before any request. The grab of a queued fetch SHALL stay open while the fetch waits, and a queued fetch SHALL be dropped, with nothing held against its folder or its peer, when the source stops or rests, when its peer banned Axis, rests or could not be reached, when a cap or the day's fetches are used, and after 6 hours in any case; the album's search SHALL then run again and SHALL NOT take a Soulseek folder while the same reason holds. A folder that its listing refused SHALL NOT be taken again from the same answer. In `music.protocol`, Soulseek SHALL come after Usenet and torrent.
+Soulseek SHALL be asked for an album only when the indexers found no release of a preferred format. Its search SHALL be a turn of a job of its own queue, and its answer SHALL queue the album's search again (cause `arrived`). While its answer is on its way, at most an hour, the album's search SHALL NOT grab a release of a format that is not preferred, and the album's search SHALL run again when the hour ends without an answer, and at once when the Soulseek search is lost or not made. The wait for the hour's end SHALL NOT delay a search that a person asks for meanwhile, or the search that an answer brings. An album of which MusicBrainz lists no candidate release SHALL NOT be asked of Soulseek. The answer SHALL be kept for the profile's wait plus a day, at most 8 days, and replaced by the album's next answer; while it is kept, the album's searches SHALL take its folders, and the searches of the causes `scheduled` and `retry` SHALL NOT ask Soulseek again. A person's search SHALL ask Soulseek anew, within the budget, when no folder of a preferred format of the kept answer can be taken now. A peer that was offline or could not be reached SHALL NOT count toward the listings of its answer. A queued Soulseek search or fetch whose album no longer needs it, by the same conditions under which Axis searches an album at all, SHALL be dropped before any request. The grab of a queued fetch SHALL stay open while the fetch waits, and a queued fetch SHALL be dropped, with nothing held against its folder or its peer, when the source stops or rests, when its peer banned Axis, rests or could not be reached, when a cap or the day's fetches are used, and after 6 hours in any case; the album's search SHALL then run again and SHALL NOT take a Soulseek folder while the same reason holds. A folder that its listing refused SHALL NOT be taken again from the same answer. In `music.protocol`, Soulseek SHALL come after Usenet and torrent.
 
 #### Scenario: A preferred release at an indexer
 - **WHEN** an album's search finds an acceptable MP3 V0 release on a Usenet indexer, for the profile "MP3 first"
@@ -1762,8 +1762,12 @@ Soulseek SHALL be asked for an album only when the indexers found no release of 
 - **THEN** the Usenet release is grabbed
 
 #### Scenario: A kept answer
-- **WHEN** an album of the profile "MP3 first" is searched again 30 hours after Soulseek's answer
+- **WHEN** the schedule searches an album of the profile "MP3 first" again 30 hours after Soulseek's answer
 - **THEN** the answer's folders are among its releases, and Soulseek is not asked again
+
+#### Scenario: A kept answer with nothing left to take
+- **WHEN** every folder of an album's kept answer is refused or of a peer that cannot be reached, and a person presses Search now
+- **THEN** Soulseek is asked anew, and the new answer replaces the old
 
 #### Scenario: A grab waits for its turn
 - **WHEN** a Soulseek release is grabbed while two fetches from Soulseek run, and one of them ends an hour later
@@ -1782,7 +1786,7 @@ Soulseek SHALL be asked for an album only when the indexers found no release of 
 - **THEN** the search is dropped, counted nowhere, and the stand-in slskd records no search of it
 
 ### Requirement: Soulseek's requests keep a pace and a budget
-Every request that reaches the Soulseek network, a search, a peer's folder listing and the batches of a fetch, SHALL be made by one job with a concurrency of 1, after it counts its use and checks every budget and cap in one transaction that holds the source's row. At most one search SHALL be open at slskd at a time, with at least 30 seconds between the starts of two requests to the network, two batches of one fetch among them, and at least 12 minutes between the starts of two of the schedule's searches. Searches in any 60 minutes, searches in a UTC day and fetches in a UTC day SHALL each have a budget, 10, 100 and 10 by default, that an administrator can lower and SHALL NOT raise above 20, 200 and 20. The schedule SHALL use at most half of each, rounded down. A search SHALL make at most 3 listings, and a UTC day at most 30. The schedule SHALL ask Soulseek at most 3 times for one album, and SHALL take at most 3 failed Soulseek fetches of one album; after either, only a person's search SHALL ask Soulseek for it. Each use SHALL be recorded before its request, so that a restart forgets none, and SHALL be kept when its album is removed, and a use stamped up to a day ahead of the clock SHALL count. A peer that was offline or could not be reached SHALL cost a listing and not a fetch. For 24 hours after a lost login is back, or after a person ended a stop, the budgets of the day and the listings' day cap SHALL be half, and the schedule's halves with them. Five searches in a row with no response at all SHALL rest the source for 24 hours; one search SHALL then be made, and if it has no response either, the source SHALL stop. A query SHALL be written from MusicBrainz's words only, folded to letters, digits and spaces, without words of one character: one query for one search of an album, the first credited artist and the album's core title, or the title alone for a compilation of Various Artists. Each search SHALL send Axis's own limits of answers and files, and SHALL NOT let slskd leave out answers for having few files or a long queue, so that an answer is told from silence; Axis SHALL leave those out itself. Each search SHALL be cancelled 60 seconds after its start, SHALL be read once complete, and SHALL then be deleted at slskd.
+Every request that reaches the Soulseek network, a search, a peer's folder listing and the batches of a fetch, SHALL be made by one job with a concurrency of 1, after it counts its use and checks every budget and cap in one transaction that holds the source's row. At most one search SHALL be open at slskd at a time, with at least 30 seconds between the starts of two requests to the network, two batches of one fetch among them, and at least 12 minutes between the starts of two of the schedule's searches. Searches in any 60 minutes, searches in a UTC day and fetches in a UTC day SHALL each have a budget, 10, 100 and 10 by default, that an administrator can lower and SHALL NOT raise above 20, 200 and 20. The schedule SHALL use at most half of each, rounded down. A search SHALL make at most 3 listings, and a UTC day at most 30. The schedule SHALL ask Soulseek at most 3 times for one album, and SHALL take at most 3 failed Soulseek fetches of one album; after either, only a person's search SHALL ask Soulseek for it. Each use SHALL be recorded before its request, so that a restart forgets none, and SHALL be kept when its album is removed, and a use stamped up to a day ahead of the clock SHALL count. A peer that was offline or could not be reached SHALL cost one of the day's listings and not a fetch. In the 24 hours after a login lost for 5 to 60 minutes is back, or after a person ended a stop, at most half of a day's searches, fetches and listings, and half of the schedule's parts of them, SHALL be made, counted over those 24 hours and not by UTC day. When a person's search has to wait for longer than its 6 hours, the Search card SHALL say when it will be dropped. Five searches in a row with no response at all SHALL rest the source for 24 hours; one search SHALL then be made, and if it has no response either, the source SHALL stop. A query SHALL be written from MusicBrainz's words only, folded to letters, digits and spaces, without words of one character: one query for one search of an album, the first credited artist and the album's core title, or the title alone for a compilation of Various Artists. Each search SHALL send Axis's own limits of answers and files, and SHALL NOT let slskd leave out answers for having few files or a long queue, so that an answer is told from silence; Axis SHALL leave those out itself. Each search SHALL be cancelled 60 seconds after its start, SHALL be read once complete, and SHALL then be deleted at slskd.
 
 #### Scenario: The hour's budget used
 - **WHEN** ten searches of Soulseek were made in the last 60 minutes
@@ -1838,7 +1842,7 @@ Every request that reaches the Soulseek network, a search, a peer's folder listi
 
 #### Scenario: Offline peers
 - **WHEN** the peers of three folders of one answer are offline when their batches are sent
-- **THEN** the day's fetches used are none, its listings used are three, and no fourth folder of that answer is tried
+- **THEN** the day's fetches used are none, its listings used are three, and the fourth folder of that answer is tried
 
 #### Scenario: A search that never ends
 - **WHEN** a search at slskd is still open 60 seconds after it started
@@ -1849,13 +1853,13 @@ Every request that reaches the Soulseek network, a search, a peer's folder listi
 - **THEN** the one query sent is "bo sample copperfen nights", and no query holds a word that begins with "-"
 
 ### Requirement: Soulseek stops when slskd's login stays lost
-Axis SHALL NOT try to tell a ban of the network from an outage. While slskd is not logged in to Soulseek, Axis SHALL make no request to the network. When slskd's login has been lost for more than 60 minutes, for whatever cause and whatever Axis did before, the source SHALL stop and SHALL stay stopped when the login comes back. When the login is back within 60 minutes, Axis SHALL wait 10 minutes before its first request and SHALL run at half the day's budget for 24 hours; a second loss within those 24 hours SHALL stop the source. A loss SHALL last from the first read that slskd answers with not logged in to the first that finds it logged in, over a restart of Axis and over the source switched off and on; slskd that has not answered for more than 60 minutes SHALL count as such a loss. A third peer that bans Axis within 30 days, since the last stop that a person ended, SHALL stop the source. Axis SHALL read slskd's state once a minute while the source is on, before each request to the network, and every 5 seconds while a search is open and for 2 minutes after each request.
+Axis SHALL NOT try to tell a ban of the network from an outage. While slskd is not logged in to Soulseek, Axis SHALL make no request to the network. When slskd's login has been lost for more than 60 minutes, for whatever cause and whatever Axis did before, the source SHALL stop and SHALL stay stopped when the login comes back. When the login is back after 5 to 60 minutes, Axis SHALL wait 10 minutes before its first request and SHALL run at half the day's budget for 24 hours; a second loss of 5 minutes or longer within those 24 hours, or within the 24 hours after a person ended a stop, SHALL stop the source. A login that is back in less than 5 minutes SHALL count for nothing. A loss SHALL last from the first read that finds slskd not logged in or gives no state to the first that finds it logged in, so that time without an answer and time without a login are one loss; its beginning and what was seen SHALL be stored. Time before Axis's first read, after Axis was not running or the source or its client was switched off, SHALL NOT count; a loss in which slskd was seen not logged in SHALL go on over such a time, and one in which it only did not answer SHALL begin anew. A third peer that bans Axis within 30 days, since the last stop for bans that a person ended, SHALL stop the source. Axis SHALL read slskd's state once a minute while the source is on and before each request to the network. When the login is lost while only some batches of a fetch are sent, those SHALL be cancelled and removed, and the fetch SHALL fail as slskd's.
 
-A stop SHALL make no search, listing or batch, SHALL survive a restart of Axis, and SHALL NOT end by itself or by switching the source off and on. It SHALL make one notice, which links to the stop's page. It SHALL end only when Try the connection passes with slskd logged in and a person then presses Switch Soulseek on again on that page. The page SHALL say since when the login was lost, that Axis cannot tell a ban from an outage, what slskd's state says of it (waiting for its VPN, trying again and when, or not trying), that slskd itself keeps trying to log in and how to disconnect it, and what Axis did in the 24 hours before. After a person ended a stop, Axis SHALL wait 10 minutes and SHALL run at half the day's budget for 24 hours. A 429 SHALL be asked again at most twice, 30 seconds apart, and SHALL NOT be counted or be a notice.
+A stop SHALL make no search, listing or batch, SHALL survive a restart of Axis, and SHALL NOT end by itself. It SHALL make one notice, which links to the stop's page. While the source is stopped, its card SHALL keep Save, the choice of the client, the budget and the switches, and a person SHALL be able to switch the source off, which ends the notice; switching it on after that SHALL lead to the stop's page. The source SHALL ask Soulseek again only when Try the connection passes with slskd logged in and a person then presses Switch Soulseek on again on that page, which SHALL clear the recorded loss and the run of silent searches. The page SHALL say what was seen and since when, that slskd did not answer or that it lost its login, that Axis cannot tell a ban from an outage, what slskd's state says of it (waiting for its VPN, trying again and when, or not trying), that slskd itself keeps trying to log in and how to disconnect it, and what Axis did in the 24 hours before. After a person ended a stop, Axis SHALL wait 10 minutes and SHALL run at half the day's budget for 24 hours. A 429 SHALL be asked again at most twice, 30 seconds apart, and SHALL NOT be counted or be a notice.
 
 #### Scenario: A short loss
 - **WHEN** slskd loses its login at 12:00 and is logged in again at 12:40, with the default budget
-- **THEN** no request is made before 12:50, the source is not stopped, there is no notice, and until 12:40 the next day no UTC day's searches go over 50, or over 25 of the schedule's
+- **THEN** no request is made before 12:50, the source is not stopped, there is no notice, and from 12:40 to 12:40 the next day at most 50 searches are made, at most 25 of them the schedule's
 
 #### Scenario: A long loss, hours after Axis's last search
 - **WHEN** Axis's last request to the network was at 09:48, slskd loses its login at 12:00, and it is still lost at 13:02
@@ -1863,26 +1867,46 @@ A stop SHALL make no search, listing or batch, SHALL survive a restart of Axis, 
 
 #### Scenario: Three days without a login
 - **WHEN** slskd's login is lost from Tuesday noon to Friday noon, with 300 albums wanted and both switches on
-- **THEN** the stand-in records no search, listing or batch from Tuesday noon on, and none after Friday noon either, until a person presses Switch Soulseek on again; and in the 24 hours after that press no UTC day has more than 25 of the schedule's searches
+- **THEN** the stand-in records no search, listing or batch from Tuesday noon on, and none after Friday noon either, until a person presses Switch Soulseek on again; and in the 24 hours after that press the schedule makes at most 25 searches in all
 
 #### Scenario: Lost twice
-- **WHEN** slskd's login is lost for five minutes, is back, and is lost again 20 hours later
-- **THEN** the source is stopped when the second loss is seen
+- **WHEN** slskd's login is lost for ten minutes, is back, and is lost again 20 hours later
+- **THEN** the source is stopped once the second loss has lasted 5 minutes
 
 #### Scenario: Lost again two days later
-- **WHEN** slskd's login is lost for five minutes, is back, and is lost for five minutes again 48 hours later
+- **WHEN** slskd's login is lost for ten minutes, is back, and is lost for ten minutes again 48 hours later
 - **THEN** the source is not stopped, and the day's budget is half for 24 hours after each
 
 #### Scenario: slskd's own restart
 - **WHEN** slskd restarts, and Axis reads it not logged in once and logged in a minute later
-- **THEN** it is a short loss: the source is not stopped, and the day's budget is half for 24 hours
+- **THEN** it counts for nothing: the source is not stopped, the budget is whole, and a second such restart the same evening changes nothing either
 
 #### Scenario: slskd does not answer
 - **WHEN** slskd has not answered any read for 61 minutes
-- **THEN** the source is stopped, and the client's own notice says that slskd does not answer
+- **THEN** the source is stopped, the client's own notice is the only one, and when slskd answers again the notice of Soulseek is made and its page says that slskd did not answer
+
+#### Scenario: No answer, then no login
+- **WHEN** slskd does not answer for 55 minutes and then answers for 55 minutes that it is not logged in
+- **THEN** the source is stopped when the two together pass 60 minutes
+
+#### Scenario: The server off overnight
+- **WHEN** Axis and slskd are both off for 8 hours, and Axis starts 2 minutes before slskd
+- **THEN** there is no loss, and the source is not stopped
+
+#### Scenario: Lost soon after the press
+- **WHEN** a person switched Soulseek on again after a stop, and 20 hours later slskd's login is lost for ten minutes
+- **THEN** the source is stopped
+
+#### Scenario: The press within the minute
+- **WHEN** slskd's login is back after two hours and a person presses Switch Soulseek on again before Axis's next read
+- **THEN** the source is on, and the next read stops nothing
+
+#### Scenario: Partly sent
+- **WHEN** slskd's login is lost after the first of three discs' batches was sent
+- **THEN** that batch is cancelled and removed, the fetch fails as slskd's, and nothing is held against the peer
 
 #### Scenario: A loss over a restart of Axis
-- **WHEN** Axis sees the login lost, is stopped for two hours, and finds slskd logged in when it starts
+- **WHEN** Axis reads slskd as not logged in, is stopped for two hours, and finds slskd logged in when it starts
 - **THEN** the source is stopped
 
 #### Scenario: slskd waits for its VPN
@@ -1894,8 +1918,12 @@ A stop SHALL make no search, listing or batch, SHALL survive a restart of Axis, 
 - **THEN** the source was stopped by the third ban, and is not stopped again by those three
 
 #### Scenario: The stop needs a person
-- **WHEN** the source is stopped, an administrator switches it off and on, and then Try the connection passes
-- **THEN** it is still stopped until the administrator presses Switch Soulseek on again on the stop's page, which lists Axis's searches before the stop with their times
+- **WHEN** the source is stopped, an administrator switches it off, switches it on, which opens the stop's page, and then Try the connection passes
+- **THEN** nothing is sent until the administrator presses Switch Soulseek on again on the stop's page, which lists Axis's searches before the stop with their times
+
+#### Scenario: Another slskd while stopped
+- **WHEN** the source is stopped because its slskd is gone, and an administrator chooses another slskd client on the card and presses Save
+- **THEN** the choice is saved, the account's page asks to confirm the account, and the source is still stopped until Switch Soulseek on again is pressed
 
 #### Scenario: A restart keeps the stop
 - **WHEN** Axis restarts while Soulseek is stopped
@@ -2095,14 +2123,14 @@ Axis SHALL NOT change slskd's options, shares, rooms, messages or users, SHALL N
 - **THEN** it says that the network expects its users to share and that sharing is chosen in slskd's own configuration
 
 ### Requirement: Soulseek has one notice
-Soulseek SHALL have one notice, for administrators, while the source is stopped: it SHALL name Soulseek, say why it stopped and since when, and link to the stop's page, where a person switches the source on again. It SHALL end when they do, or when the source is switched off. A fetch that failed, a peer that rests or banned Axis, a budget or a cap used, a search that found nothing, five silent searches and the day's rest, a login lost for less than an hour, a queued fetch that was dropped and slskd's restart SHALL NOT be notices; History and the card SHALL say them.
+Soulseek SHALL have one notice, for administrators, while the source is stopped: it SHALL name Soulseek, say why it stopped, as it was seen, and since when, and link to the stop's page, where a person switches the source on again. It SHALL end when they do, or when the source is switched off. While slskd does not answer, it SHALL NOT be made, since the client's own notice says so. A fetch that failed, a peer that rests or banned Axis, a budget or a cap used, a search that found nothing, five silent searches and the day's rest, a login lost for 60 minutes or less, a queued fetch that was dropped and slskd's restart SHALL NOT be notices; History and the card SHALL say them.
 
 #### Scenario: Ten failed fetches
 - **WHEN** ten fetches from Soulseek fail in a day for their peers' reasons
 - **THEN** there is no notice, and History names each with whose fault it was
 
 #### Scenario: Stopped with nothing waiting
-- **WHEN** slskd's login has been lost for more than 60 minutes, no Soulseek search is queued and no fetch is in flight
+- **WHEN** slskd answers, its login has been lost for more than 60 minutes, no Soulseek search is queued and no fetch is in flight
 - **THEN** there is one notice, linking to the stop's page
 
 #### Scenario: Logged in again after a stop
