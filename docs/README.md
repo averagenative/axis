@@ -52,6 +52,7 @@ folder.
 | I want to | Page |
 | --- | --- |
 | Add a movie, and read why Axis chose a release | [Find and download a movie](04-find-and-download-a-movie.md) |
+| Sort my movies, series, books or albums, and jump to a letter | [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter) |
 | Understand how an import moves files, clear leftovers, and use my own cleanup job | [Imports, leftovers and your own cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md) |
 | Clean up a movie or an episode that has more than one file | [Clean up duplicates](05-imports-leftovers-and-cleanup-jobs.md#clean-up-duplicates) |
 | Have Axis recognize what is already on my disks, and review its doubts | [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md) |

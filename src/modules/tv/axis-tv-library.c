@@ -251,6 +251,50 @@ axis_tv_store_on_disk(
 	return TRUE;
 }
 
+gboolean
+axis_tv_store_list_cut(
+	AxisDbConn               *conn,
+	const GPtrArray          *summaries,
+	const gchar              *name_key,
+	const AxisMetaListQuery  *query,
+	AxisMetaListCut          *cut,
+	GError                  **error
+){
+	/* It came into the library when the first of its files did: when it was
+	 * linked, or recognized by identification if that was before. */
+	static const gchar entries[] =
+		"SELECT s.id, x.st, t.title, t.year, z.came, s.added_at AS added, z.size, NULL::text AS made_by"
+		" FROM unnest($1::bigint[], $2::text[]) AS x (id, st) JOIN series s ON s.id = x.id"
+		" JOIN meta_title t ON t.id = s.title_id"
+		" LEFT JOIN (SELECT sf.series_id, sum(lf.size)::bigint AS size,"
+		"   min(least(sf.linked_at, coalesce(ri.decided_at, ri.created_at))) AS came"
+		"   FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'"
+		"   LEFT JOIN library_identity ri ON ri.id = sf.identity_id GROUP BY sf.series_id) z ON z.series_id = s.id"
+		" WHERE $3::text IS NULL OR t.name_keys LIKE '%' || $3::text || '%'"
+		" UNION ALL SELECT -t.id, '" AXIS_TV_LIST_ON_DISK "', t.title, t.year, d.found_at, d.found_at, d.size, NULL"
+		" FROM (SELECT li.title_id, min(coalesce(li.decided_at, li.created_at)) AS found_at,"
+		"   coalesce(sum(llf.size), 0)::bigint AS size FROM" AXIS_TV_ON_DISK_TABLES AXIS_TV_ON_DISK_WHERE
+		"   GROUP BY li.title_id) d JOIN meta_title t ON t.id = d.title_id AND t.kind = 'series'"
+		" WHERE $3::text IS NULL OR t.name_keys LIKE '%' || $3::text || '%'";
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autoptr(GString) states = g_string_new("{");
+	const gchar *params[3];
+	guint i;
+
+	for (i = 0; i < summaries->len; i++) {
+		const AxisTvSummary *summary = g_ptr_array_index(summaries, i);
+
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", summary->series->id);
+		g_string_append_printf(states, "%s%s", i > 0 ? "," : "", axis_tv_state_name(summary->state));
+	}
+	g_string_append_c(ids, '}');
+	g_string_append_c(states, '}');
+	params[0] = ids->str;
+	params[1] = states->str;
+	params[2] = name_key != NULL && name_key[0] != '\0' ? name_key : NULL;
+	return axis_meta_list_cut(conn, entries, params, G_N_ELEMENTS(params), query, cut, error);
+}
+
 /*
  * For each series of $1: its regular episodes aired by $2 (a date), its
  * episodes on disk (regular ones, specials, those with more than one file,

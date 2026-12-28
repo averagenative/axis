@@ -41,7 +41,7 @@
 
 /* ── Sorts and cursors ──────────────────────────────────────────── */
 
-static const gchar *const sort_names[] = { "added", "title", "year", "size" };
+static const gchar *const sort_names[] = { "added", "title", "year", "size", "recent" };
 
 const gchar *
 axis_movies_sort_name(AxisMoviesSort sort)
@@ -95,7 +95,15 @@ static const struct
 	/* Not indexed: a film's size is the sum of its files'. */
 	[AXIS_MOVIES_SORT_SIZE]  = { "(" "SELECT coalesce(sum(lf.size), 0) FROM movie_file mf JOIN library_file lf"
 		" ON lf.id = mf.file_id WHERE mf.movie_id = m.id AND lf.state = 'present')", NULL, "m.id", TRUE, "bigint",
-		NULL, "lib.size", NULL, "(-t.id)" }
+		NULL, "lib.size", NULL, "(-t.id)" },
+	/* Not indexed: the first of its files, by when it was linked, or by when
+	 * identification recognized it if that was before; one that has none
+	 * comes last (the epoch), by when the film was added. */
+	[AXIS_MOVIES_SORT_RECENT] = { "coalesce((SELECT min(least(mf.linked_at, coalesce(ri.decided_at, ri.created_at)))"
+		" FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id AND lf.state = 'present'"
+		" LEFT JOIN library_identity ri ON ri.id = mf.identity_id WHERE mf.movie_id = m.id),"
+		" '1970-01-01 00:00:00+00'::timestamptz)", "m.added_at", "m.id", TRUE, "timestamptz", "timestamptz",
+		"lib.found_at", "lib.found_at", "(-t.id)" }
 };
 
 /* base64url without padding, and back (NULL when it is not). */
@@ -158,6 +166,13 @@ cursor_make(
 	return g_strdup_printf("%s.%s.%s.%s", axis_movies_sort_name(sort), a, b, id);
 }
 
+/* Of the letters a time is written in: what the database reads as one. */
+static gboolean
+is_time(const gchar *text)
+{
+	return strlen(text) <= 40 && strspn(text, "0123456789-:. +") == strlen(text);
+}
+
 static gboolean
 is_integer(const gchar *text)
 {
@@ -199,8 +214,8 @@ cursor_parse(
 	if (*k1 == NULL || *k2 == NULL || (strcmp(orders[sort].k1_type, "text") != 0 &&
 	    strcmp(orders[sort].k1_type, "timestamptz") != 0 && !is_integer(*k1)) ||
 	    (orders[sort].k2_type != NULL && strcmp(orders[sort].k2_type, "integer") == 0 && !is_integer(*k2)) ||
-	    (strcmp(orders[sort].k1_type, "timestamptz") == 0 && (strlen(*k1) > 40 ||
-	     strspn(*k1, "0123456789-:. +") != strlen(*k1)))) {
+	    (orders[sort].k2_type != NULL && strcmp(orders[sort].k2_type, "timestamptz") == 0 && !is_time(*k2)) ||
+	    (strcmp(orders[sort].k1_type, "timestamptz") == 0 && !is_time(*k1))) {
 		g_clear_pointer(k1, g_free);
 		g_clear_pointer(k2, g_free);
 		g_clear_pointer(id, g_free);
@@ -863,6 +878,54 @@ page_spec(
 	g_ptr_array_add(owned, (gpointer)spec->side_limit);
 }
 
+/*
+ * Where each letter begins among all the entries @spec matches, by title:
+ * the two sides whole, in the order of the title's page (orders[]).
+ */
+static gboolean
+read_letters(
+	AxisDbConn         *conn,
+	const PageSpec     *spec,
+	const StateParams  *state,
+	AxisMetaLetters    *letters,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GString) sql = g_string_new("SELECT " AXIS_META_LETTER_SQL("r.o1") " AS letter, min(r.place) FROM"
+		" (SELECT e.o1, row_number() OVER (ORDER BY e.o1, e.o2, e.o3) AS place FROM ((");
+	Params params;
+	const gchar *name = NULL;
+	gboolean ok;
+	guint i;
+
+	params_init(&params);
+	films_side(sql, spec, state, &params, TRUE);
+	if (spec->key != NULL) {
+		name = param(&params, spec->key, "text");
+		g_string_append_printf(sql, " AND t.name_keys LIKE '%%' || %s || '%%'", name);
+	}
+	g_string_append_c(sql, ')');
+	if (spec->library) {
+		g_string_append_printf(sql, " UNION ALL (SELECT NULL::bigint, t.id, %s, %s, %s", orders[spec->sort].lk1,
+			orders[spec->sort].lk2, orders[spec->sort].llast);
+		g_string_append(sql, AXIS_MOVIES_LIBRARY_FROM " WHERE true");
+		if (name != NULL)
+			g_string_append_printf(sql, " AND t.name_keys LIKE '%%' || %s || '%%'", name);
+		g_string_append_c(sql, ')');
+	}
+	g_string_append(sql, ") e) r GROUP BY 1");
+	ok = axis_db_conn_exec(conn, sql->str, params.values->len, (const gchar *const *)params.values->pdata, &result,
+		error);
+	params_clear(&params);
+	for (i = 0; ok && i < axis_db_result_get_n_rows(result); i++) {
+		gint64 first = 0;
+
+		axis_db_result_get_int64(result, i, 1, &first);
+		axis_meta_letters_set(letters, axis_db_result_get_text(result, i, 0), first);
+	}
+	return ok;
+}
+
 gboolean
 axis_movies_list_explain(
 	AxisMovies                *self,
@@ -960,6 +1023,8 @@ axis_movies_list_page(
 	sql = page_statement(&spec, &state, &params);
 	ok = axis_db_conn_exec(conn, sql, params.values->len, (const gchar *const *)params.values->pdata, &ids, error);
 	params_clear(&params);
+	if (ok && query->letters && spec.sort == AXIS_MOVIES_SORT_TITLE)
+		ok = read_letters(conn, &spec, &state, &page->letters, error);
 	state_params_clear(&state);
 	if (!ok) {
 		axis_db_pool_release(self->pool, conn);

@@ -5026,6 +5026,30 @@ a.folder-mark:hover {
 	border-bottom-color: var(--link);
 }
 
+/*
+ * The letters above a list in an order by letter: the pager's items, smaller,
+ * in one line that scrolls sideways where it does not fit (a phone), so that
+ * the row takes one line of the page whatever its width.
+ */
+.letter-row {
+	display: flex;
+	flex-wrap: nowrap;
+	gap: 0.25rem;
+	margin: 0 0 1rem;
+	padding-bottom: 0.25rem;
+	overflow-x: auto;
+	scrollbar-width: thin;
+	font-size: 0.875rem;
+}
+
+.letter-row .pager-item {
+	flex: 1 0 2rem;
+	max-width: 2.75rem;
+	min-width: 2rem;
+	min-height: 2rem;
+	padding: 0;
+}
+
 /* A table's heading that sorts it: a link in the style of the strip of
  * choices, the sorted one marked with its direction (aria-sort). */
 .data-table th a.sort-link {
@@ -6282,6 +6306,25 @@ a.folder-mark:hover {
 
 	.kind-tabs::-webkit-scrollbar {
 		display: none;
+	}
+
+	/* The letters run to both edges of the screen, as the tabs do, and are as
+	 * tall as every other thing that is pressed. */
+	.letter-row {
+		margin-right: calc(-1 * var(--phone-right));
+		margin-left: calc(-1 * var(--phone-left));
+		padding: 0 var(--phone-right) 0 var(--phone-left);
+		scrollbar-width: none;
+	}
+
+	.letter-row::-webkit-scrollbar {
+		display: none;
+	}
+
+	.letter-row .pager-item {
+		flex: none;
+		min-width: 2.75rem;
+		min-height: 2.75rem;
 	}
 
 	.kind-tabs ul {

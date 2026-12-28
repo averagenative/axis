@@ -17,6 +17,7 @@
 #define AXIS_TV_PRIVATE_H
 
 #include "modules/tv/axis-tv.h"
+#include "meta/axis-meta-list.h"
 
 #include "db/axis-db-conn.h"
 #include "jobs/axis-job-context.h"
@@ -982,6 +983,31 @@ axis_tv_store_on_disk(
 	const gchar  *name_key,
 	GPtrArray   **series,
 	GError      **error
+);
+
+/* The state axis_tv_store_list_cut() counts a series on disk in: it is in
+ * the library, and told apart from the managed ones. */
+#define AXIS_TV_LIST_ON_DISK "on_disk"
+
+/**
+ * axis_tv_store_list_cut:
+ * @summaries: (element-type AxisTvSummary): every managed series, with its
+ *   state (which its episodes' states make: axis_tv_store_overview())
+ * @name_key: (nullable): only those one of whose names holds this key
+ * @cut: (out caller-allocates): the page: a managed series by its id, a
+ *   series on disk by its title's id, negated
+ *
+ * A page of the managed series and the series on disk, ordered and cut by
+ * the database in one statement.
+ */
+gboolean
+axis_tv_store_list_cut(
+	AxisDbConn               *conn,
+	const GPtrArray          *summaries,
+	const gchar              *name_key,
+	const AxisMetaListQuery  *query,
+	AxisMetaListCut          *cut,
+	GError                  **error
 );
 
 /* The counts of @series (AxisTvOnDisk, a page's) against their data as of

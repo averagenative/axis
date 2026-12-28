@@ -2243,7 +2243,8 @@ typedef struct
 	gint64              user_id;
 	gchar              *state;	/* a state's name, or NULL */
 	gchar              *name;
-	gchar              *sort;	/* as asked, or NULL */
+	gchar              *sort_asked;
+	const AxisWebSort  *sort;	/* the order shown */
 	gchar              *view_asked;
 	gchar              *after;
 	gchar              *before;
@@ -2267,7 +2268,7 @@ list_work_free(gpointer data)
 
 	g_free(work->state);
 	g_free(work->name);
-	g_free(work->sort);
+	g_free(work->sort_asked);
 	g_free(work->view_asked);
 	g_free(work->after);
 	g_free(work->before);
@@ -2290,6 +2291,7 @@ list_run(
 	AxisMovieRules rules;
 
 	axis_web_view_choose(self->pool, work->user_id, "films", work->view_asked, &work->view);
+	work->sort = axis_web_sort_choose(self->pool, work->user_id, "films", work->sort_asked, axis_web_sorts_titles);
 	/* The deletion a removal with files queued, for its notice (one row). */
 	if (work->files_job_id > 0 && self->import != NULL) {
 		g_autoptr(GError) local = NULL;
@@ -2302,9 +2304,9 @@ list_run(
 	if (work->state != NULL && axis_movie_state_from_name(work->state, &state))
 		query.states = 1u << state;
 	query.name = work->name;
-	query.sort = AXIS_MOVIES_SORT_ADDED;
-	if (work->sort != NULL)
-		axis_movies_sort_from_name(work->sort, &query.sort);
+	query.sort = AXIS_MOVIES_SORT_TITLE;
+	axis_movies_sort_from_name(work->sort->name, &query.sort);
+	query.letters = TRUE;
 	query.limit = axis_web_view_page_size(work->view);
 	query.after = work->after;
 	query.before = work->before;
@@ -2466,12 +2468,11 @@ list_done(
 	HtmxRequest *request,
 	gpointer     data
 ){
-	static const gchar *const sorts[] = { "added", "title", "year", "size", NULL };
-	static const gchar *const sort_labels[] = { "Added", "Title", "Year", "Size", NULL };
 	ListWork *work = data;
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	AxisWebListAddress address;
 	AxisWebTitleRow *rows;
+	HtmxNode *letters;
 	HtmxNav *tabs;
 	HtmxUl *list;
 	guint total = 0;
@@ -2487,15 +2488,13 @@ list_done(
 	address.path = "/films";
 	address.state = work->state;
 	address.name = work->name;
-	address.sort = work->sort;
-	address.default_sort = "added";
+	address.sort = work->sort->name;
 	address.view = work->view;
 	address.after = work->after;
 	address.before = work->before;
-	if (work->after == NULL && work->before == NULL) {
+	address.per_page = axis_web_view_page_size(work->view);
+	if (work->after == NULL && work->before == NULL)
 		address.page = work->number;
-		address.per_page = axis_web_view_page_size(work->view);
-	}
 
 	ADD(content, heading(1, "All movies"));
 	done = axis_movies_web_done_message(work->done);
@@ -2525,7 +2524,10 @@ list_done(
 	/* What identification holds back is said, not left out. */
 	if (work->page.review > 0 || work->page.waiting > 0)
 		ADD(content, review_line(work->page.review, work->page.waiting, work->identify_on));
-	ADD(content, axis_web_list_bar_new(&address, "movies", sorts, sort_labels));
+	ADD(content, axis_web_list_bar_new(&address, "movies", axis_web_sorts_titles));
+	letters = axis_web_list_letters_new(&address, &work->page.letters);
+	if (letters != NULL)
+		ADD(content, letters);
 
 	n = work->shown->len;
 	if (n == 0) {
@@ -2640,15 +2642,14 @@ handle_list(
 	g_autofree gchar *view = query_value(request, "view", 16);
 	const gchar *done = htmx_request_get_query_param(request, "done");
 	AxisMovieState parsed;
-	AxisMoviesSort sorted;
 	AxisWebView viewed;
 
 	work->user_id = auth != NULL ? auth->user_id : 0;
-	/* What does not name a state, an order or a view is left out. */
+	/* What does not name a state or a view is left out, and what does not
+	 * name an order is the default one. */
 	if (state != NULL && axis_movie_state_from_name(state, &parsed))
 		work->state = g_steal_pointer(&state);
-	if (sort != NULL && axis_movies_sort_from_name(sort, &sorted))
-		work->sort = g_steal_pointer(&sort);
+	work->sort_asked = g_steal_pointer(&sort);
 	if (view != NULL && axis_web_view_from_name(view, &viewed))
 		work->view_asked = g_steal_pointer(&view);
 	work->name = query_value(request, "q", 300);

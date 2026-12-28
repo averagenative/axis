@@ -588,13 +588,13 @@ typedef struct
 	gchar      *state;		/* a state's name, or NULL for all */
 	gchar      *view_asked;
 	AxisWebView view;
+	gchar      *sort_asked;
+	const AxisWebSort *sort;	/* the order; NULL for the Wanted page's only one */
 	guint       offset;
 	gint64      user_id;
 	gboolean    naming_set;		/* music.naming was chosen */
-	GPtrArray  *facts;		/* AxisAlbumFacts, those of this page */
+	AxisMusicListPage page;	/* those of this page */
 	GPtrArray  *posters;		/* gchar * (nullable), one per fact */
-	guint       counts[AXIS_ALBUM_N_STATES];
-	guint       matching;
 	GError     *error;
 } ListWork;
 
@@ -606,7 +606,8 @@ list_work_free(gpointer data)
 	g_free(work->name);
 	g_free(work->state);
 	g_free(work->view_asked);
-	g_clear_pointer(&work->facts, g_ptr_array_unref);
+	g_free(work->sort_asked);
+	axis_music_list_page_clear(&work->page);
 	g_clear_pointer(&work->posters, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -618,36 +619,27 @@ list_run(
 	gpointer   data
 ){
 	ListWork *work = data;
-	g_autoptr(GPtrArray) all = NULL;
 	AxisAlbumState state = AXIS_ALBUM_WANTED;
-	gboolean by_state = work->state != NULL && axis_album_state_from_name(work->state, &state);
+	guint states = 0;
 	guint i;
 
+	/* Wanted: every album Axis is to get, whether a search of it is under
+	 * way or it needs attention. */
+	if (work->wanted)
+		states = 1u << AXIS_ALBUM_WANTED | 1u << AXIS_ALBUM_SEARCHING | 1u << AXIS_ALBUM_ATTENTION;
+	else if (work->state != NULL && axis_album_state_from_name(work->state, &state))
+		states = 1u << state;
 	axis_web_view_choose(self->pool, work->user_id, work->wanted ? "music-wanted" : "music", work->view_asked,
 		&work->view);
 	work->naming_set = self->settings != NULL && axis_settings_is_set(self->settings, AXIS_MUSIC_SETTING_NAMING);
-	if (!axis_music_list(self, work->name, &all, &work->error))
+	if (!work->wanted)
+		work->sort = axis_web_sort_choose(self->pool, work->user_id, "music", work->sort_asked, axis_web_sorts_music);
+	if (!axis_music_list_page(self, work->name, states, work->sort != NULL ? work->sort->sort : AXIS_META_LIST_TITLE,
+	        work->offset, LIST_PAGE, &work->page, &work->error))
 		return;
-	work->facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_album_facts_free);
 	work->posters = g_ptr_array_new_with_free_func(g_free);
-	for (i = 0; i < all->len; i++) {
-		AxisAlbumFacts *facts = g_ptr_array_index(all, i);
-		AxisAlbumState its = axis_album_derive(facts, NULL);
-
-		work->counts[its]++;
-		/* Wanted: every album Axis is to get, whether a search of it is
-		 * under way or it needs attention. */
-		if (work->wanted && its != AXIS_ALBUM_WANTED && its != AXIS_ALBUM_SEARCHING && its != AXIS_ALBUM_ATTENTION)
-			continue;
-		if (!work->wanted && by_state && its != state)
-			continue;
-		if (work->matching++ < work->offset || work->facts->len >= LIST_PAGE)
-			continue;
-		g_ptr_array_add(work->facts, g_ptr_array_steal_index(all, i));
-		i--;
-	}
-	for (i = 0; i < work->facts->len; i++) {
-		const AxisAlbumFacts *facts = g_ptr_array_index(work->facts, i);
+	for (i = 0; i < work->page.facts->len; i++) {
+		const AxisAlbumFacts *facts = g_ptr_array_index(work->page.facts, i);
 
 		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, facts->provider, facts->poster_ref,
 			AXIS_META_ART_POSTER, TRUE));
@@ -677,8 +669,6 @@ list_done(
 	g_autofree gchar *next = NULL;
 	g_autofree gchar *previous = NULL;
 	AxisWebListAddress address;
-	static const gchar *const sorts[] = { "title", NULL };
-	static const gchar *const sort_labels[] = { "Title", NULL };
 	const gchar *title = work->wanted ? "Wanted albums" : "Music";
 	guint total = 0;
 	guint i;
@@ -686,7 +676,7 @@ list_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	for (i = 0; i < AXIS_ALBUM_N_STATES; i++)
-		total += work->counts[i];
+		total += work->page.counts[i];
 	ADD(content, heading(1, title));
 	ADD(content, axis_web_page_intro(work->wanted ? "The albums Axis is to get, each with why. This version of Axis "
 		"finds and keeps the albums you want; searching and downloading them come in a later version." :
@@ -711,12 +701,11 @@ list_done(
 	address.path = work->wanted ? "/music/wanted" : "/music";
 	address.state = work->wanted ? NULL : work->state;
 	address.name = work->name;
-	address.default_sort = "title";
+	address.sort = work->sort != NULL ? work->sort->name : NULL;
 	address.view = work->view;
-	if (work->offset % LIST_PAGE == 0) {
+	address.per_page = LIST_PAGE;
+	if (work->offset % LIST_PAGE == 0)
 		address.page = work->offset / LIST_PAGE + 1;
-		address.per_page = LIST_PAGE;
-	}
 	if (!work->wanted) {
 		HtmxNav *nav = htmx_nav_new();
 		HtmxUl *tabs = htmx_ul_new();
@@ -725,25 +714,31 @@ list_done(
 		htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Albums by state");
 		ADD(tabs, axis_web_list_tab_new(&address, NULL, "All", total));
 		for (i = 0; i < AXIS_ALBUM_N_STATES; i++) {
-			if (work->counts[i] == 0 && g_strcmp0(work->state, axis_album_state_name(i)) != 0)
+			if (work->page.counts[i] == 0 && g_strcmp0(work->state, axis_album_state_name(i)) != 0)
 				continue;
 			ADD(tabs, axis_web_list_tab_new(&address, axis_album_state_name(i), axis_album_state_label(i),
-				work->counts[i]));
+				work->page.counts[i]));
 		}
 		ADD(nav, tabs);
 		ADD(content, nav);
 	}
-	ADD(content, axis_web_list_bar_new(&address, "music", sorts, sort_labels));
+	ADD(content, axis_web_list_bar_new(&address, "music", work->wanted ? NULL : axis_web_sorts_music));
+	if (!work->wanted) {
+		HtmxNode *letters = axis_web_list_letters_new(&address, &work->page.letters);
 
-	if (work->facts->len == 0) {
+		if (letters != NULL)
+			ADD(content, letters);
+	}
+
+	if (work->page.facts->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", total == 0 ? (admin ? "No albums yet. Add one: find it by "
 			"its artist or its title." : "No albums yet. An administrator adds them.") :
 			work->wanted ? "No album is wanted now." : "No album matches."));
 	} else {
-		AxisWebTitleRow *rows = g_new0(AxisWebTitleRow, work->facts->len);
+		AxisWebTitleRow *rows = g_new0(AxisWebTitleRow, work->page.facts->len);
 
-		for (i = 0; i < work->facts->len; i++) {
-			const AxisAlbumFacts *facts = g_ptr_array_index(work->facts, i);
+		for (i = 0; i < work->page.facts->len; i++) {
+			const AxisAlbumFacts *facts = g_ptr_array_index(work->page.facts, i);
 			gchar *reason = NULL;
 			AxisAlbumState state = axis_album_derive(facts, &reason);
 
@@ -760,14 +755,17 @@ list_done(
 			rows[i].attention = state == AXIS_ALBUM_ATTENTION;
 			rows[i].facts = facts->artist;
 			rows[i].quality = facts->artist;
-			rows[i].size = -1;
+			/* (Of the table alone, which has the column.) */
+			rows[i].size = g_array_index(work->page.sizes, gint64, i);
+			if (rows[i].size == 0)
+				rows[i].size = -1;
 			rows[i].added_us = facts->added_us;
 			if (facts->artist != NULL)
 				rows[i].line = facts->year > 0 ? g_strdup_printf("%s, %d", facts->artist, facts->year) :
 					g_strdup(facts->artist);
 		}
-		ADD(content, axis_web_titles_new(work->view, "Album", "Artist", rows, work->facts->len));
-		for (i = 0; i < work->facts->len; i++) {
+		ADD(content, axis_web_titles_new(work->view, "Album", "Artist", rows, work->page.facts->len));
+		for (i = 0; i < work->page.facts->len; i++) {
 			g_free((gchar *)rows[i].href);
 			g_free((gchar *)rows[i].reason);
 			g_free((gchar *)rows[i].line);
@@ -775,12 +773,13 @@ list_done(
 		}
 		g_free(rows);
 	}
-	if (work->offset + work->facts->len < work->matching)
+	if (work->offset + work->page.facts->len < work->page.matching)
 		next = g_strdup_printf("%u", work->offset + LIST_PAGE);
 	if (work->offset > 0)
 		previous = g_strdup_printf("%u", work->offset > LIST_PAGE ? work->offset - LIST_PAGE : 0);
-	ADD(content, axis_web_list_foot_new(&address, work->matching, work->facts->len, "album", "albums", next, previous));
-	if (work->facts->len > 0)
+	ADD(content, axis_web_list_foot_new(&address, work->page.matching, work->page.facts->len, "album", "albums", next,
+		previous));
+	if (work->page.facts->len > 0)
 		ADD(content, music_attribution(NULL, NULL, TRUE));
 	return axis_web_page_respond(request, title, HTMX_NODE(content));
 }
@@ -795,6 +794,7 @@ start_list(
 	const gchar *name = htmx_request_get_query_param(request, "q");
 	const gchar *state = htmx_request_get_query_param(request, "state");
 	const gchar *view = htmx_request_get_query_param(request, "view");
+	const gchar *sort = htmx_request_get_query_param(request, "sort");
 	const gchar *after = htmx_request_get_query_param(request, "after");
 	const gchar *before = htmx_request_get_query_param(request, "before");
 	AxisAlbumState parsed;
@@ -806,6 +806,8 @@ start_list(
 		work->state = g_strdup(state);
 	if (view != NULL && strlen(view) <= 16)
 		work->view_asked = g_strdup(view);
+	if (sort != NULL)
+		work->sort_asked = g_strndup(sort, 16);
 	if (after != NULL || before != NULL)
 		work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
 	else

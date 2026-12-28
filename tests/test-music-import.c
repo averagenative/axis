@@ -44,6 +44,7 @@
 #include <unistd.h>
 
 #include "axis-test-books.h"
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -498,6 +499,8 @@ state_of(
 
 	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
 	g_assert_nonnull(facts);
+	/* (The list, which works the state out in the database, has the same.) */
+	axis_test_browse_album_listed(fx->music, album, axis_album_derive(facts, NULL));
 	return axis_album_derive(facts, reason);
 }
 

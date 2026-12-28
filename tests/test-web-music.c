@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
@@ -512,6 +513,44 @@ find_copperfen(Fixture *fx)
 	title = title_of(fx, AXIS_TEST_MB_B1);
 	g_assert_cmpint(title, >, 0);
 	return title;
+}
+
+/* A page of the collection, for its viewer or its administrator. */
+static AxisTestReply
+browse_get(
+	gpointer     data,
+	gboolean     admin,
+	const gchar *path
+){
+	Fixture *fx = data;
+
+	return get_as(fx, admin ? fx->admin : fx->viewer, path);
+}
+
+/*
+ * Spec (web-shell): The collection pages have the same orders; Letters of a
+ * list.  The albums; an artist with a sort name is where that puts it, as on
+ * the Artists page.
+ */
+static void
+test_browse(Fixture *fx, gconstpointer data)
+{
+	switch_music(fx, TRUE);
+	axis_test_browse_make(fx->t->db, "album", "audio", query_int(fx, "SELECT min(id) FROM library_root"));
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_album (title_id, profile_id, get_missing, added_at) SELECT title_id,"
+		" (SELECT min(id) FROM music_profile), n <> 4, now() - make_interval(days => CASE WHEN n = 4 THEN 0 ELSE 1000 - n END)"
+		" FROM browse");
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_file (album_id, file_id, format, filed_at) SELECT a.id, b.file_id,"
+		" 'FLAC', now() - make_interval(days => b.days) FROM browse b JOIN music_album a ON a.title_id = b.title_id"
+		" WHERE b.file_id IS NOT NULL");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_artist (mbid, name, sort_name) SELECT"
+		" 'a8000000-0000-4000-8000-' || lpad(row_number() OVER (ORDER BY made_by)::text, 12, '0'), CASE made_by"
+		" WHEN 'Zora Example' THEN 'The Zora Example' ELSE made_by END, CASE made_by WHEN 'Zora Example'"
+		" THEN 'Zora Example, The' END FROM (SELECT DISTINCT made_by FROM browse) x");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_credit (title_id, position, artist_id) SELECT b.title_id, 0, m.id"
+		" FROM browse b JOIN meta_music_artist m ON m.mbid LIKE 'a8000000-%' AND (m.name = b.made_by"
+		" OR m.name = 'The ' || b.made_by)");
+	axis_test_browse_check(browse_get, fx, "/music", "wanted", "artist");
 }
 
 /* Adds @title as an administrator from the Add page: the album's id. */
@@ -8740,6 +8779,7 @@ main(int argc, char **argv)
 
 	AXIS_TEST_ADD_DB_CASE("/music/module/off-by-default", Fixture, NULL, test_off_by_default);
 	AXIS_TEST_ADD_DB_CASE("/music/module/switched-off-keeps", Fixture, NULL, test_switched_off_keeps);
+	AXIS_TEST_ADD_DB_CASE("/web/music/browse", Fixture, NULL, test_browse);
 	AXIS_TEST_ADD_DB_CASE("/web/music/naming-choices", Fixture, NULL, test_naming_choices);
 	AXIS_TEST_ADD_DB_CASE("/music/add/from-search", Fixture, NULL, test_add_from_search);
 	AXIS_TEST_ADD_DB_CASE("/music/add/twice", Fixture, NULL, test_add_twice);
