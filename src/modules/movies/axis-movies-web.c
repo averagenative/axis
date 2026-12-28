@@ -424,6 +424,21 @@ film_is_wanted(AxisMovieState state)
 	return state != AXIS_MOVIE_IN_LIBRARY;
 }
 
+/* (A movie has no page but its title page.) */
+static gboolean
+actions_library(
+	const AxisMetaTitle  *title,
+	gpointer              data,
+	gchar               **page,
+	gpointer              user_data
+){
+	ActionFigures *figures = data;
+	const AxisMoviesShown *shown = figures != NULL && figures->by_title != NULL && title->kind == AXIS_META_KIND_FILM ?
+		g_hash_table_lookup(figures->by_title, &title->id) : NULL;
+
+	return shown != NULL && shown->facts->n_files > 0;
+}
+
 static HtmxNode *
 actions_render(
 	HtmxRequest         *request,
@@ -1816,7 +1831,7 @@ axis_movies_web_register(
 	AxisMovies *self,
 	AxisWeb    *web
 ){
-	axis_web_add_title_actions(web, actions_collect, actions_render, action_figures_free, self);
+	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, action_figures_free, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, dash_free, self);
 	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_COMING_IN);
 	axis_web_add_attention_source(web, "the movies", attention_source, self);

@@ -541,13 +541,25 @@ axis_web_add_title_actions(
 	GDestroyNotify            free_figures,
 	gpointer                  user_data
 ){
+	axis_web_add_title_actions_full(self, collect, render, NULL, free_figures, user_data);
+}
+
+void
+axis_web_add_title_actions_full(
+	AxisWeb                  *self,
+	AxisWebActionCollectFunc  collect,
+	AxisWebActionRenderFunc   render,
+	AxisWebTitleLibraryFunc   library,
+	GDestroyNotify            free_figures,
+	gpointer                  user_data
+){
 	g_return_if_fail(self != NULL);
 	g_return_if_fail(render != NULL);
 
 	/* The part goes with its module. */
 	axis_web_actions_add(self->actions, self->current_module != NULL ?
 		axis_module_registry_ref_switch(self->registry, self->current_module) : NULL,
-		collect, render, free_figures, user_data);
+		collect, render, library, free_figures, user_data);
 }
 
 AxisWebDashboardParts *

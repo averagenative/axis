@@ -65,6 +65,7 @@
 #include "web/axis-web-action-row.h"
 #include "web/axis-web-manual.h"
 #include "web/axis-web-attention.h"
+#include "web/axis-web-back.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-imports-private.h"
@@ -1810,6 +1811,13 @@ album_done(
 	counted = counted_of(work);
 
 	htmx_element_add_class(HTMX_ELEMENT(content), "title-page");
+	/* Opened from the search results: back to them, at its card. */
+	{
+		HtmxNode *back = axis_web_back_line_new(request, work->facts->title_id);
+
+		if (back != NULL)
+			ADD(content, back);
+	}
 	{
 		HtmxNode *notice = done_notice(request);
 
@@ -5078,6 +5086,99 @@ follows_source(
 	return TRUE;
 }
 
+/* ── An album's card and title page elsewhere ───────────────────── */
+
+/* The albums of the titles shown: title id -> AxisAlbumFacts. */
+static gpointer
+actions_collect(
+	const GPtrArray    *titles,
+	AxisWebActionPlace  place,
+	gpointer            user_data
+){
+	AxisMusic *self = user_data;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) error = NULL;
+	GHashTable *albums = NULL;
+	guint i;
+
+	if (place != AXIS_WEB_ACTION_CARD && place != AXIS_WEB_ACTION_PAGE)
+		return NULL;
+	for (i = 0; titles != NULL && i < titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(titles, i);
+
+		if (title->kind == AXIS_META_KIND_ALBUM && title->id > 0)
+			g_array_append_val(ids, title->id);
+	}
+	if (ids->len == 0)
+		return NULL;
+	if (!axis_music_find_titles(self, ids, &albums, &error)) {
+		g_debug("music: the cards' albums could not be read: %s", error->message);
+		return NULL;
+	}
+	return albums;
+}
+
+/* Whether the person has it: every song of it or some, whatever Axis is
+ * doing about the others. */
+static gboolean
+album_had(const AxisAlbumFacts *album)
+{
+	return album->songs > 0;
+}
+
+/* The state of an album that Axis manages: a label on a card, which opens
+ * the album's page, and on the title page beside the button that does. */
+static HtmxNode *
+actions_render(
+	HtmxRequest         *request,
+	AxisWebActionPlace   place,
+	const AxisMetaTitle *title,
+	gpointer             figures,
+	gpointer             user_data
+){
+	const AxisAlbumFacts *album;
+	g_autofree gchar *css = NULL;
+	g_autofree gchar *page = NULL;
+	AxisAlbumState state;
+	HtmxNode *mark;
+
+	if (figures == NULL || title->kind != AXIS_META_KIND_ALBUM ||
+	    (place != AXIS_WEB_ACTION_CARD && place != AXIS_WEB_ACTION_PAGE) ||
+	    (album = g_hash_table_lookup(figures, &title->id)) == NULL)
+		return NULL;
+	state = axis_album_derive(album, NULL);
+	css = g_strdup_printf("film-mark-%s", axis_album_state_name(state));
+	mark = text_node(HTMX_NODE(htmx_span_new()), "film-mark", axis_album_state_label(state));
+	htmx_element_add_class(HTMX_ELEMENT(mark), css);
+	if (place == AXIS_WEB_ACTION_CARD)
+		return mark;
+	page = album_href(album->id);
+	return axis_web_library_piece_new(request, mark, page, album_had(album), "Music");
+}
+
+static gboolean
+actions_library(
+	const AxisMetaTitle  *title,
+	gpointer              figures,
+	gchar               **page,
+	gpointer              user_data
+){
+	const AxisAlbumFacts *album = figures != NULL && title->kind == AXIS_META_KIND_ALBUM ?
+		g_hash_table_lookup(figures, &title->id) : NULL;
+
+	if (album == NULL)
+		return FALSE;
+	*page = album_href(album->id);
+	return album_had(album);
+}
+
+static void
+actions_free(gpointer figures)
+{
+	if (figures != NULL)
+		g_hash_table_unref(figures);
+}
+
 /* ── The routes ─────────────────────────────────────────────────── */
 
 void
@@ -5085,6 +5186,7 @@ axis_music_web_register(
 	AxisMusic *self,
 	AxisWeb   *web
 ){
+	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, actions_free, self);
 	axis_web_add_attention_source(web, "the music provider's answers", unreadable_source, self);
 	axis_web_add_attention_source(web, "the albums", albums_source, self);
 	axis_web_add_attention_source(web, "the followed artists", follows_source, self);

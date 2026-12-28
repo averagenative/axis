@@ -148,8 +148,12 @@ the Music module is on.
    the **Albums** that Axis has stored whose title or artist matches, each
    with its type, its year and its artist.
 
+   Albums that you have songs of come first, under **In your library**.
+
 2. Select an artist's name to open its page in Music, where you can add its
-   albums, or an album to open its page.
+   albums, or an album to open its page. An album that Axis manages opens its
+   page in Music, with a link back to the results. Any other album opens its
+   title page.
 
 Axis asks MusicBrainz at most once every 1.25 seconds for the whole
 installation, so the search box asks it little:

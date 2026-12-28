@@ -3633,6 +3633,58 @@ own_songs(
 	axis_test_db_exec(fx->t->db, sql);
 }
 
+/*
+ * Spec (web-shell): What a person has comes first; An owned album.  An album
+ * with some of its songs is first in Music's results, its card opens its
+ * page in Music, and its title page has one button to it.
+ */
+static void
+test_search_in_library(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *button = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	const gchar *had;
+	const gchar *card;
+	const gchar *rest;
+	gint64 title;
+	gint64 album;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen_with_folder(fx);
+	title = title_of(fx, AXIS_TEST_MB_B1);
+	own = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3F", album);
+	button = g_strdup_printf("<a class=\"button button-primary\" href=\"/music/albums/%" G_GINT64_FORMAT "\">", album);
+	path = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, button);
+	assert_contains(reply.body, "Open in Music</a>");
+	axis_test_reply_clear(&reply);
+
+	own_songs(fx, album, 10);
+	reply = get_as(fx, fx->admin, "/search?q=Copperfen+Nights&kind=music");
+	g_assert_cmpuint(reply.status, ==, 200);
+	had = strstr(reply.body, ">In your library</h3>");
+	card = strstr(reply.body, own);
+	rest = strstr(reply.body, ">Other albums</h3>");
+	g_assert_nonnull(had);
+	g_assert_nonnull(card);
+	g_assert_nonnull(rest);
+	g_assert_true(had < card && card < rest);
+	assert_csp_clean(reply.body);
+	save_page("search-in-library.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, button);
+	assert_contains(reply.body, "Open in your library</a>");
+	assert_lacks(reply.body, "<a class=\"film-mark");
+	axis_test_reply_clear(&reply);
+}
+
 /* The token of album @album's folders on a confirmation of Get the missing
  * songs. */
 static gchar *
@@ -7393,6 +7445,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/viewer", Fixture, NULL, test_viewer);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unreadable-notice", Fixture, NULL, test_unreadable_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/music/missing-songs", Fixture, NULL, test_missing_songs);
+	AXIS_TEST_ADD_DB_CASE("/web/music/search-in-library", Fixture, WITH_LIBRARY, test_search_in_library);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk", Fixture, NULL, test_on_disk);
 	AXIS_TEST_ADD_DB_CASE("/web/music/import-folder", Fixture, WITH_LIBRARY, test_import_folder_page);
 	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates", Fixture, WITH_IMPORTS, test_duplicates_page);

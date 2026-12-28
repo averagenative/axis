@@ -1549,6 +1549,26 @@ actions_collect(
 	return figures;
 }
 
+/* (A series' card keeps opening its title page, which leads to its
+ * episodes.) */
+static gboolean
+actions_library(
+	const AxisMetaTitle  *title,
+	gpointer              data,
+	gchar               **page,
+	gpointer              user_data
+){
+	ActionFigures *figures = data;
+	const AxisTvSummary *summary;
+
+	if (figures == NULL || figures->by_title == NULL || title->kind != AXIS_META_KIND_SERIES)
+		return FALSE;
+	if (figures->on_disk != NULL && g_hash_table_contains(figures->on_disk, &title->id))
+		return TRUE;
+	summary = g_hash_table_lookup(figures->by_title, &title->id);
+	return summary != NULL && summary->counts[AXIS_TV_IN_LIBRARY] + summary->counts[AXIS_TV_UPGRADE_WANTED] > 0;
+}
+
 static HtmxNode *
 actions_render(
 	HtmxRequest         *request,
@@ -3502,7 +3522,7 @@ axis_tv_web_register(
 	AxisTv  *self,
 	AxisWeb *web
 ){
-	axis_web_add_title_actions(web, actions_collect, actions_render, action_figures_free, self);
+	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, action_figures_free, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, dash_free, self);
 	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_COMING_IN);
 	axis_web_add_attention_source(web, "the series", attention_source, self);

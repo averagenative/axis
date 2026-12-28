@@ -78,6 +78,11 @@ it is never asked in the background, nor while you type. See
   waits for the books, the page shows "Looking for books." in the place
   where the **Books** section goes, and the section replaces it when the
   answer comes. If the books don't come, select **Open the tab**.
+- Each kind's results start with **In your library**: the titles you have a
+  file of. The others follow under a heading such as **Other movies**. When
+  you have none of them, neither heading is there. The card of a book or an
+  album that Axis manages opens its page in **Books** or **Music**; any other
+  card opens the title page.
 - If a service doesn't answer in time, its section says so, and shows the
   results Axis saved earlier, with the date. The other sections are not
   held back.
