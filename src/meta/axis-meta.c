@@ -564,8 +564,9 @@ axis_meta_add_provider(
 		return FALSE;
 	}
 	entry->limiter = axis_meta_limiter_new(info->default_rate, info->burst);
-	if (info->keep_connection)
-		entry->kept = axis_http_kept_new();
+	if (info->keep_connection && (entry->kept = axis_http_kept_new()) == NULL)
+		g_message("metadata: %s's connection is not kept between requests, since Axis was built with a libsoup older "
+			"than 3.4: each request opens one", info->label);
 	if (info->key_header != NULL) {
 		key = g_strdup_printf("%s.%s_key", AXIS_META_MODULE_ID, info->name);
 		entry->key_setting = g_intern_string(key);

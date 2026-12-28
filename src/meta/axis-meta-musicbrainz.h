@@ -50,11 +50,14 @@ G_BEGIN_DECLS
  * setting: 0.8 a second, a fifth under MusicBrainz's one a second.  Axis
  * times its requests where it sends them, and MusicBrainz measures them where
  * they arrive, so two requests sent exactly a second apart can arrive closer
- * than that.  One connection is kept for them (AxisHttpKept): its TLS
- * handshake took 8 seconds on 2026-12-27, so a request that opened it is
- * paced from when it was sent (axis_meta_limiter_sent()).  The quarter second between them takes that up,
- * and every request counts in it: one sent again after MusicBrainz asked Axis
- * to wait, a cover's, a person's search.  (Until the first real collection,
+ * than that.  The quarter second between them takes that up, and every request
+ * counts in it: one sent again after MusicBrainz asked Axis to wait, or
+ * because its connection closed with no answer, a cover's (which goes to
+ * another host), a person's search.  One connection is kept for them
+ * (AxisHttpKept): its TLS handshake took 8 seconds on 2026-12-27, so the
+ * pace is counted from when a request was sent (axis_meta_limiter_sent()),
+ * and none takes its turn while another is out
+ * (axis_meta_limiter_acquire_alone()).  (Until the first real collection,
  * 2026-12-27, it was 1.0, at the edge.) */
 #define AXIS_META_MUSICBRAINZ_INTERVAL_MS 1250
 #define AXIS_META_MUSICBRAINZ_RATE        (1000.0 / AXIS_META_MUSICBRAINZ_INTERVAL_MS)
@@ -69,7 +72,8 @@ G_BEGIN_DECLS
  * pace above, which honours the second asked for, with no growing pause.
  *
  * A person's request is sent at most this many times in all, and again only
- * within AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS of its start: six turns of the
+ * within AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS of when it was first sent (the
+ * handshake before it does not count): six turns of the
  * pace are 6.25 seconds, and a turn may be taken by the background before the
  * first.  With six in ten turned away, six tries fail 5 times in 100 (two
  * failed 36 times).

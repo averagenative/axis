@@ -75,7 +75,8 @@
  *    address: the request then fails with %AXIS_HTTP_ERROR_CONNECT, saying
  *    so, and nothing was sent anywhere.  Every request has a libsoup
  *    session of its own, so no connection outlives the request it was made
- *    for: there is no pool of connections bound under an older state.
+ *    for: there is no pool of connections bound under an older state.  The
+ *    one that is kept (AxisHttpKept) is closed where the binding may apply.
  *
  * What a request carries: the path and query the caller gives, Host, the
  * fixed user agent, Accept, the secret's header (when there is one), the
@@ -153,6 +154,13 @@ typedef gboolean (*AxisHttpTakeFunc)(
 	gpointer      user_data
 );
 
+/* A request's head was written at @sent_us (g_get_monotonic_time()), just
+ * now; on the request's thread. */
+typedef void (*AxisHttpSentFunc)(
+	gint64   sent_us,
+	gpointer user_data
+);
+
 /**
  * AxisHttpKept:
  *
@@ -160,21 +168,34 @@ typedef gboolean (*AxisHttpTakeFunc)(
  * (AxisHttpConfig.kept), for a server whose TLS handshake costs far more
  * than its answers (MusicBrainz's took 8 seconds on 2026-12-27, and its
  * answers a quarter of one).  Every other request opens its own.  One
- * request at a time is on it: a second at the same moment opens its own.  It
- * is closed after 90 idle seconds, after a request that failed without an
- * answer, and when outbound.bind applies to its traffic, whose requests each
- * open and tie their own.  One that the server closed is opened again, once a
- * request.
+ * request at a time is on it: a second at the same moment waits for it, as
+ * long as it may take to connect.  It is closed after 90 seconds with no
+ * request, whether or not another comes, after a request that failed without
+ * an answer, and within a second of outbound.bind coming to apply to its
+ * traffic, whose requests each open and tie their own.  One that the server
+ * closed is opened again, once a request.
  *
  * AxisHttpConfig.connect_timeout_ms (0: none) is a limit of its own for
- * opening the connection, name look-up and TLS included, with @timeout_ms
- * then counted from when the request's head is written.  Without it
- * @timeout_ms holds for the whole request.
+ * having a connection open, name look-up and TLS included, counted from the
+ * request's start, with @timeout_ms then counted from when the request's head
+ * is written.  It holds too for a connection opened later in the request, for
+ * a redirect or in place of one that closed with no answer, so a request
+ * never takes longer than the two together.  Without it @timeout_ms holds for
+ * the whole request.
  */
 typedef struct _AxisHttpKept AxisHttpKept;
 
+/* Returns: (nullable): %NULL when Axis is built with a libsoup older than
+ * 3.4, with which nothing can be kept: every request then opens its own. */
 AxisHttpKept *
 axis_http_kept_new(void);
+
+/* For the tests: closed after @idle_ms with no request. */
+void
+axis_http_kept_set_idle(
+	AxisHttpKept *self,
+	guint         idle_ms
+);
 
 /* (No request may be on it.) */
 void
@@ -230,6 +251,14 @@ axis_http_kept_free(AxisHttpKept *self);
  *   redirect takes off the origin (to an image host, or an indexer's site);
  *   %NULL is @user_agent.  A provider that asks for a contact address in
  *   @user_agent gets it, and the host that it sends Axis to does not
+ * @connect_timeout_ms: see #AxisHttpKept
+ * @kept: (nullable): the connection that is kept, see #AxisHttpKept
+ * @interval_ms: the least time between two requests that this one comes to
+ *   (a redirect, or one sent again because its connection closed with no
+ *   answer), 0 for none
+ * @sent: (nullable): called each time a request's head was written, before
+ *   its answer is waited for
+ * @sent_data: (closure sent)
  *
  * Fields added later are at the end: a config made with memset() to zero
  * and the fields it needs behaves as before.
@@ -258,6 +287,9 @@ typedef struct
 	const gchar          *offsite_user_agent;
 	guint                 connect_timeout_ms;
 	AxisHttpKept         *kept;
+	guint                 interval_ms;
+	AxisHttpSentFunc      sent;
+	gpointer              sent_data;
 } AxisHttpConfig;
 
 /**
@@ -309,10 +341,12 @@ typedef struct
  *   none, "?" for one that is not a printable word of fewer than
  *   %AXIS_HTTP_RATELIMIT_ZONE_BYTES bytes.  Untrusted text, to be compared
  *   with only
- * @connect_timed_out: the request failed because no connection was open
- *   within AxisHttpConfig.connect_timeout_ms: it was not sent
- * @sent_us: when its head was written (g_get_monotonic_time()), 0 when it
- *   was not
+ * @unconnected: with AxisHttpConfig.connect_timeout_ms: the request failed
+ *   for want of a connection (none open in time, refused, or its handshake
+ *   dropped).  It was not sent, or (@sent) once, on a kept connection that
+ *   closed with no answer
+ * @sent_us: when its head was last written (g_get_monotonic_time()), 0 when
+ *   it was not
  *
  * For a pinned OAuth or GraphQL request (axis_http_post_oauth(),
  * axis_http_post_graphql()), @refusal holds the first
@@ -340,7 +374,7 @@ typedef struct
 	gchar    *ratelimit_policy;
 	gchar    *ratelimit;
 	gchar     ratelimit_zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES];
-	gboolean  connect_timed_out;
+	gboolean  unconnected;
 	gint64    sent_us;
 } AxisHttpResponse;
 

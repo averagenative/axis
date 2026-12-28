@@ -230,6 +230,27 @@ axis_test_plex_request_times(AxisTestPlex *self);
 GPtrArray *
 axis_test_plex_requests(AxisTestPlex *self);
 
+/* ── A slow way to a server ─────────────────────────────────────── */
+
+/* A listener that takes each connection up late and then carries it to a
+ * server: over TLS, the handshake is that much slower. */
+typedef struct _AxisTestSlowWay AxisTestSlowWay;
+
+/* To @port on loopback: the first connection @first_ms late, each later one
+ * @later_ms. */
+AxisTestSlowWay *
+axis_test_slow_way_new(
+	guint16 port,
+	guint   first_ms,
+	guint   later_ms
+);
+
+guint16
+axis_test_slow_way_port(AxisTestSlowWay *self);
+
+void
+axis_test_slow_way_free(AxisTestSlowWay *self);
+
 G_END_DECLS
 
 #endif /* AXIS_TEST_PLEX_H */

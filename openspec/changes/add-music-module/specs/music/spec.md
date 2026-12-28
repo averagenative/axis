@@ -518,9 +518,9 @@ Recognition SHALL be a job that asks MusicBrainz in its background lane, so that
 - **WHEN** MusicBrainz does not answer two folders in a row during a run
 - **THEN** the two wait, counted, the run stops, no folder is asked about while MusicBrainz is held back past the run's time, none is charged for that, no folder is marked not recognized for it, and one answer after the hold ends it
 
-#### Scenario: MusicBrainz takes too long to connect
-- **WHEN** no connection to MusicBrainz is open within the limit for opening one
-- **THEN** the run ends, the folder is left as it was, with no try, problem or wait, and the job says that MusicBrainz took too long to connect
+#### Scenario: No connection to MusicBrainz
+- **WHEN** no connection to MusicBrainz is open within the limit for opening one, or MusicBrainz refuses it or drops it as it opens
+- **THEN** the run ends, the folder is left as it was, with no try, problem or wait, and the job says that no connection to MusicBrainz could be opened
 
 #### Scenario: Busy during recognition
 - **WHEN** MusicBrainz, busy with everyone's requests, turns away five of eight requests of a run, some of them two or three times in a row

@@ -1339,7 +1339,27 @@ test_handshake_too_slow(Fixture *fx, gconstpointer data)
 	axis_meta_set_tuning(fx->meta, &tuning);
 	report = identify(fx);
 	said = axis_music_identify_said(&report);
-	g_assert_nonnull(strstr(said, ", 1 not sent because MusicBrainz took too long to connect"));
+	g_assert_nonnull(strstr(said, ", 1 failed because no connection to MusicBrainz could be opened"));
+	assert_untouched(fx, "Z Folder/Copperfen Nights");
+}
+
+/* MusicBrainz refuses the connection: nothing reached it, so it is not the
+ * folder's either. */
+static void
+test_connection_refused(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+	AxisMusicIdentifyReport report;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", with_release, 1, 12);
+	scan(fx);
+	g_socket_listener_close(fx->stalled);
+	report = identify(fx);
+	said = axis_music_identify_said(&report);
+	g_assert_nonnull(strstr(said, ", 1 failed because no connection to MusicBrainz could be opened"));
 	assert_untouched(fx, "Z Folder/Copperfen Nights");
 }
 
@@ -4225,6 +4245,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/busy-to-the-end", Fixture, NULL, test_busy_to_the_end);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/timeouts-between-busy", Fixture, NULL, test_timeouts_between_busy);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/handshake-too-slow", Fixture, STALLED, test_handshake_too_slow);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/connection-refused", Fixture, STALLED, test_connection_refused);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/counts-of-a-timeout", Fixture, NULL, test_counts_of_a_timeout);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/pace/run-end-between-requests", Fixture, NULL,
 		test_run_end_between_requests);

@@ -63,13 +63,20 @@ ended(AxisMetaFetch *fetch)
  *
  *  - Busy (axis_meta_musicbrainz_is_busy()): again and again until the time
  *    the caller gave (busy_until_us); without one, a person's request
- *    AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all, the background's twice.
+ *    AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all, within
+ *    AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS of when it was first sent, the
+ *    background's twice.
  *  - Any other wait asked for (this address's): once more when the wait ends
  *    within the caller's time.
  *
  * A busy answer is an answer: it ends the failures in a row that hold
  * MusicBrainz back, as any answer does (the wait it asks for is kept).  No
  * request starts at the caller's end (end_us) or later.
+ *
+ * A person waits for no more than their turn's time, the limit for opening a
+ * connection and one answer's, however many requests it comes to: the wait
+ * for another request that is out, each handshake and the busy repeats are
+ * all within the first two (connect_by_us).
  */
 static gboolean
 get(
@@ -82,8 +89,10 @@ get(
 ){
 	const gint64 turn = fetch->deadline_us;
 	const gint64 deadline = fetch->end_us != 0 ? MIN(turn, fetch->end_us) : turn;
-	const gint64 until = fetch->busy_until_us != 0 ? fetch->busy_until_us : fetch->first ?
-		g_get_monotonic_time() + (gint64)AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS * 1000 : 0;
+	const gboolean person = fetch->first && fetch->busy_until_us == 0;
+	const guint person_busy_ms = fetch->meta->tuning.person_busy_ms != 0 ? fetch->meta->tuning.person_busy_ms :
+		AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS;
+	gint64 until = fetch->busy_until_us;
 	const guint tries = fetch->busy_until_us != 0 ? G_MAXUINT : fetch->first ? AXIS_META_MUSICBRAINZ_PERSON_TRIES : 2;
 	gboolean repeated = FALSE;
 	guint busy = 0;
@@ -99,6 +108,8 @@ get(
 		return FALSE;
 	}
 	fetch->deadline_us = deadline;
+	fetch->connect_by_us = person ? deadline + (gint64)axis_meta_fetch_connect_ms(fetch) * 1000 : 0;
+	fetch->free_by_us = fetch->connect_by_us;
 	for (;;) {
 		g_autoptr(GError) local = NULL;
 		const guint before = fetch->requests;
@@ -118,6 +129,11 @@ get(
 			axis_meta_limiter_answered(fetch->provider->limiter);
 			fetch->turned_away++;
 			fetch->busy = TRUE;
+			/* (From when it was sent: opening the connection can take
+			 * longer than all the tries.) */
+			if (person && until == 0)
+				until = MIN(fetch->sent_us + (gint64)person_busy_ms * 1000, fetch->connect_by_us);
+			fetch->free_by_us = 0;
 			if (++busy < tries && (until == 0 || g_get_monotonic_time() < until)) {
 				/* (The repeat's turn comes before then, or it is not sent.) */
 				if (until != 0)
