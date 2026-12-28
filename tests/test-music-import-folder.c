@@ -2228,9 +2228,8 @@ test_another_kind(Fixture *fx, gconstpointer data)
 }
 
 /* Spec (music): An album found among the artist's albums, in the import
- * folder: what would be sure in the library is asked about, and nothing is
- * moved.  The artist is known by two albums recognized in its folder in the
- * library. */
+ * folder: it is asked about, as in the library, and nothing is moved.  The
+ * artist is known by two albums recognized in its folder in the library. */
 static void
 test_among_artist(Fixture *fx, gconstpointer data)
 {
@@ -2264,8 +2263,8 @@ test_among_artist(Fixture *fx, gconstpointer data)
 	settle(fx);
 	assert_drop(fx, "Iron Wren - All Harbour Lights", "waiting asked");
 	reason = reason_of(fx, "Iron Wren - All Harbour Lights");
-	assert_contains(reason, "so Axis looked among the albums of Iron Wren and found this one, under a slightly different "
-		"title: All Harbour Light.");
+	assert_contains(reason, "so Axis looked among the albums of Iron Wren and found this one, under a similar title: All "
+		"Harbour Light.");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import"), ==, 0);
 }
 

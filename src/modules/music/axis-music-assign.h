@@ -370,48 +370,14 @@ axis_music_titles_near(
  * letter of five counted ("light" and "lights"), and as much, times 0.9, for
  * the part of either before a ": "; 0 when they share less than half of the
  * words that say something ("the", "of", "vol" and single letters do not).
- * For a choice only: it names nothing.
+ * It only chooses and orders the candidates of a question: "Riverton" is
+ * like "Riverton II", and nothing is recognized by it.
  */
 gdouble
 axis_music_titles_likeness(
 	const gchar *a,
 	const gchar *b
 );
-
-/**
- * axis_music_titles_other_album:
- *
- * Whether something in either title says that they are two albums, however
- * alike they are: a word that says a kind of release or recording
- * (axis_music_kind_lost(), either way), a number in digits, words or roman
- * numerals, a letter alone, or a word of another take or gathering of the
- * songs ("revisited", "anthology"), which the other does not have at the
- * same place in their order.  %TRUE for what is no text.
- */
-gboolean
-axis_music_titles_other_album(
-	const gchar *a,
-	const gchar *b
-);
-
-/**
- * axis_music_titles_little_apart:
- *
- * Whether two titles of albums are one, or differ in no more than spaces,
- * one word added, dropped or changed beside a word that says something, or
- * a subtitle after ": " that one of them has; and never when
- * axis_music_titles_other_album(): "Riverton" is not "Riverton II".
- */
-gboolean
-axis_music_titles_little_apart(
-	const gchar *a,
-	const gchar *b
-);
-
-/* Whether a song's title says something of which song it is: "Track 03",
- * "[untitled]" and "II" do not. */
-gboolean
-axis_music_title_tells(const gchar *title);
 
 /**
  * axis_music_artist_distance:

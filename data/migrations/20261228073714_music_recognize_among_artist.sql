@@ -4,9 +4,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --
 -- (add-music-module, stage 4; design.md section 11, rule 6, "The last try".)
--- When no search finds an album that a folder's files fit, Axis now compares
--- the folder's title with the titles of the albums of its artist, whom it
--- knows by the albums recognized in the same artist's folder.  So:
+-- When a folder would end not recognized, Axis now compares its title with
+-- the titles of the albums of its artist, whom it knows by the albums
+-- recognized in the same artist's folder, and asks a person about what the
+-- files fit there.  It never recognizes a folder by that look alone.  So:
 --
 --  - music_disk_unit: every album folder not recognized with the code
 --    no_match, that no person answered or searched for and that the index

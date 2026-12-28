@@ -289,48 +289,11 @@ static const gchar *const small_words[] = {
 	"album", NULL
 };
 
-/* Words of an album's title that tell two albums apart, besides
- * counted_words and the kinds of release (axis_music_kind_lost()): further
- * numbers, and words of another take or gathering of the same songs. */
-static const gchar *const apart_words[] = {
-	"eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth",
-	"nineteenth", "twentieth", "half", "double", "triple", "eps", "concert", "tour", "revisited", "redux", "reworked",
-	"rerecorded", "outtakes", "rarities", "unreleased", "alternate", "sides", "covers", "anthology", "collection",
-	"best", "hits", NULL
-};
-
 /* Whether folded word @word says something of which album it is. */
 static gboolean
 telling(const gchar *word)
 {
 	return word[0] != '\0' && word[1] != '\0' && !g_strv_contains(small_words, word);
-}
-
-/* What of folded title @folded tells two albums apart: counted_of(), then,
- * in their order, the words of apart_words, any other roman numeral and any
- * letter alone but an "a" that begins the title (an article). */
-static gchar *
-marks_of(const gchar *folded)
-{
-	static GRegex *roman = NULL;
-	g_autofree gchar *counted = counted_of(folded);
-	GString *out = g_string_new(counted);
-	g_auto(GStrv) words = g_strsplit(folded, " ", -1);
-	guint i;
-
-	if (g_once_init_enter(&roman)) {
-		GRegex *made = g_regex_new("^m*(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$", G_REGEX_OPTIMIZE, 0, NULL);
-
-		g_once_init_leave(&roman, made);
-	}
-	for (i = 0; words[i] != NULL; i++) {
-		const gboolean alone = g_utf8_strlen(words[i], -1) == 1 && !(i == 0 && strcmp(words[i], "a") == 0);
-
-		if (words[i][0] != '\0' && (alone || g_strv_contains(apart_words, words[i]) ||
-		    g_regex_match(roman, words[i], 0, NULL)))
-			g_string_append_printf(out, "%s\x1f", words[i]);
-	}
-	return g_string_free(out, FALSE);
 }
 
 /* The title before a subtitle: "Tide Life" of "Tide Life: The Long Shore";
@@ -432,100 +395,6 @@ axis_music_titles_likeness(
 		like = MAX(like, 0.9 * words_likeness(fa, folded));
 	}
 	return like;
-}
-
-gboolean
-axis_music_titles_other_album(
-	const gchar *a,
-	const gchar *b
-){
-	g_autofree gchar *fa = axis_music_fold(a);
-	g_autofree gchar *fb = axis_music_fold(b);
-	g_autofree gchar *ma = NULL;
-	g_autofree gchar *mb = NULL;
-
-	if (fa == NULL || fb == NULL || axis_music_kind_lost(a, b) || axis_music_kind_lost(b, a))
-		return TRUE;
-	ma = marks_of(fa);
-	mb = marks_of(fb);
-	return strcmp(ma, mb) != 0;
-}
-
-gboolean
-axis_music_titles_little_apart(
-	const gchar *a,
-	const gchar *b
-){
-	g_autofree gchar *fa = axis_music_fold(a);
-	g_autofree gchar *fb = axis_music_fold(b);
-	g_autofree gchar *sa = NULL;
-	g_autofree gchar *sb = NULL;
-	g_auto(GStrv) wa = NULL;
-	g_auto(GStrv) wb = NULL;
-	gboolean tells = FALSE;
-	guint na;
-	guint nb;
-	guint head;
-	guint tail;
-	guint i;
-
-	if (axis_music_titles_other_album(a, b))
-		return FALSE;
-	if (axis_music_titles_same(a, b))
-		return TRUE;
-	if (fa[0] == '\0' || fb[0] == '\0')
-		return FALSE;
-	sa = spaceless(fa);
-	sb = spaceless(fb);
-	if (strcmp(sa, sb) == 0)
-		return TRUE;
-	/* One word added, dropped or changed: all but it is the same, from both
-	 * ends. */
-	wa = g_strsplit(fa, " ", -1);
-	wb = g_strsplit(fb, " ", -1);
-	na = g_strv_length(wa);
-	nb = g_strv_length(wb);
-	for (head = 0; head < MIN(na, nb) && strcmp(wa[head], wb[head]) == 0; head++)
-		tells = tells || telling(wa[head]);
-	for (tail = 0; tail < MIN(na, nb) - head && strcmp(wa[na - 1 - tail], wb[nb - 1 - tail]) == 0; tail++)
-		tells = tells || telling(wa[na - 1 - tail]);
-	if (MAX(na, nb) - head - tail == 1 && (tells || (na == nb && words_like(wa[head], wb[head]))))
-		return TRUE;
-	/* A subtitle that one of them has. */
-	for (i = 0; i < 2; i++) {
-		g_autofree gchar *main_part = before_colon(i == 0 ? a : b);
-		g_autofree gchar *folded = main_part != NULL ? axis_music_fold(main_part) : NULL;
-		g_auto(GStrv) words = NULL;
-		guint k;
-
-		if (folded == NULL || strcmp(folded, i == 0 ? fb : fa) != 0)
-			continue;
-		words = g_strsplit(folded, " ", -1);
-		for (k = 0; words[k] != NULL; k++) {
-			if (telling(words[k]))
-				return TRUE;
-		}
-	}
-	return FALSE;
-}
-
-gboolean
-axis_music_title_tells(const gchar *title)
-{
-	static const gchar *const nothing[] = { "track", "title", "untitled", "unknown", "song", "audio", "side", "no",
-		"disc", "cd", NULL };
-	g_autofree gchar *folded = axis_music_fold(title);
-	g_auto(GStrv) words = NULL;
-	guint i;
-
-	if (folded == NULL)
-		return FALSE;
-	words = g_strsplit(folded, " ", -1);
-	for (i = 0; words[i] != NULL; i++) {
-		if (telling(words[i]) && !g_strv_contains(nothing, words[i]) && strpbrk(words[i], "0123456789") == NULL)
-			return TRUE;
-	}
-	return FALSE;
 }
 
 gdouble

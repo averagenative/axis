@@ -1262,46 +1262,44 @@ test_assign_recording_stale(void)
 }
 
 /* (Recognition's rule 6, its last try.)  Two titles of albums: how alike,
- * whether they are a little apart, and what says that they are two albums,
  * the same either way round. */
 static void
 test_assign_titles_of_albums(void)
 {
-	static const struct { const gchar *a; const gchar *b; gdouble like; gboolean little; gboolean other; } rows[] = {
-		{ "All Harbour Lights", "All Harbour Light", 1.0, TRUE, FALSE },
-		{ "The Sound of Grey Water", "Sound of Grey Water", 8.0 / 9.0, TRUE, FALSE },
-		{ "Grey Harbour Water", "Grey Water", 0.8, TRUE, FALSE },
-		{ "Harbour Lights", "Harbour Songs", 0.5, TRUE, FALSE },
-		{ "L.A.Harbour", "L.A. Harbour", 1.0, TRUE, FALSE },
-		{ "Saltmere", "Salt Mere", 1.0, TRUE, FALSE },
-		{ "Lights", "Light", 1.0, TRUE, FALSE },
-		{ "Tide Life", "Tide Life: The Long Shore", 0.9, TRUE, FALSE },
-		/* Alike, and more than a little apart. */
-		{ "Old Harbour Lights Song", "Harbour Lights", 2.0 / 3.0, FALSE, FALSE },
-		{ "Tide Life: The Long Shore", "Tide Life: Another Day", 0.6, FALSE, FALSE },
-		/* A number, a numeral, a letter, a kind of release, another take. */
-		{ "Riverton", "Riverton II", 2.0 / 3.0, FALSE, TRUE },
-		{ "Riverton", "Riverton 2", 2.0 / 3.0, FALSE, TRUE },
-		{ "Riverton", "Riverton Two", 2.0 / 3.0, FALSE, TRUE },
-		{ "Riverton XXI", "Riverton XXII", 0.5, FALSE, TRUE },
-		{ "Tide Life", "Tide Life: Volume 1", 0.9, FALSE, TRUE },
-		{ "Tide Life Volume 1", "Tide Life Volume 2", 0.75, FALSE, TRUE },
-		{ "Harbour Songs A", "Harbour Songs B", 2.0 / 3.0, FALSE, TRUE },
-		{ "Harbour Lights EP", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights (Live)", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights Remixes", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights Demos", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights Compilation", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights Single", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights Split", "Harbour Lights", 0.8, FALSE, TRUE },
-		{ "Harbour Lights Revisited", "Harbour Lights", 0.8, FALSE, TRUE },
+	static const struct { const gchar *a; const gchar *b; gdouble like; } rows[] = {
+		{ "All Harbour Lights", "All Harbour Light", 1.0 },
+		{ "The Sound of Grey Water", "Sound of Grey Water", 8.0 / 9.0 },
+		{ "Grey Harbour Water", "Grey Water", 0.8 },
+		{ "Harbour Lights", "Harbour Songs", 0.5 },
+		{ "L.A.Harbour", "L.A. Harbour", 1.0 },
+		{ "Saltmere", "Salt Mere", 1.0 },
+		{ "Lights", "Light", 1.0 },
+		{ "Tide Life", "Tide Life: The Long Shore", 0.9 },
+		{ "Old Harbour Lights Song", "Harbour Lights", 2.0 / 3.0 },
+		{ "Tide Life: The Long Shore", "Tide Life: Another Day", 0.6 },
+		/* Alike for a question, though they are often two albums. */
+		{ "Riverton", "Riverton II", 2.0 / 3.0 },
+		{ "Riverton", "Riverton 2", 2.0 / 3.0 },
+		{ "Riverton", "Riverton Two", 2.0 / 3.0 },
+		{ "Riverton XXI", "Riverton XXII", 0.5 },
+		{ "Tide Life", "Tide Life: Volume 1", 0.9 },
+		{ "Tide Life Volume 1", "Tide Life Volume 2", 0.75 },
+		{ "Harbour Songs A", "Harbour Songs B", 2.0 / 3.0 },
+		{ "Harbour Lights EP", "Harbour Lights", 0.8 },
+		{ "Harbour Lights (Live)", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Remixes", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Demos", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Compilation", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Single", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Split", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Revisited", "Harbour Lights", 0.8 },
 		/* Not alike: nothing, or only small words. */
-		{ "Harbour Lights", "Iron Valve", 0.0, FALSE, FALSE },
-		{ "The Sound of It", "The End of It", 0.75, TRUE, FALSE },
-		{ "The Valve", "The Piston", 0.0, FALSE, FALSE },
-		{ "Volume One", "Volume Two", 0.0, FALSE, TRUE },
-		{ "+++", "+++", 1.0, TRUE, FALSE },
-		{ "+++", "Harbour", 0.0, FALSE, FALSE },
+		{ "Harbour Lights", "Iron Valve", 0.0 },
+		{ "The Sound of It", "The End of It", 0.75 },
+		{ "The Valve", "The Piston", 0.0 },
+		{ "Volume One", "Volume Two", 0.0 },
+		{ "+++", "+++", 1.0 },
+		{ "+++", "Harbour", 0.0 },
 	};
 	guint i;
 
@@ -1312,20 +1310,12 @@ test_assign_titles_of_albums(void)
 			const gchar *a = k == 0 ? rows[i].a : rows[i].b;
 			const gchar *b = k == 0 ? rows[i].b : rows[i].a;
 			gdouble like = axis_music_titles_likeness(a, b);
-			gboolean little = axis_music_titles_little_apart(a, b);
-			gboolean other = axis_music_titles_other_album(a, b);
 
-			if (ABS(like - rows[i].like) > 1e-9 || little != rows[i].little || other != rows[i].other)
-				g_error("\"%s\" and \"%s\": alike %f, little apart %d, other album %d", a, b, like, little, other);
+			if (ABS(like - rows[i].like) > 1e-9)
+				g_error("\"%s\" and \"%s\": alike %f", a, b, like);
 		}
 	}
 	g_assert_cmpfloat(axis_music_titles_likeness(NULL, "Harbour"), ==, 0.0);
-	g_assert_false(axis_music_titles_little_apart("Bad \xff text", "Bad \xff text"));
-	g_assert_true(axis_music_title_tells("Turbine Song"));
-	g_assert_false(axis_music_title_tells("Track 03"));
-	g_assert_false(axis_music_title_tells("[untitled]"));
-	g_assert_false(axis_music_title_tells("2"));
-	g_assert_false(axis_music_title_tells(NULL));
 }
 
 /*

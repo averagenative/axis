@@ -62,8 +62,8 @@
 # third longer for every program of its shard, stopped at the limit of 848
 # seconds after 82 of its 85 tests with nothing wrong (880 in all).
 # With the 25 tests of the second tries it is set to 950 seconds, an estimate
-# from the mean time of a test, until a run on GitHub says; then 1030 with the
-# nine of the last try among the artist's albums (an estimate, too: 34 seconds
+# from the mean time of a test, until a run on GitHub says; then 1060 with the
+# twelve of the last try among the artist's albums (an estimate, too: 34 seconds
 # on one machine).
 # test-music-import-folder is new (stage 4 of the Music module, the import
 # folder and Duplicates): set from twice the 107 seconds it took on one
@@ -168,7 +168,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-identify 1030
+test-music-identify 1060
 test-music-import 1100
 test-music-import-folder 340
 test-music-tag 2

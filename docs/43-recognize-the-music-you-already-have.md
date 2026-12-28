@@ -95,16 +95,17 @@ that you use never waits for it.
 
    Axis compares at most three albums from each search with your files.
 
-   When none of these searches finds an album that the files fit, Axis
-   looks among the albums of the folder's artist for a similar title, such
-   as `All Harbour Light` for `All Harbour Lights`. Axis does so only when
-   it knows the artist from the albums that it already recognized in the
-   same artist's folder. It recognizes such an album without a question
-   only when the files are the whole album, each file's title tag is its
-   track's title, and the two album titles differ by one word, by spaces or
-   punctuation, or by a subtitle after a colon. When a number or a word such
-   as `EP` or `live` is in only one of the titles, Axis asks you. For a
-   folder in the import folder, Axis always asks you.
+   When a folder would still end up not recognized, Axis looks among the
+   albums of its artist for a similar title, such as `All Harbour Light` for
+   `All Harbour Lights`. Axis always asks you about an album that it finds
+   this way, and never recognizes the folder by itself, even when every
+   file matches. The question says what Axis couldn't confirm, for example
+   that the lengths differ.
+
+   Axis does this only when it knows the artist from the albums that it
+   already recognized in the same artist's folder, and when the name of that
+   folder and the artist in the files' tags agree. In a folder such as
+   `Jazz` or `Soundtracks`, Axis doesn't look.
 
    A word such as `EP`, `single`, `split` or `live` isn't an edition,
    because MusicBrainz lists those releases as albums of their own. When
@@ -550,14 +551,17 @@ recognition reads that copy as the album it was imported as.
 
 - The look among the artist's albums is covered by
   `tests/test-music-identify.c` and `tests/test-music-import-folder.c` on
-  2026-12-28, against the stand-in of MusicBrainz: titles that differ by a
-  letter, a word, a space or a subtitle; an artist's name written with a
-  space more; titles that differ by a numeral, by a kind of release or by
-  two words (asked); files that leave a doubt (asked); two similar albums
-  (asked); an artist that Axis doesn't know (not looked for); a folder that
-  nothing is found for; a run that ends before the look; and a folder in the
-  import folder (asked). How the real MusicBrainz answers this search isn't
-  verified.
+  2026-12-28, against the stand-in of MusicBrainz, and always ends in a
+  question or in nothing: titles that differ by a letter, a word, a space, a
+  numeral or a subtitle; an artist's name written with a space more; what
+  the question says of lengths, tracks and files; two similar albums; a new
+  recording beside the recognized album; an artist that Axis doesn't know,
+  and tags or a folder that name another (not looked for); a folder that
+  nothing is found for; an old list of the artist's albums; a run that ends
+  before the look; and a folder in the import folder. Folders that are
+  recognized or asked about without the look end the same with it. The real
+  MusicBrainz was asked one such search by hand; the whole look isn't
+  verified against it.
 - The searches that follow one that found nothing are covered by
   `tests/test-music-identify.c` on 2026-12-28, against the stand-in of
   MusicBrainz: a title with an edition; tags that name a song's artist; an

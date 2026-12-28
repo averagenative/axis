@@ -498,7 +498,9 @@ Recognition SHALL take, in this order: the release id the files' tags name (one 
 ### Requirement: Recognition tries other spellings before it finds no album
 When the first search of a folder's words keeps no album, recognition SHALL search for the folders' names as they are, when they name another title than the tags, and SHALL take what that keeps as the folder's candidates. When that keeps none either, it SHALL make at most three other searches, in this order, and leave out each whose words an earlier one had: the same title without its edition ("(Deluxe Version)", "CD"), with the artist's name for "s/t" or "self-titled"; the folders' names in place of the tags', without their edition; and the words of either title by either artist, in any order. It SHALL stop at the first of those three that brings an album that the files fit cleanly, and SHALL weigh at most three albums of each search, so that what one finds never keeps the next from being made. An album found so SHALL be compared with the files as any other, and SHALL be recognized for sure only by the same rules; one that only the search in any order found, and that neither the tags nor the folders' names name, SHALL be asked about at most. A word that says a kind of release ("EP", "single", "split", "compilation", "live", "remixes") SHALL NOT be treated as an edition: an album found by leaving it out SHALL be asked about at most, unless an id in the tags names it. The folder's reason SHALL say which words found the album, or, when none did, which titles were searched for. A person's search SHALL have no second tries.
 
-When none of these searches brings an album that the files fit or nearly fit, and the folder's artist is known, recognition SHALL compare the folder's titles with the titles of that artist's albums, and SHALL weigh at most three more whose titles are the likest. The artist SHALL be known only by its MusicBrainz id: from the albums recognized for sure in the same artist's folder, when at least three in four of them are credited to one artist and they are two or more, or the one's artist has the folder's name but for spaces, signs and "The". The titles SHALL be read from the artist's list when Axis has all of it, and otherwise from one search among that artist's albums. An album found so SHALL be recognized for sure only when the files are the whole of one of its releases by the same rules, are three or more, each with a title tag that is its track's title, its title differs from the folder's by spaces and signs, one word or a subtitle after a colon alone, and no other album of the artist fits or, not compared, has a title as near. It SHALL be asked about at most when a number, a numeral or a word for a kind of release is in one of the two titles only, and always in the import folder.
+When all of this leaves the folder not recognized, and the folder's artist is known, recognition SHALL compare the folder's titles with the titles of that artist's albums, and SHALL weigh at most three more whose titles are the likest. An album found so SHALL be asked about, in the collection as in the import folder, and SHALL NOT be recognized, filed or counted as a second copy without a person's answer. The question SHALL name each of them that the files fit or nearly fit, and SHALL say what the comparison left open: a length that is not known or is off, another number of tracks in the tags, tracks without a file, files not read. A folder that is recognized or asked about without this look SHALL end the same with it.
+
+The artist SHALL be known only by its MusicBrainz id: from the albums recognized for sure in the same parent folder, compilations of Various Artists and folders that are gone aside, when at least three in four of them are credited to one artist and to no other as often; and only when the parent folder's name, and the artist in the tags of every file that has one, are that artist, but for case, spaces, signs and "The", or name it in a joint credit. The titles SHALL be read from the artist's list when Axis has all of it and read it in the last 90 days, and otherwise also from one search among that artist's albums.
 
 An album that has no official release of audio only SHALL be compared by the releases that it has, the official ones first, only when no other album found for the folder fits its files; in the import folder it SHALL be asked about, and never filed without a person's answer.
 
@@ -532,35 +534,39 @@ An album that has no official release of audio only SHALL be compared by the rel
 
 #### Scenario: Nothing to find
 - **WHEN** MusicBrainz has nothing by any of a folder's words
-- **THEN** it is asked at most six searches for the folder, the last only when the folder's artist is known and Axis does not have the artist's list of albums, and the folder is not recognized, with one sentence that names the titles searched for
+- **THEN** it is asked at most six searches for the folder, the last only when the folder's artist is known and Axis has no recent list of all the artist's albums, and the folder is not recognized, with one sentence that names the titles searched for
 
 #### Scenario: A title one word off, by a known artist
 - **WHEN** a folder in "Iron Wren" is tagged "All Harbour Lights", two albums beside it are recognized as Iron Wren's, MusicBrainz has "All Harbour Light" by Iron Wren, and the files are all its tracks with their titles
-- **THEN** the folder is recognized as All Harbour Light, and its row names both titles
+- **THEN** the folder waits for a person with All Harbour Light, and the question names both titles
 
 #### Scenario: An artist's name written differently
 - **WHEN** a folder in "7 Wrens" is tagged "Tide Tables" by 7 Wrens, and an album beside it is recognized as one of the artist 7Wrens
-- **THEN** Axis looks among the albums of 7Wrens, and the folder is recognized as their Tide Tables
+- **THEN** Axis looks among the albums of 7Wrens, and the folder waits for a person with their Tide Tables
 
-#### Scenario: A numeral or a kind of release in one title only
-- **WHEN** the files of a folder tagged "Riverton II" or "Harbour Lights Remixes" are the tracks of the known artist's album "Riverton" or "Harbour Lights", the nearest it has
-- **THEN** the folder waits for a person with that album, and is not recognized for sure
+#### Scenario: A new recording is no second copy
+- **WHEN** Harbour Lights is recognized, and the folder "Harbour Lights Reimagined" beside it has the same songs, each 8 seconds longer
+- **THEN** the folder waits for a person with Harbour Lights, the question says that the lengths differ, and nothing of it is on Duplicates
 
-#### Scenario: Files that leave a doubt
-- **WHEN** an album found among the artist's albums has a track that the folder has not, or the files have no title tags, or one title tag is a letter off, or the files are two
-- **THEN** the folder waits for a person with that album
+#### Scenario: Files that leave something open
+- **WHEN** an album found among the artist's albums has a track that the folder has not, or no lengths, or three tracks where the tags say "of 12"
+- **THEN** the question says so
 
-#### Scenario: Two albums of the artist with a similar title
-- **WHEN** the files fit two albums found among the artist's albums
+#### Scenario: Several albums of the artist with a similar title
+- **WHEN** the files fit one album found among the artist's albums, and fit or nearly fit another, which may have only a bootleg
 - **THEN** the folder waits for a person with both
 
+#### Scenario: An album that another search found
+- **WHEN** a search by another spelling finds an album that has only a bootleg and that the files fit, and the artist has another album with a similar title and an official release that they fit too
+- **THEN** the folder is recognized as the first, as it is when the artist is not known
+
 #### Scenario: The artist is not known
-- **WHEN** nothing beside the folder is recognized, or what is recognized there is by many artists
+- **WHEN** nothing beside the folder is recognized, or what is recognized there is by many artists, or the parent folder is named "Jazz", or a file's tags name another artist
 - **THEN** Axis does not look among an artist's albums, and asks MusicBrainz nothing more
 
 #### Scenario: Nothing similar among the artist's albums
 - **WHEN** Axis has the known artist's list, and no title in it is similar to the folder's
-- **THEN** MusicBrainz is asked nothing more, and the folder is not recognized, with a sentence that says that no album of the artist with a similar title fits the files
+- **THEN** MusicBrainz is asked nothing more, and the folder is not recognized, with a sentence that says that Axis found no album of the artist with a similar title
 
 #### Scenario: Among the artist's albums, in the import folder
 - **WHEN** a folder in the import folder fits an album found only among the known artist's albums
