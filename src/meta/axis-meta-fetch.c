@@ -1503,6 +1503,9 @@ run_ask(
 		pending->partly_why = g_steal_pointer(&fetch.partly_why);
 	}
 	g_free(fetch.partly_why);
+	pending->requests = fetch.requests;
+	pending->busy = !ok && fetch.busy;
+	pending->unconnected = !ok && fetch.unconnected;
 	return ok;
 }
 
@@ -1787,6 +1790,41 @@ axis_meta_ask_now(
 ){
 	gboolean ok = run(self, pending, cancellable, background_ms(self), error);
 
+	axis_meta_pending_unref(self, pending);
+	return ok;
+}
+
+gboolean
+axis_meta_ask_here(
+	AxisMeta           *self,
+	AxisMetaPending    *pending,
+	GCancellable       *cancellable,
+	guint              *partly,
+	gchar             **partly_why,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	gboolean ok;
+
+	*partly = 0;
+	*partly_why = NULL;
+	if (g_atomic_int_get(&self->stopped)) {
+		axis_meta_pending_unref(self, pending);
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "the daemon is stopping");
+		return FALSE;
+	}
+	pending->first = TRUE;
+	ok = run(self, pending, cancellable != NULL ? cancellable : self->cancel, AXIS_META_MUSIC_PERSON_WAIT_MS, error);
+	if (ok) {
+		*partly = pending->partly;
+		*partly_why = g_steal_pointer(&pending->partly_why);
+		g_mutex_lock(&self->lock);
+		note_answered(self, pending->key);
+		g_mutex_unlock(&self->lock);
+	}
+	read->requests = pending->requests;
+	read->busy = pending->busy;
+	read->unconnected = pending->unconnected;
 	axis_meta_pending_unref(self, pending);
 	return ok;
 }

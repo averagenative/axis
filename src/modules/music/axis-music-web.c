@@ -8,6 +8,9 @@
  *   GET  /music/history              what Axis did for albums
  *   GET  /music/add?q=               find an artist or an album, and add the
  *                                    album (administrators)
+ *   GET  /music/add/results?q=       the results, which htmx asks for while
+ *                                    MusicBrainz is still being asked
+ *                                    (administrators)
  *   GET  /music/albums/:id           an album: its cover, state and why, its
  *                                    releases and songs, settings, history
  *   GET  /music/albums/:id/remove    what removing it does, and the button
@@ -16,6 +19,9 @@
  *                                    while its releases are got
  *   GET  /music/artists/:id          an artist (meta_music_artist) and its
  *                                    albums by type, the ones to add ticked
+ *   GET  /music/artists/:id/fetching the part of its page that htmx asks for
+ *                                    while its list is asked for
+ *                                    (administrators)
  *   GET  /music/profiles             the format profiles (administrators)
  *   GET  /music/settings             Music settings: how albums are named,
  *                                    new albums' profile, and MusicBrainz
@@ -47,7 +53,9 @@
  * person who is not an administrator opens shows what is stored.  An
  * album's releases are got by a job, after the page that added it or found
  * them never fetched answered; an ask that failed is not made again on a
- * visit for a while (AXIS_MUSIC_RETRY_WAIT_S).  An address whose id is not
+ * visit for a while (AXIS_MUSIC_RETRY_WAIT_S).  A search and an artist's
+ * list are looked up on threads of their own (axis-music-lookup.c), which a
+ * page waits for a few seconds only.  An address whose id is not
  * one is not found.  While the module is off the shell answers 404 for all
  * of these.  No page has a script of its own.
  */
@@ -2233,11 +2241,10 @@ typedef struct
 {
 	gchar                *query;
 	gboolean              too_long;
+	gboolean              fragment;	/* the results alone, asked for by the page itself */
 	const AxisMetaProviderInfo *provider;
-	GPtrArray            *artists;	/* AxisMetaMusicArtist */
-	gchar                *artists_problem;
-	AxisMetaSearchAnswer  answer;
-	gchar                *problem;
+	AxisMusicLookup      *lookup;	/* the artists and the albums, once @done */
+	gboolean              done;	/* else MusicBrainz is still being asked */
 	GPtrArray            *posters;	/* gchar * (nullable), one per album */
 	GHashTable           *albums;	/* title id -> AxisAlbumFacts, managed already */
 	GPtrArray            *profiles;
@@ -2251,10 +2258,7 @@ add_work_free(gpointer data)
 	AddWork *work = data;
 
 	g_free(work->query);
-	g_clear_pointer(&work->artists, g_ptr_array_unref);
-	g_free(work->artists_problem);
-	axis_meta_search_answer_clear(&work->answer);
-	g_free(work->problem);
+	g_clear_pointer(&work->lookup, axis_music_lookup_unref);
 	g_clear_pointer(&work->posters, g_ptr_array_unref);
 	g_clear_pointer(&work->albums, g_hash_table_unref);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
@@ -2263,50 +2267,14 @@ add_work_free(gpointer data)
 	g_free(work);
 }
 
-/* What a failed ask of MusicBrainz says on the page; %FALSE (and *@error
- * set) for a fault of Axis's own. */
-static gboolean
-ask_failed(
-	GError  **local,
-	gchar   **problem,
-	GError  **error
-){
-	if ((*local)->domain == AXIS_META_ERROR) {
-		*problem = g_strdup_printf("MusicBrainz did not answer: %s.", (*local)->message);
-		g_clear_error(local);
-		return TRUE;
-	}
-	g_propagate_error(error, g_steal_pointer(local));
-	return FALSE;
-}
-
-/* As ask_failed(), and a failure that is MusicBrainz's (not the stop's) is
- * remembered for a while: a visit does not ask again before then. */
-static gboolean
-ask_failed_remember(
-	AxisMusic        *self,
-	AxisMusicFailed   what,
-	gint64            id,
-	GError          **local,
-	gchar           **problem,
-	GError          **error
-){
-	if ((*local)->domain == AXIS_META_ERROR && (*local)->code != AXIS_META_ERROR_CANCELLED)
-		axis_music_remember_failure(self, what, id, (*local)->message);
-	return ask_failed(local, problem, error);
-}
-
 static void
 add_run(
 	AxisMusic *self,
 	gpointer   data
 ){
 	AddWork *work = data;
-	g_autoptr(GError) local = NULL;
 	g_autoptr(GArray) ids = NULL;
-	g_autofree gchar *artist = NULL;
-	g_autofree gchar *album = NULL;
-	AxisMetaMusicRead read;
+	const GPtrArray *titles;
 	guint i;
 
 	if (!axis_music_profiles(self, &work->profiles, &work->error) ||
@@ -2315,27 +2283,14 @@ add_run(
 	work->provider = axis_music_provider(self);
 	if (work->query == NULL || work->provider == NULL)
 		return;
-	/* "Bo Sample - Copperfen Nights" is the artist and the album: the
-	 * artists are found by the artist's words; anything else is one search
-	 * of both. */
-	axis_meta_music_split_query(work->query, &artist, &album);
-	memset(&read, 0, sizeof(read));
-	if (!axis_meta_music_find_artists(self->meta, artist != NULL ? artist : work->query, TRUE, self->cancel,
-	        &work->artists, &read, &local) && !ask_failed(&local, &work->artists_problem, &work->error)) {
-		axis_meta_music_read_clear(&read);
+	work->lookup = axis_music_lookup_words(self, work->query, work->fragment, &work->done);
+	if (!work->done)
 		return;
-	}
-	axis_meta_music_read_clear(&read);
-	if (!axis_meta_search_page(self->meta, work->provider->name, AXIS_META_KIND_ALBUM, work->query, 0, 1,
-	        AXIS_MUSIC_META_WAIT_MS, &work->answer, &local)) {
-		if (!ask_failed(&local, &work->problem, &work->error))
-			return;
-		memset(&work->answer, 0, sizeof(work->answer));
-	}
+	titles = work->lookup->answer.titles;
 	work->posters = g_ptr_array_new_with_free_func(g_free);
 	ids = g_array_new(FALSE, FALSE, sizeof(gint64));
-	for (i = 0; work->answer.titles != NULL && i < work->answer.titles->len; i++) {
-		const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
+	for (i = 0; titles != NULL && i < titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(titles, i);
 
 		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
 			title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
@@ -2362,71 +2317,84 @@ album_lines(const AxisMetaTitle *title)
 	return HTMX_NODE(lines);
 }
 
-static HtmxResponse *
-add_done(
-	AxisMusic   *self,
-	HtmxRequest *request,
-	gpointer     data
+/* @element asked for again at @href every 2 seconds, and put in its own
+ * place, for as long as the answer says so too. */
+static void
+poll_part(
+	HtmxElement *element,
+	const gchar *href
 ){
-	AddWork *work = data;
-	g_autoptr(HtmxDiv) content = htmx_div_new();
-	HtmxForm *search = htmx_form_new();
-	HtmxInput *box = htmx_input_new(HTMX_INPUT_SEARCH);
-	HtmxLabel *label = htmx_label_new_for("music-q");
-	guint n = work->answer.titles != NULL ? work->answer.titles->len : 0;
+	htmx_element_set_attribute(element, "hx-get", href);
+	htmx_element_set_attribute(element, "hx-trigger", "every 2s");
+	htmx_element_set_attribute(element, "hx-swap", "outerHTML");
+}
+
+/* A part of a page alone, for htmx. */
+static HtmxResponse *
+part_respond(HtmxNode *part)
+{
+	HtmxResponse *response = htmx_response_new();
+	g_autofree gchar *markup = htmx_element_render(HTMX_ELEMENT(part));
+
+	htmx_response_set_content(response, markup);
+	htmx_response_set_content_type(response, "text/html; charset=utf-8");
+	htmx_response_add_header(response, "Vary", "HX-Request, HX-History-Restore-Request");
+	return response;
+}
+
+/* The results' part when Axis cannot show them: said, and not asked for
+ * again. */
+static HtmxNode *
+add_unread(const AddWork *work)
+{
+	HtmxDiv *part = htmx_div_new();
+
+	htmx_element_set_id(HTMX_ELEMENT(part), "music-add-results");
+	if (work->error != NULL)
+		g_message("music: the results of a search could not be shown: %s", work->error->message);
+	ADD(part, axis_web_storage_text("notice notice-warning", work->error != NULL ?
+		"Axis could not read the results. Search again; the log has the details." :
+		"No provider of music details is set up, so nothing can be found."));
+	return HTMX_NODE(part);
+}
+
+/* What a search found, in the part of the page that is asked for again, every
+ * 2 seconds and by htmx, while MusicBrainz is still being asked; the look-up
+ * is the same one each time. */
+static HtmxNode *
+add_results(
+	HtmxRequest *request,
+	AddWork     *work
+){
+	HtmxDiv *content = htmx_div_new();
+	const AxisMusicLookup *lookup = work->lookup;
+	guint n;
 	guint i;
 
-	if (work->error != NULL)
-		return axis_web_internal_error(request, work->error);
-	ADD(content, heading(1, "Add music"));
-	ADD(content, axis_web_page_intro("Find an artist or an album by its name, and add the album; an artist's page "
-		"lists all of its albums, to add the ones you tick. \"Bo Sample - Copperfen Nights\" finds that album of that "
-		"artist. An album is the album itself, whatever its edition: you can choose an edition on its page."));
-	htmx_element_set_attribute(HTMX_ELEMENT(search), "method", "get");
-	htmx_element_set_attribute(HTMX_ELEMENT(search), "action", "/music/add");
-	htmx_element_set_attribute(HTMX_ELEMENT(search), "role", "search");
-	htmx_element_add_class(HTMX_ELEMENT(search), "inline-form");
-	{
-		HtmxDiv *field = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(content), "music-add-results");
+	if (!work->done) {
+		g_autofree gchar *words = g_uri_escape_string(work->query, NULL, FALSE);
+		g_autofree gchar *href = g_strdup_printf("/music/add/results?q=%s", words);
 
-		htmx_element_add_class(HTMX_ELEMENT(field), "field");
-		htmx_node_set_text_content(HTMX_NODE(label), "Artist or album");
-		ADD(field, label);
-		htmx_element_set_id(HTMX_ELEMENT(box), "music-q");
-		htmx_input_set_name(box, "q");
-		htmx_element_set_attribute(HTMX_ELEMENT(box), "maxlength", "200");
-		if (work->query != NULL)
-			htmx_input_set_value(box, work->query);
-		ADD(field, box);
-		ADD(search, field);
+		poll_part(HTMX_ELEMENT(content), href);
+		ADD(content, axis_web_storage_text("help", "Still asking MusicBrainz. The results appear here by themselves "
+			"when they come; you can also reload the page."));
+		return HTMX_NODE(content);
 	}
-	ADD(search, submit_button("Find", "button-primary"));
-	ADD(content, search);
-
-	if (work->too_long) {
-		ADD(content, axis_web_storage_text("notice notice-warning", "That search is too long."));
-		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
-	}
-	if (work->query == NULL)
-		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
-	if (work->provider == NULL) {
-		ADD(content, axis_web_storage_text("notice notice-warning", "No provider of music details is set up, so "
-			"nothing can be found."));
-		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
-	}
+	n = lookup->answer.titles != NULL ? lookup->answer.titles->len : 0;
 
 	/* The artists, each with what tells it from another of its name. */
 	ADD(content, heading(2, "Artists"));
-	if (work->artists_problem != NULL) {
-		ADD(content, axis_web_storage_text("notice notice-warning", work->artists_problem));
-	} else if (work->artists == NULL || work->artists->len == 0) {
+	if (lookup->artists_problem != NULL) {
+		ADD(content, axis_web_storage_text("notice notice-warning", lookup->artists_problem));
+	} else if (lookup->artists == NULL || lookup->artists->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", "No artist of that name."));
 	} else {
 		HtmxUl *list = htmx_ul_new();
 
 		htmx_element_add_class(HTMX_ELEMENT(list), "music-artists");
-		for (i = 0; i < work->artists->len; i++) {
-			const AxisMetaMusicArtist *artist = g_ptr_array_index(work->artists, i);
+		for (i = 0; i < lookup->artists->len; i++) {
+			const AxisMetaMusicArtist *artist = g_ptr_array_index(lookup->artists, i);
 			g_autofree gchar *href = artist_href(artist->id);
 			HtmxLi *item = htmx_li_new();
 
@@ -2439,20 +2407,21 @@ add_done(
 	}
 
 	ADD(content, heading(2, "Albums"));
-	if (work->problem != NULL)
-		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
-	if (work->answer.saved) {
-		g_autofree gchar *why = axis_web_meta_why_text(work->provider->label, work->answer.problem);
+	if (lookup->problem != NULL) {
+		g_autofree gchar *text = n > 0 ? g_strdup_printf("%s The albums shown are those Axis has stored.",
+			lookup->problem) : g_strdup(lookup->problem);
 
-		ADD(content, axis_web_storage_text("notice notice-warning", why));
+		ADD(content, axis_web_storage_text("notice notice-warning", text));
 	}
+	if (n == 0 && lookup->problem != NULL)
+		return HTMX_NODE(content);
 	if (n == 0) {
 		g_autofree gchar *text = g_strdup_printf("No album matches \"%s\". Check the spelling, or try the artist's "
 			"name.", work->query);
 
 		ADD(content, axis_web_storage_text("no-results", text));
 		ADD(content, music_attribution(NULL, NULL, FALSE));
-		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+		return HTMX_NODE(content);
 	}
 	/* One form for the results: the choices once, an Add on each card. */
 	{
@@ -2467,7 +2436,7 @@ add_done(
 		ADD(form, choices);
 		htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
 		for (i = 0; i < n; i++) {
-			const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
+			const AxisMetaTitle *title = g_ptr_array_index(lookup->answer.titles, i);
 			const gchar *poster = work->posters != NULL && i < work->posters->len ?
 				g_ptr_array_index(work->posters, i) : NULL;
 			const AxisAlbumFacts *managed = work->albums != NULL && title->id > 0 ?
@@ -2501,15 +2470,86 @@ add_done(
 		ADD(content, form);
 	}
 	ADD(content, music_attribution(NULL, NULL, TRUE));
+	return HTMX_NODE(content);
+}
+
+static HtmxResponse *
+add_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	AddWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	HtmxForm *search;
+
+	if (work->fragment) {
+		g_autoptr(HtmxNode) part = NULL;
+
+		if (work->query == NULL)
+			return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+		if (work->error == NULL && work->lookup != NULL)
+			part = add_results(request, work);
+		else
+			part = add_unread(work);
+		return part_respond(part);
+	}
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Add music"));
+	ADD(content, axis_web_page_intro("Find an artist or an album by its name, and add the album; an artist's page "
+		"lists all of its albums, to add the ones you tick. \"Bo Sample - Copperfen Nights\" finds that album of that "
+		"artist. An album is the album itself, whatever its edition: you can choose an edition on its page."));
+	search = htmx_form_new();
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "method", "get");
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "action", "/music/add");
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "role", "search");
+	htmx_element_add_class(HTMX_ELEMENT(search), "inline-form");
+	{
+		HtmxDiv *field = htmx_div_new();
+		HtmxInput *box = htmx_input_new(HTMX_INPUT_SEARCH);
+		HtmxLabel *label = htmx_label_new_for("music-q");
+
+		htmx_element_add_class(HTMX_ELEMENT(field), "field");
+		htmx_node_set_text_content(HTMX_NODE(label), "Artist or album");
+		ADD(field, label);
+		htmx_element_set_id(HTMX_ELEMENT(box), "music-q");
+		htmx_input_set_name(box, "q");
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "maxlength", "200");
+		if (work->query != NULL)
+			htmx_input_set_value(box, work->query);
+		ADD(field, box);
+		ADD(search, field);
+	}
+	ADD(search, submit_button("Find", "button-primary"));
+	ADD(content, search);
+
+	if (work->too_long) {
+		ADD(content, axis_web_storage_text("notice notice-warning", "That search is too long."));
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	}
+	if (work->query == NULL)
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	if (work->provider == NULL) {
+		ADD(content, axis_web_storage_text("notice notice-warning", "No provider of music details is set up, so "
+			"nothing can be found."));
+		return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
+	}
+
+	ADD(content, add_results(request, work));
 	return axis_web_page_respond(request, "Add music", HTMX_NODE(content));
 }
 
 static HtmxResponse *
-handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
-{
+start_add(
+	HtmxRequest *request,
+	gpointer     user_data,
+	gboolean     fragment
+){
 	AddWork *work = g_new0(AddWork, 1);
 	const gchar *raw = htmx_request_get_query_param(request, "q");
 
+	work->fragment = fragment;
 	if (raw != NULL && (strlen(raw) > MAX_QUERY_BYTES || !g_utf8_validate(raw, -1, NULL))) {
 		work->too_long = TRUE;
 	} else {
@@ -2518,6 +2558,19 @@ handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 			g_clear_pointer(&work->query, g_free);
 	}
 	return axis_music_web_dispatch(user_data, request, add_run, add_done, work, add_work_free);
+}
+
+static HtmxResponse *
+handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_add(request, user_data, FALSE);
+}
+
+/* The part polled while MusicBrainz is asked. */
+static HtmxResponse *
+handle_add_results(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_add(request, user_data, TRUE);
 }
 
 static gboolean
@@ -3274,6 +3327,7 @@ typedef struct
 	gchar               *problem;	/* MusicBrainz did not answer */
 	gboolean             can_retry;	/* ... when its list was asked for: Try again */
 	gint64               retry_us;	/* when a visit asks again */
+	gboolean             asking;	/* MusicBrainz is still being asked for its list */
 	gboolean             whole;
 	AxisMusicFollow     *follow;	/* an administrator's page: the follow of it, if any */
 	GError              *error;
@@ -3311,28 +3365,25 @@ artist_run(
 	 * read and did not fail to be of late; a person who is not one sees
 	 * what is stored. */
 	if (work->admin && work->artist->groups_fetched_us == 0) {
-		g_autoptr(GError) local = NULL;
-		g_autoptr(GArray) read_ids = NULL;
-		g_autofree gchar *why = NULL;
-		AxisMetaMusicRead read;
+		g_autoptr(AxisMusicLookup) lookup = NULL;
+		gboolean done = FALSE;
 
-		if (axis_music_recent_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id, NULL, &work->retry_us, &why)) {
-			work->problem = g_strdup_printf("MusicBrainz did not answer: %s.", why);
+		if (axis_music_recent_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id, NULL, &work->retry_us,
+		        &work->problem)) {
 			work->can_retry = TRUE;
 			goto stored;
 		}
-		memset(&read, 0, sizeof(read));
-		if (!axis_meta_music_fetch_artist_albums(self->meta, work->id, TRUE, self->cancel, &read_ids, &read,
-		        &local)) {
-			axis_meta_music_read_clear(&read);
-			if (!ask_failed_remember(self, AXIS_MUSIC_FAILED_ARTIST, work->id, &local, &work->problem, &work->error))
-				return;
+		lookup = axis_music_lookup_artist(self, work->id, &done);
+		if (!done) {
+			work->asking = TRUE;
+			goto stored;
+		}
+		if (lookup->problem != NULL) {
+			work->problem = g_strdup(lookup->problem);
 			work->can_retry = axis_music_recent_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id, NULL,
 				&work->retry_us, NULL);
 			goto stored;
 		}
-		axis_meta_music_read_clear(&read);
-		axis_music_forget_failure(self, AXIS_MUSIC_FAILED_ARTIST, work->id);
 		g_clear_pointer(&work->artist, axis_meta_music_artist_free);
 		if (!axis_meta_music_load_artist(self->meta, work->id, NULL, &work->artist, &work->error) ||
 		    work->artist == NULL)
@@ -3350,6 +3401,21 @@ stored:
 	    !axis_music_folders(self, &work->folders, &work->error) ||
 	    !axis_music_follow_get(self, work->id, &work->follow, &work->error)))
 		return;
+}
+
+/* The part of an artist's page that htmx asks for every 2 seconds while its
+ * list is asked for. */
+static HtmxNode *
+artist_fetching_block(gint64 id)
+{
+	HtmxDiv *block = htmx_div_new();
+	g_autofree gchar *href = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/fetching", id);
+
+	htmx_element_set_id(HTMX_ELEMENT(block), "artist-fetching");
+	poll_part(HTMX_ELEMENT(block), href);
+	ADD(block, axis_web_storage_text("help", "Still asking MusicBrainz for the artist's albums. They appear here by "
+		"themselves when they come; you can also reload the page."));
+	return HTMX_NODE(block);
 }
 
 static HtmxResponse *
@@ -3405,6 +3471,15 @@ artist_done(
 		ADD(content, axis_web_storage_text("help", after));
 		ADD(retry, submit_button("Try again", NULL));
 		ADD(content, retry);
+	}
+	if (work->asking) {
+		ADD(content, artist_fetching_block(work->id));
+		ADD(content, music_attribution("artist", work->artist->mbid, FALSE));
+		return axis_web_page_respond(request, work->artist->name, HTMX_NODE(content));
+	}
+	if (work->titles->len == 0 && work->problem != NULL) {
+		ADD(content, music_attribution("artist", work->artist->mbid, FALSE));
+		return axis_web_page_respond(request, work->artist->name, HTMX_NODE(content));
 	}
 	if (work->titles->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", work->admin ? "MusicBrainz lists no album of this artist." :
@@ -3501,6 +3576,24 @@ handle_artist(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work->id = id;
 	work->admin = axis_web_request_is_admin(request);
 	return axis_music_web_dispatch(user_data, request, artist_run, artist_done, work, artist_work_free);
+}
+
+/* The part polled: asks nothing.  Once the look-up ended the page is drawn
+ * again, with the list or with why there is none. */
+static HtmxResponse *
+handle_artist_fetching(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	g_autoptr(HtmxNode) block = NULL;
+	HtmxResponse *response;
+	gint64 id = param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	block = artist_fetching_block(id);
+	response = part_respond(block);
+	if (!axis_music_lookup_artist_running(user_data, id))
+		htmx_response_add_header(response, "HX-Refresh", "true");
+	return response;
 }
 
 /* ── Format profiles ────────────────────────────────────────────── */
@@ -5197,6 +5290,7 @@ axis_music_web_register(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/artists", AXIS_WEB_ROUTE_DEFAULT, handle_artists, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/add", AXIS_WEB_ROUTE_ADMIN, handle_add_page, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/add/results", AXIS_WEB_ROUTE_ADMIN, handle_add_results, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/profiles", AXIS_WEB_ROUTE_ADMIN, handle_profiles, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/profiles/:id", AXIS_WEB_ROUTE_ADMIN, handle_profile_save,
 		self);
@@ -5222,6 +5316,8 @@ axis_music_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/albums/:id/fetch", AXIS_WEB_ROUTE_ADMIN, handle_album_fetch,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/artists/:id", AXIS_WEB_ROUTE_DEFAULT, handle_artist, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/music/artists/:id/fetching", AXIS_WEB_ROUTE_ADMIN,
+		handle_artist_fetching, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/artists/:id/add", AXIS_WEB_ROUTE_ADMIN, handle_add_many,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/artists/:id/fetch", AXIS_WEB_ROUTE_ADMIN, handle_artist_fetch,

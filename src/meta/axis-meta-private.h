@@ -181,6 +181,11 @@ typedef struct
 	/* A person waits for the answer (axis_meta_ask_partly() with a wait):
 	 * set before it is queued, read by its thread only. */
 	gboolean               first;
+	/* How it went, for axis_meta_ask_here() (AxisMetaFetch's of the same
+	 * names): written by the thread that ran it. */
+	guint                  requests;
+	gboolean               busy;
+	gboolean               unconnected;
 } AxisMetaPending;
 
 struct _AxisMetaFetch
@@ -306,6 +311,22 @@ axis_meta_ask_now(
 	AxisMetaPending  *pending,
 	GCancellable     *cancellable,
 	GError          **error
+);
+
+/* Runs @pending here and now for a person who waits for it, storing what it
+ * gets: before the background's requests, its turn waited for at most
+ * AXIS_META_MUSIC_PERSON_WAIT_MS, until @cancellable is cancelled.  What the
+ * answer left out as axis_meta_ask_partly(), and how it went into @read
+ * (its requests, busy and unconnected). */
+gboolean
+axis_meta_ask_here(
+	AxisMeta           *self,
+	AxisMetaPending    *pending,
+	GCancellable       *cancellable,
+	guint              *partly,
+	gchar             **partly_why,
+	AxisMetaMusicRead  *read,
+	GError            **error
 );
 
 void

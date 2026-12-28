@@ -115,8 +115,14 @@ G_BEGIN_DECLS
  * album needs attention and is searched once a week. */
 #define AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION 20
 
-/* How long a page waits for MusicBrainz. */
+/* How long a page (Add music's results, an artist's list) waits for a
+ * look-up at MusicBrainz before it says that Axis is still asking, and asks
+ * for the outcome by itself every two seconds.  The look-up goes on: one
+ * request of it can take 44 seconds (its turn 4, the connection 30, the
+ * answer 10; axis-meta-musicbrainz.c, get()), and a search sends two. */
 #define AXIS_MUSIC_META_WAIT_MS           4000
+/* How long the outcome of a search is kept for the pages that asked. */
+#define AXIS_MUSIC_LOOKUP_KEEP_S          60
 
 /* The job that fetches an album's releases in the background, after it is
  * added (or when an administrator's visit finds them never fetched): on the
@@ -723,6 +729,14 @@ axis_music_recent_failure(
 	gint64           *at_us,
 	gint64           *until_us,
 	gchar           **why
+);
+
+/* For tests: how long a page waits for a look-up, in milliseconds (0:
+ * %AXIS_MUSIC_META_WAIT_MS). */
+void
+axis_music_set_page_wait_ms(
+	AxisMusic *self,
+	guint      ms
 );
 
 /* For tests: how long a failure is remembered, in milliseconds (0: the

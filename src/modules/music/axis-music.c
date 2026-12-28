@@ -496,6 +496,7 @@ axis_music_new(
 	g_mutex_init(&self->lock);
 	self->failures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)music_failure_free);
 	self->retry_wait_us = (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
+	axis_music_lookups_init(self);
 	self->import_settle_ms = -1;
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
@@ -523,6 +524,11 @@ axis_music_unref(AxisMusic *self)
 {
 	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
 		return;
+	/* (Stopped before; else what is looked up ends here.) */
+	g_cancellable_cancel(self->cancel);
+	axis_music_lookups_stop(self);
+	g_hash_table_unref(self->lookups);
+	g_cond_clear(&self->looked);
 	g_clear_pointer(&self->acquire, axis_acquire_free);
 	g_clear_pointer(&self->preview, axis_web_preview_unref);
 	axis_meta_unref(self->meta);
@@ -559,6 +565,7 @@ axis_music_stop(AxisMusic *self)
 	g_cancellable_cancel(self->cancel);
 	while (self->pending > 0)
 		g_main_context_iteration(NULL, TRUE);
+	axis_music_lookups_stop(self);
 }
 
 GCancellable *
@@ -675,6 +682,16 @@ axis_music_set_retry_wait_ms(
 ){
 	g_mutex_lock(&self->lock);
 	self->retry_wait_us = ms > 0 ? (gint64)ms * 1000 : (gint64)AXIS_MUSIC_RETRY_WAIT_S * G_USEC_PER_SEC;
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_music_set_page_wait_ms(
+	AxisMusic *self,
+	guint      ms
+){
+	g_mutex_lock(&self->lock);
+	self->page_wait_ms = ms;
 	g_mutex_unlock(&self->lock);
 }
 

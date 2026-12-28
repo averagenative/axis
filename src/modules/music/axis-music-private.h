@@ -39,6 +39,12 @@ struct _AxisMusic
 	 * "releases:<title id>", "artist:<id>" -> MusicFailure. */
 	GHashTable   *failures;		/* (lock) */
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
+	/* What pages ask MusicBrainz (axis-music-lookup.c): key -> AxisMusicLookup,
+	 * under way, or a search's that ended a short while ago. */
+	GHashTable   *lookups;		/* (lock) */
+	GCond         looked;		/* (lock) one ended */
+	GThreadPool  *lookup_threads;	/* %NULL once stopped */
+	guint         page_wait_ms;	/* (lock) for tests; 0: AXIS_MUSIC_META_WAIT_MS */
 	/* The import of music (stage 1c): %NULL until axis_music_set_import(). */
 	AxisImport   *import;
 	/* Tests only (axis_music_set_tag_hooks_for_test()): the tag writer
@@ -93,6 +99,73 @@ axis_music_web_dispatch(
 	gpointer            data,
 	GDestroyNotify      free_data
 );
+
+/* ── What pages ask MusicBrainz (axis-music-lookup.c) ───────────── */
+
+/*
+ * One look-up at MusicBrainz that a page asked for, on a thread of its own,
+ * so that the page can answer before it ends, and a second page that asks
+ * the same joins it.  What is after @done is written by its thread before
+ * @done is set, and only read from then on.
+ */
+typedef struct
+{
+	gint                  refs;	/* atomic */
+	gchar                *key;
+	gchar                *query;	/* a search: the words; else %NULL */
+	gint64                artist_id;	/* an artist's list */
+	gint64                done_us;	/* (lock) monotonic */
+	gboolean              shown;	/* (lock) a page had its outcome */
+	gboolean              done;	/* (lock) */
+	GPtrArray            *artists;	/* a search: AxisMetaMusicArtist, %NULL when it failed */
+	gchar                *artists_problem;	/* a search: why, in words for the page */
+	AxisMetaSearchAnswer  answer;	/* a search: the albums */
+	gchar                *problem;	/* a search's albums, or the list: why it failed, in words for the page */
+} AxisMusicLookup;
+
+void
+axis_music_lookups_init(AxisMusic *self);
+
+/* Ends every look-up and waits for their threads (axis_music_stop(), the
+ * cancellable cancelled before); nothing is looked up afterwards. */
+void
+axis_music_lookups_stop(AxisMusic *self);
+
+/* The look-up of the artists and the albums that @query finds, joined when
+ * it is under way, else started, and waited for as long as a page waits
+ * (with @again, the page's own later ask for the outcome, not at all).
+ * *@done: it ended, and its outcome can be read.  An outcome that a page
+ * showed already is given to @again alone: a person who searches once more
+ * asks once more.  Returns: free with axis_music_lookup_unref(). */
+AxisMusicLookup *
+axis_music_lookup_words(
+	AxisMusic   *self,
+	const gchar *query,
+	gboolean     again,
+	gboolean    *done
+);
+
+/* The same for the list of the stored artist @artist_id's albums, which is
+ * stored; a failure is remembered (AXIS_MUSIC_FAILED_ARTIST) in the words
+ * of .problem. */
+AxisMusicLookup *
+axis_music_lookup_artist(
+	AxisMusic *self,
+	gint64     artist_id,
+	gboolean  *done
+);
+
+/* Whether that list is being asked for now. */
+gboolean
+axis_music_lookup_artist_running(
+	AxisMusic *self,
+	gint64     artist_id
+);
+
+void
+axis_music_lookup_unref(AxisMusicLookup *lookup);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicLookup, axis_music_lookup_unref)
 
 /* (Stage 1c.)  In a statement on music_album a: the release an album's
  * songs are counted against (axis_album_counted_release(): the chosen one

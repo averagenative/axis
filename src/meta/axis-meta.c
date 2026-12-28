@@ -934,6 +934,9 @@ read_lookup(
 	return ok;
 }
 
+/* With @here, the question is asked on this thread to its end
+ * (axis_meta_ask_here()), whatever @wait_ms above 0; else on a fetch thread,
+ * and waited for at most @wait_ms. */
 static gboolean
 lookup_answer(
 	AxisMeta              *self,
@@ -944,6 +947,8 @@ lookup_answer(
 	gint                   year,
 	AxisMetaPending       *pending,
 	guint                  wait_ms,
+	AxisMetaMusicRead     *here,
+	GCancellable          *cancellable,
 	AxisMetaSearchAnswer  *answer,
 	GError               **error
 ){
@@ -965,7 +970,8 @@ lookup_answer(
 		axis_meta_pending_unref(self, pending);
 		return TRUE;
 	}
-	if (axis_meta_ask_partly(self, pending, wait_ms, &partly, &partly_why, &asked)) {
+	if (here != NULL ? axis_meta_ask_here(self, pending, cancellable, &partly, &partly_why, here, &asked) :
+	    axis_meta_ask_partly(self, pending, wait_ms, &partly, &partly_why, &asked)) {
 		if (!read_lookup(self, entry, kind, lookup, query, year, &found, answer, error))
 			return FALSE;
 		/* Read with books left out: fetched just now all the same (and
@@ -1022,8 +1028,10 @@ axis_meta_search_page(
 	return axis_meta_search_page_for(self, 0, provider, kind, text, year, page, wait_ms, answer, error);
 }
 
-gboolean
-axis_meta_search_page_for(
+/* axis_meta_search_page_for(), or with @here on this thread to its end
+ * (lookup_answer()). */
+static gboolean
+search_page(
 	AxisMeta              *self,
 	gint64                 asker,
 	const gchar           *provider,
@@ -1032,6 +1040,8 @@ axis_meta_search_page_for(
 	gint                   year,
 	guint                  page,
 	guint                  wait_ms,
+	AxisMetaMusicRead     *here,
+	GCancellable          *cancellable,
 	AxisMetaSearchAnswer  *answer,
 	GError               **error
 ){
@@ -1067,7 +1077,40 @@ axis_meta_search_page_for(
 	pending->number = year;
 	pending->page = page;
 	pending->asker = asker;
-	return lookup_answer(self, entry, kind, lookup, key, year, pending, wait_ms, answer, error);
+	return lookup_answer(self, entry, kind, lookup, key, year, pending, wait_ms, here, cancellable, answer,
+		error);
+}
+
+gboolean
+axis_meta_search_page_for(
+	AxisMeta              *self,
+	gint64                 asker,
+	const gchar           *provider,
+	AxisMetaKind           kind,
+	const gchar           *text,
+	gint                   year,
+	guint                  page,
+	guint                  wait_ms,
+	AxisMetaSearchAnswer  *answer,
+	GError               **error
+){
+	return search_page(self, asker, provider, kind, text, year, page, wait_ms, NULL, NULL, answer, error);
+}
+
+gboolean
+axis_meta_music_search_albums(
+	AxisMeta              *self,
+	const gchar           *provider,
+	const gchar           *text,
+	GCancellable          *cancellable,
+	AxisMetaSearchAnswer  *answer,
+	AxisMetaMusicRead     *read,
+	GError               **error
+){
+	g_return_val_if_fail(read != NULL, FALSE);
+
+	axis_meta_music_read_clear(read);
+	return search_page(self, 0, provider, AXIS_META_KIND_ALBUM, text, 0, 1, 1, read, cancellable, answer, error);
 }
 
 gint64
@@ -1139,7 +1182,7 @@ axis_meta_find(
 	pending->kind = kind;
 	pending->text = g_strdup(scheme);
 	pending->query = g_strdup(value);
-	return lookup_answer(self, entry, kind, "find", query, 0, pending, wait_ms, answer, error);
+	return lookup_answer(self, entry, kind, "find", query, 0, pending, wait_ms, NULL, NULL, answer, error);
 }
 
 gboolean

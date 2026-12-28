@@ -1596,6 +1596,38 @@ axis_meta_music_find_albums(
 );
 
 /**
+ * axis_meta_music_search_albums:
+ * @provider: the provider of music
+ * @text: what a person typed
+ * @cancellable: (nullable): ends it early
+ * @answer: (out): as axis_meta_search_page()'s, its first page
+ * @read: (out): its requests, and whether it failed because MusicBrainz was
+ *   busy (.busy) or for want of a connection (.unconnected)
+ *
+ * As axis_meta_search_page() of albums, from the saved search while that is
+ * fresh, but asked on the calling thread, which it blocks until the look-up
+ * itself ends: at most the time for its turn, for the connection and for
+ * one answer (%AXIS_META_DEFAULT_WAIT_MS, %AXIS_META_CONNECT_TIMEOUT_MS and
+ * %AXIS_META_REQUEST_TIMEOUT_MS: 44 seconds).  For the Music module's own
+ * look-ups, which no page waits for to their end and which join two
+ * people's one question (axis-music-lookup.c).
+ *
+ * Returns: %FALSE for words that cannot be looked for, or a fault of
+ *   Axis's own; a provider that did not answer is @answer's .saved and
+ *   .problem, with %TRUE
+ */
+gboolean
+axis_meta_music_search_albums(
+	AxisMeta              *self,
+	const gchar           *provider,
+	const gchar           *text,
+	GCancellable          *cancellable,
+	AxisMetaSearchAnswer  *answer,
+	AxisMetaMusicRead     *read,
+	GError               **error
+);
+
+/**
  * axis_meta_music_find_albums_of_words:
  * @artists: (array zero-terminated=1): the artists the album may be by, each
  *   some words with a space between them
