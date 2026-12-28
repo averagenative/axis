@@ -1649,6 +1649,26 @@ axis_meta_music_find_albums_of_words(
 	GError             **error
 );
 
+/**
+ * axis_meta_music_find_artist_albums_of_words:
+ * @artist_mbid: the MusicBrainz id of the artist
+ * @words: some words with a space between them
+ *
+ * As axis_meta_music_find_albums_of_words(), among the albums credited to one
+ * artist: those whose title holds any of @words, the ones with the most of
+ * them first (the first page).
+ */
+gboolean
+axis_meta_music_find_artist_albums_of_words(
+	AxisMeta           *self,
+	const gchar        *artist_mbid,
+	const gchar        *words,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
 /* The album (release group) @mbid looked up and stored, as the
  * recognition of a Music folder takes one its files' tags name; *@title_id
  * is its store id. */

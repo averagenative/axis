@@ -95,6 +95,17 @@ that you use never waits for it.
 
    Axis compares at most three albums from each search with your files.
 
+   When none of these searches finds an album that the files fit, Axis
+   looks among the albums of the folder's artist for a similar title, such
+   as `All Harbour Light` for `All Harbour Lights`. Axis does so only when
+   it knows the artist from the albums that it already recognized in the
+   same artist's folder. It recognizes such an album without a question
+   only when the files are the whole album, each file's title tag is its
+   track's title, and the two album titles differ by one word, by spaces or
+   punctuation, or by a subtitle after a colon. When a number or a word such
+   as `EP` or `live` is in only one of the titles, Axis asks you. For a
+   folder in the import folder, Axis always asks you.
+
    A word such as `EP`, `single`, `split` or `live` isn't an edition,
    because MusicBrainz lists those releases as albums of their own. When
    Axis finds an album only by leaving out such a word, it asks you.
@@ -366,8 +377,9 @@ nothing.
 When MusicBrainz has no album by the words of a folder, the folder's card
 names the titles that Axis searched for, for example "MusicBrainz has no
 album named Harbour Lights CD by Iron Wren or Harbour Lights by Iron Wren,
-and a search for the words in any order found none." If you know the album
-by another title or artist, search for it:
+and a search for the words in any order found none." When Axis also looked
+among the artist's albums, the sentence says so. If you know the album by
+another title or artist, search for it:
 
 1. Open **Music on disk**, then the **Not recognized** tab.
 2. On the folder's card, enter the **Artist** and the **Album**, and select
@@ -536,6 +548,16 @@ recognition reads that copy as the album it was imported as.
 
 ## Verified
 
+- The look among the artist's albums is covered by
+  `tests/test-music-identify.c` and `tests/test-music-import-folder.c` on
+  2026-12-28, against the stand-in of MusicBrainz: titles that differ by a
+  letter, a word, a space or a subtitle; an artist's name written with a
+  space more; titles that differ by a numeral, by a kind of release or by
+  two words (asked); files that leave a doubt (asked); two similar albums
+  (asked); an artist that Axis doesn't know (not looked for); a folder that
+  nothing is found for; a run that ends before the look; and a folder in the
+  import folder (asked). How the real MusicBrainz answers this search isn't
+  verified.
 - The searches that follow one that found nothing are covered by
   `tests/test-music-identify.c` on 2026-12-28, against the stand-in of
   MusicBrainz: a title with an edition; tags that name a song's artist; an

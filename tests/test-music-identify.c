@@ -4591,7 +4591,8 @@ test_second_bootleg(Fixture *fx, gconstpointer data)
 
 /* The migration 20261228041318_music_recognize_second_tries: the folders
  * no search found an album for, and those said to have albums without
- * tracks, are pending again; a person's, one the index lost and every other
+ * tracks, are pending again (with @data, the migration of that name, which
+ * takes the first alone); a person's, one the index lost and every other
  * are left.  A folder's name read by an older Axis is read again, and its
  * album found. */
 static void
@@ -4618,6 +4619,7 @@ test_second_migration(Fixture *fx, gconstpointer data)
 		{ "X/none-of-these", "album", "not_recognized", "none_of_these", NULL, FALSE },
 		{ "X/asked", "album", "asked", "near", NULL, FALSE },
 	};
+	const gchar *file = data != NULL ? data : "data/migrations/20261228041318_music_recognize_second_tries.sql";
 	g_autofree gchar *migration = NULL;
 	g_autofree gchar *update = NULL;
 	g_autofree gchar *names = NULL;
@@ -4626,7 +4628,6 @@ test_second_migration(Fixture *fx, gconstpointer data)
 	const gchar *end;
 	guint i;
 
-	(void)data;
 	if (!tools(fx))
 		return;
 	axis_test_db_exec(fx->t->db, "INSERT INTO meta_title (kind, title, provider, provider_id) VALUES ('album',"
@@ -4652,8 +4653,7 @@ test_second_migration(Fixture *fx, gconstpointer data)
 			axis_test_db_exec(fx->t->db, more);
 		}
 	}
-	g_assert_true(g_file_get_contents("data/migrations/20261228041318_music_recognize_second_tries.sql", &migration,
-		NULL, &error));
+	g_assert_true(g_file_get_contents(file, &migration, NULL, &error));
 	g_assert_no_error(error);
 	start = strstr(migration, "\nUPDATE music_disk_unit ");
 	g_assert_nonnull(start);
@@ -4664,7 +4664,8 @@ test_second_migration(Fixture *fx, gconstpointer data)
 	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
 		g_autofree gchar *got = q(fx, "SELECT state || ' ' || coalesce(code, '-') || ' ' || coalesce(reason, '-') || ' '"
 			" || files_read FROM music_disk_unit WHERE path = '%s'", rows[i].path);
-		g_autofree gchar *want = rows[i].again ? g_strdup("pending - - true") :
+		const gboolean again = rows[i].again && (data == NULL || strcmp(rows[i].code, "no_match") == 0);
+		g_autofree gchar *want = again ? g_strdup("pending - - true") :
 			g_strdup_printf("%s %s A made-up reason. true", rows[i].state, rows[i].code);
 
 		g_test_message("%s: %s", rows[i].path, got);
@@ -4679,6 +4680,313 @@ test_second_migration(Fixture *fx, gconstpointer data)
 	assert_unit(fx, second_noise.path, "sure -");
 	names = q(fx, "SELECT name_artist || '|' || name_album || '|' || name_year FROM music_disk_unit WHERE state = 'sure'");
 	g_assert_cmpstr(names, ==, "Iron Wren|Turbine|1986");
+}
+
+
+/* ── The last try: among the artist's albums (rule 6) ───────────── */
+
+/* A folder that no search of rule 6 finds an album for, with @beside albums
+ * of @by recognized in the same artist's folder, and @strangers of others. */
+typedef struct
+{
+	const gchar *path;
+	const gchar *artist;	/* its tags; %NULL for none */
+	const gchar *album;
+	const gchar *by;	/* the artist, as MusicBrainz writes it */
+	const gchar *titles[4];	/* its albums there, besides those recognized */
+	guint        fits;	/* how many of the first of them the files are */
+	guint        beside;
+	guint        strangers;
+	gboolean     listed;	/* Axis has the artist's whole list */
+	const gchar *how;	/* what is off with the files (make_among()) */
+	const gchar *want;
+	const gchar *reason;	/* the end of the reason */
+	guint        requests;
+} Among;
+
+#define UNDER ", under a slightly different title: "
+
+/* The title is one word off, by a letter or by a word, or has a subtitle
+ * more; with the artist's list stored, and without, by one search more. */
+static const Among among_title[] = {
+	{ "Iron Wren/All Harbour Lights", "Iron Wren", "All Harbour Lights", "Iron Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, NULL, "sure -", " MusicBrainz has no album named All Harbour Lights by Iron Wren, so Axis looked among the "
+	  "albums of Iron Wren and found this one" UNDER "All Harbour Light", 3 },
+	{ "Tin Wren/All Harbour Lights", "Tin Wren", "All Harbour Lights", "Tin Wren", { "All Harbour Light" }, 1, 2, 0,
+	  FALSE, NULL, "sure -", "and found this one" UNDER "All Harbour Light", 4 },
+	{ "Grey Wren/Grey Harbour Water", "Grey Wren", "Grey Harbour Water", "Grey Wren", { "Grey Water" }, 1, 2, 0, TRUE,
+	  NULL, "sure -", UNDER "Grey Water", 3 },
+	{ "Salt Wren/Tide Life - The Long Shore", "Salt Wren", "Tide Life: The Long Shore", "Salt Wren", { "Tide Life" }, 1,
+	  2, 0, TRUE, NULL, "sure -", UNDER "Tide Life", 3 },
+	{ NULL }
+};
+/* The artist is written differently: known by one album beside it whose
+ * artist's name is the folder's but for a space, and by two whatever the
+ * folder's name; and a title that is an abbreviation without a space. */
+static const Among among_artist[] = {
+	{ "7 Wrens/Tide Tables", "7 Wrens", "Tide Tables", "7Wrens", { "Tide Tables" }, 1, 1, 0, TRUE, NULL, "sure -",
+	  " MusicBrainz has no album named Tide Tables by 7 Wrens, so Axis looked among the albums of 7Wrens and found this "
+	  "one", 3 },
+	{ "Quiet Lanthorns/Twin Rooms", "Lantern Joe", "Twin Rooms", "Quiet Lanterns", { "Twin Rooms" }, 1, 2, 0, TRUE, NULL,
+	  "sure -", " so Axis looked among the albums of Quiet Lanterns and found this one", 4 },
+	{ "Wren/L.A.Harbour", "Wren", "L.A.Harbour", "Wren", { "L.A. Harbour" }, 1, 2, 0, TRUE, NULL, "sure -",
+	  "and found this one", 2 },
+	{ NULL }
+};
+/* What in the titles keeps the album from being sure: a numeral, one in the
+ * folder's name alone, a kind of release, two words. */
+static const Among among_asked_title[] = {
+	{ "Iron Wren/Riverton II", "Iron Wren", "Riverton II", "Iron Wren", { "Riverton" }, 1, 2, 0, TRUE, NULL,
+	  "asked near", UNDER "Riverton", 3 },
+	{ "Tin Wren/All Harbour Lights II", "Tin Wren", "All Harbour Lights", "Tin Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, NULL, "asked near", UNDER "All Harbour Light", 4 },
+	{ "Grey Wren/Harbour Lights Remixes", "Grey Wren", "Harbour Lights Remixes", "Grey Wren", { "Harbour Lights" }, 1, 2,
+	  0, TRUE, NULL, "asked near", UNDER "Harbour Lights", 3 },
+	{ "Salt Wren/Old Harbour Lights Song", "Salt Wren", "Old Harbour Lights Song", "Salt Wren", { "Harbour Lights" }, 1,
+	  2, 0, TRUE, NULL, "asked near", UNDER "Harbour Lights", 3 },
+	{ NULL }
+};
+/* What in the files does. */
+static const Among among_asked_files[] = {
+	{ "Iron Wren/All Harbour Lights", "Iron Wren", "All Harbour Lights", "Iron Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "missing", "asked near", NULL, 3 },
+	{ "Tin Wren/All Harbour Lights", NULL, NULL, "Tin Wren", { "All Harbour Light" }, 1, 2, 0, TRUE, NULL,
+	  "asked near", NULL, 3 },
+	{ "Grey Wren/All Harbour Lights", "Grey Wren", "All Harbour Lights", "Grey Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "slip", "asked near", NULL, 3 },
+	{ "Salt Wren/All Harbour Lights", "Salt Wren", "All Harbour Lights", "Salt Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "numbers", "asked near", NULL, 3 },
+	{ "Low Wren/All Harbour Lights", "Low Wren", "All Harbour Lights", "Low Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "two", "asked near", NULL, 3 },
+	{ "Far Wren/All Harbour Lights", "Far Wren", "All Harbour Lights", "Far Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "album", "asked near", NULL, 3 },
+	{ "Old Wren/All Harbour Lights", "Old Wren", "All Harbour Lights", "Old Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "unopened", "asked near", NULL, 3 },
+	{ "Shy Wren/All Harbour Lights", "Shy Wren", "All Harbour Lights", "Shy Wren", { "All Harbour Light" }, 1, 2, 0,
+	  TRUE, "untitled", "asked near", NULL, 3 },
+	{ NULL }
+};
+/* Other albums of the artist: two that the files fit, of which the files'
+ * numbers would settle one, and one of a title as near that was not
+ * weighed. */
+static const Among among_several[] = {
+	{ "Iron Wren/All Harbour Lights", "Iron Wren", "All Harbour Lights", "Iron Wren",
+	  { "All Harbour Light", "All Harbour Lamp" }, 2, 2, 0, TRUE, "order", "asked two_groups", "MusicBrainz has no album of "
+	  "that title, and the files fit 2 albums of Iron Wren with a similar one. Choose the one it is", 4 },
+	{ "Tin Wren/All Harbour Lights", "Tin Wren", "All Harbour Lights", "Tin Wren",
+	  { "All Harbour Light", "All Harbour Lamp", "All Harbour Line", "All Harbour Lane" }, 1, 2, 0, TRUE, NULL,
+	  "asked near", UNDER "All Harbour Light", 5 },
+	{ NULL }
+};
+/* The artist is not known: nothing recognized beside it; one album in a
+ * folder of another name; a folder of many artists.  The try is not made. */
+static const Among among_unknown[] = {
+	{ "Iron Wren/All Harbour Lights", "Iron Wren", "All Harbour Lights", "Iron Wren", { "All Harbour Light" }, 1, 0, 0,
+	  TRUE, NULL, "not_recognized no_match", "and a search for the words in any order found none", 2 },
+	{ "Old Tapes/All Harbour Lights", "Tin Wren", "All Harbour Lights", "Tin Wren", { "All Harbour Light" }, 1, 1, 0,
+	  TRUE, NULL, "not_recognized no_match", "and a search for the words in any order found none", 3 },
+	{ "More Tapes/All Harbour Lights", "Grey Wren", "All Harbour Lights", "Grey Wren", { "All Harbour Light" }, 1, 2, 3,
+	  TRUE, NULL, "not_recognized no_match", "and a search for the words in any order found none", 3 },
+	{ NULL }
+};
+/* Nothing to find: no request more with the artist's list stored, one
+ * without, and three for three albums of a similar title. */
+static const Among among_hopeless[] = {
+	{ "Iron Wren/Nothing Here", "Iron Wren", "Nothing Here", "Iron Wren", { "All Harbour Light" }, 1, 2, 0, TRUE, NULL,
+	  "not_recognized no_match", "MusicBrainz has no album named Nothing Here by Iron Wren, and a search for the words in "
+	  "any order found none, and no album of Iron Wren with a similar title fits the files", 2 },
+	{ "Tin Wren/Nothing Here", "Tin Wren", "Nothing Here", "Tin Wren", { "All Harbour Light" }, 1, 2, 0, FALSE, NULL,
+	  "not_recognized no_match", "and no album of Tin Wren with a similar title fits the files", 3 },
+	{ "Grey Wren/All Harbour Lights", "Grey Wren", "All Harbour Lights", "Grey Wren",
+	  { "All Harbour Light", "All Harbour Lamp", "All Harbour Line", "All Harbour Lane" }, 0, 2, 0, TRUE, NULL,
+	  "not_recognized no_match", "and no album of Grey Wren with a similar title fits the files", 5 },
+	{ NULL }
+};
+
+/* The files of @row: the three songs, tagged as it says; "missing" of an
+ * album with a fourth, "slip" with a letter of a title wrong, "numbers" with
+ * titles that are numbers, "untitled" with one that has no tags, "two" of an
+ * album of two, "album" with one tagged as of another album, "unopened" with
+ * a fourth, "order" when the second album has the songs in another order, and
+ * one more. */
+static void
+make_among(
+	Fixture     *fx,
+	const Among *row
+){
+	const guint files = g_strcmp0(row->how, "two") == 0 ? 2 : g_strcmp0(row->how, "unopened") == 0 ? 4 : 3;
+	guint i;
+
+	for (i = 0; i < files; i++) {
+		const gchar *options[] = { "-a", row->artist, "-A", i == 2 && g_strcmp0(row->how, "album") == 0 ?
+			"Another Thing" : row->album, NULL };
+		static const gchar *const none[] = { "-n", NULL };
+		g_autofree gchar *numbered = g_strdup_printf("Track %u", i + 1);
+		g_autofree gchar *spec = spec_of(i + 1, i < 3 ? wren_lengths[i] : 300000, i == 3 ? "An Encore" :
+			g_strcmp0(row->how, "numbers") == 0 ? numbered : i == 1 && g_strcmp0(row->how, "slip") == 0 ? "Low Valvs" :
+			wren_titles[i]);
+
+		make_track(fx, row->path, row->artist == NULL || (i == 1 && g_strcmp0(row->how, "untitled") == 0) ? none :
+			options, spec);
+	}
+}
+
+/* The album "@title" by @artist, which the stand-in has, recognized in the
+ * folder @path: its row, as recognition leaves it. */
+static void
+recognized(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *title,
+	const gchar *artist
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) found = NULL;
+	g_autofree gchar *up = g_path_get_dirname(path);
+	g_autofree gchar *insert = NULL;
+
+	g_assert_true(axis_meta_music_find_albums(fx->meta, artist, title, TRUE, NULL, &found, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(found->len, ==, 1);
+	insert = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, name_artist, name_album, files,"
+		" stamp, files_read, state, title_id, looked_at) VALUES (%" G_GINT64_FORMAT ", 'album', '%s', '%s', '%s', '%s', 3,"
+		" repeat('0', 64), true, 'sure', %" G_GINT64_FORMAT ", now())", fx->root_id, path, path, up, title,
+		g_array_index(found, gint64, 0));
+	axis_test_db_exec(fx->t->db, insert);
+}
+
+/* @row's folder scanned, and grouped but not looked at; what is recognized
+ * beside it; and the artist's list, when the row says so.  @at is the last
+ * album the stand-in has. */
+static void
+prepare_among(
+	Fixture     *fx,
+	const Among *row,
+	guint       *at
+){
+	static const gchar *const numbered[3] = { "Track 1", "Track 2", "Track 3" };
+	static const gchar *const whole_titles[4] = { "Turbine Song", "Low Valve", "Grey Piston", "Last Rivet" };
+	static const gint64 whole_lengths[4] = { 181000, 184000, 187000, 190000 };
+	static const gchar *const more_titles[4] = { "Low Valve", "Turbine Song", "Grey Piston", "Last Rivet" };
+	static const gint64 more_lengths[4] = { 184000, 181000, 187000, 190000 };
+	g_autofree gchar *up = g_path_get_dirname(row->path);
+	const gboolean unopened = g_strcmp0(row->how, "unopened") == 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(row->titles) && row->titles[i] != NULL; i++) {
+		axis_test_musicbrainz_group(fx->mb, ++*at, row->titles[i], row->by);
+		if (g_strcmp0(row->how, "missing") == 0) {
+			axis_test_musicbrainz_release(fx->mb, *at, "Official", FALSE, whole_titles, whole_lengths, 4);
+			continue;
+		}
+		if (i == 1 && g_strcmp0(row->how, "order") == 0) {
+			axis_test_musicbrainz_release(fx->mb, *at, "Official", FALSE, more_titles, more_lengths, 4);
+			continue;
+		}
+		axis_test_musicbrainz_release(fx->mb, *at, "Official", FALSE, i >= row->fits ? far_titles :
+			g_strcmp0(row->how, "numbers") == 0 ? numbered : wren_titles, i >= row->fits ? far_lengths : wren_lengths,
+			g_strcmp0(row->how, "two") == 0 ? 2 : 3);
+	}
+	make_among(fx, row);
+	scan(fx);
+	/* (Without the probe a run only groups.) */
+	axis_music_set_probe(fx->music, unopened ? fx->probe : NULL);
+	(void)identify(fx);
+	axis_music_set_probe(fx->music, fx->probe);
+	for (i = 0; i < row->beside + row->strangers; i++) {
+		g_autofree gchar *title = g_strdup_printf("Kept Album %c", 'P' + (gchar)i);
+		g_autofree gchar *path = g_strdup_printf("%s/%s", up, title);
+		g_autofree gchar *artist = i < row->beside ? g_strdup(row->by) : g_strdup_printf("Stranger %c", 'P' + (gchar)i);
+
+		axis_test_musicbrainz_group(fx->mb, ++*at, title, artist);
+		recognized(fx, path, title, artist);
+	}
+	if (row->listed && row->beside > 0) {
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GArray) ids = NULL;
+		gint64 artist = n(fx, "SELECT id FROM meta_music_artist WHERE name = '%s'", row->by);
+
+		g_assert_true(axis_meta_music_fetch_artist_albums(fx->meta, artist, TRUE, NULL, &ids, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(ids->len, >=, row->beside + 1);
+	}
+	if (unopened) {
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET ok = false, problem = 'a made-up problem'"
+			" WHERE title = 'An Encore'");
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'pending', code = NULL, reason = NULL"
+			" WHERE state = 'not_recognized'");
+	}
+}
+
+/* Spec (music): the scenarios of rule 6's last try. */
+static void
+test_among(Fixture *fx, gconstpointer data)
+{
+	const Among *row;
+	guint at = 0;
+
+	if (!tools(fx))
+		return;
+	for (row = data; row->path != NULL; row++) {
+		g_autofree gchar *reason = NULL;
+		g_autofree gchar *end = NULL;
+		guint before;
+
+		prepare_among(fx, row, &at);
+		before = axis_test_musicbrainz_requests(fx->mb);
+		(void)identify(fx);
+		reason = reason_of(fx, row->path);
+		assert_unit(fx, row->path, row->want);
+		g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, row->requests);
+		end = g_strdup_printf("%s.", row->reason != NULL ? row->reason : "");
+		if (row->reason != NULL && !g_str_has_suffix(reason, end))
+			g_error("%s: \"%s\" does not end with \"%s\"", row->path, reason, end);
+		g_assert_cmpint(n(fx, "SELECT cardinality(candidates) FROM music_disk_unit WHERE path = '%s'", row->path), ==,
+			g_str_has_suffix(row->want, "two_groups") ? 2 : g_str_has_prefix(row->want, "asked") ? 1 : 0);
+		assert_nothing_sought(fx);
+		/* (Looked at again, the albums' releases are known.) */
+		if (row->requests == 5 && row->fits == 0) {
+			axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'pending' WHERE path LIKE 'Grey Wren/%'"
+				" AND state = 'not_recognized'");
+			before = axis_test_musicbrainz_requests(fx->mb);
+			(void)identify(fx);
+			assert_unit(fx, row->path, row->want);
+			g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 2);
+		}
+	}
+}
+
+/* Spec (music): The run ends before the last try: its search is not sent,
+ * the folder waits behind the others, and a later run makes them all. */
+static void
+test_among_run_end(Fixture *fx, gconstpointer data)
+{
+	static const Among row = { "Wren/L.A.Harbour", "Wren", "L.A.Harbour", "Wren", { "L.A. Harbour" }, 1, 2, 0, FALSE, NULL,
+		"sure -", NULL, 3 };
+	guint before;
+	guint at = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	prepare_among(fx, &row, &at);
+	/* (Its files read by a run that MusicBrainz asks to slow down.) */
+	axis_test_musicbrainz_busy(fx->mb, 0, 1, 3600);
+	(void)identify(fx);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	axis_music_set_identify_run_ms(fx->music, 400);
+	axis_test_musicbrainz_slow(fx->mb, 1, 500);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	assert_unit(fx, row.path, "pending -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE attempts = 1 AND retry_after > now()"), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET retry_after = now() WHERE state = 'pending'");
+	axis_music_set_identify_run_ms(fx->music, 0);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	assert_unit(fx, row.path, row.want);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + row.requests);
 }
 
 
@@ -4828,6 +5136,16 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/second/bootleg", Fixture, NULL, test_second_bootleg);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/second/bootleg-release-id", Fixture, "id", test_second_bootleg);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/second/migration", Fixture, NULL, test_second_migration);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/migration-among", Fixture,
+		"data/migrations/20261228073714_music_recognize_among_artist.sql", test_second_migration);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/title", Fixture, among_title, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/artist", Fixture, among_artist, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/asked-title", Fixture, among_asked_title, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/asked-files", Fixture, among_asked_files, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/several", Fixture, among_several, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/unknown-artist", Fixture, among_unknown, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/hopeless", Fixture, among_hopeless, test_among);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/among/run-end", Fixture, NULL, test_among_run_end);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/named-and-stray", Fixture, "named-and-stray", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/stray-only", Fixture, "stray-only", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/most", Fixture, "most", test_album_folder_choice);

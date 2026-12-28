@@ -35,9 +35,11 @@
  *     artist and album through a search of release groups that keeps only a
  *     group credited to an artist of the same name whose title is the
  *     album's, else the folders' names, and when that finds nothing a few
- *     searches by other spellings (rule 6, tries_of()); then the files are matched to the
- *     group's releases as an import's are (axis-music-assign.h), by the
- *     files present: a track without a file is no fault.  Of a group's
+ *     searches by other spellings (rule 6, tries_of()), then the titles of
+ *     the albums of the artist that the folders beside it were recognized
+ *     as (artist_try()); then the files are matched to the group's releases
+ *     as an import's are (axis-music-assign.h), by the files present: a
+ *     track without a file is no fault.  Of a group's
  *     releases the one that every file fits is taken, then the one the
  *     files' "3 of 12" fits, then the nearest, then the reference release,
  *     the earliest and the one of the fewest tracks.  Sure: the files fit
@@ -102,6 +104,14 @@
  * those searches (rule 6) again as many, so that none keeps the next from
  * being made. */
 #define GROUPS_WEIGHED     3
+/* (Rule 6's last try.)  How alike the title of an album of the artist's must
+ * be to the folder's to be weighed (axis_music_titles_likeness()), and the
+ * fewest files whose fit alone, with their own titles, can make such an album
+ * sure. */
+#define ARTIST_LIKENESS    0.5
+#define ARTIST_SURE_FILES  3
+/* The albums of one artist that try reads from the store at most. */
+#define ARTIST_ALBUMS_MAX  2000
 /* A folder's text in a sentence. */
 #define SHOWN_CHARS        1000
 /* A folder whose files could not be opened, or that MusicBrainz could not
@@ -1240,7 +1250,8 @@ typedef struct
 	gboolean            by_id;	/* a file's release, group or recording id is this group's */
 	gboolean            named;	/* by_id, or the tags or the folders' names give its title and artist */
 	gint                tried;	/* the second try that found it, from 1 (rule 6), or 0 */
-	gboolean            loose;	/* that try was the search for the words in any order */
+	gboolean            loose;	/* that try names no album: the words in any order, or among the artist's */
+	gboolean            among;	/* it was found among the artist's albums (artist_try()) */
 } Group2;
 
 static void
@@ -3346,6 +3357,7 @@ typedef struct
 	gboolean   as_is;	/* the folders' names as they are: what it finds ends the tries, whatever fits */
 	GPtrArray *artists;	/* of that search: the words of the artists it may be by, and of its titles */
 	GPtrArray *albums;
+	gchar     *among;	/* the last try: the name of the artist whose albums were compared by their titles */
 } Try;
 
 static void
@@ -3353,6 +3365,7 @@ try_free(Try *t)
 {
 	g_free(t->artist);
 	g_free(t->album);
+	g_free(t->among);
 	if (t->artists != NULL)
 		g_ptr_array_unref(t->artists);
 	if (t->albums != NULL)
@@ -3701,6 +3714,354 @@ second_tries(
 	return TRUE;
 }
 
+/* ── The last try: among the artist's albums ─────────────────────── */
+
+/* The artist whose folder a folder is in, known by the albums recognized
+ * beside it. */
+typedef struct
+{
+	gint64    id;
+	gchar    *mbid;
+	gchar    *name;
+	gboolean  listed;	/* its whole list of albums is stored */
+} KnownArtist;
+
+static void
+known_artist_clear(KnownArtist *artist)
+{
+	g_clear_pointer(&artist->mbid, g_free);
+	g_clear_pointer(&artist->name, g_free);
+	artist->id = 0;
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(KnownArtist, known_artist_clear)
+
+/* Whether the artist's name @said is @name but for its spaces, signs, case
+ * and a leading "The" ("7 Wrens" and "7Wrens"). */
+static gboolean
+artist_written(
+	const gchar *said,
+	const gchar *name
+){
+	g_autofree gchar *a = axis_music_artist_key(said);
+	g_autofree gchar *b = axis_music_artist_key(name);
+	g_auto(GStrv) wa = a != NULL ? g_strsplit(a, " ", -1) : NULL;
+	g_auto(GStrv) wb = b != NULL ? g_strsplit(b, " ", -1) : NULL;
+	g_autofree gchar *sa = wa != NULL ? g_strjoinv(NULL, wa) : NULL;
+	g_autofree gchar *sb = wb != NULL ? g_strjoinv(NULL, wb) : NULL;
+
+	return sa != NULL && sb != NULL && sa[0] != '\0' && strcmp(sa, sb) == 0;
+}
+
+/*
+ * The MusicBrainz artist of the folder that @unit is in, by the albums that
+ * recognition is sure of straight in that same folder (of a folder at the
+ * top, and of what was put into an import folder: in the folders of its
+ * artist's name).  music_artist_folder does not say it: it has a row only
+ * where the folder's name is the artist's as MusicBrainz writes it, which is
+ * what fails here, and one folder for each artist.  Known, when:
+ *
+ *  - at least three in four of those albums (each once, compilations of
+ *    Various Artists aside) credit that artist, and no other as much; and
+ *  - they are two or more, or the folder's name is the artist's but for
+ *    spaces and signs (artist_written()).
+ *
+ * @artist's id is 0 when it is not.
+ */
+static gboolean
+known_artist(
+	AxisMusic    *self,
+	const Unit   *unit,
+	KnownArtist  *artist,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *root = int_text(unit->root_id);
+	g_autofree gchar *up = dir_of(unit->path);
+	const gboolean beside = unit->drop == NULL && up[0] != '\0';
+	const gchar *params[4];
+	gint64 credited;
+
+	memset(artist, 0, sizeof(*artist));
+	params[0] = root;
+	params[1] = beside ? up : NULL;
+	params[2] = unit->name_artist;
+	params[3] = unit->artist;
+	if (!axis_db_pool_exec(self->pool, "WITH sure AS (SELECT DISTINCT u.title_id FROM music_disk_unit u"
+	        " WHERE u.kind = 'album' AND u.state = 'sure' AND u.gone_at IS NULL AND u.title_id IS NOT NULL"
+	        " AND CASE WHEN $2::text IS NOT NULL THEN u.root_id = $1::bigint AND left(u.path, length($2) + 1) = $2 || '/'"
+	        "  AND strpos(substr(u.path, length($2) + 2), '/') = 0"
+	        "  ELSE lower(u.name_artist) IN (lower($3::text), lower($4::text)) END"
+	        " AND NOT EXISTS (SELECT 1 FROM meta_music_credit v JOIN meta_music_artist va ON va.id = v.artist_id"
+	        "  WHERE v.title_id = u.title_id AND va.mbid = '" AXIS_META_MUSIC_VARIOUS_ARTISTS "')),"
+	        " by_artist AS (SELECT c.artist_id, count(DISTINCT c.title_id) AS n,"
+	        "  count(*) FILTER (WHERE c.position = 0) AS first FROM meta_music_credit c JOIN sure USING (title_id)"
+	        "  GROUP BY c.artist_id)"
+	        " SELECT ar.id, ar.mbid, ar.name, ar.groups_fetched_at IS NOT NULL AND ar.groups_whole, b.n, b.first"
+	        " FROM by_artist b JOIN meta_music_artist ar ON ar.id = b.artist_id"
+	        " WHERE 4 * b.n >= 3 * (SELECT count(*) FROM sure) ORDER BY b.n DESC, b.first DESC, ar.id LIMIT 2", 4, params,
+	        &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 0)
+		return TRUE;
+	credited = row_int(result, 0, 4);
+	if (axis_db_result_get_n_rows(result) > 1 && row_int(result, 1, 4) == credited &&
+	    row_int(result, 1, 5) == row_int(result, 0, 5))
+		return TRUE;
+	if (credited < 2 && !artist_written(unit->name_artist, axis_db_result_get_text(result, 0, 2)) &&
+	    (beside || !artist_written(unit->artist, axis_db_result_get_text(result, 0, 2))))
+		return TRUE;
+	artist->id = row_int(result, 0, 0);
+	artist->mbid = row_text(result, 0, 1);
+	artist->name = row_text(result, 0, 2);
+	artist->listed = row_bool(result, 0, 3);
+	return TRUE;
+}
+
+/* The words of @more that @words does not have yet, added to it. */
+static void
+join_words(
+	GString *words,
+	gchar   *more
+){
+	g_auto(GStrv) add = more != NULL ? g_strsplit(more, " ", -1) : NULL;
+	guint i;
+
+	for (i = 0; add != NULL && add[i] != NULL; i++) {
+		g_auto(GStrv) there = g_strsplit(words->str, " ", -1);
+
+		if (add[i][0] != '\0' && !g_strv_contains((const gchar *const *)there, add[i]))
+			g_string_append_printf(words, "%s%s", words->len > 0 ? " " : "", add[i]);
+	}
+	g_free(more);
+}
+
+/* An album of the artist's, and how alike its title is to the folder's. */
+typedef struct
+{
+	gint64   id;
+	guint    place;		/* in the store's order, the first out first */
+	gdouble  like;
+	gboolean little;	/* no more than a little apart (axis_music_titles_little_apart()) */
+} Among;
+
+static gint
+among_cmp(
+	gconstpointer a,
+	gconstpointer b
+){
+	const Among *x = a;
+	const Among *y = b;
+
+	if (x->like != y->like)
+		return x->like > y->like ? -1 : 1;
+	return x->place < y->place ? -1 : x->place > y->place;
+}
+
+/* The title that the folder says its album has, by its tags, else by its
+ * name, without an edition; %NULL for none, or when its files name several. */
+static gchar *
+title_said(const Unit *unit)
+{
+	guint i;
+
+	for (i = 0; unit->album != NULL && i < unit->files->len; i++) {
+		const DiskFile *f = &g_array_index(unit->files, DiskFile, i);
+
+		if (f->album != NULL && !axis_music_titles_same(f->album, unit->album))
+			return NULL;
+	}
+	return unit->album != NULL ? plain_album(unit->album, unit->artist) : plain_album(unit->name_album,
+		unit->name_artist);
+}
+
+/*
+ * Whether an album found only among the artist's albums is the folder's for
+ * sure, with no question (design.md section 11, rule 6, "Sure, narrowly").
+ * All of: it is no import folder's; every file was read; at least
+ * ARTIST_SURE_FILES of them; they fit cleanly as any sure folder's do
+ * (group_clean()), and are the whole release, no track missing; each file's
+ * own title tag is its track's title, and most of those titles say something;
+ * the title that the folder says is the album's or a little apart from it
+ * (axis_music_titles_little_apart()); and the folder's name, when the tags
+ * gave that title, says no other number or kind of release.
+ */
+static gboolean
+among_sure(
+	const Unit    *unit,
+	const Group2  *group
+){
+	g_autofree gchar *said = NULL;
+	guint tell = 0;
+	guint i;
+
+	if (unit->drop != NULL || unit->unread > 0 || unit->unopened->len > 0 || unit->files->len < ARTIST_SURE_FILES ||
+	    group->title == NULL || !group_clean(group) || !fit_whole(&group->fit))
+		return FALSE;
+	for (i = 0; i < group->fit.n_files; i++) {
+		const DiskFile *f = &g_array_index(unit->files, DiskFile, i);
+
+		if (f->title == NULL || !group->fit.pairs[i].title_fits)
+			return FALSE;
+		tell += axis_music_title_tells(f->title) ? 1 : 0;
+	}
+	if (2 * tell <= group->fit.n_files)
+		return FALSE;
+	said = title_said(unit);
+	if (said == NULL || !axis_music_titles_little_apart(said, group->title))
+		return FALSE;
+	if (unit->album != NULL && unit->name_album != NULL) {
+		g_autofree gchar *name = plain_album(unit->name_album, unit->name_artist);
+
+		if (name != NULL && axis_music_titles_other_album(name, group->title))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * (Rule 6.)  The last try, when no search brought an album that the files
+ * fit: among the albums of the artist whose folder it is in, known by its
+ * MusicBrainz id (known_artist()), those whose titles are most alike the
+ * folder's, at most GROUPS_WEIGHED not weighed before.  They come from the
+ * artist's stored list, which costs no request; when the whole list is not
+ * stored, one search for any of the title's words among the artist's albums
+ * adds what it finds to the store first.  An album found so is named only by
+ * among_sure(), and only when it is the one that fits; two that fit are both
+ * asked about.  Added to @tries, when albums were compared, for the reason's
+ * words.  *@looked as for second_tries().
+ */
+static gboolean
+artist_try(
+	AxisMusic                 *self,
+	Unit                      *unit,
+	const AxisMusicFileFacts  *facts,
+	GPtrArray                 *tries,
+	gint64                     until,
+	GCancellable              *cancellable,
+	AxisMusicIdentifyReport   *report,
+	GPtrArray                 *groups,
+	Looked                    *looked,
+	GError                   **local,
+	GError                   **error
+){
+	g_auto(KnownArtist) artist = { 0, NULL, NULL, FALSE };
+	g_autoptr(AxisDbResult) albums = NULL;
+	g_autoptr(GArray) alike = g_array_new(FALSE, FALSE, sizeof(Among));
+	g_autoptr(GPtrArray) clean = g_ptr_array_new();
+	g_autoptr(GString) words = g_string_new(NULL);
+	g_autofree gchar *uncut = axis_music_less_cut_word(unit->album);
+	g_autofree gchar *by_tags = plain_album(uncut, unit->artist);
+	g_autofree gchar *by_name = plain_album(unit->name_album, unit->name_artist);
+	g_autofree gchar *said = title_said(unit);
+	g_autofree gchar *id = NULL;
+	const gchar *params[1];
+	const guint before = groups->len;
+	gboolean left = FALSE;
+	Try *t;
+	guint i;
+
+	for (i = 0; i < groups->len; i++) {
+		if (group_clean(g_ptr_array_index(groups, i)) || group_near(g_ptr_array_index(groups, i)))
+			return TRUE;
+	}
+	if (by_tags == NULL && by_name == NULL)
+		return TRUE;
+	if (!known_artist(self, unit, &artist, error))
+		return FALSE;
+	if (artist.id == 0)
+		return TRUE;
+	if (!artist.listed) {
+		join_words(words, title_search_words(unit->album, unit->artist));
+		join_words(words, title_search_words(unit->name_album, unit->name_artist));
+	}
+	if (words->len > 0) {
+		g_autoptr(GArray) found = NULL;
+		AxisMetaMusicRead read;
+		Asked asked = { 0, FALSE, FALSE, FALSE };
+		gboolean ok;
+
+		if (time_up(until)) {
+			*looked = LOOKED_LATER;
+			return TRUE;
+		}
+		ask_until(&read, until);
+		ok = axis_meta_music_find_artist_albums_of_words(self->meta, artist.mbid, words->str, cancellable, &found, &read,
+			local);
+		asked_done(&read, &asked, report);
+		if (!ok) {
+			*looked = looked_of(*local, cancellable, &asked);
+			if (*looked != LOOKED_UP)
+				return TRUE;
+			if (*local != NULL && (*local)->domain != AXIS_META_ERROR) {
+				g_propagate_error(error, g_steal_pointer(local));
+				return FALSE;
+			}
+			/* (A question MusicBrainz cannot answer.) */
+			g_clear_error(local);
+		}
+	}
+	id = int_text(artist.id);
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT t.id, t.title FROM meta_title t WHERE t.kind = 'album' AND t.id IN"
+	        " (SELECT c.title_id FROM meta_music_credit c WHERE c.artist_id = $1::bigint) ORDER BY t.release_date NULLS LAST,"
+	        " t.title, t.id LIMIT " G_STRINGIFY(ARTIST_ALBUMS_MAX), 1, params, &albums, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(albums); i++) {
+		const gchar *title = axis_db_result_get_text(albums, i, 1);
+		Among one = { row_int(albums, i, 0), i, 0.0, FALSE };
+		gboolean seen = FALSE;
+		guint g;
+
+		for (g = 0; g < groups->len; g++)
+			seen = seen || ((const Group2 *)g_ptr_array_index(groups, g))->title_id == one.id;
+		if (seen || title == NULL)
+			continue;
+		one.like = MAX(by_tags != NULL ? axis_music_titles_likeness(by_tags, title) : 0.0,
+			by_name != NULL ? axis_music_titles_likeness(by_name, title) : 0.0);
+		one.little = said != NULL && axis_music_titles_little_apart(said, title);
+		if (one.like >= ARTIST_LIKENESS)
+			g_array_append_val(alike, one);
+	}
+	/* (Nothing was compared, and nothing asked: nothing to say.) */
+	if (axis_db_result_get_n_rows(albums) == 0 || (!artist.listed && words->len == 0 && alike->len == 0))
+		return TRUE;
+	t = g_new0(Try, 1);
+	t->among = g_strdup(artist.name);
+	g_ptr_array_add(tries, t);
+	g_array_sort(alike, among_cmp);
+	for (i = 0; i < alike->len; i++) {
+		const Among *one = &g_array_index(alike, Among, i);
+		Group2 *group = NULL;
+
+		if (i >= GROUPS_WEIGHED) {
+			left = left || one->little;
+			continue;
+		}
+		if (!weigh_title(self, unit, facts, one->id, NULL, FALSE, until, cancellable, report, &group, looked, local,
+		        error))
+			return FALSE;
+		if (*looked != LOOKED_UP)
+			return TRUE;
+		group->tried = (gint)tries->len;
+		group->loose = TRUE;
+		group->among = TRUE;
+		group->named = FALSE;
+		g_ptr_array_add(groups, group);
+		if (group_clean(group))
+			g_ptr_array_add(clean, group);
+	}
+	/* Two that fit are both named, so that both are asked about (judge()
+	 * settles nothing between them); one is sure or asked about, and never
+	 * sure while another of a title as near was not weighed. */
+	for (i = before; i < groups->len; i++) {
+		Group2 *group = g_ptr_array_index(groups, i);
+
+		group->named = group_clean(group) && (clean->len > 1 || (!left && among_sure(unit, group)));
+	}
+	return TRUE;
+}
+
 /*
  * (Rule 6.)  The albums of @groups that have no official release of audio
  * only, and so nothing to be weighed by, weighed by the releases they have
@@ -3744,7 +4105,7 @@ weigh_widely(
 			break;
 		weigh_group(unit, facts, group);
 		/* (What a second try said of its name holds.) */
-		if (group->tried > 0 && !group->by_id)
+		if (group->tried > 0 && (!group->by_id || group->among))
 			group->named = named;
 	}
 	axis_db_pool_release(self->pool, conn);
@@ -3773,6 +4134,12 @@ second_words(
 	g_autofree gchar *first = first_words(unit);
 	g_autofree gchar *then = t->album != NULL ? album_by(t->album, t->artist) : NULL;
 
+	if (t->among != NULL) {
+		const gboolean same = axis_music_titles_same(unit->album != NULL ? unit->album : unit->name_album, group->title);
+
+		return g_strdup_printf(" MusicBrainz has no album named %s, so Axis looked among the albums of %s and found this "
+			"one%s%s.", first, t->among, same ? "" : ", under a slightly different title: ", same ? "" : group->title);
+	}
 	if (then == NULL)
 		return g_strdup_printf(" MusicBrainz has no album named %s, so Axis searched for the words in any order and "
 			"found this one.", first);
@@ -3783,15 +4150,17 @@ second_words(
 /* The reason of a folder that no search found an album for, with the words
  * that were tried: "MusicBrainz has no album named Copperfen Nights CD by Bo
  * Sample or Copperfen Nights by Bo Sample, and a search for the words in any
- * order found none." (@others: it found some, which the files do not
+ * order found none." (@groups: what was found, which the files do not
  * fit). */
 static gchar *
 no_match_words(
 	const Unit      *unit,
 	const GPtrArray *tries,
-	gboolean         others
+	const GPtrArray *groups
 ){
 	g_autofree gchar *first = first_words(unit);
+	const gchar *among = NULL;
+	gboolean others = FALSE;
 	GString *out = g_string_new("MusicBrainz has no album named ");
 	gboolean loose = FALSE;
 	guint exact = 0;
@@ -3799,10 +4168,19 @@ no_match_words(
 
 	g_string_append(out, first);
 	for (k = 0; k < tries->len; k++) {
-		if (((const Try *)g_ptr_array_index(tries, k))->album != NULL)
+		const Try *t = g_ptr_array_index(tries, k);
+
+		if (t->album != NULL)
 			exact++;
+		else if (t->among != NULL)
+			among = t->among;
 		else
 			loose = TRUE;
+	}
+	for (k = 0; k < groups->len; k++) {
+		const Group2 *group = g_ptr_array_index(groups, k);
+
+		others = others || (group->loose && !group->among);
 	}
 	for (k = 0; k < exact; k++) {
 		const Try *t = g_ptr_array_index(tries, k);
@@ -3813,6 +4191,8 @@ no_match_words(
 	if (loose)
 		g_string_append(out, others ? ", and the files do not match the albums that a search for the words in any order "
 			"found" : ", and a search for the words in any order found none");
+	if (among != NULL)
+		g_string_append_printf(out, ", and no album of %s with a similar title fits the files", among);
 	g_string_append_c(out, '.');
 	return g_string_free(out, FALSE);
 }
@@ -4168,6 +4548,9 @@ judge(
 		tries = tries_of(unit);
 		if (!second_tries(self, unit, facts, tries, until, cancellable, report, groups, &looked, &local, error))
 			return FALSE;
+		if (looked == LOOKED_UP && !artist_try(self, unit, facts, tries, until, cancellable, report, groups, &looked,
+		        &local, error))
+			return FALSE;
 		if (looked != LOOKED_UP) {
 			report->in_tries = TRUE;
 			return lookup_failed(self, unit, looked, local, others, report, came, error);
@@ -4180,7 +4563,7 @@ judge(
 			outcome.reason = g_strdup_printf("MusicBrainz has no album named %s%s%s.", unit->search_album,
 				unit->search_artist != NULL ? " by " : "", unit->search_artist != NULL ? unit->search_artist : "");
 		else if (tries != NULL)
-			outcome.reason = no_match_words(unit, tries, FALSE);
+			outcome.reason = no_match_words(unit, tries, groups);
 		else
 			outcome.reason = g_strdup("Neither the files' tags nor the folder names say which album this is.");
 		goto done;
@@ -4317,7 +4700,10 @@ judge(
 			g_ptr_array_add(sure, group);
 	}
 	{
-		Group2 *best = sure->len == 1 ? g_ptr_array_index(sure, 0) : sure->len > 1 ? settle(sure) : NULL;
+		/* (Two among the artist's albums: a person says, whatever the
+		 * evidence would settle.) */
+		const gboolean among = sure->len > 1 && ((const Group2 *)g_ptr_array_index(sure, 0))->among;
+		Group2 *best = sure->len == 1 ? g_ptr_array_index(sure, 0) : sure->len > 1 && !among ? settle(sure) : NULL;
 
 		/* Two that fit, and nothing settles which: the spec's "one group
 		 * fits" is not met, however near the two are. */
@@ -4327,8 +4713,11 @@ judge(
 			outcome.candidates = g_array_new(FALSE, FALSE, sizeof(gint64));
 			for (i = 0; i < sure->len; i++)
 				g_array_append_val(outcome.candidates, ((Group2 *)g_ptr_array_index(sure, i))->title_id);
-			outcome.reason = g_strdup_printf("The files fit %u albums of that title. Choose the one it is.", sure->len);
-			if (((const Group2 *)g_ptr_array_index(sure, 0))->tried > 0)
+			outcome.reason = among ? g_strdup_printf("MusicBrainz has no album of that title, and the files fit %u albums "
+				"of %s with a similar one. Choose the one it is.", sure->len, ((const Try *)g_ptr_array_index(tries,
+				tries->len - 1))->among) : g_strdup_printf("The files fit %u albums of that title. Choose the one it is.",
+				sure->len);
+			if (!among && ((const Group2 *)g_ptr_array_index(sure, 0))->tried > 0)
 				unit->second = second_words(unit, tries, g_ptr_array_index(sure, 0));
 			outcome.distance = ((Group2 *)g_ptr_array_index(sure, 0))->fit.distance;
 			outcome.worst = ((Group2 *)g_ptr_array_index(sure, 0))->fit.worst;
@@ -4557,7 +4946,7 @@ judge(
 		outcome.code = "far";
 		if (nearest == NULL && ((const Group2 *)g_ptr_array_index(groups, 0))->loose) {
 			outcome.code = "no_match";
-			outcome.reason = no_match_words(unit, tries, TRUE);
+			outcome.reason = no_match_words(unit, tries, groups);
 		} else if (nearest != NULL) {
 			g_autofree gchar *words = group_words(nearest);
 			guint wrong = 0;

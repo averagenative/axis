@@ -639,6 +639,26 @@ mb_groups_of_words(
 	return search_groups(fetch, query, 1, results, error);
 }
 
+static gboolean
+mb_artist_groups_of_words(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar                 *artist_mbid,
+	const gchar                 *words,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *query = NULL;
+
+	*results = NULL;
+	if (not_an_id(artist_mbid, error))
+		return FALSE;
+	query = axis_meta_musicbrainz_artist_words_query("releasegroup", words, artist_mbid);
+	if (query == NULL)
+		return no_words(results, error);
+	return search_groups(fetch, query, 1, results, error);
+}
+
 /* ── The provider ───────────────────────────────────────────────── */
 
 static const AxisMetaMusicPart music_part = {
@@ -648,7 +668,8 @@ static const AxisMetaMusicPart music_part = {
 	mb_group_releases,
 	mb_release,
 	mb_recordings,
-	mb_groups_of_words
+	mb_groups_of_words,
+	mb_artist_groups_of_words
 };
 
 static const AxisMetaProviderInfo musicbrainz_info = {

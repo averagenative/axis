@@ -903,9 +903,11 @@ axis_meta_musicbrainz_parse_recordings(
 static gchar *
 words_joined(
 	const gchar *text,
+	const gchar *join,
 	gsize        room,
 	gboolean    *all
 ){
+	const gsize between = strlen(join);
 	g_auto(GStrv) words = g_strsplit(text, " ", -1);
 	GString *out = g_string_new(NULL);
 	guint i;
@@ -930,12 +932,12 @@ words_joined(
 			g_free(word);
 			word = phrase;
 		}
-		if (out->len + (out->len > 0 ? 5 : 0) + strlen(word) > room) {
+		if (out->len + (out->len > 0 ? between : 0) + strlen(word) > room) {
 			*all = FALSE;
 			break;
 		}
 		if (out->len > 0)
-			g_string_append(out, " AND ");
+			g_string_append(out, join);
 		g_string_append(out, word);
 	}
 	return g_string_free(out, out->len == 0);
@@ -959,7 +961,7 @@ any_of(
 
 		if (taken >= room)
 			break;
-		joined = words_joined(texts[i], room - taken, &all);
+		joined = words_joined(texts[i], " AND ", room - taken, &all);
 		if (joined == NULL || (n > 0 && !all))
 			continue;
 		g_string_append_printf(out, "%s(%s)", n > 0 ? " OR " : "", joined);
@@ -984,4 +986,21 @@ axis_meta_musicbrainz_words_query(
 	if (own == NULL)
 		return NULL;
 	return g_strdup_printf("%s:%s AND artist:%s", field, own, by);
+}
+
+gchar *
+axis_meta_musicbrainz_artist_words_query(
+	const gchar *field,
+	const gchar *words,
+	const gchar *artist_mbid
+){
+	/* field:(...) AND arid:... */
+	const gsize taken = strlen(field) + strlen(":() AND arid:") + strlen(artist_mbid);
+	g_autofree gchar *any = NULL;
+	gboolean all = FALSE;
+
+	if (taken >= AXIS_META_MUSIC_QUERY_MAX_BYTES)
+		return NULL;
+	any = words_joined(words, " OR ", AXIS_META_MUSIC_QUERY_MAX_BYTES - taken, &all);
+	return any != NULL ? g_strdup_printf("%s:(%s) AND arid:%s", field, any, artist_mbid) : NULL;
 }
