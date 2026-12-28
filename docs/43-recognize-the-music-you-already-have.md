@@ -237,7 +237,9 @@ its release id, this costs one more question to MusicBrainz, or a few for an
 album with many releases. So after an update, the job may ask MusicBrainz for
 some time although every folder is recognized. Its line on the **Jobs** page
 then says, for example, "how the release was chosen was recorded for 25
-folders". No album, release or song changes.
+folders". The album, release, and songs that a folder was recognized as don't
+change. The album's cover can change, as it can when you open the album's page.
+If MusicBrainz is busy, the next run of the job goes on.
 
 When an update of Axis changes how it matches albums, Axis may check again
 the folders that wait for you or that it didn't recognize. It never undoes
@@ -566,7 +568,9 @@ recognition reads that copy as the album it was imported as.
   release that fits, by the year, by "of 12" and by the disc total; four that
   fit alike; an edition whose song is 4 seconds longer; a radio edit; a title
   one letter off; a file that is no audio; a list of releases that isn't
-  whole; an album recognized before the update, with its folder, songs and
+  whole; more than 50 releases that fit; other releases without lengths,
+  tracks, or a date; a promotion, a bootleg, and a release with video; a folder
+  that changes meanwhile; MusicBrainz busy; an album recognized before the update, with its folder, songs and
   history unchanged; MusicBrainz away; and an album that MusicBrainz no
   longer has. How long it takes for a real collection isn't verified.
 - The look among the artist's albums is covered by
