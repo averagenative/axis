@@ -1693,7 +1693,7 @@ test_fix_plan_rows(Fixture *fx, gconstpointer data)
 	static const gchar *const wrong[] = {
 		"1, 'added', 'a', '\\x01'::bytea, 'b'", "1, 'added', NULL, NULL, NULL", "1, 'removed', 'a', NULL, NULL",
 		"1, 'removed', 'a', '\\x01'::bytea, 'b'", "1, 'changed', 'a', NULL, 'b'", "1, 'changed', NULL, NULL, NULL",
-		"1, 'changed', NULL, NULL, 'b'",
+		"1, 'changed', NULL, NULL, 'b'", "1, 'changed', 'a', '\\x01'::bytea, NULL",
 		"1, 'style', NULL, '\\x01'::bytea, 'b'", "1, 'made_up', 'a', '\\x01'::bytea, 'b'",
 		"1, 'changed', 'a', convert_to(repeat('x', 16385), 'UTF8'), 'b'", "0, 'added', NULL, NULL, 'twice'"
 	};

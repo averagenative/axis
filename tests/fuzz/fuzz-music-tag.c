@@ -31,7 +31,12 @@
  *    the download had, which is not kept, all zeros (what the third review
  *    found Axis's own proof could not see);
  *  - writing the written file again with the same values gives the same
- *    region, byte for byte.
+ *    region, byte for byte;
+ *  - what Fix tags' comparison is told (stage 6), with a mask of fields to
+ *    keep made of the input's own bytes: every key listed is one that the plan
+ *    owns, none of a field kept; the file written with what is the same kept
+ *    as well lists the same changes; and the written file, compared again,
+ *    has none.
  *
  * Seeds of more than 64 KiB, and tests/fuzz/fuzz-music-tag.options, take it
  * to inputs of that size.
@@ -139,6 +144,91 @@ fields_of(
 	g_strfreev(lines);
 }
 
+/* What a write would change in @file with the fields of @mask kept, as the
+ * comparison of a library's files asks it, and the write itself. */
+static void
+check_compare(
+	const Memory             *in,
+	const AxisMusicTagFile   *file,
+	const AxisMusicTagFields *fields,
+	guint32                   mask
+){
+	const guint32 all = AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_N_FIELDS) - 1;
+	AxisMusicTagKeep keep = { mask & all, TRUE };
+	g_autoptr(GPtrArray) ids = axis_music_tag_file_release_ids(file);
+	g_autoptr(AxisMusicTagPlan) plan = axis_music_tag_plan_for_file(file, fields, &keep);
+	g_autoptr(AxisMusicTagPlan) last = NULL;
+	g_autoptr(AxisMusicTagPlan) after_plan = NULL;
+	g_autoptr(AxisMusicTagChanges) changes = NULL;
+	g_autoptr(AxisMusicTagChanges) again = NULL;
+	g_autoptr(AxisMusicTagChanges) none = NULL;
+	g_autoptr(AxisMusicTagFile) after = NULL;
+	g_autofree guint8 *region = NULL;
+	g_autofree guint8 *out = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *again_why = NULL;
+	g_autofree gchar *region_why = NULL;
+	g_autofree gchar *after_why = NULL;
+	g_autofree gchar *none_why = NULL;
+	AxisMusicTagRefusal refusal;
+	Memory written;
+	gsize length = 0;
+	gsize tail;
+	guint i;
+	guint k;
+
+	if (ids->len > AXIS_MUSIC_TAG_ITEMS)
+		FAIL("more release ids than items");
+	changes = axis_music_tag_would_change(file, plan, &refusal, &why);
+	if (changes == NULL) {
+		if (refusal == AXIS_MUSIC_TAG_REFUSAL_NONE || why == NULL)
+			FAIL("no changes without a reason");
+		return;
+	}
+	if ((changes->changed & changes->same) != 0 || ((changes->changed | changes->same) & keep.fields) != 0)
+		FAIL("a field both changed and the same, or one that is kept");
+	for (i = 0; i < changes->keys->len; i++) {
+		const AxisMusicTagChange *change = g_ptr_array_index(changes->keys, i);
+
+		if (file->kind == AXIS_MUSIC_TAG_MP3 ? !axis_music_tag_plan_owns_frame(plan, change->id, change->desc) :
+		    !axis_music_tag_plan_owns_comment(plan, change->id))
+			FAIL("a key listed that the plan does not own");
+		for (k = 0; k < change->before->len; k++) {
+			const AxisMusicTagHeld *held = g_ptr_array_index(change->before, k);
+
+			if (g_bytes_get_size(held->bytes) == 0 || (held->value != NULL && held->value[held->length] != '\0'))
+				FAIL("an item without its bytes, or a value that is not ended");
+		}
+	}
+	/* As the comparison stores it, and as a run then writes it. */
+	keep.fields |= changes->same;
+	last = axis_music_tag_plan_for_file(file, fields, &keep);
+	again = axis_music_tag_would_change(file, last, &refusal, &again_why);
+	if (again == NULL)
+		return;
+	if (again->changed != changes->changed)
+		FAIL("other changes once what is the same is kept");
+	region = axis_music_tag_region_new(file, last, &length, &region_why);
+	if (region == NULL) {
+		if (again->changed != 0)
+			FAIL("changes listed that the writer refuses");
+		return;
+	}
+	tail = in->size - (gsize)file->audio;
+	out = g_malloc(length + tail + 1);
+	memcpy(out, region, length);
+	memcpy(out + length, in->data + file->audio, tail);
+	written.data = out;
+	written.size = length + tail;
+	after = axis_music_tag_file_read(mem_read, &written, written.size, &after_why);
+	if (after == NULL)
+		FAIL("the file written with fields kept does not read back");
+	after_plan = axis_music_tag_plan_for_file(after, fields, &keep);
+	none = axis_music_tag_would_change(after, after_plan, &refusal, &none_why);
+	if (none == NULL || none->changed != 0)
+		FAIL("the file written has changes left");
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -195,6 +285,17 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (!axis_music_tag_audio_begins(mem_read, &in, in.size, file)) {
 		axis_music_tag_fields_clear(&fields);
 		return 0;
+	}
+	{
+		/* (A sum of the input's bytes, so that it is the same for the same
+		 * input: every field kept in turn, and none.) */
+		guint32 mask = 0;
+		gsize at;
+
+		for (at = 0; at < in.size && at < 4096; at++)
+			mask = mask * 31u + in.data[at];
+		check_compare(&in, file, &fields, 0);
+		check_compare(&in, file, &fields, mask);
 	}
 	plan = axis_music_tag_plan_new(file->kind, file->version, &fields,
 		!axis_music_tag_file_of_release(file, fields.release_id));

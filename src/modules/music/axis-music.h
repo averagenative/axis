@@ -527,6 +527,100 @@ axis_music_file_tag_fields(
 	gchar              **why
 );
 
+/* ── Fix tags: comparing an album's tags (axis-music-fix-compare.c) ── */
+
+/**
+ * axis_music_fix_plan_album:
+ * @self: the module
+ * @album_id: the album
+ * @made_by: who asks
+ * @tag_album_id: (out): the album's row in the plan (music_tag_album)
+ * @error: (nullable): return location for an error
+ *
+ * Makes a plan of one album, still to be compared.  Its older plan stays
+ * until axis_music_fix_compare() is done with this one.  Reads no file.
+ *
+ * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when there is no such
+ *   album, or the database's error
+ */
+gboolean
+axis_music_fix_plan_album(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *made_by,
+	gint64       *tag_album_id,
+	GError      **error
+);
+
+/**
+ * axis_music_fix_compare:
+ * @self: the module
+ * @tag_album_id: an album of a plan, still to be compared
+ * @cancellable: (nullable): stops it between two files; nothing is stored
+ * @error: (nullable): return location for an error
+ *
+ * Compares the tags of an album's files with what Axis would write, and
+ * stores what a write would change as the album's plan (design.md section 13,
+ * The comparison and the plan).  Every file is opened for reading only, and
+ * none is written, moved or renamed; whether Fix tags is on does not matter.
+ * What was compared of the album before is superseded and goes.  Everything
+ * is stored in one transaction, or nothing is.  A fault of the system (a disk
+ * that is away or does not read, the database) is an error, and leaves the
+ * album still to be compared; it is never the reason of a file.  An album
+ * that was compared meanwhile is left alone.  Blocks: not for the main loop.
+ *
+ * Returns: %TRUE when the album is compared, or left with a reason
+ */
+gboolean
+axis_music_fix_compare(
+	AxisMusic     *self,
+	gint64         tag_album_id,
+	GCancellable  *cancellable,
+	GError       **error
+);
+
+/* @fields as a plan stores them, a JSON object of those with a value, each
+ * cleaned; and read back (cleared first; %FALSE when @json is none). */
+gchar *
+axis_music_fix_fields_to_json(const AxisMusicTagFields *fields);
+
+gboolean
+axis_music_fix_fields_from_json(
+	const gchar        *json,
+	AxisMusicTagFields *fields
+);
+
+/**
+ * AxisMusicFixHooks:
+ * @fs_type: the filesystem's type, as statfs() would give it (0: as it is)
+ * @other_owner: the files are another user's than Axis's
+ * @may_chown: with @other_owner, whether Axis has CAP_CHOWN
+ * @no_lease: with @other_owner, the system refuses a lease
+ * @attribute: (nullable): in place of fgetxattr(): -1 with errno, or the
+ *   bytes put in @value
+ * @read: (nullable): called before a song's file is looked at, with its
+ *   place among the album's (from 0) and how often it was before
+ *
+ * Tests only: what a comparison is told of the disk and of Axis's rights.
+ */
+typedef struct
+{
+	guint64   fs_type;
+	gboolean  other_owner;
+	gboolean  may_chown;
+	gboolean  no_lease;
+	gssize  (*attribute)(const gchar *name, gchar *value, gsize size);
+	void    (*read)(gpointer data, guint place, guint times);
+	gpointer  read_data;
+} AxisMusicFixHooks;
+
+/* Tests only.  @hooks is not copied. */
+void
+axis_music_fix_set_hooks(
+	AxisMusic               *self,
+	const AxisMusicFixHooks *hooks
+);
+
 /* Tests only: the tag writer made to spoil what it writes in one way
  * (AXIS_MUSIC_TAG_TAMPER_NONE: not), and @progress called as each step of
  * a write begins (nullable). */

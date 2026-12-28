@@ -1150,6 +1150,10 @@ it.
   Fix tags keeps are covered by `tests/test-web-music.c`
   (`/web/music/fix-tags-switch`, `/web/music/fix-tags-kept-too-short`) and
   `tests/test-music.c` (`/music/fix/off-by-default`).
+- The part of Fix tags that compares an album's files with the tags that Axis
+  would write is covered by `tests/test-music-fix.c`, on files that the tests
+  make. No page or job of this version uses that part. Not tested: a file
+  that belongs to another user, and a disk that is mounted read-only.
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

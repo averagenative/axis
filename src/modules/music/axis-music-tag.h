@@ -426,6 +426,12 @@ axis_music_tag_file_read_full(
 	gchar               **why
 );
 
+/* Every release id of @file (element-type utf8), under each of the keys Axis
+ * owns for it, in the file's order and as it is written there; "" for one
+ * that cannot be read (one with a NUL in it among them). */
+GPtrArray *
+axis_music_tag_file_release_ids(const AxisMusicTagFile *file);
+
 /* Whether @file is of the release @release_id (a MusicBrainz id): it has
  * a release id of its own, under any of the keys Axis owns for it, and every
  * one of them reads as @release_id.  %FALSE when it has none, when one is
@@ -468,6 +474,16 @@ axis_music_tag_item_value(
 	const AxisMusicTagFile *file,
 	const AxisMusicTagItem *item,
 	gsize                  *length
+);
+
+/* A position as a tag gives it, "4", "04" or "4/12", of @length bytes: its
+ * number, and its total or -1 without one.  %FALSE for anything else. */
+gboolean
+axis_music_tag_position_read(
+	const gchar *text,
+	gsize        length,
+	gint64      *number,
+	gint64      *total
 );
 
 /* (The three readers below read a frame exactly as Axis writes it, for the

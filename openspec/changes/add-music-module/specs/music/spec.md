@@ -1222,6 +1222,14 @@ For each file, a plan SHALL list each field Axis owns there with its value now a
 - **WHEN** "Copperfen Nights" is compared again, and a run wrote from one of its older plans
 - **THEN** its last plan is superseded, its rows are deleted unless a run wrote from it, and the rows of the plan that a run wrote from are kept for its undo
 
+#### Scenario: A disk fails while an album is compared
+- **WHEN** a disk gives a read error at the seventh file of "Copperfen Nights" while the album is compared, or the comparison is stopped there
+- **THEN** nothing of the album is stored, no file is left with a reason for it, its older plan stays, and the album is still to be compared
+
+#### Scenario: A file written while its album is compared
+- **WHEN** another program writes a song's file between the two times that a comparison reads it
+- **THEN** the song is left as it is, with the reason that it changed, and the album's other songs are compared
+
 #### Scenario: Navidrome's ids
 - **WHEN** a Navidrome is set up for the Music folder, and the plan of "Copperfen Nights" adds a MusicBrainz album id to its files
 - **THEN** the plan says that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album
