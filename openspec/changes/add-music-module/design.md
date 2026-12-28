@@ -3491,7 +3491,7 @@ The guide page "Connect a phone app to Axis" comes with the second pull request 
 - Files Axis did not recognize are not served.
 - A search folds case and not accents, and matches each kind by its own name only.
 - An album removed and added again, and a song whose file is filed again, get new ids.
-- Budgets and the throttle are in memory; keys and accounts changed outside the daemon are not seen until it restarts.
+- Budgets and the throttle are in memory; a key added or revoked in the database from outside the daemon is not seen until it restarts (an account is read for every request).
 - OpenSubsonic's lists of plain strings are in JSON answers only.
 - Plain HTTP carries the key in every request; a reverse proxy's log holds it unless the proxy is set otherwise.
 - Feishin in a browser does not work (no CORS).
