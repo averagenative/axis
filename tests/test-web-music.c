@@ -1110,7 +1110,8 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	 * adds only the albums whose files are in a Music folder already, with
 	 * their switch off (tests/test-music-identify.c), and the import folder
 	 * only the albums of the folders a person put into it, with their switch
-	 * off (tests/test-music-import-folder.c). */
+	 * off (tests/test-music-import-folder.c).  The comparison of Fix tags
+	 * (stage 6) adds no album, and has no schedule. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
@@ -1119,7 +1120,8 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[4].kind, ==, AXIS_MUSIC_IDENTIFY_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[5].kind, ==, AXIS_MUSIC_REFRESH_FOLLOWS_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[6].kind, ==, AXIS_MUSIC_IMPORT_FOLDER_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[7].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[7].kind, ==, AXIS_MUSIC_FIX_COMPARE_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[8].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);

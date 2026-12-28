@@ -1569,10 +1569,10 @@ test_jobs_settings_checked(Fixture *fx, gconstpointer data)
 	/* (The library's scan queue, the probe queue, the Savings
 	 * measurement's queue, the compat queue, the metadata queue, the
 	 * downloads queue, the searches' queue, the conversions' queue, the YouTube queue, the
-	 * books' conversion queue, the direct sources' queue and the IRC source's are set to 0 so
+	 * books' queues and the comparison of music tags are set to 0 so
 	 * that the sum stays 4.) */
 	env[1] = "maintenance:4, scan:0, probe:0, sample:0, compat:0, metadata:0, downloads:0, searches:0, convert:0, "
-		"youtube:0, books.convert:0, books.fetch:0, books.irc:0, books.mail:0";
+		"youtube:0, books.convert:0, books.fetch:0, books.irc:0, books.mail:0, music.tags_compare:0";
 	env[2] = "AXIS_DATABASE_POOL_SIZE";
 	env[3] = "5";
 	env[4] = NULL;
@@ -1593,7 +1593,7 @@ test_jobs_settings_checked(Fixture *fx, gconstpointer data)
 		guint status;
 
 		env[1] = "maintenance:0, scan:0, probe:0, sample:0, compat:0, metadata:0, downloads:0, searches:0, "
-			"convert:0, youtube:0, books.convert:0, books.fetch:0, books.irc:0, books.mail:0";
+			"convert:0, youtube:0, books.convert:0, books.fetch:0, books.irc:0, books.mail:0, music.tags_compare:0";
 		env[3] = "2";
 		spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), env, NULL, NULL);
 		body = http_get(port, "/healthz", &status, NULL);
@@ -1622,8 +1622,8 @@ test_pool_sized_before_migrations(Fixture *fx, gconstpointer data)
 	if (fx->db == NULL)
 		return;
 
-	/* scan:2,probe:2 and twelve queues at 1: 16 threads and 2, so 12 (the
-	 * number the configuration example once gave) is six short. */
+	/* scan:2,probe:2 and thirteen queues at 1: 17 threads and 2, so 12 (the
+	 * number the configuration example once gave) is seven short. */
 	env[0] = "AXIS_DATABASE_POOL_SIZE";
 	env[1] = "12";
 	env[2] = "AXIS_JOBS_CONCURRENCY";
@@ -1633,15 +1633,15 @@ test_pool_sized_before_migrations(Fixture *fx, gconstpointer data)
 	wait_for_exit(fx);
 	g_assert_true(g_subprocess_get_if_exited(fx->proc));
 	g_assert_cmpint(g_subprocess_get_exit_status(fx->proc), !=, 0);
-	g_assert_nonnull(strstr(fx->stderr_text, "the database pool has 12 connections, but the job queue needs 18"));
-	g_assert_nonnull(strstr(fx->stderr_text, "at least 18"));
+	g_assert_nonnull(strstr(fx->stderr_text, "the database pool has 12 connections, but the job queue needs 19"));
+	g_assert_nonnull(strstr(fx->stderr_text, "at least 19"));
 	g_assert_null(strstr(fx->stderr_text, "applied migration"));
 	table = axis_test_db_query(fx->db, "SELECT coalesce(to_regclass('axis_schema_migration')::text, 'none')");
 	g_assert_cmpstr(table, ==, "none");
 	g_clear_object(&fx->proc);
 
-	/* Not set: 8 and 8 and twelve at 1 are 28 threads, 30 with the queue's
-	 * own two, and 34 with the room for the pages. */
+	/* Not set: 8 and 8 and thirteen at 1 are 29 threads, 31 with the queue's
+	 * own two, and 35 with the room for the pages. */
 	{
 		guint16 port = pick_free_port();
 		g_autofree gchar *body = NULL;
@@ -1654,7 +1654,7 @@ test_pool_sized_before_migrations(Fixture *fx, gconstpointer data)
 		body = http_get(port, "/healthz", &status, NULL);
 		g_assert_cmpuint(status, ==, SOUP_STATUS_OK);
 		stop_and_expect_zero(fx);
-		g_assert_nonnull(strstr(fx->stderr_text, "pool of 34 connections"));
+		g_assert_nonnull(strstr(fx->stderr_text, "pool of 35 connections"));
 	}
 }
 
