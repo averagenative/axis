@@ -71,6 +71,10 @@ struct _AxisMusic
 	guint         provider_hour;
 	AxisMusicFollowHook follow_hook;
 	gpointer      follow_hook_data;
+	/* For tests (axis_music_set_moving_hook()): called by Delete this copy
+	 * and by Remove and recycle its files between their two transactions. */
+	AxisMusicMovingHook moving_hook;
+	gpointer      moving_hook_data;
 	/* The file handler that the songs' players use (stage 2): %NULL until
 	 * axis_music_set_preview(); owned reference. */
 	AxisWebPreview *preview;
@@ -568,6 +572,157 @@ axis_music_recycle_retention(AxisMusic *self);
 
 gchar *
 axis_music_kept_for(gint64 seconds);
+
+/* One file that goes into the recycle folder, and what became of it: of
+ * Remove and recycle its files and of Delete this copy, which share the steps
+ * below (axis-music-remove.c). */
+typedef struct
+{
+	AxisImportExisting  file;	/* its texts are the rows' own */
+	gboolean            stays;	/* it does not go: it only has to be there */
+	gboolean            moved;	/* in the recycle folder */
+	gboolean            unrecorded_at_move;	/* and its record could not be made then */
+	gint64              recording;	/* the caller's: the song it is, or 0 */
+	gint64              mtime_sec;	/* its modification time, as the library records it */
+	gint64              mtime_nsec;
+	gint64              recycle_row;
+	gchar              *recycle_path;
+} AxisMusicGoing;
+
+GArray *
+axis_music_going_new(void);
+
+/* The file of @files' @row, whose first columns are its id, root, volume,
+ * the root's stored path, its own, its inode and its size, and whose
+ * modification time is in the columns @mtime (seconds) and @mtime + 1
+ * (nanoseconds).  @files must outlive @going. */
+void
+axis_music_going_add(
+	GArray        *going,
+	AxisDbResult  *files,
+	guint          row,
+	guint          mtime
+);
+
+/* What a confirmation's digest has of one file, of those that go and of
+ * those of the copies that stay: its id, its place, its inode, its size and
+ * its modification time, as the library records them.  A file that was
+ * moved, replaced or changed, and then scanned, is not the one that the
+ * page showed. */
+void
+axis_music_going_digest(
+	GChecksum            *sum,
+	const gchar          *what,
+	const AxisMusicGoing *g
+);
+
+/* One action at a time that moves an album's files into the recycle folder:
+ * a connection (*@conn) that holds the claim on the album, from before the
+ * action reads it until axis_music_moving_end().  Between the action's two
+ * transactions the album's row is not locked, and the claim is what keeps a
+ * second press out.  A second press waits for the first, and is refused
+ * when that takes too long. */
+gboolean
+axis_music_moving_begin(
+	AxisMusic   *self,
+	gint64       album_id,
+	AxisDbConn **conn,
+	GError     **error
+);
+
+/* The claim let go, and @conn (its transaction rolled back) released. */
+void
+axis_music_moving_end(
+	AxisMusic  *self,
+	gint64      album_id,
+	AxisDbConn *conn
+);
+
+/* What the album's history adds where it says that an action switched "Get
+ * this album" off, in the transaction that does so: when the daemon stops
+ * before the action ends, this is what a person finds. */
+#define AXIS_MUSIC_SWITCHED_OFF_NOTE \
+	" If no later entry says what became of the files, Axis was stopped before it finished: look at the album's songs, " \
+	"and switch Get this album on again if you want it."
+
+/* Each file looked at on the disk before the first one moves.  One that is
+ * not where the index has it (it, or a folder on its way, deleted or
+ * renamed): not found, and nothing is said to be gone.  Refused, nothing
+ * changed, when one is not there, or one that goes cannot be moved now, or
+ * one that stays cannot be confirmed (axis_import_look_library_file()),
+ * whatever the reason.
+ * @of: whose files ("Copperfen Nights"); @stays: what stays as it is ("the
+ * album stays in Music"). */
+gboolean
+axis_music_going_all_there(
+	AxisMusic     *self,
+	const GArray  *going,
+	const gchar   *of,
+	const gchar   *stays,
+	GError       **error
+);
+
+/* The files moved one at a time, in their order, their records on @conn's
+ * transaction; *@moved is raised for each.  Stops at the first that could
+ * not be moved, or whose record could not be made (@error says that the
+ * cleanup job finishes it). */
+gboolean
+axis_music_going_move(
+	AxisMusic    *self,
+	AxisDbConn   *conn,
+	const gchar  *label,
+	GArray       *going,
+	const gchar  *user,
+	guint        *moved,
+	GError      **error
+);
+
+/* The action's transaction is over without its commit, after files moved:
+ * the records it held of them went with it.  Each is made again, on a
+ * connection of its own, as Duplicates makes them again.  Returns how many
+ * could not be: the cleanup job's to finish. */
+guint
+axis_music_going_record_again(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *label,
+	GArray       *going,
+	const gchar  *user
+);
+
+/* "Get this album" of the album, on @conn's transaction, on or off;
+ * *@changed: it was not so before, and the album's history says @text. */
+gboolean
+axis_music_get_switch(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	gboolean      on,
+	const gchar  *text,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
+);
+
+/* This action moved nothing after it turned the switch off: on again, on a
+ * connection of its own (the action's may be lost).  Decided by what the
+ * database says under the album's lock: when a file of @going (the action's
+ * first plan) is in the recycle folder, or on its way there, by any other
+ * action, the switch stays off.  When it stays off, @error, already set,
+ * says so too, and is Music's own when it could not be switched on, so that
+ * the reply shows it. */
+void
+axis_music_get_switch_back(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const GArray *going,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
+);
 
 /* Remove and recycle its files (axis-music-remove.c, task 3.12); called by
  * axis_music_web_register(). */

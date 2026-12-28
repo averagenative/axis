@@ -934,8 +934,8 @@ none, and removes nothing by itself.
      track of the album, which go too. For a second copy, it names the
      audio files that aren't tracks of the album, which stay; once Axis
      sees that the folder changed, **Music on disk** may ask you about
-     them. Select **Delete this copy** there to go on, or **Keep this
-     copy**.
+     them. It also says whether **Get this album** is switched off. Select
+     **Delete this copy** there to go on, or **Keep this copy**.
    - **Keep both** takes the album off the list while its copies stay as
      they are. The album comes back to the list when a copy changes.
    - **Open the album** opens the album's page.
@@ -949,21 +949,57 @@ What to expect:
   says only this copy holds. When the other copy lacks songs, the album
   lacks them afterwards, and they go to the recycle folder with the other
   files, or are deleted for good when the recycle folder keeps nothing.
+- When only this copy holds a song of the album, Axis switches **Get this
+  album** off before it moves the first file, so that it doesn't download
+  that song again. To have the song again, put its file back from
+  **Recycled duplicates**, or switch **Get this album** on, on the album's
+  page.
+- Axis also switches **Get this album** off when it isn't sure that a copy
+  that stays holds each song. That is so whenever you delete the album's
+  own copy, because Axis has to recognize the other copy again, and that
+  can end in a question to you. The page says so. Once Axis has recognized
+  the other copy, switch **Get this album** on, on the album's page, if you
+  want Axis to look for the songs that the album lacks.
+- When you delete a second copy, and the album's own copy holds each of its
+  songs, the switch stays as it is.
+- If nothing was moved, Axis switches **Get this album** on again. It
+  leaves it off when files of the album went to the recycle folder
+  meanwhile, by another request. If Axis can't switch it on again, the page
+  says so. If Axis stops before it moves a file, the switch stays off. The
+  album's history says that this deletion switched it off, and what to do.
 - Axis refuses while an import or a download of the album is open. It
   refuses, and shows the page again as it is now, when what the deletion
-  would do changed since the page was shown: a file of the copy, which of
-  its files are tracks of the album, or the songs that only it holds. It
-  never deletes an album's only copy.
-- When Axis stops part-way, for example because a file was replaced on
-  the disk after the scan, the page says **Partly deleted**: how many
-  audio files went to the recycle folder, how many stay, and why Axis
-  stopped. The album's history names the songs that the album lost, if
-  any.
+  would do changed since the page was shown: a file of any of the copies
+  was moved, replaced or changed and then scanned, or there is a change in
+  which files are tracks of the album, in the songs that only this copy
+  holds, in the copies that stay, or in how long the recycle folder keeps a
+  file. It never deletes an album's only copy.
+- If you moved a file out of the copy's folder to keep it, Axis doesn't
+  delete it. Until Axis has looked at the folder again, it refuses to
+  delete the copy, and names the file.
+- Before the first file moves, Axis looks at the disk. Each file that goes
+  must be where Axis recorded it. Each song of a copy that stays must be
+  there, readable, not empty, and unchanged since the last scan. If not,
+  nothing is moved, and the page says which copy Axis couldn't confirm. For
+  example, you renamed the folder of the copy that stays, or its disk isn't
+  mounted. Check that the disk is mounted, scan the library, then open the
+  page again.
+- Axis works on one such request for an album at a time. If you select the
+  button twice, the second request waits for the first, and then moves
+  nothing.
+- When Axis stops part-way, for example because another program replaced a
+  file meanwhile, the page says **Partly deleted**: how many audio files
+  went to the recycle folder, how many stay, and why Axis stopped. The
+  album's history names the songs that the album lost, if any.
+- When the database fails after files went, Axis records again what it
+  did, and the deletion ends as usual if every file had gone. If Axis
+  can't, the page says **Partly deleted** and what is left to do: the
+  cleanup job finishes the record of the files within the hour.
 - When you delete the album's own copy, Axis recognizes the other copy
   again on **Music on disk** before the other folders it has to look at,
-  and links to the album the songs that copy holds. Until then, the
-  album's search waits, so that **Get this album** doesn't look for those
-  songs, and the album's page says so, with a link to that folder on
+  and links to the album the songs that copy holds. If you switch **Get
+  this album** on before that, the album's search waits, so that Axis
+  doesn't look for those songs, and the album's page says so, with a link to that folder on
   **Music on disk**. If Axis stops after the files went and before it
   records this, the next recognition finds the other copy all the same.
   When you said earlier which album that folder is, your answer stays: the
@@ -1386,6 +1422,15 @@ Here is what happens in each case:
   page of such an import was looked at in a headless Chrome on the demo
   instance, with a made-up movie. No real file's audio was read for the
   check, and no real dubbed release was held.
+
+- **Delete this copy** for an album has run in tests only, with made-up
+  files on a scratch folder and a real database: `tests/test-web-music.c`
+  and `tests/test-music-import-folder.c`, on 2026-12-28. The tests cover a
+  file replaced meanwhile, a database that fails before or after files
+  went, a renamed folder, a file moved out of the folder, a disk whose
+  folder is empty as when it isn't mounted, a changed recycle time, two
+  requests at once, and a download that starts at that moment. No real disk
+  was unmounted for the check.
 
 - **I removed these: forget them now** has run in tests only, with made-up
   files on a scratch folder and a real database. It has not been seen in a

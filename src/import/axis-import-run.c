@@ -4273,6 +4273,67 @@ axis_import_library_file_seen(
 	return seen;
 }
 
+gboolean
+axis_import_look_library_file(
+	AxisImport                *self,
+	const AxisImportExisting  *file,
+	gint64                     mtime_sec,
+	gint64                     mtime_nsec,
+	GError                   **error
+){
+	g_auto(GStrv) parts = NULL;
+	AxisVolumeGuard *guard;
+	struct stat st;
+	gchar byte;
+	guint n;
+	gint root;
+	gint dir = -1;
+	gint fd = -1;
+	gboolean ok = FALSE;
+
+	g_return_val_if_fail(self != NULL && file != NULL, FALSE);
+
+	parts = stored_parts(file->rel_path);
+	if (parts == NULL || (n = g_strv_length(parts)) == 0) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
+		return FALSE;
+	}
+	guard = axis_volume_guard_acquire(self->storage, file->volume_id, AXIS_VOLUME_INTENT_READ, error);
+	if (guard == NULL)
+		return FALSE;
+	root = axis_volume_guard_open_dir(guard, file->root_path, error);
+	if (root >= 0) {
+		dir = open_below(root, parts, n - 1, axis_volume_guard_get_dev(guard), error);
+		close(root);
+	}
+	if (dir >= 0) {
+		/* (O_NONBLOCK: a pipe at its name is refused, not waited for.) */
+		fd = openat(dir, parts[n - 1], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+		if (fd < 0)
+			g_set_error(error, G_IO_ERROR, errno == ENOENT ? G_IO_ERROR_NOT_FOUND : G_IO_ERROR_FAILED,
+				"The file cannot be opened (%s).", g_strerror(errno));
+		close(dir);
+	}
+	if (fd >= 0) {
+		if (fstat(fd, &st) != 0)
+			g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The file cannot be looked at (%s).", g_strerror(errno));
+		else if (!S_ISREG(st.st_mode) || (gint64)st.st_ino != file->inode)
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Another file has its name.");
+		else if (st.st_size == 0)
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The file is empty.");
+		else if ((gint64)st.st_size != file->size || (gint64)st.st_mtim.tv_sec != mtime_sec ||
+		         (gint64)st.st_mtim.tv_nsec != mtime_nsec)
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The file changed since the last scan.");
+		else if (pread(fd, &byte, 1, 0) != 1)
+			g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The file cannot be read (%s).", g_strerror(errno));
+		else
+			ok = TRUE;
+		close(fd);
+	}
+	axis_volume_guard_release(guard);
+	return ok;
+}
+
 /* The inodes of the files this import has placed (a run carried on after
  * one that died may have placed subtitles already: they are not the old
  * file's). */

@@ -70,7 +70,9 @@
 # machine, and the 50 seconds that the eight tests of the review of pull
 # request 215 took there, each run alone, and 15 for the two of the second
 # tries, and 5 for the one of the artist's albums (estimates); test-web-music is raised for its
-# two tests of those pages, from the 100 seconds it took there.
+# two tests of those pages, from the 100 seconds it took there, and by 15 for
+# the six of Delete this copy, and 20 for the twelve of the review of pull
+# request 239 (estimates).
 
 test-analysis 75
 test-analysis-name 0
@@ -239,7 +241,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
-test-web-music 100
+test-web-music 135
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0

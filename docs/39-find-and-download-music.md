@@ -804,10 +804,17 @@ for good**.
 
 - Before the first file moves, Axis switches **Get this album** off. If
   the removal ends part-way, Axis doesn't download again the songs that
-  went. If nothing was moved, Axis switches it on again.
+  went. If nothing was moved, Axis switches it on again, unless files of
+  the album went to the recycle folder meanwhile, by another request. If
+  Axis can't switch it on again, the page says so. If Axis stops before it
+  moves a file, the switch stays off, and the album's **History** says that
+  the removal switched it off, and what to do.
+- Axis works on one such request for an album at a time. A second one waits
+  for the first.
 - If what the page says changed after it was drawn, for example because a
-  song was filed into the album's folder or the recycle folder's time was
-  changed, nothing is moved, and the page shows what removing does now.
+  song was filed into the album's folder, a file of the album or of a
+  second copy of it was moved or changed and then scanned, or the recycle
+  folder's time was changed, nothing is moved, and the page shows what removing does now.
   Read it again, and confirm if you still want it.
 - If a file isn't where Axis recorded it, for example because you renamed
   the album's folder, nothing is moved and the album stays. Scan the

@@ -3340,6 +3340,28 @@ axis_import_look_duplicate(
 );
 
 /**
+ * axis_import_look_library_file:
+ * @mtime_sec, @mtime_nsec: the modification time the library records of @file
+ *
+ * Whether @file is on its disk now, whole and as the library records it: a
+ * regular file of that inode, size and modification time, not empty, that
+ * can be read.  Looked at through a read guard, without following a link;
+ * changes nothing.  For a file that only has to be there, since others are
+ * deleted in its favor: so whatever keeps Axis from seeing it (its disk not
+ * mounted, no permission, a read that fails) is an error too.  Fails with
+ * %G_IO_ERROR_NOT_FOUND when nothing is at its name, or a folder on its way
+ * is not there.
+ */
+gboolean
+axis_import_look_library_file(
+	AxisImport                *self,
+	const AxisImportExisting  *file,
+	gint64                     mtime_sec,
+	gint64                     mtime_nsec,
+	GError                   **error
+);
+
+/**
  * axis_import_record_duplicate:
  * @conn: (nullable): the title's transaction (see
  *   axis_import_retire_duplicate()); %NULL when that transaction is over
