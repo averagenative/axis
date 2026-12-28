@@ -2966,7 +2966,7 @@ typedef struct
 {
 	guint    sent;
 	gboolean busy;
-	gboolean unconnected;	/* no connection was open in time */
+	gboolean unconnected;	/* it failed for want of a connection */
 	gboolean late;		/* the run's time came before it was done */
 } Asked;
 
@@ -3103,7 +3103,7 @@ typedef enum
  * met again by the provider's one repeat, is MusicBrainz asking Axis to slow
  * down (LOOKED_SLOW); neither is a failure.  A
  * failure is what reached MusicBrainz and came back without an answer: a
- * connection that failed, a 5xx without a wait, its own time limit, an answer
+ * connection that broke after the request was sent, a 5xx without a wait, its own time limit, an answer
  * that cannot be read (LOOKED_FAILED).
  */
 static Looked
@@ -3120,8 +3120,8 @@ looked_of(
 		return LOOKED_UP;
 	if (asked->late)
 		return LOOKED_LATER;
-	/* (Never sent, so not this folder's: the run ends, and nothing is
-	 * counted against it.) */
+	/* (No connection to MusicBrainz, so not this folder's: the run ends,
+	 * and nothing is counted against it.) */
 	if (asked->unconnected)
 		return LOOKED_HELD;
 	if (asked->sent == 0 || error->code == AXIS_META_ERROR_NO_KEY || error->code == AXIS_META_ERROR_SHARE)
@@ -4241,7 +4241,8 @@ axis_music_identify_said(const AxisMusicIdentifyReport *report)
 		g_string_append_printf(said, ", %u failed", report->sent - report->answered - report->turned_away -
 			report->unconnected);
 	if (report->unconnected > 0)
-		g_string_append_printf(said, ", %u not sent because MusicBrainz took too long to connect", report->unconnected);
+		g_string_append_printf(said, ", %u failed because no connection to MusicBrainz could be opened",
+			report->unconnected);
 	if (report->away)
 		g_string_append(said, "; MusicBrainz could not be asked, so the rest waits");
 	if (report->busy)

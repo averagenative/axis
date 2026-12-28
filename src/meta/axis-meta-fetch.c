@@ -7,6 +7,7 @@
 #include "meta/axis-meta-private.h"
 #include "plugin/axis-plugin-manager.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "axis-version.h"
@@ -235,13 +236,17 @@ held_beyond(
 	return held;
 }
 
+/* With @alone, no other request of the provider's is out from then on, until
+ * axis_meta_limiter_done(). */
 static gboolean
 take_token(
 	AxisMetaFetch  *fetch,
+	gboolean        alone,
 	gint64          spare_until_us,
 	GError        **error
 ){
 	const AxisMetaProviderInfo *info = fetch->provider->info;
+	AxisMetaLimitResult result;
 	gint64 until = 0;
 
 	if (fetch->request_cap > 0 && fetch->requests >= fetch->request_cap) {
@@ -250,8 +255,13 @@ take_token(
 		return FALSE;
 	}
 	apply_rate(fetch->meta, fetch->provider);
-	switch (axis_meta_limiter_acquire_first(fetch->provider->limiter, fetch->first && spare_until_us == 0,
-	        spare_until_us, fetch->deadline_us, fetch->cancellable, &until)) {
+	if (alone)
+		result = axis_meta_limiter_acquire_alone(fetch->provider->limiter, fetch->first, fetch->deadline_us,
+			fetch->free_by_us, fetch->cancellable, &until);
+	else
+		result = axis_meta_limiter_acquire_first(fetch->provider->limiter, fetch->first && spare_until_us == 0,
+			spare_until_us, fetch->deadline_us, fetch->cancellable, &until);
+	switch (result) {
 	case AXIS_META_LIMIT_OK:
 		fetch->requests++;
 		return TRUE;
@@ -275,7 +285,7 @@ axis_meta_fetch_take_token(
 	AxisMetaFetch  *fetch,
 	GError        **error
 ){
-	return take_token(fetch, 0, error);
+	return take_token(fetch, FALSE, 0, error);
 }
 
 /* The same for a picture, which leaves half of the burst to questions, so that
@@ -289,7 +299,7 @@ take_spare_token(
 ){
 	guint patience = fetch->meta->tuning.art_patience_ms;
 
-	return take_token(fetch, g_get_monotonic_time() + (gint64)(patience != 0 ? patience : AXIS_META_ART_PATIENCE_MS) *
+	return take_token(fetch, FALSE, g_get_monotonic_time() + (gint64)(patience != 0 ? patience : AXIS_META_ART_PATIENCE_MS) *
 		1000, error);
 }
 
@@ -306,7 +316,7 @@ axis_meta_fetch_report_failure(
 	guint status = response->status;
 
 	fetch->failed_status = g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) ? status : 0;
-	fetch->unconnected = response->connect_timed_out;
+	fetch->unconnected = response->unconnected;
 	fetch->failed_wait_s = response->retry_after_s;
 	g_strlcpy(fetch->failed_zone, response->ratelimit_zone, sizeof(fetch->failed_zone));
 	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED)) {
@@ -378,6 +388,27 @@ axis_meta_fetch_config(
 	return config;
 }
 
+guint
+axis_meta_fetch_connect_ms(const AxisMetaFetch *fetch)
+{
+	return fetch->meta->tuning.request_timeout_ms != 0 ? fetch->meta->tuning.request_timeout_ms :
+		AXIS_META_CONNECT_TIMEOUT_MS;
+}
+
+/* A request of a provider that is sent one at a time went out: the next
+ * one's turn is counted from now, not from its own turn, which was before
+ * the connection was opened. */
+static void
+on_sent(
+	gint64   sent_us,
+	gpointer user_data
+){
+	AxisMetaFetch *fetch = user_data;
+
+	fetch->sent_us = sent_us;
+	axis_meta_limiter_sent(fetch->provider->limiter, sent_us);
+}
+
 /* One GET within the budget, with @secret (the key or a token) in the key
  * header after the provider's prefix (none for an image).  With @quiet_401,
  * a 401 is not counted as a failure (the caller logs in again and asks once
@@ -398,6 +429,7 @@ send_one(
 	AxisHttpConfig config;
 	AxisHttpResponse response;
 	g_autoptr(GError) local = NULL;
+	const gboolean alone = !image && info->keep_connection;
 	gchar *auth = NULL;
 	g_autofree gchar *agent = NULL;
 	gboolean ok;
@@ -406,24 +438,27 @@ send_one(
 	*status = 0;
 	if (content_type != NULL)
 		*content_type = NULL;
-	if (!(image ? take_spare_token(fetch, error) : axis_meta_fetch_take_token(fetch, error)))
+	if (!(image ? take_spare_token(fetch, error) : take_token(fetch, alone, 0, error)))
 		return FALSE;
 	if (!image && secret != NULL)
 		auth = g_strconcat(info->key_prefix != NULL ? info->key_prefix : "", secret, NULL);
 	agent = axis_meta_fetch_user_agent(fetch->meta, fetch->provider);
 	config = axis_meta_fetch_config(fetch, image, auth, secret, agent);
-	if (!image && fetch->provider->kept != NULL) {
+	if (alone) {
 		config.kept = fetch->provider->kept;
-		config.connect_timeout_ms = fetch->meta->tuning.request_timeout_ms != 0 ?
-			fetch->meta->tuning.request_timeout_ms : AXIS_META_CONNECT_TIMEOUT_MS;
+		config.connect_timeout_ms = axis_meta_fetch_connect_ms(fetch);
+		if (fetch->connect_by_us != 0)
+			config.connect_timeout_ms = (guint)CLAMP((fetch->connect_by_us - g_get_monotonic_time()) / 1000, 1,
+				(gint64)config.connect_timeout_ms);
+		config.interval_ms = (guint)ceil(1000.0 / axis_meta_provider_rate(fetch->meta, fetch->provider));
+		config.sent = on_sent;
+		config.sent_data = fetch;
 	}
 	fetch->unconnected = FALSE;
 	ok = axis_http_get_full(&config, path, NULL, body, &response, &local);
 	axis_meta_secret_free(auth);
-	/* (Its turn was before the connection was opened, which can take longer
-	 * than the pace: the next one's turn is counted from when it went.) */
-	if (config.connect_timeout_ms != 0 && response.sent_us != 0)
-		axis_meta_limiter_sent(fetch->provider->limiter, response.sent_us);
+	if (alone)
+		axis_meta_limiter_done(fetch->provider->limiter);
 	*status = response.status;
 	if (ok) {
 		axis_meta_limiter_answered(fetch->provider->limiter);

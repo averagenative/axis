@@ -741,3 +741,148 @@ axis_test_plex_n_connections(AxisTestPlex *self)
 	g_mutex_unlock(&self->lock);
 	return n;
 }
+
+/* ── A slow way to a server ─────────────────────────────────────── */
+
+struct _AxisTestSlowWay
+{
+	GSocketListener *listener;
+	GCancellable    *cancel;
+	GThread         *thread;
+	GPtrArray       *carried;	/* (its thread, then the freeing one) Carried */
+	guint16          port;
+	guint16          target;
+	guint            first_ms;
+	guint            later_ms;
+};
+
+typedef struct
+{
+	AxisTestSlowWay     *owner;
+	GSocketConnection *in;
+	GSocketConnection *out;	/* its thread's alone, but in relay_shut() */
+	GThread           *thread;
+	GMutex             lock;
+	gboolean           over;	/* (lock) */
+	guint              delay_ms;
+} Carried;
+
+static void
+relay_shut(Carried *c)
+{
+	g_mutex_lock(&c->lock);
+	c->over = TRUE;
+	g_socket_shutdown(g_socket_connection_get_socket(c->in), TRUE, TRUE, NULL);
+	if (c->out != NULL)
+		g_socket_shutdown(g_socket_connection_get_socket(c->out), TRUE, TRUE, NULL);
+	g_mutex_unlock(&c->lock);
+}
+
+static gpointer
+relay_back(gpointer data)
+{
+	Carried *c = data;
+
+	g_output_stream_splice(g_io_stream_get_output_stream(G_IO_STREAM(c->in)),
+		g_io_stream_get_input_stream(G_IO_STREAM(c->out)), G_OUTPUT_STREAM_SPLICE_NONE, NULL, NULL);
+	relay_shut(c);
+	return NULL;
+}
+
+static gpointer
+relay_carry(gpointer data)
+{
+	Carried *c = data;
+	g_autoptr(GSocketClient) client = g_socket_client_new();
+	GSocketConnection *out;
+	GThread *back;
+	gboolean over;
+
+	g_usleep((gulong)c->delay_ms * 1000);
+	out = g_socket_client_connect_to_host(client, "127.0.0.1", c->owner->target, NULL, NULL);
+	g_mutex_lock(&c->lock);
+	c->out = out;
+	over = c->over || out == NULL;
+	g_mutex_unlock(&c->lock);
+	if (!over) {
+		back = g_thread_new("relay-back", relay_back, c);
+		g_output_stream_splice(g_io_stream_get_output_stream(G_IO_STREAM(c->out)),
+			g_io_stream_get_input_stream(G_IO_STREAM(c->in)), G_OUTPUT_STREAM_SPLICE_NONE, NULL, NULL);
+		relay_shut(c);
+		g_thread_join(back);
+	}
+	relay_shut(c);
+	return NULL;
+}
+
+static gpointer
+relay_thread(gpointer data)
+{
+	AxisTestSlowWay *self = data;
+	GSocketConnection *in;
+
+	while ((in = g_socket_listener_accept(self->listener, NULL, self->cancel, NULL)) != NULL) {
+		Carried *c = g_new0(Carried, 1);
+
+		c->owner = self;
+		c->in = in;
+		c->delay_ms = self->carried->len == 0 ? self->first_ms : self->later_ms;
+		g_mutex_init(&c->lock);
+		g_ptr_array_add(self->carried, c);
+		c->thread = g_thread_new("relay", relay_carry, c);
+	}
+	return NULL;
+}
+
+AxisTestSlowWay *
+axis_test_slow_way_new(
+	guint16 port,
+	guint   first_ms,
+	guint   later_ms
+){
+	AxisTestSlowWay *self = g_new0(AxisTestSlowWay, 1);
+	g_autoptr(GError) error = NULL;
+
+	self->target = port;
+	self->first_ms = first_ms;
+	self->later_ms = later_ms;
+	self->carried = g_ptr_array_new();
+	self->cancel = g_cancellable_new();
+	self->listener = g_socket_listener_new();
+	self->port = g_socket_listener_add_any_inet_port(self->listener, NULL, &error);
+	g_assert_no_error(error);
+	self->thread = g_thread_new("relay-accept", relay_thread, self);
+	return self;
+}
+
+guint16
+axis_test_slow_way_port(AxisTestSlowWay *self)
+{
+	return self->port;
+}
+
+void
+axis_test_slow_way_free(AxisTestSlowWay *self)
+{
+	guint i;
+
+	if (self == NULL)
+		return;
+	g_cancellable_cancel(self->cancel);
+	g_thread_join(self->thread);
+	for (i = 0; i < self->carried->len; i++) {
+		Carried *c = g_ptr_array_index(self->carried, i);
+
+		relay_shut(c);
+		g_thread_join(c->thread);
+		g_clear_object(&c->in);
+		g_clear_object(&c->out);
+		g_mutex_clear(&c->lock);
+		g_free(c);
+	}
+	g_ptr_array_unref(self->carried);
+	g_socket_listener_close(self->listener);
+	g_object_unref(self->listener);
+	g_object_unref(self->cancel);
+	g_free(self);
+}

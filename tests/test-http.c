@@ -35,6 +35,7 @@
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <libsoup/soup.h>
 #include <string.h>
 
 #include "axis-test-db.h"
@@ -688,105 +689,163 @@ test_untrusted_certificate(void)
 
 /* ── A kept connection, and the limit for opening one ─────────────── */
 
-/* A listener for what a libsoup server cannot do. */
+/* A server for what a libsoup server cannot do, one connection at a time,
+ * each by a script of its own: a letter for each request.
+ *
+ *   a  200 with "{}"
+ *   r  a redirect to /yes on a new connection (this one is closed)
+ *   c  the connection is closed in good order, with no answer
+ *   d  bytes that are not TLS, and its socket is closed
+ *   p  the first bytes of an answer, and the connection is closed
+ *   b  503 with a body of 200,000 bytes
+ *   n  503 with a body that never ends
+ *
+ * and "x" alone: closed before the handshake.  When the script is over, the
+ * connection stays open until the client closes it. */
+#define RAW_CONNECTIONS 4
+
 typedef struct
 {
+	const gchar *script[RAW_CONNECTIONS];	/* NULL from the end on: as "a" */
+	guint        delay_ms[RAW_CONNECTIONS];	/* before it takes the connection up */
 	GSocketListener *listener;
 	GCancellable    *cancel;
 	GThread         *thread;
+	GTlsCertificate *certificate;	/* nullable: plain HTTP */
 	guint16          port;
-	guint16          target;	/* a relay to this port; 0: it answers itself */
-	guint            delay_ms;	/* the relay's, before it takes a connection up */
 	gint             connections;	/* atomic */
+	gint             left;		/* atomic: closed by the client */
+	GMutex           lock;
+	gint64           times[16];	/* (lock) when each request arrived */
+	guint            n;		/* (lock) */
 } Raw;
-
-static gpointer
-raw_pump(gpointer data)
-{
-	GIOStream **pair = data;
-
-	g_output_stream_splice(g_io_stream_get_output_stream(pair[1]), g_io_stream_get_input_stream(pair[0]),
-		G_OUTPUT_STREAM_SPLICE_NONE, NULL, NULL);
-	/* (Either side's end is the end of both.) */
-	g_socket_shutdown(g_socket_connection_get_socket(G_SOCKET_CONNECTION(pair[0])), TRUE, TRUE, NULL);
-	g_socket_shutdown(g_socket_connection_get_socket(G_SOCKET_CONNECTION(pair[1])), TRUE, TRUE, NULL);
-	return NULL;
-}
 
 /* One request read, up to its empty line; FALSE at the end. */
 static gboolean
-raw_read_request(GInputStream *in)
-{
+raw_read_request(
+	Raw          *raw,
+	GInputStream *in
+){
 	gchar last[5] = "";
 	gchar c;
 
-	while (g_input_stream_read(in, &c, 1, NULL, NULL) == 1) {
+	while (g_input_stream_read(in, &c, 1, raw->cancel, NULL) == 1) {
 		memmove(last, last + 1, 3);
 		last[3] = c;
-		if (memcmp(last, "\r\n\r\n", 4) == 0)
+		if (memcmp(last, "\r\n\r\n", 4) == 0) {
+			g_mutex_lock(&raw->lock);
+			if (raw->n < G_N_ELEMENTS(raw->times))
+				raw->times[raw->n++] = g_get_monotonic_time();
+			g_mutex_unlock(&raw->lock);
 			return TRUE;
+		}
 	}
 	return FALSE;
 }
 
-/* A connection at a time.  Its own answers: the first request of a
- * connection is answered as one that stays open, and the second is read and
- * the connection closed with no answer. */
+static gboolean
+raw_write(
+	Raw           *raw,
+	GOutputStream *out,
+	const gchar   *text
+){
+	return g_output_stream_write_all(out, text, strlen(text), NULL, raw->cancel, NULL);
+}
+
+/* The answer to one request; FALSE when the connection is over. */
+static gboolean
+raw_answer(
+	Raw               *raw,
+	GSocketConnection *socket,
+	GIOStream         *stream,
+	gchar              how
+){
+	GOutputStream *out = g_io_stream_get_output_stream(stream);
+	guint i;
+
+	switch (how) {
+	case 'r':
+		raw_write(raw, out, "HTTP/1.1 302 Found\r\nLocation: /yes\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+		return FALSE;
+	case 'c':
+		return FALSE;
+	case 'p':
+		raw_write(raw, out, "HTTP/1.1 2");
+		return FALSE;
+	case 'd':
+		raw_write(raw, g_io_stream_get_output_stream(G_IO_STREAM(socket)), "a made-up fault of the server's\n");
+		g_socket_close(g_socket_connection_get_socket(socket), NULL);
+		return FALSE;
+	case 'b':
+		raw_write(raw, out, "HTTP/1.1 503 Busy\r\nContent-Length: 200000\r\n\r\n");
+		for (i = 0; i < 200; i++) {
+			g_autofree gchar *thousand = g_strnfill(1000, 'z');
+
+			if (!raw_write(raw, out, thousand))
+				return FALSE;
+		}
+		return TRUE;
+	case 'n':
+		raw_write(raw, out, "HTTP/1.1 503 Busy\r\nTransfer-Encoding: chunked\r\n\r\n");
+		while (raw_write(raw, out, "1\r\nz\r\n"))
+			g_usleep(20000);
+		return FALSE;
+	default:
+		return raw_write(raw, out, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+	}
+}
+
 static gpointer
 raw_thread(gpointer data)
 {
-	static const gchar answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
 	Raw *raw = data;
 
 	for (;;) {
 		g_autoptr(GSocketConnection) in = g_socket_listener_accept(raw->listener, NULL, raw->cancel, NULL);
+		g_autoptr(GIOStream) stream = NULL;
+		const gchar *script = "a";
+		gboolean open = TRUE;
+		gint i;
 
 		if (in == NULL)
 			return NULL;
-		g_atomic_int_inc(&raw->connections);
-		if (raw->target == 0) {
-			if (raw_read_request(g_io_stream_get_input_stream(G_IO_STREAM(in)))) {
-				g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(in)), answer,
-					strlen(answer), NULL, NULL, NULL);
-				raw_read_request(g_io_stream_get_input_stream(G_IO_STREAM(in)));
-			}
-		} else {
-			g_autoptr(GSocketClient) client = g_socket_client_new();
-			g_autoptr(GSocketConnection) out = NULL;
-
-			g_usleep((gulong)raw->delay_ms * 1000);
-			out = g_socket_client_connect_to_host(client, "127.0.0.1", raw->target, NULL, NULL);
-			if (out != NULL) {
-				GIOStream *up[2] = { G_IO_STREAM(in), G_IO_STREAM(out) };
-				GIOStream *down[2] = { G_IO_STREAM(out), G_IO_STREAM(in) };
-				GThread *thread = g_thread_new("relay", raw_pump, up);
-
-				raw_pump(down);
-				g_thread_join(thread);
-			}
+		i = g_atomic_int_add(&raw->connections, 1);
+		if (i < RAW_CONNECTIONS) {
+			script = raw->script[i] != NULL ? raw->script[i] : "a";
+			g_usleep((gulong)raw->delay_ms[i] * 1000);
 		}
-		g_io_stream_close(G_IO_STREAM(in), NULL, NULL);
+		if (*script == 'x') {
+			g_io_stream_close(G_IO_STREAM(in), NULL, NULL);
+			continue;
+		}
+		stream = raw->certificate != NULL ? g_tls_server_connection_new(G_IO_STREAM(in), raw->certificate, NULL) :
+			G_IO_STREAM(g_object_ref(in));
+		for (; open && *script != '\0'; script++)
+			open = raw_read_request(raw, g_io_stream_get_input_stream(stream)) &&
+				raw_answer(raw, in, stream, *script);
+		if (open && !raw_read_request(raw, g_io_stream_get_input_stream(stream)))
+			g_atomic_int_inc(&raw->left);
+		g_io_stream_close(stream, NULL, NULL);
 	}
 }
 
+/* @raw holds the scripts and nothing else. */
 static void
 raw_start(
-	Raw    *raw,
-	guint16 target,
-	guint   delay_ms
+	Raw      *raw,
+	gboolean  tls
 ){
-	g_autoptr(GInetAddress) loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
-	g_autoptr(GSocketAddress) address = g_inet_socket_address_new(loopback, 0);
-	g_autoptr(GSocketAddress) bound = NULL;
+	g_autoptr(GError) error = NULL;
 
-	memset(raw, 0, sizeof(*raw));
 	raw->listener = g_socket_listener_new();
 	raw->cancel = g_cancellable_new();
-	g_assert_true(g_socket_listener_add_address(raw->listener, address, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP,
-		NULL, &bound, NULL));
-	raw->port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound));
-	raw->target = target;
-	raw->delay_ms = delay_ms;
+	g_mutex_init(&raw->lock);
+	if (tls)
+		raw->certificate = g_tls_certificate_new_from_files("tests/fixtures/compat/tls/cert.pem",
+			"tests/fixtures/compat/tls/key.pem", &error);
+	g_assert_no_error(error);
+	raw->port = g_socket_listener_add_any_inet_port(raw->listener, NULL, &error);
+	g_assert_no_error(error);
 	raw->thread = g_thread_new("raw", raw_thread, raw);
 }
 
@@ -798,6 +857,22 @@ raw_stop(Raw *raw)
 	g_socket_listener_close(raw->listener);
 	g_object_unref(raw->listener);
 	g_object_unref(raw->cancel);
+	g_clear_object(&raw->certificate);
+	g_mutex_clear(&raw->lock);
+}
+
+/* Waits for the client to close @n connections, at most @ms. */
+static gboolean
+raw_left(
+	Raw   *raw,
+	gint   n,
+	guint  ms
+){
+	const gint64 end = g_get_monotonic_time() + (gint64)ms * 1000;
+
+	while (g_atomic_int_get(&raw->left) < n && g_get_monotonic_time() < end)
+		g_usleep(10000);
+	return g_atomic_int_get(&raw->left) >= n;
 }
 
 static AxisHttpConfig
@@ -865,33 +940,371 @@ test_kept_connection(void)
 	axis_test_plex_free(server);
 }
 
+/* A kept connection to a scripted server. */
+typedef struct
+{
+	Raw             raw;
+	AxisHttpKept   *kept;
+	AxisHttpOrigin  origin;
+	AxisHttpConfig  config;
+	GTlsDatabase   *database;
+	AxisHttpResponse response;	/* of the last request */
+	GError         *error;		/* its */
+} KeptCase;
+
+/* FALSE (and the test skipped) without TLS where @tls asks for it. */
+static gboolean
+kept_case_start(
+	KeptCase *c,
+	gboolean  tls
+){
+	g_autofree gchar *base = NULL;
+
+	if (tls && !g_tls_backend_supports_tls(g_tls_backend_get_default())) {
+		g_test_skip("no TLS here");
+		return FALSE;
+	}
+	if (tls) {
+		g_autofree gchar *anchors = g_canonicalize_filename("tests/fixtures/compat/tls/cert.pem", NULL);
+
+		c->database = g_tls_file_database_new(anchors, &c->error);
+		g_assert_no_error(c->error);
+		axis_http_set_offsite_testing(TRUE, c->database);
+	}
+	raw_start(&c->raw, tls);
+	base = g_strdup_printf("%s://127.0.0.1:%u", tls ? "https" : "http", c->raw.port);
+	g_assert_true(axis_http_origin_parse(base, &c->origin, NULL));
+	c->kept = axis_http_kept_new();
+	c->config = kept_config(&c->origin, c->kept);
+	return TRUE;
+}
+
+static gboolean
+kept_case_get(KeptCase *c)
+{
+	g_autoptr(GBytes) body = NULL;
+
+	g_clear_error(&c->error);
+	axis_http_response_clear(&c->response);
+	return axis_http_get_full(&c->config, "/yes", NULL, &body, &c->response, &c->error);
+}
+
+static void
+kept_case_stop(KeptCase *c)
+{
+	axis_http_kept_free(c->kept);
+	raw_stop(&c->raw);
+	axis_http_set_offsite_testing(FALSE, NULL);
+	axis_http_origin_clear(&c->origin);
+	axis_http_response_clear(&c->response);
+	g_clear_error(&c->error);
+	g_clear_object(&c->database);
+}
+
+/* With a libsoup that cannot hold a connection to HTTP/1.1, none is kept. */
+static void
+test_kept_version(void)
+{
+	AxisHttpKept *kept = axis_http_kept_new();
+
+	g_assert_cmpint(kept != NULL, ==, SOUP_CHECK_VERSION(3, 4, 0));
+	axis_http_kept_free(kept);
+}
+
 /* A kept connection that the server closes instead of answering: the request
- * is sent again on a new one, and does not fail. */
+ * is sent again on a new one, and does not fail.  Closed with not a byte of an
+ * answer, libsoup itself sends it again (/http/kept/sent-again-slowly); after a
+ * fault inside TLS, or the first bytes of an answer, it gives the error back,
+ * and Axis does (reopen()). */
 static void
 test_kept_connection_closed(void)
 {
-	AxisHttpKept *kept = axis_http_kept_new();
-	g_autofree gchar *base = NULL;
-	AxisHttpOrigin origin;
-	AxisHttpConfig config;
-	Raw raw;
+	static const gchar *const first[] = { "ad", "ap" };
 	guint i;
 
-	raw_start(&raw, 0, 0);
-	base = g_strdup_printf("http://127.0.0.1:%u", raw.port);
-	g_assert_true(axis_http_origin_parse(base, &origin, NULL));
-	config = kept_config(&origin, kept);
+	for (i = 0; i < G_N_ELEMENTS(first); i++) {
+		KeptCase c = { .raw.script = { first[i], "a" } };
+
+		if (!kept_case_start(&c, TRUE))
+			return;
+		g_assert_true(kept_case_get(&c));
+		kept_case_get(&c);
+		g_assert_no_error(c.error);
+		g_assert_cmpint(g_atomic_int_get(&c.raw.connections), ==, 2);
+		kept_case_stop(&c);
+	}
+}
+
+/* The connection that libsoup opens by itself, for a request whose reused
+ * connection closed with no answer, has the limit for opening one, not what is
+ * left of the answer's; and so has a redirect's. */
+static void
+test_kept_sent_again_slowly(void)
+{
+	KeptCase closed = { .raw.script = { "ac", "a" }, .raw.delay_ms = { 0, 1200 } };
+	KeptCase redirect = { .raw.script = { "r", "a" }, .raw.delay_ms = { 0, 1200 } };
+
+	if (!kept_case_start(&closed, TRUE))
+		return;
+	closed.config.timeout_ms = 600;
+	g_assert_true(kept_case_get(&closed));
+	kept_case_get(&closed);
+	g_assert_no_error(closed.error);
+	g_assert_cmpint(g_atomic_int_get(&closed.raw.connections), ==, 2);
+	kept_case_stop(&closed);
+
+	g_assert_true(kept_case_start(&redirect, TRUE));
+	redirect.config.timeout_ms = 600;
+	kept_case_get(&redirect);
+	g_assert_no_error(redirect.error);
+	g_assert_cmpint(g_atomic_int_get(&redirect.raw.connections), ==, 2);
+	kept_case_stop(&redirect);
+}
+
+static void
+note_sent(
+	gint64   sent_us,
+	gpointer user_data
+){
+	gint64 *last = user_data;
+
+	g_assert_cmpint(sent_us, >, *last);
+	*last = sent_us;
+}
+
+/* A request that is sent again, by libsoup, by Axis or for a redirect, goes
+ * no sooner than the pace allows after the one before it, and each is told of
+ * as it is sent. */
+static void
+test_kept_pace(void)
+{
+	static const gchar *const first[] = { "ac", "ad", "r" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(first); i++) {
+		KeptCase c = { .raw.script = { first[i], "a" } };
+		gint64 last = 0;
+		guint n;
+
+		if (!kept_case_start(&c, TRUE))
+			return;
+		if (first[i][0] == 'a')
+			g_assert_true(kept_case_get(&c));
+		c.config.interval_ms = 500;
+		c.config.sent = note_sent;
+		c.config.sent_data = &last;
+		kept_case_get(&c);
+		g_assert_no_error(c.error);
+		g_assert_cmpint(last, ==, c.response.sent_us);
+		g_mutex_lock(&c.raw.lock);
+		n = c.raw.n;
+		g_assert_cmpuint(n, ==, first[i][0] == 'a' ? 3 : 2);
+		/* (Between their arrivals: a little less than between the sends.) */
+		g_assert_cmpint(c.raw.times[n - 1] - c.raw.times[n - 2], >=, 450000);
+		g_mutex_unlock(&c.raw.lock);
+		kept_case_stop(&c);
+	}
+}
+
+/* What failed for want of a connection says so: refused, dropped in the
+ * handshake, and not open in time in place of one that closed unanswered.  A
+ * request that was sent and not answered does not. */
+static void
+test_kept_unconnected(void)
+{
+	KeptCase dropped = { .raw.script = { "x" } };
+	KeptCase late = { .raw.script = { "ad", "a" }, .raw.delay_ms = { 0, 1500 } };
+	KeptCase silent = { .raw.script = { "ad", "d", "d" } };
+	KeptCase refused = { .raw.script = { NULL } };
+	gint64 before;
+
+	if (!kept_case_start(&dropped, TRUE))
+		return;
+	g_assert_false(kept_case_get(&dropped));
+	g_assert_true(dropped.response.unconnected);
+	g_assert_false(dropped.response.sent);
+	kept_case_stop(&dropped);
+
+	g_assert_true(kept_case_start(&late, TRUE));
+	g_assert_true(kept_case_get(&late));
+	late.config.connect_timeout_ms = 400;
+	before = g_get_monotonic_time();
+	g_assert_false(kept_case_get(&late));
+	assert_error(late.error, AXIS_HTTP_ERROR_TIMEOUT);
+	g_assert_cmpstr(late.error->message, ==, "the stand-in took too long to connect");
+	g_assert_true(late.response.unconnected);
+	g_assert_true(late.response.sent);
+	/* (The limit, and at most a second for the handshake to end.) */
+	g_assert_cmpint(g_get_monotonic_time() - before, <, 3 * G_USEC_PER_SEC);
+	kept_case_stop(&late);
+
+	g_assert_true(kept_case_start(&silent, TRUE));
+	g_assert_true(kept_case_get(&silent));
+	g_assert_false(kept_case_get(&silent));
+	g_assert_false(silent.response.unconnected);
+	kept_case_stop(&silent);
+
+	g_assert_true(kept_case_start(&refused, FALSE));
+	raw_stop(&refused.raw);
+	g_assert_false(kept_case_get(&refused));
+	g_assert_true(refused.response.unconnected);
+	g_assert_false(refused.response.sent);
+	/* (Its server is stopped already.) */
+	memset(&refused.raw, 0, sizeof(refused.raw));
+	raw_start(&refused.raw, FALSE);
+	kept_case_stop(&refused);
+}
+
+/* With no request after it, a connection is closed once it was unused for its
+ * time, and as soon as outbound.bind comes to apply. */
+static void
+test_kept_let_go(void)
+{
+	KeptCase idle = { .raw.script = { "a" } };
+	KeptCase bound = { .raw.script = { "a", "a", "a", "aa" } };
+	AxisOutboundTarget target;
+
+	g_assert_true(kept_case_start(&idle, FALSE));
+	axis_http_kept_set_idle(idle.kept, 300);
+	g_assert_true(kept_case_get(&idle));
+	g_assert_true(raw_left(&idle.raw, 1, 5000));
+	kept_case_stop(&idle);
+
+	g_assert_true(kept_case_start(&bound, FALSE));
+	bound.config.traffic = AXIS_OUTBOUND_TRAFFIC_METADATA;
+	g_assert_true(kept_case_get(&bound));
+	g_assert_false(raw_left(&bound.raw, 1, 300));
+	/* (An interface there is none of: what goes to loopback is not bound,
+	 * and nothing is kept all the same.) */
+	g_assert_true(axis_outbound_target_parse("axisnone0", &target, NULL));
+	g_test_expect_message("axis", G_LOG_LEVEL_WARNING, "outbound connections: *");
+	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+	g_test_assert_expected_messages();
+	g_assert_true(raw_left(&bound.raw, 1, 5000));
+	g_assert_true(kept_case_get(&bound));
+	g_assert_true(kept_case_get(&bound));
+	g_assert_true(raw_left(&bound.raw, 3, 5000));
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	g_assert_true(kept_case_get(&bound));
+	g_assert_true(kept_case_get(&bound));
+	g_assert_cmpint(g_atomic_int_get(&bound.raw.connections), ==, 4);
+	kept_case_stop(&bound);
+}
+
+/* An error whose body is too long to read, or never ends, is the error it is,
+ * within the answer's limit, and the next request has a new connection. */
+static void
+test_kept_long_error(void)
+{
+	KeptCase c = { .raw.script = { "b", "n", "a" } };
+	guint i;
+
+	g_assert_true(kept_case_start(&c, FALSE));
+	c.config.timeout_ms = 700;
 	for (i = 0; i < 2; i++) {
+		gint64 before = g_get_monotonic_time();
+
+		g_assert_false(kept_case_get(&c));
+		assert_error(c.error, AXIS_HTTP_ERROR_STATUS);
+		g_assert_cmpuint(c.response.status, ==, 503);
+		g_assert_cmpint(g_get_monotonic_time() - before, <, 3 * G_USEC_PER_SEC);
+	}
+	kept_case_get(&c);
+	g_assert_no_error(c.error);
+	g_assert_cmpint(g_atomic_int_get(&c.raw.connections), ==, 3);
+	/* (None was sent on a connection whose answer was not read to its end.) */
+	g_mutex_lock(&c.raw.lock);
+	g_assert_cmpuint(c.raw.n, ==, 3);
+	g_mutex_unlock(&c.raw.lock);
+	kept_case_stop(&c);
+}
+
+static void
+answer_late(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	g_usleep(400000);
+	answer->status = 200;
+	answer->body = g_bytes_new_static("{}", 2);
+}
+
+/* Two requests at the same moment: the second waits for the connection, no
+ * longer than it may take to connect, and until it is cancelled. */
+static void
+test_kept_two_at_once(void)
+{
+	AxisTestPlex *server = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(server);
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	AxisHttpKept *kept = axis_http_kept_new();
+	AxisHttpOrigin origin;
+	AxisHttpConfig config;
+	AxisHttpConfig hasty;
+	AxisHttpResponse response;
+	guint i;
+
+	g_assert_true(axis_http_origin_parse(base, &origin, NULL));
+	axis_test_plex_set_handler(server, answer_late, NULL);
+	config = kept_config(&origin, kept);
+	for (i = 0; i < 3; i++) {
+		GThread *other = g_thread_new("get", get_in_thread, &config);
 		g_autoptr(GBytes) body = NULL;
 		g_autoptr(GError) error = NULL;
 
-		axis_http_get(&config, "/yes", NULL, &body, &error);
-		g_assert_no_error(error);
+		while (axis_test_plex_n_requests(server) == (i == 0 ? 0 : i + 1))
+			g_usleep(1000);
+		hasty = config;
+		hasty.connect_timeout_ms = i == 1 ? 50 : 5000;
+		hasty.cancellable = i == 2 ? cancel : NULL;
+		if (i == 2)
+			g_cancellable_cancel(cancel);
+		g_assert_cmpint(axis_http_get_full(&hasty, "/yes", NULL, &body, &response, &error), ==, i == 0);
+		if (i > 0)
+			assert_error(error, i == 1 ? AXIS_HTTP_ERROR_TIMEOUT : AXIS_HTTP_ERROR_CANCELLED);
+		g_assert_cmpint(response.unconnected, ==, i == 1);
+		axis_http_response_clear(&response);
+		g_assert_true(GPOINTER_TO_INT(g_thread_join(other)));
 	}
-	g_assert_cmpint(g_atomic_int_get(&raw.connections), ==, 2);
+	g_assert_cmpuint(axis_test_plex_n_requests(server), ==, 4);
+	g_assert_cmpuint(axis_test_plex_n_connections(server), ==, 1);
 	axis_http_kept_free(kept);
 	axis_http_origin_clear(&origin);
-	raw_stop(&raw);
+	axis_test_plex_free(server);
+}
+
+static gpointer
+cancel_soon(gpointer data)
+{
+	g_usleep(200000);
+	g_cancellable_cancel(data);
+	return NULL;
+}
+
+/* A cancel during a handshake ends the request there, and the next has a
+ * connection. */
+static void
+test_kept_cancel(void)
+{
+	KeptCase c = { .raw.script = { "a", "a" }, .raw.delay_ms = { 2500, 0 } };
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	GThread *thread;
+	gint64 before = g_get_monotonic_time();
+
+	if (!kept_case_start(&c, TRUE))
+		return;
+	c.config.cancellable = cancel;
+	thread = g_thread_new("cancel", cancel_soon, cancel);
+	g_assert_false(kept_case_get(&c));
+	g_thread_join(thread);
+	assert_error(c.error, AXIS_HTTP_ERROR_CANCELLED);
+	g_assert_false(c.response.unconnected);
+	g_assert_cmpint(g_get_monotonic_time() - before, <, 2 * G_USEC_PER_SEC);
+	c.config.cancellable = NULL;
+	kept_case_get(&c);
+	g_assert_no_error(c.error);
+	kept_case_stop(&c);
 }
 
 /* A handshake slower than the answer's limit is not a time-out of the
@@ -913,7 +1326,7 @@ test_slow_handshake(void)
 	AxisHttpOrigin at;
 	AxisHttpOrigin origin;
 	AxisHttpConfig config;
-	Raw raw;
+	AxisTestSlowWay *relay;
 	guint i;
 
 	if (tls == NULL) {
@@ -926,8 +1339,8 @@ test_slow_handshake(void)
 	axis_test_plex_route_full(tls, "/yes", 200, "application/json", text, NULL);
 	target = axis_test_plex_base(tls);
 	g_assert_true(axis_http_origin_parse(target, &at, NULL));
-	raw_start(&raw, (guint16)atoi(strrchr(target, ':') + 1), 1500);
-	base = g_strdup_printf("https://127.0.0.1:%u", raw.port);
+	relay = axis_test_slow_way_new(axis_test_plex_port(tls), 1500, 1500);
+	base = g_strdup_printf("https://127.0.0.1:%u", axis_test_slow_way_port(relay));
 	g_assert_true(axis_http_origin_parse(base, &origin, NULL));
 	kept = axis_http_kept_new();
 	config = kept_config(&origin, kept);
@@ -936,7 +1349,7 @@ test_slow_handshake(void)
 	g_assert_false(axis_http_get_full(&config, "/yes", NULL, &body, &response, &error));
 	assert_error(error, AXIS_HTTP_ERROR_TIMEOUT);
 	g_assert_cmpstr(error->message, ==, "the stand-in took too long to connect");
-	g_assert_true(response.connect_timed_out);
+	g_assert_true(response.unconnected);
 	g_assert_false(response.sent);
 	g_clear_error(&error);
 
@@ -945,13 +1358,13 @@ test_slow_handshake(void)
 	for (i = 0; i < 2; i++) {
 		axis_http_get_full(&config, "/yes", NULL, &body, &response, &error);
 		g_assert_no_error(error);
-		g_assert_false(response.connect_timed_out);
+		g_assert_false(response.unconnected);
 		g_clear_pointer(&body, g_bytes_unref);
 		axis_http_response_clear(&response);
 	}
 	g_assert_cmpuint(axis_test_plex_n_connections(tls), ==, 1);
 	axis_http_kept_free(kept);
-	raw_stop(&raw);
+	axis_test_slow_way_free(relay);
 	axis_http_set_offsite_testing(FALSE, NULL);
 	axis_http_origin_clear(&origin);
 	axis_http_origin_clear(&at);
@@ -3460,7 +3873,15 @@ main(int argc, char **argv)
 	g_test_add_func("/http/image-hosts/no-contact", test_image_hosts_no_contact);
 	g_test_add_func("/http/tls/untrusted", test_untrusted_certificate);
 	g_test_add_func("/http/kept/one-connection", test_kept_connection);
+	g_test_add_func("/http/kept/libsoup-version", test_kept_version);
 	g_test_add_func("/http/kept/closed-by-the-server", test_kept_connection_closed);
+	g_test_add_func("/http/kept/sent-again-slowly", test_kept_sent_again_slowly);
+	g_test_add_func("/http/kept/pace", test_kept_pace);
+	g_test_add_func("/http/kept/unconnected", test_kept_unconnected);
+	g_test_add_func("/http/kept/let-go", test_kept_let_go);
+	g_test_add_func("/http/kept/long-error", test_kept_long_error);
+	g_test_add_func("/http/kept/two-at-once", test_kept_two_at_once);
+	g_test_add_func("/http/kept/cancel", test_kept_cancel);
 	g_test_add_func("/http/kept/slow-handshake", test_slow_handshake);
 	return g_test_run();
 }

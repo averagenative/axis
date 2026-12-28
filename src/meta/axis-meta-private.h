@@ -228,8 +228,17 @@ struct _AxisMetaFetch
 	 * whether the last look-up ended for that. */
 	gint64                 end_us;
 	gboolean               late;
-	/* The last request was not sent: no connection was open in time. */
+	/* The last request failed for want of a connection
+	 * (AxisHttpResponse.unconnected). */
 	gboolean               unconnected;
+	/* For a provider that is sent one request at a time
+	 * (info->keep_connection), monotonic: until when the request may wait
+	 * for the one that is out (0: for its own turn's time), and by when its
+	 * connection must be open (0: the limit for that alone); then when a
+	 * request of it was last sent. */
+	gint64                 free_by_us;
+	gint64                 connect_by_us;
+	gint64                 sent_us;
 	guint                  answered;
 	guint                  turned_away;
 	gboolean               busy;
@@ -329,6 +338,11 @@ axis_meta_provider_rate(
 	AxisMeta                    *self,
 	const AxisMetaProviderEntry *provider
 );
+
+/* How long opening a kept connection may take (AXIS_META_CONNECT_TIMEOUT_MS,
+ * or the tests' limit). */
+guint
+axis_meta_fetch_connect_ms(const AxisMetaFetch *fetch);
 
 /* Waits for the provider's budget, as long as @fetch may. */
 gboolean

@@ -897,6 +897,7 @@ typedef struct
 	AxisTestPlex         *images;
 	AxisTestPlex         *site;	/* the hosts a cover is redirected to (TLS) */
 	GTlsDatabase         *anchors;
+	AxisTestSlowWay        *relay;	/* HANDSHAKES: the slow way to @api */
 	gchar                *api_origin;
 	gchar                *image_origin;
 	/* What the stand-in answers next (atomic). */
@@ -971,6 +972,9 @@ queue_answer(
 
 /* The real pace (one request every 1.25 seconds), for the tests of it. */
 #define REAL_RATE GINT_TO_POINTER(1)
+/* MusicBrainz over TLS, five requests a second with no burst, its first
+ * handshake done after 1.2 seconds and any later one after 0.8. */
+#define HANDSHAKES GINT_TO_POINTER(2)
 
 /* The Music module's contact setting, as this test registers it (the
  * module itself comes in a later part of stage 1a). */
@@ -1160,9 +1164,21 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->meta = axis_meta_new(fx->pool, fx->settings, fx->data, &error);
 	g_assert_no_error(error);
 
-	fx->api = axis_test_plex_new();
+	if (data == HANDSHAKES) {
+		g_autofree gchar *anchors = g_canonicalize_filename("tests/fixtures/compat/tls/cert.pem", NULL);
+
+		fx->api = axis_test_plex_new_tls("tests/fixtures/compat/tls/cert.pem", "tests/fixtures/compat/tls/key.pem");
+		g_assert_nonnull(fx->api);
+		fx->anchors = g_tls_file_database_new(anchors, &error);
+		g_assert_no_error(error);
+		axis_http_set_offsite_testing(TRUE, fx->anchors);
+		fx->relay = axis_test_slow_way_new(axis_test_plex_port(fx->api), 1200, 800);
+		fx->api_origin = g_strdup_printf("https://127.0.0.1:%u", axis_test_slow_way_port(fx->relay));
+	} else {
+		fx->api = axis_test_plex_new();
+		fx->api_origin = axis_test_plex_base(fx->api);
+	}
 	fx->images = axis_test_plex_new();
-	fx->api_origin = axis_test_plex_base(fx->api);
 	fx->image_origin = axis_test_plex_base(fx->images);
 	fx->info = *axis_meta_musicbrainz_get_info();
 	fx->info.api_origin = fx->api_origin;
@@ -1175,6 +1191,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->info.default_rate = 50.0;
 		fx->info.max_rate = 50.0;
 		fx->info.burst = 5;
+	}
+	if (data == HANDSHAKES) {
+		fx->info.default_rate = 5.0;
+		fx->info.max_rate = 5.0;
+		fx->info.burst = 1;
 	}
 	ASSERT_OK(axis_meta_add_provider(fx->meta, &fx->info, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_META_MODULE_ID, axis_meta_get_setting_table(fx->meta),
@@ -1199,6 +1220,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	if (fx->settings != NULL)
 		axis_settings_unref(fx->settings);
 	axis_http_set_offsite_testing(FALSE, NULL);
+	axis_test_slow_way_free(fx->relay);
 	axis_test_plex_free(fx->api);
 	axis_test_plex_free(fx->images);
 	axis_test_plex_free(fx->site);
@@ -2543,6 +2565,57 @@ test_person_busy(Fixture *fx, gconstpointer data)
 	axis_meta_music_read_clear(&read);
 }
 
+/* A person's search that waited for a handshake longer than all its tries
+ * may take, and then met a busy MusicBrainz: it is asked again, since the
+ * tries count from when it was first sent. */
+static void
+test_person_busy_after_handshake(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaTuning tuning;
+
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 3000;
+	tuning.background_ms = 8000;
+	tuning.person_busy_ms = 900;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	queue_refusal(fx, "/ws/2/artist", 503, "0", "global", BUSY_BODY);
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
+}
+
+static gpointer
+fetch_in_background(gpointer data)
+{
+	Fixture *fx = data;
+	gint64 id = 0;
+
+	return GINT_TO_POINTER(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, NULL));
+}
+
+/* A person's search while the background's request opens the connection: it
+ * waits for that one, and is sent an interval after it, never at the same
+ * moment (each on a connection of its own, both would go out as their
+ * handshakes end). */
+static void
+test_two_during_a_handshake(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GArray) times = NULL;
+	g_autoptr(GError) error = NULL;
+	GThread *thread = g_thread_new("background", fetch_in_background, fx);
+
+	g_usleep(400000);
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_true(GPOINTER_TO_INT(g_thread_join(thread)));
+	times = axis_test_plex_request_times(fx->api);
+	g_assert_cmpuint(times->len, ==, 2);
+	/* (Between their arrivals: a little less than between the sends.) */
+	g_assert_cmpint(g_array_index(times, gint64, 1) - g_array_index(times, gint64, 0), >=, 180000);
+	g_assert_cmpuint(axis_test_plex_n_connections(fx->api), ==, 1);
+}
+
 /* A limit that names this address: sent again once, as before, whoever
  * asks and however long the caller would ask a busy one. */
 static void
@@ -3195,6 +3268,10 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/second-503", Fixture, NULL, test_second_503);
 	g_test_add_func("/meta/musicbrainz/is-busy", test_is_busy);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-busy", Fixture, NULL, test_person_busy);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-busy-after-handshake", Fixture, HANDSHAKES,
+		test_person_busy_after_handshake);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/two-during-a-handshake", Fixture, HANDSHAKES,
+		test_two_during_a_handshake);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/address-refused", Fixture, NULL, test_address_refused);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/tracks-change-places", Fixture, NULL, test_tracks_change_places);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/one-fetch-an-album", Fixture, NULL, test_one_fetch_an_album);

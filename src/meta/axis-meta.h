@@ -203,6 +203,7 @@ typedef struct
 	guint token_renew_s;	/* a login's token is renewed after this (0: AXIS_META_TOKEN_RENEW_S) */
 	guint signin_poll_ms;
 	guint art_patience_ms;
+	guint person_busy_ms;	/* 0: AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS */
 } AxisMetaTuning;
 
 void
@@ -1394,8 +1395,8 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  *   twice.  axis_meta_music_read_clear() leaves it as it is
  * @end_us: (in): no request starts at or after this time
  *   (g_get_monotonic_time()); 0 for no such end.  Left as it is too
- * @unconnected: it failed because no connection was open in time: the
- *   request was not sent
+ * @unconnected: it failed for want of a connection (none open in time,
+ *   refused, or dropped as it opened), so MusicBrainz answered nothing
  * @late: it failed because that time came before it was done
  * @whole: the list was read to its end, the count the answers give reached
  *   by the entries they listed and by distinct ones (or, without a count, a

@@ -57,6 +57,10 @@
 # 424 seconds it took on a GitHub runner with the tests of the lengths of a
 # real collection's first folders (/music/identify/lengths/*), after that
 # review's tests of the album's folder and the history's kinds.
+# It grew with the tests of the pace, and is the mean of three runs of
+# 2026-12-28 on GitHub: 657 and 670 seconds, and one on a runner that took a
+# third longer for every program of its shard, stopped at the limit of 848
+# seconds after 82 of its 85 tests with nothing wrong (880 in all).
 # test-music-import-folder is new (stage 4 of the Music module, the import
 # folder and Duplicates): set from twice the 107 seconds it took on one
 # machine, and the 50 seconds that the eight tests of the review of pull
@@ -120,7 +124,7 @@ test-estimate-db 36
 test-estimate-sample 25
 test-fault-guard 30
 test-history-retention 121
-test-http 3
+test-http 17
 test-hunt-identify 51
 test-identify 53
 test-identify-books 92
@@ -159,7 +163,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-identify 424
+test-music-identify 735
 test-music-import 1100
 test-music-import-folder 320
 test-music-tag 2

@@ -527,7 +527,8 @@ struct _AxisMetaProviderInfo
 	gsize        max_answer_bytes;
 	gboolean     contact_web;
 	/* One connection to @api_origin is kept open between its requests
-	 * (AxisHttpKept), with a limit of its own for opening it; %FALSE: each
+	 * (AxisHttpKept), with a limit of its own for opening it, and they are
+	 * sent one at a time (axis_meta_limiter_acquire_alone()); %FALSE: each
 	 * request opens its own, within the request's limit. */
 	gboolean     keep_connection;
 };

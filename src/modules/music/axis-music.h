@@ -1512,7 +1512,7 @@ typedef struct
 	gboolean slowed;
 	gboolean yielded;
 	guint    sent;
-	guint    unconnected;	/* of @sent: no connection was open in time */
+	guint    unconnected;	/* of @sent: failed for want of a connection */
 	guint    answered;
 	guint    turned_away;
 } AxisMusicIdentifyReport;

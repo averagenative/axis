@@ -143,6 +143,33 @@ axis_meta_limiter_failed(
 void
 axis_meta_limiter_answered(AxisMetaLimiter *self);
 
+/**
+ * axis_meta_limiter_acquire_alone:
+ * @free_by_us: until when (monotonic) another request that is out may be
+ *   waited for; at least @deadline_us
+ *
+ * As axis_meta_limiter_acquire_first(), for a provider that is sent one
+ * request at a time: no token is given while another of these is out, that
+ * is, from its token until axis_meta_limiter_done().  A request can spend
+ * longer than the pace on opening its connection, and one let through
+ * meanwhile could leave at the same moment.  A caller that waited for that
+ * has the time it came with for its turn again, within @free_by_us.  On
+ * %AXIS_META_LIMIT_OK the caller must call axis_meta_limiter_done().
+ */
+AxisMetaLimitResult
+axis_meta_limiter_acquire_alone(
+	AxisMetaLimiter *self,
+	gboolean         first,
+	gint64           deadline_us,
+	gint64           free_by_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+);
+
+/* The request of axis_meta_limiter_acquire_alone() is over. */
+void
+axis_meta_limiter_done(AxisMetaLimiter *self);
+
 /* A request that had its token went out at @sent_us (monotonic), later than
  * its turn: with no burst, the next token is an interval after that. */
 void
