@@ -1684,6 +1684,200 @@ test_names_parts(void)
 	g_assert_cmpstr(nameless, ==, "Bo Sample -2019- Untitled");
 }
 
+/* What a person's folder says of its album. */
+static void
+test_names_read_album(void)
+{
+	static const struct {
+		const gchar *name;
+		const gchar *album;
+		gint         year;
+	} rows[] = {
+		/* (As it was.) */
+		{ "Iron Wren -1986- Turbine", "Turbine", 1986 },
+		{ "Turbine (1986)", "Turbine", 1986 },
+		{ "[1986] Turbine", "Turbine", 1986 },
+		{ "1986 - Turbine", "Turbine", 1986 },
+		{ "Iron Wren - Turbine", "Turbine", 0 },
+		{ "Iron Wren - Iron Wren", "Iron Wren", 0 },
+		{ "1986", "", 1986 },
+		{ "Summer 1986 Songs", "Summer 1986 Songs", 0 },
+		/* A bitrate, and the artist's name after a year in brackets. */
+		{ "(1986)(320kbps) Iron Wren - Turbine", "Turbine", 1986 },
+		{ "(1986) Iron Wren - Turbine", "Turbine", 1986 },
+		{ "[1986] iron wren - Turbine", "Turbine", 1986 },
+		{ "Turbine (1986) [192 kbps]", "Turbine", 1986 },
+		{ "(320kbps) Iron Wren - Turbine", "Turbine", 0 },
+		/* What is a title's stays, as it was before. */
+		{ "1986 - Iron Wren-Tide", "Iron Wren-Tide", 1986 },
+		{ "(1986) Iron Wren-Tide", "Iron Wren-Tide", 1986 },
+		{ "2010 - Iron Wren - Pale Motor", "Iron Wren - Pale Motor", 2010 },
+		{ "(1986) Iron Wrens - Turbine", "Iron Wrens - Turbine", 1986 },
+		{ "(1986) Pale Motor - Turbine", "Pale Motor - Turbine", 1986 },
+		{ "2010 - Pale Motor - Iron Wren [Split]", "Pale Motor - Iron Wren [Split]", 2010 },
+		{ "Turbine [Compilation Album]", "Turbine [Compilation Album]", 0 },
+		{ "Turbine (Single)", "Turbine (Single)", 0 },
+		{ "Turbine (Web)", "Turbine (Web)", 0 },
+		{ "Turbine (V2)", "Turbine (V2)", 0 },
+		{ "Turbine [FLAC]", "Turbine [FLAC]", 0 },
+		{ "Turbine 320kbps", "Turbine 320kbps", 0 },
+		{ "1971 - L.A.Harbour", "L.A.Harbour", 1971 },
+		{ "Turbine (Live)", "Turbine (Live)", 0 },
+		{ "Turbine [EP]", "Turbine [EP]", 0 },
+		{ "Turbine (Deluxe Edition)", "Turbine (Deluxe Edition)", 0 },
+		{ "(320kbps)", "(320kbps)", 0 },
+		{ "Turbine (256)", "Turbine (256)", 0 },
+		{ "1986 - Iron Wren II", "Iron Wren II", 1986 },
+		{ "Turbine (Half", "Turbine (Half", 0 },
+		{ "", "", 0 },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		gint year = -1;
+		g_autofree gchar *album = axis_music_name_read_album(rows[i].name, "Iron Wren", &year);
+
+		g_test_message("%s", rows[i].name);
+		g_assert_cmpstr(album, ==, rows[i].album);
+		g_assert_cmpint(year, ==, rows[i].year);
+	}
+	{
+		gint year = -1;
+		g_autofree gchar *album = axis_music_name_read_album("Iron Wren - Turbine", NULL, &year);
+
+		g_assert_cmpstr(album, ==, "Iron Wren - Turbine");
+	}
+}
+
+/* An album's title without its edition (recognition's rule 6). */
+static void
+test_words_less_edition(void)
+{
+	static const struct {
+		const gchar *text;
+		const gchar *want;
+	} rows[] = {
+		{ "Harbour Lights (2021 Remaster)", "Harbour Lights" },
+		{ "Harbour Lights (Special Edition)", "Harbour Lights" },
+		{ "Harbour Lights (Deluxe Version)", "Harbour Lights" },
+		{ "Harbour Lights [The Re-Masters]", "Harbour Lights" },
+		{ "Harbour Lights CD", "Harbour Lights" },
+		{ "Harbour Lights (Northland Limited Edition)", "Harbour Lights" },
+		{ "Harbour Lights [Reissue] (2 CD)", "Harbour Lights" },
+		{ "Harbour Lights - Deluxe Edition", "Harbour Lights" },
+		{ "Harbour Lights Digitally Remastered 2009", "Harbour Lights" },
+		{ "Harbour Lights 25th Anniversary Edition", "Harbour Lights" },
+		/* The kind of release. */
+		{ "Harbour Lights [EP]", "Harbour Lights [EP]" },
+		{ "Harbour Lights EP", "Harbour Lights EP" },
+		{ "Harbour Lights LP", "Harbour Lights LP" },
+		{ "Harbour Lights EP (Deluxe Edition)", "Harbour Lights EP" },
+		{ "Harbour Lights (Limited Edition EP)", "Harbour Lights (Limited Edition EP)" },
+		{ "Harbour Lights (Remastered EP)", "Harbour Lights (Remastered EP)" },
+		{ "Harbour Lights (Single Version)", "Harbour Lights (Single Version)" },
+		{ "Harbour Lights (Single)", "Harbour Lights (Single)" },
+		{ "Harbour Lights [Split]", "Harbour Lights [Split]" },
+		{ "Harbour Lights [Compilation Album]", "Harbour Lights [Compilation Album]" },
+		/* Another recording, or a title. */
+		{ "Harbour Lights (Live)", "Harbour Lights (Live)" },
+		{ "Harbour Lights (Live Deluxe Edition)", "Harbour Lights (Live Deluxe Edition)" },
+		{ "Harbour Lights (Acoustic Version)", "Harbour Lights (Acoustic Version)" },
+		{ "Harbour Lights II", "Harbour Lights II" },
+		{ "(Deluxe Edition)", "(Deluxe Edition)" },
+		{ "The EP", "The EP" },
+		{ "Special", "Special" },
+		{ "Harbour Lights", "Harbour Lights" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = axis_music_less_edition(rows[i].text);
+
+		g_test_message("%s", rows[i].text);
+		g_assert_cmpstr(got, ==, rows[i].want);
+	}
+	g_assert_true(axis_music_kind_lost("Harbour Lights EP", "Harbour Lights"));
+	g_assert_true(axis_music_kind_lost("Harbour Lights (Remixes)", "Harbour Lights"));
+	g_assert_false(axis_music_kind_lost("Harbour Lights [ep]", "Harbour Lights EP"));
+	g_assert_false(axis_music_kind_lost("Harbour Lights CD", "Harbour Lights"));
+	g_assert_false(axis_music_kind_lost("Harbour Lights", "Harbour Lights EP"));
+	g_assert_false(axis_music_kind_lost(NULL, "Harbour Lights"));
+	{
+		g_autofree gchar *less = axis_music_less_kind("Harbour Lights Split EP");
+		g_autofree gchar *title = axis_music_less_kind("The EP");
+
+		g_assert_cmpstr(less, ==, "Harbour Lights");
+		g_assert_cmpstr(title, ==, "The EP");
+	}
+	g_assert_null(axis_music_less_edition(NULL));
+	g_assert_null(axis_music_less_edition("bad \xff"));
+	g_assert_true(axis_music_is_self_titled("s/t"));
+	g_assert_true(axis_music_is_self_titled("Self-Titled"));
+	g_assert_true(axis_music_is_self_titled("self titled"));
+	g_assert_false(axis_music_is_self_titled("St"));
+	g_assert_false(axis_music_is_self_titled(NULL));
+}
+
+/* The words of a search that is no phrase. */
+static void
+test_words_search_words(void)
+{
+	static const struct {
+		const gchar *text;
+		const gchar *want;
+	} rows[] = {
+		{ "In Search Of...", "in search of" },
+		{ "In Search Of\xe2\x80\xa6", "in search of" },
+		{ "Lamp Is Lamp // Return to Dust", "lamp is lamp return to dust" },
+		{ "Pt. 1: Greatest Hits", "greatest hits" },
+		{ "L.A.Harbour", "harbour" },
+		{ "Hall & Smith", "hall smith" },
+		/* An abbreviation is no word of single letters. */
+		{ "The L.A. Harbour", "harbour" },
+		{ "L.A.", "l.a." },
+		{ "The Q.U.I.L", "q.u.i.l" },
+		{ "Q.U.I.L. + T.O.R.", "q.u.i.l. t.o.r." },
+		{ "A. Sample", "sample" },
+		{ "A B", "a b" },
+		{ "The Clerk's Wadin' Song", "song" },
+		{ "The", "the" },
+		{ "NOT OR AND", "not or" },
+		{ "\xc3\x89toile (Noire)", "\xc3\xa9toile noire" },
+		{ "...", NULL },
+	};
+	static const struct {
+		const gchar *text;
+		const gchar *want;
+	} cuts[] = {
+		{ "The Long Voyage with Captain Z", "The Long Voyage with Captain" },
+		{ "Harbour Lights (Northland Limi", "Harbour Lights" },
+		{ "Harbour Lights", "Harbour Lights" },
+		{ "Abcdefghijabcdefghijabcdefghij", "Abcdefghijabcdefghijabcdefghij" },
+	};
+	guint more = 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = axis_music_search_words(rows[i].text);
+
+		g_test_message("%s", rows[i].text);
+		g_assert_cmpstr(got, ==, rows[i].want);
+	}
+	for (i = 0; i < G_N_ELEMENTS(cuts); i++) {
+		g_autofree gchar *got = axis_music_less_cut_word(cuts[i].text);
+
+		g_assert_cmpstr(got, ==, cuts[i].want);
+	}
+	g_assert_true(axis_music_holds_words("Daniel Hall & John Smith", "hall smith", &more));
+	g_assert_cmpuint(more, ==, 3);
+	g_assert_true(axis_music_holds_words("Q.U.I.L", "q.u.i.l.", NULL));
+	g_assert_true(axis_music_holds_words("\xc3\x89toile", "etoile", &more));
+	g_assert_cmpuint(more, ==, 0);
+	g_assert_false(axis_music_holds_words("Daniel Hall", "hall smith", NULL));
+	g_assert_false(axis_music_holds_words("Hallway Smith", "hall smith", NULL));
+	g_assert_false(axis_music_holds_words("Daniel Hall", NULL, NULL));
+}
+
 /* The safe name's rules (design.md section 7, "Safe names"). */
 static void
 test_names_safe(void)
@@ -1826,6 +2020,9 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/name-facts", test_assign_name_facts);
 	g_test_add_func("/music/names/choices", test_names_choices);
 	g_test_add_func("/music/names/parts", test_names_parts);
+	g_test_add_func("/music/names/read-album", test_names_read_album);
+	g_test_add_func("/music/words/less-edition", test_words_less_edition);
+	g_test_add_func("/music/words/search-words", test_words_search_words);
 	g_test_add_func("/music/names/safe", test_names_safe);
 	g_test_add_func("/music/names/never-leave", test_names_never_leave);
 	return g_test_run();

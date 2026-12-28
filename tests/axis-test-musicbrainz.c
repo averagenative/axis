@@ -96,6 +96,190 @@ answer_own(
 	return found;
 }
 
+/* ── A test's own albums, searched as MusicBrainz searches ──────── */
+
+typedef struct
+{
+	guint      n;
+	gchar     *title;
+	gchar     *artist;
+	GPtrArray *releases;	/* the JSON of each */
+} Group;
+
+static void
+group_free(gpointer data)
+{
+	Group *group = data;
+
+	g_free(group->title);
+	g_free(group->artist);
+	g_ptr_array_unref(group->releases);
+	g_free(group);
+}
+
+/* The words of @text as MusicBrainz's search makes them: a full stop between
+ * two letters is in the word. */
+static GPtrArray *
+search_words(const gchar *text)
+{
+	GPtrArray *words = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *lower = g_utf8_strdown(text, -1);
+	g_autoptr(GString) word = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = lower; ; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+
+		if (c != 0 && (g_unichar_isalnum(c) || (c == '.' && word->len > 0 && g_unichar_isalpha(g_utf8_get_char(p + 1))))) {
+			g_string_append_unichar(word, c);
+			continue;
+		}
+		if (word->len > 0)
+			g_ptr_array_add(words, g_strdup(word->str));
+		g_string_truncate(word, 0);
+		if (c == 0)
+			break;
+	}
+	return words;
+}
+
+/* Whether the words of @phrase are in @text one after another. */
+static gboolean
+phrase_in(
+	const gchar *phrase,
+	const gchar *text
+){
+	g_autoptr(GPtrArray) wanted = search_words(phrase);
+	g_autoptr(GPtrArray) there = search_words(text);
+	guint i;
+	guint k;
+
+	for (i = 0; wanted->len > 0 && i + wanted->len <= there->len; i++) {
+		for (k = 0; k < wanted->len && strcmp(g_ptr_array_index(wanted, k), g_ptr_array_index(there, i + k)) == 0; k++)
+			;
+		if (k == wanted->len)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether @field ("\"a b\"", "(a AND b)" or "((a AND b) OR (c))") matches
+ * @text. */
+static gboolean
+field_matches(
+	const gchar *field,
+	const gchar *text
+){
+	g_auto(GStrv) any = NULL;
+	guint i;
+	guint k;
+
+	if (field[0] == '"')
+		return phrase_in(field, text);
+	any = g_strsplit(field, " OR ", -1);
+	for (i = 0; any[i] != NULL; i++) {
+		g_auto(GStrv) all = g_strsplit(any[i], " AND ", -1);
+
+		for (k = 0; all[k] != NULL && phrase_in(all[k], text); k++)
+			;
+		if (all[k] == NULL)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static gchar *
+credit_json(const Group *group)
+{
+	return g_strdup_printf("[{\"name\": \"%s\", \"joinphrase\": \"\", \"artist\": {\"id\":"
+		" \"a5000000-0000-4000-8000-000000000001\", \"name\": \"%s\", \"sort-name\": \"%s\", \"disambiguation\":"
+		" \"\"}}]", group->artist, group->artist, group->artist);
+}
+
+static gchar *
+group_json(const Group *group)
+{
+	g_autofree gchar *credit = credit_json(group);
+
+	return g_strdup_printf("{\"id\": \"b5000000-0000-4000-8000-%012u\", \"title\": \"%s\", \"primary-type\": \"Album\","
+		" \"secondary-types\": [], \"first-release-date\": \"1986-01-01\", \"disambiguation\": \"\", \"score\": 100,"
+		" \"count\": 1, \"artist-credit\": %s}", group->n, group->title, credit);
+}
+
+/* The answer from the test's own albums, when it has any and the request is
+ * for one of them. */
+static gboolean
+answer_groups(
+	AxisTestMusicBrainz *self,
+	const gchar         *path,
+	const gchar         *query,
+	AxisTestPlexAnswer  *answer
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	gboolean done = FALSE;
+	guint i;
+	guint k;
+
+	g_mutex_lock(&self->lock);
+	if (self->groups->len > 0 && strcmp(path, "/ws/2/release-group") == 0 && g_str_has_prefix(query, "query=")) {
+		const gchar *end = strchr(query, '&');
+		g_autofree gchar *text = g_uri_unescape_segment(query + 6, end, NULL);
+		gchar *artist = text != NULL ? strstr(text, " AND artist:") : NULL;
+		guint found = 0;
+
+		if (artist != NULL) {
+			*artist = '\0';
+			artist += strlen(" AND artist:");
+		}
+		for (i = 0; text != NULL && g_str_has_prefix(text, "releasegroup:") && i < self->groups->len; i++) {
+			const Group *group = g_ptr_array_index(self->groups, i);
+			g_autofree gchar *json = NULL;
+
+			if (!field_matches(text + strlen("releasegroup:"), group->title) ||
+			    (artist != NULL && !field_matches(artist, group->artist)))
+				continue;
+			json = group_json(group);
+			g_string_append_printf(out, "%s%s", found++ > 0 ? ", " : "", json);
+		}
+		{
+			g_autofree gchar *body = g_strdup_printf("{\"created\": \"2026-12-24T00:00:00.000Z\", \"count\": %u,"
+				" \"offset\": 0, \"release-groups\": [%s]}", found, out->str);
+
+			answer_text(answer, 200, body);
+		}
+		done = TRUE;
+	}
+	for (i = 0; !done && i < self->groups->len; i++) {
+		const Group *group = g_ptr_array_index(self->groups, i);
+		g_autofree gchar *browse = g_strdup_printf("release-group=b5000000-0000-4000-8000-%012u", group->n);
+
+		if (strcmp(path, "/ws/2/release") == 0 && strstr(query, browse) != NULL) {
+			for (k = 0; k < group->releases->len; k++)
+				g_string_append_printf(out, "%s%s}", k > 0 ? ", " : "", (gchar *)g_ptr_array_index(group->releases, k));
+			{
+				g_autofree gchar *body = g_strdup_printf("{\"release-count\": %u, \"release-offset\": 0, \"releases\":"
+					" [%s]}", group->releases->len, out->str);
+
+				answer_text(answer, 200, body);
+			}
+			done = TRUE;
+		}
+		for (k = 0; !done && k < group->releases->len; k++) {
+			g_autofree gchar *look = g_strdup_printf("/ws/2/release/c5000000-0000-4000-8000-%06u%06u", group->n, k + 1);
+			g_autofree gchar *json = group_json(group);
+			g_autofree gchar *body = NULL;
+
+			if (strcmp(path, look) != 0)
+				continue;
+			body = g_strdup_printf("%s, \"release-group\": %s}", (gchar *)g_ptr_array_index(group->releases, k), json);
+			answer_text(answer, 200, body);
+			done = TRUE;
+		}
+	}
+	g_mutex_unlock(&self->lock);
+	return done;
+}
+
 /* The next place of the pattern of busy answers, '.' past its end.  (The stand-in answers one request at a time.) */
 static gchar
 pattern_next(AxisTestMusicBrainz *self)
@@ -170,7 +354,7 @@ handle(
 		answer_text(answer, 200, "{\"id\": 5, \"name\": []}");
 		return;
 	}
-	if (answer_own(self, path, query, answer))
+	if (answer_own(self, path, query, answer) || answer_groups(self, path, query, answer))
 		return;
 	if (strcmp(path, "/ws/2/artist") == 0) {
 		answer_fixture(answer, "artist-search.json");
@@ -219,6 +403,7 @@ axis_test_musicbrainz_new(void)
 
 	g_mutex_init(&self->lock);
 	self->answers = g_ptr_array_new_with_free_func(answer_free);
+	self->groups = g_ptr_array_new_with_free_func(group_free);
 	self->api = axis_test_plex_new();
 	self->images = axis_test_plex_new();
 	self->api_origin = axis_test_plex_base(self->api);
@@ -248,6 +433,7 @@ axis_test_musicbrainz_free(AxisTestMusicBrainz *self)
 	g_free(self->api_origin);
 	g_free(self->image_origin);
 	g_ptr_array_unref(self->answers);
+	g_ptr_array_unref(self->groups);
 	g_mutex_clear(&self->lock);
 	g_free(self);
 }
@@ -338,6 +524,70 @@ axis_test_musicbrainz_answer(
 	own->body = g_strdup(body);
 	g_mutex_lock(&self->lock);
 	g_ptr_array_add(self->answers, own);
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_musicbrainz_group(
+	AxisTestMusicBrainz *self,
+	guint                n,
+	const gchar         *title,
+	const gchar         *artist
+){
+	Group *group = g_new0(Group, 1);
+
+	group->n = n;
+	group->title = g_strdup(title);
+	group->artist = g_strdup(artist);
+	group->releases = g_ptr_array_new_with_free_func(g_free);
+	g_mutex_lock(&self->lock);
+	g_ptr_array_add(self->groups, group);
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_musicbrainz_release(
+	AxisTestMusicBrainz *self,
+	guint                n,
+	const gchar         *status,
+	gboolean             video,
+	const gchar *const  *songs,
+	const gint64        *lengths,
+	guint                n_songs
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	guint i;
+	guint k;
+
+	g_mutex_lock(&self->lock);
+	for (i = 0; i < self->groups->len; i++) {
+		Group *group = g_ptr_array_index(self->groups, i);
+		g_autofree gchar *credit = NULL;
+
+		if (group->n != n)
+			continue;
+		credit = credit_json(group);
+		g_string_append_printf(out, "{\"id\": \"c5000000-0000-4000-8000-%06u%06u\", \"title\": \"%s\", \"status\":"
+			" \"%s\", \"date\": \"1986-01-01\", \"country\": \"XE\", \"disambiguation\": \"\", \"artist-credit\": %s,"
+			" \"media\": [{\"position\": 1, \"format\": \"CD\", \"title\": \"\", \"track-count\": %u, \"track-offset\": 0,"
+			" \"tracks\": [", n, group->releases->len + 1, group->title, status, credit, n_songs);
+		for (k = 0; k < n_songs + (video ? 1 : 0); k++) {
+			const gchar *song = k < n_songs ? songs[k] : "A Film of the Harbour";
+			const gint64 ms = k < n_songs ? lengths[k] : 1500000;
+
+			if (k == n_songs)
+				g_string_append(out, "]}, {\"position\": 2, \"format\": \"DVD-Video\", \"title\": \"\", \"track-count\": 1,"
+					" \"track-offset\": 0, \"tracks\": [");
+			g_string_append_printf(out, "%s{\"id\": \"d5000000-0000-4000-8000-%06u%03u%03u\", \"position\": %u, \"number\":"
+				" \"%u\", \"title\": \"%s\", \"length\": %" G_GINT64_FORMAT ", \"artist-credit\": %s, \"recording\": {\"id\":"
+				" \"e5000000-0000-4000-8000-%06u%06u\", \"title\": \"%s\", \"length\": %" G_GINT64_FORMAT
+				", \"artist-credit\": %s}}", k > 0 && k != n_songs ? ", " : "", n, group->releases->len + 1, k + 1,
+				k < n_songs ? k + 1 : 1, k < n_songs ? k + 1 : 1, song, ms, credit, n, k + 1, song, ms, credit);
+		}
+		g_string_append(out, "]}]");
+		g_ptr_array_add(group->releases, g_strdup(out->str));
+		break;
+	}
 	g_mutex_unlock(&self->lock);
 }
 

@@ -2188,6 +2188,83 @@ test_keep_both(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(albums->len, ==, 1);
 }
 
+/* Three songs of an album of the test's own. */
+static const gchar *const own_titles[3] = { "Turbine Song", "Low Valve", "Grey Piston" };
+static const gint64 own_lengths[3] = { 181000, 184000, 187000 };
+
+static gchar *
+own_drop(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *album
+){
+	const gchar *options[] = { "-a", "Iron Wren", "-A", album, NULL };
+	gchar *drop = in_inbox(fx, name);
+
+	make_spec(drop, options, "1:181:Turbine Song");
+	make_spec(drop, options, "2:184:Low Valve");
+	make_spec(drop, options, "3:187:Grey Piston");
+	return drop;
+}
+
+/* Spec (music): Another kind of release, in the import folder: an EP whose
+ * songs the album of the same title has is asked about, and nothing is
+ * moved. */
+static void
+test_another_kind(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *drop = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	choose(fx, TRUE, TRUE, FALSE);
+	axis_test_musicbrainz_group(fx->mb, 1, "Harbour Lights", "Iron Wren");
+	axis_test_musicbrainz_release(fx->mb, 1, "Official", FALSE, own_titles, own_lengths, 3);
+	drop = own_drop(fx, "Iron Wren - Harbour Lights EP", "Harbour Lights EP");
+	settle(fx);
+	assert_drop(fx, "Iron Wren - Harbour Lights EP", "waiting asked");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import"), ==, 0);
+}
+
+/* Spec (music): An album with only a bootleg, in the import folder: asked
+ * about, never filed by itself; and after a person's yes the import says that
+ * the album has no official release, and what to do. */
+static void
+test_only_a_bootleg(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *drop = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 title;
+	gint64 id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	choose(fx, TRUE, FALSE, FALSE);
+	axis_test_musicbrainz_group(fx->mb, 1, "Turbine", "Iron Wren");
+	axis_test_musicbrainz_release(fx->mb, 1, "Bootleg", FALSE, own_titles, own_lengths, 3);
+	drop = own_drop(fx, "Iron Wren - Turbine", "Turbine");
+	settle(fx);
+	assert_drop(fx, "Iron Wren - Turbine", "waiting asked");
+	reason = reason_of(fx, "Iron Wren - Turbine");
+	assert_contains(reason, "MusicBrainz lists no official release of that album with sound alone.");
+	id = drop_id(fx, "Iron Wren - Turbine");
+	title = n(fx, "SELECT id FROM meta_title WHERE provider_id = 'b5000000-0000-4000-8000-000000000001'");
+	g_assert_true(axis_music_drop_act(fx->music, id, AXIS_MUSIC_DROP_ANSWER, title, NULL, NULL, "root", &error));
+	g_assert_no_error(error);
+	(void)look(fx);
+	assert_drop(fx, "Iron Wren - Turbine", "waiting not_in_axis");
+	g_assert_true(axis_music_drop_act(fx->music, id, AXIS_MUSIC_DROP_ADD, 0, NULL, NULL, "root", &error));
+	g_assert_no_error(error);
+	said = run_import(fx, "Iron Wren - Turbine");
+	g_assert_true(g_str_has_prefix(said, "blocked music_no_release"));
+	assert_contains(said, "MusicBrainz lists no official release of this album with sound alone");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2198,6 +2275,8 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/waits-for-answer", Fixture, NULL, test_waits_for_answer);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/asks-before-a-persons-folder", Fixture, NULL,
 		test_asks_before_a_persons_folder);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/another-kind", Fixture, NULL, test_another_kind);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/only-a-bootleg", Fixture, NULL, test_only_a_bootleg);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/clean-up", Fixture, NULL, test_clean_up);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/clean-up-leaves-other-files", Fixture, NULL,
 		test_clean_up_leaves_other_files);

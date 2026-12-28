@@ -250,6 +250,33 @@ note_page(
 
 /* ── The table's calls: albums ──────────────────────────────────── */
 
+/* One page of the release groups that @query finds. */
+static gboolean
+search_groups(
+	AxisMetaFetch  *fetch,
+	const gchar    *query,
+	guint           page,
+	GPtrArray     **results,
+	GError        **error
+){
+	const guint offset = (page - 1) * AXIS_META_MUSICBRAINZ_GROUP_RESULTS;
+	g_autofree gchar *param = query_param(query);
+	g_autofree gchar *path = g_strdup_printf("/ws/2/release-group?query=%s&limit=%d&offset=%u&fmt=json", param,
+		AXIS_META_MUSICBRAINZ_GROUP_RESULTS, offset);
+	g_autoptr(GBytes) body = NULL;
+	AxisMetaMusicbrainzPage found;
+	const gchar *data = NULL;
+	gsize length = 0;
+
+	if (!get(fetch, path, &body, &data, &length, error) ||
+	    !axis_meta_musicbrainz_parse_groups(data, length, FALSE, results, &found, error))
+		return FALSE;
+	note_page(fetch, &found, TRUE);
+	axis_meta_fetch_set_found(fetch, found.count, found.count > (gint64)(offset + found.listed));
+	axis_meta_musicbrainz_page_clear(&found);
+	return TRUE;
+}
+
 static gboolean
 mb_search(
 	const AxisMetaProviderInfo  *info,
@@ -264,13 +291,6 @@ mb_search(
 	g_autofree gchar *artist = NULL;
 	g_autofree gchar *album = NULL;
 	g_autofree gchar *query = NULL;
-	g_autofree gchar *param = NULL;
-	g_autofree gchar *path = NULL;
-	g_autoptr(GBytes) body = NULL;
-	AxisMetaMusicbrainzPage found;
-	const gchar *data = NULL;
-	gsize length = 0;
-	guint offset;
 	guint i;
 
 	*results = NULL;
@@ -281,17 +301,8 @@ mb_search(
 	query = axis_meta_musicbrainz_query("releasegroup", album, artist);
 	if (query == NULL)
 		return no_words(results, error);
-	page = MAX(page, 1);
-	offset = (page - 1) * AXIS_META_MUSICBRAINZ_GROUP_RESULTS;
-	param = query_param(query);
-	path = g_strdup_printf("/ws/2/release-group?query=%s&limit=%d&offset=%u&fmt=json", param,
-		AXIS_META_MUSICBRAINZ_GROUP_RESULTS, offset);
-	if (!get(fetch, path, &body, &data, &length, error) ||
-	    !axis_meta_musicbrainz_parse_groups(data, length, FALSE, results, &found, error))
+	if (!search_groups(fetch, query, MAX(page, 1), results, error))
 		return FALSE;
-	note_page(fetch, &found, TRUE);
-	axis_meta_fetch_set_found(fetch, found.count, found.count > (gint64)(offset + found.listed));
-	axis_meta_musicbrainz_page_clear(&found);
 	/* A year narrows the results to albums first out then. */
 	for (i = (*results)->len; year != 0 && i > 0; i--) {
 		const AxisMetaTitle *title = g_ptr_array_index(*results, i - 1);
@@ -611,6 +622,23 @@ mb_recordings(
 	return ok;
 }
 
+static gboolean
+mb_groups_of_words(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar *const          *albums,
+	const gchar *const          *artists,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *query = axis_meta_musicbrainz_words_query("releasegroup", albums, artists);
+
+	*results = NULL;
+	if (query == NULL)
+		return no_words(results, error);
+	return search_groups(fetch, query, 1, results, error);
+}
+
 /* ── The provider ───────────────────────────────────────────────── */
 
 static const AxisMetaMusicPart music_part = {
@@ -619,7 +647,8 @@ static const AxisMetaMusicPart music_part = {
 	mb_artist_groups,
 	mb_group_releases,
 	mb_release,
-	mb_recordings
+	mb_recordings,
+	mb_groups_of_words
 };
 
 static const AxisMetaProviderInfo musicbrainz_info = {

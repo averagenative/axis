@@ -809,6 +809,41 @@ axis_meta_music_fetch_release(
 
 /* ── Albums, for the recognition of a Music folder (stage 4) ────── */
 
+/* The albums a search found, stored, their ids in the answer's order. */
+static gboolean
+store_found(
+	AxisMeta                     *self,
+	const AxisMetaProviderEntry  *entry,
+	const GPtrArray              *titles,
+	GArray                      **title_ids,
+	GError                      **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	AxisDbConn *conn = acquire(self, error);
+	GError *local = NULL;
+	gboolean ok = TRUE;
+	guint i;
+
+	if (conn == NULL)
+		return FALSE;
+	for (i = 0; ok && titles != NULL && i < titles->len; i++) {
+		AxisMetaTitle *title = g_ptr_array_index(titles, i);
+		g_autofree gchar *problem = NULL;
+		gint64 id = 0;
+
+		if (title == NULL || title->kind != AXIS_META_KIND_ALBUM ||
+		    !axis_meta_title_check(title, entry->info->name, &problem))
+			continue;
+		ok = axis_meta_store_title(conn, title, &id, &local);
+		if (ok && id > 0)
+			g_array_append_val(ids, id);
+	}
+	if (!stored(self, conn, ok, local, error))
+		return FALSE;
+	*title_ids = g_steal_pointer(&ids);
+	return TRUE;
+}
+
 gboolean
 axis_meta_music_find_albums(
 	AxisMeta           *self,
@@ -824,13 +859,10 @@ axis_meta_music_find_albums(
 	g_autofree gchar *by = NULL;
 	g_autofree gchar *what = NULL;
 	g_autofree gchar *text = NULL;
-	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 	AxisMetaProviderEntry *entry;
 	AxisMetaFetch fetch;
 	GError *local = NULL;
-	AxisDbConn *conn;
 	gboolean ok;
-	guint i;
 
 	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
 
@@ -860,25 +892,37 @@ axis_meta_music_find_albums(
 	ok = entry->info->search(entry->info, &fetch, AXIS_META_KIND_ALBUM, text, 0, 1, &titles, &local);
 	if (!finish(&fetch, ok, local, read, error))
 		return FALSE;
-	conn = acquire(self, error);
-	if (conn == NULL)
-		return FALSE;
-	for (i = 0, ok = TRUE; ok && titles != NULL && i < titles->len; i++) {
-		AxisMetaTitle *title = g_ptr_array_index(titles, i);
-		g_autofree gchar *problem = NULL;
-		gint64 id = 0;
+	return store_found(self, entry, titles, title_ids, error);
+}
 
-		if (title == NULL || title->kind != AXIS_META_KIND_ALBUM ||
-		    !axis_meta_title_check(title, entry->info->name, &problem))
-			continue;
-		ok = axis_meta_store_title(conn, title, &id, &local);
-		if (ok && id > 0)
-			g_array_append_val(ids, id);
-	}
-	if (!stored(self, conn, ok, local, error))
+gboolean
+axis_meta_music_find_albums_of_words(
+	AxisMeta            *self,
+	const gchar *const  *artists,
+	const gchar *const  *albums,
+	GCancellable        *cancellable,
+	GArray             **title_ids,
+	AxisMetaMusicRead   *read,
+	GError             **error
+){
+	g_autoptr(GPtrArray) titles = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	GError *local = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
+
+	*title_ids = NULL;
+	if (read != NULL)
+		axis_meta_music_read_clear(read);
+	entry = music_provider(self, FALSE, cancellable, read, &fetch, error);
+	if (entry == NULL)
 		return FALSE;
-	*title_ids = g_steal_pointer(&ids);
-	return TRUE;
+	ok = entry->info->music->groups_of_words(entry->info, &fetch, albums, artists, &titles, &local);
+	if (!finish(&fetch, ok, local, read, error))
+		return FALSE;
+	return store_found(self, entry, titles, title_ids, error);
 }
 
 gboolean

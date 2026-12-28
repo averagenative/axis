@@ -174,6 +174,32 @@ axis_meta_musicbrainz_query(
 	const gchar *artist
 );
 
+/**
+ * axis_meta_musicbrainz_words_query:
+ * @field: the search's field ("releasegroup")
+ * @words: (array zero-terminated=1): what may be there: each some words with
+ *   a space between them
+ * @artists: (array zero-terminated=1): the artists it may be by, written so
+ *
+ * The query of a search that is no phrase: every word of one of @words, in
+ * any order, and every word of one of @artists: "releasegroup:(harbour AND
+ * lights) AND artist:((bo AND sample) OR (ann AND example))".  Each word is
+ * escaped (axis_meta_music_query_words()) and in lower case, since AND, OR
+ * and NOT are the search's own; words are never cut in two.  The whole is at
+ * most %AXIS_META_MUSIC_QUERY_MAX_BYTES bytes: of the first of @words and of
+ * @artists the last words are left out when they do not fit, and each
+ * further one is left out whole.
+ *
+ * Returns: (transfer full) (nullable): the query, %NULL when no words are
+ *   left of either
+ */
+gchar *
+axis_meta_musicbrainz_words_query(
+	const gchar        *field,
+	const gchar *const *words,
+	const gchar *const *artists
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_MUSICBRAINZ_H */

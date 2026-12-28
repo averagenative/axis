@@ -70,6 +70,7 @@ typedef struct
 	gint                  slow_ms;	/* atomic: how late, in milliseconds */
 	GMutex                lock;
 	GPtrArray            *answers;	/* a test's own answers, under @lock */
+	GPtrArray            *groups;	/* a test's own albums (axis_test_musicbrainz_group()), under @lock */
 } AxisTestMusicBrainz;
 
 AxisTestMusicBrainz *
@@ -153,6 +154,36 @@ axis_test_musicbrainz_answer(
 	const gchar         *query_part,
 	guint                status,
 	const gchar         *body
+);
+
+/* An album of a test's own, @title by @artist, the @n-th (from 1): its
+ * release group has the id b5000000-0000-4000-8000-, then @n in 12 digits.  Once a test has
+ * one, every search of release groups finds, of those albums and nothing
+ * else, the ones whose title and credit its query matches as MusicBrainz's
+ * search matches them: a phrase by the words after one another, words joined
+ * by AND and OR in any order, and letters with a full stop between them
+ * ("L.A.") as one word, which "l AND a" does not find. */
+void
+axis_test_musicbrainz_group(
+	AxisTestMusicBrainz *self,
+	guint                n,
+	const gchar         *title,
+	const gchar         *artist
+);
+
+/* A release of the @n-th of those albums, "Official" or "Bootleg"
+ * (@status), a CD of @n_songs songs, with a DVD of one film when @video; the
+ * songs' titles and their lengths in milliseconds.  The @k-th has the id
+ * c5000000-0000-4000-8000-, then @n and @k in 6 digits each. */
+void
+axis_test_musicbrainz_release(
+	AxisTestMusicBrainz *self,
+	guint                n,
+	const gchar         *status,
+	gboolean             video,
+	const gchar *const  *songs,
+	const gint64        *lengths,
+	guint                n_songs
 );
 
 /* The answers of axis_test_musicbrainz_answer() given so far, ended. */
