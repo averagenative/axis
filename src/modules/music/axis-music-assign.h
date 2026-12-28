@@ -361,6 +361,25 @@ axis_music_titles_near(
 );
 
 /**
+ * axis_music_titles_likeness:
+ *
+ * (Recognition's rule 6, its last try.)  How alike two titles of albums are,
+ * from 0 to 1, to choose among an artist's albums: 1 when they are one
+ * (axis_music_titles_same()) or are once their spaces are removed; else twice
+ * the words that both have over all their words, a word that differs by a
+ * letter of five counted ("light" and "lights"), and as much, times 0.9, for
+ * the part of either before a ": "; 0 when they share less than half of the
+ * words that say something ("the", "of", "vol" and single letters do not).
+ * It only chooses and orders the candidates of a question: "Riverton" is
+ * like "Riverton II", and nothing is recognized by it.
+ */
+gdouble
+axis_music_titles_likeness(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
  * axis_music_artist_distance:
  *
  * As axis_music_title_distance(), 0 when the two credits are one

@@ -200,6 +200,28 @@ axis_meta_musicbrainz_words_query(
 	const gchar *const *artists
 );
 
+/**
+ * axis_meta_musicbrainz_artist_words_query:
+ * @field: the search's field ("releasegroup")
+ * @words: some words with a space between them
+ * @artist_mbid: the MusicBrainz id of the artist
+ *
+ * The query of a search among one artist's albums: any of @words, and the
+ * artist by its id: "releasegroup:(all OR harbour OR lights) AND arid:...".
+ * The words are written as in axis_meta_musicbrainz_words_query(), and the
+ * last ones left out when they do not fit.  MusicBrainz lists first what has
+ * the most of the words.
+ *
+ * Returns: (transfer full) (nullable): the query, %NULL when no words are
+ *   left
+ */
+gchar *
+axis_meta_musicbrainz_artist_words_query(
+	const gchar *field,
+	const gchar *words,
+	const gchar *artist_mbid
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_MUSICBRAINZ_H */

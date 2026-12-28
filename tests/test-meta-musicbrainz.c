@@ -761,6 +761,20 @@ test_query_words(void)
 		g_assert_true(g_str_has_suffix(cut, " AND example) AND artist:(bo AND sample)"));
 	}
 
+	/* Any of the words, among the albums of one artist by its id. */
+	{
+		const gchar *mbid = "a1000000-0000-4000-8000-000000000001";
+		g_autofree gchar *any = axis_meta_musicbrainz_artist_words_query("releasegroup", "All harbour OR l.a. x:y", mbid);
+		g_autofree gchar *cut = axis_meta_musicbrainz_artist_words_query("releasegroup", long_text->str, mbid);
+
+		g_assert_cmpstr(any, ==, "releasegroup:(all OR harbour OR or OR \"l.a.\" OR x\\:y) AND "
+			"arid:a1000000-0000-4000-8000-000000000001");
+		g_assert_null(axis_meta_musicbrainz_artist_words_query("releasegroup", " ", mbid));
+		g_assert_nonnull(cut);
+		g_assert_cmpuint(strlen(cut), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
+		g_assert_true(g_str_has_suffix(cut, ") AND arid:a1000000-0000-4000-8000-000000000001"));
+	}
+
 	/* "Artist - Album" is both. */
 	{
 		g_autofree gchar *artist = NULL;
@@ -2038,10 +2052,11 @@ test_switched_off(Fixture *fx, gconstpointer data)
 static void
 test_provider_rules(Fixture *fx, gconstpointer data)
 {
-	AxisMetaProviderInfo bad[7];
+	AxisMetaProviderInfo bad[8];
 	g_autoptr(GError) error = NULL;
 	AxisMetaMusicPart part;
 	AxisMetaMusicPart no_words;
+	AxisMetaMusicPart no_artist_words;
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
@@ -2060,6 +2075,9 @@ test_provider_rules(Fixture *fx, gconstpointer data)
 	no_words = *fx->info.music;
 	no_words.groups_of_words = NULL;
 	bad[6].music = &no_words;
+	no_artist_words = *fx->info.music;
+	no_artist_words.artist_groups_of_words = NULL;
+	bad[7].music = &no_artist_words;
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
 		if (axis_meta_add_provider(fx->meta, &bad[i], &error))
 			g_error("provider table %u was taken", i);

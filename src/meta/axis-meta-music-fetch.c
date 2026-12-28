@@ -926,6 +926,36 @@ axis_meta_music_find_albums_of_words(
 }
 
 gboolean
+axis_meta_music_find_artist_albums_of_words(
+	AxisMeta           *self,
+	const gchar        *artist_mbid,
+	const gchar        *words,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+){
+	g_autoptr(GPtrArray) titles = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	GError *local = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
+
+	*title_ids = NULL;
+	if (read != NULL)
+		axis_meta_music_read_clear(read);
+	entry = music_provider(self, FALSE, cancellable, read, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	ok = entry->info->music->artist_groups_of_words(entry->info, &fetch, artist_mbid, words, &titles, &local);
+	if (!finish(&fetch, ok, local, read, error))
+		return FALSE;
+	return store_found(self, entry, titles, title_ids, error);
+}
+
+gboolean
 axis_meta_music_fetch_album(
 	AxisMeta           *self,
 	const gchar        *mbid,

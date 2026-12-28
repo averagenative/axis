@@ -1261,6 +1261,63 @@ test_assign_recording_stale(void)
 	axis_music_assignment_clear(&a);
 }
 
+/* (Recognition's rule 6, its last try.)  Two titles of albums: how alike,
+ * the same either way round. */
+static void
+test_assign_titles_of_albums(void)
+{
+	static const struct { const gchar *a; const gchar *b; gdouble like; } rows[] = {
+		{ "All Harbour Lights", "All Harbour Light", 1.0 },
+		{ "The Sound of Grey Water", "Sound of Grey Water", 8.0 / 9.0 },
+		{ "Grey Harbour Water", "Grey Water", 0.8 },
+		{ "Harbour Lights", "Harbour Songs", 0.5 },
+		{ "L.A.Harbour", "L.A. Harbour", 1.0 },
+		{ "Saltmere", "Salt Mere", 1.0 },
+		{ "Lights", "Light", 1.0 },
+		{ "Tide Life", "Tide Life: The Long Shore", 0.9 },
+		{ "Old Harbour Lights Song", "Harbour Lights", 2.0 / 3.0 },
+		{ "Tide Life: The Long Shore", "Tide Life: Another Day", 0.6 },
+		/* Alike for a question, though they are often two albums. */
+		{ "Riverton", "Riverton II", 2.0 / 3.0 },
+		{ "Riverton", "Riverton 2", 2.0 / 3.0 },
+		{ "Riverton", "Riverton Two", 2.0 / 3.0 },
+		{ "Riverton XXI", "Riverton XXII", 0.5 },
+		{ "Tide Life", "Tide Life: Volume 1", 0.9 },
+		{ "Tide Life Volume 1", "Tide Life Volume 2", 0.75 },
+		{ "Harbour Songs A", "Harbour Songs B", 2.0 / 3.0 },
+		{ "Harbour Lights EP", "Harbour Lights", 0.8 },
+		{ "Harbour Lights (Live)", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Remixes", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Demos", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Compilation", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Single", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Split", "Harbour Lights", 0.8 },
+		{ "Harbour Lights Revisited", "Harbour Lights", 0.8 },
+		/* Not alike: nothing, or only small words. */
+		{ "Harbour Lights", "Iron Valve", 0.0 },
+		{ "The Sound of It", "The End of It", 0.75 },
+		{ "The Valve", "The Piston", 0.0 },
+		{ "Volume One", "Volume Two", 0.0 },
+		{ "+++", "+++", 1.0 },
+		{ "+++", "Harbour", 0.0 },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		guint k;
+
+		for (k = 0; k < 2; k++) {
+			const gchar *a = k == 0 ? rows[i].a : rows[i].b;
+			const gchar *b = k == 0 ? rows[i].b : rows[i].a;
+			gdouble like = axis_music_titles_likeness(a, b);
+
+			if (ABS(like - rows[i].like) > 1e-9)
+				g_error("\"%s\" and \"%s\": alike %f", a, b, like);
+		}
+	}
+	g_assert_cmpfloat(axis_music_titles_likeness(NULL, "Harbour"), ==, 0.0);
+}
+
 /*
  * (Stage 4, rule 4.)  Two titles close to one another.  The shapes of a real
  * collection's title tags against MusicBrainz's titles, with made-up names,
@@ -2014,6 +2071,7 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/anchored", test_assign_anchored);
 	g_test_add_func("/music/assign/recording-stale", test_assign_recording_stale);
 	g_test_add_func("/music/assign/titles-near", test_assign_titles_near);
+	g_test_add_func("/music/assign/titles-of-albums", test_assign_titles_of_albums);
 	g_test_add_func("/music/assign/title-anchored", test_assign_title_anchored);
 	g_test_add_func("/music/assign/album-evidence", test_assign_album_evidence);
 	g_test_add_func("/music/assign/largest", test_assign_largest);

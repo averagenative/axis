@@ -280,6 +280,123 @@ axis_music_titles_near(
 	return same || titles_close(fa, fb, apart);
 }
 
+/* ── An album's title written a little otherwise (rule 6's last try) ── */
+
+/* Words that say little of which album a title is: no album is like another
+ * by these alone. */
+static const gchar *const small_words[] = {
+	"the", "a", "an", "and", "of", "in", "on", "to", "for", "with", "from", "at", "by", "pt", "part", "vol", "volume",
+	"album", NULL
+};
+
+/* Whether folded word @word says something of which album it is. */
+static gboolean
+telling(const gchar *word)
+{
+	return word[0] != '\0' && word[1] != '\0' && !g_strv_contains(small_words, word);
+}
+
+/* The title before a subtitle: "Tide Life" of "Tide Life: The Long Shore";
+ * %NULL when it has none. */
+static gchar *
+before_colon(const gchar *title)
+{
+	const gchar *colon = strstr(title, ": ");
+	g_autofree gchar *main_part = colon != NULL ? g_strstrip(g_strndup(title, (gsize)(colon - title))) : NULL;
+
+	return main_part != NULL && main_part[0] != '\0' ? g_steal_pointer(&main_part) : NULL;
+}
+
+/* Whether two folded words are one, or one typed or numbered a little
+ * otherwise ("light" and "lights"). */
+static gboolean
+words_like(
+	const gchar *a,
+	const gchar *b
+){
+	if (strcmp(a, b) == 0)
+		return TRUE;
+	return strlen(a) >= 4 && strlen(b) >= 4 && strpbrk(a, "0123456789") == NULL && strpbrk(b, "0123456789") == NULL &&
+		key_distance(a, b) <= AXIS_MUSIC_TITLE_NEAR_MAX;
+}
+
+/* How alike two folded titles are by their words, from 0 to 1. */
+static gdouble
+words_likeness(
+	const gchar *a,
+	const gchar *b
+){
+	g_auto(GStrv) wa = g_strsplit(a, " ", -1);
+	g_auto(GStrv) wb = g_strsplit(b, " ", -1);
+	const guint na = g_strv_length(wa);
+	const guint nb = g_strv_length(wb);
+	g_autofree gboolean *taken = g_new0(gboolean, nb + 1);
+	guint both = 0;
+	guint both_tell = 0;
+	guint tell = 0;
+	guint i;
+	guint k;
+
+	if (a[0] == '\0' || b[0] == '\0')
+		return 0.0;
+	for (i = 0; i < na; i++) {
+		tell += telling(wa[i]) ? 1 : 0;
+		for (k = 0; k < nb && (taken[k] || !words_like(wa[i], wb[k])); k++)
+			;
+		if (k == nb)
+			continue;
+		taken[k] = TRUE;
+		both++;
+		both_tell += telling(wa[i]) ? 1 : 0;
+	}
+	for (k = 0; k < nb; k++)
+		tell += telling(wb[k]) ? 1 : 0;
+	/* (Half of the words that say something, on both sides.) */
+	if (both_tell == 0 || 4 * both_tell < tell)
+		return 0.0;
+	return 2.0 * both / (na + nb);
+}
+
+gdouble
+axis_music_titles_likeness(
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *fa = axis_music_fold(a);
+	g_autofree gchar *fb = axis_music_fold(b);
+	g_autofree gchar *sa = NULL;
+	g_autofree gchar *sb = NULL;
+	g_autofree gchar *ma = NULL;
+	g_autofree gchar *mb = NULL;
+	gdouble like;
+
+	if (fa == NULL || fb == NULL)
+		return 0.0;
+	if (axis_music_titles_same(a, b))
+		return 1.0;
+	if (fa[0] == '\0' || fb[0] == '\0')
+		return 0.0;
+	sa = spaceless(fa);
+	sb = spaceless(fb);
+	if (strcmp(sa, sb) == 0)
+		return 1.0;
+	like = words_likeness(fa, fb);
+	/* (A little less for a title that is another's without its subtitle.) */
+	ma = before_colon(a);
+	mb = before_colon(b);
+	if (ma != NULL) {
+		g_autofree gchar *folded = axis_music_fold(ma);
+
+		like = MAX(like, 0.9 * words_likeness(folded, fb));
+	}
+	if (mb != NULL) {
+		g_autofree gchar *folded = axis_music_fold(mb);
+
+		like = MAX(like, 0.9 * words_likeness(fa, folded));
+	}
+	return like;
+}
+
 gdouble
 axis_music_artist_distance(
 	const gchar *a,

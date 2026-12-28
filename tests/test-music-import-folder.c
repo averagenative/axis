@@ -2227,6 +2227,47 @@ test_another_kind(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import"), ==, 0);
 }
 
+/* Spec (music): An album found among the artist's albums, in the import
+ * folder: it is asked about, as in the library, and nothing is moved.  The
+ * artist is known by two albums recognized in its folder in the library. */
+static void
+test_among_artist(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const kept[2] = { "Kept Album P", "Kept Album Q" };
+	g_autofree gchar *drop = NULL;
+	g_autofree gchar *reason = NULL;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	choose(fx, TRUE, TRUE, FALSE);
+	axis_test_musicbrainz_group(fx->mb, 1, "All Harbour Light", "Iron Wren");
+	axis_test_musicbrainz_release(fx->mb, 1, "Official", FALSE, own_titles, own_lengths, 3);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GArray) found = NULL;
+		g_autofree gchar *insert = NULL;
+
+		axis_test_musicbrainz_group(fx->mb, i + 2, kept[i], "Iron Wren");
+		g_assert_true(axis_meta_music_find_albums(fx->meta, "Iron Wren", kept[i], TRUE, NULL, &found, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(found->len, ==, 1);
+		insert = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, name_artist, name_album, files,"
+			" stamp, files_read, state, title_id, looked_at) VALUES (%" G_GINT64_FORMAT ", 'album', 'Iron Wren/%s', '%s',"
+			" 'Iron Wren', '%s', 3, repeat('0', 64), true, 'sure', %" G_GINT64_FORMAT ", now())", fx->root_id, kept[i],
+			kept[i], kept[i], g_array_index(found, gint64, 0));
+		axis_test_db_exec(fx->t->db, insert);
+	}
+	drop = own_drop(fx, "Iron Wren - All Harbour Lights", "All Harbour Lights");
+	settle(fx);
+	assert_drop(fx, "Iron Wren - All Harbour Lights", "waiting asked");
+	reason = reason_of(fx, "Iron Wren - All Harbour Lights");
+	assert_contains(reason, "so Axis looked among the albums of Iron Wren and found this one, under a similar title: All "
+		"Harbour Light.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import"), ==, 0);
+}
+
 /* Spec (music): An album with only a bootleg, in the import folder: asked
  * about, never filed by itself; and after a person's yes the import says that
  * the album has no official release, and what to do. */
@@ -2276,6 +2317,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/asks-before-a-persons-folder", Fixture, NULL,
 		test_asks_before_a_persons_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/another-kind", Fixture, NULL, test_another_kind);
+	AXIS_TEST_ADD_DB_CASE("/music/import-folder/among-artist", Fixture, NULL, test_among_artist);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/only-a-bootleg", Fixture, NULL, test_only_a_bootleg);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/clean-up", Fixture, NULL, test_clean_up);
 	AXIS_TEST_ADD_DB_CASE("/music/import-folder/clean-up-leaves-other-files", Fixture, NULL,

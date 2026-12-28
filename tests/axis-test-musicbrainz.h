@@ -162,7 +162,12 @@ axis_test_musicbrainz_answer(
  * else, the ones whose title and credit its query matches as MusicBrainz's
  * search matches them: a phrase by the words after one another, words joined
  * by AND and OR in any order, and letters with a full stop between them
- * ("L.A.") as one word, which "l AND a" does not find. */
+ * ("L.A.") as one word, which "l AND a" does not find.  A search for any of
+ * some words ("(a OR b)") among one artist's albums ("arid:") finds those
+ * whose titles have the most of them first.  Artists are numbered from 1 in
+ * the order of their first album here, one for each name, with the id
+ * a5000000-0000-4000-8000-, then the number in 12 digits, and each one's list
+ * is all of its albums. */
 void
 axis_test_musicbrainz_group(
 	AxisTestMusicBrainz *self,

@@ -316,6 +316,9 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  *   of @albums and whose credit holds every word of one of @artists, in any
  *   order (each a %NULL-terminated array of words with a space between
  *   them), one page, as @search gives them
+ * @artist_groups_of_words: the release groups credited to the artist
+ *   @artist_mbid whose title holds any of @words (with a space between them),
+ *   those with the most of them first, one page, as @search gives them
  *
  * What a provider of music offers besides its table's @search (a search of
  * release groups, "artist - album" for both), @title (a release group's full
@@ -339,6 +342,9 @@ typedef struct
 	                       const gchar *artist, GPtrArray **recordings, GError **error);
 	gboolean (*groups_of_words)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *const *albums,
 	                            const gchar *const *artists, GPtrArray **results, GError **error);
+	gboolean (*artist_groups_of_words)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch,
+	                                   const gchar *artist_mbid, const gchar *words, GPtrArray **results,
+	                                   GError **error);
 } AxisMetaMusicPart;
 
 /**
