@@ -19,6 +19,7 @@
 #include "meta/axis-meta-image.h"
 #include "meta/axis-meta-limit.h"
 #include "meta/axis-meta-model.h"
+#include "meta/axis-meta-musicbrainz.h"
 #include "meta/axis-meta-share.h"
 
 /* ── The model ──────────────────────────────────────────────────── */
@@ -315,6 +316,101 @@ test_limiter_rate(void)
 	axis_meta_limiter_free(limiter);
 }
 
+/* A request that spent 8 seconds opening its connection after its turn: the
+ * next one's turn is an interval after it went out, not at once. */
+static void
+test_limiter_sent_late(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(AXIS_META_MUSICBRAINZ_RATE, 1);
+	gint64 sent = g_get_monotonic_time() + 8 * G_USEC_PER_SEC;
+	gint64 interval = (gint64)AXIS_META_MUSICBRAINZ_INTERVAL_MS * 1000;
+
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, g_get_monotonic_time(), NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	axis_meta_limiter_sent(limiter, sent);
+	/* (A deadline before its turn ends the wait at once: nothing sleeps.) */
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, sent + interval - 1000, NULL, NULL), ==,
+		AXIS_META_LIMIT_DEADLINE);
+	axis_meta_limiter_free(limiter);
+}
+
+static gpointer
+be_out(gpointer data)
+{
+	AxisMetaLimiter *limiter = data;
+
+	g_usleep(600000);
+	axis_meta_limiter_sent(limiter, g_get_monotonic_time());
+	axis_meta_limiter_done(limiter);
+	return NULL;
+}
+
+/* A request sent alone: no other gets its turn while it is out, however long
+ * ago its own was, but waits, no longer than it may; then it has the time it
+ * came with for its turn, an interval after the one before was sent. */
+static void
+test_limiter_alone(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(10.0, 1);
+	gint64 start = g_get_monotonic_time();
+	GThread *thread;
+
+	g_assert_cmpint(axis_meta_limiter_acquire_alone(limiter, FALSE, start, start, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	thread = g_thread_new("out", be_out, limiter);
+	g_assert_cmpint(axis_meta_limiter_acquire_alone(limiter, TRUE, start + 200000, start + 200000, NULL, NULL), ==,
+		AXIS_META_LIMIT_DEADLINE);
+	/* (A picture's, which goes to another host, does not wait.) */
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, start + 300000, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire_alone(limiter, TRUE, start + 500000, start + 20 * G_USEC_PER_SEC, NULL,
+		NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(g_get_monotonic_time() - start, >=, 700000);
+	g_thread_join(thread);
+	axis_meta_limiter_free(limiter);
+}
+
+/* MusicBrainz's pace: one request every AXIS_META_MUSICBRAINZ_INTERVAL_MS,
+ * clearly under its one a second, with no burst; and a request sent again
+ * after MusicBrainz asked Axis to wait, once the wait is over, still keeps
+ * that interval after the one before (the repeat counts in the pace). */
+static void
+test_limiter_musicbrainz_pace(void)
+{
+	const gint64 interval = (gint64)AXIS_META_MUSICBRAINZ_INTERVAL_MS * 1000;
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(AXIS_META_MUSICBRAINZ_RATE, 1);
+	AxisMetaLimitStatus status;
+	gint64 tat = 0;
+	gint64 start;
+
+	g_assert_cmpint(interval, ==, 1250000);
+	g_assert_cmpint(AXIS_META_MUSICBRAINZ_HOUR, ==, 2880);
+	/* The arithmetic: one at once, the next not before the interval. */
+	g_assert_cmpint(axis_meta_gcra(&tat, 0, interval, 1, TRUE), ==, 0);
+	g_assert_cmpint(axis_meta_gcra(&tat, interval - 1, interval, 1, FALSE), ==, interval);
+	g_assert_cmpint(axis_meta_gcra(&tat, interval, interval, 1, TRUE), ==, interval);
+
+	memset(&status, 0, sizeof(status));
+	axis_meta_limiter_get_status(limiter, &status);
+	g_assert_cmpfloat(status.rate, ==, 0.8);
+	g_assert_cmpuint(status.burst, ==, 1);
+	axis_meta_limit_status_clear(&status);
+	start = g_get_monotonic_time();
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, G_MAXINT64, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	/* The next is not due before the interval: refused at once by a
+	 * deadline short of it. */
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, start + interval - 20000, NULL, NULL), ==,
+		AXIS_META_LIMIT_DEADLINE);
+	/* Asked to wait a second (a 503 with Retry-After: 1), and the wait
+	 * over: the repeat is not due before the interval either. */
+	axis_meta_limiter_pause(limiter, 1, "asked to wait");
+	axis_meta_limiter_skip_waits(limiter);
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, start + interval - 20000, NULL, NULL), ==,
+		AXIS_META_LIMIT_DEADLINE);
+	/* (Nor after a wait of none, Retry-After: 0.) */
+	axis_meta_limiter_pause(limiter, 0, "asked to wait");
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, start + interval - 20000, NULL, NULL), ==,
+		AXIS_META_LIMIT_DEADLINE);
+	axis_meta_limiter_free(limiter);
+}
+
 static void
 test_limiter_pause_and_backoff(void)
 {
@@ -351,6 +447,26 @@ test_limiter_pause_and_backoff(void)
 	axis_meta_limiter_answered(limiter);
 	g_assert_cmpint(axis_meta_limiter_acquire(limiter, g_get_monotonic_time() + 100000, NULL, NULL), ==,
 		AXIS_META_LIMIT_OK);
+
+	/* Their time passed (a test's hook): the pause and the back-off are
+	 * over, and the failures in a row are kept, so the next one backs off
+	 * for longer (10 s, not 5). */
+	axis_meta_limiter_failed(limiter, "third");
+	axis_meta_limiter_failed(limiter, "fourth");
+	axis_meta_limiter_pause(limiter, 30, "asked to wait");
+	axis_meta_limiter_skip_waits(limiter);
+	axis_meta_limiter_get_status(limiter, &status);
+	g_assert_cmpuint(status.failures, ==, 2);
+	g_assert_cmpint(status.backoff_until_us, ==, 0);
+	g_assert_cmpint(status.paused_until_us, ==, 0);
+	axis_meta_limit_status_clear(&status);
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, g_get_monotonic_time() + 100000, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	axis_meta_limiter_failed(limiter, "fifth");
+	axis_meta_limiter_get_status(limiter, &status);
+	g_assert_cmpint(status.backoff_until_us, >, g_get_real_time() + (AXIS_META_LIMIT_BACKOFF_BASE_S + 1) *
+		G_USEC_PER_SEC);
+	axis_meta_limit_status_clear(&status);
 	axis_meta_limiter_free(limiter);
 }
 
@@ -738,8 +854,11 @@ main(int argc, char **argv)
 	g_test_add_func("/meta-unit/image/accepted", test_sniff_accepted);
 	g_test_add_func("/meta-unit/image/refused", test_sniff_refused);
 	g_test_add_func("/meta-unit/limit/gcra", test_gcra);
+	g_test_add_func("/meta/limiter/sent-late", test_limiter_sent_late);
+	g_test_add_func("/meta/limiter/alone", test_limiter_alone);
 	g_test_add_func("/meta-unit/limit/rate", test_limiter_rate);
 	g_test_add_func("/meta-unit/limit/pause-and-backoff", test_limiter_pause_and_backoff);
+	g_test_add_func("/meta-unit/limit/musicbrainz-pace", test_limiter_musicbrainz_pace);
 	g_test_add_func("/meta-unit/limit/cancel", test_limiter_cancel);
 	g_test_add_func("/meta-unit/limit/spare", test_limiter_spare);
 	g_test_add_func("/meta-unit/limit/patience", test_limiter_patience);

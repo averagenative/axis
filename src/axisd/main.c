@@ -1836,6 +1836,7 @@ serve(
 	 * the songs an album lacks in its Music folder (stage 1c). */
 	music = axis_music_new(pool, settings, meta, indexers, downloads, storage);
 	axis_music_set_import(music, import);
+	axis_music_set_probe(music, probe);
 	axis_music_set_preview(music, preview);
 	if (!axis_module_registry_register(registry, axis_music_get_module(), music, error))
 		return 1;

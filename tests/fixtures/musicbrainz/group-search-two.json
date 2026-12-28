@@ -1,0 +1,55 @@
+{
+ "created": "2026-12-24T00:00:00.000Z",
+ "count": 2,
+ "offset": 0,
+ "release-groups": [
+  {
+   "id": "b1000000-0000-4000-8000-000000000001",
+   "title": "Copperfen Nights",
+   "primary-type": "Album",
+   "primary-type-id": "f3000000-0000-4000-8000-000000000001",
+   "secondary-types": [],
+   "secondary-type-ids": [],
+   "first-release-date": "2019-04-12",
+   "disambiguation": "",
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "folk singer from Example Bay"
+     }
+    }
+   ],
+   "score": 100,
+   "count": 3
+  },
+  {
+   "id": "b1000000-0000-4000-8000-000000000010",
+   "title": "Copperfen Nights",
+   "primary-type": "Album",
+   "primary-type-id": "f3000000-0000-4000-8000-000000000001",
+   "secondary-types": [],
+   "secondary-type-ids": [],
+   "first-release-date": "2019-04-12",
+   "disambiguation": "",
+   "artist-credit": [
+    {
+     "name": "Bo Sample",
+     "joinphrase": "",
+     "artist": {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Bo Sample",
+      "sort-name": "Sample, Bo",
+      "disambiguation": "made-up synth duo"
+     }
+    }
+   ],
+   "score": 97,
+   "count": 3
+  }
+ ]
+}

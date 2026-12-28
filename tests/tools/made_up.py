@@ -183,6 +183,10 @@ NAMED_HOSTS = (
     "github.com", "githubusercontent.com", "ghcr.io", "docker.io", "lscr.io", "linuxserver.io",
     "kubernetes.io", "k8s.io", "intel.com", "nvidia.com", "traefik.io", "containo.us",
     "git.podbielniak.com",
+    # Where the tool that proposes newer dependencies is documented, and where
+    # Debian and PostgreSQL say how long each of their releases is looked
+    # after (renovate.json, docs/CONTRIBUTING-dependencies.md).
+    "renovatebot.com", "debian.org", "postgresql.org",
     # The host that libmobi's copyright notice names (deps/libmobi,
     # add-books-module 6e): deps/libmobi-config/NOTICE and Helper programs
     # carry that line as libmobi's sources give it.

@@ -232,7 +232,17 @@ the book. Adding the book again is refused with a link to it.
 
 You can also find a book with the search box at the top of any page:
 choose **Books** in **Search in**. An administrator sees **Add to Books** on
-the card of a book that Axis doesn't manage yet.
+the card of a book that Axis doesn't manage yet. Books that you have a file
+of come first, under **In your library**.
+
+The card of a book in Books opens the book's page, and **Back to the search
+results** there takes you back to the card. If you open the title page of
+such a book instead, for example from an older link, select **Open in your
+library**, or **Open in Books** when Axis has no file of the book yet.
+
+The provider's description of a book is at the top of the card **About this
+book**, and on a title page at the top of **Details of this book**. A long
+description is cut after six lines: select **Show all** to read the rest.
 
 A search of **Books** doesn't wait for movies or TV, and a search of
 **Movies** or **TV** doesn't wait for the book providers, which are slower.

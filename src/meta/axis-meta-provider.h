@@ -312,6 +312,13 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  *   (nullable) the brief record of its release group
  * @recordings: the recordings of the title @title (and the artist @artist,
  *   nullable), at most %AXIS_META_MAX_RESULTS
+ * @groups_of_words: the release groups whose title holds every word of one
+ *   of @albums and whose credit holds every word of one of @artists, in any
+ *   order (each a %NULL-terminated array of words with a space between
+ *   them), one page, as @search gives them
+ * @artist_groups_of_words: the release groups credited to the artist
+ *   @artist_mbid whose title holds any of @words (with a space between them),
+ *   those with the most of them first, one page, as @search gives them
  *
  * What a provider of music offers besides its table's @search (a search of
  * release groups, "artist - album" for both), @title (a release group's full
@@ -333,6 +340,11 @@ typedef struct
 	                    AxisMetaMusicRelease **release, AxisMetaTitle **group, GError **error);
 	gboolean (*recordings)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *title,
 	                       const gchar *artist, GPtrArray **recordings, GError **error);
+	gboolean (*groups_of_words)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *const *albums,
+	                            const gchar *const *artists, GPtrArray **results, GError **error);
+	gboolean (*artist_groups_of_words)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch,
+	                                   const gchar *artist_mbid, const gchar *words, GPtrArray **results,
+	                                   GError **error);
 } AxisMetaMusicPart;
 
 /**
@@ -526,6 +538,11 @@ struct _AxisMetaProviderInfo
 	gdouble      max_rate;
 	gsize        max_answer_bytes;
 	gboolean     contact_web;
+	/* One connection to @api_origin is kept open between its requests
+	 * (AxisHttpKept), with a limit of its own for opening it, and they are
+	 * sent one at a time (axis_meta_limiter_acquire_alone()); %FALSE: each
+	 * request opens its own, within the request's limit. */
+	gboolean     keep_connection;
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII

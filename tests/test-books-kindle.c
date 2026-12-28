@@ -2150,6 +2150,201 @@ test_check_in_time(
 	g_assert_cmpuint(AXIS_BOOKS_CHECK_SERVER_MS, ==, 30000);
 }
 
+/* ── One press, several devices (books-send-to-several) ─────────── */
+
+/* A send by hand to each of @devices: the number of sends made; the
+ * answer in *@answer when it is given (cleared by the caller). */
+static guint
+ask_several(
+	Fixture             *fx,
+	gint64               user,
+	const gint64        *devices,
+	guint                n_devices,
+	gboolean             again,
+	gchar              **refused,
+	AxisBooksAskAnswer  *answer
+){
+	AxisBooksPerson who;
+	AxisBooksAskAnswer mine;
+	AxisBooksAskAnswer *a = answer != NULL ? answer : &mine;
+	g_autoptr(GError) error = NULL;
+	guint made = 0;
+	guint i;
+
+	person(fx, user, &who);
+	g_assert_true(axis_books_send_ask_several(fx->s.books, fx->book, &who, devices, n_devices, again, a, &error));
+	g_assert_no_error(error);
+	for (i = 0; a->devices != NULL && i < a->devices->len; i++)
+		made += ((AxisBooksAskDevice *)g_ptr_array_index(a->devices, i))->send_id > 0;
+	if (refused != NULL)
+		*refused = g_strdup(a->refused);
+	if (answer == NULL)
+		axis_books_ask_answer_clear(&mine);
+	return made;
+}
+
+/* How many of the commands the stand-in server received hold @text. */
+static guint
+commands_with(
+	Fixture     *fx,
+	const gchar *text
+){
+	g_autoptr(GPtrArray) commands = axis_test_smtp_commands(fx->smtp);
+	guint seen = 0;
+	guint i;
+
+	for (i = 0; i < commands->len; i++)
+		seen += strstr(g_ptr_array_index(commands, i), text) != NULL;
+	return seen;
+}
+
+/* Spec: Two devices in one press */
+static void
+test_several_sent(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 hall = device_of(fx, fx->reader, "Hall reader", "hall@kindle.example", TRUE);
+	gint64 devices[2] = { fx->device, hall };
+	AxisBooksAskAnswer answer;
+	guint i;
+
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, FALSE, NULL, &answer), ==, 2);
+	g_assert_null(answer.refused);
+	g_assert_false(answer.confirm);
+	/* One row and one job for each device, made in one transaction. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send WHERE state = 'queued' AND why = 'by_hand' AND job_id IS NOT"
+		" NULL AND user_id = %" G_GINT64_FORMAT, fx->reader), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(DISTINCT device_id) FROM book_send"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(DISTINCT created_at) FROM book_send"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM job WHERE kind = 'books.send'"), ==, 2);
+	start(fx);
+	for (i = 0; i < answer.devices->len; i++)
+		wait_state(fx, ((AxisBooksAskDevice *)g_ptr_array_index(answer.devices, i))->send_id, "sent");
+	/* Two messages, each to its own address and to no other. */
+	g_assert_cmpuint(axis_test_smtp_ends(fx->smtp), ==, 2);
+	g_assert_cmpuint(commands_with(fx, "RCPT TO:<" DEVICE ">"), ==, 1);
+	g_assert_cmpuint(commands_with(fx, "RCPT TO:<hall@kindle.example>"), ==, 1);
+	g_assert_cmpuint(commands_with(fx, "RCPT TO:"), ==, 2);
+	axis_books_ask_answer_clear(&answer);
+}
+
+/* Spec: The day's sends leave room for fewer devices than were ticked */
+static void
+test_several_limit(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 hall = device_of(fx, fx->reader, "Hall reader", "hall@kindle.example", TRUE);
+	gint64 devices[2] = { fx->device, hall };
+	g_autofree gchar *refused = NULL;
+	gint64 first;
+
+	/* One send counted, a limit of two: room for one of the two. */
+	set(fx, AXIS_BOOKS_SETTING_SENDS_PERSON, "2");
+	first = ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL);
+	g_assert_cmpint(first, >, 0);
+	x(fx, "UPDATE book_send SET state = 'sent', lease = gen_random_uuid(), ending_at = now(), ended_at = now()"
+		" WHERE id = %" G_GINT64_FORMAT, first);
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, TRUE, &refused, NULL), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send"), ==, 1);
+	g_assert_cmpstr(refused, ==, "Nothing was sent: you asked for 2 sends, one to each device you ticked, and your "
+		"limit of sends in the last 24 hours allows 1 more. Tick fewer devices, or send again later.");
+	/* The installation's limit says so. */
+	set(fx, AXIS_BOOKS_SETTING_SENDS_PERSON, "20");
+	set(fx, AXIS_BOOKS_SETTING_SENDS_DAY, "2");
+	g_clear_pointer(&refused, g_free);
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, TRUE, &refused, NULL), ==, 0);
+	g_assert_nonnull(strstr(refused, "this Axis's limit of sends in the last 24 hours allows 1 more"));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send"), ==, 1);
+	/* Room for both: both. */
+	set(fx, AXIS_BOOKS_SETTING_SENDS_DAY, "3");
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, TRUE, NULL, NULL), ==, 2);
+}
+
+/* Spec: A device that cannot be sent to, among those ticked */
+static void
+test_several_revoked(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 hall = device_of(fx, fx->reader, "Hall reader", "hall@kindle.example", TRUE);
+	gint64 devices[2] = { fx->device, hall };
+	g_autofree gchar *refused = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisBooksPerson admin;
+	gboolean found = FALSE;
+
+	person(fx, fx->admin, &admin);
+	g_assert_true(axis_books_device_decide(fx->s.books, &admin, hall, "revoke", &found, &refused, &error));
+	g_assert_true(found);
+	g_clear_pointer(&refused, g_free);
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, FALSE, &refused, NULL), ==, 0);
+	/* Neither, not even the one that could be sent to. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM job WHERE kind = 'books.send'"), ==, 0);
+	g_assert_cmpstr(refused, ==, "Nothing was sent. Hall reader: an administrator revoked the address. Untick it to "
+		"send to the other devices.");
+}
+
+/* Spec: Another person's device among those ticked */
+static void
+test_several_others(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 desk = device_of(fx, fx->admin, "Desk reader", "desk@kindle.example", TRUE);
+	gint64 devices[2] = { fx->device, desk };
+	gint64 twice[2] = { fx->device, fx->device };
+	AxisBooksAskAnswer answer;
+
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, FALSE, NULL, &answer), ==, 0);
+	g_assert_true(answer.not_found);
+	g_assert_cmpint(answer.id, ==, 0);
+	axis_books_ask_answer_clear(&answer);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send"), ==, 0);
+	/* One device named twice is one send. */
+	g_assert_cmpuint(ask_several(fx, fx->reader, twice, 2, FALSE, NULL, NULL), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send"), ==, 1);
+}
+
+/* Spec: Sent again to one device, and for the first time to another */
+static void
+test_several_again(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 hall = device_of(fx, fx->reader, "Hall reader", "hall@kindle.example", TRUE);
+	gint64 devices[2] = { fx->device, hall };
+	gint64 first = ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL);
+	AxisBooksAskAnswer answer;
+	guint i;
+
+	x(fx, "UPDATE book_send SET state = 'sent', lease = gen_random_uuid(), ending_at = now(), ended_at = now()"
+		" WHERE id = %" G_GINT64_FORMAT, first);
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, FALSE, NULL, &answer), ==, 0);
+	g_assert_true(answer.confirm);
+	g_assert_null(answer.refused);
+	g_assert_cmpuint(answer.devices->len, ==, 2);
+	for (i = 0; i < answer.devices->len; i++) {
+		const AxisBooksAskDevice *d = g_ptr_array_index(answer.devices, i);
+
+		g_assert_cmpint(d->send_id, ==, 0);
+		if (d->id == fx->device) {
+			g_assert_cmpint(d->last_us, >, 0);
+			g_assert_true(d->recent);
+		} else {
+			g_assert_cmpint(d->last_us, ==, 0);
+			g_assert_false(d->recent);
+		}
+	}
+	axis_books_ask_answer_clear(&answer);
+	/* Nothing before the confirmation. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send"), ==, 1);
+	g_assert_cmpuint(ask_several(fx, fx->reader, devices, 2, TRUE, NULL, NULL), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send WHERE state = 'queued'"), ==, 2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2201,6 +2396,11 @@ main(int argc, char **argv)
 	ADD_CASE("/books/kindle/wish-refused", test_wish_refused);
 	ADD_CASE("/books/kindle/before-the-end", test_before_the_end);
 	ADD_CASE("/books/kindle/check-in-time", test_check_in_time);
+	ADD_CASE("/books/kindle/several/sent", test_several_sent);
+	ADD_CASE("/books/kindle/several/limit", test_several_limit);
+	ADD_CASE("/books/kindle/several/revoked", test_several_revoked);
+	ADD_CASE("/books/kindle/several/others", test_several_others);
+	ADD_CASE("/books/kindle/several/again", test_several_again);
 
 	return g_test_run();
 }

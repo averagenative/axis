@@ -845,6 +845,70 @@ axis_web_add_title_actions(
 );
 
 /**
+ * AxisWebTitleLibraryFunc:
+ * @title: one of the titles the collect function was given
+ * @figures: (nullable): what the collect function returned
+ * @page: (out) (transfer full) (nullable): the path of the page the module
+ *   has of its own for @title ("/books/5"), when it manages it and the
+ *   title's card should open that page
+ * @user_data: (closure): as given to axis_web_add_title_actions_full()
+ *
+ * Reads the figures of %AXIS_WEB_ACTION_CARD and nothing else, on any
+ * thread: it may not ask the database, and must not touch anything that
+ * belongs to the main loop.
+ *
+ * Returns: whether the person has it: a file of it is in the library
+ */
+typedef gboolean (*AxisWebTitleLibraryFunc)(
+	const AxisMetaTitle  *title,
+	gpointer              figures,
+	gchar               **page,
+	gpointer              user_data
+);
+
+/**
+ * axis_web_add_title_actions_full:
+ * @library: (nullable): says which titles the module has, for the search
+ *   results: what a person has comes first there, and its card opens the
+ *   module's own page
+ *
+ * As axis_web_add_title_actions(), with @library.
+ */
+void
+axis_web_add_title_actions_full(
+	AxisWeb                  *self,
+	AxisWebActionCollectFunc  collect,
+	AxisWebActionRenderFunc   render,
+	AxisWebTitleLibraryFunc   library,
+	GDestroyNotify            free_figures,
+	gpointer                  user_data
+);
+
+/**
+ * axis_web_library_piece_new:
+ * @mark: (transfer full): the title's state, a label
+ * @page: the module's own page of the title
+ * @had: whether the person has it, not only asked for it
+ * @module: the module's name in the menu ("Books")
+ *
+ * A module's piece of a title page (%AXIS_WEB_ACTION_PAGE) for a title that
+ * has a page of its own in the module: @mark, and apart from the marks the
+ * one main button, "Open in your library" (or "Open in Books" for one that
+ * is not had yet), which keeps the way back to the list the title page was
+ * opened from.
+ *
+ * Returns: (transfer full): the piece
+ */
+HtmxNode *
+axis_web_library_piece_new(
+	HtmxRequest *request,
+	HtmxNode    *mark,
+	const gchar *page,
+	gboolean     had,
+	const gchar *module
+);
+
+/**
  * axis_web_stop:
  * @self: the shell
  *

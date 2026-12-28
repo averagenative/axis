@@ -41,6 +41,8 @@
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
+#include "modules/music/axis-music-tag.h"
+#include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 #include "web/axis-web-preview.h"
 
@@ -71,6 +73,10 @@ G_BEGIN_DECLS
  * hour that the refresh of follows may use, in percent. */
 #define AXIS_MUSIC_SETTING_PROVIDER_SHARE "music.provider_share"
 
+/* (Stage 1c.)  Whether an import writes the tags of the songs it files
+ * (design.md section 8): on by default. */
+#define AXIS_MUSIC_SETTING_TAGS_AT_IMPORT "music.tags_at_import"
+
 /* An album's search: on the acquisition layer's queue, beside the films',
  * the series' and the books'.  Its de-duplication key is the prefix and the
  * album's id (":list" after it for a manual search).  Its payload is
@@ -93,9 +99,10 @@ G_BEGIN_DECLS
  * answering, before a run takes it as MusicBrainz's failure: it stops, and
  * those failures count against none of them. */
 #define AXIS_MUSIC_FOLLOW_PROVIDER_DOWN_AFTER 2
-/* MusicBrainz's requests in an hour: one a second.  The share is a part of
- * this (music.provider_share, half by default). */
-#define AXIS_MUSIC_PROVIDER_HOUR            3600
+/* MusicBrainz's requests in an hour at Axis's pace (2,880, one every 1.25
+ * seconds).  The share is a part of this (music.provider_share, half by
+ * default). */
+#define AXIS_MUSIC_PROVIDER_HOUR            AXIS_META_MUSICBRAINZ_HOUR
 /* After the grab: failures, stalls and completions (every minute). */
 #define AXIS_MUSIC_FOLLOW_KIND            "music.follow"
 #define AXIS_MUSIC_FOLLOW_SCHEDULE        "music.follow"
@@ -108,8 +115,14 @@ G_BEGIN_DECLS
  * album needs attention and is searched once a week. */
 #define AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION 20
 
-/* How long a page waits for MusicBrainz. */
+/* How long a page (Add music's results, an artist's list) waits for a
+ * look-up at MusicBrainz before it says that Axis is still asking, and asks
+ * for the outcome by itself every two seconds.  The look-up goes on: one
+ * request of it can take 44 seconds (its turn 4, the connection 30, the
+ * answer 10; axis-meta-musicbrainz.c, get()), and a search sends two. */
 #define AXIS_MUSIC_META_WAIT_MS           4000
+/* How long the outcome of a search is kept for the pages that asked. */
+#define AXIS_MUSIC_LOOKUP_KEEP_S          60
 
 /* The job that fetches an album's releases in the background, after it is
  * added (or when an administrator's visit finds them never fetched): on the
@@ -421,6 +434,21 @@ axis_music_set_import(
 	AxisImport *import
 );
 
+/* Whether imports write the tags of the songs they file (the setting). */
+gboolean
+axis_music_tags_at_import(AxisMusic *self);
+
+/* Tests only: the tag writer made to spoil what it writes in one way
+ * (AXIS_MUSIC_TAG_TAMPER_NONE: not), and @progress called as each step of
+ * a write begins (nullable). */
+void
+axis_music_set_tag_hooks_for_test(
+	AxisMusic            *self,
+	AxisMusicTagTamper    tamper,
+	AxisMusicTagProgress  progress,
+	gpointer              progress_data
+);
+
 /* (Stage 2.)  The file handler that the songs' players and the list for
  * another player go through (web/axis-web-preview.h): referenced.  Without
  * it an album's page shows no player. */
@@ -441,19 +469,35 @@ axis_music_hold_answerable(const gchar *code);
 
 /* "File these songs": the import @import_id, the album's question, imports
  * anyway, overriding it.  @question: the token of the question the page
- * showed (axis_import_question_token() of its reason and words).
+ * showed (axis_import_question_token() of its reason and words).  (Stage
+ * 4.)  @how: for a question of filing among a person's own songs, the
+ * answer: "beside" (File these songs beside them) or "own" (File the album
+ * in its own folder), recorded with the question's token for the download
+ * (music_beside), so that the import files so only while it would ask that
+ * very question; %NULL for any other question.
  * %AXIS_MUSIC_ERROR_REFUSED when the import is not the album's hold any
- * more, or its question is not one a person can answer so;
- * %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the question is another
- * than the one shown (the page is shown again). */
+ * more, or its question is not one a person can answer so (or not with
+ * @how); %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the question is
+ * another than the one shown (the page is shown again). */
 gboolean
 axis_music_file_held(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        import_id,
 	const gchar  *question,
+	const gchar  *how,
 	const gchar  *user,
 	GError      **error
+);
+
+/* (Stage 4.)  The answers a question of an album's hold offers: "beside",
+ * "own", both, or neither (%NULL, %NULL) for one that is not of filing
+ * among a person's own songs. */
+void
+axis_music_hold_hows(
+	const gchar  *code,
+	const gchar **first,
+	const gchar **second
 );
 
 /* "Retry the import": the album's hold @import_id, of a question that
@@ -687,6 +731,14 @@ axis_music_recent_failure(
 	gchar           **why
 );
 
+/* For tests: how long a page waits for a look-up, in milliseconds (0:
+ * %AXIS_MUSIC_META_WAIT_MS). */
+void
+axis_music_set_page_wait_ms(
+	AxisMusic *self,
+	guint      ms
+);
+
 /* For tests: how long a failure is remembered, in milliseconds (0: the
  * default). */
 void
@@ -736,6 +788,118 @@ axis_music_remove(
 	gint64        album_id,
 	const gchar  *user,
 	GError      **error
+);
+
+/**
+ * AxisMusicRemoval:
+ * @files: the files that go: each present file of the library that Axis
+ *   linked to one of the album's songs (music_file), and no other
+ * @names: their names, shown, in the order they go
+ * @folders: the folders they are in, shown ("Bo Sample/Copperfen Nights
+ *   (2019) in music")
+ * @top: one of them is the top of a Music folder, whose folders below are
+ *   not the album's: @stay counts only the files right in it
+ * @stay: every other present file in those folders, in the album's own
+ *   folder and in the folders below them, which stays: a cover, a log, a
+ *   song Axis did not link to the album's songs, a file of another album
+ * @stay_audio: of those, the audio files: recognition looks at their folder
+ *   again once the others went, and may add the album again
+ * @stay_names: their names, shown, from the folder that they are in or below
+ * @copies: the folders of the album's second copies, shown, which stay
+ * @linked: of the files that go, those that the index records with another
+ *   name on their disk (a hard link), which Axis never moves
+ * @busy: an import or a download of the album is open
+ * @retention_s: how long the recycle folder keeps a file, as set now
+ * @digest: of what the page states: the album's name, @retention_s, every
+ *   file that goes (its id, inode, size, number of names and path), every
+ *   file that stays (its id and path) and every second copy
+ *
+ * What Remove and recycle its files does to one album (task 3.12), as the
+ * page shows it and as the action reads it again before it moves anything.
+ */
+typedef struct
+{
+	gint64     album_id;
+	gchar     *title;
+	gchar     *label;
+	guint      files;
+	guint64    size;
+	GPtrArray *names;
+	GPtrArray *folders;
+	gboolean   top;
+	guint      stay;
+	guint      stay_audio;
+	GPtrArray *stay_names;
+	GPtrArray *copies;
+	guint      linked;
+	gboolean   busy;
+	gint64     retention_s;
+	gchar     *digest;
+} AxisMusicRemoval;
+
+void
+axis_music_removal_free(AxisMusicRemoval *removal);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicRemoval, axis_music_removal_free)
+
+/* What removing the album @album_id with its files does now (*@removal
+ * %NULL when Axis does not manage it).  Reads only. */
+gboolean
+axis_music_removal_read(
+	AxisMusic          *self,
+	gint64              album_id,
+	AxisMusicRemoval  **removal,
+	GError            **error
+);
+
+/* What Remove and recycle its files did: of the @going files, @moved went
+ * to the recycle folder (of which @unrecorded, those whose record the
+ * clean-up job finishes); @retention_s, how long it keeps them; @removed,
+ * the album is no longer in Music. */
+typedef struct
+{
+	guint    going;
+	guint    moved;
+	guint    unrecorded;
+	gint64   retention_s;
+	gboolean removed;
+} AxisMusicRecycled;
+
+/**
+ * axis_music_remove_and_recycle:
+ * @digest: the digest of the AxisMusicRemoval that the person confirmed
+ *
+ * Remove and recycle its files: under the album's lock, the removal is read
+ * again (axis_music_removal_read()'s reading, on the same connection) and
+ * must be what @digest says (%AXIS_MUSIC_ERROR_EXPIRED, nothing moved,
+ * otherwise); refused (%AXIS_MUSIC_ERROR_REFUSED, nothing moved) while an
+ * import or a download of the album is open, when a file that goes has
+ * another name on its disk, when the album has no file, and when a file is
+ * not where the index has it (it or its folder deleted, renamed or moved
+ * since the last scan).  Then "Get this album" is switched off and that
+ * committed, before the first file moves, so that nothing downloads again
+ * the songs of a run that ends part-way, however it ends; it is switched on
+ * again when nothing moved.  Each file that goes is moved into the recycle
+ * folder of its disk by axis_import_retire_duplicate(), the one way
+ * Duplicates moves a file there, one at a time in the order of the page.
+ * When every file went, the album is removed as Remove removes it, in the
+ * same transaction, with one event in its history.  When one cannot be
+ * moved, Axis stops there: the files moved stay in the recycle folder, the
+ * album stays in Music with the rest of its songs, its history says what
+ * happened, and the error (%AXIS_MUSIC_ERROR_FAILED, @done with what moved)
+ * says what went, what stays and why.  When the transaction is lost after
+ * files moved, their records and the history are written on connections of
+ * their own, and the error says so in the same way.  The media servers are
+ * told once of each folder files went from.  No notice: a person did it.
+ */
+gboolean
+axis_music_remove_and_recycle(
+	AxisMusic          *self,
+	gint64              album_id,
+	const gchar        *digest,
+	const gchar        *user,
+	AxisMusicRecycled  *done,
+	GError            **error
 );
 
 /* ── Reading ────────────────────────────────────────────────────── */
@@ -1261,6 +1425,534 @@ axis_music_block_candidate(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        candidate_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* ── The music already in a Music folder (stage 4) ──────────────── */
+
+/*
+ * Recognition (axis-music-identify.c; design.md section 11): the audio
+ * files of each Music library folder of the mode Keep are grouped into
+ * album folders (disc folders joined) and folders of songs on their own,
+ * read once for each name, size and inode through a read guard, and
+ * matched to MusicBrainz's albums in the background lane.  Nothing on disk
+ * is written.  A folder recognized for sure adds its album with its switch
+ * off; one Axis is unsure of waits for a person on Music on disk.
+ */
+#define AXIS_MUSIC_IDENTIFY_KIND          "music.identify"
+#define AXIS_MUSIC_IDENTIFY_SCHEDULE      "music.identify"
+#define AXIS_MUSIC_IDENTIFY_INTERVAL_S    60
+#define AXIS_MUSIC_IDENTIFY_KEY           "music.identify"
+/* A run's bounds: so that a job of a person's on the metadata queue (an
+ * album's releases) waits at most about this long behind it. */
+#define AXIS_MUSIC_IDENTIFY_RUN_S         30
+#define AXIS_MUSIC_IDENTIFY_RUN_FOLDERS   25
+/* No look-up starts in the last this many seconds of a run's
+ * AXIS_MUSIC_IDENTIFY_RUN_S (in proportion, for a shorter run): four of
+ * MusicBrainz's requests, so that the last one ends about when the run does.
+ * The run's end never cuts a request. */
+#define AXIS_MUSIC_IDENTIFY_ROOM_S        5
+/* When MusicBrainz asks this address to slow down for a folder (a 429, or a
+ * 503 whose zone or wait is not a busy service's, again after the wait it
+ * asked for: axis_meta_musicbrainz_is_busy()), the run waits
+ * this long more, twice as long each further time in a row, at most
+ * AXIS_MUSIC_IDENTIFY_SLOW_MAX_S, and asks again for the same folder; one
+ * the run's time does not leave room for stays as it was, and the next run
+ * starts with it. */
+#define AXIS_MUSIC_IDENTIFY_SLOW_S        2
+#define AXIS_MUSIC_IDENTIFY_SLOW_MAX_S    16
+/* After MusicBrainz could not be asked, or a file of it opened, a folder
+ * waits this long, twice as long after each further try that failed (at
+ * most a day). */
+#define AXIS_MUSIC_IDENTIFY_RETRY_S       600
+/* After this many tries in a row that failed, a folder whose files could
+ * not all be opened is matched with those that could, and one MusicBrainz
+ * could not answer for is not recognized, with the problem. */
+#define AXIS_MUSIC_IDENTIFY_ATTEMPTS      5
+/* The most candidates a folder that waits is asked between. */
+#define AXIS_MUSIC_IDENTIFY_CANDIDATES    5
+
+/* The probe that reads the files (not owned); without one, recognition
+ * reads nothing. */
+void
+axis_music_set_probe(
+	AxisMusic *self,
+	AxisProbe *probe
+);
+
+/* For tests: how long one run of recognition may take, in milliseconds
+ * (0: AXIS_MUSIC_IDENTIFY_RUN_S). */
+void
+axis_music_set_identify_run_ms(
+	AxisMusic *self,
+	guint      ms
+);
+
+/* For tests: the run's first pause after MusicBrainz asked Axis to slow
+ * down, in milliseconds (0: AXIS_MUSIC_IDENTIFY_SLOW_S seconds); it grows as
+ * that does. */
+void
+axis_music_set_identify_slow_ms(
+	AxisMusic *self,
+	guint      ms
+);
+
+/**
+ * AxisMusicIdentifyReport:
+ * @grouped: library folders whose folders were grouped again
+ * @read: folders whose files were read; @looked: folders matched
+ * @sure, @asked, @not_recognized: what the folders matched came to
+ * @away: MusicBrainz did not answer, or was held back after its failures:
+ *   the rest waits
+ * @busy: MusicBrainz was busy with everyone's requests until the run's time
+ *   was up: the folder it was at stays as it was, the next run's first
+ * @slowed: MusicBrainz asked this address to slow down past the run's time:
+ *   likewise
+ * @yielded: the run gave the metadata queue up to a job that waited there
+ * @sent: the requests the run sent; @answered, @turned_away: of them, those that MusicBrainz answered, and
+ *   those it turned away because it was busy
+ * @in_tries: the last folder's second tries (recognition's rule 6) were not done when its look ended
+ */
+typedef struct
+{
+	guint    grouped;
+	guint    read;
+	guint    looked;
+	guint    sure;
+	guint    asked;
+	guint    not_recognized;
+	gboolean away;
+	gboolean busy;
+	gboolean slowed;
+	gboolean yielded;
+	guint    sent;
+	guint    unconnected;	/* of @sent: failed for want of a connection */
+	guint    answered;
+	guint    turned_away;
+	gboolean in_tries;
+} AxisMusicIdentifyReport;
+
+/* The run in one line, as its job and the log say it (transfer full). */
+gchar *
+axis_music_identify_said(const AxisMusicIdentifyReport *report);
+
+/* One run of the job: the library folders whose last complete scan is new
+ * grouped again, then folders read and matched within the run's bounds. */
+gboolean
+axis_music_identify_run(
+	AxisMusic                *self,
+	GCancellable             *cancellable,
+	AxisMusicIdentifyReport  *report,
+	GError                  **error
+);
+
+/* What Music on disk shows at its top. */
+typedef struct
+{
+	gint64 albums;		/* album folders */
+	gint64 looked;		/* of them, looked at */
+	gint64 sure;
+	gint64 asked;
+	gint64 not_recognized;
+	gint64 songs;		/* folders of songs on their own */
+	gint64 song_files;
+	gint64 roots;		/* Music folders of the mode Keep */
+	gint64 unscanned;	/* of them, never scanned completely */
+} AxisMusicDiskProgress;
+
+gboolean
+axis_music_disk_progress(
+	AxisMusic              *self,
+	AxisMusicDiskProgress  *progress,
+	GError                **error
+);
+
+/* An album a folder that waits may be. */
+typedef struct
+{
+	gint64  title_id;
+	gchar  *label;		/* "Copperfen Nights (2019) by Bo Sample" */
+	gchar  *note;		/* (nullable) its kind, its artist's disambiguation */
+} AxisMusicDiskCandidate;
+
+/**
+ * AxisMusicDiskUnit:
+ * @kind: "album" or "songs"
+ * @shown: the folder in words, valid text
+ * @state: "pending", "sure", "asked" or "not_recognized"; @code, @reason:
+ *   why, in a code and a sentence (nullable)
+ * @read_artist, @read_album: what its files' tags say (nullable)
+ * @name_artist, @name_album: what its folders' names say (nullable)
+ * @album_id: the album it was recognized as, 0 for none; @album_label
+ * @candidates: (element-type AxisMusicDiskCandidate)
+ * @person: a person's answer or search waits for the job
+ * @decided_by: (nullable) who answered
+ * @problem: (nullable) why a folder that is not looked at yet waits (a
+ *   file that could not be opened, MusicBrainz that did not answer); @waits:
+ *   it is not tried again before a while
+ */
+typedef struct
+{
+	gint64     id;
+	gint64     root_id;
+	gchar     *root_name;
+	gchar     *kind;
+	gchar     *shown;
+	gint       files;
+	gchar     *state;
+	gchar     *code;
+	gchar     *reason;
+	gchar     *read_artist;
+	gchar     *read_album;
+	gchar     *name_artist;
+	gchar     *name_album;
+	gint64     album_id;
+	gchar     *album_label;
+	GPtrArray *candidates;
+	gboolean   person;
+	gchar     *decided_by;
+	gchar     *problem;
+	gboolean   waits;
+} AxisMusicDiskUnit;
+
+void
+axis_music_disk_unit_free(AxisMusicDiskUnit *unit);
+
+/* The folders of @state ("asked", "sure", "not_recognized", "pending"; or
+ * the one @unit_id, whatever its state), by path, from @offset. */
+gboolean
+axis_music_disk_list(
+	AxisMusic    *self,
+	const gchar  *state,
+	gint64        unit_id,
+	guint         offset,
+	guint         limit,
+	GPtrArray   **units,
+	gint64       *total,
+	GError      **error
+);
+
+/* A person's answer to a folder that waits: @title_id one of its
+ * candidates, or 0 for "It is none of these".  Refused
+ * (%AXIS_MUSIC_ERROR_EXPIRED) when the folder no longer waits, and
+ * (%AXIS_MUSIC_ERROR_INVALID) for an album that is not one of its answers.
+ * Writes the database only: the job acts on it, and is queued. */
+gboolean
+axis_music_disk_answer(
+	AxisMusic    *self,
+	gint64        unit_id,
+	gint64        title_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* "Search for its album" of a folder that was not recognized (or waits):
+ * the job searches MusicBrainz for @album (by @artist, nullable) as a
+ * person's search, first, and is queued.  Writes the database only. */
+gboolean
+axis_music_disk_search(
+	AxisMusic    *self,
+	gint64        unit_id,
+	const gchar  *artist,
+	const gchar  *album,
+	const gchar  *user,
+	GError      **error
+);
+
+/* An album that has some of its songs and lacks others (Missing songs).
+ * (Stage 4.)  For the albums of @ids (the confirmation) also where their
+ * songs go: the album's folder in words (nullable), whether it holds songs
+ * of the person's (then they go beside those), the person's other folders
+ * that hold songs of it (in words), the titles it lacks and those it has,
+ * and the token of its folders that a confirmation posts back
+ * (axis_music_missing_consent()). */
+typedef struct
+{
+	gint64     album_id;
+	gchar     *label;		/* "Copperfen Nights by Bo Sample" */
+	gint64     title_id;
+	gint       songs;
+	gint       tracks;
+	gboolean   get_missing;
+	gchar     *folder;
+	gboolean   folder_person;
+	GPtrArray *others;
+	GPtrArray *lacking;
+	GPtrArray *having;
+	gchar     *token;
+} AxisMusicMissing;
+
+void
+axis_music_missing_free(AxisMusicMissing *missing);
+
+/* The albums that lack at most @most songs (0: any number) and have at
+ * least one, the fewest missing first; or only those of @ids (nullable,
+ * element-type gint64), whatever they lack. */
+gboolean
+axis_music_missing_list(
+	AxisMusic    *self,
+	gint          most,
+	const GArray *ids,
+	guint         offset,
+	guint         limit,
+	GPtrArray   **albums,
+	gint64       *total,
+	GError      **error
+);
+
+/* (Stage 4.)  "Get the missing songs" confirmed for album @album_id on a
+ * page that named its folders (@token, AxisMusicMissing.token): recorded
+ * (music_album.missing_folders, the album's folder first) when the album's
+ * folder holds songs of the person's, so that an import of its songs files
+ * beside them without asking while those are its folders; cleared
+ * otherwise.  %AXIS_MUSIC_ERROR_EXPIRED, writing nothing, when the folders
+ * are not those any more.  Writes the database only. */
+gboolean
+axis_music_missing_consent(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *token,
+	const gchar  *user,
+	GError      **error
+);
+
+/* ── The import folder and duplicates (stage 4's second part) ───── */
+
+/*
+ * The import folder (axis-music-import-folder.c; design.md section 11, "The
+ * import folder"): a library folder for Music of the kind Import.  Each name
+ * at its top (an album's folder, or a file on its own) is looked at every
+ * minute; once it has stayed unchanged for AXIS_MUSIC_IMPORT_SETTLE_S, its
+ * hostile cases are judged, its audio files read and recognized by the
+ * rules of Music on disk, and an album recognized for sure is filed by the
+ * import of a download (an import of the kind "folder", which moves the
+ * files): the same checks, the same naming and the same question before
+ * filing among a person's own songs.  Anything less waits on the Import
+ * folder page under Music, with one notice for each that waits.
+ */
+#define AXIS_MUSIC_IMPORT_FOLDER_KIND       "music.import-folder"
+#define AXIS_MUSIC_IMPORT_FOLDER_SCHEDULE   "music.import-folder"
+#define AXIS_MUSIC_IMPORT_FOLDER_INTERVAL_S 60
+#define AXIS_MUSIC_IMPORT_FOLDER_KEY        "music.import-folder"
+#define AXIS_MUSIC_IMPORT_FOLDER_PATH       "/music/import-folder"
+#define AXIS_MUSIC_IMPORT_SETTLE_S          120
+/* The most audio files one album's folder may hold (more: it waits). */
+#define AXIS_MUSIC_IMPORT_SONGS_MAX         200
+
+typedef struct
+{
+	guint folders;		/* import folders looked at */
+	guint opened;		/* albums whose import was opened */
+	guint filed;		/* imports that ended filed */
+	guint waiting;		/* names that wait for a person now */
+	guint cleaned;		/* files sent to the recycle folder after filing */
+} AxisMusicImportFolderReport;
+
+/* One run of the job: every import folder of Music looked at once. */
+gboolean
+axis_music_import_folder_run(
+	AxisMusic                    *self,
+	GCancellable                 *cancellable,
+	AxisMusicImportFolderReport  *report,
+	GError                      **error
+);
+
+/* For tests: how long a name must stay unchanged, in milliseconds (-1: the
+ * default). */
+void
+axis_music_set_import_settle_ms(
+	AxisMusic *self,
+	gint       ms
+);
+
+/* For tests: the entries one look at an import folder reads at most (0: the
+ * bound, AXIS_IMPORT_WATCH_MAX_ENTRIES). */
+void
+axis_music_set_import_look_max(
+	AxisMusic *self,
+	guint      entries
+);
+
+/**
+ * AxisMusicImportFolderChoices:
+ * @dest_root_id: the Music folder (of the kind Keep) an album it adds files
+ *   into; 0 for none yet
+ * @profile_id: the profile of an album it adds; 0 for the default one
+ * @add_albums: an album that is not in Axis is added with its switch off
+ *   (else it waits for a person's Add the album and file it)
+ * @cleanup: once an album is filed and no audio file is left in its
+ *   folder, the files left in it go to the recycle folder of the disk and
+ *   the folders left empty are removed
+ * @tags: "Tag what this folder brings in" (off by default): each song it
+ *   files is written with the album's facts from MusicBrainz, as a
+ *   download's is at import; off, it is filed byte for byte as it was put
+ *   there.  The folder's own choice, whatever "Write tags at import" says.
+ */
+typedef struct
+{
+	gint64   dest_root_id;
+	gint64   profile_id;
+	gboolean add_albums;
+	gboolean cleanup;
+	gboolean tags;
+} AxisMusicImportFolderChoices;
+
+gboolean
+axis_music_import_folder_save(
+	AxisMusic                          *self,
+	gint64                              root_id,
+	const AxisMusicImportFolderChoices *choices,
+	const gchar                        *user,
+	GError                            **error
+);
+
+typedef enum
+{
+	AXIS_MUSIC_DROP_ANSWER,		/* it is the album @title_id */
+	AXIS_MUSIC_DROP_ADD,		/* add the album it is, and file it */
+	AXIS_MUSIC_DROP_FILE,		/* the import's question answered: @how, @question */
+	AXIS_MUSIC_DROP_AGAIN,		/* look at it again */
+	AXIS_MUSIC_DROP_LEAVE		/* leave it there: no notice, nothing filed */
+} AxisMusicDropAction;
+
+/* A person's answer about what was put into an import folder, refused with
+ * %AXIS_MUSIC_ERROR_REFUSED when it is not one its state offers, and
+ * %AXIS_MUSIC_ERROR_EXPIRED when the question changed since the page was
+ * shown.  The job is queued. */
+gboolean
+axis_music_drop_act(
+	AxisMusic            *self,
+	gint64                drop_id,
+	AxisMusicDropAction   action,
+	gint64                title_id,
+	const gchar          *how,
+	const gchar          *question,
+	const gchar          *user,
+	GError              **error
+);
+
+/* One name in an import folder, for its page. */
+typedef struct
+{
+	gint64     id;
+	gchar     *shown;		/* its name, as shown */
+	gboolean   is_folder;
+	gchar     *state;		/* settling, waiting, importing, filed, left */
+	gchar     *code;		/* why it waits */
+	gchar     *reason;
+	guint      files;
+	guint      songs;
+	guint64    size;
+	gint64     title_id;
+	gchar     *title_label;	/* "Copperfen Nights by Bo Sample" */
+	gint64     album_id;
+	GArray    *candidates;	/* gint64 meta_title ids */
+	GPtrArray *candidate_labels;
+	gint64     import_id;
+	gchar     *import_reason;	/* the import's blocker's code, while blocked */
+	gchar     *question;	/* the token of the import's question */
+	gchar     *import_state;	/* its import's state (waiting, running...), %NULL for none */
+} AxisMusicDrop;
+
+void
+axis_music_drop_free(AxisMusicDrop *drop);
+
+typedef struct
+{
+	gint64     root_id;
+	gchar     *name;
+	gint64     dest_root_id;
+	gint64     profile_id;
+	gboolean   add_albums;
+	gboolean   cleanup;
+	gboolean   tags;		/* Tag what this folder brings in */
+	gboolean   chosen;		/* its choices were saved once, by a person */
+	GPtrArray *drops;		/* AxisMusicDrop: waiting first */
+	guint      total;		/* the names it holds, of which @drops are the first */
+} AxisMusicImportFolder;
+
+void
+axis_music_import_folder_free(AxisMusicImportFolder *folder);
+
+/* The import folders of Music and what is in each (at most 200 names of
+ * each, those that wait first). */
+gboolean
+axis_music_import_folders(
+	AxisMusic   *self,
+	GPtrArray  **folders,
+	GError     **error
+);
+
+/* Duplicates (axis-music-duplicates.c; design.md section 11, "Duplicates"):
+ * the copies of one album in the library, the album's own and each folder
+ * recognized as a second copy of it.  Nothing is ever chosen for a person. */
+typedef struct
+{
+	gchar     *key;		/* "u<unit id>", or "a" for the album's songs */
+	gchar     *root_name;
+	gchar     *folder;		/* shown */
+	gchar     *formats;		/* "FLAC", "FLAC, MP3" */
+	guint      songs;		/* its audio files */
+	guint      matched;		/* of them, files matched to a track of the album */
+	guint      unmatched;	/* of them, files Axis did not match to a track */
+	GPtrArray *unmatched_names;
+	guint64    size;
+	gboolean   own;		/* the album's own copy (its songs are linked) */
+	gchar     *reason;		/* what recognition said of it */
+	gchar     *digest;		/* of its files as they are, and of @lost */
+	GPtrArray *names;		/* the names of the files Delete this copy moves */
+	GPtrArray *lost;		/* the songs only this copy holds, by title */
+	GArray    *lost_ids;	/* gint64: their recordings, in the same order */
+} AxisMusicCopy;
+
+typedef struct
+{
+	gint64     album_id;
+	gchar     *label;
+	gchar     *signature;	/* of the copies, for Keep both */
+	GPtrArray *copies;		/* AxisMusicCopy */
+} AxisMusicCopies;
+
+void
+axis_music_copies_free(AxisMusicCopies *copies);
+
+/* The albums that have two copies or more, that a person did not keep
+ * both of as they are (at most 300); or with @album_id one album's
+ * copies, kept or not. */
+gboolean
+axis_music_copies_list(
+	AxisMusic   *self,
+	gint64       album_id,
+	GPtrArray  **albums,
+	GError     **error
+);
+
+/* Delete this copy: the audio files of the copy @key moved into the
+ * recycle folder of its disk (all of the album's own copy; of a second copy,
+ * those matched to a track of the album), while the copy and the songs only
+ * it holds are as @digest says (AXIS_MUSIC_ERROR_EXPIRED otherwise) and
+ * another copy stays.  Refused while an import or a grab of the album is
+ * open.  Once the own copy is gone, its second copies are recognized again
+ * first.  *@moved: how many files went. */
+gboolean
+axis_music_copy_delete(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *key,
+	const gchar  *digest,
+	const gchar  *user,
+	guint        *moved,
+	GError      **error
+);
+
+/* Keep both: the album is no longer listed while its copies are as
+ * @signature says. */
+gboolean
+axis_music_copies_keep(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *signature,
 	const gchar  *user,
 	GError      **error
 );

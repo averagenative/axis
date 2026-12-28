@@ -33,6 +33,13 @@
  * placeholder.  Without htmx the page waits for every kind (asked at once)
  * and shows them together.
  *
+ * What the person has comes first: in each kind's results, the titles that a
+ * module has a file of are under "In your library", before the others, on
+ * every tab.  Which they are is read from the modules' own figures
+ * (axis_web_actions_library()); no provider is asked for it.  A card of a
+ * book or an album that Axis manages opens its page in Books or Music, with
+ * the way back to these results; any other opens the title page.
+ *
  * Posters arrive after the text.  A result renders from the store at once;
  * a poster that is not kept yet was queued to be fetched (by the metadata
  * layer's own fetch threads, within the provider's limit), and its card
@@ -386,6 +393,7 @@ typedef struct
 	AxisMetaSearchAnswer        answer;
 	gchar                      *problem;	/* the question could not be asked */
 	guint                       shown;	/* how many of the answer are shown */
+	guint                       had;	/* how many of the shown ones the person has: the first ones */
 	GPtrArray                  *posters;	/* gchar * (nullable), one per shown title */
 	gboolean                    waited;	/* the search waited for the answer; else it was only queued */
 	gboolean                    known;	/* its number of titles is known (the tab shows it) */
@@ -414,7 +422,8 @@ typedef struct
 	Found             found[N_KINDS];
 	gboolean          any_provider;
 	gint64            asker;	/* the account of a person who is not an administrator, 0 for one who is */
-	GPtrArray        *shown;	/* AxisMetaTitle *, borrowed from the answers */
+	GPtrArray        *shown;	/* AxisMetaTitle *, borrowed from the answers: every title of a
+					 * kind that is shown, on this page of it or not */
 	AxisWebActionRun *actions;
 	GError           *error;
 } SearchWork;
@@ -605,6 +614,34 @@ ask_thread(gpointer data)
 	return NULL;
 }
 
+/*
+ * What the person has first, each part in the provider's order: from the
+ * modules' figures, which were read for every title of the answer, so that
+ * one beyond the first page of cards comes to the front too.  Returns how
+ * many there are.
+ */
+static guint
+had_first(
+	AxisWebActionRun *run,
+	GPtrArray        *titles
+){
+	g_autoptr(GPtrArray) others = g_ptr_array_new();
+	guint had = 0;
+	guint i;
+
+	for (i = 0; i < titles->len; i++) {
+		AxisMetaTitle *title = g_ptr_array_index(titles, i);
+
+		if (axis_web_actions_library(run, title, NULL))
+			titles->pdata[had++] = title;
+		else
+			g_ptr_array_add(others, title);
+	}
+	for (i = 0; i < others->len; i++)
+		titles->pdata[had + i] = g_ptr_array_index(others, i);
+	return had;
+}
+
 static void
 search_run(
 	AxisWebMeta *self,
@@ -689,24 +726,34 @@ search_run(
 		}
 	}
 
+	/* What the modules know of every title of the kinds shown. */
+	work->shown = g_ptr_array_new();
+	for (k = 0; k < N_KINDS; k++) {
+		Found *found = &work->found[k];
+
+		if (found->waited && found->answer.titles != NULL && shown_of(work, found->kind, G_MAXUINT) > 0)
+			for (i = 0; i < found->answer.titles->len; i++)
+				g_ptr_array_add(work->shown, g_ptr_array_index(found->answer.titles, i));
+	}
+	work->actions = axis_web_actions_collect(axis_web_get_actions(work->web), work->shown, AXIS_WEB_ACTION_CARD);
+
 	/* Posters: those that are kept are shown, the others are fetched now,
 	 * in the background, and arrive on their own. */
-	work->shown = g_ptr_array_new();
 	for (k = 0; k < N_KINDS; k++) {
 		Found *found = &work->found[k];
 
 		found->posters = g_ptr_array_new_with_free_func(g_free);
 		found->shown = found->waited && found->answer.titles != NULL ?
 			shown_of(work, found->kind, found->answer.titles->len) : 0;
+		if (found->shown > 0)
+			found->had = MIN(had_first(work->actions, found->answer.titles), found->shown);
 		for (i = 0; i < found->shown; i++) {
 			const AxisMetaTitle *title = g_ptr_array_index(found->answer.titles, i);
 
 			g_ptr_array_add(found->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
 				title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
-			g_ptr_array_add(work->shown, (gpointer)title);
 		}
 	}
-	work->actions = axis_web_actions_collect(axis_web_get_actions(work->web), work->shown, AXIS_WEB_ACTION_CARD);
 }
 
 /* ── Rendering ──────────────────────────────────────────────────── */
@@ -993,28 +1040,38 @@ album_line(const AxisMetaTitle *title)
 	return title->year > 0 ? g_strdup_printf("%s, %d", words, title->year) : g_strdup(words);
 }
 
-/* The cards of @found's shown titles, into a grid. */
+/* The cards of @found's shown titles from @first up to @end, into a grid. */
 static HtmxNode *
 cards_new(
 	const SearchWork *work,
 	HtmxRequest      *request,
 	const Found      *found,
+	guint             first,
+	guint             end,
 	AxisWebNotice    *placed
 ){
 	HtmxDiv *grid = htmx_div_new();
 	guint i;
 
 	htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
-	for (i = 0; i < found->shown; i++) {
+	for (i = first; i < end; i++) {
 		const AxisMetaTitle *title = g_ptr_array_index(found->answer.titles, i);
 		const gchar *poster = i < found->posters->len ? g_ptr_array_index(found->posters, i) : NULL;
-		/* Its page and its Add come back to this card, with the notice in it. */
-		g_autofree gchar *href = title->id > 0 ? axis_web_back_title_href(request, title->id) : NULL;
+		g_autofree gchar *own = NULL;
+		g_autofree gchar *href = NULL;
 		g_autofree gchar *place = g_strdup_printf("title-%" G_GINT64_FORMAT, title->id);
 		g_autofree gchar *line = NULL;
 		HtmxNode *extra = NULL;
 		HtmxNode *card;
 
+		/* Its page (the module's own of a title it manages, as a book's in
+		 * Books) and its Add come back to this card, with the notice in
+		 * it. */
+		axis_web_actions_library(work->actions, title, &own);
+		if (own != NULL)
+			href = axis_web_back_page_href(request, own);
+		else if (title->id > 0)
+			href = axis_web_back_title_href(request, title->id);
 		if (title->id > 0 && placed != NULL && axis_web_notice_is_at(placed, place)) {
 			extra = HTMX_NODE(htmx_div_new());
 			axis_web_notice_put(placed, extra, place);
@@ -1038,6 +1095,40 @@ cards_new(
 		ADD(grid, card);
 	}
 	return HTMX_NODE(grid);
+}
+
+/*
+ * @found's cards into @group: "In your library" first, then the others under
+ * a heading of their own; no heading at all when the person has none of
+ * them.  @under_heading: the kind's name is a heading above these.
+ */
+static void
+add_cards(
+	const SearchWork *work,
+	HtmxRequest      *request,
+	const Found      *found,
+	gboolean          under_heading,
+	AxisWebNotice    *placed,
+	HtmxNode         *group
+){
+	guint part;
+
+	for (part = 0; part < 2; part++) {
+		guint first = part == 0 ? 0 : found->had;
+		guint end = part == 0 ? found->had : found->shown;
+
+		if (first == end)
+			continue;
+		if (found->had > 0) {
+			HtmxHeading *heading = under_heading ? htmx_h3_new() : htmx_h2_new();
+			g_autofree gchar *others = g_strdup_printf("Other %s", kind_word(found->kind));
+
+			htmx_element_add_class(HTMX_ELEMENT(heading), part == 0 ? "title-group-had" : "title-group-others");
+			htmx_node_set_text_content(HTMX_NODE(heading), part == 0 ? "In your library" : others);
+			ADD(group, heading);
+		}
+		ADD(group, cards_new(work, request, found, first, end, placed));
+	}
 }
 
 /* "Show all 23 movies", or "Show more", when not every title is shown. */
@@ -1084,7 +1175,7 @@ group_new(
 		add_label_and_count(heading, kind_heading(found->kind), total, TRUE);
 		ADD(group, heading);
 	}
-	ADD(group, cards_new(work, request, found, placed));
+	add_cards(work, request, found, work->tab == TAB_ALL, placed, HTMX_NODE(group));
 	add_more(work, found, HTMX_NODE(group));
 	return HTMX_NODE(group);
 }
@@ -1114,7 +1205,8 @@ artist_item(const AxisMetaMusicArtist *artist)
 }
 
 /*
- * Music's results: the artists, then the albums.  An administrator is told
+ * Music's results: the albums the person has, the artists, then the other
+ * albums.  An administrator is told
  * what was not asked (a search typed and not yet sent asks MusicBrainz
  * nothing) and where albums are found by their title (Add music).
  */
@@ -1141,6 +1233,15 @@ music_group_new(
 	if (admin && !found->asked && found->problem == NULL)
 		ADD(group, axis_web_storage_text("help", "These are the artists and albums Axis has stored. Press Enter to "
 			"look for artists on MusicBrainz too."));
+	/* The albums the person has, before everything else. */
+	if (found->had > 0) {
+		HtmxHeading *heading = htmx_h3_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(heading), "title-group-had");
+		htmx_node_set_text_content(HTMX_NODE(heading), "In your library");
+		ADD(group, heading);
+		ADD(group, cards_new(work, request, found, 0, found->had, placed));
+	}
 	if (artists > 0) {
 		HtmxHeading *heading = htmx_h3_new();
 		HtmxUl *list = htmx_ul_new();
@@ -1156,12 +1257,14 @@ music_group_new(
 		}
 		ADD(group, list);
 	}
-	if (found->shown > 0) {
+	if (found->shown > found->had) {
 		HtmxHeading *heading = htmx_h3_new();
 
-		htmx_node_set_text_content(HTMX_NODE(heading), "Albums");
+		htmx_node_set_text_content(HTMX_NODE(heading), found->had > 0 ? "Other albums" : "Albums");
 		ADD(group, heading);
-		ADD(group, cards_new(work, request, found, placed));
+		ADD(group, cards_new(work, request, found, found->had, found->shown, placed));
+	}
+	if (found->shown > 0) {
 		add_more(work, found, HTMX_NODE(group));
 	} else if (artists == 0) {
 		/* (Only on Music's own tab: "All" leaves Music out when it found

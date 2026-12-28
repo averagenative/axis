@@ -168,10 +168,11 @@ artist is read again about once a day. To see it, open **Activity**, then
 
 The job keeps to a share of the requests that MusicBrainz allows Axis, so
 that your searches and the recognition of your music go on while it reads.
-MusicBrainz allows one request a second. The setting **Share of MusicBrainz's
+Axis asks MusicBrainz at most once every 1.25 seconds, under the one request
+a second that MusicBrainz allows. The setting **Share of MusicBrainz's
 requests for followed artists**, in the **Music settings** card under
 **System**, then **General**, then **Settings**, is the share in percent of
-the 3,600 requests of an hour. The default is 50. Reading one
+the 2,880 requests of an hour. The default is 50. Reading one
 artist takes one request for each 100 albums that MusicBrainz lists for them.
 
 Axis counts what the job asked in the last hour in its database, so that a

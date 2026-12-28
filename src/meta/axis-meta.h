@@ -86,6 +86,9 @@ G_BEGIN_DECLS
 
 /* One request's deadline at the provider. */
 #define AXIS_META_REQUEST_TIMEOUT_MS  10000
+/* And one for opening the connection, before it, of a provider whose
+ * connection is kept (AxisMetaProviderInfo.keep_connection). */
+#define AXIS_META_CONNECT_TIMEOUT_MS  30000
 
 /* The largest answer read from a provider's API. */
 #define AXIS_META_MAX_ANSWER_BYTES    (2 * 1024 * 1024)
@@ -200,6 +203,7 @@ typedef struct
 	guint token_renew_s;	/* a login's token is renewed after this (0: AXIS_META_TOKEN_RENEW_S) */
 	guint signin_poll_ms;
 	guint art_patience_ms;
+	guint person_busy_ms;	/* 0: AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS */
 } AxisMetaTuning;
 
 void
@@ -908,6 +912,16 @@ axis_meta_share_set_clock(
 	gint64    at_us
 );
 
+/* For tests: the waits of the provider named @provider (a pause it asked
+ * for, the back-off after its failures) are over, as if their time had
+ * passed; its failures in a row are kept (axis_meta_limiter_skip_waits()).
+ * FALSE when there is no such provider. */
+gboolean
+axis_meta_skip_waits(
+	AxisMeta    *self,
+	const gchar *provider
+);
+
 typedef struct
 {
 	AxisMetaSeason *season;		/* (nullable) with its episodes */
@@ -1369,6 +1383,21 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  * @status: when it failed on the provider's answer of an error status (a
  *   4xx or a 5xx), that status; 0 when it worked, or failed with no such
  *   answer (not reached, too slow, an answer that could not be read)
+ * @answered: of the requests, those MusicBrainz answered (that it knows no
+ *   such thing is an answer)
+ * @turned_away: of them, those it turned away because it was busy
+ * @busy: it failed because MusicBrainz was busy to the end of the time or
+ *   the tries it had (a limit of the whole service, never of this address)
+ * @busy_until_us: (in): until when (g_get_monotonic_time()) a request that
+ *   MusicBrainz turns away because it is busy may be sent again, at the
+ *   provider's pace; 0 for the default, a person's
+ *   %AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all and the background's
+ *   twice.  axis_meta_music_read_clear() leaves it as it is
+ * @end_us: (in): no request starts at or after this time
+ *   (g_get_monotonic_time()); 0 for no such end.  Left as it is too
+ * @unconnected: it failed for want of a connection (none open in time,
+ *   refused, or dropped as it opened), so MusicBrainz answered nothing
+ * @late: it failed because that time came before it was done
  * @whole: the list was read to its end, the count the answers give reached
  *   by the entries they listed and by distinct ones (or, without a count, a
  *   page short of a full one), none of it left out, and no more than Axis
@@ -1386,6 +1415,13 @@ typedef struct
 	gboolean  whole;
 	guint     requests;
 	guint     status;
+	guint     answered;
+	guint     turned_away;
+	gboolean  busy;
+	gint64    busy_until_us;
+	gint64    end_us;
+	gboolean  late;
+	gboolean  unconnected;
 } AxisMetaMusicRead;
 
 void
@@ -1397,7 +1433,9 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read);
  * for the answer, as on the Add page), its requests go before the
  * background's, and each waits for its turn a few seconds at most
  * (%AXIS_META_DEFAULT_WAIT_MS), so that a long pause the provider asked for
- * fails it at once rather than holding the page.  They are for an
+ * fails it at once rather than holding the page; one turned away because
+ * the provider is busy is sent again a few times (AxisMetaMusicRead.busy_until_us).
+ * They are for an
  * administrator's pages and for jobs; what a person who is not an
  * administrator causes goes through a function that names them
  * (axis_meta_music_find_artists_for()), within their share of the
@@ -1506,7 +1544,7 @@ axis_meta_music_fetch_artist_albums_within(
  * album is under way asks nothing, waits for it (until @cancellable or the
  * stop ends the wait, %AXIS_META_ERROR_CANCELLED) and returns its outcome,
  * so that no two lists of one album are stored between each other and an
- * older one cannot mark a newer release gone.
+ * older one cannot mark a newer release gone; @read's requests are then 0.
  */
 gboolean
 axis_meta_music_fetch_releases(
@@ -1519,15 +1557,130 @@ axis_meta_music_fetch_releases(
 );
 
 /* The release @mbid with its album, both stored; *@title_id is the album's
- * store id. */
+ * store id.  @read (nullable) says how many requests it sent (0 when it
+ * failed before one reached the provider: held back, or switched off), as
+ * for the three below. */
 gboolean
 axis_meta_music_fetch_release(
-	AxisMeta      *self,
-	const gchar   *mbid,
-	gboolean       person,
-	GCancellable  *cancellable,
-	gint64        *title_id,
-	GError       **error
+	AxisMeta           *self,
+	const gchar        *mbid,
+	gboolean            person,
+	GCancellable       *cancellable,
+	gint64             *title_id,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/**
+ * axis_meta_music_find_albums:
+ * @artist: (nullable): the album's artist as a file's tags or a folder's
+ *   name give it
+ * @album: its title
+ * @title_ids: (out) (transfer full): the albums (release groups) found, as
+ *   stored, in the answer's order (its first page)
+ *
+ * A search of release groups for the recognition of a Music folder (stage
+ * 4), with each album found stored.  Without @person it is in the
+ * background lane, after every person's request.
+ */
+gboolean
+axis_meta_music_find_albums(
+	AxisMeta           *self,
+	const gchar        *artist,
+	const gchar        *album,
+	gboolean            person,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/**
+ * axis_meta_music_search_albums:
+ * @provider: the provider of music
+ * @text: what a person typed
+ * @cancellable: (nullable): ends it early
+ * @answer: (out): as axis_meta_search_page()'s, its first page
+ * @read: (out): its requests, and whether it failed because MusicBrainz was
+ *   busy (.busy) or for want of a connection (.unconnected)
+ *
+ * As axis_meta_search_page() of albums, from the saved search while that is
+ * fresh, but asked on the calling thread, which it blocks until the look-up
+ * itself ends: at most the time for its turn, for the connection and for
+ * one answer (%AXIS_META_DEFAULT_WAIT_MS, %AXIS_META_CONNECT_TIMEOUT_MS and
+ * %AXIS_META_REQUEST_TIMEOUT_MS: 44 seconds).  For the Music module's own
+ * look-ups, which no page waits for to their end and which join two
+ * people's one question (axis-music-lookup.c).
+ *
+ * Returns: %FALSE for words that cannot be looked for, or a fault of
+ *   Axis's own; a provider that did not answer is @answer's .saved and
+ *   .problem, with %TRUE
+ */
+gboolean
+axis_meta_music_search_albums(
+	AxisMeta              *self,
+	const gchar           *provider,
+	const gchar           *text,
+	GCancellable          *cancellable,
+	AxisMetaSearchAnswer  *answer,
+	AxisMetaMusicRead     *read,
+	GError               **error
+);
+
+/**
+ * axis_meta_music_find_albums_of_words:
+ * @artists: (array zero-terminated=1): the artists the album may be by, each
+ *   some words with a space between them
+ * @albums: (array zero-terminated=1): the titles it may have, written so
+ *
+ * As axis_meta_music_find_albums(), of a search that is no phrase: the
+ * release groups that hold every word of one of @albums, by a credit that
+ * holds every word of one of @artists, in any order.  In the background
+ * lane.  What it finds may be another album; the caller compares.
+ */
+gboolean
+axis_meta_music_find_albums_of_words(
+	AxisMeta            *self,
+	const gchar *const  *artists,
+	const gchar *const  *albums,
+	GCancellable        *cancellable,
+	GArray             **title_ids,
+	AxisMetaMusicRead   *read,
+	GError             **error
+);
+
+/**
+ * axis_meta_music_find_artist_albums_of_words:
+ * @artist_mbid: the MusicBrainz id of the artist
+ * @words: some words with a space between them
+ *
+ * As axis_meta_music_find_albums_of_words(), among the albums credited to one
+ * artist: those whose title holds any of @words, the ones with the most of
+ * them first (the first page).
+ */
+gboolean
+axis_meta_music_find_artist_albums_of_words(
+	AxisMeta           *self,
+	const gchar        *artist_mbid,
+	const gchar        *words,
+	GCancellable       *cancellable,
+	GArray            **title_ids,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
+/* The album (release group) @mbid looked up and stored, as the
+ * recognition of a Music folder takes one its files' tags name; *@title_id
+ * is its store id. */
+gboolean
+axis_meta_music_fetch_album(
+	AxisMeta           *self,
+	const gchar        *mbid,
+	gboolean            person,
+	GCancellable       *cancellable,
+	gint64             *title_id,
+	AxisMetaMusicRead  *read,
+	GError            **error
 );
 
 /* The recordings of the title @title (by @artist, nullable), not stored

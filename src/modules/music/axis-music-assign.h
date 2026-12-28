@@ -23,7 +23,20 @@
  * costs nothing within the grace and the whole penalty at
  * %AXIS_MUSIC_LENGTH_FULL_MS; the grace is %AXIS_MUSIC_GRACE_MS for a CD, a
  * web source and a source that is not stated, %AXIS_MUSIC_GRACE_LONG_MS for
- * vinyl and the live sources.
+ * vinyl and the live sources.  (Stage 4.)  A pair whose title and number
+ * are the track's is also told whether its length is within
+ * %AXIS_MUSIC_GRACE_LONG_MS (AxisMusicPair.length_fits_anchored), which
+ * recognition holds a pair to; its distance is the same either way.
+ * And a recording id that is not the track's is left out of such a pair's
+ * distance when its length is within that grace too, or not known, as if
+ * the file had none: the title, the place and the length say it is this
+ * track, and an id alone that disagrees is more often a stale tag than
+ * another song (AxisMusicPair.recording_differs).  The same id always
+ * counts, and another id on any other pair weighs as before.  And a title
+ * that is not the track's is taken as the track's
+ * (AxisMusicPair.title_fits_anchored) when it is close to it
+ * (axis_music_titles_near()) and the number and the length within the plain
+ * grace name the track; its soft distance is the same.
  *
  * Every text is taken from outside (tags, names, MusicBrainz) and bounded
  * by axis-music-words.h; a title compared by its letters is cut to
@@ -64,6 +77,12 @@ G_BEGIN_DECLS
 /* The bytes of a folded title that its edit distance reads. */
 #define AXIS_MUSIC_TITLE_COMPARE_BYTES   64
 
+/* (Stage 4, rule 4.)  Two titles whose folded forms' edit distance over the
+ * longer's length is at most this are close (axis_music_titles_near()): one
+ * letter of 5, two of 10.  "Saltglass" and "Saltgrass" are 1 of 9, 0.11;
+ * "Intro" and "Outro" 2 of 5, 0.4. */
+#define AXIS_MUSIC_TITLE_NEAR_MAX        0.20
+
 /* The weights. */
 #define AXIS_MUSIC_WEIGHT_RECORDING      10.0
 #define AXIS_MUSIC_WEIGHT_RELEASE        5.0
@@ -78,10 +97,31 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_WEIGHT_TRACK_INDEX    1.0
 #define AXIS_MUSIC_WEIGHT_UNMATCHED      0.9
 #define AXIS_MUSIC_WEIGHT_MISSING        0.6
+/* (Stage 4.)  The files' "track 3 of 12" against the release's count, where
+ * the folder says it (AxisMusicFolderFacts.track_total). */
+#define AXIS_MUSIC_WEIGHT_TRACK_TOTAL    2.0
+
+/* (Stage 4.)  A folder of at least this many files may have outliers, and
+ * at most one file in this many of it (design.md section 11). */
+#define AXIS_MUSIC_OUTLIERS_FROM         4
+#define AXIS_MUSIC_OUTLIERS_PER          10
 
 /* The grace of a release's source (AxisMusicSource of its name). */
 gint64
 axis_music_grace_ms(AxisMusicSource source);
+
+/**
+ * axis_music_outliers_allowed:
+ * @n_files: the files of a folder, every one a track of the release by its
+ *   title and by its disc and number
+ *
+ * (Stage 4.)  How many of them recognition takes although their length is
+ * farther from their track's than %AXIS_MUSIC_GRACE_LONG_MS: none below
+ * %AXIS_MUSIC_OUTLIERS_FROM files, then one, then one in
+ * %AXIS_MUSIC_OUTLIERS_PER (2 of 27, 20 of 200).
+ */
+guint
+axis_music_outliers_allowed(guint n_files);
 
 /**
  * AxisMusicFileFacts:
@@ -136,6 +176,13 @@ typedef struct
  * @media: the discs the folder has (disc folders, or the disc totals of the
  *   tags), or -1
  * @various: the files say Various Artists
+ * @track_total: (stage 4) the number of tracks the files' tags say their
+ *   album has ("3 of 12"), as most of them say it, or 0: weighed against
+ *   the release's count, or its medium's
+ * @present_only: (stage 4) a track without a file costs nothing: the
+ *   files a person keeps of an album are judged by how well they fit, not
+ *   by how many of its tracks are not there (recognition, never an
+ *   import)
  */
 typedef struct
 {
@@ -145,6 +192,8 @@ typedef struct
 	gint         year;
 	gint         media;
 	gboolean     various;
+	gint         track_total;
+	gboolean     present_only;
 } AxisMusicFolderFacts;
 
 /**
@@ -180,14 +229,48 @@ typedef struct
  * @length_fits: its length is within the grace of the track's, or one of
  *   the two is not known
  * @length_near: within twice the grace
+ * @number_fits: (stage 4) the file states a number, and it is the track's:
+ *   its position on its medium (on the file's disc, when the file states
+ *   one), or its position on the release when the file states no disc
+ * @length_known: (stage 4) both lengths are known
+ * @longer_ms: (stage 4) how much longer the file is than the track (less
+ *   than 0: shorter), 0 when @length_known is not
+ * @length_fits_anchored: (stage 4) @length_fits, or the title and the
+ *   number are the track's (@title_fits, @number_fits) and the length is
+ *   within %AXIS_MUSIC_GRACE_LONG_MS of the track's, whatever the grace: a
+ *   length entered by hand in whole seconds, or a ripper's gap, is no
+ *   reason to doubt a track that its title and number name.  What
+ *   recognition holds a pair to (design.md section 11); an import reads
+ *   @length_fits.
+ * @recording_differs: (stage 4) the file states a recording id, the track
+ *   has one, and they are not the same.  On a pair that its title, its
+ *   number and its length name (@title_fits_anchored, @number_fits,
+ *   @length_fits_anchored) the id is left out of @distance, as a stale tag;
+ *   on any other pair it weighs %AXIS_MUSIC_WEIGHT_RECORDING.  Kept for
+ *   later stages (Fix tags), which may write the track's id.
+ * @title_fits_anchored: (stage 4, rule 4) @title_fits, or the title is
+ *   close to the track's (axis_music_titles_near()), the number is the
+ *   track's (@number_fits) and both lengths are known and within the plain
+ *   grace (@length_known, @length_fits; not the long grace of
+ *   @length_fits_anchored, so that a close title and a long length never
+ *   vouch for each other): a title tag typed a little otherwise, not another
+ *   song.  What recognition holds a pair to; an import reads @title_fits,
+ *   and so does whoever needs the exact fact (Fix tags corrects such a
+ *   title).
  */
 typedef struct
 {
 	gint     track;
 	gdouble  distance;
 	gboolean title_fits;
+	gboolean title_fits_anchored;
 	gboolean length_fits;
 	gboolean length_near;
+	gboolean number_fits;
+	gboolean length_known;
+	gint64   longer_ms;
+	gboolean length_fits_anchored;
+	gboolean recording_differs;
 } AxisMusicPair;
 
 /**
@@ -199,6 +282,9 @@ typedef struct
  *   (-1 with nothing matched)
  * @matched, @unmatched, @missing: files with a track, files without one,
  *   tracks without a file
+ * @total_fits: 1 when the folder's @track_total is the release's number of
+ *   tracks or that of a medium its files are on, 0 when it is not, -1 when
+ *   the folder says none
  */
 typedef struct
 {
@@ -212,6 +298,7 @@ typedef struct
 	guint          matched;
 	guint          unmatched;
 	guint          missing;
+	gint           total_fits;
 } AxisMusicAssignment;
 
 void
@@ -252,6 +339,47 @@ axis_music_title_distance(
 );
 
 /**
+ * axis_music_titles_near:
+ *
+ * (Stage 4, rule 4.)  Whether two song titles are one
+ * (axis_music_titles_same()) or close: each has a folded form (a title of
+ * signs alone is only ever the same), they hold the same numbers (each run
+ * of digits), roman numerals, numbers in words and words that name another
+ * recording or part ("live", "remix", "reprise", "intro", "outro" and the
+ * like) in the same order, and their folded forms are the same once their
+ * spaces are removed ("Saltmere 214" and "Saltmere214", "Wadin'In" and "Wadin'
+ * In") or their edit distance over the longer's length is at most
+ * %AXIS_MUSIC_TITLE_NEAR_MAX ("Saltglass" and "Saltgrass").  "Part 1" is not
+ * "Part 2", "Intro" not "Outro", and "Example Light (Live)" not "Example
+ * Light".  A pair's title is taken by this only when its number and its
+ * length name the track too (AxisMusicPair.title_fits_anchored).
+ */
+gboolean
+axis_music_titles_near(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
+ * axis_music_titles_likeness:
+ *
+ * (Recognition's rule 6, its last try.)  How alike two titles of albums are,
+ * from 0 to 1, to choose among an artist's albums: 1 when they are one
+ * (axis_music_titles_same()) or are once their spaces are removed; else twice
+ * the words that both have over all their words, a word that differs by a
+ * letter of five counted ("light" and "lights"), and as much, times 0.9, for
+ * the part of either before a ": "; 0 when they share less than half of the
+ * words that say something ("the", "of", "vol" and single letters do not).
+ * It only chooses and orders the candidates of a question: "Riverton" is
+ * like "Riverton II", and nothing is recognized by it.
+ */
+gdouble
+axis_music_titles_likeness(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
  * axis_music_artist_distance:
  *
  * As axis_music_title_distance(), 0 when the two credits are one
@@ -279,7 +407,9 @@ axis_music_edit_distance(
  * @pair: (out) (optional): the pair's facts
  *
  * The distance of one file from one track: its title (always), its length,
- * its number, its artist and its recording id (when the file says them).
+ * its number, its artist and its recording id (when the file says them; a
+ * recording id that is not the track's is left out on a pair that its
+ * title, number and length name: AxisMusicPair.recording_differs).
  */
 gdouble
 axis_music_track_distance(
@@ -313,7 +443,8 @@ axis_music_assign(
  * axis_music_name_facts:
  * @name: a file's name, its extension with it ("03 - Example Light.flac",
  *   "1-03 Example Light.mp3", "Bo Sample - 03 - Example Light.ogg",
- *   "A1. Example Light.flac")
+ *   "A1. Example Light.flac", "Track 03.mp3" and "track03.flac", which give
+ *   a number and no title)
  * @number: (out): its track number, or -1
  * @disc: (out): its disc, when the name says it ("1-03", "103" is not
  *   read as a disc), or -1

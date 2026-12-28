@@ -1534,6 +1534,105 @@ test_presets_refused(Page *fx, gconstpointer data)
 
 /* ── Registration ───────────────────────────────────────────────── */
 
+/* ── Music ──────────────────────────────────────────────────────── */
+
+/* An event of the album @album, @kind, by @user (nullable), @when (SQL). */
+static gint64
+add_music_event(
+	Fixture     *fx,
+	gint64       album,
+	gint64       title,
+	const gchar *kind,
+	const gchar *user,
+	const gchar *when
+){
+	g_autofree gchar *by = user != NULL ? g_strdup_printf("'%s'", user) : g_strdup("NULL");
+
+	return qi(fx, "INSERT INTO music_event (album_id, title_id, title_label, kind, text, by_user, created_at) VALUES"
+		" (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'Made-up Copperfen Nights by Bo Sample', '%s', 'As the test"
+		" made it.', %s, %s) RETURNING id", album, title, kind, by, when);
+}
+
+/* A grab of the album @album, closed @when (SQL). */
+static gint64
+add_music_grab(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *when
+){
+	fx->made++;
+	return qi(fx, "INSERT INTO music_grab (album_id, release_name, protocol, name_key, sent_at, closed_at,"
+		" close_reason) VALUES (%" G_GINT64_FORMAT ", 'Bo Sample - Made-up Copperfen Nights %u (2019) [FLAC]',"
+		" 'usenet', 'made-up-%u', %s, %s, 'failed') RETURNING id", album, fx->made, fx->made, when, when);
+}
+
+/*
+ * Task 3.80: an album's history and grabs are kept and pruned as the other
+ * modules' are.  Events: beyond the album's latest 30, the old ones go;
+ * when it was added, what a person did and what is recent stay.  Grabs:
+ * beyond the album's latest five, an old closed one goes, unless the
+ * blocklist names it.
+ */
+static void
+test_music(Fixture *fx, gconstpointer data)
+{
+	AxisHistoryReport report;
+	gint64 title;
+	gint64 album;
+	gint64 first;
+	gint64 added;
+	gint64 person;
+	gint64 old_grab;
+	gint64 blocked_grab;
+	guint i;
+
+	(void)data;
+	title = qi(fx, "INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES ('album',"
+		" 'Made-up Copperfen Nights', 2019, 'released', 'fixture', 'm1') RETURNING id");
+	album = qi(fx, "INSERT INTO music_album (title_id, profile_id) SELECT %" G_GINT64_FORMAT ", min(id) FROM"
+		" music_profile RETURNING id", title);
+	g_assert_cmpint(album, >, 0);
+
+	/* Events. */
+	added = add_music_event(fx, album, title, "added", NULL, OLD);
+	person = add_music_event(fx, album, title, "changed", "root", OLD);
+	first = add_music_event(fx, album, title, "searched", NULL, OLD);
+	for (i = 0; i < 39; i++)
+		add_music_event(fx, album, title, "searched", NULL, OLD);
+	for (i = 0; i < 5; i++)
+		add_music_event(fx, album, title, "searched", NULL, RECENT);
+	/* Grabs: the oldest two, one of them on the blocklist, then five. */
+	blocked_grab = add_music_grab(fx, album, OLD);
+	sql(fx, "INSERT INTO music_blocklist (album_id, key, name_key, release_name, reason, grab_id) VALUES (%"
+		G_GINT64_FORMAT ", 'name:made-up-blocked', 'made-up-blocked', 'Bo Sample - Made-up Copperfen Nights (2019)"
+		" [FLAC]', 'failed', %" G_GINT64_FORMAT ")", album, blocked_grab);
+	old_grab = add_music_grab(fx, album, OLD);
+	for (i = 0; i < AXIS_HISTORY_GRABS_KEPT; i++)
+		add_music_grab(fx, album, OLD);
+
+	run(fx, &report);
+	/* 47 events: the latest 30 of the album stay (5 recent, 25 old), and
+	 * of the 17 older, the added and the person's stay. */
+	g_assert_cmpuint(report.deleted[AXIS_HISTORY_MUSIC_EVENTS], ==, 15);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM music_event"), ==, AXIS_HISTORY_EVENTS_KEPT + 2);
+	g_assert_false(exists(fx, "music_event", first));
+	g_assert_true(exists(fx, "music_event", added));
+	g_assert_true(exists(fx, "music_event", person));
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM music_event WHERE created_at > now() - interval '30 days'"), ==, 5);
+	g_assert_cmpuint(report.deleted[AXIS_HISTORY_MUSIC_GRABS], ==, 1);
+	g_assert_false(exists(fx, "music_grab", old_grab));
+	g_assert_true(exists(fx, "music_grab", blocked_grab));
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM music_grab"), ==, AXIS_HISTORY_GRABS_KEPT + 1);
+	/* The other modules' rows are not touched by Music's. */
+	g_assert_cmpuint(report.deleted[AXIS_HISTORY_SERIES_EVENTS], ==, 0);
+	g_assert_cmpuint(report.deleted[AXIS_HISTORY_BOOK_EVENTS], ==, 0);
+
+	/* A second run finds nothing more. */
+	run(fx, &report);
+	g_assert_cmpuint(report.deleted[AXIS_HISTORY_MUSIC_EVENTS], ==, 0);
+	g_assert_cmpuint(report.deleted[AXIS_HISTORY_MUSIC_GRABS], ==, 0);
+}
+
 #define ADD(name, func) AXIS_TEST_ADD_DB_CASE("/history/" name, Fixture, NULL, func)
 
 int
@@ -1571,6 +1670,8 @@ main(int argc, char **argv)
 
 		g_test_add(path, Fixture, &import_rules[i], fixture_setup, test_import_kept, fixture_teardown);
 	}
+
+	ADD("retention/music", test_music);
 
 	ADD("runs/a-chain-in-one-run", test_chain_in_one_run);
 	ADD("runs/batches-are-bounded", test_batches_are_bounded);

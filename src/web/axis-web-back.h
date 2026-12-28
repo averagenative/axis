@@ -72,6 +72,34 @@ axis_web_back_title_href(
 	gint64       title_id
 );
 
+/**
+ * axis_web_back_page_href:
+ * @page: the path of a module's own page of a title ("/books/5")
+ *
+ * Returns: (transfer full): @page opened from the list @request is for, or,
+ *   on a title page, from the list that page was opened from:
+ *   "<page>?from=<list>", so that axis_web_back_line_new() leads there
+ */
+gchar *
+axis_web_back_page_href(
+	HtmxRequest *request,
+	const gchar *page
+);
+
+/**
+ * axis_web_back_line_new:
+ * @title_id: the title the page is for
+ *
+ * Returns: (transfer full) (nullable): the line "Back to the search results"
+ *   (to Discover, to the list), a link to the card of the title there, or
+ *   %NULL for a page that was not opened from a list
+ */
+HtmxNode *
+axis_web_back_line_new(
+	HtmxRequest *request,
+	gint64       title_id
+);
+
 /* The query parameter of a title page that carries the place an Add comes
  * back to when the list drops the card of what is added (see
  * axis_web_back_set_add_return()). */

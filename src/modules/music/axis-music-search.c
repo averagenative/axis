@@ -87,6 +87,7 @@ typedef struct
 	GPtrArray        *secondary;	/* utf8: "live", "soundtrack", ... */
 	gboolean          official;	/* it has an official release */
 	gint64            wait_since_us;	/* the start of the profile's wait, 0 for now */
+	gboolean          by_switch;	/* Axis's own search, for "Get this album": not a person's look or grab */
 	/* Its format profile. */
 	AxisMusicProfile *profile;
 	AxisMusicRules    rules;
@@ -157,7 +158,7 @@ load(
 	}
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT r.name, coalesce(r.volume_id, 0), v.name,"
-	        " coalesce(floor(extract(epoch FROM a.waiting_since) * 1000000)::bigint, 0)"
+	        " coalesce(floor(extract(epoch FROM a.waiting_since) * 1000000)::bigint, 0), " AXIS_MUSIC_COPY_WAITS_SQL("a")
 	        " FROM music_album a LEFT JOIN library_root r ON r.id = a.root_id LEFT JOIN volume v ON v.id = r.volume_id"
 	        " WHERE a.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
@@ -169,6 +170,7 @@ load(
 	album->title = g_strdup(facts->title);
 	album->credit = g_strdup(facts->artist);
 	album->year = facts->year;
+	album->by_switch = !target->by_hand;
 	album->primary_type = g_strdup(facts->primary_type);
 	if (!axis_music_profile_get(self, facts->profile_id, &album->profile, error)) {
 		album_free(album);
@@ -215,6 +217,11 @@ load(
 		*skip = "it has every song in the library";
 	else if (!target->by_hand && !facts->get_missing)
 		*skip = "Get this album is off for it";
+	/* (Stage 4's second part.)  A copy of it in a Music folder waits to be
+	 * recognized again: its songs may be there. */
+	else if (!target->by_hand && axis_db_result_get_n_rows(row) > 0 &&
+	         g_strcmp0(axis_db_result_get_text(row, 0, 4), "t") == 0)
+		*skip = "a copy of it in a Music folder waits to be recognized again";
 	else if (!target->by_hand && facts->future)
 		*skip = "it is not out yet";
 	*want_out = want;
@@ -866,20 +873,31 @@ claim_check(
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, want->owner_id);
+	const Album *album = want->data;
 	const gchar *params[1];
+	gboolean on = FALSE;
 
 	(void)data;
-	(void)grab;
 	*gone = FALSE;
 	*in_flight = FALSE;
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM music_grab g WHERE g.album_id = a.id"
-	        " AND g.closed_at IS NULL) FROM music_album a WHERE a.id = $1::bigint", 1, params, &row, error))
+	        " AND g.closed_at IS NULL), a.get_missing FROM music_album a WHERE a.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(row) == 0)
+	if (axis_db_result_get_n_rows(row) == 0) {
 		*gone = TRUE;
-	else
-		axis_db_result_get_boolean(row, 0, 0, in_flight);
+		return TRUE;
+	}
+	axis_db_result_get_boolean(row, 0, 0, in_flight);
+	axis_db_result_get_boolean(row, 0, 1, &on);
+	/* Switched off since the search began, by a person or by Remove and
+	 * recycle its files before it moves the first song: a search of Axis's
+	 * own downloads nothing for it any more. */
+	if (!*in_flight && !on && !grab->manual && album != NULL && album->by_switch) {
+		g_free(want->refusal);
+		want->refusal = g_strdup("Get this album was switched off meanwhile");
+		*in_flight = TRUE;
+	}
 	return TRUE;
 }
 
@@ -1253,6 +1271,9 @@ axis_music_run_schedule(
 		"  AND j.state IN ('queued', 'running'))"
 		/* (Task 3.16.)  One whose every song is filed, as load() skips it. */
 		" AND NOT " AXIS_MUSIC_WHOLE_SQL
+		/* (Stage 4's second part.)  Nor one a copy of which waits to be
+		 * recognized again, as load() skips it. */
+		" AND NOT " AXIS_MUSIC_COPY_WAITS_SQL("a")
 		" ORDER BY a.last_search_at ASC NULLS FIRST, a.added_at, a.id LIMIT 500", 0, NULL, &rows, error);
 	for (i = 0; ok && i < axis_db_result_get_n_rows(rows); i++) {
 		AxisVolumeState state = AXIS_VOLUME_OFFLINE;

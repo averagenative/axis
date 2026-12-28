@@ -472,6 +472,14 @@ Tests, `books`, `helper-sandbox` and storage:
 - [x] 10.163 The Send to Kindle card names what is sent: the EPUB file, the PDF file, or the EPUB copy that Axis made for a file of the MOBI family.
 - [x] 10.164 Tests, each seen to fail with its change taken out: `/books/devices/rename` and `/web/books/device-rename`; `/web/books/no-autocorrect`; `/books/kindle/from-is-the-user` and `/web/books/from-empty`; `/books/kindle/card-says-what-is-sent` and `/web/books/card-says-what-is-sent`. No migration.
 
+### Send to Kindle: several devices with one Send (the owner's request of 2026-12-27)
+
+- [x] 10.167 The Send to Kindle card of a person with two approved devices or more has a box for each, by its name, and one Send, the card's one filled button; the boxes wrap on a phone. Ticked when the card is drawn: the devices of the person's last send by hand, of any book, made with one Send (the sends of one Send share their transaction's `created_at`), else the device added first. One device: the card as it was.
+- [x] 10.168 `POST /books/:id/send` takes `device-<id>=yes` for each box ticked, as the follow's review takes its ticked books, and still `device=<id>`; none ticked shows the card again with "Tick at least one device." and sends nothing. `axis_books_send_ask_several()` checks each device as one alone (`axis_books_send_ask()` is it with one device), counts each as one send of the limits, and makes one send and one job for each in one transaction, or none; a limit with room for fewer says how many were asked for and how many it allows.
+- [x] 10.169 One "Send it again?" page when the book went to one of the devices within 24 hours: each device with what becomes of it ("sent on <day> at <time>; it is sent again", "not sent yet; it is sent now"), "Send to these N devices" (or "Send it again" for one), and Back to the book; nothing is sent before its button.
+- [x] 10.170 Your devices says that a device can be anyone's Kindle, such as a family member's, added under one's own account, and that its owner then does the steps for Amazon on their own account; the guide's page 31 has the procedure, the several devices and their troubleshooting.
+- [x] 10.171 Tests: `/books/kindle/several/sent`, `limit`, `revoked`, `others` and `again`; `/web/books/send-several/card`, `default-ticks`, `post`, `others` and `again`. Seen to fail: one transaction for each device (`/books/kindle/several/limit`, `revoked` and `others` find sends made), and the check that a device is the person's taken out of the two statements that hold it (`/books/kindle/several/others`, `/web/books/send-several/others`). No migration.
+
 ## 14. The EPUB check: two strictnesses relaxed (simple, after stage 2c and before stage 3)
 
 `design.md`, section 6f. Of 144 real EPUB files, 2 were refused for these alone. What makes the check safe stays. Revised on 2026-12-17 for the review of section 6e (S17, and its notes on decoding).

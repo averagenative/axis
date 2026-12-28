@@ -6,7 +6,8 @@ names albums, give MusicBrainz a contact, find an artist or an album, from
 albums to the list of music that Axis looks after. It also shows you
 how to read an album's page, how Axis searches your indexers for an album
 and downloads it, why it chose a release, how Axis files an album into
-your Music folder, what to do when a download waits for you, how to choose
+your Music folder and writes its tags, what to do when a download waits
+for you, how to choose
 the edition whose songs count, stop looking for an album, and remove one.
 The example artist is Bo Sample and the example album is "Copperfen
 Nights". Allow about 10 minutes.
@@ -14,8 +15,8 @@ Nights". Allow about 10 minutes.
 Axis searches your indexers for the albums that you want, sends the best
 release to a download client, and imports the finished download: it
 checks every audio file, matches the files to a release of the album, and
-files the songs that the album lacks in its Music folder. This version
-doesn't write tags into the files yet.
+files the songs that the album lacks in its Music folder, with tags from
+MusicBrainz.
 
 ## Before you begin
 
@@ -90,12 +91,18 @@ to its Cover Art Archive, and to no one else: when the Cover Art Archive
 sends Axis on to the Internet Archive for a cover, Axis names itself there
 without the contact.
 
-Axis asks MusicBrainz at most once a second for the whole installation, as
-MusicBrainz's rules ask. A look-up that a person waits for goes before the
+MusicBrainz's rules allow one request a second. Axis asks MusicBrainz at
+most once every 1.25 seconds for the whole installation, which keeps it
+clearly under that rule. A look-up that a person waits for goes before the
 work that Axis does in the background. A person's look-up waits at most
-four seconds for its turn, and then the page says that MusicBrainz didn't
-answer. When MusicBrainz asks Axis to slow down, Axis waits as long as
+four seconds for its turn while other requests are sent, and longer while
+Axis opens its connection to MusicBrainz. When MusicBrainz asks Axis to slow down, Axis waits as long as
 MusicBrainz says before it asks again.
+
+At times MusicBrainz is busy with everyone's requests and turns some of them
+away, whoever asks. Axis then asks again by itself at the same pace: up to
+six times, within about eight seconds, for a look-up that a person waits
+for.
 
 ## Find and add an album
 
@@ -109,6 +116,12 @@ MusicBrainz says before it asks again.
    from Example Bay". Below them, **Albums** shows each album with its type,
    its year and its artist.
 
+   MusicBrainz often answers in a few seconds. When it takes longer than
+   four seconds, the page says "Still asking MusicBrainz", and the results
+   appear by themselves when they come. You can also reload the page. Axis
+   goes on with the same search either way, and doesn't ask MusicBrainz
+   twice.
+
 4. Choose a **Format profile** and a **Library folder** for the album. Both
    apply to the album that you add from this page. When there is only one
    library folder for Music, it is chosen for you.
@@ -119,9 +132,9 @@ album itself, whatever its edition: Axis stores every edition that
 MusicBrainz lists, and you can choose one on the album's page.
 
 Axis gets the album's releases from MusicBrainz after the page opens, in
-the background, at most one request a second. Until they come, **Releases**
-says "Getting its releases from MusicBrainz", and the page fills in by
-itself when they come. You can also reload the page.
+the background, at most one request every 1.25 seconds. Until they come,
+**Releases** says "Getting its releases from MusicBrainz", and the page
+fills in by itself when they come. You can also reload the page.
 
 An album that Axis manages already shows its state on its card instead of
 **Add**, and its card opens its page. Adding it again is refused, with a
@@ -141,11 +154,15 @@ the Music module is on.
    the **Albums** that Axis has stored whose title or artist matches, each
    with its type, its year and its artist.
 
-2. Select an artist's name to open its page in Music, where you can add its
-   albums, or an album to open its page.
+   Albums that you have songs of come first, under **In your library**.
 
-MusicBrainz takes one request a second from the whole installation, so the
-search box asks it little:
+2. Select an artist's name to open its page in Music, where you can add its
+   albums, or an album to open its page. An album that Axis manages opens its
+   page in Music, with a link back to the results. Any other album opens its
+   title page.
+
+Axis asks MusicBrainz at most once every 1.25 seconds for the whole
+installation, so the search box asks it little:
 
 - When an administrator presses Enter, or chooses a tab or a kind, Axis
   asks MusicBrainz once, for the artists of that name. The albums are those
@@ -188,6 +205,10 @@ MusicBrainz for the artist's albums. When someone who isn't an
 administrator opens it, Axis shows what it has stored and asks MusicBrainz
 nothing. The same holds for an album's page: only an administrator's visit
 asks MusicBrainz, or queues the work that does.
+
+When MusicBrainz takes longer than four seconds, the page says "Still asking
+MusicBrainz for the artist's albums", and draws itself again with the list
+when it comes.
 
 When MusicBrainz didn't answer, the page says so and has a **Try again**
 button. Axis doesn't ask again on each visit: it waits five minutes before
@@ -507,6 +528,154 @@ After the import, the download is removed from its download client as
 after the import of a movie: a Usenet download always, and a torrent as
 the import settings say.
 
+## How Axis writes an album's tags
+
+When **Write tags at import** is on, which is the default, each MP3 or
+FLAC song that an import files gets its tags from MusicBrainz and the
+release that its files matched:
+
+- the song's title and artist, the album's title and album artist, and
+  the track and disc numbers with their totals;
+- the release's date, and the date or year that the album first came out;
+- MusicBrainz's ids of the release, the release group, the recording, the
+  track, and every artist of the song's credit and of the album's, and the
+  release's type, status, medium, barcode, catalogue number and label;
+- for an album of various artists, the compilation flag.
+
+Songs that you put into an import folder are filed as they are, byte for
+byte, even with **Write tags at import** on, unless the folder's own
+switch **Tag what this folder brings in** is on. See
+[Tag what this folder brings in](44-put-music-into-an-import-folder.md#tag-what-this-folder-brings-in).
+
+A song of several artists, such as "Bo Sample feat. Ada Example", gets the
+id of each artist, in the credit's order. A release of several types, such
+as a live album, gets each type in lower case, the main type first. Axis
+writes both as MusicBrainz Picard does, so that players and Navidrome read
+them the same way.
+
+Axis writes these tags itself. It doesn't run another program for them.
+It writes a new file beside the album's folder that holds Axis's tags, and
+then every other byte of the download's file as it was: the audio, the
+pictures, and every tag that Axis doesn't write, such as the genre, the
+composer, comments, lyrics, ratings, ReplayGain and the encoder's tags, in
+the same order. An earlier value of a tag that Axis writes is replaced,
+in each spelling that taggers use for it. For example, a FLAC file's
+`MUSICBRAINZ_ALBUMID` and `MUSICBRAINZ ALBUM ID` are both replaced by
+Axis's one `MUSICBRAINZ_ALBUMID`.
+
+When MusicBrainz has no value for an id or a fact of the release, such as
+the label, the medium or the catalogue number, what Axis does depends on
+the file's own release id:
+
+- If the file was tagged for the same release, its value stays, because
+  it's about the release that Axis matched.
+- If the file was tagged for another release, or has no release id, Axis
+  removes the old value, so that the file can't mix two releases. This
+  includes the release's country, script, ASIN and disc id, which Axis
+  doesn't write.
+
+A file's own title, artist, number or date stays when MusicBrainz has
+none, whatever release the file was tagged for.
+
+- An MP3 file keeps the version of its ID3 tag: a version 2.3 tag stays
+  2.3, and a version 2.4 tag stays 2.4. An MP3 file without a tag gets a
+  version 2.3 tag, which most players read. An ID3 version 1 tag or an
+  APEv2 tag at the end of the file, such as the one that MP3Gain writes,
+  stays as it came, so a player that reads those tags first shows the
+  download's values.
+- A FLAC file keeps its other blocks, such as its pictures, its seek table
+  and its cue sheet, in their order, and the name of the program that
+  made it.
+
+Axis doesn't put a cover into the files. It writes the album's cover as
+`cover.jpg` in the album's folder, and the pictures that a file has stay
+in it.
+
+Before Axis writes anything, it finds where the download's audio begins a
+second way, with code that is separate from the code that reads the tags,
+and the two must agree. After the write, Axis reads the new file back and
+checks it against the download's file, which it reads again from the
+disk: its audio must be the download's byte for byte, every tag that Axis
+doesn't write must be there with the same bytes in the same order, each
+tag that Axis wrote must read back as written, and the file must be the
+size that Axis expected. Then the file is flushed to the disk and read
+back once more, and its checksum must be the checksum of the bytes that
+were checked. Only then does the file take the song's name, and only then
+can a moved download's file be deleted. A song whose new file fails any
+check is filed as it came from the download, with its own tags, and the
+album's page says **Filed without tags**, with how many songs and why.
+When every song of an import is filed without tags because its file
+failed a check, **Needs attention** has a notice for the album that links
+to its page.
+
+### When a song is filed without tags
+
+Axis files a song as it came, with its own tags, in each of these cases.
+The album's page says **Filed without tags** and gives the reason. Only an
+Ogg Vorbis, Opus or M4A file raises no notice, because there is nothing to
+fix.
+
+| File | What Axis found |
+|---|---|
+| Any | A file that isn't MP3 or FLAC, such as Ogg Vorbis, Opus or M4A. Axis writes tags into MP3 and FLAC files only. |
+| Any | A file whose bytes aren't those of the kind that its name and the probe say. |
+| Any | Tags that take more than 16 MiB, such as very large pictures, or more than 4,096 tags, frames or blocks, now or once Axis's tags are added. |
+| Any | Tags that are cut short: the tag or a block says it's longer than the file. |
+| Any | Audio that doesn't begin, by the second reading, where the tags end. |
+| Any | A new file that fails a check: its audio isn't the download's, a tag that Axis doesn't write isn't kept as it was, a tag that Axis wrote doesn't read back, or its size isn't the size that Axis expected. |
+| Any | A download's file that changed while Axis wrote the song. |
+| Any | A new file that, read back from the disk, isn't the file that Axis checked: its checksum differs. |
+| Any | Not enough room on the disk for a copy of every song of the album (the whole album is filed the old way). |
+| MP3 | An ID3 version 2.2 tag, or a version that Axis doesn't know. |
+| MP3 | A tag that is unsynchronised, has an extended header or a footer, is marked experimental, or has a flag that Axis doesn't know. |
+| MP3 | A tag whose size isn't written as ID3 writes it. |
+| MP3 | A frame that is compressed, encrypted or unsynchronised, or that has another flag that Axis doesn't write or know. |
+| MP3 | A frame whose name isn't four capital letters or digits. |
+| MP3 | In an ID3 version 2.4 tag, a frame whose size is written the way that version 2.3 writes it, as old versions of iTunes did. |
+| MP3 | An ASPI or SEEK frame, whose positions in the file would be wrong once the tag changes size. |
+| MP3 | A frame that runs past the end of its tag, or a tag that ends inside a frame's header. |
+| MP3 | A byte other than zero after the tag's padding begins. |
+| MP3 | An empty TXXX frame, a TXXX frame whose name Axis can't read, or a UFID frame whose owner's name doesn't end. |
+| MP3 | A second ID3 tag right after the first, or an ID3 version 2 tag at the end of the file. |
+| MP3 | No audio after the tag, or bytes between the tag and the first audio frame that aren't zeros, such as junk that another program left. |
+| FLAC | An ID3 tag before the FLAC data. |
+| FLAC | Metadata that doesn't follow the FLAC format: a first block that isn't STREAMINFO, a second STREAMINFO or comment block, a block of an invalid type, or a block or a comment that runs past its end. |
+| FLAC | A padding block that holds anything but zeros, such as audio that a wrong length covers. |
+| FLAC | No audio after the metadata, or bytes there that aren't FLAC audio. |
+| FLAC | Comments that would grow past the largest block that FLAC allows. |
+
+Axis writes only the songs that the import is filing. It never writes a
+file that is in your library already, your own songs in an album's folder
+included, and it never writes the download's files: a download that is
+seeded stays as it is.
+
+Writing tags costs a full copy of each song, and two more reads of it for
+the checks. When a download is moved, the song is written into the
+library as a new file and the download's file is deleted after the
+import, as after a move to another disk.
+
+When the download is on the same disk as the Music folder, Axis writes a
+new file for each song where it would otherwise move or hard link the
+file, so the disk holds two copies for a while. Before the first song,
+Axis checks that the disk has room for those copies and for **Free space
+to keep when copying** (**Settings**, **Imports**). If it doesn't, Axis
+files the album by a move or a hard link, as it does without tags, and the
+album's page says that there was no room.
+
+If you stop the import, or Axis stops, while a song is written or
+checked, the write stops within a moment and Axis removes the unfinished
+file. The song isn't filed, and the next run writes it again.
+
+To file songs as they come, without Axis's tags:
+
+1. Open **Media**, then **Music**, then **Music settings**.
+2. In the **Tags** card, clear **Write tags at import**.
+3. Select **Save the tags setting**.
+
+The choice applies to the next import. Songs filed before keep the tags
+that they have, and Axis doesn't write tags into files that are in your
+library already.
+
 ## When a download waits for you
 
 A download waits for you when:
@@ -547,6 +716,15 @@ the download brings:
   again. It isn't offered when songs of the download are in the library
   already.
 - **Open the import** shows the import's files and their reasons.
+
+A download of more than 200 audio files waits for you this way, because
+Axis doesn't match that many files by itself. The card says how many audio
+files the download holds. If the download holds more than this album, such
+as several albums of the artist, take the files that aren't this album's
+out of the download's folder, so that 200 audio files or fewer are left,
+then select **Retry the import**. Otherwise, select **Refuse this
+download**. The same happens when you chose a release of more than 200
+tracks.
 
 When the grab of a download that waits for you is closed, for example
 because the download was removed at its download client, nothing waits
@@ -590,16 +768,67 @@ Both are recorded in its **History** with your name.
 To change its format profile or its library folder, select **Album
 settings** on its page, change them, and select **Save**.
 
-To remove it:
+To remove it and keep its files:
 
 1. On its page, select **Remove**.
-2. Read what removing does, then select **Remove**.
+2. Read what removing does. The page says how many audio files the album
+   has and the folder they're in. Select **Remove**.
 
 Axis stops looking after the album. Its files in the Music folder stay
 where they are: nothing is deleted. Its details stay known, and
 **History** keeps its name. You can add it again later. No follow of an
 artist adds it again; see
 [What no follow adds](42-follow-an-artist.md#what-no-follow-adds).
+
+To remove it and move its files to the recycle folder:
+
+1. On its page, select **Remove**.
+2. Select **Remove and recycle its files**. This button is there only
+   when the album has files in a library.
+3. Read the page. It says how many audio files of the album go, from
+   which folder, and how long the recycle folder of their disk keeps them
+   (the setting **Keep files replaced by an upgrade for**, two days by
+   default). It names the other files in that folder and in the folders
+   below it, such as a cover or a song that Axis didn't link to the
+   album: they stay. Select **Remove and recycle its files**.
+
+Axis moves only the files that it linked to the album's songs into the
+recycle folder (`.axis-recycle` at the top of their disk), one at a time,
+and then removes the album, as **Remove** does. The folder stays, even when
+it's left empty. Until the time is up, an administrator can put a file back
+from **Duplicates**, then **Recycled duplicates**, as a file of no album.
+The album's **History** says how many files went. No notice is made: you
+did it. If **Keep files replaced by an upgrade for** is `0`, the recycle
+folder keeps nothing, and both buttons read **Remove and delete its files
+for good**.
+
+- Before the first file moves, Axis switches **Get this album** off. If
+  the removal ends part-way, Axis doesn't download again the songs that
+  went. If nothing was moved, Axis switches it on again.
+- If what the page says changed after it was drawn, for example because a
+  song was filed into the album's folder or the recycle folder's time was
+  changed, nothing is moved, and the page shows what removing does now.
+  Read it again, and confirm if you still want it.
+- If a file isn't where Axis recorded it, for example because you renamed
+  the album's folder, nothing is moved and the album stays. Scan the
+  library, so that Axis looks at the disk again, then open the page again.
+- If a file can't be moved, for example because another program changed it
+  meanwhile, Axis stops there. The page is titled **Partly recycled** and
+  says how many files went and why it stopped. The files that went are in
+  the recycle folder, and the album stays in Music with the rest of its
+  songs and with **Get this album** off. Its **History** says what
+  happened. The same page says so when the database fails after files went:
+  to remove the album then, select **Remove** on its page.
+- Axis can add the album to Music again by itself in one way: it
+  recognizes a folder as the album. That can happen when songs of the
+  album stay in its folder, when a second copy of it is in another folder,
+  or when you put a file back. The page says which of these there are. An
+  album added this way has **Get this album** off, so nothing is
+  downloaded. No follow of an artist adds it again.
+- While a download or an import of the album is open, or when a file has
+  another name on its disk (a hard link, as a download that still seeds
+  has), the page says why and has no button. **Remove**, which keeps the
+  files, still works.
 
 When a download of the album was sent, or has finished and waits **To
 import**, the confirmation page names it. The download stays at its
@@ -679,14 +908,15 @@ it.
 
 - Play a song for someone who isn't an administrator, or convert a song
   that a browser can't play. See [Play music in Axis](40-play-music-in-axis.md).
-- Write tags into the files that it files, or fix the tags of files in
-  the library.
+- Fix the tags of files that are in the library already, or write tags
+  into Ogg Vorbis, Opus or M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
-- Move the files of a removed album to the recycle folder.
 - Take an album's MusicBrainz id from an indexer's answer: a release is
   matched by its name alone.
-- Recognize the music already on disk.
+- Recognize songs on their own, or list two copies of an album on
+  **Duplicates**. Axis recognizes the albums already on disk: see
+  [Recognize the music you already have](43-recognize-the-music-you-already-have.md).
 - Tell a plugin or a notice that a release of an album was grabbed. Only
   an album that needs attention is told, through **Needs attention**.
 - Find an album by its title on MusicBrainz from the search box at the
@@ -706,8 +936,12 @@ it.
 | **Music** is missing from **Media** | The Music module is off. | Switch it on under **System**, then **General**, then **Modules**. |
 | The search box shows no album that you know exists | The search box shows only the albums that Axis has stored, and asks MusicBrainz for artists alone. | Select **Find "..." on Add music** below the results, or open the artist's page. |
 | "Press Enter to look for artists on MusicBrainz too." | The results were the ones that appear as you type, which ask MusicBrainz nothing. | Press Enter. |
+| "Still asking MusicBrainz" on **Add music** or an artist's page | MusicBrainz is slow or busy, and Axis is still waiting for its answer or asking again. | Wait: the page fills in by itself. It can take over a minute when the connection to MusicBrainz is slow. |
+| "MusicBrainz is turning requests away as busy at the moment. Try again in a minute." | MusicBrainz is busy with everyone's requests, and turned this one away each of the six times that Axis asked. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
+| "Axis could not open a connection to MusicBrainz." | MusicBrainz's server refused the connection, or didn't open it within 30 seconds. | Check the server's internet connection, or try again in a minute. |
+| "MusicBrainz did not answer: MusicBrainz is busy, and Axis asked again by itself, 6 times in all." in the results of the search box | MusicBrainz is busy with everyone's requests, and turned this one away each time. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
 | "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
-| "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about a second. |
+| "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about 1.25 seconds. |
 | "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |
 | "No provider of music details is set up, so nothing can be found." | The module was switched off while the page was open. | Switch it on, and open **Add music** again. |
 | "Axis manages that album already." | The album is in Music. | Follow **Open the album**. |
@@ -726,6 +960,10 @@ it.
 | A song wasn't filed, and the import waits | A file is already at the song's name in the album's folder, in the same or other capital letters. Axis tries again a few times, and never replaces it. | If that file isn't the song, move it away before the import tries again. |
 | "Your library already has a folder for this album with songs Axis did not file" | The album's folder holds songs that Axis didn't file. | Select **File these songs beside them** on the album's page, or **Refuse this download**. |
 | **Partly imported** | An import that was tried again filed some songs earlier, and would file nothing more now. | Read the reason on the import's page, put it right, and retry the import. |
+| "Filed without tags: ... Axis writes tags into MP3 and FLAC files only" | The songs are Ogg Vorbis, Opus or M4A files, or of another format. | Nothing is lost: the files keep their own tags. Tag the songs with a tagger of your own, such as MusicBrainz Picard, if you need Axis's tags. |
+| "Filed without tags: ... the written file's audio is not the download's, byte for byte", or another reason that starts "the written file" | The new file that Axis wrote failed its check, so the download's file was filed as it came. | Nothing is lost. Report it, with the reason: it is a fault of Axis's. |
+| "Filed without tags: ... its ID3v2 tag is unsynchronised", or another reason about the file's tag or metadata | The file has a tag or metadata that Axis doesn't write, and the reason names it. | Nothing is lost: the file keeps its own tags. Tag the songs with a tagger of your own if you need Axis's tags. |
+| "Filed without tags: ... there was no room on ... for the copies that writing the tags makes" | The disk lacks room for a written copy of each song plus **Free space to keep when copying**. | Free some space on the disk, or lower the setting. The songs keep their own tags. |
 
 ## Verified
 
@@ -746,6 +984,12 @@ it.
   an administrator's search that was sent, none while typing or for
   someone who isn't an administrator, the stored albums, MusicBrainz not
   answering, and the module off.
+- A search and an artist's list that take longer than the page waits, a
+  second person who searches the same meanwhile, MusicBrainz busy for a
+  while and to the end, MusicBrainz asking Axis to wait, and no connection
+  are covered by the same tests on 2026-12-28
+  (`/web/music/search-still-asking` and those after it), against the
+  stand-in. Not run against the real MusicBrainz.
 - Changing a format profile's wait and words, and the refusals, are covered
   by the same tests on 2026-12-25 (`/web/music/profiles-change`). How a
   profile decides on one release (its formats' order, the wait, a release
@@ -809,7 +1053,57 @@ it.
   **Retry the import**, **File these songs beside them**, a question that
   changed since its page was shown, and a download that filed songs are
   covered by `tests/test-web-music.c` (`/music/notices/held`).
-- Not run against a real download of music, and not with M4A, Ogg or Opus
-  files. The music wording of the confirmation page of **Refuse this
+- Axis's own writer of the tags is covered by `tests/test-music-tag.c` on
+  2026-12-26, with MP3 and FLAC files that the tests make byte by byte and
+  check with a reader of their own (`tests/axis-test-tags.c`), not with
+  the writer's check: an MP3 file with an ID3 version 2.3 tag of 19
+  frames, LAME's frame and an ID3 version 1 tag, a version 2.4 tag, text
+  beyond ASCII, a file without a tag, an APEv2 tag, a typical store file
+  of 15 frames, genres such as "80s" and "2 Tone", pictures of unusual
+  types, a FLAC file with two pictures, a seek table, an application
+  block, a cue sheet and repeated comments, and a file written twice. The
+  same tests make the writer spoil its file in seven ways and check that
+  the check, or the checksum read back from the disk, refuses each, check
+  every refusal in the table above and hostile values, and stop a write at
+  each step. The third review's files, checked on 2026-12-26, are covered
+  by the same tests: a credit of several artists and a live album in
+  ID3 version 2.3, 2.4 and FLAC, a file of the same release and one of
+  another with a label, a medium and a catalogue number, an original year
+  and a release country, a padding block over the audio, junk before the
+  first frame, ASPI and SEEK frames, and a version 2.4 tag with 2.3's
+  sizes. A fuzz target (`tests/fuzz/fuzz-music-tag.c`) checks every file
+  that the writer makes with the tests' own reader, on files of more than
+  64 KiB. The import's part is covered by
+  `tests/test-music-import.c` (`/music/tags/...`): MP3 and FLAC albums
+  filed with their tags by a move, a hard link and a copy to another
+  disk, the audio changed, a run stopped while a song was written,
+  checked and read back, an Opus album, runs that stop after a song was
+  written and are taken up again, a person's songs in the album's folder,
+  no room for the copies, the setting off, a written file whose byte
+  changes between its check and its reading back, a song of two artists,
+  and a download kept beside a copy whose checksum was never compared. A
+  written file changed after its check is covered by
+  `tests/test-volume-write.c`. The album's
+  line, the notice and the setting's card are covered by
+  `tests/test-web-music.c` (`/web/music/tags`).
+- Removing an album with its files is covered by `tests/test-web-music.c`
+  on 2026-12-27 (`/web/music/remove-keeps-files`,
+  `/web/music/remove-and-files`, and the tests whose names begin with
+  `/web/music/remove-and-files-`): Remove keeping every file, the page of
+  the second button with the recycle folder's time as set, the files that
+  stay, those in folders below, a second copy, a file with another name on
+  its disk, files or a time that changed after the page was drawn, the
+  album's songs moved and the others left, a second press, an open import
+  or download, a renamed folder or song, a file that can't be moved, and a
+  database that fails after files went. Not covered: a second copy or a
+  leftover song that recognition then adds as the album again. A held
+  download that doesn't stop another album's import, a changed naming
+  choice, and a refused download that makes no notice are covered by
+  `tests/test-music-import.c` (`/music/hold/other-work-goes-on`,
+  `/music/setup/naming-changed`) and `tests/test-web-music.c`
+  (`/music/notices/refused-none`).
+- Not run against a real download of music, or against files that
+  other taggers wrote. The import with M4A or Ogg Vorbis files isn't
+  covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this
   download** isn't covered by a test of the page.
 - Not tried in a browser.

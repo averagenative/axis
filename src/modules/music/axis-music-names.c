@@ -1,6 +1,6 @@
 /*
  * axis-music-names.c - the names Axis gives an album's folder and its
- * files, by the naming choice
+ * files, by the naming choice; and what a person's folder says
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * (add-music-module, stage 1c; design.md section 7.)  See
@@ -225,4 +225,115 @@ axis_music_name_track(
 	if (n_media > 1)
 		return g_strdup_printf("Disc %d/%s", CLAMP(medium, 1, 999), file);
 	return g_steal_pointer(&file);
+}
+
+/* ── What a person's folder says ────────────────────────────────── */
+
+/* A year of four digits from 1000 to 2999 standing alone at @p, or 0. */
+static gint
+year_at(const gchar *p)
+{
+	if (!g_ascii_isdigit(p[0]) || !g_ascii_isdigit(p[1]) || !g_ascii_isdigit(p[2]) || !g_ascii_isdigit(p[3]) ||
+	    g_ascii_isdigit(p[4]) || (p[0] != '1' && p[0] != '2'))
+		return 0;
+	return (gint)g_ascii_strtoll(p, NULL, 10);
+}
+
+static gboolean
+trim_char(gchar c)
+{
+	return c == ' ' || c == '-' || c == '_' || c == '.' || c == ',';
+}
+
+static gpointer
+bitrate_new(gpointer unused)
+{
+	return g_regex_new("[(\\[]\\s*\\d{2,4}\\s*kbps\\s*[)\\]]", G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL);
+}
+
+/* @name without a bitrate in brackets, "(320kbps)"; @name as it is when it
+ * has none, or nothing else. */
+static gchar *
+without_bitrate(const gchar *name)
+{
+	static GOnce once = G_ONCE_INIT;
+	const GRegex *bitrate = g_once(&once, bitrate_new, NULL);
+	gchar *out;
+
+	if (!g_regex_match(bitrate, name, 0, NULL))
+		return g_strdup(name);
+	out = g_regex_replace_literal(bitrate, name, -1, 0, " ", 0, NULL);
+	if (out != NULL && g_strstrip(out)[0] != '\0')
+		return out;
+	g_free(out);
+	return g_strdup(name);
+}
+
+gchar *
+axis_music_name_read_album(
+	const gchar *name,
+	const gchar *artist,
+	gint        *year
+){
+	gchar *work = without_bitrate(name);
+	const gsize n = artist != NULL ? strlen(artist) : 0;
+	/* ("(1986) ..." and "[1986] ...": the year in brackets first.) */
+	const gboolean bracketed = (work[0] == '(' || work[0] == '[') && year_at(work + 1) > 0 &&
+		work[5] == (work[0] == '(' ? ')' : ']');
+	gchar *start = work;
+	gchar *end;
+	gchar *p;
+
+	*year = 0;
+	/* The artist's name before it. */
+	if (n > 0 && g_ascii_strncasecmp(start, artist, n) == 0 &&
+	    (start[n] == ' ' || start[n] == '-' || start[n] == '_')) {
+		start += n;
+		while (trim_char(*start))
+			start++;
+	}
+	/* A year, at its start or in brackets or dashes anywhere. */
+	for (p = start; *p != '\0' && *year == 0; p++) {
+		gint y;
+
+		if (p != start && g_ascii_isdigit(p[-1]))
+			continue;
+		y = year_at(p);
+		if (y == 0)
+			continue;
+		if (p == start || p[-1] == '(' || p[-1] == '[' || p[-1] == '-' || p[-1] == ' ') {
+			gchar *after = p + 4;
+			gchar *before = p;
+
+			if (p != start && (p[-1] == '(' || p[-1] == '[' || p[-1] == '-'))
+				before = p - 1;
+			if (*after == ')' || *after == ']' || *after == '-')
+				after++;
+			/* Only a year that stands apart: at the start, in brackets
+			 * or dashes, or at the end. */
+			if (before == start || before != p || *after == '\0' || p[4] == '\0') {
+				*year = y;
+				memmove(before, after, strlen(after) + 1);
+			}
+		}
+	}
+	while (trim_char(*start))
+		start++;
+	/* The artist's name after a year in brackets that is first ("(1986) Bo
+	 * Sample - Copperfen Nights"), only with " - " after it: a title may
+	 * begin with it ("1986 - Bo Sample-Tide"). */
+	if (bracketed && n > 0 && g_ascii_strncasecmp(start, artist, n) == 0 && g_str_has_prefix(start + n, " - ")) {
+		gchar *title = start + n;
+
+		while (trim_char(*title))
+			title++;
+		if (*title != '\0')
+			start = title;
+	}
+	end = start + strlen(start);
+	while (end > start && trim_char(end[-1]))
+		end--;
+	*end = '\0';
+	memmove(work, start, strlen(start) + 1);
+	return work;
 }

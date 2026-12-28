@@ -717,6 +717,64 @@ test_query_words(void)
 	g_assert_cmpuint(strlen(with_artist), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
 	g_assert_nonnull(strstr(with_artist, "\" AND artist:\"Bo Sample AND \\\"Copperfen"));
 
+	/* What a tag writes with signs, in a phrase: each sign escaped, and the
+	 * ellipsis as it is. */
+	{
+		g_autofree gchar *signs = axis_meta_musicbrainz_query("releasegroup", "Lamp // Dust: Pt. 1...", "Hall & Smith");
+		g_autofree gchar *ellipsis = axis_meta_musicbrainz_query("releasegroup", "In Search Of\342\200\246", NULL);
+
+		g_assert_cmpstr(signs, ==, "releasegroup:\"Lamp \\/\\/ Dust\\: Pt. 1...\" AND artist:\"Hall \\& Smith\"");
+		g_assert_cmpstr(ellipsis, ==, "releasegroup:\"In Search Of\342\200\246\"");
+	}
+
+	/* The words in any order: one or several of each, in lower case, never
+	 * cut in two, and at most 200 bytes. */
+	{
+		static const gchar *const albums[] = { "Harbour NOT", "a:b c", NULL };
+		static const gchar *const artists[] = { "bo sample", NULL };
+		static const gchar *const none[] = { " ", NULL };
+		const gchar *longs[] = { long_text->str, "short", NULL };
+		g_autoptr(GString) words = g_string_new("first");
+		const gchar *many[] = { NULL, "second", NULL };
+		g_autofree gchar *two = axis_meta_musicbrainz_words_query("releasegroup", albums, artists);
+		g_autofree gchar *cut = NULL;
+		g_autofree gchar *long_one = axis_meta_musicbrainz_words_query("releasegroup", longs, longs);
+
+		g_assert_cmpstr(two, ==, "releasegroup:((harbour AND not) OR (a\\:b AND c)) AND artist:(bo AND sample)");
+		/* (An abbreviation with its full stops is a phrase.) */
+		{
+			static const gchar *const stops[] = { "q.u.i.l. band", NULL };
+			g_autofree gchar *phrase = axis_meta_musicbrainz_words_query("releasegroup", artists, stops);
+
+			g_assert_cmpstr(phrase, ==, "releasegroup:(bo AND sample) AND artist:(\"q.u.i.l.\" AND band)");
+		}
+		g_assert_null(axis_meta_musicbrainz_words_query("releasegroup", none, artists));
+		g_assert_null(axis_meta_musicbrainz_words_query("releasegroup", albums, none));
+		g_assert_nonnull(long_one);
+		g_assert_cmpuint(strlen(long_one), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
+		for (i = 0; i < 60; i++)
+			g_string_append(words, " example");
+		many[0] = words->str;
+		cut = axis_meta_musicbrainz_words_query("releasegroup", many, artists);
+		g_assert_cmpuint(strlen(cut), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
+		g_assert_true(g_str_has_prefix(cut, "releasegroup:(first AND example AND "));
+		g_assert_true(g_str_has_suffix(cut, " AND example) AND artist:(bo AND sample)"));
+	}
+
+	/* Any of the words, among the albums of one artist by its id. */
+	{
+		const gchar *mbid = "a1000000-0000-4000-8000-000000000001";
+		g_autofree gchar *any = axis_meta_musicbrainz_artist_words_query("releasegroup", "All harbour OR l.a. x:y", mbid);
+		g_autofree gchar *cut = axis_meta_musicbrainz_artist_words_query("releasegroup", long_text->str, mbid);
+
+		g_assert_cmpstr(any, ==, "releasegroup:(all OR harbour OR or OR \"l.a.\" OR x\\:y) AND "
+			"arid:a1000000-0000-4000-8000-000000000001");
+		g_assert_null(axis_meta_musicbrainz_artist_words_query("releasegroup", " ", mbid));
+		g_assert_nonnull(cut);
+		g_assert_cmpuint(strlen(cut), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
+		g_assert_true(g_str_has_suffix(cut, ") AND arid:a1000000-0000-4000-8000-000000000001"));
+	}
+
 	/* "Artist - Album" is both. */
 	{
 		g_autofree gchar *artist = NULL;
@@ -836,7 +894,7 @@ test_reference_not_video(void)
 	g_assert_false(axis_meta_music_format_is_video(NULL));
 }
 
-/* The provider's table: albums only, one request a second at most, the
+/* The provider's table: albums only, one request every 1.25 seconds at most, the
  * project's address as the contact it names unless one is set, its
  * covers' hosts, and the sizes of a cover. */
 static void
@@ -854,8 +912,10 @@ test_declaration(void)
 	g_assert_cmpuint(info->kinds, ==, AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM));
 	g_assert_cmpstr(info->api_origin, ==, "https://musicbrainz.org");
 	g_assert_cmpstr(info->image_origin, ==, "https://coverartarchive.org");
-	g_assert_cmpfloat(info->default_rate, ==, 1.0);
-	g_assert_cmpfloat(info->max_rate, ==, 1.0);
+	/* One request every 1.25 seconds, under MusicBrainz's one a second. */
+	g_assert_cmpfloat(info->default_rate, ==, 0.8);
+	g_assert_cmpfloat(info->max_rate, ==, 0.8);
+	g_assert_cmpfloat(info->max_rate, <, 1.0);
 	g_assert_cmpstr(info->contact_setting, ==, "music.contact");
 	g_assert_cmpstr(info->contact_default, ==, REPOSITORY);
 	g_assert_true(info->contact_spaced);
@@ -895,6 +955,7 @@ typedef struct
 	AxisTestPlex         *images;
 	AxisTestPlex         *site;	/* the hosts a cover is redirected to (TLS) */
 	GTlsDatabase         *anchors;
+	AxisTestSlowWay        *relay;	/* HANDSHAKES: the slow way to @api */
 	gchar                *api_origin;
 	gchar                *image_origin;
 	/* What the stand-in answers next (atomic). */
@@ -918,6 +979,7 @@ typedef struct
 	gchar  *path;
 	guint   status;
 	gchar  *retry_after;	/* (nullable) */
+	gchar  *zone;		/* (nullable) its X-RateLimit-Zone, with @retry_after */
 	gchar  *body;
 } Queued;
 
@@ -928,11 +990,33 @@ queued_free(gpointer data)
 
 	g_free(queued->path);
 	g_free(queued->retry_after);
+	g_free(queued->zone);
 	g_free(queued->body);
 	g_free(queued);
 }
 
 /* @body (taken) is the answer to the next request for @path. */
+static void
+queue_refusal(
+	Fixture     *fx,
+	const gchar *path,
+	guint        status,
+	const gchar *retry_after,
+	const gchar *zone,
+	gchar       *body
+){
+	Queued *queued = g_new0(Queued, 1);
+
+	queued->path = g_strdup(path);
+	queued->status = status;
+	queued->retry_after = g_strdup(retry_after);
+	queued->zone = g_strdup(zone);
+	queued->body = body;
+	g_mutex_lock(&fx->lock);
+	g_queue_push_tail(&fx->queued, queued);
+	g_mutex_unlock(&fx->lock);
+}
+
 static void
 queue_answer(
 	Fixture     *fx,
@@ -941,19 +1025,14 @@ queue_answer(
 	const gchar *retry_after,
 	gchar       *body
 ){
-	Queued *queued = g_new0(Queued, 1);
-
-	queued->path = g_strdup(path);
-	queued->status = status;
-	queued->retry_after = g_strdup(retry_after);
-	queued->body = body;
-	g_mutex_lock(&fx->lock);
-	g_queue_push_tail(&fx->queued, queued);
-	g_mutex_unlock(&fx->lock);
+	queue_refusal(fx, path, status, retry_after, NULL, body);
 }
 
-/* The real pace (one a second), for the tests of it. */
+/* The real pace (one request every 1.25 seconds), for the tests of it. */
 #define REAL_RATE GINT_TO_POINTER(1)
+/* MusicBrainz over TLS, five requests a second with no burst, its first
+ * handshake done after 1.2 seconds and any later one after 0.8. */
+#define HANDSHAKES GINT_TO_POINTER(2)
 
 /* The Music module's contact setting, as this test registers it (the
  * module itself comes in a later part of stage 1a). */
@@ -1043,9 +1122,13 @@ handle(
 
 			answer_text(answer, queued->status, g_steal_pointer(&queued->body), length);
 			if (queued->retry_after != NULL) {
-				answer->headers = g_new0(gchar *, 3);
+				answer->headers = g_new0(gchar *, 5);
 				answer->headers[0] = g_strdup("Retry-After");
 				answer->headers[1] = g_strdup(queued->retry_after);
+				if (queued->zone != NULL) {
+					answer->headers[2] = g_strdup("X-RateLimit-Zone");
+					answer->headers[3] = g_strdup(queued->zone);
+				}
 			}
 			queued_free(queued);
 			return;
@@ -1139,9 +1222,21 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->meta = axis_meta_new(fx->pool, fx->settings, fx->data, &error);
 	g_assert_no_error(error);
 
-	fx->api = axis_test_plex_new();
+	if (data == HANDSHAKES) {
+		g_autofree gchar *anchors = g_canonicalize_filename("tests/fixtures/compat/tls/cert.pem", NULL);
+
+		fx->api = axis_test_plex_new_tls("tests/fixtures/compat/tls/cert.pem", "tests/fixtures/compat/tls/key.pem");
+		g_assert_nonnull(fx->api);
+		fx->anchors = g_tls_file_database_new(anchors, &error);
+		g_assert_no_error(error);
+		axis_http_set_offsite_testing(TRUE, fx->anchors);
+		fx->relay = axis_test_slow_way_new(axis_test_plex_port(fx->api), 1200, 800);
+		fx->api_origin = g_strdup_printf("https://127.0.0.1:%u", axis_test_slow_way_port(fx->relay));
+	} else {
+		fx->api = axis_test_plex_new();
+		fx->api_origin = axis_test_plex_base(fx->api);
+	}
 	fx->images = axis_test_plex_new();
-	fx->api_origin = axis_test_plex_base(fx->api);
 	fx->image_origin = axis_test_plex_base(fx->images);
 	fx->info = *axis_meta_musicbrainz_get_info();
 	fx->info.api_origin = fx->api_origin;
@@ -1154,6 +1249,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->info.default_rate = 50.0;
 		fx->info.max_rate = 50.0;
 		fx->info.burst = 5;
+	}
+	if (data == HANDSHAKES) {
+		fx->info.default_rate = 5.0;
+		fx->info.max_rate = 5.0;
+		fx->info.burst = 1;
 	}
 	ASSERT_OK(axis_meta_add_provider(fx->meta, &fx->info, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_META_MODULE_ID, axis_meta_get_setting_table(fx->meta),
@@ -1178,6 +1278,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	if (fx->settings != NULL)
 		axis_settings_unref(fx->settings);
 	axis_http_set_offsite_testing(FALSE, NULL);
+	axis_test_slow_way_free(fx->relay);
 	axis_test_plex_free(fx->api);
 	axis_test_plex_free(fx->images);
 	axis_test_plex_free(fx->site);
@@ -1415,7 +1516,7 @@ test_group_releases(Fixture *fx, gconstpointer data)
 	{
 		gint64 title_id = 0;
 
-		ASSERT_OK(axis_meta_music_fetch_release(fx->meta, C1, TRUE, NULL, &title_id, &error));
+		ASSERT_OK(axis_meta_music_fetch_release(fx->meta, C1, TRUE, NULL, &title_id, NULL, &error));
 		g_assert_cmpint(title_id, ==, id);
 		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_release"), ==, 3);
 		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_recording WHERE isrcs = '{XXA001900005}'"), ==,
@@ -1594,8 +1695,8 @@ test_one_fetch_an_album(Fixture *fx, gconstpointer data)
 }
 
 /* Spec (metadata): A burst of look-ups.  Ten asked within a second are
- * sent one a second; a person's, asked while the background's wait, goes
- * next, after at most the next free second. */
+ * sent one every 1.25 seconds; a person's, asked while the background's
+ * wait, goes next, at the next free turn. */
 typedef struct
 {
 	Fixture  *fx;
@@ -1656,22 +1757,25 @@ test_burst(Fixture *fx, gconstpointer data)
 	for (i = 1; i < times->len; i++) {
 		gint64 gap = g_array_index(times, gint64, i) - g_array_index(times, gint64, i - 1);
 
-		/* A second apart, less the scheduler's slack. */
-		if (gap < 900 * 1000)
+		/* 1.25 seconds apart, less the scheduler's slack: never under
+		 * MusicBrainz's one a second. */
+		if (gap < 1150 * 1000)
 			g_error("requests %u and %u were %" G_GINT64_FORMAT " ms apart", i - 1, i, gap / 1000);
 	}
 	for (i = 0; i < requests->len; i++) {
 		if (g_str_has_prefix(g_ptr_array_index(requests, i), "GET /ws/2/artist?"))
 			person = i;
 	}
-	/* Asked at 1.5 s, while seven waited: sent at the next second, third. */
+	/* Asked at 1.5 s, while seven waited: sent at the next turn (2.5 s),
+	 * third. */
 	g_assert_cmpuint(person, ==, 2);
 	g_assert_cmpint(g_array_index(times, gint64, person) - asks[G_N_ELEMENTS(asks) - 1].asked_us, <, 1300 * 1000);
 }
 
 /* Spec (metadata): Without a contact.  The User-Agent names Axis, its
  * version and the project's address; with music.contact set, that contact.
- * Either way the pace stays one request a second, whatever the setting. */
+ * Either way the pace stays one request every 1.25 seconds, whatever the
+ * setting. */
 static void
 test_without_contact(Fixture *fx, gconstpointer data)
 {
@@ -1684,7 +1788,7 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	agent = axis_test_plex_last_header(fx->api, "/ws/2/artist/" A1, "User-Agent");
 	g_assert_cmpstr(agent, ==, "Axis/" AXIS_VERSION " ( " REPOSITORY " )");
 	axis_meta_provider_status(fx->meta, 0, &status);
-	g_assert_cmpfloat(status.limit.rate, ==, 1.0);
+	g_assert_cmpfloat(status.limit.rate, ==, AXIS_META_MUSICBRAINZ_RATE);
 	axis_meta_provider_status_clear(&status);
 
 	g_assert_true(axis_settings_set(fx->settings, "music.contact", CONTACT, &error));
@@ -1694,7 +1798,7 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	agent = axis_test_plex_last_header(fx->api, "/ws/2/artist/" A1, "User-Agent");
 	g_assert_cmpstr(agent, ==, "Axis/" AXIS_VERSION " ( " CONTACT " )");
 	axis_meta_provider_status(fx->meta, 0, &status);
-	g_assert_cmpfloat(status.limit.rate, ==, 1.0);
+	g_assert_cmpfloat(status.limit.rate, ==, AXIS_META_MUSICBRAINZ_RATE);
 	axis_meta_provider_status_clear(&status);
 
 	/* No faster for a setting.  (The setting's own maximum is the table's,
@@ -1704,7 +1808,7 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	g_clear_error(&error);
 	ASSERT_OK(axis_meta_music_fetch_artist(fx->meta, A1, TRUE, NULL, &id, &error));
 	axis_meta_provider_status(fx->meta, 0, &status);
-	g_assert_cmpfloat(status.limit.rate, ==, 1.0);
+	g_assert_cmpfloat(status.limit.rate, ==, AXIS_META_MUSICBRAINZ_RATE);
 	axis_meta_provider_status_clear(&status);
 }
 
@@ -1948,9 +2052,11 @@ test_switched_off(Fixture *fx, gconstpointer data)
 static void
 test_provider_rules(Fixture *fx, gconstpointer data)
 {
-	AxisMetaProviderInfo bad[6];
+	AxisMetaProviderInfo bad[8];
 	g_autoptr(GError) error = NULL;
 	AxisMetaMusicPart part;
+	AxisMetaMusicPart no_words;
+	AxisMetaMusicPart no_artist_words;
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
@@ -1966,6 +2072,12 @@ test_provider_rules(Fixture *fx, gconstpointer data)
 	bad[4].max_rate = 1.0;
 	bad[4].default_rate = 2.0;
 	bad[5].contact_setting = NULL;
+	no_words = *fx->info.music;
+	no_words.groups_of_words = NULL;
+	bad[6].music = &no_words;
+	no_artist_words = *fx->info.music;
+	no_artist_words.artist_groups_of_words = NULL;
+	bad[7].music = &no_artist_words;
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
 		if (axis_meta_add_provider(fx->meta, &bad[i], &error))
 			g_error("provider table %u was taken", i);
@@ -2453,6 +2565,148 @@ test_second_503(Fixture *fx, gconstpointer data)
 	g_clear_error(&error);
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist"), ==, 0);
+}
+
+/* Which answers say that MusicBrainz is busy, and which that this address
+ * asks too much (axis_meta_musicbrainz_is_busy()). */
+static void
+test_is_busy(void)
+{
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 1, "global"));
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 0, "global"));
+	/* (Its search servers shedding load, and a 503 that names no limit.) */
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 1, "search"));
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, AXIS_META_MUSICBRAINZ_BUSY_WAIT_S, ""));
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 1, NULL));
+	/* This address's: another zone, one that cannot be read, a long wait
+	 * whatever the zone, a 429; and a 503 that asks for no wait is a
+	 * failure. */
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, 1, "a-made-up-address"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, 1, "?"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, AXIS_META_MUSICBRAINZ_BUSY_WAIT_S + 1, "global"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, 3600, ""));
+	g_assert_false(axis_meta_musicbrainz_is_busy(429, 1, "global"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, -1, "global"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(500, 1, "global"));
+}
+
+#define BUSY_BODY read_fixture("recorded/artist-search-503.json", NULL)
+
+/* Spec (metadata): A person's search while MusicBrainz is busy.  Turned away
+ * five times, the sixth answered: the result.  Turned away every time: six
+ * tries, then what the page says, within its time. */
+static void
+test_person_busy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	gint64 before;
+	guint i;
+
+	memset(&read, 0, sizeof(read));
+	/* (The zone in any case of letters.) */
+	for (i = 0; i < 5; i++)
+		queue_refusal(fx, "/ws/2/artist", 503, "0", i % 2 == 0 ? "global" : "Global", BUSY_BODY);
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, &read, &error));
+	g_assert_cmpuint(artists->len, >, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 6);
+	g_assert_cmpuint(read.answered, ==, 1);
+	g_assert_cmpuint(read.turned_away, ==, 5);
+	g_assert_false(read.busy);
+	axis_meta_music_read_clear(&read);
+	g_clear_pointer(&artists, g_ptr_array_unref);
+
+	axis_test_plex_reset_requests(fx->api);
+	for (i = 0; i < 20; i++)
+		queue_refusal(fx, "/ws/2/artist", 503, "0", "global", BUSY_BODY);
+	before = g_get_monotonic_time();
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, &read, &error));
+	g_assert_cmpint(g_get_monotonic_time() - before, <, (gint64)AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS * 1000);
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_cmpstr(error->message, ==, "MusicBrainz is busy, and Axis asked again by itself, 6 times in all");
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, AXIS_META_MUSICBRAINZ_PERSON_TRIES);
+	g_assert_true(read.busy);
+	axis_meta_music_read_clear(&read);
+}
+
+/* A person's search that waited for a handshake longer than all its tries
+ * may take, and then met a busy MusicBrainz: it is asked again, since the
+ * tries count from when it was first sent. */
+static void
+test_person_busy_after_handshake(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaTuning tuning;
+
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 3000;
+	tuning.background_ms = 8000;
+	tuning.person_busy_ms = 900;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	queue_refusal(fx, "/ws/2/artist", 503, "0", "global", BUSY_BODY);
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
+}
+
+static gpointer
+fetch_in_background(gpointer data)
+{
+	Fixture *fx = data;
+	gint64 id = 0;
+
+	return GINT_TO_POINTER(axis_meta_music_fetch_artist(fx->meta, A1, FALSE, NULL, &id, NULL));
+}
+
+/* A person's search while the background's request opens the connection: it
+ * waits for that one, and is sent an interval after it, never at the same
+ * moment (each on a connection of its own, both would go out as their
+ * handshakes end). */
+static void
+test_two_during_a_handshake(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GArray) times = NULL;
+	g_autoptr(GError) error = NULL;
+	GThread *thread = g_thread_new("background", fetch_in_background, fx);
+
+	g_usleep(400000);
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_true(GPOINTER_TO_INT(g_thread_join(thread)));
+	times = axis_test_plex_request_times(fx->api);
+	g_assert_cmpuint(times->len, ==, 2);
+	/* (Between their arrivals: a little less than between the sends.) */
+	g_assert_cmpint(g_array_index(times, gint64, 1) - g_array_index(times, gint64, 0), >=, 180000);
+	g_assert_cmpuint(axis_test_plex_n_connections(fx->api), ==, 1);
+}
+
+/* A limit that names this address: sent again once, as before, whoever
+ * asks and however long the caller would ask a busy one. */
+static void
+test_address_refused(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	guint i;
+
+	for (i = 0; i < 20; i++)
+		queue_refusal(fx, "/ws/2/artist", 503, "0", "a-made-up-address", BUSY_BODY);
+	memset(&read, 0, sizeof(read));
+	read.busy_until_us = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", FALSE, NULL, &artists, &read, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_nonnull(strstr(error->message, "asked Axis to wait"));
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
+	g_assert_false(read.busy);
+	g_assert_cmpuint(read.turned_away, ==, 0);
+	axis_meta_music_read_clear(&read);
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 4);
 }
 
 #define BO_SAMPLE \
@@ -3078,6 +3332,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/answer-429", Fixture, NULL, test_answer_429);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/retry-after-ceiling", Fixture, NULL, test_retry_after_ceiling);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/second-503", Fixture, NULL, test_second_503);
+	g_test_add_func("/meta/musicbrainz/is-busy", test_is_busy);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-busy", Fixture, NULL, test_person_busy);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-busy-after-handshake", Fixture, HANDSHAKES,
+		test_person_busy_after_handshake);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/two-during-a-handshake", Fixture, HANDSHAKES,
+		test_two_during_a_handshake);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/address-refused", Fixture, NULL, test_address_refused);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/tracks-change-places", Fixture, NULL, test_tracks_change_places);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/one-fetch-an-album", Fixture, NULL, test_one_fetch_an_album);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit", Fixture, NULL, test_track_credit);

@@ -17,12 +17,16 @@ Axis SHALL have a MusicBrainz provider for the kind `album`, which asks MusicBra
 - **WHEN** MusicBrainz answers a lookup of a stored release group's id with the release group it was merged into
 - **THEN** the stored album takes the new id and keeps the old one as another of its ids, and its files and history stay
 
-### Requirement: MusicBrainz is asked at one request a second, with a contact
-Every request to MusicBrainz SHALL be paced at one a second on average for the whole installation, through one queue in which a person's look-ups go before the background's, and SHALL carry a User-Agent of the form `Axis/<version> ( <contact> )`, where the contact is the setting `music.contact`, or the project's repository address when it is not set. A 503 SHALL slow the queue down, after `Retry-After` when the answer carries one. A search's words SHALL be cut to 200 bytes and every character of the search syntax escaped.
+### Requirement: MusicBrainz is asked under one request a second, with a contact
+Every request to MusicBrainz SHALL be paced at one every 1.25 seconds for the whole installation, with no burst, through one queue in which a person's look-ups go before the background's; a request sent again after a wait SHALL count in that pace, and no setting SHALL make it faster. The requests SHALL share one connection that is kept open between them, except where Axis's connections are bound to a network interface; one that the server closed SHALL be opened again without a failure, and one with no request for 90 seconds SHALL be closed. Opening it SHALL have a limit of its own, apart from the answer's. One request SHALL be out at a time, and the next SHALL be paced from when the last one was sent, a request sent again on a new connection included. Every request SHALL carry a User-Agent of the form `Axis/<version> ( <contact> )`, where the contact is the setting `music.contact`, or the project's repository address when it is not set. A 503 SHALL slow the queue down, after `Retry-After` when the answer carries one. A 503 with `Retry-After`, or a 429, SHALL be a request to slow down and never a failure: it SHALL NOT count toward the back-off that failures start, and SHALL NOT be charged to what the request was for. A 503 that asks for a wait of at most 2 seconds, by the limit of the whole service or of its search servers or with no limit named, SHALL be taken as MusicBrainz being busy with everyone's requests: the request SHALL be sent again at the pace, with no growing pause, for as long as its caller's time allows, and a person's at most 6 times in all, none sent more than 7.5 seconds after it was first sent, with the time to open the connection not counted. Any other wait SHALL be taken as asked of this address, and the request SHALL be sent once more. What a person reads when MusicBrainz is busy SHALL say so. A search's words SHALL be cut to 200 bytes and every character of the search syntax escaped.
 
 #### Scenario: A burst of look-ups
 - **WHEN** ten look-ups are asked within one second
-- **THEN** they are sent one a second, and a person's search waits for at most the next free second
+- **THEN** they are sent one every 1.25 seconds, and a person's search waits for at most the next free turn
+
+#### Scenario: Two requests while the connection is opened
+- **WHEN** a person searches while the background's request waits 8 seconds for the connection to MusicBrainz
+- **THEN** the search waits for that request, is sent on the same connection at least 1.25 seconds after it, and no second connection is opened
 
 #### Scenario: Without a contact
 - **WHEN** `music.contact` is not set
@@ -30,7 +34,19 @@ Every request to MusicBrainz SHALL be paced at one a second on average for the w
 
 #### Scenario: Asked to slow down
 - **WHEN** MusicBrainz answers 503 with `Retry-After: 5`
-- **THEN** no request is sent to MusicBrainz for 5 seconds, and the request is tried again after them
+- **THEN** no request is sent to MusicBrainz for 5 seconds, and the request is tried again after them, at least 1.25 seconds after the request before it
+
+#### Scenario: Asked to slow down again
+- **WHEN** MusicBrainz answers a look-up of recognition 429 with `Retry-After: 1`, or 503 naming a limit that is not the whole service's, and again when it is sent once more after that second
+- **THEN** recognition waits 2 seconds more, then 4, 8 and at most 16 each further time, and asks again for the same folder; the folder gets no problem, no try and no wait, the back-off after failures does not count it, and a folder the run's time leaves no room for is the next run's first
+
+#### Scenario: Busy
+- **WHEN** MusicBrainz answers a person's search five times 503 with `Retry-After: 1` and `X-RateLimit-Zone: global`, and then answers it
+- **THEN** the search is sent six times, at least 1.25 seconds apart, and the page shows what it found
+
+#### Scenario: Busy each time
+- **WHEN** MusicBrainz answers a person's search so every time
+- **THEN** it is sent at most 6 times, and the page says that MusicBrainz is busy; the header's search says that Axis asked again by itself, and shows the artists Axis has stored
 
 #### Scenario: Syntax in the words
 - **WHEN** a person searches for `Bo Sample AND "Copperfen` followed by 300 more letters

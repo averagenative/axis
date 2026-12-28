@@ -44,6 +44,8 @@
 #include "library/axis-library-name.h"
 #include "quality/axis-quality.h"
 #include "web/axis-web-action-row.h"
+#include "web/axis-web-back.h"
+#include "web/axis-web-description.h"
 #include "web/axis-web-manual.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -445,8 +447,12 @@ done_notice(HtmxRequest *request)
 		text = "Axis is making an EPUB copy of this book. Read below says where it stands.";
 	else if (g_strcmp0(done, "send-queued") == 0)
 		text = "Queued: Axis mails it to the device in a moment. Send to Kindle below follows it.";
+	else if (g_strcmp0(done, "send-queued-several") == 0)
+		text = "Queued: Axis mails it to each device you ticked in a moment. Send to Kindle below follows each send.";
 	else if (g_strcmp0(done, "send-open") == 0)
 		text = "Nothing new was sent: a send of this book to that device is already on its way.";
+	else if (g_strcmp0(done, "send-open-several") == 0)
+		text = "Nothing new was sent: a send of this book to each of those devices is already on its way.";
 	else if (g_strcmp0(done, "wish-on") == 0)
 		text = "Axis sends the book to the device once it is filed.";
 	else if (g_strcmp0(done, "wish-off") == 0)
@@ -1407,6 +1413,13 @@ book_done(
 	state = axis_book_derive(work->facts, &reason);
 
 	htmx_element_add_class(HTMX_ELEMENT(content), "title-page");
+	/* Opened from the search results: back to them, at its card. */
+	{
+		HtmxNode *back = axis_web_back_line_new(request, work->facts->title_id);
+
+		if (back != NULL)
+			ADD(content, back);
+	}
 	{
 		HtmxNode *notice = done_notice(request);
 
@@ -1427,7 +1440,7 @@ book_done(
 		ADD(h1, name);
 		ADD(words, h1);
 	}
-	if (work->facts->subtitle != NULL)
+	if (work->facts->subtitle != NULL && !axis_web_description_heading_has(work->facts->title, work->facts->subtitle))
 		ADD(words, text_node(HTMX_NODE(htmx_p_new()), "title-subtitle", work->facts->subtitle));
 	if (work->facts->authors != NULL) {
 		g_autofree gchar *by = g_strdup_printf("by %s", work->facts->authors);
@@ -1442,8 +1455,6 @@ book_done(
 		ADD(line, text_node(HTMX_NODE(htmx_span_new()), "state-reason", reason));
 		ADD(words, line);
 	}
-	if (title != NULL && title->overview != NULL)
-		ADD(words, text_node(HTMX_NODE(htmx_p_new()), "title-overview", title->overview));
 	/* Request, for a person who may ask for it, and what became of one. */
 	if (work->actions != NULL && title != NULL) {
 		HtmxNode *actions = axis_web_actions_render(work->actions, request, AXIS_WEB_ACTION_OWN_PAGE, title);
@@ -1536,6 +1547,8 @@ book_done(
 	{
 		HtmxNode *card = card_new("About this book");
 
+		if (title != NULL && title->overview != NULL)
+			ADD(card, axis_web_description_new(title->overview));
 		ADD(card, facts);
 		/* An ingest folder needs the library application set up: where it
 		 * says how. */
@@ -3226,6 +3239,29 @@ signin_source(
 
 /* ── A book's card and title page elsewhere ─────────────────────── */
 
+/* The state of a book on a card that opens its page, or beside the button
+ * that does: a label. */
+static HtmxNode *
+state_mark(const AxisBookFacts *book)
+{
+	AxisBookState state = axis_book_derive(book, NULL);
+	g_autofree gchar *css = g_strdup_printf("film-mark-%s", axis_book_state_name(state));
+	HtmxNode *mark = text_node(HTMX_NODE(htmx_span_new()), "film-mark", axis_book_state_label(state));
+
+	htmx_element_add_class(HTMX_ELEMENT(mark), css);
+	return mark;
+}
+
+/* Whether the person has it: in a folder Axis keeps, in a Calibre library
+ * that Axis reads, or handed over to the library application. */
+static gboolean
+book_had(const AxisBookFacts *book)
+{
+	AxisBookState state = axis_book_derive(book, NULL);
+
+	return book->has_file || state == AXIS_BOOK_IN_LIBRARY || state == AXIS_BOOK_HANDED_OVER;
+}
+
 /* The books of the titles shown: title id -> AxisBookFacts. */
 static gpointer
 actions_collect(
@@ -3269,8 +3305,13 @@ actions_render(
 	    (place != AXIS_WEB_ACTION_CARD && place != AXIS_WEB_ACTION_PAGE))
 		return NULL;
 	book = g_hash_table_lookup(books, &title->id);
-	if (book != NULL)
-		return state_mark_link(book);
+	if (book != NULL) {
+		g_autofree gchar *page = book_href(book->id);
+
+		/* (On a card the whole card opens the book's page.) */
+		return place == AXIS_WEB_ACTION_CARD ? state_mark(book) : axis_web_library_piece_new(request,
+			state_mark(book), page, book_had(book), "Books");
+	}
 	if (!axis_web_request_is_admin(request))
 		return NULL;
 	{
@@ -3285,6 +3326,22 @@ actions_render(
 		ADD(form, button);
 		return HTMX_NODE(form);
 	}
+}
+
+static gboolean
+actions_library(
+	const AxisMetaTitle  *title,
+	gpointer              figures,
+	gchar               **page,
+	gpointer              user_data
+){
+	const AxisBookFacts *book = figures != NULL && title->kind == AXIS_META_KIND_BOOK ?
+		g_hash_table_lookup(figures, &title->id) : NULL;
+
+	if (book == NULL)
+		return FALSE;
+	*page = book_href(book->id);
+	return book_had(book);
 }
 
 static void
@@ -3376,7 +3433,7 @@ axis_books_web_register(
 	AxisBooks *self,
 	AxisWeb   *web
 ){
-	axis_web_add_title_actions(web, actions_collect, actions_render, actions_free, self);
+	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, actions_free, self);
 	axis_web_add_attention_source(web, "the books provider's sign-in", signin_source, self);
 	axis_web_add_attention_source(web, "the books", books_source, self);
 	axis_web_add_helper_card(web, books_helpers_card, self);

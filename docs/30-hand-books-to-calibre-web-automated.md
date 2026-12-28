@@ -138,7 +138,7 @@ container, and restart it.
    folder.
 3. In **Directory**, enter `books-inbox`.
 4. For **What it holds**, choose **Books**.
-5. Under **Kind of folder (Books only)**, choose **An ingest folder that a
+5. Under **Kind of folder (Books and Music only)**, choose **An ingest folder that a
    library application watches (such as Calibre-Web-Automated)**. The form
    says what follows from each kind.
 6. In **Name**, enter a name you'll recognize, for example `Reader inbox`.

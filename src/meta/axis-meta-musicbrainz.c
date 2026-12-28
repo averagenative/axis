@@ -5,6 +5,7 @@
 
 #include "meta/axis-meta-musicbrainz.h"
 #include "meta/axis-meta-musicbrainz-assumed.h"
+#include "meta/axis-meta-private.h"
 
 #include <string.h>
 
@@ -24,9 +25,59 @@ static const gchar *const image_hosts[] = {
 
 /* ── Requests ───────────────────────────────────────────────────── */
 
-/* One GET.  Asked to wait (a 503 with Retry-After, a 429), the request is
- * sent once more when the wait ends within the caller's time: the limiter
- * holds every request until then (spec: "Asked to slow down"). */
+gboolean
+axis_meta_musicbrainz_is_busy(
+	guint        status,
+	gint64       wait_s,
+	const gchar *zone
+){
+	if (status != 503 || wait_s < 0 || wait_s > AXIS_META_MUSICBRAINZ_BUSY_WAIT_S)
+		return FALSE;
+	return zone == NULL || zone[0] == '\0' || strcmp(zone, "global") == 0 || strcmp(zone, "search") == 0;
+}
+
+/* Whether @fetch's end came before the request got its turn: it is there, or
+ * nothing but the pace (or a busy service's second) held the request. */
+static gboolean
+ended(AxisMetaFetch *fetch)
+{
+	AxisMetaLimitStatus status;
+	gint64 soon = g_get_real_time() + (gint64)AXIS_META_MUSICBRAINZ_BUSY_WAIT_S * G_USEC_PER_SEC;
+	gboolean held;
+
+	if (fetch->end_us == 0)
+		return FALSE;
+	if (g_get_monotonic_time() >= fetch->end_us)
+		return TRUE;
+	memset(&status, 0, sizeof(status));
+	axis_meta_limiter_get_status(fetch->provider->limiter, &status);
+	held = MAX(status.paused_until_us, status.backoff_until_us) > soon;
+	axis_meta_limit_status_clear(&status);
+	return !held;
+}
+
+/*
+ * One GET, sent again when MusicBrainz turns it away (spec: "Busy", "Asked to
+ * slow down"); the limiter holds every request for the wait asked for, and
+ * keeps the pace.
+ *
+ *  - Busy (axis_meta_musicbrainz_is_busy()): again and again until the time
+ *    the caller gave (busy_until_us); without one, a person's request
+ *    AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all, within
+ *    AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS of when it was first sent, the
+ *    background's twice.
+ *  - Any other wait asked for (this address's): once more when the wait ends
+ *    within the caller's time.
+ *
+ * A busy answer is an answer: it ends the failures in a row that hold
+ * MusicBrainz back, as any answer does (the wait it asks for is kept).  No
+ * request starts at the caller's end (end_us) or later.
+ *
+ * A person waits for no more than their turn's time, the limit for opening a
+ * connection and one answer's, however many requests it comes to: the wait
+ * for another request that is out, each handshake and the busy repeats are
+ * all within the first two (connect_by_us).
+ */
 static gboolean
 get(
 	AxisMetaFetch  *fetch,
@@ -36,20 +87,86 @@ get(
 	gsize          *length,
 	GError        **error
 ){
-	g_autoptr(GError) local = NULL;
+	const gint64 turn = fetch->deadline_us;
+	const gint64 deadline = fetch->end_us != 0 ? MIN(turn, fetch->end_us) : turn;
+	const gboolean person = fetch->first && fetch->busy_until_us == 0;
+	const guint person_busy_ms = fetch->meta->tuning.person_busy_ms != 0 ? fetch->meta->tuning.person_busy_ms :
+		AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS;
+	gint64 until = fetch->busy_until_us;
+	const guint tries = fetch->busy_until_us != 0 ? G_MAXUINT : fetch->first ? AXIS_META_MUSICBRAINZ_PERSON_TRIES : 2;
+	gboolean repeated = FALSE;
+	guint busy = 0;
+	gboolean ok;
 
-	if (!axis_meta_fetch_get(fetch, path, body, &local)) {
-		if (!AXIS_META_MUSICBRAINZ_RETRIES_AFTER_WAIT ||
-		    !g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED)) {
-			g_propagate_error(error, g_steal_pointer(&local));
-			return FALSE;
-		}
-		g_clear_error(&local);
-		if (!axis_meta_fetch_get(fetch, path, body, error))
-			return FALSE;
+	fetch->busy = FALSE;
+	fetch->late = FALSE;
+	fetch->unconnected = FALSE;
+	if (fetch->end_us != 0 && g_get_monotonic_time() >= fetch->end_us) {
+		fetch->late = TRUE;
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED, "there was no time left to ask "
+			"MusicBrainz");
+		return FALSE;
 	}
-	*data = g_bytes_get_data(*body, length);
-	return TRUE;
+	fetch->deadline_us = deadline;
+	fetch->connect_by_us = person ? deadline + (gint64)axis_meta_fetch_connect_ms(fetch) * 1000 : 0;
+	fetch->free_by_us = fetch->connect_by_us;
+	for (;;) {
+		g_autoptr(GError) local = NULL;
+		const guint before = fetch->requests;
+
+		ok = axis_meta_fetch_get(fetch, path, body, &local);
+		if (ok || g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND))
+			fetch->answered++;
+		if (ok)
+			break;
+		if (!g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED)) {
+			fetch->busy = FALSE;
+			g_propagate_error(error, g_steal_pointer(&local));
+			break;
+		}
+		if (fetch->requests > before && axis_meta_musicbrainz_is_busy(fetch->failed_status, fetch->failed_wait_s,
+		        fetch->failed_zone)) {
+			axis_meta_limiter_answered(fetch->provider->limiter);
+			fetch->turned_away++;
+			fetch->busy = TRUE;
+			/* (From when it was sent: opening the connection can take
+			 * longer than all the tries.) */
+			if (person && until == 0)
+				until = MIN(fetch->sent_us + (gint64)person_busy_ms * 1000, fetch->connect_by_us);
+			fetch->free_by_us = 0;
+			if (++busy < tries && (until == 0 || g_get_monotonic_time() < until)) {
+				/* (The repeat's turn comes before then, or it is not sent.) */
+				if (until != 0)
+					fetch->deadline_us = until;
+				continue;
+			}
+		} else if (fetch->requests > before) {
+			fetch->busy = FALSE;
+			if (AXIS_META_MUSICBRAINZ_RETRIES_AFTER_WAIT && !repeated) {
+				repeated = TRUE;
+				fetch->deadline_us = deadline;
+				continue;
+			}
+		}
+		if (!fetch->busy && fetch->requests == before)
+			fetch->late = ended(fetch);
+		/* (No turn left for a repeat: what turned the last one away.) */
+		if (!fetch->busy)
+			g_propagate_error(error, g_steal_pointer(&local));
+		else if (busy > 1)
+			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED,
+				"MusicBrainz is busy, and Axis asked again by itself, %u times in all", busy);
+		else
+			g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED,
+				"MusicBrainz is busy, and there was no time to ask it again");
+		break;
+	}
+	fetch->deadline_us = turn;
+	if (ok) {
+		fetch->busy = FALSE;
+		*data = g_bytes_get_data(*body, length);
+	}
+	return ok;
 }
 
 static gboolean
@@ -133,6 +250,33 @@ note_page(
 
 /* ── The table's calls: albums ──────────────────────────────────── */
 
+/* One page of the release groups that @query finds. */
+static gboolean
+search_groups(
+	AxisMetaFetch  *fetch,
+	const gchar    *query,
+	guint           page,
+	GPtrArray     **results,
+	GError        **error
+){
+	const guint offset = (page - 1) * AXIS_META_MUSICBRAINZ_GROUP_RESULTS;
+	g_autofree gchar *param = query_param(query);
+	g_autofree gchar *path = g_strdup_printf("/ws/2/release-group?query=%s&limit=%d&offset=%u&fmt=json", param,
+		AXIS_META_MUSICBRAINZ_GROUP_RESULTS, offset);
+	g_autoptr(GBytes) body = NULL;
+	AxisMetaMusicbrainzPage found;
+	const gchar *data = NULL;
+	gsize length = 0;
+
+	if (!get(fetch, path, &body, &data, &length, error) ||
+	    !axis_meta_musicbrainz_parse_groups(data, length, FALSE, results, &found, error))
+		return FALSE;
+	note_page(fetch, &found, TRUE);
+	axis_meta_fetch_set_found(fetch, found.count, found.count > (gint64)(offset + found.listed));
+	axis_meta_musicbrainz_page_clear(&found);
+	return TRUE;
+}
+
 static gboolean
 mb_search(
 	const AxisMetaProviderInfo  *info,
@@ -147,13 +291,6 @@ mb_search(
 	g_autofree gchar *artist = NULL;
 	g_autofree gchar *album = NULL;
 	g_autofree gchar *query = NULL;
-	g_autofree gchar *param = NULL;
-	g_autofree gchar *path = NULL;
-	g_autoptr(GBytes) body = NULL;
-	AxisMetaMusicbrainzPage found;
-	const gchar *data = NULL;
-	gsize length = 0;
-	guint offset;
 	guint i;
 
 	*results = NULL;
@@ -164,17 +301,8 @@ mb_search(
 	query = axis_meta_musicbrainz_query("releasegroup", album, artist);
 	if (query == NULL)
 		return no_words(results, error);
-	page = MAX(page, 1);
-	offset = (page - 1) * AXIS_META_MUSICBRAINZ_GROUP_RESULTS;
-	param = query_param(query);
-	path = g_strdup_printf("/ws/2/release-group?query=%s&limit=%d&offset=%u&fmt=json", param,
-		AXIS_META_MUSICBRAINZ_GROUP_RESULTS, offset);
-	if (!get(fetch, path, &body, &data, &length, error) ||
-	    !axis_meta_musicbrainz_parse_groups(data, length, FALSE, results, &found, error))
+	if (!search_groups(fetch, query, MAX(page, 1), results, error))
 		return FALSE;
-	note_page(fetch, &found, TRUE);
-	axis_meta_fetch_set_found(fetch, found.count, found.count > (gint64)(offset + found.listed));
-	axis_meta_musicbrainz_page_clear(&found);
 	/* A year narrows the results to albums first out then. */
 	for (i = (*results)->len; year != 0 && i > 0; i--) {
 		const AxisMetaTitle *title = g_ptr_array_index(*results, i - 1);
@@ -494,6 +622,43 @@ mb_recordings(
 	return ok;
 }
 
+static gboolean
+mb_groups_of_words(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar *const          *albums,
+	const gchar *const          *artists,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *query = axis_meta_musicbrainz_words_query("releasegroup", albums, artists);
+
+	*results = NULL;
+	if (query == NULL)
+		return no_words(results, error);
+	return search_groups(fetch, query, 1, results, error);
+}
+
+static gboolean
+mb_artist_groups_of_words(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar                 *artist_mbid,
+	const gchar                 *words,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *query = NULL;
+
+	*results = NULL;
+	if (not_an_id(artist_mbid, error))
+		return FALSE;
+	query = axis_meta_musicbrainz_artist_words_query("releasegroup", words, artist_mbid);
+	if (query == NULL)
+		return no_words(results, error);
+	return search_groups(fetch, query, 1, results, error);
+}
+
 /* ── The provider ───────────────────────────────────────────────── */
 
 static const AxisMetaMusicPart music_part = {
@@ -502,7 +667,9 @@ static const AxisMetaMusicPart music_part = {
 	mb_artist_groups,
 	mb_group_releases,
 	mb_release,
-	mb_recordings
+	mb_recordings,
+	mb_groups_of_words,
+	mb_artist_groups_of_words
 };
 
 static const AxisMetaProviderInfo musicbrainz_info = {
@@ -554,6 +721,8 @@ static const AxisMetaProviderInfo musicbrainz_info = {
 	AXIS_META_MUSICBRAINZ_RATE,
 	AXIS_META_MUSICBRAINZ_MAX_ANSWER_BYTES,
 	/* MusicBrainz takes a web address as the contact too. */
+	TRUE,
+	/* One connection, kept. */
 	TRUE
 };
 

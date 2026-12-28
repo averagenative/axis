@@ -572,6 +572,39 @@ test_list(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (web-shell): What a person has comes first; An owned series.  A series
+ * on disk that Axis does not manage: its card opens its page in TV, and that
+ * page leads back to the card.
+ */
+static void
+test_search_in_library(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 ember;
+
+	make_tree(fx);
+	ember = title_of(fx, "7008");
+	own = g_strdup_printf("href=\"/series/on-disk/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dember%%26kind%%3Dseries\"",
+		ember);
+	reply = get_as(fx, fx->viewer, "/search?q=ember&kind=series");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">In your library</h2>");
+	assert_contains(reply.body, own);
+	axis_test_reply_clear(&reply);
+
+	page = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dember%%26kind%%3Dseries", ember);
+	card = g_strdup_printf("#title-%" G_GINT64_FORMAT "\"", ember);
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Back to the search results");
+	assert_contains(reply.body, card);
+	axis_test_reply_clear(&reply);
+}
+
+/*
  * Spec (tv): A series on disk has a page: its seasons and episodes, which
  * are on disk (file, quality, size, copies), which are missing and which
  * have not aired; its files on no episode with their reasons; its folders.
@@ -618,8 +651,15 @@ test_page(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, title_page);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "On disk, not managed by Axis");
-	assert_contains(reply.body, "Episodes on disk");
+	/* One filled button: the way to its page.  Managing is beside it. */
+	{
+		g_autofree gchar *button = g_strdup_printf("<a class=\"button button-primary\" href=\"%s\">", page);
+
+		assert_contains(reply.body, button);
+	}
+	assert_contains(reply.body, "Open in your library</a>");
 	assert_contains(reply.body, "Manage this series");
+	assert_lacks(reply.body, "class=\"button-primary\">Manage this series");
 	axis_test_reply_clear(&reply);
 
 	/* Not a series on disk: not found. */
@@ -1047,6 +1087,7 @@ main(int argc, char **argv)
 
 	AXIS_TEST_ADD_DB_CASE("/web/tv/disk/list", Fixture, NULL, test_list);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/disk/page", Fixture, NULL, test_page);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/disk/search-in-library", Fixture, NULL, test_search_in_library);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/disk/manage", Fixture, NULL, test_manage);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/disk/offline", Fixture, NULL, test_offline);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/disk/scale", Fixture, NULL, test_scale);
