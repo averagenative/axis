@@ -191,6 +191,7 @@ mp3_region(
 	const AxisMusicTagPlan  *plan,
 	GArray                  *layout,
 	gsize                   *length,
+	AxisMusicTagRefusal     *refusal,
 	gchar                  **why
 ){
 	g_autoptr(GByteArray) out = g_byte_array_new();
@@ -217,12 +218,14 @@ mp3_region(
 		frames++;
 	}
 	if (frames > AXIS_MUSIC_TAG_ITEMS) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS;
 		*why = g_strdup_printf("its tag would have more than %d frames, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
 		return NULL;
 	}
 	g_byte_array_set_size(out, out->len + AXIS_MUSIC_TAG_PADDING);
 	memset(out->data + out->len - AXIS_MUSIC_TAG_PADDING, 0, AXIS_MUSIC_TAG_PADDING);
 	if (out->len > AXIS_MUSIC_TAG_REGION_CAP) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE;
 		*why = g_strdup("its tag would take more than 16 MiB, more than Axis reads");
 		return NULL;
 	}
@@ -252,6 +255,7 @@ flac_region(
 	const AxisMusicTagPlan  *plan,
 	GArray                  *layout,
 	gsize                   *length,
+	AxisMusicTagRefusal     *refusal,
 	gchar                  **why
 ){
 	g_autoptr(GByteArray) out = g_byte_array_new();
@@ -302,12 +306,14 @@ flac_region(
 			blocks++;
 	}
 	if (count + blocks > AXIS_MUSIC_TAG_ITEMS) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS;
 		*why = g_strdup_printf("its metadata would have more than %d blocks and comments, more than Axis reads",
 			AXIS_MUSIC_TAG_ITEMS);
 		return NULL;
 	}
 	body = (guint64)out->len - start - 4;
 	if (body > AXIS_MUSIC_TAG_FLAC_BLOCK_MAX) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE;
 		*why = g_strdup("Axis's tags would make its comment block longer than FLAC allows");
 		return NULL;
 	}
@@ -334,6 +340,7 @@ flac_region(
 	g_byte_array_set_size(out, out->len + AXIS_MUSIC_TAG_PADDING);
 	memset(out->data + out->len - AXIS_MUSIC_TAG_PADDING, 0, AXIS_MUSIC_TAG_PADDING);
 	if (out->len > AXIS_MUSIC_TAG_REGION_CAP) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE;
 		*why = g_strdup("its metadata would take more than 16 MiB, more than Axis reads");
 		return NULL;
 	}
@@ -347,23 +354,28 @@ region_new(
 	const AxisMusicTagPlan  *plan,
 	GArray                  *layout,
 	gsize                   *length,
+	AxisMusicTagRefusal     *refusal,
 	gchar                  **why
 ){
 	*length = 0;
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
 	*why = NULL;
 	if (file->kind != plan->kind) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
 		*why = g_strdup("the plan is not of the file's kind");
 		return NULL;
 	}
 	if (file->kind == AXIS_MUSIC_TAG_MP3) {
 		if (file->version != 0 && file->version != plan->version) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
 			*why = g_strdup("the plan is not of the tag's version");
 			return NULL;
 		}
-		return mp3_region(file, plan, layout, length, why);
+		return mp3_region(file, plan, layout, length, refusal, why);
 	}
 	if (file->kind == AXIS_MUSIC_TAG_FLAC)
-		return flac_region(file, plan, layout, length, why);
+		return flac_region(file, plan, layout, length, refusal, why);
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_NOT_MP3_OR_FLAC;
 	*why = g_strdup(AXIS_MUSIC_TAG_NOT_WRITTEN);
 	return NULL;
 }
@@ -375,7 +387,20 @@ axis_music_tag_region_new(
 	gsize                   *length,
 	gchar                  **why
 ){
-	return region_new(file, plan, NULL, length, why);
+	AxisMusicTagRefusal refusal;
+
+	return region_new(file, plan, NULL, length, &refusal, why);
+}
+
+guint8 *
+axis_music_tag_region_new_full(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagPlan  *plan,
+	gsize                   *length,
+	AxisMusicTagRefusal     *refusal,
+	gchar                  **why
+){
+	return region_new(file, plan, NULL, length, refusal, why);
 }
 
 /* ── The proof of the region ────────────────────────────────────── */
@@ -514,7 +539,8 @@ static gchar *
 prove_mp3(
 	const AxisMusicTagFile *before,
 	const AxisMusicTagFile *after,
-	const AxisMusicTagPlan *plan
+	const AxisMusicTagPlan *plan,
+	AxisMusicTagRefusal    *refusal
 ){
 	g_autoptr(GPtrArray) owned = NULL;
 	guint i;
@@ -523,6 +549,8 @@ prove_mp3(
 		return g_strdup_printf("the written tag is not of ID3v2.%u", plan->version);
 	if (!same_kept(before, before->frames, after, after->frames, plan, frame_owned))
 		return g_strdup("the written tag's frames that Axis does not own are not the download's");
+	/* Everything not owned is proven; what is left is Axis's. */
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_VALUES;
 	owned = pick(after->frames, plan, frame_owned, TRUE);
 	if (owned->len != plan->values->len)
 		return g_strdup("the written tag does not hold Axis's values once each");
@@ -537,7 +565,8 @@ static gchar *
 prove_flac(
 	const AxisMusicTagFile *before,
 	const AxisMusicTagFile *after,
-	const AxisMusicTagPlan *plan
+	const AxisMusicTagPlan *plan,
+	AxisMusicTagRefusal    *refusal
 ){
 	g_autoptr(GPtrArray) owned = NULL;
 	const AxisMusicTagItem *a;
@@ -587,6 +616,8 @@ prove_flac(
 	}
 	if (!same_kept(before, before->comments, after, after->comments, plan, comment_owned))
 		return g_strdup("the written file's comments that Axis does not own are not the download's");
+	/* Everything not owned is proven; what is left is Axis's. */
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_VALUES;
 	owned = pick(after->comments, plan, comment_owned, TRUE);
 	if (owned->len != plan->values->len)
 		return g_strdup("the written file does not hold Axis's values once each");
@@ -597,19 +628,34 @@ prove_flac(
 	return NULL;
 }
 
+/* axis_music_tag_prove(), with the step that failed in *@refusal when it
+ * returns a reason (and only then to be read). */
+static gchar *
+prove(
+	const AxisMusicTagFile *before,
+	const AxisMusicTagFile *after,
+	const AxisMusicTagPlan *plan,
+	AxisMusicTagRefusal    *refusal
+){
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS;
+	if (after->kind != before->kind || after->kind != plan->kind)
+		return g_strdup("the written file is not of the download's kind");
+	if (after->kind == AXIS_MUSIC_TAG_MP3)
+		return prove_mp3(before, after, plan, refusal);
+	if (after->kind == AXIS_MUSIC_TAG_FLAC)
+		return prove_flac(before, after, plan, refusal);
+	return g_strdup(AXIS_MUSIC_TAG_NOT_WRITTEN);
+}
+
 gchar *
 axis_music_tag_prove(
 	const AxisMusicTagFile *before,
 	const AxisMusicTagFile *after,
 	const AxisMusicTagPlan *plan
 ){
-	if (after->kind != before->kind || after->kind != plan->kind)
-		return g_strdup("the written file is not of the download's kind");
-	if (after->kind == AXIS_MUSIC_TAG_MP3)
-		return prove_mp3(before, after, plan);
-	if (after->kind == AXIS_MUSIC_TAG_FLAC)
-		return prove_flac(before, after, plan);
-	return g_strdup(AXIS_MUSIC_TAG_NOT_WRITTEN);
+	AxisMusicTagRefusal refusal;
+
+	return prove(before, after, plan, &refusal);
 }
 
 /* ── The write ──────────────────────────────────────────────────── */
@@ -634,6 +680,29 @@ read_fd(
 		done += (gsize)n;
 	}
 	return TRUE;
+}
+
+/* read_fd() for a caller that is only told yes or no: whether a read
+ * failed is kept beside the descriptor. */
+typedef struct
+{
+	gint     fd;
+	gboolean failed;
+} NotedFd;
+
+static gboolean
+read_noted(
+	gpointer  data,
+	guint64   offset,
+	guint8   *buffer,
+	gsize     length
+){
+	NotedFd *noted = data;
+
+	if (read_fd(&noted->fd, offset, buffer, length))
+		return TRUE;
+	noted->failed = TRUE;
+	return FALSE;
 }
 
 static gboolean
@@ -664,9 +733,11 @@ write_all(
 static gboolean
 stopped(
 	const AxisMusicTagOptions  *options,
+	AxisMusicTagRefusal        *refusal,
 	gchar                     **why
 ){
 	if (options->cancellable != NULL && g_cancellable_is_cancelled(options->cancellable)) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_STOPPED;
 		g_free(*why);
 		*why = g_strdup("it was stopped");
 		return TRUE;
@@ -749,6 +820,7 @@ copy_audio(
 	guint64                     size,
 	gint                        out,
 	guint64                     at,
+	AxisMusicTagRefusal        *refusal,
 	gchar                     **why
 ){
 	g_autofree guint8 *buffer = g_malloc(AXIS_MUSIC_TAG_CHUNK);
@@ -761,9 +833,10 @@ copy_audio(
 	while (pos < end) {
 		gsize n = (gsize)MIN((guint64)AXIS_MUSIC_TAG_CHUNK, end - pos);
 
-		if (stopped(options, why))
+		if (stopped(options, refusal, why))
 			return FALSE;
 		if (!read_fd(&source, pos, buffer, n)) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
 			*why = g_strdup("the download's file could not be read");
 			return FALSE;
 		}
@@ -772,6 +845,7 @@ copy_audio(
 			flipped = TRUE;
 		}
 		if (!write_all(out, buffer, n, at + (pos - from))) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED;
 			*why = g_strdup_printf("the written file could not be written (%s)", g_strerror(errno));
 			return FALSE;
 		}
@@ -792,6 +866,7 @@ same_audio(
 	gint                        out,
 	guint64                     at,
 	GChecksum                  *sum,
+	AxisMusicTagRefusal        *refusal,
 	gchar                     **why
 ){
 	g_autofree guint8 *a = g_malloc(AXIS_MUSIC_TAG_CHUNK);
@@ -801,13 +876,15 @@ same_audio(
 	while (from + pos < size) {
 		gsize n = (gsize)MIN((guint64)AXIS_MUSIC_TAG_CHUNK, size - from - pos);
 
-		if (stopped(options, why))
+		if (stopped(options, refusal, why))
 			return FALSE;
 		if (!read_fd(&source, from + pos, a, n) || !read_fd(&out, at + pos, b, n)) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
 			*why = g_strdup("the written file's audio could not be compared with the download's");
 			return FALSE;
 		}
 		if (memcmp(a, b, n) != 0) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO;
 			*why = g_strdup("the written file's audio is not the download's, byte for byte");
 			return FALSE;
 		}
@@ -1050,6 +1127,162 @@ axis_music_tag_audio_begins(
 
 /* ── The write ──────────────────────────────────────────────────── */
 
+/* axis_music_tag_write(), with the reason's code. */
+static gboolean
+write_song(
+	const AxisMusicTagOptions *options,
+	const AxisMusicTagFields  *fields,
+	gint                       source,
+	gint                       out,
+	struct stat               *proven,
+	gchar                    **sha256,
+	AxisMusicTagRefusal       *refusal,
+	gchar                    **why
+){
+	g_autoptr(AxisMusicTagFile) before = NULL;
+	g_autoptr(AxisMusicTagFile) again = NULL;
+	g_autoptr(AxisMusicTagFile) after = NULL;
+	g_autoptr(AxisMusicTagPlan) plan = NULL;
+	g_autoptr(GArray) layout = g_array_new(FALSE, TRUE, sizeof(Placed));
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	g_autofree guint8 *region = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisMusicTagRefusal cause = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	NotedFd noted = { source, FALSE };
+	struct stat src_st;
+	struct stat st;
+	gsize length = 0;
+	guint64 predicted;
+
+	progress(options, "read");
+	if (stopped(options, refusal, why))
+		return FALSE;
+	if (fstat(source, &src_st) != 0 || !S_ISREG(src_st.st_mode)) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
+		*why = g_strdup("the download's file could not be read");
+		return FALSE;
+	}
+	before = axis_music_tag_file_read_full(read_fd, &source, (guint64)src_st.st_size, refusal, why);
+	if (before == NULL)
+		return FALSE;
+	if (options->expected != AXIS_MUSIC_TAG_NONE && before->kind != options->expected) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
+		*why = g_strdup(options->expected == AXIS_MUSIC_TAG_MP3 ? "its bytes are not those of an MP3 file" :
+			"its bytes are not those of a FLAC file");
+		return FALSE;
+	}
+	/* Where its audio begins, found again a second way from its file, before
+	 * anything is written: the copy starts there, and the proof compares from
+	 * there. */
+	if (!audio_begins(read_noted, &noted, before->size, before)) {
+		*refusal = noted.failed ? AXIS_MUSIC_TAG_REFUSAL_READ_FAILED : AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START;
+		*why = g_strdup("its audio does not begin, by a second reading, where its tags were found to end");
+		return FALSE;
+	}
+	plan = axis_music_tag_plan_for_file(before, fields, &options->keep);
+	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_KEPT_SOURCE)
+		tamper_source(before, plan);
+	region = region_new(before, plan, layout, &length, refusal, why);
+	if (region == NULL)
+		return FALSE;
+	if (options->tamper != AXIS_MUSIC_TAG_TAMPER_NONE)
+		tamper_region(options->tamper, region, layout);
+
+	progress(options, "write");
+	if (stopped(options, refusal, why))
+		return FALSE;
+	if (!write_all(out, region, length, 0)) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED;
+		*why = g_strdup_printf("the written file could not be written (%s)", g_strerror(errno));
+		return FALSE;
+	}
+	if (!copy_audio(options, source, before->audio, before->size, out, length, refusal, why))
+		return FALSE;
+
+	progress(options, "proof");
+	if (stopped(options, refusal, why))
+		return FALSE;
+	/* The size predicted. */
+	predicted = (guint64)length + (before->size - before->audio);
+	if (fstat(out, &st) != 0 || !S_ISREG(st.st_mode)) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
+		*why = g_strdup("the written file could not be read back");
+		return FALSE;
+	}
+	if ((guint64)st.st_size != predicted) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_SIZE;
+		*why = g_strdup_printf("the written file is of %" G_GUINT64_FORMAT " bytes, not the %" G_GUINT64_FORMAT
+			" predicted", (guint64)st.st_size, predicted);
+		return FALSE;
+	}
+	/* The download's tag region read anew from its file (not the buffer the
+	 * region was copied from), ending where it did, where its audio was found
+	 * to begin a second way. */
+	again = axis_music_tag_file_read_full(read_fd, &source, before->size, &cause, &problem);
+	if (again == NULL) {
+		*refusal = cause == AXIS_MUSIC_TAG_REFUSAL_READ_FAILED ? cause : AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION;
+		*why = g_strdup_printf("the download's file does not read the same a second time (%s)", problem);
+		return FALSE;
+	}
+	if (again->kind != before->kind || again->version != before->version || again->audio != before->audio) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION;
+		*why = g_strdup("the download's file does not read the same a second time");
+		return FALSE;
+	}
+	/* The written file's tag region read anew from the disk, by the same
+	 * reader. */
+	after = axis_music_tag_file_read_full(read_fd, &out, (guint64)st.st_size, &cause, &problem);
+	if (after == NULL) {
+		*refusal = cause == AXIS_MUSIC_TAG_REFUSAL_READ_FAILED ? cause : AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS;
+		*why = g_strdup_printf("the written file does not read back (%s)", problem);
+		return FALSE;
+	}
+	if (after->audio != (guint64)length || memcmp(after->region, region, length) != 0) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS;
+		*why = g_strdup("the written file's tags do not read back as Axis wrote them");
+		return FALSE;
+	}
+	*why = prove(again, after, plan, &cause);
+	if (*why != NULL) {
+		/* When the file's region, read anew, is not the bytes that were
+		 * copied, that is what the step found, whatever it found first. */
+		*refusal = memcmp(again->region, before->region, (gsize)before->audio) != 0 ?
+			AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION : cause;
+		return FALSE;
+	}
+	/* What is proven is hashed in the file's order: the region as it was read
+	 * back, then the audio as it was compared, for the volume layer to
+	 * compare with what it reads back from the disk. */
+	g_checksum_update(sum, after->region, (gssize)length);
+	/* Its audio, byte for byte. */
+	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, refusal, why) ||
+	    stopped(options, refusal, why))
+		return FALSE;
+	/* (Tests only: a byte changed after the proof, whose fstat() below then
+	 * shows nothing, as a fault of the memory or the disk would not.) */
+	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF && st.st_size > (off_t)length) {
+		guint8 b = 0;
+
+		if (pread(out, &b, 1, st.st_size - 1) == 1) {
+			b ^= 0x01;
+			if (pwrite(out, &b, 1, st.st_size - 1) != 1) {
+				*refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
+				*why = g_strdup("the tests' hook could not change the written file");
+				return FALSE;
+			}
+		}
+	}
+	if (fstat(out, proven) != 0 || proven->st_size != st.st_size) {
+		memset(proven, 0, sizeof(*proven));
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_SIZE;
+		*why = g_strdup("the written file changed while it was proven");
+		return FALSE;
+	}
+	*sha256 = g_strdup(g_checksum_get_string(sum));
+	progress(options, "proven");
+	return TRUE;
+}
+
 gboolean
 axis_music_tag_write(
 	const AxisMusicTagOptions *options,
@@ -1061,133 +1294,16 @@ axis_music_tag_write(
 	gchar                    **why
 ){
 	static const AxisMusicTagOptions none;
-	g_autoptr(AxisMusicTagFile) before = NULL;
-	g_autoptr(AxisMusicTagFile) again = NULL;
-	g_autoptr(AxisMusicTagFile) after = NULL;
-	g_autoptr(AxisMusicTagPlan) plan = NULL;
-	g_autoptr(GArray) layout = g_array_new(FALSE, TRUE, sizeof(Placed));
-	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
-	g_autofree guint8 *region = NULL;
-	g_autofree gchar *problem = NULL;
-	struct stat src_st;
-	struct stat st;
-	gsize length = 0;
-	guint64 predicted;
+	AxisMusicTagRefusal refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	gboolean ok;
 
+	if (options == NULL)
+		options = &none;
 	*why = NULL;
 	*sha256 = NULL;
 	memset(proven, 0, sizeof(*proven));
-	if (options == NULL)
-		options = &none;
-	progress(options, "read");
-	if (stopped(options, why))
-		return FALSE;
-	if (fstat(source, &src_st) != 0 || !S_ISREG(src_st.st_mode)) {
-		*why = g_strdup("the download's file could not be read");
-		return FALSE;
-	}
-	before = axis_music_tag_file_read(read_fd, &source, (guint64)src_st.st_size, why);
-	if (before == NULL)
-		return FALSE;
-	if (options->expected != AXIS_MUSIC_TAG_NONE && before->kind != options->expected) {
-		*why = g_strdup(options->expected == AXIS_MUSIC_TAG_MP3 ? "its bytes are not those of an MP3 file" :
-			"its bytes are not those of a FLAC file");
-		return FALSE;
-	}
-	/* Where its audio begins, found again a second way from its file, before
-	 * anything is written: the copy starts there, and the proof compares from
-	 * there. */
-	if (!audio_begins(read_fd, &source, before->size, before)) {
-		*why = g_strdup("its audio does not begin, by a second reading, where its tags were found to end");
-		return FALSE;
-	}
-	plan = axis_music_tag_plan_new(before->kind, before->version, fields,
-		!axis_music_tag_file_of_release(before, fields->release_id));
-	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_KEPT_SOURCE)
-		tamper_source(before, plan);
-	region = region_new(before, plan, layout, &length, why);
-	if (region == NULL)
-		return FALSE;
-	if (options->tamper != AXIS_MUSIC_TAG_TAMPER_NONE)
-		tamper_region(options->tamper, region, layout);
-
-	progress(options, "write");
-	if (stopped(options, why))
-		return FALSE;
-	if (!write_all(out, region, length, 0)) {
-		*why = g_strdup_printf("the written file could not be written (%s)", g_strerror(errno));
-		return FALSE;
-	}
-	if (!copy_audio(options, source, before->audio, before->size, out, length, why))
-		return FALSE;
-
-	progress(options, "proof");
-	if (stopped(options, why))
-		return FALSE;
-	/* The size predicted. */
-	predicted = (guint64)length + (before->size - before->audio);
-	if (fstat(out, &st) != 0 || !S_ISREG(st.st_mode)) {
-		*why = g_strdup("the written file could not be read back");
-		return FALSE;
-	}
-	if ((guint64)st.st_size != predicted) {
-		*why = g_strdup_printf("the written file is of %" G_GUINT64_FORMAT " bytes, not the %" G_GUINT64_FORMAT
-			" predicted", (guint64)st.st_size, predicted);
-		return FALSE;
-	}
-	/* The download's tag region read anew from its file (not the buffer the
-	 * region was copied from), ending where it did, where its audio was found
-	 * to begin a second way. */
-	again = axis_music_tag_file_read(read_fd, &source, before->size, &problem);
-	if (again == NULL) {
-		*why = g_strdup_printf("the download's file does not read the same a second time (%s)", problem);
-		return FALSE;
-	}
-	if (again->kind != before->kind || again->version != before->version || again->audio != before->audio) {
-		*why = g_strdup("the download's file does not read the same a second time");
-		return FALSE;
-	}
-	/* The written file's tag region read anew from the disk, by the same
-	 * reader. */
-	after = axis_music_tag_file_read(read_fd, &out, (guint64)st.st_size, &problem);
-	if (after == NULL) {
-		*why = g_strdup_printf("the written file does not read back (%s)", problem);
-		return FALSE;
-	}
-	if (after->audio != (guint64)length || memcmp(after->region, region, length) != 0) {
-		*why = g_strdup("the written file's tags do not read back as Axis wrote them");
-		return FALSE;
-	}
-	*why = axis_music_tag_prove(again, after, plan);
-	if (*why != NULL)
-		return FALSE;
-	/* What is proven is hashed in the file's order: the region as it was read
-	 * back, then the audio as it was compared, for the volume layer to
-	 * compare with what it reads back from the disk. */
-	g_checksum_update(sum, after->region, (gssize)length);
-	/* Its audio, byte for byte. */
-	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, why) ||
-	    stopped(options, why))
-		return FALSE;
-	/* (Tests only: a byte changed after the proof, whose fstat() below then
-	 * shows nothing, as a fault of the memory or the disk would not.) */
-	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF && st.st_size > (off_t)length) {
-		guint8 b = 0;
-
-		if (pread(out, &b, 1, st.st_size - 1) == 1) {
-			b ^= 0x01;
-			if (pwrite(out, &b, 1, st.st_size - 1) != 1) {
-				*why = g_strdup("the tests' hook could not change the written file");
-				return FALSE;
-			}
-		}
-	}
-	if (fstat(out, proven) != 0 || proven->st_size != st.st_size) {
-		memset(proven, 0, sizeof(*proven));
-		*why = g_strdup("the written file changed while it was proven");
-		return FALSE;
-	}
-	*sha256 = g_strdup(g_checksum_get_string(sum));
-	progress(options, "proven");
-	return TRUE;
+	ok = write_song(options, fields, source, out, proven, sha256, &refusal, why);
+	if (options->refusal != NULL)
+		*options->refusal = refusal;
+	return ok;
 }

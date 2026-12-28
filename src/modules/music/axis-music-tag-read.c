@@ -27,26 +27,30 @@ typedef struct
 	gpointer            data;
 	guint64             size;
 	guint               items;
+	AxisMusicTagRefusal refusal;
 	gchar              *why;
 } Reader;
 
 static gboolean
 refuse(
-	Reader      *r,
-	const gchar *format,
+	Reader              *r,
+	AxisMusicTagRefusal  refusal,
+	const gchar         *format,
 	...
-) G_GNUC_PRINTF(2, 3);
+) G_GNUC_PRINTF(3, 4);
 
-/* Records the first reason; always %FALSE. */
+/* Records the first reason and its code; always %FALSE. */
 static gboolean
 refuse(
-	Reader      *r,
-	const gchar *format,
+	Reader              *r,
+	AxisMusicTagRefusal  refusal,
+	const gchar         *format,
 	...
 ){
 	va_list ap;
 
 	if (r->why == NULL) {
+		r->refusal = refusal;
 		va_start(ap, format);
 		r->why = g_strdup_vprintf(format, ap);
 		va_end(ap);
@@ -63,9 +67,9 @@ take(
 	gsize    length
 ){
 	if (offset > r->size || (guint64)length > r->size - offset)
-		return refuse(r, "its tags are cut short");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "its tags are cut short");
 	if (length > 0 && !r->read_at(r->data, offset, buffer, length))
-		return refuse(r, "its tags could not be read");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED, "its tags could not be read");
 	return TRUE;
 }
 
@@ -73,7 +77,8 @@ static gboolean
 count_item(Reader *r)
 {
 	if (++r->items > AXIS_MUSIC_TAG_ITEMS)
-		return refuse(r, "its tags have more than %d parts, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS,
+			"its tags have more than %d parts, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
 	return TRUE;
 }
 
@@ -356,6 +361,88 @@ axis_music_tag_id3_ufid(
 	return TRUE;
 }
 
+/* The values at @p (@n bytes) in encoding @enc, each but the last ended by
+ * its terminator, and the last with one or without: UTF-8, separated by NUL.
+ * %NULL when one cannot be decoded. */
+static gchar *
+id3_values(
+	guint8        enc,
+	const guint8 *p,
+	gsize         n,
+	gsize        *length
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	gsize wide = enc == 1 || enc == 2 ? 2 : 1;
+	gsize at = 0;
+
+	for (;;) {
+		g_autofree gchar *one = NULL;
+		gsize end = at;
+		gboolean ended = FALSE;
+
+		while (end + wide <= n && !ended) {
+			ended = p[end] == 0 && p[end + wide - 1] == 0;
+			if (!ended)
+				end += wide;
+		}
+		one = id3_decode(enc, p + at, ended ? end - at : n - at, FALSE, NULL);
+		if (one == NULL)
+			return NULL;
+		g_string_append(out, one);
+		if (!ended || end + wide == n)
+			break;
+		g_string_append_c(out, '\0');
+		at = end + wide;
+	}
+	*length = out->len;
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+gchar *
+axis_music_tag_item_value(
+	const AxisMusicTagFile *file,
+	const AxisMusicTagItem *item,
+	gsize                  *length
+){
+	const guint8 *body;
+	gsize n;
+	gsize used = 0;
+
+	*length = 0;
+	if (file->kind == AXIS_MUSIC_TAG_FLAC) {
+		gsize name = item->desc != NULL ? strlen(item->desc) + 1 : 0;
+		const gchar *text = (const gchar *)file->region + item->offset + 4 + name;
+
+		if (name == 0 || !g_utf8_validate_len(text, item->length - 4 - name, NULL))
+			return NULL;
+		*length = item->length - 4 - name;
+		return g_strndup(text, *length);
+	}
+	body = file->region + item->offset + 10;
+	n = item->length - 10;
+	if (strcmp(item->id, "UFID") == 0) {
+		g_autofree gchar *owner = NULL;
+		gchar *id = NULL;
+
+		/* (One terminator after the id is dropped, never the owner's.) */
+		if (item->desc != NULL && n > strlen(item->desc) + 1 && body[n - 1] == 0)
+			n--;
+		if (!axis_music_tag_id3_ufid(body, n, &owner, &id))
+			return NULL;
+		*length = strlen(id);
+		return id;
+	}
+	if (item->id[0] != 'T' || n < 1)
+		return NULL;
+	if (strcmp(item->id, "TXXX") == 0) {
+		g_autofree gchar *desc = id3_decode(body[0], body + 1, n - 1, TRUE, &used);
+
+		if (desc == NULL)
+			return NULL;
+	}
+	return id3_values(body[0], body + 1 + used, n - 1 - used, length);
+}
+
 /* ── MP3 ────────────────────────────────────────────────────────── */
 
 static gboolean
@@ -392,17 +479,20 @@ id3_frames(
 
 			for (k = pos; k < total; k++) {
 				if (region[k] != 0)
-					return refuse(r, "its ID3v2 tag has bytes other than zero after its padding begins");
+					return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER,
+						"its ID3v2 tag has bytes other than zero after its padding begins");
 			}
 			break;
 		}
 		if (total - pos < 10)
-			return refuse(r, "its ID3v2 tag ends in the middle of a frame's header");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "its ID3v2 tag ends in the middle of a frame's header");
 		if (!frame_id_valid(region + pos))
-			return refuse(r, "its ID3v2 tag has a frame whose name is not four capitals or digits");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER,
+				"its ID3v2 tag has a frame whose name is not four capitals or digits");
 		if (file->version == 4) {
 			if (!synchsafe(region + pos + 4, &size))
-				return refuse(r, "its ID3v2.4 frame %.4s has a size that is not written as ID3v2.4 writes it",
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_PLAIN_SIZE_24,
+					"its ID3v2.4 frame %.4s has a size that is not written as ID3v2.4 writes it",
 					(const gchar *)region + pos);
 		} else {
 			size = be32(region + pos + 4);
@@ -410,34 +500,45 @@ id3_frames(
 		status = region[pos + 8];
 		format = region[pos + 9];
 		if (size > total - pos - 10)
-			return refuse(r, "its ID3v2 frame %.4s runs past the end of its tag", (const gchar *)region + pos);
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER,
+				"its ID3v2 frame %.4s runs past the end of its tag", (const gchar *)region + pos);
 		if (file->version == 3) {
 			if (format & 0x80)
-				return refuse(r, "its ID3v2 frame %.4s is compressed", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s is compressed", (const gchar *)region + pos);
 			if (format & 0x40)
-				return refuse(r, "its ID3v2 frame %.4s is encrypted", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s is encrypted", (const gchar *)region + pos);
 			if (format != 0)
-				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not write", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s has a flag Axis does not write", (const gchar *)region + pos);
 			if (status & 0x1f)
-				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
 		} else {
 			if (format & 0x08)
-				return refuse(r, "its ID3v2 frame %.4s is compressed", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s is compressed", (const gchar *)region + pos);
 			if (format & 0x04)
-				return refuse(r, "its ID3v2 frame %.4s is encrypted", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s is encrypted", (const gchar *)region + pos);
 			if (format & 0x02)
-				return refuse(r, "its ID3v2 frame %.4s is unsynchronised", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s is unsynchronised", (const gchar *)region + pos);
 			if (format != 0)
-				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not write", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s has a flag Axis does not write", (const gchar *)region + pos);
 			if (status & 0x8f)
-				return refuse(r, "its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,
+					"its ID3v2 frame %.4s has a flag Axis does not know", (const gchar *)region + pos);
 		}
 		/* ID3v2.4's offsets into the file (from its start, and from the end
 		 * of the tag): kept as they are, they would be wrong once the tag
 		 * has another size.  (Neither belongs in 2.3; one there is refused
 		 * the same.) */
 		if (memcmp(region + pos, "ASPI", 4) == 0 || memcmp(region + pos, "SEEK", 4) == 0)
-			return refuse(r, "its ID3v2 tag has a %.4s frame, whose offsets into the file would be wrong once its tag "
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_ASPI_SEEK,
+				"its ID3v2 tag has a %.4s frame, whose offsets into the file would be wrong once its tag "
 				"changes size", (const gchar *)region + pos);
 		if (!count_item(r))
 			return FALSE;
@@ -449,15 +550,17 @@ id3_frames(
 			gsize used = 0;
 
 			if (size < 1)
-				return refuse(r, "its TXXX frame is empty");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "its TXXX frame is empty");
 			item.desc = id3_decode(region[pos + 10], region + pos + 11, size - 1, TRUE, &used);
 			if (item.desc == NULL)
-				return refuse(r, "it has a TXXX frame whose description Axis cannot read");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER,
+					"it has a TXXX frame whose description Axis cannot read");
 		} else if (strcmp(item.id, "UFID") == 0) {
 			const guint8 *nul = size > 0 ? memchr(region + pos + 10, 0, size) : NULL;
 
 			if (nul == NULL)
-				return refuse(r, "it has a UFID frame without the end of its owner's name");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER,
+					"it has a UFID frame without the end of its owner's name");
 			item.desc = g_strndup((const gchar *)region + pos + 10, (gsize)(nul - (region + pos + 10)));
 		}
 		g_array_append_val(file->frames, item);
@@ -502,6 +605,28 @@ layer3_frame(const guint8 *p)
 	return 72000 * mp3_kbps[1][bitrate] / mp3_rates[row][rate] + ((p[2] >> 1) & 1);
 }
 
+/* The code of bytes (@w, @n of them, after a tag or, when not @tagged, from
+ * the file's start) that do not begin with zeros and MP3 audio: whether two
+ * frames, one after the other, are found further on, so that there is junk
+ * before the audio; else there is none, and a file without a tag either is
+ * no MP3 file. */
+static AxisMusicTagRefusal
+no_mp3_audio(
+	const guint8 *w,
+	gsize         n,
+	gboolean      tagged
+){
+	gsize i;
+
+	for (i = 0; i + 4 <= n; i++) {
+		guint length = layer3_frame(w + i);
+
+		if (length > 0 && i + length + 4 <= n && layer3_frame(w + i + length) != 0)
+			return AXIS_MUSIC_TAG_REFUSAL_JUNK_BEFORE_AUDIO;
+	}
+	return tagged ? AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO : AXIS_MUSIC_TAG_REFUSAL_NOT_MP3_OR_FLAC;
+}
+
 /* After the tag (at @start): zeros, then MPEG audio Layer III frames, the
  * next one where the first ends, within AXIS_MUSIC_TAG_SYNC_WINDOW. */
 static gboolean
@@ -515,7 +640,7 @@ mp3_audio(
 	guint length;
 
 	if (start >= r->size)
-		return refuse(r, "no MP3 audio follows its tag");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO, "no MP3 audio follows its tag");
 	n = (gsize)MIN((guint64)AXIS_MUSIC_TAG_SYNC_WINDOW, r->size - start);
 	w = g_malloc(n);
 	if (!take(r, start, w, n))
@@ -523,9 +648,9 @@ mp3_audio(
 	while (i < n && w[i] == 0)
 		i++;
 	if (i + 4 > n || (length = layer3_frame(w + i)) == 0)
-		return refuse(r, "its bytes after the tag are not MP3 audio");
+		return refuse(r, no_mp3_audio(w, n, start > 0), "its bytes after the tag are not MP3 audio");
 	if (i + length + 4 <= n && layer3_frame(w + i + length) == 0)
-		return refuse(r, "its bytes after the tag are not MP3 audio");
+		return refuse(r, no_mp3_audio(w, n, start > 0), "its bytes after the tag are not MP3 audio");
 	return TRUE;
 }
 
@@ -541,7 +666,7 @@ appended_tag(
 		if (!take(r, r->size - 10, b, 10))
 			return FALSE;
 		if (memcmp(b, "3DI", 3) == 0)
-			return refuse(r, "it has an ID3v2 tag at its end");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TAG_AT_END, "it has an ID3v2 tag at its end");
 	}
 	if (r->size >= start + 138) {
 		if (!take(r, r->size - 128, b, 3))
@@ -550,7 +675,7 @@ appended_tag(
 			if (!take(r, r->size - 138, b, 10))
 				return FALSE;
 			if (memcmp(b, "3DI", 3) == 0)
-				return refuse(r, "it has an ID3v2 tag at its end");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TAG_AT_END, "it has an ID3v2 tag at its end");
 		}
 	}
 	return TRUE;
@@ -572,29 +697,30 @@ mp3_read(
 		guint8 next[4];
 
 		if (head[3] == 2)
-			return refuse(r, "it has an ID3v2.2 tag, which Axis does not write");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_ID3V22, "it has an ID3v2.2 tag, which Axis does not write");
 		if (head[3] != 3 && head[3] != 4)
-			return refuse(r, "it has an ID3v2 tag of a version Axis does not know");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "it has an ID3v2 tag of a version Axis does not know");
 		if (head[4] == 0xff)
-			return refuse(r, "it has an ID3v2 tag of a version Axis does not know");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "it has an ID3v2 tag of a version Axis does not know");
 		file->version = head[3];
 		if (head[5] & 0x80)
-			return refuse(r, "its ID3v2 tag is unsynchronised");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_UNSYNCHRONISED, "its ID3v2 tag is unsynchronised");
 		if (head[5] & 0x40)
-			return refuse(r, "its ID3v2 tag has an extended header");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_EXTENDED_HEADER, "its ID3v2 tag has an extended header");
 		if (file->version == 4 && (head[5] & 0x10))
-			return refuse(r, "its ID3v2 tag has a footer");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FOOTER, "its ID3v2 tag has a footer");
 		if (head[5] & 0x20)
-			return refuse(r, "its ID3v2 tag is marked experimental");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TAG_FLAGS, "its ID3v2 tag is marked experimental");
 		if (head[5] != 0)
-			return refuse(r, "its ID3v2 tag has a flag Axis does not know");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TAG_FLAGS, "its ID3v2 tag has a flag Axis does not know");
 		if (!synchsafe(head + 6, &size))
-			return refuse(r, "its ID3v2 tag's size is not written as ID3v2 writes it");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "its ID3v2 tag's size is not written as ID3v2 writes it");
 		total = 10 + (guint64)size;
 		if (total > AXIS_MUSIC_TAG_REGION_CAP)
-			return refuse(r, "its ID3v2 tag takes more than 16 MiB, more than Axis reads");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE,
+				"its ID3v2 tag takes more than 16 MiB, more than Axis reads");
 		if (total > r->size)
-			return refuse(r, "its ID3v2 tag is cut short");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_OTHER, "its ID3v2 tag is cut short");
 		file->region = g_malloc((gsize)total);
 		if (!take(r, 0, file->region, (gsize)total))
 			return FALSE;
@@ -602,9 +728,10 @@ mp3_read(
 			if (!take(r, total, next, 4))
 				return FALSE;
 			if (memcmp(next, "fLaC", 4) == 0)
-				return refuse(r, "it is a FLAC file with an ID3v2 tag before it");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_ID3_BEFORE,
+					"it is a FLAC file with an ID3v2 tag before it");
 			if (memcmp(next, "ID3", 3) == 0)
-				return refuse(r, "it has a second ID3v2 tag after the first");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_SECOND_TAG, "it has a second ID3v2 tag after the first");
 		}
 		if (!id3_frames(r, file, (guint32)total))
 			return FALSE;
@@ -651,21 +778,22 @@ flac_comments(
 	guint32 i;
 
 	if (left < 4)
-		return refuse(r, "its comment block is cut short");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its comment block is cut short");
 	vendor = le32(p);
 	if (vendor > left - 4)
-		return refuse(r, "its comment block's vendor string runs past the block");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its comment block's vendor string runs past the block");
 	file->vendor = at;
 	file->vendor_length = 4 + vendor;
 	at += 4 + vendor;
 	left -= 4 + vendor;
 	if (left < 4)
-		return refuse(r, "its comment block is cut short");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its comment block is cut short");
 	count = le32(file->region + at);
 	at += 4;
 	left -= 4;
 	if (count > AXIS_MUSIC_TAG_ITEMS)
-		return refuse(r, "its comment block has more than %d comments, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS,
+			"its comment block has more than %d comments, more than Axis reads", AXIS_MUSIC_TAG_ITEMS);
 	for (i = 0; i < count; i++) {
 		AxisMusicTagItem item;
 		guint32 length;
@@ -673,10 +801,10 @@ flac_comments(
 		const guint8 *eq;
 
 		if (left < 4)
-			return refuse(r, "its comment block is cut short");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its comment block is cut short");
 		length = le32(file->region + at);
 		if (length > left - 4)
-			return refuse(r, "a comment runs past the end of its comment block");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "a comment runs past the end of its comment block");
 		if (!count_item(r))
 			return FALSE;
 		memset(&item, 0, sizeof(item));
@@ -691,7 +819,7 @@ flac_comments(
 		left -= 4 + length;
 	}
 	if (left != 0)
-		return refuse(r, "its comment block has bytes after its last comment");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its comment block has bytes after its last comment");
 	return TRUE;
 }
 
@@ -715,26 +843,28 @@ flac_read(
 		guint8 type;
 
 		if (pos + 4 > AXIS_MUSIC_TAG_REGION_CAP)
-			return refuse(r, "its metadata takes more than 16 MiB, more than Axis reads");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE,
+				"its metadata takes more than 16 MiB, more than Axis reads");
 		if (pos + 4 > r->size)
-			return refuse(r, "its metadata is cut short");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its metadata is cut short");
 		if (!take(r, pos, h, 4))
 			return FALSE;
 		last = (h[0] & 0x80) != 0;
 		type = h[0] & 0x7f;
 		length = be24(h + 1);
 		if (type == 127)
-			return refuse(r, "it has a metadata block of the invalid type 127");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "it has a metadata block of the invalid type 127");
 		if (file->blocks->len == 0 && (type != 0 || length != 34))
-			return refuse(r, "its first metadata block is not a STREAMINFO block");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "its first metadata block is not a STREAMINFO block");
 		if (file->blocks->len > 0 && type == 0)
-			return refuse(r, "it has two STREAMINFO blocks");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "it has two STREAMINFO blocks");
 		if (type == 4 && file->comment_block >= 0)
-			return refuse(r, "it has two comment blocks");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "it has two comment blocks");
 		if (pos + 4 + length > r->size)
-			return refuse(r, "a metadata block runs past the end of the file");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS, "a metadata block runs past the end of the file");
 		if (pos + 4 + length > AXIS_MUSIC_TAG_REGION_CAP)
-			return refuse(r, "its metadata takes more than 16 MiB, more than Axis reads");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE,
+				"its metadata takes more than 16 MiB, more than Axis reads");
 		if (!count_item(r))
 			return FALSE;
 		memset(&item, 0, sizeof(item));
@@ -757,10 +887,10 @@ flac_read(
 
 		if ((h[0] & 0x7f) != b->type || be24(h + 1) != b->length - 4 || ((h[0] & 0x80) != 0) != (i + 1 ==
 		    file->blocks->len))
-			return refuse(r, "its metadata changed while it was read");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED, "its metadata changed while it was read");
 	}
 	if (memcmp(file->region, "fLaC", 4) != 0)
-		return refuse(r, "its metadata changed while it was read");
+		return refuse(r, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED, "its metadata changed while it was read");
 	/* A PADDING block is dropped from the written file: only zeros may go.
 	 * (One that holds anything else, such as audio frames it covers by a
 	 * wrong length, would take those bytes with it.) */
@@ -772,7 +902,8 @@ flac_read(
 			continue;
 		for (k = 4; k < b->length; k++) {
 			if (file->region[b->offset + k] != 0)
-				return refuse(r, "its metadata has a padding block whose bytes are not all zero");
+				return refuse(r, AXIS_MUSIC_TAG_REFUSAL_FLAC_PADDING,
+					"its metadata has a padding block whose bytes are not all zero");
 		}
 	}
 	/* FLAC audio after the metadata, beginning with a frame's sync code. */
@@ -780,13 +911,13 @@ flac_read(
 		guint8 sync[2];
 
 		if (pos >= r->size)
-			return refuse(r, "no FLAC audio follows its metadata");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO, "no FLAC audio follows its metadata");
 		if (r->size - pos < 2)
-			return refuse(r, "the bytes after its metadata are not FLAC audio");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO, "the bytes after its metadata are not FLAC audio");
 		if (!take(r, pos, sync, 2))
 			return FALSE;
 		if (sync[0] != 0xff || (sync[1] & 0xfe) != 0xf8)
-			return refuse(r, "the bytes after its metadata are not FLAC audio");
+			return refuse(r, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO, "the bytes after its metadata are not FLAC audio");
 	}
 	if (file->comment_block >= 0)
 		return flac_comments(r, file, &g_array_index(file->blocks, AxisMusicTagItem, file->comment_block));
@@ -796,11 +927,12 @@ flac_read(
 /* ── The file ───────────────────────────────────────────────────── */
 
 AxisMusicTagFile *
-axis_music_tag_file_read(
-	AxisMusicTagReadAt   read_at,
-	gpointer             read_data,
-	guint64              size,
-	gchar              **why
+axis_music_tag_file_read_full(
+	AxisMusicTagReadAt    read_at,
+	gpointer              read_data,
+	guint64               size,
+	AxisMusicTagRefusal  *refusal,
+	gchar               **why
 ){
 	g_autoptr(AxisMusicTagFile) file = g_new0(AxisMusicTagFile, 1);
 	Reader r;
@@ -808,6 +940,7 @@ axis_music_tag_file_read(
 	gsize have = (gsize)MIN((guint64)sizeof(head), size);
 	gboolean ok;
 
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
 	*why = NULL;
 	memset(&r, 0, sizeof(r));
 	r.read_at = read_at;
@@ -817,6 +950,7 @@ axis_music_tag_file_read(
 	file->comment_block = -1;
 	memset(head, 0, sizeof(head));
 	if (!take(&r, 0, head, have)) {
+		*refusal = r.refusal;
 		*why = r.why;
 		return NULL;
 	}
@@ -824,14 +958,27 @@ axis_music_tag_file_read(
 		ok = flac_read(&r, file);
 	} else if ((have >= 4 && memcmp(head, "OggS", 4) == 0) || (have >= 8 && memcmp(head + 4, "ftyp", 4) == 0) ||
 	           (have >= 4 && memcmp(head, "RIFF", 4) == 0)) {
-		ok = refuse(&r, "%s", AXIS_MUSIC_TAG_NOT_WRITTEN);
+		ok = refuse(&r, AXIS_MUSIC_TAG_REFUSAL_NOT_MP3_OR_FLAC, "%s", AXIS_MUSIC_TAG_NOT_WRITTEN);
 	} else {
 		ok = mp3_read(&r, file, head, have);
 	}
 	if (!ok) {
+		*refusal = r.why != NULL ? r.refusal : AXIS_MUSIC_TAG_REFUSAL_OTHER;
 		*why = r.why != NULL ? r.why : g_strdup("its tags could not be read");
 		return NULL;
 	}
 	g_free(r.why);
 	return g_steal_pointer(&file);
+}
+
+AxisMusicTagFile *
+axis_music_tag_file_read(
+	AxisMusicTagReadAt   read_at,
+	gpointer             read_data,
+	guint64              size,
+	gchar              **why
+){
+	AxisMusicTagRefusal refusal;
+
+	return axis_music_tag_file_read_full(read_at, read_data, size, &refusal, why);
 }

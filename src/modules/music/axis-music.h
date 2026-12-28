@@ -438,6 +438,30 @@ axis_music_set_import(
 gboolean
 axis_music_tags_at_import(AxisMusic *self);
 
+/**
+ * axis_music_file_tag_fields:
+ * @self: the module
+ * @music_file_id: a song of an album (music_file)
+ * @fields: (out caller-allocates): what Axis would write into it; clear with
+ *   axis_music_tag_fields_clear()
+ * @why: (out) (transfer full): on %FALSE, why there is nothing to write, a
+ *   sentence fragment
+ *
+ * The fields of a song from the store, as an import that files it gives them
+ * to the writer: of the track it is matched to, that track's release, its
+ * group and the album's credit.  Blocks (the database); reads only.
+ *
+ * Returns: %FALSE when the song is gone or matched to no track, or the store
+ *   cannot be read; @fields is then empty
+ */
+gboolean
+axis_music_file_tag_fields(
+	AxisMusic           *self,
+	gint64               music_file_id,
+	AxisMusicTagFields  *fields,
+	gchar              **why
+);
+
 /* Tests only: the tag writer made to spoil what it writes in one way
  * (AXIS_MUSIC_TAG_TAMPER_NONE: not), and @progress called as each step of
  * a write begins (nullable). */

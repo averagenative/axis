@@ -63,6 +63,104 @@ typedef enum
 } AxisMusicTagKind;
 
 /**
+ * AxisMusicTagRefusal:
+ *
+ * Why a file was not written, or not read, as a code beside the sentence:
+ * who counts files by reason, or tells a file that Axis does not write from
+ * a fault of the writer, of a file or of a disk, does it by this and never
+ * by the words.  Three kinds, in this order: what the file is; what stopped
+ * the reading or the writing, which says nothing of what the file is; and
+ * the proof's steps (design.md section 8).  A failed step of the proof means
+ * that the writer, the memory or a disk is at fault, but for
+ * PROOF_AUDIO_START, which is found before a byte is written and is as often
+ * the file's own (a first frame that its header's checksum denies).
+ */
+typedef enum
+{
+	AXIS_MUSIC_TAG_REFUSAL_NONE = 0,
+	/* What the file is. */
+	AXIS_MUSIC_TAG_REFUSAL_ID3V22,		/* an ID3v2.2 tag */
+	AXIS_MUSIC_TAG_REFUSAL_UNSYNCHRONISED,	/* the tag's flag */
+	AXIS_MUSIC_TAG_REFUSAL_EXTENDED_HEADER,
+	AXIS_MUSIC_TAG_REFUSAL_FOOTER,
+	AXIS_MUSIC_TAG_REFUSAL_TAG_FLAGS,	/* experimental, or a flag not known */
+	AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS,	/* a frame compressed, encrypted, unsynchronised, ... */
+	AXIS_MUSIC_TAG_REFUSAL_PLAIN_SIZE_24,	/* an ID3v2.4 frame's size not synchsafe */
+	AXIS_MUSIC_TAG_REFUSAL_ASPI_SEEK,
+	AXIS_MUSIC_TAG_REFUSAL_JUNK_BEFORE_AUDIO,	/* MP3: other bytes than zeros, then audio */
+	AXIS_MUSIC_TAG_REFUSAL_SECOND_TAG,
+	AXIS_MUSIC_TAG_REFUSAL_TAG_AT_END,
+	AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE,	/* the region, or a FLAC comment block, as read or as written */
+	AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS,	/* the same */
+	AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO,	/* none found after the tag or the metadata */
+	AXIS_MUSIC_TAG_REFUSAL_FLAC_ID3_BEFORE,
+	AXIS_MUSIC_TAG_REFUSAL_FLAC_PADDING,	/* a padding block that is not all zeros */
+	AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS,	/* its blocks or comments are not as FLAC has them */
+	AXIS_MUSIC_TAG_REFUSAL_NOT_MP3_OR_FLAC,
+	AXIS_MUSIC_TAG_REFUSAL_OTHER,		/* any other: a tag cut short, a frame past its end, ... */
+	/* What stopped it. */
+	AXIS_MUSIC_TAG_REFUSAL_STOPPED,		/* the cancellable */
+	AXIS_MUSIC_TAG_REFUSAL_READ_FAILED,	/* either file could not be read, or changed while it was */
+	AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED,	/* the new file could not be written (no room, the disk) */
+	/* The proof. */
+	AXIS_MUSIC_TAG_REFUSAL_PROOF_SIZE,
+	AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START,	/* the second way found it elsewhere */
+	AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION,	/* the source's region, read anew, is not the bytes copied */
+	AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS,	/* the written region, or an item Axis does not own */
+	AXIS_MUSIC_TAG_REFUSAL_PROOF_VALUES,	/* a value Axis owns */
+	AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO,
+	AXIS_MUSIC_TAG_N_REFUSALS
+} AxisMusicTagRefusal;
+
+/* The code's name, as it is stored and counted by ("id3v22",
+ * "proof_audio"); "none" for none. */
+const gchar *
+axis_music_tag_refusal_name(AxisMusicTagRefusal refusal);
+
+/**
+ * AxisMusicTagField:
+ *
+ * The fields of a song's tags that Axis owns (design.md section 8, What
+ * Axis writes), each of which has its keys in the writer's tables.
+ */
+typedef enum
+{
+	AXIS_MUSIC_TAG_FIELD_TITLE = 0,
+	AXIS_MUSIC_TAG_FIELD_ARTIST,
+	AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST,
+	AXIS_MUSIC_TAG_FIELD_ALBUM,
+	AXIS_MUSIC_TAG_FIELD_TRACK,
+	AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL,	/* FLAC's; in an MP3, part of TRACK's frame */
+	AXIS_MUSIC_TAG_FIELD_DISC,
+	AXIS_MUSIC_TAG_FIELD_DISC_TOTAL,	/* the same, of DISC's */
+	AXIS_MUSIC_TAG_FIELD_DATE,
+	AXIS_MUSIC_TAG_FIELD_ORIGINAL,
+	AXIS_MUSIC_TAG_FIELD_RELEASE_ID,
+	AXIS_MUSIC_TAG_FIELD_GROUP_ID,
+	AXIS_MUSIC_TAG_FIELD_RECORDING_ID,
+	AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID,
+	AXIS_MUSIC_TAG_FIELD_ARTIST_ID,
+	AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID,
+	AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE,
+	AXIS_MUSIC_TAG_FIELD_RELEASE_STATUS,
+	AXIS_MUSIC_TAG_FIELD_MEDIA,
+	AXIS_MUSIC_TAG_FIELD_BARCODE,
+	AXIS_MUSIC_TAG_FIELD_CATALOGUE,
+	AXIS_MUSIC_TAG_FIELD_LABEL,
+	AXIS_MUSIC_TAG_FIELD_COMPILATION,
+	/* Facts of the release that Axis never has a value for: owned only to
+	 * be removed from a file of another release. */
+	AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY,
+	AXIS_MUSIC_TAG_FIELD_ASIN,
+	AXIS_MUSIC_TAG_FIELD_SCRIPT,
+	AXIS_MUSIC_TAG_FIELD_DISC_ID,
+	AXIS_MUSIC_TAG_N_FIELDS
+} AxisMusicTagField;
+
+/* @field's bit in a mask of fields (guint32). */
+#define AXIS_MUSIC_TAG_BIT(field) (1u << (guint)(field))
+
+/**
  * AxisMusicTagFields:
  *
  * What Axis owns of a song's tags, from MusicBrainz and the matched
@@ -167,6 +265,28 @@ axis_music_tag_plan_new(
 	const AxisMusicTagFields *fields,
 	gboolean                  other_release
 );
+
+/**
+ * AxisMusicTagKeep:
+ * @fields: the fields a write leaves alone (a mask of AXIS_MUSIC_TAG_BIT()):
+ *   none of their frames or comments is written or removed, whatever Axis
+ *   has a value for and whichever release the file is of.  An MP3's track
+ *   number and total are one frame, so that keeping either keeps both; so
+ *   are the disc's.
+ * @unless_named: %FALSE (the import's rule): a fact of the release that Axis
+ *   has no value for is removed from every file not of Axis's release, one
+ *   without a release id among them.  %TRUE (a person's own files): only from
+ *   a file whose own release id names another release
+ *   (axis_music_tag_file_names_other_release()).
+ *
+ * What a write keeps of a file beyond what Axis does not own.  All zeros is
+ * the import's.
+ */
+typedef struct
+{
+	guint32  fields;
+	gboolean unless_named;
+} AxisMusicTagKeep;
 
 void
 axis_music_tag_plan_free(AxisMusicTagPlan *plan);
@@ -295,6 +415,17 @@ axis_music_tag_file_read(
 	gchar              **why
 );
 
+/* axis_music_tag_file_read(), with the reason's code in *@refusal (NONE when
+ * the file is read). */
+AxisMusicTagFile *
+axis_music_tag_file_read_full(
+	AxisMusicTagReadAt    read_at,
+	gpointer              read_data,
+	guint64               size,
+	AxisMusicTagRefusal  *refusal,
+	gchar               **why
+);
+
 /* Whether @file is of the release @release_id (a MusicBrainz id): it has
  * a release id of its own, under any of the keys Axis owns for it, and every
  * one of them reads as @release_id.  %FALSE when it has none, when one is
@@ -303,6 +434,40 @@ gboolean
 axis_music_tag_file_of_release(
 	const AxisMusicTagFile *file,
 	const gchar            *release_id
+);
+
+/* Whether @file names another release than @release_id: it has a release id
+ * of its own (under the same keys), and every one of them is a MusicBrainz
+ * id, in capitals or not, other than @release_id.  %FALSE when it has none,
+ * when one of them is @release_id or cannot be read, and when @release_id is
+ * no id: nothing then says that the file's facts are another release's. */
+gboolean
+axis_music_tag_file_names_other_release(
+	const AxisMusicTagFile *file,
+	const gchar            *release_id
+);
+
+/* The plan for @file as read: axis_music_tag_plan_new() of its kind and
+ * version, by the rule of @keep (nullable: the import's).  The writer's own
+ * plan is made by this. */
+AxisMusicTagPlan *
+axis_music_tag_plan_for_file(
+	const AxisMusicTagFile   *file,
+	const AxisMusicTagFields *fields,
+	const AxisMusicTagKeep   *keep
+);
+
+/* The text of the frame or comment @item of @file (one of @file's @frames or
+ * @comments) as a player reads it, UTF-8: a text frame's or a TXXX frame's
+ * value, a UFID frame's id, a comment's value; several values, which ID3v2.4
+ * separates by NUL, so separated here, *@length bytes in all; without one
+ * terminator after the last.  %NULL when it is no such frame or comment, or
+ * cannot be decoded. */
+gchar *
+axis_music_tag_item_value(
+	const AxisMusicTagFile *file,
+	const AxisMusicTagItem *item,
+	gsize                  *length
 );
 
 /* (The three readers below read a frame exactly as Axis writes it, for the
@@ -377,6 +542,117 @@ axis_music_tag_region_new(
 	const AxisMusicTagFile  *file,
 	const AxisMusicTagPlan  *plan,
 	gsize                   *length,
+	gchar                  **why
+);
+
+/* What a write does to one key of a file. */
+typedef enum
+{
+	AXIS_MUSIC_TAG_SAME = 0,	/* the file has Axis's value already */
+	AXIS_MUSIC_TAG_ADDED,
+	AXIS_MUSIC_TAG_CHANGED,
+	AXIS_MUSIC_TAG_REMOVED
+} AxisMusicTagEffect;
+
+/**
+ * AxisMusicTagHeld:
+ * @value: (nullable): its text (axis_music_tag_item_value()), %NULL when it
+ *   cannot be decoded
+ * @length: @value's bytes, its NULs among them
+ * @bytes: the whole frame or comment as it is in the file
+ *
+ * One frame or comment that the file holds now.
+ */
+typedef struct
+{
+	gchar  *value;
+	gsize   length;
+	GBytes *bytes;
+} AxisMusicTagHeld;
+
+/**
+ * AxisMusicTagChange:
+ * @field: the field
+ * @id, @desc: the key, as AxisMusicTagValue has it (static)
+ * @effect: what the write does to it
+ * @before: (element-type AxisMusicTagHeld): the file's frames or comments of
+ *   the key, in the file's order; none when it is added
+ * @after: (element-type AxisMusicTagValue): what is written, in order; none
+ *   when it is removed
+ */
+typedef struct
+{
+	AxisMusicTagField   field;
+	const gchar        *id;
+	const gchar        *desc;
+	AxisMusicTagEffect  effect;
+	GPtrArray          *before;
+	GPtrArray          *after;
+} AxisMusicTagChange;
+
+/**
+ * AxisMusicTagChanges:
+ * @keys: (element-type AxisMusicTagChange): each key that the file has or
+ *   the write gives it, in the order of the writer's tables
+ * @changed: the fields (a mask) with a key added, changed or removed
+ * @same: the fields with keys, all of them the same
+ *
+ * What a write would change.  With no field in @changed, a write would
+ * change no field, though its bytes might differ (a text's encoding, the
+ * order of the frames).  The fields of @same may be added to
+ * AxisMusicTagKeep's, so that their frames stay byte for byte.
+ */
+typedef struct
+{
+	GPtrArray *keys;
+	guint32    changed;
+	guint32    same;
+} AxisMusicTagChanges;
+
+void
+axis_music_tag_changes_free(AxisMusicTagChanges *changes);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicTagChanges, axis_music_tag_changes_free)
+
+/**
+ * axis_music_tag_would_change:
+ * @file: the file, read
+ * @plan: what Axis would write into it (axis_music_tag_plan_for_file())
+ * @refusal: (out): on %NULL, the reason's code
+ * @why: (out) (transfer full): on %NULL, why Axis does not write it
+ *
+ * What the writer would do with @plan to each frame or comment of the keys
+ * it owns in @file, by the writer's own tables and values, from @file's
+ * memory alone: it opens nothing and writes nothing.  A key is the same when
+ * the file has its text already: as decoded, exactly, one terminator
+ * dropped; a position as numbers, its total apart ("03" is 3, and "3" is not
+ * "3/12"); several values as their list.  What cannot be decoded is never
+ * the same.  When something would change, the new region is made, in memory,
+ * to know that the writer could make it.
+ *
+ * Returns: (transfer full) (nullable): the changes, %NULL when the writer
+ *   would refuse the file with this plan
+ */
+AxisMusicTagChanges *
+axis_music_tag_would_change(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagPlan  *plan,
+	AxisMusicTagRefusal     *refusal,
+	gchar                  **why
+);
+
+/**
+ * axis_music_tag_region_new_full:
+ *
+ * axis_music_tag_region_new(), with the reason's code in *@refusal (NONE
+ * when the region is made).
+ */
+guint8 *
+axis_music_tag_region_new_full(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagPlan  *plan,
+	gsize                   *length,
+	AxisMusicTagRefusal     *refusal,
 	gchar                  **why
 );
 
@@ -456,6 +732,10 @@ typedef void (*AxisMusicTagProgress)(
  * AxisMusicTagOptions:
  * @expected: what the import's probe says the file is: the bytes must say
  *   the same (AXIS_MUSIC_TAG_NONE takes what they say)
+ * @keep: what is kept of the file beyond what Axis does not own (all zeros:
+ *   the import's rule)
+ * @refusal: (nullable): where the reason's code is put, NONE when @out is
+ *   written
  * @cancellable: (nullable): stops the write within one piece of the audio
  * @tamper: tests only
  * @progress: (nullable): tests only
@@ -464,6 +744,8 @@ typedef void (*AxisMusicTagProgress)(
 typedef struct
 {
 	AxisMusicTagKind      expected;
+	AxisMusicTagKeep      keep;
+	AxisMusicTagRefusal  *refusal;
 	GCancellable         *cancellable;
 	AxisMusicTagTamper    tamper;
 	AxisMusicTagProgress  progress;

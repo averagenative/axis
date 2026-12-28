@@ -1317,8 +1317,19 @@ same_written(
 		proven->st_ctim.tv_sec == now->st_ctim.tv_sec && proven->st_ctim.tv_nsec == now->st_ctim.tv_nsec;
 }
 
+const gchar *
+axis_volume_written_refusal_name(AxisVolumeWrittenRefusal refusal)
+{
+	/* In the enum's order. */
+	static const gchar *const names[] = { "none", "writer", "no_checksum", "readback_empty", "readback_changed",
+		"readback_differs", "source_changed" };
+
+	G_STATIC_ASSERT(G_N_ELEMENTS(names) == AXIS_VOLUME_WRITTEN_N);
+	return (guint)refusal < G_N_ELEMENTS(names) ? names[refusal] : "none";
+}
+
 gboolean
-axis_volume_write_written_temp(
+axis_volume_write_written_temp_full(
 	AxisVolumeGuard      *guard,
 	gint                  source,
 	gint                  src_dir,
@@ -1334,6 +1345,7 @@ axis_volume_write_written_temp(
 	guint64              *written_out,
 	AxisVolumeSourceId   *copied,
 	gchar               **checksum_out,
+	AxisVolumeWrittenRefusal *refusal,
 	gchar               **refused,
 	GError              **error
 ){
@@ -1353,6 +1365,7 @@ axis_volume_write_written_temp(
 	*written_out = 0;
 	*checksum_out = NULL;
 	*refused = NULL;
+	*refusal = AXIS_VOLUME_WRITTEN_OK;
 	if (copied != NULL)
 		memset(copied, 0, sizeof(*copied));
 	if (!may_write(guard, dst_dir, error))
@@ -1361,8 +1374,10 @@ axis_volume_write_written_temp(
 		return invalid(error, "A temporary name is not allowed.");
 	if (fstat(source, &before) != 0)
 		return system_error(error, errno, "Cannot read the download's file");
-	if (!S_ISREG(before.st_mode) || (guint64)before.st_size != size)
+	if (!S_ISREG(before.st_mode) || (guint64)before.st_size != size) {
+		*refusal = AXIS_VOLUME_WRITTEN_SOURCE_CHANGED;
 		return not_contained(error, "The download's file is not the one that was checked.");
+	}
 
 	fd = openat(dst_dir, temp_name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0644);
 	if (fd < 0) {
@@ -1391,6 +1406,7 @@ axis_volume_write_written_temp(
 	}
 	memset(&proven, 0, sizeof(proven));
 	if (!write_func(write_data, source, fd, &proven, &proven_sum, refused)) {
+		*refusal = AXIS_VOLUME_WRITTEN_WRITER;
 		g_clear_pointer(&proven_sum, g_free);
 		if (*refused == NULL)
 			*refused = g_strdup("it could not be written");
@@ -1399,17 +1415,20 @@ axis_volume_write_written_temp(
 	/* What it proved, by its checksum: without one there is nothing to
 	 * compare the reading back with. */
 	if (proven_sum == NULL || strlen(proven_sum) != 64) {
+		*refusal = AXIS_VOLUME_WRITTEN_NO_CHECKSUM;
 		*refused = g_strdup("the writer gave no checksum of what it proved");
 		goto fail;
 	}
 	/* What was proven, and nothing else: a file, not empty, this one. */
 	if (!S_ISREG(proven.st_mode) || proven.st_size <= 0 || (guint64)proven.st_ino != ino) {
+		*refusal = proven.st_size <= 0 ? AXIS_VOLUME_WRITTEN_READBACK_EMPTY : AXIS_VOLUME_WRITTEN_READBACK_CHANGED;
 		*refused = g_strdup(proven.st_size <= 0 ? "the written file is empty" :
 			"the written file is not the one that was proven");
 		goto fail;
 	}
 	/* The same file throughout, to the nanosecond of both its times. */
 	if (fstat(source, &after) != 0 || !same_source(&before, &after, src_dir, src_name)) {
+		*refusal = AXIS_VOLUME_WRITTEN_SOURCE_CHANGED;
 		not_contained(error, "The download's file changed while it was written anew.");
 		goto fail;
 	}
@@ -1425,6 +1444,7 @@ axis_volume_write_written_temp(
 		goto fail;
 	}
 	if (!same_written(&proven, &st)) {
+		*refusal = AXIS_VOLUME_WRITTEN_READBACK_CHANGED;
 		*refused = g_strdup("the written file changed after it was proven");
 		goto fail;
 	}
@@ -1437,6 +1457,9 @@ axis_volume_write_written_temp(
 	 * own. */
 	fd = openat(dst_dir, temp_name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
 	if (fd < 0 || fstat(fd, &st) != 0 || (guint64)st.st_ino != ino) {
+		/* (Another file at its name; not a file that cannot be opened.) */
+		if (fd >= 0 && fstat(fd, &st) == 0 && (guint64)st.st_ino != ino)
+			*refusal = AXIS_VOLUME_WRITTEN_READBACK_CHANGED;
 		not_contained(error, "The written file could not be read back.");
 		goto fail;
 	}
@@ -1458,6 +1481,7 @@ axis_volume_write_written_temp(
 		offset += (guint64)n;
 	}
 	if (fstat(fd, &after) != 0 || !same_written(&proven, &st) || !same_written(&proven, &after)) {
+		*refusal = AXIS_VOLUME_WRITTEN_READBACK_CHANGED;
 		*refused = g_strdup("the written file changed after it was proven");
 		goto fail;
 	}
@@ -1468,6 +1492,7 @@ axis_volume_write_written_temp(
 		goto fail;
 	}
 	if (offset == 0 || offset != (guint64)proven.st_size) {
+		*refusal = offset == 0 ? AXIS_VOLUME_WRITTEN_READBACK_EMPTY : AXIS_VOLUME_WRITTEN_READBACK_CHANGED;
 		*refused = g_strdup_printf("the written file read back is of %" G_GUINT64_FORMAT " bytes, not the %"
 			G_GUINT64_FORMAT " that were proven", offset, (guint64)proven.st_size);
 		goto fail;
@@ -1476,6 +1501,7 @@ axis_volume_write_written_temp(
 	 * copy's are (axis_volume_write_copy_temp()), and only then a verified
 	 * copy's checksum. */
 	if (g_ascii_strcasecmp(proven_sum, g_checksum_get_string(read_sum)) != 0) {
+		*refusal = AXIS_VOLUME_WRITTEN_READBACK_DIFFERS;
 		*refused = g_strdup("the written file read back from the disk is not the file that was proven: its checksum "
 			"differs");
 		goto fail;
@@ -1495,6 +1521,32 @@ fail:
 		close(fd);
 	drop_copy(dst_dir, temp_name, ino);
 	return FALSE;
+}
+
+gboolean
+axis_volume_write_written_temp(
+	AxisVolumeGuard      *guard,
+	gint                  source,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               size,
+	gint                  dst_dir,
+	const gchar          *temp_name,
+	AxisVolumeCopyStep    step,
+	gpointer              step_data,
+	AxisVolumeWriteFunc   write_func,
+	gpointer              write_data,
+	guint64              *ino_out,
+	guint64              *written_out,
+	AxisVolumeSourceId   *copied,
+	gchar               **checksum_out,
+	gchar               **refused,
+	GError              **error
+){
+	AxisVolumeWrittenRefusal refusal;
+
+	return axis_volume_write_written_temp_full(guard, source, src_dir, src_name, size, dst_dir, temp_name, step,
+		step_data, write_func, write_data, ino_out, written_out, copied, checksum_out, &refusal, refused, error);
 }
 
 /* ── Final names ────────────────────────────────────────────────── */

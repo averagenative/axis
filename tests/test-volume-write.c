@@ -1671,6 +1671,26 @@ grow_before_read_back(
 	return TRUE;
 }
 
+/* A step that then puts another file of the same bytes at its name. */
+static gboolean
+replace_before_read_back(
+	gpointer   data,
+	guint64    ino,
+	guint64    written,
+	GError   **error
+){
+	(void)ino;
+	(void)error;
+	if (written > 0) {
+		g_autofree gchar *other = g_strconcat(data, ".other", NULL);
+		g_autofree gchar *text = axis_test_storage_read(data);
+
+		axis_test_storage_write(other, text);
+		g_assert_cmpint(g_rename(other, data), ==, 0);
+	}
+	return TRUE;
+}
+
 /*
  * The music's tags (add-music-module 3.4): a file written anew from the
  * download's under a temporary name, read back and its checksum taken, the
@@ -1785,6 +1805,79 @@ test_written_temp(Fixture *fx, gconstpointer data)
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	g_assert_null(refused);
 	g_assert_false(g_file_test(temp, G_FILE_TEST_EXISTS));
+	close(source);
+	close(folder);
+}
+
+/*
+ * (add-music-module 8.2, R1.)  Each reason the volume layer has for not
+ * making a written file has its code, whether it is said as a refusal or as
+ * an error; what the writer itself says no to is told apart from them, and a
+ * file made gives none.
+ */
+static void
+test_written_temp_codes(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		const gchar              *writer;	/* tag_writer()'s way */
+		guint64                   size;
+		gboolean                  grow;		/* grow_before_read_back() */
+		gboolean                  replaced;	/* replace_before_read_back() */
+		AxisVolumeWrittenRefusal  code;
+		const gchar              *name;
+	} cases[] = {
+		{ "no", 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_WRITER, "writer" },
+		{ "nosum", 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_NO_CHECKSUM, "no_checksum" },
+		{ "empty", 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_READBACK_EMPTY, "readback_empty" },
+		{ "after", 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_READBACK_CHANGED, "readback_changed" },
+		{ NULL, 26, TRUE, FALSE, AXIS_VOLUME_WRITTEN_READBACK_CHANGED, "readback_changed" },
+		{ NULL, 26, FALSE, TRUE, AXIS_VOLUME_WRITTEN_READBACK_CHANGED, "readback_changed" },
+		{ "flip", 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_READBACK_DIFFERS, "readback_differs" },
+		{ "chmod", 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_SOURCE_CHANGED, "source_changed" },
+		{ NULL, 25, FALSE, FALSE, AXIS_VOLUME_WRITTEN_SOURCE_CHANGED, "source_changed" },
+		{ NULL, 26, FALSE, FALSE, AXIS_VOLUME_WRITTEN_OK, "none" },
+	};
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autofree gchar *temp = NULL;
+	gint folder;
+	gint source;
+	guint i;
+
+	(void)data;
+	if (fx->t == NULL)
+		return;
+	temp = g_build_filename(fx->disk, FOLDER, AXIS_VOLUME_TEMP_PREFIX "16", NULL);
+	guard = guard_of(fx);
+	folder = open_dir(guard, FOLDER);
+	source = open(fx->source, O_RDONLY | O_CLOEXEC);
+	g_assert_cmpint(source, >=, 0);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *checksum = NULL;
+		g_autofree gchar *refused = NULL;
+		AxisVolumeWrittenRefusal code = AXIS_VOLUME_WRITTEN_N;
+		AxisVolumeCopyStep step = cases[i].grow ? grow_before_read_back :
+			cases[i].replaced ? replace_before_read_back : NULL;
+		AxisVolumeSourceId copied;
+		guint64 ino = 0;
+		guint64 written = 0;
+		gboolean ok;
+
+		g_assert_cmpint(lseek(source, 0, SEEK_SET), ==, 0);
+		ok = axis_volume_write_written_temp_full(guard, source, -1, NULL, cases[i].size, folder,
+			AXIS_VOLUME_TEMP_PREFIX "16", step, temp, tag_writer, (gpointer)cases[i].writer, &ino, &written, &copied,
+			&checksum, &code, &refused, &error);
+		if (code != cases[i].code)
+			g_error("case %u is %s, not %s", i, axis_volume_written_refusal_name(code), cases[i].name);
+		g_assert_cmpstr(axis_volume_written_refusal_name(code), ==, cases[i].name);
+		g_assert_true(ok == (code == AXIS_VOLUME_WRITTEN_OK));
+		g_assert_true(ok == (refused == NULL && error == NULL));
+		g_assert_true(ok == (checksum != NULL));
+		/* (Another program's file at the name is not Axis's to remove.) */
+		g_assert_true(g_file_test(temp, G_FILE_TEST_EXISTS) == (ok || cases[i].replaced));
+		if (cases[i].replaced)
+			g_assert_cmpint(g_unlink(temp), ==, 0);
+	}
 	close(source);
 	close(folder);
 }
@@ -2595,6 +2688,7 @@ main(int argc, char **argv)
 	ADD("remove-moved", test_remove_moved);
 	ADD("copy-source-changed", test_copy_source_changed);
 	ADD("written-temp", test_written_temp);
+	ADD("written-temp-codes", test_written_temp_codes);
 	ADD("written-temp-music", test_written_temp_music);
 	ADD("copy-changed-during-read-back", test_copy_changed_during_read_back);
 	ADD("unlink-beside", test_unlink_beside);

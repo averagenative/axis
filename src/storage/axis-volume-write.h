@@ -514,6 +514,39 @@ typedef gboolean (*AxisVolumeWriteFunc)(
 );
 
 /**
+ * AxisVolumeWrittenRefusal:
+ * @AXIS_VOLUME_WRITTEN_OK: the file is written and read back, or the failure
+ *   is none of these (an error of the system, of the guard or of the step)
+ * @AXIS_VOLUME_WRITTEN_WRITER: @write said no, for a reason of its own
+ * @AXIS_VOLUME_WRITTEN_NO_CHECKSUM: @write gave no checksum of what it proved
+ * @AXIS_VOLUME_WRITTEN_READBACK_EMPTY: what was proven or read back is empty
+ * @AXIS_VOLUME_WRITTEN_READBACK_CHANGED: another inode, size or time than
+ *   proven
+ * @AXIS_VOLUME_WRITTEN_READBACK_DIFFERS: another SHA-256 than proven
+ * @AXIS_VOLUME_WRITTEN_SOURCE_CHANGED: the file read is not the one that was
+ *   checked, or changed during the write
+ *
+ * Why axis_volume_write_written_temp_full() made no file, as a code beside
+ * the words.
+ */
+typedef enum
+{
+	AXIS_VOLUME_WRITTEN_OK = 0,
+	AXIS_VOLUME_WRITTEN_WRITER,
+	AXIS_VOLUME_WRITTEN_NO_CHECKSUM,
+	AXIS_VOLUME_WRITTEN_READBACK_EMPTY,
+	AXIS_VOLUME_WRITTEN_READBACK_CHANGED,
+	AXIS_VOLUME_WRITTEN_READBACK_DIFFERS,
+	AXIS_VOLUME_WRITTEN_SOURCE_CHANGED,
+	AXIS_VOLUME_WRITTEN_N
+} AxisVolumeWrittenRefusal;
+
+/* The code's name, as it is stored and counted by ("readback_differs",
+ * "source_changed"); "none" for AXIS_VOLUME_WRITTEN_OK. */
+const gchar *
+axis_volume_written_refusal_name(AxisVolumeWrittenRefusal refusal);
+
+/**
  * axis_volume_write_written_temp:
  * @source, @src_dir, @src_name, @size, @dst_dir, @temp_name, @step,
  *   @step_data, @copied: as axis_volume_write_copy_temp()'s; @step is called
@@ -560,6 +593,30 @@ axis_volume_write_written_temp(
 	guint64              *written,
 	AxisVolumeSourceId   *copied,
 	gchar               **checksum,
+	gchar               **refused,
+	GError              **error
+);
+
+/* axis_volume_write_written_temp(), with the reason's code in *@refusal,
+ * whether the reason itself is in *@refused or in @error. */
+gboolean
+axis_volume_write_written_temp_full(
+	AxisVolumeGuard      *guard,
+	gint                  source,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               size,
+	gint                  dst_dir,
+	const gchar          *temp_name,
+	AxisVolumeCopyStep    step,
+	gpointer              step_data,
+	AxisVolumeWriteFunc   write,
+	gpointer              write_data,
+	guint64              *ino,
+	guint64              *written,
+	AxisVolumeSourceId   *copied,
+	gchar               **checksum,
+	AxisVolumeWrittenRefusal *refusal,
 	gchar               **refused,
 	GError              **error
 );

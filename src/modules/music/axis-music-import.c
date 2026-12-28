@@ -2557,19 +2557,21 @@ lines_list(const gchar *text)
 	return text != NULL && text[0] != '\0' ? g_strsplit(text, "\n", -1) : NULL;
 }
 
-/* What Axis writes of a song, from the store: the track of the release it
- * was matched to, that release, its group and the credits. */
+/* What Axis writes of a song, from the store: the track @track_id of the
+ * release it was matched to, that release, its group and the credits; the
+ * album's credit is @artist (nullable), Various Artists with @various. */
 static gboolean
 tag_fields(
 	AxisMusic           *self,
-	const Album         *album,
-	const Filed         *filed,
+	gint64               track_id,
+	const gchar         *artist,
+	gboolean             various,
 	AxisMusicTagFields  *fields,
 	gchar              **why
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(GError) local = NULL;
-	g_autofree gchar *track = int_text(filed->track);
+	g_autofree gchar *track = int_text(track_id);
 	const gchar *params[1];
 
 	params[0] = track;
@@ -2623,10 +2625,47 @@ tag_fields(
 	/* Every artist of the credit, as MusicBrainz Picard writes them. */
 	fields->artist_ids = lines_list(axis_db_result_get_text(row, 0, 20));
 	/* The album artist as the album's folder is named by it. */
-	fields->album_artist = g_strdup(album->various ? "Various Artists" : album->artist);
+	fields->album_artist = g_strdup(various ? "Various Artists" : artist);
 	fields->album_artist_ids = lines_list(axis_db_result_get_text(row, 0, 22));
-	fields->compilation = album->various;
+	fields->compilation = various;
 	return TRUE;
+}
+
+gboolean
+axis_music_file_tag_fields(
+	AxisMusic           *self,
+	gint64               music_file_id,
+	AxisMusicTagFields  *fields,
+	gchar              **why
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *file = int_text(music_file_id);
+	const gchar *artist;
+	const gchar *params[1];
+
+	memset(fields, 0, sizeof(*fields));
+	*why = NULL;
+	params[0] = file;
+	/* (The album's credit as resolve() reads it for an import.) */
+	if (!axis_db_pool_exec(self->pool, "SELECT coalesce(f.track_id, 0),"
+	        " (SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)"
+	        "  FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = a.title_id)"
+	        " FROM music_file f JOIN music_album a ON a.id = f.album_id WHERE f.id = $1::bigint", 1, params, &row,
+	        &local)) {
+		*why = g_strdup_printf("its tags could not be read from the store (%s)", local->message);
+		return FALSE;
+	}
+	if (axis_db_result_get_n_rows(row) != 1) {
+		*why = g_strdup("it is no song of an album any more");
+		return FALSE;
+	}
+	if (row_int(row, 0, 0) <= 0) {
+		*why = g_strdup("it is not matched to a track");
+		return FALSE;
+	}
+	artist = axis_db_result_get_text(row, 0, 1);
+	return tag_fields(self, row_int(row, 0, 0), artist, axis_music_is_various(artist), fields, why);
 }
 
 /* What the writer is to find in a song's file: an MP3 or a FLAC file by its
@@ -2683,7 +2722,7 @@ album_tag(
 		return FALSE;
 	}
 	memset(&fields, 0, sizeof(fields));
-	if (!tag_fields(self, album, filed, &fields, why))
+	if (!tag_fields(self, filed->track, album->artist, album->various, &fields, why))
 		return FALSE;
 	/* Axis stopping stops the write within one piece of the audio. */
 	options.cancellable = cancellable;
