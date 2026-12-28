@@ -4366,9 +4366,29 @@ test_hand_grabs_failed(Fixture *fx, gconstpointer data)
 	assert_contains(one, "id=\"attention-waiting\"");
 	assert_contains(one, "The release chosen by hand for 1 movie failed to download, and no search follows it: Axis "
 		"leaves the next choice to a person. Choose another release from the movie&#39;s manual search.");
-	link = g_strdup_printf("<a href=\"/films/%" G_GINT64_FORMAT "\">Open the movie</a>", ferry);
+	link = g_strdup_printf("<a href=\"/title/%" G_GINT64_FORMAT "\">Open the movie</a>",
+		qi(fx, "SELECT title_id FROM movie WHERE id = %" G_GINT64_FORMAT, ferry));
 	assert_contains(one, link);
 	assert_lacks(one, "Gullwing Ferry");
+	{
+		g_autofree gchar *path = g_strdup_printf("/title/%" G_GINT64_FORMAT,
+			qi(fx, "SELECT title_id FROM movie WHERE id = %" G_GINT64_FORMAT, ferry));
+		g_autofree gchar *of = g_strdup_printf(" FROM movie m JOIN meta_title t ON t.id = m.title_id"
+			" WHERE m.id = %" G_GINT64_FORMAT, ferry);
+		g_autofree gchar *ask_sql = g_strconcat("SELECT '/title/film/' || t.provider_id", of, NULL);
+		g_autofree gchar *answer_sql = g_strconcat("SELECT json_build_object('id', t.provider_id, 'kind', 'film',"
+			" 'title', t.title, 'year', t.year, 'status', 'released')::text", of, NULL);
+		g_autofree gchar *asked = axis_test_db_query(fx->t->db, ask_sql);
+		g_autofree gchar *answer = axis_test_db_query(fx->t->db, answer_sql);
+		g_autoptr(GBytes) body = g_bytes_new(answer, strlen(answer));
+		AxisTestReply page;
+
+		/* The title page asks the provider for a title's details. */
+		axis_test_plex_route_full(fx->fa->api, asked, 200, "application/json", body, NULL);
+		page = get_as(fx, fx->admin, path);
+		g_assert_cmpuint(page.status, ==, 200);
+		axis_test_reply_clear(&page);
+	}
 
 	road = add_movie(fx, "Saltmarsh Road", NULL, TRUE, NULL);
 	add_movie_grab(fx, road, "hand", "stalled", 20);
@@ -4391,7 +4411,8 @@ test_hand_grabs_failed(Fixture *fx, gconstpointer data)
 	later = page_of(fx, fx->admin);
 	assert_contains(later, "for 1 movie failed to download");
 	g_clear_pointer(&link, g_free);
-	link = g_strdup_printf("<a href=\"/films/%" G_GINT64_FORMAT "\">Open the movie</a>", road);
+	link = g_strdup_printf("<a href=\"/title/%" G_GINT64_FORMAT "\">Open the movie</a>",
+		qi(fx, "SELECT title_id FROM movie WHERE id = %" G_GINT64_FORMAT, road));
 	assert_contains(later, link);
 	sql(fx, "INSERT INTO movie_search (movie_id, cause, finished_at, outcome, outcome_text) VALUES (%" G_GINT64_FORMAT
 		", 'scheduled', now(), 'nothing_found', 'As the test made it.')", road);

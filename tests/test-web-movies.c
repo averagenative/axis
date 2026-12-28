@@ -596,6 +596,42 @@ title_id_of(
 
 /* ── The pages ──────────────────────────────────────────────────── */
 
+/* GET /films/<id>, the address a notice outside Axis names a movie by, leads
+ * to its title page, for a viewer too; the pages beside it still answer. */
+static void
+test_address(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	gint64 film;
+	AxisTestReply reply;
+
+	film = add_film(fx, "107");
+	path = g_strdup_printf("/films/%" G_GINT64_FORMAT, film);
+	page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_id_of(fx, film));
+	reply = get_as(fx, fx->viewer, path);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, page);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, "/films/999999");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "There is no such movie.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/films/nonsense");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/films/wanted");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/films/history");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+}
+
 /* Spec: Add (it appears among the films with its state); Why not; Viewer;
  * Films tab */
 static void
@@ -6388,6 +6424,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/movies/file-link", Fixture, NULL, test_file_link);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/repeated-clicks", Fixture, NULL, test_repeated_clicks);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/says-movie", Fixture, NULL, test_says_movie);
+	AXIS_TEST_ADD_DB_CASE("/web/movies/address", Fixture, NULL, test_address);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/pages", Fixture, NULL, test_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/actions", Fixture, NULL, test_actions);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/attention", Fixture, NULL, test_attention);

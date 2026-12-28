@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  *   POST /films                       add a film (title, profile, root, ...)
+ *   GET  /films/:id                   redirects to the movie's title page
  *   POST /films/:id/search            search now
  *   POST /films/:id/grab              grab a listed release (candidate=)
  *   POST /films/:id/give-up           give up on the open grab (confirm=yes)
@@ -1160,6 +1161,75 @@ handle_state(
 	return axis_movies_web_dispatch(user_data, request, state_run, state_done, work, state_work_free);
 }
 
+/* ── A film's address ───────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64  movie_id;
+	gint64  title_id;	/* 0: there is no such movie */
+	GError *error;
+} AddressWork;
+
+static void
+address_work_free(gpointer data)
+{
+	AddressWork *work = data;
+
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+address_run(
+	AxisMovies *self,
+	gpointer    data
+){
+	AddressWork *work = data;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = axis_movies_int_text(work->movie_id);
+	const gchar *params[1];
+
+	params[0] = id;
+	if (axis_db_pool_exec(self->pool, "SELECT title_id FROM movie WHERE id = $1::bigint", 1, params, &row,
+	        &work->error) && axis_db_result_get_n_rows(row) > 0)
+		axis_db_result_get_int64(row, 0, 0, &work->title_id);
+}
+
+static HtmxResponse *
+address_done(
+	AxisMovies  *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	AddressWork *work = data;
+	g_autofree gchar *location = NULL;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->title_id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such movie.");
+	location = g_strdup_printf("/title/%" G_GINT64_FORMAT, work->title_id);
+	return axis_web_auth_redirect(request, location);
+}
+
+/* GET /films/:id: a movie's page is its title's.  The links of notices that
+ * leave Axis name the movie (the plugin events' "link"). */
+static HtmxResponse *
+handle_address(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	AddressWork *work;
+	gint64 id = axis_web_storage_param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such movie.");
+	work = g_new0(AddressWork, 1);
+	work->movie_id = id;
+	return axis_movies_web_dispatch(user_data, request, address_run, address_done, work, address_work_free);
+}
+
 /* ── Where the person's Adds from a list go ─────────────────────── */
 
 typedef struct
@@ -1768,22 +1838,22 @@ hand_source(
 	AxisAttentionItem *item;
 	gint64 n = 0;
 	gint64 newest = 0;
-	gint64 movie = 0;
+	gint64 title = 0;
 	gint64 since = 0;
 	gint64 fakes = 0;
 
 	if (!axis_db_pool_query_bounded(self->pool,
-	        "SELECT count(DISTINCT g.movie_id), coalesce(max(g.id), 0), coalesce(min(g.movie_id), 0),"
+	        "SELECT count(DISTINCT g.movie_id), coalesce(max(g.id), 0), coalesce(min(m.title_id), 0),"
 	        " coalesce(floor(extract(epoch FROM max(g.closed_at)))::bigint, 0),"
 	        " count(DISTINCT g.movie_id) FILTER (WHERE g.close_reason = 'fake')"
-	        " FROM movie_grab g WHERE " AXIS_ACQUIRE_HAND_FAILED_SQL
+	        " FROM movie_grab g JOIN movie m ON m.id = g.movie_id WHERE " AXIS_ACQUIRE_HAND_FAILED_SQL
 	        " AND NOT EXISTS (SELECT 1 FROM movie_grab n WHERE n.movie_id = g.movie_id AND n.id > g.id)"
 	        " AND NOT EXISTS (SELECT 1 FROM movie_search s WHERE s.movie_id = g.movie_id AND s.cause <> 'list'"
 	        "  AND s.finished_at > g.closed_at)", reading->deadline_ms, &result, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, &n);
 	axis_db_result_get_int64(result, 0, 1, &newest);
-	axis_db_result_get_int64(result, 0, 2, &movie);
+	axis_db_result_get_int64(result, 0, 2, &title);
 	axis_db_result_get_int64(result, 0, 3, &since);
 	axis_db_result_get_int64(result, 0, 4, &fakes);
 	if (n <= 0)
@@ -1814,7 +1884,7 @@ hand_source(
 	item = axis_attention_item_new("movies.hand_failed", "", AXIS_ATTENTION_WAITING, (guint64)n, newest);
 	axis_attention_item_say(item, text, NULL, NULL);
 	if (n == 1) {
-		href = g_strdup_printf("/films/%" G_GINT64_FORMAT, movie);
+		href = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
 		axis_attention_item_link(item, href, "Open the movie");
 	} else {
 		axis_attention_item_link(item, "/films/history", "Open Movies, History");
@@ -1857,4 +1927,6 @@ axis_movies_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/films/:id/start-searching", AXIS_WEB_ROUTE_ADMIN, handle_start, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/films/:id/links/keep", AXIS_WEB_ROUTE_ADMIN, handle_keep, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/films/:id/state", AXIS_WEB_ROUTE_DEFAULT, handle_state, self);
+	/* Last: the pattern takes "/films/wanted" too. */
+	axis_web_route_full(web, HTMX_METHOD_GET, "/films/:id", AXIS_WEB_ROUTE_DEFAULT, handle_address, self);
 }

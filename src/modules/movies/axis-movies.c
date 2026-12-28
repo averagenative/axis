@@ -956,7 +956,7 @@ files_in_transaction(
 	plan->title_id = facts->title_id;
 	plan->title_label = g_strdup(label);
 	plan->label = g_strdup(label);
-	plan->href = g_strdup_printf("/films/%" G_GINT64_FORMAT, movie_id);
+	plan->href = g_strdup_printf("/title/%" G_GINT64_FORMAT, facts->title_id);
 	if (!axis_import_title_files_judge(self->import, conn, plan, videos, error))
 		return FALSE;
 	if (digest == NULL)
