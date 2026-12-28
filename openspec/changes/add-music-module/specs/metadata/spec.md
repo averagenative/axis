@@ -46,7 +46,7 @@ Every request to MusicBrainz SHALL be paced at one every 1.25 seconds for the wh
 
 #### Scenario: Busy each time
 - **WHEN** MusicBrainz answers a person's search so every time
-- **THEN** it is sent at most 6 times, and the page says that MusicBrainz is busy and that Axis asked again by itself, and shows the artists Axis has stored
+- **THEN** it is sent at most 6 times, and the page says that MusicBrainz is busy; the header's search says that Axis asked again by itself, and shows the artists Axis has stored
 
 #### Scenario: Syntax in the words
 - **WHEN** a person searches for `Bo Sample AND "Copperfen` followed by 300 more letters

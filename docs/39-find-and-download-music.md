@@ -95,8 +95,8 @@ MusicBrainz's rules allow one request a second. Axis asks MusicBrainz at
 most once every 1.25 seconds for the whole installation, which keeps it
 clearly under that rule. A look-up that a person waits for goes before the
 work that Axis does in the background. A person's look-up waits at most
-four seconds for its turn, and then the page says that MusicBrainz didn't
-answer. When MusicBrainz asks Axis to slow down, Axis waits as long as
+four seconds for its turn while other requests are sent, and longer while
+Axis opens its connection to MusicBrainz. When MusicBrainz asks Axis to slow down, Axis waits as long as
 MusicBrainz says before it asks again.
 
 At times MusicBrainz is busy with everyone's requests and turns some of them
@@ -115,6 +115,12 @@ for.
    MusicBrainz uses to tell artists of one name apart, such as "folk singer
    from Example Bay". Below them, **Albums** shows each album with its type,
    its year and its artist.
+
+   MusicBrainz often answers in a few seconds. When it takes longer than
+   four seconds, the page says "Still asking MusicBrainz", and the results
+   appear by themselves when they come. You can also reload the page. Axis
+   goes on with the same search either way, and doesn't ask MusicBrainz
+   twice.
 
 4. Choose a **Format profile** and a **Library folder** for the album. Both
    apply to the album that you add from this page. When there is only one
@@ -199,6 +205,10 @@ MusicBrainz for the artist's albums. When someone who isn't an
 administrator opens it, Axis shows what it has stored and asks MusicBrainz
 nothing. The same holds for an album's page: only an administrator's visit
 asks MusicBrainz, or queues the work that does.
+
+When MusicBrainz takes longer than four seconds, the page says "Still asking
+MusicBrainz for the artist's albums", and draws itself again with the list
+when it comes.
 
 When MusicBrainz didn't answer, the page says so and has a **Try again**
 button. Axis doesn't ask again on each visit: it waits five minutes before
@@ -926,7 +936,10 @@ it.
 | **Music** is missing from **Media** | The Music module is off. | Switch it on under **System**, then **General**, then **Modules**. |
 | The search box shows no album that you know exists | The search box shows only the albums that Axis has stored, and asks MusicBrainz for artists alone. | Select **Find "..." on Add music** below the results, or open the artist's page. |
 | "Press Enter to look for artists on MusicBrainz too." | The results were the ones that appear as you type, which ask MusicBrainz nothing. | Press Enter. |
-| "MusicBrainz did not answer: MusicBrainz is busy, and Axis asked again by itself, 6 times in all." | MusicBrainz is busy with everyone's requests, and turned this one away each time. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
+| "Still asking MusicBrainz" on **Add music** or an artist's page | MusicBrainz is slow or busy, and Axis is still waiting for its answer or asking again. | Wait: the page fills in by itself. It can take over a minute when the connection to MusicBrainz is slow. |
+| "MusicBrainz is turning requests away as busy at the moment. Try again in a minute." | MusicBrainz is busy with everyone's requests, and turned this one away each of the six times that Axis asked. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
+| "Axis could not open a connection to MusicBrainz." | MusicBrainz's server refused the connection, or didn't open it within 30 seconds. | Check the server's internet connection, or try again in a minute. |
+| "MusicBrainz did not answer: MusicBrainz is busy, and Axis asked again by itself, 6 times in all." in the results of the search box | MusicBrainz is busy with everyone's requests, and turned this one away each time. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
 | "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
 | "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about 1.25 seconds. |
 | "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |
@@ -971,6 +984,12 @@ it.
   an administrator's search that was sent, none while typing or for
   someone who isn't an administrator, the stored albums, MusicBrainz not
   answering, and the module off.
+- A search and an artist's list that take longer than the page waits, a
+  second person who searches the same meanwhile, MusicBrainz busy for a
+  while and to the end, MusicBrainz asking Axis to wait, and no connection
+  are covered by the same tests on 2026-12-28
+  (`/web/music/search-still-asking` and those after it), against the
+  stand-in. Not run against the real MusicBrainz.
 - Changing a format profile's wait and words, and the refusals, are covered
   by the same tests on 2026-12-25 (`/web/music/profiles-change`). How a
   profile decides on one release (its formats' order, the wait, a release

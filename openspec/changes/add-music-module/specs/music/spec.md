@@ -50,6 +50,21 @@ An artist's page SHALL list the artist's release groups from MusicBrainz grouped
 - **WHEN** MusicBrainz lists a new album of Bo Sample after a person added Bo Sample's albums, and Bo Sample is not followed
 - **THEN** Axis does not add it
 
+### Requirement: A page says that MusicBrainz is still being asked
+A page that waits for a search or an artist's list from MusicBrainz SHALL be held for at most about 4 seconds. When the look-up is not done by then, the page SHALL say that Axis is still asking MusicBrainz and that the page can be reloaded, and SHALL show the outcome by itself when it comes. A refresh, a reload and another person who asks the same meanwhile SHALL join the look-up under way and SHALL NOT cause a request of their own. A failure SHALL be shown only when the look-up itself failed, and SHALL say whether MusicBrainz was busy, no connection could be opened, or MusicBrainz answered otherwise, and what to do.
+
+#### Scenario: A slow answer
+- **WHEN** a person searches Add music for "Copperfen Nights" and MusicBrainz takes 9 seconds to answer
+- **THEN** the page answers after about 4 seconds with "Still asking MusicBrainz", shows the results by itself when they come, and MusicBrainz was asked once for the artists and once for the albums
+
+#### Scenario: Two people
+- **WHEN** a second administrator searches for the same words while the first search is still under way
+- **THEN** both pages show the results of the one search
+
+#### Scenario: Busy to the end
+- **WHEN** MusicBrainz turns the search away as busy each time that Axis may ask
+- **THEN** the page says "MusicBrainz is turning requests away as busy at the moment. Try again in a minute." and does not say that no album matches
+
 ### Requirement: Each album has one switch for its missing songs, and nothing is monitored
 Each album SHALL have one switch, shown as "Get the missing songs" when the album has songs and "Get this album" when it has none, and turned off by "Stop looking". While the switch is on and the album lacks songs, Axis SHALL search for the album on its schedule and take what it lacks. While it is off, Axis SHALL search nothing for it. An album added whole (by hand, from an artist's list, by a follow or by a request) SHALL start with the switch on; an album found on disk or in an import folder SHALL start with it off. No artist, album or release SHALL have a monitored flag.
 
