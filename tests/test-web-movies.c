@@ -28,6 +28,7 @@
 #include <libsoup/soup.h>
 #include <string.h>
 
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -3155,7 +3156,7 @@ test_list_at_scale(Fixture *fx, gconstpointer data)
 	/* A page by its number is the page the cursor's walk reaches: the same
 	 * films in the same order, in every order, with the movies on disk
 	 * merged in or not, and past the end there is nothing. */
-	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_SIZE; s++) {
+	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_RECENT; s++) {
 		g_autofree gchar *cursor = NULL;
 		guint number;
 
@@ -3302,6 +3303,45 @@ test_list_at_scale(Fixture *fx, gconstpointer data)
 		plan_reads(fx, &query, &films, &titles);
 		g_test_message("in the library, by title, the first page's ids read %.0f films", films);
 	}
+}
+
+/* A page of the collection, for its viewer or its administrator. */
+static AxisTestReply
+browse_get(
+	gpointer     data,
+	gboolean     admin,
+	const gchar *path
+){
+	Fixture *fx = data;
+
+	return get_as(fx, admin ? fx->admin : fx->viewer, path);
+}
+
+/*
+ * Spec (web-shell): The collection pages have the same orders; Letters of a
+ * list.  The movies, one of them on disk and not managed.
+ */
+static void
+test_browse(Fixture *fx, gconstpointer data)
+{
+	axis_test_browse_make(fx->t->db, "film", "video", fx->root_id);
+	/* Two that identification linked, 9 and 30 days ago: n 3 is managed by
+	 * nobody; n 5 was recognized before Axis was given it today. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state,"
+		" confidence, title_id, linked_how, created_at) SELECT lf.root_id, library_path_hash('shelf/' || b.n), 'folder',"
+		" 'shelf/' || b.n, 'linked', 'sure', b.title_id, 'auto', now() - make_interval(days => b.days) FROM browse b"
+		" JOIN library_file lf ON lf.id = b.file_id WHERE b.n IN (3, 5)");
+	axis_test_db_exec(fx->t->db, "INSERT INTO library_identity_file (file_id, identity_id, best) SELECT b.file_id, li.id,"
+		" true FROM browse b JOIN library_identity li ON li.title_id = b.title_id");
+	axis_test_db_exec(fx->t->db, "INSERT INTO movie (title_id, quality_profile_id, root_id, added_at) SELECT b.title_id,"
+		" (SELECT min(id) FROM quality_profile), (SELECT root_id FROM library_file WHERE rel_path = 'browse/1'),"
+		" now() - make_interval(days => b.n) + make_interval(days => CASE WHEN b.n = 4 THEN 4 ELSE 0 END)"
+		" FROM browse b WHERE b.n <> 3");
+	axis_test_db_exec(fx->t->db, "INSERT INTO movie_file (file_id, movie_id, quality, linked_at, identity_id) SELECT"
+		" b.file_id, m.id, 'webdl_1080p', CASE WHEN b.n = 5 THEN now() ELSE now() - make_interval(days => b.days) END,"
+		" li.id FROM browse b JOIN movie m ON m.title_id = b.title_id"
+		" LEFT JOIN library_identity li ON li.title_id = b.title_id WHERE b.file_id IS NOT NULL");
+	axis_test_browse_check(browse_get, fx, "/films", "in_library", NULL);
 }
 
 /* ── The whole library at scale ─────────────────────────────────── */
@@ -3611,6 +3651,7 @@ test_library_at_scale(Fixture *fx, gconstpointer data)
 static void
 test_list_views(Fixture *fx, gconstpointer data)
 {
+	g_autofree gchar *second_page = NULL;
 	static const gchar *const views[] = { "posters", "overview", "table" };
 	g_autoptr(GPtrArray) orders = g_ptr_array_new_with_free_func((GDestroyNotify)g_ptr_array_unref);
 	AxisWebView chosen;
@@ -3696,14 +3737,17 @@ test_list_views(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/films?q=aurelie&view=overview");
 	assert_contains(reply.body, "value=\"aurelie\"");
 	assert_contains(reply.body, "10 movies");
-	assert_contains(reply.body, "q=aurelie&amp;view=overview");
+	assert_contains(reply.body, "q=aurelie&amp;sort=title&amp;view=overview");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/films?state=attention&view=overview");
 	assert_contains(reply.body, "title-row-reason title-row-attention");
 	save_page("films-overview-attention.html", reply.body);
 	axis_test_reply_clear(&reply);
 	/* Paging by links: the second page of the table. */
+	second_page = q(fx, "SELECT t.title || '<' FROM movie m JOIN meta_title t ON t.id = m.title_id ORDER BY"
+		" lower(t.title), t.year, m.id OFFSET 100 LIMIT 1");
 	reply = get_as(fx, fx->admin, "/films?view=table");
+	assert_lacks(reply.body, second_page);
 	{
 		const gchar *next = strstr(reply.body, ">Next</a>");
 		const gchar *start;
@@ -3722,7 +3766,7 @@ test_list_views(Fixture *fx, gconstpointer data)
 		g_assert_cmpuint(second.status, ==, 200);
 		assert_contains(second.body, ">Previous</a>");
 		assert_contains(second.body, ">First</a>");
-		assert_contains(second.body, "Generated Film 101<");
+		assert_contains(second.body, second_page);
 		/* Numbered: this is page 2, and it is not a link. */
 		assert_contains(second.body, "pager-current");
 		assert_contains(second.body, "Page 2 of ");
@@ -3740,11 +3784,11 @@ test_list_views(Fixture *fx, gconstpointer data)
 	 * page past the end is empty with the pager standing at the last. */
 	reply = get_as(fx, fx->admin, "/films?view=table&page=2");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Generated Film 101<");
+	assert_contains(reply.body, second_page);
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/films?view=table&page=999");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_lacks(reply.body, "Generated Film 101<");
+	assert_lacks(reply.body, second_page);
 	assert_lacks(reply.body, "aria-label=\"Next page\"");
 	assert_contains(reply.body, "aria-label=\"Previous page\"");
 	axis_test_reply_clear(&reply);
@@ -6439,6 +6483,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/movies/module-off", Fixture, NULL, test_module_off);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/getting-started", Fixture, NULL, test_getting_started);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/list-at-scale", Fixture, NULL, test_list_at_scale);
+	AXIS_TEST_ADD_DB_CASE("/web/movies/browse", Fixture, NULL, test_browse);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/list-views", Fixture, NULL, test_list_views);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/library", Fixture, NULL, test_library);
 	AXIS_TEST_ADD_DB_CASE("/web/movies/library-at-scale", Fixture, NULL, test_library_at_scale);

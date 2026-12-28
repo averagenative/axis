@@ -25,6 +25,7 @@
 #include <libsoup/soup.h>
 #include <string.h>
 
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -796,6 +797,52 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, page);
 	assert_lacks(reply.body, "Back to the search results");
 	axis_test_reply_clear(&reply);
+}
+
+/* A page of the collection, for its viewer or its administrator. */
+static AxisTestReply
+browse_get(
+	gpointer     data,
+	gboolean     admin,
+	const gchar *path
+){
+	Fixture *fx = data;
+
+	return get_as(fx, admin ? fx->admin : fx->viewer, path);
+}
+
+/*
+ * Spec (web-shell): The collection pages have the same orders; Letters of a
+ * list.  The series, one of them on disk and not managed.
+ */
+static void
+test_browse(Fixture *fx, gconstpointer data)
+{
+	axis_test_browse_make(fx->t->db, "series", "video", fx->root_id);
+	/* Two that identification linked, 9 and 30 days ago: n 3 is managed by
+	 * nobody; n 5 was recognized before Axis was given it today. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state,"
+		" confidence, title_id, linked_how, created_at) SELECT lf.root_id, library_path_hash('shelf/' || b.n), 'folder',"
+		" 'shelf/' || b.n, 'linked', 'sure', b.title_id, 'auto', now() - make_interval(days => b.days) FROM browse b"
+		" JOIN library_file lf ON lf.id = b.file_id WHERE b.n IN (3, 5)");
+	axis_test_db_exec(fx->t->db, "INSERT INTO library_identity_file (file_id, identity_id, best) SELECT b.file_id, li.id,"
+		" true FROM browse b JOIN library_identity li ON li.title_id = b.title_id");
+	axis_test_db_exec(fx->t->db, "INSERT INTO series (title_id, quality_profile_id, root_id, added_at) SELECT b.title_id,"
+		" (SELECT min(id) FROM quality_profile), (SELECT root_id FROM library_file WHERE rel_path = 'browse/1'),"
+		" now() - make_interval(days => CASE WHEN b.n = 4 THEN 0 ELSE b.n END) FROM browse b WHERE b.n <> 3");
+	axis_test_db_exec(fx->t->db, "INSERT INTO series_file (file_id, series_id, quality, linked_at, identity_id) SELECT"
+		" b.file_id, s.id, 'webdl_1080p', CASE WHEN b.n = 5 THEN now() ELSE now() - make_interval(days => b.days) END,"
+		" li.id FROM browse b JOIN series s ON s.title_id = b.title_id"
+		" LEFT JOIN library_identity li ON li.title_id = b.title_id WHERE b.file_id IS NOT NULL");
+	/* An aired episode each, with the file: the one with none is wanted. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO series_season (series_id, number, monitored) SELECT s.id, 1, true FROM"
+		" series s JOIN browse b ON b.title_id = s.title_id");
+	axis_test_db_exec(fx->t->db, "INSERT INTO series_episode (series_id, season_number, number, title, air_date,"
+		" monitored) SELECT s.id, 1, 1, 'Part 1', DATE '2019-03-04', true FROM series s JOIN browse b"
+		" ON b.title_id = s.title_id");
+	axis_test_db_exec(fx->t->db, "INSERT INTO series_file_episode (file_id, episode_id) SELECT f.file_id, e.id FROM"
+		" series_file f JOIN series_episode e ON e.series_id = f.series_id");
+	axis_test_browse_check(browse_get, fx, "/series", "in_library", NULL);
 }
 
 /* ── The pages ──────────────────────────────────────────────────── */
@@ -8911,6 +8958,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/tv/merge-then-refresh", Fixture, NULL, test_merge_then_refresh);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/repeated-clicks", Fixture, NULL, test_repeated_clicks);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/activity", Fixture, NULL, test_activity_lines);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/browse", Fixture, NULL, test_browse);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/pages", Fixture, NULL, test_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/folder-titles", Fixture, NULL, test_folder_titles);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/actions", Fixture, NULL, test_actions);

@@ -37,6 +37,7 @@
 #include <unistd.h>
 
 #include "axis-test-books.h"
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-library.h"
@@ -2690,6 +2691,7 @@ album_state(
 	g_assert_cmpint(album, >, 0);
 	g_assert_true(axis_music_get(fx->music, album, &facts, &error));
 	g_assert_no_error(error);
+	axis_test_browse_album_listed(fx->music, album, axis_album_derive(facts, NULL));
 	return axis_album_derive(facts, NULL);
 }
 

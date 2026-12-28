@@ -1195,6 +1195,31 @@ axis_books_get(
 	return ok;
 }
 
+/* What was typed, as a pattern for ILIKE: its wildcards are matched as they
+ * are.  %NULL for nothing typed. */
+static gchar *
+name_pattern(const gchar *name)
+{
+	GString *escaped;
+	const gchar *p;
+
+	if (name == NULL || name[0] == '\0')
+		return NULL;
+	escaped = g_string_new("%");
+	for (p = name; *p != '\0'; p++) {
+		if (*p == '%' || *p == '_' || *p == '\\')
+			g_string_append_c(escaped, '\\');
+		g_string_append_c(escaped, *p);
+	}
+	g_string_append_c(escaped, '%');
+	return g_string_free(escaped, FALSE);
+}
+
+/* The condition that a book has the name $1 (a pattern). */
+#define NAMED_SQL \
+	"(t.title ILIKE $1 OR t.subtitle ILIKE $1 OR EXISTS (SELECT 1 FROM meta_book_credit c" \
+	" JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND a.name ILIKE $1))"
+
 gboolean
 axis_books_list(
 	AxisBooks    *self,
@@ -1213,32 +1238,152 @@ axis_books_list(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	if (name != NULL && name[0] != '\0') {
-		GString *escaped = g_string_new("%");
-		const gchar *p;
-
-		/* What is typed is matched as it is: its wildcards are not. */
-		for (p = name; *p != '\0'; p++) {
-			if (*p == '%' || *p == '_' || *p == '\\')
-				g_string_append_c(escaped, '\\');
-			g_string_append_c(escaped, *p);
-		}
-		g_string_append_c(escaped, '%');
-		pattern = g_string_free(escaped, FALSE);
-		params[0] = pattern;
-		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE t.title ILIKE $1 OR t.subtitle ILIKE $1 OR EXISTS"
-			" (SELECT 1 FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
-			"  WHERE c.title_id = t.id AND a.name ILIKE $1) ORDER BY lower(t.title), b.id", 1, params, &result,
-			error);
-	} else {
+	pattern = name_pattern(name);
+	params[0] = pattern;
+	if (pattern != NULL)
+		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE " NAMED_SQL " ORDER BY lower(t.title), b.id", 1, params,
+			&result, error);
+	else
 		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " ORDER BY lower(t.title), b.id", 0, NULL, &result, error);
-	}
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		return FALSE;
 	*facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_facts_free);
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 		g_ptr_array_add(*facts, facts_from_row(result, i));
+	return TRUE;
+}
+
+/* ── A page of the books ────────────────────────────────────────── */
+
+/*
+ * The state axis_book_derive() gives a book, in the same order, worked out
+ * from the tables of list_entries.  Keep the two in step: tests/test-books.c
+ * and tests/test-web-books.c hold the one against the other.
+ */
+#define LIST_STATE_SQL \
+	"CASE WHEN bf.book_id IS NOT NULL OR cal.title_id IS NOT NULL THEN 'in_library'" \
+	" WHEN ho.state = 'not_taken' THEN 'attention'" \
+	" WHEN ho.state <> 'taken' THEN 'to_import'" \
+	" WHEN g.completed_at IS NOT NULL AND bi.download_id = g.download_id THEN 'attention'" \
+	" WHEN g.completed_at IS NOT NULL THEN 'to_import'" \
+	" WHEN g.id IS NOT NULL THEN 'downloading'" \
+	" WHEN ho.book_id IS NOT NULL THEN 'handed_over'" \
+	" WHEN NOT b.monitored THEN 'not_monitored'" \
+	" WHEN t.release_date > current_date THEN 'not_out_yet'" \
+	" WHEN sj.dedupe_key IS NOT NULL THEN 'searching'" \
+	" WHEN b.attention IS NOT NULL THEN 'attention'" \
+	" ELSE 'wanted' END"
+
+/*
+ * Every managed book of the name $1, for axis_meta_list_cut().  Each kind of
+ * fact is read once for every book and joined, never looked up a book at a
+ * time.  A book came into the library when the first of its files was
+ * linked; in a Calibre library, by the time of its files there; handed over,
+ * when the library application took it.  Its author is the first credited,
+ * by the name its record sorts by, where it has one.
+ */
+static const gchar list_entries[] =
+	"SELECT b.id, " LIST_STATE_SQL " AS st, t.title, t.year,"
+	" least(bf.came, cal.came, CASE WHEN ho.state = 'taken' THEN ho.taken_at END) AS came, b.added_at AS added,"
+	" bf.size, au.name AS made_by"
+	" FROM book b JOIN meta_title t ON t.id = b.title_id"
+	" LEFT JOIN book_grab g ON g.book_id = b.id AND g.closed_at IS NULL"
+	" LEFT JOIN (SELECT f.book_id, min(f.linked_at) AS came, sum(lf.size)::bigint AS size FROM book_file f"
+	"  JOIN library_file lf ON lf.id = f.file_id AND lf.state = 'present' GROUP BY f.book_id) bf ON bf.book_id = b.id"
+	" LEFT JOIN (SELECT DISTINCT ON (i.owner_id) i.owner_id, i.download_id FROM import i"
+	"  WHERE i.module = '" AXIS_BOOKS_MODULE_ID "' AND i.state = 'blocked' ORDER BY i.owner_id, i.id DESC) bi"
+	"  ON bi.owner_id = b.id"
+	" LEFT JOIN (SELECT DISTINCT ON (h.book_id) h.book_id, h.state, h.taken_at FROM book_handover h"
+	"  WHERE h.state IN ('handed', 'not_taken', 'taken') ORDER BY h.book_id, h.state = 'taken', h.id DESC) ho"
+	"  ON ho.book_id = b.id"
+	" LEFT JOIN (SELECT cb.title_id, min(cb.grown_at) AS came FROM book_calibre_book cb"
+	"  WHERE cb.match_state = 'matched' AND cb.title_id IS NOT NULL GROUP BY cb.title_id) cal"
+	"  ON cal.title_id = b.title_id"
+	" LEFT JOIN (SELECT DISTINCT j.dedupe_key FROM job j WHERE j.dedupe_key LIKE '" AXIS_BOOKS_SEARCH_KEY_PREFIX "%'"
+	"  AND j.state IN ('queued', 'running')) sj ON sj.dedupe_key = '" AXIS_BOOKS_SEARCH_KEY_PREFIX "' || b.id::text"
+	" LEFT JOIN (SELECT DISTINCT ON (c.title_id) c.title_id, coalesce(a.sort_name, a.name) AS name"
+	"  FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id WHERE c.role = 'author'"
+	"  ORDER BY c.title_id, c.position) au ON au.title_id = b.title_id"
+	" WHERE $1::text IS NULL OR " NAMED_SQL;
+
+void
+axis_books_list_page_clear(AxisBooksListPage *page)
+{
+	if (page == NULL)
+		return;
+	g_clear_pointer(&page->facts, g_ptr_array_unref);
+	g_clear_pointer(&page->sizes, g_array_unref);
+	memset(page, 0, sizeof(*page));
+}
+
+gboolean
+axis_books_list_page(
+	AxisBooks          *self,
+	const gchar        *name,
+	guint               states,
+	AxisMetaListSort    sort,
+	guint               skip,
+	guint               limit,
+	AxisBooksListPage  *page,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = name_pattern(name);
+	g_autofree gchar *ids = NULL;
+	g_autoptr(GString) wanted = g_string_new("{");
+	AxisMetaListQuery query;
+	AxisMetaListCut cut;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	memset(page, 0, sizeof(*page));
+	memset(&query, 0, sizeof(query));
+	for (i = 0; i < AXIS_BOOK_N_STATES; i++) {
+		if ((states & (1u << i)) != 0)
+			g_string_append_printf(wanted, "%s%s", wanted->len > 1 ? "," : "", axis_book_state_name(i));
+	}
+	g_string_append_c(wanted, '}');
+	query.states = states != 0 ? wanted->str : NULL;
+	query.sort = sort;
+	query.skip = skip;
+	query.limit = limit;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = pattern;
+	ok = axis_meta_list_cut(conn, list_entries, params, 1, &query, &cut, error);
+	if (ok) {
+		/* The page's books, in its order; one removed between the two
+		 * statements is not shown. */
+		ids = axis_meta_list_ids(cut.ids);
+		params[0] = ids;
+		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE b.id = ANY ($1::bigint[])"
+			" ORDER BY array_position($1::bigint[], b.id)", 1, params, &result, error);
+	}
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		axis_meta_list_cut_clear(&cut);
+		return FALSE;
+	}
+	page->facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_facts_free);
+	page->sizes = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisBookFacts *facts = facts_from_row(result, i);
+		guint k;
+
+		for (k = 0; k < cut.ids->len && g_array_index(cut.ids, gint64, k) != facts->id; k++)
+			;
+		g_ptr_array_add(page->facts, facts);
+		g_array_append_val(page->sizes, g_array_index(cut.sizes, gint64, k));
+	}
+	for (i = 0; i < AXIS_BOOK_N_STATES; i++)
+		page->counts[i] = GPOINTER_TO_UINT(g_hash_table_lookup(cut.counts, axis_book_state_name(i)));
+	page->matching = cut.matching;
+	page->letters = cut.letters;
+	axis_meta_list_cut_clear(&cut);
 	return TRUE;
 }
 

@@ -172,4 +172,5 @@
 20261227080000_music_import_folder_tags.sql
 20261228041318_music_recognize_second_tries.sql
 20261228073714_music_recognize_among_artist.sql
+20261228115242_list_sort.sql
 20261228125348_music_release_how.sql

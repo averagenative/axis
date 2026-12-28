@@ -2811,6 +2811,7 @@ column	setup_step.changed_by	type=text	null=no	default=	identity=	generated=
 column	setup_step.choice	type=text	null=no	default=	identity=	generated=
 column	setup_step.step	type=text	null=no	default=	identity=	generated=
 column	user_list_view.list	type=text	null=no	default=	identity=	generated=
+column	user_list_view.sort	type=text	null=yes	default=	identity=	generated=
 column	user_list_view.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	user_list_view.user_id	type=bigint	null=no	default=	identity=	generated=
 column	user_list_view.view	type=text	null=no	default=	identity=	generated=
@@ -4221,6 +4222,7 @@ constraint	setup_step.setup_step_known	type=check	definition=CHECK step = ANY AR
 constraint	setup_step.setup_step_pkey	type=primary key	columns=step	nulls=distinct	deferrable=no	valid=yes
 constraint	user_list_view.user_list_view_list	type=check	definition=CHECK list ~ '^[a-z][a-z0-9-]{0,31}$'::text	deferrable=no	valid=yes
 constraint	user_list_view.user_list_view_pkey	type=primary key	columns=user_id, list	nulls=distinct	deferrable=no	valid=yes
+constraint	user_list_view.user_list_view_sort	type=check	definition=CHECK sort ~ '^[a-z]{1,16}$'::text	deferrable=no	valid=yes
 constraint	user_list_view.user_list_view_user_id_fkey	type=foreign key	columns=user_id	references=app_user (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	user_list_view.user_list_view_view	type=check	definition=CHECK view = ANY ARRAY['posters'::text, 'overview'::text, 'table'::text]	deferrable=no	valid=yes
 constraint	volume.volume_fs_uuid_form	type=check	definition=CHECK fs_uuid IS NULL OR fs_uuid ~ '^[0-9a-f]{2,32}$'::text	deferrable=no	valid=yes

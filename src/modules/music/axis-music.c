@@ -1302,6 +1302,32 @@ facts_of(
 	return facts;
 }
 
+/* What was typed, as a pattern for ILIKE: its wildcards are matched as they
+ * are.  %NULL for nothing typed. */
+static gchar *
+name_pattern(const gchar *name)
+{
+	GString *escaped;
+	const gchar *p;
+
+	if (name == NULL || name[0] == '\0')
+		return NULL;
+	escaped = g_string_new("%");
+	for (p = name; *p != '\0'; p++) {
+		if (*p == '%' || *p == '_' || *p == '\\')
+			g_string_append_c(escaped, '\\');
+		g_string_append_c(escaped, *p);
+	}
+	g_string_append_c(escaped, '%');
+	return g_string_free(escaped, FALSE);
+}
+
+/* The condition that an album has the name $1 (a pattern, or null: all). */
+#define NAMED_SQL \
+	"($1::text IS NULL OR t.title ILIKE $1 OR EXISTS (SELECT 1 FROM meta_music_credit c" \
+	" JOIN meta_music_artist ar ON ar.id = c.artist_id" \
+	" WHERE c.title_id = t.id AND (ar.name ILIKE $1 OR c.credited ILIKE $1)))"
+
 gboolean
 axis_music_list(
 	AxisMusic    *self,
@@ -1310,32 +1336,152 @@ axis_music_list(
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *pattern = NULL;
+	g_autofree gchar *pattern = name_pattern(name);
 	const gchar *params[1];
 	guint i;
 
 	*albums = NULL;
-	if (name != NULL && name[0] != '\0') {
-		g_autoptr(GString) escaped = g_string_new("%");
-		const gchar *p;
-
-		for (p = name; *p != '\0'; p++) {
-			if (*p == '%' || *p == '_' || *p == '\\')
-				g_string_append_c(escaped, '\\');
-			g_string_append_c(escaped, *p);
-		}
-		g_string_append_c(escaped, '%');
-		pattern = g_strdup(escaped->str);
-	}
 	params[0] = pattern;
-	if (!axis_db_pool_exec(self->pool, FACTS_COLUMNS " WHERE $1::text IS NULL OR t.title ILIKE $1"
-	        " OR EXISTS (SELECT 1 FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id"
-	        "  WHERE c.title_id = t.id AND (ar.name ILIKE $1 OR c.credited ILIKE $1))"
-	        " ORDER BY lower(t.title), a.id", 1, params, &result, error))
+	if (!axis_db_pool_exec(self->pool, FACTS_COLUMNS " WHERE " NAMED_SQL " ORDER BY lower(t.title), a.id", 1, params,
+	        &result, error))
 		return FALSE;
 	*albums = g_ptr_array_new_with_free_func((GDestroyNotify)axis_album_facts_free);
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 		g_ptr_array_add(*albums, facts_of(result, i));
+	return TRUE;
+}
+
+/* ── A page of the albums ───────────────────────────────────────── */
+
+/*
+ * The state axis_album_derive() gives an album, in the same order, worked
+ * out from the tables of list_entries.  Keep the two in step:
+ * tests/test-music.c, tests/test-music-import.c and tests/test-web-music.c
+ * hold the one against the other.
+ */
+#define LIST_STATE_SQL \
+	"CASE WHEN n.tracks > 0 AND coalesce(so.songs, 0) >= n.tracks THEN 'in_library'" \
+	" WHEN og.completed_at IS NOT NULL AND oi.state = 'blocked' THEN 'waiting'" \
+	" WHEN og.completed_at IS NOT NULL THEN 'to_import'" \
+	" WHEN og.id IS NOT NULL THEN 'downloading'" \
+	" WHEN NOT a.get_missing THEN CASE WHEN so.songs > 0 THEN 'partly' ELSE 'not_wanted' END" \
+	" WHEN cr.gone OR cr.title_id <> a.title_id THEN 'attention'" \
+	" WHEN t.release_date > current_date THEN 'not_out_yet'" \
+	" WHEN sj.dedupe_key IS NOT NULL THEN 'searching'" \
+	" WHEN a.searches_unfound >= " G_STRINGIFY(AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION) " AND a.root_id IS NOT NULL" \
+	"  THEN 'attention'" \
+	" ELSE 'wanted' END"
+
+/*
+ * Every album of the name $1, for axis_meta_list_cut().  Each kind of fact
+ * is read once for every album and joined, never looked up an album at a
+ * time: n is the release an album's songs are counted against and its number
+ * of tracks (AXIS_MUSIC_COUNTED_SQL), so how many of those have a present
+ * file of the album (AXIS_MUSIC_SONGS_SQL), counted from the files.  An
+ * album came into the library when the first of its files was filed.  Its
+ * artist is the first credited, by the name the Artists page sorts by.
+ */
+static const gchar list_entries[] =
+	"WITH n AS MATERIALIZED (SELECT x.id, x.release_id, coalesce(nr.track_count, 0) AS tracks"
+	"  FROM (SELECT a.id, " AXIS_MUSIC_COUNTED_SQL " AS release_id FROM music_album a) x"
+	"  LEFT JOIN meta_music_release nr ON nr.id = x.release_id)"
+	" SELECT a.id, " LIST_STATE_SQL " AS st, t.title, t.year, mf.came, a.added_at AS added, mf.size, ar.name AS made_by"
+	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN n ON n.id = a.id"
+	" LEFT JOIN (SELECT sf.album_id, count(DISTINCT st.id) AS songs FROM music_file sf"
+	"  JOIN library_file slf ON slf.id = sf.file_id AND slf.state = 'present' JOIN n ON n.id = sf.album_id"
+	"  JOIN meta_music_track st ON st.release_id = n.release_id AND st.recording_id = sf.recording_id"
+	"  GROUP BY sf.album_id) so ON so.album_id = a.id"
+	" LEFT JOIN (SELECT sf.album_id, min(sf.filed_at) AS came, sum(slf.size)::bigint AS size FROM music_file sf"
+	"  JOIN library_file slf ON slf.id = sf.file_id AND slf.state = 'present' GROUP BY sf.album_id) mf"
+	"  ON mf.album_id = a.id"
+	" LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id"
+	" LEFT JOIN music_grab og ON og.album_id = a.id AND og.closed_at IS NULL"
+	" LEFT JOIN LATERAL (SELECT i.state FROM import i WHERE i.download_id = og.download_id"
+	"  AND og.completed_at IS NOT NULL ORDER BY i.id DESC LIMIT 1) oi ON true"
+	" LEFT JOIN (SELECT DISTINCT j.dedupe_key FROM job j WHERE j.dedupe_key LIKE '" AXIS_MUSIC_SEARCH_KEY_PREFIX "%'"
+	"  AND j.state IN ('queued', 'running')) sj ON sj.dedupe_key = '" AXIS_MUSIC_SEARCH_KEY_PREFIX "' || a.id::text"
+	" LEFT JOIN (SELECT DISTINCT ON (c.title_id) c.title_id, coalesce(m.sort_name, m.name) AS name"
+	"  FROM meta_music_credit c JOIN meta_music_artist m ON m.id = c.artist_id ORDER BY c.title_id, c.position) ar"
+	"  ON ar.title_id = a.title_id"
+	" WHERE " NAMED_SQL;
+
+void
+axis_music_list_page_clear(AxisMusicListPage *page)
+{
+	if (page == NULL)
+		return;
+	g_clear_pointer(&page->facts, g_ptr_array_unref);
+	g_clear_pointer(&page->sizes, g_array_unref);
+	memset(page, 0, sizeof(*page));
+}
+
+gboolean
+axis_music_list_page(
+	AxisMusic          *self,
+	const gchar        *name,
+	guint               states,
+	AxisMetaListSort    sort,
+	guint               skip,
+	guint               limit,
+	AxisMusicListPage  *page,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = name_pattern(name);
+	g_autofree gchar *ids = NULL;
+	g_autoptr(GString) wanted = g_string_new("{");
+	AxisMetaListQuery query;
+	AxisMetaListCut cut;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	memset(page, 0, sizeof(*page));
+	memset(&query, 0, sizeof(query));
+	for (i = 0; i < AXIS_ALBUM_N_STATES; i++) {
+		if ((states & (1u << i)) != 0)
+			g_string_append_printf(wanted, "%s%s", wanted->len > 1 ? "," : "", axis_album_state_name(i));
+	}
+	g_string_append_c(wanted, '}');
+	query.states = states != 0 ? wanted->str : NULL;
+	query.sort = sort;
+	query.skip = skip;
+	query.limit = limit;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = pattern;
+	ok = axis_meta_list_cut(conn, list_entries, params, 1, &query, &cut, error);
+	if (ok) {
+		/* The page's albums, in its order; one removed between the two
+		 * statements is not shown. */
+		ids = axis_meta_list_ids(cut.ids);
+		params[0] = ids;
+		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE a.id = ANY ($1::bigint[])"
+			" ORDER BY array_position($1::bigint[], a.id)", 1, params, &result, error);
+	}
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		axis_meta_list_cut_clear(&cut);
+		return FALSE;
+	}
+	page->facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_album_facts_free);
+	page->sizes = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisAlbumFacts *facts = facts_of(result, i);
+		guint k;
+
+		for (k = 0; k < cut.ids->len && g_array_index(cut.ids, gint64, k) != facts->id; k++)
+			;
+		g_ptr_array_add(page->facts, facts);
+		g_array_append_val(page->sizes, g_array_index(cut.sizes, gint64, k));
+	}
+	for (i = 0; i < AXIS_ALBUM_N_STATES; i++)
+		page->counts[i] = GPOINTER_TO_UINT(g_hash_table_lookup(cut.counts, axis_album_state_name(i)));
+	page->matching = cut.matching;
+	page->letters = cut.letters;
+	axis_meta_list_cut_clear(&cut);
 	return TRUE;
 }
 

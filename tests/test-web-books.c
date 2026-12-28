@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 
 #include "axis-test-books.h"
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-epub.h"
@@ -415,6 +416,42 @@ find_paperback(Fixture *fx)
 	title = g_ascii_strtoll(id, NULL, 10);
 	g_assert_cmpint(title, >, 0);
 	return title;
+}
+
+/* A page of the collection, for its viewer or its administrator. */
+static AxisTestReply
+browse_get(
+	gpointer     data,
+	gboolean     admin,
+	const gchar *path
+){
+	Fixture *fx = data;
+
+	return get_as(fx, admin ? fx->admin : fx->viewer, path);
+}
+
+/*
+ * Spec (web-shell): The collection pages have the same orders; Letters of a
+ * list.  The books.
+ */
+static void
+test_browse(Fixture *fx, gconstpointer data)
+{
+	switch_books(fx, TRUE);
+	axis_test_browse_make(fx->t->db, "book", "book", query_int(fx, "SELECT min(id) FROM library_root"));
+	axis_test_db_exec(fx->t->db, "INSERT INTO book (title_id, profile_id, added_at) SELECT title_id,"
+		" (SELECT min(id) FROM book_profile), now() - make_interval(days => CASE WHEN n = 4 THEN 0 ELSE 1000 - n END)"
+		" FROM browse");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_file (book_id, file_id, format, size_bytes, linked_at) SELECT k.id,"
+		" b.file_id, 'epub', b.size, now() - make_interval(days => b.days) FROM browse b JOIN book k"
+		" ON k.title_id = b.title_id WHERE b.file_id IS NOT NULL");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_book_author (name) SELECT DISTINCT made_by FROM browse");
+	/* (Who is credited first and is no author is not whom the book is by.) */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT b.title_id,"
+		" 1, a.id, 'author' FROM browse b JOIN meta_book_author a ON a.name = b.made_by"
+		" UNION ALL SELECT b.title_id, 0, a.id, 'editor' FROM browse b, meta_book_author a WHERE b.n = 1"
+		" AND a.name = 'Ann Example'");
+	axis_test_browse_check(browse_get, fx, "/books", "in_library", "author");
 }
 
 /* Added as the Add page's form does it; returns the book's id. */
@@ -4285,6 +4322,7 @@ main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
+	AXIS_TEST_ADD_DB_CASE("/web/books/browse", Fixture, NULL, test_browse);
 	AXIS_TEST_ADD_DB_CASE("/web/books/viewer", Fixture, NULL, test_viewer);
 	AXIS_TEST_ADD_DB_CASE("/web/books/attribution", Fixture, NULL, test_attribution);
 	AXIS_TEST_ADD_DB_CASE("/web/books/three-media-types", Fixture, NULL, test_three_media_types);

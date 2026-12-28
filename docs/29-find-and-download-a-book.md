@@ -249,6 +249,13 @@ A search of **Books** doesn't wait for movies or TV, and a search of
 In **All**, the books arrive after the movies and TV: the page shows "Looking
 for books." until they do. See [Read the search results](04-find-and-download-a-movie.md#read-the-search-results).
 
+## Sort your books
+
+Open **Media**, then **Books**, then **All**. Select a link after **Sort** to
+order the list by **Title**, **Author**, **Recently added**, **Year** or **Size**. Select a
+letter above the list to jump to it. For what each order means, see
+[Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
+
 ## Read a book's state
 
 Each book has one state, worked out from what Axis knows of it:

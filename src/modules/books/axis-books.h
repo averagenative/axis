@@ -57,6 +57,7 @@
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-book.h"
+#include "meta/axis-meta-list.h"
 #include "meta/axis-meta-hardcover.h"
 #include "storage/axis-storage.h"
 
@@ -681,6 +682,51 @@ axis_books_list(
 	const gchar  *name,
 	GPtrArray   **facts,
 	GError      **error
+);
+
+/**
+ * AxisBooksListPage:
+ * @facts: (element-type AxisBookFacts): the page's books, in order
+ * @sizes: (element-type gint64): the size of each on disk, 0 for none known
+ * @counts: how many books of that name are in each state
+ * @matching: how many the list holds
+ * @letters: where each letter begins, in an order by letter
+ */
+typedef struct
+{
+	GPtrArray       *facts;
+	GArray          *sizes;
+	guint            counts[AXIS_BOOK_N_STATES];
+	guint            matching;
+	AxisMetaLetters  letters;
+} AxisBooksListPage;
+
+void
+axis_books_list_page_clear(AxisBooksListPage *page);
+
+/**
+ * axis_books_list_page:
+ * @name: (nullable): only books whose title or people contain this
+ * @states: bit (1 << state) for each state wanted; 0 for every state
+ * @sort: the order
+ * @skip, @limit: the page
+ * @page: (out caller-allocates): the page; clear it
+ *
+ * One page of the managed books, in two statements whatever their number:
+ * the state of every book worked out in the database as axis_book_derive()
+ * works it out, with the order, the counts and the letters
+ * (axis_meta_list_cut()), then the facts of the page's books.
+ */
+gboolean
+axis_books_list_page(
+	AxisBooks          *self,
+	const gchar        *name,
+	guint               states,
+	AxisMetaListSort    sort,
+	guint               skip,
+	guint               limit,
+	AxisBooksListPage  *page,
+	GError            **error
 );
 
 /* The books of the stored works @title_ids: a table of title id (gint64 *)

@@ -483,12 +483,12 @@ typedef struct
 	gchar      *state;		/* a state's name, or NULL for all */
 	gchar      *view_asked;
 	AxisWebView view;
+	gchar      *sort_asked;
+	const AxisWebSort *sort;	/* the order; NULL for the Wanted page's only one */
 	guint       offset;
 	gint64      user_id;
-	GPtrArray  *facts;		/* AxisBookFacts, those of this page */
+	AxisBooksListPage page;	/* those of this page */
 	GPtrArray  *posters;		/* gchar * (nullable), one per fact */
-	guint       counts[AXIS_BOOK_N_STATES];
-	guint       matching;
 	const AxisMetaProviderInfo *provider;
 	GError     *error;
 } ListWork;
@@ -501,7 +501,8 @@ list_work_free(gpointer data)
 	g_free(work->name);
 	g_free(work->state);
 	g_free(work->view_asked);
-	g_clear_pointer(&work->facts, g_ptr_array_unref);
+	g_free(work->sort_asked);
+	axis_books_list_page_clear(&work->page);
 	g_clear_pointer(&work->posters, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -513,38 +514,26 @@ list_run(
 	gpointer   data
 ){
 	ListWork *work = data;
-	g_autoptr(GPtrArray) all = NULL;
-	AxisBookState wanted_state = AXIS_BOOK_WANTED;
 	AxisBookState state = AXIS_BOOK_WANTED;
-	gboolean by_state = work->wanted || (work->state != NULL && axis_book_state_from_name(work->state, &state));
+	guint states = 0;
 	guint i;
 
+	/* Wanted: every book Axis looks for, whether a search of it is under
+	 * way or it needs attention. */
 	if (work->wanted)
-		state = wanted_state;
+		states = 1u << AXIS_BOOK_WANTED | 1u << AXIS_BOOK_SEARCHING | 1u << AXIS_BOOK_ATTENTION;
+	else if (work->state != NULL && axis_book_state_from_name(work->state, &state))
+		states = 1u << state;
 	axis_web_view_choose(self->pool, work->user_id, work->wanted ? "books-wanted" : "books", work->view_asked,
 		&work->view);
-	if (!axis_books_list(self, work->name, &all, &work->error))
+	if (!work->wanted)
+		work->sort = axis_web_sort_choose(self->pool, work->user_id, "books", work->sort_asked, axis_web_sorts_books);
+	if (!axis_books_list_page(self, work->name, states, work->sort != NULL ? work->sort->sort : AXIS_META_LIST_TITLE,
+	        work->offset, LIST_PAGE, &work->page, &work->error))
 		return;
-	work->facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_facts_free);
 	work->posters = g_ptr_array_new_with_free_func(g_free);
-	for (i = 0; i < all->len; i++) {
-		AxisBookFacts *facts = g_ptr_array_index(all, i);
-		AxisBookState its = axis_book_derive(facts, NULL);
-
-		work->counts[its]++;
-		/* Wanted: every book Axis looks for, whether a search of it is under
-		 * way or it needs attention. */
-		if (work->wanted && its != AXIS_BOOK_WANTED && its != AXIS_BOOK_SEARCHING && its != AXIS_BOOK_ATTENTION)
-			continue;
-		if (!work->wanted && by_state && its != state)
-			continue;
-		if (work->matching++ < work->offset || work->facts->len >= LIST_PAGE)
-			continue;
-		g_ptr_array_add(work->facts, g_ptr_array_steal_index(all, i));
-		i--;
-	}
-	for (i = 0; i < work->facts->len; i++) {
-		const AxisBookFacts *facts = g_ptr_array_index(work->facts, i);
+	for (i = 0; i < work->page.facts->len; i++) {
+		const AxisBookFacts *facts = g_ptr_array_index(work->page.facts, i);
 
 		/* The larger size: for Open Library the small one is its "S" image, a
 		 * few dozen pixels wide, which a poster shows blurred.  The copy is
@@ -568,15 +557,13 @@ list_done(
 	g_autofree gchar *previous = NULL;
 	AxisWebTitleRow *rows;
 	AxisWebListAddress address;
-	static const gchar *const sorts[] = { "title", NULL };
-	static const gchar *const sort_labels[] = { "Title", NULL };
 	guint total = 0;
 	guint i;
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	for (i = 0; i < AXIS_BOOK_N_STATES; i++)
-		total += work->counts[i];
+		total += work->page.counts[i];
 	ADD(content, heading(1, work->wanted ? "Wanted books" : "Books"));
 	ADD(content, axis_web_page_intro(work->wanted ? "The books Axis looks for, each with why. Axis searches the "
 		"indexers for a few of them every 15 minutes, those never searched first; Search now on a book's page asks "
@@ -600,14 +587,13 @@ list_done(
 	address.path = work->wanted ? "/books/wanted" : "/books";
 	address.state = work->wanted ? NULL : work->state;
 	address.name = work->name;
-	address.default_sort = "title";
+	address.sort = work->sort != NULL ? work->sort->name : NULL;
 	address.view = work->view;
 	/* Numbered pages, unless an older address named an offset that is not
 	 * the start of a page. */
-	if (work->offset % LIST_PAGE == 0) {
+	address.per_page = LIST_PAGE;
+	if (work->offset % LIST_PAGE == 0)
 		address.page = work->offset / LIST_PAGE + 1;
-		address.per_page = LIST_PAGE;
-	}
 	if (!work->wanted) {
 		HtmxNav *nav = htmx_nav_new();
 		HtmxUl *tabs = htmx_ul_new();
@@ -619,24 +605,30 @@ list_done(
 		for (i = 0; i < AXIS_BOOK_N_STATES; i++) {
 			/* As on the lists of Movies and TV: a state with no book is not
 			 * a tab, unless it is the one shown. */
-			if (work->counts[i] == 0 && g_strcmp0(work->state, axis_book_state_name(i)) != 0)
+			if (work->page.counts[i] == 0 && g_strcmp0(work->state, axis_book_state_name(i)) != 0)
 				continue;
 			ADD(tabs, axis_web_list_tab_new(&address, axis_book_state_name(i), axis_book_state_label(i),
-				work->counts[i]));
+				work->page.counts[i]));
 		}
 		ADD(nav, tabs);
 		ADD(content, nav);
 	}
-	ADD(content, axis_web_list_bar_new(&address, "books", sorts, sort_labels));
+	ADD(content, axis_web_list_bar_new(&address, "books", work->wanted ? NULL : axis_web_sorts_books));
+	if (!work->wanted) {
+		HtmxNode *letters = axis_web_list_letters_new(&address, &work->page.letters);
 
-	if (work->facts->len == 0) {
+		if (letters != NULL)
+			ADD(content, letters);
+	}
+
+	if (work->page.facts->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", total == 0 ? (admin ? "No books yet. Add one: find it by "
 			"its title, its author or an ISBN." : "No books yet. An administrator adds them.") :
 			work->wanted ? "No book is wanted now." : "No book matches."));
 	} else {
-		rows = g_new0(AxisWebTitleRow, work->facts->len);
-		for (i = 0; i < work->facts->len; i++) {
-			const AxisBookFacts *facts = g_ptr_array_index(work->facts, i);
+		rows = g_new0(AxisWebTitleRow, work->page.facts->len);
+		for (i = 0; i < work->page.facts->len; i++) {
+			const AxisBookFacts *facts = g_ptr_array_index(work->page.facts, i);
 			gchar *reason = NULL;
 			AxisBookState state = axis_book_derive(facts, &reason);
 
@@ -652,7 +644,10 @@ list_done(
 			rows[i].reason = reason;
 			rows[i].facts = facts->authors;
 			rows[i].quality = facts->authors;
-			rows[i].size = -1;
+			/* (Of the table alone, which has the column.) */
+			rows[i].size = g_array_index(work->page.sizes, gint64, i);
+			if (rows[i].size == 0)
+				rows[i].size = -1;
 			rows[i].added_us = facts->added_us;
 			/* "Ann Example, 2019" above the name: a book is known by its
 			 * author. */
@@ -660,8 +655,8 @@ list_done(
 				rows[i].line = facts->year > 0 ? g_strdup_printf("%s, %d", facts->authors, facts->year) :
 					g_strdup(facts->authors);
 		}
-		ADD(content, axis_web_titles_new(work->view, "Book", "Author", rows, work->facts->len));
-		for (i = 0; i < work->facts->len; i++) {
+		ADD(content, axis_web_titles_new(work->view, "Book", "Author", rows, work->page.facts->len));
+		for (i = 0; i < work->page.facts->len; i++) {
 			g_free((gchar *)rows[i].href);
 			g_free((gchar *)rows[i].reason);
 			g_free((gchar *)rows[i].line);
@@ -669,12 +664,13 @@ list_done(
 		}
 		g_free(rows);
 	}
-	if (work->offset + work->facts->len < work->matching)
+	if (work->offset + work->page.facts->len < work->page.matching)
 		next = g_strdup_printf("%u", work->offset + LIST_PAGE);
 	if (work->offset > 0)
 		previous = g_strdup_printf("%u", work->offset > LIST_PAGE ? work->offset - LIST_PAGE : 0);
-	ADD(content, axis_web_list_foot_new(&address, work->matching, work->facts->len, "book", "books", next, previous));
-	if (work->facts->len > 0 && work->provider != NULL)
+	ADD(content, axis_web_list_foot_new(&address, work->page.matching, work->page.facts->len, "book", "books", next,
+		previous));
+	if (work->page.facts->len > 0 && work->provider != NULL)
 		ADD(content, axis_web_meta_attribution(work->provider));
 	return axis_web_page_respond(request, work->wanted ? "Wanted books" : "Books", HTMX_NODE(content));
 }
@@ -689,6 +685,7 @@ start_list(
 	const gchar *name = htmx_request_get_query_param(request, "q");
 	const gchar *state = htmx_request_get_query_param(request, "state");
 	const gchar *view = htmx_request_get_query_param(request, "view");
+	const gchar *sort = htmx_request_get_query_param(request, "sort");
 	const gchar *after = htmx_request_get_query_param(request, "after");
 	/* The pager's "Previous page" names the start of that page too. */
 	const gchar *before = htmx_request_get_query_param(request, "before");
@@ -701,6 +698,8 @@ start_list(
 		work->state = g_strdup(state);
 	if (view != NULL && strlen(view) <= 16)
 		work->view_asked = g_strdup(view);
+	if (sort != NULL)
+		work->sort_asked = g_strndup(sort, 16);
 	if (after != NULL || before != NULL)
 		work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
 	else

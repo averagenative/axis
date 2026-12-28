@@ -954,6 +954,43 @@ you tick the box.
 If you use Plex or Jellyfin, Axis can ask it to rescan the one folder the
 import changed. The Setup guide step **Media servers (Plex, Jellyfin, Navidrome)** connects one.
 
+## Sort a list and jump to a letter
+
+Open **Media**, then **Movies**, then **All**. The list starts in order of
+title. The pages **All** of **TV**, **Books** and **Music** work the same way.
+
+To change the order, select a link after **Sort**, in the row of the views:
+
+| Order | What comes first |
+| --- | --- |
+| **Title** | A to Z. A leading "The" or "A" counts, so "The Amber Quay" is under T. |
+| **Artist** (**Music** only) | A to Z by artist, then by year, then by title. An artist is where the **Artists** page has it. |
+| **Author** (**Books** only) | A to Z by author, then by year, then by title. A book is under its first author's name as Axis shows it, first name first. |
+| **Recently added** | What came into your library last, not what you followed last. What has no file yet comes at the end. |
+| **Year** | The newest. What has no year comes at the end. |
+| **Size** | What takes the most space on your disks. |
+
+In order of title, artist or author, a row of letters stands above the list.
+Select a letter to open the page where it begins. A letter with nothing under
+it is dimmed and can't be selected. **#** opens the first entry that begins
+with a digit, a sign or a letter of another alphabet. A letter with an accent
+counts as the plain letter.
+
+The letters follow the tab and the name filter you are in: they cover only
+what the list shows. In long lists the server's own rules of order decide
+where accented letters and other alphabets go, so some of those entries can
+stand further down than their letter's page.
+
+The page's address holds the order, the view, the tab, the filter and the
+page, so you can bookmark it. Axis also remembers the last order and view you
+chose, for your account and for each of the four lists.
+
+"Recently added" goes by when Axis first recognized or filed a file that is
+there now. When you replace every file of a title, it counts as added
+again. For a book in a Calibre library, the date is when Axis first saw the
+book's files there or last saw them grow. The **Added** column of the movie
+and TV tables is another date: when the title was added to the list.
+
 ## Where the movie's file goes
 
 When Axis imports a movie's file, it puts the file in the movie's own folder
@@ -1127,6 +1164,9 @@ itself.
 
 ## Verified
 
+- The orders of the four lists, the row of letters and the order that is
+  remembered have run in the tests only, with made-up titles. They have not
+  been seen in a browser or on a phone yet.
 - The language filter of the **Discover** lists, its box **Original language**,
   and the five pages kept by default have run in the tests only, with made-up
   titles and a stand-in for TMDb. They have not been seen in a browser yet, and
