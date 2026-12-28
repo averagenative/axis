@@ -2153,11 +2153,11 @@ The description of a Soulseek release SHALL list the files to fetch, each with t
 - **THEN** slskd is asked for those two files only, in one batch
 
 ### Requirement: Phone apps reach Axis on a listener of their own, off by default
-Axis SHALL answer the Subsonic API on a listener of its own, set by `server.subsonic_listen_port` and `server.subsonic_listen_host`, which is off while the port is 0, as it is by default. The listener SHALL answer `/rest/<name>` and `/rest/<name>.view` only, where the name is 1 to 64 letters and digits, and SHALL answer any other path with 404. The daemon SHALL refuse to start, saying why, when the port is the main, the portal or the automation API's port. The listener SHALL read no cookie and no `Authorization` header and SHALL send no header of cross-origin access. On the main listener, every path under `/rest/` SHALL answer, without reading a credential, an envelope of error 0 that names the port that phone apps use, or says that no administrator has set one.
+Axis SHALL answer the Subsonic API on a listener of its own, set by `server.subsonic_listen_port` and `server.subsonic_listen_host`, which is off while the port is 0, as it is by default. The listener SHALL answer `/rest/<name>` and `/rest/<name>.view`, where the name is 1 to 64 letters and digits, SHALL answer GET and HEAD of `/` with 200, an empty body and no header that names Axis, reading no credential, and SHALL answer any other path with 404 and no body. The daemon SHALL refuse to start, saying why, when the port is the main, the portal or the automation API's port. The listener SHALL read no cookie and no `Authorization` header and SHALL send no header of cross-origin access. On the main listener, every path under `/rest/` SHALL answer, without reading a credential, one and the same envelope of error 0, whether the listener is on or off, that says that phone apps do not connect at this address and that the address for them is on the account page, and that names no port and no setting.
 
 #### Scenario: Off by default
 - **WHEN** Axis starts with no `server.subsonic_listen_port`
-- **THEN** nothing listens for phone apps, and `/rest/ping.view` on the main listener answers an envelope of error 0 that says an administrator sets `server.subsonic_listen_port`
+- **THEN** nothing listens for phone apps, and `/rest/ping.view` on the main listener answers an envelope of error 0 that says phone apps do not connect there
 
 #### Scenario: A port already taken
 - **WHEN** `server.subsonic_listen_port` is the automation API's port
@@ -2165,14 +2165,18 @@ Axis SHALL answer the Subsonic API on a listener of its own, set by `server.subs
 
 #### Scenario: Pointing the way
 - **WHEN** the listener is on port 7803 and an app sends `/rest/ping.view?f=json` to the main listener
-- **THEN** the answer is a JSON envelope of error 0 that says phone apps connect on port 7803
+- **THEN** the answer is a JSON envelope of error 0 that sends the person to their account page and holds neither `7803` nor `server.subsonic_listen_port`
+
+#### Scenario: The address as it was typed
+- **WHEN** an app on the home network asks for `/` of the listener with no credential, before it signs in
+- **THEN** the answer is 200 with no body, and nothing in it names Axis
 
 #### Scenario: Not a method
 - **WHEN** a request to the listener asks `/rest/../account` or `/index.html`
 - **THEN** it is answered 404 with no body
 
 ### Requirement: The listener answers the home network and a VPN only
-The listener SHALL answer a request only when its client address is loopback, of RFC 1918, of shared address space (100.64.0.0/10), link-local, or an IPv6 unique local address, or of a network that an administrator lists in `server.subsonic_allow_networks` (at most 16, none wider than a /48 for IPv6 or a /16 for IPv4), and SHALL refuse any other with HTTP 403 and an envelope that says so, before any credential is read and without counting toward the throttle. The client address SHALL be the connection's, or the one that a proxy listed in `server.trusted_proxies` passes in `X-Forwarded-For`. The listener SHALL refuse in the same way a request with a forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP` or `True-Client-IP`) from a peer that is not listed; a request from a listed proxy without an `X-Forwarded-For` that can be read whole, or with more than 32 addresses in it; and a request of which any address in those headers is not one that the listener answers. It SHALL refuse the request portal's addresses (`server.portal_peers`) before anything else.
+The app key SHALL be what protects the listener; the rule about addresses SHALL be a second layer that refuses when in doubt. The listener SHALL answer a request only when its client address is loopback, of RFC 1918 or an IPv6 unique local address, or of a network that an administrator lists in `server.subsonic_allow_networks`, and SHALL refuse any other, shared address space (100.64.0.0/10) and link-local addresses among them, with HTTP 403, before any credential is read and without counting toward the throttle. The list SHALL hold at most 16 networks, none wider than a /48 for IPv6 or a /16 for IPv4 except 100.64.0.0/10 itself, and no link-local network. The client address SHALL be the connection's, or the one that a proxy listed in `server.trusted_proxies` passes in `X-Forwarded-For`. The listener SHALL refuse in the same way a request with a forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP` or `True-Client-IP`) from a peer that is not listed. From a listed proxy it SHALL read all lines of `X-Forwarded-For` as one list, and all lines of `Forwarded` as another, and SHALL refuse a request without `X-Forwarded-For`; with any of these headers that cannot be read whole as addresses, or with more than 32 in a list; with `X-Real-IP`, `CF-Connecting-IP` or `True-Client-IP` given twice, or naming an address that `X-Forwarded-For` does not; with a `Forwarded` whose last address is not the last of `X-Forwarded-For`; and with any address, in any of them, that the listener does not answer. It SHALL refuse the request portal's addresses (`server.portal_peers`) before anything else.
 
 #### Scenario: A public address
 - **WHEN** a request reaches the listener from 203.0.113.9 with a valid app key
@@ -2190,9 +2194,33 @@ The listener SHALL answer a request only when its client address is loopback, of
 - **WHEN** a trusted proxy passes a request without `X-Forwarded-For`
 - **THEN** it is answered 403, and not taken as the proxy's own
 
-#### Scenario: A tunnel behind the trusted proxy
-- **WHEN** a trusted proxy passes a request whose `X-Forwarded-For` is `203.0.113.9, 10.8.0.2`
+#### Scenario: A tunnel that the reverse proxy trusts
+- **WHEN** a tunnel's public address is kept by the household's proxy, which trusts the tunnel, so that a request arrives with `X-Forwarded-For: 203.0.113.9, 10.8.0.2`
 - **THEN** it is answered 403, although the last address is of the home network
+
+#### Scenario: A tunnel that the reverse proxy does not trust
+- **WHEN** the household's proxy, as Traefik does by default, removes what the tunnel at 10.8.0.2 sent and passes only `X-Forwarded-For: 10.8.0.2`
+- **THEN** Axis cannot tell the request from one of the home network and reads its credential, and without an active app key it is answered error 40 or 44
+
+#### Scenario: The header given twice
+- **WHEN** a trusted proxy passes a request with one line `X-Forwarded-For: 203.0.113.9` and a second line `X-Forwarded-For: 192.168.1.20`
+- **THEN** it is answered 403
+
+#### Scenario: The other header names a stranger
+- **WHEN** a trusted proxy passes a request with `X-Forwarded-For: 192.168.1.20` and `Forwarded: for=203.0.113.9`, or a `Forwarded` whose `for` is `unknown`
+- **THEN** it is answered 403
+
+#### Scenario: Headers that disagree
+- **WHEN** a trusted proxy passes a request with `X-Forwarded-For: 192.168.1.20` and `X-Real-IP: 10.8.0.2`
+- **THEN** it is answered 403
+
+#### Scenario: An address of Tailscale's
+- **WHEN** a request reaches the listener from an address of 100.64.0.0/10
+- **THEN** it is answered 403, and once an administrator has added 100.64.0.0/10 it is answered as one of the home network
+
+#### Scenario: A link-local address
+- **WHEN** a request reaches the listener from an address of fe80::/10, with `server.portal_peers` set or not
+- **THEN** it is answered 403
 
 #### Scenario: The portal's address
 - **WHEN** a request reaches the listener from an address of `server.portal_peers`
@@ -2206,8 +2234,23 @@ The listener SHALL answer a request only when its client address is loopback, of
 - **WHEN** a trusted proxy at 192.168.1.5 passes a request whose `X-Forwarded-For` ends with 10.8.0.2, an address of a VPN
 - **THEN** the request is answered, and 10.8.0.2 is recorded as the key's last address
 
+### Requirement: The settings page says when only the app key protects
+The card Phone apps on Music settings SHALL always say that in some container setups Axis cannot see where a request comes from, and that then only the app key protects. When at least 10 requests came since the daemon started and the last 10 all came from the container's default gateway, from one of the daemon's own addresses other than loopback, or from a trusted proxy's own address given as the client, the card SHALL say so in a standing line until a request comes from another address; the listener SHALL refuse nothing for it. The card SHALL list the client addresses of the last 10 requests and the networks added, SHALL say with any of 100.64.0.0/10 among them that an internet provider may give such addresses to its other customers, and SHALL tell a person how to check from a phone on mobile data that the address does not answer. `music.app_address` SHALL be an `http` or `https` address of at most 500 bytes with a host and without a user name, a query or a fragment.
+
+#### Scenario: A runtime that hides the client
+- **WHEN** 10 requests in a row reach the listener from the container's default gateway
+- **THEN** each is answered by its key, and the card says that Axis cannot see who asks and that only the app key protects
+
+#### Scenario: Real addresses
+- **WHEN** one of the last 10 requests came from 192.168.1.20
+- **THEN** the standing line is not shown, and the sentence about container setups still is
+
+#### Scenario: An address with a password in it
+- **WHEN** an administrator sets `music.app_address` to `https://ann:x@music.home.example.org/`
+- **THEN** it is refused, and the setting stays as it was
+
 ### Requirement: An app key is made for one account and one app, shown once, and stored as a hash
-A person who may listen to music SHALL be able to make an app key on the account page, in the card Phone apps, with a name of 1 to 32 characters of lower-case letters, digits and `-` that starts with a letter and is unique among the account's active keys. Axis SHALL make the key from 16 random bytes as `axisapp_` followed by 26 characters of lower-case base32, SHALL show it once with the address and the user name an app needs, and SHALL store only its SHA-256. An account SHALL have at most 10 active keys. The card SHALL list each active key's name, when it was made, and when, from which address and by which app it was last used, and revoked keys for 90 days with why.
+A person who may listen to music SHALL be able to make an app key on the account page, in the card Phone apps, with a name of 1 to 32 characters of lower-case letters, digits and `-` that starts with a letter and is unique among the account's active keys. Axis SHALL make the key from 16 random bytes as `axisapp_` followed by 26 characters of lower-case base32, SHALL show it once with the address and the user name an app needs, and SHALL store only its SHA-256. The page SHALL say never to type the Axis password into an app, and why. A key's last use SHALL be written at most once a minute. An account SHALL have at most 10 active keys. The card SHALL list each active key's name, when it was made, and when, from which address and by which app it was last used, and revoked keys for 90 days with why.
 
 #### Scenario: Made and shown once
 - **WHEN** a user with "May listen to music" makes the key `phone`
@@ -2252,7 +2295,7 @@ A person SHALL be able to revoke each of their keys, and all of them at once, an
 - **THEN** their app keys keep working, and the page says so and how to revoke a lost phone's key
 
 ### Requirement: An app signs in with an app key, never with the account's password
-The listener SHALL take an app key as OpenSubsonic's `apiKey`, or as Subsonic's `p`, plain or as `enc:` followed by hexadecimal, with `u` the key's account's user name. It SHALL compare the key's SHA-256 with every active key's in time that does not depend on the match. It SHALL answer error 43 for `apiKey` with any of `u`, `p`, `t` or `s`, and for `p` with `t` or `s`; 44 for an `apiKey` that is no active key; 40 for `u` and `p` that are not an active key of that account; 41 for `u`, `t` and `s`; and 10 when no credential is given. The account's own password SHALL never be accepted, and SHALL never be hashed or compared on this listener.
+The listener SHALL take an app key as OpenSubsonic's `apiKey`, or as Subsonic's `p`, plain or as `enc:` followed by hexadecimal, with `u` the key's account's user name. It SHALL compare the key's SHA-256 with every active key's in time that does not depend on the match. It SHALL answer error 43 for `apiKey` with any of `u`, `p`, `t` or `s`, and for `p` with `t` or `s`; 44 for an `apiKey` that is no active key; 40 for `u` and `p` that are not an active key of that account; 41 for `u`, `t` and `s`; and 10 when no credential is given. The account's own password SHALL never be accepted: a value that is not an active key SHALL never be compared with a password and never be logged, and SHALL count against the address and not the account. The messages of 40 and 41 SHALL tell a person who typed their Axis password into the app to change it. A key whose account was disabled, or lost the right to listen, in the database from outside the daemon SHALL be answered as a key that is not active.
 
 #### Scenario: As the API key
 - **WHEN** an app sends `ping` with `apiKey` set to an active key, `v=1.16.1` and `c=SampleApp`
@@ -2264,7 +2307,7 @@ The listener SHALL take an app key as OpenSubsonic's `apiKey`, or as Subsonic's 
 
 #### Scenario: The account's password
 - **WHEN** an app sends `u=ann` and Ann's own password as `p`
-- **THEN** the answer is error 40 with a message that says to use an app key and not the Axis password, the throttle counts a failure for the app's address, and no log holds the password
+- **THEN** the answer is error 40 with a message that says to use an app key and to change the Axis password if it was typed into the app, the throttle counts a failure for the app's address, and no log holds the password
 
 #### Scenario: Token sign-in
 - **WHEN** an app sends `u`, `t` and `s`
@@ -2273,6 +2316,10 @@ The listener SHALL take an app key as OpenSubsonic's `apiKey`, or as Subsonic's 
 #### Scenario: Two mechanisms
 - **WHEN** an app sends `apiKey` and `u` together
 - **THEN** the answer is error 43, whether or not the key is active
+
+#### Scenario: A role changed outside the daemon
+- **WHEN** Ann's account is made a requester in the database while the daemon runs, and her app sends her key
+- **THEN** the answer is error 44 for `apiKey` and 40 for `p`
 
 #### Scenario: A key of another account
 - **WHEN** an app sends `u=bo` with Ann's active key as `p`
@@ -2294,14 +2341,18 @@ The listener SHALL count each request answered 40 or 44 against its client addre
 - **THEN** the other phone's request is answered
 
 ### Requirement: Each key has budgets, and streams have caps
-The listener SHALL take from a key's budgets before each call: 1,200 calls a minute, 120 searches with words a minute, 1,200 covers a minute with at most 8 at once, and from slice 14d 600 writes of state a minute; a call beyond a budget SHALL be answered 429 with `Retry-After`. At most 3 streams and downloads SHALL be sent at once for a key, 6 for an account and 16 for the listener: beyond a key's or an account's cap, 429; beyond the listener's, 503 with `Retry-After`. The listener's own pool SHALL bound the calls that read the database, answering 503 when it is full, and a key SHALL have at most 8 such calls at once (429 beyond). The envelopes made and not yet taken by their apps SHALL hold at most 64 MiB, a call beyond that being answered 503. An answer whose app takes nothing for 120 seconds, and a stream that lasts 6 hours, SHALL be ended. The administrators' preview SHALL keep its own cap of 8.
+The listener SHALL take from a key's budgets before each call: 3,000 calls a minute, 120 searches with words a minute, 3,000 covers a minute with at most 8 at once, and from slice 14d 600 writes of state a minute; a call beyond a budget SHALL be answered 429 with `Retry-After`. At most 6 streams and downloads SHALL be sent at once for a key, 12 for an account and 24 for the listener. One beyond a cap SHALL wait up to 5 seconds for a place, at most 6 waiting for a key and 24 for the listener, and SHALL then be answered 429 beyond a key's or an account's cap and 503 beyond the listener's, each with `Retry-After`. The listener's own pool SHALL bound the calls that read the database, answering 503 when it is full, and a key SHALL have at most 8 such calls at once (429 beyond). The envelopes made and not yet taken by their apps SHALL hold at most 64 MiB, a call beyond that being answered 503. An answer whose app takes nothing for 120 seconds, and a stream that lasts 6 hours, SHALL be ended. The administrators' preview SHALL keep its own cap of 8.
 
-#### Scenario: A fourth stream
-- **WHEN** an app holds three streams open with one key and asks for a fourth
-- **THEN** the fourth is answered 429 with `Retry-After`, and the three go on
+#### Scenario: A seventh stream
+- **WHEN** an app holds six streams open with one key for longer than 5 seconds and asks for a seventh
+- **THEN** the seventh is answered 429 with `Retry-After` after 5 seconds, and the six go on
+
+#### Scenario: A place comes free
+- **WHEN** an app that holds six streams asks for a seventh, and one of the six ends 2 seconds later
+- **THEN** the seventh is sent, and the app sees no error
 
 #### Scenario: A busy listener does not take the preview
-- **WHEN** apps hold 16 streams and an administrator plays a file on its page
+- **WHEN** apps hold 24 streams and an administrator plays a file on its page
 - **THEN** the administrator's file plays
 
 #### Scenario: A slow reader
@@ -2324,7 +2375,7 @@ Axis SHALL NOT write an app key, its hash, `p`, `t`, `s` or `apiKey` in a log, a
 - **THEN** the answer is error 40, and neither the answer nor any log holds the value sent
 
 ### Requirement: The envelope is Subsonic's, in XML or JSON, and never JSONP
-Every envelope SHALL be `subsonic-response` with `status`, `version` `1.16.1`, `type` `axis`, `serverVersion` Axis's version and `openSubsonic` true, in XML by default and in JSON for `f=json`. `f=jsonp`, or any other value of `f`, SHALL be answered in JSON with error 0, and `callback` SHALL never be read. A failure SHALL have `error` with `code` and a message of Axis's own that holds no text of the request, a file or MusicBrainz. An envelope SHALL be sent with HTTP 200, a failure too; 403, 404, 405, 413, 414, 415, 416, 429 and 503 SHALL be used only for refusals of HTTP, of a budget or of the moment. Every envelope SHALL carry `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. `v` and `c` SHALL be required (error 10), and `v` SHALL never be refused for its number.
+Every envelope SHALL be `subsonic-response` with `status`, `version` `1.16.1`, `type` `axis`, `serverVersion` Axis's version and `openSubsonic` true, in XML by default and in JSON for `f=json`. `f=jsonp`, or any other value of `f`, SHALL be answered in JSON with error 0, and `callback` SHALL never be read. A failure SHALL have `error` with `code` and a message of Axis's own that holds no text of the request, a file or MusicBrainz. An envelope SHALL be sent with HTTP 200, a failure too; 403, 404, 405, 413, 414, 415, 416, 429 and 503 SHALL be used only for refusals of HTTP, of a budget or of the moment. Every envelope SHALL carry `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. `v` and `c` SHALL be required (error 10) by every method but `getOpenSubsonicExtensions`, and `v` SHALL never be refused for its number.
 
 #### Scenario: JSONP
 - **WHEN** an app sends `ping` with `f=jsonp&callback=x`
@@ -2339,10 +2390,10 @@ Every envelope SHALL be `subsonic-response` with `status`, `version` `1.16.1`, `
 - **THEN** the answer is error 10, naming `c`
 
 ### Requirement: getOpenSubsonicExtensions is public and says what Axis offers
-`getOpenSubsonicExtensions` SHALL be answered without a credential, and SHALL list `apiKeyAuthentication` and `formPost`, each with version 1, and no other extension while Axis does not offer it. A POST with a form body SHALL be read as a GET's query is.
+`getOpenSubsonicExtensions` SHALL be answered without a credential, and also without `v` or `c`, and SHALL list `apiKeyAuthentication` and `formPost`, each with version 1, and no other extension while Axis does not offer it. A POST with a form body SHALL be read as a GET's query is.
 
 #### Scenario: No credential
-- **WHEN** an app asks `getOpenSubsonicExtensions` with `v` and `c` only
+- **WHEN** an app asks `getOpenSubsonicExtensions` with no parameter at all
 - **THEN** the answer lists `apiKeyAuthentication` and `formPost`, and neither `transcoding` nor `transcodeOffset`
 
 #### Scenario: A form post
@@ -2350,11 +2401,15 @@ Every envelope SHALL be `subsonic-response` with `status`, `version` `1.16.1`, `
 - **THEN** it is answered as the same GET would be, and the address of the request holds no key
 
 ### Requirement: Every parameter is read strictly and bounded
-The listener SHALL read the query and a form body by one reader that SHALL refuse with error 0 a broken percent escape, bytes that are not UTF-8, and control characters; a target of more than 8 KiB (HTTP 414), a body of more than 64 KiB (413), a body of another type (415), more than 256 pairs, a name of more than 32 characters or a value of more than 1,024 bytes; a parameter read once and given twice in the query, the body or both; and more than 1,000 `id` for `savePlayQueue` or 500 of any other repeated parameter. Names that Axis does not read SHALL be ignored. Every number SHALL be read within the bounds of the method, and a value out of them SHALL be error 0 naming the parameter.
+The listener SHALL read the query and a form body by one reader that SHALL refuse with error 0 a broken percent escape, bytes that are not UTF-8, and control characters; a target of more than 8 KiB (HTTP 414), a body of more than 64 KiB (413), a body of another type (415), more than 256 pairs besides the repeated parameters, a name of more than 32 characters or a value of more than 1,024 bytes; a parameter read once and given twice in the query, the body or both; and more than 500 of a repeated parameter (`id` of `star`, `unstar`, `scrobble` and `savePlayQueue`, `albumId` and `artistId`), the same for a GET and a POST. Names that Axis does not read SHALL be ignored. Every number SHALL be read within the bounds of the method, and a value out of them SHALL be error 0 naming the parameter.
 
 #### Scenario: A parameter twice
 - **WHEN** an app sends `getAlbum` with `id=al-1&id=al-2`
 - **THEN** the answer is error 0 naming `id`
+
+#### Scenario: Many ids at once
+- **WHEN** an app posts `star` with 500 `id`
+- **THEN** the request is read, and with 501 the answer is error 0 naming `id`
 
 #### Scenario: A size out of bounds
 - **WHEN** an app sends `getAlbumList2` with `type=newest&size=501`
@@ -2369,7 +2424,7 @@ The listener SHALL read the query and a form body by one reader that SHALL refus
 - **THEN** the answer is `ok`
 
 ### Requirement: Methods Axis does not offer answer so that apps carry on
-A method that reads something Axis keeps none of (podcasts, internet radio, bookmarks, shares, genres, lyrics, similar and top songs, videos, chat, and playlists while they are not offered) SHALL answer its valid list, empty. A write that Axis does not offer SHALL answer error 0 with a sentence that names what is not offered. A method of administration (users, scans, the jukebox, internet radio and podcasts) SHALL answer error 50. A name that is no method SHALL answer error 0. Until slice 14d, `scrobble` and `savePlayQueue` SHALL answer `ok` and record nothing, and `star`, `unstar` and `setRating` SHALL answer error 0.
+A method that reads something Axis keeps none of (podcasts, internet radio, bookmarks, shares, genres, lyrics, similar and top songs, videos, chat, and playlists while they are not offered) SHALL answer its valid list, empty. A write that Axis does not offer SHALL answer error 0 with a sentence that names what is not offered. A method of administration (users, scans, the jukebox, internet radio and podcasts) SHALL answer error 50. A name that is no method SHALL answer error 0. `getPlayQueue` and `savePlayQueue` SHALL answer `ok` and keep nothing. `getUser` without `username` SHALL be error 10. Until slice 14d, `scrobble` SHALL answer `ok` and record nothing, and `star`, `unstar` and `setRating` SHALL answer error 0.
 
 #### Scenario: Genres
 - **WHEN** an app asks `getGenres`
@@ -2378,6 +2433,10 @@ A method that reads something Axis keeps none of (podcasts, internet radio, book
 #### Scenario: A scan from an app
 - **WHEN** an app of an administrator's key asks `startScan`
 - **THEN** the answer is error 50, and nothing is scanned
+
+#### Scenario: A play queue
+- **WHEN** an app sends `savePlayQueue` with 12 songs, and then `getPlayQueue`
+- **THEN** both answer `ok`, and the second holds no songs
 
 #### Scenario: A podcast
 - **WHEN** an app asks `getPodcasts`
@@ -2462,6 +2521,17 @@ An album's fields SHALL come from its release group and its matched release, and
 - **WHEN** a song's file is `/music/library/bo sample/cn/03.flac`
 - **THEN** its `path` is `Bo Sample/Copperfen Nights (2019)/03 - Lantern Road.flac`, and no answer holds `/music/library`
 
+### Requirement: No answer is cut without saying so
+An answer SHALL be at most 16 MiB. A list that would pass that, or its method's own bound (20,000 artists, 2,000 albums of an artist, 1,000 songs of an album or a folder), SHALL be answered with error 0 and a sentence, and SHALL never be sent shortened as though it were whole. Where the method has pages, the sentence SHALL say to ask for fewer at a time. A full sync of 30,000 songs in 2,400 albums, by pages of 500 or of 5,000, SHALL stay within a key's budgets.
+
+#### Scenario: An answer too long
+- **WHEN** an app asks `search3` for 5,000 songs whose answer would pass 16 MiB
+- **THEN** the answer is error 0 that says to ask for fewer at a time, and the same songs asked 500 at a time are all sent
+
+#### Scenario: One album too many
+- **WHEN** an artist has 2,001 served albums and an app asks `getArtist`
+- **THEN** the answer is error 0, no album is listed, and the log names the method
+
 ### Requirement: Album lists are of Subsonic's types, bounded
 `getAlbumList2` and `getAlbumList` SHALL take `size` from 1 to 500, 10 by default, and `offset` from 0 to 1,000,000, and the types `random`, `newest` (by the time its first song was filed), `alphabeticalByName`, `alphabeticalByArtist`, `byYear` (with `fromYear` and `toYear`, reversed when `fromYear` is larger) and `byGenre` (empty); `recent`, `frequent`, `highest` and `starred` SHALL be empty until slice 14d and the account's own from it. Another type SHALL be error 0. Each list SHALL be one statement with its counts and credits joined, or two.
 
@@ -2497,7 +2567,7 @@ An album's fields SHALL come from its release group and its matched release, and
 - **THEN** the results are empty and the status is `ok`
 
 ### Requirement: stream and download send the original file, with byte ranges
-`stream` and `download` SHALL send the song's file as it is, with `Accept-Ranges: bytes`, one range answered 206 with `Content-Range`, several ranges answered whole, a range with no byte in the file answered 416, an exact `Content-Length`, `ETag` and `If-Range`, HEAD, and the `Content-Type` of the file's format. `maxBitRate`, `format`, `estimateContentLength` and `timeOffset` SHALL be read within their bounds and SHALL NOT change what is sent, and no transcoded field SHALL be set. `download` SHALL add `Content-Disposition: attachment` with the name of the song's `path`. Neither SHALL count as a play. No request of the listener SHALL start a program, ffmpeg among them. A song whose disk is offline SHALL be answered 503 with `Retry-After`, never 70; a song whose file is gone from a disk that is there SHALL be 70; and a file changed since the last scan SHALL be sent as it is.
+`stream` and `download` SHALL send the song's file as it is, with `Accept-Ranges: bytes`, one range answered 206 with `Content-Range`, several ranges answered whole, a range with no byte in the file answered 416, an exact `Content-Length`, `ETag` and `If-Range`, HEAD, and the `Content-Type` of the file's format. `maxBitRate`, `format`, `estimateContentLength` and `timeOffset` SHALL be read within their bounds and SHALL NOT change what is sent, and no transcoded field SHALL be set. `download` SHALL add `Content-Disposition: attachment` with the name of the song's `path`. Neither SHALL count as a play. No request of the listener SHALL start a program, ffmpeg among them. A song whose disk is offline SHALL be answered 503 with `Retry-After`, never 70; a song whose file is gone from a disk that is there, or is not a regular file beneath its library folder, SHALL be 70; a failure that Axis did not expect SHALL be error 0; and a file changed since the last scan SHALL be sent as it is.
 
 #### Scenario: A lower bitrate asked
 - **WHEN** an app streams a FLAC song with `maxBitRate=128&format=mp3`
@@ -2510,6 +2580,10 @@ An album's fields SHALL come from its release group and its matched release, and
 #### Scenario: An offline disk
 - **WHEN** the disk that holds a song is offline and an app streams it
 - **THEN** the answer is 503 with `Retry-After` and an envelope that says the disk is not available
+
+#### Scenario: A link in place of the file
+- **WHEN** a song's file was replaced on disk by a symbolic link and an app streams the song
+- **THEN** the answer is error 70, and the link is not followed
 
 #### Scenario: Not a play
 - **WHEN** an app streams a song three times
@@ -2537,8 +2611,8 @@ Every text in an answer SHALL be cut to 1,000 bytes at a character's boundary. I
 - **WHEN** a credit holds U+0007
 - **THEN** the XML answer holds U+FFFD in its place and parses
 
-### Requirement: Stars, ratings, plays and the play queue are each account's own
-From slice 14d, `star`, `unstar`, `setRating`, `scrobble`, `getStarred2`, `getNowPlaying`, `getPlayQueue` and `savePlayQueue` SHALL read and write the key's account's state only, in the Music module's tables, keyed by the ids' rows, so that a rename, a retag, a rescan and a change of release keep it. A scrobble with `submission` true SHALL add one play to the song and its album; with `submission` false it SHALL make the song the account's "now playing" for 10 minutes. `savePlayQueue` with no `id` SHALL clear the queue. Removing an album or a song's file SHALL remove its state.
+### Requirement: Stars, ratings and plays are each account's own
+From slice 14d, `star`, `unstar`, `setRating`, `scrobble`, `getStarred2` and `getNowPlaying` SHALL read and write the key's account's state only, in the Music module's tables, keyed by the ids' rows, so that a rename, a retag, a rescan and a change of release keep it. A scrobble with `submission` true SHALL add one play to the song and its album; with `submission` false it SHALL make the song the account's "now playing" for 10 minutes. An account SHALL star at most 5,000 artists, 5,000 albums and 5,000 songs, and one more SHALL be error 0. Removing an album or a song's file SHALL remove its state.
 
 #### Scenario: A star kept across a retag
 - **WHEN** Ann stars "Copperfen Nights" in an app, and Fix tags then writes the album's tags
@@ -2552,9 +2626,9 @@ From slice 14d, `star`, `unstar`, `setRating`, `scrobble`, `getStarred2`, `getNo
 - **WHEN** Ann's app scrobbles a song with `submission=true`
 - **THEN** the song's and its album's `playCount` for Ann grow by one, and the album leads Ann's `recent` list
 
-#### Scenario: A queue on another device
-- **WHEN** Ann's phone saves a queue of 12 songs at the fifth, 90 seconds in, and her tablet asks `getPlayQueue`
-- **THEN** the tablet gets the 12 songs, the fifth as current and the position 90000, with the phone's app name as `changedBy`
+#### Scenario: One star too many
+- **WHEN** Ann has 5,000 starred songs and stars another
+- **THEN** the answer is error 0, and `getStarred2` lists the 5,000
 
 ### Requirement: A song keeps its record when its file is replaced
 Fix tags, replacing an album's files, a move between volumes, and a conversion in the library SHALL update a song's `music_file` row in place, with its new file and facts, and SHALL NOT delete it and add another, so that the song's id and its state stay.
