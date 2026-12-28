@@ -2571,7 +2571,11 @@ tag_fields(
 	if (!axis_db_pool_exec(self->pool, "SELECT t.title, rel.title, t.medium, t.position, m.track_count,"
 	        " rel.media_count, CASE rel.date_precision WHEN 'day' THEN to_char(rel.release_date, 'YYYY-MM-DD')"
 	        " WHEN 'month' THEN to_char(rel.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(rel.release_date, 'YYYY')"
-	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END, rel.mbid, tt.provider_id,"
+	        /* The group's first release date, as precise as MusicBrainz gives
+	         * it; its year where Axis has no more. */
+	        " END, coalesce(CASE tt.date_precision WHEN 'day' THEN to_char(tt.release_date, 'YYYY-MM-DD')"
+	        " WHEN 'month' THEN to_char(tt.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(tt.release_date, 'YYYY')"
+	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END), rel.mbid, tt.provider_id,"
 	        " rec.mbid, t.mbid, rel.status,"
 	        /* The release's types as MusicBrainz Picard writes them, the
 	         * primary first; none when MusicBrainz gave a secondary type

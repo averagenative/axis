@@ -81,6 +81,17 @@ test_clean(void)
 	g_assert_cmpuint(strlen(cut), <=, AXIS_MUSIC_TAG_VALUE_MAX);
 	g_assert_cmpuint(strlen(cut), >=, AXIS_MUSIC_TAG_VALUE_MAX - 1);
 	g_assert_true(g_utf8_validate(cut, -1, NULL));
+	/* And said so: of what is dropped or trimmed besides, nothing is lost. */
+	g_assert_true(axis_music_tag_clean_cuts(long_text->str));
+	g_assert_false(axis_music_tag_clean_cuts(cut));
+	g_string_assign(long_text, cut);
+	for (i = 0; i < 600; i++)
+		g_string_append(long_text, " \n");
+	g_assert_false(axis_music_tag_clean_cuts(long_text->str));
+	g_string_append_c(long_text, 'x');
+	g_assert_true(axis_music_tag_clean_cuts(long_text->str));
+	g_assert_false(axis_music_tag_clean_cuts(NULL));
+	g_assert_false(axis_music_tag_clean_cuts(bad_utf8));
 }
 
 static void

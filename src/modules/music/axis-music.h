@@ -563,8 +563,12 @@ axis_music_fix_plan_album(
  * stores what a write would change as the album's plan (design.md section 13,
  * The comparison and the plan).  Every file is opened for reading only, and
  * none is written, moved or renamed; whether Fix tags is on does not matter.
- * What was compared of the album before is superseded and goes.  Everything
- * is stored in one transaction, or nothing is.  A fault of the system (a disk
+ * What was compared of the album before is superseded and goes; when a newer
+ * comparison of it was stored meanwhile, that one stays, and this one's row
+ * goes instead.  Everything is stored in one transaction, or nothing is, and
+ * only of the album as it is then: one that changed while it was read is read
+ * again, and one that keeps changing is an error.  An album with a file that
+ * is not the one the last scan indexed is left, with that reason.  A fault of the system (a disk
  * that is away or does not read, the database) is an error, and leaves the
  * album still to be compared; it is never the reason of a file.  An album
  * that was compared meanwhile is left alone.  Blocks: not for the main loop.

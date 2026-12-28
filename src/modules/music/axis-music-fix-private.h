@@ -43,7 +43,8 @@ typedef struct
 	gboolean  downloads;	/* it is in a download client's folder */
 	gboolean  converting;
 	gboolean  by_axis;	/* Axis's import filed it */
-	gint64    length_ms;	/* -1: not known; so is the next */
+	gboolean  axis_tags;	/* and wrote its tags */
+	gint64    length_ms;	/* of the file as it is indexed; -1: not known; so is the next */
 	gint64    track_length_ms;
 	gint64    unit;		/* the folder of recognition's that is sure of it, or 0 */
 	/* (What recognition read of it, music_disk_file.) */
@@ -54,6 +55,11 @@ typedef struct
 	gint64    recorded_sec;
 	gint64    recorded_nsec;
 	gchar    *recorded_release;	/* nullable */
+	/* (The file that the last scan saw at its path, library_file.) */
+	gint64    indexed_size;
+	gint64    indexed_inode;
+	gint64    indexed_sec;
+	gint64    indexed_nsec;
 
 	/* From the disk. */
 	const gchar *reason;	/* why it is left as it is: a code, %NULL when it is not */

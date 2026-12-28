@@ -36,7 +36,9 @@
  *    keep made of the input's own bytes: every key listed is one that the plan
  *    owns, none of a field kept; the file written with what is the same kept
  *    as well lists the same changes; and the written file, compared again,
- *    has none.
+ *    has none.  These are the writer's functions that the comparison calls;
+ *    the comparison's own code (axis-music-fix-compare.c, axis-music-fix-file.c)
+ *    is not reached from here, and only tests/test-music-fix.c tests it.
  *
  * Seeds of more than 64 KiB, and tests/fuzz/fuzz-music-tag.options, take it
  * to inputs of that size.

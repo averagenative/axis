@@ -53,9 +53,12 @@ dropped(gunichar c)
 		(c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
 }
 
-gchar *
-axis_music_tag_clean(const gchar *value)
-{
+/* @value cleaned, cut to @max bytes. */
+static gchar *
+clean_to(
+	const gchar *value,
+	gsize        max
+){
 	GString *out;
 	const gchar *p;
 
@@ -68,7 +71,7 @@ axis_music_tag_clean(const gchar *value)
 
 		if (dropped(c))
 			continue;
-		if (out->len + n > AXIS_MUSIC_TAG_VALUE_MAX)
+		if (n > max - out->len)
 			break;
 		g_string_append_len(out, p, (gssize)n);
 	}
@@ -79,6 +82,20 @@ axis_music_tag_clean(const gchar *value)
 		return NULL;
 	}
 	return g_string_free(out, FALSE);
+}
+
+gchar *
+axis_music_tag_clean(const gchar *value)
+{
+	return clean_to(value, AXIS_MUSIC_TAG_VALUE_MAX);
+}
+
+gboolean
+axis_music_tag_clean_cuts(const gchar *value)
+{
+	g_autofree gchar *whole = clean_to(value, G_MAXSIZE);
+
+	return whole != NULL && strlen(whole) > AXIS_MUSIC_TAG_VALUE_MAX;
 }
 
 gboolean

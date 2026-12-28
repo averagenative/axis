@@ -205,6 +205,11 @@ axis_music_tag_fields_clear(AxisMusicTagFields *fields);
 gchar *
 axis_music_tag_clean(const gchar *value);
 
+/* Whether axis_music_tag_clean() cuts @value: what it gives is not all of
+ * it. */
+gboolean
+axis_music_tag_clean_cuts(const gchar *value);
+
 /* Whether @text is a MusicBrainz id: a UUID in lower case. */
 gboolean
 axis_music_tag_uuid_valid(const gchar *text);

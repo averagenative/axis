@@ -13,8 +13,9 @@
  *    themselves say now;
  *  - for each file, the fields that a write leaves alone: those a person
  *    keeps, those of the release where it is not certain, those on which the
- *    releases that the files may be differ, and a song's own identity where
- *    its length is not its track's;
+ *    releases that the files may be differ, a song's own identity where its
+ *    length is not its track's, and what Axis would only make poorer: a date
+ *    more precise than Axis's, several artists, a value Axis has cut;
  *  - what the writer would do with the rest is listed by the writer's own
  *    rule (axis_music_tag_would_change()).
  *
@@ -46,6 +47,9 @@
 #define SHOWN_BYTES 4096
 /* The fewest files of a folder whose only fit is certain. */
 #define ONLY_FIT_FILES 3
+/* How often an album is compared before it is given up as one that changes
+ * all the time. */
+#define COMPARE_TRIES 3
 
 /* The facts of a release: kept as they are where it is not certain.  (The
  * release's group is the same for every release of the album.) */
@@ -72,7 +76,16 @@ typedef struct
 	gint64    known;	/* of them, those read as they are in the index */
 	gint64    others;	/* of them, those that name another release than its */
 	gboolean  found;	/* it holds songs that Axis's import did not file */
+	gint64    lacking;	/* of them, those that name a release Axis does not have */
 } Unit;
+
+/* A track of the album's release. */
+typedef struct
+{
+	gint64              id;
+	AxisMusicTitleForm *title;	/* nullable */
+	gchar              *recording;	/* its MusicBrainz id */
+} Track;
 
 typedef struct
 {
@@ -85,9 +98,10 @@ typedef struct
 	gboolean     skipped;
 	gboolean     importing;
 	gboolean     written;	/* Fix tags wrote its files before */
-	gboolean     releases_whole;
+	gchar       *state;	/* what was read of it, as state_of() sums it */
 	GPtrArray   *files;	/* AxisMusicFixFile */
 	GPtrArray   *units;	/* Unit */
+	GPtrArray   *tracks;	/* Track, of its release */
 	const gchar *reason;	/* why it is left out: a code */
 	gint64       release;
 	gchar       *release_mbid;
@@ -139,11 +153,23 @@ unit_free(gpointer data)
 }
 
 static void
+track_free(gpointer data)
+{
+	Track *track = data;
+
+	g_clear_pointer(&track->title, axis_music_title_form_free);
+	g_free(track->recording);
+	g_free(track);
+}
+
+static void
 album_free(Album *album)
 {
 	g_ptr_array_unref(album->files);
 	g_ptr_array_unref(album->units);
+	g_ptr_array_unref(album->tracks);
 	g_array_unref(album->candidates);
+	g_free(album->state);
 	g_free(album->release_mbid);
 	g_free(album);
 }
@@ -212,37 +238,43 @@ axis_music_fix_set_hooks(
 
 /* ── The fields as they are stored ──────────────────────────────── */
 
+#define NAME_CHARS AXIS_META_MUSIC_NAME_MAX_CHARS
+#define CODE_CHARS AXIS_META_MUSIC_CODE_MAX_CHARS
+
 /* The texts, the numbers and the lists of AxisMusicTagFields, by the name of
- * each in the stored object. */
+ * each in the stored object.  @bit and @chars: of a text that may have been
+ * cut, its field and the most characters that the catalogue keeps of it. */
 static const struct
 {
 	const gchar *name;
 	gsize        at;
+	guint32      bit;
+	glong        chars;
 } texts[] = {
-	{ "title", G_STRUCT_OFFSET(AxisMusicTagFields, title) },
-	{ "artist", G_STRUCT_OFFSET(AxisMusicTagFields, artist) },
-	{ "album_artist", G_STRUCT_OFFSET(AxisMusicTagFields, album_artist) },
-	{ "album", G_STRUCT_OFFSET(AxisMusicTagFields, album) },
-	{ "date", G_STRUCT_OFFSET(AxisMusicTagFields, date) },
-	{ "original_date", G_STRUCT_OFFSET(AxisMusicTagFields, original_date) },
-	{ "release_id", G_STRUCT_OFFSET(AxisMusicTagFields, release_id) },
-	{ "group_id", G_STRUCT_OFFSET(AxisMusicTagFields, group_id) },
-	{ "recording_id", G_STRUCT_OFFSET(AxisMusicTagFields, recording_id) },
-	{ "release_track_id", G_STRUCT_OFFSET(AxisMusicTagFields, release_track_id) },
-	{ "release_status", G_STRUCT_OFFSET(AxisMusicTagFields, release_status) },
-	{ "media", G_STRUCT_OFFSET(AxisMusicTagFields, media) },
-	{ "barcode", G_STRUCT_OFFSET(AxisMusicTagFields, barcode) },
-	{ "catalogue", G_STRUCT_OFFSET(AxisMusicTagFields, catalogue) },
-	{ "label", G_STRUCT_OFFSET(AxisMusicTagFields, label) }
+	{ "title", G_STRUCT_OFFSET(AxisMusicTagFields, title), BIT(TITLE), NAME_CHARS },
+	{ "artist", G_STRUCT_OFFSET(AxisMusicTagFields, artist), BIT(ARTIST), NAME_CHARS },
+	{ "album_artist", G_STRUCT_OFFSET(AxisMusicTagFields, album_artist), BIT(ALBUM_ARTIST), NAME_CHARS },
+	{ "album", G_STRUCT_OFFSET(AxisMusicTagFields, album), BIT(ALBUM), NAME_CHARS },
+	{ "date", G_STRUCT_OFFSET(AxisMusicTagFields, date), 0, 0 },
+	{ "original_date", G_STRUCT_OFFSET(AxisMusicTagFields, original_date), 0, 0 },
+	{ "release_id", G_STRUCT_OFFSET(AxisMusicTagFields, release_id), 0, 0 },
+	{ "group_id", G_STRUCT_OFFSET(AxisMusicTagFields, group_id), 0, 0 },
+	{ "recording_id", G_STRUCT_OFFSET(AxisMusicTagFields, recording_id), 0, 0 },
+	{ "release_track_id", G_STRUCT_OFFSET(AxisMusicTagFields, release_track_id), 0, 0 },
+	{ "release_status", G_STRUCT_OFFSET(AxisMusicTagFields, release_status), 0, 0 },
+	{ "media", G_STRUCT_OFFSET(AxisMusicTagFields, media), BIT(MEDIA), CODE_CHARS },
+	{ "barcode", G_STRUCT_OFFSET(AxisMusicTagFields, barcode), BIT(BARCODE), CODE_CHARS },
+	{ "catalogue", G_STRUCT_OFFSET(AxisMusicTagFields, catalogue), BIT(CATALOGUE), CODE_CHARS },
+	{ "label", G_STRUCT_OFFSET(AxisMusicTagFields, label), BIT(LABEL), NAME_CHARS }
 }, numbers[] = {
-	{ "track", G_STRUCT_OFFSET(AxisMusicTagFields, track) },
-	{ "track_total", G_STRUCT_OFFSET(AxisMusicTagFields, track_total) },
-	{ "disc", G_STRUCT_OFFSET(AxisMusicTagFields, disc) },
-	{ "disc_total", G_STRUCT_OFFSET(AxisMusicTagFields, disc_total) }
+	{ "track", G_STRUCT_OFFSET(AxisMusicTagFields, track), 0, 0 },
+	{ "track_total", G_STRUCT_OFFSET(AxisMusicTagFields, track_total), 0, 0 },
+	{ "disc", G_STRUCT_OFFSET(AxisMusicTagFields, disc), 0, 0 },
+	{ "disc_total", G_STRUCT_OFFSET(AxisMusicTagFields, disc_total), 0, 0 }
 }, lists[] = {
-	{ "artist_ids", G_STRUCT_OFFSET(AxisMusicTagFields, artist_ids) },
-	{ "album_artist_ids", G_STRUCT_OFFSET(AxisMusicTagFields, album_artist_ids) },
-	{ "release_types", G_STRUCT_OFFSET(AxisMusicTagFields, release_types) }
+	{ "artist_ids", G_STRUCT_OFFSET(AxisMusicTagFields, artist_ids), 0, 0 },
+	{ "album_artist_ids", G_STRUCT_OFFSET(AxisMusicTagFields, album_artist_ids), 0, 0 },
+	{ "release_types", G_STRUCT_OFFSET(AxisMusicTagFields, release_types), 0, 0 }
 };
 
 static gchar *
@@ -382,6 +414,33 @@ groups_of(const gchar *list)
 	return groups;
 }
 
+/* Whether a file is being converted, of the library_file "lf". */
+#define CONVERTING_SQL "EXISTS (SELECT 1 FROM conversion c WHERE c.file_id = lf.id" \
+	" AND c.state IN ('queued', 'encoding', 'verifying', 'placing'))"
+/* Whether an import of the album "a" runs, and whether Fix tags wrote its
+ * files. */
+#define IMPORTING_SQL "EXISTS (SELECT 1 FROM import i WHERE i.module = '" AXIS_MUSIC_MODULE_ID "' AND i.owner_id = a.id" \
+	" AND i.state = 'running')"
+#define WRITTEN_SQL "EXISTS (SELECT 1 FROM music_event e WHERE e.album_id = a.id AND e.kind = 'tags_written')"
+
+/* What a comparison of the album $1 goes by, summed: what a person keeps,
+ * skips and chose, its songs, their tracks and their files as they are
+ * indexed, and its folders.  Read before anything else of the album, and
+ * again under its lock: another sum means that the plan is of an album as it
+ * was. */
+static const gchar state_sql[] = "SELECT md5(concat_ws('|', a.title_id, coalesce(a.chosen_release_id, 0),"
+	" a.tags_keep::text, a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL ","
+	" coalesce((SELECT string_agg(concat_ws(',', f.id, coalesce(f.track_id, 0), f.came, f.tags, lf.id, lf.root_id,"
+	"   lf.rel_path, lf.state, lf.size, lf.inode, lf.mtime_sec, lf.mtime_nsec, lf.pinned_downloads, r.mode,"
+	"   " CONVERTING_SQL "), ';' ORDER BY f.id)"
+	"  FROM music_file f JOIN library_file lf ON lf.id = f.file_id JOIN library_root r ON r.id = lf.root_id"
+	"  WHERE f.album_id = a.id), '-'),"
+	" coalesce((SELECT string_agg(concat_ws(',', u.id, u.title_id, u.kind, u.state, u.gone_at IS NULL,"
+	"   coalesce(u.release_id, 0), coalesce(u.release_how, '-'), coalesce(u.release_apart, '-'), coalesce(u.code, '-'),"
+	"   u.release_fits_whole, u.release_fits::text, u.file_ids::text), ';' ORDER BY u.id)"
+	"  FROM music_disk_unit u WHERE u.album_id = a.id), '-')))"
+	" FROM music_album a WHERE a.id = $1::bigint";
+
 /* The album of the plan's row @tag_album with its songs, or %NULL without an
  * error when it is not to be compared any more. */
 static Album *
@@ -393,6 +452,7 @@ load_album(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) songs = NULL;
 	g_autoptr(AxisDbResult) units = NULL;
+	g_autoptr(AxisDbResult) state = NULL;
 	g_autoptr(Album) album = NULL;
 	g_autofree gchar *id = int_text(tag_album);
 	g_autofree gchar *album_id = NULL;
@@ -400,19 +460,27 @@ load_album(
 	guint i;
 
 	params[0] = id;
-	if (!axis_db_pool_exec(self->pool, "SELECT a.id, ta.plan_id, a.title_id, coalesce(a.chosen_release_id, 0),"
-	        " array_to_string(a.tags_keep || p.keep, ','), a.tags_skipped,"
-	        " EXISTS (SELECT 1 FROM import i WHERE i.module = '" AXIS_MUSIC_MODULE_ID "' AND i.owner_id = a.id"
-	        "  AND i.state = 'running'),"
-	        " EXISTS (SELECT 1 FROM music_event e WHERE e.album_id = a.id AND e.kind = 'tags_written'),"
-	        " coalesce(g.releases_fetched_at IS NOT NULL AND g.releases_whole, false)"
-	        " FROM music_tag_album ta JOIN music_tag_plan p ON p.id = ta.plan_id JOIN music_album a ON a.id = ta.album_id"
-	        " LEFT JOIN meta_music_group g ON g.title_id = a.title_id"
-	        " WHERE ta.id = $1::bigint AND ta.state = 'to_compare'", 1, params, &row, error))
+	if (!axis_db_pool_exec(self->pool, "SELECT album_id FROM music_tag_album WHERE id = $1::bigint"
+	        " AND state = 'to_compare'", 1, params, &row, error))
 		return NULL;
 	if (axis_db_result_get_n_rows(row) == 0)
 		return NULL;
+	album_id = int_text(row_int(row, 0, 0));
+	params[0] = album_id;
+	if (!axis_db_pool_exec(self->pool, state_sql, 1, params, &state, error))
+		return NULL;
+	g_clear_pointer(&row, axis_db_result_free);
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT a.id, ta.plan_id, a.title_id, coalesce(a.chosen_release_id, 0),"
+	        " array_to_string(a.tags_keep || p.keep, ','), a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL
+	        " FROM music_tag_album ta JOIN music_tag_plan p ON p.id = ta.plan_id JOIN music_album a ON a.id = ta.album_id"
+	        " WHERE ta.id = $1::bigint AND ta.state = 'to_compare'", 1, params, &row, error))
+		return NULL;
+	if (axis_db_result_get_n_rows(row) == 0 || axis_db_result_get_n_rows(state) == 0)
+		return NULL;
 	album = g_new0(Album, 1);
+	album->state = g_strdup(axis_db_result_get_text(state, 0, 0));
+	album->tracks = g_ptr_array_new_with_free_func(track_free);
 	album->files = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_fix_file_free);
 	album->units = g_ptr_array_new_with_free_func(unit_free);
 	album->candidates = g_array_new(FALSE, FALSE, sizeof(gint64));
@@ -425,25 +493,32 @@ load_album(
 	album->skipped = row_bool(row, 0, 5);
 	album->importing = row_bool(row, 0, 6);
 	album->written = row_bool(row, 0, 7);
-	album->releases_whole = row_bool(row, 0, 8);
 
-	album_id = int_text(album->id);
 	params[0] = album_id;
 	/* (A folder counts only while recognition is sure that it is this album:
 	 * any other state, one that comes later too, and songs on their own are
-	 * outside of what Fix tags writes: R8.) */
+	 * outside of what Fix tags writes: R8.)  The length is that of a probe of
+	 * the file as it is indexed, recognition's or else the library's:
+	 * music_file.length_ms is of the file as it was when it was filed, and
+	 * nothing reads it again when another takes its place. */
 	if (!axis_db_pool_exec(self->pool, "SELECT f.id, coalesce(f.track_id, 0), coalesce(t.release_id, 0), lf.id,"
 	        " lf.root_id, lf.volume_id, r.rel_path, lf.rel_path, f.codec, lf.state = 'present', r.mode = 'keep',"
-	        " lf.pinned_downloads, EXISTS (SELECT 1 FROM conversion c WHERE c.file_id = lf.id"
-	        "  AND c.state IN ('queued', 'encoding', 'verifying', 'placing')), f.came <> 'identify',"
-	        " coalesce(f.length_ms, -1), coalesce(t.length_ms, -1), coalesce((SELECT max(u.id) FROM music_disk_unit u"
+	        " lf.pinned_downloads, " CONVERTING_SQL ", f.came <> 'identify',"
+	        " coalesce(CASE WHEN m.ok AND m.size = lf.size AND m.inode = lf.inode AND m.mtime_sec = lf.mtime_sec"
+	        "  AND m.mtime_nsec = lf.mtime_nsec THEN m.duration_ms END, p.duration_ms, -1),"
+	        " coalesce(t.length_ms, -1), coalesce((SELECT max(u.id) FROM music_disk_unit u"
 	        "  WHERE u.album_id = f.album_id AND u.title_id = a.title_id AND u.root_id = lf.root_id"
 	        "  AND lf.id = ANY (u.file_ids) AND u.state = 'sure' AND u.kind = 'album' AND u.gone_at IS NULL), 0),"
 	        " m.file_id IS NOT NULL, coalesce(m.ok, false), coalesce(m.size, -1), coalesce(m.inode, 0),"
-	        " coalesce(m.mtime_sec, -1), coalesce(m.mtime_nsec, -1), m.release_id"
+	        " coalesce(m.mtime_sec, -1), coalesce(m.mtime_nsec, -1), m.release_id, f.tags = 'axis', lf.size, lf.inode,"
+	        " lf.mtime_sec, lf.mtime_nsec"
 	        " FROM music_file f JOIN music_album a ON a.id = f.album_id JOIN library_file lf ON lf.id = f.file_id"
 	        " JOIN library_root r ON r.id = lf.root_id LEFT JOIN meta_music_track t ON t.id = f.track_id"
-	        " LEFT JOIN music_disk_file m ON m.file_id = lf.id WHERE f.album_id = $1::bigint"
+	        " LEFT JOIN music_disk_file m ON m.file_id = lf.id"
+	        " LEFT JOIN media_info p ON p.file_id = lf.id AND p.status = 'ok' AND p.file_size = lf.size"
+	        "  AND p.inode = lf.inode AND p.mtime_sec = lf.mtime_sec AND p.mtime_nsec = lf.mtime_nsec"
+	        "  AND p.duration_ms BETWEEN 0 AND 86399999"
+	        " WHERE f.album_id = $1::bigint"
 	        " ORDER BY lf.volume_id, lf.root_id, lf.rel_path", 1, params, &songs, error))
 		return NULL;
 	for (i = 0; i < axis_db_result_get_n_rows(songs); i++) {
@@ -474,6 +549,11 @@ load_album(
 		file->recorded_sec = row_int(songs, i, 21);
 		file->recorded_nsec = row_int(songs, i, 22);
 		file->recorded_release = g_strdup(axis_db_result_get_text(songs, i, 23));
+		file->axis_tags = row_bool(songs, i, 24);
+		file->indexed_size = row_int(songs, i, 25);
+		file->indexed_inode = row_int(songs, i, 26);
+		file->indexed_sec = row_int(songs, i, 27);
+		file->indexed_nsec = row_int(songs, i, 28);
 	}
 
 	/* What recognition recorded of those folders, and of all their files. */
@@ -490,10 +570,13 @@ load_album(
 		list = ids_text(ids);
 		params[0] = list;
 		if (!axis_db_pool_exec(self->pool, "SELECT u.id, coalesce(u.release_id, 0), u.release_how, u.release_apart,"
-		        " u.code, u.release_fits_whole, u.release_fits::text, cardinality(u.file_ids), x.known, x.others"
+		        " u.code, u.release_fits_whole, u.release_fits::text, cardinality(u.file_ids), x.known, x.others,"
+		        " x.lacking"
 		        " FROM music_disk_unit u LEFT JOIN meta_music_release rel ON rel.id = u.release_id, LATERAL ("
 		        "SELECT count(*) FILTER (WHERE m.ok) AS known,"
-		        " count(*) FILTER (WHERE m.release_id IS DISTINCT FROM rel.mbid AND m.release_id IS NOT NULL) AS others"
+		        " count(*) FILTER (WHERE m.release_id IS DISTINCT FROM rel.mbid AND m.release_id IS NOT NULL) AS others,"
+		        " count(*) FILTER (WHERE m.release_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM meta_music_release k"
+		        "  WHERE k.mbid = m.release_id)) AS lacking"
 		        " FROM library_file f JOIN music_disk_file m ON m.file_id = f.id AND m.size = f.size AND m.inode = f.inode"
 		        " AND m.mtime_sec IS NOT DISTINCT FROM f.mtime_sec AND m.mtime_nsec IS NOT DISTINCT FROM f.mtime_nsec"
 		        " WHERE f.id = ANY (u.file_ids) AND f.state = 'present') x WHERE u.id = ANY ($1::bigint[]) ORDER BY u.id",
@@ -514,6 +597,7 @@ load_album(
 		unit->files = row_int(units, i, 7);
 		unit->known = row_int(units, i, 8);
 		unit->others = row_int(units, i, 9);
+		unit->lacking = row_int(units, i, 10);
 	}
 	return g_steal_pointer(&album);
 }
@@ -527,6 +611,7 @@ in_scope(
 	GError    **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) tracks = NULL;
 	g_autofree gchar *release = NULL;
 	const gchar *params[1];
 	guint i;
@@ -563,6 +648,17 @@ in_scope(
 		return FALSE;
 	}
 	album->release_mbid = g_strdup(axis_db_result_get_text(row, 0, 0));
+	if (!axis_db_pool_exec(self->pool, "SELECT t.id, t.title, c.mbid FROM meta_music_track t JOIN meta_music_recording c"
+	        " ON c.id = t.recording_id WHERE t.release_id = $1::bigint ORDER BY t.id", 1, params, &tracks, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(tracks); i++) {
+		Track *track = g_new0(Track, 1);
+
+		g_ptr_array_add(album->tracks, track);
+		track->id = row_int(tracks, i, 0);
+		track->title = axis_music_title_form_new(axis_db_result_get_text(tracks, i, 1));
+		track->recording = g_strdup(axis_db_result_get_text(tracks, i, 2));
+	}
 	return TRUE;
 }
 
@@ -605,8 +701,18 @@ look(
 	return guard_for(self, file, guard, error) && axis_music_fix_file_look(self, *guard, file, tags, error);
 }
 
+/* Whether @file is the one that the last scan indexed: its song, its track
+ * and its length are known of that one alone. */
+static gboolean
+as_indexed(const AxisMusicFixFile *file)
+{
+	return file->indexed_size == (gint64)file->st.st_size && file->indexed_inode == (gint64)file->st.st_ino &&
+		file->indexed_sec == (gint64)file->st.st_mtim.tv_sec && file->indexed_nsec == (gint64)file->st.st_mtim.tv_nsec;
+}
+
 /* Each file looked at once: what it is, whether it can be written, and which
- * release its tags name. */
+ * release its tags name.  An album with a file that is not the one indexed is
+ * left for a scan. */
 static gboolean
 look_at_all(
 	AxisMusic        *self,
@@ -633,6 +739,10 @@ look_at_all(
 			axis_music_fix_file_leave(file, "converting");
 		if (file->present && !look(self, album, i, 0, guard, &tags, cancellable, error))
 			return FALSE;
+		if (file->looked && !as_indexed(file)) {
+			album->reason = "changed_since_scan";
+			return TRUE;
+		}
 	}
 	return TRUE;
 }
@@ -641,7 +751,7 @@ look_at_all(
 
 typedef enum
 {
-	NAMES_NONE,
+	NAMES_NONE,	/* none, or the release's id that Axis's own import wrote */
 	NAMES_IT,
 	NAMES_OTHER	/* another release, several, or an id that cannot be read */
 } Names;
@@ -653,18 +763,21 @@ names(
 	const AxisMusicFixFile *file,
 	const gchar            *mbid
 ){
+	/* (What the import took for the release is its choice, no word of the
+	 * file's.  Another id is not what it wrote of this release.) */
+	const Names it = file->axis_tags ? NAMES_NONE : NAMES_IT;
 	guint i;
 
 	if (!file->read) {
 		if (file->recorded_release == NULL)
 			return NAMES_NONE;
-		return g_ascii_strcasecmp(file->recorded_release, mbid) == 0 ? NAMES_IT : NAMES_OTHER;
+		return g_ascii_strcasecmp(file->recorded_release, mbid) == 0 ? it : NAMES_OTHER;
 	}
 	for (i = 0; i < file->release_ids->len; i++) {
 		if (g_ascii_strcasecmp(g_ptr_array_index(file->release_ids, i), mbid) != 0)
 			return NAMES_OTHER;
 	}
-	return file->release_ids->len > 0 ? NAMES_IT : NAMES_NONE;
+	return file->release_ids->len > 0 ? it : NAMES_NONE;
 }
 
 /* Whether @file is the one that recognition read: its record says nothing of
@@ -675,6 +788,23 @@ as_recorded(const AxisMusicFixFile *file)
 	return file->looked && file->recorded && file->recorded_ok && file->recorded_size == (gint64)file->st.st_size &&
 		file->recorded_inode == (gint64)file->st.st_ino && file->recorded_sec == (gint64)file->st.st_mtim.tv_sec &&
 		file->recorded_nsec == (gint64)file->st.st_mtim.tv_nsec;
+}
+
+/* A release id of a file, added to @named when it is another than the
+ * album's.  %FALSE for one that cannot be read. */
+static gboolean
+add_named(
+	const Album *album,
+	GHashTable  *named,
+	const gchar *text
+){
+	g_autofree gchar *id = g_ascii_strdown(text, -1);
+
+	if (!axis_music_tag_uuid_valid(id))
+		return FALSE;
+	if (strcmp(id, album->release_mbid) != 0)
+		g_hash_table_add(named, g_steal_pointer(&id));
+	return TRUE;
 }
 
 /*
@@ -701,6 +831,8 @@ judge_release(
 	gboolean by_fit = TRUE;
 	gboolean by_edition = TRUE;
 	gboolean others = FALSE;
+	gboolean axis_tags = FALSE;	/* Axis's import wrote the tags of one */
+	gboolean unknown = FALSE;	/* a release named that Axis lacks, or cannot read */
 	gint64 of_folders = 0;
 	guint naming = 0;
 	guint i;
@@ -725,14 +857,11 @@ judge_release(
 		all_read = all_read && (file->read || (file->unit > 0 && file->recorded_ok));
 		naming += says == NAMES_IT ? 1 : 0;
 		others = others || says == NAMES_OTHER;
-		for (k = 0; file->release_ids != NULL && k < file->release_ids->len; k++) {
-			gchar *id = g_ascii_strdown(g_ptr_array_index(file->release_ids, k), -1);
-
-			if (axis_music_tag_uuid_valid(id) && strcmp(id, album->release_mbid) != 0)
-				g_hash_table_add(named, id);
-			else
-				g_free(id);
-		}
+		axis_tags = axis_tags || file->axis_tags;
+		for (k = 0; file->release_ids != NULL && k < file->release_ids->len; k++)
+			unknown = !add_named(album, named, g_ptr_array_index(file->release_ids, k)) || unknown;
+		if (!file->read && file->recorded_release != NULL)
+			unknown = !add_named(album, named, file->recorded_release) || unknown;
 	}
 	for (i = 0; i < album->units->len; i++) {
 		const Unit *unit = g_ptr_array_index(album->units, i);
@@ -741,6 +870,7 @@ judge_release(
 		recorded = recorded && unit->release == album->release;
 		all_read = all_read && unit->known == unit->files;
 		others = others || unit->others > 0;
+		unknown = unknown || unit->lacking > 0;
 		by_id = by_id && (!unit->found || (unit->release == album->release && g_strcmp0(unit->how, "release_id") == 0));
 		by_fit = by_fit && g_strcmp0(unit->how, "only_fit") == 0 && unit->whole && unit->files >= ONLY_FIT_FILES &&
 			g_strcmp0(unit->apart, "year") != 0 && g_strcmp0(unit->apart, "length") != 0;
@@ -757,7 +887,8 @@ judge_release(
 		album->certain = "files";
 	} else if (recorded && in_units && by_edition && all_read) {
 		album->certain = "edition_other";
-	} else if (recorded && in_units && by_fit && all_read && !others && !album->written) {
+	} else if (recorded && in_units && by_fit && all_read && !others && !album->written && !axis_tags) {
+		/* (Tags that Axis's import wrote fit the release it chose.) */
 		gboolean still = TRUE;
 
 		for (i = 0; still && i < album->units->len; i++) {
@@ -770,8 +901,8 @@ judge_release(
 	}
 
 	/* The releases of the album that the files name as they are now.  One
-	 * that Axis does not know may be of this album, unless its list is
-	 * whole. */
+	 * that Axis does not know may be of this album, also where its list is
+	 * whole: that was so on the day it was fetched. */
 	album->candidates_whole = album->candidates_whole && in_units && recorded;
 	if (g_hash_table_size(named) > 0) {
 		g_autoptr(AxisDbResult) rows = NULL;
@@ -788,9 +919,9 @@ judge_release(
 			if (row_bool(rows, i, 1))
 				add_candidate(album, row_int(rows, i, 0));
 		}
-		if (axis_db_result_get_n_rows(rows) < g_hash_table_size(named) && !album->releases_whole)
-			album->candidates_whole = FALSE;
+		unknown = unknown || axis_db_result_get_n_rows(rows) < g_hash_table_size(named);
 	}
+	album->candidates_whole = album->candidates_whole && !unknown;
 	return TRUE;
 }
 
@@ -867,19 +998,35 @@ agreed_fields(
 
 /* ── What a write leaves alone in a file ────────────────────────── */
 
+/* Why a field is kept, the first that holds. */
+typedef enum
+{
+	WHY_PERSON,
+	WHY_OUTLIER,
+	WHY_SEVERAL,	/* the file gives several artists, and Axis one text */
+	WHY_PRECISE,	/* the file's date says more than a write could */
+	WHY_TOO_LONG,	/* Axis has the value cut */
+	WHY_NO_TOTAL,	/* Axis has no total, and the file's cannot be written again */
+	WHY_DIFFER,	/* the editions differ */
+	WHY_UNCERTAIN,	/* Axis is not sure of the edition */
+	N_WHYS
+} Why;
+
 /* The fields kept of a file, by why. */
 typedef struct
 {
-	guint32 person;
-	guint32 uncertain;	/* Axis is not sure of the edition */
-	guint32 differ;		/* the editions differ */
-	guint32 outlier;
+	guint32 by[N_WHYS];
 } Kept;
 
 static guint32
 kept_all(const Kept *kept)
 {
-	return kept->person | kept->uncertain | kept->differ | kept->outlier;
+	guint32 all = 0;
+	guint i;
+
+	for (i = 0; i < N_WHYS; i++)
+		all |= kept->by[i];
+	return all;
 }
 
 /* The total that an MP3's one frame @id ("TRCK", "TPOS") gives beside its
@@ -941,8 +1088,9 @@ total_beside(
 }
 
 /* Keeps the total of @tags beside the number @number that is written, where
- * the release is not certain: in an MP3 both are one frame, so the file's own
- * total is the value to write; where that cannot be, the number stays too. */
+ * the release is not certain or Axis has no total: in an MP3 both are one
+ * frame, so the file's own total is the value to write; where that cannot be,
+ * the number stays too, for @why. */
 static void
 keep_total(
 	const AxisMusicTagFile *tags,
@@ -952,24 +1100,369 @@ keep_total(
 	guint32                 total_bit,
 	gint                    number,
 	gint                   *total,
+	Why                     why,
 	Kept                   *kept
 ){
+	gint own = 0;
+
 	if ((kept_all(kept) & number_bit) != 0)
 		return;
-	if (tags->kind == AXIS_MUSIC_TAG_MP3 && own_total(tags, frame, number, total))
-		kept->uncertain &= ~total_bit;
-	else if (tags->kind == AXIS_MUSIC_TAG_MP3 || total_beside(tags, comment))
-		kept->uncertain |= number_bit;
+	if (tags->kind == AXIS_MUSIC_TAG_MP3 && own_total(tags, frame, number, &own)) {
+		kept->by[why] &= ~total_bit;
+		*total = own;
+	} else if (tags->kind == AXIS_MUSIC_TAG_MP3 || total_beside(tags, comment)) {
+		kept->by[why] |= number_bit;
+	}
+}
+
+/* The next of the values, separated by NUL bytes, in the @length bytes of
+ * @value: from *@at, which is moved past it.  %NULL after the last. */
+static const gchar *
+next_value(
+	const gchar *value,
+	gsize        length,
+	gsize       *at
+){
+	const gchar *one;
+
+	if (value == NULL || *at >= length)
+		return NULL;
+	one = value + *at;
+	*at += strlen(one) + 1;
+	return one;
+}
+
+/* The frame @id (of the description or owner @desc) or the comment @id. */
+static gboolean
+is_key(
+	const AxisMusicTagFile *tags,
+	const AxisMusicTagItem *item,
+	const gchar            *id,
+	const gchar            *desc
+){
+	if (tags->kind != AXIS_MUSIC_TAG_MP3)
+		return desc == NULL && item->desc != NULL && g_ascii_strcasecmp(item->desc, id) == 0;
+	return strcmp(item->id, id) == 0 && (desc == NULL || (item->desc != NULL &&
+		g_ascii_strcasecmp(item->desc, desc) == 0));
+}
+
+static GArray *
+items_of(const AxisMusicTagFile *tags)
+{
+	return tags->kind == AXIS_MUSIC_TAG_MP3 ? tags->frames : tags->comments;
+}
+
+/* Whether the file gives several values under the one key @id. */
+static gboolean
+several(
+	const AxisMusicTagFile *tags,
+	const gchar            *id
+){
+	GArray *items = items_of(tags);
+	guint values = 0;
+	guint i;
+
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+		g_autofree gchar *value = NULL;
+		const gchar *one;
+		gsize length = 0;
+		gsize at = 0;
+
+		if (!is_key(tags, item, id, NULL))
+			continue;
+		value = axis_music_tag_item_value(tags, item, &length);
+		while ((one = next_value(value, length, &at)) != NULL)
+			values += one[0] != '\0' ? 1 : 0;
+	}
+	return values > 1;
+}
+
+/* A date as a tag gives it. */
+typedef struct
+{
+	gchar    text[11];	/* YYYY, YYYY-MM or YYYY-MM-DD, as far as it is read */
+	gboolean timed;		/* a time of the day follows */
+	gboolean odd;		/* something follows that cannot be read */
+} Dated;
+
+/* Reads @text as a date: a year, then a month and a day of one or two digits
+ * after "-", "/" or ".", or of eight digits in all; "00" is none.  %FALSE
+ * when it does not begin with a year. */
+static gboolean
+date_read(
+	const gchar *text,
+	Dated       *date
+){
+	const gchar *p = text;
+	guint parts[2] = { 0, 0 };
+	guint limits[2] = { 12, 31 };
+	guint n;
+	guint i;
+
+	memset(date, 0, sizeof(*date));
+	while (*p == ' ')
+		p++;
+	for (n = 0; n < 4; n++) {
+		if (!g_ascii_isdigit(p[n]))
+			return FALSE;
+	}
+	if (p[0] == '0')
+		return FALSE;
+	memcpy(date->text, p, 4);
+	p += 4;
+	for (n = 0; g_ascii_isdigit(p[n]); n++)
+		;
+	if (n == 4) {
+		for (i = 0; i < 2; i++, p += 2)
+			parts[i] = (guint)(p[0] - '0') * 10 + (guint)(p[1] - '0');
+	} else if (n == 0) {
+		const gchar mark = *p;
+
+		for (i = 0; i < 2 && (mark == '-' || mark == '/' || mark == '.') && *p == mark && g_ascii_isdigit(p[1]); i++) {
+			for (p++, n = 0; n < 2 && g_ascii_isdigit(*p); n++, p++)
+				parts[i] = parts[i] * 10 + (guint)(*p - '0');
+		}
+	}
+	if (parts[0] > limits[0] || parts[1] > limits[1] || (parts[0] == 0 && parts[1] > 0)) {
+		date->odd = TRUE;
+		return TRUE;
+	}
+	if (parts[0] > 0)
+		g_snprintf(date->text + 4, 4, "-%02u", parts[0] % 100);
+	if (parts[1] > 0)
+		g_snprintf(date->text + 7, 4, "-%02u", parts[1] % 100);
+	while (*p == ' ' && p[1] == ' ')
+		p++;
+	if ((*p == 'T' || *p == ' ') && g_ascii_isdigit(p[1]) && parts[1] > 0)
+		date->timed = TRUE;
+	else if (*p != '\0' && !(*p == ' ' && p[1] == '\0'))
+		date->odd = TRUE;
+	return TRUE;
+}
+
+/* The keys of the dates of the file, the parts of ID3v2.3's date apart. */
+static const struct
+{
+	guint32          bit;
+	AxisMusicTagKind kind;
+	const gchar     *id;
+	const gchar     *desc;
+} date_keys[] = {
+	{ BIT(DATE), AXIS_MUSIC_TAG_MP3, "TDRC", NULL },
+	{ BIT(DATE), AXIS_MUSIC_TAG_MP3, "TYER", NULL },
+	{ BIT(DATE), AXIS_MUSIC_TAG_FLAC, "DATE", NULL },
+	{ BIT(DATE), AXIS_MUSIC_TAG_FLAC, "YEAR", NULL },
+	{ BIT(ORIGINAL), AXIS_MUSIC_TAG_MP3, "TDOR", NULL },
+	{ BIT(ORIGINAL), AXIS_MUSIC_TAG_MP3, "TORY", NULL },
+	{ BIT(ORIGINAL), AXIS_MUSIC_TAG_MP3, "TXXX", "originalyear" },
+	{ BIT(ORIGINAL), AXIS_MUSIC_TAG_FLAC, "ORIGINALDATE", NULL },
+	{ BIT(ORIGINAL), AXIS_MUSIC_TAG_FLAC, "ORIGINALYEAR", NULL }
+};
+
+/* The first value of the frame @id of an MP3, or %NULL. */
+static gchar *
+frame_value(
+	const AxisMusicTagFile *tags,
+	const gchar            *id
+){
+	guint i;
+
+	for (i = 0; tags->kind == AXIS_MUSIC_TAG_MP3 && tags->frames != NULL && i < tags->frames->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(tags->frames, AxisMusicTagItem, i);
+		gsize length = 0;
+
+		if (strcmp(item->id, id) == 0)
+			return axis_music_tag_item_value(tags, item, &length);
+	}
+	return NULL;
+}
+
+/*
+ * Keeps what the file's date of @bit says beyond Axis's *@value (section 13,
+ * A date keeps its precision): a date of the file that agrees with Axis's as
+ * far as the shorter goes and is the longer is the value to write; where a
+ * write could not give all of what the file has (a time of the day; a month
+ * alone, or an original date's month and day, in ID3v2.3), the field stays.
+ * A date that contradicts Axis's is no reason for either.
+ */
+static void
+keep_date(
+	const AxisMusicTagFile *tags,
+	guint32                 bit,
+	gchar                 **value,
+	Kept                   *kept
+){
+	GArray *items = items_of(tags);
+	g_autofree gchar *best = NULL;
+	g_autofree gchar *ddmm = NULL;
+	g_autofree gchar *time = NULL;
+	gsize longest = 0;
+	gsize holds;
+	gboolean timed = FALSE;
+	gboolean odd = FALSE;
+	guint i;
+	guint k;
+
+	if ((kept_all(kept) & bit) != 0 || !axis_music_tag_date_valid(*value))
+		return;
+	best = g_strdup(*value);
+	if (bit == BIT(DATE)) {
+		ddmm = frame_value(tags, "TDAT");
+		time = frame_value(tags, "TIME");
+	}
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+
+		for (k = 0; k < G_N_ELEMENTS(date_keys); k++) {
+			g_autofree gchar *held = NULL;
+			const gchar *one;
+			gsize length = 0;
+			gsize at = 0;
+
+			if (date_keys[k].bit != bit || date_keys[k].kind != tags->kind ||
+			    !is_key(tags, item, date_keys[k].id, date_keys[k].desc))
+				continue;
+			held = axis_music_tag_item_value(tags, item, &length);
+			while ((one = next_value(held, length, &at)) != NULL) {
+				Dated date;
+				gsize n;
+
+				if (!date_read(one, &date)) {
+					/* ("March 2019") */
+					g_autofree gchar *year = g_strndup(*value, 4);
+
+					odd = odd || strstr(one, year) != NULL;
+					continue;
+				}
+				/* The day and the month of ID3v2.3 are a frame of their own. */
+				if (strcmp(item->id, "TYER") == 0 && strlen(date.text) == 4 && !date.odd && ddmm != NULL &&
+				    strlen(ddmm) == 4) {
+					g_autofree gchar *full = g_strdup_printf("%s-%.2s-%.2s", date.text, ddmm + 2, ddmm);
+
+					if (axis_music_tag_date_valid(full) && strstr(full, "-00") == NULL) {
+						g_strlcpy(date.text, full, sizeof(date.text));
+						date.timed = time != NULL && time[0] != '\0';
+					}
+				}
+				n = strlen(date.text);
+				if (strncmp(date.text, *value, MIN(n, strlen(*value))) != 0)
+					continue;
+				timed = timed || date.timed;
+				odd = odd || date.odd;
+				longest = MAX(longest, n);
+				if (n > strlen(best)) {
+					g_free(best);
+					best = g_strdup(date.text);
+				}
+			}
+		}
+	}
+	if (tags->kind != AXIS_MUSIC_TAG_MP3 || tags->version == 4)
+		holds = 10;
+	else
+		holds = bit == BIT(DATE) && strlen(best) == 10 ? 10 : 4;
+	if (timed || longest > holds || (odd && strlen(best) < 10)) {
+		kept->by[WHY_PRECISE] |= bit;
+	} else if (strlen(best) > strlen(*value)) {
+		g_free(*value);
+		*value = g_steal_pointer(&best);
+	}
+}
+
+/* The fields whose value Axis does not have whole, or may not: longer than a
+ * tag of Axis's holds, or as long as the catalogue keeps a text (which cuts
+ * one at its limit, and one character before it at a space). */
+static guint32
+cut_fields(const AxisMusicTagFields *fields)
+{
+	guint32 cut = 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(texts); i++) {
+		const gchar *value = G_STRUCT_MEMBER(gchar *, fields, texts[i].at);
+
+		if (texts[i].bit != 0 && value != NULL && (axis_music_tag_clean_cuts(value) ||
+		    g_utf8_strlen(value, -1) >= texts[i].chars - 1))
+			cut |= texts[i].bit;
+	}
+	/* (A list of more types than Axis writes is not written at all.) */
+	if (fields->release_types != NULL && g_strv_length(fields->release_types) > AXIS_MUSIC_TAG_TYPES_MAX)
+		cut |= BIT(RELEASE_TYPE);
+	return cut;
 }
 
 /* Whether the file's length is not its track's (section 13, A file within the
- * grace of its track): by the stored lengths alone, never by a grace
- * stretched for what agrees besides. */
+ * grace of its track): by the lengths alone, never by a grace stretched for
+ * what agrees besides. */
 static gboolean
 outlier(const AxisMusicFixFile *file)
 {
 	return file->length_ms <= 0 || file->track_length_ms <= 0 ||
 		ABS(file->length_ms - file->track_length_ms) > axis_music_grace_ms(AXIS_MUSIC_SOURCE_NONE);
+}
+
+/* Whether the file's own title or recording id is that of another track of
+ * the album's release, and not that of the track it is matched to. */
+static gboolean
+of_another_track(
+	const Album             *album,
+	const AxisMusicFixFile  *file,
+	const AxisMusicTagFile  *tags
+){
+	static const struct
+	{
+		AxisMusicTagKind kind;
+		const gchar     *id;
+		const gchar     *desc;
+		gboolean         title;
+	} keys[] = {
+		{ AXIS_MUSIC_TAG_MP3, "TIT2", NULL, TRUE },
+		{ AXIS_MUSIC_TAG_MP3, "UFID", "http://musicbrainz.org", FALSE },
+		{ AXIS_MUSIC_TAG_MP3, "TXXX", "MusicBrainz Track Id", FALSE },
+		{ AXIS_MUSIC_TAG_MP3, "TXXX", "MUSICBRAINZ_TRACKID", FALSE },
+		{ AXIS_MUSIC_TAG_FLAC, "TITLE", NULL, TRUE },
+		{ AXIS_MUSIC_TAG_FLAC, "MUSICBRAINZ_TRACKID", NULL, FALSE },
+		{ AXIS_MUSIC_TAG_FLAC, "MUSICBRAINZ TRACK ID", NULL, FALSE }
+	};
+	GArray *items = items_of(tags);
+	/* (By the title, and by the id.) */
+	gboolean own[2] = { FALSE, FALSE };
+	gboolean other[2] = { FALSE, FALSE };
+	guint i;
+	guint k;
+	guint t;
+
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+
+		for (k = 0; k < G_N_ELEMENTS(keys); k++) {
+			g_autofree gchar *value = NULL;
+			const gchar *one;
+			gsize length = 0;
+			gsize at = 0;
+
+			if (keys[k].kind != tags->kind || !is_key(tags, item, keys[k].id, keys[k].desc))
+				continue;
+			value = axis_music_tag_item_value(tags, item, &length);
+			while ((one = next_value(value, length, &at)) != NULL) {
+				g_autoptr(AxisMusicTitleForm) form = keys[k].title ? axis_music_title_form_new(one) : NULL;
+				const guint by = keys[k].title ? 0 : 1;
+
+				for (t = 0; t < album->tracks->len; t++) {
+					const Track *track = g_ptr_array_index(album->tracks, t);
+					const gboolean same = keys[k].title ? axis_music_title_forms_same(form, track->title) :
+						g_ascii_strcasecmp(one, track->recording) == 0;
+
+					if (same && track->id == file->track)
+						own[by] = TRUE;
+					else if (same)
+						other[by] = TRUE;
+				}
+			}
+		}
+	}
+	return (other[0] && !own[0]) || (other[1] && !own[1]);
 }
 
 static gboolean
@@ -982,28 +1475,42 @@ kept_of(
 	Kept                    *kept,
 	GError                 **error
 ){
+	const gboolean mp3 = tags->kind == AXIS_MUSIC_TAG_MP3;
 	guint32 agreed = 0;
 	guint i;
 
 	memset(kept, 0, sizeof(*kept));
 	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
 		if ((album->keep_groups & (1u << i)) != 0)
-			kept->person |= axis_music_fix_group_fields((AxisMusicFixGroup)i);
+			kept->by[WHY_PERSON] |= axis_music_fix_group_fields((AxisMusicFixGroup)i);
 	}
 	if (outlier(file))
-		kept->outlier = OWN_IDENTITY;
-	if (album->certain != NULL)
-		return TRUE;
-	kept->uncertain = RELEASE_FACTS;
-	if (album->candidates_whole && album->candidates->len > 1) {
-		if (!agreed_fields(self, album, file, &agreed, error))
-			return FALSE;
-		kept->differ = ALL_FIELDS & ~(RELEASE_FACTS | GROUP_FACTS | agreed);
-	} else {
-		kept->uncertain = ALL_FIELDS & ~GROUP_FACTS;
+		kept->by[WHY_OUTLIER] = OWN_IDENTITY;
+	/* (One text in the place of several would lose all but what it says.) */
+	if (several(tags, mp3 ? "TPE1" : "ARTIST"))
+		kept->by[WHY_SEVERAL] |= BIT(ARTIST);
+	if (several(tags, mp3 ? "TPE2" : "ALBUMARTIST") || (!mp3 && (several(tags, "ALBUM ARTIST") ||
+	    several(tags, "ALBUM_ARTIST"))))
+		kept->by[WHY_SEVERAL] |= BIT(ALBUM_ARTIST);
+	kept->by[WHY_TOO_LONG] = cut_fields(fields);
+	if (album->certain == NULL) {
+		kept->by[WHY_UNCERTAIN] = RELEASE_FACTS;
+		if (album->candidates_whole && album->candidates->len > 1) {
+			if (!agreed_fields(self, album, file, &agreed, error))
+				return FALSE;
+			kept->by[WHY_DIFFER] = ALL_FIELDS & ~(RELEASE_FACTS | GROUP_FACTS | agreed);
+		} else {
+			kept->by[WHY_UNCERTAIN] = ALL_FIELDS & ~GROUP_FACTS;
+		}
 	}
-	keep_total(tags, "TRCK", "TRACKNUMBER", BIT(TRACK), BIT(TRACK_TOTAL), fields->track, &fields->track_total, kept);
-	keep_total(tags, "TPOS", "DISCNUMBER", BIT(DISC), BIT(DISC_TOTAL), fields->disc, &fields->disc_total, kept);
+	if (album->certain == NULL || fields->track_total < fields->track || fields->track_total > 999)
+		keep_total(tags, "TRCK", "TRACKNUMBER", BIT(TRACK), BIT(TRACK_TOTAL), fields->track, &fields->track_total,
+			album->certain == NULL ? WHY_UNCERTAIN : WHY_NO_TOTAL, kept);
+	if (album->certain == NULL || fields->disc_total < fields->disc || fields->disc_total > 999)
+		keep_total(tags, "TPOS", "DISCNUMBER", BIT(DISC), BIT(DISC_TOTAL), fields->disc, &fields->disc_total,
+			album->certain == NULL ? WHY_UNCERTAIN : WHY_NO_TOTAL, kept);
+	keep_date(tags, BIT(DATE), &fields->date, kept);
+	keep_date(tags, BIT(ORIGINAL), &fields->original_date, kept);
 	return TRUE;
 }
 
@@ -1015,19 +1522,20 @@ why_kept(
 	AxisMusicTagKind  kind,
 	AxisMusicTagField field
 ){
+	static const gchar *const why_names[N_WHYS] = { "person", "outlier", "several_values", "more_precise", "too_long",
+		"no_total", "editions_differ", "not_sure" };
 	guint32 bits = AXIS_MUSIC_TAG_BIT(field);
+	guint i;
 
 	if (kind == AXIS_MUSIC_TAG_MP3 && field == AXIS_MUSIC_TAG_FIELD_TRACK)
 		bits |= BIT(TRACK_TOTAL);
 	if (kind == AXIS_MUSIC_TAG_MP3 && field == AXIS_MUSIC_TAG_FIELD_DISC)
 		bits |= BIT(DISC_TOTAL);
-	if ((kept->person & bits) != 0)
-		return "person";
-	if ((kept->outlier & bits) != 0)
-		return "outlier";
-	if ((kept->differ & bits) != 0)
-		return "editions_differ";
-	return (kept->uncertain & bits) != 0 ? "not_sure" : NULL;
+	for (i = 0; i < N_WHYS; i++) {
+		if ((kept->by[i] & bits) != 0)
+			return why_names[i];
+	}
+	return NULL;
 }
 
 /* ── The changes ────────────────────────────────────────────────── */
@@ -1137,15 +1645,36 @@ add_text(
 	json_builder_add_string_value(builder, value);
 }
 
+/* How a write changes the text of @held into that of @value, where neither is
+ * missing: "same" only for the same bytes, since a list of two values may be
+ * shown as one text is. */
+static const gchar *
+changed_how(
+	const AxisMusicTagHeld  *held,
+	const AxisMusicTagValue *value,
+	const gchar             *before,
+	const gchar             *after
+){
+	if (held->value != NULL && held->length == value->length && memcmp(held->value, value->value, held->length) == 0)
+		return "same";
+	/* (Two values and one are never one text in another style.) */
+	if (held->value == NULL || memchr(held->value, 0, held->length) != NULL ||
+	    memchr(value->value, 0, value->length) != NULL)
+		return "changed";
+	return style_only(before, after) ? "style" : "changed";
+}
+
 /* The rows of @change, each a frame or comment of its key: @kept is why the
  * write leaves it alone, or %NULL.  @written: the fields that the write gives
- * a value; a field without one goes, since the file names another release. */
+ * a value; a field without one goes, since the file names another release.
+ * @cut: Axis's value is not whole, and is not shown. */
 static void
 add_rows(
 	JsonBuilder              *builder,
 	const AxisMusicTagChange *change,
 	const gchar              *kept,
-	guint32                   written
+	guint32                   written,
+	gboolean                  cut
 ){
 	const guint rows = MAX(change->before->len, change->after->len);
 	g_autofree gchar *key = change->desc != NULL ? g_strdup_printf("%s:%s", change->id, change->desc) :
@@ -1156,12 +1685,12 @@ add_rows(
 		const AxisMusicTagHeld *held = i < change->before->len ? g_ptr_array_index(change->before, i) : NULL;
 		const AxisMusicTagValue *value = i < change->after->len ? g_ptr_array_index(change->after, i) : NULL;
 		g_autofree gchar *before = held != NULL ? shown(held->value, held->length) : NULL;
-		g_autofree gchar *after = value != NULL ? shown(value->value, value->length) : NULL;
+		g_autofree gchar *after = value != NULL && !cut ? shown(value->value, value->length) : NULL;
 		const gchar *why = NULL;
 		const gchar *action;
 		gboolean bytes = FALSE;
 
-		if (change->effect == AXIS_MUSIC_TAG_SAME) {
+		if (change->effect == AXIS_MUSIC_TAG_SAME && !cut) {
 			action = "same";
 		} else if (kept != NULL) {
 			action = "kept";
@@ -1175,13 +1704,13 @@ add_rows(
 			why = (written & AXIS_MUSIC_TAG_BIT(change->field)) != 0 ? "written_once" : "other_release";
 			bytes = TRUE;
 		} else {
-			action = g_strcmp0(before, after) == 0 ? "same" : style_only(before, after) ? "style" : "changed";
+			action = changed_how(held, value, before, after);
 			bytes = TRUE;
 		}
 		if (!bytes && before != NULL && strlen(before) > SHOWN_BYTES) {
-			gchar *cut = g_utf8_find_prev_char(before, before + SHOWN_BYTES);
+			gchar *last = g_utf8_find_prev_char(before, before + SHOWN_BYTES);
 
-			*(cut != NULL ? cut : before) = '\0';
+			*(last != NULL ? last : before) = '\0';
 		}
 		json_builder_begin_object(builder);
 		add_text(builder, "field", field_name(change->field));
@@ -1274,11 +1803,17 @@ work_out(
 	AxisMusicTagFields known;
 	AxisMusicTagFields fields;
 	Kept kept;
+	gchar *cut[G_N_ELEMENTS(texts)] = { NULL };
 	guint32 written = 0;
 	gboolean ok = FALSE;
 	guint i;
 
 	memset(&fields, 0, sizeof(fields));
+	/* (Its tags and its place contradict each other: a person's to say.) */
+	if (of_another_track(album, file, tags)) {
+		axis_music_fix_file_leave(file, "another_track");
+		return TRUE;
+	}
 	/* (The track was there when the album was read: this is the store's
 	 * fault, or the song changed meanwhile, never the file's.) */
 	if (!axis_music_file_tag_fields(self, file->song, &known, &why)) {
@@ -1288,8 +1823,17 @@ work_out(
 	if (!kept_of(self, album, file, tags, &known, &kept, error))
 		goto out;
 	/* From here on by the values as they are stored, so that a run, which
-	 * has nothing else, plans what is worked out here. */
+	 * has nothing else, plans what is worked out here.  A value that Axis
+	 * does not have whole is not stored. */
+	for (i = 0; i < G_N_ELEMENTS(texts); i++) {
+		if ((kept.by[WHY_TOO_LONG] & texts[i].bit) != 0)
+			cut[i] = g_steal_pointer(&G_STRUCT_MEMBER(gchar *, &known, texts[i].at));
+	}
 	outcome->fields = axis_music_fix_fields_to_json(&known);
+	for (i = 0; i < G_N_ELEMENTS(texts); i++) {
+		if (cut[i] != NULL)
+			G_STRUCT_MEMBER(gchar *, &known, texts[i].at) = g_steal_pointer(&cut[i]);
+	}
 	if (!axis_music_fix_fields_from_json(outcome->fields, &fields)) {
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "A song's fields cannot be read back.");
 		goto out;
@@ -1332,11 +1876,11 @@ work_out(
 		written |= change->after->len > 0 ? AXIS_MUSIC_TAG_BIT(change->field) : 0;
 	}
 	for (i = 0; i < changes->keys->len; i++)
-		add_rows(builder, g_ptr_array_index(changes->keys, i), NULL, written);
+		add_rows(builder, g_ptr_array_index(changes->keys, i), NULL, written, FALSE);
 	/* And what it leaves alone, beside what Axis would have written.  (Shown
 	 * only: nothing is lost when the writer could not make all of it.) */
 	keep.fields = 0;
-	all_plan = axis_music_tag_plan_for_file(tags, &fields, &keep);
+	all_plan = axis_music_tag_plan_for_file(tags, &known, &keep);
 	g_clear_pointer(&why, g_free);
 	all = axis_music_tag_would_change(tags, all_plan, &refusal, &why);
 	for (i = 0; all != NULL && i < all->keys->len; i++) {
@@ -1344,7 +1888,8 @@ work_out(
 		const gchar *because = why_kept(&kept, tags->kind, change->field);
 
 		if (because != NULL)
-			add_rows(builder, change, because, 0);
+			add_rows(builder, change, because, 0,
+				(kept.by[WHY_TOO_LONG] & AXIS_MUSIC_TAG_BIT(change->field)) != 0);
 	}
 	json_builder_end_array(builder);
 	outcome->rows = builder_text(builder);
@@ -1458,9 +2003,20 @@ store_file(
 		" key text, place integer, action text, why text, before text, bytes text, after text)", 2, change, NULL, error);
 }
 
+/* What becomes of a comparison that was to be stored. */
+typedef enum
+{
+	STORE_FAILED,
+	STORE_DONE,	/* stored, or not wanted any more */
+	STORE_AGAIN	/* the album changed since it was read: nothing is stored */
+} Stored;
+
 /* The album's comparison in one transaction: its files, itself, what was
- * compared of it before gone, and its plan ready when it was the last. */
-static gboolean
+ * compared of it before gone, and its plan ready when it was the last.  Under
+ * the album's lock it is seen first whether the album is still as it was
+ * read, and whether a newer plan of it was compared meanwhile: that one then
+ * stays, and this one's row goes with nothing stored. */
+static Stored
 store(
 	AxisMusic    *self,
 	const Album  *album,
@@ -1468,6 +2024,8 @@ store(
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) state = NULL;
+	g_autoptr(AxisDbResult) newer = NULL;
 	g_autofree gchar *id = int_text(album->id);
 	g_autofree gchar *tag_album = int_text(album->tag_album);
 	g_autofree gchar *plan = int_text(album->plan);
@@ -1477,7 +2035,7 @@ store(
 	const gboolean compared = album->reason == NULL && !album->skipped;
 	const gchar *params[8];
 	AxisDbConn *conn;
-	gboolean ok = FALSE;
+	Stored stored = STORE_FAILED;
 	guint i;
 
 	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
@@ -1487,12 +2045,32 @@ store(
 	g_string_append_c(keep, '}');
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
-		return FALSE;
+		return STORE_FAILED;
 	if (!axis_db_conn_begin(conn, error))
 		goto out;
 	params[0] = id;
-	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_album WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error))
+	params[1] = tag_album;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_album WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_album WHERE album_id = $1::bigint AND id > $2::bigint"
+	        " AND state <> 'to_compare' LIMIT 1", 2, params, &newer, error) ||
+	    !axis_db_conn_exec(conn, state_sql, 1, params, &state, error))
 		goto out;
+	/* (An album that is gone took its rows with it.) */
+	if (axis_db_result_get_n_rows(state) == 0) {
+		stored = STORE_DONE;
+		goto out;
+	}
+	if (axis_db_result_get_n_rows(newer) > 0) {
+		params[0] = tag_album;
+		if (!axis_db_conn_exec(conn, "DELETE FROM music_tag_album WHERE id = $1::bigint AND state = 'to_compare'", 1,
+		        params, NULL, error))
+			goto out;
+		goto finish;
+	}
+	if (g_strcmp0(axis_db_result_get_text(state, 0, 0), album->state) != 0) {
+		stored = STORE_AGAIN;
+		goto out;
+	}
 	params[0] = tag_album;
 	params[1] = album->skipped ? "skipped" : album->reason != NULL ? "left" : "planned";
 	params[2] = album->skipped ? NULL : album->reason;
@@ -1505,9 +2083,9 @@ store(
 	        " certain_by = $5, candidates = $6::bigint[], candidates_whole = $7::boolean, keep = $8::text[],"
 	        " compared_at = now() WHERE id = $1::bigint AND state = 'to_compare' RETURNING id", 8, params, &row, error))
 		goto out;
-	/* (Compared meanwhile, or gone with its album.) */
+	/* (Compared meanwhile, or gone with its plan.) */
 	if (axis_db_result_get_n_rows(row) == 0) {
-		ok = TRUE;
+		stored = STORE_DONE;
 		goto out;
 	}
 	for (i = 0; compared && i < album->files->len; i++) {
@@ -1520,22 +2098,26 @@ store(
 	params[1] = tag_album;
 	params[2] = plan;
 	if (!axis_db_conn_exec(conn, "WITH old AS (DELETE FROM music_tag_album WHERE album_id = $1::bigint"
-	        " AND id <> $2::bigint AND state <> 'to_compare' RETURNING plan_id, id)"
+	        " AND id < $2::bigint AND state <> 'to_compare' RETURNING plan_id, id)"
 	        " UPDATE music_tag_plan p SET state = 'superseded' WHERE p.id IN (SELECT plan_id FROM old)"
 	        " AND p.id <> $3::bigint AND NOT EXISTS (SELECT 1 FROM music_tag_album a WHERE a.plan_id = p.id"
 	        " AND a.id NOT IN (SELECT id FROM old))", 3, params, NULL, error))
 		goto out;
+
+finish:
 	params[0] = plan;
-	if (!axis_db_conn_exec(conn, "UPDATE music_tag_plan p SET state = 'ready', compared_at = now()"
-	        " WHERE p.id = $1::bigint AND p.state = 'comparing' AND NOT EXISTS (SELECT 1 FROM music_tag_album a"
-	        " WHERE a.plan_id = p.id AND a.state = 'to_compare')", 1, params, NULL, error))
+	if (!axis_db_conn_exec(conn, "UPDATE music_tag_plan p SET state = x.state, compared_at = CASE x.state"
+	        " WHEN 'ready' THEN now() END FROM (SELECT CASE WHEN count(*) = 0 THEN 'superseded' ELSE 'ready' END AS state,"
+	        " count(*) FILTER (WHERE a.state = 'to_compare') AS left_over FROM music_tag_album a"
+	        " WHERE a.plan_id = $1::bigint) x WHERE p.id = $1::bigint AND p.state = 'comparing' AND x.left_over = 0", 1,
+	        params, NULL, error))
 		goto out;
-	ok = axis_db_conn_commit(conn, error);
+	stored = axis_db_conn_commit(conn, error) ? STORE_DONE : STORE_FAILED;
 
 out:
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
-	return ok;
+	return stored;
 }
 
 /* ── The comparison ─────────────────────────────────────────────── */
@@ -1580,8 +2162,10 @@ axis_music_fix_plan_album(
 	return TRUE;
 }
 
-gboolean
-axis_music_fix_compare(
+/* One try at the album of @tag_album_id: its files read, and what they are
+ * stored. */
+static Stored
+compare_once(
 	AxisMusic     *self,
 	gint64         tag_album_id,
 	GCancellable  *cancellable,
@@ -1593,26 +2177,28 @@ axis_music_fix_compare(
 	g_autoptr(Album) album = NULL;
 	guint i;
 
-	g_return_val_if_fail(self != NULL, FALSE);
-
 	album = load_album(self, tag_album_id, &local);
 	if (album == NULL) {
 		if (local == NULL)
-			return TRUE;
+			return STORE_DONE;
 		g_propagate_error(error, g_steal_pointer(&local));
-		return FALSE;
+		return STORE_FAILED;
 	}
 	if (album->skipped)
 		return store(self, album, outcomes, error);
 	if (!in_scope(self, album, error))
-		return FALSE;
+		return STORE_FAILED;
 	if (album->reason != NULL)
 		return store(self, album, outcomes, error);
 	/* Twice, one file's tags in memory at a time: what the files say of their
 	 * release decides what is written into each of them.  (The second time
 	 * reads what the system still holds of the first.) */
-	if (!look_at_all(self, album, &guard, cancellable, error) || !judge_release(self, album, error))
-		return FALSE;
+	if (!look_at_all(self, album, &guard, cancellable, error))
+		return STORE_FAILED;
+	if (album->reason != NULL)
+		return store(self, album, outcomes, error);
+	if (!judge_release(self, album, error))
+		return STORE_FAILED;
 	for (i = 0; i < album->files->len; i++) {
 		AxisMusicFixFile *file = g_ptr_array_index(album->files, i);
 		Outcome *outcome = g_new0(Outcome, 1);
@@ -1622,11 +2208,33 @@ axis_music_fix_compare(
 		if (file->reason != NULL)
 			continue;
 		if (!look(self, album, i, 1, &guard, &tags, cancellable, error))
-			return FALSE;
+			return STORE_FAILED;
 		if (file->reason != NULL)
 			continue;
 		if (!work_out(self, album, file, tags, outcome, error))
-			return FALSE;
+			return STORE_FAILED;
 	}
 	return store(self, album, outcomes, error);
+}
+
+gboolean
+axis_music_fix_compare(
+	AxisMusic     *self,
+	gint64         tag_album_id,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	guint i;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	for (i = 0; i < COMPARE_TRIES; i++) {
+		const Stored stored = compare_once(self, tag_album_id, cancellable, error);
+
+		if (stored != STORE_AGAIN)
+			return stored == STORE_DONE;
+	}
+	g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED,
+		"The album kept changing while its tags were compared. Compare it again later.");
+	return FALSE;
 }
