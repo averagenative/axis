@@ -875,7 +875,7 @@ identify_handler(
 		return FALSE;
 	said = axis_music_identify_said(&report);
 	axis_job_context_set_progress(context, 1.0, said);
-	if (report.looked + report.read > 0 || report.slowed || report.busy || report.away)
+	if (report.looked + report.read + report.recorded > 0 || report.slowed || report.busy || report.away)
 		g_info("music: recognition: %s", said);
 	return TRUE;
 }

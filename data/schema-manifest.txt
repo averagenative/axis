@@ -2345,6 +2345,10 @@ column	music_disk_unit.read_group_id	type=text	null=yes	default=	identity=	gener
 column	music_disk_unit.read_release_id	type=text	null=yes	default=	identity=	generated=
 column	music_disk_unit.read_year	type=integer	null=yes	default=	identity=	generated=
 column	music_disk_unit.reason	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.release_apart	type=text	null=yes	default=	identity=	generated=
+column	music_disk_unit.release_fits	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
+column	music_disk_unit.release_fits_whole	type=boolean	null=no	default=false	identity=	generated=
+column	music_disk_unit.release_how	type=text	null=yes	default=	identity=	generated=
 column	music_disk_unit.release_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_disk_unit.retry_after	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_disk_unit.root_id	type=bigint	null=no	default=	identity=	generated=
@@ -3957,6 +3961,7 @@ constraint	music_disk_unit.music_disk_unit_form	type=check	definition=CHECK octe
 constraint	music_disk_unit.music_disk_unit_kind	type=check	definition=CHECK kind = ANY ARRAY['album'::text, 'songs'::text]	deferrable=no	valid=yes
 constraint	music_disk_unit.music_disk_unit_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_disk_unit.music_disk_unit_place	type=unique	columns=root_id, path	nulls=distinct	deferrable=no	valid=yes
+constraint	music_disk_unit.music_disk_unit_release_how	type=check	definition=CHECK release_how IS NULL OR release_how = ANY ARRAY['release_id'::text, 'only_fit'::text, 'best_fit'::text] AND cardinalityrelease_fits <= 50 AND release_how IS NOT NULL OR release_fits = '{}'::bigint[] AND NOT release_fits_whole AND release_apart IS NOT NULL = NOT release_how IS DISTINCT FROM 'only_fit'::text AND release_apart IS NULL OR release_apart = ANY ARRAY['year'::text, 'length'::text, 'tags'::text, 'tracks'::text, 'alone'::text]	deferrable=no	valid=yes
 constraint	music_disk_unit.music_disk_unit_release_id_fkey	type=foreign key	columns=release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_disk_unit.music_disk_unit_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_disk_unit.music_disk_unit_second	type=check	definition=CHECK cardinalitysecond_files = cardinalitysecond_recordings AND cardinalitysecond_files <= 200 AND array_positionsecond_files, NULL::bigint IS NULL AND array_positionsecond_recordings, NULL::bigint IS NULL	deferrable=no	valid=yes

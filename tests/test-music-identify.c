@@ -5267,6 +5267,734 @@ test_missing_list(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(total, ==, 1);
 }
 
+/* ── How the release was chosen (R9, task 6.11) ─────────────────── */
+
+/* "HOW: N,N" of the folder at @path: how its release was chosen, and the
+ * numbers (RELEASE_FMT) of the releases its files name or fit strictly. */
+static gchar *
+how_of(
+	Fixture     *fx,
+	const gchar *path
+){
+	gchar *how = q(fx, "SELECT coalesce(u.release_how, '-') || ': ' || coalesce((SELECT string_agg("
+		"(right(r.mbid, 12)::bigint)::text, ',' ORDER BY r.mbid) FROM meta_music_release r"
+		" WHERE r.id = ANY (u.release_fits)), '-') FROM music_disk_unit u WHERE u.path = '%s'", path);
+
+	g_test_message("%s: %s", path, how != NULL ? how : "(none)");
+	return how;
+}
+
+static void
+assert_how(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *want
+){
+	g_autofree gchar *got = how_of(fx, path);
+
+	g_assert_cmpstr(got, ==, want);
+}
+
+/* Whether the releases kept for the folder at @path are all that its files may
+ * be, and what tells the others apart: "whole year", "part -". */
+static void
+assert_how_more(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *want
+){
+	g_autofree gchar *got = q(fx, "SELECT CASE WHEN release_fits_whole THEN 'whole ' ELSE 'part ' END"
+		" || coalesce(release_apart, '-') FROM music_disk_unit WHERE path = '%s'", path);
+
+	g_assert_cmpstr(got, ==, want);
+}
+
+/* What nothing recorded leaves in a folder's row. */
+#define HOW_NONE "release_how = NULL, release_fits = '{}', release_fits_whole = false, release_apart = NULL"
+
+/* All that recognition keeps but how a release was chosen: every folder, album, song
+ * and entry of the history. */
+static gchar *
+recognition_kept(Fixture *fx)
+{
+	return q(fx, "SELECT (SELECT string_agg((to_jsonb(u) - 'release_how' - 'release_fits'"
+		" - 'release_fits_whole' - 'release_apart')::text, ' ' ORDER BY u.id)"
+		" FROM music_disk_unit u) || (SELECT string_agg(to_jsonb(a)::text, ' ' ORDER BY a.id) FROM music_album a)"
+		" || (SELECT string_agg(to_jsonb(f)::text, ' ' ORDER BY f.id) FROM music_file f)"
+		" || (SELECT string_agg(to_jsonb(e)::text, ' ' ORDER BY e.id) FROM music_event e)");
+}
+
+/* Ferrowmoor's 12 songs in FERROW_DIR with @options, each within a tenth of
+ * a second of its track, except @other (from 1), of @other_ms and titled
+ * @other_title (%NULL: its own). */
+static void
+make_ferrow_twelve(
+	Fixture            *fx,
+	const gchar *const *options,
+	guint               other,
+	gint64              other_ms,
+	const gchar        *other_title
+){
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	for (i = 0; i < 12; i++)
+		g_ptr_array_add(specs, spec_of(i + 1, i + 1 == other ? other_ms : ferrow_songs[i].ms + (i % 2 == 0 ? 40 : -60),
+			i + 1 == other && other_title != NULL ? other_title : ferrow_songs[i].title));
+	make_specs(fx, FERROW_DIR, options, specs);
+}
+
+/* The files name their release: release_id, recorded by the first run that
+ * has nothing else to do, which asks once for the album's releases; the run
+ * that recognizes asks what it always did, and a later one asks nothing.
+ * @data "mixed": one file names another release of the album: best_fit, and
+ * both are among the releases that the files name. */
+static void
+test_release_how_id(Fixture *fx, gconstpointer data)
+{
+	gboolean mixed = g_strcmp0(data, "mixed") == 0;
+	AxisMusicIdentifyReport report;
+	guint before;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186);
+	if (mixed) {
+		g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 2u);
+		const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", "-R", id, NULL };
+		g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+
+		g_ptr_array_add(specs, spec_of(1, ferrow_songs[0].ms, ferrow_songs[0].title));
+		make_specs(fx, FERROW_DIR, options, specs);
+	}
+	scan(fx);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	g_assert_cmpuint(report.recorded, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 1);
+	assert_how(fx, FERROW_DIR, "-: -");
+
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 1);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 2);
+	assert_how(fx, FERROW_DIR, mixed ? "best_fit: 1,2" : "release_id: 1");
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, 2);
+}
+
+/* No ids, and one release that the files fit strictly, by the year they
+ * state, though three others have the same tracks: only_fit.  @data "total":
+ * by their "of 12", where the only other release, of the same year and songs,
+ * has 30 tracks.  "discs": by their disc total, where the other has two
+ * discs, the first of the same 12 songs.  "not-whole": Axis does not have the
+ * whole list of the album's releases, so it does not say that no other fits.
+ * "unheard": a file of the folder that is no audio: the files do not fit
+ * strictly. */
+static void
+test_release_how_only_fit(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data != NULL ? data : "";
+	gboolean total = strcmp(what, "total") == 0;
+	gboolean discs = strcmp(what, "discs") == 0;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", NULL };
+
+	if (!tools(fx))
+		return;
+	if (total || discs) {
+		const Edition editions[] = {
+			{ 1, "2012-03-05", { 12, 0 }, ferrow_songs },
+			{ 7, "2012-05-05", { total ? 16 : 12, total ? 14 : 18, 0 }, ferrow_songs },
+		};
+
+		answer_album(fx, &ferrowmoor, editions, 2);
+	} else {
+		answer_ferrowmoor(fx, 168186, NULL);
+	}
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	if (strcmp(what, "unheard") == 0)
+		make_file(fx, FERROW_DIR "/13 - Example.flac", 64);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	/* (The generator writes no disc total.) */
+	if (discs)
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET disc = 1, disc_total = 1");
+	if (strcmp(what, "not-whole") == 0)
+		axis_test_db_exec(fx->t->db, "UPDATE meta_music_group SET releases_whole = false");
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, strcmp(what, "not-whole") == 0 ? "best_fit: 1" : strcmp(what, "unheard") == 0 ?
+		"best_fit: -" : "only_fit: 1");
+	/* (A list that is not whole, or a file that was not read: another release
+	 * than those kept may be the files'.) */
+	assert_how_more(fx, FERROW_DIR, strcmp(what, "not-whole") == 0 || strcmp(what, "unheard") == 0 ? "part -" :
+		total || discs ? "whole tags" : "whole year");
+}
+
+/* The made-up example of design.md section 13: 12 files tagged with the
+ * edition of 12 tracks, the last 4 seconds longer than it has the song and as
+ * long as the limited edition of 30 has it, whose first disc is the same 12
+ * songs.  Recognition takes the edition of 12 on their id (rule 1): release_id;
+ * the files fit the limited edition strictly, and their own edition is among
+ * the two only since they name it.  @data "edition": the last 6 of them, and
+ * the length 16 seconds off: recognition takes the limited edition (rule 5):
+ * best_fit, both again. */
+static void
+test_release_how_best_fit(Fixture *fx, gconstpointer data)
+{
+	gboolean edition = g_strcmp0(data, "edition") == 0;
+	const gint64 last = 168186 + (edition ? 16000 : 4071);
+	g_autofree gchar *id = g_strdup_printf(RELEASE_FMT, 1u);
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", "-R", id, NULL };
+	static Song thirty[30];
+	const Edition editions[] = {
+		{ 1, "2012-03-05", { 12, 0 }, ferrow_songs },
+		{ 7, "2012-05-05", { 12, 18, 0 }, thirty },
+	};
+
+	if (!tools(fx))
+		return;
+	memcpy(thirty, ferrow_songs, sizeof(thirty));
+	thirty[11].ms = last;
+	answer_album(fx, &ferrowmoor, editions, 2);
+	if (edition) {
+		g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+		guint i;
+
+		for (i = 6; i < 12; i++)
+			g_ptr_array_add(specs, spec_of(i + 1, i == 11 ? last : ferrow_songs[i].ms + 40, ferrow_songs[i].title));
+		make_specs(fx, FERROW_DIR, options, specs);
+	} else {
+		make_ferrow_twelve(fx, options, 12, last, NULL);
+	}
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, edition ? "sure edition_other" : "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, edition ? 7 : 1);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, edition ? "best_fit: 1,7" : "release_id: 1,7");
+}
+
+/* The folder in FERROW_DIR as an older rule of recognition's might have left
+ * it, matched to release @number, with nothing recorded of how. */
+static void
+match_to(
+	Fixture *fx,
+	guint    number
+){
+	g_autofree gchar *sql = g_strdup_printf("UPDATE music_disk_unit SET " HOW_NONE ","
+		" release_id = (SELECT id FROM meta_music_release WHERE mbid = '" RELEASE_FMT "') WHERE path = '" FERROW_DIR
+		"'", number);
+
+	axis_test_db_exec(fx->t->db, sql);
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, number);
+}
+
+/* The release that recognition would take today is another than the one the
+ * folder is matched to.  The 12 files of the example above with no ids:
+ * recognition takes the edition of 12, and the only one that they fit strictly
+ * is the limited edition: best_fit; and best_fit too when the folder is
+ * matched to the limited edition.  @data "tagged": 12 files named by the CD's
+ * id, their last song 16 seconds longer than on it and as long as on the
+ * reissue: matched to the CD, which today's rule 5 would not take: best_fit. */
+static void
+test_release_how_other_today(Fixture *fx, gconstpointer data)
+{
+	gboolean tagged = g_strcmp0(data, "tagged") == 0;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", NULL };
+	static Song thirty[30];
+	const Edition editions[] = {
+		{ 1, "2012-03-05", { 12, 0 }, ferrow_songs },
+		{ 7, "2012-05-05", { 12, 18, 0 }, thirty },
+	};
+
+	if (!tools(fx))
+		return;
+	if (tagged) {
+		answer_ferrowmoor_with(fx, 168186 + 16000, NULL, TRUE);
+		make_ferrowmoor(fx, FERROW_DIR, 1, 168186 + 16000);
+	} else {
+		memcpy(thirty, ferrow_songs, sizeof(thirty));
+		thirty[11].ms = 172257;
+		answer_album(fx, &ferrowmoor, editions, 2);
+		make_ferrow_twelve(fx, options, 12, 172257, NULL);
+	}
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, tagged ? 5 : 1);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, tagged ? "best_fit: 1" : "best_fit: 7");
+	match_to(fx, tagged ? 1 : 7);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, tagged ? "best_fit: 1" : "best_fit: 7");
+}
+
+/* One file 3:05 long against its track's 4:00, a radio edit whose title
+ * fits, in an album of one release: recognition takes it (rule 2), and the
+ * release is neither the only fit nor among those the files fit.  @data
+ * "four-seconds": 4 seconds off, which recognition's stretched grace takes
+ * for a fit: the same.  "title": its length the track's and its title one
+ * letter off, which recognition takes as typed a little otherwise (rule 4):
+ * the same. */
+static void
+test_release_how_outlier(Fixture *fx, gconstpointer data)
+{
+	gboolean four = g_strcmp0(data, "four-seconds") == 0;
+	gboolean title = g_strcmp0(data, "title") == 0;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", NULL };
+	const Edition editions[] = { { 1, "2012-03-05", { 12, 0 }, ferrow_songs } };
+
+	if (!tools(fx))
+		return;
+	answer_album(fx, &ferrowmoor, editions, 1);
+	make_ferrow_twelve(fx, options, 6, four ? 240301 + 4000 : title ? 240301 : 185000, four ? NULL : title ?
+		"A Tin Compas" : "A Tin Compass (Radio Edit)");
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE length_off_ms IS NOT NULL"), ==, four || title ? 0 : 1);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, "best_fit: -");
+}
+
+/* Files with no ids and no year fit the album's four releases of 12 tracks
+ * alike: best_fit, with the four.  @data "year": they state the year of the
+ * third: recognition takes that one, not the group's first release, and it is
+ * the only one they fit. */
+static void
+test_release_fits(Fixture *fx, gconstpointer data)
+{
+	gboolean year = g_strcmp0(data, "year") == 0;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-T", "12", year ? "-y" : NULL, "2016", NULL };
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, year ? 3 : 1);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, year ? "only_fit: 3" : "best_fit: 1,2,3,4");
+	assert_how_more(fx, FERROW_DIR, year ? "whole year" : "whole -");
+}
+
+/* Releases that lack what would tell them apart are no reason to call another
+ * the only one.  Releases 2 to 4 have, on MusicBrainz, no lengths; @data
+ * "tracks": no tracks; "date": no date, and the files state 2012; "medium":
+ * all is there but the tracks of the limited edition's first disc, which may
+ * be the files' as well. */
+static void
+test_release_how_lacking(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data != NULL ? data : "";
+	gboolean date = strcmp(what, "date") == 0;
+	gboolean medium = strcmp(what, "medium") == 0;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-T", "12", date ? "-y" : NULL, "2012", NULL };
+	const gchar *later = "(SELECT id FROM meta_music_release WHERE right(mbid, 12)::bigint IN (2, 3, 4))";
+	g_autofree gchar *sql = NULL;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	if (date)
+		sql = g_strdup_printf("UPDATE meta_music_release SET release_date = NULL, date_precision = NULL WHERE id IN %s",
+			later);
+	else if (medium)
+		sql = g_strdup("DELETE FROM meta_music_track WHERE medium = 1 AND release_id = (SELECT id FROM"
+			" meta_music_release WHERE right(mbid, 12)::bigint = 7)");
+	else if (strcmp(what, "tracks") == 0)
+		sql = g_strdup_printf("DELETE FROM meta_music_track WHERE release_id IN %s", later);
+	else
+		sql = g_strdup_printf("UPDATE meta_music_track SET length_ms = NULL WHERE release_id IN %s", later);
+	axis_test_db_exec(fx->t->db, sql);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, medium ? "best_fit: 1,2,3,4,7" : "best_fit: 1,2,3,4");
+	assert_how_more(fx, FERROW_DIR, "whole -");
+}
+
+/* What tells the only fit from the album's other release of the same year, the
+ * same 12 songs but for the last: 4 seconds longer ("length"), 12 seconds
+ * longer or of another title ("tracks"), or no other release ("alone"). */
+static void
+test_release_how_apart(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", NULL };
+	g_autofree gchar *want = NULL;
+	static Song twelve[12];
+	const Edition editions[] = {
+		{ 1, "2012-03-05", { 12, 0 }, ferrow_songs },
+		{ 2, "2012-08-08", { 12, 0 }, twelve },
+	};
+
+	if (!tools(fx))
+		return;
+	memcpy(twelve, ferrow_songs, sizeof(twelve));
+	if (strcmp(what, "title") == 0)
+		twelve[11].title = "Another Example Song";
+	else
+		twelve[11].ms += strcmp(what, "far") == 0 ? 12000 : 4000;
+	answer_album(fx, &ferrowmoor, editions, strcmp(what, "alone") == 0 ? 1 : 2);
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, "only_fit: 1");
+	want = g_strdup_printf("whole %s", strcmp(what, "title") == 0 || strcmp(what, "far") == 0 ? "tracks" : what);
+	assert_how_more(fx, FERROW_DIR, want);
+}
+
+/* A release that recognition itself does not weigh beside an official one
+ * may be the files' all the same: a promotion, a bootleg, or one with video,
+ * of the same 12 songs. */
+static void
+test_release_how_every(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data;
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-T", "12", NULL };
+	const Edition editions[] = {
+		{ 1, "2012-03-05", { 12, 0 }, ferrow_songs },
+		{ 2, "2012-08-08", { 12, 0 }, ferrow_songs },
+	};
+	g_autofree gchar *sql = g_strdup_printf("UPDATE meta_music_release SET %s%s%s WHERE right(mbid, 12)::bigint = 2",
+		strcmp(what, "video") == 0 ? "audio_only = false" : "status = '", strcmp(what, "video") == 0 ? "" : what,
+		strcmp(what, "video") == 0 ? "" : "'");
+
+	if (!tools(fx))
+		return;
+	answer_album(fx, &ferrowmoor, editions, 2);
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpuint(release_of(fx, FERROW_DIR), ==, 1);
+	axis_test_db_exec(fx->t->db, sql);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, "best_fit: 1,2");
+}
+
+/* An album of 60 releases that the files fit alike: 50 are kept, and the row
+ * says that they are not all. */
+static void
+test_release_fits_cut(Fixture *fx, gconstpointer data)
+{
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-T", "12", NULL };
+	Edition editions[60];
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	memset(editions, 0, sizeof(editions));
+	for (i = 0; i < G_N_ELEMENTS(editions); i++) {
+		editions[i].number = i + 1;
+		editions[i].date = "2012-03-05";
+		editions[i].media[0] = 12;
+		editions[i].songs = ferrow_songs;
+	}
+	answer_album(fx, &ferrowmoor, editions, G_N_ELEMENTS(editions));
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT cardinality(release_fits) FROM music_disk_unit WHERE release_how = 'best_fit'"), ==,
+		50);
+	assert_how_more(fx, FERROW_DIR, "part -");
+}
+
+/* A folder recognized before Axis recorded how: filled by a later run from
+ * what is stored, with no request where the album's releases are stored, and
+ * its row, album, songs and history as they were.  A folder whose files
+ * changed since loses its record with its recognition, and gets it again. */
+static void
+test_release_how_filled_later(Fixture *fx, gconstpointer data)
+{
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", NULL };
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *files = NULL;
+	g_autofree gchar *files_after = NULL;
+	AxisMusicIdentifyReport report;
+	guint asked;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, "only_fit: 1");
+	/* As the migration leaves it, and with names that an older Axis read
+	 * otherwise, which stay too. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET " HOW_NONE ","
+		" name_album = 'Ferrow'");
+	before = recognition_kept(fx);
+	files = snapshot(fx);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 1);
+	g_assert_cmpuint(report.looked, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+	assert_how(fx, FERROW_DIR, "only_fit: 1");
+	after = recognition_kept(fx);
+	g_assert_cmpstr(after, ==, before);
+	files_after = snapshot(fx);
+	g_assert_cmpstr(files_after, ==, files);
+
+	/* Its last song made again, 4 seconds longer. */
+	make_ferrow_twelve(fx, options, 12, 172257, NULL);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	assert_how(fx, FERROW_DIR, "-: -");
+	(void)identify(fx);
+	assert_how(fx, FERROW_DIR, "best_fit: -");
+}
+
+/* MusicBrainz no longer has the album (404): its folder is recorded all the
+ * same, by the release that is stored, and is not asked about again. */
+static void
+test_release_how_gone(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *by_group = g_strdup_printf("release-group=%s", ferrowmoor.group);
+	AxisMusicIdentifyReport report;
+	guint asked;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	axis_test_musicbrainz_answer(fx->mb, "/ws/2/release", by_group, 404, "{\"error\": \"Not Found\"}");
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 1);
+	assert_how(fx, FERROW_DIR, "release_id: 1");
+	(void)identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+}
+
+/* MusicBrainz does not answer for the album's releases: nothing is written,
+ * the folder is as it was, and it is not asked about again by the next run,
+ * which records a folder that needs no asking; Axis started again asks. */
+static void
+test_release_how_away(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisMusic) again = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	AxisMusicIdentifyReport report;
+	guint asked;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186);
+	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET release_how = 'best_fit' WHERE path = '" ALBUM_DIR "'");
+	before = recognition_kept(fx);
+	axis_test_musicbrainz_failing(fx->mb, 1);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+	assert_how(fx, FERROW_DIR, "-: -");
+	after = recognition_kept(fx);
+	g_assert_cmpstr(after, ==, before);
+
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET release_how = NULL WHERE path = '" ALBUM_DIR "'");
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 1);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+	assert_how(fx, FERROW_DIR, "-: -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE release_how IS NOT NULL AND path = '" ALBUM_DIR
+		"'"), ==, 1);
+
+	again = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+	axis_music_set_probe(again, fx->probe);
+	axis_meta_set_kind_enabled(fx->meta, AXIS_META_KIND_ALBUM, TRUE);
+	g_assert_true(axis_music_identify_run(again, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 2);
+	assert_how(fx, FERROW_DIR, "release_id: 1");
+	axis_music_stop(again);
+}
+
+/* MusicBrainz busy to the run's end is not MusicBrainz away: the run says so,
+ * nothing is written, and the next run asks again and records.  @data "long":
+ * the album had answers and the whole run, and was not done: it is not asked
+ * about in every run. */
+static void
+test_release_how_busy(Fixture *fx, gconstpointer data)
+{
+	gboolean is_long = g_strcmp0(data, "long") == 0;
+	AxisMusicIdentifyReport report;
+	guint asked;
+
+	if (!tools(fx))
+		return;
+	if (is_long) {
+		const Edition first = { 1, "2012-03-05", { 12, 0 }, ferrow_songs };
+		g_autofree gchar *by_group = g_strdup_printf("release-group=%s", ferrowmoor.group);
+		g_autoptr(GString) page = g_string_new("{\"release-count\": 500, \"release-offset\": 0, \"releases\": [");
+
+		release_json(page, &ferrowmoor, &first);
+		g_string_append(page, "]}");
+		axis_test_musicbrainz_answer(fx->mb, "/ws/2/release", by_group, 200, page->str);
+	}
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	axis_test_musicbrainz_busy_zone(fx->mb, "global");
+	axis_test_musicbrainz_busy(fx->mb, is_long ? 1 : 0, 100000, 0);
+	axis_music_set_identify_run_ms(fx->music, 900);
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 0);
+	g_assert_cmpuint(report.answered, ==, is_long ? 1 : 0);
+	g_assert_cmpuint(report.turned_away, >=, 2);
+	g_assert_true(report.busy == !is_long);
+	g_assert_false(report.away);
+	assert_how(fx, FERROW_DIR, "-: -");
+
+	axis_test_musicbrainz_busy(fx->mb, 0, 0, 0);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	axis_music_set_identify_run_ms(fx->music, 0);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + (is_long ? 0 : 1));
+	g_assert_cmpuint(report.recorded, ==, is_long ? 0 : 1);
+	assert_how(fx, FERROW_DIR, is_long ? "-: -" : "release_id: 1");
+}
+
+/* The album's releases cannot be stored: that says nothing of the album, so
+ * nothing is recorded, MusicBrainz is not asked again by the next run, and
+ * the folder is recorded once they can be. */
+static void
+test_release_how_not_stored(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisMusic) again = NULL;
+	AxisMusicIdentifyReport report;
+	guint asked;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION made_up_refusal() RETURNS trigger LANGUAGE plpgsql AS"
+		" $$ BEGIN RAISE EXCEPTION 'a made-up refusal'; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER made_up_refusal BEFORE INSERT ON meta_music_release FOR EACH ROW"
+		" WHEN (right(NEW.mbid, 12)::bigint = 3) EXECUTE FUNCTION made_up_refusal()");
+	asked = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+	assert_how(fx, FERROW_DIR, "-: -");
+	(void)identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked + 1);
+
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER made_up_refusal ON meta_music_release");
+	again = axis_music_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+	axis_music_set_probe(again, fx->probe);
+	axis_meta_set_kind_enabled(fx->meta, AXIS_META_KIND_ALBUM, TRUE);
+	g_assert_true(axis_music_identify_run(again, NULL, &report, &error));
+	g_assert_no_error(error);
+	assert_how(fx, FERROW_DIR, "release_id: 1");
+	axis_music_stop(again);
+}
+
+/* The folder changes while its album's releases are asked for: what was
+ * weighed is not written.  Its stamp and its files' tags, which then name
+ * release 2: weighed again as it is now.  @data "release": it is matched to
+ * release 2 meanwhile: the same.  "state": it is to be matched again: nothing
+ * is recorded. */
+static void
+test_release_how_meanwhile(Fixture *fx, gconstpointer data)
+{
+	const gchar *what = data != NULL ? data : "";
+	gboolean state = strcmp(what, "state") == 0;
+	gboolean release = strcmp(what, "release") == 0;
+	g_autofree gchar *function = NULL;
+	AxisMusicIdentifyReport report;
+
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrowmoor(fx, FERROW_DIR, 1, 168186);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	function = g_strdup_printf("CREATE FUNCTION made_up_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %s"
+		" RETURN NULL; END $$", state ? "UPDATE music_disk_unit SET state = 'pending';" : release ?
+		"UPDATE music_disk_unit SET release_id = (SELECT id FROM meta_music_release"
+		" WHERE right(mbid, 12)::bigint = 2);" :
+		"UPDATE music_disk_unit SET stamp = reverse(stamp); UPDATE music_disk_file SET release_id ="
+		" left(release_id, 24) || '000000000002';");
+	axis_test_db_exec(fx->t->db, function);
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER made_up_change AFTER INSERT OR UPDATE OF releases_fetched_at"
+		" ON meta_music_group FOR EACH ROW WHEN (NEW.releases_fetched_at IS NOT NULL)"
+		" EXECUTE FUNCTION made_up_change()");
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, state ? 0 : 1);
+	assert_how(fx, FERROW_DIR, state ? "-: -" : release ? "best_fit: 1" : "best_fit: 1,2");
+}
+
+/* Another job waits on the metadata queue: one folder is recorded in each
+ * run, and the queue given up to it. */
+static void
+test_release_how_gives_way(Fixture *fx, gconstpointer data)
+{
+	const gchar *options[] = { "-a", "Mira Example", "-A", "Ferrowmoor", "-y", "2012", "-T", "12", NULL };
+	AxisMusicIdentifyReport report;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_ferrowmoor(fx, 168186, NULL);
+	make_ferrow_twelve(fx, options, 0, 0, NULL);
+	make_tracks(fx, ALBUM_DIR, plain, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, FERROW_DIR, "sure -");
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	g_free(q(fx, "INSERT INTO job (queue, kind, max_attempts) VALUES ('metadata', 'meta.made_up', 1) RETURNING id"));
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 1);
+	g_assert_true(report.yielded);
+	report = identify(fx);
+	g_assert_cmpuint(report.recorded, ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE release_how IS NULL"), ==, 0);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -5401,6 +6129,50 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/another-name", Fixture, "another-name", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/top", Fixture, "top", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/mixed", Fixture, "mixed", test_album_folder_choice);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-id", Fixture, NULL, test_release_how_id);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-id-mixed", Fixture, "mixed", test_release_how_id);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-only-fit", Fixture, NULL, test_release_how_only_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-only-fit-total", Fixture, "total", test_release_how_only_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-only-fit-discs", Fixture, "discs", test_release_how_only_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-only-fit-not-whole", Fixture, "not-whole",
+		test_release_how_only_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-only-fit-unheard", Fixture, "unheard",
+		test_release_how_only_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-best-fit", Fixture, NULL, test_release_how_best_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-best-fit-edition", Fixture, "edition",
+		test_release_how_best_fit);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-other-today", Fixture, NULL, test_release_how_other_today);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-other-today-tagged", Fixture, "tagged",
+		test_release_how_other_today);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-outlier", Fixture, NULL, test_release_how_outlier);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-outlier-four-seconds", Fixture, "four-seconds",
+		test_release_how_outlier);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-outlier-title", Fixture, "title", test_release_how_outlier);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-fits", Fixture, NULL, test_release_fits);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-fits-year", Fixture, "year", test_release_fits);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-filled-later", Fixture, NULL, test_release_how_filled_later);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-gone", Fixture, NULL, test_release_how_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-away", Fixture, NULL, test_release_how_away);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-lacking-lengths", Fixture, NULL, test_release_how_lacking);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-lacking-tracks", Fixture, "tracks", test_release_how_lacking);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-lacking-date", Fixture, "date", test_release_how_lacking);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-lacking-medium", Fixture, "medium", test_release_how_lacking);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-apart-alone", Fixture, "alone", test_release_how_apart);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-apart-length", Fixture, "length", test_release_how_apart);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-apart-far", Fixture, "far", test_release_how_apart);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-apart-title", Fixture, "title", test_release_how_apart);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-every-promotion", Fixture, "promotion", test_release_how_every);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-every-bootleg", Fixture, "bootleg", test_release_how_every);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-every-video", Fixture, "video", test_release_how_every);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-fits-cut", Fixture, NULL, test_release_fits_cut);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-busy", Fixture, NULL, test_release_how_busy);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-busy-long", Fixture, "long", test_release_how_busy);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-not-stored", Fixture, NULL, test_release_how_not_stored);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-meanwhile", Fixture, NULL, test_release_how_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-meanwhile-release", Fixture, "release",
+		test_release_how_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-meanwhile-state", Fixture, "state", test_release_how_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/release-how-gives-way", Fixture, NULL, test_release_how_gives_way);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/event-kinds", Fixture, NULL, test_event_kinds);
 	return g_test_run();
 }

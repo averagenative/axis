@@ -228,6 +228,19 @@ folder at all, it's away: after two folders in a row, Axis stops asking for
 a while, from 5 seconds up to 10 minutes. No folder is charged for that
 time, and no folder is marked as not recognized.
 
+When the job has no folder left to read or match, it records how it chose the
+release of each album that it recognized: by the release id in the tags, as
+the only release that the files fit, or as the best of several. Axis keeps
+this for a later feature that corrects tags, and shows it nowhere yet. For an
+album whose releases Axis never fetched, such as one that it recognized by
+its release id, this costs one more question to MusicBrainz, or a few for an
+album with many releases. So after an update, the job may ask MusicBrainz for
+some time although every folder is recognized. Its line on the **Jobs** page
+then says, for example, "how the release was chosen was recorded for 25
+folders". The album, release, and songs that a folder was recognized as don't
+change. The album's cover can change, as it can when you open the album's page.
+If MusicBrainz is busy, the next run of the job goes on.
+
 When an update of Axis changes how it matches albums, Axis may check again
 the folders that wait for you or that it didn't recognize. It never undoes
 your answers or searches, and it doesn't read the files again. It asks
@@ -549,6 +562,17 @@ recognition reads that copy as the album it was imported as.
 
 ## Verified
 
+- The record of how an album's release was chosen is covered by
+  `tests/test-music-identify.c` on 2026-12-28, against the stand-in of
+  MusicBrainz: files that name their release, and one that names another; one
+  release that fits, by the year, by "of 12" and by the disc total; four that
+  fit alike; an edition whose song is 4 seconds longer; a radio edit; a title
+  one letter off; a file that is no audio; a list of releases that isn't
+  whole; more than 50 releases that fit; other releases without lengths,
+  tracks, or a date; a promotion, a bootleg, and a release with video; a folder
+  that changes meanwhile; MusicBrainz busy; an album recognized before the update, with its folder, songs and
+  history unchanged; MusicBrainz away; and an album that MusicBrainz no
+  longer has. How long it takes for a real collection isn't verified.
 - The look among the artist's albums is covered by
   `tests/test-music-identify.c` and `tests/test-music-import-folder.c` on
   2026-12-28, against the stand-in of MusicBrainz, and always ends in a
