@@ -263,6 +263,7 @@ entry_free(AxisMetaProviderEntry *entry)
 	axis_http_origin_clear(&entry->api);
 	axis_http_origin_clear(&entry->image);
 	axis_meta_limiter_free(entry->limiter);
+	axis_http_kept_free(entry->kept);
 	axis_meta_signin_free(entry->signin);
 	axis_meta_fetch_clear_provider(entry);
 	g_free(entry);
@@ -563,6 +564,8 @@ axis_meta_add_provider(
 		return FALSE;
 	}
 	entry->limiter = axis_meta_limiter_new(info->default_rate, info->burst);
+	if (info->keep_connection)
+		entry->kept = axis_http_kept_new();
 	if (info->key_header != NULL) {
 		key = g_strdup_printf("%s.%s_key", AXIS_META_MODULE_ID, info->name);
 		entry->key_setting = g_intern_string(key);

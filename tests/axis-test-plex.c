@@ -50,6 +50,7 @@ struct _AxisTestPlex
 	gchar        *key_file;
 	GPtrArray    *routes;	/* (lock) Route */
 	GPtrArray    *requests;	/* (lock) gchar *: the request as text */
+	GHashTable   *peers;	/* (lock) the clients' ports: one a connection */
 	GPtrArray    *methods;	/* (lock) gchar * */
 	GPtrArray    *paths;	/* (lock) gchar * (no query) */
 	GArray       *times;	/* (lock) gint64: when each request arrived */
@@ -195,6 +196,13 @@ handle(
 	g_mutex_lock(&self->lock);
 	handler = self->handler;
 	handler_data = self->handler_data;
+	{
+		GSocketAddress *peer = soup_server_message_get_remote_address(message);
+
+		if (G_IS_INET_SOCKET_ADDRESS(peer))
+			g_hash_table_add(self->peers,
+				GUINT_TO_POINTER(g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(peer))));
+	}
 	g_ptr_array_add(self->requests, g_string_free(record, FALSE));
 	g_ptr_array_add(self->methods, g_strdup(soup_server_message_get_method(message)));
 	g_ptr_array_add(self->paths, g_strdup(path));
@@ -413,6 +421,7 @@ start(
 	self->key_file = g_strdup(key_file);
 	self->routes = g_ptr_array_new_with_free_func((GDestroyNotify)route_free);
 	self->requests = g_ptr_array_new_with_free_func(g_free);
+	self->peers = g_hash_table_new(NULL, NULL);
 	self->methods = g_ptr_array_new_with_free_func(g_free);
 	self->paths = g_ptr_array_new_with_free_func(g_free);
 	self->times = g_array_new(FALSE, FALSE, sizeof(gint64));
@@ -468,6 +477,7 @@ axis_test_plex_free(AxisTestPlex *self)
 	g_main_context_unref(self->context);
 	g_ptr_array_unref(self->routes);
 	g_ptr_array_unref(self->requests);
+	g_hash_table_unref(self->peers);
 	g_ptr_array_unref(self->methods);
 	g_ptr_array_unref(self->paths);
 	g_array_unref(self->times);
@@ -719,4 +729,15 @@ axis_test_plex_requests(AxisTestPlex *self)
 		g_ptr_array_add(copy, g_strdup(g_ptr_array_index(self->requests, i)));
 	g_mutex_unlock(&self->lock);
 	return copy;
+}
+
+guint
+axis_test_plex_n_connections(AxisTestPlex *self)
+{
+	guint n;
+
+	g_mutex_lock(&self->lock);
+	n = g_hash_table_size(self->peers);
+	g_mutex_unlock(&self->lock);
+	return n;
 }

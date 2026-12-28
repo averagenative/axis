@@ -186,6 +186,10 @@ axis_test_plex_standard(AxisTestPlex *self);
 
 /* ── What it received ───────────────────────────────────────────── */
 
+/* How many connections carried the requests so far (by the client's port). */
+guint
+axis_test_plex_n_connections(AxisTestPlex *self);
+
 guint
 axis_test_plex_n_requests(AxisTestPlex *self);
 

@@ -154,6 +154,33 @@ typedef gboolean (*AxisHttpTakeFunc)(
 );
 
 /**
+ * AxisHttpKept:
+ *
+ * One connection to one origin that is kept open between requests
+ * (AxisHttpConfig.kept), for a server whose TLS handshake costs far more
+ * than its answers (MusicBrainz's took 8 seconds on 2026-12-27, and its
+ * answers a quarter of one).  Every other request opens its own.  One
+ * request at a time is on it: a second at the same moment opens its own.  It
+ * is closed after 90 idle seconds, after a request that failed without an
+ * answer, and when outbound.bind applies to its traffic, whose requests each
+ * open and tie their own.  One that the server closed is opened again, once a
+ * request.
+ *
+ * AxisHttpConfig.connect_timeout_ms (0: none) is a limit of its own for
+ * opening the connection, name look-up and TLS included, with @timeout_ms
+ * then counted from when the request's head is written.  Without it
+ * @timeout_ms holds for the whole request.
+ */
+typedef struct _AxisHttpKept AxisHttpKept;
+
+AxisHttpKept *
+axis_http_kept_new(void);
+
+/* (No request may be on it.) */
+void
+axis_http_kept_free(AxisHttpKept *self);
+
+/**
  * AxisHttpConfig:
  * @origin: where the requests go; borrowed
  * @auth_header: (nullable): the name of the request header that carries the
@@ -229,6 +256,8 @@ typedef struct
 	gpointer              take_data;
 	guint                 idle_ms;
 	const gchar          *offsite_user_agent;
+	guint                 connect_timeout_ms;
+	AxisHttpKept         *kept;
 } AxisHttpConfig;
 
 /**
@@ -280,6 +309,10 @@ typedef struct
  *   none, "?" for one that is not a printable word of fewer than
  *   %AXIS_HTTP_RATELIMIT_ZONE_BYTES bytes.  Untrusted text, to be compared
  *   with only
+ * @connect_timed_out: the request failed because no connection was open
+ *   within AxisHttpConfig.connect_timeout_ms: it was not sent
+ * @sent_us: when its head was written (g_get_monotonic_time()), 0 when it
+ *   was not
  *
  * For a pinned OAuth or GraphQL request (axis_http_post_oauth(),
  * axis_http_post_graphql()), @refusal holds the first
@@ -307,6 +340,8 @@ typedef struct
 	gchar    *ratelimit_policy;
 	gchar    *ratelimit;
 	gchar     ratelimit_zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES];
+	gboolean  connect_timed_out;
+	gint64    sent_us;
 } AxisHttpResponse;
 
 /* How much of a 403's body is kept in AxisHttpResponse.refusal. */

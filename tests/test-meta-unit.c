@@ -316,6 +316,23 @@ test_limiter_rate(void)
 	axis_meta_limiter_free(limiter);
 }
 
+/* A request that spent 8 seconds opening its connection after its turn: the
+ * next one's turn is an interval after it went out, not at once. */
+static void
+test_limiter_sent_late(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(AXIS_META_MUSICBRAINZ_RATE, 1);
+	gint64 sent = g_get_monotonic_time() + 8 * G_USEC_PER_SEC;
+	gint64 interval = (gint64)AXIS_META_MUSICBRAINZ_INTERVAL_MS * 1000;
+
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, g_get_monotonic_time(), NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	axis_meta_limiter_sent(limiter, sent);
+	/* (A deadline before its turn ends the wait at once: nothing sleeps.) */
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, sent + interval - 1000, NULL, NULL), ==,
+		AXIS_META_LIMIT_DEADLINE);
+	axis_meta_limiter_free(limiter);
+}
+
 /* MusicBrainz's pace: one request every AXIS_META_MUSICBRAINZ_INTERVAL_MS,
  * clearly under its one a second, with no burst; and a request sent again
  * after MusicBrainz asked Axis to wait, once the wait is over, still keeps
@@ -803,6 +820,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta-unit/image/accepted", test_sniff_accepted);
 	g_test_add_func("/meta-unit/image/refused", test_sniff_refused);
 	g_test_add_func("/meta-unit/limit/gcra", test_gcra);
+	g_test_add_func("/meta/limiter/sent-late", test_limiter_sent_late);
 	g_test_add_func("/meta-unit/limit/rate", test_limiter_rate);
 	g_test_add_func("/meta-unit/limit/pause-and-backoff", test_limiter_pause_and_backoff);
 	g_test_add_func("/meta-unit/limit/musicbrainz-pace", test_limiter_musicbrainz_pace);

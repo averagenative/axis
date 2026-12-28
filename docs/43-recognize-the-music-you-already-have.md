@@ -171,6 +171,10 @@ run's time was up before MusicBrainz answered, it adds "MusicBrainz is busy,
 so Axis asks again by itself: the next run starts with the folder it was
 at".
 
+The line also counts the requests that failed. "Not sent because MusicBrainz
+took too long to connect" means that no connection was open within 30
+seconds. The folder stays as it was, and the next run tries again.
+
 When MusicBrainz doesn't answer for a folder, the folder waits, and
 **Music on disk** shows why. Axis tries it again after 10 minutes, then
 after twice as long each time, at most a day, and after the other folders.

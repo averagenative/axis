@@ -48,6 +48,7 @@ typedef struct
 	AxisHttpOrigin              api;
 	AxisHttpOrigin              image;
 	AxisMetaLimiter            *limiter;
+	AxisHttpKept               *kept;	/* nullable (info->keep_connection) */
 	GThreadPool                *threads;	/* questions */
 	GThreadPool                *art_threads;	/* pictures: one that waits holds no question up */
 	const gchar                *key_setting;	/* interned */
@@ -223,6 +224,12 @@ struct _AxisMetaFetch
 	 * Then the requests answered and those turned away so, and whether the
 	 * last look-up failed for it. */
 	gint64                 busy_until_us;
+	/* No request starts at or after this (monotonic; 0: no such end), and
+	 * whether the last look-up ended for that. */
+	gint64                 end_us;
+	gboolean               late;
+	/* The last request was not sent: no connection was open in time. */
+	gboolean               unconnected;
 	guint                  answered;
 	guint                  turned_away;
 	gboolean               busy;

@@ -391,6 +391,7 @@ static const AxisMetaProviderInfo tvdb_info = {
 	FALSE,
 	0.0,
 	0,
+	FALSE,
 	FALSE
 };
 

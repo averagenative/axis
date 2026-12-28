@@ -306,6 +306,7 @@ axis_meta_fetch_report_failure(
 	guint status = response->status;
 
 	fetch->failed_status = g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) ? status : 0;
+	fetch->unconnected = response->connect_timed_out;
 	fetch->failed_wait_s = response->retry_after_s;
 	g_strlcpy(fetch->failed_zone, response->ratelimit_zone, sizeof(fetch->failed_zone));
 	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED)) {
@@ -411,8 +412,18 @@ send_one(
 		auth = g_strconcat(info->key_prefix != NULL ? info->key_prefix : "", secret, NULL);
 	agent = axis_meta_fetch_user_agent(fetch->meta, fetch->provider);
 	config = axis_meta_fetch_config(fetch, image, auth, secret, agent);
+	if (!image && fetch->provider->kept != NULL) {
+		config.kept = fetch->provider->kept;
+		config.connect_timeout_ms = fetch->meta->tuning.request_timeout_ms != 0 ?
+			fetch->meta->tuning.request_timeout_ms : AXIS_META_CONNECT_TIMEOUT_MS;
+	}
+	fetch->unconnected = FALSE;
 	ok = axis_http_get_full(&config, path, NULL, body, &response, &local);
 	axis_meta_secret_free(auth);
+	/* (Its turn was before the connection was opened, which can take longer
+	 * than the pace: the next one's turn is counted from when it went.) */
+	if (config.connect_timeout_ms != 0 && response.sent_us != 0)
+		axis_meta_limiter_sent(fetch->provider->limiter, response.sent_us);
 	*status = response.status;
 	if (ok) {
 		axis_meta_limiter_answered(fetch->provider->limiter);

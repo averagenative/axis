@@ -33,6 +33,8 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read)
 	read->answered = 0;
 	read->turned_away = 0;
 	read->busy = FALSE;
+	read->late = FALSE;
+	read->unconnected = FALSE;
 }
 
 static guint
@@ -89,6 +91,7 @@ music_provider(
 	fetch->found_total = -1;
 	fetch->first = person;
 	fetch->busy_until_us = read != NULL ? read->busy_until_us : 0;
+	fetch->end_us = read != NULL ? read->end_us : 0;
 	fetch->deadline_us = request_deadline(fetch);
 	return entry;
 }
@@ -149,6 +152,8 @@ finish(
 		read->answered = fetch->answered;
 		read->turned_away = fetch->turned_away;
 		read->busy = !ok && fetch->busy;
+		read->late = !ok && fetch->late;
+		read->unconnected = !ok && fetch->unconnected;
 		g_free(read->why);
 		read->why = g_strdup(fetch->partly_why);
 	}
@@ -645,6 +650,7 @@ axis_meta_music_fetch_releases(
 
 	memset(&mine, 0, sizeof(mine));
 	mine.busy_until_us = read != NULL ? read->busy_until_us : 0;
+	mine.end_us = read != NULL ? read->end_us : 0;
 	ok = fetch_releases_now(self, title_id, person, cancellable, &mine, &local);
 
 	g_mutex_lock(&self->lock);

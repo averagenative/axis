@@ -686,6 +686,279 @@ test_untrusted_certificate(void)
 	axis_test_plex_free(tls);
 }
 
+/* ── A kept connection, and the limit for opening one ─────────────── */
+
+/* A listener for what a libsoup server cannot do. */
+typedef struct
+{
+	GSocketListener *listener;
+	GCancellable    *cancel;
+	GThread         *thread;
+	guint16          port;
+	guint16          target;	/* a relay to this port; 0: it answers itself */
+	guint            delay_ms;	/* the relay's, before it takes a connection up */
+	gint             connections;	/* atomic */
+} Raw;
+
+static gpointer
+raw_pump(gpointer data)
+{
+	GIOStream **pair = data;
+
+	g_output_stream_splice(g_io_stream_get_output_stream(pair[1]), g_io_stream_get_input_stream(pair[0]),
+		G_OUTPUT_STREAM_SPLICE_NONE, NULL, NULL);
+	/* (Either side's end is the end of both.) */
+	g_socket_shutdown(g_socket_connection_get_socket(G_SOCKET_CONNECTION(pair[0])), TRUE, TRUE, NULL);
+	g_socket_shutdown(g_socket_connection_get_socket(G_SOCKET_CONNECTION(pair[1])), TRUE, TRUE, NULL);
+	return NULL;
+}
+
+/* One request read, up to its empty line; FALSE at the end. */
+static gboolean
+raw_read_request(GInputStream *in)
+{
+	gchar last[5] = "";
+	gchar c;
+
+	while (g_input_stream_read(in, &c, 1, NULL, NULL) == 1) {
+		memmove(last, last + 1, 3);
+		last[3] = c;
+		if (memcmp(last, "\r\n\r\n", 4) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* A connection at a time.  Its own answers: the first request of a
+ * connection is answered as one that stays open, and the second is read and
+ * the connection closed with no answer. */
+static gpointer
+raw_thread(gpointer data)
+{
+	static const gchar answer[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+	Raw *raw = data;
+
+	for (;;) {
+		g_autoptr(GSocketConnection) in = g_socket_listener_accept(raw->listener, NULL, raw->cancel, NULL);
+
+		if (in == NULL)
+			return NULL;
+		g_atomic_int_inc(&raw->connections);
+		if (raw->target == 0) {
+			if (raw_read_request(g_io_stream_get_input_stream(G_IO_STREAM(in)))) {
+				g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(in)), answer,
+					strlen(answer), NULL, NULL, NULL);
+				raw_read_request(g_io_stream_get_input_stream(G_IO_STREAM(in)));
+			}
+		} else {
+			g_autoptr(GSocketClient) client = g_socket_client_new();
+			g_autoptr(GSocketConnection) out = NULL;
+
+			g_usleep((gulong)raw->delay_ms * 1000);
+			out = g_socket_client_connect_to_host(client, "127.0.0.1", raw->target, NULL, NULL);
+			if (out != NULL) {
+				GIOStream *up[2] = { G_IO_STREAM(in), G_IO_STREAM(out) };
+				GIOStream *down[2] = { G_IO_STREAM(out), G_IO_STREAM(in) };
+				GThread *thread = g_thread_new("relay", raw_pump, up);
+
+				raw_pump(down);
+				g_thread_join(thread);
+			}
+		}
+		g_io_stream_close(G_IO_STREAM(in), NULL, NULL);
+	}
+}
+
+static void
+raw_start(
+	Raw    *raw,
+	guint16 target,
+	guint   delay_ms
+){
+	g_autoptr(GInetAddress) loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+	g_autoptr(GSocketAddress) address = g_inet_socket_address_new(loopback, 0);
+	g_autoptr(GSocketAddress) bound = NULL;
+
+	memset(raw, 0, sizeof(*raw));
+	raw->listener = g_socket_listener_new();
+	raw->cancel = g_cancellable_new();
+	g_assert_true(g_socket_listener_add_address(raw->listener, address, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP,
+		NULL, &bound, NULL));
+	raw->port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound));
+	raw->target = target;
+	raw->delay_ms = delay_ms;
+	raw->thread = g_thread_new("raw", raw_thread, raw);
+}
+
+static void
+raw_stop(Raw *raw)
+{
+	g_cancellable_cancel(raw->cancel);
+	g_thread_join(raw->thread);
+	g_socket_listener_close(raw->listener);
+	g_object_unref(raw->listener);
+	g_object_unref(raw->cancel);
+}
+
+static AxisHttpConfig
+kept_config(
+	const AxisHttpOrigin *origin,
+	AxisHttpKept         *kept
+){
+	AxisHttpConfig config;
+
+	memset(&config, 0, sizeof(config));
+	config.origin = origin;
+	config.timeout_ms = 5000;
+	config.connect_timeout_ms = 5000;
+	config.kept = kept;
+	config.peer = "the stand-in";
+	return config;
+}
+
+static gpointer
+get_in_thread(gpointer data)
+{
+	g_autoptr(GBytes) body = NULL;
+
+	return GINT_TO_POINTER(axis_http_get(data, "/yes", NULL, &body, NULL));
+}
+
+/* Four requests, one connection: after an answer, after an error with a
+ * body, and from another thread.  Without it each has its own, as before. */
+static void
+test_kept_connection(void)
+{
+	AxisTestPlex *server = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(server);
+	g_autoptr(GBytes) text = g_bytes_new_static("{\"error\": \"busy\"}", 17);
+	AxisHttpKept *kept = axis_http_kept_new();
+	AxisHttpOrigin origin;
+	AxisHttpConfig config;
+	guint i;
+
+	g_assert_true(axis_http_origin_parse(base, &origin, NULL));
+	axis_test_plex_route_full(server, "/yes", 200, "application/json", text, NULL);
+	axis_test_plex_route_full(server, "/busy", 503, "application/json", text, NULL);
+	config = kept_config(&origin, kept);
+	for (i = 0; i < 3; i++) {
+		g_autoptr(GBytes) body = NULL;
+		g_autoptr(GError) error = NULL;
+		AxisHttpResponse response;
+
+		g_assert_cmpint(axis_http_get_full(&config, i == 1 ? "/busy" : "/yes", NULL, &body, &response, &error), ==,
+			i != 1);
+		if (i == 1)
+			assert_error(error, AXIS_HTTP_ERROR_STATUS);
+		g_assert_cmpuint(response.status, ==, i == 1 ? 503 : 200);
+		g_assert_cmpint(response.sent_us, >, 0);
+		axis_http_response_clear(&response);
+	}
+	g_assert_true(GPOINTER_TO_INT(g_thread_join(g_thread_new("get", get_in_thread, &config))));
+	g_assert_cmpuint(axis_test_plex_n_requests(server), ==, 4);
+	g_assert_cmpuint(axis_test_plex_n_connections(server), ==, 1);
+	config.kept = NULL;
+	g_assert_nonnull(get_in_thread(&config));
+	g_assert_cmpuint(axis_test_plex_n_connections(server), ==, 2);
+	axis_http_kept_free(kept);
+	axis_http_origin_clear(&origin);
+	axis_test_plex_free(server);
+}
+
+/* A kept connection that the server closes instead of answering: the request
+ * is sent again on a new one, and does not fail. */
+static void
+test_kept_connection_closed(void)
+{
+	AxisHttpKept *kept = axis_http_kept_new();
+	g_autofree gchar *base = NULL;
+	AxisHttpOrigin origin;
+	AxisHttpConfig config;
+	Raw raw;
+	guint i;
+
+	raw_start(&raw, 0, 0);
+	base = g_strdup_printf("http://127.0.0.1:%u", raw.port);
+	g_assert_true(axis_http_origin_parse(base, &origin, NULL));
+	config = kept_config(&origin, kept);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GBytes) body = NULL;
+		g_autoptr(GError) error = NULL;
+
+		axis_http_get(&config, "/yes", NULL, &body, &error);
+		g_assert_no_error(error);
+	}
+	g_assert_cmpint(g_atomic_int_get(&raw.connections), ==, 2);
+	axis_http_kept_free(kept);
+	axis_http_origin_clear(&origin);
+	raw_stop(&raw);
+}
+
+/* A handshake slower than the answer's limit is not a time-out of the
+ * answer, and the next request does not pay for it again; one slower than
+ * its own limit is said as that, with nothing sent. */
+static void
+test_slow_handshake(void)
+{
+	AxisTestPlex *tls = axis_test_plex_new_tls("tests/fixtures/compat/tls/cert.pem", "tests/fixtures/compat/tls/key.pem");
+	g_autofree gchar *anchors = g_canonicalize_filename("tests/fixtures/compat/tls/cert.pem", NULL);
+	g_autoptr(GBytes) text = g_bytes_new_static("{}", 2);
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *target = NULL;
+	g_autofree gchar *base = NULL;
+	GTlsDatabase *database;
+	AxisHttpKept *kept;
+	AxisHttpResponse response;
+	AxisHttpOrigin at;
+	AxisHttpOrigin origin;
+	AxisHttpConfig config;
+	Raw raw;
+	guint i;
+
+	if (tls == NULL) {
+		g_test_skip("the TLS test server could not start");
+		return;
+	}
+	database = g_tls_file_database_new(anchors, &error);
+	g_assert_no_error(error);
+	axis_http_set_offsite_testing(TRUE, database);
+	axis_test_plex_route_full(tls, "/yes", 200, "application/json", text, NULL);
+	target = axis_test_plex_base(tls);
+	g_assert_true(axis_http_origin_parse(target, &at, NULL));
+	raw_start(&raw, (guint16)atoi(strrchr(target, ':') + 1), 1500);
+	base = g_strdup_printf("https://127.0.0.1:%u", raw.port);
+	g_assert_true(axis_http_origin_parse(base, &origin, NULL));
+	kept = axis_http_kept_new();
+	config = kept_config(&origin, kept);
+
+	config.connect_timeout_ms = 200;
+	g_assert_false(axis_http_get_full(&config, "/yes", NULL, &body, &response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_TIMEOUT);
+	g_assert_cmpstr(error->message, ==, "the stand-in took too long to connect");
+	g_assert_true(response.connect_timed_out);
+	g_assert_false(response.sent);
+	g_clear_error(&error);
+
+	config.connect_timeout_ms = 20000;
+	config.timeout_ms = 1000;
+	for (i = 0; i < 2; i++) {
+		axis_http_get_full(&config, "/yes", NULL, &body, &response, &error);
+		g_assert_no_error(error);
+		g_assert_false(response.connect_timed_out);
+		g_clear_pointer(&body, g_bytes_unref);
+		axis_http_response_clear(&response);
+	}
+	g_assert_cmpuint(axis_test_plex_n_connections(tls), ==, 1);
+	axis_http_kept_free(kept);
+	raw_stop(&raw);
+	axis_http_set_offsite_testing(FALSE, NULL);
+	axis_http_origin_clear(&origin);
+	axis_http_origin_clear(&at);
+	axis_test_plex_free(tls);
+	g_object_unref(database);
+}
+
 /* ── A release's fetch: the one redirect to an indexer's site ────── */
 
 #define INDEXER_KEY "the-indexer-own-key-4c19ab72"
@@ -3186,5 +3459,8 @@ main(int argc, char **argv)
 	g_test_add_func("/http/image-hosts/refused", test_image_hosts_refused);
 	g_test_add_func("/http/image-hosts/no-contact", test_image_hosts_no_contact);
 	g_test_add_func("/http/tls/untrusted", test_untrusted_certificate);
+	g_test_add_func("/http/kept/one-connection", test_kept_connection);
+	g_test_add_func("/http/kept/closed-by-the-server", test_kept_connection_closed);
+	g_test_add_func("/http/kept/slow-handshake", test_slow_handshake);
 	return g_test_run();
 }

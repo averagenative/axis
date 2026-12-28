@@ -107,6 +107,8 @@
 /* A run stops after this many folders in a row that MusicBrainz could not
  * answer for: it is away, most likely. */
 #define FAILED_IN_A_ROW    2
+/* So many answers to one folder in a run that it did not finish in. */
+#define LONG_ANSWERS       5
 /* A folder a person answered is kept this long after the index lost it, so
  * that a scan that missed it loses no answer. */
 #define GONE_KEPT_DAYS     30
@@ -2964,6 +2966,8 @@ typedef struct
 {
 	guint    sent;
 	gboolean busy;
+	gboolean unconnected;	/* no connection was open in time */
+	gboolean late;		/* the run's time came before it was done */
 } Asked;
 
 /* A look-up about to be made: MusicBrainz busy, it is asked again until
@@ -2975,6 +2979,7 @@ ask_until(
 ){
 	memset(read, 0, sizeof(*read));
 	read->busy_until_us = until;
+	read->end_us = until;
 }
 
 /* The look-up over, whatever came of it: into *@asked and the run's count. */
@@ -2986,6 +2991,11 @@ asked_done(
 ){
 	asked->sent = read->requests;
 	asked->busy = read->busy;
+	asked->late = read->late;
+	asked->unconnected = read->unconnected;
+	if (read->unconnected)
+		report->unconnected++;
+	report->sent += read->requests;
 	report->answered += read->answered;
 	report->turned_away += read->turned_away;
 	axis_meta_music_read_clear(read);
@@ -3108,6 +3118,12 @@ looked_of(
 		return LOOKED_LATER;
 	if (!away(error))
 		return LOOKED_UP;
+	if (asked->late)
+		return LOOKED_LATER;
+	/* (Never sent, so not this folder's: the run ends, and nothing is
+	 * counted against it.) */
+	if (asked->unconnected)
+		return LOOKED_HELD;
 	if (asked->sent == 0 || error->code == AXIS_META_ERROR_NO_KEY || error->code == AXIS_META_ERROR_SHARE)
 		return LOOKED_HELD;
 	if (error->code == AXIS_META_ERROR_RATE_LIMITED)
@@ -3562,7 +3578,7 @@ judge(
 	gint64 tagged_title = 0;
 	Looked looked = LOOKED_UP;
 	Outcome outcome;
-	Asked asked = { 0, FALSE };
+	Asked asked = { 0, FALSE, FALSE, FALSE };
 	guint i;
 	gboolean ok = TRUE;
 
@@ -4218,9 +4234,14 @@ axis_music_identify_said(const AxisMusicIdentifyReport *report)
 
 	g_string_append_printf(said, "%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized",
 		report->read, report->looked, report->sure, report->asked, report->not_recognized);
-	if (report->answered + report->turned_away > 0)
+	if (report->sent > 0)
 		g_string_append_printf(said, "; MusicBrainz's requests: %u answered, %u turned away as busy", report->answered,
 			report->turned_away);
+	if (report->sent > report->answered + report->turned_away + report->unconnected)
+		g_string_append_printf(said, ", %u failed", report->sent - report->answered - report->turned_away -
+			report->unconnected);
+	if (report->unconnected > 0)
+		g_string_append_printf(said, ", %u not sent because MusicBrainz took too long to connect", report->unconnected);
 	if (report->away)
 		g_string_append(said, "; MusicBrainz could not be asked, so the rest waits");
 	if (report->busy)
@@ -4292,6 +4313,7 @@ axis_music_identify_run(
 		gboolean wanted = FALSE;
 		gboolean paused = FALSE;
 		gboolean busy = FALSE;
+		guint answers = report->answered;
 
 		/* (After one folder at least, so that a queue that is never empty
 		 * does not keep recognition from going on.) */
@@ -4320,6 +4342,14 @@ axis_music_identify_run(
 			break;
 		}
 		if (!examine(self, unit, start_by, answered, cancellable, report, &came, error))
+			return FALSE;
+		/* A folder that had a run of its own, and many answers, and was not
+		 * done (an album of very many releases): it goes behind the others,
+		 * or every run would start with it and end in it. */
+		if ((came == LOOKED_BUSY || came == LOOKED_LATER) && folders == 0 &&
+		    report->answered - answers >= LONG_ANSWERS && !g_cancellable_is_cancelled(cancellable) &&
+		    !store_wait(self, unit, TRUE, "Looking this folder up took longer than one run may. Axis asks again later.",
+		        NULL, error))
 			return FALSE;
 		/* (Busy to the run's end: the folder as it was.) */
 		if (came == LOOKED_BUSY) {
