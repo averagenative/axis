@@ -934,8 +934,8 @@ none, and removes nothing by itself.
      track of the album, which go too. For a second copy, it names the
      audio files that aren't tracks of the album, which stay; once Axis
      sees that the folder changed, **Music on disk** may ask you about
-     them. Select **Delete this copy** there to go on, or **Keep this
-     copy**.
+     them. It also says whether **Get this album** is switched off. Select
+     **Delete this copy** there to go on, or **Keep this copy**.
    - **Keep both** takes the album off the list while its copies stay as
      they are. The album comes back to the list when a copy changes.
    - **Open the album** opens the album's page.
@@ -949,16 +949,30 @@ What to expect:
   says only this copy holds. When the other copy lacks songs, the album
   lacks them afterwards, and they go to the recycle folder with the other
   files, or are deleted for good when the recycle folder keeps nothing.
+- When only this copy holds a song of the album, Axis switches **Get this
+  album** off before it moves the first file, so that it doesn't download
+  that song again. To have the song again, put its file back from
+  **Recycled duplicates**, or switch **Get this album** on, on the album's
+  page. When another copy holds each song, the switch stays as it is. If
+  nothing was moved, Axis switches it on again.
 - Axis refuses while an import or a download of the album is open. It
   refuses, and shows the page again as it is now, when what the deletion
   would do changed since the page was shown: a file of the copy, which of
-  its files are tracks of the album, or the songs that only it holds. It
-  never deletes an album's only copy.
-- When Axis stops part-way, for example because a file was replaced on
-  the disk after the scan, the page says **Partly deleted**: how many
-  audio files went to the recycle folder, how many stay, and why Axis
-  stopped. The album's history names the songs that the album lost, if
-  any.
+  its files are tracks of the album, the songs that only it holds, the
+  copies that stay, or how long the recycle folder keeps a file. It never
+  deletes an album's only copy.
+- If a song of any copy isn't where Axis recorded it, for example because
+  you renamed the folder of the copy that stays, nothing is moved. Scan
+  the library, so that Axis looks at the disk again, then open the page
+  again.
+- When Axis stops part-way, for example because another program replaced a
+  file meanwhile, the page says **Partly deleted**: how many audio files
+  went to the recycle folder, how many stay, and why Axis stopped. The
+  album's history names the songs that the album lost, if any.
+- When the database fails after files went, Axis records again what it
+  did, and the deletion ends as usual if every file had gone. If Axis
+  can't, the page says **Partly deleted** and what is left to do: the
+  cleanup job finishes the record of the files within the hour.
 - When you delete the album's own copy, Axis recognizes the other copy
   again on **Music on disk** before the other folders it has to look at,
   and links to the album the songs that copy holds. Until then, the
@@ -1386,6 +1400,13 @@ Here is what happens in each case:
   page of such an import was looked at in a headless Chrome on the demo
   instance, with a made-up movie. No real file's audio was read for the
   check, and no real dubbed release was held.
+
+- **Delete this copy** for an album has run in tests only, with made-up
+  files on a scratch folder and a real database: `tests/test-web-music.c`
+  and `tests/test-music-import-folder.c`, on 2026-12-28. The tests cover a
+  file replaced meanwhile, a database that fails after files went, a
+  renamed folder, a changed recycle time, and a download that starts at
+  that moment.
 
 - **I removed these: forget them now** has run in tests only, with made-up
   files on a scratch folder and a real database. It has not been seen in a

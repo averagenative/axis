@@ -569,6 +569,105 @@ axis_music_recycle_retention(AxisMusic *self);
 gchar *
 axis_music_kept_for(gint64 seconds);
 
+/* One file that goes into the recycle folder, and what became of it: of
+ * Remove and recycle its files and of Delete this copy, which share the steps
+ * below (axis-music-remove.c). */
+typedef struct
+{
+	AxisImportExisting  file;	/* its texts are the rows' own */
+	gboolean            stays;	/* it does not go: it only has to be there */
+	gboolean            moved;	/* in the recycle folder */
+	gboolean            unrecorded_at_move;	/* and its record could not be made then */
+	gint64              recording;	/* the caller's: the song it is, or 0 */
+	gint64              recycle_row;
+	gchar              *recycle_path;
+} AxisMusicGoing;
+
+GArray *
+axis_music_going_new(void);
+
+/* The file of @files' @row, whose first columns are its id, root, volume,
+ * the root's stored path, its own, its inode and its size.  @files must
+ * outlive @going. */
+void
+axis_music_going_add(
+	GArray        *going,
+	AxisDbResult  *files,
+	guint          row
+);
+
+/* Each file looked at on the disk before the first one moves.  One that is
+ * not where the index has it (it, or a folder on its way, deleted or
+ * renamed): not found, and nothing is said to be gone.  Refused, nothing
+ * changed, when one is not there, or one that goes cannot be moved now.
+ * @of: whose files ("Copperfen Nights"); @stays: what stays as it is ("the
+ * album stays in Music"). */
+gboolean
+axis_music_going_all_there(
+	AxisMusic     *self,
+	const GArray  *going,
+	const gchar   *of,
+	const gchar   *stays,
+	GError       **error
+);
+
+/* The files moved one at a time, in their order, their records on @conn's
+ * transaction; *@moved is raised for each.  Stops at the first that could
+ * not be moved, or whose record could not be made (@error says that the
+ * cleanup job finishes it). */
+gboolean
+axis_music_going_move(
+	AxisMusic    *self,
+	AxisDbConn   *conn,
+	const gchar  *label,
+	GArray       *going,
+	const gchar  *user,
+	guint        *moved,
+	GError      **error
+);
+
+/* The action's transaction is over without its commit, after files moved:
+ * the records it held of them went with it.  Each is made again, on a
+ * connection of its own, as Duplicates makes them again.  Returns how many
+ * could not be: the cleanup job's to finish. */
+guint
+axis_music_going_record_again(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *label,
+	GArray       *going,
+	const gchar  *user
+);
+
+/* "Get this album" of the album, on @conn's transaction, on or off;
+ * *@changed: it was not so before, and the album's history says @text. */
+gboolean
+axis_music_get_switch(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	gboolean      on,
+	const gchar  *text,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
+);
+
+/* Nothing moved after the switch was turned off: on again, on a connection
+ * of its own (the action's may be lost).  When it stays off, @error, already
+ * set, says so too. */
+void
+axis_music_get_switch_back(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
+);
+
 /* Remove and recycle its files (axis-music-remove.c, task 3.12); called by
  * axis_music_web_register(). */
 void

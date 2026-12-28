@@ -694,7 +694,7 @@ Missing songs SHALL list the albums that have some of their songs and lack at mo
 - **THEN** the confirmation says that the 2 songs it lacks go into that folder, beside the person's songs, and the album's next download files them there without asking
 
 ### Requirement: Two copies of one album are listed under Duplicates
-Duplicates SHALL list each album of which the library holds two copies: the folder its songs are linked in and each folder recognized for sure as a second copy of its release group, with each copy's folder, format, number of songs and size. Axis SHALL NOT say which copy is better, SHALL NOT choose one, and SHALL NOT delete a copy by itself. "Delete this copy" SHALL go to a confirmation page that names the folder, the number and the names of its audio files, the files of the album's own copy that Axis did not match to a track, that they go into the recycle folder of their disk and for how long, and that the other copy stays; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are. It SHALL be refused while an import or a grab of the album is open, and when the copy changed since the page was shown. "Keep both" SHALL take the album off the list until one of its copies changes.
+Duplicates SHALL list each album of which the library holds two copies: the folder its songs are linked in and each folder recognized for sure as a second copy of its release group, with each copy's folder, format, number of songs and size. Axis SHALL NOT say which copy is better, SHALL NOT choose one, and SHALL NOT delete a copy by itself. "Delete this copy" SHALL go to a confirmation page that names the folder, the number and the names of its audio files, the files of the album's own copy that Axis did not match to a track, that they go into the recycle folder of their disk and for how long, and that the other copy stays; only after a person confirms SHALL the files be moved there, through the recycle folder as the other deletions of library files are. It SHALL be refused, with nothing moved, while an import or a grab of the album is open, when anything the page states changed since it was shown, the time the recycle folder keeps a file included, and when a song of any of the copies is not where Axis recorded it. When only that copy holds a song of the album, the page SHALL say so and that "Get this album" is switched off, and Axis SHALL switch it off before the first file moves, so that nothing downloads the song again; it SHALL be on again when nothing moved. When the deletion ends part-way, or the database fails after files moved, Axis SHALL record what moved and SHALL say how many files went and how many stay. "Keep both" SHALL take the album off the list until one of its copies changes.
 
 #### Scenario: Two copies
 - **WHEN** two folders are recognized as "Copperfen Nights"
@@ -703,6 +703,22 @@ Duplicates SHALL list each album of which the library holds two copies: the fold
 #### Scenario: Delete this copy
 - **WHEN** a person confirms "Delete this copy" for the second copy of "Copperfen Nights"
 - **THEN** its 12 audio files are in the recycle folder of their disk, the album's own copy is as it was, and the album is no longer listed
+
+#### Scenario: A song only the deleted copy holds
+- **WHEN** "Get this album" is on for "Copperfen Nights", and a person confirms "Delete this copy" for its own copy, which alone holds "Last Ferry"
+- **THEN** "Get this album" is off before the first file moves, and no search downloads "Last Ferry" again
+
+#### Scenario: The recycle folder's time changed
+- **WHEN** the page said that the files are kept for 5 days, and the time is set to 0 before the person confirms
+- **THEN** nothing is moved, and the page is shown again, saying that the files are deleted for good
+
+#### Scenario: The database fails after files moved
+- **WHEN** the database connection is lost once 2 of the copy's 4 files have moved
+- **THEN** both files' records are made again, the album's history says what went, and the reply says that 2 of the 4 files went and the other 2 stay
+
+#### Scenario: The copy that stays is not there
+- **WHEN** the folder of the other copy was renamed since the last scan
+- **THEN** nothing is moved, and the reply names the files it did not find and says to scan the library first
 
 #### Scenario: Keep both
 - **WHEN** a person selects "Keep both" for "Copperfen Nights"

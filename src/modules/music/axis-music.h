@@ -1900,7 +1900,8 @@ typedef struct
 	guint64    size;
 	gboolean   own;		/* the album's own copy (its songs are linked) */
 	gchar     *reason;		/* what recognition said of it */
-	gchar     *digest;		/* of its files as they are, and of @lost */
+	gchar     *files_digest;	/* of its files as they are, and of @lost */
+	gchar     *digest;		/* of all that Delete this copy's page states: what a person confirms */
 	GPtrArray *names;		/* the names of the files Delete this copy moves */
 	GPtrArray *lost;		/* the songs only this copy holds, by title */
 	GArray    *lost_ids;	/* gint64: their recordings, in the same order */
@@ -1911,6 +1912,7 @@ typedef struct
 	gint64     album_id;
 	gchar     *label;
 	gchar     *signature;	/* of the copies, for Keep both */
+	gint64     retention_s;	/* how long the recycle folder keeps a file, as @digest has it */
 	GPtrArray *copies;		/* AxisMusicCopy */
 } AxisMusicCopies;
 
@@ -1930,11 +1932,16 @@ axis_music_copies_list(
 
 /* Delete this copy: the audio files of the copy @key moved into the
  * recycle folder of its disk (all of the album's own copy; of a second copy,
- * those matched to a track of the album), while the copy and the songs only
- * it holds are as @digest says (AXIS_MUSIC_ERROR_EXPIRED otherwise) and
- * another copy stays.  Refused while an import or a grab of the album is
- * open.  Once the own copy is gone, its second copies are recognized again
- * first.  *@moved: how many files went. */
+ * those matched to a track of the album), while all that its page states is
+ * as @digest says (AXIS_MUSIC_ERROR_EXPIRED otherwise) and another copy
+ * stays.  Refused, nothing moved, while an import or a grab of the album is
+ * open, and when a file of any of the copies is not where the index has it.
+ * When only this copy holds a song, "Get this album" is off, and that
+ * committed, before the first file moves.  Once the own copy is gone, its
+ * second copies are recognized again first.  When the transaction is lost
+ * after files moved, all of it is recorded again on other connections; what
+ * could not be is said by the error (%AXIS_MUSIC_ERROR_FAILED), as is a stop
+ * part-way.  *@moved: how many files went. */
 gboolean
 axis_music_copy_delete(
 	AxisMusic    *self,

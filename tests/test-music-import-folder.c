@@ -2044,8 +2044,32 @@ test_removed_stays_removed(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
 }
 
+/* The file at @path (data) becomes another one once the eighth file has gone
+ * to the recycle folder. */
+typedef struct
+{
+	const gchar *path;
+	gint         seen;		/* (atomic) */
+} ReplaceHook;
+
+static AxisImportHookVerdict
+replace_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	ReplaceHook *hook = data;
+
+	(void)import_id;
+	(void)file_id;
+	if (g_strcmp0(step, "duplicate_moved") == 0 && g_atomic_int_add(&hook->seen, 1) + 1 == 8)
+		g_assert_true(g_file_set_contents(hook->path, "another file", -1, NULL));
+	return AXIS_IMPORT_HOOK_GO;
+}
+
 /* Spec (music): A deletion of the album's own copy that stops part-way (a
- * file was replaced on disk since the scan): the history names the songs the
+ * file was replaced on disk after the look at each of them): the history names the songs the
  * album lost so far, and the reply what went and what stays. */
 static void
 test_stops_part_way(Fixture *fx, gconstpointer data)
@@ -2057,6 +2081,7 @@ test_stops_part_way(Fixture *fx, gconstpointer data)
 	g_autofree gchar *ninth = NULL;
 	g_autofree gchar *text = NULL;
 	const AxisMusicCopy *own;
+	ReplaceHook hook;
 	guint moved = 0;
 	gint64 album;
 
@@ -2071,23 +2096,26 @@ test_stops_part_way(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(own->lost->len, ==, 6);
 	key = g_strdup(own->key);
 	digest = g_strdup(own->digest);
-	/* (Its ninth file, in the order the deletion goes by, replaced on disk:
-	 * another inode, which the index does not know yet.) */
+	/* (Its ninth file, in the order the deletion goes by, replaced on disk
+	 * meanwhile: another inode, which the index does not know.) */
 	{
 		g_autofree gchar *rel = q(fx, "SELECT lf.rel_path FROM library_file lf JOIN music_file f ON f.file_id = lf.id"
 			" WHERE f.album_id = %" G_GINT64_FORMAT " ORDER BY lf.id OFFSET 8 LIMIT 1", album);
 
 		g_assert_cmpstr(rel, ==, "A Folder/Copperfen Nights/09 - Paper Boats.flac");
 		ninth = g_build_filename(fx->music_dir, rel, NULL);
-		g_assert_true(g_file_set_contents(ninth, "another file", -1, &error));
-		g_assert_no_error(error);
 	}
+	memset(&hook, 0, sizeof(hook));
+	hook.path = ninth;
+	axis_import_set_hook(fx->import, replace_hook, &hook);
 	g_assert_false(axis_music_copy_delete(fx->music, album, key, digest, "root", &moved, &error));
+	axis_import_set_hook(fx->import, NULL, NULL);
 	g_assert_nonnull(error);
 	g_assert_cmpuint(moved, ==, 8);
 	assert_contains(error->message, "8 of the 12 audio files of this copy went to the recycle folder of the disk, and "
 		"the other 4 stay where they are. 2 songs were in this copy only, so the album no longer has them: Low Fen "
-		"Light and Example Bay. Axis stopped there: the file on disk is not the one the library records");
+		"Light and Example Bay. Get this album is off, so that Axis does not download again the songs that only this "
+		"copy held. Axis stopped there: the file on disk is not the one the library records");
 	g_clear_error(&error);
 	text = q(fx, "SELECT text FROM music_event WHERE kind = 'copy_deleted'");
 	assert_contains(text, "Deleted a copy of this album on Duplicates. 8 audio files from the folder A Folder/Copperfen "

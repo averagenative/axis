@@ -40,7 +40,7 @@
  *    "not found", never "gone".  Nothing moves then and the album stays; the
  *    reply says to scan the library first.
  *  - "Get this album" is switched off, in a transaction of its own that is
- *    committed (switch_off()).  From then on, whatever happens (a file that
+ *    committed (axis_music_get_switch()).  From then on, whatever happens (a file that
  *    cannot be moved, a lost database, a daemon killed between two files),
  *    no search downloads again the songs that went: an album that stays is
  *    one that lacks songs, with its switch off.  (A search that began before
@@ -60,12 +60,17 @@
  * album is removed as Remove removes it (axis_music_remove_on()), in the
  * transaction that records the files' going.  When that transaction is lost
  * after files moved, the records of the files are made again, each on a
- * connection of its own, as Duplicates makes them (record_again()), the
- * album's history is told on another, and the reply says what went, what
- * did not, and what Axis finishes by itself (the clean-up job: a record
- * that could not be made then either).  Afterwards the media servers are
+ * connection of its own, as Duplicates makes them
+ * (axis_music_going_record_again()), the album's history is told on another,
+ * and the reply says what went, what did not, and what Axis finishes by
+ * itself (the clean-up job: a record that could not be made then either).
+ * Afterwards the media servers are
  * told once of each folder that files went from.  A person did it, so it
  * makes no notice.
+ *
+ * The steps that Delete this copy (axis-music-duplicates.c) shares are here
+ * as axis_music_going_*() and axis_music_get_switch*(): the look before the
+ * first move, the switch, the move, and the records made again.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -385,44 +390,51 @@ told_folder(
 	return g_strconcat(root, "/", bytes->str, NULL);
 }
 
-/* One file that goes, and what became of it. */
-typedef struct
-{
-	AxisImportExisting  file;	/* its texts are the rows' own */
-	gboolean            moved;	/* in the recycle folder */
-	gboolean            unrecorded_at_move;	/* and its record could not be made then */
-	gint64              recycle_row;
-	gchar              *recycle_path;
-} Going;
-
 static void
 going_clear(gpointer data)
 {
-	Going *g = data;
+	AxisMusicGoing *g = data;
 
 	g_free(g->recycle_path);
+}
+
+GArray *
+axis_music_going_new(void)
+{
+	GArray *going = g_array_new(FALSE, TRUE, sizeof(AxisMusicGoing));
+
+	g_array_set_clear_func(going, going_clear);
+	return going;
+}
+
+void
+axis_music_going_add(
+	GArray        *going,
+	AxisDbResult  *files,
+	guint          row
+){
+	AxisMusicGoing one;
+
+	memset(&one, 0, sizeof(one));
+	one.file.library_file_id = row_int(files, row, 0);
+	one.file.root_id = row_int(files, row, 1);
+	one.file.volume_id = row_int(files, row, 2);
+	one.file.root_path = (gchar *)axis_db_result_get_text(files, row, 3);
+	one.file.rel_path = (gchar *)axis_db_result_get_text(files, row, 4);
+	one.file.inode = row_int(files, row, 5);
+	one.file.size = row_int(files, row, 6);
+	g_array_append_val(going, one);
 }
 
 /* The files of GOING_SQL's rows, which must outlive them. */
 static GArray *
 going_of(AxisDbResult *files)
 {
-	GArray *going = g_array_new(FALSE, TRUE, sizeof(Going));
+	GArray *going = axis_music_going_new();
 	guint i;
 
-	g_array_set_clear_func(going, going_clear);
-	g_array_set_size(going, axis_db_result_get_n_rows(files));
-	for (i = 0; i < going->len; i++) {
-		AxisImportExisting *file = &g_array_index(going, Going, i).file;
-
-		file->library_file_id = row_int(files, i, 0);
-		file->root_id = row_int(files, i, 1);
-		file->volume_id = row_int(files, i, 2);
-		file->root_path = (gchar *)axis_db_result_get_text(files, i, 3);
-		file->rel_path = (gchar *)axis_db_result_get_text(files, i, 4);
-		file->inode = row_int(files, i, 5);
-		file->size = row_int(files, i, 6);
-	}
+	for (i = 0; i < axis_db_result_get_n_rows(files); i++)
+		axis_music_going_add(going, files, i);
 	return going;
 }
 
@@ -492,23 +504,20 @@ plan_locked(
 	return TRUE;
 }
 
-/* Each file looked at on the disk before the first one moves.  One that is
- * not where the index has it (it, or a folder on its way, deleted or
- * renamed): not found, and nothing is said to be gone.  Refused, nothing
- * changed, when one is not there or cannot be moved now. */
-static gboolean
-all_there(
-	AxisMusic               *self,
-	const AxisMusicRemoval  *plan,
-	const GArray            *going,
-	GError                 **error
+gboolean
+axis_music_going_all_there(
+	AxisMusic     *self,
+	const GArray  *going,
+	const gchar   *of,
+	const gchar   *stays,
+	GError       **error
 ){
 	g_autoptr(GPtrArray) missing = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *names = NULL;
 	guint i;
 
 	for (i = 0; i < going->len; i++) {
-		const Going *g = &g_array_index(going, Going, i);
+		const AxisMusicGoing *g = &g_array_index(going, AxisMusicGoing, i);
 		g_autoptr(GError) local = NULL;
 
 		if (axis_import_look_duplicate(self->import, &g->file, &local))
@@ -517,8 +526,11 @@ all_there(
 			g_ptr_array_add(missing, name_shown(g->file.rel_path));
 			continue;
 		}
-		g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "nothing went to the recycle folder, and the "
-			"album stays in Music: %c%s", g_ascii_tolower(local->message[0]), local->message + 1);
+		/* (A file that only has to be there, not to move.) */
+		if (g->stays)
+			continue;
+		g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "nothing went to the recycle folder, and %s: "
+			"%c%s", stays, g_ascii_tolower(local->message[0]), local->message + 1);
 		return FALSE;
 	}
 	if (missing->len == 0)
@@ -526,26 +538,26 @@ all_there(
 	names = axis_music_names_said(missing, NAMES_SHOWN);
 	g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "%u of the %u audio files of %s %s not found where "
 		"Axis recorded %s: %s. A file or its folder may have been renamed, moved or deleted since the last scan. "
-		"Nothing was moved, and the album stays in Music. Let Axis look at the disk again first: scan the library, "
-		"then open this page again", missing->len, going->len, plan->title, missing->len == 1 ? "was" : "were",
-		missing->len == 1 ? "it" : "them", names);
+		"Nothing was moved, and %s. Let Axis look at the disk again first: scan the library, "
+		"then open this page again", missing->len, going->len, of, missing->len == 1 ? "was" : "were",
+		missing->len == 1 ? "it" : "them", names, stays);
 	return FALSE;
 }
 
-/* "Get this album" of the album, on @conn's transaction: off (*@was_on:
- * whether it was on), or on again; its history says why. */
-static gboolean
-switch_to(
-	AxisDbConn              *conn,
-	const AxisMusicRemoval  *plan,
-	gint64                   title_id,
-	gboolean                 on,
-	const gchar             *user,
-	gboolean                *changed,
-	GError                 **error
+gboolean
+axis_music_get_switch(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	gboolean      on,
+	const gchar  *text,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
-	g_autofree gchar *album = int_text(plan->album_id);
+	g_autofree gchar *album = int_text(album_id);
 	const gchar *params[2];
 
 	params[0] = album;
@@ -554,20 +566,18 @@ switch_to(
 	        " WHERE id = $1::bigint AND get_missing <> $2::boolean RETURNING id", 2, params, &row, error))
 		return FALSE;
 	*changed = axis_db_result_get_n_rows(row) > 0;
-	return !*changed || axis_music_store_event(conn, plan->album_id, title_id, plan->label, "changed", on ?
-		"Get this album is on again: Remove and recycle its files moved nothing." : "Get this album was switched off "
-		"by Remove and recycle its files, before it moves the first file, so that Axis does not download the songs "
-		"again.", user, 0, 0, error);
+	return !*changed || axis_music_store_event(conn, album_id, title_id, label, "changed", text, user, 0, 0, error);
 }
 
-/* Nothing moved after the switch was turned off: on again, on a connection
- * of its own (the action's may be lost).  %FALSE when it stays off. */
-static gboolean
-switch_back(
-	AxisMusic               *self,
-	const AxisMusicRemoval  *plan,
-	gint64                   title_id,
-	const gchar             *user
+void
+axis_music_get_switch_back(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
 ){
 	g_autoptr(GError) local = NULL;
 	AxisDbConn *conn = axis_db_pool_acquire(self->pool, &local);
@@ -575,45 +585,49 @@ switch_back(
 	gboolean ok;
 
 	ok = conn != NULL && axis_db_conn_begin(conn, &local) &&
-		switch_to(conn, plan, title_id, TRUE, user, &changed, &local) && axis_db_conn_commit(conn, &local);
+		axis_music_get_switch(conn, album_id, title_id, label, TRUE, text, user, &changed, &local) &&
+		axis_db_conn_commit(conn, &local);
 	if (conn != NULL) {
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
 	}
-	if (!ok)
-		g_warning("music: Get this album of album %" G_GINT64_FORMAT " could not be switched on again: %s",
-			plan->album_id, local != NULL ? local->message : "unknown");
-	return ok;
+	if (ok)
+		return;
+	g_warning("music: Get this album of album %" G_GINT64_FORMAT " could not be switched on again: %s", album_id,
+		local != NULL ? local->message : "unknown");
+	if (error != NULL && *error != NULL) {
+		g_autoptr(GError) why = g_steal_pointer(error);
+
+		g_set_error(error, why->domain, why->code, "%s%s Get this album is off now, and could not be switched on "
+			"again: switch it on on the album's page", why->message, g_str_has_suffix(why->message, ".") ? "" : ".");
+	}
 }
 
-/* The action's transaction is over without its commit, after files moved:
- * the records it held of them went with it.  Each is made again, on a
- * connection of its own, as Duplicates makes them again; one that cannot be
- * is the cleanup job's to finish. */
-static void
-record_again(
-	AxisMusic               *self,
-	const AxisMusicRemoval  *plan,
-	GArray                  *going,
-	const gchar             *user,
-	AxisMusicRecycled       *done
+guint
+axis_music_going_record_again(
+	AxisMusic    *self,
+	gint64        album_id,
+	const gchar  *label,
+	GArray       *going,
+	const gchar  *user
 ){
+	guint unrecorded = 0;
 	guint i;
 
-	done->unrecorded = 0;
 	for (i = 0; i < going->len; i++) {
-		Going *g = &g_array_index(going, Going, i);
+		AxisMusicGoing *g = &g_array_index(going, AxisMusicGoing, i);
 		g_autoptr(GError) local = NULL;
 
 		if (!g->moved)
 			continue;
-		if (!axis_import_record_duplicate(self->import, NULL, g->recycle_row, g->recycle_path, &g->file, plan->label,
-		        user, &local)) {
-			done->unrecorded++;
+		if (!axis_import_record_duplicate(self->import, NULL, g->recycle_row, g->recycle_path, &g->file, label, user,
+		        &local)) {
+			unrecorded++;
 			g_warning("music: a file of album %" G_GINT64_FORMAT " is in the recycle folder, and its record could not "
-				"be made (the cleanup finishes it): %s", plan->album_id, local != NULL ? local->message : "unknown");
+				"be made (the cleanup finishes it): %s", album_id, local != NULL ? local->message : "unknown");
 		}
 	}
+	return unrecorded;
 }
 
 /* Whether Music no longer has the album, as far as the database can be
@@ -668,7 +682,7 @@ tell_servers(
 	guint i;
 
 	for (i = 0; i < going->len; i++) {
-		const Going *g = &g_array_index(going, Going, i);
+		const AxisMusicGoing *g = &g_array_index(going, AxisMusicGoing, i);
 		gchar *path = g->moved ? told_folder(axis_db_result_get_text(files, i, 10), axis_db_result_get_text(files, i, 9),
 			folder, g->file.root_id == root_id) : NULL;
 
@@ -685,31 +699,28 @@ tell_servers(
 	}
 }
 
-/* The files moved one at a time, in the page's order, their records on
- * @conn's transaction.  Stops at the first that could not be moved, or
- * whose record could not be made (@error says that the cleanup job
- * finishes it). */
-static gboolean
-move_files(
-	AxisMusic               *self,
-	AxisDbConn              *conn,
-	const AxisMusicRemoval  *plan,
-	GArray                  *going,
-	const gchar             *user,
-	AxisMusicRecycled       *done,
-	GError                 **error
+gboolean
+axis_music_going_move(
+	AxisMusic    *self,
+	AxisDbConn   *conn,
+	const gchar  *label,
+	GArray       *going,
+	const gchar  *user,
+	guint        *moved,
+	GError      **error
 ){
 	guint i;
 
 	for (i = 0; i < going->len; i++) {
-		Going *g = &g_array_index(going, Going, i);
-		/* (No owner recorded, as Delete this copy records none: a file put
-		 * back from Recycled duplicates comes back as a file of no album.) */
-		gboolean ok = axis_import_retire_duplicate(self->import, conn, &g->file, plan->label, user, NULL, 0, NULL,
+		AxisMusicGoing *g = &g_array_index(going, AxisMusicGoing, i);
+		/* (No owner recorded: a file put back from Recycled duplicates comes
+		 * back as a file of no album, and recognition looks at its folder
+		 * again; the import's link of a song needs the match of its run.) */
+		gboolean ok = axis_import_retire_duplicate(self->import, conn, &g->file, label, user, NULL, 0, NULL,
 			&g->recycle_row, &g->recycle_path, &g->moved, error);
 
 		if (g->moved)
-			done->moved++;
+			(*moved)++;
 		if (!ok) {
 			g->unrecorded_at_move = g->moved;
 			return FALSE;
@@ -762,8 +773,10 @@ axis_music_remove_and_recycle(
 	if (!plan_locked(self, conn, digest, first, &looked, &title_id, NULL, NULL, error))
 		goto out;
 	going = going_of(looked);
-	if (!all_there(self, first, going, error) ||
-	    !switch_to(conn, first, title_id, FALSE, user, &was_on, error) || !axis_db_conn_commit(conn, error))
+	if (!axis_music_going_all_there(self, going, first->title, "the album stays in Music", error) ||
+	    !axis_music_get_switch(conn, album_id, title_id, first->label, FALSE, "Get this album was switched off by Remove "
+	        "and recycle its files, before it moves the first file, so that Axis does not download the songs again.",
+	        user, &was_on, error) || !axis_db_conn_commit(conn, error))
 		goto out;
 	/* Then the files, in a transaction that holds the album again, and only
 	 * if all is still as it was.  (The links of its songs held, as the import
@@ -776,7 +789,7 @@ axis_music_remove_and_recycle(
 	going = going_of(files);
 	done->going = plan->files;
 	done->retention_s = plan->retention_s;
-	(void)move_files(self, conn, plan, going, user, done, &stopped);
+	(void)axis_music_going_move(self, conn, plan->label, going, user, &done->moved, &stopped);
 	if (stopped != NULL && done->moved == 0) {
 		g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "nothing went to the recycle folder, and the "
 			"album stays in Music: %c%s", g_ascii_tolower(stopped->message[0]), stopped->message + 1);
@@ -804,14 +817,14 @@ axis_music_remove_and_recycle(
 		 * again, and the history, on connections of their own (the album's
 		 * lock goes first). */
 		axis_db_conn_rollback(conn, NULL);
-		record_again(self, plan, going, user, done);
+		done->unrecorded = axis_music_going_record_again(self, album_id, plan->label, going, user);
 		if (stopped == NULL && is_removed(self, album_id)) {
 			/* (Only the answer to the commit was lost.) */
 			done->removed = TRUE;
 			goto told;
 		}
 		/* (Stopped because the database went: said once, below.) */
-		if (g_array_index(going, Going, done->moved - 1).unrecorded_at_move)
+		if (g_array_index(going, AxisMusicGoing, done->moved - 1).unrecorded_at_move)
 			g_clear_error(&stopped);
 		g_free(words);
 		words = went_words(done, "this album");
@@ -842,12 +855,9 @@ told:
 nothing:
 	/* Nothing moved, so the album is as it was. */
 	axis_db_conn_rollback(conn, NULL);
-	if (was_on && !switch_back(self, first, title_id, user) && error != NULL && *error != NULL) {
-		g_autoptr(GError) why = g_steal_pointer(error);
-
-		g_set_error(error, why->domain, why->code, "%s%s Get this album is off now, and could not be switched on "
-			"again: switch it on on the album's page", why->message, g_str_has_suffix(why->message, ".") ? "" : ".");
-	}
+	if (was_on)
+		axis_music_get_switch_back(self, album_id, title_id, first->label, "Get this album is on again: Remove and "
+			"recycle its files moved nothing.", user, error);
 out:
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
