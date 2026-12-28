@@ -5596,6 +5596,63 @@ out:
 	return ok;
 }
 
+/* (Declared in axis-music-private.h.)  As record_how() judges a folder whose
+ * album's releases are stored, and nothing recorded. */
+gboolean
+axis_music_identify_only_fit_now(
+	AxisMusic  *self,
+	gint64      unit_id,
+	gboolean   *only_fit,
+	GError    **error
+){
+	g_autoptr(Unit) unit = NULL;
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) local = NULL;
+	g_autoptr(AxisDbResult) list = NULL;
+	g_autofree AxisMusicFileFacts *facts = NULL;
+	g_autofree gchar *title = NULL;
+	How how = { NULL, NULL, FALSE, APART_NOT };
+	const gchar *params[1];
+	Group2 *group;
+	AxisDbConn *conn;
+	gboolean ok = FALSE;
+
+	*only_fit = FALSE;
+	unit = load_unit(self, unit_id, TRUE, &local);
+	if (unit == NULL) {
+		if (local == NULL)
+			return TRUE;
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	facts = file_facts(unit, keep);
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	title = int_text(unit->known);
+	params[0] = title;
+	group = load_group(conn, unit->known, error);
+	if (group == NULL || !load_releases(conn, unit->known, NULL, RELEASES_PLAIN, &group->releases, error))
+		goto out;
+	weigh_group(unit, facts, group);
+	if (group->releases->len == 0 && !weigh_bare(conn, unit, facts, group, error))
+		goto out;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM meta_music_group WHERE title_id = $1::bigint"
+	        " AND releases_fetched_at IS NOT NULL AND releases_whole", 1, params, &list, error))
+		goto out;
+	if (!how_chosen(conn, unit, facts, group, axis_db_result_get_n_rows(list) > 0, &how, error))
+		goto out;
+	*only_fit = strcmp(how.how, "only_fit") == 0 && how.apart != APART_YEAR && how.apart != APART_LENGTH;
+	ok = TRUE;
+
+out:
+	if (group != NULL)
+		group2_free(group);
+	axis_db_pool_release(self->pool, conn);
+	g_free(how.fits);
+	return ok;
+}
+
 /* ── The run ────────────────────────────────────────────────────── */
 
 /* The next folder to read, or to match (0 for none); one that waits is

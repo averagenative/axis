@@ -94,6 +94,9 @@ struct _AxisMusic
 	/* For tests: the entries one look at an import folder reads at most (0:
 	 * AXIS_IMPORT_WATCH_MAX_ENTRIES). */
 	guint         import_look_max;
+	/* For tests: what a comparison of tags is told of the disk and of Axis's
+	 * rights (axis_music_fix_set_hooks()); not owned. */
+	const AxisMusicFixHooks *fix_hooks;
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -552,6 +555,29 @@ void
 axis_music_web_import_folder_register(
 	AxisMusic *self,
 	AxisWeb   *web
+);
+
+/* The credit of a track, a recording, a release or an album, and its artists'
+ * ids in the credit's order, one to a line: (credit, n, mbids) of a lateral
+ * join. */
+#define AXIS_MUSIC_CREDIT_SQL(column) "(SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), ''" \
+	" ORDER BY c.position) AS credit, count(*) AS n, string_agg(ar.mbid::text, E'\\n' ORDER BY c.position) AS mbids" \
+	" FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c." column ")"
+
+/*
+ * (Fix tags, axis-music-fix-compare.c.)  Whether the recognized folder
+ * @unit_id would be recorded today, by the releases of its album as they are
+ * stored now, as one whose files fit its release alone (only_fit), told apart
+ * from the others by more than the year or a length just over the limit:
+ * recognition's own test (axis-music-identify.c, how_chosen()) made again.
+ * Reads the database only: it asks MusicBrainz nothing and writes nothing.
+ */
+gboolean
+axis_music_identify_only_fit_now(
+	AxisMusic  *self,
+	gint64      unit_id,
+	gboolean   *only_fit,
+	GError    **error
 );
 
 /* Fix tags (axis-music-fix.c): the checks of its settings' values. */

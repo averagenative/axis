@@ -3075,6 +3075,13 @@ test_tags_credits(Fixture *fx, gconstpointer data)
 static void
 test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 {
+	static const struct
+	{
+		const gchar *day;
+		const gchar *precision;
+		const gchar *expected;
+	} firsts[] = { { "'2018-11-02'", "'day'", "2018-11-02" }, { "'2018-11-01'", "'month'", "2018-11" },
+		{ "'2018-01-01'", "'year'", "2018" }, { "NULL", "NULL", "2018" } };
 	gboolean various = g_strcmp0(data, "various") == 0;
 	gboolean mp3 = g_strcmp0(data, "mp3") == 0;
 	const gchar *release = mp3 ? MP3_RELEASE : FLAC;
@@ -3163,6 +3170,18 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 	}
 	after = q(fx, "SELECT string_agg(f::text, '' ORDER BY f.id) FROM music_file f");
 	g_assert_cmpstr(after, ==, before);
+	/* The album's first release date is as precise as Axis has it. */
+	for (i = 0; i < G_N_ELEMENTS(firsts); i++) {
+		g_autofree gchar *sql = g_strdup_printf("UPDATE meta_title SET year = 2018, release_date = %s, date_precision = %s"
+			" WHERE id = (SELECT title_id FROM music_album WHERE id = %" G_GINT64_FORMAT ")", firsts[i].day,
+			firsts[i].precision, album);
+
+		axis_test_db_exec(fx->t->db, sql);
+		if (!axis_music_file_tag_fields(fx->music, song, &f, &why))
+			g_error("%s: %s", firsts[i].expected, why);
+		g_assert_cmpstr(f.original_date, ==, firsts[i].expected);
+		axis_music_tag_fields_clear(&f);
+	}
 	{
 		g_autofree gchar *sql = g_strdup_printf("UPDATE music_file SET track_id = NULL WHERE id = %" G_GINT64_FORMAT,
 			song);

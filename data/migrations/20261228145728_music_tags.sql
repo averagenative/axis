@@ -5,7 +5,7 @@
 -- (add-music-module, stage 6, task 8.3; design.md section 13, The record.)
 -- A comparison reads the tags of an album's files, writes no file, and keeps
 -- here what a write would change.  A person reads it as the album's plan.
--- Nothing fills these tables yet: the comparison is task 8.4.
+-- The comparison of an album (axis-music-fix-compare.c, task 8.4) fills them.
 --
 --  - music_tag_plan: one comparison: what it covers (an album, an artist, a
 --    library folder, or every album in scope), who asked for it, and the
@@ -221,11 +221,12 @@ CREATE TABLE music_tag_change (
 		'disc', 'date', 'original_date', 'release', 'compilation')),
 	-- What a write takes out or replaces has its bytes, also where it cannot
 	-- be decoded: an undo reads them.  A value with no old one at its place
-	-- is 'added', not 'changed'.
+	-- is 'added', not 'changed', and an old one with no value after it is
+	-- 'removed'.
 	CONSTRAINT music_tag_change_action CHECK (CASE action
 		WHEN 'added' THEN before IS NULL AND before_bytes IS NULL AND after IS NOT NULL
 		WHEN 'removed' THEN before_bytes IS NOT NULL AND after IS NULL
-		WHEN 'changed' THEN before_bytes IS NOT NULL
+		WHEN 'changed' THEN before_bytes IS NOT NULL AND after IS NOT NULL
 		WHEN 'style' THEN before IS NOT NULL AND before_bytes IS NOT NULL AND after IS NOT NULL
 		WHEN 'kept' THEN true
 		WHEN 'same' THEN true

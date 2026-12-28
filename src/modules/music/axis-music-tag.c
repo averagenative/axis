@@ -53,9 +53,12 @@ dropped(gunichar c)
 		(c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
 }
 
-gchar *
-axis_music_tag_clean(const gchar *value)
-{
+/* @value cleaned, cut to @max bytes. */
+static gchar *
+clean_to(
+	const gchar *value,
+	gsize        max
+){
 	GString *out;
 	const gchar *p;
 
@@ -68,7 +71,7 @@ axis_music_tag_clean(const gchar *value)
 
 		if (dropped(c))
 			continue;
-		if (out->len + n > AXIS_MUSIC_TAG_VALUE_MAX)
+		if (n > max - out->len)
 			break;
 		g_string_append_len(out, p, (gssize)n);
 	}
@@ -79,6 +82,20 @@ axis_music_tag_clean(const gchar *value)
 		return NULL;
 	}
 	return g_string_free(out, FALSE);
+}
+
+gchar *
+axis_music_tag_clean(const gchar *value)
+{
+	return clean_to(value, AXIS_MUSIC_TAG_VALUE_MAX);
+}
+
+gboolean
+axis_music_tag_clean_cuts(const gchar *value)
+{
+	g_autofree gchar *whole = clean_to(value, G_MAXSIZE);
+
+	return whole != NULL && strlen(whole) > AXIS_MUSIC_TAG_VALUE_MAX;
 }
 
 gboolean
@@ -718,11 +735,8 @@ txxx_value(
 	return NULL;
 }
 
-/* Every release id of @file, under each of the keys Axis owns for it, in
- * the file's order; "" for one that cannot be read (one with a NUL in it
- * among them). */
-static GPtrArray *
-release_ids(const AxisMusicTagFile *file)
+GPtrArray *
+axis_music_tag_file_release_ids(const AxisMusicTagFile *file)
 {
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
 	gboolean mp3 = file->kind == AXIS_MUSIC_TAG_MP3;
@@ -771,7 +785,7 @@ axis_music_tag_file_of_release(
 
 	if (!axis_music_tag_uuid_valid(release_id))
 		return FALSE;
-	ids = release_ids(file);
+	ids = axis_music_tag_file_release_ids(file);
 	for (i = 0; i < ids->len; i++) {
 		if (strcmp(g_ptr_array_index(ids, i), release_id) != 0)
 			return FALSE;
@@ -789,7 +803,7 @@ axis_music_tag_file_names_other_release(
 
 	if (!axis_music_tag_uuid_valid(release_id))
 		return FALSE;
-	ids = release_ids(file);
+	ids = axis_music_tag_file_release_ids(file);
 	for (i = 0; i < ids->len; i++) {
 		g_autofree gchar *id = g_ascii_strdown(g_ptr_array_index(ids, i), -1);
 
@@ -894,10 +908,8 @@ axis_music_tag_changes_free(AxisMusicTagChanges *changes)
 	g_free(changes);
 }
 
-/* "4", "04" or "4/12" of @length bytes: its number, and its total or -1
- * without one. */
-static gboolean
-position_read(
+gboolean
+axis_music_tag_position_read(
 	const gchar *text,
 	gsize        length,
 	gint64      *number,
@@ -949,8 +961,8 @@ same_value(
 	case AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL:
 	case AXIS_MUSIC_TAG_FIELD_DISC:
 	case AXIS_MUSIC_TAG_FIELD_DISC_TOTAL:
-		return position_read(held->value, held->length, &a, &a_total) &&
-			position_read(value->value, value->length, &b, &b_total) && a == b && a_total == b_total;
+		return axis_music_tag_position_read(held->value, held->length, &a, &a_total) &&
+			axis_music_tag_position_read(value->value, value->length, &b, &b_total) && a == b && a_total == b_total;
 	default:
 		return FALSE;
 	}

@@ -2543,13 +2543,6 @@ album_decide(
 
 /* ── A song's tags (design.md section 8) ────────────────────────── */
 
-/* The credit of a track, a recording or an album, and its artists' ids in
- * the credit's order, one to a line: (credit, n, mbids) of the lateral
- * joins. */
-#define CREDIT_OF(column) "(SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), ''" \
-	" ORDER BY c.position) AS credit, count(*) AS n, string_agg(ar.mbid::text, E'\\n' ORDER BY c.position) AS mbids" \
-	" FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c." column ")"
-
 /* A text of lines as a list, %NULL for none or an empty one. */
 static gchar **
 lines_list(const gchar *text)
@@ -2578,7 +2571,11 @@ tag_fields(
 	if (!axis_db_pool_exec(self->pool, "SELECT t.title, rel.title, t.medium, t.position, m.track_count,"
 	        " rel.media_count, CASE rel.date_precision WHEN 'day' THEN to_char(rel.release_date, 'YYYY-MM-DD')"
 	        " WHEN 'month' THEN to_char(rel.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(rel.release_date, 'YYYY')"
-	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END, rel.mbid, tt.provider_id,"
+	        /* The group's first release date, as precise as MusicBrainz gives
+	         * it; its year where Axis has no more. */
+	        " END, coalesce(CASE tt.date_precision WHEN 'day' THEN to_char(tt.release_date, 'YYYY-MM-DD')"
+	        " WHEN 'month' THEN to_char(tt.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(tt.release_date, 'YYYY')"
+	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END), rel.mbid, tt.provider_id,"
 	        " rec.mbid, t.mbid, rel.status,"
 	        /* The release's types as MusicBrainz Picard writes them, the
 	         * primary first; none when MusicBrainz gave a secondary type
@@ -2592,9 +2589,9 @@ tag_fields(
 	        " JOIN meta_title tt ON tt.id = rel.title_id LEFT JOIN meta_music_group g ON g.title_id = tt.id"
 	        " JOIN meta_music_medium m ON m.release_id = t.release_id AND m.position = t.medium"
 	        " JOIN meta_music_recording rec ON rec.id = t.recording_id"
-	        " LEFT JOIN LATERAL " CREDIT_OF("track_id = t.id") " tc ON true"
-	        " LEFT JOIN LATERAL " CREDIT_OF("recording_id = rec.id") " rc ON true"
-	        " LEFT JOIN LATERAL " CREDIT_OF("title_id = tt.id") " ac ON true"
+	        " LEFT JOIN LATERAL " AXIS_MUSIC_CREDIT_SQL("track_id = t.id") " tc ON true"
+	        " LEFT JOIN LATERAL " AXIS_MUSIC_CREDIT_SQL("recording_id = rec.id") " rc ON true"
+	        " LEFT JOIN LATERAL " AXIS_MUSIC_CREDIT_SQL("title_id = tt.id") " ac ON true"
 	        " WHERE t.id = $1::bigint", 1, params, &row, &local)) {
 		*why = g_strdup_printf("its tags could not be read from the store (%s)", local->message);
 		return FALSE;
