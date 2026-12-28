@@ -2484,6 +2484,7 @@ column	music_import_folder.look_pass	type=bigint	null=no	default=0	identity=	gen
 column	music_import_folder.pass_clean	type=boolean	null=no	default=true	identity=	generated=
 column	music_import_folder.profile_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_import_folder.root_id	type=bigint	null=no	default=	identity=	generated=
+column	music_import_folder.tags	type=boolean	null=no	default=false	identity=	generated=
 column	music_import_folder.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_import_folder.updated_by	type=text	null=yes	default=	identity=	generated=
 column	music_profile.built_in	type=boolean	null=no	default=false	identity=	generated=

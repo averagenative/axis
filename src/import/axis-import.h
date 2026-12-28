@@ -3280,7 +3280,11 @@ axis_import_take_back_handed(
  * row dropped from the index, its link with it).  Refused, changing nothing,
  * when the file on disk is not the regular file recorded or has another name
  * (a hard link), and by the guard (read-only storage, a volume that is
- * offline or read-only).  Its subtitles are left.
+ * offline or read-only).  Nothing at its name, or a folder on its way not
+ * there, is %G_IO_ERROR_NOT_FOUND (nothing moved), so that a caller can tell
+ * a file that is not where the library has it (deleted, or it or its folder
+ * renamed or moved since the last scan) from one that is not the file
+ * recorded.  Its subtitles are left.
  *
  * @conn: the transaction that holds the title and the links of the files,
  *   locked.  The record after the move (the recycle row kept, the index row
@@ -3317,6 +3321,21 @@ axis_import_retire_duplicate(
 	gint64                    *recycle_row,
 	gchar                    **recycle_path,
 	gboolean                  *moved,
+	GError                   **error
+);
+
+/**
+ * axis_import_look_duplicate:
+ *
+ * Whether axis_import_retire_duplicate() could move @file now, as far as a
+ * look tells: the same checks through the same write guard, with the same
+ * errors.  Changes nothing.  For a caller that moves several files and
+ * wants to know of one that is not there before it moves the first.
+ */
+gboolean
+axis_import_look_duplicate(
+	AxisImport                *self,
+	const AxisImportExisting  *file,
 	GError                   **error
 );
 

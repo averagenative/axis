@@ -36,7 +36,9 @@
  *   POST /music/profiles/:id         a profile's wait (wait=, days) and the
  *                                    words it refuses (words=, one a line)
  *
- * Music on disk and Missing songs are in axis-music-web-disk.c.
+ * Music on disk and Missing songs are in axis-music-web-disk.c; Remove and
+ * recycle its files (/music/albums/:id/remove-files), the second button of
+ * Remove's page, in axis-music-remove.c.
  *
  * Anyone logged in sees the albums and their states; every action is an
  * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
@@ -474,6 +476,14 @@ done_notice(HtmxRequest *request)
 		text = "Saved: the album's songs are counted against the release marked below.";
 	else if (g_strcmp0(done, "removed") == 0)
 		text = "Removed: Axis does not manage that album any more. Its history keeps its name.";
+	else if (g_strcmp0(done, "removed-recycled") == 0)
+		text = "Removed with its files: Axis does not manage that album any more, and the files it had linked to the "
+			"album's songs are in the recycle folder of their disk. Its history keeps its name, and says how many "
+			"went.";
+	else if (g_strcmp0(done, "removed-deleted") == 0)
+		text = "Removed with its files: Axis does not manage that album any more. The recycle folder keeps nothing now, "
+			"so the files Axis had linked to the album's songs are deleted for good at its next cleanup. Its history "
+			"keeps its name, and says how many went.";
 	else if (g_strcmp0(done, "search-queued") == 0)
 		text = "Axis is searching the indexers for this album. The Search card below shows what they answered.";
 	else if (g_strcmp0(done, "search-in-hand") == 0)
@@ -1068,6 +1078,7 @@ typedef struct
 	gint64          copy_unit;	/* a copy on disk its search waits for (Music on disk), 0 for none */
 	gchar          *copy_folder;	/* that copy's folder, shown */
 	gchar          *copy_root;	/* and its Music folder's name */
+	AxisMusicRemoval *removal;	/* (nullable) Remove's page: its files, and whether they can be recycled */
 	GError         *error;
 } AlbumWork;
 
@@ -1091,6 +1102,7 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->songs, axis_music_songs_free);
 	g_free(work->copy_folder);
 	g_free(work->copy_root);
+	g_clear_pointer(&work->removal, axis_music_removal_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -1982,8 +1994,21 @@ confirm_run(
 	(void)axis_music_get(self, work->id, &work->facts, &work->error);
 }
 
+/* Remove's page: the album, and what Remove and recycle its files would
+ * move (its files, for the sentence and the second button). */
+static void
+remove_page_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	AlbumWork *work = data;
+
+	if (axis_music_get(self, work->id, &work->facts, &work->error) && work->facts != NULL)
+		(void)axis_music_removal_read(self, work->id, &work->removal, &work->error);
+}
+
 static HtmxResponse *
-confirm_done(
+remove_page_done(
 	AxisMusic   *self,
 	HtmxRequest *request,
 	gpointer     data
@@ -1993,20 +2018,33 @@ confirm_done(
 	g_autofree gchar *back = NULL;
 	g_autofree gchar *action = NULL;
 	g_autofree gchar *outcome = NULL;
-	HtmxForm *form;
+	g_autofree gchar *files = NULL;
+	gboolean for_good;
+	guint n;
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
-	if (work->facts == NULL)
+	if (work->facts == NULL || work->removal == NULL)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such album in Music.");
 	back = album_href(work->id);
 	action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", work->id);
 	ADD(content, heading(1, "Remove this album?"));
-	/* (Stage 1c adds the files: they stay where they are, or a second
-	 * button moves them to the recycle folder.)  A download sent for it
+	/* Its files stay where they are, in the folders named; the second
+	 * button, Remove and recycle its files, moves them to the recycle folder
+	 * from a page of its own (axis-music-remove.c).  A download sent for it
 	 * stays at its client, unfollowed: the page names it, and says that
 	 * adding the album again downloads it again, since nothing then ties
 	 * that download to the album. */
+	n = work->removal->files;
+	for_good = work->removal->retention_s == 0;
+	if (n > 0) {
+		g_autofree gchar *where = axis_music_names_said(work->removal->folders, 5);
+
+		files = g_strdup_printf("Its %u audio file%s stay%s where %s %s, in %s: nothing is deleted.", n, n == 1 ? "" :
+			"s", n == 1 ? "s" : "", n == 1 ? "it" : "they", n == 1 ? "is" : "are", where);
+	} else {
+		files = g_strdup("It has no files in a library, so nothing is deleted.");
+	}
 	if (work->facts->grab_id != 0) {
 		const gchar *release = work->facts->grab_release != NULL ? work->facts->grab_release : "its release";
 
@@ -2015,25 +2053,33 @@ confirm_done(
 			"it and downloads it again. No follow of an artist adds it again. %s Its details stay known, and its "
 			"history keeps its name.", work->facts->title,
 			release, work->facts->grab_completed ? "has finished and stays where its download client put it" :
-			"was sent already and stays at its download client", work->facts->songs > 0 ? "Its files in the Music "
-			"folder stay where they are: nothing is deleted." : "It has no files in a library, so nothing is deleted.");
+			"was sent already and stays at its download client", files);
 	} else {
 		outcome = g_strdup_printf("%s is removed from Music: Axis stops looking after it. %s Its details stay known, "
 			"and its history keeps its name. You can add it again later; no follow of an artist adds it again.",
-			work->facts->title, work->facts->songs > 0 ?
-			"Its files in the Music folder stay where they are: nothing is deleted." : "It has no files in a library, so "
-			"nothing is deleted.");
+			work->facts->title, files);
 	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
-	form = post_form(request, action);
-	ADD(form, hidden("confirm", "yes"));
-	ADD(form, submit_button("Remove", "button-danger"));
-	ADD(content, form);
+	if (n > 0)
+		ADD(content, axis_web_storage_text(NULL, for_good ? "To remove it and delete those files for good as well, "
+			"select Remove and delete its files for good: the recycle folder keeps nothing now "
+			"(import.recycle_retention is 0). Its own page says what goes and what stays before anything is moved." :
+			"To remove it and move those files to the recycle folder of their disk as well, select Remove and recycle "
+			"its files. Its own page says what goes and what stays before anything is moved."));
 	{
-		HtmxP *line = htmx_p_new();
+		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
+		HtmxNode *form;
 
-		ADD(line, axis_web_browser_link(back, "Keep it, and go back to the album"));
-		ADD(content, line);
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back, "Keep it, and go back to the album");
+		form = axis_web_action_row_post(row, AXIS_WEB_ACTION_DANGER, action, "Remove");
+		ADD(form, hidden("confirm", "yes"));
+		if (n > 0) {
+			g_autofree gchar *recycle = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove-files", work->id);
+
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, recycle, for_good ?
+				"Remove and delete its files for good" : "Remove and recycle its files");
+		}
+		ADD(content, axis_web_action_row_end(g_steal_pointer(&row)));
 	}
 	return axis_web_page_respond(request, "Remove this album?", HTMX_NODE(content));
 }
@@ -2170,7 +2216,7 @@ handle_remove_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work = g_new0(AlbumWork, 1);
 	work->id = id;
 	work->admin = TRUE;
-	return axis_music_web_dispatch(user_data, request, confirm_run, confirm_done, work, album_work_free);
+	return axis_music_web_dispatch(user_data, request, remove_page_run, remove_page_done, work, album_work_free);
 }
 
 /* ── Adding music ───────────────────────────────────────────────── */
@@ -5092,6 +5138,7 @@ axis_music_web_register(
 	axis_music_web_disk_register(self, web);
 	axis_music_web_import_folder_register(self, web);
 	axis_music_duplicates_register(self, web);
+	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */
 	manual_info.own = axis_music_judge_info();

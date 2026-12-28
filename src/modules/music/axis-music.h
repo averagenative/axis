@@ -776,6 +776,118 @@ axis_music_remove(
 	GError      **error
 );
 
+/**
+ * AxisMusicRemoval:
+ * @files: the files that go: each present file of the library that Axis
+ *   linked to one of the album's songs (music_file), and no other
+ * @names: their names, shown, in the order they go
+ * @folders: the folders they are in, shown ("Bo Sample/Copperfen Nights
+ *   (2019) in music")
+ * @top: one of them is the top of a Music folder, whose folders below are
+ *   not the album's: @stay counts only the files right in it
+ * @stay: every other present file in those folders, in the album's own
+ *   folder and in the folders below them, which stays: a cover, a log, a
+ *   song Axis did not link to the album's songs, a file of another album
+ * @stay_audio: of those, the audio files: recognition looks at their folder
+ *   again once the others went, and may add the album again
+ * @stay_names: their names, shown, from the folder that they are in or below
+ * @copies: the folders of the album's second copies, shown, which stay
+ * @linked: of the files that go, those that the index records with another
+ *   name on their disk (a hard link), which Axis never moves
+ * @busy: an import or a download of the album is open
+ * @retention_s: how long the recycle folder keeps a file, as set now
+ * @digest: of what the page states: the album's name, @retention_s, every
+ *   file that goes (its id, inode, size, number of names and path), every
+ *   file that stays (its id and path) and every second copy
+ *
+ * What Remove and recycle its files does to one album (task 3.12), as the
+ * page shows it and as the action reads it again before it moves anything.
+ */
+typedef struct
+{
+	gint64     album_id;
+	gchar     *title;
+	gchar     *label;
+	guint      files;
+	guint64    size;
+	GPtrArray *names;
+	GPtrArray *folders;
+	gboolean   top;
+	guint      stay;
+	guint      stay_audio;
+	GPtrArray *stay_names;
+	GPtrArray *copies;
+	guint      linked;
+	gboolean   busy;
+	gint64     retention_s;
+	gchar     *digest;
+} AxisMusicRemoval;
+
+void
+axis_music_removal_free(AxisMusicRemoval *removal);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicRemoval, axis_music_removal_free)
+
+/* What removing the album @album_id with its files does now (*@removal
+ * %NULL when Axis does not manage it).  Reads only. */
+gboolean
+axis_music_removal_read(
+	AxisMusic          *self,
+	gint64              album_id,
+	AxisMusicRemoval  **removal,
+	GError            **error
+);
+
+/* What Remove and recycle its files did: of the @going files, @moved went
+ * to the recycle folder (of which @unrecorded, those whose record the
+ * clean-up job finishes); @retention_s, how long it keeps them; @removed,
+ * the album is no longer in Music. */
+typedef struct
+{
+	guint    going;
+	guint    moved;
+	guint    unrecorded;
+	gint64   retention_s;
+	gboolean removed;
+} AxisMusicRecycled;
+
+/**
+ * axis_music_remove_and_recycle:
+ * @digest: the digest of the AxisMusicRemoval that the person confirmed
+ *
+ * Remove and recycle its files: under the album's lock, the removal is read
+ * again (axis_music_removal_read()'s reading, on the same connection) and
+ * must be what @digest says (%AXIS_MUSIC_ERROR_EXPIRED, nothing moved,
+ * otherwise); refused (%AXIS_MUSIC_ERROR_REFUSED, nothing moved) while an
+ * import or a download of the album is open, when a file that goes has
+ * another name on its disk, when the album has no file, and when a file is
+ * not where the index has it (it or its folder deleted, renamed or moved
+ * since the last scan).  Then "Get this album" is switched off and that
+ * committed, before the first file moves, so that nothing downloads again
+ * the songs of a run that ends part-way, however it ends; it is switched on
+ * again when nothing moved.  Each file that goes is moved into the recycle
+ * folder of its disk by axis_import_retire_duplicate(), the one way
+ * Duplicates moves a file there, one at a time in the order of the page.
+ * When every file went, the album is removed as Remove removes it, in the
+ * same transaction, with one event in its history.  When one cannot be
+ * moved, Axis stops there: the files moved stay in the recycle folder, the
+ * album stays in Music with the rest of its songs, its history says what
+ * happened, and the error (%AXIS_MUSIC_ERROR_FAILED, @done with what moved)
+ * says what went, what stays and why.  When the transaction is lost after
+ * files moved, their records and the history are written on connections of
+ * their own, and the error says so in the same way.  The media servers are
+ * told once of each folder files went from.  No notice: a person did it.
+ */
+gboolean
+axis_music_remove_and_recycle(
+	AxisMusic          *self,
+	gint64              album_id,
+	const gchar        *digest,
+	const gchar        *user,
+	AxisMusicRecycled  *done,
+	GError            **error
+);
+
 /* ── Reading ────────────────────────────────────────────────────── */
 
 /* Every album Axis manages (AxisAlbumFacts), by title; with @name, those
@@ -1654,6 +1766,10 @@ axis_music_set_import_look_max(
  * @cleanup: once an album is filed and no audio file is left in its
  *   folder, the files left in it go to the recycle folder of the disk and
  *   the folders left empty are removed
+ * @tags: "Tag what this folder brings in" (off by default): each song it
+ *   files is written with the album's facts from MusicBrainz, as a
+ *   download's is at import; off, it is filed byte for byte as it was put
+ *   there.  The folder's own choice, whatever "Write tags at import" says.
  */
 typedef struct
 {
@@ -1661,6 +1777,7 @@ typedef struct
 	gint64   profile_id;
 	gboolean add_albums;
 	gboolean cleanup;
+	gboolean tags;
 } AxisMusicImportFolderChoices;
 
 gboolean
@@ -1731,6 +1848,7 @@ typedef struct
 	gint64     profile_id;
 	gboolean   add_albums;
 	gboolean   cleanup;
+	gboolean   tags;		/* Tag what this folder brings in */
 	gboolean   chosen;		/* its choices were saved once, by a person */
 	GPtrArray *drops;		/* AxisMusicDrop: waiting first */
 	guint      total;		/* the names it holds, of which @drops are the first */

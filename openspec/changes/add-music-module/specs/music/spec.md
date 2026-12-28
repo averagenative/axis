@@ -77,15 +77,23 @@ Each managed album SHALL show one state worked out from the facts, never stored:
 - **THEN** its state is In library, and no scheduled search looks for it
 
 ### Requirement: Removing an album states the outcome
-Removing an album SHALL keep its files where they are, and its confirmation SHALL say so with the folder. Removing an album and moving its files to the recycle folder SHALL be a second button of its own, of the danger kind and set apart, never a box to tick, and its confirmation SHALL say that the recycle folder deletes the files after two days. A removed album SHALL NOT be added again by a follow.
+Removing an album SHALL keep its files where they are, and its confirmation SHALL say so with the folder. Removing an album and moving its files to the recycle folder SHALL be a second button of its own, of the danger kind and set apart, never a box to tick, and its confirmation SHALL say how many files of which album go, that the recycle folder of their disk deletes them after the time it keeps them (two days by default), which files of their folder and of the folders below it stay, and when recognition may add the album again (songs that stay, a second copy, a file put back). Only the files Axis linked to the album's songs SHALL be moved, and nothing SHALL be moved when anything the confirmation states has changed since it was shown. "Get this album" SHALL be switched off, and that recorded, before the first file moves, so that a removal that ends part-way, however it ends, never leads to a download of the songs that went; it SHALL be switched on again when nothing moved. When a file is not where Axis recorded it, nothing SHALL be moved, the album SHALL stay, and the answer SHALL say to scan the library first. When the removal ends after files moved, the person SHALL be told how many went, how many stay and why, their records SHALL survive a failed transaction, and the album SHALL stay in Music. A removed album SHALL NOT be added again by a follow.
 
 #### Scenario: Removing an album with files
 - **WHEN** a person presses Remove on an album with 12 files
-- **THEN** the confirmation says "Copperfen Nights is removed from Axis. Its 12 files stay in /music/Bo Sample/Copperfen Nights (2019).", and no file is moved
+- **THEN** the confirmation says that Copperfen Nights is removed and that its 12 files stay where they are, in Bo Sample/Copperfen Nights (2019), and no file is moved
 
 #### Scenario: Removing an album and its files
 - **WHEN** a person presses the button that removes an album and moves its files
-- **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, and after it is confirmed they are there
+- **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, names the files of the folder that Axis did not link to the album, which stay, and after it is confirmed the 12 files are in the recycle folder and the others are where they were
+
+#### Scenario: A removal with files that ends part-way
+- **WHEN** 8 of the 12 files went to the recycle folder and the ninth cannot be moved, or the database fails
+- **THEN** the answer says that 8 went, that 4 stay and why, the album stays in Music with "Get this album" off, and no scheduled search looks for it
+
+#### Scenario: The album's folder was renamed since the last scan
+- **WHEN** a person confirms the removal with files and none of the 12 files is where Axis recorded it
+- **THEN** nothing is moved, the album stays in Music, and the answer says that the files were not found there and to scan the library first
 
 ### Requirement: A format profile decides which release is acceptable and which is best
 An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "MP3 first", "Lossless" and "MP3 for players", and an album added with no profile named SHALL take "MP3 first" unless the setting of new albums names another.
@@ -569,7 +577,7 @@ Duplicates SHALL list each album of which the library holds two copies: the fold
 - **THEN** the album is no longer listed, no file is moved, and the album is listed again once a file of either copy changes
 
 ### Requirement: A Music import folder files the albums put into it
-A Music library folder SHALL be able to be of the kind import, with the Music folder an album it adds is filed into, the format profile of such an album, whether it adds an album that Axis does not have (on by default) and "Clean up after filing" (off by default). A name put at its top SHALL be taken once it has settled as a Books import folder's is, and its songs SHALL be filed by an import of the shared pipeline, checked as a download is checked, into the album's folder by the naming choice; no other path SHALL file them. An album SHALL be filed only when recognition is sure of it; anything else SHALL wait on the import folder page with its reason and the answers that fit, with one notice for each name that waits. An album that has every song already SHALL NOT be filed, and its row SHALL say so; an album that has some SHALL get only the songs it lacks. Nothing SHALL be filed into a folder that holds the person's own files without their yes, as an album's import asks it. A song on its own, the songs of several album folders, an archive, a symbolic link, a name with a control character, folders deeper than the watch reads, a name that is no music and a file still being written SHALL each wait with its reason and file nothing. No tag SHALL be written into a song it files. "Clean up after filing" SHALL move only the small files that go with an album, and only when no audio file is left in the name's folder, into the recycle folder, and remove the folders left empty.
+A Music library folder SHALL be able to be of the kind import, with the Music folder an album it adds is filed into, the format profile of such an album, whether it adds an album that Axis does not have (on by default) and "Clean up after filing" (off by default). A name put at its top SHALL be taken once it has settled as a Books import folder's is, and its songs SHALL be filed by an import of the shared pipeline, checked as a download is checked, into the album's folder by the naming choice; no other path SHALL file them. An album SHALL be filed only when recognition is sure of it; anything else SHALL wait on the import folder page with its reason and the answers that fit, with one notice for each name that waits. An album that has every song already SHALL NOT be filed, and its row SHALL say so; an album that has some SHALL get only the songs it lacks. Nothing SHALL be filed into a folder that holds the person's own files without their yes, as an album's import asks it. A song on its own, the songs of several album folders, an archive, a symbolic link, a name with a control character, folders deeper than the watch reads, a name that is no music and a file still being written SHALL each wait with its reason and file nothing. No tag SHALL be written into a song it files unless its switch "Tag what this folder brings in" (off by default) is on; then each song it files SHALL be written as a download's song is at its import. "Clean up after filing" SHALL move only the small files that go with an album, and only when no audio file is left in the name's folder, into the recycle folder, and remove the folders left empty.
 
 #### Scenario: An album filed
 - **WHEN** a person puts the folder "Bo Sample - Copperfen Nights (2019)" with its 12 songs into the import folder, and the album is in Axis with no songs
@@ -588,8 +596,12 @@ A Music library folder SHALL be able to be of the kind import, with the Music fo
 - **THEN** the 6 it lacks are filed with no question, and the other 6 stay in the import folder
 
 #### Scenario: Tags untouched
-- **WHEN** an album is filed from the import folder
+- **WHEN** an album is filed from the import folder, whose switch "Tag what this folder brings in" is off
 - **THEN** each song filed is the file put there, byte for byte
+
+#### Scenario: Tags written
+- **WHEN** an album is filed from the import folder, whose switch "Tag what this folder brings in" is on
+- **THEN** each FLAC song filed has the album's facts from MusicBrainz in its tags, and its audio is the bytes put there
 
 #### Scenario: A hostile name
 - **WHEN** a person puts an archive, a symbolic link, or a folder with a control character in its name into the import folder

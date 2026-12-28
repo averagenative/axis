@@ -1507,6 +1507,50 @@ test_hand_grab_in_flight(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "add", NULL), ==, 1);
 }
 
+/* (The search's thread.)  Get this album switched off just before the
+ * search claims the album for its grab, as Remove and recycle its files
+ * switches it off before it moves the first song. */
+static void
+switch_off_now(gint64 owner_id, gpointer data)
+{
+	Fixture *fx = data;
+	g_autofree gchar *sql = g_strdup_printf("UPDATE music_album SET get_missing = false WHERE id = %" G_GINT64_FORMAT,
+		owner_id);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_db_pool_exec(fx->t->pool, sql, 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * (Review of pull request 226, finding 1.)  A search of Axis's own that
+ * began while "Get this album" was on and has found a release grabs nothing
+ * once the switch is off, and says why; with the switch on, the same search
+ * grabs it.
+ */
+static void
+test_switched_off_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *items = nzb_item(FLAC, "f1", 2, 3040, FLAC_BYTES);
+	g_autofree gchar *said = NULL;
+	AxisAcquireSearchReport report;
+	gint64 album;
+
+	(void)data;
+	album = copperfen(fx);
+	usenet(fx, items);
+	axis_acquire_set_claim_hook(axis_music_get_acquire(fx->music), switch_off_now, fx);
+	report = search(fx, album, "scheduled");
+	axis_acquire_set_claim_hook(axis_music_get_acquire(fx->music), NULL, NULL);
+	g_assert_cmpstr(report.outcome, ==, "in_flight");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	said = q(fx, "SELECT outcome_text FROM music_search WHERE outcome = 'in_flight'");
+	g_assert_cmpstr(said, ==, "Nothing was grabbed: Get this album was switched off meanwhile.");
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET get_missing = true, next_search_at = NULL");
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1531,5 +1575,6 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/grab/failed-next-best", Fixture, NULL, test_failed_next_best);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/blocklisted-passed-over", Fixture, NULL, test_blocklisted_passed_over);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/by-hand-in-flight", Fixture, NULL, test_hand_grab_in_flight);
+	AXIS_TEST_ADD_DB_CASE("/music/grab/switched-off-meanwhile", Fixture, NULL, test_switched_off_meanwhile);
 	return g_test_run();
 }

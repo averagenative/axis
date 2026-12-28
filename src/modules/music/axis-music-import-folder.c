@@ -199,6 +199,7 @@ axis_music_drop_agreed(
 	gchar      **question,
 	gchar      **near,
 	gchar      **folder,
+	gboolean    *tags,
 	GError     **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
@@ -209,11 +210,15 @@ axis_music_drop_agreed(
 	*question = NULL;
 	*near = NULL;
 	*folder = NULL;
+	*tags = FALSE;
 	params[0] = album;
-	/* (One open import of an album at a time: its drop is the one.) */
-	if (!axis_db_conn_exec(conn, "SELECT d.agreed_how, d.agreed_question, r.name, d.near_question FROM music_drop d"
-	        " JOIN import i ON i.id = d.import_id JOIN library_root r ON r.id = d.root_id WHERE d.album_id = $1::bigint"
-	        " AND i.kind = 'folder' AND i.state IN ('waiting', 'running', 'blocked')"
+	/* (One open import of an album at a time: its drop is the one.  The
+	 * folder's "Tag what this folder brings in" as it is now, off for a
+	 * folder whose choices were never saved.) */
+	if (!axis_db_conn_exec(conn, "SELECT d.agreed_how, d.agreed_question, r.name, d.near_question,"
+	        " coalesce(f.tags, false) FROM music_drop d JOIN import i ON i.id = d.import_id"
+	        " JOIN library_root r ON r.id = d.root_id LEFT JOIN music_import_folder f ON f.root_id = d.root_id"
+	        " WHERE d.album_id = $1::bigint AND i.kind = 'folder' AND i.state IN ('waiting', 'running', 'blocked')"
 	        " ORDER BY d.agreed_how IS NULL LIMIT 1", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) > 0) {
@@ -221,6 +226,7 @@ axis_music_drop_agreed(
 		*question = row_text(row, 0, 1);
 		*folder = row_text(row, 0, 2);
 		*near = row_text(row, 0, 3);
+		*tags = row_bool(row, 0, 4);
 	}
 	return TRUE;
 }
@@ -2121,7 +2127,7 @@ axis_music_import_folder_save(
 	g_autofree gchar *id = int_text(root_id);
 	g_autofree gchar *dest = int_text(choices->dest_root_id);
 	g_autofree gchar *profile = int_text(choices->profile_id);
-	const gchar *params[6];
+	const gchar *params[7];
 
 	g_return_val_if_fail(self != NULL && choices != NULL, FALSE);
 
@@ -2164,11 +2170,12 @@ axis_music_import_folder_save(
 	params[3] = choices->add_albums ? "true" : "false";
 	params[4] = choices->cleanup ? "true" : "false";
 	params[5] = user;
+	params[6] = choices->tags ? "true" : "false";
 	if (!axis_db_pool_exec(self->pool, "INSERT INTO music_import_folder (root_id, dest_root_id, profile_id, add_albums,"
-	        " cleanup, updated_by) VALUES ($1::bigint, nullif($2::bigint, 0), nullif($3::bigint, 0), $4::boolean,"
-	        " $5::boolean, $6) ON CONFLICT (root_id) DO UPDATE SET dest_root_id = EXCLUDED.dest_root_id,"
+	        " cleanup, updated_by, tags) VALUES ($1::bigint, nullif($2::bigint, 0), nullif($3::bigint, 0), $4::boolean,"
+	        " $5::boolean, $6, $7::boolean) ON CONFLICT (root_id) DO UPDATE SET dest_root_id = EXCLUDED.dest_root_id,"
 	        " profile_id = EXCLUDED.profile_id, add_albums = EXCLUDED.add_albums, cleanup = EXCLUDED.cleanup,"
-	        " updated_by = EXCLUDED.updated_by, updated_at = now()", 6, params, NULL, error))
+	        " tags = EXCLUDED.tags, updated_by = EXCLUDED.updated_by, updated_at = now()", 7, params, NULL, error))
 		return FALSE;
 	/* (A drop that waited for a folder is looked at again.) */
 	return axis_db_pool_exec(self->pool, "UPDATE music_drop SET state = 'settling', code = NULL, reason = NULL,"
@@ -2446,7 +2453,7 @@ axis_music_import_folders(
 	*folders = NULL;
 	if (!axis_db_pool_exec(self->pool, "SELECT r.id, r.name, coalesce(f.dest_root_id, 0), coalesce(f.profile_id, 0),"
 	        " coalesce(f.add_albums, true), coalesce(f.cleanup, false), f.updated_by IS NOT NULL,"
-	        " (SELECT count(*) FROM music_drop c WHERE c.root_id = r.id) FROM library_root r"
+	        " (SELECT count(*) FROM music_drop c WHERE c.root_id = r.id), coalesce(f.tags, false) FROM library_root r"
 	        " LEFT JOIN music_import_folder f ON f.root_id = r.id WHERE r.media_type = 'music' AND r.mode = 'import'"
 	        " ORDER BY r.name, r.id", 0, NULL, &roots, error))
 		return FALSE;
@@ -2465,6 +2472,7 @@ axis_music_import_folders(
 		folder->cleanup = row_bool(roots, i, 5);
 		folder->chosen = row_bool(roots, i, 6);
 		folder->total = (guint)row_int(roots, i, 7);
+		folder->tags = row_bool(roots, i, 8);
 		folder->drops = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_drop_free);
 		g_ptr_array_add(out, folder);
 		params[0] = root;

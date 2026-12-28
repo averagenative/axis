@@ -154,6 +154,7 @@ choices_form(
 	g_autofree gchar *profile_id = g_strdup_printf("folder-%" G_GINT64_FORMAT "-profile", folder->root_id);
 	g_autofree gchar *add_id = g_strdup_printf("folder-%" G_GINT64_FORMAT "-add", folder->root_id);
 	g_autofree gchar *cleanup_id = g_strdup_printf("folder-%" G_GINT64_FORMAT "-cleanup", folder->root_id);
+	g_autofree gchar *tags_id = g_strdup_printf("folder-%" G_GINT64_FORMAT "-tags", folder->root_id);
 	HtmxNode *form = axis_web_auth_post_form(request, action);
 	HtmxNode *dest;
 	HtmxNode *profile;
@@ -192,6 +193,11 @@ choices_form(
 		".DS_Store, desktop.ini and a Mac's ._ files, each 20 MiB at most. Any other file stays, and so does its "
 		"folder. When an audio file is left, such as a song the album already has or a file that is not a track of "
 		"it, Axis cleans up nothing in that folder."));
+	/* (Task 6.7: off by default, whatever "Write tags at import" says.) */
+	axis_web_auth_add(form, axis_web_storage_checkbox_full(tags_id, "Tag what this folder brings in", "tags", FALSE,
+		folder->tags));
+	axis_web_auth_add(form, axis_web_storage_text("help", "Axis writes the album's facts from MusicBrainz into the "
+		"tags of each file it files from this folder. Off: the files' tags stay as they are."));
 	axis_web_auth_add(form, axis_web_auth_button("Save the choices", axis_web_action_class(AXIS_WEB_ACTION_MAIN)));
 	return form;
 }
@@ -487,6 +493,7 @@ handle_choices(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work->values.profile_id = number_of(profile);
 	work->values.add_albums = htmx_request_get_form_value(request, "add_albums") != NULL;
 	work->values.cleanup = htmx_request_get_form_value(request, "cleanup") != NULL;
+	work->values.tags = htmx_request_get_form_value(request, "tags") != NULL;
 	work->user = g_strdup(axis_web_request_get_username(request));
 	return axis_music_web_dispatch(user_data, request, act_run, act_done, work, act_work_free);
 }

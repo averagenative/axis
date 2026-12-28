@@ -3624,6 +3624,96 @@ axis_import_record_duplicate(
 	return ok;
 }
 
+/*
+ * The folder of @file, opened for a move out of it (its descriptor, to be
+ * closed), its volume's write guard (*@guard, to be released) and its parts
+ * (*@parts, the last one its name), once the file at its name is the one the
+ * library records: a regular file of its inode and size, with one name only.
+ * Changes nothing.  -1 otherwise, nothing held.  Nothing at its name, or a
+ * folder on its way not there, is %G_IO_ERROR_NOT_FOUND, so that a caller
+ * can tell a file that is not where the library has it from one it must not
+ * touch.
+ */
+static gint
+duplicate_place(
+	AxisImport                *self,
+	const AxisImportExisting  *file,
+	AxisVolumeGuard          **guard,
+	gchar                   ***parts,
+	GError                   **error
+){
+	static const gchar not_the_file[] = "The file on disk is not the one the library records (it is gone, or "
+		"another file has its name): it was left alone. Scan the library, then look again.";
+	g_auto(GStrv) names = stored_parts(file->rel_path);
+	const gchar *last;
+	struct stat st;
+	guint n;
+	gint root;
+	gint dir = -1;
+	gboolean ok;
+
+	*guard = NULL;
+	*parts = NULL;
+	if (names == NULL || (n = g_strv_length(names)) == 0 || file->library_file_id <= 0 || file->inode <= 0) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
+		return -1;
+	}
+	last = names[n - 1];
+	*guard = axis_volume_guard_acquire(self->storage, file->volume_id, AXIS_VOLUME_INTENT_WRITE, error);
+	if (*guard == NULL)
+		return -1;
+	root = axis_volume_guard_open_dir(*guard, file->root_path, error);
+	if (root >= 0) {
+		dir = open_below(root, names, n - 1, axis_volume_guard_get_dev(*guard), error);
+		close(root);
+	}
+	ok = dir >= 0;
+	if (ok && fstatat(dir, last, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		gint err = errno;
+
+		g_set_error_literal(error, err == ENOENT ? G_IO_ERROR : AXIS_STORAGE_ERROR, err == ENOENT ?
+			G_IO_ERROR_NOT_FOUND : AXIS_STORAGE_ERROR_NOT_CONTAINED, not_the_file);
+		ok = FALSE;
+	} else if (ok && (!S_ISREG(st.st_mode) || (gint64)st.st_ino != file->inode || (gint64)st.st_size != file->size)) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, not_the_file);
+		ok = FALSE;
+	}
+	if (ok && st.st_nlink != 1) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, "The file has another name on "
+			"its disk (a hard link, as a download that still seeds has): it was left alone.");
+		ok = FALSE;
+	}
+	if (!ok) {
+		if (dir >= 0)
+			close(dir);
+		axis_volume_guard_release(*guard);
+		*guard = NULL;
+		return -1;
+	}
+	*parts = g_steal_pointer(&names);
+	return dir;
+}
+
+gboolean
+axis_import_look_duplicate(
+	AxisImport                *self,
+	const AxisImportExisting  *file,
+	GError                   **error
+){
+	g_auto(GStrv) parts = NULL;
+	AxisVolumeGuard *guard;
+	gint dir;
+
+	g_return_val_if_fail(self != NULL && file != NULL, FALSE);
+
+	dir = duplicate_place(self, file, &guard, &parts, error);
+	if (dir < 0)
+		return FALSE;
+	close(dir);
+	axis_volume_guard_release(guard);
+	return TRUE;
+}
+
 gboolean
 axis_import_retire_duplicate(
 	AxisImport                *self,
@@ -3642,13 +3732,9 @@ axis_import_retire_duplicate(
 	g_auto(GStrv) parts = NULL;
 	g_autofree gchar *path = NULL;
 	AxisVolumeGuard *guard;
-	const gchar *last;
-	struct stat st;
 	Run run;
 	gint64 row = 0;
-	guint n;
-	gint root;
-	gint dir = -1;
+	gint dir;
 	gboolean ok;
 
 	g_return_val_if_fail(self != NULL && file != NULL, FALSE);
@@ -3659,12 +3745,9 @@ axis_import_retire_duplicate(
 		*recycle_path = NULL;
 	if (recycle_row != NULL)
 		*recycle_row = 0;
-	parts = stored_parts(file->rel_path);
-	if (parts == NULL || (n = g_strv_length(parts)) == 0 || file->library_file_id <= 0 || file->inode <= 0) {
-		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
+	dir = duplicate_place(self, file, &guard, &parts, error);
+	if (dir < 0)
 		return FALSE;
-	}
-	last = parts[n - 1];
 	memset(&run, 0, sizeof(run));
 	run.self = self;
 	run.dup_label = label;
@@ -3673,33 +3756,9 @@ axis_import_retire_duplicate(
 	run.dup_owner = owner_id;
 	run.dup_link = link;
 	axis_import_settings_read(self, &run.settings);
-	guard = axis_volume_guard_acquire(self->storage, file->volume_id, AXIS_VOLUME_INTENT_WRITE, error);
-	if (guard == NULL) {
-		axis_import_settings_clear(&run.settings);
-		return FALSE;
-	}
-	root = axis_volume_guard_open_dir(guard, file->root_path, error);
-	if (root >= 0) {
-		dir = open_below(root, parts, n - 1, axis_volume_guard_get_dev(guard), error);
-		close(root);
-	}
-	ok = dir >= 0;
-	if (ok && (fstatat(dir, last, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
-	    (gint64)st.st_ino != file->inode || (gint64)st.st_size != file->size)) {
-		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, "The file on disk is not the one "
-			"the library records (it is gone, or another file has its name): it was left alone. Scan the library, then "
-			"look again.");
-		ok = FALSE;
-	}
-	if (ok && st.st_nlink != 1) {
-		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, "The file has another name on "
-			"its disk (a hard link, as a download that still seeds has): it was left alone.");
-		ok = FALSE;
-	}
-	ok = ok && retire_move(&run, guard, dir, file->root_path, file->volume_id, file->rel_path, last, file->inode,
-		file->size, &row, &path, error);
-	if (dir >= 0)
-		close(dir);
+	ok = retire_move(&run, guard, dir, file->root_path, file->volume_id, file->rel_path,
+		parts[g_strv_length(parts) - 1], file->inode, file->size, &row, &path, error);
+	close(dir);
 	axis_volume_guard_release(guard);
 	if (ok) {
 		/* The file is in the recycle folder.  Its record is tried twice, on

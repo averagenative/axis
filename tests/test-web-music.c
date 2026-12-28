@@ -24,9 +24,11 @@
 #endif
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <htmx-glib.h>
 #include <libsoup/soup.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "axis-test-case.h"
 #include "axis-test-db.h"
@@ -1382,6 +1384,8 @@ test_album_actions(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "You can add it again later; no follow of an artist adds it again.");
 	assert_lacks(reply.body, "Its download,");
 	assert_contains(reply.body, "button-danger");
+	/* (No file: nothing to recycle, so no second button.) */
+	assert_lacks(reply.body, "/remove-files");
 	save_page("remove.html", reply.body);
 	axis_test_reply_clear(&reply);
 	/* Without the page's confirmation, nothing is removed. */
@@ -2309,6 +2313,9 @@ static const struct
 	{ "/music/albums/{id}/switch", "on=no", FALSE },
 	{ "/music/albums/{id}/release", "release=0", FALSE },
 	{ "/music/albums/{id}/remove", "confirm=yes", FALSE },
+	/* Task 3.12: Remove and recycle its files. */
+	{ "/music/albums/{id}/remove-files", "confirm=yes&digest=0123456789abcdef0123456789abcdef"
+	  "0123456789abcdef0123456789abcdef", FALSE },
 	{ "/music/albums/{id}/fetch", "", FALSE },
 	{ "/music/artists/{id}/add", "profile=0&root=0&album-1=yes", TRUE },
 	{ "/music/artists/{id}/fetch", "", TRUE },
@@ -2401,6 +2408,7 @@ test_refusals(Fixture *fx, gconstpointer data)
 	/* The pages, with an id that is not one. */
 	for (j = 0; bad[j] != NULL; j++) {
 		static const gchar *const pages[] = { "/music/albums/{id}", "/music/albums/{id}/remove",
+			"/music/albums/{id}/remove-files",
 			"/music/albums/{id}/fetching", "/music/artists/{id}", NULL };
 
 		for (i = 0; pages[i] != NULL; i++) {
@@ -5949,6 +5957,20 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 		"you select Add the album and file it. When it is on, Axis adds the album to Music with Get this album off");
 	assert_contains(reply.body, "Add albums that are not in Axis yet");
 	assert_contains(reply.body, "Clean up after filing");
+	/* Task 6.7: the tagging switch, with what it does, off by default. */
+	{
+		g_autofree gchar *box = g_strdup_printf("id=\"folder-%" G_GINT64_FORMAT "-tags\"", root);
+		const gchar *at = strstr(reply.body, box);
+		const gchar *end = at != NULL ? strchr(at, '>') : NULL;
+		g_autofree gchar *input = end != NULL ? g_strndup(at, (gsize)(end - at)) : NULL;
+
+		assert_contains(reply.body, ">Tag what this folder brings in<");
+		assert_contains(reply.body, "Axis writes the album&#39;s facts from MusicBrainz into the tags of each file it "
+			"files from this folder. Off: the files&#39; tags stay as they are.");
+		g_assert_nonnull(input);
+		assert_contains(input, "name=\"tags\"");
+		assert_lacks(input, "checked");
+	}
 	assert_contains(reply.body, "Save the choices");
 	assert_contains(reply.body, "Bo Sample - Copperfen");
 	assert_contains(reply.body, "It is Copperfen Nights");
@@ -6034,7 +6056,33 @@ test_import_folder_page(Fixture *fx, gconstpointer data)
 	assert_contains(axis_test_reply_header(&reply, "Location"), "done=saved");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_import_folder WHERE add_albums AND NOT cleanup"
-		" AND dest_root_id IS NOT NULL"), ==, 1);
+		" AND NOT tags AND dest_root_id IS NOT NULL"), ==, 1);
+	/* The tagging switch ticked: stored, and shown ticked. */
+	g_free(form);
+	form = g_strdup_printf("dest=%" G_GINT64_FORMAT "&profile=0&add_albums=on&tags=on", music);
+	reply = post_as(fx, fx->admin, "/music/import-folder", choices, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_import_folder WHERE tags AND NOT cleanup"), ==, 1);
+	reply = get_as(fx, fx->admin, "/music/import-folder");
+	g_assert_cmpuint(reply.status, ==, 200);
+	{
+		g_autofree gchar *box = g_strdup_printf("id=\"folder-%" G_GINT64_FORMAT "-tags\"", root);
+		const gchar *at = strstr(reply.body, box);
+		const gchar *end = at != NULL ? strchr(at, '>') : NULL;
+		g_autofree gchar *input = end != NULL ? g_strndup(at, (gsize)(end - at)) : NULL;
+
+		g_assert_nonnull(input);
+		assert_contains(input, "checked");
+	}
+	axis_test_reply_clear(&reply);
+	/* Off again: a form without it clears it. */
+	g_free(form);
+	form = g_strdup_printf("dest=%" G_GINT64_FORMAT "&profile=0&add_albums=on", music);
+	reply = post_as(fx, fx->admin, "/music/import-folder", choices, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_import_folder WHERE tags"), ==, 0);
 
 	/* The Kind of folder card of each Music folder's page: what the folder
 	 * is, the way to the Import folder page, and the form for an
@@ -6351,6 +6399,962 @@ test_duplicates_page(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── A refused download makes no notice (task 3.48) ───────────── */
+
+#define REFUSED_TEXT "Refused: The download has its songs inside an archive (Copperfen Nights.zip), and Axis does " \
+	"not unpack archives."
+
+/*
+ * Task 3.48, spec (music): A refused download.  The import of a download
+ * for Copperfen Nights ended refused, as the import of an album ends one
+ * whose files are inside an archive; Music's follow-up hands it on: the
+ * release goes on the album's blocklist with the import's words and the
+ * grab closes.  No notice is made for it, and the album's page says why.
+ */
+static void
+test_refused_none(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *download = NULL;
+	g_autofree gchar *blocked = NULL;
+	AxisAcquireFollowReport report;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	download = q_text(fx, "INSERT INTO download (client_name, client_ref, protocol, source, release_name, module,"
+		" state, size_bytes, done_bytes, client_path, volume_id, rel_path, sent_at, completed_at) VALUES ('Usenet',"
+		" 'ref-refused', 'usenet', 'file', 'Bo Sample - Copperfen Nights (2019) [FLAC]', 'music', 'completed', 1000,"
+		" 1000, '/data/downloads/refused', %" G_GINT64_FORMAT ", 'downloads/refused', now(), now()) RETURNING id",
+		fx->volume_id);
+	g_assert_nonnull(download);
+	g_free(q_text(fx, "INSERT INTO music_grab (album_id, release_name, protocol, name_key, download_id, sent_at,"
+		" completed_at) VALUES (%" G_GINT64_FORMAT ", 'Bo Sample - Copperfen Nights (2019) [FLAC]', 'usenet',"
+		" 'bo sample copperfen nights', %s, now(), now()) RETURNING id", album, download));
+	g_free(q_text(fx, "INSERT INTO import (module, owner_id, title_id, title_label, source_path, state, reason,"
+		" reason_text, download_id, release_name, finished_at) SELECT 'music', a.id, a.title_id, 'Copperfen Nights',"
+		" 'downloads/refused', 'dismissed', 'refused', '%s', %s, 'Bo Sample - Copperfen Nights (2019) [FLAC]', now()"
+		" FROM music_album a WHERE a.id = %" G_GINT64_FORMAT " RETURNING id", REFUSED_TEXT, download, album));
+
+	/* The follow-up hands it on: on the blocklist, the grab closed. */
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_music_run_follow(fx->music, &report, &error));
+	g_assert_no_error(error);
+	blocked = q_text(fx, "SELECT reason || ': ' || coalesce(reason_text, '') FROM music_blocklist WHERE album_id = %"
+		G_GINT64_FORMAT, album);
+	g_assert_nonnull(blocked);
+	g_assert_true(g_str_has_prefix(blocked, "refused: "));
+	assert_contains(blocked, "inside an archive (Copperfen Nights.zip)");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE close_reason = 'not_imported'"), ==, 1);
+
+	/* No notice: nothing waits for a person. */
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Copperfen Nights");
+	assert_lacks(reply.body, "music.");
+	axis_test_reply_clear(&reply);
+
+	/* The album's page says why. */
+	reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "inside an archive (Copperfen Nights.zip)");
+	assert_lacks(reply.body, "Waiting for you");
+	save_page("album-refused.html", reply.body);
+	axis_test_reply_clear(&reply);
+}
+
+/* ── Remove, and Remove and recycle its files (task 3.12) ──────── */
+
+#define BO_FOLDER "Bo Sample/Copperfen Nights (2019)"
+
+/*
+ * Copperfen Nights with files in the Music folder "music": three songs
+ * that Axis linked to its first three tracks, and in the same folder a song
+ * it matched to no track (04 - Other.flac) and a cover, which are not the
+ * album's.  Returns the album; *@root, the Music folder.
+ */
+static gint64
+album_with_files(
+	Fixture *fx,
+	gint64  *root
+){
+	static const gchar *const names[] = { "01 - Song.flac", "02 - Song.flac", "03 - Song.flac", "04 - Other.flac",
+		"cover.jpg" };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) tracks = NULL;
+	g_autofree gchar *dir = NULL;
+	AxisScanResult *scan;
+	gint64 album;
+	guint i;
+
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	tracks = tracks_of(fx, title_of(fx, AXIS_TEST_MB_B1));
+	g_assert_cmpuint(tracks->len, >=, 3);
+	*root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	dir = g_strdup_printf("%s/music/" BO_FOLDER, fx->disk);
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_autofree gchar *path = g_build_filename(dir, names[i], NULL);
+
+		g_assert_true(g_file_set_contents(path, "flac", -1, &error));
+		g_assert_no_error(error);
+	}
+	scan = axis_test_library_scan(fx->t, *root);
+	axis_scan_result_free(scan);
+	g_free(q_text(fx, "UPDATE music_album SET root_id = %" G_GINT64_FORMAT ", folder = '" BO_FOLDER "' WHERE id = %"
+		G_GINT64_FORMAT " RETURNING id", *root, album));
+	for (i = 1; i <= 3; i++)
+		g_free(q_text(fx, "INSERT INTO music_file (album_id, track_id, recording_id, file_id, format, codec) SELECT %"
+			G_GINT64_FORMAT ", t.id, t.recording_id, lf.id, 'FLAC', 'flac' FROM meta_music_track t, library_file lf"
+			" WHERE t.id = %" G_GINT64_FORMAT " AND lf.rel_path = '" BO_FOLDER "/%02u - Song.flac' RETURNING id", album,
+			g_array_index(tracks, gint64, i - 1), i));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 3);
+	/* (The files are moved, so the storage is not read-only.) */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	return album;
+}
+
+/* Whether @name is in the album's folder on the disk. */
+static gboolean
+in_album_folder(
+	Fixture     *fx,
+	const gchar *name
+){
+	g_autofree gchar *path = g_strdup_printf("%s/music/" BO_FOLDER "/%s", fx->disk, name);
+
+	return g_file_test(path, G_FILE_TEST_EXISTS);
+}
+
+/* Whether @name is in the recycle folder of the disk, where the write layer
+ * puts a file of the album's folder. */
+static gboolean
+in_recycle(
+	Fixture     *fx,
+	const gchar *name
+){
+	g_autofree gchar *path = g_strdup_printf("%s/.axis-recycle/music/" BO_FOLDER "/%s", fx->disk, name);
+
+	return g_file_test(path, G_FILE_TEST_EXISTS);
+}
+
+/* The page of Remove and recycle its files, as an administrator sees it. */
+static AxisTestReply
+recycle_page(
+	Fixture *fx,
+	gint64   album
+){
+	g_autofree gchar *path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove-files", album);
+
+	return get_as(fx, fx->admin, path);
+}
+
+/* Remove and recycle its files posted with @digest, from its page. */
+static AxisTestReply
+recycle_post(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *digest
+){
+	g_autofree gchar *path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove-files", album);
+	g_autofree gchar *form = g_strdup_printf("confirm=yes&digest=%s", digest);
+
+	return post_as(fx, fx->admin, path, path, form);
+}
+
+/* The digest that the page of Remove and recycle its files carries now. */
+static gchar *
+recycle_digest(
+	Fixture *fx,
+	gint64   album
+){
+	AxisTestReply reply = recycle_page(fx, album);
+	gchar *digest;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	digest = value_named(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	g_assert_nonnull(digest);
+	g_assert_cmpuint(strlen(digest), ==, 64);
+	return digest;
+}
+
+/*
+ * Task 3.41, spec (music): Removing an album with files.  Remove's page
+ * says that the album's files stay where they are, in its folder, and has
+ * two buttons of the danger kind: Remove, and Remove and recycle its files,
+ * which opens its own page.  Remove removes the album from Music and
+ * leaves every file where it is, the album's songs and the files beside
+ * them.  (An album without files has no second button:
+ * /web/music/album-actions.)
+ */
+static void
+test_remove_keeps_files(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *remove = NULL;
+	g_autofree gchar *href = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+	href = g_strdup_printf("href=\"/music/albums/%" G_GINT64_FORMAT "/remove-files\"", album);
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Copperfen Nights is removed from Music: Axis stops looking after it. Its 3 audio files "
+		"stay where they are, in " BO_FOLDER " in music: nothing is deleted.");
+	assert_contains(reply.body, "To remove it and move those files to the recycle folder of their disk as well, "
+		"select Remove and recycle its files.");
+	assert_contains(reply.body, ">Remove</button>");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, ">Remove and recycle its files<");
+	assert_contains(reply.body, "Keep it, and go back to the album");
+	assert_csp_clean(reply.body);
+	save_page("remove-with-files.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = post_as(fx, fx->admin, remove, remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=removed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	/* Every file stays, and so does its row in the index. */
+	g_assert_true(in_album_folder(fx, "01 - Song.flac"));
+	g_assert_true(in_album_folder(fx, "02 - Song.flac"));
+	g_assert_true(in_album_folder(fx, "03 - Song.flac"));
+	g_assert_true(in_album_folder(fx, "04 - Other.flac"));
+	g_assert_true(in_album_folder(fx, "cover.jpg"));
+	g_assert_false(in_recycle(fx, "01 - Song.flac"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), ==, 5);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	/* Its page of Remove and recycle its files is gone with it. */
+	reply = recycle_page(fx, album);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+}
+
+/* Nothing went anywhere: the album is in Music with "Get this album" on,
+ * its 3 songs are linked and in their folder, the recycle folder is empty
+ * and the history tells of no file. */
+static void
+assert_nothing_moved(Fixture *fx)
+{
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind IN ('removed', 'copy_deleted')"), ==, 0);
+	g_assert_false(in_recycle(fx, "01 - Song.flac"));
+	g_assert_false(in_recycle(fx, "02 - Song.flac"));
+	g_assert_false(in_recycle(fx, "03 - Song.flac"));
+}
+
+/*
+ * Tasks 3.12 and 3.42, spec (music): Removing an album and its files.  The
+ * page says before anything moves how many files of which album go, that
+ * they go to the recycle folder of their disk and for how long it keeps
+ * them (as set), the files of the folder that Axis did not match to the
+ * album's songs, which stay, and that the album is removed from Music.  A
+ * file with another name on its disk is never moved, and the page says so
+ * with no button.  A page whose files changed since it was drawn is shown
+ * again, nothing moved.  Confirmed, only the album's songs go to the
+ * recycle folder, with their recycle rows; the song Axis did not match and
+ * the cover stay, and so does the folder; the album is removed, with one
+ * event in its history.  A second press finds no album and moves nothing.
+ */
+static void
+test_remove_and_files(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *fresh = NULL;
+	g_autofree gchar *event = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "5d", &error));
+	g_assert_no_error(error);
+
+	/* The page: what goes, where, for how long (the setting), what stays. */
+	reply = recycle_page(fx, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Remove this album and recycle its files?");
+	assert_contains(reply.body, "Axis moves the 3 audio files of Copperfen Nights by Bo Sample (");
+	assert_contains(reply.body, "), from " BO_FOLDER " in music, to the recycle folder of their disk (.axis-recycle at "
+		"its top). It keeps them there for 5 days, then deletes them for good. Until then, an administrator can put "
+		"them back from Recycled duplicates, as files of no album.");
+	assert_contains(reply.body, "The files: 01 - Song.flac, 02 - Song.flac and 03 - Song.flac.");
+	assert_contains(reply.body, "2 other files in that folder stay where they are, because Axis did not link them to "
+		"this album&#39;s songs: ");
+	assert_contains(reply.body, "04 - Other.flac");
+	assert_contains(reply.body, "cover.jpg");
+	assert_contains(reply.body, "Axis moves only the files it linked to this album&#39;s songs, and the folder stays.");
+	assert_contains(reply.body, "Copperfen Nights is removed from Music, as Remove removes it");
+	assert_contains(reply.body, "and no follow of an artist adds it again.");
+	/* When recognition adds it again: of the two that stay, one is audio. */
+	assert_contains(reply.body, "1 of the files that stay is an audio file. At the next scan Axis looks at its folder "
+		"again, and if it recognizes it as this album, it adds the album to Music again.");
+	assert_contains(reply.body, "When a file is put back from Recycled duplicates, Axis looks at its folder again, and "
+		"may add the album to Music again. An album added in one of these ways has Get this album off, so Axis "
+		"downloads nothing for it.");
+	assert_lacks(reply.body, "second copy");
+	assert_contains(reply.body, "Before the first file moves, Axis switches Get this album off, so that it never "
+		"downloads these songs again if it has to stop part-way.");
+	assert_contains(reply.body, "If a file is not where Axis recorded it, nothing is moved.");
+	assert_contains(reply.body, ">Remove and recycle its files</button>");
+	assert_contains(reply.body, "Keep the album and its files");
+	assert_contains(reply.body, "button-danger");
+	assert_csp_clean(reply.body);
+	save_page("remove-files.html", reply.body);
+	digest = value_named(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	g_assert_nonnull(digest);
+	/* The digest is what the action reads again: the same now. */
+	fresh = recycle_digest(fx, album);
+	g_assert_cmpstr(fresh, ==, digest);
+
+	/* A file with another name on its disk: never moved, no button. */
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET nlink = 2 WHERE rel_path = '" BO_FOLDER "/02 - Song.flac'");
+	reply = recycle_page(fx, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis cannot do this now: 1 of these files has another name on its disk");
+	assert_lacks(reply.body, ">Remove and recycle its files</button>");
+	axis_test_reply_clear(&reply);
+	/* Posted all the same, with the digest of now: refused, nothing moved. */
+	{
+		g_autoptr(AxisMusicRemoval) now = NULL;
+
+		g_assert_true(axis_music_removal_read(fx->music, album, &now, &error));
+		g_assert_no_error(error);
+		reply = recycle_post(fx, album, now->digest);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "A file of this album has another name on its disk (a hard link");
+		axis_test_reply_clear(&reply);
+		assert_nothing_moved(fx);
+	}
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET nlink = 1 WHERE rel_path = '" BO_FOLDER "/02 - Song.flac'");
+
+	/* A second name made since the last scan: found on the disk, and
+	 * nothing is moved, the files before it neither. */
+	{
+		g_autofree gchar *path = g_strdup_printf("%s/music/" BO_FOLDER "/03 - Song.flac", fx->disk);
+		g_autofree gchar *other = g_strdup_printf("%s/seeding.flac", fx->disk);
+
+		g_assert_cmpint(link(path, other), ==, 0);
+		reply = recycle_post(fx, album, digest);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Nothing went to the recycle folder, and the album stays in Music: the file has "
+			"another name on its disk (a hard link");
+		axis_test_reply_clear(&reply);
+		assert_nothing_moved(fx);
+		g_assert_cmpint(g_unlink(other), ==, 0);
+	}
+
+	/* The set changed between the page and the press: a song filed into
+	 * the folder since.  The page is shown again as it is now, and nothing
+	 * moves. */
+	{
+		g_autoptr(GArray) tracks = tracks_of(fx, title_of(fx, AXIS_TEST_MB_B1));
+		g_autofree gchar *path = g_strdup_printf("%s/music/" BO_FOLDER "/05 - Song.flac", fx->disk);
+		AxisScanResult *scan;
+
+		g_assert_cmpuint(tracks->len, >=, 4);
+		g_assert_true(g_file_set_contents(path, "flac", -1, &error));
+		g_assert_no_error(error);
+		scan = axis_test_library_scan(fx->t, root);
+		axis_scan_result_free(scan);
+		g_free(q_text(fx, "INSERT INTO music_file (album_id, track_id, recording_id, file_id, format, codec) SELECT %"
+			G_GINT64_FORMAT ", t.id, t.recording_id, lf.id, 'FLAC', 'flac' FROM meta_music_track t, library_file lf"
+			" WHERE t.id = %" G_GINT64_FORMAT " AND lf.rel_path = '" BO_FOLDER "/05 - Song.flac' RETURNING id", album,
+			g_array_index(tracks, gint64, 3)));
+	}
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "What removing this album with its files does changed since this page was drawn, so "
+		"nothing was moved");
+	assert_contains(reply.body, "Axis moves the 4 audio files of Copperfen Nights by Bo Sample");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
+	g_assert_true(in_album_folder(fx, "01 - Song.flac"));
+	g_assert_true(in_album_folder(fx, "05 - Song.flac"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	/* A digest that is not one is not a confirmation. */
+	{
+		g_autofree gchar *path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove-files", album);
+
+		reply = post_as(fx, fx->admin, path, path, "confirm=yes&digest=short");
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, path, path, "digest=0123456789abcdef0123456789abcdef"
+			"0123456789abcdef0123456789abcdef");
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Confirmed, as the page is now: the album's 4 songs go, and nothing
+	 * else. */
+	g_free(digest);
+	digest = recycle_digest(fx, album);
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=removed-recycled");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	g_assert_false(in_album_folder(fx, "01 - Song.flac"));
+	g_assert_false(in_album_folder(fx, "05 - Song.flac"));
+	g_assert_true(in_recycle(fx, "01 - Song.flac"));
+	g_assert_true(in_recycle(fx, "02 - Song.flac"));
+	g_assert_true(in_recycle(fx, "03 - Song.flac"));
+	g_assert_true(in_recycle(fx, "05 - Song.flac"));
+	/* The song Axis did not match, and the cover, stay; so does the folder. */
+	g_assert_true(in_album_folder(fx, "04 - Other.flac"));
+	g_assert_true(in_album_folder(fx, "cover.jpg"));
+	g_assert_false(in_recycle(fx, "04 - Other.flac"));
+	g_assert_false(in_recycle(fx, "cover.jpg"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE remove_after IS NOT NULL"), ==, 4);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 0);
+	/* One event in its history, which keeps its name; no notice. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'removed'"
+		" AND title_label = 'Copperfen Nights by Bo Sample'"), ==, 1);
+	event = q_text(fx, "SELECT text FROM music_event WHERE kind = 'removed'");
+	g_assert_cmpstr(event, ==, "Removed from Music with its files: 4 audio files went to the recycle folder of their "
+		"disk. Its details stay known.");
+	reply = get_as(fx, fx->admin, "/music?done=removed-recycled");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Removed with its files: Axis does not manage that album any more");
+	axis_test_reply_clear(&reply);
+
+	/* A second press: no album, nothing moved. */
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "Axis no longer manages this album.");
+	axis_test_reply_clear(&reply);
+	g_assert_true(in_album_folder(fx, "04 - Other.flac"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 4);
+}
+
+/* What the import's hook does at the record of the @at'th file moved into
+ * the recycle folder (on the page's worker), and what it saw. */
+typedef struct
+{
+	Fixture *fx;
+	gint     seen;		/* (atomic) the records tried */
+	gint     at;
+	gchar   *replace;	/* (nullable) a path whose file becomes another one */
+	gboolean lose;		/* the connection of the action's transaction is ended */
+	gint     on;		/* (atomic) the albums whose switch is on, as committed when the first file had moved */
+} MoveHook;
+
+static AxisImportHookVerdict
+move_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	MoveHook *hook = data;
+	gint seen;
+
+	(void)import_id;
+	(void)file_id;
+	if (g_strcmp0(step, "duplicate_moved") != 0)
+		return AXIS_IMPORT_HOOK_GO;
+	seen = g_atomic_int_add(&hook->seen, 1) + 1;
+	if (seen == 1) {
+		g_autoptr(AxisDbResult) row = NULL;
+		gint64 on = -1;
+
+		g_assert_true(axis_db_pool_exec(hook->fx->t->pool, "SELECT count(*) FROM music_album WHERE get_missing", 0,
+			NULL, &row, NULL));
+		axis_db_result_get_int64(row, 0, 0, &on);
+		g_atomic_int_set(&hook->on, (gint)on);
+	}
+	if (seen != hook->at)
+		return AXIS_IMPORT_HOOK_GO;
+	if (hook->replace != NULL)
+		g_assert_true(g_file_set_contents(hook->replace, "another flac", -1, NULL));
+	if (hook->lose)
+		g_assert_true(axis_db_pool_exec(hook->fx->t->pool, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+			" WHERE datname = current_database() AND state = 'idle in transaction'", 0, NULL, NULL, NULL));
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/* The name of the album's @n'th song (from 0) in the order they go. */
+static gchar *
+song_going(
+	Fixture *fx,
+	guint    n
+){
+	gchar *name = q_text(fx, "SELECT substr(lf.rel_path, %u) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" ORDER BY lf.id OFFSET %u LIMIT 1", (guint)strlen(BO_FOLDER) + 2, n);
+
+	g_assert_nonnull(name);
+	return name;
+}
+
+/*
+ * Task 3.12: a file that cannot be moved.  Axis moves the album's songs one
+ * at a time, in the order of its page.  The last song becomes another file
+ * once the second has moved (the look before the first move saw it whole):
+ * the run stops there, what went stays in the recycle folder, the album
+ * stays in Music with the rest, and the reply ("Partly recycled") and its
+ * history say what went, what stays and why.  "Get this album" was off, and
+ * that committed, before the first file moved, so that nothing downloads
+ * the songs again however the run ends (review of pull request 226, finding
+ * 1): the schedule searches for nothing.
+ */
+static void
+test_remove_and_files_stops(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *event = NULL;
+	AxisMusicScheduleReport due;
+	AxisTestReply reply;
+	MoveHook hook;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 1);
+	digest = recycle_digest(fx, album);
+	first = song_going(fx, 0);
+	second = song_going(fx, 1);
+	third = song_going(fx, 2);
+	memset(&hook, 0, sizeof(hook));
+	hook.fx = fx;
+	hook.at = 2;
+	hook.on = -1;
+	hook.replace = g_strdup_printf("%s/music/" BO_FOLDER "/%s", fx->disk, third);
+	axis_import_set_hook(fx->import, move_hook, &hook);
+	reply = recycle_post(fx, album, digest);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_free(hook.replace);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Partly recycled");
+	assert_contains(reply.body, "2 of the 3 audio files of Copperfen Nights went to the recycle folder of their disk, and "
+		"the other 1 stays where it is. The album stays in Music, with Get this album off, so that Axis does not "
+		"download the songs that went again. Axis stopped there: the file on disk is not the one the library records");
+	assert_lacks(reply.body, "Not removed");
+	assert_lacks(reply.body, "look again..");
+	axis_test_reply_clear(&reply);
+	/* Off already when the first file had moved, whatever came after. */
+	g_assert_cmpint(g_atomic_int_get(&hook.on), ==, 0);
+	g_assert_true(in_recycle(fx, first));
+	g_assert_true(in_recycle(fx, second));
+	g_assert_false(in_album_folder(fx, second));
+	g_assert_true(in_album_folder(fx, third));
+	g_assert_false(in_recycle(fx, third));
+	g_assert_true(in_album_folder(fx, "04 - Other.flac"));
+	/* The album stays, with the rest of its songs, and its history says
+	 * what happened. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE NOT get_missing"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'removed'"), ==, 0);
+	event = q_text(fx, "SELECT text FROM music_event WHERE kind = 'copy_deleted'");
+	g_assert_nonnull(event);
+	g_assert_true(g_str_has_prefix(event, "Remove and recycle its files stopped part-way: 2 of the 3 audio files of "
+		"this album went to the recycle folder of their disk, and the other 1 stays where it is. The album stays in "
+		"Music, with Get this album off, so that Axis does not download the songs that went again. Axis stopped "
+		"there: "));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'changed' AND text LIKE 'Get this album"
+		" was switched off by Remove and recycle its files%'"), ==, 1);
+	memset(&due, 0, sizeof(due));
+	g_assert_true(axis_music_run_schedule(fx->music, &due, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(due.due, ==, 0);
+}
+
+/*
+ * (Review of pull request 226, finding 2.)  The action's database connection
+ * is lost once the second file has moved: its transaction, with the first
+ * file's record, is gone.  Each file's record is made again on a connection
+ * of its own, the history is written, and the person reads what went and
+ * what did not, not only that something went wrong.
+ */
+static void
+test_remove_and_files_database_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+	g_autofree gchar *digest = NULL;
+	AxisTestReply reply;
+	MoveHook hook;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	first = song_going(fx, 0);
+	second = song_going(fx, 1);
+	third = song_going(fx, 2);
+	memset(&hook, 0, sizeof(hook));
+	hook.fx = fx;
+	hook.at = 2;
+	hook.lose = TRUE;
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*duplicates: a file was moved into the recycle folder*");
+	axis_import_set_hook(fx->import, move_hook, &hook);
+	reply = recycle_post(fx, album, digest);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Partly recycled");
+	assert_contains(reply.body, "2 of the 3 audio files of Copperfen Nights went to the recycle folder of their disk, and "
+		"the other 1 stays where it is. The album stays in Music, with Get this album off");
+	assert_contains(reply.body, "The database failed before the album was removed (");
+	assert_contains(reply.body, "To remove it, select Remove on its page.");
+	axis_test_reply_clear(&reply);
+	g_assert_true(in_recycle(fx, first));
+	g_assert_true(in_recycle(fx, second));
+	g_assert_true(in_album_folder(fx, third));
+	/* Both files' records are whole, and the history is told. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after IS NOT"
+		" NULL"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE NOT get_missing"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'copy_deleted' AND text LIKE 'Remove and"
+		" recycle its files could not be finished: 2 of the 3 audio files of this album went to the recycle folder%'"),
+		==, 1);
+}
+
+/*
+ * (Review of pull request 226, finding 2.)  Every file went, and the commit
+ * that removes the album fails: the files' records and the history are
+ * written all the same, the reply says that all of them went and that the
+ * album is still in Music, and Remove then removes it.
+ */
+static void
+test_remove_and_files_commit_fails(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *remove = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_no_removal() RETURNS trigger LANGUAGE plpgsql AS"
+		" $$ BEGIN RAISE EXCEPTION 'the test fails this commit'; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE CONSTRAINT TRIGGER test_no_removal AFTER DELETE ON music_album"
+		" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_no_removal()");
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Partly recycled");
+	assert_contains(reply.body, "All 3 audio files of Copperfen Nights went to the recycle folder of their disk. The album "
+		"stays in Music, with Get this album off, so that Axis does not download the songs that went again. The "
+		"database failed before the album was removed (");
+	axis_test_reply_clear(&reply);
+	g_assert_true(in_recycle(fx, "01 - Song.flac"));
+	g_assert_true(in_recycle(fx, "02 - Song.flac"));
+	g_assert_true(in_recycle(fx, "03 - Song.flac"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after IS NOT"
+		" NULL"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE NOT get_missing"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'removed'"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'copy_deleted' AND text LIKE 'Remove and"
+		" recycle its files could not be finished: All 3 audio files of this album went%'"), ==, 1);
+
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER test_no_removal ON music_album");
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+	reply = post_as(fx, fx->admin, remove, remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+}
+
+/*
+ * (Review of pull request 226, finding 3.)  The album's folder was renamed
+ * since the last scan, and then only one song: the files are not found
+ * where Axis recorded them, which is not that they are gone.  Nothing is
+ * moved, the album stays with its switch as it was, nothing is said to be
+ * in the recycle folder, and the reply says to scan the library first.
+ */
+static void
+test_remove_and_files_not_found(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *renamed = NULL;
+	g_autofree gchar *song = NULL;
+	g_autofree gchar *song_renamed = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	folder = g_strdup_printf("%s/music/" BO_FOLDER, fx->disk);
+	renamed = g_strdup_printf("%s/music/Bo Sample/Copperfen Nights", fx->disk);
+	g_assert_cmpint(g_rename(folder, renamed), ==, 0);
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Not removed");
+	assert_contains(reply.body, "3 of the 3 audio files of Copperfen Nights were not found where Axis recorded them: "
+		"01 - Song.flac, 02 - Song.flac and 03 - Song.flac. A file or its folder may have been renamed, moved or deleted "
+		"since the last scan. Nothing was moved, and the album stays in Music. Let Axis look at the disk again first: "
+		"scan the library, then open this page again.");
+	assert_lacks(reply.body, "Partly recycled");
+	assert_lacks(reply.body, "in the recycle folder");
+	axis_test_reply_clear(&reply);
+	assert_nothing_moved(fx);
+	g_assert_cmpint(g_rename(renamed, folder), ==, 0);
+
+	/* One song renamed: the others do not go either. */
+	song = g_strdup_printf("%s/02 - Song.flac", folder);
+	song_renamed = g_strdup_printf("%s/02 Song.flac", folder);
+	g_assert_cmpint(g_rename(song, song_renamed), ==, 0);
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "1 of the 3 audio files of Copperfen Nights was not found where Axis recorded it: 02 - "
+		"Song.flac.");
+	axis_test_reply_clear(&reply);
+	assert_nothing_moved(fx);
+	g_assert_true(in_album_folder(fx, "01 - Song.flac"));
+	g_assert_true(in_album_folder(fx, "03 - Song.flac"));
+}
+
+/*
+ * (Review of pull request 226, findings 4 and 6.)  The page counts the
+ * files of the folders below the album's, tells the audio files among those
+ * that stay and names a second copy, both of which can bring the album
+ * back; and says that there is no other file only when the index has none.
+ */
+static void
+test_remove_and_files_page(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *scans = NULL;
+	g_autofree gchar *picture = NULL;
+	g_autofree gchar *near = NULL;
+	AxisScanResult *scan;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	/* Only a picture in a folder below it, and a folder whose name begins
+	 * as the album's. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM library_file WHERE rel_path IN ('" BO_FOLDER "/04 - Other.flac',"
+		" '" BO_FOLDER "/cover.jpg')");
+	reply = recycle_page(fx, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "As of its last scan, Axis knows of no other file in that folder, and the folder stays, "
+		"even when it is left empty.");
+	assert_lacks(reply.body, "Nothing else is in");
+	assert_lacks(reply.body, "of the files that stay");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *other = g_strdup_printf("%s/music/" BO_FOLDER "/04 - Other.flac", fx->disk);
+		g_autofree gchar *cover = g_strdup_printf("%s/music/" BO_FOLDER "/cover.jpg", fx->disk);
+
+		g_assert_cmpint(g_unlink(other), ==, 0);
+		g_assert_cmpint(g_unlink(cover), ==, 0);
+	}
+	scans = g_strdup_printf("%s/music/" BO_FOLDER "/Scans", fx->disk);
+	near = g_strdup_printf("%s/music/" BO_FOLDER " live", fx->disk);
+	g_assert_cmpint(g_mkdir_with_parents(scans, 0755), ==, 0);
+	g_assert_cmpint(g_mkdir_with_parents(near, 0755), ==, 0);
+	picture = g_build_filename(scans, "page 1.jpg", NULL);
+	g_assert_true(g_file_set_contents(picture, "jpg", -1, &error));
+	g_free(picture);
+	picture = g_build_filename(near, "not in it.jpg", NULL);
+	g_assert_true(g_file_set_contents(picture, "jpg", -1, &error));
+	scan = axis_test_library_scan(fx->t, root);
+	axis_scan_result_free(scan);
+	g_free(q_text(fx, "INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp, state, code, album_id)"
+		" VALUES (%" G_GINT64_FORMAT ", 'album', 'Bo Sample/Copperfen Nights MP3', 'Bo Sample/Copperfen Nights MP3', 3,"
+		" repeat('0', 64), 'sure', 'second_copy', %" G_GINT64_FORMAT ") RETURNING id", root, album));
+	reply = recycle_page(fx, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "1 other file in that folder stays where it is, because Axis did not link it to this "
+		"album&#39;s songs: Scans/page 1.jpg.");
+	assert_lacks(reply.body, "not in it.jpg");
+	assert_lacks(reply.body, "Axis knows of no other file");
+	assert_lacks(reply.body, "of the files that stay");
+	assert_contains(reply.body, "A second copy of this album stays, in Bo Sample/Copperfen Nights MP3 in music. When Axis "
+		"recognizes that folder again, for example after a file there changes, it adds the album to Music again.");
+	assert_contains(reply.body, "has Get this album off, so Axis downloads nothing for it.");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Songs at the top of the Music folder: the rest of the library is
+	 * below it, and is neither listed nor denied. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET folder = NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET rel_path = regexp_replace(rel_path, '^.*/', '')"
+		" WHERE id IN (SELECT file_id FROM music_file)");
+	reply = recycle_page(fx, album);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "from the top of music, to the recycle folder");
+	assert_contains(reply.body, "Axis knows of no other file right in that folder");
+	assert_lacks(reply.body, "page 1.jpg");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * (Review of pull request 226, "The tests".)  While an import or a download
+ * of the album is open, its page has no button, and a post is refused with
+ * nothing moved.
+ */
+static void
+test_remove_and_files_open(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const opened[] = {
+		"INSERT INTO music_grab (album_id, release_name, protocol, name_key, sent_at) SELECT id, 'Bo Sample - Copperfen"
+		" Nights (2019) [FLAC]', 'usenet', 'bo sample copperfen nights', now() FROM music_album",
+		"INSERT INTO import (module, owner_id, title_id, title_label, source_path, state) SELECT 'music', id, title_id,"
+		" 'Copperfen Nights', 'downloads/made-up', 'waiting' FROM music_album"
+	};
+	static const gchar *const closed[] = { "DELETE FROM music_grab", "DELETE FROM import" };
+	g_autofree gchar *digest = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+	guint i;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	for (i = 0; i < G_N_ELEMENTS(opened); i++) {
+		axis_test_db_exec(fx->t->db, opened[i]);
+		reply = recycle_page(fx, album);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Axis cannot do this now: an import or a download of this album is open");
+		assert_lacks(reply.body, ">Remove and recycle its files</button>");
+		axis_test_reply_clear(&reply);
+		reply = recycle_post(fx, album, digest);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Not removed");
+		assert_contains(reply.body, "An import or a download of this album is open");
+		axis_test_reply_clear(&reply);
+		assert_nothing_moved(fx);
+		axis_test_db_exec(fx->t->db, closed[i]);
+	}
+}
+
+/*
+ * (Review of pull request 226, findings 5 and 8.)  The time the recycle
+ * folder keeps a file is part of what was confirmed: set to nothing between
+ * the page and the press, nothing is moved, and the page is shown again
+ * with what happens now.  Then Remove's page, the page and the answer all
+ * say that the files are deleted for good.
+ */
+static void
+test_remove_and_files_kept_time(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *remove = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "5d", &error));
+	g_assert_no_error(error);
+	digest = recycle_digest(fx, album);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "0", &error));
+	g_assert_no_error(error);
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "What removing this album with its files does changed since this page was drawn");
+	assert_contains(reply.body, "which keeps nothing now (import.recycle_retention is 0), so they are deleted for good at "
+		"its next cleanup.");
+	assert_contains(reply.body, ">Remove and delete its files for good</button>");
+	assert_lacks(reply.body, "put back from Recycled duplicates");
+	axis_test_reply_clear(&reply);
+	assert_nothing_moved(fx);
+
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", album);
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "To remove it and delete those files for good as well, select Remove and delete its files "
+		"for good: the recycle folder keeps nothing now");
+	assert_contains(reply.body, ">Remove and delete its files for good<");
+	assert_lacks(reply.body, "Remove and recycle its files");
+	axis_test_reply_clear(&reply);
+
+	g_free(digest);
+	digest = recycle_digest(fx, album);
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=removed-deleted");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 0);
+	reply = get_as(fx, fx->admin, "/music?done=removed-deleted");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "are deleted for good at its next cleanup.");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * (Review of pull request 226, finding 7.)  The migration
+ * 20261227080000_music_import_folder_tags repairs a row of
+ * music_artist_folder that an import wrote with the catalogue's id of its
+ * artist where the column names the artist's row in Music: it is told by
+ * its folder's name, moved to the artist it is named after, and no other
+ * row is touched.
+ */
+static void
+test_artist_folders_repaired(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *rows = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *repair;
+	gint64 root;
+
+	(void)data;
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	/* The catalogue's artists 1001 to 1004, and their rows in Music in
+	 * another order, so that 1001 is Ada Example's row there. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_artist (id, mbid, name) OVERRIDING SYSTEM VALUE VALUES"
+		" (1001, 'a9000000-0000-4000-8000-000000000001', 'Bo Sample Two'),"
+		" (1002, 'a9000000-0000-4000-8000-000000000002', 'Ada Example Two'),"
+		" (1003, 'a9000000-0000-4000-8000-000000000003', 'Made/Up'),"
+		" (1004, 'a9000000-0000-4000-8000-000000000004', 'Mira Placeholder Two')");
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_artist (id, artist_id, profile_id) OVERRIDING SYSTEM VALUE"
+		" SELECT x.id, x.artist_id, (SELECT min(id) FROM music_profile) FROM (VALUES (1001, 1002), (1002, 1001),"
+		" (1003, 1003), (1004, 1004)) AS x (id, artist_id)");
+	/* 1001: written by the old import for Bo.  1003: named otherwise than
+	 * the artist, as a safe name is.  1004: right. */
+	g_free(q_text(fx, "INSERT INTO music_artist_folder (artist_id, root_id, folder) VALUES (1001, %" G_GINT64_FORMAT
+		", 'Rock/Bo Sample Two'), (1003, %" G_GINT64_FORMAT ", 'Made-Up'), (1004, %" G_GINT64_FORMAT
+		", 'mira placeholder two') RETURNING id", root, root, root));
+	g_assert_true(g_file_get_contents("data/migrations/20261227080000_music_import_folder_tags.sql", &migration, NULL,
+		&error));
+	g_assert_no_error(error);
+	repair = strstr(migration, "\nINSERT INTO music_artist_folder ");
+	g_assert_nonnull(repair);
+	axis_test_db_exec(fx->t->db, repair);
+	rows = q_text(fx, "SELECT string_agg(artist_id || ' ' || folder, ', ' ORDER BY artist_id) FROM music_artist_folder");
+	g_assert_cmpstr(rows, ==, "1002 Rock/Bo Sample Two, 1003 Made-Up, 1004 mira placeholder two");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6371,6 +7375,21 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/four-media-types", Fixture, NULL, test_four_media_types);
 	AXIS_TEST_ADD_DB_CASE("/web/music/checklist-item", Fixture, NULL, test_checklist_item);
 	AXIS_TEST_ADD_DB_CASE("/web/music/album-actions", Fixture, NULL, test_album_actions);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-keeps-files", Fixture, WITH_IMPORTS, test_remove_keeps_files);
+	AXIS_TEST_ADD_DB_CASE("/music/notices/refused-none", Fixture, NULL, test_refused_none);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files", Fixture, WITH_IMPORTS, test_remove_and_files);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-stops", Fixture, WITH_IMPORTS, test_remove_and_files_stops);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-database-lost", Fixture, WITH_IMPORTS,
+		test_remove_and_files_database_lost);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-commit-fails", Fixture, WITH_IMPORTS,
+		test_remove_and_files_commit_fails);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-not-found", Fixture, WITH_IMPORTS,
+		test_remove_and_files_not_found);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-page", Fixture, WITH_IMPORTS, test_remove_and_files_page);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-open", Fixture, WITH_IMPORTS, test_remove_and_files_open);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-kept-time", Fixture, WITH_IMPORTS,
+		test_remove_and_files_kept_time);
+	AXIS_TEST_ADD_DB_CASE("/music/setup/artist-folders-repaired", Fixture, NULL, test_artist_folders_repaired);
 	AXIS_TEST_ADD_DB_CASE("/web/music/viewer", Fixture, NULL, test_viewer);
 	AXIS_TEST_ADD_DB_CASE("/web/music/unreadable-notice", Fixture, NULL, test_unreadable_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/music/missing-songs", Fixture, NULL, test_missing_songs);
