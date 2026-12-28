@@ -21,6 +21,7 @@
 
 #include "web/axis-web-action-row.h"
 #include "web/axis-web-auth-private.h"
+#include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
@@ -32,6 +33,13 @@
 
 #define NOT_YET "This version of Axis cannot compare or write the tags of files in your library yet, so the switch " \
 	"changes nothing for now."
+
+/* (design.md section 13: the card and the confirmation both say it.) */
+#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began, and " \
+	"releases the originals it keeps."
+
+/* Where Axis's Settings page has the time that replaced files are kept. */
+#define RETENTION_PLACE "/admin/settings#setting-import-recycle_retention"
 
 /* ── The cards ──────────────────────────────────────────────────── */
 
@@ -46,10 +54,11 @@ axis_music_web_fix_card(
 
 	htmx_element_set_id(HTMX_ELEMENT(card), FIX_PLACE);
 	ADD(card, axis_web_storage_text("help", "Fix tags is for the MP3 and FLAC files that are already in your Music "
-		"folders. While it is off, Axis writes no tag into them and renames none of them."));
+		"folders. While it is off, Axis starts no new write of their tags and no new rename. " REPAIRS));
 	ADD(card, axis_web_storage_text(NULL, on ? "Fix tags is on. Axis may write tags and rename albums, only through a "
 		"plan that a person reviewed and confirmed." : "Fix tags is off."));
-	ADD(card, axis_web_storage_text("help", NOT_YET));
+	ADD(card, axis_web_storage_text("help", on ? NOT_YET " It stays on when you update Axis, so a later version that can "
+		"write is permitted to." : NOT_YET));
 	if (on)
 		ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, FIX_PAGE, "Switch Fix tags off"),
 			axis_web_auth_hidden("switch", "off"));
@@ -62,13 +71,16 @@ axis_music_web_fix_card(
 HtmxNode *
 axis_music_web_fix_keep_card(
 	AxisMusic   *self,
-	HtmxRequest *request
+	HtmxRequest *request,
+	gboolean     refused
 ){
 	HtmxNode *card = axis_web_storage_card("What Fix tags keeps");
 	HtmxNode *form = axis_web_auth_post_form(request, "/music/settings");
 	HtmxFieldset *set = htmx_fieldset_new();
 	HtmxLegend *legend = htmx_legend_new();
-	g_autofree gchar *share = g_strdup_printf("%u", axis_music_fix_tags_room_share(self));
+	const gchar *typed = refused ? htmx_request_get_form_value(request, "room_share") : NULL;
+	g_autofree gchar *share = typed != NULL ? g_strdup(typed) :
+		g_strdup_printf("%u", axis_music_fix_tags_room_share(self));
 	guint keep = axis_music_fix_tags_keep(self);
 	guint i;
 
@@ -91,7 +103,7 @@ axis_music_web_fix_keep_card(
 		htmx_element_set_id(HTMX_ELEMENT(box), id);
 		htmx_input_set_name(box, name);
 		htmx_input_set_value(box, "yes");
-		if (keep & (1u << i))
+		if (refused ? axis_web_storage_form_yes(request, name) : (keep & (1u << i)) != 0)
 			htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
 		ADD(choice, box);
 		htmx_node_set_text_content(HTMX_NODE(label), text);
@@ -126,6 +138,38 @@ axis_music_web_fix_keep_posted(HtmxRequest *request)
 }
 
 /* ── Switching it on, and off ───────────────────────────────────── */
+
+/* How long an original is kept: at least a day, whatever is set. */
+static HtmxNode *
+originals_text(AxisMusic *self)
+{
+	gint64 retention = axis_music_recycle_retention(self);
+	g_autofree gchar *kept = axis_music_kept_for(retention);
+	g_autofree gchar *text = NULL;
+	const AxisSettingInfo *info;
+	HtmxP *line;
+	HtmxSpan *before;
+	HtmxSpan *after;
+
+	if (retention >= 86400) {
+		text = g_strdup_printf("Each original is kept in the recycle folder of its disk for at least a day, %s as set "
+			"now.", kept);
+		return axis_web_storage_text(NULL, text);
+	}
+	/* (Less than the default was set, so the setting is declared.) */
+	info = axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_RETENTION, NULL);
+	line = htmx_p_new();
+	before = htmx_span_new();
+	after = htmx_span_new();
+	htmx_node_set_text_content(HTMX_NODE(before), "Each original is kept in the recycle folder of its disk for at "
+		"least a day. The setting ");
+	ADD(line, before);
+	ADD(line, axis_web_browser_link(RETENTION_PLACE, info->label));
+	text = g_strdup_printf(" is %s now, and Fix tags writes nothing while it is less than a day.", kept);
+	htmx_node_set_text_content(HTMX_NODE(after), text);
+	ADD(line, after);
+	return HTMX_NODE(line);
+}
 
 typedef struct
 {
@@ -167,9 +211,6 @@ switch_done(
 ){
 	SwitchWork *work = data;
 	g_autoptr(HtmxDiv) content = htmx_div_new();
-	gint64 retention = axis_music_recycle_retention(self);
-	g_autofree gchar *kept = axis_music_kept_for(retention);
-	g_autofree gchar *original = NULL;
 	HtmxHeading *title;
 	HtmxNode *card;
 	AxisWebActionRow *row;
@@ -190,14 +231,11 @@ switch_done(
 	ADD(card, axis_web_storage_text(NULL, "Axis may then write the tags of albums in your Music folders, and rename "
 		"them to the naming choice, only through a plan that a person reviewed and confirmed. The switch itself "
 		"writes nothing."));
-	original = retention >= 86400 ? g_strdup_printf("Each original is kept in the recycle folder of its disk for at "
-		"least a day, %s as set now.", kept) : g_strdup_printf("Each original is kept in the recycle folder of its "
-		"disk for at least a day. Keep replaced files is set to %s now, and Fix tags writes nothing while it is "
-		"less than a day.", kept);
-	ADD(card, axis_web_storage_text(NULL, original));
-	ADD(card, axis_web_storage_text(NULL, "You can switch it off again at any time. While Fix tags is off, Axis still "
-		"finishes or puts back a write or a rename that it began, and releases the originals it keeps."));
-	ADD(card, axis_web_storage_text("notice", NOT_YET));
+	ADD(card, originals_text(self));
+	ADD(card, axis_web_storage_text(NULL, "You can switch it off again at any time. " REPAIRS));
+	ADD(card, axis_web_storage_text("notice", NOT_YET " If you switch it on now, it stays on when you update Axis: a "
+		"later version that can compare and write is then permitted to write and rename, and does not show this page "
+		"again."));
 	ADD(content, card);
 	row = axis_web_action_row_new(request);
 	ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, FIX_PAGE, "Switch Fix tags on"),

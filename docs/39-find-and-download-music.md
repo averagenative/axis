@@ -705,8 +705,10 @@ Fix tags is off until an administrator switches it on. To switch it on,
 select **Switch Fix tags on** in the **Fix tags** card. A page says what the
 switch permits: Axis may write tags and rename albums, only through a plan
 that a person reviewed and confirmed. The switch itself writes nothing.
-Select **Switch Fix tags on** there, or **Leave it off**. To switch it off
-again, select **Switch Fix tags off** in the card.
+If you switch it on now, it stays on when you update Axis, and a later
+version that can write tags is then permitted to write them. Select
+**Switch Fix tags on** there, or **Leave it off**. To switch it off again,
+select **Switch Fix tags off** in the card.
 
 The **Settings** page for the whole of Axis doesn't show the switch, so that
 nobody switches it on without reading that page.
@@ -1146,8 +1148,8 @@ it.
   (`/music/notices/refused-none`).
 - The switch of Fix tags, the page that says what it permits, and what
   Fix tags keeps are covered by `tests/test-web-music.c`
-  (`/web/music/fix-tags-switch`) and `tests/test-music.c`
-  (`/music/fix/off-by-default`).
+  (`/web/music/fix-tags-switch`, `/web/music/fix-tags-kept-too-short`) and
+  `tests/test-music.c` (`/music/fix/off-by-default`).
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

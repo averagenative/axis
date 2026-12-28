@@ -1693,6 +1693,7 @@ test_fix_plan_rows(Fixture *fx, gconstpointer data)
 	static const gchar *const wrong[] = {
 		"1, 'added', 'a', '\\x01'::bytea, 'b'", "1, 'added', NULL, NULL, NULL", "1, 'removed', 'a', NULL, NULL",
 		"1, 'removed', 'a', '\\x01'::bytea, 'b'", "1, 'changed', 'a', NULL, 'b'", "1, 'changed', NULL, NULL, NULL",
+		"1, 'changed', NULL, NULL, 'b'",
 		"1, 'style', NULL, '\\x01'::bytea, 'b'", "1, 'made_up', 'a', '\\x01'::bytea, 'b'",
 		"1, 'changed', 'a', convert_to(repeat('x', 16385), 'UTF8'), 'b'", "0, 'added', NULL, NULL, 'twice'"
 	};
@@ -1737,6 +1738,8 @@ test_fix_plan_rows(Fixture *fx, gconstpointer data)
 			g_error("the row (%s) was taken", wrong[i]);
 	}
 	g_assert_false(refused(fx, change, "1, 'removed', NULL, '\\x01'::bytea, NULL"));
+	/* One that cannot be decoded is replaced, with its bytes alone. */
+	g_assert_false(refused(fx, change, "2, 'changed', NULL, '\\x01'::bytea, 'b'"));
 
 	/* The song goes, its row stays. */
 	g_assert_false(refused(fx, "DELETE FROM library_file"));

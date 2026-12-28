@@ -3976,6 +3976,9 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "id=\"fix-tags\"");
 	assert_contains(reply.body, "Fix tags is off.");
+	assert_contains(reply.body, "While it is off, Axis starts no new write of their tags and no new rename. While Fix "
+		"tags is off, Axis still finishes or puts back a write or a rename that it began, and releases the originals "
+		"it keeps.");
 	assert_contains(reply.body, "This version of Axis cannot compare or write the tags of files in your library yet");
 	assert_contains(reply.body, "href=\"/music/settings/fix-tags\"");
 	assert_contains(reply.body, ">Switch Fix tags on</a>");
@@ -3994,6 +3997,8 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 		"set now.");
 	assert_contains(reply.body, "Axis still finishes or puts back a write or a rename that it began");
 	assert_contains(reply.body, "This version of Axis cannot compare or write");
+	assert_contains(reply.body, "If you switch it on now, it stays on when you update Axis: a later version that can "
+		"compare and write is then permitted to write and rename, and does not show this page again.");
 	assert_contains(reply.body, ">Leave it off</a>");
 	assert_csp_clean(reply.body);
 	save_page("fix-tags-switch.html", reply.body);
@@ -4020,10 +4025,19 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_music_fix_tags(fx->music));
 	g_assert_false(axis_settings_is_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED));
 
-	/* An administrator's only. */
+	/* An administrator's only, the page and the press alike, and never
+	 * without the form's token. */
 	reply = get_as(fx, fx->viewer, page);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", page, "switch=on");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, NULL, page, "switch=on");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_fix_tags(fx->music));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: Fix tags switched *"), ==, 0);
 
 	/* On, and off. */
 	reply = post_as(fx, fx->admin, page, page, "switch=on");
@@ -4032,7 +4046,9 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_true(axis_music_fix_tags(fx->music));
 	reply = get_as(fx, fx->admin, "/music/settings");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: Fix tags switched on by=root *"), ==, 1);
 	assert_contains(reply.body, "Fix tags is on.");
+	assert_contains(reply.body, "It stays on when you update Axis, so a later version that can write is permitted to.");
 	assert_contains(reply.body, ">Switch Fix tags off</button>");
 	assert_lacks(reply.body, "Switch Fix tags on");
 	save_page("settings-fix-tags-on.html", reply.body);
@@ -4044,6 +4060,7 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_false(axis_music_fix_tags(fx->music));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: Fix tags switched off by=root *"), ==, 1);
 
 	/* What it keeps. */
 	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings",
@@ -4064,9 +4081,22 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(tag);
 	assert_lacks(tag, "checked");
 	axis_test_reply_clear(&reply);
-	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "keep_form=yes&room_share=95");
+	/* Refused: nothing is stored, and the form keeps what was sent. */
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "keep_form=yes&keep_artist=yes&room_share=95");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Not saved: ");
+	g_free(tag);
+	tag = input_tag(reply.body, "fix-keep-artist");
+	g_assert_nonnull(tag);
+	assert_contains(tag, "checked");
+	g_free(tag);
+	tag = input_tag(reply.body, "fix-keep-title");
+	g_assert_nonnull(tag);
+	assert_lacks(tag, "checked");
+	g_free(tag);
+	tag = input_tag(reply.body, "fix-room-share");
+	g_assert_nonnull(tag);
+	assert_contains(tag, "value=\"95\"");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpuint(axis_music_fix_tags_room_share(fx->music), ==, 30);
 	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), !=, 0);
@@ -4074,6 +4104,48 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), ==, 0);
+}
+
+/*
+ * (Task 8.3.)  Where replaced files are kept for less than a day, the page
+ * that switches Fix tags on says that it writes nothing meanwhile, and links
+ * to the setting under the name that the Settings page has for it.
+ */
+static void
+test_fix_tags_kept_too_short(Fixture *fx, gconstpointer data)
+{
+	static const gchar link[] = "href=\"/admin/settings#setting-import-recycle_retention\"";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *field = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "86400", &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/music/settings/fix-tags");
+	assert_contains(reply.body, "for at least a day, 1 day as set now.");
+	assert_lacks(reply.body, link);
+	axis_test_reply_clear(&reply);
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "43200", &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/music/settings/fix-tags");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "for at least a day. The setting ");
+	assert_contains(reply.body, link);
+	assert_contains(reply.body, ">Keep files replaced by an upgrade for</a>");
+	assert_contains(reply.body, " is 12 hours now, and Fix tags writes nothing while it is less than a day.");
+	assert_lacks(reply.body, "as set now");
+	assert_csp_clean(reply.body);
+	save_page("fix-tags-switch-kept-too-short.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The link leads to the setting's own field. */
+	reply = get_as(fx, fx->admin, "/admin/settings");
+	field = input_tag(reply.body, "setting-import-recycle_retention");
+	g_assert_nonnull(field);
+	axis_test_reply_clear(&reply);
 }
 
 /* (Stage 4.)  Files of @album in its Music folder for its counted release's
@@ -8993,6 +9065,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/notices/held", Fixture, NULL, test_hold);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags", Fixture, NULL, test_tags);
 	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-switch", Fixture, NULL, test_fix_tags_switch);
+	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-kept-too-short", Fixture, WITH_IMPORTS, test_fix_tags_kept_too_short);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/only-new", Fixture, NULL, test_follow_only_new);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/types", Fixture, NULL, test_follow_types);

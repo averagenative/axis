@@ -4132,7 +4132,7 @@ settings_done(
 	ADD(content, profile_card(request, work));
 	ADD(content, tags_card(request, work));
 	ADD(content, axis_music_web_fix_card(self, request));
-	ADD(content, axis_music_web_fix_keep_card(self, request));
+	ADD(content, axis_music_web_fix_keep_card(self, request, work->refused != NULL && work->keep != NULL));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
 }

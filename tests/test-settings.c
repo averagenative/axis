@@ -539,8 +539,12 @@ test_bad_declarations(void)
 		  NULL },
 		{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 	};
+	static const AxisSettingInfo own_page_secret[] = {
+		{ "m.key", AXIS_SETTING_STRING, "x", NULL, AXIS_SETTING_OWN_PAGE | AXIS_SETTING_SECRET, NULL, 0, 0, 0, 0, NULL },
+		{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
+	};
 	const AxisSettingInfo *cases[] = { bad_key, bad_default, needs_default, secret_default,
-		secret_number, no_choices, no_label, inverted, zero_off_text, own_page_given };
+		secret_number, no_choices, no_label, inverted, zero_off_text, own_page_given, own_page_secret };
 	g_autoptr(AxisSettings) settings = axis_settings_new();
 	g_autoptr(GError) error = NULL;
 	guint i;

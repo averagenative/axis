@@ -44,9 +44,10 @@
 -- meta_music_track until the commit; the new tables are empty, so nothing is
 -- read for them.  The change of music_album holds ACCESS EXCLUSIVE on it: its
 -- columns have constant defaults, so nothing is rewritten, and the check reads
--- one row for each album.  The kinds of the history are read once from its
--- rows.  Axis runs its migrations at its start, before it serves or imports,
--- so only another program reading these tables waits.
+-- one row for each album.  The history's rows are read twice: for the kinds
+-- they hold, and to check them against the new list.  Axis runs its migrations
+-- at its start, before it serves or imports, so only another program reading
+-- these tables waits.
 
 -- ── What a person keeps ──────────────────────────────────────────────
 
@@ -218,12 +219,13 @@ CREATE TABLE music_tag_change (
 		AND place >= 0 AND (why IS NULL OR why ~ '^[a-z0-9_]{1,40}$')),
 	CONSTRAINT music_tag_change_group CHECK (field_group IN ('title', 'artist', 'album_artist', 'album', 'track',
 		'disc', 'date', 'original_date', 'release', 'compilation')),
-	-- What a write takes out has its bytes: an undo reads them.
+	-- What a write takes out or replaces has its bytes, also where it cannot
+	-- be decoded: an undo reads them.  A value with no old one at its place
+	-- is 'added', not 'changed'.
 	CONSTRAINT music_tag_change_action CHECK (CASE action
 		WHEN 'added' THEN before IS NULL AND before_bytes IS NULL AND after IS NOT NULL
 		WHEN 'removed' THEN before_bytes IS NOT NULL AND after IS NULL
-		WHEN 'changed' THEN (before_bytes IS NOT NULL OR after IS NOT NULL)
-			AND (before IS NULL OR before_bytes IS NOT NULL)
+		WHEN 'changed' THEN before_bytes IS NOT NULL
 		WHEN 'style' THEN before IS NOT NULL AND before_bytes IS NOT NULL AND after IS NOT NULL
 		WHEN 'kept' THEN true
 		WHEN 'same' THEN true

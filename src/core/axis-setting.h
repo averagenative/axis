@@ -70,7 +70,8 @@ typedef enum
  * @AXIS_SETTING_OWN_PAGE: set by a person on a page of its module's, which
  *   says first what the value permits: the Settings page neither shows it
  *   nor takes it (a value posted for it is ignored).  Never with
- *   %AXIS_SETTING_DEPLOYMENT: the environment would pass that page by.
+ *   %AXIS_SETTING_DEPLOYMENT or %AXIS_SETTING_SECRET: the environment, which
+ *   can give either, would pass that page by.
  */
 typedef enum
 {

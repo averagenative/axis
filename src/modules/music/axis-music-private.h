@@ -560,7 +560,8 @@ axis_music_fix_add_validators(void);
 
 /* Its pages (axis-music-web-fix.c); called by axis_music_web_register().
  * And its cards on Music settings, and the groups that the second one's form
- * ticked, as the setting's text (one name a line). */
+ * ticked, as the setting's text (one name a line).  @refused: that form was
+ * posted in @request and not saved, so the card shows what it holds. */
 void
 axis_music_web_fix_register(
 	AxisMusic *self,
@@ -576,7 +577,8 @@ axis_music_web_fix_card(
 HtmxNode *
 axis_music_web_fix_keep_card(
 	AxisMusic   *self,
-	HtmxRequest *request
+	HtmxRequest *request,
+	gboolean     refused
 );
 
 gchar *
