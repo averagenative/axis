@@ -36,6 +36,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
@@ -3061,6 +3062,120 @@ test_tags_credits(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * (Task 8.2, R5.)  The fields of a song read from the database are those the
+ * import gave the writer: the download's bytes, written with them again, are
+ * the filed file's, byte for byte, for each song of an album, one of which
+ * is credited to two artists; and of an album credited to Various Artists
+ * (@data "various").  Reading them changes nothing; a song without a track,
+ * and one that is gone, give none and say why.
+ */
+static void
+test_tags_fields_from_database(Fixture *fx, gconstpointer data)
+{
+	gboolean various = g_strcmp0(data, "various") == 0;
+	gboolean mp3 = g_strcmp0(data, "mp3") == 0;
+	const gchar *release = mp3 ? MP3_RELEASE : FLAC;
+	const gchar *ext = mp3 ? "mp3" : "flac";
+	g_autoptr(GPtrArray) sources = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *why = NULL;
+	AxisMusicTagFields f;
+	gint64 album;
+	gint64 song = 0;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	tags_on(fx, TRUE);
+	axis_test_download_fake_keep_completed(fx->fake, TRUE);
+	album = copperfen(fx);
+	if (mp3)
+		axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+			" 'MP3 for players')");
+	if (various)
+		axis_test_db_exec(fx->t->db, "UPDATE meta_music_credit SET credited = 'Various Artists' WHERE title_id ="
+			" (SELECT title_id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C1 "')");
+	/* Track 4 by two artists. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_artist (mbid, name) VALUES"
+		" ('a7000000-0000-4000-8000-000000000002', 'Ada Example')");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_credit (track_id, position, artist_id, join_phrase)"
+		" SELECT t.id, p.n, ar.id, CASE p.n WHEN 0 THEN ' feat. ' END FROM meta_music_track t"
+		" JOIN meta_music_release rel ON rel.id = t.release_id CROSS JOIN (VALUES (0), (1)) p (n)"
+		" JOIN meta_music_artist ar ON ar.mbid = CASE p.n WHEN 1 THEN 'a7000000-0000-4000-8000-000000000002'"
+		" ELSE (SELECT a.mbid FROM meta_music_credit c JOIN meta_music_artist a ON a.id = c.artist_id"
+		"  WHERE c.title_id = rel.title_id ORDER BY c.position LIMIT 1) END"
+		" WHERE rel.mbid = '" AXIS_TEST_MB_C1 "' AND t.medium = 1 AND t.position = 4");
+	dir = download_dir(fx, release);
+	make_tracks(fx, dir, mp3 ? tagged_mp3 : tagged, 1, 12);
+	for (i = 1; i <= 12; i++) {
+		g_autofree gchar *source = track_file(fx, release, i, ext);
+
+		g_ptr_array_add(sources, bytes_of(source));
+	}
+	said = run(fx, import_of(fx, download(fx, album, release)));
+	assert_starts(said, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis'"), ==, 12);
+	before = q(fx, "SELECT string_agg(f::text, '' ORDER BY f.id) FROM music_file f");
+	for (i = 1; i <= 12; i++) {
+		GBytes *in = g_ptr_array_index(sources, i - 1);
+		g_autofree gchar *sql = g_strdup_printf("SELECT f.id FROM music_file f JOIN meta_music_track t"
+			" ON t.id = f.track_id WHERE t.position = %u", i);
+		g_autofree gchar *rel = g_strdup_printf("%s/%02u - %s.%s", various ?
+			"Various Artists/Copperfen Nights (2019)" : ALBUM_DIR, i, tracks[i - 1].title, ext);
+		g_autofree gchar *filed = g_build_filename(fx->music_dir, rel, NULL);
+		g_autofree gchar *copy = g_build_filename(fx->disk, "song-in", NULL);
+		g_autofree gchar *again = g_build_filename(fx->disk, "song-out", NULL);
+		g_autofree gchar *sum = NULL;
+		g_autoptr(GBytes) out = NULL;
+		g_autoptr(GBytes) wanted = NULL;
+		struct stat proven;
+		gint source;
+		gint target;
+
+		song = query_int(fx, sql);
+		if (!axis_music_file_tag_fields(fx->music, song, &f, &why))
+			g_error("track %u: %s", i, why);
+		g_assert_null(why);
+		g_assert_cmpstr(f.title, ==, tracks[i - 1].title);
+		g_assert_cmpstr(f.album_artist, ==, various ? "Various Artists" : "Bo Sample");
+		g_assert_true(f.compilation == various);
+		g_assert_cmpuint(g_strv_length(f.artist_ids), ==, i == 4 ? 2 : 1);
+		g_assert_true(g_file_set_contents(copy, g_bytes_get_data(in, NULL), (gssize)g_bytes_get_size(in), NULL));
+		source = open(copy, O_RDONLY | O_CLOEXEC);
+		target = open(again, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+		g_assert_cmpint(source, >=, 0);
+		g_assert_cmpint(target, >=, 0);
+		if (!axis_music_tag_write(NULL, &f, source, target, &proven, &sum, &why))
+			g_error("track %u: %s", i, why);
+		close(source);
+		close(target);
+		out = bytes_of(again);
+		wanted = bytes_of(filed);
+		if (!g_bytes_equal(out, wanted))
+			g_error("track %u is not the file the import filed", i);
+		axis_music_tag_fields_clear(&f);
+	}
+	after = q(fx, "SELECT string_agg(f::text, '' ORDER BY f.id) FROM music_file f");
+	g_assert_cmpstr(after, ==, before);
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_file SET track_id = NULL WHERE id = %" G_GINT64_FORMAT,
+			song);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	g_assert_false(axis_music_file_tag_fields(fx->music, song, &f, &why));
+	g_assert_cmpstr(why, ==, "it is not matched to a track");
+	g_assert_null(f.title);
+	g_clear_pointer(&why, g_free);
+	g_assert_false(axis_music_file_tag_fields(fx->music, G_GINT64_CONSTANT(987654321), &f, &why));
+	g_assert_cmpstr(why, ==, "it is no song of an album any more");
+	g_assert_null(f.title);
+}
+
+/*
  * A copy whose checksum was never recorded (as a row of a written file left
  * before its reading back was compared): the download's file of it is not
  * deleted after a move, by the hourly cleanup either, whatever the inode and
@@ -4898,6 +5013,12 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/tags/audio-changed", Fixture, NULL, test_tags_audio_changed);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/read-back-differs", Fixture, NULL, test_tags_read_back_differs);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/credits", Fixture, NULL, test_tags_credits);
+	AXIS_TEST_ADD_DB_CASE("/music/tag/fields-from-database/flac", Fixture, "flac",
+		test_tags_fields_from_database);
+	AXIS_TEST_ADD_DB_CASE("/music/tag/fields-from-database/mp3", Fixture, "mp3",
+		test_tags_fields_from_database);
+	AXIS_TEST_ADD_DB_CASE("/music/tag/fields-from-database/various", Fixture, "various",
+		test_tags_fields_from_database);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/unverified-kept", Fixture, NULL, test_tags_unverified_kept);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagged", Fixture, "tagged", test_tags_part_way);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagging", Fixture, "tagging", test_tags_part_way);

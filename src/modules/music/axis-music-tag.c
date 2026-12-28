@@ -8,7 +8,10 @@
  * never from MusicBrainz.  Each value is cleaned and bounded before it is
  * planned.  A field of the release that Axis has no value for is removed
  * only from a file that describes another release (its own release id
- * absent, or not Axis's), and kept as it is in a file of Axis's release.
+ * absent, or not Axis's), and kept as it is in a file of Axis's release;
+ * a person's own file loses one only when it names another release
+ * (AxisMusicTagKeep).  What a write would change is read here too, by the
+ * same tables.
  */
 
 #include "modules/music/axis-music-tag.h"
@@ -137,53 +140,47 @@ axis_music_tag_date_valid(const gchar *text)
 	return day >= 1 && day <= 31;
 }
 
+/* ── The refusals' names ────────────────────────────────────────── */
+
+const gchar *
+axis_music_tag_refusal_name(AxisMusicTagRefusal refusal)
+{
+	/* In the enum's order. */
+	static const gchar *const names[] = { "none", "id3v22", "unsynchronised", "extended_header", "footer", "tag_flags",
+		"frame_flags", "plain_size_24", "aspi_seek", "junk_before_audio", "second_tag", "tag_at_end", "too_large",
+		"too_many_items", "no_audio", "flac_id3_before", "flac_padding", "flac_blocks", "not_mp3_or_flac", "other",
+		"stopped", "read_failed", "write_failed", "proof_size", "proof_audio_start", "proof_source_region",
+		"proof_items", "proof_values", "proof_audio" };
+
+	G_STATIC_ASSERT(G_N_ELEMENTS(names) == AXIS_MUSIC_TAG_N_REFUSALS);
+	return (guint)refusal < G_N_ELEMENTS(names) ? names[refusal] : "other";
+}
+
 /* ── The fields and their keys ──────────────────────────────────── */
 
-typedef enum
-{
-	F_TITLE,
-	F_ARTIST,
-	F_ALBUM_ARTIST,
-	F_ALBUM,
-	F_TRACK,
-	F_TRACK_TOTAL,
-	F_DISC,
-	F_DISC_TOTAL,
-	F_DATE,
-	F_ORIGINAL,
-	F_RELEASE_ID,
-	F_GROUP_ID,
-	F_RECORDING_ID,
-	F_RELEASE_TRACK_ID,
-	F_ARTIST_ID,
-	F_ALBUM_ARTIST_ID,
-	F_RELEASE_TYPE,
-	F_RELEASE_STATUS,
-	F_MEDIA,
-	F_BARCODE,
-	F_CATALOGUE,
-	F_LABEL,
-	F_COMPILATION,
-	/* Facts of the release that Axis never has a value for: owned only to
-	 * be removed from a file of another release. */
-	F_RELEASE_COUNTRY,
-	F_ASIN,
-	F_SCRIPT,
-	F_DISC_ID,
-	F_COUNT
-} Field;
-
-G_STATIC_ASSERT(F_COUNT <= 32);
+G_STATIC_ASSERT(AXIS_MUSIC_TAG_N_FIELDS <= 32);
 
 /* The fields of the release (its ids, the track's ids, its facts): without
  * Axis's value, removed from a file that describes another release, since
  * the file's value is then that release's, and kept as the file has them in
  * a file of Axis's release.  Every other field without a value stays as
  * the file has it. */
-#define RELEASE_FIELDS ((1u << F_RELEASE_ID) | (1u << F_GROUP_ID) | (1u << F_RECORDING_ID) | \
-	(1u << F_RELEASE_TRACK_ID) | (1u << F_ARTIST_ID) | (1u << F_ALBUM_ARTIST_ID) | (1u << F_RELEASE_TYPE) | \
-	(1u << F_RELEASE_STATUS) | (1u << F_MEDIA) | (1u << F_BARCODE) | (1u << F_CATALOGUE) | (1u << F_LABEL) | \
-	(1u << F_RELEASE_COUNTRY) | (1u << F_ASIN) | (1u << F_SCRIPT) | (1u << F_DISC_ID))
+#define RELEASE_FIELDS (AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_RELEASE_ID) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_GROUP_ID) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_RECORDING_ID) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_ARTIST_ID) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_RELEASE_STATUS) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_MEDIA) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_BARCODE) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_CATALOGUE) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_LABEL) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_ASIN) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_SCRIPT) | \
+	AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_DISC_ID))
 
 /* How a field's value is written. */
 typedef enum
@@ -205,61 +202,61 @@ typedef enum
 
 typedef struct
 {
-	Field        field;
-	Form         form;
-	const gchar *id;
-	const gchar *desc;
-	guint        versions;
+	AxisMusicTagField  field;
+	Form               form;
+	const gchar       *id;
+	const gchar       *desc;
+	guint              versions;
 } Row;
 
 #define MB "http://musicbrainz.org"
 
 /* ID3v2: what each field writes, in this order, and what else it owns. */
 static const Row mp3_rows[] = {
-	{ F_TITLE, V_TEXT, "TIT2", NULL, V34 },
-	{ F_ARTIST, V_TEXT, "TPE1", NULL, V34 },
-	{ F_ALBUM_ARTIST, V_TEXT, "TPE2", NULL, V34 },
-	{ F_ALBUM, V_TEXT, "TALB", NULL, V34 },
-	{ F_TRACK, V_SLASH, "TRCK", NULL, V34 },
-	{ F_DISC, V_SLASH, "TPOS", NULL, V34 },
-	{ F_DATE, V_YEAR, "TYER", NULL, V3 },
-	{ F_DATE, V_DDMM, "TDAT", NULL, V3 },
-	{ F_DATE, V_TEXT, "TDRC", NULL, V4 },
-	{ F_DATE, V_NONE, "TYER", NULL, V4 },
-	{ F_DATE, V_NONE, "TDAT", NULL, V4 },
-	{ F_DATE, V_NONE, "TIME", NULL, V34 },
-	{ F_DATE, V_NONE, "TDRC", NULL, V3 },
-	{ F_ORIGINAL, V_YEAR, "TORY", NULL, V3 },
-	{ F_ORIGINAL, V_TEXT, "TDOR", NULL, V4 },
-	{ F_ORIGINAL, V_NONE, "TORY", NULL, V4 },
-	{ F_ORIGINAL, V_NONE, "TDOR", NULL, V3 },
-	{ F_ORIGINAL, V_YEAR, "TXXX", "originalyear", V34 },
-	{ F_RELEASE_ID, V_TEXT, "TXXX", "MusicBrainz Album Id", V34 },
-	{ F_RELEASE_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMID", V34 },
-	{ F_GROUP_ID, V_TEXT, "TXXX", "MusicBrainz Release Group Id", V34 },
-	{ F_GROUP_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASEGROUPID", V34 },
-	{ F_RECORDING_ID, V_TEXT, "UFID", MB, V34 },
-	{ F_RECORDING_ID, V_TEXT, "TXXX", "MusicBrainz Track Id", V34 },
-	{ F_RECORDING_ID, V_NONE, "TXXX", "MUSICBRAINZ_TRACKID", V34 },
-	{ F_RELEASE_TRACK_ID, V_TEXT, "TXXX", "MusicBrainz Release Track Id", V34 },
-	{ F_RELEASE_TRACK_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASETRACKID", V34 },
-	{ F_ARTIST_ID, V_LIST, "TXXX", "MusicBrainz Artist Id", V34 },
-	{ F_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ARTISTID", V34 },
-	{ F_ALBUM_ARTIST_ID, V_LIST, "TXXX", "MusicBrainz Album Artist Id", V34 },
-	{ F_ALBUM_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMARTISTID", V34 },
-	{ F_RELEASE_TYPE, V_LIST, "TXXX", "MusicBrainz Album Type", V34 },
-	{ F_RELEASE_STATUS, V_TEXT, "TXXX", "MusicBrainz Album Status", V34 },
-	{ F_MEDIA, V_TEXT, "TMED", NULL, V34 },
-	{ F_BARCODE, V_TEXT, "TXXX", "BARCODE", V34 },
-	{ F_CATALOGUE, V_TEXT, "TXXX", "CATALOGNUMBER", V34 },
-	{ F_LABEL, V_TEXT, "TPUB", NULL, V34 },
-	{ F_COMPILATION, V_TEXT, "TCMP", NULL, V34 },
-	{ F_RELEASE_COUNTRY, V_NONE, "TXXX", "MusicBrainz Album Release Country", V34 },
-	{ F_RELEASE_COUNTRY, V_NONE, "TXXX", "RELEASECOUNTRY", V34 },
-	{ F_ASIN, V_NONE, "TXXX", "ASIN", V34 },
-	{ F_SCRIPT, V_NONE, "TXXX", "SCRIPT", V34 },
-	{ F_DISC_ID, V_NONE, "TXXX", "MusicBrainz Disc Id", V34 },
-	{ F_DISC_ID, V_NONE, "TXXX", "MUSICBRAINZ_DISCID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_TITLE, V_TEXT, "TIT2", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ARTIST, V_TEXT, "TPE1", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST, V_TEXT, "TPE2", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM, V_TEXT, "TALB", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_TRACK, V_SLASH, "TRCK", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC, V_SLASH, "TPOS", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_YEAR, "TYER", NULL, V3 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_DDMM, "TDAT", NULL, V3 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_TEXT, "TDRC", NULL, V4 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_NONE, "TYER", NULL, V4 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_NONE, "TDAT", NULL, V4 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_NONE, "TIME", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_NONE, "TDRC", NULL, V3 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_YEAR, "TORY", NULL, V3 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_TEXT, "TDOR", NULL, V4 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_NONE, "TORY", NULL, V4 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_NONE, "TDOR", NULL, V3 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_YEAR, "TXXX", "originalyear", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_ID, V_TEXT, "TXXX", "MusicBrainz Album Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_GROUP_ID, V_TEXT, "TXXX", "MusicBrainz Release Group Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_GROUP_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASEGROUPID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RECORDING_ID, V_TEXT, "UFID", MB, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RECORDING_ID, V_TEXT, "TXXX", "MusicBrainz Track Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RECORDING_ID, V_NONE, "TXXX", "MUSICBRAINZ_TRACKID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID, V_TEXT, "TXXX", "MusicBrainz Release Track Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID, V_NONE, "TXXX", "MUSICBRAINZ_RELEASETRACKID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ARTIST_ID, V_LIST, "TXXX", "MusicBrainz Artist Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ARTISTID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID, V_LIST, "TXXX", "MusicBrainz Album Artist Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID, V_NONE, "TXXX", "MUSICBRAINZ_ALBUMARTISTID", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE, V_LIST, "TXXX", "MusicBrainz Album Type", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_STATUS, V_TEXT, "TXXX", "MusicBrainz Album Status", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_MEDIA, V_TEXT, "TMED", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_BARCODE, V_TEXT, "TXXX", "BARCODE", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_CATALOGUE, V_TEXT, "TXXX", "CATALOGNUMBER", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_LABEL, V_TEXT, "TPUB", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_COMPILATION, V_TEXT, "TCMP", NULL, V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY, V_NONE, "TXXX", "MusicBrainz Album Release Country", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY, V_NONE, "TXXX", "RELEASECOUNTRY", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_ASIN, V_NONE, "TXXX", "ASIN", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_SCRIPT, V_NONE, "TXXX", "SCRIPT", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC_ID, V_NONE, "TXXX", "MusicBrainz Disc Id", V34 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC_ID, V_NONE, "TXXX", "MUSICBRAINZ_DISCID", V34 },
 };
 
 /* Vorbis comments: the same.  Each MusicBrainz id, type, status, country
@@ -268,49 +265,49 @@ static const Row mp3_rows[] = {
  * ffmpeg's copy of an MP3's tags write, so that no id of another release
  * stays beside Axis's. */
 static const Row flac_rows[] = {
-	{ F_TITLE, V_TEXT, "TITLE", NULL, 0 },
-	{ F_ARTIST, V_TEXT, "ARTIST", NULL, 0 },
-	{ F_ALBUM_ARTIST, V_TEXT, "ALBUMARTIST", NULL, 0 },
-	{ F_ALBUM_ARTIST, V_NONE, "ALBUM ARTIST", NULL, 0 },
-	{ F_ALBUM_ARTIST, V_NONE, "ALBUM_ARTIST", NULL, 0 },
-	{ F_ALBUM, V_TEXT, "ALBUM", NULL, 0 },
-	{ F_TRACK, V_TEXT, "TRACKNUMBER", NULL, 0 },
-	{ F_TRACK_TOTAL, V_TEXT, "TRACKTOTAL", NULL, 0 },
-	{ F_TRACK_TOTAL, V_TEXT, "TOTALTRACKS", NULL, 0 },
-	{ F_DISC, V_TEXT, "DISCNUMBER", NULL, 0 },
-	{ F_DISC_TOTAL, V_TEXT, "DISCTOTAL", NULL, 0 },
-	{ F_DISC_TOTAL, V_TEXT, "TOTALDISCS", NULL, 0 },
-	{ F_DATE, V_TEXT, "DATE", NULL, 0 },
-	{ F_DATE, V_NONE, "YEAR", NULL, 0 },
-	{ F_ORIGINAL, V_TEXT, "ORIGINALDATE", NULL, 0 },
-	{ F_ORIGINAL, V_YEAR, "ORIGINALYEAR", NULL, 0 },
-	{ F_RELEASE_ID, V_TEXT, "MUSICBRAINZ_ALBUMID", NULL, 0 },
-	{ F_RELEASE_ID, V_NONE, "MUSICBRAINZ ALBUM ID", NULL, 0 },
-	{ F_GROUP_ID, V_TEXT, "MUSICBRAINZ_RELEASEGROUPID", NULL, 0 },
-	{ F_GROUP_ID, V_NONE, "MUSICBRAINZ RELEASE GROUP ID", NULL, 0 },
-	{ F_RECORDING_ID, V_TEXT, "MUSICBRAINZ_TRACKID", NULL, 0 },
-	{ F_RECORDING_ID, V_NONE, "MUSICBRAINZ TRACK ID", NULL, 0 },
-	{ F_RELEASE_TRACK_ID, V_TEXT, "MUSICBRAINZ_RELEASETRACKID", NULL, 0 },
-	{ F_RELEASE_TRACK_ID, V_NONE, "MUSICBRAINZ RELEASE TRACK ID", NULL, 0 },
-	{ F_ARTIST_ID, V_LIST, "MUSICBRAINZ_ARTISTID", NULL, 0 },
-	{ F_ARTIST_ID, V_NONE, "MUSICBRAINZ ARTIST ID", NULL, 0 },
-	{ F_ALBUM_ARTIST_ID, V_LIST, "MUSICBRAINZ_ALBUMARTISTID", NULL, 0 },
-	{ F_ALBUM_ARTIST_ID, V_NONE, "MUSICBRAINZ ALBUM ARTIST ID", NULL, 0 },
-	{ F_RELEASE_TYPE, V_LIST, "RELEASETYPE", NULL, 0 },
-	{ F_RELEASE_TYPE, V_NONE, "MUSICBRAINZ ALBUM TYPE", NULL, 0 },
-	{ F_RELEASE_STATUS, V_TEXT, "RELEASESTATUS", NULL, 0 },
-	{ F_RELEASE_STATUS, V_NONE, "MUSICBRAINZ ALBUM STATUS", NULL, 0 },
-	{ F_MEDIA, V_TEXT, "MEDIA", NULL, 0 },
-	{ F_BARCODE, V_TEXT, "BARCODE", NULL, 0 },
-	{ F_CATALOGUE, V_TEXT, "CATALOGNUMBER", NULL, 0 },
-	{ F_LABEL, V_TEXT, "LABEL", NULL, 0 },
-	{ F_COMPILATION, V_TEXT, "COMPILATION", NULL, 0 },
-	{ F_RELEASE_COUNTRY, V_NONE, "RELEASECOUNTRY", NULL, 0 },
-	{ F_RELEASE_COUNTRY, V_NONE, "MUSICBRAINZ ALBUM RELEASE COUNTRY", NULL, 0 },
-	{ F_ASIN, V_NONE, "ASIN", NULL, 0 },
-	{ F_SCRIPT, V_NONE, "SCRIPT", NULL, 0 },
-	{ F_DISC_ID, V_NONE, "MUSICBRAINZ_DISCID", NULL, 0 },
-	{ F_DISC_ID, V_NONE, "MUSICBRAINZ DISC ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_TITLE, V_TEXT, "TITLE", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ARTIST, V_TEXT, "ARTIST", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST, V_TEXT, "ALBUMARTIST", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST, V_NONE, "ALBUM ARTIST", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST, V_NONE, "ALBUM_ARTIST", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM, V_TEXT, "ALBUM", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_TRACK, V_TEXT, "TRACKNUMBER", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL, V_TEXT, "TRACKTOTAL", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL, V_TEXT, "TOTALTRACKS", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC, V_TEXT, "DISCNUMBER", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC_TOTAL, V_TEXT, "DISCTOTAL", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC_TOTAL, V_TEXT, "TOTALDISCS", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_TEXT, "DATE", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DATE, V_NONE, "YEAR", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_TEXT, "ORIGINALDATE", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ORIGINAL, V_YEAR, "ORIGINALYEAR", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_ID, V_TEXT, "MUSICBRAINZ_ALBUMID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_ID, V_NONE, "MUSICBRAINZ ALBUM ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_GROUP_ID, V_TEXT, "MUSICBRAINZ_RELEASEGROUPID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_GROUP_ID, V_NONE, "MUSICBRAINZ RELEASE GROUP ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RECORDING_ID, V_TEXT, "MUSICBRAINZ_TRACKID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RECORDING_ID, V_NONE, "MUSICBRAINZ TRACK ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID, V_TEXT, "MUSICBRAINZ_RELEASETRACKID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID, V_NONE, "MUSICBRAINZ RELEASE TRACK ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ARTIST_ID, V_LIST, "MUSICBRAINZ_ARTISTID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ARTIST_ID, V_NONE, "MUSICBRAINZ ARTIST ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID, V_LIST, "MUSICBRAINZ_ALBUMARTISTID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID, V_NONE, "MUSICBRAINZ ALBUM ARTIST ID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE, V_LIST, "RELEASETYPE", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE, V_NONE, "MUSICBRAINZ ALBUM TYPE", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_STATUS, V_TEXT, "RELEASESTATUS", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_STATUS, V_NONE, "MUSICBRAINZ ALBUM STATUS", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_MEDIA, V_TEXT, "MEDIA", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_BARCODE, V_TEXT, "BARCODE", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_CATALOGUE, V_TEXT, "CATALOGNUMBER", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_LABEL, V_TEXT, "LABEL", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_COMPILATION, V_TEXT, "COMPILATION", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY, V_NONE, "RELEASECOUNTRY", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY, V_NONE, "MUSICBRAINZ ALBUM RELEASE COUNTRY", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_ASIN, V_NONE, "ASIN", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_SCRIPT, V_NONE, "SCRIPT", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC_ID, V_NONE, "MUSICBRAINZ_DISCID", NULL, 0 },
+	{ AXIS_MUSIC_TAG_FIELD_DISC_ID, V_NONE, "MUSICBRAINZ DISC ID", NULL, 0 },
 };
 
 static const Row *
@@ -386,60 +383,60 @@ total_value(
  * whether it has one decides whether the field is owned. */
 static gchar *
 field_value(
-	Field                     field,
+	AxisMusicTagField         field,
 	const AxisMusicTagFields *f
 ){
 	switch (field) {
-	case F_TITLE:
+	case AXIS_MUSIC_TAG_FIELD_TITLE:
 		return axis_music_tag_clean(f->title);
-	case F_ARTIST:
+	case AXIS_MUSIC_TAG_FIELD_ARTIST:
 		return axis_music_tag_clean(f->artist);
-	case F_ALBUM_ARTIST:
+	case AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST:
 		return axis_music_tag_clean(f->album_artist);
-	case F_ALBUM:
+	case AXIS_MUSIC_TAG_FIELD_ALBUM:
 		return axis_music_tag_clean(f->album);
-	case F_TRACK:
+	case AXIS_MUSIC_TAG_FIELD_TRACK:
 		return number_value(f->track);
-	case F_TRACK_TOTAL:
+	case AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL:
 		return total_value(f->track, f->track_total);
-	case F_DISC:
+	case AXIS_MUSIC_TAG_FIELD_DISC:
 		return number_value(f->disc);
-	case F_DISC_TOTAL:
+	case AXIS_MUSIC_TAG_FIELD_DISC_TOTAL:
 		return total_value(f->disc, f->disc_total);
-	case F_DATE:
+	case AXIS_MUSIC_TAG_FIELD_DATE:
 		return axis_music_tag_date_valid(f->date) ? g_strdup(f->date) : NULL;
-	case F_ORIGINAL:
+	case AXIS_MUSIC_TAG_FIELD_ORIGINAL:
 		return axis_music_tag_date_valid(f->original_date) ? g_strdup(f->original_date) : NULL;
-	case F_RELEASE_ID:
+	case AXIS_MUSIC_TAG_FIELD_RELEASE_ID:
 		return id_value(f->release_id);
-	case F_GROUP_ID:
+	case AXIS_MUSIC_TAG_FIELD_GROUP_ID:
 		return id_value(f->group_id);
-	case F_RECORDING_ID:
+	case AXIS_MUSIC_TAG_FIELD_RECORDING_ID:
 		return id_value(f->recording_id);
-	case F_RELEASE_TRACK_ID:
+	case AXIS_MUSIC_TAG_FIELD_RELEASE_TRACK_ID:
 		return id_value(f->release_track_id);
-	case F_ARTIST_ID:
-	case F_ALBUM_ARTIST_ID:
-	case F_RELEASE_TYPE:
+	case AXIS_MUSIC_TAG_FIELD_ARTIST_ID:
+	case AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID:
+	case AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE:
 		/* Lists: field_list(). */
 		return NULL;
-	case F_RELEASE_STATUS:
+	case AXIS_MUSIC_TAG_FIELD_RELEASE_STATUS:
 		return axis_music_tag_clean(f->release_status);
-	case F_MEDIA:
+	case AXIS_MUSIC_TAG_FIELD_MEDIA:
 		return axis_music_tag_clean(f->media);
-	case F_BARCODE:
+	case AXIS_MUSIC_TAG_FIELD_BARCODE:
 		return axis_music_tag_clean(f->barcode);
-	case F_CATALOGUE:
+	case AXIS_MUSIC_TAG_FIELD_CATALOGUE:
 		return axis_music_tag_clean(f->catalogue);
-	case F_LABEL:
+	case AXIS_MUSIC_TAG_FIELD_LABEL:
 		return axis_music_tag_clean(f->label);
-	case F_COMPILATION:
+	case AXIS_MUSIC_TAG_FIELD_COMPILATION:
 		return f->compilation ? g_strdup("1") : NULL;
-	case F_RELEASE_COUNTRY:
-	case F_ASIN:
-	case F_SCRIPT:
-	case F_DISC_ID:
-	case F_COUNT:
+	case AXIS_MUSIC_TAG_FIELD_RELEASE_COUNTRY:
+	case AXIS_MUSIC_TAG_FIELD_ASIN:
+	case AXIS_MUSIC_TAG_FIELD_SCRIPT:
+	case AXIS_MUSIC_TAG_FIELD_DISC_ID:
+	case AXIS_MUSIC_TAG_N_FIELDS:
 	default:
 		return NULL;
 	}
@@ -493,15 +490,15 @@ types_list(gchar **types)
 /* A list field's values, or %NULL (and %NULL for any other field). */
 static GPtrArray *
 field_list(
-	Field                     field,
+	AxisMusicTagField         field,
 	const AxisMusicTagFields *f
 ){
 	switch (field) {
-	case F_ARTIST_ID:
+	case AXIS_MUSIC_TAG_FIELD_ARTIST_ID:
 		return ids_list(f->artist_ids);
-	case F_ALBUM_ARTIST_ID:
+	case AXIS_MUSIC_TAG_FIELD_ALBUM_ARTIST_ID:
 		return ids_list(f->album_artist_ids);
-	case F_RELEASE_TYPE:
+	case AXIS_MUSIC_TAG_FIELD_RELEASE_TYPE:
 		return types_list(f->release_types);
 	default:
 		return NULL;
@@ -511,7 +508,7 @@ field_list(
 /* Whether Axis has a value for @field. */
 static gboolean
 has_value(
-	Field                     field,
+	AxisMusicTagField         field,
 	const AxisMusicTagFields *f
 ){
 	g_autofree gchar *own = field_value(field, f);
@@ -530,9 +527,9 @@ row_value(
 
 	switch (row->form) {
 	case V_SLASH:
-		if (row->field == F_TRACK)
+		if (row->field == AXIS_MUSIC_TAG_FIELD_TRACK)
 			return position_value(f->track, f->track_total);
-		if (row->field == F_DISC)
+		if (row->field == AXIS_MUSIC_TAG_FIELD_DISC)
 			return position_value(f->disc, f->disc_total);
 		return NULL;
 	case V_YEAR:
@@ -607,12 +604,35 @@ add_list(
 	add_value(plan, row, g_memdup2(joined->str, joined->len + 1), joined->len);
 }
 
-AxisMusicTagPlan *
-axis_music_tag_plan_new(
+/* The fields of the mask @fields that a file of @kind keeps: in an MP3, a
+ * number and its total are one frame, kept whole when either is. */
+static guint32
+kept_fields(
+	AxisMusicTagKind kind,
+	guint32          fields
+){
+	const guint32 track = AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_TRACK) |
+		AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL);
+	const guint32 disc = AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_DISC) |
+		AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_DISC_TOTAL);
+
+	if (kind != AXIS_MUSIC_TAG_MP3)
+		return fields;
+	if ((fields & track) != 0)
+		fields |= track;
+	if ((fields & disc) != 0)
+		fields |= disc;
+	return fields;
+}
+
+/* The plan, the fields of the mask @kept not Axis's in it. */
+static AxisMusicTagPlan *
+plan_make(
 	AxisMusicTagKind          kind,
 	guint                     version,
 	const AxisMusicTagFields *fields,
-	gboolean                  other_release
+	gboolean                  other_release,
+	guint32                   kept
 ){
 	AxisMusicTagPlan *plan = g_new0(AxisMusicTagPlan, 1);
 	const Row *rows;
@@ -624,8 +644,11 @@ axis_music_tag_plan_new(
 	plan->values = g_ptr_array_new_with_free_func(value_free);
 	plan->other_release = other_release;
 	rows = rows_of(kind, &n);
-	for (i = 0; i < (guint)F_COUNT; i++) {
-		if (has_value((Field)i, fields) || (other_release && (RELEASE_FIELDS & (1u << i)) != 0))
+	kept = kept_fields(kind, kept);
+	for (i = 0; i < (guint)AXIS_MUSIC_TAG_N_FIELDS; i++) {
+		if ((kept & (1u << i)) != 0)
+			continue;
+		if (has_value((AxisMusicTagField)i, fields) || (other_release && (RELEASE_FIELDS & (1u << i)) != 0))
 			plan->owned |= 1u << i;
 	}
 	for (i = 0; i < n; i++) {
@@ -646,6 +669,31 @@ axis_music_tag_plan_new(
 		add_value(plan, &rows[i], text, strlen(text));
 	}
 	return plan;
+}
+
+AxisMusicTagPlan *
+axis_music_tag_plan_new(
+	AxisMusicTagKind          kind,
+	guint                     version,
+	const AxisMusicTagFields *fields,
+	gboolean                  other_release
+){
+	return plan_make(kind, version, fields, other_release, 0);
+}
+
+AxisMusicTagPlan *
+axis_music_tag_plan_for_file(
+	const AxisMusicTagFile   *file,
+	const AxisMusicTagFields *fields,
+	const AxisMusicTagKeep   *keep
+){
+	gboolean other_release;
+
+	if (keep != NULL && keep->unless_named)
+		other_release = axis_music_tag_file_names_other_release(file, fields->release_id);
+	else
+		other_release = !axis_music_tag_file_of_release(file, fields->release_id);
+	return plan_make(file->kind, file->version, fields, other_release, keep != NULL ? keep->fields : 0);
 }
 
 /* The value of the TXXX frame @item of @file, read strictly, or with one
@@ -670,61 +718,85 @@ txxx_value(
 	return NULL;
 }
 
+/* Every release id of @file, under each of the keys Axis owns for it, in
+ * the file's order; "" for one that cannot be read (one with a NUL in it
+ * among them). */
+static GPtrArray *
+release_ids(const AxisMusicTagFile *file)
+{
+	GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+	gboolean mp3 = file->kind == AXIS_MUSIC_TAG_MP3;
+	GArray *items = mp3 ? file->frames : file->comments;
+	const Row *rows;
+	guint n;
+	guint i;
+	guint k;
+
+	rows = rows_of(file->kind, &n);
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+		gboolean release = FALSE;
+		gchar *value = NULL;
+
+		if (item->desc == NULL || (mp3 && strcmp(item->id, "TXXX") != 0))
+			continue;
+		for (k = 0; k < n; k++) {
+			if (rows[k].field == AXIS_MUSIC_TAG_FIELD_RELEASE_ID &&
+			    g_ascii_strcasecmp(mp3 ? rows[k].desc : rows[k].id, item->desc) == 0)
+				release = TRUE;
+		}
+		if (!release)
+			continue;
+		if (mp3) {
+			value = txxx_value(file, item);
+		} else {
+			const gchar *text = (const gchar *)file->region + item->offset + 4 + strlen(item->desc) + 1;
+			gsize length = item->length - 4 - strlen(item->desc) - 1;
+
+			if (length > 0 && memchr(text, 0, length) == NULL)
+				value = g_strndup(text, length);
+		}
+		g_ptr_array_add(out, value != NULL ? value : g_strdup(""));
+	}
+	return out;
+}
+
 gboolean
 axis_music_tag_file_of_release(
 	const AxisMusicTagFile *file,
 	const gchar            *release_id
 ){
-	guint found = 0;
+	g_autoptr(GPtrArray) ids = NULL;
 	guint i;
-	guint k;
 
 	if (!axis_music_tag_uuid_valid(release_id))
 		return FALSE;
-	if (file->kind == AXIS_MUSIC_TAG_MP3) {
-		for (i = 0; file->frames != NULL && i < file->frames->len; i++) {
-			const AxisMusicTagItem *item = &g_array_index(file->frames, AxisMusicTagItem, i);
-			gboolean release = FALSE;
-			g_autofree gchar *value = NULL;
-
-			if (strcmp(item->id, "TXXX") != 0 || item->desc == NULL)
-				continue;
-			for (k = 0; k < G_N_ELEMENTS(mp3_rows); k++) {
-				if (mp3_rows[k].field == F_RELEASE_ID && g_ascii_strcasecmp(mp3_rows[k].desc, item->desc) == 0)
-					release = TRUE;
-			}
-			if (!release)
-				continue;
-			value = txxx_value(file, item);
-			if (g_strcmp0(value, release_id) != 0)
-				return FALSE;
-			found++;
-		}
-		return found > 0;
+	ids = release_ids(file);
+	for (i = 0; i < ids->len; i++) {
+		if (strcmp(g_ptr_array_index(ids, i), release_id) != 0)
+			return FALSE;
 	}
-	if (file->kind == AXIS_MUSIC_TAG_FLAC) {
-		for (i = 0; file->comments != NULL && i < file->comments->len; i++) {
-			const AxisMusicTagItem *item = &g_array_index(file->comments, AxisMusicTagItem, i);
-			const gchar *text = (const gchar *)file->region + item->offset + 4;
-			gsize name;
-			gboolean release = FALSE;
+	return ids->len > 0;
+}
 
-			if (item->desc == NULL)
-				continue;
-			for (k = 0; k < G_N_ELEMENTS(flac_rows); k++) {
-				if (flac_rows[k].field == F_RELEASE_ID && g_ascii_strcasecmp(flac_rows[k].id, item->desc) == 0)
-					release = TRUE;
-			}
-			if (!release)
-				continue;
-			name = strlen(item->desc) + 1;
-			if (item->length - 4 != name + 36 || memcmp(text + name, release_id, 36) != 0)
-				return FALSE;
-			found++;
-		}
-		return found > 0;
+gboolean
+axis_music_tag_file_names_other_release(
+	const AxisMusicTagFile *file,
+	const gchar            *release_id
+){
+	g_autoptr(GPtrArray) ids = NULL;
+	guint i;
+
+	if (!axis_music_tag_uuid_valid(release_id))
+		return FALSE;
+	ids = release_ids(file);
+	for (i = 0; i < ids->len; i++) {
+		g_autofree gchar *id = g_ascii_strdown(g_ptr_array_index(ids, i), -1);
+
+		if (!axis_music_tag_uuid_valid(id) || strcmp(id, release_id) == 0)
+			return FALSE;
 	}
-	return FALSE;
+	return ids->len > 0;
 }
 
 void
@@ -734,6 +806,24 @@ axis_music_tag_plan_free(AxisMusicTagPlan *plan)
 		return;
 	g_ptr_array_unref(plan->values);
 	g_free(plan);
+}
+
+/* Whether a frame @id with @desc is of the key of @row: a text frame by its
+ * id, a TXXX frame by its description (ASCII case ignored), a UFID frame by
+ * its owner (exactly). */
+static gboolean
+row_is_frame(
+	const Row   *row,
+	const gchar *id,
+	const gchar *desc
+){
+	if (strcmp(row->id, id) != 0)
+		return FALSE;
+	if (row->desc == NULL)
+		return TRUE;
+	if (desc == NULL)
+		return FALSE;
+	return strcmp(id, "UFID") == 0 ? strcmp(row->desc, desc) == 0 : g_ascii_strcasecmp(row->desc, desc) == 0;
 }
 
 gboolean
@@ -751,13 +841,7 @@ axis_music_tag_plan_owns_frame(
 	for (i = 0; i < n; i++) {
 		const Row *row = &mp3_rows[i];
 
-		if (!of_version(plan, row) || (plan->owned & (1u << row->field)) == 0 || strcmp(row->id, id) != 0)
-			continue;
-		if (row->desc == NULL)
-			return TRUE;
-		if (desc == NULL)
-			continue;
-		if (strcmp(id, "UFID") == 0 ? strcmp(row->desc, desc) == 0 : g_ascii_strcasecmp(row->desc, desc) == 0)
+		if (of_version(plan, row) && (plan->owned & (1u << row->field)) != 0 && row_is_frame(row, id, desc))
 			return TRUE;
 	}
 	return FALSE;
@@ -777,4 +861,197 @@ axis_music_tag_plan_owns_comment(
 			return TRUE;
 	}
 	return FALSE;
+}
+
+/* ── What a write would change ──────────────────────────────────── */
+
+static void
+held_free(gpointer data)
+{
+	AxisMusicTagHeld *held = data;
+
+	g_free(held->value);
+	g_bytes_unref(held->bytes);
+	g_free(held);
+}
+
+static void
+change_free(gpointer data)
+{
+	AxisMusicTagChange *change = data;
+
+	g_ptr_array_unref(change->before);
+	g_ptr_array_unref(change->after);
+	g_free(change);
+}
+
+void
+axis_music_tag_changes_free(AxisMusicTagChanges *changes)
+{
+	if (changes == NULL)
+		return;
+	g_ptr_array_unref(changes->keys);
+	g_free(changes);
+}
+
+/* "4", "04" or "4/12" of @length bytes: its number, and its total or -1
+ * without one. */
+static gboolean
+position_read(
+	const gchar *text,
+	gsize        length,
+	gint64      *number,
+	gint64      *total
+){
+	gsize i = 0;
+	guint part;
+
+	*number = 0;
+	*total = -1;
+	for (part = 0; part < 2; part++) {
+		gsize start = i;
+		gint64 v = 0;
+
+		while (i < length && g_ascii_isdigit(text[i]) && i - start < 9)
+			v = v * 10 + (text[i++] - '0');
+		if (i == start)
+			return FALSE;
+		if (part == 0)
+			*number = v;
+		else
+			*total = v;
+		if (i == length)
+			return TRUE;
+		if (part == 1 || text[i++] != '/')
+			return FALSE;
+	}
+	return FALSE;
+}
+
+/* Whether the file's @held is Axis's @value of @field. */
+static gboolean
+same_value(
+	AxisMusicTagField        field,
+	const AxisMusicTagHeld  *held,
+	const AxisMusicTagValue *value
+){
+	gint64 a;
+	gint64 a_total;
+	gint64 b;
+	gint64 b_total;
+
+	if (held->value == NULL)
+		return FALSE;
+	if (held->length == value->length && memcmp(held->value, value->value, value->length) == 0)
+		return TRUE;
+	switch (field) {
+	case AXIS_MUSIC_TAG_FIELD_TRACK:
+	case AXIS_MUSIC_TAG_FIELD_TRACK_TOTAL:
+	case AXIS_MUSIC_TAG_FIELD_DISC:
+	case AXIS_MUSIC_TAG_FIELD_DISC_TOTAL:
+		return position_read(held->value, held->length, &a, &a_total) &&
+			position_read(value->value, value->length, &b, &b_total) && a == b && a_total == b_total;
+	default:
+		return FALSE;
+	}
+}
+
+/* The key of @row in @file and in @plan, or %NULL when neither has it. */
+static AxisMusicTagChange *
+change_of(
+	const AxisMusicTagFile *file,
+	const AxisMusicTagPlan *plan,
+	const Row              *row
+){
+	gboolean mp3 = file->kind == AXIS_MUSIC_TAG_MP3;
+	GArray *items = mp3 ? file->frames : file->comments;
+	AxisMusicTagChange *change = g_new0(AxisMusicTagChange, 1);
+	guint i;
+
+	change->field = row->field;
+	change->id = row->id;
+	change->desc = row->desc;
+	change->before = g_ptr_array_new_with_free_func(held_free);
+	change->after = g_ptr_array_new_with_free_func(value_free);
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+		AxisMusicTagHeld *held;
+
+		if (mp3 ? !row_is_frame(row, item->id, item->desc) : (item->desc == NULL ||
+		    g_ascii_strcasecmp(row->id, item->desc) != 0))
+			continue;
+		held = g_new0(AxisMusicTagHeld, 1);
+		held->value = axis_music_tag_item_value(file, item, &held->length);
+		held->bytes = g_bytes_new(file->region + item->offset, item->length);
+		g_ptr_array_add(change->before, held);
+	}
+	for (i = 0; i < plan->values->len; i++) {
+		const AxisMusicTagValue *value = g_ptr_array_index(plan->values, i);
+		AxisMusicTagValue *copy;
+
+		if (strcmp(value->id, row->id) != 0 || g_strcmp0(value->desc, row->desc) != 0)
+			continue;
+		copy = g_new0(AxisMusicTagValue, 1);
+		*copy = *value;
+		copy->value = g_memdup2(value->value, value->length + 1);
+		g_ptr_array_add(change->after, copy);
+	}
+	if (change->before->len == 0 && change->after->len == 0) {
+		change_free(change);
+		return NULL;
+	}
+	if (change->before->len == 0) {
+		change->effect = AXIS_MUSIC_TAG_ADDED;
+	} else if (change->after->len == 0) {
+		change->effect = AXIS_MUSIC_TAG_REMOVED;
+	} else {
+		change->effect = change->before->len == change->after->len ? AXIS_MUSIC_TAG_SAME : AXIS_MUSIC_TAG_CHANGED;
+		for (i = 0; change->effect == AXIS_MUSIC_TAG_SAME && i < change->before->len; i++) {
+			if (!same_value(row->field, g_ptr_array_index(change->before, i), g_ptr_array_index(change->after, i)))
+				change->effect = AXIS_MUSIC_TAG_CHANGED;
+		}
+	}
+	return change;
+}
+
+AxisMusicTagChanges *
+axis_music_tag_would_change(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagPlan  *plan,
+	AxisMusicTagRefusal     *refusal,
+	gchar                  **why
+){
+	g_autoptr(AxisMusicTagChanges) changes = g_new0(AxisMusicTagChanges, 1);
+	const Row *rows;
+	guint32 seen = 0;
+	guint n;
+	guint i;
+
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	*why = NULL;
+	changes->keys = g_ptr_array_new_with_free_func(change_free);
+	rows = rows_of(plan->kind, &n);
+	for (i = 0; plan->kind == file->kind && i < n; i++) {
+		AxisMusicTagChange *change;
+
+		if (!of_version(plan, &rows[i]) || (plan->owned & (1u << rows[i].field)) == 0)
+			continue;
+		change = change_of(file, plan, &rows[i]);
+		if (change == NULL)
+			continue;
+		g_ptr_array_add(changes->keys, change);
+		seen |= 1u << rows[i].field;
+		if (change->effect != AXIS_MUSIC_TAG_SAME)
+			changes->changed |= 1u << rows[i].field;
+	}
+	changes->same = seen & ~changes->changed;
+	/* (A plan of another kind than the file's is refused here too.) */
+	if (changes->changed != 0 || plan->kind != file->kind) {
+		gsize length = 0;
+		g_autofree guint8 *region = axis_music_tag_region_new_full(file, plan, &length, refusal, why);
+
+		if (region == NULL)
+			return NULL;
+	}
+	return g_steal_pointer(&changes);
 }

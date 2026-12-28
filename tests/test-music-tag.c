@@ -5,7 +5,9 @@
  * writer that spoils its file, what it refuses to write, hostile values, a
  * stop, several values as MusicBrainz Picard writes them, the facts of a
  * release kept in a file of that release, and the checksum of what was
- * proven
+ * proven; and (stage 6, task 8.2) the code of each refusal, the fields a
+ * person keeps, the removal rule of a person's own files, what a write
+ * would change, and that the import's files are written as before
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Spec scenarios (music): An album is tagged; The audio changed; A file
@@ -794,6 +796,11 @@ picture_of(
 
 static guint files;
 
+/* (import-unchanged.)  While set, what each write gave (whether it wrote,
+ * and the written file's bytes) is added to it, and counted. */
+static GChecksum *writes_sum;
+static guint writes_counted;
+
 /* @in written into a new file by the writer with @options and @fields:
  * whether it wrote; the written bytes in *@out, why not in *@why. */
 static gboolean
@@ -842,6 +849,11 @@ write_through(
 	g_assert_no_error(error);
 	*out = g_byte_array_new();
 	g_byte_array_append(*out, (const guint8 *)bytes, (guint)length);
+	if (writes_sum != NULL) {
+		g_checksum_update(writes_sum, (const guchar *)(ok ? "+" : "-"), 1);
+		g_checksum_update(writes_sum, (const guchar *)bytes, (gssize)length);
+		writes_counted++;
+	}
 	/* The checksum of what was proven is the written file's, computed here
 	 * from the file (all but with the tests' hook that changes the file
 	 * after the proof: then it must differ). */
@@ -2912,6 +2924,1042 @@ test_cancelled(void)
 	axis_music_tag_fields_clear(&f);
 }
 
+/* ── The codes of the refusals (8.2, R1) ────────────────────────── */
+
+/* A bit for each code that assert_code() saw. */
+static guint32 codes_seen;
+
+/* @in is not written with every field, for the code @code, nothing of it
+ * written; and when it is the reader that refuses it, by the same code. */
+static void
+assert_code(
+	GByteArray          *in,
+	AxisMusicTagRefusal  code
+){
+	AxisMusicTagOptions options;
+	AxisMusicTagFields f;
+	AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	AxisMusicTagRefusal read = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	g_autoptr(GByteArray) out = NULL;
+	g_autoptr(AxisMusicTagFile) file = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *read_why = NULL;
+	Counted c = { in, 0 };
+
+	fields_fill(&f);
+	memset(&options, 0, sizeof(options));
+	options.refusal = &said;
+	g_assert_false(write_through(in->data, in->len, &options, &f, &out, &why));
+	if (said != code)
+		g_error("refused \"%s\" as %s, not %s", why, axis_music_tag_refusal_name(said),
+			axis_music_tag_refusal_name(code));
+	g_assert_cmpuint(out->len, ==, 0);
+	file = axis_music_tag_file_read_full(counted_read, &c, in->len, &read, &read_why);
+	if (file == NULL) {
+		g_assert_cmpint(read, ==, code);
+		g_assert_cmpstr(read_why, ==, why);
+	} else {
+		g_assert_cmpint(read, ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+		g_assert_null(read_why);
+	}
+	codes_seen |= 1u << code;
+	axis_music_tag_fields_clear(&f);
+}
+
+/* An MP3 of @version and @flags around @frames, which it takes, refused by
+ * @code. */
+static void
+assert_mp3_code(
+	guint                version,
+	guint8               flags,
+	GByteArray          *frames,
+	AxisMusicTagRefusal  code
+){
+	g_autoptr(GByteArray) held = frames;
+	g_autoptr(GByteArray) b = mp3_with(version, flags, held);
+
+	assert_code(b, code);
+}
+
+/* One frame @id of @version with a body of 5 bytes and the flags @status
+ * and @format. */
+static GByteArray *
+one_frame(
+	guint        version,
+	const gchar *id,
+	guint8       status,
+	guint8       format
+){
+	GByteArray *b = g_byte_array_new();
+
+	frame_flags(b, version, id, "\0Old", 4, status, format);
+	return b;
+}
+
+/* The write of @in with its source or its new file opened so that it cannot
+ * be read, or written (@out_flags: the new file's). */
+static AxisMusicTagRefusal
+code_of_descriptors(
+	GByteArray *in,
+	gint        source_flags,
+	gint        out_flags
+){
+	g_autofree gchar *src = g_strdup_printf("%s/fd-in", scratch);
+	g_autofree gchar *dst = g_strdup_printf("%s/fd-out", scratch);
+	g_autofree gchar *sum = NULL;
+	g_autofree gchar *why = NULL;
+	AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	AxisMusicTagOptions options;
+	AxisMusicTagFields f;
+	struct stat proven;
+	gint source;
+	gint target;
+
+	fields_fill(&f);
+	memset(&options, 0, sizeof(options));
+	options.refusal = &said;
+	g_assert_true(g_file_set_contents(src, (const gchar *)in->data, (gssize)in->len, NULL));
+	source = open(src, source_flags | O_CLOEXEC);
+	target = open(dst, out_flags | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	g_assert_cmpint(source, >=, 0);
+	g_assert_cmpint(target, >=, 0);
+	g_assert_false(axis_music_tag_write(&options, &f, source, target, &proven, &sum, &why));
+	g_assert_nonnull(why);
+	g_assert_null(sum);
+	close(source);
+	close(target);
+	g_assert_cmpint(g_unlink(src), ==, 0);
+	g_assert_cmpint(g_unlink(dst), ==, 0);
+	axis_music_tag_fields_clear(&f);
+	codes_seen |= 1u << said;
+	return said;
+}
+
+/*
+ * (Task 8.2, R1.)  Each reason for which a file is not written (design.md
+ * section 8) has its code, the reader's and the writer's the same, and none
+ * of the codes that say what a file is, or what stopped the write, is
+ * without a file here that gives it.  A written file gives none; the names
+ * are the ones that are stored.
+ */
+static void
+test_refusal_codes(void)
+{
+	static const gchar *const names[] = { "none", "id3v22", "unsynchronised", "extended_header", "footer",
+		"tag_flags", "frame_flags", "plain_size_24", "aspi_seek", "junk_before_audio", "second_tag", "tag_at_end",
+		"too_large", "too_many_items", "no_audio", "flac_id3_before", "flac_padding", "flac_blocks",
+		"not_mp3_or_flac", "other", "stopped", "read_failed", "write_failed", "proof_size", "proof_audio_start",
+		"proof_source_region", "proof_items", "proof_values", "proof_audio" };
+	static const gchar *const one[] = { "TITLE=Old", NULL };
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+	g_autoptr(GByteArray) good = NULL;
+	g_autoptr(GByteArray) b = NULL;
+	AxisMusicTagFields f;
+	gsize at;
+	guint i;
+
+	g_assert_cmpuint(G_N_ELEMENTS(names), ==, AXIS_MUSIC_TAG_N_REFUSALS);
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+		g_assert_cmpstr(axis_music_tag_refusal_name((AxisMusicTagRefusal)i), ==, names[i]);
+	codes_seen = 0;
+
+	/* The ID3v2 tag. */
+	assert_mp3_code(2, 0, one_frame(3, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_ID3V22);
+	assert_mp3_code(5, 0, one_frame(3, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_OTHER);
+	assert_mp3_code(3, 0x80, one_frame(3, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_UNSYNCHRONISED);
+	assert_mp3_code(4, 0x40, one_frame(4, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_EXTENDED_HEADER);
+	assert_mp3_code(4, 0x10, one_frame(4, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_FOOTER);
+	assert_mp3_code(3, 0x20, one_frame(3, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_TAG_FLAGS);
+	assert_mp3_code(3, 0x01, one_frame(3, "TIT2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_TAG_FLAGS);
+	/* Its frames. */
+	assert_mp3_code(3, 0, one_frame(3, "TIT2", 0, 0x80), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(3, 0, one_frame(3, "TIT2", 0, 0x40), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(3, 0, one_frame(3, "TIT2", 0, 0x20), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(3, 0, one_frame(3, "TIT2", 0x01, 0), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(4, 0, one_frame(4, "TIT2", 0, 0x08), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(4, 0, one_frame(4, "TIT2", 0, 0x04), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(4, 0, one_frame(4, "TIT2", 0, 0x02), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(4, 0, one_frame(4, "TIT2", 0, 0x01), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(4, 0, one_frame(4, "TIT2", 0x80, 0), AXIS_MUSIC_TAG_REFUSAL_FRAME_FLAGS);
+	assert_mp3_code(3, 0, one_frame(3, "ASPI", 0, 0), AXIS_MUSIC_TAG_REFUSAL_ASPI_SEEK);
+	assert_mp3_code(4, 0, one_frame(4, "SEEK", 0, 0), AXIS_MUSIC_TAG_REFUSAL_ASPI_SEEK);
+	assert_mp3_code(3, 0, one_frame(3, "tit2", 0, 0), AXIS_MUSIC_TAG_REFUSAL_OTHER);
+	{
+		GByteArray *plain = g_byte_array_new();
+		GByteArray *many = g_byte_array_new();
+
+		put_str(plain, "TIT2");
+		put32(plain, 200);
+		g_byte_array_append(plain, (const guint8 *)"\0\0\0", 3);
+		put_noise(plain, 199, 15);
+		assert_mp3_code(4, 0, plain, AXIS_MUSIC_TAG_REFUSAL_PLAIN_SIZE_24);
+		for (i = 0; i <= AXIS_MUSIC_TAG_ITEMS; i++)
+			frame(many, 3, "PRIV", "x", 1);
+		assert_mp3_code(3, 0, many, AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS);
+	}
+	/* Read whole, but not with Axis's frames beside its own (the writer's
+	 * own refusal). */
+	{
+		GByteArray *full = g_byte_array_new();
+
+		for (i = 0; i < AXIS_MUSIC_TAG_ITEMS; i++)
+			frame(full, 3, "PRIV", "x", 1);
+		assert_mp3_code(3, 0, full, AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS);
+	}
+	/* What is around the tag. */
+	{
+		g_autoptr(GByteArray) f1 = one_frame(3, "TIT2", 0, 0);
+
+		good = mp3_with(3, 0, f1);
+		b = g_byte_array_new();
+		id3(b, 3, 0, f1);
+		id3(b, 3, 0, f1);
+		mpeg_frames(b, 4, 1);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_SECOND_TAG);
+		g_clear_pointer(&b, g_byte_array_unref);
+		b = mp3_with(3, 0, f1);
+		g_byte_array_append(b, (const guint8 *)"3DI\004\000\020\000\000\000\020", 10);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_TAG_AT_END);
+		id3v1(b);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_TAG_AT_END);
+		g_clear_pointer(&b, g_byte_array_unref);
+		/* Junk, then the audio; a tag and nothing that is audio; a tag and
+		 * nothing. */
+		b = g_byte_array_new();
+		id3(b, 3, 0, f1);
+		put_str(b, "made-up junk");
+		mpeg_frames(b, 4, 14);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_JUNK_BEFORE_AUDIO);
+		g_clear_pointer(&b, g_byte_array_unref);
+		b = g_byte_array_new();
+		id3(b, 3, 0, f1);
+		put_str(b, "words, and no audio at all");
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO);
+		g_clear_pointer(&b, g_byte_array_unref);
+		b = g_byte_array_new();
+		id3(b, 3, 0, f1);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO);
+		g_byte_array_set_size(b, b->len - 20);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_OTHER);
+		g_clear_pointer(&b, g_byte_array_unref);
+	}
+	/* Junk before the audio of a file without a tag; no MP3 at all. */
+	b = g_byte_array_new();
+	put_str(b, "made-up junk");
+	mpeg_frames(b, 4, 14);
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_JUNK_BEFORE_AUDIO);
+	g_clear_pointer(&b, g_byte_array_unref);
+	b = g_byte_array_new();
+	put_str(b, "not audio at all");
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_NOT_MP3_OR_FLAC);
+	g_clear_pointer(&b, g_byte_array_unref);
+	b = g_byte_array_new();
+	put_str(b, "OggS");
+	put_noise(b, 200, 1);
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_NOT_MP3_OR_FLAC);
+	g_clear_pointer(&b, g_byte_array_unref);
+	/* A tag that says it takes 100 MiB. */
+	b = g_byte_array_new();
+	g_byte_array_append(b, (const guint8 *)"ID3\003\000\000", 6);
+	put_safe(b, 100 * 1024 * 1024);
+	mpeg_frames(b, 4, 2);
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_TOO_LARGE);
+	g_clear_pointer(&b, g_byte_array_unref);
+
+	/* FLAC. */
+	g_ptr_array_add(blocks, comments_of("Example", one));
+	{
+		g_autoptr(GByteArray) flac = flac_of(blocks);
+		g_autoptr(GByteArray) f1 = one_frame(3, "TIT2", 0, 0);
+		g_autoptr(AxisTestTags) t = axis_test_tags_read(flac->data, flac->len);
+
+		at = t->region;
+		b = g_byte_array_new();
+		id3(b, 3, 0, f1);
+		g_byte_array_append(b, flac->data, flac->len);
+		assert_code(b, AXIS_MUSIC_TAG_REFUSAL_FLAC_ID3_BEFORE);
+		g_clear_pointer(&b, g_byte_array_unref);
+	}
+	b = flac_of(blocks);
+	b->data[4] = 0x02;
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS);
+	g_clear_pointer(&b, g_byte_array_unref);
+	b = flac_of(blocks);
+	b->data[4 + 38 + 4 + 4 + 7 + 4] = 0xff;
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_FLAC_BLOCKS);
+	g_clear_pointer(&b, g_byte_array_unref);
+	b = flac_of(blocks);
+	b->data[4 + 38 + 4 + 4 + 7 + 2] = 0xff;
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS);
+	g_clear_pointer(&b, g_byte_array_unref);
+	b = flac_of(blocks);
+	b->data[at] = 0x00;
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO);
+	g_byte_array_set_size(b, (guint)at);
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_NO_AUDIO);
+	g_clear_pointer(&b, g_byte_array_unref);
+	g_ptr_array_add(blocks, block_of(1, (const guint8 *)"\0\0\001\0", 4));
+	b = flac_of(blocks);
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_FLAC_PADDING);
+	g_clear_pointer(&b, g_byte_array_unref);
+
+	/* What stopped it: a file that cannot be read, one that cannot be
+	 * written, one that can be written and not read back; a stop. */
+	g_assert_cmpint(code_of_descriptors(good, O_WRONLY, O_RDWR), ==, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED);
+	g_assert_cmpint(code_of_descriptors(good, O_RDONLY, O_RDONLY), ==, AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED);
+	g_assert_cmpint(code_of_descriptors(good, O_RDONLY, O_WRONLY), ==, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED);
+	fields_fill(&f);
+	{
+		static const gchar *const steps[] = { "read", "write", "copied", "proof", "compared", NULL };
+
+		for (i = 0; steps[i] != NULL; i++) {
+			g_autoptr(GCancellable) cancellable = g_cancellable_new();
+			g_autoptr(GByteArray) out = NULL;
+			g_autofree gchar *why = NULL;
+			AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_NONE;
+			AxisMusicTagOptions options;
+			StopAt s = { cancellable, steps[i], 0 };
+
+			memset(&options, 0, sizeof(options));
+			options.refusal = &said;
+			options.cancellable = cancellable;
+			options.progress = stop_at;
+			options.progress_data = &s;
+			/* (In one piece, the copy's stop is seen at the proof's start.) */
+			g_assert_false(write_through(good->data, good->len, &options, &f, &out, &why));
+			g_assert_cmpint(said, ==, AXIS_MUSIC_TAG_REFUSAL_STOPPED);
+			codes_seen |= 1u << said;
+		}
+	}
+	/* Written: no code, whatever was there before. */
+	{
+		g_autoptr(GByteArray) out = NULL;
+		g_autofree gchar *why = NULL;
+		AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_OTHER;
+		AxisMusicTagOptions options;
+
+		memset(&options, 0, sizeof(options));
+		options.refusal = &said;
+		g_assert_true(write_through(good->data, good->len, &options, &f, &out, &why));
+		g_assert_cmpint(said, ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+	}
+	axis_music_tag_fields_clear(&f);
+	/* Every code before the proof's was given by a file here. */
+	for (i = AXIS_MUSIC_TAG_REFUSAL_ID3V22; i < AXIS_MUSIC_TAG_REFUSAL_PROOF_SIZE; i++) {
+		if ((codes_seen & (1u << i)) == 0)
+			g_error("no file was refused as %s", names[i]);
+	}
+}
+
+/*
+ * (Task 8.2, R1.)  Each step of the proof has its code, in MP3 and FLAC, so
+ * that a fault of the writer is told from a file it does not write: by the
+ * hook that spoils the written file, and, for where the audio begins, by a
+ * file whose first frame the second reading does not take (nothing is
+ * written then).  The reading back's codes are the volume layer's:
+ * test-volume-write.
+ */
+static void
+test_proof_codes(void)
+{
+	static const struct {
+		AxisMusicTagTamper  tamper;
+		AxisMusicTagRefusal code;
+	} cases[] = {
+		{ AXIS_MUSIC_TAG_TAMPER_AUDIO_END, AXIS_MUSIC_TAG_REFUSAL_PROOF_SIZE },
+		{ AXIS_MUSIC_TAG_TAMPER_KEPT_SOURCE, AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION },
+		{ AXIS_MUSIC_TAG_TAMPER_SWAP, AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS },
+		{ AXIS_MUSIC_TAG_TAMPER_PICTURE_BYTE, AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS },
+		{ AXIS_MUSIC_TAG_TAMPER_OWNED_VALUE, AXIS_MUSIC_TAG_REFUSAL_PROOF_VALUES },
+		{ AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE, AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO },
+	};
+	g_autoptr(GByteArray) frames = mp3_v23_frames();
+	g_autoptr(GByteArray) mp3 = g_byte_array_new();
+	g_autoptr(GByteArray) flac = flac_full();
+	g_autoptr(GByteArray) b = NULL;
+	AxisMusicTagFields f;
+	guint i;
+	guint k;
+
+	id3(mp3, 3, 0, frames);
+	mpeg_frames(mp3, 30, 41);
+	fields_fill(&f);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		for (k = 0; k < 2; k++) {
+			GByteArray *in = k == 0 ? mp3 : flac;
+			g_autoptr(GByteArray) out = NULL;
+			g_autofree gchar *why = NULL;
+			AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_NONE;
+			AxisMusicTagOptions options;
+
+			memset(&options, 0, sizeof(options));
+			options.refusal = &said;
+			options.tamper = cases[i].tamper;
+			g_assert_false(write_through(in->data, in->len, &options, &f, &out, &why));
+			if (said != cases[i].code)
+				g_error("case %u of the %s: \"%s\" is %s, not %s", i, k == 0 ? "MP3" : "FLAC", why,
+					axis_music_tag_refusal_name(said), axis_music_tag_refusal_name(cases[i].code));
+		}
+	}
+	axis_music_tag_fields_clear(&f);
+	/* MPEG's reserved emphasis; FLAC's CRC-8. */
+	b = g_byte_array_new();
+	id3(b, 3, 0, frames);
+	mpeg_frames_with(b, 4, 12, 0x66);
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START);
+	g_clear_pointer(&b, g_byte_array_unref);
+	b = flac_full();
+	{
+		g_autoptr(AxisTestTags) t = axis_test_tags_read(b->data, b->len);
+
+		b->data[t->region + 5] ^= 0x5a;
+	}
+	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START);
+}
+
+/* ── What is kept, and what a write would change (8.2, R2, R4) ──── */
+
+#define BIT(name) AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_FIELD_##name)
+
+/* Every field. */
+#define ALL_FIELDS ((1u << AXIS_MUSIC_TAG_N_FIELDS) - 1)
+
+/* "The release" (design.md section 13, Keeping a field). */
+#define THE_RELEASE (BIT(RELEASE_ID) | BIT(GROUP_ID) | BIT(RECORDING_ID) | BIT(RELEASE_TRACK_ID) | BIT(RELEASE_TYPE) | \
+	BIT(RELEASE_STATUS) | BIT(MEDIA) | BIT(BARCODE) | BIT(CATALOGUE) | BIT(LABEL) | BIT(RELEASE_COUNTRY) | BIT(ASIN) | \
+	BIT(SCRIPT) | BIT(DISC_ID))
+
+/* @in written with @f, the fields @kept kept, by the import's rule or, with
+ * @unless_named, a person's own files'. */
+static GByteArray *
+written_keeping(
+	GByteArray               *in,
+	const AxisMusicTagFields *f,
+	guint32                   kept,
+	gboolean                  unless_named
+){
+	AxisMusicTagOptions options;
+	GByteArray *out = NULL;
+	g_autofree gchar *why = NULL;
+
+	memset(&options, 0, sizeof(options));
+	options.keep.fields = kept;
+	options.keep.unless_named = unless_named;
+	if (!write_through(in->data, in->len, &options, f, &out, &why))
+		g_error("not written: %s", why);
+	return out;
+}
+
+/* Each frame or comment @id (with @desc) of @in is in @out, the same bytes
+ * in the same order, and @out has no other of it. */
+static void
+assert_key_kept(
+	GByteArray  *in,
+	GByteArray  *out,
+	const gchar *id,
+	const gchar *desc
+){
+	g_autoptr(AxisTestTags) a = axis_test_tags_read(in->data, in->len);
+	g_autoptr(AxisTestTags) b = axis_test_tags_read(out->data, out->len);
+	guint i;
+	guint k = 0;
+
+	g_assert_cmpuint(axis_test_tags_count(a, id, desc), ==, axis_test_tags_count(b, id, desc));
+	for (i = 0; i < a->items->len; i++) {
+		const AxisTestTagItem *x = g_ptr_array_index(a->items, i);
+
+		if (g_ascii_strcasecmp(x->id, id) != 0 || (desc != NULL && (x->desc == NULL ||
+		    g_ascii_strcasecmp(x->desc, desc) != 0)))
+			continue;
+		for (; k < b->items->len; k++) {
+			const AxisTestTagItem *y = g_ptr_array_index(b->items, k);
+
+			if (g_bytes_equal(x->bytes, y->bytes))
+				break;
+		}
+		if (k++ == b->items->len)
+			g_error("%s %s is not kept", id, desc != NULL ? desc : "");
+	}
+}
+
+/*
+ * (Task 8.2, R2.)  A field kept is not the writer's in that file: its frames
+ * and comments stay byte for byte, in their order, and none of Axis's is
+ * written beside them, though Axis has a value; "The release" kept in a file
+ * of another release stays whole, its facts that Axis has no value for among
+ * them, while the title and the rest are written; an MP3's number and total
+ * are one frame, kept with either, and FLAC's are two; with every field kept
+ * no frame changes.  A field that the file lacks and the mask keeps is not
+ * added.
+ */
+static void
+test_keep_mask(void)
+{
+	static const gchar *const facts[] = { "musicbrainz album id", "MusicBrainz Album Type", "CATALOGNUMBER", "BARCODE",
+		"ASIN", "MusicBrainz Album Release Country", "SCRIPT", "MusicBrainz Disc Id", "MusicBrainz Album Status", NULL };
+	static const gchar *const comments[] = { "MUSICBRAINZ_ALBUMID", "RELEASETYPE", "LABEL", "MEDIA", "CATALOGNUMBER",
+		"ASIN", "RELEASECOUNTRY", "SCRIPT", "MUSICBRAINZ_DISCID", NULL };
+	static const gchar *const numbers[] = { "TRACKNUMBER=9", "TRACKTOTAL=11", "TOTALTRACKS=11", "DISCNUMBER=3", NULL };
+	g_autoptr(GByteArray) mp3 = mp3_of_release(OLD_ID);
+	g_autoptr(GByteArray) flac = flac_of_release(OLD_ID);
+	g_autoptr(GByteArray) out = NULL;
+	g_autoptr(GByteArray) flac_out = NULL;
+	AxisMusicTagFields f;
+	guint pass;
+	guint i;
+
+	/* With every value of Axis's, and with few. */
+	for (pass = 0; pass < 2; pass++) {
+		g_autoptr(AxisTestTags) t = NULL;
+		g_autoptr(AxisTestTags) ft = NULL;
+
+		if (pass == 0)
+			fields_fill(&f);
+		else
+			fields_little(&f);
+		out = written_keeping(mp3, &f, THE_RELEASE, FALSE);
+		flac_out = written_keeping(flac, &f, THE_RELEASE, FALSE);
+		for (i = 0; facts[i] != NULL; i++)
+			assert_key_kept(mp3, out, "TXXX", facts[i]);
+		assert_key_kept(mp3, out, "TPUB", NULL);
+		assert_key_kept(mp3, out, "TMED", NULL);
+		assert_key_kept(mp3, out, "UFID", MB);
+		assert_key_kept(mp3, out, "TXXX", "MusicBrainz Release Group Id");
+		for (i = 0; comments[i] != NULL; i++)
+			assert_key_kept(flac, flac_out, comments[i], NULL);
+		assert_key_kept(flac, flac_out, "MUSICBRAINZ_TRACKID", NULL);
+		t = axis_test_tags_read(out->data, out->len);
+		ft = axis_test_tags_read(flac_out->data, flac_out->len);
+		g_assert_cmpstr(axis_test_tags_value(t, "TIT2", NULL), ==, "A Quiet Orchard");
+		g_assert_cmpstr(axis_test_tags_value(t, "TXXX", "originalyear"), ==, "2018");
+		g_assert_cmpstr(axis_test_tags_value(ft, "TITLE", NULL), ==, "A Quiet Orchard");
+		g_assert_cmpstr(axis_test_tags_value(t, "TPUB", NULL), ==, "A Label Of Mine");
+		/* (The artists' ids are of another group, written, or removed as
+		 * the other release's.) */
+		g_assert_cmpstr(axis_test_tags_value(t, "TXXX", "MusicBrainz Artist Id"), ==, pass == 0 ? ARTIST_ID : NULL);
+		g_assert_cmpstr(axis_test_tags_value(ft, "MUSICBRAINZ_ARTISTID", NULL), ==, pass == 0 ? ARTIST_ID : NULL);
+		g_clear_pointer(&out, g_byte_array_unref);
+		g_clear_pointer(&flac_out, g_byte_array_unref);
+		axis_music_tag_fields_clear(&f);
+	}
+	fields_fill(&f);
+	/* The numbers. */
+	{
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) in = NULL;
+		g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+		g_autoptr(GByteArray) in_flac = NULL;
+		g_autoptr(AxisTestTags) t = NULL;
+		g_autoptr(AxisTestTags) ft = NULL;
+
+		text(frames, 3, "TRCK", 0, "9/11");
+		text(frames, 3, "TPOS", 0, "3");
+		in = mp3_with(3, 0, frames);
+		out = written_keeping(in, &f, BIT(TRACK_TOTAL), FALSE);
+		assert_key_kept(in, out, "TRCK", NULL);
+		t = axis_test_tags_read(out->data, out->len);
+		g_assert_cmpstr(axis_test_tags_value(t, "TPOS", NULL), ==, "1/2");
+		g_clear_pointer(&out, g_byte_array_unref);
+		out = written_keeping(in, &f, BIT(DISC), FALSE);
+		assert_key_kept(in, out, "TPOS", NULL);
+		g_clear_pointer(&out, g_byte_array_unref);
+		g_ptr_array_add(blocks, comments_of("Example", numbers));
+		in_flac = flac_of(blocks);
+		flac_out = written_keeping(in_flac, &f, BIT(TRACK_TOTAL), FALSE);
+		assert_key_kept(in_flac, flac_out, "TRACKTOTAL", NULL);
+		assert_key_kept(in_flac, flac_out, "TOTALTRACKS", NULL);
+		ft = axis_test_tags_read(flac_out->data, flac_out->len);
+		g_assert_cmpstr(axis_test_tags_value(ft, "TRACKNUMBER", NULL), ==, "4");
+		g_assert_cmpstr(axis_test_tags_value(ft, "DISCTOTAL", NULL), ==, "2");
+		g_clear_pointer(&flac_out, g_byte_array_unref);
+	}
+	/* Everything kept: every item as it was, and no other. */
+	out = written_keeping(mp3, &f, ALL_FIELDS, FALSE);
+	{
+		g_autoptr(AxisTestTags) a = axis_test_tags_read(mp3->data, mp3->len);
+		g_autoptr(AxisTestTags) b = axis_test_tags_read(out->data, out->len);
+
+		g_assert_cmpuint(a->items->len, ==, b->items->len);
+		for (i = 0; i < a->items->len; i++) {
+			const AxisTestTagItem *x = g_ptr_array_index(a->items, i);
+			const AxisTestTagItem *y = g_ptr_array_index(b->items, i);
+
+			g_assert_true(g_bytes_equal(x->bytes, y->bytes));
+		}
+	}
+	axis_music_tag_fields_clear(&f);
+}
+
+/*
+ * (Task 8.2, R2.)  The rule of a person's own files: a fact of the release
+ * that Axis has no value for goes only from a file that names another
+ * release.  It stays in a file with no release id, with one that cannot be
+ * read, with Axis's (in capitals too), with Axis's and another's, and when
+ * Axis has no release id; the import's rule removes it from each of them but
+ * the file of Axis's release.  What Axis has a value for is written in all.
+ */
+static void
+test_removal_rule(void)
+{
+	static const struct {
+		const gchar *first;	/* its release ids */
+		const gchar *second;
+		gboolean     ours;	/* Axis has its id */
+		gboolean     named;	/* the label goes from a person's own file */
+		gboolean     import;	/* and from an import's */
+	} cases[] = {
+		{ NULL, NULL, TRUE, FALSE, TRUE },
+		{ OLD_ID, NULL, TRUE, TRUE, TRUE },
+		{ RELEASE, NULL, TRUE, FALSE, FALSE },
+		{ "C1000000-0000-4000-8000-000000000001", NULL, TRUE, FALSE, TRUE },
+		{ "F1000000-0000-4000-8000-000000000009", NULL, TRUE, TRUE, TRUE },
+		{ "not an id", NULL, TRUE, FALSE, TRUE },
+		{ "", NULL, TRUE, FALSE, TRUE },
+		{ OLD_ID, RELEASE, TRUE, FALSE, TRUE },
+		{ OLD_ID, "not an id", TRUE, FALSE, TRUE },
+		{ OLD_ID, TRACK_ID, TRUE, TRUE, TRUE },
+		{ OLD_ID, NULL, FALSE, FALSE, TRUE },
+	};
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GByteArray) frames = g_byte_array_new();
+		g_autoptr(GByteArray) mp3 = NULL;
+		g_autoptr(GByteArray) flac = NULL;
+		g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+		g_autofree gchar *one = g_strconcat("MUSICBRAINZ_ALBUMID=", cases[i].first, NULL);
+		g_autofree gchar *two = g_strconcat("MusicBrainz Album Id=", cases[i].second, NULL);
+		const gchar *entries[5];
+		AxisMusicTagFields f;
+		guint n = 0;
+
+		text(frames, 3, "TIT2", 0, "Old Title");
+		text(frames, 3, "TPUB", 0, "A Label Of Mine");
+		entries[n++] = "TITLE=Old Title";
+		entries[n++] = "LABEL=A Label Of Mine";
+		if (cases[i].first != NULL) {
+			txxx(frames, 3, "MusicBrainz Album Id", cases[i].first);
+			entries[n++] = one;
+		}
+		if (cases[i].second != NULL) {
+			txxx(frames, 3, "MUSICBRAINZ_ALBUMID", cases[i].second);
+			entries[n++] = two;
+		}
+		entries[n] = NULL;
+		mp3 = mp3_with(3, 0, frames);
+		g_ptr_array_add(blocks, comments_of("Example", entries));
+		flac = flac_of(blocks);
+		fields_little(&f);
+		if (!cases[i].ours)
+			g_clear_pointer(&f.release_id, g_free);
+		for (k = 0; k < 2; k++) {
+			gboolean goes = k == 0 ? cases[i].import : cases[i].named;
+			g_autoptr(GByteArray) out = written_keeping(mp3, &f, 0, k == 1);
+			g_autoptr(GByteArray) flac_out = written_keeping(flac, &f, 0, k == 1);
+			g_autoptr(AxisTestTags) t = axis_test_tags_read(out->data, out->len);
+			g_autoptr(AxisTestTags) ft = axis_test_tags_read(flac_out->data, flac_out->len);
+
+			if (axis_test_tags_count(t, "TPUB", NULL) != (goes ? 0 : 1) ||
+			    axis_test_tags_count(ft, "LABEL", NULL) != (goes ? 0 : 1))
+				g_error("case %u, %s: the label %s", i, k == 0 ? "the import" : "a person's file",
+					goes ? "stays" : "is gone");
+			if (!goes) {
+				assert_key_kept(mp3, out, "TPUB", NULL);
+				assert_key_kept(flac, flac_out, "LABEL", NULL);
+			}
+			g_assert_cmpstr(axis_test_tags_value(t, "TIT2", NULL), ==, "A Quiet Orchard");
+			if (cases[i].ours) {
+				g_assert_cmpstr(axis_test_tags_value(t, "TXXX", "MusicBrainz Album Id"), ==, RELEASE);
+				g_assert_cmpstr(axis_test_tags_value(ft, "MUSICBRAINZ_ALBUMID", NULL), ==, RELEASE);
+				g_assert_cmpuint(axis_test_tags_count(t, "TXXX", "MUSICBRAINZ_ALBUMID"), ==, 0);
+			}
+		}
+		axis_music_tag_fields_clear(&f);
+	}
+}
+
+/* What a write of @f into @in would change, by @keep: read from memory
+ * alone, which it leaves as it was. */
+static AxisMusicTagChanges *
+changes_of(
+	GByteArray               *in,
+	const AxisMusicTagFields *f,
+	const AxisMusicTagKeep   *keep
+){
+	g_autoptr(AxisMusicTagFile) file = NULL;
+	g_autoptr(AxisMusicTagPlan) plan = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *before = g_compute_checksum_for_data(G_CHECKSUM_SHA256, in->data, in->len);
+	g_autofree gchar *after = NULL;
+	AxisMusicTagRefusal refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
+	AxisMusicTagChanges *changes;
+	Counted c = { in, 0 };
+	guint64 read;
+
+	file = axis_music_tag_file_read(counted_read, &c, in->len, &why);
+	if (file == NULL)
+		g_error("refused: %s", why);
+	read = c.read;
+	plan = axis_music_tag_plan_for_file(file, f, keep);
+	changes = axis_music_tag_would_change(file, plan, &refusal, &why);
+	if (changes == NULL)
+		g_error("refused: %s", why);
+	g_assert_cmpint(refusal, ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+	g_assert_null(why);
+	/* Nothing more of the file read, its region in memory as it was. */
+	g_assert_cmpuint(c.read, ==, read);
+	g_assert_true(memcmp(file->region, in->data, file->audio) == 0);
+	after = g_compute_checksum_for_data(G_CHECKSUM_SHA256, in->data, in->len);
+	g_assert_cmpstr(after, ==, before);
+	return changes;
+}
+
+/* The key @id (with @desc) of @changes; %NULL without it. */
+static const AxisMusicTagChange *
+change_at(
+	const AxisMusicTagChanges *changes,
+	const gchar               *id,
+	const gchar               *desc
+){
+	guint i;
+
+	for (i = 0; i < changes->keys->len; i++) {
+		const AxisMusicTagChange *c = g_ptr_array_index(changes->keys, i);
+
+		if (strcmp(c->id, id) == 0 && g_strcmp0(c->desc, desc) == 0)
+			return c;
+	}
+	return NULL;
+}
+
+static void
+assert_effect(
+	const AxisMusicTagChanges *changes,
+	const gchar               *id,
+	const gchar               *desc,
+	AxisMusicTagEffect         effect,
+	const gchar               *before,
+	const gchar               *after
+){
+	const AxisMusicTagChange *c = change_at(changes, id, desc);
+
+	if (c == NULL)
+		g_error("%s %s is not listed", id, desc != NULL ? desc : "");
+	if (c->effect != effect)
+		g_error("%s %s is %d, not %d", id, desc != NULL ? desc : "", c->effect, effect);
+	g_assert_cmpuint(c->before->len, ==, before != NULL ? 1 : 0);
+	g_assert_cmpuint(c->after->len, ==, after != NULL ? 1 : 0);
+	if (before != NULL)
+		g_assert_cmpstr(((const AxisMusicTagHeld *)g_ptr_array_index(c->before, 0))->value, ==, before);
+	if (after != NULL)
+		g_assert_cmpstr(((const AxisMusicTagValue *)g_ptr_array_index(c->after, 0))->value, ==, after);
+}
+
+/*
+ * What would_change() lists of @in with @f and @keep is what the writer does
+ * to it, checked by the tests' own reader: each item it says the write takes
+ * out is in the file, its very bytes, and each key has in the written file
+ * exactly what is listed after; the written file has no other item than
+ * those and the file's others; the fields it says are the same, added to
+ * what is kept, stay byte for byte; and the written file, asked again, would
+ * not change at all.
+ */
+static void
+assert_changes_written(
+	GByteArray               *in,
+	const AxisMusicTagFields *f,
+	const AxisMusicTagKeep   *keep
+){
+	g_autoptr(AxisMusicTagChanges) changes = changes_of(in, f, keep);
+	g_autoptr(AxisMusicTagChanges) again = NULL;
+	g_autoptr(GByteArray) out = written_keeping(in, f, keep->fields, keep->unless_named);
+	g_autoptr(GByteArray) same_out = NULL;
+	g_autoptr(AxisTestTags) a = axis_test_tags_read(in->data, in->len);
+	g_autoptr(AxisTestTags) b = axis_test_tags_read(out->data, out->len);
+	guint gone = 0;
+	guint made = 0;
+	guint i;
+	guint k;
+	guint m;
+
+	for (i = 0; i < changes->keys->len; i++) {
+		const AxisMusicTagChange *c = g_ptr_array_index(changes->keys, i);
+		gboolean same = (changes->same & AXIS_MUSIC_TAG_BIT(c->field)) != 0;
+
+		g_assert_cmpuint(axis_test_tags_count(a, c->id, c->desc), ==, c->before->len);
+		g_assert_cmpuint(axis_test_tags_count(b, c->id, c->desc), ==, c->after->len);
+		g_assert_true(same != ((changes->changed & AXIS_MUSIC_TAG_BIT(c->field)) != 0));
+		g_assert_true(!same || c->effect == AXIS_MUSIC_TAG_SAME);
+		g_assert_true((c->effect == AXIS_MUSIC_TAG_ADDED) == (c->before->len == 0));
+		g_assert_true((c->effect == AXIS_MUSIC_TAG_REMOVED) == (c->after->len == 0));
+		gone += c->before->len;
+		made += c->after->len;
+		for (k = 0; k < c->before->len; k++) {
+			const AxisMusicTagHeld *held = g_ptr_array_index(c->before, k);
+			gboolean found = FALSE;
+
+			for (m = 0; m < a->items->len && !found; m++)
+				found = g_bytes_equal(((const AxisTestTagItem *)g_ptr_array_index(a->items, m))->bytes, held->bytes);
+			g_assert_true(found);
+		}
+		if (c->after->len > 0) {
+			const AxisMusicTagValue *first = g_ptr_array_index(c->after, 0);
+
+			/* (The tests' reader gives the first of several values.) */
+			g_assert_cmpstr(axis_test_tags_value(b, c->id, c->desc), ==, first->value);
+		}
+	}
+	g_assert_cmpuint(a->items->len - gone, ==, b->items->len - made);
+	{
+		AxisMusicTagKeep more = *keep;
+
+		more.fields |= changes->same;
+		same_out = written_keeping(in, f, more.fields, more.unless_named);
+		for (i = 0; i < changes->keys->len; i++) {
+			const AxisMusicTagChange *c = g_ptr_array_index(changes->keys, i);
+
+			if ((changes->same & AXIS_MUSIC_TAG_BIT(c->field)) != 0)
+				assert_key_kept(in, same_out, c->id, c->desc);
+		}
+	}
+	again = changes_of(out, f, keep);
+	g_assert_cmpuint(again->changed, ==, 0);
+}
+
+/*
+ * (Task 8.2, R4.)  What a write would change, key by key, from the writer's
+ * own rule: an MP3 of another tagger's, one of ID3v2.4 with terminators and
+ * several values, a FLAC file with spaced names, files of the same release
+ * and of another, with fields kept and not; each against what the writer
+ * then writes into the same file.  The same value in another encoding, a
+ * number written "04", and a description in another case are no change; a
+ * total added is.  What cannot be decoded is listed without a value, with
+ * its bytes.  A file the writer could not write gives the refusal.
+ */
+static void
+test_would_change(void)
+{
+	static const AxisMusicTagKeep import_rule;
+	AxisMusicTagKeep named = { 0, TRUE };
+	AxisMusicTagKeep release = { THE_RELEASE | BIT(DATE), TRUE };
+	const AxisMusicTagKeep *keeps[] = { &import_rule, &named, &release };
+	g_autoptr(GByteArray) frames = mp3_v23_frames();
+	g_autoptr(GPtrArray) inputs = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+	g_autoptr(AxisMusicTagChanges) c = NULL;
+	AxisMusicTagFields f;
+	guint i;
+	guint k;
+
+	g_ptr_array_add(inputs, mp3_with(3, 0, frames));
+	g_ptr_array_add(inputs, mp3_of_release(RELEASE));
+	g_ptr_array_add(inputs, mp3_of_release(OLD_ID));
+	g_ptr_array_add(inputs, flac_full());
+	g_ptr_array_add(inputs, flac_spaced(OLD_ID));
+	g_ptr_array_add(inputs, flac_of_release(RELEASE));
+	{
+		g_autoptr(GByteArray) v4 = g_byte_array_new();
+		GByteArray *bare = g_byte_array_new();
+
+		raw_frame(v4, 4, "TIT2", 3, "Old T\xc3\xadtle\0", 11);
+		raw_frame(v4, 4, "TPE1", 3, "B\xc3\xb6\0S\xc3\xa4mple\0", 12);
+		raw_frame(v4, 4, "TXXX", 3, "MusicBrainz Artist Id\0" ARTIST_ID "\0" ARTIST_TWO "\0", 22 + 36 + 1 + 36 + 1);
+		text(v4, 4, "TDRC", 0, "2019-03");
+		text(v4, 4, "TYER", 0, "2019");
+		g_ptr_array_add(inputs, mp3_with(4, 0, v4));
+		mpeg_frames(bare, 4, 5);
+		g_ptr_array_add(inputs, bare);
+	}
+	for (i = 0; i < inputs->len; i++) {
+		for (k = 0; k < G_N_ELEMENTS(keeps); k++) {
+			fields_fill(&f);
+			assert_changes_written(g_ptr_array_index(inputs, i), &f, keeps[k]);
+			axis_music_tag_fields_clear(&f);
+			fields_lists(&f);
+			assert_changes_written(g_ptr_array_index(inputs, i), &f, keeps[k]);
+			axis_music_tag_fields_clear(&f);
+			fields_little(&f);
+			assert_changes_written(g_ptr_array_index(inputs, i), &f, keeps[k]);
+			axis_music_tag_fields_clear(&f);
+		}
+	}
+
+	/* The other tagger's MP3, by name. */
+	fields_fill(&f);
+	c = changes_of(g_ptr_array_index(inputs, 0), &f, &import_rule);
+	assert_effect(c, "TIT2", NULL, AXIS_MUSIC_TAG_CHANGED, "Old Title", "A Quiet Orchard");
+	assert_effect(c, "TALB", NULL, AXIS_MUSIC_TAG_ADDED, NULL, "Copperfen Nights");
+	assert_effect(c, "TYER", NULL, AXIS_MUSIC_TAG_CHANGED, "1999", "2019");
+	assert_effect(c, "TDAT", NULL, AXIS_MUSIC_TAG_REMOVED, "0101", NULL);
+	assert_effect(c, "TXXX", "MusicBrainz Album Id", AXIS_MUSIC_TAG_CHANGED, OLD_ID, RELEASE);
+	assert_effect(c, "TXXX", "MUSICBRAINZ_ALBUMID", AXIS_MUSIC_TAG_REMOVED, OLD_ID, NULL);
+	assert_effect(c, "UFID", MB, AXIS_MUSIC_TAG_CHANGED, OLD_ID, RECORDING);
+	g_assert_null(change_at(c, "TCON", NULL));
+	g_assert_null(change_at(c, "TCMP", NULL));
+	g_clear_pointer(&c, axis_music_tag_changes_free);
+
+	/* The same values, written otherwise; a total added; a text that cannot
+	 * be decoded; two values where Axis has one. */
+	{
+		g_autoptr(GByteArray) d = g_byte_array_new();
+		g_autoptr(GByteArray) wide = g_byte_array_new();
+		g_autoptr(GByteArray) in = NULL;
+		const AxisMusicTagChange *bad;
+		gsize n = 0;
+
+		put_utf16_terminated(wide, "A Quiet Orchard");
+		raw_frame(d, 3, "TIT2", 1, (const gchar *)wide->data, wide->len);
+		raw_frame(d, 3, "TPE1", 1, "no mark", 7);
+		raw_frame(d, 3, "TPE2", 0, "Bo Sample\0", 10);
+		text(d, 3, "TALB", 0, "Copperfen Nights");
+		text(d, 3, "TALB", 0, "Copperfen Nights");
+		text(d, 3, "TRCK", 0, "04/012");
+		text(d, 3, "TPOS", 0, "1");
+		txxx(d, 3, "MUSICBRAINZ ALBUM ID", RELEASE);
+		in = mp3_with(3, 0, d);
+		c = changes_of(in, &f, &named);
+		assert_effect(c, "TIT2", NULL, AXIS_MUSIC_TAG_SAME, "A Quiet Orchard", "A Quiet Orchard");
+		assert_effect(c, "TPE2", NULL, AXIS_MUSIC_TAG_SAME, "Bo Sample", "Bo Sample");
+		assert_effect(c, "TRCK", NULL, AXIS_MUSIC_TAG_SAME, "04/012", "4/12");
+		assert_effect(c, "TPOS", NULL, AXIS_MUSIC_TAG_CHANGED, "1", "1/2");
+		assert_effect(c, "TXXX", "MusicBrainz Album Id", AXIS_MUSIC_TAG_SAME, RELEASE, RELEASE);
+		g_assert_cmpint(change_at(c, "TALB", NULL)->effect, ==, AXIS_MUSIC_TAG_CHANGED);
+		g_assert_cmpuint(change_at(c, "TALB", NULL)->before->len, ==, 2);
+		g_assert_cmpuint(c->same, ==, BIT(TITLE) | BIT(ALBUM_ARTIST) | BIT(TRACK) | BIT(RELEASE_ID));
+		bad = change_at(c, "TPE1", NULL);
+		g_assert_cmpint(bad->effect, ==, AXIS_MUSIC_TAG_CHANGED);
+		g_assert_null(((const AxisMusicTagHeld *)g_ptr_array_index(bad->before, 0))->value);
+		(void)g_bytes_get_data(((const AxisMusicTagHeld *)g_ptr_array_index(bad->before, 0))->bytes, &n);
+		g_assert_cmpuint(n, ==, 10 + 1 + 7);
+		g_clear_pointer(&c, axis_music_tag_changes_free);
+		assert_changes_written(in, &f, &named);
+	}
+
+	/* The writer's own refusal: no room for Axis's frames. */
+	{
+		g_autoptr(GByteArray) full = g_byte_array_new();
+		g_autoptr(GByteArray) in = NULL;
+		g_autoptr(AxisMusicTagFile) file = NULL;
+		g_autoptr(AxisMusicTagPlan) plan = NULL;
+		g_autofree gchar *why = NULL;
+		AxisMusicTagRefusal refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
+		Counted m = { NULL, 0 };
+
+		for (i = 0; i < AXIS_MUSIC_TAG_ITEMS; i++)
+			frame(full, 3, "PRIV", "x", 1);
+		in = mp3_with(3, 0, full);
+		m.data = in;
+		file = axis_music_tag_file_read(counted_read, &m, in->len, &why);
+		g_assert_nonnull(file);
+		plan = axis_music_tag_plan_for_file(file, &f, NULL);
+		g_assert_null(axis_music_tag_would_change(file, plan, &refusal, &why));
+		g_assert_cmpint(refusal, ==, AXIS_MUSIC_TAG_REFUSAL_TOO_MANY_ITEMS);
+		g_assert_nonnull(why);
+	}
+	axis_music_tag_fields_clear(&f);
+}
+
+/* ── The import's bytes, unchanged by stage 6 (8.2) ─────────────── */
+
+/*
+ * (Task 8.2, R2.)  What the writer wrote before stage 6 changed it: each
+ * test of stage 1c's files run again, with the SHA-256 of all that its writes
+ * gave (whether each wrote, and every byte of its file), taken with the
+ * writer as it was at 6cc73cdc.  The import gives the writer no field to
+ * keep and its own rule of removal, as these tests do.  A sum that differs
+ * is a file that an import now writes otherwise: never take a new sum
+ * unless the test's own file was changed, and then with a writer that is
+ * known to be the import's.
+ */
+static void
+test_import_unchanged(void)
+{
+	static const struct {
+		const gchar  *name;
+		void        (*run)(void);
+		void        (*run_with)(gconstpointer data);
+		const gchar  *data;
+		guint         writes;
+		const gchar  *sum;
+	} cases[] = {
+		{ "exact/mp3-v23", test_exact_mp3_v23, NULL, NULL, 1,
+			"79785c0ead773c24be1fc517d71ad388c7b3903280324e0ba8c4b57a99816dec" },
+		{ "exact/mp3-v24", test_exact_mp3_v24, NULL, NULL, 1,
+			"9d83500764b39dcd79e7a84433a7b3d4c7e46c3c3fe22971d0048f0a0ac21a22" },
+		{ "exact/mp3-unicode", test_exact_mp3_unicode, NULL, NULL, 1,
+			"6488fbab9d412109d973a9df40c6eb5326817edee83bee1b016371c059fb7735" },
+		{ "exact/mp3-no-tag", test_exact_mp3_no_tag, NULL, NULL, 1,
+			"bfd3ed4d95e575f799e217bebcbab8bf79666b0eca5532330ce8bd8da3498869" },
+		{ "exact/flac", test_exact_flac, NULL, NULL, 1,
+			"7d3dc2eac3b854592bef350931db0269027d1ad03063fe5ab5ecdb794bc8f2d4" },
+		{ "exact/flac-no-comments", test_exact_flac_no_comments, NULL, NULL, 1,
+			"d355ab503e97bf5070f70215e4311dace292e7a761d1d5f10c69f2544a842b10" },
+		{ "exact/again", test_exact_again, NULL, NULL, 4,
+			"b2be4b59d1e2ef6b5e050aa192e42900f02dc4f6e6f3003663c71a519fdd9391" },
+		{ "kept/genres", test_kept_genres, NULL, NULL, 12,
+			"5541719416c222885a4d52c3ec88862d02216e087818e452a90a773ff788d244" },
+		{ "kept/pictures", test_kept_pictures, NULL, NULL, 8,
+			"7372e19fb93c3e7d6687496a6ec3554540f1af66d1d42ff4471ede35683a01ca" },
+		{ "kept/apev2-id3v1", test_kept_apev2, NULL, NULL, 1,
+			"9d6688a33d0d081105b08cb47b6ce38a17b19585aa94475c1bf0f36ea4ba8547" },
+		{ "kept/frames", test_kept_frames, NULL, NULL, 1,
+			"fd754cd9909478c3014246177c298e81183e62f006ad92ba6381d6eac63f6502" },
+		{ "kept/store", test_kept_store, NULL, NULL, 1,
+			"f42febf251e41186951b13669fc5431c9e852f6d98c8980ade0c46c9e90e681c" },
+		{ "kept/terminated/iso", NULL, test_kept_terminated, "iso", 1,
+			"ba8e7ab8be99838b05c7631fda3f8deae2e43cf97972048f3ee3c65f50d7d29b" },
+		{ "kept/terminated/utf16", NULL, test_kept_terminated, "utf16", 1,
+			"ba8e7ab8be99838b05c7631fda3f8deae2e43cf97972048f3ee3c65f50d7d29b" },
+		{ "kept/terminated/utf8", NULL, test_kept_terminated, "utf8", 1,
+			"4dd526f15fe01da9596d2cecbc0f1b19d35ee68d9fe9c5e316c2cf35bd64c1e1" },
+		{ "kept/spaced-names", test_kept_spaced, NULL, NULL, 3,
+			"43f01d46aca7e1eb81b7737a59151d6e53bc5520d7864636947aee7d03ba83f8" },
+		{ "lists/written", test_lists_written, NULL, NULL, 4,
+			"04b6f4de63296e517e980cac9c5e7654e3b1bb301fb08438197d09dcd5263036" },
+		{ "release/mp3", test_release_facts_mp3, NULL, NULL, 4,
+			"05d79780cf6415d4b0f474dad2ccab9f1cfe3e5e8caa471aaa569b7c54ac7269" },
+		{ "release/flac", test_release_facts_flac, NULL, NULL, 3,
+			"3eead421857a7c9e16b6d748116e3de65f7eafc67320c9257195004361b3beaf" },
+		{ "probe-sniff/large-cover", test_probe_sniff, NULL, NULL, 4,
+			"a0f8e9b97d9380d39c525ce6f916efbcc56e53ba66e00b651a8ed73629431836" },
+		{ "refuse/mp3", test_refuse_mp3, NULL, NULL, 22,
+			"fa84bfdfc8b282c2a2094ebd77dd6f7d9448759760d5bb4c6bb8f0540c25e8a6" },
+		{ "refuse/oversize", test_refuse_oversize, NULL, NULL, 2,
+			"d8156bae0c4243d3742fc4e9774d8aceabe0410249d720c855f98afc88ff846c" },
+		{ "refuse/flac", test_refuse_flac, NULL, NULL, 8,
+			"370d9b71060be968d97de6de91fff200e4dd739e4e1fd7d6e983d9a7c60bdbb0" },
+		{ "refuse/padding", test_refuse_padding, NULL, NULL, 5,
+			"ba549a742654f7e47ee33cd3783ca9878182b1c74ad82690c6aa65ebf8d3dbd1" },
+		{ "refuse/second-reading", test_refuse_second_reading, NULL, NULL, 6,
+			"369ea7a9950a21be4d4c289a4d985133b4f20be649217b01300db36ced094daa" },
+		{ "refuse/review", test_refuse_review, NULL, NULL, 6,
+			"839e6a242e27de4f93c54005fcc7edcb0819b4ba95394884dd88b7b8dc9c93cb" },
+		{ "refuse/formats", test_refuse_formats, NULL, NULL, 4,
+			"bd64bb8efa5b3f27e6442f23600c3b516127ea17e23724b41e50da4c22883edd" },
+		{ "hostile/values", test_hostile_values, NULL, NULL, 2,
+			"b1256a768065d3cb025b35f3435757dcf744f94346305006dcc2d2990462ffc6" },
+		{ "hostile/flac-limit", test_hostile_flac_limit, NULL, NULL, 1,
+			"3973e022e93220f9212c18d0d0c543ae7c309e46640da93a4a0314de999f5112" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+
+		writes_sum = sum;
+		writes_counted = 0;
+		if (cases[i].run != NULL)
+			cases[i].run();
+		else
+			cases[i].run_with(cases[i].data);
+		writes_sum = NULL;
+		if (writes_counted != cases[i].writes || strcmp(g_checksum_get_string(sum), cases[i].sum) != 0) {
+			g_test_message("%s: %u writes, %s", cases[i].name, writes_counted, g_checksum_get_string(sum));
+			g_test_fail();
+		}
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2960,6 +4008,12 @@ main(int argc, char *argv[])
 	g_test_add_func("/music-tag/hostile/values", test_hostile_values);
 	g_test_add_func("/music-tag/hostile/flac-limit", test_hostile_flac_limit);
 	g_test_add_func("/music-tag/write/cancelled", test_cancelled);
+	g_test_add_func("/music/tag/refusal-codes", test_refusal_codes);
+	g_test_add_func("/music/tag/proof-codes", test_proof_codes);
+	g_test_add_func("/music/tag/keep-mask", test_keep_mask);
+	g_test_add_func("/music/tag/removal-rule", test_removal_rule);
+	g_test_add_func("/music/tag/import-unchanged", test_import_unchanged);
+	g_test_add_func("/music/tag/would-change", test_would_change);
 	status = g_test_run();
 	g_rmdir(scratch);
 	g_free(scratch);
