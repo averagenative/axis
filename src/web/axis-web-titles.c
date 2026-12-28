@@ -110,6 +110,78 @@ axis_web_view_choose(
 		g_debug("lists: the view of %s could not be kept: %s", list, error->message);
 }
 
+#define SORT_TITLE  { "title", "Title", AXIS_META_LIST_TITLE }
+#define SORT_RECENT { "recent", "Recently added", AXIS_META_LIST_RECENT }
+#define SORT_YEAR   { "year", "Year", AXIS_META_LIST_YEAR }
+#define SORT_SIZE   { "size", "Size", AXIS_META_LIST_SIZE }
+#define SORT_END    { NULL, NULL, AXIS_META_LIST_TITLE }
+
+const AxisWebSort axis_web_sorts_titles[] = { SORT_TITLE, SORT_RECENT, SORT_YEAR, SORT_SIZE, SORT_END };
+const AxisWebSort axis_web_sorts_books[] = {
+	SORT_TITLE, { "author", "Author", AXIS_META_LIST_BY }, SORT_RECENT, SORT_YEAR, SORT_SIZE, SORT_END
+};
+const AxisWebSort axis_web_sorts_music[] = {
+	SORT_TITLE, { "artist", "Artist", AXIS_META_LIST_BY }, SORT_RECENT, SORT_YEAR, SORT_SIZE, SORT_END
+};
+
+static const AxisWebSort *
+sort_named(
+	const AxisWebSort *sorts,
+	const gchar       *name
+){
+	guint i;
+
+	for (i = 0; name != NULL && sorts[i].name != NULL; i++) {
+		if (strcmp(sorts[i].name, name) == 0)
+			return &sorts[i];
+	}
+	return NULL;
+}
+
+const AxisWebSort *
+axis_web_sort_choose(
+	AxisDbPool        *pool,
+	gint64             user_id,
+	const gchar       *list,
+	const gchar       *asked,
+	const AxisWebSort *sorts
+){
+	const AxisWebSort *wanted = sort_named(sorts, g_strcmp0(asked, "added") == 0 ? "recent" : asked);
+	const AxisWebSort *kept = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *user = g_strdup_printf("%" G_GINT64_FORMAT, user_id);
+	const gchar *params[4];
+
+	/* An order the list does not offer: the default, and nothing is kept. */
+	if (asked != NULL && wanted == NULL)
+		return &sorts[0];
+	if (pool == NULL || user_id <= 0)
+		return wanted != NULL ? wanted : &sorts[0];
+	params[0] = user;
+	params[1] = list;
+	if (!axis_db_pool_exec(pool, "SELECT sort FROM user_list_view WHERE user_id = $1::bigint AND list = $2", 2,
+	        params, &result, &error)) {
+		g_debug("lists: the order of %s could not be read: %s", list, error->message);
+		return wanted != NULL ? wanted : &sorts[0];
+	}
+	if (axis_db_result_get_n_rows(result) > 0)
+		kept = sort_named(sorts, axis_db_result_get_text(result, 0, 0));
+	if (wanted == NULL)
+		return kept != NULL ? kept : &sorts[0];
+	/* Chosen now: kept, unless it is kept already (or is the default, and
+	 * none is).  An account with no row for the list sees posters. */
+	if (kept == wanted || (kept == NULL && wanted == &sorts[0]))
+		return wanted;
+	params[2] = wanted->name;
+	params[3] = axis_web_view_name(AXIS_WEB_VIEW_POSTERS);
+	if (!axis_db_pool_exec(pool, "INSERT INTO user_list_view (user_id, list, sort, view) VALUES ($1::bigint, $2, $3,"
+	        " $4) ON CONFLICT (user_id, list) DO UPDATE SET sort = EXCLUDED.sort, updated_at = now()", 4, params, NULL,
+	        &error))
+		g_debug("lists: the order of %s could not be kept: %s", list, error->message);
+	return wanted;
+}
+
 /* ── The rows ───────────────────────────────────────────────────── */
 
 void
@@ -363,8 +435,7 @@ axis_web_list_href(const AxisWebListAddress *address)
 	if (address->more != NULL && address->more[0] != '\0')
 		g_string_append_printf(query, "%c%s", query->len > 0 ? '&' : '?', address->more);
 	query_add(query, "q", address->name);
-	if (address->sort != NULL && g_strcmp0(address->sort, address->default_sort) != 0)
-		query_add(query, "sort", address->sort);
+	query_add(query, "sort", address->sort);
 	query_add(query, "view", axis_web_view_name(address->view));
 	query_add(query, "after", address->after);
 	query_add(query, "before", address->before);
@@ -603,8 +674,7 @@ HtmxNode *
 axis_web_list_bar_new(
 	const AxisWebListAddress *address,
 	const gchar              *what,
-	const gchar *const       *sorts,
-	const gchar *const       *sort_labels
+	const AxisWebSort        *sorts
 ){
 	HtmxDiv *bar = htmx_div_new();
 	HtmxForm *form = htmx_form_new();
@@ -612,7 +682,6 @@ axis_web_list_bar_new(
 	HtmxInput *input = htmx_input_new(HTMX_INPUT_TEXT);
 	HtmxButton *button = htmx_button_new_submit();
 	HtmxDiv *choices = htmx_div_new();
-	HtmxDiv *order = htmx_div_new();
 	HtmxDiv *views = htmx_div_new();
 	g_autofree gchar *label_text = g_strdup_printf("Filter %s by name", what);
 	guint i;
@@ -637,8 +706,7 @@ axis_web_list_bar_new(
 	/* The state, the order and the view stay as they are; a new name starts
 	 * again from the first page. */
 	hidden(form, "state", address->state);
-	if (address->sort != NULL && g_strcmp0(address->sort, address->default_sort) != 0)
-		hidden(form, "sort", address->sort);
+	hidden(form, "sort", address->sort);
 	hidden(form, "view", axis_web_view_name(address->view));
 	htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
 	htmx_node_set_text_content(HTMX_NODE(button), "Filter");
@@ -654,20 +722,23 @@ axis_web_list_bar_new(
 	add(bar, form);
 
 	htmx_element_add_class(HTMX_ELEMENT(choices), "list-choices");
-	htmx_element_add_class(HTMX_ELEMENT(order), "list-links");
-	htmx_element_set_attribute(HTMX_ELEMENT(order), "role", "group");
-	htmx_element_set_attribute(HTMX_ELEMENT(order), "aria-label", "Sort by");
-	add(order, text_node(htmx_span_new(), "list-links-label", "Sort"));
-	for (i = 0; sorts[i] != NULL && sort_labels[i] != NULL; i++) {
-		AxisWebListAddress sorted = *address;
-		const gchar *current = address->sort != NULL ? address->sort : address->default_sort;
+	if (sorts != NULL) {
+		HtmxDiv *order = htmx_div_new();
 
-		sorted.sort = sorts[i];
-		sorted.after = sorted.before = NULL;
-		sorted.page = 0;
-		add(order, choice_link(&sorted, sort_labels[i], g_strcmp0(current, sorts[i]) == 0));
+		htmx_element_add_class(HTMX_ELEMENT(order), "list-links");
+		htmx_element_set_attribute(HTMX_ELEMENT(order), "role", "group");
+		htmx_element_set_attribute(HTMX_ELEMENT(order), "aria-label", "Sort by");
+		add(order, text_node(htmx_span_new(), "list-links-label", "Sort"));
+		for (i = 0; sorts[i].name != NULL; i++) {
+			AxisWebListAddress sorted = *address;
+
+			sorted.sort = sorts[i].name;
+			sorted.after = sorted.before = NULL;
+			sorted.page = 0;
+			add(order, choice_link(&sorted, sorts[i].label, g_strcmp0(address->sort, sorts[i].name) == 0));
+		}
+		add(choices, order);
 	}
-	add(choices, order);
 
 	htmx_element_add_class(HTMX_ELEMENT(views), "list-links");
 	htmx_element_set_attribute(HTMX_ELEMENT(views), "role", "group");
@@ -684,6 +755,43 @@ axis_web_list_bar_new(
 	add(choices, views);
 	add(bar, choices);
 	return HTMX_NODE(bar);
+}
+
+HtmxNode *
+axis_web_list_letters_new(
+	const AxisWebListAddress *address,
+	const AxisMetaLetters    *letters
+){
+	HtmxNav *nav;
+	gboolean any = FALSE;
+	guint i;
+
+	g_return_val_if_fail(address->per_page > 0, NULL);
+	for (i = 0; i < AXIS_META_LETTERS_N; i++)
+		any = any || letters->first[i] > 0;
+	if (!any)
+		return NULL;
+	nav = htmx_nav_new();
+	htmx_element_add_class(HTMX_ELEMENT(nav), "letter-row");
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Jump to a letter");
+	for (i = 0; i < AXIS_META_LETTERS_N; i++) {
+		const gchar text[2] = { i == 0 ? '#' : (gchar)('A' + i - 1), '\0' };
+
+		if (letters->first[i] > 0) {
+			AxisWebListAddress there = *address;
+			g_autofree gchar *href = NULL;
+			g_autofree gchar *label = i == 0 ? g_strdup("Digits, signs and other alphabets") :
+				g_strdup_printf("Letter %s", text);
+
+			there.after = there.before = NULL;
+			there.page = (letters->first[i] - 1) / address->per_page + 1;
+			href = axis_web_list_href(&there);
+			pager_link(nav, href, text, label, NULL);
+		} else {
+			pager_inert(nav, text, NULL);
+		}
+	}
+	return HTMX_NODE(nav);
 }
 
 HtmxNode *

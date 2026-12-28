@@ -219,6 +219,16 @@ credits the albums now. An artist whose last album you remove leaves the
 list. When MusicBrainz credits an album to another artist, the list follows
 it when Axis refreshes the album's details.
 
+## Sort your albums
+
+Open **Media**, then **Music**, then **All**. Select a link after **Sort** to
+order the list by **Title**, **Artist**, **Recently added**, **Year** or **Size**. Select a
+letter above the list to jump to it. For what each order means, see
+[Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
+
+The list starts in order of album title, as the other lists do. Axis
+remembers **Artist** once you select it.
+
 ## Read an album's page
 
 An album's page shows its cover, its title and its artist, and its state

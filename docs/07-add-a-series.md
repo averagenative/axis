@@ -1510,6 +1510,13 @@ and every rule above applies: the job checks each file again, and leaves a
 file that Identify no longer ties to the series, or that a series that Axis
 now manages links to. Axis removes nothing else, and searches for nothing.
 
+### Sort the list of series
+
+Open **Media**, then **TV**, then **All**. Select a link after **Sort** to
+order the list by **Title**, **Recently added**, **Year** or **Size**. Select a
+letter above the list to jump to it. For what each order means, see
+[Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
+
 ### The calendar
 
 Open **Media**, **TV**, **Calendar**. The page is titled **TV calendar**. It lists the episodes of the series

@@ -15,8 +15,8 @@
  * A list's address carries everything that decides what it shows (state,
  * name, sort, view, the page), so a filtered list can be bookmarked; links
  * are plain links and the name filter a plain GET form: no script.  The view
- * last chosen is kept per account and per list (user_list_view,
- * 0029_title_lists.sql).
+ * and the order last chosen are kept per account and per list
+ * (user_list_view, 0029_title_lists.sql and ..._list_sort.sql).
  */
 
 #ifndef AXIS_WEB_TITLES_H
@@ -26,6 +26,7 @@
 #include <htmx-glib.h>
 
 #include "db/axis-db-pool.h"
+#include "meta/axis-meta-list.h"
 #include "meta/axis-meta-model.h"
 #include "web/axis-web-text.h"
 
@@ -75,6 +76,52 @@ axis_web_view_choose(
 	const gchar *list,
 	const gchar *asked,
 	AxisWebView *view
+);
+
+/**
+ * AxisWebSort:
+ * @name: its name in the address ("recent")
+ * @label: its words ("Recently added")
+ * @sort: the order
+ *
+ * An order a list offers.
+ */
+typedef struct
+{
+	const gchar      *name;
+	const gchar      *label;
+	AxisMetaListSort  sort;
+} AxisWebSort;
+
+/* The orders of the Movies and TV pages, of the Books page and of the Music
+ * page: the first is the default; each ends with a %NULL name. */
+extern const AxisWebSort axis_web_sorts_titles[];
+extern const AxisWebSort axis_web_sorts_books[];
+extern const AxisWebSort axis_web_sorts_music[];
+
+/**
+ * axis_web_sort_choose:
+ * @pool: the database
+ * @user_id: the account (0: none, nothing is kept)
+ * @list: the list's name, as axis_web_view_choose() has it
+ * @asked: (nullable): the order in the address, if any
+ * @sorts: the orders the list offers
+ *
+ * The order to show, kept as axis_web_view_choose() keeps the view: the one
+ * asked for (kept as the account's choice for @list), else the one kept,
+ * else the first of @sorts.  A name the list does not offer is the first
+ * too, and is not kept.  "added", the name of older addresses, is "recent".
+ * Blocks: a worker thread.
+ *
+ * Returns: (transfer none): one of @sorts
+ */
+const AxisWebSort *
+axis_web_sort_choose(
+	AxisDbPool        *pool,
+	gint64             user_id,
+	const gchar       *list,
+	const gchar       *asked,
+	const AxisWebSort *sorts
 );
 
 /* ── The rows ───────────────────────────────────────────────────── */
@@ -153,8 +200,8 @@ axis_web_titles_new(
  * @path: the list's page ("/films")
  * @state: (nullable): the state tab, by its name
  * @name: (nullable): what the name filter holds
- * @sort: (nullable): the order's name; @default_sort is not written
- * @default_sort: the order when none is given
+ * @sort: (nullable): the order's name (written whenever there is one, as
+ *   the view is: the order kept for the account may be another)
  * @view: the view (always written: a link keeps it)
  * @after, @before: (nullable): a page's cursor
  * @page: the page's number (1 for the first), or 0 when the address names a
@@ -170,7 +217,6 @@ typedef struct
 	const gchar *state;
 	const gchar *name;
 	const gchar *sort;
-	const gchar *default_sort;
 	AxisWebView  view;
 	const gchar *after;
 	const gchar *before;
@@ -258,8 +304,8 @@ axis_web_list_href(const AxisWebListAddress *address);
  * axis_web_list_bar_new:
  * @address: the list's address now
  * @what: what is filtered, for the box's label ("films")
- * @sorts: (array zero-terminated=1): the orders' names
- * @sort_labels: (array zero-terminated=1): their words
+ * @sorts: (nullable): the orders the list offers, or %NULL for a list of
+ *   one order
  *
  * The filter line: the name box with its button (a GET form that keeps the
  * state, the order and the view), and at its right the orders and the
@@ -269,8 +315,26 @@ HtmxNode *
 axis_web_list_bar_new(
 	const AxisWebListAddress *address,
 	const gchar              *what,
-	const gchar *const       *sorts,
-	const gchar *const       *sort_labels
+	const AxisWebSort        *sorts
+);
+
+/**
+ * axis_web_list_letters_new:
+ * @address: the list's address now, with its @per_page
+ * @letters: where each letter begins in the list as it is filtered
+ *
+ * The row of letters, '#' and A to Z: each a plain link to the page its
+ * first entry is on, in the same state, filter, order and view; one with no
+ * entry is shown and is no link.  One line, which scrolls sideways where it
+ * does not fit.
+ *
+ * Returns: (transfer full) (nullable): a <nav>, or %NULL when no letter has
+ *   an entry (an empty list, or an order that is not by letter)
+ */
+HtmxNode *
+axis_web_list_letters_new(
+	const AxisWebListAddress *address,
+	const AxisMetaLetters    *letters
 );
 
 /**

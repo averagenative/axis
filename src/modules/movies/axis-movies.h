@@ -77,6 +77,7 @@
 #include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
 #include "jobs/axis-job-live.h"
+#include "meta/axis-meta-list.h"
 #include "meta/axis-meta.h"
 #include "quality/axis-quality.h"
 #include "quality/axis-quality-store.h"
@@ -681,20 +682,25 @@ axis_movies_list(
 
 /**
  * AxisMoviesSort:
- * @AXIS_MOVIES_SORT_ADDED: the latest added first
+ * @AXIS_MOVIES_SORT_ADDED: the latest added first (a managed film by when
+ *   Axis was given it, with a file or without)
  * @AXIS_MOVIES_SORT_TITLE: by title, then year
  * @AXIS_MOVIES_SORT_YEAR: the newest first, then by title (no year last)
  * @AXIS_MOVIES_SORT_SIZE: the largest on disk first
+ * @AXIS_MOVIES_SORT_RECENT: what came into the library last first: by the
+ *   first of its files that was imported or recognized; then the films with
+ *   no file, the latest added first
  */
 typedef enum
 {
 	AXIS_MOVIES_SORT_ADDED,
 	AXIS_MOVIES_SORT_TITLE,
 	AXIS_MOVIES_SORT_YEAR,
-	AXIS_MOVIES_SORT_SIZE
+	AXIS_MOVIES_SORT_SIZE,
+	AXIS_MOVIES_SORT_RECENT
 } AxisMoviesSort;
 
-/* "added", "title", "year", "size" (as a list's address carries them). */
+/* "added", "title", "year", "size", "recent" (as a list's address carries them). */
 const gchar *
 axis_movies_sort_name(AxisMoviesSort sort);
 
@@ -722,6 +728,8 @@ axis_movies_sort_from_name(
  *   are read to be passed, so a page far into a long list costs more
  * @managed_only: the films Axis manages alone, not the movies on disk it
  *   does not manage (the dashboard's "added lately")
+ * @letters: with %AXIS_MOVIES_SORT_TITLE, where each letter begins too (one
+ *   statement more, over every entry the query matches)
  */
 typedef struct
 {
@@ -733,6 +741,7 @@ typedef struct
 	const gchar    *before;
 	guint           skip;
 	gboolean        managed_only;
+	gboolean        letters;
 } AxisMoviesListQuery;
 
 /**
@@ -751,6 +760,7 @@ typedef struct
  * @next: (nullable): the cursor of the next page
  * @previous: (nullable): the cursor of the previous page (none on the first)
  * @facts_read: how many entries' facts were read: the page's, never more
+ * @letters: where each letter begins, when it was asked for
  */
 typedef struct
 {
@@ -764,6 +774,7 @@ typedef struct
 	gchar     *next;
 	gchar     *previous;
 	guint      facts_read;
+	AxisMetaLetters letters;
 } AxisMoviesListPage;
 
 void

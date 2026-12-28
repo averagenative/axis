@@ -53,6 +53,7 @@
 #include <unistd.h>
 
 #include "axis-test-books.h"
+#include "axis-test-browse.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-download.h"
@@ -759,6 +760,8 @@ state_of(
 
 	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
 	g_assert_nonnull(facts);
+	/* (The list, which works the state out in the database, has the same.) */
+	axis_test_browse_book_listed(fx->books, book, axis_book_derive(facts, NULL));
 	return axis_book_derive(facts, reason);
 }
 

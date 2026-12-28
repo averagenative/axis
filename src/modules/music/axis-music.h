@@ -38,6 +38,7 @@
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
+#include "meta/axis-meta-list.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-music.h"
 #include "meta/axis-meta-musicbrainz.h"
@@ -912,6 +913,51 @@ axis_music_list(
 	const gchar  *name,
 	GPtrArray   **albums,
 	GError      **error
+);
+
+/**
+ * AxisMusicListPage:
+ * @facts: (element-type AxisAlbumFacts): the page's albums, in order
+ * @sizes: (element-type gint64): the size of each on disk, 0 for none known
+ * @counts: how many albums of that name are in each state
+ * @matching: how many the list holds
+ * @letters: where each letter begins, in an order by letter
+ */
+typedef struct
+{
+	GPtrArray       *facts;
+	GArray          *sizes;
+	guint            counts[AXIS_ALBUM_N_STATES];
+	guint            matching;
+	AxisMetaLetters  letters;
+} AxisMusicListPage;
+
+void
+axis_music_list_page_clear(AxisMusicListPage *page);
+
+/**
+ * axis_music_list_page:
+ * @name: (nullable): only albums whose title or artist holds this
+ * @states: bit (1 << state) for each state wanted; 0 for every state
+ * @sort: the order
+ * @skip, @limit: the page
+ * @page: (out caller-allocates): the page; clear it
+ *
+ * One page of the albums, in two statements whatever their number: the
+ * state of every album worked out in the database as axis_album_derive()
+ * works it out, with the order, the counts and the letters
+ * (axis_meta_list_cut()), then the facts of the page's albums.
+ */
+gboolean
+axis_music_list_page(
+	AxisMusic          *self,
+	const gchar        *name,
+	guint               states,
+	AxisMetaListSort    sort,
+	guint               skip,
+	guint               limit,
+	AxisMusicListPage  *page,
+	GError            **error
 );
 
 /* One album, %NULL in *@facts when there is none. */

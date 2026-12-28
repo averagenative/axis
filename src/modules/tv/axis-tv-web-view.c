@@ -242,7 +242,7 @@ typedef struct
 	/* The list (the grid's page of it). */
 	gint64       user_id;
 	gchar       *name;
-	gchar       *sort;
+	gchar       *sort;	/* as asked */
 	gchar       *view_asked;
 	gchar       *after;
 	gchar       *before;
@@ -250,6 +250,8 @@ typedef struct
 	AxisWebView  view;
 	GArray      *sizes;	/* gint64, per summary */
 	guint        matching;
+	const AxisWebSort *order;	/* the list's */
+	AxisMetaLetters    letters;
 	gchar       *next;
 	gchar       *previous;
 	/* The library roots for TV, by name ("Shows on Disk one"), for the words
@@ -353,77 +355,6 @@ series_of(
 
 /* ── The grid ───────────────────────────────────────────────────── */
 
-/* A series as the list orders it: a managed one's summary, or a series on
- * disk; its size on disk. */
-typedef struct
-{
-	AxisTvSummary *summary;	/* (nullable) */
-	AxisTvOnDisk  *disk;	/* (nullable) */
-	gint64         size;
-} Listed;
-
-static const gchar *
-listed_title(const Listed *l)
-{
-	const gchar *title = l->summary != NULL ? l->summary->series->title : l->disk->title;
-
-	return title != NULL ? title : "";
-}
-
-static gint
-listed_year(const Listed *l)
-{
-	return l->summary != NULL ? l->summary->series->year : l->disk->year;
-}
-
-static gint64
-listed_added(const Listed *l)
-{
-	return l->summary != NULL ? l->summary->series->added_us : l->disk->found_us;
-}
-
-/* An entry's key, unique: a managed series' id, a series on disk's title
- * id negated. */
-static gint64
-listed_id(const Listed *l)
-{
-	return l->summary != NULL ? l->summary->series->id : -l->disk->title_id;
-}
-
-static gint
-compare_listed(
-	gconstpointer a,
-	gconstpointer b,
-	gpointer      data
-){
-	const Listed *x = a;
-	const Listed *y = b;
-	const gchar *sort = data;
-	gint64 ix = listed_id(x);
-	gint64 iy = listed_id(y);
-	g_autofree gchar *tx = NULL;
-	g_autofree gchar *ty = NULL;
-	gint c;
-
-	if (g_strcmp0(sort, "size") == 0 && x->size != y->size)
-		return x->size > y->size ? -1 : 1;
-	if (g_strcmp0(sort, "year") == 0 && listed_year(x) != listed_year(y))
-		return listed_year(x) > listed_year(y) ? -1 : 1;
-	if (g_strcmp0(sort, "title") == 0 || g_strcmp0(sort, "year") == 0) {
-		tx = g_utf8_casefold(listed_title(x), -1);
-		ty = g_utf8_casefold(listed_title(y), -1);
-		c = g_utf8_collate(tx, ty);
-		if (c != 0)
-			return c;
-		if (listed_year(x) != listed_year(y))
-			return listed_year(x) < listed_year(y) ? -1 : 1;
-		return ix < iy ? -1 : ix > iy;
-	}
-	if (listed_added(x) != listed_added(y) && g_strcmp0(sort, "size") != 0)
-		return listed_added(x) > listed_added(y) ? -1 : 1;
-	return ix > iy ? -1 : ix < iy;
-}
-
 /* A page's cursor: a series' id, or a series on disk's title id negated;
  * 0 for none. */
 static gint64
@@ -436,29 +367,20 @@ cursor_id(const gchar *text)
 	return value;
 }
 
-static void
-listed_free(Listed *l)
-{
-	axis_tv_summary_free(l->summary);
-	axis_tv_on_disk_free(l->disk);
-	l->summary = NULL;
-	l->disk = NULL;
-}
-
 /*
  * A page of the series: the managed ones and the series on disk.  A managed
  * series' state is the worst of its episodes', so the tabs' counts need every
  * managed series' state: the episodes are counted by the database, by what
  * a state is derived from, and no episode is read (axis_tv_store_overview():
- * two statements whatever the library's size), with every series' size and
- * whether its name fits what was typed (one statement); the series on disk
- * are read in one pass over identification's linked units
- * (axis_tv_store_on_disk()), each counted as in the library.  Then
- * everything is ordered and cut to the page, and only the page's are read
- * further: its posters (one statement), the episodes of its series that need
- * attention (one statement, for what is wrong and where it is put right) and
- * its series on disk's episodes (one statement).  The folders identification
- * holds for a person are counted in one more.
+ * two statements whatever the library's size).  With those states, one
+ * statement (axis_tv_store_list_cut()) reads the managed series and the
+ * series on disk, each of those counted as in the library, keeps the names
+ * that fit what was typed, counts the states, orders them, finds where each
+ * letter begins and cuts the page.  Only the page's are read further: its
+ * series on disk (one statement), its posters (one statement), the episodes
+ * of its series that need attention (one statement, for what is wrong and
+ * where it is put right) and its series on disk's episodes (one statement).
+ * The folders identification holds for a person are counted in one more.
  */
 static void
 grid_run(
@@ -469,26 +391,22 @@ grid_run(
 	AxisDbConn *conn;
 	g_autoptr(GPtrArray) all = NULL;
 	g_autoptr(GPtrArray) disks = NULL;
-	g_autoptr(GArray) listed = g_array_new(FALSE, FALSE, sizeof(Listed));
-	g_autoptr(GHashTable) facts = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
-	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GArray) titles = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GHashTable) by_id = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_autofree gchar *key = work->name != NULL ? axis_release_title_key(work->name) : NULL;
+	g_autofree gchar *states = NULL;
 	g_autofree const gchar **providers = NULL;
 	g_autofree const gchar **refs = NULL;
 	g_autofree gchar **hashes = NULL;
-	gboolean disk_listed = !work->filtered || work->filter == AXIS_TV_IN_LIBRARY;
-	guint limit;
-	guint start = 0;
-	guint end;
-	gint64 after = cursor_id(work->after);
-	gint64 before = after == 0 ? cursor_id(work->before) : 0;
+	AxisMetaListCut cut;
+	AxisMetaListQuery query;
 	gboolean ok;
 	guint n;
 	guint i;
 
 	axis_tv_get_rules(self, &work->rules);
 	axis_web_view_choose(self->pool, work->user_id, "series", work->view_asked, &work->view);
-	limit = axis_web_view_page_size(work->view);
+	work->order = axis_web_sort_choose(self->pool, work->user_id, "series", work->sort, axis_web_sorts_titles);
 	/* The deletion a removal with files queued, for its notice (one row). */
 	if (work->files_job_id > 0 && self->import != NULL) {
 		g_autoptr(GError) local = NULL;
@@ -507,27 +425,40 @@ grid_run(
 				return;
 		} while (filled == 2000);
 	}
+	memset(&cut, 0, sizeof(cut));
+	memset(&query, 0, sizeof(query));
+	if (work->filtered)
+		states = g_strdup_printf("{%s%s}", axis_tv_state_name(work->filter), work->filter == AXIS_TV_IN_LIBRARY ?
+			"," AXIS_TV_LIST_ON_DISK : "");
+	query.states = states;
+	query.sort = work->order->sort;
+	query.limit = axis_web_view_page_size(work->view);
+	query.skip = (work->page - 1) * query.limit;
+	query.after = cursor_id(work->after);
+	query.before = query.after == 0 ? cursor_id(work->before) : 0;
 	conn = axis_db_pool_acquire(self->pool, &work->error);
 	if (conn == NULL)
 		return;
-	{
-		const gchar *params[1] = { key };
+	ok = axis_tv_store_overview(self, conn, NULL, AXIS_TV_MEMBERS_OF_NONE, &all, NULL, NULL, &work->error) &&
+		axis_tv_store_list_cut(conn, all, key, &query, &cut, &work->error) &&
+		axis_tv_store_held(conn, &work->review, &work->waiting, &work->error);
+	/* The page's series on disk. */
+	for (i = 0; ok && i < cut.ids->len; i++) {
+		gint64 title = -g_array_index(cut.ids, gint64, i);
 
-		/* Counted by the database, no episode read (axis_tv_store_overview());
-		 * every series' size on disk in one pass over the series' files. */
-		ok = axis_tv_store_overview(self, conn, NULL, AXIS_TV_MEMBERS_OF_NONE, &all, NULL, NULL, &work->error) &&
-			axis_db_conn_exec(conn, "SELECT s.id, coalesce(z.size, 0),"
-				" $1::text IS NULL OR t.name_keys LIKE '%' || $1::text || '%'"
-				" FROM series s JOIN meta_title t ON t.id = s.title_id"
-				" LEFT JOIN (SELECT sf.series_id, sum(lf.size)::bigint AS size FROM series_file sf"
-				"  JOIN library_file lf ON lf.id = sf.file_id WHERE lf.state = 'present' GROUP BY sf.series_id) z"
-				"  ON z.series_id = s.id", 1, params, &result, &work->error) &&
-			axis_tv_store_on_disk(conn, NULL, key, &disks, &work->error) &&
-			axis_tv_store_held(conn, &work->review, &work->waiting, &work->error);
+		if (title > 0)
+			g_array_append_val(titles, title);
+	}
+	if (ok && titles->len > 0) {
+		g_autofree gchar *ids = axis_meta_list_ids(titles);
+
+		ok = axis_tv_store_on_disk(conn, ids, NULL, &disks, &work->error);
 	}
 	axis_db_pool_release(self->pool, conn);
-	if (!ok)
+	if (!ok) {
+		axis_meta_list_cut_clear(&cut);
 		return;
+	}
 	/* The roots for TV, for the words of an empty list. */
 	{
 		g_autoptr(GPtrArray) roots = NULL;
@@ -545,114 +476,72 @@ grid_run(
 			g_debug("series: the roots could not be read: %s", local->message);
 		}
 	}
-	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		gint64 *id = g_new(gint64, 1);
-		gint64 *size = g_new(gint64, 2);
-		gboolean match = FALSE;
+	/* The tabs: a series on disk is in the library, never in another state. */
+	for (i = 0; i < AXIS_TV_N_STATES; i++)
+		work->counts[i] = GPOINTER_TO_UINT(g_hash_table_lookup(cut.counts, axis_tv_state_name((AxisTvState)i)));
+	work->on_disk = GPOINTER_TO_UINT(g_hash_table_lookup(cut.counts, AXIS_TV_LIST_ON_DISK));
+	work->counts[AXIS_TV_IN_LIBRARY] += work->on_disk;
+	work->matching = cut.matching;
+	work->letters = cut.letters;
+	/* The cursors of the pages beside this one, for an address that names
+	 * one. */
+	if (cut.ids->len > 0 && cut.start + cut.ids->len - 1 < cut.matching)
+		work->next = g_strdup_printf("%" G_GINT64_FORMAT, g_array_index(cut.ids, gint64, cut.ids->len - 1));
+	if (cut.start > 1)
+		work->previous = g_strdup_printf("%" G_GINT64_FORMAT, g_array_index(cut.ids, gint64, 0));
 
-		axis_db_result_get_int64(result, i, 0, id);
-		axis_db_result_get_int64(result, i, 1, &size[0]);
-		axis_db_result_get_boolean(result, i, 2, &match);
-		size[1] = match;
-		g_hash_table_insert(facts, id, size);
-	}
+	/* The page's entries in order, each taken from what was read of it. */
 	work->summaries = g_ptr_array_new_with_free_func((GDestroyNotify)axis_tv_summary_free);
-	work->disks = g_ptr_array_new_with_free_func((GDestroyNotify)axis_tv_on_disk_free);
+	work->disks = disks != NULL ? g_steal_pointer(&disks) :
+		g_ptr_array_new_with_free_func((GDestroyNotify)axis_tv_on_disk_free);
 	work->entries = g_array_new(FALSE, TRUE, sizeof(Entry));
-	while (all->len > 0) {
-		AxisTvSummary *summary = g_ptr_array_steal_index(all, 0);
-		const gint64 *found = g_hash_table_lookup(facts, &summary->series->id);
-		Listed item;
-
-		/* Not of the name typed: not counted. */
-		if (found == NULL || found[1] == 0) {
-			axis_tv_summary_free(summary);
-			continue;
-		}
-		work->counts[summary->state]++;
-		if (work->filtered && summary->state != work->filter) {
-			axis_tv_summary_free(summary);
-			continue;
-		}
-		memset(&item, 0, sizeof(item));
-		item.summary = summary;
-		item.size = found[0];
-		g_array_append_val(listed, item);
-	}
-	/* The series on disk: each in the library, never in another state. */
-	work->on_disk = disks->len;
-	work->counts[AXIS_TV_IN_LIBRARY] += disks->len;
-	while (disks->len > 0) {
-		AxisTvOnDisk *disk = g_ptr_array_steal_index(disks, 0);
-		Listed item;
-
-		if (!disk_listed) {
-			axis_tv_on_disk_free(disk);
-			continue;
-		}
-		memset(&item, 0, sizeof(item));
-		item.disk = disk;
-		item.size = disk->size;
-		g_array_append_val(listed, item);
-	}
-	g_array_sort_with_data(listed, compare_listed, work->sort != NULL ? work->sort : "added");
-	work->matching = listed->len;
-
-	/* The page: after an entry, before one, or the first (an entry no longer
-	 * listed: the first). */
-	end = MIN(limit, listed->len);
-	/* By its number, unless the address names a cursor (a page past the end
-	 * is empty). */
-	if (after == 0 && before == 0 && work->page > 1) {
-		start = (guint)MIN((guint64)(work->page - 1) * limit, listed->len);
-		end = MIN(start + limit, listed->len);
-	}
-	for (i = 0; i < listed->len; i++) {
-		gint64 id = listed_id(&g_array_index(listed, Listed, i));
-
-		if (after != 0 && id == after) {
-			start = i + 1;
-			end = MIN(start + limit, listed->len);
-		} else if (before != 0 && id == before) {
-			end = i;
-			start = end > limit ? end - limit : 0;
-		}
-	}
-	if (end < listed->len && end > start)
-		work->next = g_strdup_printf("%" G_GINT64_FORMAT, listed_id(&g_array_index(listed, Listed, end - 1)));
-	if (start > 0 && end > start)
-		work->previous = g_strdup_printf("%" G_GINT64_FORMAT, listed_id(&g_array_index(listed, Listed, start)));
-	n = end > start ? end - start : 0;
-	providers = g_new0(const gchar *, MAX(n, 1));
-	refs = g_new0(const gchar *, MAX(n, 1));
-	hashes = g_new0(gchar *, MAX(n, 1));
-	for (i = 0; i < listed->len; i++) {
-		Listed *item = &g_array_index(listed, Listed, i);
+	for (i = 0; i < all->len; i++)
+		g_hash_table_insert(by_id, &((AxisTvSummary *)g_ptr_array_index(all, i))->series->id, GUINT_TO_POINTER(i + 1));
+	providers = g_new0(const gchar *, MAX(cut.ids->len, 1));
+	refs = g_new0(const gchar *, MAX(cut.ids->len, 1));
+	hashes = g_new0(gchar *, MAX(cut.ids->len, 1));
+	for (i = 0; i < cut.ids->len; i++) {
+		gint64 id = g_array_index(cut.ids, gint64, i);
 		Entry entry;
 
-		if (i < start || i >= end) {
-			listed_free(item);
-			continue;
-		}
 		memset(&entry, 0, sizeof(entry));
-		entry.disk = item->disk != NULL;
-		entry.size = item->size;
-		if (item->disk != NULL) {
-			entry.index = work->disks->len;
-			providers[i - start] = item->disk->provider;
-			refs[i - start] = item->disk->poster_ref;
-			g_ptr_array_add(work->disks, item->disk);
+		entry.disk = id < 0;
+		entry.size = g_array_index(cut.sizes, gint64, i);
+		if (entry.disk) {
+			const AxisTvOnDisk *disk = NULL;
+			guint k;
+
+			for (k = 0; k < work->disks->len && disk == NULL; k++) {
+				if (((AxisTvOnDisk *)g_ptr_array_index(work->disks, k))->title_id == -id) {
+					disk = g_ptr_array_index(work->disks, k);
+					entry.index = k;
+				}
+			}
+			/* Gone from disk between the statements: not shown. */
+			if (disk == NULL)
+				continue;
+			providers[work->entries->len] = disk->provider;
+			refs[work->entries->len] = disk->poster_ref;
 		} else {
+			guint at = GPOINTER_TO_UINT(g_hash_table_lookup(by_id, &id));
+			AxisTvSummary *summary;
+
+			if (at == 0)
+				continue;
+			summary = g_ptr_array_index(all, at - 1);
+			g_ptr_array_index(all, at - 1) = NULL;
 			entry.index = work->summaries->len;
-			providers[i - start] = item->summary->series->provider;
-			refs[i - start] = item->summary->series->poster_ref;
-			g_ptr_array_add(work->summaries, item->summary);
+			providers[work->entries->len] = summary->series->provider;
+			refs[work->entries->len] = summary->series->poster_ref;
+			g_ptr_array_add(work->summaries, summary);
 		}
 		g_array_append_val(work->entries, entry);
 	}
+	axis_meta_list_cut_clear(&cut);
 	/* The page's posters at once, and its series on disk's episodes. */
-	if (n > 0)
-		axis_meta_artwork_find_many(self->meta, providers, refs, n, AXIS_META_ART_POSTER_SMALL, TRUE, hashes);
+	if (work->entries->len > 0)
+		axis_meta_artwork_find_many(self->meta, providers, refs, work->entries->len, AXIS_META_ART_POSTER_SMALL,
+			TRUE, hashes);
 	for (i = 0; i < work->entries->len; i++)
 		g_array_index(work->entries, Entry, i).poster = hashes[i];
 	/* Only the page's are read further: the episodes of its series that need
@@ -732,9 +621,8 @@ grid_done(
 	guint total = 0;
 	guint i;
 
-	static const gchar *const sorts[] = { "added", "title", "year", "size", NULL };
-	static const gchar *const sort_labels[] = { "Added", "Title", "Year", "Size", NULL };
 	AxisWebListAddress address;
+	HtmxNode *letters;
 	guint n;
 
 	if (work->error != NULL)
@@ -745,15 +633,13 @@ grid_done(
 	address.path = "/series";
 	address.state = work->filtered ? axis_tv_state_name(work->filter) : NULL;
 	address.name = work->name;
-	address.sort = work->sort;
-	address.default_sort = "added";
+	address.sort = work->order->name;
 	address.view = work->view;
 	address.after = work->after;
 	address.before = work->before;
-	if (cursor_id(work->after) == 0 && cursor_id(work->before) == 0) {
+	address.per_page = axis_web_view_page_size(work->view);
+	if (cursor_id(work->after) == 0 && cursor_id(work->before) == 0)
 		address.page = work->page;
-		address.per_page = axis_web_view_page_size(work->view);
-	}
 	ADD(content, heading(1, "All series"));
 	done = axis_tv_web_done_message(work->done);
 	/* A removal with files: what became of them, from the deletion's job. */
@@ -776,7 +662,10 @@ grid_done(
 	}
 	ADD(tabs, list);
 	ADD(content, tabs);
-	ADD(content, axis_web_list_bar_new(&address, "series", sorts, sort_labels));
+	ADD(content, axis_web_list_bar_new(&address, "series", axis_web_sorts_titles));
+	letters = axis_web_list_letters_new(&address, &work->letters);
+	if (letters != NULL)
+		ADD(content, letters);
 	if (work->review > 0 || work->waiting > 0)
 		ADD(content, review_line(work->review, work->waiting, work->identify_on));
 	n = work->entries->len;
@@ -948,9 +837,7 @@ handle_grid(
 			work->files_job_id = (gint64)id;
 	}
 	work->user_id = auth != NULL ? auth->user_id : 0;
-	if (sort != NULL && (strcmp(sort, "title") == 0 || strcmp(sort, "year") == 0 || strcmp(sort, "size") == 0 ||
-	                     strcmp(sort, "added") == 0))
-		work->sort = g_steal_pointer(&sort);
+	work->sort = g_steal_pointer(&sort);
 	if (view != NULL && axis_web_view_from_name(view, &viewed))
 		work->view_asked = g_steal_pointer(&view);
 	work->name = query_value(request, "q", 300);

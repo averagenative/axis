@@ -40,6 +40,10 @@ A long list, such as **Movies**, **TV** or **Books**, ends in a row of
 A list that Axis cannot count cheaply, such as the library's folders or a
 history, has **First**, **Previous** and **Next** only.
 
+Above **Movies**, **TV**, **Books** and **Music**, a row of letters opens the
+page where a letter begins. Swipe the row sideways to reach the later
+letters. See [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
+
 ## Add a movie or a series
 
 To add a book, follow the same steps with the results of **Books**: see
