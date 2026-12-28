@@ -4422,6 +4422,11 @@ a.folder-mark:hover {
 	margin: 0;
 }
 
+/* In a module's panel the button stays with the state, before what removes. */
+.film-panel .library-piece > .actions {
+	order: 0;
+}
+
 .film-state {
 	display: grid;
 	gap: 0.375rem;

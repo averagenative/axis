@@ -1391,7 +1391,8 @@ axis_tv_web_manage_form(
 	HtmxRequest          *request,
 	const AxisTvOnDisk   *disk,
 	const AxisTvChoices  *choices,
-	gboolean              anime_hint
+	gboolean              anime_hint,
+	gboolean              main_button
 ){
 	HtmxDiv *box = htmx_div_new();
 	HtmxNode *form;
@@ -1434,7 +1435,7 @@ axis_tv_web_manage_form(
 	ADD(form, anime_field("series-manage-anime", anime_hint, "Managed where its files are, the series keeps the "
 		"numbering its files were read under, ticked or not. Its page then says whether it has absolute numbers, and "
 		"leads to the page that changes its numbering, which shows how each episode would map first."));
-	ADD(form, axis_web_auth_button("Manage this series", "button-primary"));
+	ADD(form, axis_web_auth_button("Manage this series", main_button ? "button-primary" : NULL));
 	ADD(box, form);
 	return HTMX_NODE(box);
 }
@@ -1549,8 +1550,29 @@ actions_collect(
 	return figures;
 }
 
-/* (A series' card keeps opening its title page, which leads to its
- * episodes.) */
+/* Whether the person has a managed series: an episode of it is in the
+ * library. */
+static gboolean
+series_had(const AxisTvSummary *summary)
+{
+	return summary->counts[AXIS_TV_IN_LIBRARY] + summary->counts[AXIS_TV_UPGRADE_WANTED] > 0;
+}
+
+static gchar *
+series_href(gint64 series_id)
+{
+	return g_strdup_printf("/series/%" G_GINT64_FORMAT, series_id);
+}
+
+/* A series Axis does not manage has its page under its title's id. */
+static gchar *
+disk_href(gint64 title_id)
+{
+	return g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, title_id);
+}
+
+/* A series that Axis manages, or has on disk, has a page of its own in TV:
+ * its card in the search opens it. */
 static gboolean
 actions_library(
 	const AxisMetaTitle  *title,
@@ -1563,10 +1585,16 @@ actions_library(
 
 	if (figures == NULL || figures->by_title == NULL || title->kind != AXIS_META_KIND_SERIES)
 		return FALSE;
-	if (figures->on_disk != NULL && g_hash_table_contains(figures->on_disk, &title->id))
-		return TRUE;
 	summary = g_hash_table_lookup(figures->by_title, &title->id);
-	return summary != NULL && summary->counts[AXIS_TV_IN_LIBRARY] + summary->counts[AXIS_TV_UPGRADE_WANTED] > 0;
+	if (summary != NULL) {
+		*page = series_href(summary->series->id);
+		return series_had(summary);
+	}
+	if (figures->on_disk != NULL && g_hash_table_contains(figures->on_disk, &title->id)) {
+		*page = disk_href(title->id);
+		return TRUE;
+	}
+	return FALSE;
 }
 
 static HtmxNode *
@@ -1611,7 +1639,7 @@ actions_render(
 	piece = htmx_div_new();
 	htmx_element_add_class(HTMX_ELEMENT(piece), "film-panel");
 	if (figures->summary != NULL) {
-		g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT, figures->summary->series->id);
+		g_autofree gchar *href = series_href(figures->summary->series->id);
 		HtmxDiv *state = htmx_div_new();
 		HtmxDiv *line = htmx_div_new();
 		g_autofree gchar *profile = g_strdup_printf("Quality profile: %s", figures->summary->series->profile_name);
@@ -1628,8 +1656,7 @@ actions_render(
 		else
 			ADD(state, axis_web_storage_text("film-reason", figures->summary->reason));
 		ADD(state, axis_tv_web_completeness(figures->summary));
-		ADD(piece, state);
-		ADD(piece, axis_web_browser_link(href, "Episodes and downloads"));
+		ADD(piece, axis_web_library_piece_new(request, HTMX_NODE(state), href, series_had(figures->summary), "TV"));
 		/* Removing it, with or without its files (delete-with-files). */
 		if (admin) {
 			g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove",
@@ -1649,7 +1676,7 @@ actions_render(
 		}
 	} else if (figures->disk != NULL) {
 		/* On disk, not managed: what it is, and how to have Axis manage it. */
-		g_autofree gchar *href = g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, figures->disk->title_id);
+		g_autofree gchar *href = disk_href(figures->disk->title_id);
 		g_autofree gchar *reason = axis_tv_web_disk_reason(figures->disk);
 		HtmxDiv *state = htmx_div_new();
 		HtmxDiv *line = htmx_div_new();
@@ -1660,11 +1687,10 @@ actions_render(
 		ADD(state, line);
 		ADD(state, axis_web_storage_text("film-reason", reason));
 		ADD(state, axis_tv_web_disk_completeness(figures->disk));
-		ADD(piece, state);
-		ADD(piece, axis_web_browser_link(href, "Episodes on disk"));
+		ADD(piece, axis_web_library_piece_new(request, HTMX_NODE(state), href, TRUE, "TV"));
 		if (admin && figures->choices_read)
 			ADD(piece, axis_tv_web_manage_form(request, figures->disk, &figures->choices,
-				axis_tv_title_hints_anime(title->genres, title->original_language)));
+				axis_tv_title_hints_anime(title->genres, title->original_language), FALSE));
 		else
 			ADD(piece, axis_web_storage_text("help", admin ? "The quality profiles and library folders could not be read, so it cannot "
 				"be managed now." : "Axis does not manage this series. An administrator can have Axis manage it."));
