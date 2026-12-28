@@ -548,7 +548,7 @@ dup_list(
 			group->title_id = row_int(rows, i, 1, 0);
 			group->title_label = axis_movies_title_label(axis_db_result_get_text(rows, i, 2), (gint)row_int(rows, i, 3, 0));
 			group->label = g_strdup(group->title_label);
-			group->href = g_strdup_printf("/films/%" G_GINT64_FORMAT, id);
+			group->href = g_strdup_printf("/title/%" G_GINT64_FORMAT, group->title_id);
 			group->profile_ok = axis_quality_stored_check((gint)row_int(rows, i, 4, 0), axis_db_result_get_text(rows, i, 5),
 				&group->profile, &unusable);
 			g_ptr_array_add(groups, group);
@@ -749,7 +749,7 @@ file_title(
 	title->title_id = row_int(row, 0, 1, 0);
 	title->title_label = axis_movies_title_label(axis_db_result_get_text(row, 0, 2), (gint)row_int(row, 0, 3, 0));
 	title->label = g_strdup(title->title_label);
-	title->href = g_strdup_printf("/films/%" G_GINT64_FORMAT, title->owner_id);
+	title->href = g_strdup_printf("/title/%" G_GINT64_FORMAT, title->title_id);
 	if (!axis_movies_store_facts_one(conn, title->owner_id, &facts, error))
 		return FALSE;
 	axis_movies_get_rules(self, &rules);
