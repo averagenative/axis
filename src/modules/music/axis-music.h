@@ -1539,6 +1539,8 @@ axis_music_set_identify_slow_ms(
  * @grouped: library folders whose folders were grouped again
  * @read: folders whose files were read; @looked: folders matched
  * @sure, @asked, @not_recognized: what the folders matched came to
+ * @recorded: folders recognized before for which how their release was
+ *   chosen was recorded (only by a run that had none to read or match)
  * @away: MusicBrainz did not answer, or was held back after its failures:
  *   the rest waits
  * @busy: MusicBrainz was busy with everyone's requests until the run's time
@@ -1558,6 +1560,7 @@ typedef struct
 	guint    sure;
 	guint    asked;
 	guint    not_recognized;
+	guint    recorded;
 	gboolean away;
 	gboolean busy;
 	gboolean slowed;

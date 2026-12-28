@@ -60,6 +60,13 @@ struct _AxisMusic
 	 * AXIS_MUSIC_IDENTIFY_SLOW_S). */
 	guint         identify_run_ms;
 	guint         identify_slow_ms;
+	/* Recording how a recognized folder's release was chosen (the
+	 * recognition's job alone, one at a time): the folder MusicBrainz last
+	 * did not answer for, after which the next is taken, how many it did not
+	 * answer for in a row, and until when it is not asked again (monotonic). */
+	gint64        how_after;
+	guint         how_failed;
+	gint64        how_wait_until;
 	/* Music on disk's notice of folders that wait (atomic): 1 while it is
 	 * the counted one, which it stays until at most
 	 * AXIS_MUSIC_DISK_SINGLES_BACK wait, so that a count near the line

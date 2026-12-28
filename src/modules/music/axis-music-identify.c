@@ -4,7 +4,8 @@
  *
  * (add-music-module, stage 4; design.md section 11.)  The job
  * (AXIS_MUSIC_IDENTIFY_KIND) does three things, each recorded as it is done
- * so that a run stopped anywhere goes on where it was:
+ * so that a run stopped anywhere goes on where it was, and a fourth when a
+ * run finds none of them to do:
  *
  *  1. Grouping.  The audio files the index has of each Music library folder
  *     of the mode Keep, after its last complete scan, are put in folders: a
@@ -67,6 +68,12 @@
  *     answered for others in the same run.  A run stops at its time, after
  *     FAILED_IN_A_ROW folders it did not answer for, and after the folder
  *     it is at when another job waits on the metadata queue.
+ *  4. How each recognized folder's release was chosen (R9 of design.md
+ *     section 13, how_chosen()): by the files' release id, as the only one
+ *     they fit, or as the best of several, with every release of the album
+ *     that they fit strictly.  It changes nothing else of the folder, and
+ *     asks MusicBrainz only for the releases of an album that were never
+ *     fetched.
  *
  * What is written: rows of the database only.  An album recognized for
  * sure is added with its switch off, "on_disk", its library folder, its
@@ -725,7 +732,7 @@ store_group(
 	        "   WHEN u.code = 'none_of_these' THEN u.reason ELSE NULL END,"
 	        " candidates = CASE WHEN u.code = 'none_of_these' THEN u.candidates ELSE '{}' END,"
 	        " answer_title_id = NULL, search_artist = NULL, search_album = NULL, asked_at = NULL,"
-	        " title_id = CASE WHEN u.state = 'sure' THEN u.title_id END"
+	        " title_id = CASE WHEN u.state = 'sure' THEN u.title_id END, release_how = NULL, release_fits = '{}'"
 	        " WHERE u.stamp <> EXCLUDED.stamp OR u.kind <> EXCLUDED.kind", 13, params, NULL, error);
 }
 
@@ -1286,8 +1293,10 @@ typedef struct
 	gchar     *search_album;
 	gchar     *decided_by;
 	gint64     known;		/* the album it was recognized as before */
+	gint64     matched;		/* the release it is matched to (load_unit() of a sure folder) */
 	GArray    *files;		/* DiskFile, the ones read */
 	guint      unread;
+	guint      unheard;	/* its files that could not be opened, or read as audio */
 	GPtrArray *unopened;	/* the names of its files that could not be opened */
 	gint       attempts;
 	gchar     *problem;
@@ -1459,26 +1468,30 @@ said_by(GPtrArray *values)
 static void unit_sum(Unit *unit);
 
 /* The folder @unit_id and what its files said; %NULL when it is not one
- * the job takes now. */
+ * the job takes now: a pending one to match, or with @sure a recognized one
+ * whose release's choice is to be recorded, of which nothing is written
+ * here. */
 static Unit *
 load_unit(
 	AxisMusic  *self,
 	gint64      unit_id,
+	gboolean    sure,
 	GError    **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) files = NULL;
 	g_autofree gchar *id = int_text(unit_id);
-	const gchar *params[1];
+	const gchar *params[2];
 	Unit *unit;
 	guint i;
 
 	params[0] = id;
+	params[1] = sure ? "sure" : "pending";
 	if (!axis_db_pool_exec(self->pool, "SELECT u.root_id, r.name, u.path, u.shown, u.stamp, u.name_artist,"
 	        " u.name_album, coalesce(u.name_year, 0), coalesce(u.answer_title_id, 0), u.search_artist, u.search_album,"
-	        " u.decided_by, coalesce(u.title_id, 0), u.attempts, u.problem FROM music_disk_unit u"
-	        " JOIN library_root r ON r.id = u.root_id WHERE u.id = $1::bigint AND u.state = 'pending' AND u.files_read"
-	        " AND u.kind = 'album' AND u.gone_at IS NULL", 1, params, &row, error))
+	        " u.decided_by, coalesce(u.title_id, 0), u.attempts, u.problem, coalesce(u.release_id, 0)"
+	        " FROM music_disk_unit u JOIN library_root r ON r.id = u.root_id WHERE u.id = $1::bigint AND u.state = $2"
+	        " AND u.files_read AND u.kind = 'album' AND u.gone_at IS NULL", 2, params, &row, error))
 		return NULL;
 	if (axis_db_result_get_n_rows(row) == 0)
 		return NULL;
@@ -1493,7 +1506,7 @@ load_unit(
 	/* (Its names read again from its path, and kept: they were read when
 	 * the folder was grouped, maybe by an Axis that read less of them.) */
 	names_of(unit->path, &unit->name_artist, &unit->name_album, &unit->name_year);
-	{
+	if (!sure) {
 		g_autofree gchar *artist = db_text(row, 0, 5);
 		g_autofree gchar *album = db_text(row, 0, 6);
 
@@ -1521,6 +1534,7 @@ load_unit(
 	unit->known = row_int(row, 0, 12);
 	unit->attempts = (gint)row_int(row, 0, 13);
 	unit->problem = db_text(row, 0, 14);
+	unit->matched = row_int(row, 0, 15);
 	unit->files = g_array_new(FALSE, TRUE, sizeof(DiskFile));
 	g_array_set_clear_func(unit->files, (GDestroyNotify)disk_file_clear);
 	unit->unopened = g_ptr_array_new_with_free_func(g_free);
@@ -1549,8 +1563,10 @@ load_unit(
 		}
 		if (row_bool(files, i, 21))
 			g_ptr_array_add(unit->unopened, shown_of(rel != NULL ? last_of(rel) : ""));
-		if (!row_bool(files, i, 2))
+		if (!row_bool(files, i, 2)) {
+			unit->unheard++;
 			continue;
+		}
 		memset(&file, 0, sizeof(file));
 		file.file_id = row_int(files, i, 0);
 		file.name = shown_of(rel != NULL ? last_of(rel) : "");
@@ -1672,17 +1688,27 @@ unit_sum(Unit *unit)
 	}
 }
 
-/* The releases of group @title_id the files are matched to: its official
- * releases of audio only (or the release @only alone, when the tags name
- * it), each with its tracks, as the import takes them.  With @wide, of an
- * album that has none such: its official releases with video, else those
- * that are not official (a bootleg, a promotion). */
+/* Which releases of an album load_releases() takes. */
+typedef enum
+{
+	RELEASES_PLAIN,		/* the official ones of audio only */
+	RELEASES_WIDE,		/* of an album that has none such: the official ones with video, else those that
+				 * are not official (a bootleg, a promotion) */
+	RELEASES_EVERY		/* every one, whatever it is (how_chosen()) */
+} Releases;
+
+/* The most releases of one album that are read. */
+#define RELEASES_READ 200
+
+/* The releases @which of group @title_id the files are matched to (or the
+ * release @only alone, when the tags name it), each with its tracks, as the
+ * import takes them. */
 static gboolean
 load_releases(
 	AxisDbConn   *conn,
 	gint64        title_id,
 	const gchar  *only,
-	gboolean      wide,
+	Releases      which,
 	GPtrArray   **out,
 	GError      **error
 ){
@@ -1696,7 +1722,7 @@ load_releases(
 	*out = g_ptr_array_new_with_free_func((GDestroyNotify)release_free);
 	params[0] = title;
 	params[1] = only;
-	params[2] = wide ? "true" : "false";
+	params[2] = which != RELEASES_PLAIN ? "true" : "false";
 	/* (The tiers: 0 official and audio only, 1 official, 2 any other; the
 	 * lowest alone is taken.) */
 	if (!axis_db_conn_exec(conn, "SELECT r.id, r.mbid, r.title, coalesce(extract(year FROM r.release_date)::integer, 0),"
@@ -1706,12 +1732,13 @@ load_releases(
 	        " FROM meta_music_release r LEFT JOIN meta_music_group g ON g.title_id = r.title_id"
 	        " WHERE r.title_id = $1::bigint AND NOT r.gone"
 	        " AND (CASE WHEN $2::text IS NOT NULL THEN r.mbid = $2 ELSE $3::boolean OR (r.audio_only"
-	        " AND (r.status IS NULL OR r.status = 'official')) END) ORDER BY tier, r.id LIMIT 200", 3, params, &rows, error))
+	        " AND (r.status IS NULL OR r.status = 'official')) END) ORDER BY tier, r.id"
+	        " LIMIT " G_STRINGIFY(RELEASES_READ), 3, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		Release *release;
 
-		if (row_int(rows, i, 8) != row_int(rows, 0, 8))
+		if (which != RELEASES_EVERY && row_int(rows, i, 8) != row_int(rows, 0, 8))
 			break;
 		release = g_new0(Release, 1);
 		release->plain = row_int(rows, i, 8) == 0;
@@ -1980,6 +2007,60 @@ artist_names(
 	return axis_music_artists_same(said, credit) || (axis_music_is_various(said) && axis_music_is_various(credit));
 }
 
+/* What the files of @unit say of their album, for the assignment: without
+ * the release id they name when their files do not fit that release. */
+static void
+folder_facts(
+	const Unit           *unit,
+	AxisMusicFolderFacts *folder
+){
+	memset(folder, 0, sizeof(*folder));
+	folder->artist = unit->artist;
+	/* ("s/t" says the album is named as its artist.) */
+	folder->album = axis_music_is_self_titled(unit->album) && unit->artist != NULL ? unit->artist : unit->album;
+	folder->release_id = unit->release_wrong ? NULL : unit->release_mbid;
+	folder->year = unit->year > 0 ? unit->year : -1;
+	folder->media = unit->media > 0 ? unit->media : -1;
+	folder->various = unit->artist != NULL && axis_music_is_various(unit->artist);
+	folder->track_total = unit->track_total;
+	folder->present_only = TRUE;
+}
+
+/* Release @release of @group for the assignment, into *@rf; its tracks,
+ * which *@rf points at (transfer full). */
+static AxisMusicTrackFacts *
+release_facts(
+	const Group2          *group,
+	const Release         *release,
+	AxisMusicReleaseFacts *rf
+){
+	AxisMusicTrackFacts *tracks = g_new0(AxisMusicTrackFacts, MAX(release->tracks->len, 1));
+	guint j;
+
+	for (j = 0; j < release->tracks->len; j++) {
+		const Track *t = &g_array_index(release->tracks, Track, j);
+
+		tracks[j].medium = t->medium;
+		tracks[j].position = t->position;
+		tracks[j].index = (gint)j + 1;
+		tracks[j].length_ms = t->length_ms;
+		tracks[j].title = t->title;
+		tracks[j].recording_id = t->recording_mbid;
+	}
+	memset(rf, 0, sizeof(*rf));
+	rf->release_id = release->mbid;
+	rf->artist = group->artist;
+	rf->various = group->artist != NULL && axis_music_is_various(group->artist);
+	rf->title = release->title;
+	rf->group_title = group->title;
+	rf->year = release->year > 0 ? release->year : -1;
+	rf->first_year = group->year > 0 ? group->year : -1;
+	rf->media = release->media;
+	rf->tracks = tracks;
+	rf->n_tracks = release->tracks->len;
+	return tracks;
+}
+
 /*
  * Matches the files to each release of @group, keeping the best
  * (fit_better()).  The tracks a folder has no file of cost nothing: the
@@ -1999,16 +2080,7 @@ weigh_group(
 	guint r;
 	guint j;
 
-	memset(&folder, 0, sizeof(folder));
-	folder.artist = unit->artist;
-	/* ("s/t" says the album is named as its artist.) */
-	folder.album = axis_music_is_self_titled(unit->album) && unit->artist != NULL ? unit->artist : unit->album;
-	folder.release_id = unit->release_wrong ? NULL : unit->release_mbid;
-	folder.year = unit->year > 0 ? unit->year : -1;
-	folder.media = unit->media > 0 ? unit->media : -1;
-	folder.various = unit->artist != NULL && axis_music_is_various(unit->artist);
-	folder.track_total = unit->track_total;
-	folder.present_only = TRUE;
+	folder_facts(unit, &folder);
 	if (group->fitted)
 		axis_music_assignment_clear(&group->fit);
 	group->fitted = FALSE;
@@ -2024,28 +2096,7 @@ weigh_group(
 
 		if (release->tracks->len == 0 || release->tracks->len > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
 			continue;
-		tracks = g_new0(AxisMusicTrackFacts, release->tracks->len);
-		for (j = 0; j < release->tracks->len; j++) {
-			const Track *t = &g_array_index(release->tracks, Track, j);
-
-			tracks[j].medium = t->medium;
-			tracks[j].position = t->position;
-			tracks[j].index = (gint)j + 1;
-			tracks[j].length_ms = t->length_ms;
-			tracks[j].title = t->title;
-			tracks[j].recording_id = t->recording_mbid;
-		}
-		memset(&rf, 0, sizeof(rf));
-		rf.release_id = release->mbid;
-		rf.artist = group->artist;
-		rf.various = group->artist != NULL && axis_music_is_various(group->artist);
-		rf.title = release->title;
-		rf.group_title = group->title;
-		rf.year = release->year > 0 ? release->year : -1;
-		rf.first_year = group->year > 0 ? group->year : -1;
-		rf.media = release->media;
-		rf.tracks = tracks;
-		rf.n_tracks = release->tracks->len;
+		tracks = release_facts(group, release, &rf);
 		if (!axis_music_assign(&folder, facts, unit->files->len, &rf, axis_music_grace_ms(AXIS_MUSIC_SOURCE_NONE),
 		        &fit))
 			continue;
@@ -2115,6 +2166,19 @@ group_clean(const Group2 *group)
 {
 	return group->fitted && group->fit.unmatched == 0 && (group->bad == 0 || outliers_taken(group)) &&
 		group->fit.distance < AXIS_MUSIC_ALBUM_DISTANCE_MAX && group->fit.worst < AXIS_MUSIC_TRACK_DISTANCE_MAX;
+}
+
+/* (Rule 5.)  Whether @all, an album weighed by every release of its, is
+ * better taken for another edition than for @tagged, the release @mbid that
+ * the files' tags name, which they fit only with outliers: a complete album
+ * is never taken as a part of a larger edition for one length. */
+static gboolean
+edition_better(
+	const Group2 *all,
+	const Group2 *tagged,
+	const gchar  *mbid
+){
+	return all->fitted && !is_tagged(all->best, mbid) && (fit_whole(&all->fit) || !fit_whole(&tagged->fit));
 }
 
 /* Sure: it fits cleanly, and something beyond its tracks names it. */
@@ -2290,7 +2354,8 @@ store_outcome(
 	        " read_group_id = (SELECT m.release_group_id FROM music_disk_file m WHERE m.file_id = ANY (file_ids)"
 	        "   AND m.release_group_id IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1),"
 	        " answer_title_id = NULL, search_artist = NULL, search_album = NULL, asked_at = NULL,"
-	        " looked_at = now(), retry_after = NULL, attempts = 0, problem = NULL"
+	        " looked_at = now(), retry_after = NULL, attempts = 0, problem = NULL, release_how = NULL,"
+	        " release_fits = '{}'"
 	        " WHERE id = $1::bigint AND stamp = $2 AND state = 'pending'", 13, params, NULL, error);
 }
 
@@ -2945,7 +3010,8 @@ link_unit(
 	        " worst = $6::real, candidates = '{}', read_artist = $8, read_album = $9, read_release_id = $10,"
 	        " answer_title_id = NULL, search_artist = NULL, search_album = NULL, asked_at = NULL, looked_at = now(),"
 	        " retry_after = NULL, attempts = 0, problem = NULL, others = $12::integer, second_files = $13::bigint[],"
-	        " second_recordings = $14::bigint[] WHERE id = $1::bigint", 14, params, NULL, error))
+	        " second_recordings = $14::bigint[], release_how = NULL, release_fits = '{}'"
+	        " WHERE id = $1::bigint", 14, params, NULL, error))
 		goto failed;
 	if (!choose_album_folder(conn, album_id, group->title_id, group->title, error))
 		goto failed;
@@ -3302,7 +3368,7 @@ weigh_title(
 	if (conn == NULL)
 		return FALSE;
 	group = load_group(conn, title, error);
-	if (group == NULL || !load_releases(conn, title, only, FALSE, &group->releases, error)) {
+	if (group == NULL || !load_releases(conn, title, only, RELEASES_PLAIN, &group->releases, error)) {
 		if (group != NULL)
 			group2_free(group);
 		axis_db_pool_release(self->pool, conn);
@@ -3916,7 +3982,7 @@ alike_cmp(
 }
 
 /* @group weighed by the releases it has, whatever they are (load_releases()
- * with @wide), as one that has no official release of audio only. */
+ * with RELEASES_WIDE), as one that has no official release of audio only. */
 static gboolean
 weigh_bare(
 	AxisDbConn                *conn,
@@ -3926,7 +3992,7 @@ weigh_bare(
 	GError                   **error
 ){
 	g_clear_pointer(&group->releases, g_ptr_array_unref);
-	if (!load_releases(conn, group->title_id, NULL, TRUE, &group->releases, error))
+	if (!load_releases(conn, group->title_id, NULL, RELEASES_WIDE, &group->releases, error))
 		return FALSE;
 	weigh_group(unit, facts, group);
 	return TRUE;
@@ -4063,8 +4129,8 @@ artist_try(
 /*
  * (Rule 6.)  The albums of @groups that have no official release of audio
  * only, and so nothing to be weighed by, weighed by the releases they have
- * (load_releases() with @wide): only when no album of @groups fits the files,
- * or nearly does, so that a bootleg never competes with an official release.
+ * (load_releases() with RELEASES_WIDE): only when no album of @groups fits the
+ * files, or nearly does, so that a bootleg never competes with an official release.
  */
 static gboolean
 weigh_widely(
@@ -4523,7 +4589,7 @@ examine(
 	g_autoptr(Unit) unit = NULL;
 
 	*came = LOOKED_UP;
-	unit = load_unit(self, unit_id, error);
+	unit = load_unit(self, unit_id, FALSE, error);
 	if (unit == NULL)
 		return error == NULL || *error == NULL;
 	return judge(self, unit, until, others, cancellable, report, came, error);
@@ -4725,8 +4791,7 @@ judge(
 			return FALSE;
 		if (looked != LOOKED_UP)
 			return lookup_failed(self, unit, looked, local, others, report, came, error);
-		other_edition = all->fitted && !is_tagged(all->best, unit->release_mbid) &&
-			(fit_whole(&all->fit) || !fit_whole(&tagged->fit));
+		other_edition = edition_better(all, tagged, unit->release_mbid);
 		group2_free(all);
 	}
 	/* A release id its files do not fit cleanly: its group's other releases
@@ -5115,6 +5180,292 @@ done:
 	return ok;
 }
 
+/* ── How the release was chosen (R9; design.md section 13) ───────── */
+
+/* The year a file's date gives, 0 for none. */
+static gint
+year_of(const DiskFile *file)
+{
+	return file->date != NULL && g_ascii_isdigit(file->date[0]) ? (gint)g_ascii_strtoll(file->date, NULL, 10) : 0;
+}
+
+/* The number that the files of @unit state (their year, or with @discs their
+ * disc total), when every one that states it states the same; else 0. */
+static gint
+agreed(
+	const Unit *unit,
+	gboolean    discs
+){
+	gint said = 0;
+	guint i;
+
+	for (i = 0; i < unit->files->len; i++) {
+		const DiskFile *f = &g_array_index(unit->files, DiskFile, i);
+		gint value = discs ? f->disc_total : year_of(f);
+
+		if (value <= 0)
+			continue;
+		if (said > 0 && value != said)
+			return 0;
+		said = value;
+	}
+	return said;
+}
+
+/*
+ * Whether the files of @unit fit @release of @group strictly: a test of its
+ * own, whatever the rules of recognition take for a fit.  Every file of the
+ * folder was read and is a track of the release, its title the track's
+ * (axis_music_titles_same(), never a close one), both lengths known and
+ * within the plain grace (never the long one that a title and a number that
+ * agree allow, never an outlier), below the import's two distances, and what
+ * the files agree on of their track total, disc total and year is the
+ * release's.  The release id they name is left out: it is evidence of its
+ * own (how_chosen()).
+ */
+static gboolean
+fits_strictly(
+	const Unit               *unit,
+	const AxisMusicFileFacts *facts,
+	const Group2             *group,
+	const Release            *release
+){
+	const gint64 grace = axis_music_grace_ms(AXIS_MUSIC_SOURCE_NONE);
+	const gint discs = agreed(unit, TRUE);
+	const gint year = agreed(unit, FALSE);
+	g_autofree AxisMusicTrackFacts *tracks = NULL;
+	AxisMusicFolderFacts folder;
+	AxisMusicReleaseFacts rf;
+	AxisMusicAssignment fit;
+	gboolean fits;
+	guint i;
+
+	if (unit->unread > 0 || unit->unheard > 0 || (discs > 0 && discs != release->media) ||
+	    (year > 0 && year != release->year))
+		return FALSE;
+	folder_facts(unit, &folder);
+	folder.release_id = NULL;
+	tracks = release_facts(group, release, &rf);
+	if (!axis_music_assign(&folder, facts, unit->files->len, &rf, grace, &fit))
+		return FALSE;
+	fits = fit.unmatched == 0 && fit.total_fits != 0 && fit.distance < AXIS_MUSIC_ALBUM_DISTANCE_MAX &&
+		fit.worst < AXIS_MUSIC_TRACK_DISTANCE_MAX;
+	for (i = 0; fits && i < fit.n_files; i++) {
+		const AxisMusicPair *pair = &fit.pairs[i];
+
+		fits = pair->track >= 0 && pair->title_fits && pair->length_known && ABS(pair->longer_ms) <= grace;
+	}
+	axis_music_assignment_clear(&fit);
+	return fits;
+}
+
+/* Whether a file of @unit names a release, and whether one names another
+ * than @mbid. */
+static void
+releases_named(
+	const Unit  *unit,
+	const gchar *mbid,
+	gboolean    *any,
+	gboolean    *other
+){
+	guint i;
+
+	*any = FALSE;
+	*other = FALSE;
+	for (i = 0; i < unit->files->len; i++) {
+		const DiskFile *f = &g_array_index(unit->files, DiskFile, i);
+
+		if (f->release_id == NULL)
+			continue;
+		*any = TRUE;
+		*other = *other || mbid == NULL || g_ascii_strcasecmp(f->release_id, mbid) != 0;
+	}
+}
+
+/*
+ * How the release @unit is matched to was chosen, from what is stored, with
+ * @group its album weighed as recognition weighs one with no id to go by:
+ *
+ *  - release_id: every file that names a release names that one, and it fits
+ *    them as recognition's own rules judge, whatever those are;
+ *  - only_fit: no file names another, it is the only release of the album
+ *    that the files fit strictly (fits_strictly()), of a list of releases
+ *    that Axis has whole (@whole) and could weigh each of, and it is the one
+ *    recognition would take today;
+ *  - best_fit: anything else.
+ *
+ * *@fits: the ids of the album's releases that the files name, then of those
+ * they fit strictly, as a bigint[] of PostgreSQL, at most
+ * AXIS_MUSIC_ASSIGN_MAX_CANDIDATES.  %NULL with @error.
+ */
+static const gchar *
+how_chosen(
+	AxisDbConn                *conn,
+	const Unit                *unit,
+	const AxisMusicFileFacts  *facts,
+	const Group2              *group,
+	gboolean                   whole,
+	gchar                    **fits,
+	GError                   **error
+){
+	g_autoptr(GPtrArray) every = NULL;
+	g_autoptr(GString) out = g_string_new("{");
+	const Release *matched = NULL;
+	gboolean any = FALSE;
+	gboolean other = FALSE;
+	gboolean only = FALSE;
+	guint strict = 0;
+	guint listed = 0;
+	guint pass;
+	guint i;
+
+	if (!load_releases(conn, group->title_id, NULL, RELEASES_EVERY, &every, error))
+		return NULL;
+	whole = whole && every->len < RELEASES_READ;
+	/* (The releases the files name first, so that none is left out for the
+	 * bound.) */
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < every->len; i++) {
+			const Release *release = g_ptr_array_index(every, i);
+			gboolean named = FALSE;
+			guint k;
+
+			for (k = 0; k < unit->files->len && !named; k++)
+				named = is_tagged(release, g_array_index(unit->files, DiskFile, k).release_id);
+			if (pass == 0 && release->id == unit->matched)
+				matched = release;
+			if (pass == 1) {
+				/* (One of too many tracks cannot be weighed: it may fit.) */
+				whole = whole && release->tracks->len <= AXIS_MUSIC_ASSIGN_MAX_TRACKS;
+				if (!fits_strictly(unit, facts, group, release))
+					continue;
+				strict++;
+				only = release->id == unit->matched;
+			}
+			if (named != (pass == 0) || listed >= AXIS_MUSIC_ASSIGN_MAX_CANDIDATES)
+				continue;
+			g_string_append_printf(out, "%s%" G_GINT64_FORMAT, listed > 0 ? "," : "", release->id);
+			listed++;
+		}
+	}
+	g_string_append_c(out, '}');
+	*fits = g_strdup(out->str);
+	/* (Its release gone from MusicBrainz's list since.) */
+	if (matched == NULL)
+		return "best_fit";
+	releases_named(unit, matched->mbid, &any, &other);
+	if (any && !other) {
+		Group2 *tagged = load_group(conn, group->title_id, error);
+		gboolean taken;
+
+		if (tagged == NULL)
+			return NULL;
+		if (!load_releases(conn, group->title_id, matched->mbid, RELEASES_PLAIN, &tagged->releases, error)) {
+			group2_free(tagged);
+			return NULL;
+		}
+		weigh_group(unit, facts, tagged);
+		taken = group_clean(tagged) && (tagged->outliers == 0 || !edition_better(group, tagged, matched->mbid));
+		group2_free(tagged);
+		if (taken)
+			return "release_id";
+	}
+	return !other && whole && strict == 1 && only && group->fitted && group->best->id == unit->matched ? "only_fit" :
+		"best_fit";
+}
+
+/*
+ * Records how the release of the recognized folder @unit_id was chosen, on
+ * its row and nowhere else: its album, its release and its songs stay, and
+ * nothing is written when the folder changed meanwhile.  Its album's
+ * releases are fetched when they never were; *@looked says what came of that
+ * (as for weigh_title()), and nothing is recorded unless it is LOOKED_UP.  An
+ * album whose releases MusicBrainz does not have any more is judged by those
+ * stored, never only_fit.
+ */
+static gboolean
+record_how(
+	AxisMusic                *self,
+	gint64                    unit_id,
+	gint64                    until,
+	GCancellable             *cancellable,
+	AxisMusicIdentifyReport  *report,
+	Looked                   *looked,
+	GError                  **error
+){
+	g_autoptr(Unit) unit = NULL;
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) local = NULL;
+	g_autoptr(AxisDbResult) list = NULL;
+	g_autoptr(AxisDbResult) done = NULL;
+	g_autofree AxisMusicFileFacts *facts = NULL;
+	g_autofree gchar *id = int_text(unit_id);
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *release = NULL;
+	g_autofree gchar *fits = NULL;
+	const gchar *how = NULL;
+	const gchar *params[5];
+	Group2 *group = NULL;
+	AxisDbConn *conn;
+
+	*looked = LOOKED_UP;
+	unit = load_unit(self, unit_id, TRUE, error);
+	if (unit == NULL)
+		return error == NULL || *error == NULL;
+	facts = file_facts(unit, keep);
+	if (!weigh_title(self, unit, facts, unit->known, NULL, FALSE, until, cancellable, report, &group, looked, &local,
+	        error))
+		return FALSE;
+	if (*looked == LOOKED_FAILED && !away(local))
+		*looked = LOOKED_UP;
+	if (*looked != LOOKED_UP) {
+		g_debug("music: how folder %" G_GINT64_FORMAT "'s release was chosen waits: %s", unit_id, local != NULL ?
+			local->message : "no time left");
+		return TRUE;
+	}
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL) {
+		if (group != NULL)
+			group2_free(group);
+		return FALSE;
+	}
+	title = int_text(unit->known);
+	params[0] = title;
+	if (group == NULL) {
+		group = load_group(conn, unit->known, error);
+		if (group == NULL || !load_releases(conn, unit->known, NULL, RELEASES_PLAIN, &group->releases, error))
+			goto out;
+		weigh_group(unit, facts, group);
+	}
+	if (group->releases->len == 0 && !weigh_bare(conn, unit, facts, group, error))
+		goto out;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM meta_music_group WHERE title_id = $1::bigint"
+	        " AND releases_fetched_at IS NOT NULL AND releases_whole", 1, params, &list, error))
+		goto out;
+	how = how_chosen(conn, unit, facts, group, axis_db_result_get_n_rows(list) > 0, &fits, error);
+	if (how == NULL)
+		goto out;
+	release = int_text(unit->matched);
+	params[0] = id;
+	params[1] = unit->stamp;
+	params[2] = release;
+	params[3] = how;
+	params[4] = fits;
+	if (!axis_db_conn_exec(conn, "UPDATE music_disk_unit SET release_how = $4, release_fits = $5::bigint[]"
+	        " WHERE id = $1::bigint AND stamp = $2 AND state = 'sure' AND release_id = $3::bigint RETURNING id", 5,
+	        params, &done, error)) {
+		how = NULL;
+		goto out;
+	}
+	report->recorded += axis_db_result_get_n_rows(done);
+
+out:
+	if (group != NULL)
+		group2_free(group);
+	axis_db_pool_release(self->pool, conn);
+	return how != NULL;
+}
+
 /* ── The run ────────────────────────────────────────────────────── */
 
 /* The next folder to read, or to match (0 for none); one that waits is
@@ -5266,6 +5617,76 @@ pause_for(
 	return FALSE;
 }
 
+/*
+ * How the releases of the folders recognized before were chosen, recorded
+ * for those that lack it (R9 of design.md section 13): the folders
+ * recognized before Axis recorded it, and those that this job recognized
+ * since, by a run that had nothing to read or to match.  Those whose album's
+ * releases Axis has come first, and ask nothing.  A look-up that did not
+ * answer is no problem of the folder's, and nothing is written of it:
+ * MusicBrainz is not asked for this again for AXIS_MUSIC_IDENTIFY_RETRY_S,
+ * twice as long after each further time in a row, and the next time another
+ * folder is taken first.
+ */
+static gboolean
+record_hows(
+	AxisMusic                *self,
+	gint64                    start_by,
+	GCancellable             *cancellable,
+	AxisMusicIdentifyReport  *report,
+	GError                  **error
+){
+	guint folders = 0;
+
+	while (g_get_monotonic_time() < start_by && folders < AXIS_MUSIC_IDENTIFY_RUN_FOLDERS &&
+	       !g_cancellable_is_cancelled(cancellable)) {
+		g_autoptr(AxisDbResult) next = NULL;
+		g_autofree gchar *after = int_text(self->how_after);
+		const gchar *params[2];
+		const guint sent = report->sent;
+		Looked looked = LOOKED_UP;
+		gboolean wanted = FALSE;
+		gboolean paused = FALSE;
+		gboolean busy = FALSE;
+		gint64 unit;
+
+		if (folders > 0 && !queue_wanted(self, &wanted, error))
+			return FALSE;
+		if (wanted) {
+			report->yielded = TRUE;
+			break;
+		}
+		params[0] = g_get_monotonic_time() >= self->how_wait_until && !held_past(self, start_by, &paused, &busy) ?
+			"true" : "false";
+		params[1] = after;
+		if (!axis_db_pool_exec(self->pool, "SELECT u.id FROM music_disk_unit u LEFT JOIN meta_music_group g"
+		        " ON g.title_id = u.title_id WHERE u.state = 'sure' AND u.kind = 'album' AND u.release_how IS NULL"
+		        " AND u.gone_at IS NULL AND u.files_read AND u.title_id IS NOT NULL AND u.release_id IS NOT NULL"
+		        " AND ($1::boolean OR g.releases_fetched_at IS NOT NULL)"
+		        " ORDER BY (g.releases_fetched_at IS NULL), (u.id <= $2::bigint), u.id LIMIT 1", 2, params, &next,
+		        error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(next) == 0)
+			break;
+		unit = row_int(next, 0, 0);
+		if (!record_how(self, unit, start_by, cancellable, report, &looked, error))
+			return FALSE;
+		folders++;
+		if (looked == LOOKED_UP) {
+			if (report->sent > sent)
+				self->how_failed = 0;
+			continue;
+		}
+		if (g_cancellable_is_cancelled(cancellable) || (looked == LOOKED_LATER && report->sent == sent))
+			break;
+		self->how_after = unit;
+		self->how_wait_until = g_get_monotonic_time() + MIN((gint64)AXIS_MUSIC_IDENTIFY_RETRY_S <<
+			MIN(self->how_failed, 10), (gint64)RETRY_MAX_S) * G_USEC_PER_SEC;
+		self->how_failed++;
+	}
+	return TRUE;
+}
+
 gchar *
 axis_music_identify_said(const AxisMusicIdentifyReport *report)
 {
@@ -5273,6 +5694,8 @@ axis_music_identify_said(const AxisMusicIdentifyReport *report)
 
 	g_string_append_printf(said, "%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized",
 		report->read, report->looked, report->sure, report->asked, report->not_recognized);
+	if (report->recorded > 0)
+		g_string_append_printf(said, "; how the release was chosen was recorded for %u folders", report->recorded);
 	if (report->sent > 0)
 		g_string_append_printf(said, "; MusicBrainz's requests: %u answered, %u turned away as busy", report->answered,
 			report->turned_away);
@@ -5314,6 +5737,7 @@ axis_music_identify_run(
 	guint slowed = 0;
 	gint64 again = 0;
 	gboolean answered = FALSE;
+	gboolean idle = FALSE;
 
 	g_return_val_if_fail(self != NULL && report != NULL, FALSE);
 
@@ -5368,8 +5792,10 @@ axis_music_identify_run(
 		again = 0;
 		if (unit < 0)
 			return FALSE;
-		if (unit == 0)
+		if (unit == 0) {
+			idle = folders == 0 && report->read == 0;
 			break;
+		}
 		/* MusicBrainz held back past the run's time (a long wait it asked
 		 * for, the back-off after its failures): nothing is asked, and the
 		 * folder stays as it was, the next run's first. */
@@ -5430,7 +5856,9 @@ axis_music_identify_run(
 	 * first.) */
 	if (again > 0)
 		report->slowed = TRUE;
-	return TRUE;
+	/* (Nothing to read or match: how the releases of the folders recognized
+	 * before were chosen is recorded.) */
+	return !idle || record_hows(self, start_by, cancellable, report, error);
 }
 
 /* ── For the pages ──────────────────────────────────────────────── */

@@ -65,6 +65,9 @@
 # from the mean time of a test, until a run on GitHub says; then 1060 with the
 # twelve of the last try among the artist's albums (an estimate, too: 34 seconds
 # on one machine).
+# (test-music-identify is raised by 160 for the 19 cases of how a release was
+# chosen, release-how-* and release-fits*: twice the 77 seconds they took on a
+# developer's machine.)
 # test-music-import-folder is new (stage 4 of the Music module, the import
 # folder and Duplicates): set from twice the 107 seconds it took on one
 # machine, and the 50 seconds that the eight tests of the review of pull
@@ -170,7 +173,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-identify 1060
+test-music-identify 1220
 test-music-import 1100
 test-music-import-folder 340
 test-music-tag 2
