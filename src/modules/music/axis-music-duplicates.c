@@ -19,14 +19,17 @@
  * go too; of a second copy, only its files matched to a track go, and the
  * others stay), and that Axis fetches none of it again.  The deletion is
  * the page's: when what it would do differs from what the page said, the
- * recycle folder's time included, it is refused and the page is shown again.
+ * recycle folder's time and each file of each copy (its place, inode, size
+ * and modification time) included, it is refused and the page is shown again.
  *
  * It moves files as Remove and recycle its files does, by the same steps
  * (axis-music-remove.c, axis_music_going_*()): each file of each copy is
  * looked at on the disk first, those that stay too, since the songs said to
- * be in another copy must be there; when only this copy holds a song, "Get
- * this album" is switched off and that committed before the first file
- * moves; and when the transaction is lost after files moved, their records,
+ * be in another copy must be there, whole and readable; unless each of its
+ * songs is in a copy that stays recognized for sure, "Get this album" is
+ * switched off and that committed before the first file moves (once the own
+ * copy is gone its second copies are recognized again, so none of them is
+ * sure then); and when the transaction is lost after files moved, their records,
  * the album's history and what follows for the other copies are written
  * again on other connections, and the reply says what could not be.  Once
  * the own copy is gone, its second copies are recognized again before any
@@ -119,14 +122,21 @@ axis_music_names_said(
 /* The audio files of one copy: id, root, volume, root path, path, inode,
  * size, codec, matched to a track of the album (linked to it, or, of a
  * second copy, fitting a song the album has elsewhere), the recording it is
- * of, that song's title, and its place on the album (0 when not known). */
+ * of, that song's title, its place on the album (0 when not known), its
+ * modification time (FILES_MTIME), and whether it is in the copy's folder
+ * (recognition lists a file that was moved away until it groups the folders
+ * again). */
+#define FILES_MTIME  12
+#define FILES_INSIDE 14
 #define FILES_SQL \
 	"SELECT lf.id, lf.root_id, r.volume_id, r.rel_path AS root_path, lf.rel_path AS file_path, lf.inode, lf.size," \
 	" coalesce(f.codec, m.codec) AS codec, f.id IS NOT NULL OR lf.id = ANY (u.second_files) AS matched," \
 	" coalesce(f.recording_id, u.second_recordings[array_position(u.second_files, lf.id)]) AS recording," \
 	" coalesce(t.title, (SELECT mr.title FROM meta_music_recording mr WHERE mr.id = coalesce(f.recording_id," \
 	"  u.second_recordings[array_position(u.second_files, lf.id)]))) AS title," \
-	" coalesce(t.medium * 1000 + t.position, 0) AS place" \
+	" coalesce(t.medium * 1000 + t.position, 0) AS place, lf.mtime_sec, lf.mtime_nsec," \
+	" u.id IS NULL OR (lf.root_id = u.root_id AND (u.path = '' OR left(lf.rel_path, length(u.path) + 1) = u.path || '/'))" \
+	"  AS inside" \
 	" FROM library_file lf JOIN library_root r ON r.id = lf.root_id" \
 	" LEFT JOIN music_disk_unit u ON $2 <> 'a' AND u.id = substr($2, 2)::bigint AND u.album_id = $1::bigint" \
 	" LEFT JOIN music_file f ON f.file_id = lf.id AND f.album_id = $1::bigint" \
@@ -149,6 +159,29 @@ axis_music_names_said(
 	"  AND s.state = 'sure' AND s.code = 'second_copy' AND s.gone_at IS NULL AND s.kind = 'album'" \
 	"  AND sc.recording_id = x.recording AND sl.id NOT IN (SELECT y.id FROM x y))" \
 	" ORDER BY x.recording, x.place, x.file_path) l ORDER BY l.place = 0, l.place, l.file_path"
+
+/* How many of the copy's songs no copy that stays holds for sure, once this
+ * one is gone ($3: it is the album's own).  For sure is a song linked in a
+ * file of another folder recognized as the album's own (or, when none is, a
+ * file that no folder still to be recognized or asked about holds), or,
+ * unless the own copy goes, a song of another second copy: with the own copy
+ * gone its second copies are recognized again (copy_settle()), and what that
+ * finds is not known before.  (LOST_SQL's songs are among them.) */
+#define UNSURE_SQL \
+	"WITH x AS (" FILES_SQL ") SELECT count(*) FROM x WHERE x.matched AND (x.recording IS NULL OR (NOT EXISTS (SELECT 1" \
+	" FROM music_file o JOIN library_file ol ON ol.id = o.file_id WHERE o.album_id = $1::bigint" \
+	"  AND ol.state = 'present' AND o.recording_id = x.recording AND ol.id NOT IN (SELECT y.id FROM x y)" \
+	"  AND CASE WHEN EXISTS (SELECT 1 FROM music_disk_unit s WHERE " OWN_UNIT("s") ")" \
+	"   THEN EXISTS (SELECT 1 FROM music_disk_unit s WHERE " OWN_UNIT("s") " AND ol.id = ANY (s.file_ids))" \
+	"   ELSE NOT EXISTS (SELECT 1 FROM music_disk_unit s WHERE s.gone_at IS NULL AND s.state <> 'sure'" \
+	"    AND ol.id = ANY (s.file_ids)) END)" \
+	" AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM music_disk_unit s, unnest(s.second_files, s.second_recordings)" \
+	"  AS sc (file_id, recording_id) JOIN library_file sl ON sl.id = sc.file_id AND sl.state = 'present'" \
+	"  WHERE s.album_id = $1::bigint AND s.state = 'sure' AND s.code = 'second_copy' AND s.gone_at IS NULL" \
+	"  AND s.kind = 'album' AND sc.recording_id = x.recording AND sl.id NOT IN (SELECT y.id FROM x y)))))"
+#define OWN_UNIT(s) \
+	s ".album_id = $1::bigint AND " s ".state = 'sure' AND " s ".gone_at IS NULL AND " s ".kind = 'album'" \
+	" AND coalesce(" s ".code, '') <> 'second_copy'"
 
 void
 axis_music_copies_free(AxisMusicCopies *copies)
@@ -173,6 +206,7 @@ copy_free(AxisMusicCopy *copy)
 		g_ptr_array_unref(copy->unmatched_names);
 	g_free(copy->reason);
 	g_free(copy->files_digest);
+	g_free(copy->places);
 	g_free(copy->digest);
 	if (copy->names != NULL)
 		g_ptr_array_unref(copy->names);
@@ -184,8 +218,9 @@ copy_free(AxisMusicCopy *copy)
 }
 
 /* The copy @key's files read on @conn (FILES_ORDERED's rows in *@files),
- * its figures filled, and the digest of its files and of the songs only it
- * holds (LOST_SQL). */
+ * its figures filled, whether deleting it switches "Get this album" off
+ * (UNSURE_SQL), the digest of its files and of the songs only it holds
+ * (LOST_SQL), and that of its files' places. */
 static gboolean
 copy_read(
 	AxisDbConn     *conn,
@@ -196,16 +231,21 @@ copy_read(
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(AxisDbResult) lost = NULL;
+	g_autoptr(AxisDbResult) unsure = NULL;
+	g_autoptr(GArray) all = NULL;
 	g_autofree gchar *album = int_text(album_id);
 	g_autoptr(GPtrArray) formats = g_ptr_array_new_with_free_func(g_free);
 	GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
-	const gchar *params[2];
+	GChecksum *places;
+	const gchar *params[3];
 	guint i;
 
 	params[0] = album;
 	params[1] = copy->key;
+	params[2] = copy->own ? "true" : "false";
 	if (!axis_db_conn_exec(conn, FILES_ORDERED, 2, params, &rows, error) ||
-	    !axis_db_conn_exec(conn, LOST_SQL, 2, params, &lost, error)) {
+	    !axis_db_conn_exec(conn, LOST_SQL, 2, params, &lost, error) ||
+	    !axis_db_conn_exec(conn, UNSURE_SQL, 3, params, &unsure, error)) {
 		g_checksum_free(sum);
 		return FALSE;
 	}
@@ -215,6 +255,10 @@ copy_read(
 	g_clear_pointer(&copy->lost_ids, g_array_unref);
 	g_clear_pointer(&copy->formats, g_free);
 	g_clear_pointer(&copy->files_digest, g_free);
+	g_clear_pointer(&copy->places, g_free);
+	copy->switch_off = row_int(unsure, 0, 0) > 0;
+	places = g_checksum_new(G_CHECKSUM_SHA256);
+	all = axis_music_going_new();
 	copy->songs = 0;
 	copy->matched = 0;
 	copy->unmatched = 0;
@@ -237,6 +281,16 @@ copy_read(
 		gboolean known = FALSE;
 		guint k;
 
+		/* (Moved away since recognition grouped the folders: said where it
+		 * is, as the page names the copy's folder.) */
+		if (g_strcmp0(axis_db_result_get_text(rows, i, FILES_INSIDE), "t") != 0) {
+			g_autofree gchar *whole = axis_library_name_display(path != NULL ? path : "");
+
+			g_free(shown);
+			shown = g_strdup_printf("%s (no longer in this folder)", whole);
+		}
+		axis_music_going_add(all, rows, i, FILES_MTIME);
+		axis_music_going_digest(places, "file", &g_array_index(all, AxisMusicGoing, all->len - 1));
 		g_checksum_update(sum, (const guchar *)line, -1);
 		copy->songs++;
 		copy->size += (guint64)MAX(row_int(rows, i, 6), 0);
@@ -273,6 +327,8 @@ copy_read(
 	copy->formats = formats->len > 1 ? g_strjoinv(", ", (gchar **)formats->pdata) : g_strdup("");
 	copy->files_digest = g_strdup(g_checksum_get_string(sum));
 	g_checksum_free(sum);
+	copy->places = g_strdup(g_checksum_get_string(places));
+	g_checksum_free(places);
 	if (files != NULL)
 		*files = g_steal_pointer(&rows);
 	return TRUE;
@@ -280,8 +336,9 @@ copy_read(
 
 /* The digest of what @copy's page states as a fact, which the deletion must
  * find unchanged: the album's name, how long the recycle folder keeps a
- * file, the copy, its files and the songs only it holds, and the copies that
- * stay.  (Not part of the copies' signature: Keep both holds while the
+ * file, the copy, its files, where each is and as what, and the songs only it
+ * holds, whether "Get this album" goes off, and the copies that stay with
+ * each of their files.  (Not part of the copies' signature: Keep both holds while the
  * copies are as they are, whatever the recycle folder's time.) */
 static gchar *
 page_digest(
@@ -289,17 +346,18 @@ page_digest(
 	const AxisMusicCopy   *copy
 ){
 	GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
-	g_autofree gchar *head = g_strdup_printf("album:%s\nkept:%" G_GINT64_FORMAT "\ncopy:%s:%s:%s:%s\nfiles:%s\n",
+	g_autofree gchar *head = g_strdup_printf("album:%s\nkept:%" G_GINT64_FORMAT "\ncopy:%s:%s:%s:%s\nfiles:%s\n"
+		"places:%s\noff:%d\n",
 		copies->label, copies->retention_s, copy->key, copy->root_name, copy->folder, copy->reason != NULL ?
-		copy->reason : "", copy->files_digest);
+		copy->reason : "", copy->files_digest, copy->places, copy->switch_off ? 1 : 0);
 	gchar *digest;
 	guint i;
 
 	g_checksum_update(sum, (const guchar *)head, -1);
 	for (i = 0; i < copies->copies->len; i++) {
 		const AxisMusicCopy *other = g_ptr_array_index(copies->copies, i);
-		g_autofree gchar *line = other == copy ? NULL : g_strdup_printf("stay:%s:%s:%s\n", other->key,
-			other->root_name, other->folder);
+		g_autofree gchar *line = other == copy ? NULL : g_strdup_printf("stay:%s:%s:%s:%s\n", other->key,
+			other->root_name, other->folder, other->places);
 
 		if (line != NULL)
 			g_checksum_update(sum, (const guchar *)line, -1);
@@ -468,7 +526,7 @@ copy_plan_locked(
 	g_autoptr(AxisDbResult) locked = NULL;
 	g_autoptr(AxisDbResult) open = NULL;
 	g_autofree gchar *album = int_text(album_id);
-	g_autofree gchar *files_digest = NULL;
+	g_autofree gchar *again = NULL;
 	const gchar *params[1];
 	guint i;
 
@@ -502,25 +560,36 @@ copy_plan_locked(
 	if (digest == NULL || strcmp(digest, plan->copy->digest) != 0)
 		return copy_changed(error);
 	/* (Read again for its files: still what the page said, or nothing.) */
-	files_digest = g_strdup(plan->copy->files_digest);
 	if (!copy_read(conn, album_id, plan->copy, &plan->files, error))
 		return FALSE;
-	if (strcmp(files_digest, plan->copy->files_digest) != 0)
+	again = page_digest(plan->copies, plan->copy);
+	if (strcmp(digest, again) != 0)
 		return copy_changed(error);
 	plan->going = axis_music_going_new();
 	for (i = 0; i < axis_db_result_get_n_rows(plan->files); i++) {
 		/* (Of a second copy, a file that is not a track of the album stays.) */
 		if (!plan->copy->own && g_strcmp0(axis_db_result_get_text(plan->files, i, 8), "t") != 0)
 			continue;
-		axis_music_going_add(plan->going, plan->files, i);
+		/* (The page says that the files of a folder go, and this one was
+		 * taken out of it.) */
+		if (g_strcmp0(axis_db_result_get_text(plan->files, i, FILES_INSIDE), "t") != 0) {
+			g_autofree gchar *path = axis_library_name_display(axis_db_result_get_text(plan->files, i, 4));
+
+			g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "a file of this copy was moved out of its "
+				"folder, to %s, so nothing was deleted. Axis looks at the folder again by itself, and then lists what is "
+				"left in it. Open this page again in a few minutes", path);
+			return FALSE;
+		}
+		axis_music_going_add(plan->going, plan->files, i, FILES_MTIME);
 		g_array_index(plan->going, AxisMusicGoing, plan->going->len - 1).recording = row_int(plan->files, i, 9);
 	}
 	return TRUE;
 }
 
 /* Each file of the copy at its place on the disk, and each song of the
- * copies that stay: the page says that these keep the album's songs, and a
- * folder renamed or deleted since the last scan would leave none. */
+ * copies that stay there too, whole and readable, as the last scan recorded
+ * it: the page says that these keep the album's songs, and a folder renamed
+ * or emptied since, or a disk that is not mounted, would leave none. */
 static gboolean
 copies_there(
 	AxisMusic       *self,
@@ -538,17 +607,21 @@ copies_there(
 		g_autoptr(AxisDbResult) files = NULL;
 		g_autoptr(GArray) staying = NULL;
 		g_autofree gchar *of = NULL;
+		g_autofree gchar *places = NULL;
 		guint k;
 
 		if (other == plan->copy)
 			continue;
+		places = g_strdup(other->places);
 		if (!copy_read(conn, plan->copies->album_id, other, &files, error))
 			return FALSE;
+		if (strcmp(places, other->places) != 0)
+			return copy_changed(error);
 		staying = axis_music_going_new();
 		for (k = 0; k < axis_db_result_get_n_rows(files); k++) {
 			if (g_strcmp0(axis_db_result_get_text(files, k, 8), "t") != 0)
 				continue;
-			axis_music_going_add(staying, files, k);
+			axis_music_going_add(staying, files, k, FILES_MTIME);
 			g_array_index(staying, AxisMusicGoing, staying->len - 1).stays = TRUE;
 		}
 		of = g_strdup_printf("the copy that stays (%s%s%s)", other->folder, other->folder[0] != '\0' ? ", in " : "",
@@ -696,21 +769,28 @@ axis_music_copy_delete(
 	if (self->import == NULL)
 		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "the import of music is not running, and only the import "
 			"moves files into the recycle folder");
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
+	if (!axis_music_moving_begin(self, album_id, &conn, error))
 		return FALSE;
 	memset(&first, 0, sizeof(first));
 	memset(&plan, 0, sizeof(plan));
 	params[0] = album;
 	/* First, with nothing moved: what the page said, each file at its place,
-	 * and, when the album loses a song, "Get this album" off, committed, so
-	 * that however the run ends nothing downloads the song again. */
-	if (!copy_plan_locked(self, conn, album_id, key, digest, &first, error) || !copies_there(self, conn, &first, error) ||
-	    (first.copy->lost->len > 0 && !axis_music_get_switch(conn, album_id, first.title_id, first.copies->label, FALSE,
-	        "Get this album was switched off by Delete this copy, before it moves the first file, so that Axis does not "
-	        "download again the songs that only this copy holds.", user, &was_on, error)) ||
-	    !axis_db_conn_commit(conn, error))
+	 * and, unless a copy that stays holds each song for sure, "Get this album"
+	 * off, committed, so that however the run ends nothing downloads the songs
+	 * again. */
+	if (!copy_plan_locked(self, conn, album_id, key, digest, &first, error) || !copies_there(self, conn, &first, error))
 		goto out;
+	/* (A commit that fails may have been made, its answer lost: the switch is
+	 * put back then too.) */
+	if ((first.copy->switch_off && !axis_music_get_switch(conn, album_id, first.title_id, first.copies->label, FALSE,
+	        first.copy->lost->len > 0 ? "Get this album was switched off by Delete this copy, before it moves the first "
+	        "file, so that Axis does not download again the songs that only this copy holds."
+	        AXIS_MUSIC_SWITCHED_OFF_NOTE : "Get this album was switched off by Delete this copy, before it moves the first "
+	        "file, so that Axis does not download these songs again: it is not sure yet that another copy holds each of "
+	        "them." AXIS_MUSIC_SWITCHED_OFF_NOTE, user, &was_on, error)) || !axis_db_conn_commit(conn, error))
+		goto nothing;
+	if (self->moving_hook != NULL)
+		self->moving_hook(self, album_id, self->moving_hook_data);
 	/* Then the files, in a transaction that holds the album again, and only
 	 * if all is still as it was.  (The links of its songs held, as the import
 	 * holds them.) */
@@ -764,6 +844,9 @@ axis_music_copy_delete(
 	if (plan.copy->lost->len > 0)
 		g_string_append(said, " Get this album is off, so that Axis does not download again the songs that only "
 			"this copy held.");
+	else if (plan.copy->switch_off)
+		g_string_append(said, " Get this album is off, so that Axis does not download these songs again while it is not "
+			"sure that another copy holds each of them.");
 	if (stopped != NULL)
 		g_string_append_printf(said, " Axis stopped there: %c%s", g_ascii_tolower(stopped->message[0]),
 			stopped->message + 1);
@@ -786,14 +869,13 @@ axis_music_copy_delete(
 	goto out;
 
 nothing:
-	/* Nothing moved, so the album is as it was. */
+	/* This action moved nothing. */
 	axis_db_conn_rollback(conn, NULL);
 	if (was_on)
-		axis_music_get_switch_back(self, album_id, first.title_id, first.copies->label, "Get this album is on again: "
-			"Delete this copy moved nothing.", user, error);
+		axis_music_get_switch_back(self, album_id, first.title_id, first.copies->label, first.going, "Get this album is "
+			"on again: Delete this copy moved nothing.", user, error);
 out:
-	axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(self->pool, conn);
+	axis_music_moving_end(self, album_id, conn);
 	copy_plan_clear(&first);
 	copy_plan_clear(&plan);
 	return ok;
@@ -1188,13 +1270,21 @@ confirm_page(
 			copies->retention_s == 0 ? "" : "put the files back from Recycled duplicates, or ");
 
 		ADD(card, axis_web_storage_text(NULL, text));
+	} else if (copy->switch_off) {
+		ADD(card, axis_web_storage_text(NULL, "Axis is not sure yet that another copy holds each song of the album that "
+			"this copy holds. So that it does not download these songs again, it switches Get this album off before the "
+			"first file moves. To let Axis look for the songs that the album lacks, switch Get this album on, on the "
+			"album's page, once Axis has recognized the other copy."));
 	} else {
 		ADD(card, axis_web_storage_text(NULL, "Another copy holds each song of the album that this copy holds, so Axis "
 			"downloads nothing in place of these files, and Get this album stays as it is."));
 	}
 	ADD(card, axis_web_storage_text(NULL, "If a file cannot be moved, Axis stops there: the files it moved are in the "
-		"recycle folder, the others stay, and the album's history says so. If a song of any copy is not where Axis "
-		"recorded it, nothing is moved."));
+		"recycle folder, the others stay, and the album's history says so."));
+	ADD(card, axis_web_storage_text(NULL, "Before the first file moves, Axis looks for each of these files, and for each "
+		"song of a copy that stays, on the disk. If a file that goes is not the one that the last scan recorded, or a song "
+		"that stays is missing, empty, changed since or cannot be read, for example because its disk is not mounted, "
+		"nothing is moved."));
 	ADD(content, card);
 	{
 		g_autofree gchar *back = g_strdup_printf("/duplicates#duplicates-music-%" G_GINT64_FORMAT, copies->album_id);

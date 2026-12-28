@@ -1242,6 +1242,18 @@ axis_music_set_follow_hook(
 	gpointer              data
 );
 
+/* For tests: called by Delete this copy and by Remove and recycle its files
+ * once "Get this album" is off and that is committed, before the transaction
+ * that moves the files begins (%NULL: none). */
+typedef void (*AxisMusicMovingHook)(AxisMusic *self, gint64 album_id, gpointer data);
+
+void
+axis_music_set_moving_hook(
+	AxisMusic            *self,
+	AxisMusicMovingHook   hook,
+	gpointer              data
+);
+
 /* ── Searches (stage 1b; axis-music-search.c) ───────────────────── */
 
 /* Whether this Axis searches for music (it has indexers and download
@@ -1901,7 +1913,10 @@ typedef struct
 	gboolean   own;		/* the album's own copy (its songs are linked) */
 	gchar     *reason;		/* what recognition said of it */
 	gchar     *files_digest;	/* of its files as they are, and of @lost */
+	gchar     *places;		/* of its files' places, inodes, sizes and modification times */
 	gchar     *digest;		/* of all that Delete this copy's page states: what a person confirms */
+	gboolean   switch_off;	/* deleting it switches "Get this album" off: a song of it is in no copy
+						 * that stays and is recognized for sure once this one is gone */
 	GPtrArray *names;		/* the names of the files Delete this copy moves */
 	GPtrArray *lost;		/* the songs only this copy holds, by title */
 	GArray    *lost_ids;	/* gint64: their recordings, in the same order */
@@ -1935,9 +1950,11 @@ axis_music_copies_list(
  * those matched to a track of the album), while all that its page states is
  * as @digest says (AXIS_MUSIC_ERROR_EXPIRED otherwise) and another copy
  * stays.  Refused, nothing moved, while an import or a grab of the album is
- * open, and when a file of any of the copies is not where the index has it.
- * When only this copy holds a song, "Get this album" is off, and that
- * committed, before the first file moves.  Once the own copy is gone, its
+ * open, when a file that goes is not where the index has it, and when a song
+ * of a copy that stays is not on the disk, readable, as the index records it.
+ * Unless each of its songs is in another copy that stays recognized for sure
+ * (@switch_off), "Get this album" is off, and that committed, before the
+ * first file moves.  Once the own copy is gone, its
  * second copies are recognized again first.  When the transaction is lost
  * after files moved, all of it is recorded again on other connections; what
  * could not be is said by the error (%AXIS_MUSIC_ERROR_FAILED), as is a stop

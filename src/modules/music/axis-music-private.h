@@ -71,6 +71,10 @@ struct _AxisMusic
 	guint         provider_hour;
 	AxisMusicFollowHook follow_hook;
 	gpointer      follow_hook_data;
+	/* For tests (axis_music_set_moving_hook()): called by Delete this copy
+	 * and by Remove and recycle its files between their two transactions. */
+	AxisMusicMovingHook moving_hook;
+	gpointer      moving_hook_data;
 	/* The file handler that the songs' players use (stage 2): %NULL until
 	 * axis_music_set_preview(); owned reference. */
 	AxisWebPreview *preview;
@@ -579,6 +583,8 @@ typedef struct
 	gboolean            moved;	/* in the recycle folder */
 	gboolean            unrecorded_at_move;	/* and its record could not be made then */
 	gint64              recording;	/* the caller's: the song it is, or 0 */
+	gint64              mtime_sec;	/* its modification time, as the library records it */
+	gint64              mtime_nsec;
 	gint64              recycle_row;
 	gchar              *recycle_path;
 } AxisMusicGoing;
@@ -587,19 +593,64 @@ GArray *
 axis_music_going_new(void);
 
 /* The file of @files' @row, whose first columns are its id, root, volume,
- * the root's stored path, its own, its inode and its size.  @files must
- * outlive @going. */
+ * the root's stored path, its own, its inode and its size, and whose
+ * modification time is in the columns @mtime (seconds) and @mtime + 1
+ * (nanoseconds).  @files must outlive @going. */
 void
 axis_music_going_add(
 	GArray        *going,
 	AxisDbResult  *files,
-	guint          row
+	guint          row,
+	guint          mtime
 );
+
+/* What a confirmation's digest has of one file, of those that go and of
+ * those of the copies that stay: its id, its place, its inode, its size and
+ * its modification time, as the library records them.  A file that was
+ * moved, replaced or changed, and then scanned, is not the one that the
+ * page showed. */
+void
+axis_music_going_digest(
+	GChecksum            *sum,
+	const gchar          *what,
+	const AxisMusicGoing *g
+);
+
+/* One action at a time that moves an album's files into the recycle folder:
+ * a connection (*@conn) that holds the claim on the album, from before the
+ * action reads it until axis_music_moving_end().  Between the action's two
+ * transactions the album's row is not locked, and the claim is what keeps a
+ * second press out.  A second press waits for the first, and is refused
+ * when that takes too long. */
+gboolean
+axis_music_moving_begin(
+	AxisMusic   *self,
+	gint64       album_id,
+	AxisDbConn **conn,
+	GError     **error
+);
+
+/* The claim let go, and @conn (its transaction rolled back) released. */
+void
+axis_music_moving_end(
+	AxisMusic  *self,
+	gint64      album_id,
+	AxisDbConn *conn
+);
+
+/* What the album's history adds where it says that an action switched "Get
+ * this album" off, in the transaction that does so: when the daemon stops
+ * before the action ends, this is what a person finds. */
+#define AXIS_MUSIC_SWITCHED_OFF_NOTE \
+	" If no later entry says what became of the files, Axis was stopped before it finished: look at the album's songs, " \
+	"and switch Get this album on again if you want it."
 
 /* Each file looked at on the disk before the first one moves.  One that is
  * not where the index has it (it, or a folder on its way, deleted or
  * renamed): not found, and nothing is said to be gone.  Refused, nothing
- * changed, when one is not there, or one that goes cannot be moved now.
+ * changed, when one is not there, or one that goes cannot be moved now, or
+ * one that stays cannot be confirmed (axis_import_look_library_file()),
+ * whatever the reason.
  * @of: whose files ("Copperfen Nights"); @stays: what stays as it is ("the
  * album stays in Music"). */
 gboolean
@@ -654,15 +705,20 @@ axis_music_get_switch(
 	GError      **error
 );
 
-/* Nothing moved after the switch was turned off: on again, on a connection
- * of its own (the action's may be lost).  When it stays off, @error, already
- * set, says so too. */
+/* This action moved nothing after it turned the switch off: on again, on a
+ * connection of its own (the action's may be lost).  Decided by what the
+ * database says under the album's lock: when a file of @going (the action's
+ * first plan) is in the recycle folder, or on its way there, by any other
+ * action, the switch stays off.  When it stays off, @error, already set,
+ * says so too, and is Music's own when it could not be switched on, so that
+ * the reply shows it. */
 void
 axis_music_get_switch_back(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        title_id,
 	const gchar  *label,
+	const GArray *going,
 	const gchar  *text,
 	const gchar  *user,
 	GError      **error

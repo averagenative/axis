@@ -28,7 +28,9 @@
 #include <htmx-glib.h>
 #include <libsoup/soup.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include "axis-test-case.h"
 #include "axis-test-db.h"
@@ -6693,8 +6695,11 @@ test_duplicates_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Another copy holds each song of the album that this copy holds, so Axis downloads "
 		"nothing in place of these files, and Get this album stays as it is.");
 	assert_contains(reply.body, "If a file cannot be moved, Axis stops there: the files it moved are in the recycle "
-		"folder, the others stay, and the album&#39;s history says so. If a song of any copy is not where Axis recorded "
-		"it, nothing is moved.");
+		"folder, the others stay, and the album&#39;s history says so.");
+	assert_contains(reply.body, "Before the first file moves, Axis looks for each of these files, and for each song of a "
+		"copy that stays, on the disk. If a file that goes is not the one that the last scan recorded, or a song that "
+		"stays is missing, empty, changed since or cannot be read, for example because its disk is not mounted, nothing "
+		"is moved.");
 	assert_contains(reply.body, "This is a second copy. Axis linked none of its files");
 	assert_contains(reply.body, "Keep this copy");
 	assert_contains(reply.body, "Delete this copy");
@@ -7171,6 +7176,563 @@ test_duplicates_switch_back(Fixture *fx, gconstpointer data)
 	assert_copies_whole(fx);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'changed' AND text ="
 		" 'Get this album is on again: Delete this copy moved nothing.'"), ==, 1);
+}
+
+/* ── Delete this copy, after the review of pull request 239 ──────── */
+
+/* The library folder "music" looked at again. */
+static void
+scan_music(Fixture *fx)
+{
+	AxisScanResult *scan = axis_test_library_scan(fx->t, query_int(fx, "SELECT id FROM library_root WHERE rel_path ="
+		" 'music'"));
+
+	axis_scan_result_free(scan);
+}
+
+/* The song @n of "@folder/Copperfen Nights", on the disk. */
+static gchar *
+song_path(
+	Fixture     *fx,
+	const gchar *folder,
+	guint        n
+){
+	return g_strdup_printf("%s/music/%s/Copperfen Nights/%02u - Song.flac", fx->disk, folder, n);
+}
+
+/* @path as it is (its inode, size and bytes), but modified at @when. */
+static void
+touch_at(
+	const gchar *path,
+	gint64       when
+){
+	struct utimbuf times;
+
+	times.actime = (time_t)when;
+	times.modtime = (time_t)when;
+	g_assert_cmpint(g_utime(path, &times), ==, 0);
+}
+
+/*
+ * (Review of pull request 239, finding 1.)  The copy that stays must be on
+ * its disk now, whole and readable, as the last scan recorded it.  Its songs
+ * emptied, written again, not readable, or on a disk that is not mounted:
+ * the own copy is not deleted, and the reply says which copy could not be
+ * confirmed, and to check the disk and scan the library.
+ */
+static void
+test_duplicates_stays_unconfirmed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *song = NULL;
+	g_autofree gchar *disk2 = NULL;
+	g_autofree gchar *away = NULL;
+	AxisScanResult *scan;
+	AxisTestReply reply;
+	struct stat st;
+	gint64 volume;
+	gint64 album;
+	gint64 root;
+	guint i;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	song = song_path(fx, "B Folder", 1);
+	g_assert_cmpint(g_stat(song, &st), ==, 0);
+	/* Written again at the same size: another time. */
+	touch_at(song, 1000000000);
+	reply = copy_post(fx, album, own, NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Not deleted");
+	assert_contains(reply.body, "Axis could not confirm the copy that stays (B Folder/Copperfen Nights, in music): 1 of its "
+		"2 audio files is not on the disk now as the last scan recorded it: 01 - Song.flac. The file changed since the "
+		"last scan. Nothing was moved, and the album&#39;s copies stay as they are. Check that the disk is mounted and "
+		"can be read, and scan the library, then open this page again.");
+	axis_test_reply_clear(&reply);
+	assert_copies_whole(fx);
+	/* Not readable.  (A test run as root reads it all the same.) */
+	scan_music(fx);
+	if (geteuid() != 0) {
+		g_assert_cmpint(g_chmod(song, 0), ==, 0);
+		reply = copy_post(fx, album, own, NULL);
+		g_assert_cmpint(g_chmod(song, 0644), ==, 0);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Axis could not confirm the copy that stays");
+		assert_contains(reply.body, "The file cannot be opened (");
+		axis_test_reply_clear(&reply);
+		assert_copies_whole(fx);
+	}
+	/* Empty, even when the scan has seen that. */
+	g_assert_cmpint(truncate(song, 0), ==, 0);
+	for (i = 0; i < 2; i++) {
+		reply = copy_post(fx, album, own, NULL);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Axis could not confirm the copy that stays");
+		assert_contains(reply.body, "The file is empty.");
+		axis_test_reply_clear(&reply);
+		assert_copies_whole(fx);
+		scan_music(fx);
+	}
+
+	/* The other copy on a second disk, which is not mounted now. */
+	disk2 = axis_test_library_disk(fx->t, "disk2");
+	volume = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+	root = axis_test_library_add_root(fx->t, volume, disk2, "music", AXIS_MEDIA_MUSIC);
+	for (i = 1; i <= 2; i++) {
+		g_autofree gchar *path = g_strdup_printf("%s/music/D Folder/Copperfen Nights/%02u - Song.flac", disk2, i);
+		g_autofree gchar *dir = g_path_get_dirname(path);
+
+		g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+		g_assert_true(g_file_set_contents(path, "flac flac", -1, NULL));
+	}
+	scan = axis_test_library_scan(fx->t, root);
+	axis_scan_result_free(scan);
+	g_free(q_text(fx, "UPDATE music_disk_unit u SET root_id = %" G_GINT64_FORMAT ", path = 'D Folder/Copperfen Nights',"
+		" file_ids = l.ids, second_files = l.ids FROM (SELECT array_agg(id ORDER BY rel_path) AS ids FROM library_file"
+		" WHERE root_id = %" G_GINT64_FORMAT ") l WHERE u.id = %s RETURNING u.id", root, root, second));
+	away = g_strdup_printf("%s-away", disk2);
+	g_assert_cmpint(g_rename(disk2, away), ==, 0);
+	g_assert_cmpint(g_mkdir(disk2, 0755), ==, 0);
+	reply = copy_post(fx, album, own, NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Not deleted");
+	assert_contains(reply.body, "Axis could not confirm the copy that stays (D Folder/Copperfen Nights, in ");
+	assert_contains(reply.body, "Check that the disk is mounted and can be read, and scan the library");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 1);
+}
+
+/* The digest of the page of Delete this copy for the unit @unit. */
+static gchar *
+copy_digest(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *unit
+){
+	g_autofree gchar *page = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete?copy=u%s", album, unit);
+	AxisTestReply reply = get_as(fx, fx->admin, page);
+	gchar *digest;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	digest = value_named(reply.body, "digest");
+	g_assert_nonnull(digest);
+	axis_test_reply_clear(&reply);
+	return digest;
+}
+
+/* Delete this copy confirmed with @digest is refused, and the page shown
+ * again as it is now, saying @now (if any); nothing moved. */
+static void
+assert_shown_again(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *unit,
+	const gchar *digest,
+	const gchar *now
+){
+	AxisTestReply reply = copy_post(fx, album, unit, digest);
+
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Nothing was deleted: what deleting this copy does changed after this page was shown.");
+	if (now != NULL)
+		assert_contains(reply.body, now);
+	axis_test_reply_clear(&reply);
+	assert_copies_whole(fx);
+}
+
+/*
+ * (Review of pull request 239, finding 2.)  The confirmation is of the files
+ * the page showed, where they were and as they were: a song changed since
+ * and scanned, or moved out of the folder to keep it and scanned, does not
+ * go.  Nor does the moved one by a page drawn before recognition looked at
+ * the folder again.
+ */
+static void
+test_duplicates_file_moved(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *from = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *to = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	from = song_path(fx, "A Folder", 3);
+	dir = g_strdup_printf("%s/music/Keep These", fx->disk);
+	to = g_strdup_printf("%s/Last Ferry.flac", dir);
+	/* Changed in place: the same inode and size. */
+	digest = copy_digest(fx, album, own);
+	touch_at(from, 1000000000);
+	scan_music(fx);
+	assert_shown_again(fx, album, own, digest, NULL);
+	/* Moved, as it is: the same row of the index, at another path. */
+	g_free(digest);
+	digest = copy_digest(fx, album, own);
+	g_assert_cmpint(g_mkdir(dir, 0755), ==, 0);
+	g_assert_cmpint(g_rename(from, to), ==, 0);
+	scan_music(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file lf JOIN music_file f ON f.file_id = lf.id WHERE"
+		" lf.rel_path = 'Keep These/Last Ferry.flac'"), ==, 1);
+	assert_shown_again(fx, album, own, digest, "Keep These/Last Ferry.flac (no longer in this folder)");
+	reply = copy_post(fx, album, own, NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "A file of this copy was moved out of its folder, to Keep These/Last Ferry.flac, so "
+		"nothing was deleted.");
+	axis_test_reply_clear(&reply);
+	assert_copies_whole(fx);
+	g_assert_true(g_file_test(to, G_FILE_TEST_EXISTS));
+}
+
+/*
+ * (Review of pull request 239, findings 2 and 6.)  The copy that stays is
+ * part of what was confirmed, with each of its files: its folder renamed, or
+ * a file of it changed, and scanned, the page is shown again.
+ */
+static void
+test_duplicates_stays_changed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *song = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	digest = copy_digest(fx, album, own);
+	song = song_path(fx, "B Folder", 2);
+	touch_at(song, 1000000000);
+	scan_music(fx);
+	assert_shown_again(fx, album, own, digest, NULL);
+	/* (Its folder, as recognition records it.) */
+	g_free(digest);
+	digest = copy_digest(fx, album, own);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET path = 'C Folder/Copperfen Nights' WHERE code ="
+		" 'second_copy'");
+	assert_shown_again(fx, album, own, digest, "C Folder/Copperfen Nights, in music stays as it is.");
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET path = 'B Folder/Copperfen Nights' WHERE code ="
+		" 'second_copy'");
+	reply = copy_post(fx, album, own, digest);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+}
+
+/* One press, on a thread of its own: Delete this copy (@key), or Remove and
+ * recycle its files (@key %NULL). */
+typedef struct
+{
+	Fixture     *fx;
+	gint64       album;
+	const gchar *key;
+	const gchar *digest;
+	guint        moved;
+	gint         done;		/* (atomic) */
+	gboolean     early;		/* it was done while the other press was at work */
+	GThread     *thread;
+	GError      *error;
+} Press;
+
+static gpointer
+press_run(gpointer data)
+{
+	Press *p = data;
+
+	if (p->key != NULL) {
+		(void)axis_music_copy_delete(p->fx->music, p->album, p->key, p->digest, "root", &p->moved, &p->error);
+	} else {
+		AxisMusicRecycled done;
+
+		(void)axis_music_remove_and_recycle(p->fx->music, p->album, p->digest, "root", &done, &p->error);
+		p->moved = done.moved;
+	}
+	g_atomic_int_set(&p->done, 1);
+	return NULL;
+}
+
+/* Between the first press's two transactions: the second press, given a
+ * second to end. */
+static void
+press_meanwhile(AxisMusic *music, gint64 album_id, gpointer data)
+{
+	Press *second = data;
+	guint i;
+
+	(void)album_id;
+	axis_music_set_moving_hook(music, NULL, NULL);
+	second->thread = g_thread_new("press", press_run, second);
+	for (i = 0; i < 100 && g_atomic_int_get(&second->done) == 0; i++)
+		g_usleep(10000);
+	second->early = g_atomic_int_get(&second->done) != 0;
+}
+
+/* Two presses of one page: the second waits for the first, moves nothing,
+ * and the switch is off at the end, with the songs gone. */
+static void
+two_presses(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *key,
+	const gchar *digest,
+	guint        files
+){
+	Press one;
+	Press two;
+
+	memset(&one, 0, sizeof(one));
+	one.fx = fx;
+	one.album = album;
+	one.key = key;
+	one.digest = digest;
+	two = one;
+	axis_music_set_moving_hook(fx->music, press_meanwhile, &two);
+	press_run(&one);
+	g_assert_nonnull(two.thread);
+	g_thread_join(two.thread);
+	g_assert_no_error(one.error);
+	g_assert_false(two.early);
+	g_assert_cmpuint(one.moved, ==, files);
+	g_assert_cmpuint(two.moved, ==, 0);
+	g_assert_error(two.error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+	g_clear_error(&two.error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, (gint64)files);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE 'Get this album is on again%'"), ==,
+		0);
+}
+
+/* (Review of pull request 239, finding 3.)  One at a time. */
+static void
+test_duplicates_two_presses(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *key = NULL;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	digest = copy_digest(fx, album, own);
+	key = g_strdup_printf("u%s", own);
+	two_presses(fx, album, key, digest, 4);
+}
+
+/* Between the action's two transactions, a song of the album goes to the
+ * recycle folder by another action, as its rows say. */
+static void
+recycled_meanwhile(AxisMusic *music, gint64 album_id, gpointer data)
+{
+	Fixture *fx = data;
+
+	(void)album_id;
+	axis_music_set_moving_hook(music, NULL, NULL);
+	g_assert_true(axis_db_pool_exec(fx->t->pool, "INSERT INTO import_recycle (volume_id, original_path, recycle_path,"
+		" inode, size, how, state) SELECT lf.volume_id, 'music/' || lf.rel_path, '.axis-recycle/music/' || lf.rel_path,"
+		" lf.inode, lf.size, 'moved', 'kept' FROM library_file lf JOIN music_file f ON f.file_id = lf.id ORDER BY lf.id"
+		" LIMIT 1", 0, NULL, NULL, NULL));
+	g_assert_true(axis_db_pool_exec(fx->t->pool, "DELETE FROM library_file WHERE id = (SELECT min(file_id) FROM"
+		" music_file)", 0, NULL, NULL, NULL));
+}
+
+/* (Review of pull request 239, finding 3.)  Whether the switch goes on again
+ * is decided by what the database says then, not by what this press
+ * remembers: a song went meanwhile, so it stays off. */
+static void
+test_duplicates_gone_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	axis_music_set_moving_hook(fx->music, recycled_meanwhile, fx);
+	reply = copy_post(fx, album, own, NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Nothing was deleted: what deleting this copy does changed after this page was shown.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE 'Get this album is on again%'"), ==,
+		0);
+}
+
+/*
+ * (Review of pull request 239, finding 4.)  The other copy holds each song,
+ * but it is recognized again once the own copy is gone, and that may end in
+ * a question: the page says that Axis is not sure, the switch goes off, and
+ * no search downloads the album again.  The same when a second copy goes and
+ * the folder that the album's songs are linked in is asked about.
+ */
+static void
+test_duplicates_not_sure(Fixture *fx, gconstpointer data)
+{
+	static const gchar unsure[] = "Axis is not sure yet that another copy holds each song of the album that this copy "
+		"holds. So that it does not download these songs again, it switches Get this album off before the first file "
+		"moves. To let Axis look for the songs that the album lacks, switch Get this album on, on the album&#39;s page, "
+		"once Axis has recognized the other copy.";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *page = NULL;
+	AxisMusicScheduleReport due;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	/* (The third song is matched to no track: no song is lost.) */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file WHERE file_id = (SELECT id FROM library_file WHERE rel_path ="
+		" 'A Folder/Copperfen Nights/03 - Song.flac')");
+	page = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete?copy=u%s", album, second);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Another copy holds each song of the album that this copy holds");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'asked' WHERE path LIKE 'A Folder/%'");
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, unsure);
+	assert_lacks(reply.body, "Another copy holds each song");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'sure' WHERE path LIKE 'A Folder/%'");
+
+	g_free(page);
+	page = g_strdup_printf("/music/duplicates/%" G_GINT64_FORMAT "/delete?copy=u%s", album, own);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "in this copy only");
+	assert_contains(reply.body, unsure);
+	assert_lacks(reply.body, "Another copy holds each song");
+	axis_test_reply_clear(&reply);
+	reply = copy_post(fx, album, own, NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	assert_own_copy_settled(fx);
+	/* Recognized again, it is asked about (as recognition records that). */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'asked', asked_at = NULL WHERE path LIKE"
+		" 'B Folder/%'");
+	memset(&due, 0, sizeof(due));
+	g_assert_true(axis_music_run_schedule(fx->music, &due, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(due.queued, ==, 0);
+}
+
+/* From here on the switch cannot be put back, and once it is off the
+ * database fails the plan that is read again. */
+static void
+break_after_switch(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_break() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ALTER TABLE"
+		" music_grab RENAME TO music_grab_away; RETURN NULL; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_break AFTER UPDATE ON music_album FOR EACH ROW WHEN"
+		" (OLD.get_missing AND NOT NEW.get_missing) EXECUTE FUNCTION test_break()");
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_no_switch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+		" EXCEPTION 'the test keeps the switch off'; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_no_switch BEFORE UPDATE ON music_album FOR EACH ROW WHEN"
+		" (NEW.get_missing AND NOT OLD.get_missing) EXECUTE FUNCTION test_no_switch()");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "music: Get this album of album*");
+}
+
+/* The switch is off with nothing moved: the reply said so, and the album's
+ * page says that it is off and, in its history, by what and what to do, from
+ * the step that turned it off. */
+static void
+assert_off_and_said(
+	Fixture       *fx,
+	gint64         album,
+	AxisTestReply *reply,
+	const gchar   *by
+){
+	g_autofree gchar *line = g_strdup_printf("Get this album was switched off by %s, before it moves the first file", by);
+
+	g_assert_cmpuint(reply->status, ==, 409);
+	assert_contains(reply->body, "Nothing was moved. Get this album may be off now, because Axis could not switch it on "
+		"again: look on the album&#39;s page, and switch it on there.");
+	axis_test_reply_clear(reply);
+	axis_test_db_exec(fx->t->db, "ALTER TABLE music_grab_away RENAME TO music_grab");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE NOT get_missing"), ==, 1);
+	*reply = album_page(fx, fx->admin, album);
+	g_assert_cmpuint(reply->status, ==, 200);
+	assert_contains(reply->body, "Off: Axis does not look for it");
+	assert_contains(reply->body, line);
+	assert_contains(reply->body, "If no later entry says what became of the files, Axis was stopped before it finished: "
+		"look at the album&#39;s songs, and switch Get this album on again if you want it.");
+	axis_test_reply_clear(reply);
+}
+
+/* (Review of pull request 239, finding 5.) */
+static void
+test_duplicates_stays_off(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	break_after_switch(fx);
+	reply = copy_post(fx, album, own, NULL);
+	assert_off_and_said(fx, album, &reply, "Delete this copy");
+}
+
+/* The commit that switches "Get this album" off is made, and its answer is
+ * lost: nothing moves, and the switch is on again.  (@key as in Press.) */
+static void
+answer_lost(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *key,
+	const gchar *digest
+){
+	Press one;
+
+	memset(&one, 0, sizeof(one));
+	one.fx = fx;
+	one.album = album;
+	one.key = key;
+	one.digest = digest;
+	axis_db_test_fault("COMMIT", 0, 1, AXIS_DB_TEST_FAULT_LOST_AFTER, NULL);
+	press_run(&one);
+	g_assert_cmpuint(axis_db_test_fault_count(), ==, 1);
+	axis_db_test_fault(NULL, 0, 0, AXIS_DB_TEST_FAULT_REFUSE, NULL);
+	g_assert_nonnull(one.error);
+	g_clear_error(&one.error);
+	g_assert_cmpuint(one.moved, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE 'Get this album was switched off%'"),
+		==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE 'Get this album is on again%'"), ==,
+		1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 1);
+}
+
+/* (Review of pull request 239, finding 5.) */
+static void
+test_duplicates_answer_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *key = NULL;
+	gint64 album;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	digest = copy_digest(fx, album, own);
+	key = g_strdup_printf("u%s", own);
+	answer_lost(fx, album, key, digest);
+	assert_copies_whole(fx);
 }
 
 /* ── A refused download makes no notice (task 3.48) ───────────── */
@@ -8083,6 +8645,94 @@ test_artist_folders_repaired(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(rows, ==, "1002 Rock/Bo Sample Two, 1003 Made-Up, 1004 mira placeholder two");
 }
 
+/*
+ * (Review of pull request 239, finding 2, for Remove and recycle its files.)
+ * A song that goes, or a file of a second copy that the page says stays,
+ * changed after the page was drawn, and scanned: nothing is moved, and the
+ * page is shown again.
+ */
+static void
+test_remove_and_files_changed(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const changed[] = { "A Folder", "B Folder" };
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *second = NULL;
+	gint64 album;
+	guint i;
+
+	(void)data;
+	album = copies_to_delete(fx, &own, &second);
+	for (i = 0; i < G_N_ELEMENTS(changed); i++) {
+		g_autofree gchar *digest = recycle_digest(fx, album);
+		g_autofree gchar *song = song_path(fx, changed[i], 1);
+		AxisTestReply reply;
+
+		touch_at(song, 1000000000);
+		scan_music(fx);
+		reply = recycle_post(fx, album, digest);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "What removing this album with its files does changed since this page was drawn, so "
+			"nothing was moved");
+		axis_test_reply_clear(&reply);
+		assert_copies_whole(fx);
+	}
+}
+
+/* (Review of pull request 239, finding 3, for Remove and recycle its
+ * files.)  One at a time; and a song that went meanwhile keeps the switch
+ * off. */
+static void
+test_remove_and_files_two_presses(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	two_presses(fx, album, NULL, digest, 3);
+}
+
+static void
+test_remove_and_files_gone_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	axis_music_set_moving_hook(fx->music, recycled_meanwhile, fx);
+	reply = recycle_post(fx, album, digest);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 0);
+}
+
+/* (Review of pull request 239, finding 5, for Remove and recycle its
+ * files.)  The answer to the switch's commit lost, and then a switch that
+ * cannot be put back. */
+static void
+test_remove_and_files_stays_off(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 root;
+
+	(void)data;
+	album = album_with_files(fx, &root);
+	digest = recycle_digest(fx, album);
+	answer_lost(fx, album, NULL, digest);
+	break_after_switch(fx);
+	reply = recycle_post(fx, album, digest);
+	assert_off_and_said(fx, album, &reply, "Remove and recycle its files");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -8132,6 +8782,30 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-kept-time", Fixture, WITH_IMPORTS, test_duplicates_kept_time);
 	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-not-found", Fixture, WITH_IMPORTS, test_duplicates_not_found);
 	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-switch-back", Fixture, WITH_IMPORTS, test_duplicates_switch_back);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-stays-unconfirmed", Fixture, WITH_IMPORTS,
+		test_duplicates_stays_unconfirmed);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-file-moved", Fixture, WITH_IMPORTS,
+		test_duplicates_file_moved);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-stays-changed", Fixture, WITH_IMPORTS,
+		test_duplicates_stays_changed);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-two-presses", Fixture, WITH_IMPORTS,
+		test_duplicates_two_presses);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-gone-meanwhile", Fixture, WITH_IMPORTS,
+		test_duplicates_gone_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-not-sure", Fixture, WITH_IMPORTS,
+		test_duplicates_not_sure);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-stays-off", Fixture, WITH_IMPORTS,
+		test_duplicates_stays_off);
+	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-answer-lost", Fixture, WITH_IMPORTS,
+		test_duplicates_answer_lost);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-changed", Fixture, WITH_IMPORTS,
+		test_remove_and_files_changed);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-two-presses", Fixture, WITH_IMPORTS,
+		test_remove_and_files_two_presses);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-gone-meanwhile", Fixture, WITH_IMPORTS,
+		test_remove_and_files_gone_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/web/music/remove-and-files-stays-off", Fixture, WITH_IMPORTS,
+		test_remove_and_files_stays_off);
 	AXIS_TEST_ADD_DB_CASE("/music/add/releases-in-background", Fixture, NULL, test_releases_in_background);
 	AXIS_TEST_ADD_DB_CASE("/music/stop/prompt", Fixture, NULL, test_stop_prompt);
 	AXIS_TEST_ADD_DB_CASE("/web/music/viewer-title-stored", Fixture, NULL, test_viewer_title_stored);
