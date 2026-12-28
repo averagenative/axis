@@ -26,6 +26,7 @@ struct _AxisMetaLimiter
 	gchar  *last_error;		/* (lock) */
 	gint64  last_error_real;	/* (lock) */
 	guint   first_waiting;		/* (lock) callers with a person waiting */
+	gboolean out;			/* (lock) a request sent alone is not over */
 };
 
 gint64
@@ -131,15 +132,20 @@ axis_meta_limiter_acquire_full(
 	return axis_meta_limiter_acquire_first(self, FALSE, spare_until_us, deadline_us, cancellable, until_us);
 }
 
-AxisMetaLimitResult
-axis_meta_limiter_acquire_first(
+static AxisMetaLimitResult
+acquire(
 	AxisMetaLimiter *self,
 	gboolean         first,
+	gboolean         alone,
 	gint64           spare_until_us,
 	gint64           deadline_us,
+	gint64           free_by_us,
 	GCancellable    *cancellable,
 	gint64          *until_us
 ){
+	/* (Bounded, so that no sum with it runs over.) */
+	const gint64 allowed = CLAMP(deadline_us - g_get_monotonic_time(), 0, (gint64)3600 * G_USEC_PER_SEC);
+	gboolean waited = FALSE;
 	AxisMetaLimitResult result;
 	gulong handler = 0;
 
@@ -159,6 +165,19 @@ axis_meta_limiter_acquire_first(
 		if (g_cancellable_is_cancelled(cancellable)) {
 			result = AXIS_META_LIMIT_CANCELLED;
 			break;
+		}
+		if (alone && self->out) {
+			if (now >= free_by_us) {
+				result = AXIS_META_LIMIT_DEADLINE;
+				break;
+			}
+			waited = TRUE;
+			g_cond_wait_until(&self->changed, &self->lock, free_by_us);
+			continue;
+		}
+		if (waited) {
+			deadline_us = MAX(deadline_us, MIN(free_by_us, now + allowed));
+			waited = FALSE;
 		}
 		if (held > now) {
 			if (held > deadline_us) {
@@ -188,6 +207,7 @@ axis_meta_limiter_acquire_first(
 		if (earliest == now) {
 			self->requests++;
 			self->last_request_real = g_get_real_time();
+			self->out = self->out || alone;
 			result = AXIS_META_LIMIT_OK;
 			break;
 		}
@@ -208,6 +228,39 @@ axis_meta_limiter_acquire_first(
 	if (handler != 0)
 		g_cancellable_disconnect(cancellable, handler);
 	return result;
+}
+
+AxisMetaLimitResult
+axis_meta_limiter_acquire_first(
+	AxisMetaLimiter *self,
+	gboolean         first,
+	gint64           spare_until_us,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+){
+	return acquire(self, first, FALSE, spare_until_us, deadline_us, deadline_us, cancellable, until_us);
+}
+
+AxisMetaLimitResult
+axis_meta_limiter_acquire_alone(
+	AxisMetaLimiter *self,
+	gboolean         first,
+	gint64           deadline_us,
+	gint64           free_by_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+){
+	return acquire(self, first, TRUE, 0, deadline_us, MAX(deadline_us, free_by_us), cancellable, until_us);
+}
+
+void
+axis_meta_limiter_done(AxisMetaLimiter *self)
+{
+	g_mutex_lock(&self->lock);
+	self->out = FALSE;
+	g_cond_broadcast(&self->changed);
+	g_mutex_unlock(&self->lock);
 }
 
 static void
@@ -275,6 +328,29 @@ axis_meta_limiter_answered(AxisMetaLimiter *self)
 		self->backoff_until_real = 0;
 		g_cond_broadcast(&self->changed);
 	}
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_meta_limiter_sent(
+	AxisMetaLimiter *self,
+	gint64           sent_us
+){
+	g_mutex_lock(&self->lock);
+	if (self->burst == 1)
+		self->tat = MAX(self->tat, sent_us + self->interval_us);
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_meta_limiter_skip_waits(AxisMetaLimiter *self)
+{
+	g_mutex_lock(&self->lock);
+	self->paused_until = 0;
+	self->paused_until_real = 0;
+	self->backoff_until = 0;
+	self->backoff_until_real = 0;
+	g_cond_broadcast(&self->changed);
 	g_mutex_unlock(&self->lock);
 }
 

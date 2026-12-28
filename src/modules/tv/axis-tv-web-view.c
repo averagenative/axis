@@ -2576,6 +2576,14 @@ series_done(
 		return series_start_done(request, work);
 	label = axis_tv_series_label(work->series->title, work->series->year);
 	title_href = g_strdup_printf("/title/%" G_GINT64_FORMAT, work->series->title_id);
+	/* Opened from a list (the search results): back to it, at this series'
+	 * card. */
+	{
+		HtmxNode *back = axis_web_back_line_new(request, work->series->title_id);
+
+		if (back != NULL)
+			ADD(content, back);
+	}
 	/* At the row or card the post came back to; else at the top. */
 	axis_web_notice_begin(&notice, request, FALSE, series_notice(work, request), HTMX_NODE(content));
 	work->notice = &notice;
@@ -3262,6 +3270,12 @@ disk_done(
 	d = work->detail->facts;
 	label = axis_tv_series_label(work->title->title, work->title->year);
 	title_href = g_strdup_printf("/title/%" G_GINT64_FORMAT, work->title_id);
+	{
+		HtmxNode *back = axis_web_back_line_new(request, work->title_id);
+
+		if (back != NULL)
+			ADD(content, back);
+	}
 	done = axis_tv_web_done_message(work->done);
 	if (done != NULL)
 		ADD(content, axis_web_auth_notice(FALSE, done));
@@ -3317,7 +3331,7 @@ disk_done(
 	if (admin && work->choices_read)
 		/* (This page does not read the title's details: the hint beside the
 		 * "Anime" box is on the series' overview, which does.) */
-		ADD(content, axis_tv_web_manage_form(request, d, &work->choices, FALSE));
+		ADD(content, axis_tv_web_manage_form(request, d, &work->choices, FALSE, TRUE));
 	else
 		ADD(content, axis_web_storage_text("help", admin ? "The quality profiles and library folders could not be read, so it cannot be "
 			"managed now." : "Axis does not manage this series. An administrator can have Axis manage it from this "

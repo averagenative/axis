@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "meta/axis-meta-musicbrainz-parse.h"
+#include "meta/axis-meta-musicbrainz.h"
 #include "meta/axis-meta-provider.h"
 
 int
@@ -291,6 +292,15 @@ check_text(
 		if (words != NULL && (strlen(words) > budget || !g_utf8_validate(words, -1, NULL)))
 			abort();
 		g_free(words);
+	}
+	/* So does the query of the words alone. */
+	{
+		const gchar *any[] = { text, "made up", NULL };
+		gchar *query = axis_meta_musicbrainz_words_query("releasegroup", any, any);
+
+		if (query != NULL && (strlen(query) > AXIS_META_MUSIC_QUERY_MAX_BYTES || !g_utf8_validate(query, -1, NULL)))
+			abort();
+		g_free(query);
 	}
 	/* Split at " - ": text, cleaned before, stays text. */
 	axis_meta_music_split_query(text, &artist, &album);

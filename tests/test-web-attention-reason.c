@@ -413,6 +413,56 @@ static const Case cases[] = {
 	{ "music.held", "7", 3, "module-off", NULL, "Copperfen Nights by Bo Sample", 0, NULL,
 	  "Axis no longer checks whether the album Copperfen Nights by Bo Sample waits for you: its module is switched "
 	  "off.", T },
+	{ "music.import_folder", "", 6, "split", NULL, NULL, 0, NULL, "Three or fewer folders put into an import folder of "
+	  "Music wait for you now, down from 6, and each has its own notice.", T },
+	{ "music.import_folder", "", 6, "-", NULL, NULL, 0, NULL, "Nothing put into an import folder of Music waits for you "
+	  "now, down from 6.", T },
+	{ "music.import_folder", "", 6, "module-off", NULL, NULL, 0, NULL, "Axis no longer asks you about the folders in "
+	  "an import folder: its module is switched off.", T },
+	{ "music.import_folder", "4", 1, "filed", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
+	  "Bo Sample - Copperfen Nights was filed into the library.", T },
+	{ "music.import_folder", "4", 1, "importing", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
+	  "Bo Sample - Copperfen Nights is being filed now.", T },
+	{ "music.import_folder", "4", 1, "settling", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
+	  "Axis checks Bo Sample - Copperfen Nights again.", T },
+	{ "music.import_folder", "4", 1, "left", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
+	  "Bo Sample - Copperfen Nights is left in the import folder, as you chose.", T },
+	{ "music.import_folder", "4", 1, "waiting", "Bo Sample - Copperfen Nights", NULL, 0, NULL,
+	  "Bo Sample - Copperfen Nights no longer waits for you.", T },
+	{ "music.import_folder", "4", 1, "gone", NULL, "Bo Sample - Copperfen Nights", 0, NULL,
+	  "Bo Sample - Copperfen Nights is no longer in the import folder.", T },
+	{ "music.import_folder", "4", 1, "grouped", NULL, "Bo Sample - Copperfen Nights", 0, NULL, "Bo Sample - Copperfen "
+	  "Nights no longer has a notice of its own: more of what was put into an import folder of Music waits for you, "
+	  "and one notice counts them all.", T },
+	{ "music.import_folder", "4", 1, "-", NULL, NULL, 0, NULL, "What was put into the import folder no longer waits "
+	  "for you.", F },
+	{ "music.import_folder", "4", 1, "module-off", NULL, "Bo Sample - Copperfen Nights", 0, NULL, "Axis no longer "
+	  "asks you about the folder Bo Sample - Copperfen Nights in an import folder: its module is switched off.", T },
+	{ "music.on_disk", "", 6, "split", NULL, NULL, 0, NULL, "Three or fewer album folders in Music wait for you now, "
+	  "down from 6, and each has its own notice.", T },
+	{ "music.on_disk", "", 6, "-", NULL, NULL, 0, NULL, "No album folder in Music waits for you now, down from 6.", T },
+	{ "music.on_disk", "", 6, "module-off", NULL, NULL, 0, NULL, "Axis no longer asks you about the album folders: its "
+	  "module is switched off.", T },
+	{ "music.on_disk", "12", 1, "sure", "Bo Sample/Copperfen Nights", "Bo Sample/Copperfen Nights", 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is linked to its album now.", T },
+	{ "music.on_disk", "12", 1, "not_recognized", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is listed as not recognized now.", T },
+	{ "music.on_disk", "12", 1, "pending", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "Axis checks the folder Bo Sample/Copperfen Nights again on its next pass.", T },
+	{ "music.on_disk", "12", 1, "second_copy", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is a second copy of an album that has its songs in another folder.", T },
+	{ "music.on_disk", "12", 1, "missed", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is no longer in the library.", T },
+	{ "music.on_disk", "12", 1, "gone", NULL, "Bo Sample/Copperfen Nights", 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights is no longer in the library.", T },
+	{ "music.on_disk", "12", 1, "grouped", NULL, "Bo Sample/Copperfen Nights", 0, NULL, "The folder Bo Sample/"
+	  "Copperfen Nights no longer has a notice of its own: more album folders in Music wait for you, and one notice "
+	  "counts them all.", T },
+	{ "music.on_disk", "12", 1, "asked", "Bo Sample/Copperfen Nights", NULL, 0, NULL,
+	  "The folder Bo Sample/Copperfen Nights no longer waits for you.", T },
+	{ "music.on_disk", "12", 1, "-", NULL, NULL, 0, NULL, "The folder no longer waits for you.", F },
+	{ "music.on_disk", "12", 1, "module-off", NULL, "Bo Sample/Copperfen Nights", 0, NULL, "Axis no longer asks "
+	  "you about the album folder Bo Sample/Copperfen Nights: its module is switched off.", T },
 	{ "music.unfound", "7", 1, "grabbed", "Copperfen Nights by Bo Sample", "Copperfen Nights by Bo Sample", 0, NULL,
 	  "A release of the album Copperfen Nights by Bo Sample was sent to a download client.", T },
 	{ "music.unfound", "7", 1, "off", "Copperfen Nights by Bo Sample", NULL, 0, NULL,
@@ -426,6 +476,22 @@ static const Case cases[] = {
 	  "off.", T },
 	{ "music.unfound", "7", 1, "module-off", NULL, NULL, 0, NULL,
 	  "Axis no longer checks whether the album needs attention: its module is switched off.", F },
+	{ "music.untagged", "7", 1, "tagged", "Copperfen Nights by Bo Sample", NULL, 0, NULL,
+	  "The latest songs of the album Copperfen Nights by Bo Sample were filed with Axis's tags.", T },
+	{ "music.untagged", "7", 1, "own", NULL, "Copperfen Nights by Bo Sample", 0, NULL,
+	  "The latest songs of the album Copperfen Nights by Bo Sample were filed as they came, with \"Write tags at "
+	  "import\" off.", T },
+	{ "music.untagged", "7", 1, "none", "Copperfen Nights by Bo Sample", NULL, 0, NULL,
+	  "The songs of the album Copperfen Nights by Bo Sample that were filed without tags are no longer recorded.", T },
+	{ "music.untagged", "7", 1, "untagged", "Copperfen Nights by Bo Sample", NULL, 0, NULL,
+	  "The album Copperfen Nights by Bo Sample no longer needs a look for its tags.", T },
+	{ "music.untagged", "7", 1, "gone", NULL, NULL, 0, NULL, "The album was removed from Axis.", F },
+	{ "music.untagged", "7", 1, "-", NULL, NULL, 0, NULL, "The album no longer needs a look for its tags.", F },
+	{ "music.untagged", "7", 1, "module-off", NULL, "Copperfen Nights by Bo Sample", 0, NULL,
+	  "Axis no longer checks whether the album Copperfen Nights by Bo Sample was filed without tags: its module is "
+	  "switched off.", T },
+	{ "music.untagged", "7", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks whether the album was filed without tags: its module is switched off.", F },
 	{ "music.unreadable", "musicbrainz", 1, "-", NULL, NULL, 0, NULL, "Axis can read MusicBrainz's answers again.", T },
 	{ "music.unreadable", "musicbrainz", 1, "module-off", NULL, NULL, 0, NULL,
 	  "Axis no longer checks whether it can read MusicBrainz's answers: its module is switched off.", T },

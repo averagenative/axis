@@ -112,6 +112,30 @@ axis_music_name_track(
 	const gchar *extension
 );
 
+/**
+ * axis_music_name_read_album:
+ * @name: an album's folder's name as a person wrote it, valid UTF-8
+ * @artist: (nullable): the name of the folder it is in
+ * @year: (out): the year the name gives, or 0
+ *
+ * The other way (recognition, stage 4): what "Bo Sample -2019- Copperfen
+ * Nights", "Copperfen Nights (2019)", "[2019] Copperfen Nights", "2019 -
+ * Copperfen Nights" and "Bo Sample - Copperfen Nights" say: the title
+ * without the artist and the year.  Two shapes more are read: a bitrate in
+ * brackets is left out ("(320kbps)"), and so is the artist's name with " - "
+ * after it when a year in brackets is first: "(1986)(320kbps) Bo Sample -
+ * Copperfen Nights".  Anything else in brackets stays: "[EP]", "[Split]" and
+ * "(Single)" say which release it is.
+ *
+ * Returns: (transfer full): the title, "" when nothing is left
+ */
+gchar *
+axis_music_name_read_album(
+	const gchar *name,
+	const gchar *artist,
+	gint        *year
+);
+
 G_END_DECLS
 
 #endif /* AXIS_MUSIC_NAMES_H */

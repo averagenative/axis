@@ -591,6 +591,7 @@ static const AxisMetaProviderInfo hardcover_info = {
 	FALSE,
 	0.0,
 	0,
+	FALSE,
 	FALSE
 };
 

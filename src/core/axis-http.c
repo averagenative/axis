@@ -74,6 +74,17 @@ typedef struct
 	guint         refusal_status;	/* its status */
 	gboolean      keep_refusal;	/* a pinned OAuth or GraphQL request: any 4xx or 5xx body is kept in part */
 	gboolean      sent;		/* a request's head was written */
+	/* AxisHttpConfig.kept and connect_timeout_ms. */
+	AxisHttpKept *kept;		/* held by this run, nullable */
+	GSource      *timer;		/* the limit that runs now */
+	guint         connect_ms;	/* 0: the one limit is for all of it */
+	gboolean      opening;		/* the timer is the connection's */
+	gboolean      opened;		/* a connection was made for this run */
+	gboolean      reopened;		/* the request was sent again on a new one */
+	gboolean      pending;		/* the library has not given the request back */
+	gboolean      draining;		/* an error's body is read, to keep the connection */
+	gint64        started_us;	/* what @connect_ms counts from */
+	gint64        last_sent_us;	/* when a head was last written, 0 for never */
 	/* A release's fetch (axis_http_fetch_release()): its one redirect off
 	 * the origin, to the indexer's site. */
 	gboolean      offsite_allowed;
@@ -91,6 +102,34 @@ typedef struct
 	gchar        *bind_problem;	/* why a connection of one family was not made */
 	gchar         buffer[READ_CHUNK];
 } Run;
+
+/* The longest body of an error read to keep its connection. */
+#define DRAIN_BYTES (64 * 1024)
+/* How long a kept connection stays open unused. */
+#define KEPT_IDLE_MS 90000
+/* How often one that is open and unused is looked at: outbound.bind closes
+ * it. */
+#define KEPT_CHECK_US G_USEC_PER_SEC
+/* An HTTP/2 connection is its thread's alone in libsoup, and a kept one's
+ * requests come from any thread: without soup_message_set_force_http1()
+ * nothing is kept. */
+#define KEEPS_CONNECTIONS SOUP_CHECK_VERSION(3, 4, 0)
+/* The most waited for a cancelled request on one to be given back. */
+#define KEPT_END_MS 1000
+
+struct _AxisHttpKept
+{
+	GMutex        lock;
+	GCond         changed;
+	gboolean      taken;	/* (lock) a request is on it, and has the two below alone */
+	GMainContext *context;	/* (lock) its sources' */
+	SoupSession  *soup;	/* (lock) nullable: none open */
+	gint64        used_us;	/* (lock) when a request last left it */
+	guint         idle_ms;	/* (lock) */
+	AxisOutboundTraffic traffic;	/* (lock) the last request's */
+	GThread      *watch;	/* (lock) nullable: closes it when it is unused for too long */
+	gboolean      ending;	/* (lock) */
+};
 
 /* The tests' allowances for the followed redirect (axis_http_set_offsite_testing()). */
 static GMutex        testing_lock;
@@ -241,9 +280,11 @@ axis_http_response_clear(AxisHttpResponse *response)
 	response->status = 0;
 	response->retry_after_s = -1;
 	response->ratelimit_wait_s = -1;
+	response->ratelimit_zone[0] = '\0';
 	response->sent = FALSE;
 	response->offsite = FALSE;
 	response->challenged = FALSE;
+	response->unconnected = FALSE;
 }
 
 static void
@@ -272,6 +313,8 @@ fail(
 	va_end(args);
 	clean = scrub_message(run, text);
 	g_set_error_literal(&run->error, AXIS_HTTP_ERROR, (gint)code, clean);
+	if (run->response != NULL && run->opening && code != AXIS_HTTP_ERROR_CANCELLED)
+		run->response->unconnected = TRUE;
 	run->finished = TRUE;
 	g_cancellable_cancel(run->cancel);
 	g_main_loop_quit(run->loop);
@@ -293,6 +336,27 @@ axis_http_tls_error_is_certificate(const GError *error)
 	       (error->code == G_TLS_ERROR_BAD_CERTIFICATE || error->code == G_TLS_ERROR_CERTIFICATE_REQUIRED);
 }
 
+/* No connection within its limit. */
+static void
+fail_connecting(Run *run)
+{
+	fail(run, AXIS_HTTP_ERROR_TIMEOUT, "%s took too long to connect", run->peer);
+}
+
+/* An answer that is an error: the origin's, or the indexer's site's, which
+ * never saw the source's key (its 401 is its own). */
+static void
+fail_status(
+	Run  *run,
+	guint status
+){
+	if ((status == 401 || status == 403) && !run->offsite)
+		fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered %u: the %s was refused", run->peer, status,
+			run->secret_name);
+	else
+		fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered %u", run->peer, status);
+}
+
 /* An error from the library, as ours. */
 static void
 fail_from(
@@ -301,7 +365,9 @@ fail_from(
 ){
 	g_autofree gchar *said = axis_http_scrub_queries(error->message);
 
-	if (run->timed_out) {
+	if (run->opening && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT)) {
+		fail_connecting(run);
+	} else if (run->timed_out) {
 		fail(run, AXIS_HTTP_ERROR_TIMEOUT, "%s did not finish answering in time", run->peer);
 	} else if (run->too_large) {
 		fail(run, AXIS_HTTP_ERROR_TOO_LARGE, "%s's answer is larger than the limit", run->peer);
@@ -598,6 +664,15 @@ send_request(
 );
 
 static void
+start_timer(
+	Run  *run,
+	guint timeout_ms
+);
+
+static void
+start_opening(Run *run);
+
+static void
 send_offsite(Run *run);
 
 static void
@@ -612,6 +687,19 @@ on_read(
 
 	if (run->finished)
 		return;
+	if (run->draining) {
+		run->taken += n > 0 ? (gsize)n : 0;
+		if (n > 0 && run->taken <= DRAIN_BYTES) {
+			g_input_stream_read_async(run->stream, run->buffer, READ_CHUNK, G_PRIORITY_DEFAULT, run->cancel,
+				on_read, run);
+			return;
+		}
+		/* (Not read to its end: the connection cannot be used again.) */
+		if (n == 0)
+			run->draining = FALSE;
+		fail_status(run, run->refusal_status);
+		return;
+	}
 	if (run->reading_refusal) {
 		/* A 403: the first bytes are kept for the caller, and it fails whatever
 		 * becomes of the rest. */
@@ -977,6 +1065,28 @@ ratelimit_header(
 	return g_strdup(value);
 }
 
+/* An X-RateLimit-Zone header into @zone (AxisHttpResponse.ratelimit_zone). */
+static void
+ratelimit_zone(
+	SoupMessageHeaders *headers,
+	gchar               zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES]
+){
+	const gchar *value = soup_message_headers_get_one(headers, "X-RateLimit-Zone");
+	gsize i;
+
+	zone[0] = '\0';
+	if (value == NULL || value[0] == '\0')
+		return;
+	for (i = 0; value[i] != '\0'; i++) {
+		if (i + 1 >= AXIS_HTTP_RATELIMIT_ZONE_BYTES || !g_ascii_isgraph(value[i])) {
+			g_strlcpy(zone, "?", AXIS_HTTP_RATELIMIT_ZONE_BYTES);
+			return;
+		}
+		zone[i] = g_ascii_tolower(value[i]);
+	}
+	zone[i] = '\0';
+}
+
 /* What the answer said beside its body, for the caller. */
 static void
 note_response(
@@ -993,6 +1103,7 @@ note_response(
 	run->response->retry_after_s = -1;
 	run->response->ratelimit_wait_s = -1;
 	run->response->challenged = FALSE;
+	run->response->ratelimit_zone[0] = '\0';
 	g_clear_pointer(&run->response->content_type, g_free);
 	g_clear_pointer(&run->response->ratelimit_policy, g_free);
 	g_clear_pointer(&run->response->ratelimit, g_free);
@@ -1009,6 +1120,7 @@ note_response(
 		const gchar *mitigated = soup_message_headers_get_one(headers, "cf-mitigated");
 		const gchar *remaining = soup_message_headers_get_one(headers, "x-ratelimit-remaining");
 
+		ratelimit_zone(headers, run->response->ratelimit_zone);
 		/* Out of allowance (or not said): when it returns. */
 		if (remaining == NULL || g_strcmp0(remaining, "0") == 0)
 			run->response->ratelimit_wait_s = axis_http_parse_ratelimit_reset(
@@ -1040,6 +1152,24 @@ keep_cookies(Run *run)
 	}
 }
 
+/* A kept connection that the server had closed: the request (a GET) is sent
+ * once more, on a new connection.  %FALSE when that is not what happened. */
+static gboolean
+reopen(Run *run)
+{
+	g_autofree gchar *url = NULL;
+
+	if (run->kept == NULL || run->opened || run->reopened || run->timed_out ||
+	    g_cancellable_is_cancelled(run->config->cancellable))
+		return FALSE;
+	run->reopened = TRUE;
+	soup_session_abort(run->soup);
+	url = g_uri_to_string(soup_message_get_uri(run->message));
+	start_opening(run);
+	send_request(run, url, NULL);
+	return TRUE;
+}
+
 static void
 on_sent(
 	GObject      *source,
@@ -1052,12 +1182,14 @@ on_sent(
 	guint status;
 	goffset length;
 
+	run->pending = FALSE;
 	if (run->finished) {
 		g_clear_object(&stream);
 		return;
 	}
 	if (stream == NULL) {
-		fail_from(run, error);
+		if (!reopen(run))
+			fail_from(run, error);
 		return;
 	}
 	status = soup_message_get_status(run->message);
@@ -1085,14 +1217,17 @@ on_sent(
 		g_input_stream_read_async(run->stream, run->buffer, READ_CHUNK, G_PRIORITY_DEFAULT, run->cancel, on_read, run);
 		return;
 	}
+	if ((status < 200 || status > 299) && run->kept != NULL) {
+		/* Read to its end, so that the connection can carry the next. */
+		run->draining = TRUE;
+		run->refusal_status = status;
+		run->stream = stream;
+		g_input_stream_read_async(run->stream, run->buffer, READ_CHUNK, G_PRIORITY_DEFAULT, run->cancel, on_read, run);
+		return;
+	}
 	if (status < 200 || status > 299) {
 		g_object_unref(stream);
-		/* The indexer's site never saw the source's key: its 401 is its own. */
-		if ((status == 401 || status == 403) && !run->offsite)
-			fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered %u: the %s was refused", run->peer, status,
-				run->secret_name);
-		else
-			fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered %u", run->peer, status);
+		fail_status(run, status);
 		return;
 	}
 	length = soup_message_headers_get_content_length(soup_message_get_response_headers(run->message));
@@ -1125,8 +1260,58 @@ on_wrote_headers(
 	Run *run = user_data;
 
 	run->sent = TRUE;
-	if (run->response != NULL)
+	run->last_sent_us = g_get_monotonic_time();
+	if (run->response != NULL) {
 		run->response->sent = TRUE;
+		run->response->sent_us = run->last_sent_us;
+	}
+	if (run->config->sent != NULL)
+		run->config->sent(run->last_sent_us, run->config->sent_data);
+	/* Connected: from here on the answer's own limit. */
+	if (run->opening && !run->finished) {
+		run->opening = FALSE;
+		start_timer(run, run->timeout_ms);
+	}
+}
+
+/* A connection is being made for the run's message: by this file, or by
+ * libsoup by itself, for a redirect or for a request whose reused connection
+ * closed with no answer (it sends a GET again then).  Whatever the run waited
+ * for before, it is the connection now. */
+static void
+on_opening(
+	SoupMessage        *message,
+	GSocketClientEvent  event,
+	GIOStream          *connection,
+	gpointer            user_data
+){
+	Run *run = user_data;
+
+	run->opened = TRUE;
+	if (!run->opening && !run->finished)
+		start_opening(run);
+}
+
+/* Just before a request is written, on its open connection: when the run sent
+ * one before (a redirect, or one that got no answer), this one goes no sooner
+ * than the server's pace allows (AxisHttpConfig.interval_ms).  The run's
+ * thread is this one's alone, so it waits here. */
+static void
+on_paced_starting(
+	SoupMessage *message,
+	gpointer     user_data
+){
+	Run *run = user_data;
+	const gint64 next = run->last_sent_us + (gint64)run->config->interval_ms * 1000;
+	gint64 left;
+
+	if (run->last_sent_us == 0)
+		return;
+	while (!run->finished && !g_cancellable_is_cancelled(run->cancel) && (left = next - g_get_monotonic_time()) > 0)
+		g_usleep((gulong)MIN(left, 20000));
+	/* (The wait is not the answer's time.) */
+	if (!run->finished)
+		start_opening(run);
 }
 
 static void
@@ -1171,6 +1356,14 @@ send_request(
 	if (run->config->accept_untrusted_certificate)
 		g_signal_connect(run->message, "accept-certificate", G_CALLBACK(on_accept_certificate), run);
 	g_signal_connect(run->message, "wrote-headers", G_CALLBACK(on_wrote_headers), run);
+	if (run->config->interval_ms != 0)
+		g_signal_connect(run->message, "starting", G_CALLBACK(on_paced_starting), run);
+	if (run->kept != NULL || run->connect_ms != 0)
+		g_signal_connect(run->message, "network-event", G_CALLBACK(on_opening), run);
+#if KEEPS_CONNECTIONS
+	if (run->kept != NULL)
+		soup_message_set_force_http1(run->message, TRUE);
+#endif
 	/* A connection of its own for each request, its address judged as it is
 	 * made. */
 	if (run->config->public_only) {
@@ -1179,6 +1372,7 @@ send_request(
 		watch_address(run);
 	}
 	watch_binding(run);
+	run->pending = TRUE;
 	soup_session_send_async(run->soup, run->message, G_PRIORITY_DEFAULT, run->cancel, on_sent, run);
 }
 
@@ -1332,10 +1526,212 @@ on_deadline(gpointer user_data)
 	Run *run = user_data;
 
 	if (!run->finished) {
+		/* (An error's body that did not end: the error was answered.) */
+		if (run->draining) {
+			fail_status(run, run->refusal_status);
+			return G_SOURCE_REMOVE;
+		}
+		if (run->opening) {
+			fail_connecting(run);
+			return G_SOURCE_REMOVE;
+		}
 		run->timed_out = TRUE;
 		fail(run, AXIS_HTTP_ERROR_TIMEOUT, "%s did not finish answering in time", run->peer);
 	}
 	return G_SOURCE_REMOVE;
+}
+
+/* The run's limit from now on, in place of the one that ran. */
+static void
+start_timer(
+	Run  *run,
+	guint timeout_ms
+){
+	if (run->timer != NULL) {
+		g_source_destroy(run->timer);
+		g_source_unref(run->timer);
+	}
+	run->timer = g_timeout_source_new(timeout_ms);
+	g_source_set_callback(run->timer, on_deadline, run, NULL);
+	g_source_attach(run->timer, run->context);
+}
+
+/* From now on the run waits for a connection, within what is left of the limit
+ * for that; one limit holds for all the connections of a run, so that it never
+ * takes longer than the two limits together. */
+static void
+start_opening(Run *run)
+{
+	gint64 left;
+
+	if (run->connect_ms == 0)
+		return;
+	left = (gint64)run->connect_ms - (g_get_monotonic_time() - run->started_us) / 1000;
+	run->opening = TRUE;
+	start_timer(run, (guint)MAX(left, 1));
+}
+
+/* ── A kept connection ──────────────────────────────────────────── */
+
+AxisHttpKept *
+axis_http_kept_new(void)
+{
+	AxisHttpKept *self;
+
+	if (!KEEPS_CONNECTIONS)
+		return NULL;
+	self = g_new0(AxisHttpKept, 1);
+	g_mutex_init(&self->lock);
+	g_cond_init(&self->changed);
+	self->idle_ms = KEPT_IDLE_MS;
+	self->context = g_main_context_new();
+	return self;
+}
+
+/* Its connection closed, and its context with it: a handshake cancelled on
+ * it can end later, on the TLS library's thread, and its callback must find
+ * a context that nothing runs any more, not the next request's. */
+static void
+kept_close(AxisHttpKept *self)
+{
+	g_main_context_push_thread_default(self->context);
+	if (self->soup != NULL)
+		soup_session_abort(self->soup);
+	g_clear_object(&self->soup);
+	while (g_main_context_iteration(self->context, FALSE))
+		;
+	g_main_context_pop_thread_default(self->context);
+	g_main_context_unref(self->context);
+	self->context = g_main_context_new();
+}
+
+void
+axis_http_kept_set_idle(
+	AxisHttpKept *self,
+	guint         idle_ms
+){
+	g_mutex_lock(&self->lock);
+	self->idle_ms = idle_ms;
+	g_cond_broadcast(&self->changed);
+	g_mutex_unlock(&self->lock);
+}
+
+/* Whether @self, which no request is on, may not stay open: unused for too
+ * long, or made before outbound.bind was switched on. */
+static gboolean
+kept_over(AxisHttpKept *self)
+{
+	return g_get_monotonic_time() >= self->used_us + (gint64)self->idle_ms * 1000 ||
+		axis_outbound_may_apply(self->traffic);
+}
+
+/* Closes the connection when it is over, whether or not another request
+ * comes. */
+static gpointer
+kept_watch(gpointer data)
+{
+	AxisHttpKept *self = data;
+
+	g_mutex_lock(&self->lock);
+	while (!self->ending) {
+		if (self->taken || self->soup == NULL)
+			g_cond_wait(&self->changed, &self->lock);
+		else if (kept_over(self))
+			kept_close(self);
+		else
+			g_cond_wait_until(&self->changed, &self->lock, MIN(self->used_us + (gint64)self->idle_ms * 1000,
+				g_get_monotonic_time() + KEPT_CHECK_US));
+	}
+	g_mutex_unlock(&self->lock);
+	return NULL;
+}
+
+void
+axis_http_kept_free(AxisHttpKept *self)
+{
+	if (self == NULL)
+		return;
+	g_mutex_lock(&self->lock);
+	self->ending = TRUE;
+	g_cond_broadcast(&self->changed);
+	g_mutex_unlock(&self->lock);
+	if (self->watch != NULL)
+		g_thread_join(self->watch);
+	kept_close(self);
+	g_main_context_unref(self->context);
+	g_cond_clear(&self->changed);
+	g_mutex_clear(&self->lock);
+	g_free(self);
+}
+
+/* The request on @self is over. */
+static void
+kept_release(AxisHttpKept *self)
+{
+	g_mutex_lock(&self->lock);
+	self->taken = FALSE;
+	self->used_us = g_get_monotonic_time();
+	if (self->soup != NULL && self->watch == NULL)
+		self->watch = g_thread_new("axis-http-kept", kept_watch, self);
+	g_cond_broadcast(&self->changed);
+	g_mutex_unlock(&self->lock);
+}
+
+static void
+on_kept_cancel(
+	GCancellable *cancellable,
+	gpointer      user_data
+){
+	AxisHttpKept *self = user_data;
+
+	g_mutex_lock(&self->lock);
+	g_cond_broadcast(&self->changed);
+	g_mutex_unlock(&self->lock);
+}
+
+/* The kept connection of @config for this request, held, in *@out; %NULL when
+ * the request opens its own.  Another request on it is waited for, until
+ * @until_us: %FALSE when it was not free by then, or on a cancel.  Only a plain GET to the origin is on one: no
+ * session, no check of the address at each connection (public_only) and no
+ * certificate accepted by hand.  A binding to an interface is made and
+ * checked as a connection is opened, so where one may apply none is kept. */
+static gboolean
+kept_take(
+	const AxisHttpConfig *config,
+	const AxisHttpSession *session,
+	const gchar          *method,
+	const gchar *const   *headers,
+	gint64                until_us,
+	AxisHttpKept        **out
+){
+	AxisHttpKept *kept = config->kept;
+	gulong handler = 0;
+	gboolean taken;
+
+	*out = NULL;
+	if (kept == NULL || session != NULL || strcmp(method, SOUP_METHOD_GET) != 0 || headers != NULL ||
+	    config->public_only || config->accept_untrusted_certificate || config->redirect_hosts != NULL)
+		return TRUE;
+	if (config->cancellable != NULL)
+		handler = g_cancellable_connect(config->cancellable, G_CALLBACK(on_kept_cancel), kept, NULL);
+	g_mutex_lock(&kept->lock);
+	while (kept->taken && !g_cancellable_is_cancelled(config->cancellable) &&
+	       g_cond_wait_until(&kept->changed, &kept->lock, until_us))
+		;
+	taken = !kept->taken && !g_cancellable_is_cancelled(config->cancellable);
+	if (taken) {
+		kept->traffic = config->traffic;
+		if (kept->soup != NULL && kept_over(kept))
+			kept_close(kept);
+		if (!axis_outbound_may_apply(config->traffic)) {
+			kept->taken = TRUE;
+			*out = kept;
+		}
+	}
+	g_mutex_unlock(&kept->lock);
+	if (handler != 0)
+		g_cancellable_disconnect(config->cancellable, handler);
+	return taken;
 }
 
 static void
@@ -1414,9 +1810,10 @@ request(
 	GError              **error
 ){
 	Run run;
+	AxisHttpKept *kept;
+	const gint64 started = g_get_monotonic_time();
 	g_autofree gchar *url = NULL;
 	const gchar *peer;
-	GSource *deadline;
 	gulong handler = 0;
 	guint timeout_ms;
 	gboolean ok;
@@ -1433,7 +1830,10 @@ request(
 		response->refusal = NULL;
 		response->challenged = FALSE;
 		response->ratelimit_policy = NULL;
+		response->ratelimit_zone[0] = '\0';
 		response->ratelimit = NULL;
+		response->unconnected = FALSE;
+		response->sent_us = 0;
 	}
 	peer = config->peer != NULL ? config->peer : "the media server";
 	if (config->origin->base == NULL || !path_is_plain(path)) {
@@ -1482,8 +1882,21 @@ request(
 		g_set_error_literal(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED, "cancelled");
 		return FALSE;
 	}
+	timeout_ms = config->timeout_ms != 0 ? config->timeout_ms : AXIS_HTTP_DEFAULT_TIMEOUT_MS;
+	if (!kept_take(config, session, method, headers, started +
+	        (gint64)(config->connect_timeout_ms != 0 ? config->connect_timeout_ms : timeout_ms) * 1000, &kept)) {
+		if (g_cancellable_is_cancelled(config->cancellable)) {
+			g_set_error_literal(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CANCELLED, "cancelled");
+			return FALSE;
+		}
+		if (response != NULL)
+			response->unconnected = TRUE;
+		g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TIMEOUT, "%s took too long to connect", peer);
+		return FALSE;
+	}
 
 	memset(&run, 0, sizeof(run));
+	run.started_us = started;
 	run.config = config;
 	run.session = session;
 	run.method = method;
@@ -1499,25 +1912,43 @@ request(
 	run.max_bytes = config->max_bytes != 0 ? config->max_bytes : AXIS_HTTP_DEFAULT_MAX_BYTES;
 	run.body = g_byte_array_new();
 	run.cancel = g_cancellable_new();
-	run.context = g_main_context_new();
+	run.kept = kept;
+	run.context = run.kept != NULL ? g_main_context_ref(run.kept->context) : g_main_context_new();
 	run.loop = g_main_loop_new(run.context, FALSE);
 	run.offsite_allowed = offsite_allowed && session == NULL && strcmp(method, SOUP_METHOD_GET) == 0;
 	/* Only a GET that carries no secret follows an image's hosts. */
 	run.listed_allowed = !run.offsite_allowed && config->redirect_hosts != NULL && config->redirect_hosts[0] != NULL &&
 		session == NULL && strcmp(method, SOUP_METHOD_GET) == 0 &&
 		(config->auth_value == NULL || config->auth_value[0] == '\0') && config->token == NULL;
-	timeout_ms = config->timeout_ms != 0 ? config->timeout_ms : AXIS_HTTP_DEFAULT_TIMEOUT_MS;
 	run.timeout_ms = timeout_ms;
+	run.connect_ms = config->connect_timeout_ms;
+	/* (The library's own limit is of one read or write: the longer.) */
+	timeout_ms = MAX(timeout_ms, run.connect_ms);
 
 	g_main_context_push_thread_default(run.context);
-	run.soup = new_soup(config->user_agent, config->public_only && config->idle_ms != 0 ? MIN(config->idle_ms, timeout_ms) :
-		timeout_ms);
+	if (run.kept != NULL) {
+		/* (What happened to it while nothing was on it.) */
+		while (g_main_context_iteration(run.context, FALSE))
+			;
+		if (run.kept->soup == NULL) {
+			run.kept->soup = new_soup(config->user_agent, timeout_ms);
+			/* (Not the library's own 60 seconds: kept_watch() closes it.) */
+			soup_session_set_idle_timeout(run.kept->soup, KEPT_IDLE_MS / 1000);
+			use_testing_database(run.kept->soup);
+		}
+		run.soup = g_object_ref(run.kept->soup);
+		soup_session_set_user_agent(run.soup, config->user_agent != NULL ? config->user_agent : "axisd");
+	} else {
+		run.soup = new_soup(config->user_agent, config->public_only && config->idle_ms != 0 ? MIN(config->idle_ms, timeout_ms) :
+			timeout_ms);
+	}
 	if (config->public_only)
 		use_testing_database(run.soup);
 
-	deadline = g_timeout_source_new(timeout_ms);
-	g_source_set_callback(deadline, on_deadline, &run, NULL);
-	g_source_attach(deadline, run.context);
+	if (run.connect_ms != 0)
+		start_opening(&run);
+	else
+		start_timer(&run, run.timeout_ms);
 	if (config->cancellable != NULL)
 		handler = g_cancellable_connect(config->cancellable, G_CALLBACK(on_external_cancel), &run, NULL);
 
@@ -1528,9 +1959,20 @@ request(
 
 	if (handler != 0)
 		g_cancellable_disconnect(config->cancellable, handler);
-	g_source_destroy(deadline);
-	g_source_unref(deadline);
+	g_source_destroy(run.timer);
+	g_clear_pointer(&run.timer, g_source_unref);
 	g_cancellable_cancel(run.cancel);
+	/* A handshake that is cancelled ends on the TLS library's thread, a moment
+	 * later: only then is its socket let go of. */
+	if (run.kept != NULL && run.pending) {
+		start_timer(&run, KEPT_END_MS);
+		while (run.pending && !g_source_is_destroyed(run.timer))
+			g_main_context_iteration(run.context, TRUE);
+		g_source_destroy(run.timer);
+		g_source_unref(run.timer);
+	}
+	if (run.stream != NULL && run.kept != NULL)
+		g_input_stream_close(run.stream, NULL, NULL);
 	g_clear_object(&run.stream);
 	g_clear_object(&run.message);
 	g_clear_object(&run.soup);
@@ -1538,6 +1980,12 @@ request(
 	while (g_main_context_iteration(run.context, FALSE))
 		;
 	g_main_context_pop_thread_default(run.context);
+	/* An answer read to its end leaves the connection open. */
+	if (run.kept != NULL && run.error != NULL &&
+	    (run.draining || !g_error_matches(run.error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS)))
+		kept_close(run.kept);
+	if (run.kept != NULL)
+		kept_release(run.kept);
 	if (run.offsite_url != NULL) {
 		memset(run.offsite_url, 0, strlen(run.offsite_url));
 		g_clear_pointer(&run.offsite_url, g_free);

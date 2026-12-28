@@ -1,0 +1,35 @@
+{
+ "created": "2026-12-26T00:00:00.000Z",
+ "count": 1,
+ "offset": 0,
+ "release-groups": [
+  {
+   "id": "b1000000-0000-4000-8000-000000000012",
+   "title": "Harbour Songs",
+   "primary-type": "Album",
+   "primary-type-id": "f3000000-0000-4000-8000-000000000001",
+   "secondary-types": [
+    "Compilation"
+   ],
+   "secondary-type-ids": [
+    "f4000000-0000-4000-8000-000000000002"
+   ],
+   "first-release-date": "2020-06-01",
+   "disambiguation": "",
+   "artist-credit": [
+    {
+     "name": "Various Artists",
+     "joinphrase": "",
+     "artist": {
+      "id": "89ad4ac3-39f7-470e-963a-56509c546377",
+      "name": "Various Artists",
+      "sort-name": "Various Artists",
+      "disambiguation": "add compilations to this artist"
+     }
+    }
+   ],
+   "score": 100,
+   "count": 1
+  }
+ ]
+}

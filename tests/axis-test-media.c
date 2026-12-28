@@ -47,7 +47,11 @@ static const struct
 	                " -metadata artist='The Band' -metadata album='The Album' -metadata track=2/2" },
 	{ "tone.mp3", "-f lavfi -i sine=frequency=660:duration=1 -c:a libmp3lame -b:a 128k -metadata title=Song" },
 	{ "short.mp4", "-f lavfi -i testsrc2=size=160x120:rate=24:duration=1 -c:v libx264 -pix_fmt yuv420p" },
-	{ "other.ts", "-f lavfi -i sine=frequency=1234:duration=1 -ar 12000 -c:a aac" }
+	{ "other.ts", "-f lavfi -i sine=frequency=1234:duration=1 -ar 12000 -c:a aac" },
+	/* Without a tag of their own, for axis_test_media_write_id3v2(). */
+	{ "bare320.mp3", "-f lavfi -i sine=frequency=330:duration=3 -ac 2 -c:a libmp3lame -b:a 320k -id3v2_version 0" },
+	{ "bare192.mp3", "-f lavfi -i sine=frequency=440:duration=3 -c:a libmp3lame -b:a 192k -id3v2_version 0" },
+	{ "tone.aac", "-f lavfi -i sine=frequency=440:duration=1 -c:a aac -b:a 64k" }
 };
 
 static void
@@ -174,4 +178,129 @@ axis_test_media_damage(
 	if (damaged < count)
 		return FALSE;
 	return g_file_set_contents(path, data, (gssize)length, NULL);
+}
+
+/* An ID3v2.3 frame: its name, its size (not syncsafe in 2.3), no flags. */
+static void
+id3v23_frame(
+	GByteArray   *tag,
+	const gchar  *name,
+	const guint8 *body,
+	gsize         length
+){
+	guint8 head[10];
+
+	memcpy(head, name, 4);
+	head[4] = (guint8)(length >> 24);
+	head[5] = (guint8)(length >> 16);
+	head[6] = (guint8)(length >> 8);
+	head[7] = (guint8)length;
+	head[8] = 0;
+	head[9] = 0;
+	g_byte_array_append(tag, head, sizeof(head));
+	g_byte_array_append(tag, body, (guint)length);
+}
+
+void
+axis_test_media_write_id3v2(
+	const gchar  *out,
+	gsize         tag_length,
+	const guint8 *audio,
+	gsize         audio_length
+){
+	static const guint8 title[] = "\0Made-Up Song";
+	static const guint8 picture_head[] = "\0image/png\0\3";
+	/* Encoding, MIME type, file name, description. */
+	static const guint8 object_head[] = "\0application/octet-stream\0booklet.bin\0Booklet";
+	g_autoptr(GByteArray) tag = g_byte_array_new();
+	g_autoptr(GByteArray) body = g_byte_array_new();
+	g_autoptr(GRand) rand = g_rand_new_with_seed(20261226);
+	g_autofree gchar *png_path = axis_test_media_path("cover.png");
+	g_autofree gchar *png = NULL;
+	gsize png_length = 0;
+	gsize size;
+	gsize room;
+	gsize i;
+
+	g_assert_cmpuint(tag_length, >=, 1024);
+	g_assert_cmpuint(tag_length - 10, <, (gsize)1 << 28);
+	g_assert_true(g_file_get_contents(png_path, &png, &png_length, NULL));
+
+	id3v23_frame(body, "TIT2", title, sizeof(title) - 1);
+	/* The front cover: no description, ended by its NUL. */
+	{
+		g_autoptr(GByteArray) apic = g_byte_array_new();
+		static const guint8 nul = 0;
+
+		g_byte_array_append(apic, picture_head, sizeof(picture_head) - 1);
+		g_byte_array_append(apic, &nul, 1);
+		g_byte_array_append(apic, (const guint8 *)png, (guint)png_length);
+		id3v23_frame(body, "APIC", apic->data, apic->len);
+	}
+	/* The rest, but for 64 bytes of padding: the bulk of a large cover
+	 * picture, bytes that look like nothing in particular, as an
+	 * encapsulated object, of which ffmpeg reports nothing.  (A private
+	 * frame (PRIV) would not do: ffprobe prints its bytes as text, four
+	 * characters each, past the probe's cap on its output.) */
+	g_assert_cmpuint(tag_length - 10, >, body->len + 10 + sizeof(object_head) + 64);
+	room = tag_length - 10 - body->len - 10 - sizeof(object_head) - 64;
+	{
+		g_autoptr(GByteArray) object = g_byte_array_sized_new((guint)(sizeof(object_head) + room));
+
+		g_byte_array_append(object, object_head, sizeof(object_head));
+		for (i = 0; i < room; i++) {
+			guint8 byte = (guint8)g_rand_int_range(rand, 0, 256);
+
+			g_byte_array_append(object, &byte, 1);
+		}
+		id3v23_frame(body, "GEOB", object->data, object->len);
+	}
+	while (body->len < tag_length - 10) {
+		static const guint8 zero = 0;
+
+		g_byte_array_append(body, &zero, 1);
+	}
+
+	size = body->len;
+	g_byte_array_append(tag, (const guint8 *)"ID3\3\0\0", 6);
+	{
+		guint8 syncsafe[4];
+
+		syncsafe[0] = (guint8)((size >> 21) & 0x7f);
+		syncsafe[1] = (guint8)((size >> 14) & 0x7f);
+		syncsafe[2] = (guint8)((size >> 7) & 0x7f);
+		syncsafe[3] = (guint8)(size & 0x7f);
+		g_byte_array_append(tag, syncsafe, 4);
+	}
+	g_byte_array_append(tag, body->data, body->len);
+	g_assert_cmpuint(tag->len, ==, tag_length);
+	g_byte_array_append(tag, audio, (guint)audio_length);
+	g_assert_true(g_file_set_contents(out, (const gchar *)tag->data, (gssize)tag->len, NULL));
+}
+
+void
+axis_test_media_plant_h263(
+	guint8 *mp3,
+	gsize   length
+){
+	gsize at = 400;
+	guint k;
+
+	g_assert_cmpuint(length, >, 2088);
+	/* MPEG-1 Layer III at 320 kbit/s: a first frame of 1044 bytes. */
+	g_assert_cmphex(mp3[0], ==, 0xff);
+	g_assert_cmphex(mp3[1] & 0xfe, ==, 0xfa);
+	g_assert_cmphex(mp3[2] & 0xf0, ==, 0xe0);
+	for (k = 1; k <= 40; k++, at += 8) {
+		gsize i;
+
+		for (i = 0; i < 8; i++)
+			g_assert_cmphex(mp3[at + i], ==, 0);
+		/* 22 bits of start code, the picture's number k, the marker
+		 * bits, source format 2. */
+		mp3[at + 2] = 0x80;
+		mp3[at + 3] = (guint8)((k << 2) | 0x02);
+		mp3[at + 4] = 0x08;
+	}
+	g_assert_cmpuint(at, <, 1044);
 }

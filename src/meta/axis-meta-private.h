@@ -48,6 +48,7 @@ typedef struct
 	AxisHttpOrigin              api;
 	AxisHttpOrigin              image;
 	AxisMetaLimiter            *limiter;
+	AxisHttpKept               *kept;	/* nullable (info->keep_connection) */
 	GThreadPool                *threads;	/* questions */
 	GThreadPool                *art_threads;	/* pictures: one that waits holds no question up */
 	const gchar                *key_setting;	/* interned */
@@ -180,6 +181,11 @@ typedef struct
 	/* A person waits for the answer (axis_meta_ask_partly() with a wait):
 	 * set before it is queued, read by its thread only. */
 	gboolean               first;
+	/* How it went, for axis_meta_ask_here() (AxisMetaFetch's of the same
+	 * names): written by the thread that ran it. */
+	guint                  requests;
+	gboolean               busy;
+	gboolean               unconnected;
 } AxisMetaPending;
 
 struct _AxisMetaFetch
@@ -211,6 +217,36 @@ struct _AxisMetaFetch
 	 * refresh tells a question the provider refused from a provider that
 	 * did not answer by it. */
 	guint                  failed_status;
+	/* Beside it, what that answer said of the limit that refused it: its
+	 * Retry-After in seconds, -1 for none, and its X-RateLimit-Zone
+	 * (AxisHttpResponse.ratelimit_zone).  MusicBrainz's provider tells a
+	 * busy service from a limit on this address by them. */
+	gint64                 failed_wait_s;
+	gchar                  failed_zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES];
+	/* MusicBrainz's provider alone (axis-meta-musicbrainz.c, get()).  Until
+	 * when (monotonic) a request turned away because the service is busy
+	 * may be sent again; 0: a person's a few times, the background's once.
+	 * Then the requests answered and those turned away so, and whether the
+	 * last look-up failed for it. */
+	gint64                 busy_until_us;
+	/* No request starts at or after this (monotonic; 0: no such end), and
+	 * whether the last look-up ended for that. */
+	gint64                 end_us;
+	gboolean               late;
+	/* The last request failed for want of a connection
+	 * (AxisHttpResponse.unconnected). */
+	gboolean               unconnected;
+	/* For a provider that is sent one request at a time
+	 * (info->keep_connection), monotonic: until when the request may wait
+	 * for the one that is out (0: for its own turn's time), and by when its
+	 * connection must be open (0: the limit for that alone); then when a
+	 * request of it was last sent. */
+	gint64                 free_by_us;
+	gint64                 connect_by_us;
+	gint64                 sent_us;
+	guint                  answered;
+	guint                  turned_away;
+	gboolean               busy;
 	/* Works the provider's answers held that its reader left out
 	 * (axis_meta_fetch_note_left_out()): a list of works is then not
 	 * whole. */
@@ -277,6 +313,22 @@ axis_meta_ask_now(
 	GError          **error
 );
 
+/* Runs @pending here and now for a person who waits for it, storing what it
+ * gets: before the background's requests, its turn waited for at most
+ * AXIS_META_MUSIC_PERSON_WAIT_MS, until @cancellable is cancelled.  What the
+ * answer left out as axis_meta_ask_partly(), and how it went into @read
+ * (its requests, busy and unconnected). */
+gboolean
+axis_meta_ask_here(
+	AxisMeta           *self,
+	AxisMetaPending    *pending,
+	GCancellable       *cancellable,
+	guint              *partly,
+	gchar             **partly_why,
+	AxisMetaMusicRead  *read,
+	GError            **error
+);
+
 void
 axis_meta_pending_unref(
 	AxisMeta        *self,
@@ -307,6 +359,11 @@ axis_meta_provider_rate(
 	AxisMeta                    *self,
 	const AxisMetaProviderEntry *provider
 );
+
+/* How long opening a kept connection may take (AXIS_META_CONNECT_TIMEOUT_MS,
+ * or the tests' limit). */
+guint
+axis_meta_fetch_connect_ms(const AxisMetaFetch *fetch);
 
 /* Waits for the provider's budget, as long as @fetch may. */
 gboolean

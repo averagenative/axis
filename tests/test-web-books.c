@@ -850,8 +850,9 @@ test_three_media_types(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "<h1>Search movies, TV and books</h1>");
 	assert_contains(reply.body, "The Saltmere Ledger");
 	assert_contains(reply.body, "class=\"film-mark film-mark-wanted\"");
-	assert_contains(reply.body, "aria-label=\"The Saltmere Ledger in Books, Wanted: open it\"");
-	assert_contains(reply.body, ">Wanted</a>");
+	/* A label: the card itself opens the book. */
+	assert_contains(reply.body, ">Wanted</span>");
+	assert_lacks(reply.body, ">Wanted</a>");
 	assert_csp_clean(reply.body);
 	save_page("search.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -861,6 +862,197 @@ test_three_media_types(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "<option value=\"book\"");
 	assert_lacks(reply.body, "The Saltmere Ledger");
 	axis_test_reply_clear(&reply);
+}
+
+/* The store id of the title with @provider_id. */
+static gint64
+title_of(
+	Fixture     *fx,
+	const gchar *provider_id
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM meta_title WHERE kind = 'book' AND provider_id = '%s'",
+		provider_id);
+
+	return query_int(fx, sql);
+}
+
+/* A Books library folder with a file of @book in it. */
+static void
+own_file(
+	Fixture *fx,
+	gint64   book
+){
+	gint64 root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "books", AXIS_MEDIA_BOOKS);
+	g_autofree gchar *sql = g_strdup_printf(
+		"WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		"  ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation,"
+		"  last_seen_generation, changed_generation, changed) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		", 'made-up.epub', 'other', 1000, 1600000000, 0, 1600000000, 0, 900001, 1, false, false, false, 'present',"
+		"  1, 1, 1, false) RETURNING id, size)"
+		" INSERT INTO book_file (book_id, file_id, format, size_bytes, came, language)"
+		" SELECT %" G_GINT64_FORMAT ", id, 'epub', size, 'hand', 'en' FROM f", root, fx->volume_id, book);
+
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+/*
+ * Spec (web-shell): What a person has comes first; An owned book.  Of the
+ * three books found, the second is in the library: it is under "In your
+ * library" before the others, its card opens its page in Books with the way
+ * back, and the title page has one button to it beside plain labels.  The
+ * order asks the provider nothing.
+ */
+static void
+test_search_in_library(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *others = NULL;
+	g_autofree gchar *button = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	const gchar *had;
+	const gchar *rest;
+	const gchar *orchard;
+	const gchar *ledger;
+	gint64 ledger_title;
+	gint64 orchard_title;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	/* Nothing had: no headings, and a card opens the title page. */
+	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, "Other books");
+	axis_test_reply_clear(&reply);
+	ledger_title = title_of(fx, "OL9000001W");
+	orchard_title = title_of(fx, "OL9000002W");
+	others = g_strdup_printf("href=\"/title/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dsaltmere%%26kind%%3Dbook\"",
+		ledger_title);
+
+	form = g_strdup_printf("profile=0&root=0&monitored=yes&title=%" G_GINT64_FORMAT, orchard_title);
+	reply = post_as(fx, fx->admin, "/books/add", "/books", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	book = query_int(fx, "SELECT id FROM book");
+	own = g_strdup_printf("href=\"/books/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dsaltmere%%26kind%%3Dbook\"", book);
+	button = g_strdup_printf("<a class=\"button button-primary\" href=\"/books/%" G_GINT64_FORMAT
+		"?from=%%2Fsearch%%3Fq%%3Dsaltmere%%26kind%%3Dbook\">", book);
+	path = g_strdup_printf("/title/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dsaltmere%%26kind%%3Dbook", orchard_title);
+
+	/* Managed, with no file: its own page, but it is not had. */
+	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
+	assert_contains(reply.body, own);
+	assert_lacks(reply.body, "In your library");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, button);
+	assert_contains(reply.body, "Open in Books</a>");
+	assert_lacks(reply.body, "Open in your library");
+	axis_test_reply_clear(&reply);
+
+	own_file(fx, book);
+	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
+	g_assert_cmpuint(reply.status, ==, 200);
+	had = strstr(reply.body, ">In your library</h2>");
+	rest = strstr(reply.body, ">Other books</h2>");
+	orchard = strstr(reply.body, own);
+	ledger = strstr(reply.body, others);
+	g_assert_nonnull(had);
+	g_assert_nonnull(rest);
+	g_assert_nonnull(orchard);
+	g_assert_nonnull(ledger);
+	g_assert_true(had < orchard && orchard < rest && rest < ledger);
+	assert_contains(reply.body, ">In library</span>");
+	assert_csp_clean(reply.body);
+	save_page("search-in-library.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The title page: a button, and no link drawn as a badge. */
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, button);
+	assert_contains(reply.body, "Open in your library</a>");
+	assert_contains(reply.body, ">In library</span>");
+	assert_lacks(reply.body, "<a class=\"film-mark");
+	assert_csp_clean(reply.body);
+	save_page("title-in-library.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The book's page leads back to its card. */
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dsaltmere%%26kind%%3Dbook", book);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Back to the search results");
+	{
+		g_autofree gchar *card = g_strdup_printf("#title-%" G_GINT64_FORMAT "\"", orchard_title);
+
+		assert_contains(reply.body, card);
+	}
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (web-shell): A long description; Marks of emphasis; A hostile
+ * description; A subtitle in the heading.  On the title page and on the
+ * book's page the description opens the card, not the header.
+ */
+static void
+test_description_pages(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const cards[] = { "Details of this book", "About this book" };
+	g_autofree gchar *title_page = NULL;
+	g_autofree gchar *book_page = NULL;
+	const gchar *paths[2];
+	gint64 title;
+	gint64 book;
+	guint i;
+
+	switch_books(fx, TRUE);
+	title = find_paperback(fx);
+	book = add_as_admin(fx, title);
+	title_page = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
+	book_page = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+	paths[0] = title_page;
+	paths[1] = book_page;
+	for (i = 0; i < G_N_ELEMENTS(paths); i++) {
+		AxisTestReply reply = get_as(fx, fx->admin, paths[i]);
+
+		/* Its title does not hold the subtitle: a line of its own.  And a
+		 * short description has no fold. */
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "<p class=\"title-subtitle\">A Novel</p>");
+		assert_contains(reply.body, "A harbour clerk finds a ledger");
+		assert_lacks(reply.body, "description-fold");
+		axis_test_reply_clear(&reply);
+	}
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET title = 'The Saltmere Ledger: a novel', overview ="
+		" '**A tide that has not come.** <script>alert(1)</script> *Odd* &amp; ' || repeat('made-up words ', 60)"
+		" WHERE provider_id = 'OL9000001W'");
+	for (i = 0; i < G_N_ELEMENTS(paths); i++) {
+		AxisTestReply reply = get_as(fx, fx->admin, paths[i]);
+		const gchar *card;
+		const gchar *text;
+
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_lacks(reply.body, "title-subtitle");
+		assert_lacks(reply.body, "title-overview");
+		card = strstr(reply.body, cards[i]);
+		g_assert_nonnull(card);
+		text = strstr(card, "<p class=\"description-text\">");
+		g_assert_nonnull(text);
+		g_assert_true(strstr(card, "<details class=\"description-fold\">") < text);
+		assert_contains(text, "<strong>A tide that has not come.</strong>");
+		assert_contains(text, "<em>Odd</em>");
+		assert_contains(text, "&lt;script&gt;alert(1)&lt;/script&gt;");
+		assert_lacks(reply.body, "<script>alert");
+		assert_lacks(reply.body, "**A tide");
+		assert_csp_clean(reply.body);
+		save_page(i == 0 ? "title-description.html" : "book-description.html", reply.body);
+		axis_test_reply_clear(&reply);
+	}
 }
 
 /* The card "Still needed before Axis can download", or NULL. */
@@ -1070,9 +1262,9 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 	 * are checked with the import folder's cases). */
 	reply = get_as(fx, fx->admin, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "<legend>Kind of folder (Books only)</legend>");
-	assert_contains(reply.body, "A library folder for Books is one of four kinds. A folder that holds anything else "
-		"is always one Axis keeps.");
+	assert_contains(reply.body, "<legend>Kind of folder (Books and Music only)</legend>");
+	assert_contains(reply.body, "A library folder for Books is one of four kinds, and one for Music is one Axis keeps "
+		"or an import folder. A folder that holds anything else is always one Axis keeps.");
 	assert_contains(reply.body, "<input id=\"roots-mode-keep\" checked=\"checked\" type=\"radio\" name=\"mode\" "
 		"value=\"keep\" />");
 	assert_contains(reply.body, "<label for=\"roots-mode-keep\">A folder Axis keeps itself</label>");
@@ -1508,8 +1700,9 @@ import_folders(Fixture *fx)
 	/* The form offers the kind, with its words and its guide. */
 	reply = get_as(fx, fx->admin, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "A library folder for Books is one of four kinds.");
-	assert_contains(reply.body, "An import folder: Axis takes the books put here and files them");
+	assert_contains(reply.body, "A library folder for Books is one of four kinds, and one for Music is one Axis keeps "
+		"or an import folder.");
+	assert_contains(reply.body, "An import folder: Axis takes the books or the music put here and files them");
 	assert_contains(reply.body, "Put book files here, or folders of them. Axis takes each file once it stops changing, "
 		"checks it, finds its book, and moves it into the Books folder you choose for it on the Import folder page");
 	assert_contains(reply.body, "Once a book is filed, Axis cleans up after it (a setting on that page, on unless you "
@@ -4095,6 +4288,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/viewer", Fixture, NULL, test_viewer);
 	AXIS_TEST_ADD_DB_CASE("/web/books/attribution", Fixture, NULL, test_attribution);
 	AXIS_TEST_ADD_DB_CASE("/web/books/three-media-types", Fixture, NULL, test_three_media_types);
+	AXIS_TEST_ADD_DB_CASE("/web/books/search-in-library", Fixture, NULL, test_search_in_library);
+	AXIS_TEST_ADD_DB_CASE("/web/books/description", Fixture, NULL, test_description_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/books/checklist-item", Fixture, NULL, test_checklist_item);
 	AXIS_TEST_ADD_DB_CASE("/web/books/notice-blocked-import", Fixture, NULL, test_notice_blocked_import);
 	AXIS_TEST_ADD_DB_CASE("/web/books/handover-volume-top", Fixture, NULL, test_handover_volume_top);

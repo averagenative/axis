@@ -667,6 +667,25 @@ title_id_of(
 	return g_ascii_strtoll(id, NULL, 10);
 }
 
+/* @body links @words to the title page of @movie, and that page is there. */
+static void
+assert_movie_link(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *body,
+	const gchar *words,
+	gint64       movie
+){
+	g_autofree gchar *path = g_strdup_printf("/title/%" G_GINT64_FORMAT, title_id_of(fx, movie));
+	g_autofree gchar *link = g_strdup_printf("<a href=\"%s\">%s</a>", path, words);
+	AxisTestReply reply;
+
+	assert_contains(body, link);
+	reply = get_as(fx, cookie, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+}
+
 /* What the pages are shot from: Hearth upgraded (an older file retired),
  * Rokan blocked with two films, Thistle blocked by another film's name,
  * Colliery waiting for a probe to be tried again, a folder in the
@@ -3532,10 +3551,12 @@ test_duplicates(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "/analysis/duplicates");
 	assert_lacks(reply.body, "/duplicates/review");
 	assert_lacks(reply.body, "/duplicates/remove");
+	assert_movie_link(fx, fx->viewer, reply.body, "Hearth (1995)", hearth);
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/duplicates");
 	assert_contains(reply.body, "/duplicates/review?module=movies");
 	assert_contains(reply.body, href);
+	assert_movie_link(fx, fx->admin, reply.body, "Hearth (1995)", hearth);
 	axis_test_reply_clear(&reply);
 
 	/* Scenario: A viewer posts.  Neither the review nor a post is a
@@ -7010,7 +7031,7 @@ test_file_delete(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Disk one");
 	assert_contains(reply.body, "<dt>Size</dt>");
 	assert_contains(reply.body, "Hearth (1995)");
-	assert_contains(reply.body, "href=\"/films/");
+	assert_movie_link(fx, fx->admin, reply.body, "Hearth (1995)", hearth);
 	assert_contains(reply.body, ".axis-recycle at the top of Disk one");
 	assert_contains(reply.body, "Axis deletes it from there after 2 days");
 	assert_contains(reply.body, "an administrator can put it back from Duplicates, Recycled duplicates");
@@ -7130,7 +7151,7 @@ test_file_delete(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "File deleted");
 	assert_contains(reply.body, "was moved into the recycle folder of Disk one");
 	assert_contains(reply.body, "it can be put back from Duplicates, Recycled duplicates");
-	assert_contains(reply.body, "Open Hearth (1995)");
+	assert_movie_link(fx, fx->admin, reply.body, "Open Hearth (1995)", hearth);
 	axis_test_reply_clear(&reply);
 	recycled = g_build_filename(recycle, "films", "Hearth (1995) {tmdb-6001}",
 		"Hearth (1995) {tmdb-6001} [WEB-DL 1080p].mkv", NULL);
@@ -7554,7 +7575,11 @@ test_file_missing(Fixture *fx, gconstpointer data)
 	}
 	/* Then removed, with its link and what was read of it; the folder on the
 	 * disk as it was. */
-	assert_post(fx, forget, forget, "", 200, "Nothing on any disk was touched");
+	reply = post_as(fx, fx->admin, forget, forget, "");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Nothing on any disk was touched");
+	assert_movie_link(fx, fx->admin, reply.body, "Open Thistle (1981)", thistle);
+	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, file);
 	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, thistle);
 	assert_qf(fx, "0", "SELECT count(*) FROM media_info WHERE file_id = %" G_GINT64_FORMAT, file);

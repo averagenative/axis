@@ -170,13 +170,16 @@ axis_tv_web_disk_reason(const AxisTvOnDisk *disk);
 
 /* "Manage this series" for a series on disk (administrators): a profile, a
  * destination (its first folder's root first), what to monitor (future
- * episodes by default); nothing is searched for. */
+ * episodes by default); nothing is searched for.  @main_button: the button is
+ * filled; %FALSE on a title page, whose one filled button opens the series'
+ * page. */
 HtmxNode *
 axis_tv_web_manage_form(
 	HtmxRequest          *request,
 	const AxisTvOnDisk   *disk,
 	const AxisTvChoices  *choices,
-	gboolean              anime_hint
+	gboolean              anime_hint,
+	gboolean              main_button
 );
 
 /* The notice for ?done=<key>, or %NULL. */

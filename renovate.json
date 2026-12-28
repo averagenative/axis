@@ -1,0 +1,81 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "What Renovate watches for Axis, and how it proposes changes.",
+    "docs/CONTRIBUTING-dependencies.md explains every rule in this file.",
+    "Renovate only opens pull requests. It merges nothing: a person merges, after the checks."
+  ],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommitsDisabled"
+  ],
+  "timezone": "Etc/UTC",
+  "schedule": ["before 6am on monday"],
+  "dependencyDashboard": {
+    "enabled": true,
+    "title": "Dependencies: what is behind, and what waits for a decision"
+  },
+  "labels": ["dependencies"],
+  "prConcurrentLimit": 3,
+  "prHourlyLimit": 2,
+  "automerge": false,
+  "ignorePaths": ["deps/**"],
+  "git-submodules": {
+    "enabled": true
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["deploy/examples/kubernetes/*.yaml"]
+  },
+  "customManagers": [
+    {
+      "description": "The images that the guide pages name in their compose examples (docs/32: PostgreSQL, Synapse, Tuwunel).",
+      "customType": "regex",
+      "managerFilePatterns": ["docs/*.md"],
+      "matchStrings": ["\\bimage:\\s+(?<depName>[a-z0-9][a-z0-9./_-]*[a-z0-9]):(?<currentValue>v?\\d[A-Za-z0-9._-]*)\\s"],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "A new major version is a planned change: it waits on the dashboard until a person ticks it.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "GitHub Actions in one pull request, and only a release that is a week old.",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions",
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "The Debian image that Axis is built on and runs on: its newer build once a month.",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["docker.io/library/debian", "debian"],
+      "groupName": "Debian base image",
+      "schedule": ["before 6am on the first day of the month"]
+    },
+    {
+      "description": "The libraries of the web pages (deps/htmx-glib, deps/crispy): their newer commits in one pull request.",
+      "matchManagers": ["git-submodules"],
+      "groupName": "htmx-glib and crispy"
+    },
+    {
+      "description": "libmobi is one release, checked file by file (deps/libmobi.pin) and patched (deps/patches): a person moves it.",
+      "matchManagers": ["git-submodules"],
+      "matchDepNames": ["deps/libmobi"],
+      "enabled": false
+    },
+    {
+      "description": "The examples name the Axis release itself: the release changes them.",
+      "matchPackageNames": ["ghcr.io/averagenative/axis"],
+      "enabled": false
+    },
+    {
+      "description": "Other programs' images in the examples and the guide pages (PostgreSQL, Traefik, Synapse, Tuwunel) in one pull request.",
+      "matchManagers": ["docker-compose", "kubernetes", "custom.regex"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "images in the examples and guides"
+    }
+  ]
+}

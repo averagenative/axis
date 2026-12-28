@@ -368,6 +368,7 @@ static const AxisMetaProviderInfo tmdb_info = {
 	FALSE,
 	0.0,
 	0,
+	FALSE,
 	FALSE
 };
 

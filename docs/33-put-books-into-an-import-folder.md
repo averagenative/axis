@@ -13,7 +13,9 @@ on the disk at `/srv/media`, the example Books folder is `Books` on the same
 disk, and the example book is "The Saltmere Ledger" by Ann Example. Allow
 about 10 minutes.
 
-Only Books has an import folder. Movies and TV have no import folder yet.
+Music has an import folder of its own; see
+[Put music into an import folder](44-put-music-into-an-import-folder.md).
+Movies and TV have no import folder yet.
 
 ## Before you begin
 
@@ -48,8 +50,8 @@ You need:
 3. In the **Add a library folder** card, choose the **Disk** that holds the
    folder, and in **Directory**, enter `books-import`.
 4. For **What it holds**, choose **Books**.
-5. Under **Kind of folder (Books only)**, choose **An import folder: Axis
-   takes the books put here and files them**.
+5. Under **Kind of folder (Books and Music only)**, choose **An import
+   folder: Axis takes the books or the music put here and files them**.
 6. In **Name**, enter a name you'll recognize, for example `Book import`.
 7. Select **Add the library folder**.
 
