@@ -1692,7 +1692,7 @@ For a grab by hand of an album that has every song, whose download the import wo
 - **THEN** nothing is grabbed for it, and no file of the album is replaced
 
 ### Requirement: Soulseek is a source that a person switches on
-Music settings SHALL have two switches for Soulseek through slskd, both off by default: **Search Soulseek** and **Search Soulseek on the schedule**. With the first off, Soulseek SHALL NOT be asked. The searches of the causes `manual` and `list` SHALL ask Soulseek when the first is on, and SHALL count in a person's half of the budget. The searches of the cause `scheduled`, an added or followed album's first search among them, SHALL ask Soulseek only when both are on, and SHALL count in the schedule's half. The searches of the causes `retry` and `arrived` SHALL inherit the half of the album's newest Soulseek search, or the schedule's when there is none, SHALL ask Soulseek only when the album has no kept answer and the half they inherit may ask, and an `arrived` search SHALL never ask it. A grab of a Soulseek release, and its listing, SHALL count in the half of the search whose answer held it. The second switch SHALL be shown with the Soulseek network's rule about automated clients and scripts, quoted and linked, and with the words that slskd sends no wishlist search, so that scheduled searches reach the server as ordinary searches. The source SHALL need an slskd client chosen on its card. Switching either off SHALL make no new search, listing or fetch, SHALL drop queued ones, and SHALL let a fetch in flight be followed to its end and imported.
+Music settings SHALL have two switches for Soulseek through slskd, both off by default: **Search Soulseek** and **Search Soulseek on the schedule**. With the first off, Soulseek SHALL NOT be asked. The searches of the causes `manual` and `list` SHALL ask Soulseek when the first is on, and SHALL count in a person's half of the budget. The searches of the cause `scheduled`, an added or followed album's first search among them, SHALL ask Soulseek only when both are on, and SHALL count in the schedule's half. The searches of the causes `retry` and `arrived` SHALL inherit the half of the album's newest Soulseek search, or the schedule's when there is none. A `retry` search SHALL ask Soulseek only when the album has no kept answer and the half it inherits may ask, and an `arrived` search SHALL never ask it. A grab of a Soulseek release that a search makes, and its listing, SHALL count in the half of the search whose answer held it, and a grab that a person makes by hand SHALL count in a person's half. The answer to a search by hand (`list`) SHALL bring that list up to date and SHALL grab nothing. The second switch SHALL be shown with the Soulseek network's rule about automated clients and scripts, quoted and linked, and with the words that slskd sends no wishlist search, so that scheduled searches reach the server as ordinary searches. The source SHALL need an slskd client chosen on its card. Switching either off SHALL make no new search, listing or fetch, SHALL drop queued ones, and SHALL let a fetch in flight be followed to its end and imported.
 
 #### Scenario: A fresh installation
 - **WHEN** an administrator adds an slskd client and opens Music settings
@@ -1714,12 +1714,16 @@ Music settings SHALL have two switches for Soulseek through slskd, both off by d
 - **WHEN** an album's search of the cause `arrived` runs after Soulseek's answer came
 - **THEN** it reads the kept answer, and the stand-in slskd records no new search
 
+#### Scenario: The answer to a search by hand
+- **WHEN** a person's Search by hand asked Soulseek and the answer holds a folder of MP3 V0 that passes its checks
+- **THEN** the list shows the folder, and nothing is grabbed until the person presses Grab
+
 #### Scenario: Switched off during a fetch
 - **WHEN** Search Soulseek is switched off while a fetch from a peer is in flight and another album's Soulseek search is queued
 - **THEN** no new search or fetch is made, the queued search is dropped, and the fetch in flight is followed and imported
 
 ### Requirement: Soulseek is asked after the indexers, and its answer comes later
-Soulseek SHALL be asked for an album only when the indexers found no release of a preferred format. Its search SHALL be a turn of a job of its own queue, and its answer SHALL queue the album's search again (cause `arrived`). While its answer is on its way, at most an hour, the album's search SHALL NOT grab a release of a format that is not preferred, and the album's search SHALL be queued for the hour's end whenever a Soulseek search of it is queued, also when that search is lost or never made. The answer SHALL be kept for the profile's wait plus a day, at most 8 days, and replaced by the album's next answer; while it is kept, the album's searches SHALL take its folders and SHALL NOT ask Soulseek again. A queued Soulseek search or fetch whose album no longer needs it SHALL be dropped before any request. In `music.protocol`, Soulseek SHALL come after Usenet and torrent.
+Soulseek SHALL be asked for an album only when the indexers found no release of a preferred format. Its search SHALL be a turn of a job of its own queue, and its answer SHALL queue the album's search again (cause `arrived`). While its answer is on its way, at most an hour, the album's search SHALL NOT grab a release of a format that is not preferred, and the album's search SHALL run again when the hour ends without an answer, and at once when the Soulseek search is lost or not made. The wait for the hour's end SHALL NOT delay a search that a person asks for meanwhile, or the search that an answer brings. An album of which MusicBrainz lists no candidate release SHALL NOT be asked of Soulseek. The answer SHALL be kept for the profile's wait plus a day, at most 8 days, and replaced by the album's next answer; while it is kept, the album's searches SHALL take its folders and SHALL NOT ask Soulseek again. A queued Soulseek search or fetch whose album no longer needs it SHALL be dropped before any request. In `music.protocol`, Soulseek SHALL come after Usenet and torrent.
 
 #### Scenario: A preferred release at an indexer
 - **WHEN** an album's search finds an acceptable MP3 V0 release on a Usenet indexer, for the profile "MP3 first"
@@ -1732,6 +1736,10 @@ Soulseek SHALL be asked for an album only when the indexers found no release of 
 #### Scenario: A lost search with a profile without a wait
 - **WHEN** an album's profile has no wait, Soulseek is asked, and slskd restarts during the search
 - **THEN** the album's search runs again at once, and grabs the indexers' best release
+
+#### Scenario: Search now during the hour
+- **WHEN** a person presses Search now for an album ten minutes after its Soulseek search was queued and before its answer came
+- **THEN** the search runs at once, and asks Soulseek for no second search
 
 #### Scenario: Equal formats
 - **WHEN** a Usenet indexer and Soulseek both have a release of MP3 V0 that the profile ranks equal
@@ -1746,7 +1754,7 @@ Soulseek SHALL be asked for an album only when the indexers found no release of 
 - **THEN** the search is dropped, counted nowhere, and the stand-in slskd records no search of it
 
 ### Requirement: Soulseek's requests keep a pace and a budget
-Every request that reaches the Soulseek network, a search, a peer's folder listing and the batches of a fetch, SHALL be made by one job with a concurrency of 1, after it counts its use and checks every budget and cap in one transaction that holds the source's row. At most one search SHALL be open at slskd at a time, with at least 30 seconds between the starts of two requests to the network and at least 12 minutes between the starts of two of the schedule's searches. Searches in any 60 minutes, searches in a UTC day and fetches in a UTC day SHALL each have a budget, 10, 100 and 10 by default, that an administrator can lower and SHALL NOT raise above 20, 200 and 20. The schedule SHALL use at most half of each, rounded down. A search SHALL make at most 3 listings, and a UTC day at most 30. The schedule SHALL ask Soulseek at most 3 times for one album, and SHALL take at most 3 failed Soulseek fetches of one album; after either, only a person's search SHALL ask Soulseek for it. Each use SHALL be recorded before its request, so that a restart forgets none, and a use stamped up to a day ahead of the clock SHALL count. Five searches in a row with no response at all SHALL rest the source for 24 hours. A query SHALL be written from MusicBrainz's words only, folded to letters, digits and spaces, without words of one character: one query for one search of an album, the first credited artist and the album's core title, or the title alone for a compilation of Various Artists. Each search SHALL send Axis's own limits of answers and files, SHALL be cancelled 60 seconds after its start, SHALL be read once complete, and SHALL then be deleted at slskd.
+Every request that reaches the Soulseek network, a search, a peer's folder listing and the batches of a fetch, SHALL be made by one job with a concurrency of 1, after it counts its use and checks every budget and cap in one transaction that holds the source's row. At most one search SHALL be open at slskd at a time, with at least 30 seconds between the starts of two requests to the network and at least 12 minutes between the starts of two of the schedule's searches. Searches in any 60 minutes, searches in a UTC day and fetches in a UTC day SHALL each have a budget, 10, 100 and 10 by default, that an administrator can lower and SHALL NOT raise above 20, 200 and 20. The schedule SHALL use at most half of each, rounded down. A search SHALL make at most 3 listings, and a UTC day at most 30. The schedule SHALL ask Soulseek at most 3 times for one album, and SHALL take at most 3 failed Soulseek fetches of one album; after either, only a person's search SHALL ask Soulseek for it. Each use SHALL be recorded before its request, so that a restart forgets none, and SHALL be kept when its album is removed, and a use stamped up to a day ahead of the clock SHALL count. Five searches in a row with no response at all SHALL rest the source for 24 hours. A query SHALL be written from MusicBrainz's words only, folded to letters, digits and spaces, without words of one character: one query for one search of an album, the first credited artist and the album's core title, or the title alone for a compilation of Various Artists. Each search SHALL send Axis's own limits of answers and files, SHALL be cancelled 60 seconds after its start, SHALL be read once complete, and SHALL then be deleted at slskd.
 
 #### Scenario: The hour's budget used
 - **WHEN** ten searches of Soulseek were made in the last 60 minutes
@@ -1759,6 +1767,10 @@ Every request that reaches the Soulseek network, a search, a peer's folder listi
 #### Scenario: A restart
 - **WHEN** Axis restarts after 49 of the schedule's searches and 10 of a person's today, with the defaults
 - **THEN** one more of the schedule's searches is made today and no more, and a person's Search now still asks Soulseek
+
+#### Scenario: An album removed
+- **WHEN** ten searches were made in the last 60 minutes and the album of five of them is removed from Music
+- **THEN** the ten still count, and a fetch of that album in flight is cancelled and removed from slskd with its folder
 
 #### Scenario: Two albums at once
 - **WHEN** two albums' searches both decide to ask Soulseek while the day's budget has one search left
@@ -1797,7 +1809,7 @@ Every request that reaches the Soulseek network, a search, a peer's folder listi
 - **THEN** the one query sent is "bo sample copperfen nights", and no query holds a word that begins with "-"
 
 ### Requirement: Soulseek stops at the signs of a refusal
-Axis SHALL read slskd's state before each request to the network, once a minute while it has a search open, a fetch not finished or made a request to the network in the last 20 minutes, and every 5 minutes while slskd is not logged in. When a read finds slskd answering and not logged in, the read before found it logged in, and a request of Axis's reached the network within the 5 minutes before, Axis SHALL make no request to the network, SHALL pause the schedule for 24 hours, and SHALL stop the source if slskd is not logged in again within 15 minutes. A second such loss within 7 days SHALL stop the source whether or not the login came back. A loss that slskd's own restart explains SHALL NOT count. A third peer that refuses Axis within 30 days SHALL stop the source. A stop SHALL make no search, listing or batch, SHALL survive a restart of Axis, and SHALL NOT end by switching the source off and on. It SHALL end only when Try the connection passes with slskd logged in and a person then presses Resume Soulseek on the stop's page, which says what happened, what Axis did in the 24 hours before, and what to look at in slskd. While slskd is not logged in, Axis SHALL make no request to the network, and SHALL wait 10 minutes after the login comes back before its first. A 429 SHALL be asked again at most twice, 30 seconds apart, and SHALL NOT be counted or be a notice.
+Axis SHALL read slskd's state before each request to the network, once a minute while it has a search open, a fetch not finished or made a request to the network in the last 20 minutes, and every 5 minutes while slskd is not logged in. When a read finds slskd answering and not logged in, the last read that slskd answered found it logged in, and a request of Axis's to the network was sent or was still waiting for its answer within the 5 minutes before, Axis SHALL make no request to the network, SHALL pause the schedule for 24 hours, and SHALL stop the source if slskd is not logged in again within 15 minutes. A second such loss within 7 days SHALL stop the source whether or not the login came back. A loss that slskd's own restart explains SHALL NOT count. A third peer that refuses Axis within 30 days, since the last stop that a person ended, SHALL stop the source. A stop SHALL make no search, listing or batch, SHALL survive a restart of Axis, and SHALL NOT end by switching the source off and on. It SHALL end only when Try the connection passes with slskd logged in and a person then presses Resume Soulseek on the stop's page, which says what happened, what Axis did in the 24 hours before, and what to look at in slskd. While slskd is not logged in, Axis SHALL make no request to the network, and SHALL wait 10 minutes after the login comes back before its first. A 429 SHALL be asked again at most twice, 30 seconds apart, and SHALL NOT be counted or be a notice.
 
 #### Scenario: A login lost right after a search
 - **WHEN** slskd was logged in, Axis searched, and two minutes later slskd is not logged in and stays so for 15 minutes
@@ -1806,6 +1818,14 @@ Axis SHALL read slskd's state before each request to the network, once a minute 
 #### Scenario: A login lost and back
 - **WHEN** slskd loses its login two minutes after a search of Axis's and logs in again ten minutes later
 - **THEN** the source is not stopped, the schedule is paused for 24 hours from the loss, and a person's Search now asks Soulseek 10 minutes after the login
+
+#### Scenario: A login lost during a long send
+- **WHEN** the batches of a fetch of four discs are each answered after 100 seconds, and slskd's login is lost during the last and stays lost for 15 minutes
+- **THEN** the source is stopped
+
+#### Scenario: Three peers refuse
+- **WHEN** a third peer refuses Axis within 30 days, and an administrator then ends the stop on the stop's page
+- **THEN** the source was stopped by the third refusal, and is not stopped again by those three
 
 #### Scenario: Lost twice
 - **WHEN** a login lost right after a request of Axis's and back within 15 minutes happens a second time within 7 days
@@ -1898,7 +1918,7 @@ The answers SHALL be grouped by peer and folder, with the disc folders of one pa
 - **THEN** that one ranks first, and the page shows the slot under "the peer says"
 
 ### Requirement: A Soulseek folder's format comes from its files and their sizes
-A folder's format SHALL come from the extension of its files' names and, for MP3, from its rate by size: 8 times its total size in bytes over the total length in seconds of the MusicBrainz tracks it was fitted to, over 1,000. A peer's stated bitrate SHALL be used only when every file states one and their mean lies from the rate by size less 40 to the rate by size, and SHALL never raise a class. A folder whose files are all stated variable SHALL NOT be MP3 320. The classes SHALL be those of one function shared with the import: MP3 320 from 310 kbit/s, MP3 V0 from 220, and MP3 below. The import SHALL refuse a Soulseek download whose files are of a format that the album's profile does not prefer when the format its sizes gave was preferred.
+A folder's format SHALL come from the extension of its files' names and, for MP3, from its rate by size: 8 times its total size in bytes over the total length in seconds of the MusicBrainz tracks it was fitted to, over 1,000. A peer's stated bitrate SHALL be used only when every file states one and their mean lies from the rate by size less 40 to the rate by size, and SHALL never raise a class. A folder whose files are all stated variable SHALL NOT be MP3 320. The classes SHALL be those of one function shared with the import: MP3 320 from 310 kbit/s, MP3 V0 from 220, and MP3 below. The import SHALL refuse a Soulseek download whose files are of a format that the album's profile does not prefer when the format its sizes gave was preferred, unless a person set the profile aside at the grab.
 
 #### Scenario: V0 from a client that states no VBR flag
 - **WHEN** a folder of 12 MP3 files totals 86,880,000 bytes for MusicBrainz tracks of 2,700 seconds, and its peer states 256 kbit/s, or nothing, or 128, for each
@@ -1917,7 +1937,7 @@ A folder's format SHALL come from the extension of its files' names and, for MP3
 - **THEN** the import refuses it, the folder is on the album's blocklist, and the album's next release is taken
 
 ### Requirement: A fetch from a peer has limits, and whose fault a failure is decides what follows
-At most 2 fetches from Soulseek SHALL run at once, never two from one peer, checked in the job's turn. A fetch SHALL be cancelled when no byte of it has come for `music.soulseek_queue_minutes` (120 by default, from 15 to 720) while its unfinished transfers are all queued at the peer, when a transfer in progress has not grown for 10 minutes, or 12 hours after it was sent. Time in slskd's own queue SHALL NOT be the peer's fault. Axis SHALL record each cancel of its own before sending it, and a cancel it did not record SHALL be held against no peer. Axis SHALL NOT ask again for a file that slskd gave up on. A failure of the peer SHALL put the folder on the album's blocklist for `music.soulseek_retry_days` (7 by default, from 1 to 90), and with no end the second time, and SHALL rest the peer for 24 hours, or for the retry days after its third failure within 30 days. A failure of slskd, of no one, or a cancel Axis did not make SHALL hold nothing, but a folder failing so twice within 30 days SHALL go on the blocklist for the retry days. A peer offline at the send SHALL be passed over and not asked for an hour, with no fault. The next release SHALL then be taken.
+At most 2 fetches from Soulseek SHALL run at once, never two from one peer, checked in the job's turn. A fetch SHALL be cancelled when no byte of it has come for `music.soulseek_queue_minutes` (120 by default, from 15 to 720) while its unfinished transfers are all queued at the peer, when a transfer in progress has not grown for 10 minutes, or 12 hours after it was sent. Time in slskd's own queue SHALL NOT be the peer's fault. Axis SHALL record each cancel of its own before sending it, and a cancel it did not record SHALL be held against no peer. Axis SHALL NOT ask again for a file that slskd gave up on. A failure of the peer SHALL put the folder on the album's blocklist for `music.soulseek_retry_days` (7 by default, from 1 to 90), and with no end the second time, and SHALL rest the peer for 24 hours, or for the retry days after its third failure within 30 days. A failure of slskd, of no one, or a cancel Axis did not make SHALL hold nothing, but a folder failing so twice within 30 days SHALL go on the blocklist for the retry days. A peer offline at the send SHALL be passed over and not asked for an hour, with no fault. The next release SHALL then be taken, except after a failed grab by hand, which no search follows.
 
 #### Scenario: A long queue at the peer
 - **WHEN** a peer queues Axis's files and sends no byte for 120 minutes
@@ -1946,6 +1966,10 @@ At most 2 fetches from Soulseek SHALL run at once, never two from one peer, chec
 #### Scenario: Another program's fetch
 - **WHEN** slskd refuses a batch's file as already in progress from that peer
 - **THEN** Axis cancels what it queued, takes the next release, and holds nothing against the peer or the folder
+
+#### Scenario: A grab by hand fails
+- **WHEN** a folder that a person grabbed from Search by hand fails for its peer's fault
+- **THEN** nothing else is grabbed, and History says that the next release is chosen by hand too
 
 #### Scenario: Never two from one peer
 - **WHEN** two albums grab folders of one peer at once

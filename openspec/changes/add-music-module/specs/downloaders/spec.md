@@ -72,7 +72,7 @@ A release for slskd SHALL be a description that Axis writes: one peer, one folde
 - **THEN** the kind reads the batch by its id and follows it
 
 ### Requirement: Axis acts only on its own batches at slskd
-Tracking SHALL read each of Axis's batches at an slskd client by its id, and SHALL NOT read slskd's list of every transfer, or of one peer's transfers, its events, its conversations, its rooms, its options or its shares. Axis SHALL cancel, remove, count, list and show only transfers that carry the id of one of its own batches, and only searches whose id it made. The kind's list SHALL be of Axis's own batches only and marked partial, so that the Leftovers page reads nothing else of slskd's and offers nothing around it for deletion. An slskd download SHALL be complete only when every transfer of its batches has succeeded and slskd's listing of each batch's destination holds a file of each transfer's size.
+Tracking SHALL read each of Axis's batches at an slskd client by its id, and SHALL NOT read slskd's list of every transfer, or of one peer's transfers, its events, its conversations, its rooms, its options or its shares. Axis SHALL cancel, remove, count, list and show only transfers that carry the id of one of its own batches, and only searches whose id it made. The kind's list SHALL be of Axis's own batches only. For tracking it SHALL be whole, so that a batch that slskd does not have is found missing; for the Leftovers page it SHALL be marked partial, so that the page reads nothing else of slskd's and offers nothing around it for deletion. An slskd download SHALL be complete only when every transfer of its batches has succeeded and slskd's listing of each batch's destination holds a file of each transfer's size.
 
 #### Scenario: The person's own transfers
 - **WHEN** slskd holds transfers with no batch, which a person or another program queued, among them transfers of the same files as Axis's
@@ -81,6 +81,10 @@ Tracking SHALL read each of Axis's batches at an slskd client by its id, and SHA
 #### Scenario: The Leftovers page
 - **WHEN** an administrator opens the Leftovers page with an slskd client
 - **THEN** only Axis's own batches are read from slskd, and nothing outside Axis's download folders is offered for deletion on slskd's account
+
+#### Scenario: A batch that slskd no longer has
+- **WHEN** slskd answers 404 for a batch of a download that Axis was following, at as many checks in a row as mark any client's download gone
+- **THEN** the download is marked gone
 
 #### Scenario: Succeeded before the file is moved
 - **WHEN** every transfer of a batch has succeeded and slskd's listing of its destination lacks one file
