@@ -511,6 +511,7 @@ axis_music_fix_tags_room_share(AxisMusic *self);
  *   axis_music_tag_fields_clear()
  * @why: (out) (transfer full): on %FALSE, why there is nothing to write, a
  *   sentence fragment
+ * @fault: (out) (nullable): on %FALSE, the database's error when that is why
  *
  * The fields of a song from the store, as an import that files it gives them
  * to the writer: of the track it is matched to, that track's release, its
@@ -524,7 +525,8 @@ axis_music_file_tag_fields(
 	AxisMusic           *self,
 	gint64               music_file_id,
 	AxisMusicTagFields  *fields,
-	gchar              **why
+	gchar              **why,
+	GError             **fault
 );
 
 /* ── Fix tags: comparing an album's tags (axis-music-fix-compare.c) ── */
@@ -534,7 +536,8 @@ axis_music_file_tag_fields(
  * axis_music_fix_plan() and the job itself queue it. */
 #define AXIS_MUSIC_FIX_COMPARE_KIND     "music.tags_compare"
 #define AXIS_MUSIC_FIX_COMPARE_QUEUE    "music.tags_compare"
-/* How often the job is tried when the database is away or Axis crashed. */
+/* How often a job of a comparison is tried, when the database went away while
+ * it ran or Axis crashed.  The next job counts anew, and so does Retry. */
 #define AXIS_MUSIC_FIX_COMPARE_ATTEMPTS 8
 /* The pace of its reads (design.md section 13, As built: the job): after each
  * file a rest as long as its look took, at least and at most this long, and
@@ -545,7 +548,8 @@ axis_music_file_tag_fields(
 /* How long it waits at most, before each album, for an import, a conversion,
  * a scan or recognition to be done. */
 #define AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S 60
-/* An album whose files the system cannot read is tried this often in all,
+/* An album whose files the system cannot read, or in which Axis ended, is
+ * tried this often in all,
  * after this long and then five times as long each time (1, 5, 25 and 125
  * minutes). */
 #define AXIS_MUSIC_FIX_COMPARE_TRIES   5
@@ -590,6 +594,54 @@ axis_music_fix_plan(
 	const gchar        *made_by,
 	gint64             *plan_id,
 	GError            **error
+);
+
+/**
+ * AxisMusicFixPlanNow:
+ * @AXIS_MUSIC_FIX_PLAN_GONE: there is no such plan
+ * @AXIS_MUSIC_FIX_PLAN_COMPARING: a job of it runs or waits
+ * @AXIS_MUSIC_FIX_PLAN_CANCELLED: a person cancelled it, with albums left
+ * @AXIS_MUSIC_FIX_PLAN_STOPPED: its job failed for good, or is no longer
+ *   kept, with albums left
+ * @AXIS_MUSIC_FIX_PLAN_READY: no album is left to compare; some may have
+ *   failed or be left out
+ * @AXIS_MUSIC_FIX_PLAN_SUPERSEDED: it has no album any more
+ *
+ * How a comparison stands.
+ */
+typedef enum
+{
+	AXIS_MUSIC_FIX_PLAN_GONE = 0,
+	AXIS_MUSIC_FIX_PLAN_COMPARING,
+	AXIS_MUSIC_FIX_PLAN_CANCELLED,
+	AXIS_MUSIC_FIX_PLAN_STOPPED,
+	AXIS_MUSIC_FIX_PLAN_READY,
+	AXIS_MUSIC_FIX_PLAN_SUPERSEDED
+} AxisMusicFixPlanNow;
+
+/**
+ * axis_music_fix_plan_look:
+ * @self: the module
+ * @plan: a plan (music_tag_plan)
+ * @now: (out): how it stands
+ * @why: (out) (transfer full) (nullable): for one that was cancelled or
+ *   stopped, a sentence that says so and why
+ * @error: (nullable): return location for an error
+ *
+ * Reads how a comparison stands from its row and its jobs together.  The
+ * row's own state is 'comparing' for as long as an album is left, also when
+ * the job was cancelled or has failed: nothing goes on with such a plan by
+ * itself.  Starts nothing.  Blocks: not for the main loop.
+ *
+ * Returns: %FALSE on a database error
+ */
+gboolean
+axis_music_fix_plan_look(
+	AxisMusic            *self,
+	gint64                plan,
+	AxisMusicFixPlanNow  *now,
+	gchar               **why,
+	GError              **error
 );
 
 /**

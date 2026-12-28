@@ -1212,7 +1212,7 @@ An album's release SHALL be certain only when a person chose it, when every file
 - **THEN** recognition fills its record from what it stored, the folder's album and release stay, and until then a plan of it treats its release as not certain, with the matched release its only candidate, so that only the release group id and the original date are written
 
 ### Requirement: A comparison of many albums starts on request and gives way
-Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that goes on SHALL NOT compare a finished album again. After each file that it looked at, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. A newer comparison SHALL take over the albums that an older one has still to compare, unless the older one goes first. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
+Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that goes on SHALL NOT compare a finished album again. After each file that it looked at, also one that it could not read, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read, or during which Axis itself ends, SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. A newer comparison SHALL take over the albums that an older one has still to compare, unless the older one goes first. A comparison SHALL end when no album of it is left to compare, also when the last one was removed from Axis. A comparison that was cancelled, or whose job failed for good, SHALL NOT go on by itself, and Axis SHALL be able to say which of the two it was and why. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
 
 #### Scenario: Nothing is compared by itself
 - **WHEN** Axis is updated to a version that can compare tags, and runs with its schedules and no person's request
@@ -1225,6 +1225,18 @@ Axis SHALL compare the tags of albums only after a person asked for it: no sched
 #### Scenario: One album does not read
 - **WHEN** the disk gives a read error at "Copperfen Nights" at each try, during a comparison of every album
 - **THEN** the other albums are compared, "Copperfen Nights" is tried again after 1, 5, 25 and 125 minutes, and is then left with the error and the name of its file, and the plan is ready
+
+#### Scenario: The last album is removed while it waits
+- **WHEN** "Copperfen Nights" is the only album of a comparison still to be compared, waits for its next try, and is removed from Axis
+- **THEN** the comparison is ready with its other albums, and no job of it is queued any more
+
+#### Scenario: An album ends Axis
+- **WHEN** Axis crashes each time that it reads "Copperfen Nights", during a comparison of every album
+- **THEN** each start goes on with the other albums, "Copperfen Nights" has five tries in all and is then left with an error, and the plan is ready
+
+#### Scenario: A cancel at the last moment
+- **WHEN** a person cancels a comparison's job at the moment that it queued its next one
+- **THEN** the next one ends as cancelled and reads no file, and Retry goes on with the comparison
 
 #### Scenario: An import during a comparison
 - **WHEN** an import begins while every album is compared

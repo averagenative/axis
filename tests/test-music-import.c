@@ -3146,7 +3146,7 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 		gint target;
 
 		song = query_int(fx, sql);
-		if (!axis_music_file_tag_fields(fx->music, song, &f, &why))
+		if (!axis_music_file_tag_fields(fx->music, song, &f, &why, NULL))
 			g_error("track %u: %s", i, why);
 		g_assert_null(why);
 		g_assert_cmpstr(f.title, ==, tracks[i - 1].title);
@@ -3177,7 +3177,7 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 			firsts[i].precision, album);
 
 		axis_test_db_exec(fx->t->db, sql);
-		if (!axis_music_file_tag_fields(fx->music, song, &f, &why))
+		if (!axis_music_file_tag_fields(fx->music, song, &f, &why, NULL))
 			g_error("%s: %s", firsts[i].expected, why);
 		g_assert_cmpstr(f.original_date, ==, firsts[i].expected);
 		axis_music_tag_fields_clear(&f);
@@ -3188,11 +3188,11 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 
 		axis_test_db_exec(fx->t->db, sql);
 	}
-	g_assert_false(axis_music_file_tag_fields(fx->music, song, &f, &why));
+	g_assert_false(axis_music_file_tag_fields(fx->music, song, &f, &why, NULL));
 	g_assert_cmpstr(why, ==, "it is not matched to a track");
 	g_assert_null(f.title);
 	g_clear_pointer(&why, g_free);
-	g_assert_false(axis_music_file_tag_fields(fx->music, G_GINT64_CONSTANT(987654321), &f, &why));
+	g_assert_false(axis_music_file_tag_fields(fx->music, G_GINT64_CONSTANT(987654321), &f, &why, NULL));
 	g_assert_cmpstr(why, ==, "it is no song of an album any more");
 	g_assert_null(f.title);
 }

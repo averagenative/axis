@@ -1606,6 +1606,30 @@ test_jobs_settings_checked(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * The configuration example, where a person looks up what pool_size must be,
+ * names every queue that axisd has and adds them up: thirteen at 1 and scan and
+ * probe, as test_pool_sized_before_migrations() has them of axisd itself.
+ */
+static void
+test_pool_size_example(void)
+{
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *list = NULL;
+	g_auto(GStrv) queues = NULL;
+	const gchar *begin;
+
+	g_assert_true(g_file_get_contents("data/axis.conf.example", &text, NULL, NULL));
+	begin = strstr(text, "(maintenance:1");
+	g_assert_nonnull(begin);
+	list = g_strndup(begin, strcspn(begin, ")"));
+	queues = g_strsplit(list, ":1", -1);
+	g_assert_cmpuint(g_strv_length(queues) - 1, ==, 15);
+	g_assert_nonnull(strstr(list, "books.mail:1"));
+	g_assert_nonnull(strstr(list, "music.tags_compare:1"));
+	g_assert_nonnull(strstr(text, "that is 15\n# plus 2, and with scan:2 and probe:2 as below, 17 plus 2."));
+}
+
+/*
  * Spec (daemon-core): A pool set too small changes nothing; a pool not set
  * fits the queues.  A pool set for an earlier build, with fewer queues, is
  * refused before any migration of this one is applied, so that the earlier
@@ -3656,6 +3680,7 @@ main(int argc, char **argv)
 		fixture_setup, test_jobs_run_in_daemon, fixture_teardown);
 	g_test_add("/daemon/jobs/settings-checked", Fixture, NULL,
 		fixture_setup, test_jobs_settings_checked, fixture_teardown);
+	g_test_add_func("/daemon/jobs/pool-size-example", test_pool_size_example);
 	g_test_add("/daemon/jobs/pool-sized-before-migrations", Fixture, NULL,
 		fixture_setup, test_pool_sized_before_migrations, fixture_teardown);
 	g_test_add("/daemon/jobs/settings-invalid", Fixture, NULL,

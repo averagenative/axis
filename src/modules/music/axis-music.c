@@ -961,7 +961,7 @@ static const AxisJobHandlerInfo handlers[] = {
 	/* On a queue of its own: a collection takes an hour and more.  Never
 	 * scheduled: only a person's request queues it. */
 	{ AXIS_MUSIC_FIX_COMPARE_KIND, AXIS_MUSIC_FIX_COMPARE_QUEUE, AXIS_MUSIC_FIX_COMPARE_ATTEMPTS, tags_compare_handler,
-	  "Comparing albums' tags with MusicBrainz", AXIS_JOB_CLASS_WORK },
+	  "Comparing albums' tags", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 

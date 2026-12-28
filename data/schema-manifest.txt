@@ -2518,6 +2518,7 @@ column	music_search.outcome_text	type=text	null=yes	default=	identity=	generated
 column	music_search.requested_by	type=text	null=yes	default=	identity=	generated=
 column	music_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_tag_album.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_tag_album.begun_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_tag_album.candidates	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
 column	music_tag_album.candidates_whole	type=boolean	null=no	default=false	identity=	generated=
 column	music_tag_album.certain_by	type=text	null=yes	default=	identity=	generated=
@@ -4133,7 +4134,7 @@ constraint	music_tag_album.music_tag_album_place	type=unique	columns=plan_id, pl
 constraint	music_tag_album.music_tag_album_plan_id_fkey	type=foreign key	columns=plan_id	references=music_tag_plan (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_release_id_fkey	type=foreign key	columns=release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_state	type=check	definition=CHECK state = ANY ARRAY['to_compare'::text, 'planned'::text, 'left'::text, 'skipped'::text, 'failed'::text] AND state = ANY ARRAY['to_compare'::text, 'failed'::text] = compared_at IS NULL AND state = 'left'::text = reason IS NOT NULL AND reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
-constraint	music_tag_album.music_tag_album_tries	type=check	definition=CHECK tries >= 0 AND error IS NULL OR char_lengtherror >= 1 AND char_lengtherror <= 1000 AND state = 'to_compare'::text OR try_at IS NULL AND state = 'to_compare'::text OR state = 'failed'::text = error IS NOT NULL	deferrable=no	valid=yes
+constraint	music_tag_album.music_tag_album_tries	type=check	definition=CHECK tries >= 0 AND error IS NULL OR char_lengtherror >= 1 AND char_lengtherror <= 1000 AND state = 'to_compare'::text OR try_at IS NULL AND begun_at IS NULL AND state = 'to_compare'::text OR state = 'failed'::text = error IS NOT NULL	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_unique	type=unique	columns=plan_id, album_id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_tag_change.music_tag_change_action	type=check	definition=CHECK CASE action WHEN 'added'::text THEN before IS NULL AND before_bytes IS NULL AND after IS NOT NULL WHEN 'removed'::text THEN before_bytes IS NOT NULL AND after IS NULL WHEN 'changed'::text THEN before_bytes IS NOT NULL AND after IS NOT NULL WHEN 'style'::text THEN before IS NOT NULL AND before_bytes IS NOT NULL AND after IS NOT NULL WHEN 'kept'::text THEN true WHEN 'same'::text THEN true ELSE false END	deferrable=no	valid=yes
 constraint	music_tag_change.music_tag_change_group	type=check	definition=CHECK field_group = ANY ARRAY['title'::text, 'artist'::text, 'album_artist'::text, 'album'::text, 'track'::text, 'disc'::text, 'date'::text, 'original_date'::text, 'release'::text, 'compilation'::text]	deferrable=no	valid=yes

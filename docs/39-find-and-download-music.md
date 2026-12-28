@@ -1154,9 +1154,11 @@ it.
   would write is covered by `tests/test-music-fix.c`, on files that the tests
   make. So is the job that compares many albums: its pace, its waits for
   other work, a stop and a restart in the middle, a cancel, a disk that
-  fails or is away, and that nothing starts it by itself. No page of this
-  version starts that job. Not tested: a disk that is mounted read-only,
-  and a real collection.
+  fails or is away, a database that is away, an album in which Axis ends or
+  that is removed meanwhile, and that nothing starts it by itself. No page
+  of this version starts that job. Not tested: a disk that is mounted
+  read-only, a real crash of Axis (the tests leave a job's thread where it
+  is, and take its job back), and a real collection.
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

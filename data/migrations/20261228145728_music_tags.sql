@@ -18,7 +18,9 @@
 --    are read, so that a comparison cut short goes on where it was.  A disk
 --    that does not read, or another fault of the system, leaves it so, with
 --    what was wrong (error), how often it was tried (tries) and when it is
---    tried again (try_at); after the last try it is 'failed'.
+--    tried again (try_at); after the last try it is 'failed'.  begun_at is
+--    set while its files are read: one still set when the comparison's job
+--    starts again is of an album in which Axis ended, which counts as a try.
 --  - music_tag_file: a file of it: the song and the track, the path, the
 --    file's identity as it was read (inode, size, times, links, mode, owner,
 --    group), the SHA-256 of its tag region, its kind and its old tags, its
@@ -110,6 +112,7 @@ CREATE TABLE music_tag_album (
 	tries            integer     NOT NULL DEFAULT 0,
 	try_at           timestamptz,
 	error            text,
+	begun_at         timestamptz,
 
 	CONSTRAINT music_tag_album_unique UNIQUE (plan_id, album_id),
 	CONSTRAINT music_tag_album_place UNIQUE (plan_id, place),
@@ -118,7 +121,7 @@ CREATE TABLE music_tag_album (
 		AND (state = 'left') = (reason IS NOT NULL)
 		AND (reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$')),
 	CONSTRAINT music_tag_album_tries CHECK (tries >= 0 AND (error IS NULL OR char_length(error) BETWEEN 1 AND 1000)
-		AND (state = 'to_compare' OR try_at IS NULL)
+		AND (state = 'to_compare' OR (try_at IS NULL AND begun_at IS NULL))
 		AND (state = 'to_compare' OR (state = 'failed') = (error IS NOT NULL))),
 	-- 'person' (chosen on the album's page), 'files' (their release id),
 	-- 'only_fit' (nothing else fits them) or 'edition_other' (taken as
