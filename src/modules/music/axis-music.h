@@ -1327,8 +1327,9 @@ axis_music_block_candidate(
  * MusicBrainz's requests, so that the last one ends about when the run does.
  * The run's end never cuts a request. */
 #define AXIS_MUSIC_IDENTIFY_ROOM_S        5
-/* When MusicBrainz asks Axis to slow down for a folder (a 503 with
- * Retry-After, or a 429, again after the wait it asked for), the run waits
+/* When MusicBrainz asks this address to slow down for a folder (a 429, or a
+ * 503 whose zone or wait is not a busy service's, again after the wait it
+ * asked for: axis_meta_musicbrainz_is_busy()), the run waits
  * this long more, twice as long each further time in a row, at most
  * AXIS_MUSIC_IDENTIFY_SLOW_MAX_S, and asks again for the same folder; one
  * the run's time does not leave room for stays as it was, and the next run
@@ -1378,9 +1379,13 @@ axis_music_set_identify_slow_ms(
  * @sure, @asked, @not_recognized: what the folders matched came to
  * @away: MusicBrainz did not answer, or was held back after its failures:
  *   the rest waits
- * @slowed: MusicBrainz asked Axis to slow down past the run's time: the
- *   folder it was at stays as it was, the next run's first
+ * @busy: MusicBrainz was busy with everyone's requests until the run's time
+ *   was up: the folder it was at stays as it was, the next run's first
+ * @slowed: MusicBrainz asked this address to slow down past the run's time:
+ *   likewise
  * @yielded: the run gave the metadata queue up to a job that waited there
+ * @answered, @turned_away: the run's requests that MusicBrainz answered, and
+ *   those it turned away because it was busy
  */
 typedef struct
 {
@@ -1391,9 +1396,16 @@ typedef struct
 	guint    asked;
 	guint    not_recognized;
 	gboolean away;
+	gboolean busy;
 	gboolean slowed;
 	gboolean yielded;
+	guint    answered;
+	guint    turned_away;
 } AxisMusicIdentifyReport;
+
+/* The run in one line, as its job and the log say it (transfer full). */
+gchar *
+axis_music_identify_said(const AxisMusicIdentifyReport *report);
 
 /* One run of the job: the library folders whose last complete scan is new
  * grouped again, then folders read and matched within the run's bounds. */

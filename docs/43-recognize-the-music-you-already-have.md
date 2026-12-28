@@ -157,11 +157,19 @@ and starts no question in the last 5 seconds of a run. What it found is
 saved for each folder as it goes, so after a restart it goes on with the
 folders that are left.
 
-When MusicBrainz asks Axis to slow down, which it does when it's busy, Axis
-waits a little longer each time, from 2 seconds up to 16, and asks again
-about the same folder. This doesn't count against the folder: it gets no
-problem and no wait. When the run's time is up first, the next run starts
-with that folder.
+At times MusicBrainz is busy with everyone's requests and turns some of them
+away, whoever asks. Axis asks again by itself, at the same pace, until the
+run's time is up. When MusicBrainz asks Axis itself to slow down, Axis waits
+a little longer each time, from 2 seconds up to 16, and asks again about the
+same folder. Neither counts against the folder: it gets no problem and no
+wait. When the run's time is up first, the next run starts with that folder.
+
+To see how busy MusicBrainz is, read the line of the job that recognizes
+your music, on the **Jobs** page or in the log. It ends, for example,
+"MusicBrainz's requests: 14 answered, 21 turned away as busy". When the
+run's time was up before MusicBrainz answered, it adds "MusicBrainz is busy,
+so Axis asks again by itself: the next run starts with the folder it was
+at".
 
 When MusicBrainz doesn't answer for a folder, the folder waits, and
 **Music on disk** shows why. Axis tries it again after 10 minutes, then

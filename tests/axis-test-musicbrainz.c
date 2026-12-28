@@ -96,6 +96,42 @@ answer_own(
 	return found;
 }
 
+/* The next place of the pattern of busy answers: whether it turns the
+ * request away.  (The stand-in answers one request at a time.) */
+static gboolean
+pattern_busy(AxisTestMusicBrainz *self)
+{
+	const gchar *pattern = g_atomic_pointer_get(&self->busy_pattern);
+	gint at;
+
+	if (pattern == NULL)
+		return FALSE;
+	at = g_atomic_int_get(&self->busy_at);
+	if ((gsize)at >= strlen(pattern))
+		return FALSE;
+	g_atomic_int_inc(&self->busy_at);
+	return pattern[at] == 'x';
+}
+
+static void
+turn_away(
+	AxisTestMusicBrainz *self,
+	AxisTestPlexAnswer  *answer,
+	gint                 wait_s
+){
+	const gchar *zone = g_atomic_pointer_get(&self->busy_zone);
+
+	g_atomic_int_inc(&self->turned_away);
+	answer_text(answer, 503, "{\"error\": \"a made-up slow-down\"}");
+	answer->headers = g_new0(gchar *, 5);
+	answer->headers[0] = g_strdup("Retry-After");
+	answer->headers[1] = g_strdup_printf("%d", wait_s);
+	if (zone != NULL) {
+		answer->headers[2] = g_strdup("X-RateLimit-Zone");
+		answer->headers[3] = g_strdup(zone);
+	}
+}
+
 static void
 handle(
 	const AxisTestPlexRequest *request,
@@ -114,10 +150,11 @@ handle(
 		return;
 	}
 	if (g_atomic_int_get(&self->busy) > 0 && !take_one(&self->busy_skip) && take_one(&self->busy)) {
-		answer_text(answer, 503, "{\"error\": \"a made-up slow-down\"}");
-		answer->headers = g_new0(gchar *, 3);
-		answer->headers[0] = g_strdup("Retry-After");
-		answer->headers[1] = g_strdup_printf("%d", g_atomic_int_get(&self->busy_wait_s));
+		turn_away(self, answer, g_atomic_int_get(&self->busy_wait_s));
+		return;
+	}
+	if (pattern_busy(self)) {
+		turn_away(self, answer, 0);
 		return;
 	}
 	if (g_strcmp0(g_atomic_pointer_get(&self->failing_path), path) == 0 || take_one(&self->failing)) {
@@ -250,6 +287,24 @@ axis_test_musicbrainz_busy(
 	g_atomic_int_set(&self->busy_wait_s, wait_s);
 	g_atomic_int_set(&self->busy_skip, skip);
 	g_atomic_int_set(&self->busy, n);
+}
+
+void
+axis_test_musicbrainz_busy_zone(
+	AxisTestMusicBrainz *self,
+	const gchar         *zone
+){
+	g_atomic_pointer_set(&self->busy_zone, (gpointer)zone);
+}
+
+void
+axis_test_musicbrainz_busy_pattern(
+	AxisTestMusicBrainz *self,
+	const gchar         *pattern
+){
+	g_atomic_pointer_set(&self->busy_pattern, NULL);
+	g_atomic_int_set(&self->busy_at, 0);
+	g_atomic_pointer_set(&self->busy_pattern, (gpointer)pattern);
 }
 
 void

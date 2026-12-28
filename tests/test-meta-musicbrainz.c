@@ -920,6 +920,7 @@ typedef struct
 	gchar  *path;
 	guint   status;
 	gchar  *retry_after;	/* (nullable) */
+	gchar  *zone;		/* (nullable) its X-RateLimit-Zone, with @retry_after */
 	gchar  *body;
 } Queued;
 
@@ -930,11 +931,33 @@ queued_free(gpointer data)
 
 	g_free(queued->path);
 	g_free(queued->retry_after);
+	g_free(queued->zone);
 	g_free(queued->body);
 	g_free(queued);
 }
 
 /* @body (taken) is the answer to the next request for @path. */
+static void
+queue_refusal(
+	Fixture     *fx,
+	const gchar *path,
+	guint        status,
+	const gchar *retry_after,
+	const gchar *zone,
+	gchar       *body
+){
+	Queued *queued = g_new0(Queued, 1);
+
+	queued->path = g_strdup(path);
+	queued->status = status;
+	queued->retry_after = g_strdup(retry_after);
+	queued->zone = g_strdup(zone);
+	queued->body = body;
+	g_mutex_lock(&fx->lock);
+	g_queue_push_tail(&fx->queued, queued);
+	g_mutex_unlock(&fx->lock);
+}
+
 static void
 queue_answer(
 	Fixture     *fx,
@@ -943,15 +966,7 @@ queue_answer(
 	const gchar *retry_after,
 	gchar       *body
 ){
-	Queued *queued = g_new0(Queued, 1);
-
-	queued->path = g_strdup(path);
-	queued->status = status;
-	queued->retry_after = g_strdup(retry_after);
-	queued->body = body;
-	g_mutex_lock(&fx->lock);
-	g_queue_push_tail(&fx->queued, queued);
-	g_mutex_unlock(&fx->lock);
+	queue_refusal(fx, path, status, retry_after, NULL, body);
 }
 
 /* The real pace (one request every 1.25 seconds), for the tests of it. */
@@ -1045,9 +1060,13 @@ handle(
 
 			answer_text(answer, queued->status, g_steal_pointer(&queued->body), length);
 			if (queued->retry_after != NULL) {
-				answer->headers = g_new0(gchar *, 3);
+				answer->headers = g_new0(gchar *, 5);
 				answer->headers[0] = g_strdup("Retry-After");
 				answer->headers[1] = g_strdup(queued->retry_after);
+				if (queued->zone != NULL) {
+					answer->headers[2] = g_strdup("X-RateLimit-Zone");
+					answer->headers[3] = g_strdup(queued->zone);
+				}
 			}
 			queued_free(queued);
 			return;
@@ -2460,6 +2479,97 @@ test_second_503(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_music_artist"), ==, 0);
 }
 
+/* Which answers say that MusicBrainz is busy, and which that this address
+ * asks too much (axis_meta_musicbrainz_is_busy()). */
+static void
+test_is_busy(void)
+{
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 1, "global"));
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 0, "global"));
+	/* (Its search servers shedding load, and a 503 that names no limit.) */
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 1, "search"));
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, AXIS_META_MUSICBRAINZ_BUSY_WAIT_S, ""));
+	g_assert_true(axis_meta_musicbrainz_is_busy(503, 1, NULL));
+	/* This address's: another zone, one that cannot be read, a long wait
+	 * whatever the zone, a 429; and a 503 that asks for no wait is a
+	 * failure. */
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, 1, "a-made-up-address"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, 1, "?"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, AXIS_META_MUSICBRAINZ_BUSY_WAIT_S + 1, "global"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, 3600, ""));
+	g_assert_false(axis_meta_musicbrainz_is_busy(429, 1, "global"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(503, -1, "global"));
+	g_assert_false(axis_meta_musicbrainz_is_busy(500, 1, "global"));
+}
+
+#define BUSY_BODY read_fixture("recorded/artist-search-503.json", NULL)
+
+/* Spec (metadata): A person's search while MusicBrainz is busy.  Turned away
+ * five times, the sixth answered: the result.  Turned away every time: six
+ * tries, then what the page says, within its time. */
+static void
+test_person_busy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	gint64 before;
+	guint i;
+
+	memset(&read, 0, sizeof(read));
+	/* (The zone in any case of letters.) */
+	for (i = 0; i < 5; i++)
+		queue_refusal(fx, "/ws/2/artist", 503, "0", i % 2 == 0 ? "global" : "Global", BUSY_BODY);
+	ASSERT_OK(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, &read, &error));
+	g_assert_cmpuint(artists->len, >, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 6);
+	g_assert_cmpuint(read.answered, ==, 1);
+	g_assert_cmpuint(read.turned_away, ==, 5);
+	g_assert_false(read.busy);
+	axis_meta_music_read_clear(&read);
+	g_clear_pointer(&artists, g_ptr_array_unref);
+
+	axis_test_plex_reset_requests(fx->api);
+	for (i = 0; i < 20; i++)
+		queue_refusal(fx, "/ws/2/artist", 503, "0", "global", BUSY_BODY);
+	before = g_get_monotonic_time();
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, &read, &error));
+	g_assert_cmpint(g_get_monotonic_time() - before, <, (gint64)AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS * 1000);
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_cmpstr(error->message, ==, "MusicBrainz is busy, and Axis asked again by itself, 6 times in all");
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, AXIS_META_MUSICBRAINZ_PERSON_TRIES);
+	g_assert_true(read.busy);
+	axis_meta_music_read_clear(&read);
+}
+
+/* A limit that names this address: sent again once, as before, whoever
+ * asks and however long the caller would ask a busy one. */
+static void
+test_address_refused(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) artists = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisMetaMusicRead read;
+	guint i;
+
+	for (i = 0; i < 20; i++)
+		queue_refusal(fx, "/ws/2/artist", 503, "0", "a-made-up-address", BUSY_BODY);
+	memset(&read, 0, sizeof(read));
+	read.busy_until_us = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", FALSE, NULL, &artists, &read, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_nonnull(strstr(error->message, "asked Axis to wait"));
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 2);
+	g_assert_false(read.busy);
+	g_assert_cmpuint(read.turned_away, ==, 0);
+	axis_meta_music_read_clear(&read);
+	g_assert_false(axis_meta_music_find_artists(fx->meta, "Bo Sample", TRUE, NULL, &artists, NULL, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 4);
+}
+
 #define BO_SAMPLE \
 	"{\"name\": \"Bo Sample\", \"joinphrase\": \"%s\", \"artist\": {\"id\": \"" A1 "\", \"name\": \"Bo Sample\"," \
 	" \"sort-name\": \"Sample, Bo\"}}"
@@ -3083,6 +3193,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/answer-429", Fixture, NULL, test_answer_429);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/retry-after-ceiling", Fixture, NULL, test_retry_after_ceiling);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/second-503", Fixture, NULL, test_second_503);
+	g_test_add_func("/meta/musicbrainz/is-busy", test_is_busy);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/person-busy", Fixture, NULL, test_person_busy);
+	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/address-refused", Fixture, NULL, test_address_refused);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/tracks-change-places", Fixture, NULL, test_tracks_change_places);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/one-fetch-an-album", Fixture, NULL, test_one_fetch_an_album);
 	AXIS_TEST_ADD_DB_CASE("/meta/musicbrainz/track-credit", Fixture, NULL, test_track_credit);

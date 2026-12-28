@@ -55,8 +55,10 @@
  * address's own.  So a 503 comes from others' load as well as from Axis's
  * own pace, and one second's wait does not always end it: a look-up was
  * refused three times in 8 seconds.  The metadata layer pauses the provider
- * for the time asked, and the provider sends the request once more when the
- * pause ends within the caller's time (axis-meta-musicbrainz.c, get()); a
+ * for the time asked, and the provider sends the request again: at its pace
+ * for as long as the caller's time allows when the zone is one of these two,
+ * and once more when it is another (axis-meta-musicbrainz.c, get(); on
+ * 2026-12-27 five of eight requests were turned away by "global"); a
  * 503 without Retry-After backs off after the second in a row, as for every
  * provider.  A 200 names the limit in X-RateLimit-Limit,
  * X-RateLimit-Remaining and X-RateLimit-Reset, which Axis does not read. */

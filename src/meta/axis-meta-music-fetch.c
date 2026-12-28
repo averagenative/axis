@@ -30,6 +30,9 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read)
 	read->whole = FALSE;
 	read->requests = 0;
 	read->status = 0;
+	read->answered = 0;
+	read->turned_away = 0;
+	read->busy = FALSE;
 }
 
 static guint
@@ -47,12 +50,14 @@ request_deadline(AxisMetaFetch *fetch)
 		background_ms(fetch->meta)) * 1000;
 }
 
-/* The provider of music, with its fetch handle filled in. */
+/* The provider of music, with its fetch handle filled in; @read (nullable)
+ * says until when a busy MusicBrainz is asked again. */
 static AxisMetaProviderEntry *
 music_provider(
 	AxisMeta       *self,
 	gboolean        person,
 	GCancellable   *cancellable,
+	const AxisMetaMusicRead *read,
 	AxisMetaFetch  *fetch,
 	GError        **error
 ){
@@ -83,6 +88,7 @@ music_provider(
 	fetch->cancellable = cancellable != NULL ? cancellable : self->cancel;
 	fetch->found_total = -1;
 	fetch->first = person;
+	fetch->busy_until_us = read != NULL ? read->busy_until_us : 0;
 	fetch->deadline_us = request_deadline(fetch);
 	return entry;
 }
@@ -140,6 +146,9 @@ finish(
 		read->left_out = fetch->partly;
 		read->requests = fetch->requests;
 		read->status = ok ? 0 : fetch->failed_status;
+		read->answered = fetch->answered;
+		read->turned_away = fetch->turned_away;
+		read->busy = !ok && fetch->busy;
 		g_free(read->why);
 		read->why = g_strdup(fetch->partly_why);
 	}
@@ -210,7 +219,7 @@ find_artists(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "there is nothing to search for");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL || !take_share(self, asker, error))
 		return FALSE;
 	ok = entry->info->music->artists(entry->info, &fetch, words, &answer, &local);
@@ -282,7 +291,7 @@ axis_meta_music_fetch_artist(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a MusicBrainz id");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, NULL, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	ok = entry->info->music->artist(entry->info, &fetch, mbid, &artist, &local);
@@ -447,7 +456,7 @@ fetch_artist_albums(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "there is no such artist");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	fetch.request_cap = request_cap;
@@ -635,6 +644,7 @@ axis_meta_music_fetch_releases(
 	g_mutex_unlock(&self->lock);
 
 	memset(&mine, 0, sizeof(mine));
+	mine.busy_until_us = read != NULL ? read->busy_until_us : 0;
 	ok = fetch_releases_now(self, title_id, person, cancellable, &mine, &local);
 
 	g_mutex_lock(&self->lock);
@@ -694,7 +704,7 @@ fetch_releases_now(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "there is no such album");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	ok = read_pages(entry, &fetch, releases_page, title->provider_id, AXIS_META_MUSIC_MAX_RELEASES, all, &count, &whole,
@@ -766,7 +776,7 @@ axis_meta_music_fetch_release(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a MusicBrainz id");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	ok = entry->info->music->release(entry->info, &fetch, mbid, &release, &group, &local);
@@ -838,7 +848,7 @@ axis_meta_music_find_albums(
 	} else {
 		text = g_strdup(what);
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	ok = entry->info->search(entry->info, &fetch, AXIS_META_KIND_ALBUM, text, 0, 1, &titles, &local);
@@ -894,7 +904,7 @@ axis_meta_music_fetch_album(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a MusicBrainz id");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	ok = entry->info->title(entry->info, &fetch, AXIS_META_KIND_ALBUM, mbid, &title, &local);
@@ -950,7 +960,7 @@ axis_meta_music_find_recordings(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "there is nothing to search for");
 		return FALSE;
 	}
-	entry = music_provider(self, person, cancellable, &fetch, error);
+	entry = music_provider(self, person, cancellable, read, &fetch, error);
 	if (entry == NULL)
 		return FALSE;
 	ok = entry->info->music->recordings(entry->info, &fetch, words, by, recordings, &local);

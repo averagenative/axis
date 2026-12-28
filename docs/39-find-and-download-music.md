@@ -99,6 +99,11 @@ four seconds for its turn, and then the page says that MusicBrainz didn't
 answer. When MusicBrainz asks Axis to slow down, Axis waits as long as
 MusicBrainz says before it asks again.
 
+At times MusicBrainz is busy with everyone's requests and turns some of them
+away, whoever asks. Axis then asks again by itself at the same pace: up to
+six times, within about eight seconds, for a look-up that a person waits
+for.
+
 ## Find and add an album
 
 1. Open **Media**, then **Music**, then **Add music**.
@@ -857,6 +862,7 @@ it.
 | **Music** is missing from **Media** | The Music module is off. | Switch it on under **System**, then **General**, then **Modules**. |
 | The search box shows no album that you know exists | The search box shows only the albums that Axis has stored, and asks MusicBrainz for artists alone. | Select **Find "..." on Add music** below the results, or open the artist's page. |
 | "Press Enter to look for artists on MusicBrainz too." | The results were the ones that appear as you type, which ask MusicBrainz nothing. | Press Enter. |
+| "MusicBrainz did not answer: MusicBrainz is busy, and Axis asked again by itself, 6 times in all." | MusicBrainz is busy with everyone's requests, and turned this one away each time. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
 | "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
 | "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about 1.25 seconds. |
 | "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |

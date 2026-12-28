@@ -83,6 +83,7 @@
 
 #include "jobs/axis-job-lifecycle.h"
 #include "library/axis-library-name.h"
+#include "meta/axis-meta-musicbrainz.h"
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-format.h"
 #include "modules/music/axis-music-words.h"
@@ -2957,6 +2958,39 @@ failed:
 	return FALSE;
 }
 
+/* What a look-up sent: how many requests, and whether it failed because
+ * MusicBrainz was busy until its time was up. */
+typedef struct
+{
+	guint    sent;
+	gboolean busy;
+} Asked;
+
+/* A look-up about to be made: MusicBrainz busy, it is asked again until
+ * @until, the time after which the run starts no look-up. */
+static void
+ask_until(
+	AxisMetaMusicRead *read,
+	gint64             until
+){
+	memset(read, 0, sizeof(*read));
+	read->busy_until_us = until;
+}
+
+/* The look-up over, whatever came of it: into *@asked and the run's count. */
+static void
+asked_done(
+	AxisMetaMusicRead        *read,
+	Asked                    *asked,
+	AxisMusicIdentifyReport  *report
+){
+	asked->sent = read->requests;
+	asked->busy = read->busy;
+	report->answered += read->answered;
+	report->turned_away += read->turned_away;
+	axis_meta_music_read_clear(read);
+}
+
 /* The stored album of MusicBrainz id @mbid, 0 for none. */
 static gint64
 stored_group(
@@ -2976,17 +3010,20 @@ stored_group(
 
 /* The albums a search found that may be the folder's: credited to an
  * artist of the name it gives (when it gives one), of its title.  A
- * person's search keeps what it found when none is.  *@sent: the requests
- * the search sent, whether it worked or not. */
+ * person's search keeps what it found when none is.  *@asked: what the
+ * search sent, whether it worked or not; a busy MusicBrainz is asked again
+ * until @until. */
 static gboolean
 search_groups(
 	AxisMusic     *self,
 	const gchar   *artist,
 	const gchar   *album,
 	gboolean       person,
+	gint64         until,
 	GCancellable  *cancellable,
 	GArray       **kept,
-	guint         *sent,
+	Asked         *asked,
+	AxisMusicIdentifyReport *report,
 	GError       **error
 ){
 	g_autoptr(GArray) found = NULL;
@@ -2996,10 +3033,9 @@ search_groups(
 	guint i;
 
 	*kept = g_array_new(FALSE, FALSE, sizeof(gint64));
-	memset(&read, 0, sizeof(read));
+	ask_until(&read, until);
 	ok = axis_meta_music_find_albums(self->meta, artist, album, person, cancellable, &found, &read, error);
-	*sent = read.requests;
-	axis_meta_music_read_clear(&read);
+	asked_done(&read, asked, report);
 	if (!ok)
 		return FALSE;
 	conn = axis_db_pool_acquire(self->pool, error);
@@ -3037,8 +3073,10 @@ typedef enum
 {
 	LOOKED_UP,		/* answered */
 	LOOKED_LATER,		/* the run's time is up, or it was cancelled: the folder stays as it is */
-	LOOKED_SLOW,		/* MusicBrainz asked Axis to slow down: the folder stays as it is, and the run
-				 * asks again for it after a pause, or the next run does */
+	LOOKED_BUSY,		/* MusicBrainz was busy until the run's time was up, each time it was asked: the
+				 * folder stays as it is, and the next run starts with it */
+	LOOKED_SLOW,		/* MusicBrainz asked this address to slow down: the folder stays as it is, and
+				 * the run asks again for it after a pause, or the next run does */
 	LOOKED_HELD,		/* nothing reached MusicBrainz (held back after its failures, a pause it asked
 				 * for past the request's time, no room in its budget): the folder stays as it
 				 * is, and the run stops */
@@ -3047,11 +3085,13 @@ typedef enum
 
 /*
  * What an error of the metadata layer means for the folder, after a look-up
- * that sent @sent requests.  A refusal before anything was sent is never the
+ * that sent what @asked says.  A refusal before anything was sent is never the
  * folder's, nor MusicBrainz's answer: the back-off after failures, a pause
- * past the request's time, the module off (LOOKED_HELD).  A 503 with
- * Retry-After or a 429, met again by the provider's one repeat, is
- * MusicBrainz asking Axis to slow down (LOOKED_SLOW), never a failure.  A
+ * past the request's time, the module off (LOOKED_HELD).  MusicBrainz busy
+ * with everyone's requests, asked again at the pace until the run's time was
+ * up, is LOOKED_BUSY; a 429, or a 503 with a wait that is this address's,
+ * met again by the provider's one repeat, is MusicBrainz asking Axis to slow
+ * down (LOOKED_SLOW); neither is a failure.  A
  * failure is what reached MusicBrainz and came back without an answer: a
  * connection that failed, a 5xx without a wait, its own time limit, an answer
  * that cannot be read (LOOKED_FAILED).
@@ -3060,7 +3100,7 @@ static Looked
 looked_of(
 	const GError  *error,
 	GCancellable  *cancellable,
-	guint          sent
+	const Asked   *asked
 ){
 	if (error == NULL)
 		return LOOKED_UP;
@@ -3068,10 +3108,10 @@ looked_of(
 		return LOOKED_LATER;
 	if (!away(error))
 		return LOOKED_UP;
-	if (sent == 0 || error->code == AXIS_META_ERROR_NO_KEY || error->code == AXIS_META_ERROR_SHARE)
+	if (asked->sent == 0 || error->code == AXIS_META_ERROR_NO_KEY || error->code == AXIS_META_ERROR_SHARE)
 		return LOOKED_HELD;
 	if (error->code == AXIS_META_ERROR_RATE_LIMITED)
-		return LOOKED_SLOW;
+		return asked->busy ? LOOKED_BUSY : LOOKED_SLOW;
 	return LOOKED_FAILED;
 }
 
@@ -3101,7 +3141,9 @@ lookup_failed(
 	*came = looked;
 	if (looked == LOOKED_LATER)
 		return TRUE;
-	if (looked == LOOKED_SLOW)
+	if (looked == LOOKED_BUSY)
+		problem = g_strdup("MusicBrainz is busy with everyone's requests, so Axis asks again by itself.");
+	else if (looked == LOOKED_SLOW)
 		problem = g_strdup_printf("MusicBrainz asked Axis to slow down (%s). Axis asks again later.", said);
 	else if (looked == LOOKED_HELD)
 		problem = g_strdup_printf("MusicBrainz was not asked (%s). Axis asks again later.", said);
@@ -3114,11 +3156,15 @@ lookup_failed(
 		g_free(unit->drop->reason);
 		unit->drop->state = g_strdup("later");
 		unit->drop->reason = g_steal_pointer(&problem);
-		report->away = looked != LOOKED_SLOW;
+		report->away = looked != LOOKED_SLOW && looked != LOOKED_BUSY;
 		return TRUE;
 	}
 	if (looked == LOOKED_SLOW) {
 		g_debug("music: folder %" G_GINT64_FORMAT ": MusicBrainz asked Axis to slow down: %s", unit->id, said);
+		return TRUE;
+	}
+	if (looked == LOOKED_BUSY) {
+		g_debug("music: folder %" G_GINT64_FORMAT " stays as it was: %s", unit->id, said);
 		return TRUE;
 	}
 	report->away = TRUE;
@@ -3191,6 +3237,7 @@ weigh_title(
 	gboolean                   person,
 	gint64                     until,
 	GCancellable              *cancellable,
+	AxisMusicIdentifyReport   *report,
 	Group2                   **out,
 	Looked                    *looked,
 	GError                   **local,
@@ -3211,19 +3258,18 @@ weigh_title(
 			return FALSE;
 		if (axis_db_result_get_n_rows(fetched) == 0) {
 			AxisMetaMusicRead read;
+			Asked asked;
 			gboolean ok;
-			guint sent;
 
 			if (time_up(until)) {
 				*looked = LOOKED_LATER;
 				return TRUE;
 			}
-			memset(&read, 0, sizeof(read));
+			ask_until(&read, until);
 			ok = axis_meta_music_fetch_releases(self->meta, title, person, cancellable, &read, local);
-			sent = read.requests;
-			axis_meta_music_read_clear(&read);
+			asked_done(&read, &asked, report);
 			if (!ok) {
-				*looked = looked_of(*local, cancellable, sent);
+				*looked = looked_of(*local, cancellable, &asked);
 				if (*looked == LOOKED_UP)
 					*looked = LOOKED_FAILED;
 				return TRUE;
@@ -3248,23 +3294,26 @@ weigh_title(
 
 /* The albums a search by the files' tags, then by the folders' names,
  * finds, added to @ids; %FALSE with *@local when MusicBrainz did not
- * answer, *@sent the requests of the search that did not. */
+ * answer, *@asked what the search that did not had sent. */
 static gboolean
 search_by_words(
 	AxisMusic     *self,
 	const Unit    *unit,
+	gint64         until,
 	GCancellable  *cancellable,
 	GArray        *ids,
 	gboolean      *searched,
-	guint         *sent,
+	Asked         *asked,
+	AxisMusicIdentifyReport *report,
 	GError       **local
 ){
-	*sent = 0;
+	memset(asked, 0, sizeof(*asked));
 	if (unit->album != NULL) {
 		g_autoptr(GArray) found = NULL;
 
 		*searched = TRUE;
-		if (!search_groups(self, unit->artist, unit->album, FALSE, cancellable, &found, sent, local))
+		if (!search_groups(self, unit->artist, unit->album, FALSE, until, cancellable, &found, asked, report,
+		        local))
 			return FALSE;
 		add_ids(ids, found);
 	}
@@ -3274,7 +3323,7 @@ search_by_words(
 
 		*searched = TRUE;
 		if (!search_groups(self, unit->name_artist != NULL ? unit->name_artist : unit->artist, unit->name_album,
-		        FALSE, cancellable, &found, sent, local))
+		        FALSE, until, cancellable, &found, asked, report, local))
 			return FALSE;
 		add_ids(ids, found);
 	}
@@ -3456,7 +3505,8 @@ album_misfit_words(
  * recognized, "lookup_failed") when MusicBrainz answered for another folder
  * in this run (@others).  Any other look-up that did not answer leaves the
  * folder as it was, and *@came says why (lookup_failed()): LOOKED_LATER (its
- * time is up at @until, or it was cancelled), LOOKED_SLOW, LOOKED_HELD.
+ * time is up at @until, or it was cancelled), LOOKED_BUSY, LOOKED_SLOW,
+ * LOOKED_HELD.
  * LOOKED_UP: it was decided.
  */
 static gboolean judge(AxisMusic *self, Unit *unit, gint64 until, gboolean others, GCancellable *cancellable,
@@ -3512,7 +3562,7 @@ judge(
 	gint64 tagged_title = 0;
 	Looked looked = LOOKED_UP;
 	Outcome outcome;
-	guint sent = 0;
+	Asked asked = { 0, FALSE };
 	guint i;
 	gboolean ok = TRUE;
 
@@ -3563,7 +3613,8 @@ judge(
 			*came = LOOKED_LATER;
 			return TRUE;
 		}
-		ok = search_groups(self, unit->search_artist, unit->search_album, TRUE, cancellable, &found, &sent, &local);
+		ok = search_groups(self, unit->search_artist, unit->search_album, TRUE, until, cancellable, &found, &asked,
+			report, &local);
 		if (ok)
 			add_ids(ids, found);
 	} else if (unit->known > 0) {
@@ -3576,12 +3627,11 @@ judge(
 			*came = LOOKED_LATER;
 			return TRUE;
 		}
-		memset(&read, 0, sizeof(read));
 		if (unit->release_mbid != NULL) {
+			ask_until(&read, until);
 			ok = axis_meta_music_fetch_release(self->meta, unit->release_mbid, FALSE, cancellable, &title, &read,
 				&local);
-			sent = read.requests;
-			axis_meta_music_read_clear(&read);
+			asked_done(&read, &asked, report);
 			if (ok && title > 0) {
 				g_array_append_val(ids, title);
 				only = unit->release_mbid;
@@ -3595,10 +3645,10 @@ judge(
 			if (title < 0)
 				return FALSE;
 			if (title == 0) {
+				ask_until(&read, until);
 				ok = axis_meta_music_fetch_album(self->meta, unit->group_mbid, FALSE, cancellable, &title, &read,
 					&local);
-				sent = read.requests;
-				axis_meta_music_read_clear(&read);
+				asked_done(&read, &asked, report);
 				if (!ok && g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND)) {
 					g_clear_error(&local);
 					ok = TRUE;
@@ -3608,10 +3658,10 @@ judge(
 				g_array_append_val(ids, title);
 		}
 		if (ok && ids->len == 0)
-			ok = search_by_words(self, unit, cancellable, ids, &searched, &sent, &local);
+			ok = search_by_words(self, unit, until, cancellable, ids, &searched, &asked, report, &local);
 	}
 	if (!ok) {
-		looked = looked_of(local, cancellable, sent);
+		looked = looked_of(local, cancellable, &asked);
 		if (looked != LOOKED_UP)
 			return lookup_failed(self, unit, looked, local, others, report, came, error);
 		if (local != NULL && local->domain == AXIS_META_ERROR) {
@@ -3643,7 +3693,8 @@ judge(
 	for (i = 0; i < ids->len && groups->len < GROUPS_WEIGHED + (person ? 2 : 0); i++) {
 		Group2 *group = NULL;
 
-		if (!weigh_title(self, unit, facts, g_array_index(ids, gint64, i), only, person, until, cancellable, &group,
+		if (!weigh_title(self, unit, facts, g_array_index(ids, gint64, i), only, person, until, cancellable, report,
+		        &group,
 		        &looked, &local, error))
 			return FALSE;
 		if (looked != LOOKED_UP)
@@ -3663,8 +3714,8 @@ judge(
 		Group2 *all = NULL;
 		const Group2 *tagged = g_ptr_array_index(groups, 0);
 
-		if (!weigh_title(self, unit, facts, tagged->title_id, NULL, person, until, cancellable, &all, &looked, &local,
-		        error))
+		if (!weigh_title(self, unit, facts, tagged->title_id, NULL, person, until, cancellable, report, &all, &looked,
+		        &local, error))
 			return FALSE;
 		if (looked != LOOKED_UP)
 			return lookup_failed(self, unit, looked, local, others, report, came, error);
@@ -3695,7 +3746,8 @@ judge(
 		 * is preferred only between fits that are otherwise alike.) */
 		unit->release_wrong = TRUE;
 		g_ptr_array_set_size(groups, 0);
-		if (!weigh_title(self, unit, facts, title, NULL, person, until, cancellable, &group, &looked, &local, error))
+		if (!weigh_title(self, unit, facts, title, NULL, person, until, cancellable, report, &group, &looked, &local,
+		        error))
 			return FALSE;
 		if (looked != LOOKED_UP)
 			return lookup_failed(self, unit, looked, local, others, report, came, error);
@@ -3705,15 +3757,15 @@ judge(
 			*came = LOOKED_LATER;
 			return TRUE;
 		}
-		if (!search_by_words(self, unit, cancellable, more, &searched, &sent, &local)) {
-			looked = looked_of(local, cancellable, sent);
+		if (!search_by_words(self, unit, until, cancellable, more, &searched, &asked, report, &local)) {
+			looked = looked_of(local, cancellable, &asked);
 			if (looked != LOOKED_UP)
 				return lookup_failed(self, unit, looked, local, others, report, came, error);
 			g_clear_error(&local);
 		}
 		for (i = 1; i < more->len && groups->len < GROUPS_WEIGHED; i++) {
 			if (!weigh_title(self, unit, facts, g_array_index(more, gint64, i), NULL, person, until, cancellable,
-			        &group, &looked, &local, error))
+			        report, &group, &looked, &local, error))
 				return FALSE;
 			if (looked != LOOKED_UP)
 				return lookup_failed(self, unit, looked, local, others, report, came, error);
@@ -3847,7 +3899,7 @@ judge(
 				gboolean linked_ok;
 
 				if (!weigh_title(self, unit, facts, best->title_id, unit->release_mbid, person, until, cancellable,
-				        &tagged, &looked, &local, error))
+				        report, &tagged, &looked, &local, error))
 					return FALSE;
 				if (tagged != NULL && (!tagged->fitted || !is_tagged(tagged->best, unit->release_mbid))) {
 					group2_free(tagged);
@@ -4032,8 +4084,8 @@ next_unit(
 		 * folder never tried, and of those the one due longest first, so
 		 * that a folder that fails again goes to the back and never holds
 		 * the front (the first real collection, 2026-12-27).  A folder a run
-		 * left as it was (its time ran out, MusicBrainz asked Axis to slow
-		 * down or was not asked) keeps its place: the next run starts with
+		 * left as it was (its time ran out, MusicBrainz was busy, asked
+		 * Axis to slow down or was not asked) keeps its place: the next run starts with
 		 * it. */
 		ok = axis_db_pool_exec(self->pool, "SELECT id FROM music_disk_unit u WHERE state = 'pending' AND files_read"
 		        " AND kind = 'album' AND gone_at IS NULL AND (retry_after IS NULL OR retry_after <= now())"
@@ -4086,14 +4138,16 @@ queue_wanted(
 }
 
 /* Whether MusicBrainz is held back past the monotonic time @start_by: a
- * pause it asked for (*@paused), or the back-off after its failures (the
- * metadata layer's limiter).  The run then asks nothing and marks no folder:
+ * pause it asked for (*@paused; *@busy, one as short as a busy MusicBrainz
+ * asks everyone for), or the back-off after its failures (the metadata
+ * layer's limiter).  The run then asks nothing and marks no folder:
  * neither is the folders' doing. */
 static gboolean
 held_past(
 	AxisMusic  *self,
 	gint64      start_by,
-	gboolean   *paused
+	gboolean   *paused,
+	gboolean   *busy
 ){
 	const AxisMetaProviderInfo *info = axis_music_provider(self);
 	gint64 start_by_real = g_get_real_time() + (start_by - g_get_monotonic_time());
@@ -4101,6 +4155,7 @@ held_past(
 	guint i;
 
 	*paused = FALSE;
+	*busy = FALSE;
 	for (i = 0; info != NULL && i < axis_meta_n_providers(self->meta); i++) {
 		AxisMetaProviderStatus status;
 
@@ -4109,6 +4164,8 @@ held_past(
 		axis_meta_provider_status(self->meta, i, &status);
 		held = MAX(status.limit.paused_until_us, status.limit.backoff_until_us) > start_by_real;
 		*paused = held && status.limit.paused_until_us >= status.limit.backoff_until_us;
+		*busy = *paused && status.limit.paused_until_us - g_get_real_time() <=
+			(gint64)AXIS_META_MUSICBRAINZ_BUSY_WAIT_S * G_USEC_PER_SEC;
 		axis_meta_provider_status_clear(&status);
 		break;
 	}
@@ -4116,7 +4173,8 @@ held_past(
 }
 
 /* The run's own pause after the @n-th time in a row (from 1) that
- * MusicBrainz asked Axis to slow down for a folder, on top of the wait it
+ * MusicBrainz asked this address to slow down for a folder (never when it
+ * was busy: the provider asks again then, at its pace), on top of the wait it
  * asked for, which the limiter keeps: AXIS_MUSIC_IDENTIFY_SLOW_S, twice as
  * long each further time, at most AXIS_MUSIC_IDENTIFY_SLOW_MAX_S (2, 4, 8,
  * 16, 16 seconds); for tests, that many milliseconds of identify_slow_ms. */
@@ -4151,6 +4209,26 @@ pause_for(
 		g_usleep((gulong)MIN(left, 100000));
 	}
 	return FALSE;
+}
+
+gchar *
+axis_music_identify_said(const AxisMusicIdentifyReport *report)
+{
+	GString *said = g_string_new(NULL);
+
+	g_string_append_printf(said, "%u folders read, %u looked at: %u recognized, %u wait for you, %u not recognized",
+		report->read, report->looked, report->sure, report->asked, report->not_recognized);
+	if (report->answered + report->turned_away > 0)
+		g_string_append_printf(said, "; MusicBrainz's requests: %u answered, %u turned away as busy", report->answered,
+			report->turned_away);
+	if (report->away)
+		g_string_append(said, "; MusicBrainz could not be asked, so the rest waits");
+	if (report->busy)
+		g_string_append(said, "; MusicBrainz is busy, so Axis asks again by itself: the next run starts with the folder "
+			"it was at");
+	if (report->slowed)
+		g_string_append(said, "; MusicBrainz asked Axis to slow down, so the next run starts with the folder it was at");
+	return g_string_free(said, FALSE);
 }
 
 gboolean
@@ -4204,14 +4282,16 @@ axis_music_identify_run(
 	}
 	/* Matching, within the run's time: a person's job on the metadata queue
 	 * goes first, a folder MusicBrainz does not answer for waits while the
-	 * others go on, and one it asks Axis to slow down for is asked about
-	 * again after a pause, or by the next run, as it was. */
+	 * others go on, one it is busy for is asked about again at the pace
+	 * until the run's time is up (the provider's get()), and one it asks
+	 * Axis to slow down for after a pause; or by the next run, as it was. */
 	while (g_get_monotonic_time() < start_by && folders < AXIS_MUSIC_IDENTIFY_RUN_FOLDERS &&
 	       !g_cancellable_is_cancelled(cancellable)) {
 		gint64 unit;
 		Looked came = LOOKED_UP;
 		gboolean wanted = FALSE;
 		gboolean paused = FALSE;
+		gboolean busy = FALSE;
 
 		/* (After one folder at least, so that a queue that is never empty
 		 * does not keep recognition from going on.) */
@@ -4230,8 +4310,10 @@ axis_music_identify_run(
 		/* MusicBrainz held back past the run's time (a long wait it asked
 		 * for, the back-off after its failures): nothing is asked, and the
 		 * folder stays as it was, the next run's first. */
-		if (held_past(self, start_by, &paused)) {
-			if (paused)
+		if (held_past(self, start_by, &paused, &busy)) {
+			if (busy)
+				report->busy = TRUE;
+			else if (paused)
 				report->slowed = TRUE;
 			else
 				report->away = TRUE;
@@ -4239,6 +4321,12 @@ axis_music_identify_run(
 		}
 		if (!examine(self, unit, start_by, answered, cancellable, report, &came, error))
 			return FALSE;
+		/* (Busy to the run's end: the folder as it was.) */
+		if (came == LOOKED_BUSY) {
+			report->looked--;
+			report->busy = TRUE;
+			break;
+		}
 		/* (The same folder after the pause, counted once; its time over
 		 * before it was asked again, it stays as it was.) */
 		if (came == LOOKED_SLOW || (came == LOOKED_LATER && slowed > 0)) {

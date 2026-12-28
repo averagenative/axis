@@ -60,6 +60,26 @@ G_BEGIN_DECLS
 /* The requests of an hour at that pace: 2,880. */
 #define AXIS_META_MUSICBRAINZ_HOUR        (3600 * 1000 / AXIS_META_MUSICBRAINZ_INTERVAL_MS)
 
+/*
+ * Turned away because MusicBrainz is busy.  Its 503 with "Retry-After: 1"
+ * and "X-RateLimit-Zone: global" is a limit of everyone's requests together,
+ * which turns away a share of them whoever asks (measured on 2026-12-27: five
+ * of eight, at one every two seconds), so the request is sent again at the
+ * pace above, which honours the second asked for, with no growing pause.
+ *
+ * A person's request is sent at most this many times in all, and again only
+ * within AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS of its start: six turns of the
+ * pace are 6.25 seconds, and a turn may be taken by the background before the
+ * first.  With six in ten turned away, six tries fail 5 times in 100 (two
+ * failed 36 times).
+ */
+#define AXIS_META_MUSICBRAINZ_PERSON_TRIES   6
+#define AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS 7500
+/* A busy MusicBrainz asks for a second.  A longer wait is asked of this
+ * address, or is no matter of turns: it is not repeated against, whatever
+ * its zone says. */
+#define AXIS_META_MUSICBRAINZ_BUSY_WAIT_S    2
+
 /* The most bytes of one answer read (design.md section 2): 4 MB, 4,000,000
  * bytes.  An honest answer of MusicBrainz's spends 15 to 21 bytes a value
  * written compactly (the fixtures), and at least 10, so one of this size
@@ -89,6 +109,26 @@ G_BEGIN_DECLS
 
 const AxisMetaProviderInfo *
 axis_meta_musicbrainz_get_info(void);
+
+/**
+ * axis_meta_musicbrainz_is_busy:
+ * @status: an answer's status
+ * @wait_s: its Retry-After in seconds, -1 for none
+ * @zone: its X-RateLimit-Zone in lower case, "" for none
+ *
+ * Whether the answer says that MusicBrainz is busy, and not that this address
+ * or Axis asks too much: a 503 that asks for a wait of at most
+ * %AXIS_META_MUSICBRAINZ_BUSY_WAIT_S seconds, by a limit of the whole service
+ * ("global"), of its search servers ("search", which shed load: assumption
+ * A1), or with no zone named.  Any other zone, a longer wait and a 429 are
+ * this address's.
+ */
+gboolean
+axis_meta_musicbrainz_is_busy(
+	guint        status,
+	gint64       wait_s,
+	const gchar *zone
+);
 
 /* The path on the image origin of cover @ref ("/release-group/<id>" or
  * "/release/<id>") at @size: its front at 250, 500 or 1200 pixels; %NULL for

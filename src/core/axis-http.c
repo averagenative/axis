@@ -241,6 +241,7 @@ axis_http_response_clear(AxisHttpResponse *response)
 	response->status = 0;
 	response->retry_after_s = -1;
 	response->ratelimit_wait_s = -1;
+	response->ratelimit_zone[0] = '\0';
 	response->sent = FALSE;
 	response->offsite = FALSE;
 	response->challenged = FALSE;
@@ -977,6 +978,28 @@ ratelimit_header(
 	return g_strdup(value);
 }
 
+/* An X-RateLimit-Zone header into @zone (AxisHttpResponse.ratelimit_zone). */
+static void
+ratelimit_zone(
+	SoupMessageHeaders *headers,
+	gchar               zone[AXIS_HTTP_RATELIMIT_ZONE_BYTES]
+){
+	const gchar *value = soup_message_headers_get_one(headers, "X-RateLimit-Zone");
+	gsize i;
+
+	zone[0] = '\0';
+	if (value == NULL || value[0] == '\0')
+		return;
+	for (i = 0; value[i] != '\0'; i++) {
+		if (i + 1 >= AXIS_HTTP_RATELIMIT_ZONE_BYTES || !g_ascii_isgraph(value[i])) {
+			g_strlcpy(zone, "?", AXIS_HTTP_RATELIMIT_ZONE_BYTES);
+			return;
+		}
+		zone[i] = g_ascii_tolower(value[i]);
+	}
+	zone[i] = '\0';
+}
+
 /* What the answer said beside its body, for the caller. */
 static void
 note_response(
@@ -993,6 +1016,7 @@ note_response(
 	run->response->retry_after_s = -1;
 	run->response->ratelimit_wait_s = -1;
 	run->response->challenged = FALSE;
+	run->response->ratelimit_zone[0] = '\0';
 	g_clear_pointer(&run->response->content_type, g_free);
 	g_clear_pointer(&run->response->ratelimit_policy, g_free);
 	g_clear_pointer(&run->response->ratelimit, g_free);
@@ -1009,6 +1033,7 @@ note_response(
 		const gchar *mitigated = soup_message_headers_get_one(headers, "cf-mitigated");
 		const gchar *remaining = soup_message_headers_get_one(headers, "x-ratelimit-remaining");
 
+		ratelimit_zone(headers, run->response->ratelimit_zone);
 		/* Out of allowance (or not said): when it returns. */
 		if (remaining == NULL || g_strcmp0(remaining, "0") == 0)
 			run->response->ratelimit_wait_s = axis_http_parse_ratelimit_reset(
@@ -1433,6 +1458,7 @@ request(
 		response->refusal = NULL;
 		response->challenged = FALSE;
 		response->ratelimit_policy = NULL;
+		response->ratelimit_zone[0] = '\0';
 		response->ratelimit = NULL;
 	}
 	peer = config->peer != NULL ? config->peer : "the media server";

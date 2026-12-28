@@ -1379,6 +1379,16 @@ axis_meta_get_data_dir_path(AxisMeta *self);
  * @status: when it failed on the provider's answer of an error status (a
  *   4xx or a 5xx), that status; 0 when it worked, or failed with no such
  *   answer (not reached, too slow, an answer that could not be read)
+ * @answered: of the requests, those MusicBrainz answered (that it knows no
+ *   such thing is an answer)
+ * @turned_away: of them, those it turned away because it was busy
+ * @busy: it failed because MusicBrainz was busy to the end of the time or
+ *   the tries it had (a limit of the whole service, never of this address)
+ * @busy_until_us: (in): until when (g_get_monotonic_time()) a request that
+ *   MusicBrainz turns away because it is busy may be sent again, at the
+ *   provider's pace; 0 for the default, a person's
+ *   %AXIS_META_MUSICBRAINZ_PERSON_TRIES times in all and the background's
+ *   twice.  axis_meta_music_read_clear() leaves it as it is
  * @whole: the list was read to its end, the count the answers give reached
  *   by the entries they listed and by distinct ones (or, without a count, a
  *   page short of a full one), none of it left out, and no more than Axis
@@ -1396,6 +1406,10 @@ typedef struct
 	gboolean  whole;
 	guint     requests;
 	guint     status;
+	guint     answered;
+	guint     turned_away;
+	gboolean  busy;
+	gint64    busy_until_us;
 } AxisMetaMusicRead;
 
 void
@@ -1407,7 +1421,9 @@ axis_meta_music_read_clear(AxisMetaMusicRead *read);
  * for the answer, as on the Add page), its requests go before the
  * background's, and each waits for its turn a few seconds at most
  * (%AXIS_META_DEFAULT_WAIT_MS), so that a long pause the provider asked for
- * fails it at once rather than holding the page.  They are for an
+ * fails it at once rather than holding the page; one turned away because
+ * the provider is busy is sent again a few times (AxisMetaMusicRead.busy_until_us).
+ * They are for an
  * administrator's pages and for jobs; what a person who is not an
  * administrator causes goes through a function that names them
  * (axis_meta_music_find_artists_for()), within their share of the
