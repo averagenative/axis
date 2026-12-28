@@ -226,6 +226,86 @@ axis_meta_musicbrainz_query(
 	return g_strdup_printf("%s:\"%s\" AND artist:\"%s\"", field, own, by);
 }
 
+/* The words of @text joined with " AND " in at most @room bytes, or %NULL;
+ * *@all: whether every word fitted. */
+static gchar *
+words_joined(
+	const gchar *text,
+	gsize        room,
+	gboolean    *all
+){
+	g_auto(GStrv) words = g_strsplit(text, " ", -1);
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	*all = TRUE;
+	for (i = 0; words[i] != NULL; i++) {
+		g_autofree gchar *lower = NULL;
+		g_autofree gchar *word = NULL;
+
+		if (words[i][0] == '\0' || !g_utf8_validate(words[i], -1, NULL))
+			continue;
+		lower = g_utf8_strdown(words[i], -1);
+		/* (Its own room is twice its bytes, so that it is escaped whole.) */
+		word = axis_meta_music_query_words(lower, 2 * strlen(lower));
+		if (word == NULL)
+			continue;
+		if (out->len + (out->len > 0 ? 5 : 0) + strlen(word) > room) {
+			*all = FALSE;
+			break;
+		}
+		if (out->len > 0)
+			g_string_append(out, " AND ");
+		g_string_append(out, word);
+	}
+	return g_string_free(out, out->len == 0);
+}
+
+/* "(a AND b)", or of several "((a AND b) OR (c))", in at most @room bytes. */
+static gchar *
+any_of(
+	const gchar *const *texts,
+	gsize               room
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	guint n = 0;
+	guint i;
+
+	for (i = 0; texts != NULL && texts[i] != NULL; i++) {
+		/* (Its own brackets, " OR " before it, and those about them all.) */
+		gsize taken = out->len + (n > 0 ? 4 : 0) + 4;
+		g_autofree gchar *joined = NULL;
+		gboolean all = FALSE;
+
+		if (taken >= room)
+			break;
+		joined = words_joined(texts[i], room - taken, &all);
+		if (joined == NULL || (n > 0 && !all))
+			continue;
+		g_string_append_printf(out, "%s(%s)", n > 0 ? " OR " : "", joined);
+		n++;
+	}
+	if (n == 0)
+		return NULL;
+	return n == 1 ? g_strdup(out->str) : g_strdup_printf("(%s)", out->str);
+}
+
+gchar *
+axis_meta_musicbrainz_words_query(
+	const gchar        *field,
+	const gchar *const *words,
+	const gchar *const *artists
+){
+	/* field:... AND artist:... */
+	const gsize room = AXIS_META_MUSIC_QUERY_MAX_BYTES - strlen(field) - 1 - strlen(" AND artist:");
+	g_autofree gchar *by = any_of(artists, room / 2);
+	g_autofree gchar *own = by != NULL ? any_of(words, room - strlen(by)) : NULL;
+
+	if (own == NULL)
+		return NULL;
+	return g_strdup_printf("%s:%s AND artist:%s", field, own, by);
+}
+
 /* The query parameter's value: the query escaped for the address. */
 static gchar *
 query_param(const gchar *query)
@@ -250,6 +330,33 @@ note_page(
 
 /* ── The table's calls: albums ──────────────────────────────────── */
 
+/* One page of the release groups that @query finds. */
+static gboolean
+search_groups(
+	AxisMetaFetch  *fetch,
+	const gchar    *query,
+	guint           page,
+	GPtrArray     **results,
+	GError        **error
+){
+	const guint offset = (page - 1) * AXIS_META_MUSICBRAINZ_GROUP_RESULTS;
+	g_autofree gchar *param = query_param(query);
+	g_autofree gchar *path = g_strdup_printf("/ws/2/release-group?query=%s&limit=%d&offset=%u&fmt=json", param,
+		AXIS_META_MUSICBRAINZ_GROUP_RESULTS, offset);
+	g_autoptr(GBytes) body = NULL;
+	AxisMetaMusicbrainzPage found;
+	const gchar *data = NULL;
+	gsize length = 0;
+
+	if (!get(fetch, path, &body, &data, &length, error) ||
+	    !axis_meta_musicbrainz_parse_groups(data, length, FALSE, results, &found, error))
+		return FALSE;
+	note_page(fetch, &found, TRUE);
+	axis_meta_fetch_set_found(fetch, found.count, found.count > (gint64)(offset + found.listed));
+	axis_meta_musicbrainz_page_clear(&found);
+	return TRUE;
+}
+
 static gboolean
 mb_search(
 	const AxisMetaProviderInfo  *info,
@@ -264,13 +371,6 @@ mb_search(
 	g_autofree gchar *artist = NULL;
 	g_autofree gchar *album = NULL;
 	g_autofree gchar *query = NULL;
-	g_autofree gchar *param = NULL;
-	g_autofree gchar *path = NULL;
-	g_autoptr(GBytes) body = NULL;
-	AxisMetaMusicbrainzPage found;
-	const gchar *data = NULL;
-	gsize length = 0;
-	guint offset;
 	guint i;
 
 	*results = NULL;
@@ -281,17 +381,8 @@ mb_search(
 	query = axis_meta_musicbrainz_query("releasegroup", album, artist);
 	if (query == NULL)
 		return no_words(results, error);
-	page = MAX(page, 1);
-	offset = (page - 1) * AXIS_META_MUSICBRAINZ_GROUP_RESULTS;
-	param = query_param(query);
-	path = g_strdup_printf("/ws/2/release-group?query=%s&limit=%d&offset=%u&fmt=json", param,
-		AXIS_META_MUSICBRAINZ_GROUP_RESULTS, offset);
-	if (!get(fetch, path, &body, &data, &length, error) ||
-	    !axis_meta_musicbrainz_parse_groups(data, length, FALSE, results, &found, error))
+	if (!search_groups(fetch, query, MAX(page, 1), results, error))
 		return FALSE;
-	note_page(fetch, &found, TRUE);
-	axis_meta_fetch_set_found(fetch, found.count, found.count > (gint64)(offset + found.listed));
-	axis_meta_musicbrainz_page_clear(&found);
 	/* A year narrows the results to albums first out then. */
 	for (i = (*results)->len; year != 0 && i > 0; i--) {
 		const AxisMetaTitle *title = g_ptr_array_index(*results, i - 1);
@@ -611,6 +702,23 @@ mb_recordings(
 	return ok;
 }
 
+static gboolean
+mb_groups_of_words(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar *const          *albums,
+	const gchar *const          *artists,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *query = axis_meta_musicbrainz_words_query("releasegroup", albums, artists);
+
+	*results = NULL;
+	if (query == NULL)
+		return no_words(results, error);
+	return search_groups(fetch, query, 1, results, error);
+}
+
 /* ── The provider ───────────────────────────────────────────────── */
 
 static const AxisMetaMusicPart music_part = {
@@ -619,7 +727,8 @@ static const AxisMetaMusicPart music_part = {
 	mb_artist_groups,
 	mb_group_releases,
 	mb_release,
-	mb_recordings
+	mb_recordings,
+	mb_groups_of_words
 };
 
 static const AxisMetaProviderInfo musicbrainz_info = {

@@ -61,6 +61,8 @@
 # 2026-12-28 on GitHub: 657 and 670 seconds, and one on a runner that took a
 # third longer for every program of its shard, stopped at the limit of 848
 # seconds after 82 of its 85 tests with nothing wrong (880 in all).
+# With the 16 tests of the second tries it is set to 870 seconds, an estimate
+# from the mean time of a test, until a run on GitHub says.
 # test-music-import-folder is new (stage 4 of the Music module, the import
 # folder and Duplicates): set from twice the 107 seconds it took on one
 # machine, and the 50 seconds that the eight tests of the review of pull
@@ -163,7 +165,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-identify 735
+test-music-identify 870
 test-music-import 1100
 test-music-import-folder 320
 test-music-tag 2

@@ -1595,6 +1595,28 @@ axis_meta_music_find_albums(
 	GError            **error
 );
 
+/**
+ * axis_meta_music_find_albums_of_words:
+ * @artists: (array zero-terminated=1): the artists the album may be by, each
+ *   some words with a space between them
+ * @albums: (array zero-terminated=1): the titles it may have, written so
+ *
+ * As axis_meta_music_find_albums(), of a search that is no phrase: the
+ * release groups that hold every word of one of @albums, by a credit that
+ * holds every word of one of @artists, in any order.  In the background
+ * lane.  What it finds may be another album; the caller compares.
+ */
+gboolean
+axis_meta_music_find_albums_of_words(
+	AxisMeta            *self,
+	const gchar *const  *artists,
+	const gchar *const  *albums,
+	GCancellable        *cancellable,
+	GArray             **title_ids,
+	AxisMetaMusicRead   *read,
+	GError             **error
+);
+
 /* The album (release group) @mbid looked up and stored, as the
  * recognition of a Music folder takes one its files' tags name; *@title_id
  * is its store id. */

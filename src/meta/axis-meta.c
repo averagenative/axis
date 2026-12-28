@@ -498,7 +498,7 @@ axis_meta_add_provider(
 	     (info->kinds != AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM) || info->music == NULL || info->season != NULL ||
 	      info->list != NULL || info->order != NULL || info->signin != NULL || info->music->artists == NULL ||
 	      info->music->artist == NULL || info->music->artist_groups == NULL || info->music->group_releases == NULL ||
-	      info->music->release == NULL || info->music->recordings == NULL)) ||
+	      info->music->release == NULL || info->music->recordings == NULL || info->music->groups_of_words == NULL)) ||
 	    (info->music != NULL && info->kinds != AXIS_META_KIND_BIT(AXIS_META_KIND_ALBUM)) ||
 	    (info->contact_default != NULL && info->contact_setting == NULL) || info->max_rate < 0.0 ||
 	    (info->max_rate > 0.0 && info->default_rate > info->max_rate) ||

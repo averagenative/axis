@@ -717,6 +717,43 @@ test_query_words(void)
 	g_assert_cmpuint(strlen(with_artist), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
 	g_assert_nonnull(strstr(with_artist, "\" AND artist:\"Bo Sample AND \\\"Copperfen"));
 
+	/* What a tag writes with signs, in a phrase: each sign escaped, and the
+	 * ellipsis as it is. */
+	{
+		g_autofree gchar *signs = axis_meta_musicbrainz_query("releasegroup", "Lamp // Dust: Pt. 1...", "Hall & Smith");
+		g_autofree gchar *ellipsis = axis_meta_musicbrainz_query("releasegroup", "In Search Of\342\200\246", NULL);
+
+		g_assert_cmpstr(signs, ==, "releasegroup:\"Lamp \\/\\/ Dust\\: Pt. 1...\" AND artist:\"Hall \\& Smith\"");
+		g_assert_cmpstr(ellipsis, ==, "releasegroup:\"In Search Of\342\200\246\"");
+	}
+
+	/* The words in any order: one or several of each, in lower case, never
+	 * cut in two, and at most 200 bytes. */
+	{
+		static const gchar *const albums[] = { "Harbour NOT", "a:b c", NULL };
+		static const gchar *const artists[] = { "bo sample", NULL };
+		static const gchar *const none[] = { " ", NULL };
+		const gchar *longs[] = { long_text->str, "short", NULL };
+		g_autoptr(GString) words = g_string_new("first");
+		const gchar *many[] = { NULL, "second", NULL };
+		g_autofree gchar *two = axis_meta_musicbrainz_words_query("releasegroup", albums, artists);
+		g_autofree gchar *cut = NULL;
+		g_autofree gchar *long_one = axis_meta_musicbrainz_words_query("releasegroup", longs, longs);
+
+		g_assert_cmpstr(two, ==, "releasegroup:((harbour AND not) OR (a\\:b AND c)) AND artist:(bo AND sample)");
+		g_assert_null(axis_meta_musicbrainz_words_query("releasegroup", none, artists));
+		g_assert_null(axis_meta_musicbrainz_words_query("releasegroup", albums, none));
+		g_assert_nonnull(long_one);
+		g_assert_cmpuint(strlen(long_one), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
+		for (i = 0; i < 60; i++)
+			g_string_append(words, " example");
+		many[0] = words->str;
+		cut = axis_meta_musicbrainz_words_query("releasegroup", many, artists);
+		g_assert_cmpuint(strlen(cut), <=, AXIS_META_MUSIC_QUERY_MAX_BYTES);
+		g_assert_true(g_str_has_prefix(cut, "releasegroup:(first AND example AND "));
+		g_assert_true(g_str_has_suffix(cut, " AND example) AND artist:(bo AND sample)"));
+	}
+
 	/* "Artist - Album" is both. */
 	{
 		g_autofree gchar *artist = NULL;
@@ -1994,9 +2031,10 @@ test_switched_off(Fixture *fx, gconstpointer data)
 static void
 test_provider_rules(Fixture *fx, gconstpointer data)
 {
-	AxisMetaProviderInfo bad[6];
+	AxisMetaProviderInfo bad[7];
 	g_autoptr(GError) error = NULL;
 	AxisMetaMusicPart part;
+	AxisMetaMusicPart no_words;
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
@@ -2012,6 +2050,9 @@ test_provider_rules(Fixture *fx, gconstpointer data)
 	bad[4].max_rate = 1.0;
 	bad[4].default_rate = 2.0;
 	bad[5].contact_setting = NULL;
+	no_words = *fx->info.music;
+	no_words.groups_of_words = NULL;
+	bad[6].music = &no_words;
 	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
 		if (axis_meta_add_provider(fx->meta, &bad[i], &error))
 			g_error("provider table %u was taken", i);

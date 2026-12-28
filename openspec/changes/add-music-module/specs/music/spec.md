@@ -480,6 +480,53 @@ Recognition SHALL take, in this order: the release id the files' tags name (one 
 - **WHEN** a file's tags hold a title of 5,000 bytes, a newline and bytes that are not UTF-8
 - **THEN** the folder is read, the long value is left out, what is stored and shown is valid text without control characters, and nothing fails
 
+### Requirement: Recognition tries other spellings before it finds no album
+When the first search of a folder's words keeps no album, recognition SHALL make at most three other searches, in this order, and leave out each whose words an earlier one had: the same title without its edition ("(Deluxe Version)", "CD"), with the artist's name for "s/t" or "self-titled"; the folders' names in place of the tags'; and the words of either title by either artist, in any order. It SHALL stop at the first that brings an album that the files fit cleanly. An album found so SHALL be compared with the files as any other, and SHALL be recognized for sure only by the same rules; one that only the search in any order found, and that neither the tags nor the folders' names name, SHALL be asked about at most. The folder's reason SHALL say which words found the album, or, when none did, which titles were searched for. A person's search SHALL have no second tries. An album that has no official release of audio only SHALL be compared by the releases that it has.
+
+#### Scenario: An edition after the title
+- **WHEN** a folder's files are tagged "Harbour Lights (Northland Limited Edition)" by Iron Wren, MusicBrainz has only "Harbour Lights" by Iron Wren, and every file fits it
+- **THEN** the folder is recognized as Harbour Lights, and its row says that Axis searched for Harbour Lights by Iron Wren
+
+#### Scenario: Tags that name a song's artist
+- **WHEN** files tagged "Twin Rooms" by Lantern Joe are in "The Quiet Lanterns/The Quiet Lanterns -2003- Twin Rooms", and fit Twin Rooms by The Quiet Lanterns
+- **THEN** the folder is recognized as that album
+
+#### Scenario: An untagged folder with the rip's words in its name
+- **WHEN** untagged files are in "Iron Wren/(1986)(320kbps) Iron Wren - Turbine"
+- **THEN** its album is read as "Turbine" of 1986 and is found by the first search
+
+#### Scenario: A title that an old tag cut off
+- **WHEN** the files' album tag is "The Long Voyage with Captain Z", and the folder is named "1999 - The Long Voyage with Captain Zimmer"
+- **THEN** the folder is recognized as The Long Voyage with Captain Zimmer; and when no folder's name gives the whole title, the album is asked about
+
+#### Scenario: Self-titled
+- **WHEN** the files' album tag is "s/t" and their artist Iron Wren
+- **THEN** Axis searches for the album Iron Wren by Iron Wren
+
+#### Scenario: Another spelling of the artist
+- **WHEN** the files are tagged "Hall & Smith", MusicBrainz credits "Daniel Hall & John Smith", and every file fits the album
+- **THEN** the folder waits for a person with that album, and is not recognized for sure
+
+#### Scenario: Another album of the same artist
+- **WHEN** a second try finds an album of the same artist whose tracks the files are not
+- **THEN** the folder is not recognized, and nothing is linked
+
+#### Scenario: Nothing to find
+- **WHEN** MusicBrainz has nothing by any of a folder's words
+- **THEN** it is asked at most four searches for the folder, and the folder is not recognized, with one sentence that names the titles searched for
+
+#### Scenario: The run ends between two tries
+- **WHEN** a run's time is up after the first search and before the second
+- **THEN** no further search is sent, the folder is as it was, and a later run makes the searches from the first
+
+#### Scenario: Folders not recognized before
+- **WHEN** Axis starts with this version for the first time
+- **THEN** each album folder for which no album was found is checked again once, and one that a person answered or searched for is left as it is
+
+#### Scenario: An album with only a bootleg
+- **WHEN** the one release of the album that the files' tags name is a bootleg whose tracks the files are
+- **THEN** the folder is compared with that release, and is recognized
+
 ### Requirement: An album recognition is unsure of waits for a person
 A folder SHALL wait for a person, with one question on Music on disk, when two groups fit alike, when its tags name one album and its tracks fit another, when its release id names a release its files do not fit and no other edition of that album fits them every one, when its files fit an album that nothing beyond the tracks names, or when one or two of its tracks fit by length and not by title (or the other way), or more of its lengths are off than recognition takes. The answers SHALL be each candidate ("It is Copperfen Nights") and "None of these", or, when one album is asked about, "Yes, it is this album" and "No, it is another album"; an answer SHALL be acted on by the recognition job, never by the page. "It is ..." SHALL link only the files that are tracks of that album, and SHALL name the others, which stay unlinked. A folder that fits nothing SHALL be listed as not recognized with "Search for the album", which queues a search that a person asked for. Recognition SHALL never link a folder that a person said is none of its candidates, nor change a link a person made; a scan that misses a folder SHALL NOT delete a person's answer.
 

@@ -4189,6 +4189,354 @@ test_lengths_editions_migration(Fixture *fx, gconstpointer data)
 }
 
 
+/* ── The second tries (rule 6) ──────────────────────────────────── */
+
+#define WREN_RELEASE "c4000000-0000-4000-8000-000000000001"
+#define WREN_GROUP   "b4000000-0000-4000-8000-000000000001"
+
+/* Three songs, and the lengths of three others of the same album's name. */
+static const Song wren_songs[3] = { { "Turbine Song", 181000 }, { "Low Valve", 184000 }, { "Grey Piston", 187000 } };
+static const Song wren_others[3] = { { "Quite Another", 241000 }, { "Not This One", 254000 }, { "Nor This", 267000 } };
+
+/* The one album of a test, "@title" by @artist, a release of @songs with
+ * the status @status, as the stand-in's answer to the search that is
+ * @query and to no other: every other search finds nothing. */
+static void
+answer_second(
+	Fixture     *fx,
+	const gchar *query,
+	const gchar *title,
+	const gchar *artist,
+	const gchar *status,
+	const Song  *songs
+){
+	g_autofree gchar *param = query != NULL ? g_uri_escape_string(query, NULL, FALSE) : NULL;
+	g_autofree gchar *exact = param != NULL ? g_strdup_printf("query=%s&", param) : NULL;
+	g_autofree gchar *credit = NULL;
+	g_autofree gchar *group = NULL;
+	g_autofree gchar *found = NULL;
+	g_autofree gchar *browse = NULL;
+	g_autofree gchar *look = NULL;
+	g_autoptr(GString) release = g_string_new(NULL);
+	guint i;
+
+	if (query != NULL) {
+		credit = g_strdup_printf("[{\"name\": \"%s\", \"joinphrase\": \"\", \"artist\": {\"id\": \""
+			"a4000000-0000-4000-8000-000000000001\", \"name\": \"%s\", \"sort-name\": \"%s\", \"disambiguation\": \"\"}}]",
+			artist, artist, artist);
+		group = g_strdup_printf("{\"id\": \"" WREN_GROUP "\", \"title\": \"%s\", \"primary-type\": \"Album\","
+			" \"secondary-types\": [], \"first-release-date\": \"1986-01-01\", \"disambiguation\": \"\", \"score\": 100,"
+			" \"count\": 1, \"artist-credit\": %s}", title, credit);
+		found = g_strdup_printf("{\"created\": \"2026-12-24T00:00:00.000Z\", \"count\": 1, \"offset\": 0,"
+			" \"release-groups\": [%s]}", group);
+		g_string_append_printf(release, "{\"id\": \"" WREN_RELEASE "\", \"title\": \"%s\", \"status\": \"%s\","
+			" \"date\": \"1986-01-01\", \"country\": \"XE\", \"disambiguation\": \"\", \"artist-credit\": %s, \"media\":"
+			" [{\"position\": 1, \"format\": \"CD\", \"title\": \"\", \"track-count\": 3, \"track-offset\": 0, \"tracks\": [",
+			title, status, credit);
+		for (i = 0; i < 3; i++)
+			g_string_append_printf(release, "%s{\"id\": \"d4000000-0000-4000-8000-%012u\", \"position\": %u, \"number\":"
+				" \"%u\", \"title\": \"%s\", \"length\": %" G_GINT64_FORMAT ", \"artist-credit\": %s, \"recording\": {\"id\":"
+				" \"e4000000-0000-4000-8000-%012u\", \"title\": \"%s\", \"length\": %" G_GINT64_FORMAT
+				", \"artist-credit\": %s}}", i > 0 ? ", " : "", i + 1, i + 1, i + 1, songs[i].title, songs[i].ms, credit,
+				i + 1, songs[i].title, songs[i].ms, credit);
+		g_string_append(release, "]}]");
+		browse = g_strdup_printf("{\"release-count\": 1, \"release-offset\": 0, \"releases\": [%s}]}", release->str);
+		look = g_strdup_printf("%s, \"release-group\": %s}", release->str, group);
+		axis_test_musicbrainz_answer(fx->mb, "/ws/2/release-group", exact, 200, found);
+		axis_test_musicbrainz_answer(fx->mb, "/ws/2/release", "release-group=" WREN_GROUP, 200, browse);
+		axis_test_musicbrainz_answer(fx->mb, "/ws/2/release/" WREN_RELEASE, NULL, 200, look);
+	}
+	axis_test_musicbrainz_answer(fx->mb, "/ws/2/release-group", "query=", 200, "{\"created\":"
+		" \"2026-12-24T00:00:00.000Z\", \"count\": 0, \"offset\": 0, \"release-groups\": []}");
+}
+
+/* The three songs' files in @rel, tagged @artist and @album (both %NULL: no
+ * tags) and with @release (nullable). */
+static void
+make_wren(
+	Fixture     *fx,
+	const gchar *rel,
+	const gchar *artist,
+	const gchar *album,
+	const gchar *release
+){
+	const gchar *options[7] = { NULL };
+	g_autoptr(GPtrArray) specs = g_ptr_array_new_with_free_func(g_free);
+	guint k = 0;
+	guint i;
+
+	if (artist == NULL) {
+		options[k++] = "-n";
+	} else {
+		options[k++] = "-a";
+		options[k++] = artist;
+		options[k++] = "-A";
+		options[k++] = album;
+	}
+	if (release != NULL) {
+		options[k++] = "-R";
+		options[k++] = release;
+	}
+	for (i = 0; i < 3; i++)
+		g_ptr_array_add(specs, spec_of(i + 1, wren_songs[i].ms, wren_songs[i].title));
+	make_specs(fx, rel, options, specs);
+}
+
+/* One folder of a real collection that the first search found nothing for,
+ * by the way its words are written, with made-up names. */
+typedef struct
+{
+	const gchar *path;
+	const gchar *artist;	/* its tags; %NULL for none */
+	const gchar *album;
+	const gchar *query;	/* the one search that finds the album; %NULL: none does */
+	const gchar *title;	/* what it finds */
+	const gchar *by;
+	gboolean     others;	/* the album found has other tracks */
+	const gchar *want;
+	const gchar *reason;	/* the end of the folder's reason */
+	guint        requests;	/* the searches, and the look-up of the releases found */
+} Second;
+
+#define WREN "Iron Wren"
+
+static const Second second_edition = {
+	WREN "/Harbour Lights Limited", WREN, "Harbour Lights (Northland Limited Edition)",
+	"releasegroup:\"Harbour Lights\" AND artist:\"Iron Wren\"", "Harbour Lights", WREN, FALSE, "sure -",
+	" MusicBrainz has no album named Harbour Lights (Northland Limited Edition) by Iron Wren, so Axis searched for "
+	"Harbour Lights by Iron Wren and found this one.", 3
+};
+static const Second second_artist = {
+	"The Quiet Lanterns/The Quiet Lanterns -2003- Twin Rooms", "Lantern Joe", "Twin Rooms",
+	"releasegroup:\"Twin Rooms\" AND artist:\"The Quiet Lanterns\"", "Twin Rooms", "The Quiet Lanterns", FALSE, "sure -",
+	" MusicBrainz has no album named Twin Rooms by Lantern Joe, so Axis searched for Twin Rooms by The Quiet Lanterns "
+	"and found this one.", 3
+};
+/* (The name read right is found by the first search.) */
+static const Second second_noise = {
+	WREN "/(1986)(320kbps) Iron Wren - Turbine", NULL, NULL,
+	"releasegroup:\"Turbine\" AND artist:\"Iron Wren\"", "Turbine", WREN, FALSE, "sure -", "release (3 tracks).", 2
+};
+static const Second second_stops = {
+	WREN "/1971 - L.A.Harbour", NULL, NULL, "releasegroup:(harbour) AND artist:(iron AND wren)", "L.A. Harbour", WREN,
+	FALSE, "sure -", " MusicBrainz has no album named L.A.Harbour by Iron Wren, so Axis searched for the words in any "
+	"order and found this one.", 3
+};
+static const Second second_cut = {
+	WREN "/1999 - The Long Voyage with Captain Zimmer", WREN, "The Long Voyage with Captain Z",
+	"releasegroup:\"The Long Voyage with Captain Zimmer\" AND artist:\"Iron Wren\"",
+	"The Long Voyage with Captain Zimmer", WREN, FALSE, "sure -", "and found this one.", 3
+};
+/* (No name gives the whole title: a person says yes.) */
+static const Second second_cut_only = {
+	WREN "/Voyage Tape", WREN, "The Long Voyage with Captain Z",
+	"releasegroup:((long AND voyage AND with AND captain) OR (voyage AND tape)) AND artist:(iron AND wren)",
+	"The Long Voyage with Captain Zimmer", WREN, FALSE, "asked near", "and found this one.", 4
+};
+static const Second second_self_titled = {
+	WREN "/Debut", WREN, "s/t", "releasegroup:\"Iron Wren\" AND artist:\"Iron Wren\"", WREN, WREN, FALSE, "sure -",
+	" MusicBrainz has no album named s/t by Iron Wren, so Axis searched for Iron Wren by Iron Wren and found this one.", 3
+};
+static const Second second_spelling = {
+	"Hall & Smith/Greatest Hits", "Hall & Smith", "Pt. 1: Greatest Hits",
+	"releasegroup:(greatest AND hits) AND artist:(hall AND smith)", "Part One: Greatest Hits",
+	"Daniel Hall & John Smith", FALSE, "asked near", " MusicBrainz has no album named Pt. 1: Greatest Hits by Hall & "
+	"Smith, so Axis searched for the words in any order and found this one.", 4
+};
+/* Nothing by any of its words: the first search and the most others. */
+static const Second second_none = {
+	"Elsewhere/Another Thing", "Nobody Known", "Nothing Here (Deluxe Version)", NULL, NULL, NULL, FALSE,
+	"not_recognized no_match", "MusicBrainz has no album named Nothing Here (Deluxe Version) by Nobody Known, Nothing "
+	"Here by Nobody Known or Another Thing by Elsewhere, and a search for the words in any order found none.", 4
+};
+static const Second second_none_untagged = {
+	"various/Copy of Unknown Album (01-02-2003)", NULL, NULL, NULL, NULL, NULL, FALSE, "not_recognized no_match",
+	" by various, and a search for the words in any order found none.", 2
+};
+/* An album of the artist's that a second try finds, with other tracks. */
+static const Second second_other_tracks = {
+	WREN "/Harbour Lights CD", WREN, "Harbour Lights CD", "releasegroup:\"Harbour Lights\" AND artist:\"Iron Wren\"",
+	"Harbour Lights", WREN, TRUE, "not_recognized far", NULL, 4
+};
+static const Second second_other_album = {
+	WREN "/Harbour Lights", WREN, "Harbour Lights", "releasegroup:(harbour AND lights) AND artist:(iron AND wren)",
+	"More Harbour Lights", WREN, TRUE, "not_recognized no_match", "MusicBrainz has no album named Harbour Lights by Iron "
+	"Wren, and the files do not match the albums that a search for the words in any order found.", 3
+};
+
+/* Spec (music): the scenarios of rule 6.  Each folder ends as its row
+ * says, with what found its album said, and MusicBrainz asked no more than
+ * the row says. */
+static void
+test_second_tries(Fixture *fx, gconstpointer data)
+{
+	const Second *row = data;
+	g_autofree gchar *reason = NULL;
+	guint before;
+
+	if (!tools(fx))
+		return;
+	answer_second(fx, row->query, row->title, row->by, "Official", row->others ? wren_others : wren_songs);
+	make_wren(fx, row->path, row->artist, row->album, NULL);
+	scan(fx);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	assert_unit(fx, row->path, row->want);
+	reason = reason_of(fx, row->path);
+	if (row->reason != NULL)
+		g_assert_true(g_str_has_suffix(reason, row->reason));
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb) - before, ==, row->requests);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, g_str_has_prefix(row->want, "sure") ? 1 : 0);
+	assert_nothing_sought(fx);
+}
+
+/* Spec (music): The run ends between two tries: the next search is not
+ * sent, the folder is as it was, and a later run makes them all. */
+static void
+test_second_run_end(Fixture *fx, gconstpointer data)
+{
+	AxisMusicIdentifyReport report;
+	guint before;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	answer_second(fx, NULL, NULL, NULL, NULL, NULL);
+	make_wren(fx, second_none.path, second_none.artist, second_none.album, NULL);
+	scan(fx);
+	axis_test_musicbrainz_busy(fx->mb, 0, 1, 3600);
+	report = identify(fx);
+	g_assert_true(report.slowed);
+	g_assert_true(axis_meta_skip_waits(fx->meta, fx->mb->info.name));
+	axis_music_set_identify_run_ms(fx->music, 400);
+	axis_test_musicbrainz_slow(fx->mb, 1, 500);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	report = identify(fx);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + 1);
+	g_assert_false(report.away);
+	assert_untouched(fx, second_none.path);
+	axis_music_set_identify_run_ms(fx->music, 0);
+	before = axis_test_musicbrainz_requests(fx->mb);
+	(void)identify(fx);
+	assert_unit(fx, second_none.path, second_none.want);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before + second_none.requests);
+}
+
+/* An album whose one release is a bootleg: compared by it, where it was
+ * said to have no tracks.  Found by its words; and by the release id of its
+ * tags, which one file more does not fit. */
+static void
+test_second_bootleg(Fixture *fx, gconstpointer data)
+{
+	const gboolean id = data != NULL;
+
+	if (!tools(fx))
+		return;
+	answer_second(fx, "releasegroup:\"Turbine\" AND artist:\"Iron Wren\"", "Turbine", WREN, "Bootleg", wren_songs);
+	make_wren(fx, WREN "/Turbine", WREN, "Turbine", id ? WREN_RELEASE : NULL);
+	if (id) {
+		static const gchar *const options[] = { "-a", WREN, "-A", "Turbine", "-R", WREN_RELEASE, NULL };
+
+		make_track(fx, WREN "/Turbine", options, "4:300:An Encore");
+	}
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, WREN "/Turbine", id ? "asked extra" : "sure -");
+}
+
+/* The migration 20261228041318_music_recognize_second_tries: the folders
+ * no search found an album for, and those said to have albums without
+ * tracks, are pending again; a person's, one the index lost and every other
+ * are left.  A folder's name read by an older Axis is read again, and its
+ * album found. */
+static void
+test_second_migration(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *path;
+		const gchar *kind;
+		const gchar *state;
+		const gchar *code;
+		const gchar *more;	/* columns set besides */
+		gboolean     again;
+	} rows[] = {
+		{ "X/no-match", "album", "not_recognized", "no_match", NULL, TRUE },
+		{ "X/no-tracks", "album", "not_recognized", "far", NULL, TRUE },
+		{ "X/far", "album", "not_recognized", "far", "distance = 0.5", FALSE },
+		{ "X/decided", "album", "not_recognized", "no_match", "decided_by = 'admin'", FALSE },
+		{ "X/answered", "album", "not_recognized", "no_match", "answer_title_id = (SELECT min(id) FROM meta_title)",
+			FALSE },
+		{ "X/searched", "album", "not_recognized", "no_match", "search_album = 'Turbine'", FALSE },
+		{ "X/gone", "album", "not_recognized", "no_match", "gone_at = now()", FALSE },
+		{ "X/songs", "songs", "not_recognized", "no_match", NULL, FALSE },
+		{ "X/none-of-these", "album", "not_recognized", "none_of_these", NULL, FALSE },
+		{ "X/asked", "album", "asked", "near", NULL, FALSE },
+	};
+	g_autofree gchar *migration = NULL;
+	g_autofree gchar *update = NULL;
+	g_autofree gchar *names = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *start;
+	const gchar *end;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_title (kind, title, provider, provider_id) VALUES ('album',"
+		" 'Made-up Answer', 'fixture', 'made-up-answer')");
+	answer_second(fx, NULL, NULL, NULL, NULL, NULL);
+	make_wren(fx, second_noise.path, NULL, NULL, NULL);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, second_noise.path, "not_recognized no_match");
+	/* (Its name as an older Axis read it.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET name_album = '(320kbps) Iron Wren - Turbine'");
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *insert = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files,"
+			" file_ids, stamp, files_read, state, code, reason, looked_at) SELECT u.root_id, '%s', '%s', '%s', u.files,"
+			" u.file_ids, u.stamp, true, '%s', '%s', 'A made-up reason.', now() FROM music_disk_unit u"
+			" WHERE u.name_artist = 'Iron Wren'", rows[i].kind, rows[i].path, rows[i].path, rows[i].state, rows[i].code);
+
+		axis_test_db_exec(fx->t->db, insert);
+		if (rows[i].more != NULL) {
+			g_autofree gchar *more = g_strdup_printf("UPDATE music_disk_unit SET %s WHERE path = '%s'", rows[i].more,
+				rows[i].path);
+
+			axis_test_db_exec(fx->t->db, more);
+		}
+	}
+	g_assert_true(g_file_get_contents("data/migrations/20261228041318_music_recognize_second_tries.sql", &migration,
+		NULL, &error));
+	g_assert_no_error(error);
+	start = strstr(migration, "\nUPDATE music_disk_unit ");
+	g_assert_nonnull(start);
+	end = strstr(start, ";\n");
+	g_assert_nonnull(end);
+	update = g_strndup(start + 1, (gsize)(end - start));
+	axis_test_db_exec(fx->t->db, update);
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *got = q(fx, "SELECT state || ' ' || coalesce(code, '-') || ' ' || coalesce(reason, '-') || ' '"
+			" || files_read FROM music_disk_unit WHERE path = '%s'", rows[i].path);
+		g_autofree gchar *want = rows[i].again ? g_strdup("pending - - true") :
+			g_strdup_printf("%s %s A made-up reason. true", rows[i].state, rows[i].code);
+
+		g_test_message("%s: %s", rows[i].path, got);
+		g_assert_cmpstr(got, ==, want);
+	}
+	assert_unit(fx, second_noise.path, "pending -");
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'not_recognized', code = 'no_match',"
+		" reason = 'A made-up reason.' WHERE path LIKE 'X/%' AND state = 'pending'");
+	axis_test_musicbrainz_answers_clear(fx->mb);
+	answer_second(fx, second_noise.query, second_noise.title, second_noise.by, "Official", wren_songs);
+	(void)identify(fx);
+	assert_unit(fx, second_noise.path, "sure -");
+	names = q(fx, "SELECT name_artist || '|' || name_album || '|' || name_year FROM music_disk_unit WHERE state = 'sure'");
+	g_assert_cmpstr(names, ==, "Iron Wren|Turbine|1986");
+}
+
+
 /* ── Missing songs ──────────────────────────────────────────────── */
 
 /* Spec (music): The list. */
@@ -4308,6 +4656,22 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/title-far", Fixture, NULL, test_lengths_title_far);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/titles-migration", Fixture, NULL, test_lengths_titles_migration);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/lengths/editions-migration", Fixture, NULL, test_lengths_editions_migration);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/edition", Fixture, &second_edition, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/artist", Fixture, &second_artist, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/noise", Fixture, &second_noise, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/full-stops", Fixture, &second_stops, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/cut-off", Fixture, &second_cut, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/cut-off-only", Fixture, &second_cut_only, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/self-titled", Fixture, &second_self_titled, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/spelling", Fixture, &second_spelling, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/none", Fixture, &second_none, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/none-untagged", Fixture, &second_none_untagged, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/other-tracks", Fixture, &second_other_tracks, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/other-album", Fixture, &second_other_album, test_second_tries);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/run-end", Fixture, NULL, test_second_run_end);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/bootleg", Fixture, NULL, test_second_bootleg);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/bootleg-release-id", Fixture, "id", test_second_bootleg);
+	AXIS_TEST_ADD_DB_CASE("/music/identify/second/migration", Fixture, NULL, test_second_migration);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/named-and-stray", Fixture, "named-and-stray", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/stray-only", Fixture, "stray-only", test_album_folder_choice);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/folder/most", Fixture, "most", test_album_folder_choice);

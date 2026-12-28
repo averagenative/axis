@@ -112,6 +112,30 @@ axis_music_name_track(
 	const gchar *extension
 );
 
+/**
+ * axis_music_name_read_album:
+ * @name: an album's folder's name as a person wrote it, valid UTF-8
+ * @artist: (nullable): the name of the folder it is in
+ * @year: (out): the year the name gives, or 0
+ *
+ * The other way (recognition, stage 4): what "Bo Sample -2019- Copperfen
+ * Nights", "Copperfen Nights (2019)", "[2019] Copperfen Nights", "2019 -
+ * Copperfen Nights" and "Bo Sample - Copperfen Nights" say: the title
+ * without the artist and the year.  A part in brackets that tells of the
+ * files or the kind of release alone is left out first, wherever it is
+ * ("(320kbps)", "[FLAC]", "[16-44]", "[Split]", "[Compilation Album]"; not
+ * "[EP]", which MusicBrainz's titles may have), and the artist's name before the title also when a year or such
+ * a part was before it: "(1986)(320kbps) Bo Sample - Copperfen Nights".
+ *
+ * Returns: (transfer full): the title, "" when nothing is left
+ */
+gchar *
+axis_music_name_read_album(
+	const gchar *name,
+	const gchar *artist,
+	gint        *year
+);
+
 G_END_DECLS
 
 #endif /* AXIS_MUSIC_NAMES_H */
