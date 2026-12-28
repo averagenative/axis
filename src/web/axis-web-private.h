@@ -73,6 +73,7 @@ axis_web_actions_add(
 	AxisModuleSwitch         *sw,
 	AxisWebActionCollectFunc  collect,
 	AxisWebActionRenderFunc   render,
+	AxisWebTitleLibraryFunc   library,
 	GDestroyNotify            free_figures,
 	gpointer                  user_data
 );
@@ -118,6 +119,19 @@ axis_web_actions_render_bar(
 	AxisWebActionRun *run,
 	HtmxRequest      *request,
 	AxisMetaKind      kind
+);
+
+/*
+ * Whether a module whose part is live has @title in the library, from the
+ * figures of @run (nullable: no).  *@page (out, transfer full, nullable) is
+ * the page the module has of its own for it, also for a title it manages and
+ * does not have yet.  Any thread.
+ */
+gboolean
+axis_web_actions_library(
+	AxisWebActionRun    *run,
+	const AxisMetaTitle *title,
+	gchar              **page
 );
 
 /* "add-defaults-movies", "add-defaults-series". */

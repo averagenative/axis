@@ -215,6 +215,7 @@ test-web-compat-navidrome 20
 test-web-conversion-runs 124
 test-web-conversions 37
 test-web-definitions 17
+test-web-description 0
 test-web-discover 81
 test-web-downloads 81
 test-web-health 1

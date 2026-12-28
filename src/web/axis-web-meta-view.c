@@ -17,6 +17,7 @@
 
 #include "meta/axis-meta-book.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-description.h"
 #include "web/axis-web-storage-private.h"
 
 #define ADD axis_web_meta_add
@@ -276,7 +277,15 @@ axis_web_meta_card_new_full(
 	ADD(card, name);
 	/* Always there, and two lines high: every card is the same height whether
 	 * it has an overview or not. */
-	ADD(card, axis_web_storage_text("title-card-overview", title->overview != NULL ? title->overview : ""));
+	if (title->kind == AXIS_META_KIND_BOOK && title->overview != NULL) {
+		HtmxP *overview = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(overview), "title-card-overview");
+		axis_web_description_add_text(HTMX_NODE(overview), title->overview);
+		ADD(card, overview);
+	} else {
+		ADD(card, axis_web_storage_text("title-card-overview", title->overview != NULL ? title->overview : ""));
+	}
 	if (extra != NULL)
 		ADD(card, extra);
 	if (admin) {

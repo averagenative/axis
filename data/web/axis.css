@@ -3963,10 +3963,71 @@ a:focus-visible .chart-bar {
 	line-height: 1.55;
 }
 
+/*
+ * A provider's long description, the first part of a card: cut after six
+ * lines, with a control under it that needs no script (a <details> before
+ * the text, which holds the control alone and is shown after it).
+ */
+.description {
+	display: flex;
+	flex-direction: column;
+	margin: 0 0 1rem;
+}
+
+.description-text {
+	max-width: 46rem;
+	margin: 0;
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+
+.description-fold {
+	order: 1;
+	margin: 0.375rem 0 0;
+	font-size: 0.9375rem;
+}
+
+.description-fold > summary {
+	display: inline-block;
+	color: var(--link);
+	cursor: pointer;
+	list-style: none;
+}
+
+.description-fold > summary::-webkit-details-marker {
+	display: none;
+}
+
+.description-fold > summary:hover {
+	text-decoration: underline;
+}
+
+.description-fold[open] .description-more,
+.description-fold:not([open]) .description-less {
+	display: none;
+}
+
+.description-fold:not([open]) + .description-text {
+	max-height: 9.3em;
+	overflow: hidden;
+}
+
 .title-actions {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0.5rem;
+}
+
+/* A title a module has a page for: its mark among the marks, and the one
+ * main button on a line of its own under them. */
+.library-piece {
+	display: contents;
+}
+
+.library-piece > .actions {
+	order: 1;
+	flex-basis: 100%;
+	margin: 0;
 }
 
 .title-links {
@@ -6659,6 +6720,11 @@ a.folder-mark:hover {
 
 	.film-form > .button-primary {
 		flex: 1 1 100%;
+	}
+
+	/* As tall as a tap target. */
+	.description-fold > summary {
+		padding: 0.625rem 0;
 	}
 
 	/* A confirming form opens under its button, a line at a time. */

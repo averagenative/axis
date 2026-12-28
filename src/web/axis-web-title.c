@@ -9,7 +9,8 @@
  *                                  season that was not ready opens with)
  *
  * The header (backdrop as a dimmed band, poster, title, facts, overview and,
- * when a module has registered them, its actions), the facts, the
+ * when a module has registered them, its actions; a book's description, which
+ * is long, opens the card of the facts instead), the facts, the
  * identifiers as links to the services that know them, and for a series its
  * seasons: each a <details> element holding its episodes with number, name
  * and air date, future ones marked.  No script is needed to read any of it.
@@ -32,6 +33,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-back.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-description.h"
 #include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 
@@ -505,17 +507,19 @@ hero_new(
 
 		ADD(info, axis_web_storage_text("title-original", text));
 	}
-	/* A book's subtitle, whose it is, and whether it is several or a part. */
+	/* A book's subtitle (unless its title ends with it), whose it is, and whether it is several or a part. */
 	if (title->kind == AXIS_META_KIND_BOOK) {
 		HtmxNode *lines = axis_web_meta_book_lines(title);
 
-		if (title->book != NULL && title->book->subtitle != NULL)
+		if (title->book != NULL && title->book->subtitle != NULL &&
+		    !axis_web_description_heading_has(title->title, title->book->subtitle))
 			ADD(info, axis_web_storage_text("title-subtitle", title->book->subtitle));
 		if (lines != NULL)
 			ADD(info, lines);
 	}
 	ADD(info, title_line(title));
-	if (title->overview != NULL)
+	/* (A book's description is long: the first part of the card below.) */
+	if (title->overview != NULL && title->kind != AXIS_META_KIND_BOOK)
 		ADD(info, axis_web_storage_text("title-overview", title->overview));
 	actions = axis_web_actions_render(work->actions, request, AXIS_WEB_ACTION_PAGE, title);
 	if (actions != NULL)
@@ -557,6 +561,8 @@ facts_card(const AxisMetaTitle *title)
 	HtmxNode *links = axis_web_meta_id_links(title);
 	guint i;
 
+	if (book && title->overview != NULL)
+		ADD(card, axis_web_description_new(title->overview));
 	if (title->original_title != NULL && g_strcmp0(title->original_title, title->title) != 0)
 		axis_web_browser_fact(facts, "Original title", title->original_title);
 	if (status_label(title->status) != NULL)
@@ -840,17 +846,10 @@ title_done(
 	/* Opened from a list (Discover, the search results): back to it, at this
 	 * title's card. */
 	{
-		g_autofree gchar *from = axis_web_back_from(request);
+		HtmxNode *back = axis_web_back_line_new(request, title->id);
 
-		if (from != NULL) {
-			g_autofree gchar *href = g_strdup_printf("%s#title-%" G_GINT64_FORMAT, from, title->id);
-			HtmxP *line = htmx_p_new();
-
-			htmx_element_add_class(HTMX_ELEMENT(line), "series-back");
-			ADD(line, axis_web_browser_link(href, g_str_has_prefix(from, "/search") ? "Back to the search results" :
-				g_str_has_prefix(from, "/discover") ? "Back to Discover" : "Back to the list"));
-			ADD(content, line);
-		}
+		if (back != NULL)
+			ADD(content, back);
 	}
 	{
 		/* What stands in the way of a wanted title, said first. */

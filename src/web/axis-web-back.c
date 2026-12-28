@@ -9,6 +9,7 @@
 
 #include "web/axis-web-auth-input.h"
 #include "web/axis-web-auth-private.h"
+#include "web/axis-web-browser-private.h"
 
 #define HERE_KEY "axis-web-back-here"
 
@@ -176,6 +177,49 @@ axis_web_back_from(HtmxRequest *request)
 	    g_str_has_prefix(from, "/title/"))
 		return NULL;
 	return g_strdup(from);
+}
+
+gchar *
+axis_web_back_page_href(
+	HtmxRequest *request,
+	const gchar *page
+){
+	g_autofree gchar *here = axis_web_back_here(request);
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *from = NULL;
+
+	/* (A title page is no list to come back to: the one it was opened
+	 * from is.) */
+	if (here != NULL && g_str_has_prefix(here, "/title/"))
+		list = axis_web_back_from(request);
+	else
+		list = g_steal_pointer(&here);
+	if (list == NULL)
+		return g_strdup(page);
+	from = g_uri_escape_string(list, NULL, FALSE);
+	return g_strdup_printf("%s?" AXIS_WEB_BACK_FROM "=%s", page, from);
+}
+
+HtmxNode *
+axis_web_back_line_new(
+	HtmxRequest *request,
+	gint64       title_id
+){
+	g_autofree gchar *from = axis_web_back_from(request);
+	g_autofree gchar *href = NULL;
+	HtmxNode *link;
+	HtmxP *line;
+
+	if (from == NULL)
+		return NULL;
+	href = g_strdup_printf("%s#title-%" G_GINT64_FORMAT, from, title_id);
+	line = htmx_p_new();
+	htmx_element_add_class(HTMX_ELEMENT(line), "series-back");
+	link = axis_web_browser_link(href, g_str_has_prefix(from, "/search") ? "Back to the search results" :
+		g_str_has_prefix(from, "/discover") ? "Back to Discover" : "Back to the list");
+	htmx_node_add_child(HTMX_NODE(line), link);
+	g_object_unref(link);
+	return HTMX_NODE(line);
 }
 
 gchar *

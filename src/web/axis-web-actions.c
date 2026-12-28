@@ -14,11 +14,15 @@
 
 #include <string.h>
 
+#include "web/axis-web-action-row.h"
+#include "web/axis-web-back.h"
+
 typedef struct
 {
 	AxisModuleSwitch          *sw;	/* its module's flag, or %NULL */
 	AxisWebActionCollectFunc   collect;
 	AxisWebActionRenderFunc    render;
+	AxisWebTitleLibraryFunc    library;	/* (nullable) */
 	GDestroyNotify             free_figures;
 	gpointer                   user_data;
 } Part;
@@ -65,6 +69,7 @@ axis_web_actions_add(
 	AxisModuleSwitch         *sw,
 	AxisWebActionCollectFunc  collect,
 	AxisWebActionRenderFunc   render,
+	AxisWebTitleLibraryFunc   library,
 	GDestroyNotify            free_figures,
 	gpointer                  user_data
 ){
@@ -73,6 +78,7 @@ axis_web_actions_add(
 	part->sw = sw;
 	part->collect = collect;
 	part->render = render;
+	part->library = library;
 	part->free_figures = free_figures;
 	part->user_data = user_data;
 	g_ptr_array_add(self->parts, part);
@@ -165,6 +171,54 @@ axis_web_actions_render(
 		g_object_unref(piece);
 	}
 	return area != NULL ? HTMX_NODE(area) : NULL;
+}
+
+gboolean
+axis_web_actions_library(
+	AxisWebActionRun    *run,
+	const AxisMetaTitle *title,
+	gchar              **page
+){
+	gboolean had = FALSE;
+	guint i;
+
+	if (page != NULL)
+		*page = NULL;
+	for (i = 0; run != NULL && i < run->parts->len; i++) {
+		Part *part = g_ptr_array_index(run->parts, i);
+		g_autofree gchar *own = NULL;
+
+		if (part->library == NULL || !part_is_live(part))
+			continue;
+		had = part->library(title, run->figures[i], &own, part->user_data) || had;
+		if (page != NULL && *page == NULL)
+			*page = g_steal_pointer(&own);
+	}
+	return had;
+}
+
+HtmxNode *
+axis_web_library_piece_new(
+	HtmxRequest *request,
+	HtmxNode    *mark,
+	const gchar *page,
+	gboolean     had,
+	const gchar *module
+){
+	HtmxDiv *piece = htmx_div_new();
+	AxisWebActionRow *row = axis_web_action_row_new(request);
+	g_autofree gchar *href = axis_web_back_page_href(request, page);
+	g_autofree gchar *label = had ? g_strdup("Open in your library") : g_strdup_printf("Open in %s", module);
+	HtmxNode *actions;
+
+	htmx_element_add_class(HTMX_ELEMENT(piece), "library-piece");
+	htmx_node_add_child(HTMX_NODE(piece), mark);
+	g_object_unref(mark);
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, href, label);
+	actions = axis_web_action_row_end(row);
+	htmx_node_add_child(HTMX_NODE(piece), actions);
+	g_object_unref(actions);
+	return HTMX_NODE(piece);
 }
 
 const gchar *
