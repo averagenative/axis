@@ -15,7 +15,10 @@
 --    that release is certain (certain_by; NULL: it is not), the releases its
 --    files may be (candidates) and whether those are all
 --    (candidates_whole), and the groups kept.  'to_compare' until its files
---    are read, so that a comparison cut short goes on where it was.
+--    are read, so that a comparison cut short goes on where it was.  A disk
+--    that does not read, or another fault of the system, leaves it so, with
+--    what was wrong (error), how often it was tried (tries) and when it is
+--    tried again (try_at); after the last try it is 'failed'.
 --  - music_tag_file: a file of it: the song and the track, the path, the
 --    file's identity as it was read (inode, size, times, links, mode, owner,
 --    group), the SHA-256 of its tag region, its kind and its old tags, its
@@ -104,13 +107,19 @@ CREATE TABLE music_tag_album (
 	candidates_whole boolean     NOT NULL DEFAULT false,
 	keep             text[]      NOT NULL DEFAULT '{}',
 	compared_at      timestamptz,
+	tries            integer     NOT NULL DEFAULT 0,
+	try_at           timestamptz,
+	error            text,
 
 	CONSTRAINT music_tag_album_unique UNIQUE (plan_id, album_id),
 	CONSTRAINT music_tag_album_place UNIQUE (plan_id, place),
-	CONSTRAINT music_tag_album_state CHECK (state IN ('to_compare', 'planned', 'left', 'skipped')
-		AND (state = 'to_compare') = (compared_at IS NULL)
+	CONSTRAINT music_tag_album_state CHECK (state IN ('to_compare', 'planned', 'left', 'skipped', 'failed')
+		AND (state IN ('to_compare', 'failed')) = (compared_at IS NULL)
 		AND (state = 'left') = (reason IS NOT NULL)
 		AND (reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$')),
+	CONSTRAINT music_tag_album_tries CHECK (tries >= 0 AND (error IS NULL OR char_length(error) BETWEEN 1 AND 1000)
+		AND (state = 'to_compare' OR try_at IS NULL)
+		AND (state = 'to_compare' OR (state = 'failed') = (error IS NOT NULL))),
 	-- 'person' (chosen on the album's page), 'files' (their release id),
 	-- 'only_fit' (nothing else fits them) or 'edition_other' (taken as
 	-- another edition than the one their tags name).
@@ -123,6 +132,8 @@ CREATE TABLE music_tag_album (
 		'date', 'original_date', 'release', 'compilation'] AND cardinality(keep) <= 10)
 );
 
+-- (The next album of a comparison: the place of those compared is not read.)
+CREATE INDEX music_tag_album_next ON music_tag_album (plan_id, place) WHERE state = 'to_compare';
 CREATE INDEX music_tag_album_album ON music_tag_album (album_id);
 CREATE INDEX music_tag_album_release ON music_tag_album (release_id) WHERE release_id IS NOT NULL;
 

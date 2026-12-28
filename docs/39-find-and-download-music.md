@@ -1152,8 +1152,11 @@ it.
   `tests/test-music.c` (`/music/fix/off-by-default`).
 - The part of Fix tags that compares an album's files with the tags that Axis
   would write is covered by `tests/test-music-fix.c`, on files that the tests
-  make. No page or job of this version uses that part. Not tested: a file
-  that belongs to another user, and a disk that is mounted read-only.
+  make. So is the job that compares many albums: its pace, its waits for
+  other work, a stop and a restart in the middle, a cancel, a disk that
+  fails or is away, and that nothing starts it by itself. No page of this
+  version starts that job. Not tested: a disk that is mounted read-only,
+  and a real collection.
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

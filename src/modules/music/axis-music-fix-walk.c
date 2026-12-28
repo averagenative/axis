@@ -1,0 +1,614 @@
+/*
+ * axis-music-fix-walk.c - Fix tags: a comparison of many albums, one at a
+ * time, as a job
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-music-module, stage 6, task 8.4; design.md section 13, The comparison
+ * and the plan.)  axis_music_fix_plan() makes a plan, which lists its albums
+ * as still to be compared, and queues the job music.tags_compare that
+ * compares them (axis_music_fix_compare()).  Nothing else queues the job: it
+ * has no schedule, and nothing makes a plan but a person's request.
+ *
+ * What the job queue gives, and is used for: one comparison at a time (a
+ * queue of its own with one worker); a person's album before a whole
+ * collection (priorities); a stop of Axis, which hands the job back, and a
+ * crash, whose job is taken back, both without a schedule; a database that
+ * is away, whose job is tried again later; Cancel and Retry on the Jobs page.
+ * What is the walk's own: where it is, which is each album's own state, so
+ * that no album is compared again; the pause after each file (in
+ * axis-music-fix-compare.c); waiting while others work on the disks; and an
+ * album whose disk does not read, which is tried a few times and then left
+ * with what was wrong.
+ *
+ * It writes rows of the database and no file.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "modules/music/axis-music-fix-private.h"
+
+#include <errno.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include "jobs/axis-job-error.h"
+#include "jobs/axis-job-lifecycle.h"
+#include "jobs/axis-job-queue.h"
+#include "library/axis-library.h"
+#include "web/axis-web-text.h"
+
+/* ioprio_set(2) has no glibc wrapper. */
+#define IOPRIO_CLASS_SHIFT 13
+#define IOPRIO_CLASS_IDLE  3
+#define IOPRIO_WHO_PROCESS 1
+
+/* How often the walk looks again whether the others are done. */
+#define LOOK_AGAIN_MS 2000
+/* The longest text of what was wrong with an album (the check of
+ * music_tag_album has it too). */
+#define ERROR_CHARS 1000
+
+static const struct
+{
+	const gchar *name;
+	gint         priority;	/* of its job: the shorter comparison goes first */
+} scopes[] = {
+	[AXIS_MUSIC_FIX_SCOPE_ALBUM] = { "album", 20 },
+	[AXIS_MUSIC_FIX_SCOPE_ARTIST] = { "artist", 10 },
+	[AXIS_MUSIC_FIX_SCOPE_FOLDER] = { "folder", 0 },
+	[AXIS_MUSIC_FIX_SCOPE_ALL] = { "all", 0 },
+};
+
+static gchar *
+int_text(gint64 value)
+{
+	return g_strdup_printf("%" G_GINT64_FORMAT, value);
+}
+
+static gint64
+row_int(
+	AxisDbResult *result,
+	guint         column
+){
+	gint64 value = 0;
+
+	return axis_db_result_get_int64(result, 0, column, &value) ? value : 0;
+}
+
+/* ── Making a plan ──────────────────────────────────────────────── */
+
+/* The job of the plan @plan, claimable after @delay_ms.  @turn (0 or 1) is
+ * the other one of the job that queues the next: a job cannot take its own
+ * key while it runs, and with two keys a plan never has more than one job
+ * besides the one that runs. */
+static gboolean
+queue_job(
+	AxisDbConn         *conn,
+	gint64              plan,
+	AxisMusicFixScope   scope,
+	guint               turn,
+	gint64              delay_ms,
+	GError            **error
+){
+	g_autoptr(JsonObject) payload = json_object_new();
+	g_autofree gchar *key = g_strdup_printf(AXIS_MUSIC_FIX_COMPARE_KIND ":%" G_GINT64_FORMAT ":%u", plan, turn);
+	AxisJobSpec spec;
+
+	json_object_set_int_member(payload, "plan", plan);
+	json_object_set_int_member(payload, "turn", turn);
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_MUSIC_FIX_COMPARE_KIND;
+	spec.queue = AXIS_MUSIC_FIX_COMPARE_QUEUE;
+	spec.payload = payload;
+	spec.priority = scopes[scope].priority;
+	spec.delay_ms = delay_ms;
+	spec.dedupe_key = key;
+	spec.max_attempts = AXIS_MUSIC_FIX_COMPARE_ATTEMPTS;
+	return axis_job_enqueue(conn, &spec, NULL, NULL, error);
+}
+
+gboolean
+axis_music_fix_plan_settle(
+	AxisDbConn  *conn,
+	const gchar *plans,
+	GError     **error
+){
+	const gchar *params[1] = { plans };
+
+	return axis_db_conn_exec(conn, "UPDATE music_tag_plan p SET state = x.state, compared_at = CASE x.state"
+		" WHEN 'ready' THEN now() END FROM (SELECT q.id, CASE WHEN count(a.id) = 0 THEN 'superseded' ELSE 'ready' END"
+		" AS state, count(a.id) FILTER (WHERE a.state = 'to_compare') AS left_over FROM music_tag_plan q"
+		" LEFT JOIN music_tag_album a ON a.plan_id = q.id WHERE q.id = ANY ($1::bigint[]) GROUP BY q.id) x"
+		" WHERE p.id = x.id AND p.state = 'comparing' AND x.left_over = 0", 1, params, NULL, error);
+}
+
+/* The plan's rows, and its job, in the transaction of @conn. */
+static gboolean
+make_plan(
+	AxisDbConn         *conn,
+	AxisMusicFixScope   scope,
+	const gchar        *id,
+	const gchar        *made_by,
+	const gchar        *keep,
+	gint64             *plan_id,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) plan = NULL;
+	g_autoptr(AxisDbResult) albums = NULL;
+	g_autoptr(AxisDbResult) older = NULL;
+	g_autoptr(GString) after = g_string_new("{");
+	g_autofree gchar *plan_text = NULL;
+	const gchar *params[4] = { scopes[scope].name, id, made_by, keep };
+	guint i;
+
+	if (!axis_db_conn_exec(conn, "INSERT INTO music_tag_plan (scope, album_id, artist_id, root_id, label, made_by, keep)"
+	        " SELECT $1::text, CASE $1::text WHEN 'album' THEN $2::bigint END, CASE $1::text WHEN 'artist' THEN $2::bigint"
+	        " END, CASE $1::text WHEN 'folder' THEN $2::bigint END, left(x.label, 600), $3, $4::text[] FROM ("
+	        "SELECT t.title AS label FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+	        "  WHERE $1::text = 'album' AND a.id = $2::bigint"
+	        " UNION ALL SELECT name FROM meta_music_artist WHERE $1::text = 'artist' AND id = $2::bigint"
+	        " UNION ALL SELECT name FROM library_root WHERE $1::text = 'folder' AND id = $2::bigint"
+	        "  AND media_type = 'music'"
+	        " UNION ALL SELECT 'Every album' WHERE $1::text = 'all') x RETURNING id", 4, params, &plan, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(plan) == 0) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND,
+			scope == AXIS_MUSIC_FIX_SCOPE_ALBUM ? "There is no such album." :
+			scope == AXIS_MUSIC_FIX_SCOPE_ARTIST ? "There is no such artist." : "There is no such library folder.");
+		return FALSE;
+	}
+	*plan_id = row_int(plan, 0);
+	plan_text = int_text(*plan_id);
+	/* (In the order of their folders on the disks, which is the artists' too.
+	 * Added in the order of their ids, by which any two plans lock them.) */
+	params[2] = plan_text;
+	if (!axis_db_conn_exec(conn, "INSERT INTO music_tag_album (plan_id, album_id, place)"
+	        " SELECT $3::bigint, y.id, row_number() OVER (ORDER BY y.volume, y.root, y.path, y.id) - 1 FROM ("
+	        "SELECT a.id, min(lf.volume_id) AS volume, min(lf.root_id) AS root, min(lf.rel_path) AS path"
+	        " FROM music_album a LEFT JOIN music_file f ON f.album_id = a.id LEFT JOIN library_file lf ON lf.id = f.file_id"
+	        " WHERE CASE $1::text WHEN 'album' THEN a.id = $2::bigint WHEN 'artist' THEN EXISTS (SELECT 1"
+	        "  FROM meta_music_credit c WHERE c.title_id = a.title_id AND c.artist_id = $2::bigint)"
+	        "  WHEN 'folder' THEN EXISTS (SELECT 1 FROM music_file g JOIN library_file h ON h.id = g.file_id"
+	        "  WHERE g.album_id = a.id AND h.root_id = $2::bigint) ELSE true END"
+	        " GROUP BY a.id HAVING $1::text = 'album' OR count(f.id) > 0) y ORDER BY y.id RETURNING id", 3, params, &albums,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(albums) == 0) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND,
+			"No album there has a song on disk, so there is nothing to compare.");
+		return FALSE;
+	}
+	/* Older plans give these albums up where they are still to be compared,
+	 * unless the older plan goes first in the queue: one that a person asked
+	 * for by itself is compared before the many.  (The plans are locked in
+	 * the order of their ids after the albums, as a comparison that is stored
+	 * locks them.) */
+	params[0] = plan_text;
+	params[1] = scope == AXIS_MUSIC_FIX_SCOPE_ALBUM ? "{album,artist,folder,all}" :
+		scope == AXIS_MUSIC_FIX_SCOPE_ARTIST ? "{artist,folder,all}" : "{folder,all}";
+	if (!axis_db_conn_exec(conn, "SELECT id FROM music_tag_plan WHERE state = 'comparing' AND id < $1::bigint"
+	        " AND scope = ANY ($2::text[]) ORDER BY id FOR UPDATE", 2, params, &older, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(older); i++)
+		g_string_append_printf(after, "%s%s", i > 0 ? "," : "", axis_db_result_get_text(older, i, 0));
+	g_string_append_c(after, '}');
+	params[1] = after->str;
+	return axis_db_conn_exec(conn, "DELETE FROM music_tag_album o USING music_tag_album n WHERE n.plan_id = $1::bigint"
+	        " AND o.album_id = n.album_id AND o.plan_id = ANY ($2::bigint[]) AND o.state = 'to_compare'", 2, params, NULL,
+	        error) &&
+		axis_music_fix_plan_settle(conn, after->str, error) &&
+		queue_job(conn, *plan_id, scope, 0, 0, error);
+}
+
+gboolean
+axis_music_fix_plan(
+	AxisMusic          *self,
+	AxisMusicFixScope   scope,
+	gint64              id,
+	const gchar        *made_by,
+	gint64             *plan_id,
+	GError            **error
+){
+	g_autoptr(GString) keep = g_string_new("{");
+	g_autofree gchar *id_text = int_text(id);
+	const guint groups = axis_music_fix_tags_keep(self);
+	AxisDbConn *conn;
+	gint64 plan = 0;
+	gboolean ok;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && (guint)scope < G_N_ELEMENTS(scopes), FALSE);
+	g_return_val_if_fail(made_by != NULL && made_by[0] != '\0', FALSE);
+
+	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
+		if ((groups & (1u << i)) != 0)
+			g_string_append_printf(keep, "%s%s", keep->len > 1 ? "," : "", axis_music_fix_group_name((AxisMusicFixGroup)i));
+	}
+	g_string_append_c(keep, '}');
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && make_plan(conn, scope, id_text, made_by, keep->str, &plan, error) &&
+		axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (ok && plan_id != NULL)
+		*plan_id = plan;
+	return ok;
+}
+
+/* ── The walk ───────────────────────────────────────────────────── */
+
+typedef struct
+{
+	AxisMusic         *self;
+	AxisJobContext    *context;
+	gint64             plan;
+	gchar             *plan_text;
+	AxisMusicFixScope  scope;
+	guint              turn;
+} Walk;
+
+/* How far the plan is. */
+typedef struct
+{
+	gboolean comparing;
+	gint64   all;
+	gint64   done;
+	gint64   planned;
+	gint64   left;	/* left out, or skipped by a person */
+	gint64   to_scan;	/* of those, waiting for a scan */
+	gint64   failed;
+	gint64   later;	/* still to be compared, tried without success before */
+	gint64   wait_ms;	/* until the first of those is tried again */
+} Counts;
+
+/* %FALSE with an error, or without one where the plan is gone. */
+static gboolean
+count(
+	Walk    *walk,
+	Counts  *counts,
+	GError **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	const gchar *params[1] = { walk->plan_text };
+	guint i;
+
+	memset(counts, 0, sizeof(*counts));
+	if (!axis_db_pool_exec(walk->self->pool, "SELECT p.scope, (p.state = 'comparing')::integer, count(a.id),"
+	        " count(a.id) FILTER (WHERE a.state <> 'to_compare'), count(*) FILTER (WHERE a.state = 'planned'),"
+	        " count(*) FILTER (WHERE a.state IN ('left', 'skipped')), count(*) FILTER (WHERE a.reason ="
+	        " 'changed_since_scan'), count(*) FILTER (WHERE a.state = 'failed'), count(*) FILTER (WHERE a.state ="
+	        " 'to_compare' AND a.tries > 0), coalesce(ceil(extract(epoch FROM min(a.try_at) - now()) * 1000), 0)::bigint"
+	        " FROM music_tag_plan p LEFT JOIN music_tag_album a ON a.plan_id = p.id WHERE p.id = $1::bigint GROUP BY p.id",
+	        1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(scopes); i++) {
+		if (g_strcmp0(axis_db_result_get_text(row, 0, 0), scopes[i].name) == 0)
+			walk->scope = (AxisMusicFixScope)i;
+	}
+	counts->comparing = row_int(row, 1) != 0;
+	counts->all = row_int(row, 2);
+	counts->done = row_int(row, 3);
+	counts->planned = row_int(row, 4);
+	counts->left = row_int(row, 5);
+	counts->to_scan = row_int(row, 6);
+	counts->failed = row_int(row, 7);
+	counts->later = row_int(row, 8);
+	counts->wait_ms = MAX(row_int(row, 9), 0);
+	return TRUE;
+}
+
+/* "Comparing tags: 120 of 2,400 albums", and what it waits for. */
+static void
+say(
+	Walk         *walk,
+	const Counts *counts,
+	const gchar  *waits
+){
+	g_autofree gchar *done = axis_web_format_count((guint64)counts->done);
+	g_autofree gchar *all = axis_web_format_count((guint64)counts->all);
+	g_autofree gchar *text = g_strdup_printf("Comparing tags: %s of %s %s%s%s", done, all,
+		counts->all == 1 ? "album" : "albums", waits != NULL ? "; " : "", waits != NULL ? waits : "");
+
+	axis_job_context_set_progress(walk->context, counts->all > 0 ? (gdouble)counts->done / (gdouble)counts->all : 0,
+		text);
+}
+
+/* The job's last words.  The queue writes a job's words at most once a second,
+ * and none after its handler has returned: it is given the time. */
+static void
+say_last(
+	Walk        *walk,
+	gdouble      fraction,
+	const gchar *text
+){
+	axis_job_context_set_progress(walk->context, fraction, text);
+	(void)axis_job_context_wait(walk->context, 2 * AXIS_JOB_QUEUE_PROGRESS_INTERVAL_MS);
+}
+
+/* What came of the plan, when nothing of it is left to do now. */
+static void
+say_end(
+	Walk         *walk,
+	const Counts *counts
+){
+	g_autofree gchar *planned = axis_web_format_count((guint64)counts->planned);
+	g_autofree gchar *left = axis_web_format_count((guint64)counts->left);
+	g_autofree gchar *all = axis_web_format_count((guint64)counts->all);
+	g_autoptr(GString) text = g_string_new(NULL);
+
+	g_string_append_printf(text, "Compared the tags of %s of %s %s", planned, all, counts->all == 1 ? "album" : "albums");
+	if (counts->left > 0)
+		g_string_append_printf(text, "; %s left out", left);
+	if (counts->to_scan > 0)
+		g_string_append_printf(text, " (%" G_GINT64_FORMAT " changed since the last scan: scan, then compare again)",
+			counts->to_scan);
+	if (counts->failed > 0)
+		g_string_append_printf(text, "; %" G_GINT64_FORMAT " could not be read", counts->failed);
+	if (counts->later > 0)
+		g_string_append_printf(text, "; %" G_GINT64_FORMAT " could not be read now and will be tried again", counts->later);
+	say_last(walk, counts->all > 0 ? (gdouble)counts->done / (gdouble)counts->all : 1.0, text->str);
+}
+
+/* Whether a comparison that goes first waits on the queue. */
+static gboolean
+queue_wanted(
+	Walk      *walk,
+	gboolean  *wanted,
+	GError   **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *priority = int_text(scopes[walk->scope].priority);
+	const gchar *params[1] = { priority };
+
+	if (!axis_db_pool_exec(walk->self->pool, "SELECT count(*) FROM job WHERE queue = '" AXIS_MUSIC_FIX_COMPARE_QUEUE "'"
+	        " AND state = 'queued' AND priority > $1::integer AND run_at <= now()", 1, params, &row, error))
+		return FALSE;
+	*wanted = row_int(row, 0) > 0;
+	return TRUE;
+}
+
+/* What else works on the disks now, which goes first; %NULL for nothing. */
+static gboolean
+others(
+	Walk         *walk,
+	const gchar **waits,
+	GError      **error
+){
+	static const gchar *const words[] = { NULL, "waiting for an import", "waiting for a conversion",
+		"waiting for a scan of a library folder", "waiting for the recognition of music on disk" };
+	g_autoptr(AxisDbResult) row = NULL;
+
+	if (!axis_db_pool_exec(walk->self->pool, "SELECT CASE"
+	        " WHEN EXISTS (SELECT 1 FROM import WHERE state = 'running') THEN 1"
+	        " WHEN EXISTS (SELECT 1 FROM conversion WHERE state IN ('encoding', 'verifying', 'placing')) THEN 2"
+	        " WHEN EXISTS (SELECT 1 FROM job WHERE state = 'running' AND kind = '" AXIS_LIBRARY_SCAN_KIND "') THEN 3"
+	        " WHEN EXISTS (SELECT 1 FROM job WHERE state = 'running' AND kind = '" AXIS_MUSIC_IDENTIFY_KIND "') THEN 4"
+	        " ELSE 0 END", 0, NULL, &row, error))
+		return FALSE;
+	*waits = words[CLAMP(row_int(row, 0), 0, (gint64)G_N_ELEMENTS(words) - 1)];
+	return TRUE;
+}
+
+/* The next album that is to be compared now, 0 for none. */
+static gboolean
+next_album(
+	Walk    *walk,
+	gint64  *tag_album,
+	GError **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	const gchar *params[1] = { walk->plan_text };
+
+	if (!axis_db_pool_exec(walk->self->pool, "SELECT id FROM music_tag_album WHERE plan_id = $1::bigint"
+	        " AND state = 'to_compare' AND (try_at IS NULL OR try_at <= now()) ORDER BY place LIMIT 1", 1, params, &row,
+	        error))
+		return FALSE;
+	*tag_album = axis_db_result_get_n_rows(row) > 0 ? row_int(row, 0) : 0;
+	return TRUE;
+}
+
+/* The album @tag_album was not compared, for @why: it is tried again after a
+ * wait that grows, and after the last try it is left with what was wrong. */
+static gboolean
+note_failure(
+	Walk          *walk,
+	gint64         tag_album,
+	const GError  *why,
+	GError       **error
+){
+	g_autofree gchar *valid = g_utf8_make_valid(why->message != NULL && why->message[0] != '\0' ? why->message :
+		"The album could not be compared.", -1);
+	g_autofree gchar *text = g_utf8_substring(valid, 0, MIN(g_utf8_strlen(valid, -1), ERROR_CHARS));
+	g_autofree gchar *id = int_text(tag_album);
+	const gchar *params[4] = { id, text, G_STRINGIFY(AXIS_MUSIC_FIX_COMPARE_TRIES),
+		G_STRINGIFY(AXIS_MUSIC_FIX_COMPARE_RETRY_S) };
+	AxisDbConn *conn = axis_db_pool_acquire(walk->self->pool, error);
+	g_autofree gchar *plans = g_strdup_printf("{%s}", walk->plan_text);
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	g_info("music: the tags of an album could not be compared: %s", text);
+	ok = axis_db_conn_begin(conn, error) &&
+		axis_db_conn_exec(conn, "UPDATE music_tag_album SET tries = tries + 1, error = $2,"
+			" state = CASE WHEN tries + 1 >= $3::integer THEN 'failed' ELSE state END,"
+			" try_at = CASE WHEN tries + 1 < $3::integer THEN now() + $4::integer * power(5, tries)"
+			" * interval '1 second' END WHERE id = $1::bigint AND state = 'to_compare'", 4, params, NULL, error) &&
+		axis_music_fix_plan_settle(conn, plans, error) && axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(walk->self->pool, conn);
+	return ok;
+}
+
+/* The plan's next job, for what is left of it. */
+static gboolean
+go_on_later(
+	Walk    *walk,
+	gint64   delay_ms,
+	GError **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(walk->self->pool, error);
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	ok = queue_job(conn, walk->plan, walk->scope, walk->turn == 0 ? 1 : 0, delay_ms, error);
+	axis_db_pool_release(walk->self->pool, conn);
+	return ok;
+}
+
+static gboolean
+stopped(
+	Walk    *walk,
+	GError **error
+){
+	if (!axis_job_context_is_cancelled(walk->context))
+		return FALSE;
+	g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_CANCELLED, "The comparison was stopped.");
+	return TRUE;
+}
+
+/* Waits while others work on the disks, and no longer than
+ * AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S before one album, or a collection that is
+ * being converted for weeks would never be compared.  An album that a person
+ * asked for by itself does not wait: it is a few files.  *@wanted: a
+ * comparison that goes first came meanwhile. */
+static gboolean
+give_way(
+	Walk          *walk,
+	const Counts  *counts,
+	gboolean      *wanted,
+	GError       **error
+){
+	const AxisMusicFixHooks *hooks = walk->self->fix_hooks;
+	const guint most_ms = hooks != NULL && hooks->give_way_ms > 0 ? hooks->give_way_ms :
+		AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S * 1000;
+	guint waited = 0;
+
+	for (;;) {
+		const gchar *waits = NULL;
+		const guint step = MIN(LOOK_AGAIN_MS, most_ms - waited);
+
+		if (!queue_wanted(walk, wanted, error))
+			return FALSE;
+		if (*wanted || walk->scope == AXIS_MUSIC_FIX_SCOPE_ALBUM || step == 0)
+			return TRUE;
+		if (!others(walk, &waits, error))
+			return FALSE;
+		if (waits == NULL)
+			return TRUE;
+		say(walk, counts, waits);
+		if (axis_job_context_wait(walk->context, step))
+			return TRUE;
+		waited += step;
+	}
+}
+
+/* A fault of the database itself, not of one album. */
+static gboolean
+database_away(const GError *error)
+{
+	return g_error_matches(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT) ||
+		g_error_matches(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+}
+
+static gboolean
+walk_plan(
+	Walk    *walk,
+	GError **error
+){
+	GCancellable *cancellable = axis_job_context_get_cancellable(walk->context);
+
+	for (;;) {
+		g_autoptr(GError) local = NULL;
+		Counts counts;
+		gboolean wanted = FALSE;
+		gint64 album = 0;
+
+		if (stopped(walk, error))
+			return FALSE;
+		if (!count(walk, &counts, &local)) {
+			if (local != NULL) {
+				g_propagate_error(error, g_steal_pointer(&local));
+				return FALSE;
+			}
+			say_last(walk, 1.0, "The album was removed from Axis, so there is nothing to compare");
+			return TRUE;
+		}
+		if (!counts.comparing) {
+			if (counts.all > 0)
+				say_end(walk, &counts);
+			else
+				say_last(walk, 1.0, "A newer comparison took this one's place");
+			return TRUE;
+		}
+		if (!next_album(walk, &album, error))
+			return FALSE;
+		if (album == 0) {
+			/* (Those that failed wait for their next try.) */
+			if (!go_on_later(walk, MAX(counts.wait_ms, 1000), error))
+				return FALSE;
+			say_end(walk, &counts);
+			return TRUE;
+		}
+		if (!give_way(walk, &counts, &wanted, error))
+			return FALSE;
+		if (stopped(walk, error))
+			return FALSE;
+		say(walk, &counts, NULL);
+		if (wanted) {
+			if (!go_on_later(walk, 0, error))
+				return FALSE;
+			say(walk, &counts, "a shorter comparison goes first");
+			return TRUE;
+		}
+		if (axis_music_fix_compare(walk->self, album, cancellable, &local))
+			continue;
+		if (stopped(walk, error))
+			return FALSE;
+		/* (The queue tries the job again, and the album has no part in it.) */
+		if (database_away(local)) {
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
+		if (!note_failure(walk, album, local, error))
+			return FALSE;
+	}
+}
+
+gboolean
+axis_music_fix_walk(
+	AxisMusic       *self,
+	AxisJobContext  *context,
+	GError         **error
+){
+	JsonObject *payload = axis_job_context_get_payload(context);
+	Walk walk = { self, context, 0, NULL, AXIS_MUSIC_FIX_SCOPE_ALL, 0 };
+	gboolean ok;
+
+	walk.plan = payload != NULL ? json_object_get_int_member_with_default(payload, "plan", 0) : 0;
+	walk.turn = payload != NULL && json_object_get_int_member_with_default(payload, "turn", 0) == 1 ? 1 : 0;
+	if (walk.plan <= 0) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "the job names no comparison");
+		return FALSE;
+	}
+	walk.plan_text = int_text(walk.plan);
+	/* Its reads wait for everyone else's, on a disk whose scheduler knows
+	 * classes.  (Per thread on Linux, and the thread is this queue's alone;
+	 * the class goes back all the same.) */
+	if (syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT) != 0)
+		g_debug("music: the idle I/O class is not available: %s", g_strerror(errno));
+	ok = walk_plan(&walk, error);
+	(void)syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, 0);
+	g_free(walk.plan_text);
+	return ok;
+}

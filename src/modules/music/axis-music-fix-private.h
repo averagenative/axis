@@ -10,6 +10,7 @@
 
 #include <sys/stat.h>
 
+#include "jobs/axis-job-context.h"
 #include "storage/axis-volume-guard.h"
 
 G_BEGIN_DECLS
@@ -116,6 +117,23 @@ axis_music_fix_file_look(
 	AxisMusicFixFile  *file,
 	AxisMusicTagFile **tags,
 	GError           **error
+);
+
+/* The plans of @plans (a bigint[] as text) that are being compared and have
+ * no album left to compare: ready, or superseded where they have none. */
+gboolean
+axis_music_fix_plan_settle(
+	AxisDbConn  *conn,
+	const gchar *plans,
+	GError     **error
+);
+
+/* One run of the job music.tags_compare (axis-music-fix-walk.c). */
+gboolean
+axis_music_fix_walk(
+	AxisMusic       *self,
+	AxisJobContext  *context,
+	GError         **error
 );
 
 G_END_DECLS

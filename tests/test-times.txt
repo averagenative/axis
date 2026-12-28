@@ -54,7 +54,8 @@
 # (2026-12-26), which it runs on files of its own making in well under a
 # second.
 # test-music-fix is new (stage 6, the comparison of Fix tags): set from twice
-# the 76 seconds it took on one machine.
+# the 76 seconds it took on one machine; then 300, with the tests of the job
+# that walks a plan's albums, some of which wait for seconds.
 # test-music-identify is new (stage 4 of the Music module): set from the
 # 424 seconds it took on a GitHub runner with the tests of the lengths of a
 # real collection's first folders (/music/identify/lengths/*), after that
@@ -175,7 +176,7 @@ test-module 0
 test-modules 16
 test-movies 247
 test-movies-unit 0
-test-music-fix 150
+test-music-fix 300
 test-music-identify 1380
 test-music-import 1100
 test-music-import-folder 340
