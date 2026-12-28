@@ -53,7 +53,7 @@ and a series' own **Add with options** still choose for that series alone. The p
 comes back to the card you used, with a notice that names the series.
 
 To find more series from one you like, open the series. Both of its pages,
-**Series overview** and **Episodes and downloads**, have a **More like this**
+**Series overview** and the series' page in **TV**, have a **More like this**
 card: up to 12 series that TMDb recommends for it. A series you already have
 shows its state. On the others, **Add to TV** adds the series in one step and
 comes back to the card. The first time you open the card, Axis asks TMDb and
@@ -119,11 +119,16 @@ attention** shows a notice until you set a key or change the setting.
 ## What the screen shows
 
 A series has two pages. **Series overview** shows TMDb's details and the
-**Seasons and air dates** card. **Episodes and downloads** is the page Axis
-manages. Each page links to the other. A series
-Axis does not manage has **Episodes on disk** instead.
+**Seasons and air dates** card. The series' page in **TV** shows its episodes
+and downloads. Each page links to the other: on **Series overview**, select
+**Open in your library**, or **Open in TV** when you have no episode of the
+series yet. A series that Axis does not manage, but whose episodes are on
+disk, also has a page in **TV**.
 
-The top of the **Episodes and downloads** page says "Quality profile:" and the profile's name.
+In the search results, the card of such a series opens its page in **TV**, and
+**Back to the search results** there takes you back to the card.
+
+The top of the series' page in **TV** says "Quality profile:" and the profile's name.
 **Series settings**, the first button under it, leads to the **Settings for
 this series** card. That card holds **Quality profile** and **Destination**, which
 you change there and keep with **Save quality profile and destination**, and shows **What to monitor**, **New
@@ -289,7 +294,7 @@ What the mark does today:
   choose in **Seasons and numbering** wins over this. A series that you
   manage where its files are keeps the numbering that its files were read
   under.
-- **The Anime numbering card.** The **Episodes and downloads** page shows
+- **The Anime numbering card.** The series' page in **TV** shows
   this card for an anime series. The card says which state the series'
   absolute numbers are in.
 - **The Absolute column.** Each episode's row shows the absolute number that

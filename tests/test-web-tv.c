@@ -725,6 +725,79 @@ scene(Fixture *fx)
 	return s;
 }
 
+/*
+ * Spec (web-shell): What a person has comes first; An owned series.  Its card
+ * opens its page in TV with the way back, the title page has one button to it,
+ * and a series Axis does not have still opens its title page.
+ */
+static void
+test_search_in_library(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *others = NULL;
+	g_autofree gchar *button = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *card = NULL;
+	AxisTestReply reply;
+	gint64 harbour;
+	gint64 harbour_title;
+	gint64 street_title;
+
+	harbour = add_series(fx, "202", AXIS_TV_MONITOR_ALL);
+	harbour_title = title_of(fx, "202");
+	street_title = title_of(fx, "201");
+	own = g_strdup_printf("href=\"/series/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dharbour%%26kind%%3Dseries\"",
+		harbour);
+	others = g_strdup_printf("href=\"/title/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dharbour%%26kind%%3Dseries\"",
+		street_title);
+	button = g_strdup_printf("<a class=\"button button-primary\" href=\"/series/%" G_GINT64_FORMAT
+		"?from=%%2Fsearch%%3Fq%%3Dharbour%%26kind%%3Dseries\">", harbour);
+	path = g_strdup_printf("/title/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dharbour%%26kind%%3Dseries",
+		harbour_title);
+
+	/* Managed, with no episode: its own page, but it is not had. */
+	reply = get_as(fx, fx->admin, "/search?q=harbour&kind=series");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, own);
+	assert_contains(reply.body, others);
+	assert_lacks(reply.body, "In your library");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, button);
+	assert_contains(reply.body, "Open in TV</a>");
+	axis_test_reply_clear(&reply);
+
+	in_library(fx, harbour, episode_id(fx, harbour, 1, 1), "Harbour Lights (2024)/Season 01/S01E01.mkv",
+		"webdl_1080p");
+	reply = get_as(fx, fx->admin, "/search?q=harbour&kind=series");
+	assert_contains(reply.body, ">In your library</h2>");
+	assert_contains(reply.body, ">Other series</h2>");
+	assert_contains(reply.body, own);
+	assert_contains(reply.body, others);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, button);
+	assert_contains(reply.body, "Open in your library</a>");
+	assert_csp_clean(reply.body);
+	save_page("title-in-library.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The series' page leads back to its card; opened otherwise, it does not. */
+	page = g_strdup_printf("/series/%" G_GINT64_FORMAT "?from=%%2Fsearch%%3Fq%%3Dharbour%%26kind%%3Dseries", harbour);
+	card = g_strdup_printf("#title-%" G_GINT64_FORMAT "\"", harbour_title);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Back to the search results");
+	assert_contains(reply.body, card);
+	axis_test_reply_clear(&reply);
+	g_free(page);
+	page = g_strdup_printf("/series/%" G_GINT64_FORMAT, harbour);
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, "Back to the search results");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── The pages ──────────────────────────────────────────────────── */
 
 static void
@@ -1057,7 +1130,7 @@ test_pages(Fixture *fx, gconstpointer data)
 		s.harbour));
 	reply = get_as(fx, fx->viewer, path);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Episodes and downloads");
+	assert_contains(reply.body, "Open in your library</a>");
 	assert_contains(reply.body, "film-mark-attention");
 	/* Spec (web-shell, tidy-labels): A count with its noun and its whole, here as on the list. */
 	assert_contains(reply.body, "2 of 6 aired episodes in the library");
@@ -8792,6 +8865,7 @@ int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	AXIS_TEST_ADD_DB_CASE("/web/tv/search-in-library", Fixture, NULL, test_search_in_library);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/series-monitoring", Fixture, NULL, test_series_monitoring);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/fill-setting", Fixture, NULL, test_fill_setting);
 	AXIS_TEST_ADD_DB_CASE("/web/tv/fill-grab", Fixture, NULL, test_fill_grab);

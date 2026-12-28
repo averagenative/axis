@@ -14,12 +14,15 @@ Tests use made-up titles and names only.
 - [x] 2.3 The button on the title page (`axis_web_library_piece_new()`), for Books and Music; Music has a part on cards and title pages for the first time.
 - [x] 2.4 "Back to the search results" on a book's and an album's page.
 
+- [x] 2.5 A series that Axis manages or has on disk: its card opens its page in TV, with the way back, and the title page has the one button to it.
+
 ## 3. Tests and documents
 
 - [x] 3.1 `tests/test-web-description.c`: Marks of emphasis; A hostile description; A long description; A subtitle in the heading.
 - [x] 3.2 `/web/books/search-in-library` and `/web/books/description`; `/web/books/three-media-types` expects a label on the card.
 - [x] 3.3 `/web/music/search-in-library`.
 - [x] 3.4 Guide pages 04, 29 and 39.
+- [x] 3.5 `/web/tv/search-in-library` and `/web/tv/disk/search-in-library`; guide pages 04, 07 and 16.
 
 ## 4. Open
 
