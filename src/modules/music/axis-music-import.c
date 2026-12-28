@@ -2560,7 +2560,8 @@ tag_fields(
 	const gchar         *artist,
 	gboolean             various,
 	AxisMusicTagFields  *fields,
-	gchar              **why
+	gchar              **why,
+	GError             **fault
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(GError) local = NULL;
@@ -2594,6 +2595,7 @@ tag_fields(
 	        " LEFT JOIN LATERAL " AXIS_MUSIC_CREDIT_SQL("title_id = tt.id") " ac ON true"
 	        " WHERE t.id = $1::bigint", 1, params, &row, &local)) {
 		*why = g_strdup_printf("its tags could not be read from the store (%s)", local->message);
+		g_propagate_error(fault, g_steal_pointer(&local));
 		return FALSE;
 	}
 	if (axis_db_result_get_n_rows(row) != 1) {
@@ -2633,7 +2635,8 @@ axis_music_file_tag_fields(
 	AxisMusic           *self,
 	gint64               music_file_id,
 	AxisMusicTagFields  *fields,
-	gchar              **why
+	gchar              **why,
+	GError             **fault
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(GError) local = NULL;
@@ -2651,6 +2654,7 @@ axis_music_file_tag_fields(
 	        " FROM music_file f JOIN music_album a ON a.id = f.album_id WHERE f.id = $1::bigint", 1, params, &row,
 	        &local)) {
 		*why = g_strdup_printf("its tags could not be read from the store (%s)", local->message);
+		g_propagate_error(fault, g_steal_pointer(&local));
 		return FALSE;
 	}
 	if (axis_db_result_get_n_rows(row) != 1) {
@@ -2662,7 +2666,7 @@ axis_music_file_tag_fields(
 		return FALSE;
 	}
 	artist = axis_db_result_get_text(row, 0, 1);
-	return tag_fields(self, row_int(row, 0, 0), artist, axis_music_is_various(artist), fields, why);
+	return tag_fields(self, row_int(row, 0, 0), artist, axis_music_is_various(artist), fields, why, fault);
 }
 
 /* What the writer is to find in a song's file: an MP3 or a FLAC file by its
@@ -2719,7 +2723,7 @@ album_tag(
 		return FALSE;
 	}
 	memset(&fields, 0, sizeof(fields));
-	if (!tag_fields(self, filed->track, album->artist, album->various, &fields, why))
+	if (!tag_fields(self, filed->track, album->artist, album->various, &fields, why, NULL))
 		return FALSE;
 	/* Axis stopping stops the write within one piece of the audio. */
 	options.cancellable = cancellable;

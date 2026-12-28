@@ -1211,6 +1211,41 @@ An album's release SHALL be certain only when a person chose it, when every file
 - **WHEN** Axis is upgraded to a version that records how a release was chosen, and a folder was recognized for sure before
 - **THEN** recognition fills its record from what it stored, the folder's album and release stay, and until then a plan of it treats its release as not certain, with the matched release its only candidate, so that only the release group id and the original date are written
 
+### Requirement: A comparison of many albums starts on request and gives way
+Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that goes on SHALL NOT compare a finished album again. After each file that it looked at, also one that it could not read, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read, or during which Axis itself ends, SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. A newer comparison SHALL take over the albums that an older one has still to compare, unless the older one goes first. A comparison SHALL end when no album of it is left to compare, also when the last one was removed from Axis. A comparison that was cancelled, or whose job failed for good, SHALL NOT go on by itself, and Axis SHALL be able to say which of the two it was and why. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
+
+#### Scenario: Nothing is compared by itself
+- **WHEN** Axis is updated to a version that can compare tags, and runs with its schedules and no person's request
+- **THEN** no comparison is made, and no file is read for one
+
+#### Scenario: Axis stops during a comparison
+- **WHEN** Axis is stopped at the 121st of 2,400 albums, and started again
+- **THEN** the first 120 are as they were compared, nothing of the 121st was stored, and the comparison goes on with it
+
+#### Scenario: One album does not read
+- **WHEN** the disk gives a read error at "Copperfen Nights" at each try, during a comparison of every album
+- **THEN** the other albums are compared, "Copperfen Nights" is tried again after 1, 5, 25 and 125 minutes, and is then left with the error and the name of its file, and the plan is ready
+
+#### Scenario: The last album is removed while it waits
+- **WHEN** "Copperfen Nights" is the only album of a comparison still to be compared, waits for its next try, and is removed from Axis
+- **THEN** the comparison is ready with its other albums, and no job of it is queued any more
+
+#### Scenario: An album ends Axis
+- **WHEN** Axis crashes each time that it reads "Copperfen Nights", during a comparison of every album
+- **THEN** each start goes on with the other albums, "Copperfen Nights" has five tries in all and is then left with an error, and the plan is ready
+
+#### Scenario: A cancel at the last moment
+- **WHEN** a person cancels a comparison's job at the moment that it queued its next one
+- **THEN** the next one ends as cancelled and reads no file, and Retry goes on with the comparison
+
+#### Scenario: An import during a comparison
+- **WHEN** an import begins while every album is compared
+- **THEN** the album in hand is finished, and the comparison waits for the import, at most 60 seconds before each album, and says so on the Jobs page
+
+#### Scenario: A person's album during a long comparison
+- **WHEN** a person asks for "Copperfen Nights" to be compared while every album is
+- **THEN** it is compared next after the album in hand, and the long comparison then goes on where it was
+
 ### Requirement: A plan shows every change before anything is written
 For each file, a plan SHALL list each field Axis owns there with its value now and after, and whether the write adds, changes, changes in style only, removes, keeps or leaves it, and SHALL list every frame or comment that the write removes or replaces, with why. A field SHALL be left as is when its value is the same as Axis's: texts compared as decoded text, numbers as numbers, a number and its total apart, dates as written, and lists as their values, and SHALL be shown as the same only when a write would leave the same bytes. A date of the file that is more precise than Axis's and agrees with it SHALL NOT be shortened; it SHALL be changed only where it contradicts Axis's or says less. A value that Axis does not have whole SHALL NOT be planned, stored or shown, and an artist or album artist field that holds several values SHALL be kept as it is. A file in which every field is left as is or kept SHALL NOT be written. Its head SHALL state the outcome in numbers. Making, comparing or showing a plan SHALL write no file. A comparison SHALL store a plan only of the album as it is when the plan is stored, with what a person keeps at that time, and an older comparison that ends after a newer one SHALL store nothing. Each comparison of an album SHALL supersede its older plan, whose rows SHALL be deleted unless a run wrote from it, and kept for its undo when one did. When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one, the plan SHALL say that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album. A plan SHALL say how many of its files have an ID3v1 or APEv2 tag, and that it stays, and SHALL count apart the APEv2 tags that hold fields Axis owns.
 

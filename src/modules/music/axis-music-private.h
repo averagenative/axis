@@ -97,6 +97,9 @@ struct _AxisMusic
 	/* For tests: what a comparison of tags is told of the disk and of Axis's
 	 * rights (axis_music_fix_set_hooks()); not owned. */
 	const AxisMusicFixHooks *fix_hooks;
+	/* The album (music_tag_album) that a comparison left as it was when the
+	 * database did not take that; 0: none. */
+	gint64        fix_left;		/* (lock) */
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */

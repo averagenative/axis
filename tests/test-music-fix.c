@@ -3,7 +3,8 @@
  * Axis would write, on files made here, with a real database
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * (add-music-module, stage 6, task 8.4, its first part.)  The album is
+ * (add-music-module, stage 6, task 8.4: the comparison, and the job that walks
+ * a plan's albums.)  The album is
  * "Copperfen Nights" by Bo Sample with two releases: its first, of three
  * tracks, to which the files are matched, and a later one with a fourth.  Its
  * rows are written by SQL, as an import and recognition would leave them, and
@@ -22,15 +23,21 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "axis-test-books.h"
 #include "axis-test-case.h"
+#include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
+#include "jobs/axis-job-error.h"
+#include "jobs/axis-job-lifecycle.h"
+#include "jobs/axis-job-private.h"
+#include "jobs/axis-job-queue.h"
 #include "meta/axis-meta.h"
 #include "modules/music/axis-music.h"
 #include "modules/music/axis-music-tag.h"
@@ -61,9 +68,26 @@ typedef struct
 	AxisDownloads      *downloads;
 	AxisMusicFixHooks   hooks;
 	gint64              compared;	/* the album's row in the last plan */
+	gint                locked;	/* (atomic) */
+	AxisJobContext     *context;	/* of the job that runs now */
+	AxisJobQueue       *queue;
+	gint64              job;
+	const gchar        *end;	/* SQL that ends the others' work */
+	gchar              *said;
+	gint64              ended_at;
+	gint64              looked_at;
+	void              (*handled)(gpointer fixture);	/* after a job's handler, before its end is recorded */
 } Fixture;
 
 static AxisModuleInfo meta_stand_in;
+
+/* (The tests do not wait for the disk's other readers.) */
+static void
+no_rest(gpointer data, gint64 us)
+{
+	(void)data;
+	(void)us;
+}
 
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
@@ -104,6 +128,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	/* (The scratch directory may be on any filesystem.) */
 	fx->hooks.fs_type = 0xef53;
+	fx->hooks.rest = no_rest;
 	axis_music_fix_set_hooks(fx->music, &fx->hooks);
 }
 
@@ -128,6 +153,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_meta_unref(fx->meta);
 	axis_settings_unref(fx->settings);
 	axis_data_dir_unref(fx->data);
+	g_free(fx->said);
 	g_free(fx->folder);
 	g_free(fx->disk);
 	axis_test_library_free(fx->t);
@@ -693,6 +719,22 @@ tree(const gchar *dir)
 	return g_string_free(out, FALSE);
 }
 
+/* The plan of the album @album alone, asked for by @by: its row there. */
+static gboolean
+plan_album(
+	Fixture      *fx,
+	gint64        album,
+	const gchar  *by,
+	GError      **error
+){
+	gint64 plan = 0;
+
+	if (!axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALBUM, album, by, &plan, error))
+		return FALSE;
+	fx->compared = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE plan_id = %" G_GINT64_FORMAT, plan);
+	return TRUE;
+}
+
 /* The album compared, which changes nothing on the disk. */
 static void
 compare(Fixture *fx)
@@ -704,7 +746,7 @@ compare(Fixture *fx)
 	gboolean ok;
 
 	g_assert_false(axis_music_fix_tags(fx->music));
-	ok = axis_music_fix_plan_album(fx->music, album, "alice", &fx->compared, &error);
+	ok = plan_album(fx, album, "alice", &error);
 	g_assert_no_error(error);
 	g_assert_true(ok);
 	ok = axis_music_fix_compare(fx->music, fx->compared, NULL, &error);
@@ -1044,8 +1086,7 @@ test_left_changing(Fixture *fx, gconstpointer data)
 	make_chosen(fx);
 	fx->hooks.read = write_between;
 	fx->hooks.read_data = fx;
-	g_assert_true(axis_music_fix_plan_album(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice",
-		&fx->compared, &error));
+	g_assert_true(plan_album(fx, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
 	g_assert_true(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
 	g_assert_no_error(error);
 	assert_file(fx, 1, "left changing");
@@ -1087,8 +1128,7 @@ test_system_error(Fixture *fx, gconstpointer data)
 
 	put_songs(fx, no_release);
 	make_chosen(fx);
-	g_assert_true(axis_music_fix_plan_album(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice",
-		&fx->compared, &error));
+	g_assert_true(plan_album(fx, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
 	if (stop)
 		g_cancellable_cancel(cancellable);
 	else
@@ -1824,7 +1864,7 @@ test_superseded(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	assert_q(fx, "1 3", "SELECT count(*) || ' ' || (SELECT count(*) FROM music_tag_file) FROM music_tag_album");
 	/* No plan without an album. */
-	g_assert_false(axis_music_fix_plan_album(fx->music, G_GINT64_CONSTANT(987654321), "alice", &fx->compared, &error));
+	g_assert_false(plan_album(fx, G_GINT64_CONSTANT(987654321), "alice", &error));
 	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
 }
 
@@ -1852,8 +1892,9 @@ keep_meanwhile(gpointer data, guint place, guint times)
 		" ELSE '{title}'::text[] END");
 	if (!meanwhile->again)
 		return;
-	g_assert_true(axis_music_fix_plan_album(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "bea",
-		&meanwhile->newer, &error));
+	/* (A plan of every album, which leaves the album's own plan its album.) */
+	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "bea", NULL, &error));
+	meanwhile->newer = axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_album");
 	g_assert_true(axis_music_fix_compare(fx->music, meanwhile->newer, NULL, &error));
 	g_assert_no_error(error);
 }
@@ -1880,6 +1921,25 @@ test_newer_stays(Fixture *fx, gconstpointer data)
 	assert_q(fx, "3", "SELECT count(*) FROM music_tag_file");
 }
 
+/* A newer comparison that could not read the album is none: the older one is
+ * stored. */
+static void
+test_newer_failed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	g_assert_true(plan_album(fx, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
+	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "bea", NULL, &error));
+	sql(fx, "UPDATE music_tag_album SET state = 'failed', tries = 5, error = 'It does not read.' WHERE plan_id = 2");
+	g_assert_true(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
+	g_assert_no_error(error);
+	assert_album(fx, "planned person");
+	assert_q(fx, "3", "SELECT count(*) FROM music_tag_file");
+}
+
 /* What a person keeps, or a song matched to another track, while the album is
  * compared, is in its plan: it is read again.  One that changes each time is
  * given up, still to be compared. */
@@ -1898,14 +1958,1507 @@ test_changed_meanwhile(Fixture *fx, gconstpointer data)
 	assert_album(fx, "planned person");
 	assert_change(fx, 3, "TIT2", "kept person: Quite Engine -> Quiet Engine");
 	meanwhile.times = 100;
-	g_assert_true(axis_music_fix_plan_album(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice",
-		&fx->compared, &error));
+	g_assert_true(plan_album(fx, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
 	g_assert_false(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
 	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED);
 	g_assert_cmpuint(meanwhile.times, ==, 97);
 	assert_album(fx, "to_compare");
 	/* The plan before it stays. */
 	assert_q(fx, "3", "SELECT count(*) FROM music_tag_file");
+}
+
+/* ── A plan's albums, walked by the job ─────────────────────────── */
+
+/* The music of the album and of @more others, "Paper Album 1" and on, each of
+ * one song that Axis's import filed; in the order of their folders.  */
+static void
+more_albums(
+	Fixture *fx,
+	guint    more
+){
+	g_autoptr(AxisScanResult) scan = NULL;
+	guint i;
+
+	for (i = 1; i <= more; i++) {
+		g_autofree gchar *folder = g_strdup_printf("%s/music/Bo Sample/Paper Album %u (2018)", fx->disk, i);
+		g_autofree gchar *path = g_build_filename(folder, "01.mp3", NULL);
+		g_autoptr(GByteArray) frames = old_frames("Lantern Song", "1/9", NULL);
+		g_autoptr(GByteArray) bytes = mp3_of(frames);
+		g_autofree gchar *statement = g_strdup_printf("WITH t AS (INSERT INTO meta_title (kind, provider, provider_id,"
+			" title, year) VALUES ('album', 'musicbrainz', '66666666-0000-4000-8000-%012u', 'Paper Album %u', 2018)"
+			" RETURNING id), g AS (INSERT INTO meta_music_group (title_id, primary_type) SELECT id, 'album' FROM t)"
+			" INSERT INTO music_album (title_id, profile_id) SELECT id, (SELECT min(id) FROM music_profile) FROM t", i, i);
+
+		g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+		g_assert_true(g_file_set_contents(path, (const gchar *)bytes->data, (gssize)bytes->len, NULL));
+		sql(fx, statement);
+	}
+	scan = axis_test_library_scan(fx->t, fx->root_id);
+	sql(fx, "INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec, length_ms, came)"
+		" SELECT a.id, f.id, t.id, t.recording_id, 'mp3', 'mp3', t.length_ms, 'import' FROM music_album a"
+		" JOIN meta_title m ON m.id = a.title_id JOIN library_file f ON f.rel_path LIKE '%/' || m.title || ' (2018)/%'"
+		" JOIN meta_music_track t ON t.position = 1 JOIN meta_music_release r ON r.id = t.release_id AND r.mbid = '" FIRST
+		"'");
+}
+
+static void
+make_albums(
+	Fixture *fx,
+	guint    more
+){
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	more_albums(fx, more);
+}
+
+/* A plan of @scope of @id, made as a person's request makes one. */
+static gint64
+make_plan(
+	Fixture           *fx,
+	AxisMusicFixScope  scope,
+	gint64             id
+){
+	g_autoptr(GError) error = NULL;
+	gint64 plan = 0;
+	gboolean ok = axis_music_fix_plan(fx->music, scope, id, "alice", &plan, &error);
+
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	return plan;
+}
+
+static const AxisJobHandlerInfo *
+compare_job(void)
+{
+	const AxisJobHandlerInfo *handler = axis_music_get_module()->job_handlers;
+
+	while (g_strcmp0(handler->kind, AXIS_MUSIC_FIX_COMPARE_KIND) != 0)
+		handler++;
+	return handler;
+}
+
+/* The next job of the comparisons that can be claimed now, run as the queue
+ * runs it: claimed, its handler called, and its end recorded.  Its last
+ * words, or %NULL when there is none to claim. */
+static gchar *
+run_job_stopped(
+	Fixture           *fx,
+	AxisJobStopReason  stop,
+	GError           **error
+){
+	static const gchar *const kinds[] = { AXIS_MUSIC_FIX_COMPARE_KIND, NULL };
+	const AxisJobHandlerInfo *handler = compare_job();
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, NULL);
+	g_autoptr(AxisJobClaim) claim = NULL;
+	g_autoptr(JsonNode) payload = NULL;
+	g_autoptr(GError) local = NULL;
+	AxisJobContext *context;
+	gchar *said;
+	gboolean ok;
+
+	g_assert_true(axis_job_claim(conn, handler->queue, kinds, "test", 600000, &claim, &local));
+	axis_db_pool_release(fx->t->pool, conn);
+	if (claim == NULL)
+		return NULL;
+	payload = json_from_string(claim->payload, NULL);
+	context = axis_job_context_new(claim, json_node_get_object(payload), fx->t->pool, NULL, NULL, NULL);
+	if (stop != AXIS_JOB_STOP_NONE)
+		axis_job_context_stop(context, stop);
+	fx->context = context;
+	ok = handler->handler(context, fx->music, &local);
+	fx->context = NULL;
+	if (fx->handled != NULL)
+		fx->handled(fx);
+	said = g_strdup(context->progress_message != NULL ? context->progress_message : "");
+	conn = axis_db_pool_acquire(fx->t->pool, NULL);
+	if (ok)
+		g_assert_true(axis_job_succeed(conn, claim->id, claim->lease_token, NULL));
+	else if (axis_job_context_is_cancelled(context))
+		g_assert_true(axis_job_hand_back(conn, claim->id, claim->lease_token, NULL, NULL));
+	else
+		g_assert_true(axis_job_fail(conn, claim->id, claim->lease_token, local->message, FALSE, 1, 1, NULL, NULL));
+	axis_db_pool_release(fx->t->pool, conn);
+	axis_job_context_unref(context);
+	g_assert_true(ok == (local == NULL));
+	if (error != NULL)
+		*error = g_steal_pointer(&local);
+	else
+		g_assert_no_error(local);
+	return said;
+}
+
+static gchar *
+run_job(Fixture *fx)
+{
+	return run_job_stopped(fx, AXIS_JOB_STOP_NONE, NULL);
+}
+
+/* The states of the plan's albums, in their order. */
+#define STATES "SELECT string_agg(state, ' ' ORDER BY place) FROM music_tag_album WHERE plan_id =" \
+	" (SELECT max(id) FROM music_tag_plan)"
+#define JOBS "SELECT count(*) FROM job WHERE kind = 'music.tags_compare'"
+#define NOTHING_LEFT "Nothing is left to compare: a newer comparison took the albums, or they were removed from Axis"
+/* The time of each waiting job, and of each waiting album, is now. */
+#define DUE "UPDATE job SET run_at = now() WHERE state = 'queued'; UPDATE music_tag_album SET try_at = now()" \
+	" WHERE try_at IS NOT NULL"
+
+/* How the plan @plan stands is @now, and what is said of it @why. */
+static void
+assert_now(
+	Fixture              *fx,
+	gint64                plan,
+	AxisMusicFixPlanNow   now,
+	const gchar          *why
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	AxisMusicFixPlanNow is;
+
+	g_assert_true(axis_music_fix_plan_look(fx->music, plan, &is, &said, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(is, ==, now);
+	g_assert_cmpstr(said, ==, why);
+}
+
+/* What a plan of each scope lists, and its job; and one that would list
+ * nothing is none. */
+static void
+test_plan_scopes(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		AxisMusicFixScope scope;
+		gint64            id;
+	} none[] = { { AXIS_MUSIC_FIX_SCOPE_ALBUM, 987654321 }, { AXIS_MUSIC_FIX_SCOPE_ARTIST, 987654321 },
+		{ AXIS_MUSIC_FIX_SCOPE_FOLDER, 987654321 } };
+	gint64 folder;
+	guint i;
+
+	(void)data;
+	make_albums(fx, 2);
+	/* (One without a song on disk.) */
+	sql(fx, "WITH t AS (INSERT INTO meta_title (kind, provider, provider_id, title) VALUES ('album', 'musicbrainz',"
+		" '66666666-0000-4000-8000-000000000099', 'No Songs') RETURNING id) INSERT INTO music_album (title_id, profile_id)"
+		" SELECT id, (SELECT min(id) FROM music_profile) FROM t");
+	fx->hooks.read = never_read;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, axis_test_library_n(fx->t, "SELECT min(id) FROM music_album"));
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ARTIST, axis_test_library_n(fx->t, "SELECT id FROM meta_music_artist"));
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_FOLDER, fx->root_id);
+#define LISTED "(SELECT string_agg(t.title, ', ' ORDER BY ta.place) FROM music_tag_album ta JOIN music_album a" \
+	" ON a.id = ta.album_id JOIN meta_title t ON t.id = a.title_id WHERE ta.plan_id = p.id)"
+	assert_q(fx, "album: Copperfen Nights: Copperfen Nights | artist: Bo Sample: Copperfen Nights | folder: music:"
+		" Copperfen Nights, Paper Album 1, Paper Album 2", "SELECT string_agg(p.scope || ': ' || p.label || ': ' || " LISTED
+		", ' | ' ORDER BY p.id) FROM music_tag_plan p");
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	assert_q(fx, "all: Every album: Copperfen Nights, Paper Album 1, Paper Album 2", "SELECT p.scope || ': ' || p.label"
+		" || ': ' || " LISTED " FROM music_tag_plan p ORDER BY id DESC LIMIT 1");
+	/* The shorter ones first. */
+	assert_q(fx, "album artist folder all", "SELECT string_agg(p.scope, ' ' ORDER BY j.priority DESC, j.run_at, j.id)"
+		" FROM job j JOIN music_tag_plan p ON p.id = (j.payload->>'plan')::bigint WHERE j.state = 'queued'");
+	/* An artist's also when it was asked for last. */
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ARTIST, axis_test_library_n(fx->t, "SELECT id FROM meta_music_artist"));
+	assert_q(fx, "album artist artist folder all", "SELECT string_agg(p.scope, ' ' ORDER BY j.priority DESC, j.run_at,"
+		" j.id) FROM job j JOIN music_tag_plan p ON p.id = (j.payload->>'plan')::bigint WHERE j.state = 'queued'");
+	/* (Of a folder that is no music.) */
+	folder = axis_test_library_n(fx->t, "INSERT INTO library_root (volume_id, name, rel_path, media_type) SELECT volume_id,"
+		" 'Films', 'films', 'movies' FROM library_root RETURNING id");
+	for (i = 0; i <= G_N_ELEMENTS(none); i++) {
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(axis_music_fix_plan(fx->music, i < G_N_ELEMENTS(none) ? none[i].scope : AXIS_MUSIC_FIX_SCOPE_FOLDER,
+			i < G_N_ELEMENTS(none) ? none[i].id : folder, "alice", NULL, &error));
+		g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+		if (i >= 2)
+			g_assert_cmpstr(error->message, ==, "There is no such library folder.");
+	}
+	sql(fx, "DELETE FROM music_file");
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "alice", NULL, &error));
+		g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+	}
+	assert_q(fx, "5 5", "SELECT count(*) || ' ' || (" JOBS ") FROM music_tag_plan");
+}
+
+/* A newer plan takes the albums that an older one has still to compare,
+ * unless the older one goes first; what is compared stays until then. */
+static void
+test_plan_takes_over(Fixture *fx, gconstpointer data)
+{
+	const gint64 album = (make_albums(fx, 2), axis_test_library_n(fx->t, "SELECT min(id) FROM music_album"));
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *ended = NULL;
+
+	(void)data;
+#define PLANS "SELECT string_agg(concat_ws(' ', p.scope, p.state, (SELECT count(*) FROM music_tag_album a" \
+	" WHERE a.plan_id = p.id)), ', ' ORDER BY p.id) FROM music_tag_plan p"
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, album);
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	assert_q(fx, "album comparing 1, all comparing 3", PLANS);
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, album);
+	assert_q(fx, "album superseded 0, all comparing 2, album comparing 1", PLANS);
+	/* The job of a plan that has nothing left ends at once. */
+	fx->hooks.read = never_read;
+	said = run_job(fx);
+	g_assert_cmpstr(said, ==, NOTHING_LEFT);
+	fx->hooks.read = NULL;
+	ended = run_job(fx);
+	g_assert_cmpstr(ended, ==, "Compared the tags of 1 of 1 album");
+	/* (One compared, one still to be.) */
+	sql(fx, "UPDATE music_tag_album SET state = 'planned', compared_at = now() WHERE plan_id = 2 AND place = 1");
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_FOLDER, fx->root_id);
+	assert_q(fx, "album superseded 0, all ready 1, album ready 1, folder comparing 3", PLANS);
+}
+
+/* The number of looks at files, and what is to happen at one. */
+typedef struct
+{
+	Fixture  *fx;
+	gint      albums;	/* begun: each first look at a first file (atomic) */
+	gint      act_at;	/* the album at which @act is called */
+	void    (*act)(Fixture *fx);
+} Watched;
+
+static void
+watch_read(gpointer data, guint place, guint times)
+{
+	Watched *watched = data;
+
+	if (place == 0 && times == 0 && g_atomic_int_add(&watched->albums, 1) + 1 == watched->act_at && watched->act != NULL)
+		watched->act(watched->fx);
+}
+
+/* Every album of the plan is compared once, and the job says how far it is. */
+static void
+test_walk(Fixture *fx, gconstpointer data)
+{
+	Watched watched = { fx, 0, 0, NULL };
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *none = NULL;
+
+	(void)data;
+	make_albums(fx, 2);
+	before = tree(fx->folder);
+	fx->hooks.read = watch_read;
+	fx->hooks.read_data = &watched;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	assert_q(fx, "comparing", "SELECT state FROM music_tag_plan");
+	said = run_job(fx);
+	g_assert_cmpstr(said, ==, "Compared the tags of 3 of 3 albums");
+	assert_q(fx, "planned planned planned", STATES);
+	assert_q(fx, "ready 5", "SELECT state || ' ' || (SELECT count(*) FROM music_tag_file) FROM music_tag_plan");
+	g_assert_cmpint(watched.albums, ==, 3);
+	/* In the plan's order. */
+	assert_q(fx, "0 1 2", "SELECT string_agg(place::text, ' ' ORDER BY compared_at) FROM music_tag_album");
+	/* And no other job is left. */
+	none = run_job(fx);
+	g_assert_null(none);
+	assert_q(fx, "1", JOBS);
+	after = tree(fx->folder);
+	g_assert_cmpstr(after, ==, before);
+}
+
+/* An album that is not as it was indexed is said to need a scan. */
+static void
+test_walk_to_scan(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = path_of(fx, 1);
+	g_autofree gchar *said = NULL;
+
+	(void)data;
+	make_albums(fx, 1);
+	axis_test_set_mtime(path, 1000000000, 0);
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	said = run_job(fx);
+	g_assert_cmpstr(said, ==, "Compared the tags of 1 of 2 albums; 1 left out (1 changed since the last scan: scan, then"
+		" compare again)");
+	assert_q(fx, "left planned", STATES);
+}
+
+static void
+stop_job(Fixture *fx)
+{
+	axis_job_context_stop(fx->context, AXIS_JOB_STOP_SHUTDOWN);
+}
+
+/* A stop in the middle of an album leaves it still to be compared, with
+ * nothing of it stored; the job goes back to the queue with its attempt, and
+ * its next run compares the rest and no album again. */
+static void
+test_walk_stopped(Fixture *fx, gconstpointer data)
+{
+	Watched watched = { fx, 0, 2, stop_job };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *rest = NULL;
+
+	(void)data;
+	make_albums(fx, 2);
+	fx->hooks.read = watch_read;
+	fx->hooks.read_data = &watched;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	said = run_job_stopped(fx, AXIS_JOB_STOP_NONE, &error);
+	g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_CANCELLED);
+	g_assert_cmpstr(said, ==, "Comparing tags: 1 of 3 albums");
+	assert_q(fx, "planned to_compare to_compare", STATES);
+	assert_q(fx, "3 0", "SELECT count(*) || ' ' || (SELECT sum(tries) FROM music_tag_album) FROM music_tag_file");
+	assert_q(fx, "queued 0 1", "SELECT state || ' ' || attempts || ' ' || (" JOBS ") FROM job");
+	g_assert_cmpint(watched.albums, ==, 2);
+	rest = run_job(fx);
+	g_assert_cmpstr(rest, ==, "Compared the tags of 3 of 3 albums");
+	g_assert_cmpint(watched.albums, ==, 4);
+	assert_q(fx, "planned planned planned", STATES);
+}
+
+/* The second album of the plan does not read. */
+static void
+second_unreadable(gpointer data, guint place, guint times)
+{
+	Fixture *fx = data;
+	g_autofree gchar *at = NULL;
+
+	if (place != 0 || times != 0)
+		return;
+	at = axis_test_db_query(fx->t->db, "SELECT place FROM music_tag_album WHERE state = 'to_compare'"
+		" AND (try_at IS NULL OR try_at <= now()) ORDER BY place LIMIT 1");
+	fx->hooks.attribute = g_strcmp0(at, "1") == 0 ? unreadable_attribute : NULL;
+}
+
+/* An album whose disk gives an error each time holds none of the others up:
+ * it is tried so often, after waits that grow, and then left with what was
+ * wrong; and the plan is ready. */
+static void
+test_walk_disk_error(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	(void)data;
+	make_albums(fx, 2);
+	fx->hooks.read = second_unreadable;
+	fx->hooks.read_data = fx;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	for (i = 1; i < AXIS_MUSIC_FIX_COMPARE_TRIES; i++) {
+		g_autofree gchar *said = run_job(fx);
+		g_autofree gchar *none = NULL;
+		g_autofree gchar *wait = axis_test_db_query(fx->t->db, "SELECT round(extract(epoch FROM try_at - now()) / 60)"
+			" || ' ' || tries FROM music_tag_album WHERE place = 1");
+		g_autofree gchar *expected = g_strdup_printf("%.0f %u", i == 1 ? 1.0 : i == 2 ? 5.0 : i == 3 ? 25.0 : 125.0, i);
+
+		g_assert_cmpstr(said, ==, "Compared the tags of 2 of 3 albums; 1 could not be read now and will be tried again");
+		assert_q(fx, "planned to_compare planned", STATES);
+		g_assert_cmpstr(wait, ==, expected);
+		assert_q(fx, "t", "SELECT error LIKE 'Bo Sample/Paper Album 1 (2018)/01.mp3: Cannot look at a song''s file: %'"
+			" FROM music_tag_album WHERE place = 1");
+		/* One job waits as long, and none runs before. */
+		assert_q(fx, "1 true", "SELECT count(*) || ' ' || bool_and(abs(extract(epoch FROM j.run_at - a.try_at)) < 5)"
+			" FROM job j, music_tag_album a WHERE j.state = 'queued' AND a.place = 1");
+		none = run_job(fx);
+		g_assert_null(none);
+		sql(fx, "UPDATE job SET run_at = now() WHERE state = 'queued'; UPDATE music_tag_album SET try_at = now()"
+			" WHERE try_at IS NOT NULL");
+	}
+	{
+		g_autofree gchar *said = run_job(fx);
+		g_autofree gchar *none = NULL;
+
+		g_assert_cmpstr(said, ==, "Compared the tags of 2 of 3 albums; 1 could not be read");
+		none = run_job(fx);
+		g_assert_null(none);
+	}
+	assert_q(fx, "planned failed planned", STATES);
+	assert_q(fx, "ready", "SELECT state FROM music_tag_plan");
+	assert_q(fx, "5 0", "SELECT tries || ' ' || (SELECT count(*) FROM job WHERE state = 'queued') FROM music_tag_album"
+		" WHERE place = 1");
+	/* A new comparison starts afresh, and what failed goes once it is done. */
+	fx->hooks.read = NULL;
+	fx->hooks.attribute = NULL;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	g_free(run_job(fx));
+	assert_q(fx, "planned planned planned", STATES);
+	assert_q(fx, "3 0", "SELECT count(*) || ' ' || count(error) FROM music_tag_album");
+}
+
+/* Another disk is away as a whole: its albums wait, and the first disk's are
+ * compared. */
+static void
+test_walk_disk_away(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = NULL;
+
+	(void)data;
+	make_albums(fx, 1);
+	axis_test_library_unplug(fx->t, fx->disk, "disk1");
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	said = run_job(fx);
+	g_assert_cmpstr(said, ==, "Compared the tags of 0 of 2 albums; 2 could not be read now and will be tried again");
+	assert_q(fx, "0 2", "SELECT (SELECT count(*) FROM music_tag_file) || ' ' || count(error) FROM music_tag_album");
+	axis_test_library_plug(fx->t, fx->disk, "disk1");
+	sql(fx, "UPDATE job SET run_at = now() WHERE state = 'queued'; UPDATE music_tag_album SET try_at = now()");
+	g_free(run_job(fx));
+	assert_q(fx, "planned planned", STATES);
+	assert_q(fx, "0", "SELECT count(error) FROM music_tag_album");
+}
+
+/* The database goes away while an album is stored: the job fails, to be
+ * tried again by the queue, and the album has no try the less. */
+static void
+test_walk_database_away(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	make_albums(fx, 1);
+	sql(fx, "CREATE SEQUENCE cuts; CREATE FUNCTION cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+		" IF NEW.place = 1 AND NEW.state = 'planned' AND nextval('cuts') = 1 THEN PERFORM pg_terminate_backend(pg_backend_pid()); END IF; RETURN NEW; END $$;"
+		"CREATE TRIGGER cut BEFORE UPDATE ON music_tag_album FOR EACH ROW EXECUTE FUNCTION cut()");
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	g_free(run_job_stopped(fx, AXIS_JOB_STOP_NONE, &error));
+	g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECTION_LOST);
+	assert_q(fx, "planned to_compare", STATES);
+	assert_q(fx, "0 queued 1", "SELECT sum(tries) || ' ' || (SELECT state || ' ' || attempts FROM job)"
+		" FROM music_tag_album");
+	assert_q(fx, "0", "SELECT count(begun_at) FROM music_tag_album");
+}
+
+/* The database takes no connection any more, from an album's first look at a
+ * file until the job's handler has returned. */
+static void
+refuse_connections(gpointer data, guint place, guint times)
+{
+	Fixture *fx = data;
+	g_autofree gchar *statement = g_strdup_printf("ALTER DATABASE \"%s\" ALLOW_CONNECTIONS false",
+		axis_test_db_get_name(fx->t->db));
+
+	if (place != 0 || times != 0)
+		return;
+	g_free(axis_test_db_admin_query(fx->t->db, statement));
+	sql(fx, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
+		" AND pid <> pg_backend_pid()");
+}
+
+static void
+allow_connections(gpointer data)
+{
+	Fixture *fx = data;
+	g_autofree gchar *statement = g_strdup_printf("ALTER DATABASE \"%s\" ALLOW_CONNECTIONS true",
+		axis_test_db_get_name(fx->t->db));
+
+	g_free(axis_test_db_admin_query(fx->t->db, statement));
+}
+
+static void
+retry_job(Fixture *fx)
+{
+	static const gchar *const kinds[] = { AXIS_MUSIC_FIX_COMPARE_KIND, NULL };
+	static const gchar *const queues[] = { AXIS_MUSIC_FIX_COMPARE_QUEUE, NULL };
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, NULL);
+	AxisJobRetryOutcome outcome;
+
+	g_assert_true(axis_job_retry(conn, axis_test_library_n(fx->t, "SELECT max(id) FROM job"), kinds, queues, "alice",
+		&outcome, NULL, NULL));
+	axis_db_pool_release(fx->t->pool, conn);
+	g_assert_cmpint(outcome, ==, AXIS_JOB_RETRY_DONE);
+}
+
+/* The database refuses its connections each time the job is at an album: the
+ * album has no try the less, also where that could not be written then.  The
+ * job fails for good after its last attempt; the plan then says that it
+ * stopped and why, nothing goes on by itself, and Retry does. */
+static void
+test_walk_database_refused(Fixture *fx, gconstpointer data)
+{
+	const gint64 plan = (make_albums(fx, 1), make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *said = NULL;
+	AxisMusicFixPlanNow now;
+	guint i;
+
+	(void)data;
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*database connection*");
+	fx->hooks.read = refuse_connections;
+	fx->hooks.read_data = fx;
+	fx->handled = allow_connections;
+	for (i = 1; i <= AXIS_MUSIC_FIX_COMPARE_ATTEMPTS; i++) {
+		assert_now(fx, plan, AXIS_MUSIC_FIX_PLAN_COMPARING, NULL);
+		g_clear_error(&error);
+		g_free(run_job_stopped(fx, AXIS_JOB_STOP_NONE, &error));
+		g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT);
+		assert_q(fx, "0 0", "SELECT sum(tries) || ' ' || count(error) FROM music_tag_album");
+		sql(fx, DUE);
+	}
+	assert_q(fx, "failed 8", "SELECT string_agg(state || ' ' || attempts, ', ') FROM job");
+	g_assert_true(axis_music_fix_plan_look(fx->music, plan, &now, &why, NULL));
+	g_assert_cmpint(now, ==, AXIS_MUSIC_FIX_PLAN_STOPPED);
+	g_assert_true(g_str_has_prefix(why, "The comparison stopped: "));
+	g_assert_nonnull(strstr(why, error->message));
+	fx->hooks.read = NULL;
+	fx->handled = NULL;
+	g_assert_null(run_job(fx));
+	retry_job(fx);
+	said = run_job(fx);
+	g_assert_cmpstr(said, ==, "Compared the tags of 2 of 2 albums");
+	assert_q(fx, "0", "SELECT sum(tries) FROM music_tag_album");
+	assert_now(fx, plan, AXIS_MUSIC_FIX_PLAN_READY, NULL);
+}
+
+/* What happens to an album that waits for its next try, the last of its plan,
+ * and how the plan ends. */
+typedef struct
+{
+	const gchar *act;	/* SQL; %NULL: a person's plan of the album itself */
+	const gchar *states;	/* of the first plan's albums, then its own */
+} Gone;
+
+static const Gone waiting_gone[] = {
+	{ "DELETE FROM music_album WHERE id = (SELECT max(id) FROM music_album)", "planned ready" },
+	{ "DELETE FROM music_album", "superseded" },
+	{ "UPDATE music_album SET tags_skipped = true WHERE id = (SELECT max(id) FROM music_album)", "planned skipped ready" },
+	{ "DELETE FROM music_file WHERE album_id = (SELECT max(id) FROM music_album)", "planned left ready" },
+	{ NULL, "planned ready" },
+};
+
+/* A plan ends, and queues no job any more, when its last album is removed,
+ * skipped, emptied or taken over while it waits for its next try. */
+static void
+test_walk_waiting_gone(Fixture *fx, gconstpointer data)
+{
+	const Gone *gone = data;
+	const gint64 plan = (make_albums(fx, 1), make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0));
+	guint i;
+
+	fx->hooks.read = second_unreadable;
+	fx->hooks.read_data = fx;
+	g_free(run_job(fx));
+	assert_q(fx, "planned to_compare", STATES);
+	assert_q(fx, "1", JOBS " AND state = 'queued'");
+	fx->hooks.read = NULL;
+	fx->hooks.attribute = NULL;
+	if (gone->act != NULL)
+		sql(fx, gone->act);
+	else
+		make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, axis_test_library_n(fx->t, "SELECT max(id) FROM music_album"));
+	for (i = 0; i < 4; i++) {
+		sql(fx, DUE);
+		g_free(run_job(fx));
+	}
+	assert_q(fx, "0", JOBS " AND state <> 'succeeded'");
+	assert_q(fx, gone->act != NULL ? "2" : "3", JOBS);
+	assert_q(fx, gone->states, "SELECT concat_ws(' ', (SELECT string_agg(a.state, ' ' ORDER BY a.place)"
+		" FROM music_tag_album a WHERE a.plan_id = p.id), p.state) FROM music_tag_plan p ORDER BY id LIMIT 1");
+	assert_now(fx, plan, g_str_has_suffix(gone->states, "ready") ? AXIS_MUSIC_FIX_PLAN_READY :
+		AXIS_MUSIC_FIX_PLAN_SUPERSEDED, NULL);
+}
+
+/* An album's own plan that waits, and whose album a longer comparison compares
+ * meanwhile, keeps that one going, and then ends without reading it again. */
+static void
+test_person_waits_later(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *own = NULL;
+
+	(void)data;
+	make_albums(fx, 2);
+	fx->hooks.attribute = unreadable_attribute;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, axis_test_library_n(fx->t, "SELECT max(id) FROM music_album"));
+	g_free(run_job(fx));
+	fx->hooks.attribute = NULL;
+	assert_q(fx, "t", "SELECT run_at > now() + interval '30 seconds' FROM job WHERE state = 'queued'");
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	/* (It goes first in the queue, but it is not due.) */
+	all = run_job(fx);
+	g_assert_cmpstr(all, ==, "Compared the tags of 3 of 3 albums");
+	sql(fx, DUE);
+	own = run_job(fx);
+	g_assert_cmpstr(own, ==, NOTHING_LEFT);
+	assert_q(fx, "superseded ready", "SELECT string_agg(state, ' ' ORDER BY id) FROM music_tag_plan");
+	assert_q(fx, "0", JOBS " AND state <> 'succeeded'");
+}
+
+/* ── Axis ends in an album ──────────────────────────────────────── */
+
+/* A run of the job that can end as in a crash: its thread stays for ever, as
+ * far as the test and the database see, in the album whose file ends Axis. */
+typedef struct
+{
+	Fixture  *fx;
+	GMutex    lock;
+	GCond     cond;
+	guint     crashed;	/* (lock) */
+	guint     ended;	/* (lock) */
+	gboolean  release;	/* (lock) */
+} Crash;
+
+typedef struct
+{
+	Crash          *crash;
+	AxisJobClaim   *claim;
+	JsonNode       *payload;
+	AxisJobContext *context;
+	GThread        *thread;
+	gboolean        ok;
+} CrashRun;
+
+/* The second album of the plan ends Axis. */
+static void
+crash_read(gpointer data, guint place, guint times)
+{
+	Crash *crash = data;
+	g_autofree gchar *at = NULL;
+
+	if (place != 0 || times != 0)
+		return;
+	g_mutex_lock(&crash->lock);
+	at = crash->release ? NULL : axis_test_db_query(crash->fx->t->db, "SELECT place FROM music_tag_album"
+		" WHERE state = 'to_compare' AND (try_at IS NULL OR try_at <= now()) ORDER BY place LIMIT 1");
+	if (g_strcmp0(at, "1") == 0) {
+		crash->crashed++;
+		g_cond_broadcast(&crash->cond);
+		while (!crash->release)
+			g_cond_wait(&crash->cond, &crash->lock);
+	}
+	g_mutex_unlock(&crash->lock);
+}
+
+static gpointer
+crash_thread(gpointer data)
+{
+	CrashRun *run = data;
+
+	run->ok = compare_job()->handler(run->context, run->crash->fx->music, NULL);
+	g_mutex_lock(&run->crash->lock);
+	run->crash->ended++;
+	g_cond_broadcast(&run->crash->cond);
+	g_mutex_unlock(&run->crash->lock);
+	return NULL;
+}
+
+static void
+crash_run_free(gpointer data)
+{
+	CrashRun *run = data;
+
+	axis_job_context_stop(run->context, AXIS_JOB_STOP_SHUTDOWN);
+	g_thread_join(run->thread);
+	axis_job_context_unref(run->context);
+	axis_job_claim_free(run->claim);
+	json_node_unref(run->payload);
+	g_free(run);
+}
+
+/* The next job of the comparisons, until it ends (%FALSE, as succeeded) or
+ * Axis does (%TRUE), whose next start then takes it back. */
+static gboolean
+run_to_crash(
+	Crash     *crash,
+	GPtrArray *runs
+){
+	static const gchar *const kinds[] = { AXIS_MUSIC_FIX_COMPARE_KIND, NULL };
+	CrashRun *run = g_new0(CrashRun, 1);
+	AxisDbPool *pool = crash->fx->t->pool;
+	AxisDbConn *conn = axis_db_pool_acquire(pool, NULL);
+	guint crashed;
+	guint ended;
+	gboolean ends;
+
+	run->crash = crash;
+	g_assert_true(axis_job_claim(conn, AXIS_MUSIC_FIX_COMPARE_QUEUE, kinds, "test", 1, &run->claim, NULL));
+	axis_db_pool_release(pool, conn);
+	g_assert_nonnull(run->claim);
+	run->payload = json_from_string(run->claim->payload, NULL);
+	run->context = axis_job_context_new(run->claim, json_node_get_object(run->payload), pool, NULL, NULL, NULL);
+	g_mutex_lock(&crash->lock);
+	crashed = crash->crashed;
+	ended = crash->ended;
+	run->thread = g_thread_new("crash", crash_thread, run);
+	g_ptr_array_add(runs, run);
+	while (crash->crashed == crashed && crash->ended == ended)
+		g_cond_wait(&crash->cond, &crash->lock);
+	ends = crash->crashed > crashed;
+	g_mutex_unlock(&crash->lock);
+	conn = axis_db_pool_acquire(pool, NULL);
+	if (ends) {
+		g_usleep(5000);
+		g_assert_true(axis_job_sweep_expired_leases(conn, kinds, NULL, NULL, NULL));
+	} else {
+		g_assert_true(run->ok);
+		g_assert_true(axis_job_succeed(conn, run->claim->id, run->claim->lease_token, NULL));
+	}
+	axis_db_pool_release(pool, conn);
+	return ends;
+}
+
+/* An album in which Axis ends each time has its tries like one that does not
+ * read: the next start goes on with the others, no job fails for it, and after
+ * its last try it is left with what was wrong. */
+static void
+test_walk_crash(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) runs = g_ptr_array_new_with_free_func(crash_run_free);
+	Crash crash = { 0 };
+	guint i;
+
+	(void)data;
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*the lease of worker*");
+	crash.fx = fx;
+	g_mutex_init(&crash.lock);
+	g_cond_init(&crash.cond);
+	make_albums(fx, 2);
+	fx->hooks.read = crash_read;
+	fx->hooks.read_data = &crash;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	for (i = 1; i <= AXIS_MUSIC_FIX_COMPARE_TRIES; i++) {
+		g_autofree gchar *expected = g_strdup_printf("%u %s", i, i < AXIS_MUSIC_FIX_COMPARE_TRIES ? "to_compare" : "failed");
+
+		g_assert_true(run_to_crash(&crash, runs));
+		assert_q(fx, "1", "SELECT string_agg(place::text, ' ') FROM music_tag_album WHERE begun_at IS NOT NULL");
+		/* The next start. */
+		g_assert_false(run_to_crash(&crash, runs));
+		assert_q(fx, expected, "SELECT tries || ' ' || state FROM music_tag_album WHERE place = 1 AND begun_at IS NULL"
+			" AND error LIKE 'Axis or its database stopped while %'");
+		assert_q(fx, "planned planned", "SELECT string_agg(state, ' ') FROM music_tag_album WHERE place <> 1");
+		sql(fx, DUE);
+	}
+	assert_q(fx, "ready", "SELECT state FROM music_tag_plan");
+	assert_q(fx, "0", JOBS " AND state <> 'succeeded'");
+	g_mutex_lock(&crash.lock);
+	crash.release = TRUE;
+	g_cond_broadcast(&crash.cond);
+	g_mutex_unlock(&crash.lock);
+	g_ptr_array_set_size(runs, 0);
+	assert_q(fx, "planned failed planned", STATES);
+	g_cond_clear(&crash.cond);
+	g_mutex_clear(&crash.lock);
+}
+
+/* ── A late cancel, how a plan stands, and the locks ────────────── */
+
+/* Cancels the job as it says its last words. */
+static gpointer
+cancel_at_end(gpointer data)
+{
+	Fixture *fx = data;
+	AxisJobContext *context = fx->context;
+	AxisDbConn *conn;
+	gboolean last = FALSE;
+
+	while (!last) {
+		g_mutex_lock(&context->lock);
+		last = context->progress_message != NULL && g_str_has_prefix(context->progress_message, "Compared ");
+		g_mutex_unlock(&context->lock);
+		g_usleep(5000);
+	}
+	conn = axis_db_pool_acquire(fx->t->pool, NULL);
+	g_assert_true(axis_job_cancel(conn, axis_job_context_get_id(context), NULL, NULL));
+	axis_db_pool_release(fx->t->pool, conn);
+	axis_job_context_stop(context, AXIS_JOB_STOP_CANCELLED);
+	return NULL;
+}
+
+static GThread *cancelling;
+
+static void
+second_unreadable_cancelled(gpointer data, guint place, guint times)
+{
+	second_unreadable(data, place, times);
+	if (cancelling == NULL)
+		cancelling = g_thread_new("cancel", cancel_at_end, data);
+}
+
+/* A cancel in the job's last words leaves no next job; and one that comes when
+ * the next job is queued already ends that one before it reads anything, until
+ * a person retries it. */
+static void
+test_cancel_late(Fixture *fx, gconstpointer data)
+{
+	const gboolean queued = data != NULL;
+	const gint64 plan = (make_albums(fx, 1), make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+
+	fx->hooks.read = queued ? second_unreadable : second_unreadable_cancelled;
+	fx->hooks.read_data = fx;
+	cancelling = NULL;
+	g_free(run_job_stopped(fx, AXIS_JOB_STOP_NONE, &error));
+	if (queued) {
+		g_assert_no_error(error);
+		sql(fx, "UPDATE job SET cancel_requested = true WHERE state = 'succeeded';" DUE);
+		fx->hooks.read = never_read;
+		g_free(run_job_stopped(fx, AXIS_JOB_STOP_NONE, &error));
+		g_assert_nonnull(error);
+		assert_q(fx, "succeeded cancelled", "SELECT string_agg(state::text, ' ' ORDER BY id) FROM job");
+	} else {
+		g_thread_join(cancelling);
+		g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_CANCELLED);
+		assert_q(fx, "cancelled", "SELECT string_agg(state::text, ' ' ORDER BY id) FROM job");
+	}
+	assert_q(fx, "planned to_compare", STATES);
+	assert_now(fx, plan, AXIS_MUSIC_FIX_PLAN_CANCELLED, "The comparison was cancelled.");
+	fx->hooks.read = NULL;
+	fx->hooks.attribute = NULL;
+	retry_job(fx);
+	sql(fx, DUE);
+	said = run_job(fx);
+	g_assert_cmpstr(said, ==, "Compared the tags of 2 of 2 albums");
+	assert_now(fx, plan, AXIS_MUSIC_FIX_PLAN_READY, NULL);
+}
+
+/* How a plan stands is read from its job too. */
+static void
+test_plan_look(Fixture *fx, gconstpointer data)
+{
+	const gint64 plan = (make_albums(fx, 1), make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0));
+	const gint64 newer = make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+
+	(void)data;
+	fx->hooks.read = never_read;
+	assert_now(fx, 987654321, AXIS_MUSIC_FIX_PLAN_GONE, NULL);
+	assert_now(fx, plan, AXIS_MUSIC_FIX_PLAN_SUPERSEDED, NULL);
+	assert_now(fx, newer, AXIS_MUSIC_FIX_PLAN_COMPARING, NULL);
+	sql(fx, "UPDATE job SET state = 'failed', finished_at = now(), last_error = 'the disk is away'");
+	assert_now(fx, newer, AXIS_MUSIC_FIX_PLAN_STOPPED, "The comparison stopped: the disk is away");
+	/* (A job that waits counts before one that has ended since.) */
+	sql(fx, "INSERT INTO job (kind, queue, payload, max_attempts) SELECT kind, queue, payload, 8 FROM job"
+		" ORDER BY id DESC LIMIT 1");
+	assert_now(fx, newer, AXIS_MUSIC_FIX_PLAN_COMPARING, NULL);
+	sql(fx, "UPDATE job SET state = 'cancelled', cancel_requested = true, finished_at = now() + interval '1 second'"
+		" WHERE state = 'queued'");
+	assert_now(fx, newer, AXIS_MUSIC_FIX_PLAN_CANCELLED, "The comparison was cancelled.");
+	sql(fx, "DELETE FROM job");
+	assert_now(fx, newer, AXIS_MUSIC_FIX_PLAN_STOPPED, "The comparison stopped, and its job is no longer kept.");
+}
+
+/* Has the album and the plan locked, as a newer plan that is being made has,
+ * and takes the album's row once somebody waits for it. */
+static gpointer
+take_album(gpointer data)
+{
+	Fixture *fx = data;
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, NULL);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	g_assert_true(axis_db_conn_begin(conn, NULL));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM music_album ORDER BY id FOR KEY SHARE", 0, NULL, NULL, NULL));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_plan ORDER BY id FOR UPDATE", 0, NULL, NULL, NULL));
+	g_atomic_int_set(&fx->locked, 1);
+	for (i = 0; i < 2000; i++) {
+		g_autoptr(AxisDbResult) row = NULL;
+
+		g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM pg_stat_activity WHERE datname = current_database()"
+			" AND wait_event_type = 'Lock'", 0, NULL, &row, NULL));
+		if (axis_db_result_get_n_rows(row) > 0)
+			break;
+		g_usleep(5000);
+	}
+	g_assert_true(axis_db_conn_exec(conn, "DELETE FROM music_tag_album WHERE state = 'to_compare'", 0, NULL, NULL,
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_commit(conn, NULL));
+	axis_db_pool_release(fx->t->pool, conn);
+	return NULL;
+}
+
+/* An album's last failed try, and a newer plan that takes the album at that
+ * moment, lock in the same order: neither is ended by the database. */
+static void
+test_lock_order(Fixture *fx, gconstpointer data)
+{
+	GThread *thread;
+
+	(void)data;
+	make_albums(fx, 1);
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	g_free(run_job(fx));
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	/* (The first is compared: the plan's end hangs on the second.) */
+	sql(fx, "UPDATE music_tag_album SET state = 'planned', compared_at = now() WHERE plan_id = 2 AND place = 0;"
+		"UPDATE music_tag_album SET tries = 4, error = 'It does not read.' WHERE plan_id = 2 AND place = 1");
+	fx->hooks.attribute = unreadable_attribute;
+	thread = g_thread_new("take", take_album, fx);
+	while (g_atomic_int_get(&fx->locked) == 0)
+		g_usleep(1000);
+	g_free(run_job(fx));
+	g_thread_join(thread);
+	assert_q(fx, "ready", "SELECT state FROM music_tag_plan WHERE id = 2");
+	assert_q(fx, "0", JOBS " AND state <> 'succeeded'");
+}
+
+/* Work of others on the disks, as SQL that begins and ends it. */
+typedef struct
+{
+	const gchar *begin;
+	const gchar *end;
+	const gchar *words;
+} Busy;
+
+/* What the job said while it waited, noted at the first look at a file. */
+static void
+note_said(gpointer data, guint place, guint times)
+{
+	Fixture *fx = data;
+
+	if (place == 0 && times == 0 && fx->said == NULL) {
+		fx->looked_at = g_get_monotonic_time();
+		fx->said = g_strdup(fx->context->progress_message);
+	}
+}
+
+static gpointer
+end_busy(gpointer data)
+{
+	Fixture *fx = data;
+	g_usleep(300000);
+	fx->ended_at = g_get_monotonic_time();
+	g_assert_true(axis_db_pool_exec(fx->t->pool, fx->end, 0, NULL, NULL, NULL));
+	return NULL;
+}
+
+static gpointer
+stop_soon(gpointer data)
+{
+	Fixture *fx = data;
+
+	g_usleep(300000);
+	axis_job_context_stop(fx->context, AXIS_JOB_STOP_SHUTDOWN);
+	return NULL;
+}
+
+/* The walk waits for the others, says so, and goes on once they are done;
+ * where they never are, it goes on after its longest wait for each album.  An
+ * album asked for by itself waits for none. */
+static void
+test_gives_way(Fixture *fx, gconstpointer data)
+{
+	const Busy *busy = data;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *waited = NULL;
+	GThread *thread;
+	gint64 started;
+
+	make_albums(fx, 1);
+	fx->hooks.read = note_said;
+	fx->hooks.read_data = fx;
+	sql(fx, busy->begin);
+	fx->end = busy->end;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, axis_test_library_n(fx->t, "SELECT max(id) FROM music_album"));
+	started = g_get_monotonic_time();
+	g_free(run_job(fx));
+	g_assert_cmpstr(fx->said, ==, "Comparing tags: 0 of 1 album");
+	g_assert_cmpint(g_get_monotonic_time() - started, <, 10 * G_USEC_PER_SEC);
+
+	g_clear_pointer(&fx->said, g_free);
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	thread = g_thread_new("end-busy", end_busy, fx);
+	said = run_job(fx);
+	g_thread_join(thread);
+	g_assert_cmpint(fx->looked_at, >=, fx->ended_at);
+	g_assert_cmpstr(said, ==, "Compared the tags of 2 of 2 albums");
+
+	sql(fx, busy->begin);
+	fx->hooks.give_way_ms = 200;
+	fx->hooks.read = NULL;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	/* (Its words while it waits, from a handler that is told to stop then.) */
+	{
+		g_autoptr(GError) error = NULL;
+
+		fx->hooks.give_way_ms = 60000;
+		thread = g_thread_new("stop", stop_soon, fx);
+		waited = run_job_stopped(fx, AXIS_JOB_STOP_NONE, &error);
+		g_thread_join(thread);
+		g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_CANCELLED);
+		g_assert_cmpstr(waited, ==, busy->words);
+		assert_q(fx, "to_compare to_compare", STATES);
+		fx->hooks.give_way_ms = 200;
+	}
+	started = g_get_monotonic_time();
+	g_free(run_job(fx));
+	g_assert_cmpint(g_get_monotonic_time() - started, >=, 400000);
+	assert_q(fx, "planned planned", STATES);
+}
+
+static void
+ask_for_album(Fixture *fx)
+{
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, axis_test_library_n(fx->t, "SELECT max(id) FROM music_album"));
+}
+
+/* A person's album, asked for while a collection is compared, is next after
+ * the album in hand; then the collection goes on where it was. */
+static void
+test_person_first(Fixture *fx, gconstpointer data)
+{
+	Watched watched = { fx, 0, 1, ask_for_album };
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+
+	(void)data;
+	make_albums(fx, 2);
+	fx->hooks.read = watch_read;
+	fx->hooks.read_data = &watched;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	first = run_job(fx);
+	g_assert_cmpstr(first, ==, "Comparing tags: 1 of 2 albums; a shorter comparison goes first");
+	assert_q(fx, "all album", "SELECT string_agg(p.scope, ' ' ORDER BY j.priority, j.id) FROM job j JOIN music_tag_plan p"
+		" ON p.id = (j.payload->>'plan')::bigint WHERE j.state = 'queued'");
+	second = run_job(fx);
+	g_assert_cmpstr(second, ==, "Compared the tags of 1 of 1 album");
+	third = run_job(fx);
+	g_assert_cmpstr(third, ==, "Compared the tags of 2 of 2 albums");
+	g_assert_cmpint(watched.albums, ==, 3);
+	assert_q(fx, "ready ready", "SELECT string_agg(state, ' ') FROM music_tag_plan");
+	assert_q(fx, "0", JOBS " AND state <> 'succeeded'");
+}
+
+static gssize
+slow_attribute(const gchar *name, gchar *value, gsize size)
+{
+	(void)value;
+	(void)size;
+	if (strcmp(name, "security.ima") == 0)
+		g_usleep(120000);
+	errno = ENODATA;
+	return -1;
+}
+
+static void
+note_rest(gpointer data, gint64 us)
+{
+	g_array_append_val((GArray *)data, us);
+}
+
+/* After each look at a file there is a rest: as long as the look took, at
+ * least the shortest one the first time, and longer for a file with much to
+ * read, so that no more than the rate is read. */
+static void
+test_pace(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) rests = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GByteArray) frames = old_frames("Paper Harbour", "2/9", NULL);
+	g_autoptr(GByteArray) picture = g_byte_array_new();
+	g_autoptr(GByteArray) bytes = NULL;
+	guint i;
+
+	(void)data;
+	put_songs(fx, no_release);
+	/* (A cover of 8 MB is 200 ms at the rate.) */
+	put_noise(picture, 8000000, 3);
+	frame(frames, 3, "APIC", picture->data, picture->len);
+	bytes = mp3_of(frames);
+	put_file(fx, 2, "mp3", bytes);
+	make_chosen(fx);
+	fx->hooks.rest = note_rest;
+	fx->hooks.read_data = rests;
+	compare(fx);
+	g_assert_cmpuint(rests->len, ==, 6);
+	for (i = 0; i < 3; i++)
+		g_assert_cmpint(g_array_index(rests, gint64, i), >=, AXIS_MUSIC_FIX_COMPARE_REST_MS * 1000);
+	/* (What the look took is taken off, and what is more than half of the time
+	 * is rested.) */
+	g_assert_cmpint(g_array_index(rests, gint64, 1), >=, 100000);
+	g_array_set_size(rests, 0);
+	fx->hooks.attribute = slow_attribute;
+	compare(fx);
+	for (i = 0; i < 3; i++)
+		g_assert_cmpint(g_array_index(rests, gint64, i), >=, i == 1 ? 100000 : 120000);
+	for (i = 0; i < rests->len; i++)
+		g_assert_cmpint(g_array_index(rests, gint64, i), <=, AXIS_MUSIC_FIX_COMPARE_REST_MAX_S * G_USEC_PER_SEC);
+}
+
+static gint slow_ms;	/* the first look only (atomic) */
+
+static gssize
+slow_once(const gchar *name, gchar *value, gsize size)
+{
+	const gint ms = g_atomic_int_get(&slow_ms);
+
+	(void)name;
+	(void)value;
+	(void)size;
+	if (ms > 0) {
+		g_atomic_int_set(&slow_ms, 0);
+		g_usleep((gulong)ms * 1000);
+	}
+	errno = ENODATA;
+	return -1;
+}
+
+static gssize
+slow_unreadable(const gchar *name, gchar *value, gsize size)
+{
+	(void)slow_once(name, value, size);
+	errno = EIO;
+	return -1;
+}
+
+/* After a look that fails there is the same rest, before the next album's
+ * file is looked at: one for each album here, whose first file fails. */
+static void
+test_rest_after_failure(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) rests = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint i;
+
+	(void)data;
+	make_albums(fx, 2);
+	fx->hooks.attribute = slow_unreadable;
+	g_atomic_int_set(&slow_ms, 200);
+	fx->hooks.rest = note_rest;
+	fx->hooks.read_data = rests;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	g_free(run_job(fx));
+	assert_q(fx, "to_compare to_compare to_compare", STATES);
+	g_assert_cmpuint(rests->len, ==, 3);
+	g_assert_cmpint(g_array_index(rests, gint64, 0), >=, 200000);
+	for (i = 1; i < 3; i++)
+		g_assert_cmpint(g_array_index(rests, gint64, i), >=, AXIS_MUSIC_FIX_COMPARE_REST_MS * 1000);
+}
+
+/* A look that took longer than the longest rest is followed by that one. */
+static void
+test_rest_longest(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) rests = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	fx->hooks.attribute = slow_once;
+	g_atomic_int_set(&slow_ms, AXIS_MUSIC_FIX_COMPARE_REST_MAX_S * 1000 + 300);
+	fx->hooks.rest = note_rest;
+	fx->hooks.read_data = rests;
+	compare(fx);
+	g_assert_cmpint(g_array_index(rests, gint64, 0), ==, AXIS_MUSIC_FIX_COMPARE_REST_MAX_S * G_USEC_PER_SEC);
+}
+
+typedef struct
+{
+	GCancellable *cancellable;
+	gint64        stopped_at;
+} StopLater;
+
+/* A second after the slow look ended, thus in the rest after it. */
+static gpointer
+stop_in_rest(gpointer data)
+{
+	StopLater *stop = data;
+
+	while (g_atomic_int_get(&slow_ms) > 0)
+		g_usleep(1000);
+	g_usleep(4000 * 1000);
+	stop->stopped_at = g_get_monotonic_time();
+	g_cancellable_cancel(stop->cancellable);
+	return NULL;
+}
+
+/* A stop ends a rest: this one would go on for two seconds. */
+static void
+test_rest_stopped(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autoptr(GError) error = NULL;
+	StopLater stop = { cancellable, 0 };
+	GThread *thread;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	g_assert_true(plan_album(fx, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
+	fx->hooks.attribute = slow_once;
+	fx->hooks.rest = NULL;
+	g_atomic_int_set(&slow_ms, 3000);
+	thread = g_thread_new("stop", stop_in_rest, &stop);
+	g_assert_false(axis_music_fix_compare(fx->music, fx->compared, cancellable, &error));
+	{
+		const gint64 ended = g_get_monotonic_time();
+
+		g_thread_join(thread);
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+		g_assert_cmpint(ended - stop.stopped_at, <, G_USEC_PER_SEC);
+	}
+}
+
+#define IO_CLASS() ((gint)(syscall(SYS_ioprio_get, 1, 0) >> 13))
+#define IO_CLASS_IDLE 3
+
+static void
+note_class(gpointer data, guint place, guint times)
+{
+	const gint class = IO_CLASS();
+
+	(void)place;
+	(void)times;
+	g_array_append_val((GArray *)data, class);
+}
+
+/* The job's thread reads in the idle class, and has its own back after. */
+static void
+test_idle_class(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GArray) classes = g_array_new(FALSE, FALSE, sizeof(gint));
+	guint i;
+
+	(void)data;
+	if (syscall(SYS_ioprio_set, 1, 0, IO_CLASS_IDLE << 13) != 0 || IO_CLASS() != IO_CLASS_IDLE) {
+		g_test_skip("this system lets no thread set its I/O class");
+		return;
+	}
+	g_assert_cmpint(syscall(SYS_ioprio_set, 1, 0, 0), ==, 0);
+	g_assert_cmpint(IO_CLASS(), !=, IO_CLASS_IDLE);
+	make_albums(fx, 1);
+	fx->hooks.read = note_class;
+	fx->hooks.read_data = classes;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	g_free(run_job(fx));
+	g_assert_cmpuint(classes->len, ==, 8);
+	for (i = 0; i < classes->len; i++)
+		g_assert_cmpint(g_array_index(classes, gint, i), ==, IO_CLASS_IDLE);
+	g_assert_cmpint(IO_CLASS(), !=, IO_CLASS_IDLE);
+}
+
+/* And the rest is one: the comparison takes that long. */
+static void
+test_rests(Fixture *fx, gconstpointer data)
+{
+	const gint64 started = (put_songs(fx, no_release), make_chosen(fx), g_get_monotonic_time());
+
+	(void)data;
+	fx->hooks.rest = NULL;
+	compare(fx);
+	g_assert_cmpint(g_get_monotonic_time() - started, >=, 3 * AXIS_MUSIC_FIX_COMPARE_REST_MS * 1000);
+}
+
+/* ── On the real queue ──────────────────────────────────────────── */
+
+/* The Music module's jobs and its schedules, as a start of Axis has them. */
+static void
+start_queue(Fixture *fx)
+{
+	const AxisModuleInfo *module = axis_music_get_module();
+	g_autoptr(AxisJobRegistry) registry = axis_job_registry_new();
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; module->job_handlers[i].kind != NULL; i++)
+		g_assert_true(axis_job_registry_add(registry, &module->job_handlers[i], fx->music, &error));
+	for (i = 0; module->job_schedules[i].name != NULL; i++)
+		g_assert_true(axis_job_registry_add_schedule(registry, &module->job_schedules[i], &error));
+	fx->queue = axis_job_queue_new(fx->t->pool, registry);
+	axis_job_queue_set_poll_interval(fx->queue, 20);
+	axis_job_queue_set_schedule_interval(fx->queue, 20);
+	g_assert_true(axis_job_queue_start(fx->queue, &error));
+	g_assert_no_error(error);
+}
+
+static void
+stop_queue(Fixture *fx)
+{
+	g_assert_true(axis_job_queue_stop(fx->queue, 10000));
+	g_clear_object(&fx->queue);
+}
+
+/* Nothing compares tags by itself: with the module's jobs and schedules
+ * running, each at least once, no job of the comparison and no plan is made,
+ * and one that a person cancelled does not start again with Axis. */
+static void
+test_nothing_starts(Fixture *fx, gconstpointer data)
+{
+	const AxisModuleInfo *module = axis_music_get_module();
+	guint schedules = 0;
+	guint i;
+
+	(void)data;
+	make_albums(fx, 1);
+	fx->hooks.read = never_read;
+	for (i = 0; module->job_schedules[i].name != NULL; i++) {
+		g_assert_cmpstr(module->job_schedules[i].kind, !=, AXIS_MUSIC_FIX_COMPARE_KIND);
+		schedules++;
+	}
+	/* (And its name on the Jobs page says what it does, which asks nobody.) */
+	g_assert_cmpstr(compare_job()->label, ==, "Comparing albums' tags");
+	start_queue(fx);
+	{
+		g_autofree gchar *expected = g_strdup_printf("%u", schedules);
+
+		g_assert_true(axis_test_wait_query(fx->t->db, "SELECT count(DISTINCT kind) FROM job WHERE state IN ('succeeded',"
+			" 'failed')", expected, AXIS_TEST_WAIT_MS));
+	}
+	assert_q(fx, "0 0", "SELECT count(*) || ' ' || (" JOBS ") FROM music_tag_plan");
+	stop_queue(fx);
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	sql(fx, "UPDATE job SET state = 'cancelled', finished_at = now() WHERE kind = 'music.tags_compare';"
+		"UPDATE job_schedule SET next_run_at = now(); DELETE FROM job WHERE kind <> 'music.tags_compare'");
+	start_queue(fx);
+	{
+		g_autofree gchar *expected = g_strdup_printf("%u", schedules);
+
+		g_assert_true(axis_test_wait_query(fx->t->db, "SELECT count(DISTINCT kind) FROM job WHERE state IN ('succeeded',"
+			" 'failed')", expected, AXIS_TEST_WAIT_MS));
+	}
+	stop_queue(fx);
+	assert_q(fx, "cancelled", "SELECT string_agg(state::text, ' ') FROM job WHERE kind = 'music.tags_compare'");
+	assert_q(fx, "to_compare to_compare", STATES);
+}
+
+/* (On the queue's thread: no query of the test's own connection.) */
+static void
+stop_axis(Fixture *fx)
+{
+	axis_job_queue_stop_begin(fx->queue, 10000);
+}
+
+static void
+cancel_job(Fixture *fx)
+{
+	g_assert_true(axis_job_queue_cancel(fx->queue, fx->job, NULL, NULL));
+}
+
+static gboolean
+second_begun(gpointer data)
+{
+	return g_atomic_int_get(&((Watched *)data)->albums) >= 2;
+}
+
+/* Axis stops, or a person cancels the job, in the middle of the second
+ * album: the first is whole, and nothing of the second is stored.  After a
+ * start of Axis, or a person's Retry, the walk goes on there. */
+static void
+test_queue(Fixture *fx, gconstpointer data)
+{
+	const gboolean cancel = data != NULL;
+	Watched watched = { fx, 0, 2, cancel ? cancel_job : stop_axis };
+
+	make_albums(fx, 2);
+	fx->hooks.read = watch_read;
+	fx->hooks.read_data = &watched;
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	fx->job = axis_test_library_n(fx->t, "SELECT id FROM job");
+	start_queue(fx);
+#define JOB "SELECT state || ' ' || attempts FROM job WHERE kind = 'music.tags_compare'"
+	g_assert_true(axis_test_pump_until(second_begun, &watched, AXIS_TEST_WAIT_MS));
+	if (cancel)
+		g_assert_true(axis_test_wait_query(fx->t->db, JOB, "cancelled 1", AXIS_TEST_WAIT_MS));
+	else
+		g_assert_true(axis_test_wait_query(fx->t->db, JOB, "queued 0", AXIS_TEST_WAIT_MS));
+	stop_queue(fx);
+	g_assert_cmpint(g_atomic_int_get(&watched.albums), ==, 2);
+	assert_q(fx, "planned to_compare to_compare", STATES);
+	assert_q(fx, "3", "SELECT count(*) FROM music_tag_file");
+	start_queue(fx);
+	if (cancel) {
+		AxisJobRetryOutcome outcome;
+
+		g_assert_true(axis_job_queue_retry(fx->queue, fx->job, "alice", &outcome, NULL, NULL));
+	}
+	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT state FROM job WHERE kind = 'music.tags_compare'", "succeeded",
+		AXIS_TEST_WAIT_MS));
+	stop_queue(fx);
+	assert_q(fx, "Compared the tags of 3 of 3 albums", "SELECT progress_message FROM job"
+		" WHERE kind = 'music.tags_compare'");
+	/* (The first once, the second twice, the third once.) */
+	g_assert_cmpint(g_atomic_int_get(&watched.albums), ==, 4);
+	assert_q(fx, "planned planned planned", STATES);
+	assert_q(fx, "ready", "SELECT state FROM music_tag_plan");
+}
+
+/* ── The access time, and another owner's file ──────────────────── */
+
+static struct stat
+stat_of(const gchar *path)
+{
+	struct stat st;
+
+	g_assert_cmpint(g_lstat(path, &st), ==, 0);
+	return st;
+}
+
+/* The file at @path last read long ago, so that the next reader's time is
+ * written where the disk writes them. */
+static void
+read_long_ago(const gchar *path)
+{
+	const struct timespec times[2] = { { 978307200, 0 }, { 0, UTIME_OMIT } };
+
+	g_assert_cmpint(utimensat(AT_FDCWD, path, times, 0), ==, 0);
+}
+
+/* A comparison leaves the time of the last reading as it was. */
+static void
+test_access_time(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = path_of(fx, 1);
+	g_autofree gchar *bytes = NULL;
+	struct stat st;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	read_long_ago(path);
+	g_assert_true(g_file_get_contents(path, &bytes, NULL, NULL));
+	st = stat_of(path);
+	if (st.st_atim.tv_sec == 978307200) {
+		g_test_skip("this disk writes no access times");
+		return;
+	}
+	read_long_ago(path);
+	/* (Not compare(), which reads the files itself.) */
+	make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	g_free(run_job(fx));
+	assert_q(fx, "planned", STATES);
+	st = stat_of(path);
+	g_assert_cmpint(st.st_atim.tv_sec, ==, 978307200);
+}
+
+/* The file given to a second user, by root or by a user namespace of this
+ * user's subordinate ids. */
+static gboolean
+give_away(const gchar *path)
+{
+	const gchar *argv[] = { "unshare", "--user", "--map-auto", "--map-root-user", "chown", "1:1", path, NULL };
+	struct stat st;
+
+	if (geteuid() == 0)
+		(void)!chown(path, 12345, 12345);
+	else if (!g_spawn_sync(NULL, (gchar **)argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+	             G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL, NULL, NULL))
+		return FALSE;
+	st = stat_of(path);
+	return st.st_uid != geteuid();
+}
+
+/* A file of another user is read all the same, without O_NOATIME where the
+ * system refuses that: only the time of its last reading may change.  Axis,
+ * without CAP_CHOWN, leaves it. */
+static void
+test_other_owner(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = path_of(fx, 1);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	(void)data;
+	put_songs(fx, no_release);
+	if (!give_away(path)) {
+		g_test_skip("a file cannot be given to another user here");
+		return;
+	}
+	make_chosen(fx);
+	before = tree(fx->folder);
+	compare(fx);
+	after = tree(fx->folder);
+	g_assert_cmpstr(after, ==, before);
+	assert_album(fx, "planned person");
+	assert_file(fx, 1, geteuid() == 0 ? "changes" : "left owner");
+	assert_file(fx, 2, "changes");
+	/* (It was read: what is in it is known.) */
+	assert_q(fx, "true 2.3", "SELECT (region_sum IS NOT NULL) || ' ' || id3_version FROM music_tag_file"
+		" WHERE rel_path LIKE '%/01.%'");
 }
 
 #define ALBUM(name, sql_text, state) \
@@ -1926,6 +3479,21 @@ test_changed_meanwhile(Fixture *fx, gconstpointer data)
 	\
 		AXIS_TEST_ADD_DB_CASE("/music/fix/" name, Fixture, &release, test_release); \
 	} while (0)
+#define BUSY(name, begin_sql, end_sql, what) \
+	do { \
+		static const Busy busy = { begin_sql, end_sql, "Comparing tags: 0 of 2 albums; waiting for " what }; \
+	\
+		AXIS_TEST_ADD_DB_CASE("/music/fix/gives-way-to-" name, Fixture, &busy, test_gives_way); \
+	} while (0)
+#define CONVERTING(name, state) \
+	BUSY(name, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path," \
+		" container, revision_id, outcome, state, requested_by, verdict, src_size, src_mtime_sec, src_mtime_nsec," \
+		" src_ctime_sec, src_ctime_nsec, src_inode, src_nlink) SELECT NULL, f.volume_id, f.root_id, 'music', f.rel_path," \
+		" f.rel_path, 'mkv', (SELECT min(id) FROM conversion_profile_revision), 'replace', '" state "', 'alice', 'safe'," \
+		" f.size, f.mtime_sec, f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, 1 FROM library_file f" \
+		" WHERE f.rel_path LIKE '%/02.%'", "DELETE FROM conversion", "a conversion")
+#define OTHER_JOB(kind) "INSERT INTO job (kind, queue, state, max_attempts, attempts, lease_token, lease_expires_at)" \
+	" VALUES ('" kind "', 'other', 'running', 1, 1, gen_random_uuid(), now() + interval '1 hour')"
 #define UNIT(set) "UPDATE music_disk_unit SET " set
 #define OF_FIRST "(SELECT id FROM meta_music_release WHERE mbid = '" FIRST "')"
 #define OF_SECOND "(SELECT id FROM meta_music_release WHERE mbid = '" SECOND "')"
@@ -2080,6 +3648,48 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/fix/round-trip-not-sure", Fixture, NULL, test_round_trip);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/superseded-plans", Fixture, NULL, test_superseded);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/newer-plan-stays", Fixture, NULL, test_newer_stays);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/newer-plan-failed", Fixture, NULL, test_newer_failed);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/changed-meanwhile", Fixture, NULL, test_changed_meanwhile);
+
+	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-scopes", Fixture, NULL, test_plan_scopes);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-takes-over", Fixture, NULL, test_plan_takes_over);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk", Fixture, NULL, test_walk);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-to-scan", Fixture, NULL, test_walk_to_scan);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-stopped", Fixture, NULL, test_walk_stopped);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-disk-error", Fixture, NULL, test_walk_disk_error);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-disk-away", Fixture, NULL, test_walk_disk_away);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-database-away", Fixture, NULL, test_walk_database_away);
+	BUSY("import", "INSERT INTO import (module, title_label, source_path, state) VALUES ('movies', 'Some Film',"
+		" 'downloads/new', 'running')", "DELETE FROM import", "an import");
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-waiting-removed", Fixture, &waiting_gone[0], test_walk_waiting_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-waiting-all-removed", Fixture, &waiting_gone[1], test_walk_waiting_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-waiting-skipped", Fixture, &waiting_gone[2], test_walk_waiting_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-waiting-emptied", Fixture, &waiting_gone[3], test_walk_waiting_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-waiting-taken", Fixture, &waiting_gone[4], test_walk_waiting_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-database-refused", Fixture, NULL, test_walk_database_refused);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-crash", Fixture, NULL, test_walk_crash);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/walk-lock-order", Fixture, NULL, test_lock_order);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/cancel-last-words", Fixture, NULL, test_cancel_late);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/cancel-next-queued", Fixture, "queued", test_cancel_late);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-look", Fixture, NULL, test_plan_look);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/person-waits-later", Fixture, NULL, test_person_waits_later);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/rest-after-failure", Fixture, NULL, test_rest_after_failure);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/rest-longest", Fixture, NULL, test_rest_longest);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/rest-stopped", Fixture, NULL, test_rest_stopped);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/idle-class", Fixture, NULL, test_idle_class);
+	CONVERTING("conversion", "encoding");
+	CONVERTING("conversion-checked", "verifying");
+	CONVERTING("conversion-placed", "placing");
+	BUSY("scan", OTHER_JOB("library.scan"), "DELETE FROM job WHERE kind = 'library.scan'", "a scan of a library folder");
+	BUSY("recognition", OTHER_JOB("music.identify"), "DELETE FROM job WHERE kind = 'music.identify'",
+		"the recognition of music on disk");
+	AXIS_TEST_ADD_DB_CASE("/music/fix/person-first", Fixture, NULL, test_person_first);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/pace", Fixture, NULL, test_pace);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/rests", Fixture, NULL, test_rests);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/nothing-starts", Fixture, NULL, test_nothing_starts);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/queue-stop", Fixture, NULL, test_queue);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/queue-cancel", Fixture, "cancel", test_queue);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/compare-access-time", Fixture, NULL, test_access_time);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/compare-other-owner", Fixture, NULL, test_other_owner);
 	return g_test_run();
 }

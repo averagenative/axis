@@ -9,6 +9,7 @@
  */
 
 #include "modules/music/axis-music-private.h"
+#include "modules/music/axis-music-fix-private.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -918,6 +919,16 @@ import_folder_handler(
 	return TRUE;
 }
 
+/* (Stage 6.)  The albums of a plan of Fix tags compared, one at a time. */
+static gboolean
+tags_compare_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	return axis_music_fix_walk(user_data, context, error);
+}
+
 /* None adds an album by itself, except recognition, which adds an album
  * it found on disk with its switch off, the import folder, which adds one
  * put into it when its page says so, also with its switch off, and the
@@ -947,6 +958,10 @@ static const AxisJobHandlerInfo handlers[] = {
 	 * MusicBrainz in its background lane. */
 	{ AXIS_MUSIC_IMPORT_FOLDER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, import_folder_handler,
 	  "Filing the music put into the import folders", AXIS_JOB_CLASS_UPKEEP },
+	/* On a queue of its own: a collection takes an hour and more.  Never
+	 * scheduled: only a person's request queues it. */
+	{ AXIS_MUSIC_FIX_COMPARE_KIND, AXIS_MUSIC_FIX_COMPARE_QUEUE, AXIS_MUSIC_FIX_COMPARE_ATTEMPTS, tags_compare_handler,
+	  "Comparing albums' tags", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 

@@ -511,6 +511,7 @@ axis_music_fix_tags_room_share(AxisMusic *self);
  *   axis_music_tag_fields_clear()
  * @why: (out) (transfer full): on %FALSE, why there is nothing to write, a
  *   sentence fragment
+ * @fault: (out) (nullable): on %FALSE, the database's error when that is why
  *
  * The fields of a song from the store, as an import that files it gives them
  * to the writer: of the track it is matched to, that track's release, its
@@ -524,32 +525,123 @@ axis_music_file_tag_fields(
 	AxisMusic           *self,
 	gint64               music_file_id,
 	AxisMusicTagFields  *fields,
-	gchar              **why
+	gchar              **why,
+	GError             **fault
 );
 
 /* ── Fix tags: comparing an album's tags (axis-music-fix-compare.c) ── */
 
+/* The job that compares the albums of a plan (axis-music-fix-walk.c), on a
+ * queue of its own, one at a time.  It has no schedule, and only
+ * axis_music_fix_plan() and the job itself queue it. */
+#define AXIS_MUSIC_FIX_COMPARE_KIND     "music.tags_compare"
+#define AXIS_MUSIC_FIX_COMPARE_QUEUE    "music.tags_compare"
+/* How often a job of a comparison is tried, when the database went away while
+ * it ran or Axis crashed.  The next job counts anew, and so does Retry. */
+#define AXIS_MUSIC_FIX_COMPARE_ATTEMPTS 8
+/* The pace of its reads (design.md section 13, As built: the job): after each
+ * file a rest as long as its look took, at least and at most this long, and
+ * at most so many bytes a second. */
+#define AXIS_MUSIC_FIX_COMPARE_REST_MS    50
+#define AXIS_MUSIC_FIX_COMPARE_REST_MAX_S 5
+#define AXIS_MUSIC_FIX_COMPARE_RATE       (40u * 1000 * 1000)
+/* How long it waits at most, before each album, for an import, a conversion,
+ * a scan or recognition to be done. */
+#define AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S 60
+/* An album whose files the system cannot read, or in which Axis ended, is
+ * tried this often in all,
+ * after this long and then five times as long each time (1, 5, 25 and 125
+ * minutes). */
+#define AXIS_MUSIC_FIX_COMPARE_TRIES   5
+#define AXIS_MUSIC_FIX_COMPARE_RETRY_S 60
+
+/* What a plan covers. */
+typedef enum
+{
+	AXIS_MUSIC_FIX_SCOPE_ALBUM = 0,
+	AXIS_MUSIC_FIX_SCOPE_ARTIST,	/* the albums that credit the artist */
+	AXIS_MUSIC_FIX_SCOPE_FOLDER,	/* those with a song in the library folder */
+	AXIS_MUSIC_FIX_SCOPE_ALL
+} AxisMusicFixScope;
+
 /**
- * axis_music_fix_plan_album:
+ * axis_music_fix_plan:
  * @self: the module
- * @album_id: the album
+ * @scope: what is to be compared
+ * @id: the album (music_album), the artist (meta_music_artist) or the library
+ *   folder (library_root); not used for every album
  * @made_by: who asks
- * @tag_album_id: (out): the album's row in the plan (music_tag_album)
+ * @plan_id: (out) (optional): the plan (music_tag_plan)
  * @error: (nullable): return location for an error
  *
- * Makes a plan of one album, still to be compared.  Its older plan stays
- * until axis_music_fix_compare() is done with this one.  Reads no file.
+ * Makes a plan of the albums, each still to be compared, and queues the job
+ * that compares them, in one transaction.  Albums without a song on disk are
+ * not in a plan of several.  Only for a person's request: nothing in Axis
+ * calls it by itself.  An album's plan goes before an artist's, and that
+ * before a folder's or every album's.  An older plan gives up the albums of
+ * this one that it has still to compare, unless it goes first; what was
+ * compared before stays until the album is compared again.  Reads no file;
+ * whether Fix tags is on does not matter.  Blocks: not for the main loop.
  *
  * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when there is no such
- *   album, or the database's error
+ *   album, artist or folder or no song there, or the database's error
  */
 gboolean
-axis_music_fix_plan_album(
-	AxisMusic    *self,
-	gint64        album_id,
-	const gchar  *made_by,
-	gint64       *tag_album_id,
-	GError      **error
+axis_music_fix_plan(
+	AxisMusic          *self,
+	AxisMusicFixScope   scope,
+	gint64              id,
+	const gchar        *made_by,
+	gint64             *plan_id,
+	GError            **error
+);
+
+/**
+ * AxisMusicFixPlanNow:
+ * @AXIS_MUSIC_FIX_PLAN_GONE: there is no such plan
+ * @AXIS_MUSIC_FIX_PLAN_COMPARING: a job of it runs or waits
+ * @AXIS_MUSIC_FIX_PLAN_CANCELLED: a person cancelled it, with albums left
+ * @AXIS_MUSIC_FIX_PLAN_STOPPED: its job failed for good, or is no longer
+ *   kept, with albums left
+ * @AXIS_MUSIC_FIX_PLAN_READY: no album is left to compare; some may have
+ *   failed or be left out
+ * @AXIS_MUSIC_FIX_PLAN_SUPERSEDED: it has no album any more
+ *
+ * How a comparison stands.
+ */
+typedef enum
+{
+	AXIS_MUSIC_FIX_PLAN_GONE = 0,
+	AXIS_MUSIC_FIX_PLAN_COMPARING,
+	AXIS_MUSIC_FIX_PLAN_CANCELLED,
+	AXIS_MUSIC_FIX_PLAN_STOPPED,
+	AXIS_MUSIC_FIX_PLAN_READY,
+	AXIS_MUSIC_FIX_PLAN_SUPERSEDED
+} AxisMusicFixPlanNow;
+
+/**
+ * axis_music_fix_plan_look:
+ * @self: the module
+ * @plan: a plan (music_tag_plan)
+ * @now: (out): how it stands
+ * @why: (out) (transfer full) (nullable): for one that was cancelled or
+ *   stopped, a sentence that says so and why
+ * @error: (nullable): return location for an error
+ *
+ * Reads how a comparison stands from its row and its jobs together.  The
+ * row's own state is 'comparing' for as long as an album is left, also when
+ * the job was cancelled or has failed: nothing goes on with such a plan by
+ * itself.  Starts nothing.  Blocks: not for the main loop.
+ *
+ * Returns: %FALSE on a database error
+ */
+gboolean
+axis_music_fix_plan_look(
+	AxisMusic            *self,
+	gint64                plan,
+	AxisMusicFixPlanNow  *now,
+	gchar               **why,
+	GError              **error
 );
 
 /**
@@ -571,7 +663,8 @@ axis_music_fix_plan_album(
  * is not the one the last scan indexed is left, with that reason.  A fault of the system (a disk
  * that is away or does not read, the database) is an error, and leaves the
  * album still to be compared; it is never the reason of a file.  An album
- * that was compared meanwhile is left alone.  Blocks: not for the main loop.
+ * that was compared meanwhile is left alone.  After each file it rests for
+ * the disk's other readers.  Blocks: not for the main loop.
  *
  * Returns: %TRUE when the album is compared, or left with a reason
  */
@@ -604,6 +697,9 @@ axis_music_fix_fields_from_json(
  *   bytes put in @value
  * @read: (nullable): called before a song's file is looked at, with its
  *   place among the album's (from 0) and how often it was before
+ * @rest: (nullable): called in place of the rest after a file, with its length
+ * @read_data: for @read and @rest
+ * @give_way_ms: in place of AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S (0: that)
  *
  * Tests only: what a comparison is told of the disk and of Axis's rights.
  */
@@ -615,7 +711,9 @@ typedef struct
 	gboolean  no_lease;
 	gssize  (*attribute)(const gchar *name, gchar *value, gsize size);
 	void    (*read)(gpointer data, guint place, guint times);
+	void    (*rest)(gpointer data, gint64 us);
 	gpointer  read_data;
+	guint     give_way_ms;
 } AxisMusicFixHooks;
 
 /* Tests only.  @hooks is not copied. */

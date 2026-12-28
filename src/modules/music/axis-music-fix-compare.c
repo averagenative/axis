@@ -22,8 +22,9 @@
  * The outcome is rows of the database (music_tag_file, music_tag_change) and
  * nothing else: no file is opened for writing.  The values stored are the
  * ones the changes were worked out from, so that a run writes what a person
- * was shown.  Nothing calls this yet but the tests: the job that walks a
- * collection is the rest of task 8.4.
+ * was shown.  The job that walks a plan's albums calls this
+ * (axis-music-fix-walk.c), after each file with a pause for the disk's other
+ * readers.
  */
 
 #include "modules/music/axis-music-fix-private.h"
@@ -31,6 +32,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "library/axis-library-name.h"
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-words.h"
 
@@ -679,7 +681,44 @@ guard_for(
 	return *guard != NULL;
 }
 
-/* Looks at the @place-th file, the first or (@times 1) the second time. */
+/* The rest after a file that took @took_us to look at, of which @bytes were
+ * read: as long as it took, so that Axis has a disk for half of the time at
+ * most, and long enough to stay under AXIS_MUSIC_FIX_COMPARE_RATE; at least
+ * AXIS_MUSIC_FIX_COMPARE_REST_MS the first time (the second mostly reads what
+ * the system still holds). */
+static gint64
+rest_us(
+	gint64   took_us,
+	guint64  bytes,
+	gboolean again
+){
+	const gint64 paced = (gint64)(bytes * G_USEC_PER_SEC / AXIS_MUSIC_FIX_COMPARE_RATE) - took_us;
+
+	return CLAMP(MAX(took_us, paced), again ? 0 : (gint64)AXIS_MUSIC_FIX_COMPARE_REST_MS * 1000,
+		(gint64)AXIS_MUSIC_FIX_COMPARE_REST_MAX_S * G_USEC_PER_SEC);
+}
+
+/* Rests, or until @cancellable: whoever goes on sees the stop. */
+static void
+rest(
+	AxisMusic     *self,
+	gint64         us,
+	GCancellable  *cancellable
+){
+	const gint64 end = g_get_monotonic_time() + us;
+	gint64 left;
+
+	if (self->fix_hooks != NULL && self->fix_hooks->rest != NULL) {
+		self->fix_hooks->rest(self->fix_hooks->read_data, us);
+		return;
+	}
+	while (!g_cancellable_is_cancelled(cancellable) && (left = end - g_get_monotonic_time()) > 0)
+		g_usleep((gulong)MIN(left, 100000));
+}
+
+/* Looks at the @place-th file, the first or (@times 1) the second time, and
+ * rests after it; after a look that failed too, since a disk that does not
+ * read well is the busiest of all with it. */
 static gboolean
 look(
 	AxisMusic         *self,
@@ -692,13 +731,25 @@ look(
 	GError           **error
 ){
 	AxisMusicFixFile *file = g_ptr_array_index(album->files, place);
+	gint64 began;
+	gboolean ok;
 
 	*tags = NULL;
 	if (g_cancellable_set_error_if_cancelled(cancellable, error))
 		return FALSE;
 	if (self->fix_hooks != NULL && self->fix_hooks->read != NULL)
 		self->fix_hooks->read(self->fix_hooks->read_data, place, times);
-	return guard_for(self, file, guard, error) && axis_music_fix_file_look(self, *guard, file, tags, error);
+	began = g_get_monotonic_time();
+	ok = guard_for(self, file, guard, error);
+	if (ok && !axis_music_fix_file_look(self, *guard, file, tags, error)) {
+		g_autofree gchar *name = axis_library_name_display(file->rel_path);
+
+		g_prefix_error(error, "%s: ", name != NULL ? name : file->rel_path);
+		ok = FALSE;
+	}
+	rest(self, rest_us(g_get_monotonic_time() - began, *tags != NULL ? (*tags)->audio : 0, ok && times > 0),
+		cancellable);
+	return ok;
 }
 
 /* Whether @file is the one that the last scan indexed: its song, its track
@@ -1798,6 +1849,7 @@ work_out(
 	g_autoptr(AxisMusicTagChanges) final = NULL;
 	g_autoptr(JsonBuilder) builder = NULL;
 	g_autofree gchar *why = NULL;
+	g_autoptr(GError) fault = NULL;
 	AxisMusicTagKeep keep = { 0, TRUE };
 	AxisMusicTagRefusal refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
 	AxisMusicTagFields known;
@@ -1815,8 +1867,13 @@ work_out(
 		return TRUE;
 	}
 	/* (The track was there when the album was read: this is the store's
-	 * fault, or the song changed meanwhile, never the file's.) */
-	if (!axis_music_file_tag_fields(self, file->song, &known, &why)) {
+	 * fault, or the song changed meanwhile, never the file's; and the
+	 * database's error stays one, or its absence would be the album's.) */
+	if (!axis_music_file_tag_fields(self, file->song, &known, &why, &fault)) {
+		if (fault != NULL) {
+			g_propagate_error(error, g_steal_pointer(&fault));
+			return FALSE;
+		}
 		g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "A song's tags cannot be compared: %s.", why);
 		return FALSE;
 	}
@@ -2029,6 +2086,7 @@ store(
 	g_autofree gchar *id = int_text(album->id);
 	g_autofree gchar *tag_album = int_text(album->tag_album);
 	g_autofree gchar *plan = int_text(album->plan);
+	g_autofree gchar *plans = g_strdup_printf("{%s}", plan);
 	g_autofree gchar *release = int_text(album->release);
 	g_autofree gchar *candidates = ids_text(album->candidates);
 	g_autoptr(GString) keep = g_string_new("{");
@@ -2052,7 +2110,7 @@ store(
 	params[1] = tag_album;
 	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_album WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) ||
 	    !axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_album WHERE album_id = $1::bigint AND id > $2::bigint"
-	        " AND state <> 'to_compare' LIMIT 1", 2, params, &newer, error) ||
+	        " AND state NOT IN ('to_compare', 'failed') LIMIT 1", 2, params, &newer, error) ||
 	    !axis_db_conn_exec(conn, state_sql, 1, params, &state, error))
 		goto out;
 	/* (An album that is gone took its rows with it.) */
@@ -2081,7 +2139,8 @@ store(
 	params[7] = keep->str;
 	if (!axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = $2, reason = $3, release_id = $4::bigint,"
 	        " certain_by = $5, candidates = $6::bigint[], candidates_whole = $7::boolean, keep = $8::text[],"
-	        " compared_at = now() WHERE id = $1::bigint AND state = 'to_compare' RETURNING id", 8, params, &row, error))
+	        " compared_at = now(), try_at = NULL, error = NULL, begun_at = NULL WHERE id = $1::bigint"
+	        " AND state = 'to_compare' RETURNING id", 8, params, &row, error))
 		goto out;
 	/* (Compared meanwhile, or gone with its plan.) */
 	if (axis_db_result_get_n_rows(row) == 0) {
@@ -2105,12 +2164,7 @@ store(
 		goto out;
 
 finish:
-	params[0] = plan;
-	if (!axis_db_conn_exec(conn, "UPDATE music_tag_plan p SET state = x.state, compared_at = CASE x.state"
-	        " WHEN 'ready' THEN now() END FROM (SELECT CASE WHEN count(*) = 0 THEN 'superseded' ELSE 'ready' END AS state,"
-	        " count(*) FILTER (WHERE a.state = 'to_compare') AS left_over FROM music_tag_album a"
-	        " WHERE a.plan_id = $1::bigint) x WHERE p.id = $1::bigint AND p.state = 'comparing' AND x.left_over = 0", 1,
-	        params, NULL, error))
+	if (!axis_music_fix_plan_settle(conn, plans, error))
 		goto out;
 	stored = axis_db_conn_commit(conn, error) ? STORE_DONE : STORE_FAILED;
 
@@ -2121,46 +2175,6 @@ out:
 }
 
 /* ── The comparison ─────────────────────────────────────────────── */
-
-gboolean
-axis_music_fix_plan_album(
-	AxisMusic    *self,
-	gint64        album_id,
-	const gchar  *made_by,
-	gint64       *tag_album_id,
-	GError      **error
-){
-	g_autoptr(AxisDbResult) row = NULL;
-	g_autoptr(GString) keep = g_string_new("{");
-	g_autofree gchar *id = int_text(album_id);
-	const guint groups = axis_music_fix_tags_keep(self);
-	const gchar *params[3];
-	guint i;
-
-	g_return_val_if_fail(made_by != NULL && made_by[0] != '\0', FALSE);
-
-	*tag_album_id = 0;
-	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
-		if ((groups & (1u << i)) != 0)
-			g_string_append_printf(keep, "%s%s", keep->len > 1 ? "," : "", axis_music_fix_group_name((AxisMusicFixGroup)i));
-	}
-	g_string_append_c(keep, '}');
-	params[0] = id;
-	params[1] = made_by;
-	params[2] = keep->str;
-	if (!axis_db_pool_exec(self->pool, "WITH plan AS (INSERT INTO music_tag_plan (scope, album_id, label, made_by, keep)"
-	        " SELECT 'album', a.id, t.title, $2, $3::text[] FROM music_album a JOIN meta_title t ON t.id = a.title_id"
-	        " WHERE a.id = $1::bigint RETURNING id, album_id)"
-	        " INSERT INTO music_tag_album (plan_id, album_id, place) SELECT id, album_id, 0 FROM plan RETURNING id", 3,
-	        params, &row, error))
-		return FALSE;
-	if (axis_db_result_get_n_rows(row) == 0) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "There is no such album.");
-		return FALSE;
-	}
-	*tag_album_id = row_int(row, 0, 0);
-	return TRUE;
-}
 
 /* One try at the album of @tag_album_id: its files read, and what they are
  * stored. */
