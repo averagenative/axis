@@ -78,6 +78,18 @@ G_BEGIN_DECLS
  * (design.md section 8): on by default. */
 #define AXIS_MUSIC_SETTING_TAGS_AT_IMPORT "music.tags_at_import"
 
+/* (Stage 6, design.md section 13.)  Fix tags: whether Axis may write the
+ * tags of files that are already in a library, and rename them, through a
+ * plan a person confirmed (off by default, and switched on only on its own
+ * page, which says what it permits); the groups of fields kept in every
+ * album; the share of a disk's free room that a run's originals may take, in
+ * percent; and the first album whose tags a person said look right
+ * ("<album's id> <seconds since 1970> <user>", empty until then). */
+#define AXIS_MUSIC_SETTING_FIX_TAGS            "music.fix_tags"
+#define AXIS_MUSIC_SETTING_FIX_TAGS_KEEP       "music.fix_tags_keep"
+#define AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE "music.fix_tags_room_share"
+#define AXIS_MUSIC_SETTING_FIX_TAGS_TRIED      "music.fix_tags_tried"
+
 /* An album's search: on the acquisition layer's queue, beside the films',
  * the series' and the books'.  Its de-duplication key is the prefix and the
  * album's id (":list" after it for a manual search).  Its payload is
@@ -438,6 +450,58 @@ axis_music_set_import(
 /* Whether imports write the tags of the songs they file (the setting). */
 gboolean
 axis_music_tags_at_import(AxisMusic *self);
+
+/* ── Fix tags (stage 6, axis-music-fix.c) ───────────────────────── */
+
+/**
+ * AxisMusicFixGroup:
+ *
+ * The groups of fields that a person may keep as they are, for an album
+ * (music_album.tags_keep) or for every album (the setting): some fields are
+ * right only together.  Each field Axis owns is in one of them.
+ */
+typedef enum
+{
+	AXIS_MUSIC_FIX_GROUP_TITLE = 0,
+	AXIS_MUSIC_FIX_GROUP_ARTIST,
+	AXIS_MUSIC_FIX_GROUP_ALBUM_ARTIST,
+	AXIS_MUSIC_FIX_GROUP_ALBUM,
+	AXIS_MUSIC_FIX_GROUP_TRACK,
+	AXIS_MUSIC_FIX_GROUP_DISC,
+	AXIS_MUSIC_FIX_GROUP_DATE,
+	AXIS_MUSIC_FIX_GROUP_ORIGINAL_DATE,
+	AXIS_MUSIC_FIX_GROUP_RELEASE,
+	AXIS_MUSIC_FIX_GROUP_COMPILATION,
+	AXIS_MUSIC_FIX_N_GROUPS
+} AxisMusicFixGroup;
+
+/* The group's name as it is stored ("album_artist"), its label ("Album
+ * artist") and what it holds, in words. */
+const gchar *
+axis_music_fix_group_name(AxisMusicFixGroup group);
+
+const gchar *
+axis_music_fix_group_label(AxisMusicFixGroup group);
+
+const gchar *
+axis_music_fix_group_what(AxisMusicFixGroup group);
+
+/* Its fields, a mask of AXIS_MUSIC_TAG_BIT(). */
+guint32
+axis_music_fix_group_fields(AxisMusicFixGroup group);
+
+/* Whether Fix tags is on.  Off whenever that cannot be told (no settings, or
+ * the setting not declared): nothing of a library may be written then. */
+gboolean
+axis_music_fix_tags(AxisMusic *self);
+
+/* The groups kept in every album: a mask, bit 1 << group. */
+guint
+axis_music_fix_tags_keep(AxisMusic *self);
+
+/* The share of a disk's free room, in percent (10 to 90). */
+guint
+axis_music_fix_tags_room_share(AxisMusic *self);
 
 /**
  * axis_music_file_tag_fields:

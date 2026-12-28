@@ -37,6 +37,7 @@
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
+#include "core/axis-error.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-newznab.h"
 #include "meta/axis-meta.h"
@@ -1554,6 +1555,201 @@ test_switched_off_meanwhile(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(report.outcome, ==, "grabbed");
 }
 
+/* ── Fix tags (stage 6, task 8.3) ───────────────────────────────── */
+
+/* Whether the database refuses @sql. */
+static gboolean
+refused(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static gboolean
+refused(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *sql = NULL;
+	g_autoptr(GError) error = NULL;
+	va_list args;
+
+	va_start(args, format);
+	sql = g_strdup_vprintf(format, args);
+	va_end(args);
+	return !axis_db_pool_exec(fx->t->pool, sql, 0, NULL, NULL, &error);
+}
+
+/*
+ * Spec (music): Off by default (task 8.3).  On a new installation Fix tags is
+ * off, keeps no group, and may take half of a disk's free room; it is off,
+ * too, when the module's settings cannot be read; the environment cannot
+ * switch it on; and no album is kept or skipped, and no plan exists.  Each
+ * setting refuses what it does not take.
+ */
+static void
+test_fix_off_by_default(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bad[][2] = {
+		{ AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE, "9" }, { AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE, "91" },
+		{ AXIS_MUSIC_SETTING_FIX_TAGS_KEEP, "title\ngenre" }, { AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "ann" }
+	};
+	g_autoptr(AxisSettings) empty = axis_settings_new();
+	g_autoptr(GError) error = NULL;
+	AxisMusic *without;
+	guint i;
+
+	(void)data;
+	g_assert_false(axis_music_fix_tags(fx->music));
+	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), ==, 0);
+	g_assert_cmpuint(axis_music_fix_tags_room_share(fx->music), ==, 50);
+	g_assert_false(axis_settings_is_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS));
+	(void)copperfen(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE tags_keep = '{}' AND NOT tags_skipped"), ==,
+		1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_plan"), ==, 0);
+
+	g_assert_false(axis_settings_give(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS, "true", "AXIS_EXAMPLE", &error));
+	g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
+	g_clear_error(&error);
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_assert_false(axis_settings_set(fx->settings, bad[i][0], bad[i][1], &error));
+		g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
+		g_clear_error(&error);
+	}
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS, "true", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_KEEP, "title\nrelease", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE, "90", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "12 1767225600 ann b", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_fix_tags(fx->music));
+	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), ==, 1u << AXIS_MUSIC_FIX_GROUP_TITLE |
+		1u << AXIS_MUSIC_FIX_GROUP_RELEASE);
+	g_assert_cmpuint(axis_music_fix_tags_room_share(fx->music), ==, 90);
+
+	/* The same database, and a store that does not know the setting. */
+	without = axis_music_new(fx->t->pool, empty, fx->meta, NULL, NULL, fx->t->storage);
+	g_assert_false(axis_music_fix_tags(without));
+	axis_music_stop(without);
+	axis_music_unref(without);
+}
+
+/*
+ * (Task 8.3.)  Each field that Axis owns is in one group and one only, and
+ * the migration's checks take the names of the groups that the code has,
+ * wherever one is stored, and no other.
+ */
+static void
+test_fix_groups(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *names = NULL;
+	GString *list = g_string_new(NULL);
+	guint32 all = 0;
+	guint i;
+
+	(void)data;
+	(void)copperfen(fx);
+	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
+		guint32 fields = axis_music_fix_group_fields(i);
+
+		g_assert_cmpuint(fields, !=, 0);
+		g_assert_cmpuint(all & fields, ==, 0);
+		all |= fields;
+		g_string_append_printf(list, "%s%s", i > 0 ? "," : "", axis_music_fix_group_name(i));
+	}
+	g_assert_cmpuint(all, ==, AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_N_FIELDS) - 1);
+	names = g_string_free(list, FALSE);
+
+	g_free(q(fx, "UPDATE music_album SET tags_keep = '{%s}' RETURNING id", names));
+	g_free(q(fx, "INSERT INTO music_tag_plan (scope, label, made_by, keep) VALUES ('all', 'Every album', 'ann', '{%s}')"
+		" RETURNING id", names));
+	g_free(q(fx, "INSERT INTO music_tag_album (plan_id, album_id, place, keep) SELECT p.id, a.id, 0, '{%s}'"
+		" FROM music_tag_plan p, music_album a RETURNING id", names));
+	g_free(q(fx, "INSERT INTO music_tag_file (tag_album_id, rel_path, verdict, reason) SELECT id, 'a.mp3', 'left',"
+		" 'id3v22' FROM music_tag_album RETURNING id"));
+	g_free(q(fx, "INSERT INTO music_tag_change (tag_file_id, field, field_group, key, action, after) SELECT f.id, 'x', g,"
+		" 'key ' || g, 'added', 'x' FROM music_tag_file f, unnest('{%s}'::text[]) g RETURNING id", names));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_change"), ==, AXIS_MUSIC_FIX_N_GROUPS);
+	g_assert_true(refused(fx, "UPDATE music_album SET tags_keep = '{genre}'"));
+	g_assert_true(refused(fx, "UPDATE music_tag_plan SET keep = '{genre}'"));
+	g_assert_true(refused(fx, "UPDATE music_tag_album SET keep = '{genre}'"));
+	g_assert_true(refused(fx, "UPDATE music_tag_change SET field_group = 'genre'"));
+}
+
+/*
+ * (Task 8.3.)  A plan's rows: a file to write needs all that a run checks it
+ * by, and one left as it is needs its reason; what a write takes out needs
+ * its bytes, at most 16 KiB of them; a song deleted leaves its row, without
+ * its song; and an album that is removed takes its rows with it, the plan of
+ * that album alone too, and leaves the plan of many.
+ */
+static void
+test_fix_plan_rows(Fixture *fx, gconstpointer data)
+{
+	static const gchar change[] = "INSERT INTO music_tag_change (tag_file_id, field, field_group, key, place, action,"
+		" before, before_bytes, after) SELECT id, 'title', 'title', 'TIT2', %s FROM music_tag_file";
+	static const gchar *const wrong[] = {
+		"1, 'added', 'a', '\\x01'::bytea, 'b'", "1, 'added', NULL, NULL, NULL", "1, 'removed', 'a', NULL, NULL",
+		"1, 'removed', 'a', '\\x01'::bytea, 'b'", "1, 'changed', 'a', NULL, 'b'", "1, 'changed', NULL, NULL, NULL",
+		"1, 'style', NULL, '\\x01'::bytea, 'b'", "1, 'made_up', 'a', '\\x01'::bytea, 'b'",
+		"1, 'changed', 'a', convert_to(repeat('x', 16385), 'UTF8'), 'b'", "0, 'added', NULL, NULL, 'twice'"
+	};
+	gint64 album = copperfen(fx);
+	guint i;
+
+	(void)data;
+	g_free(q(fx, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation,"
+		" last_seen_generation, changed_generation, changed) SELECT r.id, r.volume_id, 'Bo Sample/Example.mp3',"
+		" 'audio', 1, 1, 0, 1, 0, 987661, 1, false, false, false, 'present', 1, 1, 1, false FROM library_root r"
+		" WHERE r.id = %" G_GINT64_FORMAT " RETURNING id", fx->root_id));
+	g_free(q(fx, "INSERT INTO music_file (album_id, file_id, format) SELECT %" G_GINT64_FORMAT ", id, 'MP3'"
+		" FROM library_file RETURNING id", album));
+	g_free(q(fx, "INSERT INTO music_tag_plan (scope, album_id, label, made_by) VALUES ('album', %" G_GINT64_FORMAT
+		", 'Copperfen Nights', 'ann'), ('all', NULL, 'Every album', 'ann') RETURNING id", album));
+	g_assert_true(refused(fx, "INSERT INTO music_tag_plan (scope, label, made_by) VALUES ('album', 'None', 'ann')"));
+	g_assert_true(refused(fx, "UPDATE music_tag_plan SET state = 'ready'"));
+	g_free(q(fx, "INSERT INTO music_tag_album (plan_id, album_id, place) SELECT id, %" G_GINT64_FORMAT ", 0"
+		" FROM music_tag_plan RETURNING id", album));
+	g_assert_true(refused(fx, "UPDATE music_tag_album SET state = 'planned'"));
+	g_assert_true(refused(fx, "UPDATE music_tag_album SET state = 'left', compared_at = now()"));
+
+	/* Written only with everything a run checks it by. */
+	g_assert_true(refused(fx, "INSERT INTO music_tag_file (tag_album_id, rel_path, verdict) SELECT id, 'a.mp3',"
+		" 'changes' FROM music_tag_album"));
+	g_assert_true(refused(fx, "INSERT INTO music_tag_file (tag_album_id, rel_path, verdict) SELECT id, 'a.mp3',"
+		" 'left' FROM music_tag_album"));
+	g_free(q(fx, "INSERT INTO music_tag_file (tag_album_id, music_file_id, library_file_id, root_id, rel_path, verdict,"
+		" inode, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, nlink, mode, uid, gid, region_sum, audio,"
+		" id3_version, fields) SELECT a.id, m.id, m.file_id, %" G_GINT64_FORMAT ", 'Bo Sample/Example.mp3', 'changes',"
+		" -1, 1, 1, 0, 1, 0, 1, 420, 1000, 4294967294, repeat('0', 64), 'mp3', '2.3', '{}' FROM music_tag_album a,"
+		" music_file m RETURNING id", fx->root_id));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_file"), ==, 2);
+	g_assert_true(refused(fx, "UPDATE music_tag_file SET region_sum = NULL"));
+	g_assert_true(refused(fx, "UPDATE music_tag_file SET fields = NULL"));
+	g_assert_true(refused(fx, "UPDATE music_tag_file SET audio = 'flac'"));
+
+	g_assert_false(refused(fx, change, "0, 'changed', 'a', '\\x01'::bytea, 'b'"));
+	for (i = 0; i < G_N_ELEMENTS(wrong); i++) {
+		if (!refused(fx, change, wrong[i]))
+			g_error("the row (%s) was taken", wrong[i]);
+	}
+	g_assert_false(refused(fx, change, "1, 'removed', NULL, '\\x01'::bytea, NULL"));
+
+	/* The song goes, its row stays. */
+	g_assert_false(refused(fx, "DELETE FROM library_file"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_file WHERE music_file_id IS NULL"
+		" AND library_file_id IS NULL"), ==, 2);
+	g_assert_false(refused(fx, "DELETE FROM music_album"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_album"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_file"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_change"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_plan"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_plan WHERE scope = 'all'"), ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1579,5 +1775,8 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/grab/blocklisted-passed-over", Fixture, NULL, test_blocklisted_passed_over);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/by-hand-in-flight", Fixture, NULL, test_hand_grab_in_flight);
 	AXIS_TEST_ADD_DB_CASE("/music/grab/switched-off-meanwhile", Fixture, NULL, test_switched_off_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/off-by-default", Fixture, NULL, test_fix_off_by_default);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/groups", Fixture, NULL, test_fix_groups);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-rows", Fixture, NULL, test_fix_plan_rows);
 	return g_test_run();
 }

@@ -3953,6 +3953,129 @@ test_tags(Fixture *fx, gconstpointer data)
 	g_clear_pointer(&state, g_free);
 }
 
+/*
+ * Spec (music): Switching it on (task 8.3).  Music settings says that Fix
+ * tags is off, and its button leads to a page that says what switching it on
+ * permits and that nothing is written yet; only that page's button switches
+ * it on, neither the Settings page nor the form of Music settings.  Off
+ * again is one press.  What Fix tags keeps is ticked and saved apart from
+ * the switch, and a share out of its bounds is refused with everything else
+ * of its form.  All of it is an administrator's.
+ */
+static void
+test_fix_tags_switch(Fixture *fx, gconstpointer data)
+{
+	static const gchar page[] = "/music/settings/fix-tags";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *tag = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	reply = get_as(fx, fx->admin, "/music/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"fix-tags\"");
+	assert_contains(reply.body, "Fix tags is off.");
+	assert_contains(reply.body, "This version of Axis cannot compare or write the tags of files in your library yet");
+	assert_contains(reply.body, "href=\"/music/settings/fix-tags\"");
+	assert_contains(reply.body, ">Switch Fix tags on</a>");
+	assert_lacks(reply.body, "Switch Fix tags off");
+	assert_csp_clean(reply.body);
+	save_page("settings-fix-tags.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* What it permits, before it is on. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Switch Fix tags on?");
+	assert_contains(reply.body, "Axis may then write the tags of albums in your Music folders, and rename them to the "
+		"naming choice, only through a plan that a person reviewed and confirmed.");
+	assert_contains(reply.body, "Each original is kept in the recycle folder of its disk for at least a day, 2 days as "
+		"set now.");
+	assert_contains(reply.body, "Axis still finishes or puts back a write or a rename that it began");
+	assert_contains(reply.body, "This version of Axis cannot compare or write");
+	assert_contains(reply.body, ">Leave it off</a>");
+	assert_csp_clean(reply.body);
+	save_page("fix-tags-switch.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_fix_tags(fx->music));
+
+	/* No other page switches it on, nor shows it. */
+	reply = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "name=\"music.fix_tags_room_share\"");
+	assert_lacks(reply.body, "\"music.fix_tags\"");
+	assert_lacks(reply.body, "music.fix_tags_tried");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/admin/settings", "/admin/settings/music",
+		"music.fix_tags=true&music.fix_tags_tried=1+1+ann");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "tags_form=yes&tags=yes&switch=on");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, page, "switch=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_fix_tags(fx->music));
+	g_assert_false(axis_settings_is_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED));
+
+	/* An administrator's only. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* On, and off. */
+	reply = post_as(fx, fx->admin, page, page, "switch=on");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/settings");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_music_fix_tags(fx->music));
+	reply = get_as(fx, fx->admin, "/music/settings");
+	assert_contains(reply.body, "Fix tags is on.");
+	assert_contains(reply.body, ">Switch Fix tags off</button>");
+	assert_lacks(reply.body, "Switch Fix tags on");
+	save_page("settings-fix-tags-on.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", page, "switch=off");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_fix_tags(fx->music));
+
+	/* What it keeps. */
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings",
+		"keep_form=yes&keep_title=yes&keep_original_date=yes&room_share=30");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "fix-tags-keep");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), ==, 1u << AXIS_MUSIC_FIX_GROUP_TITLE |
+		1u << AXIS_MUSIC_FIX_GROUP_ORIGINAL_DATE);
+	g_assert_cmpuint(axis_music_fix_tags_room_share(fx->music), ==, 30);
+	g_assert_false(axis_music_fix_tags(fx->music));
+	reply = get_as(fx, fx->admin, "/music/settings");
+	tag = input_tag(reply.body, "fix-keep-title");
+	g_assert_nonnull(tag);
+	assert_contains(tag, "checked");
+	g_free(tag);
+	tag = input_tag(reply.body, "fix-keep-artist");
+	g_assert_nonnull(tag);
+	assert_lacks(tag, "checked");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "keep_form=yes&room_share=95");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Not saved: ");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_music_fix_tags_room_share(fx->music), ==, 30);
+	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), !=, 0);
+	reply = post_as(fx, fx->admin, "/music/settings", "/music/settings", "keep_form=yes&room_share=30");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_music_fix_tags_keep(fx->music), ==, 0);
+}
+
 /* (Stage 4.)  Files of @album in its Music folder for its counted release's
  * tracks 1 to @songs, as recognition links them: rows of the index and the
  * album's songs, no file on disk. */
@@ -8869,6 +8992,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/unfound-notice", Fixture, NULL, test_unfound_notice);
 	AXIS_TEST_ADD_DB_CASE("/music/notices/held", Fixture, NULL, test_hold);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags", Fixture, NULL, test_tags);
+	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-switch", Fixture, NULL, test_fix_tags_switch);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/only-new", Fixture, NULL, test_follow_only_new);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/types", Fixture, NULL, test_follow_types);

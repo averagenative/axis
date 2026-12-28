@@ -554,6 +554,34 @@ axis_music_web_import_folder_register(
 	AxisWeb   *web
 );
 
+/* Fix tags (axis-music-fix.c): the checks of its settings' values. */
+void
+axis_music_fix_add_validators(void);
+
+/* Its pages (axis-music-web-fix.c); called by axis_music_web_register().
+ * And its cards on Music settings, and the groups that the second one's form
+ * ticked, as the setting's text (one name a line). */
+void
+axis_music_web_fix_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+HtmxNode *
+axis_music_web_fix_card(
+	AxisMusic   *self,
+	HtmxRequest *request
+);
+
+HtmxNode *
+axis_music_web_fix_keep_card(
+	AxisMusic   *self,
+	HtmxRequest *request
+);
+
+gchar *
+axis_music_web_fix_keep_posted(HtmxRequest *request);
+
 /* Duplicates of music (axis-music-duplicates.c); called by
  * axis_music_web_register(). */
 void

@@ -67,6 +67,10 @@ typedef enum
  *   most wanted first: the Settings page and the setup guide offer them as
  *   a row of choices by name, not as codes to type.  Only for
  *   %AXIS_SETTING_STRING_LIST.
+ * @AXIS_SETTING_OWN_PAGE: set by a person on a page of its module's, which
+ *   says first what the value permits: the Settings page neither shows it
+ *   nor takes it (a value posted for it is ignored).  Never with
+ *   %AXIS_SETTING_DEPLOYMENT: the environment would pass that page by.
  */
 typedef enum
 {
@@ -75,7 +79,8 @@ typedef enum
 	AXIS_SETTING_ZERO_OFF   = 1 << 2,
 	AXIS_SETTING_DEPLOYMENT = 1 << 3,
 	AXIS_SETTING_INTERNAL   = 1 << 4,
-	AXIS_SETTING_LANGUAGES  = 1 << 5
+	AXIS_SETTING_LANGUAGES  = 1 << 5,
+	AXIS_SETTING_OWN_PAGE   = 1 << 6
 } AxisSettingFlags;
 
 #define AXIS_SETTING_DEFAULT_MAX_STRING 4096

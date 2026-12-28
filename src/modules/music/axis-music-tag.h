@@ -630,8 +630,14 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicTagChanges, axis_music_tag_changes_free)
  * the same.  When something would change, the new region is made, in memory,
  * to know that the writer could make it.
  *
+ * It does not look at the audio, so a file it lists changes for can still be
+ * refused by the writer, with %AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START: the
+ * second way of finding the audio reads the first frame, and may not agree.
+ * Whoever counts a file as one that can be written calls
+ * axis_music_tag_audio_begins() on it too.
+ *
  * Returns: (transfer full) (nullable): the changes, %NULL when the writer
- *   would refuse the file with this plan
+ *   would refuse the file for its tags with this plan
  */
 AxisMusicTagChanges *
 axis_music_tag_would_change(

@@ -1055,7 +1055,7 @@ When no worker can convert downloads to MP3, Axis SHALL make one notice for admi
 - **THEN** the notice ends
 
 ### Requirement: Fix tags is off until an administrator switches it on
-Axis SHALL NOT write or rename a file in a Music library folder that it did not make unless the setting "Fix tags" (`music.fix_tags`), which is off by default, is on, and a person confirmed a plan that names the file. Switching it on SHALL be a confirmation page that states what it permits. While it is off, an album's Tags card SHALL show where its files' tags differ from MusicBrainz, from a comparison that opens no file for writing, and no page SHALL offer a button that writes. A comparison SHALL open each file read only, with `O_NOATIME` where the system allows it. The recoveries of a write or of an album's renames, the retry of a file left at a rename's temporary name, and the release of Fix tags' originals SHALL run whatever the setting says, since they only finish or put back what Axis began, and the setting's pages SHALL say so; an album that a recovery finds in hand while the setting is off SHALL be put back.
+Axis SHALL NOT write or rename a file in a Music library folder that it did not make unless the setting "Fix tags" (`music.fix_tags`), which is off by default, is on, and a person confirmed a plan that names the file. Switching it on SHALL be a confirmation page that states what it permits, and nothing else SHALL switch it on: not Axis's Settings page, and not the environment. Where the setting cannot be read, Fix tags SHALL be off. While it is off, an album's Tags card SHALL show where its files' tags differ from MusicBrainz, from a comparison that opens no file for writing, and no page SHALL offer a button that writes. A comparison SHALL open each file read only, with `O_NOATIME` where the system allows it. The recoveries of a write or of an album's renames, the retry of a file left at a rename's temporary name, and the release of Fix tags' originals SHALL run whatever the setting says, since they only finish or put back what Axis began, and the setting's pages SHALL say so; an album that a recovery finds in hand while the setting is off SHALL be put back.
 
 #### Scenario: Off by default
 - **WHEN** an administrator opens the Tags card of "Copperfen Nights", whose files' tags differ from MusicBrainz, on an installation where Fix tags was never switched on
@@ -1072,6 +1072,10 @@ Axis SHALL NOT write or rename a file in a Music library folder that it did not 
 #### Scenario: Switching it on
 - **WHEN** an administrator switches Fix tags on
 - **THEN** a confirmation page says that Axis may then write tags and rename albums only through a plan that a person confirmed, and that each original is kept in the recycle folder of its disk for at least a day, and nothing is written by the switch itself
+
+#### Scenario: No way past the confirmation
+- **WHEN** an administrator opens Axis's Settings page, or a value for `music.fix_tags` is posted to it
+- **THEN** the page does not show Fix tags, and Fix tags stays as it was
 
 #### Scenario: Repairs while it is off
 - **WHEN** Fix tags is switched off while a file of a rename is at its temporary name, and Axis restarts in the middle of a write

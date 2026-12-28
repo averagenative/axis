@@ -686,6 +686,31 @@ The choice applies to the next import. Songs filed before keep the tags
 that they have, and Axis doesn't write tags into files that are in your
 library already.
 
+## Fix the tags of files in your library
+
+Fix tags is for the MP3 and FLAC files that are already in your Music
+folders. It isn't ready to use: this version of Axis can't compare or write
+the tags of those files. You can already make these choices, and Axis keeps
+them for the version that can:
+
+1. Open **Media**, then **Music**, then **Music settings**.
+2. In the **What Fix tags keeps** card, tick each group of fields that Axis
+   is to leave as it is in every album, such as **Title** or **Date**.
+3. In the same card, type the share of a disk's free room, from 10 to 90
+   percent, that Fix tags may use for the originals that it keeps. The
+   default is 50 percent.
+4. Select **Save what Fix tags keeps**.
+
+Fix tags is off until an administrator switches it on. To switch it on,
+select **Switch Fix tags on** in the **Fix tags** card. A page says what the
+switch permits: Axis may write tags and rename albums, only through a plan
+that a person reviewed and confirmed. The switch itself writes nothing.
+Select **Switch Fix tags on** there, or **Leave it off**. To switch it off
+again, select **Switch Fix tags off** in the card.
+
+The **Settings** page for the whole of Axis doesn't show the switch, so that
+nobody switches it on without reading that page.
+
 ## When a download waits for you
 
 A download waits for you when:
@@ -1119,6 +1144,10 @@ it.
   `tests/test-music-import.c` (`/music/hold/other-work-goes-on`,
   `/music/setup/naming-changed`) and `tests/test-web-music.c`
   (`/music/notices/refused-none`).
+- The switch of Fix tags, the page that says what it permits, and what
+  Fix tags keeps are covered by `tests/test-web-music.c`
+  (`/web/music/fix-tags-switch`) and `tests/test-music.c`
+  (`/music/fix/off-by-default`).
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this
