@@ -2212,6 +2212,8 @@ test_walk(Fixture *fx, gconstpointer data)
 	assert_q(fx, "planned planned planned", STATES);
 	assert_q(fx, "ready 5", "SELECT state || ' ' || (SELECT count(*) FROM music_tag_file) FROM music_tag_plan");
 	g_assert_cmpint(watched.albums, ==, 3);
+	/* In the plan's order. */
+	assert_q(fx, "0 1 2", "SELECT string_agg(place::text, ' ' ORDER BY compared_at) FROM music_tag_album");
 	/* And no other job is left. */
 	none = run_job(fx);
 	g_assert_null(none);
