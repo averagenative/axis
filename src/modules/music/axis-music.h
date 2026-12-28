@@ -1498,6 +1498,7 @@ axis_music_set_identify_slow_ms(
  * @yielded: the run gave the metadata queue up to a job that waited there
  * @sent: the requests the run sent; @answered, @turned_away: of them, those that MusicBrainz answered, and
  *   those it turned away because it was busy
+ * @in_tries: the last folder's second tries (recognition's rule 6) were not done when its look ended
  */
 typedef struct
 {
@@ -1515,6 +1516,7 @@ typedef struct
 	guint    unconnected;	/* of @sent: failed for want of a connection */
 	guint    answered;
 	guint    turned_away;
+	gboolean in_tries;
 } AxisMusicIdentifyReport;
 
 /* The run in one line, as its job and the log say it (transfer full). */

@@ -741,6 +741,13 @@ test_query_words(void)
 		g_autofree gchar *long_one = axis_meta_musicbrainz_words_query("releasegroup", longs, longs);
 
 		g_assert_cmpstr(two, ==, "releasegroup:((harbour AND not) OR (a\\:b AND c)) AND artist:(bo AND sample)");
+		/* (An abbreviation with its full stops is a phrase.) */
+		{
+			static const gchar *const stops[] = { "q.u.i.l. band", NULL };
+			g_autofree gchar *phrase = axis_meta_musicbrainz_words_query("releasegroup", artists, stops);
+
+			g_assert_cmpstr(phrase, ==, "releasegroup:(bo AND sample) AND artist:(\"q.u.i.l.\" AND band)");
+		}
 		g_assert_null(axis_meta_musicbrainz_words_query("releasegroup", none, artists));
 		g_assert_null(axis_meta_musicbrainz_words_query("releasegroup", albums, none));
 		g_assert_nonnull(long_one);

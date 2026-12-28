@@ -81,16 +81,23 @@ that you use never waits for it.
       Nights`, `Bo Sample/Copperfen Nights (2019)` or
       `Bo Sample - Copperfen Nights`.
 
-   When the search by tags or by the folder's names finds no album, Axis
-   makes up to three more searches, and stops at the first one that finds
-   an album that the files fit:
+   When the search by tags finds no album, Axis searches for the folder's
+   names. When that finds none either, Axis makes up to three more
+   searches, and stops at the first one that finds an album that the files
+   fit:
    1. The same title without its edition, such as `(Deluxe Version)` or
       `CD`. For an album tagged `s/t` or `self-titled`, Axis searches for
       the artist's name.
-   1. The folder's names instead of the tags, for example when the tags
-      name a song's artist, or when an old tag cut off a long title.
+   1. The folder's names without their edition, for example when the tags
+      name a song's artist.
    1. The words of the title and the artist in any order, for example when
       the punctuation differs.
+
+   Axis compares at most three albums from each search with your files.
+
+   A word such as `EP`, `single`, `split` or `live` isn't an edition,
+   because MusicBrainz lists those releases as albums of their own. When
+   Axis finds an album only by leaving out such a word, it asks you.
 
    Axis compares an album that it finds this way with the files like any
    other, so a similar title alone never makes a folder recognized. The
@@ -100,6 +107,13 @@ that you use never waits for it.
    track number and "track 3 of 12", title, length and ids. Only the files
    that are there count: a folder with two songs of a 12-song album fits
    that album as well as a folder with all twelve.
+
+   Axis compares the files with the album's official releases of sound
+   alone. When an album has none, for example because MusicBrainz lists
+   only bootlegs or releases with a DVD, Axis compares the files with the
+   releases that the album has, but only when no other album fits them. For
+   a folder in the import folder, Axis then asks you, and files nothing
+   until you choose the release on the album's page.
 
    Of an album's releases, Axis takes the one that every file fits. For
    example, a folder of 13 songs is the deluxe edition of 15 songs, not the
@@ -206,7 +220,7 @@ When an update of Axis changes how it matches albums, Axis may check again
 the folders that wait for you or that it didn't recognize. It never undoes
 your answers or searches, and it doesn't read the files again. It asks
 MusicBrainz again: one question for a folder whose files carry a release
-id, and up to four searches for one whose files don't.
+id, and up to five searches for one whose files don't.
 
 When an update of Axis reads more files as audio, for example MP3 files
 with very large tags, Axis reads again each file that it couldn't read as
@@ -527,12 +541,14 @@ recognition reads that copy as the album it was imported as.
   MusicBrainz: a title with an edition; tags that name a song's artist; an
   untagged folder with a bitrate in its name; a title without its spaces;
   a title that a tag cut off, with and without the whole title in the
-  folder's name; `s/t`; an artist's name written shorter (asked); an album
+  folder's name; `s/t`; an `EP` whose songs an album of the same title has
+  (asked); an artist written with full stops; an artist's name written shorter (asked); an album
   of the same artist with other tracks (not recognized); a folder that
-  MusicBrainz has nothing for, with four searches; a run that ends between
-  two searches; an album whose only release is a bootleg; and the folders
-  checked again after the update. How the real MusicBrainz answers these
-  searches isn't verified.
+  MusicBrainz has nothing for, with four searches; three wrong albums that
+  one search finds before the next finds the right one; a run that ends between
+  two searches; an album whose only release is a bootleg, alone and beside
+  an official album; and the folders checked again after the update. How
+  the real MusicBrainz answers these searches isn't verified.
 - Recognition is covered by `tests/test-music-identify.c` on 2026-12-26,
   with silent FLAC and MP3 files that `tests/tools/make-music-album.sh`
   makes with ffmpeg, read by the real ffprobe, against a stand-in of

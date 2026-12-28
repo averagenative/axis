@@ -121,11 +121,11 @@ axis_music_name_track(
  * The other way (recognition, stage 4): what "Bo Sample -2019- Copperfen
  * Nights", "Copperfen Nights (2019)", "[2019] Copperfen Nights", "2019 -
  * Copperfen Nights" and "Bo Sample - Copperfen Nights" say: the title
- * without the artist and the year.  A part in brackets that tells of the
- * files or the kind of release alone is left out first, wherever it is
- * ("(320kbps)", "[FLAC]", "[16-44]", "[Split]", "[Compilation Album]"; not
- * "[EP]", which MusicBrainz's titles may have), and the artist's name before the title also when a year or such
- * a part was before it: "(1986)(320kbps) Bo Sample - Copperfen Nights".
+ * without the artist and the year.  Two shapes more are read: a bitrate in
+ * brackets is left out ("(320kbps)"), and so is the artist's name with " - "
+ * after it when a year in brackets is first: "(1986)(320kbps) Bo Sample -
+ * Copperfen Nights".  Anything else in brackets stays: "[EP]", "[Split]" and
+ * "(Single)" say which release it is.
  *
  * Returns: (transfer full): the title, "" when nothing is left
  */

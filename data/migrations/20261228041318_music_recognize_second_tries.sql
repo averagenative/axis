@@ -4,10 +4,11 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --
 -- (add-music-module, stage 4; design.md section 11, rule 6.)  When the
--- first search of a folder's words finds nothing, Axis now makes up to three
--- others (without the edition, by the folders' names, and for the words in
--- any order), and it reads more of a folder's name.  An album that has no
--- official release of sound alone is now compared by the releases it has.
+-- searches for a folder's tags and names find nothing, Axis now makes up to
+-- three others (without the edition, by the folders' names without theirs,
+-- and for the words in any order), and it reads two more shapes of a
+-- folder's name.  An album that has no official release of sound alone is
+-- now compared by the releases it has, when no other album fits.
 -- So:
 --
 --  - music_disk_unit: every album folder not recognized with the code
@@ -17,7 +18,7 @@
 --    the index has, is pending again, with nothing of its last outcome
 --    kept: recognition checks it again on its next pass, once.  What its
 --    files said stays (files_read): they are not read again.  Looking again
---    asks MusicBrainz again, at most four searches for a folder that stays
+--    asks MusicBrainz again, at most five searches for a folder that stays
 --    not recognized.  A person's answer or search (decided_by,
 --    answer_title_id, search_album) is never undone: such a folder is left
 --    as it is.  Every other folder is left as it is.

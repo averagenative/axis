@@ -26,8 +26,10 @@ typedef struct
 	GRegex *suffix;		/* a " - suffix" that names none */
 	GRegex *featured;	/* a trailing "feat. ..." */
 	GRegex *censor;
-	GRegex *edition;	/* a trailing part in brackets that names an edition or a kind of release */
+	GRegex *edition;	/* a trailing part in brackets that names an edition */
 	GRegex *tail;		/* an edition at the end, in no brackets */
+	GRegex *kind;		/* a word that says what kind of release or recording it is */
+	GRegex *kind_tail;	/* such a word of a release at the end, in no brackets */
 } Patterns;
 
 static gpointer
@@ -51,12 +53,15 @@ patterns_new(gpointer unused)
 	p->edition = g_regex_new("\\bre-?\\s?master(?:s|ed|ing)?\\b|\\bedition\\b|\\bre-?issued?\\b|\\bdigi-?pac?k\\b|"
 		"\\bdeluxe\\b|\\bexpanded\\b|\\banniversary\\b|\\bbonus\\s+(?:tracks?|discs?|cds?)\\b|"
 		"\\b(?:limited|special|collector'?s|japanese|import)\\s+version\\b|"
-		"^\\s*(?:(?:\\d{1,2}\\s*x?\\s*)?(?:cds?|lps?|vinyl)|ep|split(?:\\s+(?:ep|lp|cd|album))?|"
-		"(?:compilation|studio|full)?\\s*album|compilation|single|explicit|clean|import)\\s*$", flags, 0, NULL);
+		"^\\s*(?:(?:\\d{1,2}\\s*x?\\s*)?(?:cds?|vinyl)|explicit|clean|import)\\s*$", flags, 0, NULL);
 	p->tail = g_regex_new("^(.*?\\S)(?:\\s*[-:,]\\s*|\\s+)(?:(?:\\d{4}\\s+)?(?:digital(?:ly)?\\s+)?re-?master(?:s|ed)?"
 		"(?:\\s+(?:edition|version))?(?:\\s+\\d{4})?|(?:super\\s+deluxe|deluxe|special|limited|expanded|collector'?s|"
-		"(?:\\d{1,3}(?:st|nd|rd|th)\\s+)?anniversary|bonus\\s+tracks?)\\s+(?:edition|version)|cd|lp|ep)\\s*$", flags, 0,
-		NULL);
+		"(?:\\d{1,3}(?:st|nd|rd|th)\\s+)?anniversary|bonus\\s+tracks?)\\s+(?:edition|version)|cd)\\s*$", flags, 0, NULL);
+	p->kind = g_regex_new("\\b(?:ep|e\\.p|lp|l\\.p|singles?|split|compilation|sampler|promo|bootleg|mixtape|soundtrack|ost|score|"
+		"live|unplugged|acoustic|a\\s+cappella|acapella|karaoke|instrumentals?|demos?|rehearsal|sessions?|mix|mixes|"
+		"remix|remixes|remixed|interview)\\b", flags, 0, NULL);
+	p->kind_tail = g_regex_new("^(.*?\\S)(?:\\s*[-:,]\\s*|\\s+)(?:ep|e\\.p\\.?|lp|l\\.p\\.?|single|split|compilation)\\s*$",
+		flags, 0, NULL);
 	p->featured = g_regex_new("\\s+(?:feat\\.?|ft\\.|featuring)\\s+.*$", flags, 0, NULL);
 	return p;
 }
@@ -518,6 +523,48 @@ axis_music_artists_same(
 
 /* ── The words a second search is made of (rule 6) ──────────────── */
 
+gboolean
+axis_music_kind_lost(
+	const gchar *text,
+	const gchar *title
+){
+	const Patterns *p = patterns();
+	g_autoptr(GMatchInfo) match = NULL;
+	g_autoptr(GHashTable) has = NULL;
+
+	if (!readable(text) || !readable(title))
+		return FALSE;
+	has = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_regex_match(p->kind, title, 0, &match);
+	while (g_match_info_matches(match)) {
+		g_autofree gchar *word = g_match_info_fetch(match, 0);
+
+		g_hash_table_add(has, axis_music_fold(word));
+		g_match_info_next(match, NULL);
+	}
+	g_clear_pointer(&match, g_match_info_free);
+	g_regex_match(p->kind, text, 0, &match);
+	while (g_match_info_matches(match)) {
+		g_autofree gchar *word = g_match_info_fetch(match, 0);
+		g_autofree gchar *folded = axis_music_fold(word);
+
+		if (!g_hash_table_contains(has, folded))
+			return TRUE;
+		g_match_info_next(match, NULL);
+	}
+	return FALSE;
+}
+
+/* Whether nothing but an article is left of a title ("The EP" and "A CD"
+ * are titles). */
+static gboolean
+no_title(const gchar *text)
+{
+	g_autofree gchar *folded = axis_release_title_words(text, NULL);
+
+	return folded == NULL || folded[0] == '\0' || strcmp(folded, "the") == 0 || strcmp(folded, "a") == 0;
+}
+
 gchar *
 axis_music_less_edition(const gchar *text)
 {
@@ -527,15 +574,18 @@ axis_music_less_edition(const gchar *text)
 
 	if (at == NULL)
 		return NULL;
-	/* (All of it was in brackets of noise: as written.) */
-	if (at[0] == '\0') {
+	/* (All of it was in brackets of noise, or what was in them says the
+	 * kind of release, "(Remastered EP)": as written.) */
+	if (at[0] == '\0' || axis_music_kind_lost(text, at)) {
 		g_free(at);
-		return squeeze(text);
+		at = squeeze(text);
+		if (at[0] == '\0')
+			return at;
 	}
 	for (round = 0; round < 4; round++) {
 		g_autoptr(GMatchInfo) match = NULL;
 		gsize length = strlen(at);
-		gchar *cut = NULL;
+		g_autofree gchar *cut = NULL;
 
 		if (at[length - 1] == ')' || at[length - 1] == ']') {
 			gchar *open = strrchr(at, at[length - 1] == ')' ? '(' : '[');
@@ -549,20 +599,34 @@ axis_music_less_edition(const gchar *text)
 		} else if (g_regex_match(p->tail, at, 0, &match)) {
 			cut = g_match_info_fetch(match, 1);
 		}
-		if (cut != NULL) {
-			g_autofree gchar *folded = axis_release_title_words(cut, NULL);
-
-			/* ("The EP", "A CD" are titles.) */
-			if (folded == NULL || folded[0] == '\0' || strcmp(folded, "the") == 0 || strcmp(folded, "a") == 0) {
-				g_free(cut);
-				cut = NULL;
-			}
-		}
-		if (cut == NULL)
+		if (cut == NULL || no_title(cut) || axis_music_kind_lost(at, cut))
 			break;
 		g_free(at);
 		at = squeeze(cut);
-		g_free(cut);
+	}
+	return at;
+}
+
+gchar *
+axis_music_less_kind(const gchar *text)
+{
+	const Patterns *p = patterns();
+	gchar *at;
+	guint round;
+
+	if (!readable(text))
+		return NULL;
+	at = squeeze(text);
+	for (round = 0; round < 3; round++) {
+		g_autoptr(GMatchInfo) match = NULL;
+		g_autofree gchar *cut = NULL;
+
+		if (g_regex_match(p->kind_tail, at, 0, &match))
+			cut = g_match_info_fetch(match, 1);
+		if (cut == NULL || no_title(cut))
+			break;
+		g_free(at);
+		at = squeeze(cut);
 	}
 	return at;
 }
@@ -620,6 +684,39 @@ loose_word(const gchar *word)
 	return g_strv_contains(loose, word) || (word[0] != '\0' && word[1] == '\0');
 }
 
+/* An abbreviation at @p, the start of a word: two single letters or more
+ * with a full stop after each ("l.a.", "n.e.r.d"; the last may lack its
+ * stop), which MusicBrainz's search does not split; %NULL for none.  *@end
+ * is what follows it. */
+static gchar *
+abbreviation_at(
+	const gchar  *p,
+	const gchar **end
+){
+	const gchar *at = p;
+	guint letters = 0;
+
+	while (g_unichar_isalpha(g_utf8_get_char(at))) {
+		const gchar *next = g_utf8_next_char(at);
+
+		if (*next == '.') {
+			letters++;
+			at = next + 1;
+			continue;
+		}
+		/* (The last letter, unless a word begins with it: "l.a.harbour".) */
+		if (letters > 0 && !g_unichar_isalnum(g_utf8_get_char(next)) && !g_unichar_ismark(g_utf8_get_char(next))) {
+			letters++;
+			at = next;
+		}
+		break;
+	}
+	if (letters < 2)
+		return NULL;
+	*end = at;
+	return g_strndup(p, (gsize)(at - p));
+}
+
 gchar *
 axis_music_search_words(const gchar *text)
 {
@@ -627,6 +724,7 @@ axis_music_search_words(const gchar *text)
 	g_autofree gchar *lower = NULL;
 	g_autoptr(GString) sure = g_string_new(NULL);
 	g_autoptr(GString) all = g_string_new(NULL);
+	g_autoptr(GString) stops = g_string_new(NULL);
 	g_autoptr(GString) word = g_string_new(NULL);
 	const gchar *p;
 	gboolean marked = FALSE;
@@ -640,6 +738,16 @@ axis_music_search_words(const gchar *text)
 	for (p = lower; ; p = g_utf8_next_char(p)) {
 		gunichar c = g_utf8_get_char(p);
 
+		if (word->len == 0 && !marked) {
+			const gchar *end = NULL;
+			g_autofree gchar *letters = abbreviation_at(p, &end);
+
+			if (letters != NULL) {
+				g_string_append_printf(stops, "%s%s", stops->len > 0 ? " " : "", letters);
+				p = end;
+				c = g_utf8_get_char(p);
+			}
+		}
 		if (c != 0 && (g_unichar_isalnum(c) || g_unichar_ismark(c))) {
 			g_string_append_unichar(word, c);
 			continue;
@@ -659,9 +767,11 @@ axis_music_search_words(const gchar *text)
 		if (c == 0)
 			break;
 	}
-	if (all->len == 0)
-		return NULL;
-	return g_strdup(sure->len > 0 ? sure->str : all->str);
+	if (sure->len > 0)
+		return g_strdup(sure->str);
+	if (stops->len > 0)
+		return g_strdup(stops->str);
+	return all->len > 0 ? g_strdup(all->str) : NULL;
 }
 
 gboolean

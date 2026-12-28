@@ -97,6 +97,7 @@ typedef struct
 	gint64           chosen;
 	gint64           counted;
 	GPtrArray       *releases;	/* Release */
+	gboolean         only_others;	/* none of those, but releases that are not official or not audio only */
 	GHashTable      *had;	/* recording ids (gint64*) */
 	GArray          *counted_songs;	/* gint64: the counted release's recordings */
 	AxisMusicFormat  formats[AXIS_MUSIC_MAX_FORMATS];
@@ -418,8 +419,16 @@ load_releases(
 		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", release->id);
 	}
 	g_string_append_c(ids, '}');
-	if (album->releases->len == 0)
+	if (album->releases->len == 0) {
+		g_autoptr(AxisDbResult) others = NULL;
+
+		/* (None to compare with: none known, or only others.) */
+		if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM meta_music_release r WHERE r.title_id = $1::bigint"
+		        " AND NOT r.gone)", 1, params, &others, error))
+			return FALSE;
+		album->only_others = row_bool(others, 0, 0);
 		return TRUE;
+	}
 	params[0] = ids->str;
 	if (!axis_db_conn_exec(conn, "SELECT t.release_id, t.id, t.recording_id, rec.mbid, t.medium, t.position,"
 	        " m.track_count, coalesce(t.length_ms, -1), t.title FROM meta_music_track t"
@@ -2094,7 +2103,9 @@ album_decide(
 		return;
 	}
 	if (album->releases->len == 0) {
-		hold(verdict, "music_no_release", g_strdup("The album's releases are not known yet, so its files cannot be "
+		hold(verdict, "music_no_release", g_strdup(album->only_others ? "MusicBrainz lists no official release of this "
+			"album with sound alone, so Axis does not know which release these files are. Choose the release on the "
+			"album's page, then retry the import." : "The album's releases are not known yet, so its files cannot be "
 			"matched: look again once its page lists them."));
 		verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
 		return;

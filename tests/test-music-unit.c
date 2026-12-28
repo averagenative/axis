@@ -1702,17 +1702,26 @@ test_names_read_album(void)
 		{ "Iron Wren - Iron Wren", "Iron Wren", 0 },
 		{ "1986", "", 1986 },
 		{ "Summer 1986 Songs", "Summer 1986 Songs", 0 },
-		/* The files' words and the kind of release. */
+		/* A bitrate, and the artist's name after a year in brackets. */
 		{ "(1986)(320kbps) Iron Wren - Turbine", "Turbine", 1986 },
-		{ "(1986) Iron Wren - Turbine [FLAC]", "Turbine", 1986 },
-		{ "Turbine (1986) [MP3 320]", "Turbine", 1986 },
-		{ "Turbine [24-96] (CBR 192 kbps) (V0)", "Turbine", 0 },
-		{ "Turbine [FLAC 16-44]", "Turbine", 0 },
-		{ "2010 - Pale Motor - Iron Wren [Split]", "Pale Motor - Iron Wren", 2010 },
-		{ "Turbine [Compilation Album]", "Turbine", 0 },
+		{ "(1986) Iron Wren - Turbine", "Turbine", 1986 },
+		{ "[1986] iron wren - Turbine", "Turbine", 1986 },
+		{ "Turbine (1986) [192 kbps]", "Turbine", 1986 },
+		{ "(320kbps) Iron Wren - Turbine", "Turbine", 0 },
+		/* What is a title's stays, as it was before. */
+		{ "1986 - Iron Wren-Tide", "Iron Wren-Tide", 1986 },
+		{ "(1986) Iron Wren-Tide", "Iron Wren-Tide", 1986 },
+		{ "2010 - Iron Wren - Pale Motor", "Iron Wren - Pale Motor", 2010 },
+		{ "(1986) Iron Wrens - Turbine", "Iron Wrens - Turbine", 1986 },
+		{ "(1986) Pale Motor - Turbine", "Pale Motor - Turbine", 1986 },
+		{ "2010 - Pale Motor - Iron Wren [Split]", "Pale Motor - Iron Wren [Split]", 2010 },
+		{ "Turbine [Compilation Album]", "Turbine [Compilation Album]", 0 },
+		{ "Turbine (Single)", "Turbine (Single)", 0 },
+		{ "Turbine (Web)", "Turbine (Web)", 0 },
+		{ "Turbine (V2)", "Turbine (V2)", 0 },
+		{ "Turbine [FLAC]", "Turbine [FLAC]", 0 },
+		{ "Turbine 320kbps", "Turbine 320kbps", 0 },
 		{ "1971 - L.A.Harbour", "L.A.Harbour", 1971 },
-		{ "1986 - Iron Wren - Turbine", "Turbine", 1986 },
-		/* What is a title's stays. */
 		{ "Turbine (Live)", "Turbine (Live)", 0 },
 		{ "Turbine [EP]", "Turbine [EP]", 0 },
 		{ "Turbine (Deluxe Edition)", "Turbine (Deluxe Edition)", 0 },
@@ -1758,8 +1767,17 @@ test_words_less_edition(void)
 		{ "Harbour Lights - Deluxe Edition", "Harbour Lights" },
 		{ "Harbour Lights Digitally Remastered 2009", "Harbour Lights" },
 		{ "Harbour Lights 25th Anniversary Edition", "Harbour Lights" },
-		{ "Harbour Lights [EP]", "Harbour Lights" },
-		{ "Harbour Lights EP", "Harbour Lights" },
+		/* The kind of release. */
+		{ "Harbour Lights [EP]", "Harbour Lights [EP]" },
+		{ "Harbour Lights EP", "Harbour Lights EP" },
+		{ "Harbour Lights LP", "Harbour Lights LP" },
+		{ "Harbour Lights EP (Deluxe Edition)", "Harbour Lights EP" },
+		{ "Harbour Lights (Limited Edition EP)", "Harbour Lights (Limited Edition EP)" },
+		{ "Harbour Lights (Remastered EP)", "Harbour Lights (Remastered EP)" },
+		{ "Harbour Lights (Single Version)", "Harbour Lights (Single Version)" },
+		{ "Harbour Lights (Single)", "Harbour Lights (Single)" },
+		{ "Harbour Lights [Split]", "Harbour Lights [Split]" },
+		{ "Harbour Lights [Compilation Album]", "Harbour Lights [Compilation Album]" },
 		/* Another recording, or a title. */
 		{ "Harbour Lights (Live)", "Harbour Lights (Live)" },
 		{ "Harbour Lights (Live Deluxe Edition)", "Harbour Lights (Live Deluxe Edition)" },
@@ -1777,6 +1795,19 @@ test_words_less_edition(void)
 
 		g_test_message("%s", rows[i].text);
 		g_assert_cmpstr(got, ==, rows[i].want);
+	}
+	g_assert_true(axis_music_kind_lost("Harbour Lights EP", "Harbour Lights"));
+	g_assert_true(axis_music_kind_lost("Harbour Lights (Remixes)", "Harbour Lights"));
+	g_assert_false(axis_music_kind_lost("Harbour Lights [ep]", "Harbour Lights EP"));
+	g_assert_false(axis_music_kind_lost("Harbour Lights CD", "Harbour Lights"));
+	g_assert_false(axis_music_kind_lost("Harbour Lights", "Harbour Lights EP"));
+	g_assert_false(axis_music_kind_lost(NULL, "Harbour Lights"));
+	{
+		g_autofree gchar *less = axis_music_less_kind("Harbour Lights Split EP");
+		g_autofree gchar *title = axis_music_less_kind("The EP");
+
+		g_assert_cmpstr(less, ==, "Harbour Lights");
+		g_assert_cmpstr(title, ==, "The EP");
 	}
 	g_assert_null(axis_music_less_edition(NULL));
 	g_assert_null(axis_music_less_edition("bad \xff"));
@@ -1801,6 +1832,13 @@ test_words_search_words(void)
 		{ "Pt. 1: Greatest Hits", "greatest hits" },
 		{ "L.A.Harbour", "harbour" },
 		{ "Hall & Smith", "hall smith" },
+		/* An abbreviation is no word of single letters. */
+		{ "The L.A. Harbour", "harbour" },
+		{ "L.A.", "l.a." },
+		{ "The Q.U.I.L", "q.u.i.l" },
+		{ "Q.U.I.L. + T.O.R.", "q.u.i.l. t.o.r." },
+		{ "A. Sample", "sample" },
+		{ "A B", "a b" },
 		{ "The Clerk's Wadin' Song", "song" },
 		{ "The", "the" },
 		{ "NOT OR AND", "not or" },
@@ -1832,6 +1870,7 @@ test_words_search_words(void)
 	}
 	g_assert_true(axis_music_holds_words("Daniel Hall & John Smith", "hall smith", &more));
 	g_assert_cmpuint(more, ==, 3);
+	g_assert_true(axis_music_holds_words("Q.U.I.L", "q.u.i.l.", NULL));
 	g_assert_true(axis_music_holds_words("\xc3\x89toile", "etoile", &more));
 	g_assert_cmpuint(more, ==, 0);
 	g_assert_false(axis_music_holds_words("Daniel Hall", "hall smith", NULL));

@@ -163,19 +163,34 @@ axis_music_artists_same(
  * @text: (nullable): an album's title as a tag or a folder writes it
  *
  * (Recognition's rule 6.)  axis_music_clean_title(), then without what ends
- * it and names an edition or a kind of release only: a part in brackets
- * that holds "edition", "remaster", "deluxe", "reissue" and the like
- * ("(Northland Limited Edition)", "[The Re-Masters]") or is "[EP]",
- * "[Split]", "[Compilation Album]", "(2 CD)"; and the same in no brackets
- * ("Harbour Lights CD", "Harbour Lights - Deluxe Edition").  One that names
- * another recording stays ("(Live Deluxe Edition)", "(Acoustic Version)").
- * Never empty for a text that is not.  For a search and to name what it
- * found, not to compare titles otherwise.
+ * it and names an edition only: a part in brackets that holds "edition",
+ * "remaster", "deluxe", "reissue" and the like ("(Northland Limited
+ * Edition)", "[The Re-Masters]") or is "(2 CD)"; and the same in no brackets
+ * ("Harbour Lights CD", "Harbour Lights - Deluxe Edition").  A word that says
+ * what kind of release or recording it is stays, with the part it is in
+ * ("EP", "[Split]", "(Limited Edition EP)", "(Live Deluxe Edition)"):
+ * MusicBrainz keeps those as albums of their own.  Never empty for a text
+ * that is not.  For a search and to name what it found, not to compare titles
+ * otherwise.
  *
  * Returns: (transfer full) (nullable): the title
  */
 gchar *
 axis_music_less_edition(const gchar *text);
+
+/* Whether @text has a word that says what kind of release or recording it is
+ * ("EP", "single", "split", "compilation", "live", "remixes" and the like)
+ * that @title does not have: @title may name another album. */
+gboolean
+axis_music_kind_lost(
+	const gchar *text,
+	const gchar *title
+);
+
+/* @text without "EP", "LP", "single", "split" and "compilation" at its end,
+ * for a search whose results name nothing. */
+gchar *
+axis_music_less_kind(const gchar *text);
 
 /* Whether an album's title says only that it is named as its artist
  * ("s/t", "self titled", "Self-Titled"). */
@@ -200,7 +215,9 @@ axis_music_less_cut_word(const gchar *text);
  * case with a space between them, without those that are written in more
  * than one way: a word with an apostrophe, one letter or digit alone, and
  * "the", "and", "pt", "vol" and the like (all of its words when no other is
- * left).
+ * left).  An abbreviation written with full stops ("L.A.") is left out too,
+ * since MusicBrainz's search does not split it; when nothing else is left it
+ * is one word, with its stops ("n.e.r.d.").
  *
  * Returns: (transfer full) (nullable): the words, %NULL for none
  */

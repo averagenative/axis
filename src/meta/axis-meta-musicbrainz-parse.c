@@ -922,6 +922,14 @@ words_joined(
 		word = axis_meta_music_query_words(lower, 2 * strlen(lower));
 		if (word == NULL)
 			continue;
+		/* (An abbreviation, "n.e.r.d.": a phrase, as the first search
+		 * writes it.) */
+		if (strchr(word, '.') != NULL) {
+			gchar *phrase = g_strdup_printf("\"%s\"", word);
+
+			g_free(word);
+			word = phrase;
+		}
 		if (out->len + (out->len > 0 ? 5 : 0) + strlen(word) > room) {
 			*all = FALSE;
 			break;

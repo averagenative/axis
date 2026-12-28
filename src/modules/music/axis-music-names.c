@@ -246,49 +246,27 @@ trim_char(gchar c)
 }
 
 static gpointer
-file_words_new(gpointer unused)
+bitrate_new(gpointer unused)
 {
-	return g_regex_new("^\\s*(?:(?:(?:cbr|vbr|abr|mp3|aac|ogg)[\\s@-]*)?"
-		"(?:\\d{2,4}\\s*(?:kbps|kbit/s|kbits?|kb/s)|(?:128|160|192|224|256|320)\\s*k|320|v[0-2])(?:[\\s,-]+(?:cbr|vbr|mp3))?|"
-		"(?:cbr|vbr|abr|mp3|flac|alac|ape|wavpack|aac|m4a|ogg|wav|lossless|web|cd-?rip|vinyl-?rip)"
-		"(?:[\\s,-]+(?:cbr|vbr|v[0-2]|320|lossless|web|cd|vinyl|"
-		"\\d{2}(?:[-/ ]?bit)?(?:[-/ ]\\d{2,3}(?:\\.\\d)?(?:\\s*khz)?)?))*|"
-		"(?:16|24)(?:\\s*-?bit)?\\s*[-/ ]\\s*(?:44|48|88|96|176|192)(?:\\.\\d)?(?:\\s*khz)?|(?:16|24)\\s*-?bit|"
-		"split(?:\\s+(?:lp|cd|album))?|(?:(?:compilation|studio|full)\\s+)?album|compilation|single)\\s*$",
-		G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL);
+	return g_regex_new("[(\\[]\\s*\\d{2,4}\\s*kbps\\s*[)\\]]", G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, NULL);
 }
 
-/* @name without the parts in brackets that tell of its files or its kind
- * alone; @name when nothing else is there. */
+/* @name without a bitrate in brackets, "(320kbps)"; @name as it is when it
+ * has none, or nothing else. */
 static gchar *
-without_file_words(const gchar *name)
+without_bitrate(const gchar *name)
 {
 	static GOnce once = G_ONCE_INIT;
-	const GRegex *words = g_once(&once, file_words_new, NULL);
-	GString *out = g_string_new(NULL);
-	const gchar *at = name;
+	const GRegex *bitrate = g_once(&once, bitrate_new, NULL);
+	gchar *out;
 
-	while (*at != '\0') {
-		const gchar *end = *at == '(' ? strchr(at, ')') : *at == '[' ? strchr(at, ']') : NULL;
-
-		if (end != NULL) {
-			g_autofree gchar *inside = g_strndup(at + 1, (gsize)(end - at - 1));
-
-			if (g_regex_match(words, inside, 0, NULL)) {
-				g_string_append_c(out, ' ');
-				at = end + 1;
-				continue;
-			}
-		}
-		g_string_append_c(out, *at);
-		at++;
-	}
-	g_strstrip(out->str);
-	if (out->str[0] == '\0') {
-		g_string_free(out, TRUE);
+	if (!g_regex_match(bitrate, name, 0, NULL))
 		return g_strdup(name);
-	}
-	return g_string_free(out, FALSE);
+	out = g_regex_replace_literal(bitrate, name, -1, 0, " ", 0, NULL);
+	if (out != NULL && g_strstrip(out)[0] != '\0')
+		return out;
+	g_free(out);
+	return g_strdup(name);
 }
 
 gchar *
@@ -297,9 +275,11 @@ axis_music_name_read_album(
 	const gchar *artist,
 	gint        *year
 ){
-	gchar *work = without_file_words(name);
+	gchar *work = without_bitrate(name);
 	const gsize n = artist != NULL ? strlen(artist) : 0;
-	gboolean named = FALSE;
+	/* ("(1986) ..." and "[1986] ...": the year in brackets first.) */
+	const gboolean bracketed = (work[0] == '(' || work[0] == '[') && year_at(work + 1) > 0 &&
+		work[5] == (work[0] == '(' ? ')' : ']');
 	gchar *start = work;
 	gchar *end;
 	gchar *p;
@@ -308,7 +288,6 @@ axis_music_name_read_album(
 	/* The artist's name before it. */
 	if (n > 0 && g_ascii_strncasecmp(start, artist, n) == 0 &&
 	    (start[n] == ' ' || start[n] == '-' || start[n] == '_')) {
-		named = TRUE;
 		start += n;
 		while (trim_char(*start))
 			start++;
@@ -340,20 +319,16 @@ axis_music_name_read_album(
 	}
 	while (trim_char(*start))
 		start++;
-	/* The artist's name after a year ("(1986) Bo Sample - Copperfen
-	 * Nights"), only with a dash after it: the album may be named after
-	 * the artist. */
-	if (!named && n > 0 && g_ascii_strncasecmp(start, artist, n) == 0) {
-		gchar *dash = start + n;
+	/* The artist's name after a year in brackets that is first ("(1986) Bo
+	 * Sample - Copperfen Nights"), only with " - " after it: a title may
+	 * begin with it ("1986 - Bo Sample-Tide"). */
+	if (bracketed && n > 0 && g_ascii_strncasecmp(start, artist, n) == 0 && g_str_has_prefix(start + n, " - ")) {
+		gchar *title = start + n;
 
-		while (*dash == ' ')
-			dash++;
-		if (*dash == '-' && dash[1] != '\0') {
-			while (trim_char(*dash))
-				dash++;
-			if (*dash != '\0')
-				start = dash;
-		}
+		while (trim_char(*title))
+			title++;
+		if (*title != '\0')
+			start = title;
 	}
 	end = start + strlen(start);
 	while (end > start && trim_char(end[-1]))

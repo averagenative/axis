@@ -98,10 +98,9 @@
 /* Reading files takes at most this much of a run, so that matching gets
  * the rest. */
 #define READ_S             20
-/* The most searches Axis makes for one folder after the first of its words
- * found nothing (rule 6): each a request to MusicBrainz. */
-#define SECOND_TRIES       3
-/* The most groups whose releases are weighed for one folder. */
+/* The most groups whose releases are weighed for one folder, of each of
+ * those searches (rule 6) again as many, so that none keeps the next from
+ * being made. */
 #define GROUPS_WEIGHED     3
 /* A folder's text in a sentence. */
 #define SHOWN_CHARS        1000
@@ -1199,6 +1198,7 @@ typedef struct
 	gint     year;
 	gchar   *date;		/* "2019-04-12", nullable */
 	gboolean reference;	/* the group's reference release */
+	gboolean plain;		/* official and of audio only: what the import files */
 	gint     media;
 	gchar   *format;
 	GArray  *tracks;	/* Track */
@@ -1659,15 +1659,16 @@ unit_sum(Unit *unit)
 }
 
 /* The releases of group @title_id the files are matched to: its official
- * releases of audio only (and the release @only alone, when the tags name
- * it), each with its tracks, as the import takes them; of an album that has
- * none such (a bootleg, a promotion, a concert with its DVD), every one it
- * has. */
+ * releases of audio only (or the release @only alone, when the tags name
+ * it), each with its tracks, as the import takes them.  With @wide, of an
+ * album that has none such: its official releases with video, else those
+ * that are not official (a bootleg, a promotion). */
 static gboolean
 load_releases(
 	AxisDbConn   *conn,
 	gint64        title_id,
 	const gchar  *only,
+	gboolean      wide,
 	GPtrArray   **out,
 	GError      **error
 ){
@@ -1675,30 +1676,31 @@ load_releases(
 	g_autoptr(AxisDbResult) tracks = NULL;
 	g_autoptr(GString) ids = g_string_new("{");
 	g_autofree gchar *title = int_text(title_id);
-	const gchar *params[2];
-	gboolean official = FALSE;
+	const gchar *params[3];
 	guint i;
 
 	*out = g_ptr_array_new_with_free_func((GDestroyNotify)release_free);
 	params[0] = title;
 	params[1] = only;
+	params[2] = wide ? "true" : "false";
+	/* (The tiers: 0 official and audio only, 1 official, 2 any other; the
+	 * lowest alone is taken.) */
 	if (!axis_db_conn_exec(conn, "SELECT r.id, r.mbid, r.title, coalesce(extract(year FROM r.release_date)::integer, 0),"
 	        " r.media_count, (SELECT m.format FROM meta_music_medium m WHERE m.release_id = r.id ORDER BY m.position"
 	        " LIMIT 1), to_char(r.release_date, 'YYYY-MM-DD'), coalesce(g.reference_release_id = r.id, false),"
-	        " (r.audio_only AND (r.status IS NULL OR r.status = 'official')) AS plain"
+	        " CASE WHEN r.status IS NOT NULL AND r.status <> 'official' THEN 2 WHEN r.audio_only THEN 0 ELSE 1 END AS tier"
 	        " FROM meta_music_release r LEFT JOIN meta_music_group g ON g.title_id = r.title_id"
 	        " WHERE r.title_id = $1::bigint AND NOT r.gone"
-	        " AND ($2::text IS NULL OR r.mbid = $2) ORDER BY plain DESC, r.id LIMIT 200", 2, params, &rows, error))
+	        " AND (CASE WHEN $2::text IS NOT NULL THEN r.mbid = $2 ELSE $3::boolean OR (r.audio_only"
+	        " AND (r.status IS NULL OR r.status = 'official')) END) ORDER BY tier, r.id LIMIT 200", 3, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-		const gboolean plain = row_bool(rows, i, 8);
 		Release *release;
 
-		/* (Those come first: the others count only without them.) */
-		official = official || plain;
-		if (official && !plain)
+		if (row_int(rows, i, 8) != row_int(rows, 0, 8))
 			break;
 		release = g_new0(Release, 1);
+		release->plain = row_int(rows, i, 8) == 0;
 		release->id = row_int(rows, i, 0);
 		release->mbid = db_text(rows, i, 1);
 		release->title = db_text(rows, i, 2);
@@ -2106,6 +2108,22 @@ static gboolean
 group_sure(const Group2 *group)
 {
 	return group_clean(group) && group->named;
+}
+
+/* Whether @group is near enough to be asked about, though it does not fit
+ * cleanly: one or two tracks that fit only in part, or one or two files that
+ * are no track, or outliers alone above their bound, when most of the files
+ * fit well. */
+static gboolean
+group_near(const Group2 *group)
+{
+	const AxisMusicAssignment *fit = &group->fit;
+
+	return group->fitted && fit->distance < AXIS_MUSIC_TRACK_DISTANCE_MAX &&
+		((fit->unmatched == 0 && group->bad >= 1 && group->bad <= 2) ||
+		 (fit->unmatched >= 1 && fit->unmatched <= 2 && group->bad == 0) ||
+		 (fit->unmatched == 0 && group->bad > 0 && group->bad == group->outliers && all_anchored(fit))) &&
+		fit->matched >= 2 * (group->bad + fit->unmatched) + 1;
 }
 
 /*
@@ -3270,7 +3288,7 @@ weigh_title(
 	if (conn == NULL)
 		return FALSE;
 	group = load_group(conn, title, error);
-	if (group == NULL || !load_releases(conn, title, only, &group->releases, error)) {
+	if (group == NULL || !load_releases(conn, title, only, FALSE, &group->releases, error)) {
 		if (group != NULL)
 			group2_free(group);
 		axis_db_pool_release(self->pool, conn);
@@ -3285,7 +3303,8 @@ weigh_title(
 /* The first search of a folder's words: its files' tags, or without an album
  * in them the folders' names; what it finds added to @ids; %FALSE with
  * *@local when MusicBrainz did not answer, *@asked what the search sent.
- * (What follows when it finds nothing: second_tries().) */
+ * (What follows when it finds nothing, the folders' names first:
+ * second_tries().) */
 static gboolean
 search_by_words(
 	AxisMusic     *self,
@@ -3324,6 +3343,7 @@ typedef struct
 	gchar     *artist;	/* nullable */
 	gchar     *album;	/* %NULL for the search of the words in any order */
 	gboolean   names;	/* the tags alone, or the folders' names alone, give both: they name what is found */
+	gboolean   as_is;	/* the folders' names as they are: what it finds ends the tries, whatever fits */
 	GPtrArray *artists;	/* of that search: the words of the artists it may be by, and of its titles */
 	GPtrArray *albums;
 } Try;
@@ -3397,8 +3417,9 @@ add_words(
 		g_ptr_array_add(to, words);
 }
 
-/* A title's words for the search in any order: no edition, no part in
- * brackets, and no word that an old tag may have cut off. */
+/* A title's words for the search in any order: no edition, no kind of release
+ * ("EP"), no part in brackets, and no word that an old tag may have cut
+ * off. */
 static gchar *
 title_search_words(
 	const gchar *said,
@@ -3407,8 +3428,9 @@ title_search_words(
 	g_autofree gchar *uncut = axis_music_less_cut_word(said);
 	g_autofree gchar *plain = plain_album(uncut, artist);
 	g_autofree gchar *core = axis_music_core_title(plain);
+	g_autofree gchar *title = axis_music_less_kind(core != NULL && core[0] != '\0' ? core : plain);
 
-	return axis_music_search_words(core != NULL && core[0] != '\0' ? core : plain);
+	return axis_music_search_words(title);
 }
 
 /* A try of an exact title added to @tries, unless its words are an earlier
@@ -3419,7 +3441,8 @@ add_try(
 	GHashTable  *seen,
 	const gchar *artist,
 	gchar       *album,
-	gboolean     names
+	gboolean     names,
+	gboolean     as_is
 ){
 	const gchar *by = artist != NULL && axis_music_is_various(artist) ? AXIS_MUSIC_VARIOUS_ARTISTS : artist;
 	Try *t;
@@ -3434,18 +3457,23 @@ add_try(
 	t->artist = g_strdup(by);
 	t->album = album;
 	t->names = names && by != NULL;
+	t->as_is = as_is;
 	g_ptr_array_add(tries, t);
 }
 
 /*
- * The searches made, in this order, when the first found nothing: at most
- * SECOND_TRIES, none of the words of an earlier one.
+ * The searches made, in this order, when the first found nothing, none of
+ * the words of an earlier one:
+ *
+ *     The folders' names as they are, when the tags name another title.
+ *     What it finds is the folder's candidates, and no other search is made.
+ *
+ * and, when that finds nothing too, at most these three:
  *
  *  1. What was searched for, without its edition ("(Deluxe Version)", "CD"),
  *     and the artist's name for "s/t".
  *  2. The folders' names in place of the tags', without their edition: the
- *     album's artist where the tags name a song's, the whole title where a
- *     tag was cut off.
+ *     album's artist where the tags name a song's.
  *  3. The words of either title by either artist, in any order and not as a
  *     phrase, without those that are written in more than one way.  It
  *     needs an artist.
@@ -3463,12 +3491,16 @@ tries_of(const Unit *unit)
 	if (album == NULL)
 		return tries;
 	g_hash_table_add(seen, search_key(album, artist));
-	add_try(tries, seen, artist, plain_album(album, artist), tagged ? unit->tags_agree : unit->name_artist != NULL);
+	if (tagged && unit->name_album != NULL && !axis_music_titles_same(unit->album, unit->name_album))
+		add_try(tries, seen, unit->name_artist != NULL ? unit->name_artist : unit->artist, g_strdup(unit->name_album),
+			FALSE, TRUE);
+	add_try(tries, seen, artist, plain_album(album, artist), tagged ? unit->tags_agree : unit->name_artist != NULL,
+		FALSE);
 	{
 		const gchar *by = unit->name_artist != NULL ? unit->name_artist : unit->artist;
 
 		add_try(tries, seen, by, plain_album(unit->name_album != NULL ? unit->name_album : album, by),
-			unit->name_album != NULL && unit->name_artist != NULL);
+			unit->name_album != NULL && unit->name_artist != NULL, FALSE);
 	}
 	loose = g_new0(Try, 1);
 	loose->artists = g_ptr_array_new_with_free_func(g_free);
@@ -3488,8 +3520,6 @@ tries_of(const Unit *unit)
 	} else {
 		try_free(loose);
 	}
-	if (tries->len > SECOND_TRIES)
-		g_ptr_array_set_size(tries, SECOND_TRIES);
 	return tries;
 }
 
@@ -3573,16 +3603,30 @@ search_loosely(
 	return TRUE;
 }
 
+/* Whether the folder's tags or its name say a kind of release that @group's
+ * title does not ("Harbour Lights EP", "(Live)"): MusicBrainz keeps those as
+ * albums of their own, so @group may be another one. */
+static gboolean
+other_kind(
+	const Unit   *unit,
+	const Group2 *group
+){
+	return axis_music_kind_lost(unit->album, group->title) || axis_music_kind_lost(unit->name_album, group->title);
+}
+
 /*
  * (Rule 6.)  The second tries of a folder whose first search found nothing,
  * one after another until one brings an album that the files fit cleanly,
- * the most groups are weighed, or none is left.  Each album found is weighed
- * as any is (weigh_title()) and added to @groups; a try only brings it.  An
- * album is named (Group2.named) by a try whose title and artist the tags,
- * or the folders' names, give together; the search of the words in any
- * order names nothing, so what it alone finds is asked about at most.
- * *@looked, when it is not LOOKED_UP: what the look-up that did not answer
- * came to (@local), and the folder stays as it is.
+ * the folders' names as they are bring any, or none is left.  Of each, at
+ * most GROUPS_WEIGHED albums not weighed before are weighed as any is
+ * (weigh_title()) and added to @groups; a try only brings them.  An album is
+ * named (Group2.named) by a try whose title and artist the tags, or the
+ * folders' names, give together; the search of the words in any order names
+ * nothing, so what it alone finds is asked about at most, and so is what any
+ * other spelling finds when the folder says another kind of release
+ * (other_kind()) and no id names it.  *@looked, when it is not LOOKED_UP:
+ * what the look-up that did not answer came to (@local), and the folder stays
+ * as it is.
  */
 static gboolean
 second_tries(
@@ -3600,19 +3644,20 @@ second_tries(
 ){
 	guint k;
 
-	for (k = 0; k < tries->len && groups->len < GROUPS_WEIGHED; k++) {
+	for (k = 0; k < tries->len; k++) {
 		const Try *t = g_ptr_array_index(tries, k);
 		g_autoptr(GArray) found = NULL;
 		Asked asked = { 0, FALSE, FALSE, FALSE };
 		gboolean clean = FALSE;
 		gboolean ok;
+		guint weighed = 0;
 		guint i;
 
 		if (time_up(until)) {
 			*looked = LOOKED_LATER;
 			return TRUE;
 		}
-		ok = t->album != NULL ? search_groups(self, t->artist, t->album, TRUE, FALSE, until, cancellable, &found, &asked,
+		ok = t->album != NULL ? search_groups(self, t->artist, t->album, !t->as_is, FALSE, until, cancellable, &found, &asked,
 			report, local) : search_loosely(self, t, until, cancellable, &found, &asked, report, local);
 		if (!ok) {
 			*looked = looked_of(*local, cancellable, &asked);
@@ -3626,7 +3671,7 @@ second_tries(
 			g_clear_error(local);
 			continue;
 		}
-		for (i = 0; i < found->len && groups->len < GROUPS_WEIGHED; i++) {
+		for (i = 0; i < found->len && weighed < GROUPS_WEIGHED; i++) {
 			gint64 id = g_array_index(found, gint64, i);
 			Group2 *group = NULL;
 			gboolean seen = FALSE;
@@ -3644,13 +3689,66 @@ second_tries(
 			group->tried = (gint)k + 1;
 			group->loose = t->album == NULL;
 			group->named = group->named || t->names;
+			if (!t->as_is && !group->by_id && other_kind(unit, group))
+				group->named = FALSE;
+			weighed++;
 			g_ptr_array_add(groups, group);
 			clean = clean || group_clean(group);
 		}
-		if (clean)
+		if (clean || (t->as_is && found->len > 0))
 			break;
 	}
 	return TRUE;
+}
+
+/*
+ * (Rule 6.)  The albums of @groups that have no official release of audio
+ * only, and so nothing to be weighed by, weighed by the releases they have
+ * (load_releases() with @wide): only when no album of @groups fits the files,
+ * or nearly does, so that a bootleg never competes with an official release.
+ */
+static gboolean
+weigh_widely(
+	AxisMusic                 *self,
+	const Unit                *unit,
+	const AxisMusicFileFacts  *facts,
+	const GPtrArray           *groups,
+	GError                   **error
+){
+	AxisDbConn *conn;
+	gboolean bare = FALSE;
+	gboolean ok = TRUE;
+	guint i;
+
+	for (i = 0; i < groups->len; i++) {
+		const Group2 *group = g_ptr_array_index(groups, i);
+
+		if (group_clean(group) || group_near(group))
+			return TRUE;
+		bare = bare || group->releases->len == 0;
+	}
+	if (!bare)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	for (i = 0; ok && i < groups->len; i++) {
+		Group2 *group = g_ptr_array_index(groups, i);
+		const gboolean named = group->named;
+
+		if (group->releases->len > 0)
+			continue;
+		g_clear_pointer(&group->releases, g_ptr_array_unref);
+		ok = load_releases(conn, group->title_id, NULL, TRUE, &group->releases, error);
+		if (!ok)
+			break;
+		weigh_group(unit, facts, group);
+		/* (What a second try said of its name holds.) */
+		if (group->tried > 0 && !group->by_id)
+			group->named = named;
+	}
+	axis_db_pool_release(self->pool, conn);
+	return ok;
 }
 
 /* What was searched for first, in words. */
@@ -4070,8 +4168,10 @@ judge(
 		tries = tries_of(unit);
 		if (!second_tries(self, unit, facts, tries, until, cancellable, report, groups, &looked, &local, error))
 			return FALSE;
-		if (looked != LOOKED_UP)
+		if (looked != LOOKED_UP) {
+			report->in_tries = TRUE;
 			return lookup_failed(self, unit, looked, local, others, report, came, error);
+		}
 	}
 	if (ids->len == 0 && groups->len == 0) {
 		outcome.state = "not_recognized";
@@ -4169,6 +4269,8 @@ judge(
 			g_ptr_array_add(groups, group);
 		}
 	}
+	if (!weigh_widely(self, unit, facts, groups, error))
+		return FALSE;
 	/* What a person's search or answer, or an album the folder was
 	 * recognized as before, says of a group. */
 	for (i = 0; i < groups->len; i++) {
@@ -4240,6 +4342,35 @@ judge(
 
 			if (best->tried > 0)
 				unit->second = second_words(unit, tries, best);
+			/* (What is in an import folder is filed by the import, which
+			 * compares with official releases of audio only, or with the
+			 * one a person chose: an album that has none is asked about.) */
+			if (unit->drop != NULL && best->best != NULL && !best->best->plain) {
+				Group2 *all = NULL;
+				gboolean none;
+
+				if (!weigh_title(self, unit, facts, best->title_id, NULL, person, until, cancellable, report, &all,
+				        &looked, &local, error))
+					return FALSE;
+				if (looked != LOOKED_UP)
+					return lookup_failed(self, unit, looked, local, others, report, came, error);
+				none = all->releases->len == 0;
+				group2_free(all);
+				if (none) {
+					outcome.state = "asked";
+					outcome.code = "near";
+					outcome.candidates = g_array_new(FALSE, FALSE, sizeof(gint64));
+					g_array_append_val(outcome.candidates, best->title_id);
+					outcome.title_id = best->title_id;
+					outcome.reason = g_strdup_printf("The files match the tracks of %s, but MusicBrainz lists no official "
+						"release of that album with sound alone. If you say it is this album, choose its release on the "
+						"album's page, so that Axis can file the files.", words);
+					outcome.distance = best->fit.distance;
+					outcome.worst = best->fit.worst;
+					report->asked++;
+					goto done;
+				}
+			}
 			/* (Rule 5, the owner's decision of 2026-12-27.)  The release its
 			 * tags name does not fit cleanly, and another release of that
 			 * same album does (it is sure: group_clean(), by the order of
@@ -4366,12 +4497,7 @@ judge(
 		 * track by its title and its disc and number), when most of its
 		 * files fit well (a folder of two songs one of which is off is not
 		 * asked about). */
-		if (nearest != NULL && nearest->fit.distance < AXIS_MUSIC_TRACK_DISTANCE_MAX &&
-		    ((nearest->fit.unmatched == 0 && nearest->bad >= 1 && nearest->bad <= 2) ||
-		     (nearest->fit.unmatched >= 1 && nearest->fit.unmatched <= 2 && nearest->bad == 0) ||
-		     (nearest->fit.unmatched == 0 && nearest->bad > 0 && nearest->bad == nearest->outliers &&
-		      all_anchored(&nearest->fit))) &&
-		    nearest->fit.matched >= 2 * (nearest->bad + nearest->fit.unmatched) + 1) {
+		if (nearest != NULL && group_near(nearest)) {
 			g_autofree gchar *words = group_words(nearest);
 			g_autofree gchar *names = unfit_words(unit, facts, nearest);
 			guint wrong = 0;
@@ -4724,6 +4850,7 @@ axis_music_identify_run(
 		gboolean busy = FALSE;
 		guint answers = report->answered;
 
+		report->in_tries = FALSE;
 		/* (After one folder at least, so that a queue that is never empty
 		 * does not keep recognition from going on.) */
 		if ((folders > 0 || again > 0) && !queue_wanted(self, &wanted, error))
@@ -4753,10 +4880,12 @@ axis_music_identify_run(
 		if (!examine(self, unit, start_by, answered, cancellable, report, &came, error))
 			return FALSE;
 		/* A folder that had a run of its own, and many answers, and was not
-		 * done (an album of very many releases): it goes behind the others,
-		 * or every run would start with it and end in it. */
+		 * done (an album of very many releases), or one answer and ran out of
+		 * time in its second tries, which start again from the first search:
+		 * it goes behind the others, or every run would start with it and
+		 * end in it. */
 		if ((came == LOOKED_BUSY || came == LOOKED_LATER) && folders == 0 &&
-		    report->answered - answers >= LONG_ANSWERS && !g_cancellable_is_cancelled(cancellable) &&
+		    report->answered - answers >= (report->in_tries ? 1 : LONG_ANSWERS) && !g_cancellable_is_cancelled(cancellable) &&
 		    !store_wait(self, unit, TRUE, "Looking this folder up took longer than one run may. Axis asks again later.",
 		        NULL, error))
 			return FALSE;
