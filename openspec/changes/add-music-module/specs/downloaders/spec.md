@@ -45,11 +45,11 @@ The slskd client's key SHALL be sent only in the header `X-API-Key`, to the clie
 - **THEN** it recommends a key of the role `readonly` limited by `cidr` to Axis's address, and says what any slskd key can do under the account
 
 ### Requirement: An slskd download is a set of batches that Axis names
-A release for slskd SHALL be a description that Axis writes: one peer, one folder, and for each of its disc folders (at most 6) its files, each with its size. The kind SHALL queue each disc folder as one batch, whose id Axis makes and records with the download before anything is sent, and whose destination Axis writes inside Axis's folder from the client's category and the first batch's id, with no text from the peer. The request that queues a batch SHALL have a time limit of 120 seconds. A batch that slskd answers already exists SHALL be read and followed, and SHALL NOT be sent again. After any 500, or no answer, Axis SHALL read the batch by its id before deciding. A 400 SHALL put the folder on the album's blocklist with no end, and nothing SHALL be sent again for it. For this kind the reconciliation SHALL count a batch as not found only 10 minutes after the record; a download none of whose batches slskd has then SHALL be failed and SHALL NOT be sent again, and for a day a batch of it that slskd makes later SHALL be cancelled and removed as Axis's own, with Axis's folder of the download. A description of another shape, of more than 6 parts or 200 files, with two files of one name, or with a file's name that fails the music module's rules of names SHALL be refused, and nothing sent.
+A release for slskd SHALL be a description that Axis writes: one peer, one folder, and for each of its disc folders (at most 6) its files, each with its size. The kind SHALL queue each disc folder as one batch, whose id Axis makes and records with the download before anything is sent, sent at least 30 seconds after the last, and whose destination Axis writes inside Axis's folder from the client's category and the first batch's id, with no text from the peer. The request that queues a batch SHALL have a time limit of 120 seconds. A batch that slskd answers already exists SHALL NOT be sent again. After any 409 or 500, or no answer, Axis SHALL read the batch by its id before deciding: it SHALL follow a batch that holds as many transfers as were sent, SHALL cancel and remove one that holds fewer and fail the download, and SHALL take one that holds none, or no batch, as a peer that could not be reached, with nothing held against the peer or the folder. A batch with no transfer SHALL NOT be followed and SHALL never be complete. A 400 SHALL put the folder on the album's blocklist with no end, and nothing SHALL be sent again for it. For this kind the reconciliation SHALL match a record by the ids recorded with it and never by a name, and SHALL count a batch as not found only 10 minutes after the record or after Axis's start, whichever is later; a download none of whose batches slskd has then SHALL be failed and SHALL NOT be sent again, and for a day a batch of it that slskd makes later SHALL be cancelled and removed as Axis's own, with Axis's folder of the download. A description of another shape, of more than 6 parts or 200 files, with two files of one name, or with a file's name that fails the music module's rules of names SHALL be refused, and nothing sent.
 
 #### Scenario: A crash after the record
 - **WHEN** the daemon stops after recording a download with its batch ids and before slskd answered
-- **THEN** after the restart the kind reads each batch by its id no sooner than 10 minutes after the record, follows those slskd has, and fails the download without sending it again when slskd has none
+- **THEN** after the restart the kind reads each batch by its id no sooner than 10 minutes after the start, follows the download when slskd has every batch with all its transfers, cancels and removes what is there when it has only some, and fails the download without sending it again when it has none
 
 #### Scenario: A batch made late
 - **WHEN** a download was failed as not sent and the stand-in slskd then makes its batch
@@ -67,12 +67,20 @@ A release for slskd SHALL be a description that Axis writes: one peer, one folde
 - **WHEN** the stand-in slskd answers 400 to a batch
 - **THEN** the folder is on the album's blocklist with no end, the peer does not rest, and the stand-in records no second request for that folder
 
-#### Scenario: A 500
-- **WHEN** the stand-in slskd answers 500 to a batch after making it
+#### Scenario: A 500, and the batch is whole
+- **WHEN** the stand-in slskd answers 500 to a batch and has it with every transfer that was sent
 - **THEN** the kind reads the batch by its id and follows it
 
+#### Scenario: A 500, and the batch is empty
+- **WHEN** the stand-in slskd makes a batch, cannot connect to the peer and answers 500, so that the batch has no transfer
+- **THEN** the download fails as a peer that could not be reached, the next release may be grabbed at once, and the batch is never followed or shown as complete
+
+#### Scenario: A 500, and the batch is short
+- **WHEN** the stand-in slskd answers 500 to a batch of twelve files and has it with five transfers
+- **THEN** the five are cancelled and removed, and the download fails as slskd's
+
 ### Requirement: Axis acts only on its own batches at slskd
-Tracking SHALL read each of Axis's batches at an slskd client by its id, and SHALL NOT read slskd's list of every transfer, or of one peer's transfers, its events, its conversations, its rooms, its options or its shares. Axis SHALL cancel, remove, count, list and show only transfers that carry the id of one of its own batches, and only searches whose id it made. The kind's list SHALL be of Axis's own batches only. For tracking it SHALL be whole, so that a batch that slskd does not have is found missing; for the Leftovers page it SHALL be marked partial, so that the page reads nothing else of slskd's and offers nothing around it for deletion. An slskd download SHALL be complete only when every transfer of its batches has succeeded and slskd's listing of each batch's destination holds a file of each transfer's size.
+Tracking SHALL read each of Axis's batches at an slskd client by its id, and SHALL NOT read slskd's list of every transfer, or of one peer's transfers, its events, its conversations, its rooms, its options or its shares. Axis SHALL cancel, remove, count, list and show only transfers that carry the id of one of its own batches, and only searches whose id it made. The kind's list SHALL be of Axis's own batches only. For tracking it SHALL be whole, so that a batch that slskd does not have is found missing; for the Leftovers page it SHALL be marked partial, so that the page reads nothing else of slskd's and offers nothing around it for deletion. A call that waits for a peer SHALL NOT keep the client's other calls waiting. An slskd download SHALL be complete only when its batches hold as many transfers as Axis sent files, every one has succeeded and slskd's listing of each batch's destination holds a file of each transfer's size.
 
 #### Scenario: The person's own transfers
 - **WHEN** slskd holds transfers with no batch, which a person or another program queued, among them transfers of the same files as Axis's
