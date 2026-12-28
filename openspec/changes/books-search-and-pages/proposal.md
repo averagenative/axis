@@ -12,14 +12,14 @@ The owner searched for a book that was in the library, and found four things wro
 ## What changes
 
 - **What a person has comes first.** Each kind's results start with **In your library**, the titles with a file, and the others follow under a heading of their own. The counts of the tabs stay, and no provider is asked for it: the modules know from their own tables. The section is in each kind and not one above all kinds, because the books of **All** arrive after the movies and TV: one section above would change under the person's eyes.
-- **A card opens the thing itself.** The card of a book or an album that Axis manages opens its page in Books or Music, with a way back to the results. Its state on the card is a label.
-- **One button on the title page.** The title page of such a book or album has one filled button on a line of its own, **Open in your library** (**Open in Books** or **Open in Music** when there is no file yet). The states beside it are labels.
+- **A card opens the thing itself.** The card of a book or an album that Axis manages opens its page in Books or Music, and that of a series that Axis manages or has on disk opens its page in TV, with a way back to the results. Its state on the card is a label.
+- **One button on the title page.** The title page of such a book, album or series has one filled button on a line of its own, **Open in your library** (**Open in Books**, **Open in Music** or **Open in TV** when there is no file yet). The states beside it are labels.
 - **The description opens the card.** On both of a book's pages the description is the first part of the card below the header, at the width of text. A long one is cut after six lines, with **Show all**, which needs no script. Marks of bold and emphasis become bold and emphasis; everything else a provider wrote stays text.
 - **The subtitle once.** It has a line of its own only when the heading does not end with it.
 
 ## What does not change
 
-- The header of a movie's and a series' title page, with its overview, and where their cards lead.
+- The header of a movie's and a series' title page, with its overview, and where a movie's card leads: a movie has no page but its title page.
 - What is asked of a provider, and when.
 
 ## Left out
@@ -30,4 +30,4 @@ The owner searched for a book that was in the library, and found four things wro
 
 - Capabilities: `web-shell`.
 - Code: `src/web/axis-web-description.c` and `.h` (new); the search page, the title page, the title actions and the way back in `src/web/`; the web parts of Books, Music, Movies and TV; `data/web/axis.css`.
-- Documents: guide pages 04, 29 and 39.
+- Documents: guide pages 04, 07, 16, 29 and 39.

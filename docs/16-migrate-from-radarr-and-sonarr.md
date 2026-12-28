@@ -470,8 +470,8 @@ Sonarr has it on.
 
 Two things are different for an anime series:
 
-- **The series is marked as anime in Axis.** Its **Episodes and downloads**
-  page shows the **Anime numbering** card and an **Absolute** column. See
+- **The series is marked as anime in Axis.** Its page in **TV**
+  shows the **Anime numbering** card and an **Absolute** column. See
   [Anime series](07-add-a-series.md#anime-series).
 - **Axis compares the absolute numbers.** Sonarr gives each episode an
   absolute number of its own. Axis compares that number with the number

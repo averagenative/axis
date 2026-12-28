@@ -12,7 +12,7 @@ In the search results, each kind's titles that have a file in the library SHALL 
 - **THEN** the results are in the provider's order, with neither heading
 
 ### Requirement: A result that Axis manages opens its own page
-The search card of a book or an album that Axis manages SHALL open its page in Books or Music, and that page SHALL have a link back to the results, at that card. Any other card SHALL open the title page. The state on the card SHALL be a label. The title page of such a book or album SHALL have one filled button to its page, on a line apart from the states: "Open in your library" when it has a file, and otherwise "Open in" with the module's name. No state on that page SHALL be a link.
+The search card of a book or an album that Axis manages SHALL open its page in Books or Music, and that of a series that Axis manages, or lists because its episodes are on disk, SHALL open its page in TV; each such page SHALL have a link back to the results, at that card. Any other card, including every movie's, since a movie has no page but its title page, SHALL open the title page. The state on the card SHALL be a label. The title page of such a book, album or series SHALL have one filled button to its page, on a line apart from the states: "Open in your library" when it has a file, and otherwise "Open in" with the module's name. No state on that page SHALL be a link.
 
 #### Scenario: An owned book
 - **WHEN** a person selects the card of a book that is in the library
@@ -21,6 +21,14 @@ The search card of a book or an album that Axis manages SHALL open its page in B
 #### Scenario: An owned album
 - **WHEN** a search in Music finds an album with 10 of its 12 songs in the library
 - **THEN** it is under "In your library", and its card opens the album's page in Music
+
+#### Scenario: An owned series
+- **WHEN** a person selects the card of a series with an episode in the library
+- **THEN** the series' page in TV opens, with "Back to the search results", which leads to the card
+
+#### Scenario: A series that Axis does not have
+- **WHEN** a person selects the card of a series that Axis neither manages nor has on disk
+- **THEN** the title page opens
 
 #### Scenario: The title page of a book without a file
 - **WHEN** a person opens the title page of a book that Axis manages and has no file of
