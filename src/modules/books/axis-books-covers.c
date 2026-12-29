@@ -279,7 +279,7 @@ axis_books_covers_run(
 	guint i;
 
 	memset(report, 0, sizeof(*report));
-	if (covers == NULL || held(self, covers))
+	if (covers == NULL)
 		return TRUE;
 	params[0] = covers->name;
 	/* What Axis manages, what identification found on disk, and what a
