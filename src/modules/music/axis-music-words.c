@@ -717,6 +717,18 @@ axis_music_title_forms_alike(
 }
 
 gboolean
+axis_music_title_forms_more_bare(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+){
+	const AxisMusicTitleForm *bare = a != NULL && a->bare != NULL ? a->bare : a;
+	const gsize n = bare != NULL && !bare->signs && !bare->placeholder ? strlen(bare->folded) : 0;
+
+	return n > 0 && b != NULL && b->exact != NULL && strncmp(b->exact, bare->folded, n) == 0 && b->exact[n] == ' ' &&
+		a->core != NULL && b->core != NULL && strcmp(a->core, b->core) == 0;
+}
+
+gboolean
 axis_music_title_forms_more(
 	const AxisMusicTitleForm *a,
 	const AxisMusicTitleForm *b

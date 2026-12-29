@@ -185,6 +185,14 @@ axis_music_title_forms_alike(
 	const AxisMusicTitleForm *b
 );
 
+/* As axis_music_title_forms_more(), with the harmless notes, the credits and the
+ * signs of @a left out, and only where that begins @b: another version of it. */
+gboolean
+axis_music_title_forms_more_bare(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+);
+
 /* Whether whole title @b has every word of @a in its order, and more: the same
  * title with a note or a credit that @a lacks, wherever it is. */
 gboolean

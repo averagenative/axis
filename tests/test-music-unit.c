@@ -2183,6 +2183,31 @@ test_assign_place_contradicted(void)
 	tracks[1].title = "Quiet Engine (feat. Ann Example) [Live]";
 	g_assert_cmpint(credited(&release, "Quiet Engine (Live)", 4, 220500, NULL, NULL, -1), ==, -1);
 	g_assert_cmpint(credited(&release, "Quiet Engine (Live)", 3, 220500, NULL, NULL, -1), ==, 0);
+	/* Both have a note that tells versions apart, or a sign, and the other track
+	 * has a further or another one: the file has all of the title of the one and
+	 * the number of the other. */
+	{
+		static const struct { const gchar *title; const gchar *more; } pairs[] = {
+			{ "Quiet Engine (Radio Edit) (2011 Remaster)", "Quiet Engine (Radio Edit) (Explicit)" },
+			{ "Quiet Engine?", "Quiet Engine (Explicit)" },
+		};
+
+		tracks[1].position = 13;
+		for (i = 0; i < G_N_ELEMENTS(pairs); i++) {
+			const AxisMusicPlaceSong song = { { 220500, 13, -1, pairs[i].title, "Bo Sample", NULL }, NULL, -1, FALSE };
+
+			tracks[0].title = pairs[i].title;
+			tracks[1].title = pairs[i].more;
+			g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
+			if (place.track != -1 || place.titled != 0 || place.against != 1) {
+				g_test_message("\"%s\": track %d, title of %d, against %d", pairs[i].title, place.track, place.titled,
+					place.against);
+				g_test_fail();
+			}
+			g_assert_cmpint(credited(&release, pairs[i].title, 3, 220500, NULL, NULL, -1), ==, 0);
+		}
+		tracks[1].position = 4;
+	}
 	/* One recording on both: the same. */
 	tracks[0].title = "Quiet Engine";
 	tracks[1].title = "Quiet Engine (Explicit)";
@@ -2643,6 +2668,7 @@ test_assign_place_made_up(void)
 			 * (Decided in the sixth review of pull request 249: the other way,
 			 * "(2011 Remaster)" would be on none wherever a release has the song
 			 * plain and live.)  Counted by itself. */
+			/* (A sign tells titles apart only in the exact comparison: with one loosely alike track it is as a harmless note.) */
 			if (made[i].swapped && !songs[i].untagged && base_of[at] == base_of[made[i].source] && version_of[at] < OTHER) {
 				const gint here = made_named(&songs[i].file, &tracks[at]);
 				const gint own = made_named(&songs[i].file, &tracks[made[i].source]);

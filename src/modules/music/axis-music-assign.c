@@ -1047,6 +1047,7 @@ contradicted(
 		for (k = 0; k < G_N_ELEMENTS(loose) && !names; k++)
 			names = axis_music_title_forms_more(loose[k], theirs) && (axis_music_title_forms_same(loose[k], theirs) ||
 				other_version(loose[k], theirs));
+		names = names || axis_music_title_forms_more_bare(title, theirs) || axis_music_title_forms_more_bare(tkeys[at].title, theirs);
 		if (names)
 			*other = (gint)j;
 	}
