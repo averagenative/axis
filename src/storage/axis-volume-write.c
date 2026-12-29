@@ -2108,6 +2108,46 @@ fail:
 	return FALSE;
 }
 
+/* As many folders as are looked at on the way up from a library's folder. */
+#define MAX_UP 256
+
+/* Whether @dir is known to be outside the recycle folder @recycle: every
+ * folder from it up to the volume's top is looked at.  %FALSE also when that
+ * cannot be told. */
+static gboolean
+outside_recycle(
+	AxisVolumeGuard *guard,
+	gint             recycle,
+	gint             dir
+){
+	gboolean outside = FALSE;
+	struct stat bin;
+	struct stat top;
+	struct stat st;
+	gint at;
+	guint i;
+
+	if (fstat(recycle, &bin) != 0 || fstat(axis_volume_guard_get_fd(guard), &top) != 0)
+		return FALSE;
+	at = openat(dir, ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
+	for (i = 0; at >= 0 && i < MAX_UP; i++) {
+		gint up;
+
+		if (fstat(at, &st) != 0 || (st.st_ino == bin.st_ino && st.st_dev == bin.st_dev))
+			break;
+		if (st.st_ino == top.st_ino && st.st_dev == top.st_dev) {
+			outside = TRUE;
+			break;
+		}
+		up = openat(at, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
+		close(at);
+		at = up;
+	}
+	if (at >= 0)
+		close(at);
+	return outside;
+}
+
 gboolean
 axis_volume_write_unlink_recycled_beside(
 	AxisVolumeGuard     *guard,
@@ -2121,8 +2161,6 @@ axis_volume_write_unlink_recycled_beside(
 	g_autoptr(GError) local = NULL;
 	gint dirs[RECYCLED_DIRS];
 	const gchar *name = NULL;
-	struct stat here;
-	struct stat there;
 	struct stat other;
 	struct stat st;
 	gboolean ok = FALSE;
@@ -2149,14 +2187,12 @@ axis_volume_write_unlink_recycled_beside(
 		not_contained(error, "The file in the recycle folder is not the one Axis recorded: it is left as it is.");
 		goto out;
 	}
-	/* The other name is not this one again, by which the file would be its
-	 * own proof. */
-	if (fstat(dirs[depth], &here) != 0 || fstat(other_dir, &there) != 0) {
-		system_error(error, errno, "Cannot look at a folder");
-		goto out;
-	}
-	if (here.st_ino == there.st_ino && here.st_dev == there.st_dev) {
-		not_contained(error, "A name in the recycle folder is kept: the other name given is in the same folder.");
+	/* The other name is one of the library: neither this one again, by which
+	 * the file would be its own proof, nor another that the cleanup of the
+	 * recycle folder may remove. */
+	if (!outside_recycle(guard, dirs[1], other_dir)) {
+		not_contained(error, "A name in the recycle folder is kept: the other name given is in the recycle folder "
+			"too, or its place cannot be told.");
 		goto out;
 	}
 	/* The other name, now: the very file.  Its link count says nothing, as in
@@ -2190,9 +2226,12 @@ out:
 }
 
 /* Tests: called just before two names are exchanged, after both were looked
- * at. */
+ * at; and after the exchange, before the look at them and again before an
+ * exchange back. */
 static AxisVolumeWriteExchangeHook exchange_hook;
 static gpointer exchange_hook_data;
+static AxisVolumeWriteExchangeHook exchanged_hook;
+static gpointer exchanged_hook_data;
 
 void
 axis_volume_write_test_exchange_hook(
@@ -2203,29 +2242,73 @@ axis_volume_write_test_exchange_hook(
 	exchange_hook_data = data;
 }
 
+void
+axis_volume_write_test_exchanged_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+){
+	exchanged_hook = hook;
+	exchanged_hook_data = data;
+}
+
+/* What an exchange left at each name, for a person. */
+static const gchar *
+exchange_words(
+	guint64 ino,
+	guint64 a_ino,
+	guint64 b_ino
+){
+	if (ino == 0)
+		return "no file that can be looked at";
+	if (ino == a_ino)
+		return "the file to put back";
+	return ino == b_ino ? "the file that it was exchanged with" : "a file that Axis did not put there";
+}
+
+/* The names @a (the hidden one) and @b (the library's) looked at now. */
+static void
+look_exchanged(
+	gint                 a_dir,
+	const gchar         *a,
+	gint                 b_dir,
+	const gchar         *b,
+	AxisVolumeExchange  *found
+){
+	struct stat st;
+
+	found->other_ino = look(a_dir, a, &st) ? (guint64)st.st_ino : 0;
+	found->name_ino = look(b_dir, b, &st) ? (guint64)st.st_ino : 0;
+}
+
 /*
- * The names @a (which must lead to the regular file @a_ino) and @b (to
- * @b_ino) exchanged in one rename, and looked at again: @a leads to @b_ino
- * and @b to @a_ino, or the names are exchanged back.  Then both folders are
- * flushed; *@synced says whether both flushes succeeded.
+ * The names @a (one of Axis's own places, which must lead to the regular file
+ * @a_ino) and @b (the library's name, to @b_ino) exchanged in one rename, and
+ * looked at again: @a must lead to @b_ino and @b to @a_ino.
  *
- * What the look after the exchange cannot tell apart is a name that another
- * program replaced just before the exchange and one that it replaced just
- * after: exchanged back, the first is where that program put it, the second
- * is under the other name.  No file loses its name by either.
+ * When only @a does not, @b was replaced before the exchange, as a rule: the
+ * names are exchanged back, which takes that program's file out of Axis's
+ * place and gives it the library's name again.  When @b does not, a program
+ * saved over the library's name after the exchange, as a rule: nothing is
+ * exchanged back, since that would take its file off the name and put it in
+ * Axis's place.  @found says what became of the two names in every case.
+ *
+ * Then both folders are flushed, also after a failure that moved something;
+ * *@synced says whether both flushes succeeded.
  */
 static gboolean
 exchange_checked(
-	AxisVolumeGuard  *guard,
-	gint              a_dir,
-	const gchar      *a,
-	guint64           a_ino,
-	gint              b_dir,
-	const gchar      *b,
-	guint64           b_ino,
-	gboolean         *synced,
-	GError          **error
+	AxisVolumeGuard     *guard,
+	gint                 a_dir,
+	const gchar         *a,
+	guint64              a_ino,
+	gint                 b_dir,
+	const gchar         *b,
+	guint64              b_ino,
+	AxisVolumeExchange  *found,
+	gboolean            *synced,
+	GError             **error
 ){
+	const gchar *what = NULL;
 	struct stat a_st;
 	struct stat b_st;
 	gboolean flushed;
@@ -2250,14 +2333,25 @@ exchange_checked(
 		}
 		return system_error(error, err, "Cannot exchange the two files");
 	}
-	if (!look(a_dir, a, &a_st) || (guint64)a_st.st_ino != b_ino || !look(b_dir, b, &b_st) ||
-	    (guint64)b_st.st_ino != a_ino) {
-		if (renameat2(a_dir, a, b_dir, b, RENAME_EXCHANGE) != 0) {
+	if (exchanged_hook != NULL)
+		exchanged_hook(exchanged_hook_data);
+	found->state = AXIS_VOLUME_EXCHANGE_DONE;
+	look_exchanged(a_dir, a, b_dir, b, found);
+	found->other_matched = found->other_ino == b_ino;
+	found->name_matched = found->name_ino == a_ino;
+	if (!found->name_matched) {
+		what = "the exchange was left as it is";
+	} else if (!found->other_matched) {
+		if (exchanged_hook != NULL)
+			exchanged_hook(exchanged_hook_data);
+		if (renameat2(a_dir, a, b_dir, b, RENAME_EXCHANGE) == 0) {
+			found->state = AXIS_VOLUME_EXCHANGE_TAKEN_BACK;
+			what = "the names were exchanged back";
+		} else {
 			g_warning("storage: an exchange of two files could not be undone: %s", g_strerror(errno));
-			return not_contained(error, "One of the two files changed while they were exchanged, and the exchange "
-				"could not be undone.");
+			what = "the exchange could not be undone";
 		}
-		return not_contained(error, "One of the two files changed while they were exchanged: they are as they were.");
+		look_exchanged(a_dir, a, b_dir, b, found);
 	}
 	/* (Both are flushed, whatever the first says; one folder once.) */
 	flushed = sync_published(a_dir);
@@ -2267,27 +2361,41 @@ exchange_checked(
 		g_warning("storage: two files were exchanged, but a folder could not be flushed to the disk");
 	if (synced != NULL)
 		*synced = flushed;
-	return TRUE;
+	if (what == NULL)
+		return TRUE;
+	g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED,
+		"%s changed while two files were exchanged, and %s. The name in the library now leads to %s, and Axis's own "
+		"name to %s.%s",
+		found->name_matched ? "Axis's own name" : found->other_matched ? "The name in the library" : "Both names",
+		what, exchange_words(found->name_ino, a_ino, b_ino), exchange_words(found->other_ino, a_ino, b_ino),
+		found->name_ino != a_ino && found->other_ino != a_ino ? " The file to put back has neither name now." : "");
+	return FALSE;
 }
 
 gboolean
 axis_volume_write_swap_back(
-	AxisVolumeGuard  *guard,
-	gint              dir,
-	const gchar      *temp_name,
-	guint64           old_ino,
-	const gchar      *final_name,
-	guint64           new_ino,
-	gboolean         *synced,
-	GError          **error
+	AxisVolumeGuard     *guard,
+	gint                 dir,
+	const gchar         *temp_name,
+	guint64              old_ino,
+	const gchar         *final_name,
+	guint64              new_ino,
+	AxisVolumeExchange  *found,
+	gboolean            *synced,
+	GError             **error
 ){
+	AxisVolumeExchange unasked;
+
+	if (found == NULL)
+		found = &unasked;
+	memset(found, 0, sizeof(*found));
 	if (synced != NULL)
 		*synced = FALSE;
 	if (!may_write(guard, dir, error))
 		return FALSE;
 	if (!axis_volume_write_temp_name_valid(temp_name) || !library_name_valid(final_name))
 		return invalid(error, "A name to swap back is not allowed.");
-	return exchange_checked(guard, dir, temp_name, old_ino, dir, final_name, new_ino, synced, error);
+	return exchange_checked(guard, dir, temp_name, old_ino, dir, final_name, new_ino, found, synced, error);
 }
 
 gboolean
@@ -2298,14 +2406,19 @@ axis_volume_write_exchange_recycled(
 	gint                 dir,
 	const gchar         *name,
 	guint64              ino,
+	AxisVolumeExchange  *found,
 	gboolean            *synced,
 	GError             **error
 ){
+	AxisVolumeExchange unasked;
 	gint dirs[RECYCLED_DIRS];
 	const gchar *recycled = NULL;
 	gboolean ok;
 	guint depth;
 
+	if (found == NULL)
+		found = &unasked;
+	memset(found, 0, sizeof(*found));
 	if (synced != NULL)
 		*synced = FALSE;
 	if (!may_write(guard, dir, error))
@@ -2314,7 +2427,7 @@ axis_volume_write_exchange_recycled(
 		return invalid(error, "The name to put the file back under is not allowed.");
 	if (!open_recycled(guard, parts, dirs, &depth, &recycled, error))
 		return FALSE;
-	ok = exchange_checked(guard, dirs[depth], recycled, recycled_ino, dir, name, ino, synced, error);
+	ok = exchange_checked(guard, dirs[depth], recycled, recycled_ino, dir, name, ino, found, synced, error);
 	close_recycled(dirs, depth);
 	return ok;
 }

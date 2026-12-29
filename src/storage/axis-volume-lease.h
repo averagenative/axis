@@ -26,7 +26,9 @@
  *    axis_volume_lease_close().
  *
  * The filesystem must be one on which every open of the file, by any path,
- * meets the lease: axis_volume_lease_disk().
+ * meets the lease (axis_volume_lease_fs_type()).  axis_volume_lease_open()
+ * refuses any other; axis_volume_lease_disk() is the same question, asked of
+ * the volume beforehand.
  */
 
 #ifndef AXIS_VOLUME_LEASE_H
@@ -49,7 +51,9 @@ G_BEGIN_DECLS
  * @AXIS_VOLUME_LEASE_NOT_OWNER: Axis is not the file's owner, and has no
  *   CAP_LEASE in the host's user namespace, which is where the kernel looks
  *   for it: that of a rootless container does not count
- * @AXIS_VOLUME_LEASE_NOT_SUPPORTED: the filesystem gives no leases
+ * @AXIS_VOLUME_LEASE_NOT_SUPPORTED: the filesystem gives no leases, or is not
+ *   one on which a lease holds off every writer (an overlay gives one, and a
+ *   program can still write by the path in the folder under it)
  *
  * Why there is no lease.
  */
@@ -79,7 +83,8 @@ axis_volume_lease_refusal_name(AxisVolumeLeaseRefusal refusal);
  *
  * Proves the volume again, opens the file for reading, one name at a time,
  * never through a symbolic link and never onto another filesystem or mount,
- * and takes a read lease on it.  The descriptor is closed in a child when it
+ * and takes a read lease on it, only where axis_volume_lease_fs_type() says
+ * that this holds off every writer.  The descriptor is closed in a child when it
  * runs another program (O_CLOEXEC), so that no child keeps the lease alive,
  * and reading through it does not write the file's access time where the
  * system allows that (O_NOATIME).  The caller compares @st with the file it
@@ -103,7 +108,7 @@ axis_volume_lease_open(
  * @refusal: (out): why there is no lease
  *
  * The part of axis_volume_lease_open() that takes the lease, on a file that
- * is open already.
+ * is open already.  It does not look at the filesystem: the caller has.
  *
  * Returns: %TRUE when the lease is held
  */
@@ -149,6 +154,11 @@ axis_volume_lease_test_hook(
  * of another owner's file is. */
 void
 axis_volume_lease_test_refuse_noatime(gboolean refuse);
+
+/* Tests: every file's filesystem is taken for the type @fs_type, until this
+ * is called with 0. */
+void
+axis_volume_lease_test_fs_type(guint32 fs_type);
 
 G_END_DECLS
 

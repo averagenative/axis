@@ -113,7 +113,7 @@ typedef enum
 typedef struct
 {
 	AxisTestLibrary *t;
-	gboolean         mounts;	/* the disk is a tmpfs of its own (in a namespace) */
+	gboolean         mounts;	/* the disk is a filesystem of its own (in a namespace) */
 	gchar           *disk;
 	gchar           *moved;
 	gchar           *stash;
@@ -130,6 +130,25 @@ mount_tmpfs(const gchar *where)
 {
 	if (mount("axis-test", where, "tmpfs", 0, "size=16m,mode=0755") != 0)
 		g_error("mount tmpfs on %s: %s", where, g_strerror(errno));
+}
+
+/* An overlay whose layers are all in the folder @layers. */
+static gint
+mount_overlay(
+	const gchar *where,
+	const gchar *layers
+){
+	static const gchar *const names[] = { "lower", "upper", "work" };
+	g_autofree gchar *options = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_autofree gchar *path = g_build_filename(layers, names[i], NULL);
+
+		axis_test_storage_mkdir(path);
+	}
+	options = g_strdup_printf("lowerdir=%s/lower,upperdir=%s/upper,workdir=%s/work,userxattr", layers, layers, layers);
+	return mount("axis-test", where, "overlay", 0, options);
 }
 
 static guint64
@@ -188,6 +207,14 @@ guard_of(Fixture *fx)
 	return guard;
 }
 
+/* What the fixture's disk is: a folder, or in a namespace a mount. */
+typedef enum
+{
+	DISK_FOLDER = 0,
+	DISK_TMPFS,
+	DISK_OVERLAY
+} DiskKind;
+
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
 {
@@ -205,7 +232,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_test_log_reset();
 	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*is offline at*");
 	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*does not match what is at*");
-	fx->mounts = GPOINTER_TO_INT(data);
+	fx->mounts = GPOINTER_TO_INT(data) != DISK_FOLDER;
 	fx->t = axis_test_library_new(4);
 	if (fx->t == NULL)
 		return;
@@ -214,7 +241,16 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		g_autofree gchar *where = g_build_filename(fx->t->media, "disk1", NULL);
 
 		axis_test_storage_mkdir(where);
-		mount_tmpfs(where);
+		if (GPOINTER_TO_INT(data) == DISK_OVERLAY) {
+			g_autofree gchar *layers = g_build_filename(fx->t->dir, "layers", NULL);
+
+			axis_test_storage_mkdir(layers);
+			mount_tmpfs(layers);
+			if (mount_overlay(where, layers) != 0)
+				g_error("mount an overlay on %s: %s", where, g_strerror(errno));
+		} else {
+			mount_tmpfs(where);
+		}
 	}
 	fx->disk = axis_test_library_disk(fx->t, "disk1");
 	fx->moved = g_strconcat(fx->disk, ".moved", NULL);
@@ -300,8 +336,12 @@ static void
 fixture_teardown(Fixture *fx, gconstpointer data)
 {
 	if (fx->t != NULL) {
-		if (fx->mounts)
+		if (fx->mounts) {
+			g_autofree gchar *layers = g_build_filename(fx->t->dir, "layers", NULL);
+
 			(void)umount2(fx->disk, MNT_DETACH);
+			(void)umount2(layers, MNT_DETACH);
+		}
 		axis_test_library_free(fx->t);
 	}
 	g_free(fx->disk);
@@ -579,13 +619,13 @@ run_op(
 			parts[2] = fx->recycled_name;
 			parts[3] = NULL;
 			ok = op == OP_EXCHANGE_RECYCLED ?
-				axis_volume_write_exchange_recycled(guard, parts, fx->recycled_ino, folder, MOVIE, movie_ino, NULL,
+				axis_volume_write_exchange_recycled(guard, parts, fx->recycled_ino, folder, MOVIE, movie_ino, NULL, NULL,
 					error) :
 				axis_volume_write_unlink_recycled_beside(guard, parts, fx->recycled_ino, movies, BESIDE, NULL, error);
 		}
 		break;
 	case OP_SWAP_BACK:
-		ok = axis_volume_write_swap_back(guard, folder, OTHER_FILE, other_ino, MOVIE, movie_ino, NULL, error);
+		ok = axis_volume_write_swap_back(guard, folder, OTHER_FILE, other_ino, MOVIE, movie_ino, NULL, NULL, error);
 		break;
 	default:
 		g_assert_not_reached();
@@ -735,7 +775,7 @@ mounted_body(void)
 	Fixture fx;
 	guint op;
 
-	fixture_setup(&fx, GINT_TO_POINTER(TRUE));
+	fixture_setup(&fx, GINT_TO_POINTER(DISK_TMPFS));
 	g_assert_nonnull(fx.t);
 	for (op = 0; op < N_OPS; op++) {
 		one_op(&fx, (Op)op, TRUE, REPLACE_DETACH, FALSE);
@@ -804,6 +844,17 @@ mounted_body(void)
 			g_assert_cmpint(axis_volume_lease_open(guard, there, NULL, &refusal, &error), <, 0);
 			g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 			g_clear_error(&error);
+			/* Nor on one file of another filesystem, mounted at a name in a
+			 * folder of the volume's own. */
+			{
+				const gchar *const one[] = { "Movies", BESIDE, NULL };
+
+				g_assert_cmpint(mount(fx.source, beside, NULL, MS_BIND, NULL), ==, 0);
+				g_assert_cmpint(axis_volume_lease_open(guard, one, NULL, &refusal, &error), <, 0);
+				g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+				g_clear_error(&error);
+				g_assert_cmpint(umount2(beside, MNT_DETACH), ==, 0);
+			}
 			axis_test_storage_mkdir(place);
 			mount_tmpfs(place);
 			axis_test_storage_write(file, "a recycled file of another filesystem");
@@ -813,7 +864,7 @@ mounted_body(void)
 			g_assert_nonnull(strstr(error->message, "own filesystem"));
 			g_clear_error(&error);
 			g_assert_false(axis_volume_write_exchange_recycled(guard, recycled, inode_of(file), movies, BESIDE,
-				inode_of(beside), NULL, &error));
+				inode_of(beside), NULL, NULL, &error));
 			g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 			g_assert_nonnull(strstr(error->message, "own filesystem"));
 			g_clear_error(&error);
@@ -2982,6 +3033,30 @@ test_unlink_recycled_beside(Fixture *fx, gconstpointer data)
 	/* The very name again is no other name. */
 	assert_refused(axis_volume_write_unlink_recycled_beside(guard, parts, ino, recycle, SONG, NULL, &error), &error,
 		AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	/* Nor is a name in another folder of the recycle folder, at any depth, or
+	 * in the recycle folder itself: the cleanup may remove that one too. */
+	{
+		static const gchar *const inside[] = { "", "Beside", "Beside/Deeper" };
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(inside); i++) {
+			g_autofree gchar *dir = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, inside[i], NULL);
+			g_autofree gchar *second = g_build_filename(dir, "second.mp3", NULL);
+			gint fd;
+
+			axis_test_storage_mkdir(dir);
+			g_assert_cmpint(link(recycled, second), ==, 0);
+			fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+			g_assert_cmpint(fd, >=, 0);
+			removed = TRUE;
+			assert_refused(axis_volume_write_unlink_recycled_beside(guard, parts, ino, fd, "second.mp3", &removed,
+				&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+			g_assert_false(removed);
+			g_assert_cmpuint(inode_of(recycled), ==, ino);
+			close(fd);
+			g_assert_cmpint(g_unlink(second), ==, 0);
+		}
+	}
 	/* The song's name gone, or another file's; the file has two names all the
 	 * same, one of them outside. */
 	g_assert_cmpint(g_rename(song, away), ==, 0);
@@ -3019,6 +3094,23 @@ test_unlink_recycled_beside(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpuint(maybe_inode(movies), !=, 0);
 	}
+	/* The recycle folder itself stays, with nothing left in it. */
+	{
+		g_autofree gchar *top = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, NULL);
+		g_autofree gchar *aside = g_build_filename(fx->disk, "Downloads", "recycled before", NULL);
+		g_autofree gchar *alone = g_build_filename(top, SONG, NULL);
+		const gchar *const last[] = { AXIS_VOLUME_RECYCLE_DIR, SONG, NULL };
+
+		g_assert_cmpint(g_rename(top, aside), ==, 0);
+		g_assert_cmpint(g_mkdir(top, 0700), ==, 0);
+		g_assert_cmpint(link(song, alone), ==, 0);
+		g_assert_true(axis_volume_write_unlink_recycled_beside(guard, last, ino, folder, SONG, &removed, &error));
+		g_assert_no_error(error);
+		g_assert_true(removed);
+		g_assert_cmpuint(maybe_inode(top), !=, 0);
+		g_assert_cmpint(g_rmdir(top), ==, 0);
+		g_assert_cmpint(g_rename(aside, top), ==, 0);
+	}
 	/* Gone already, its folder too: done. */
 	g_assert_true(axis_volume_write_unlink_recycled_beside(guard, parts, ino, folder, SONG, &removed, &error));
 	g_assert_no_error(error);
@@ -3047,6 +3139,192 @@ no_exchange(gpointer data)
 	g_error("two names were exchanged though one did not lead to its file");
 }
 
+/* What another program does to one name around an exchange. */
+typedef enum
+{
+	ACT_BEFORE,	/* its file renamed over the name just before the exchange */
+	ACT_AFTER,	/* just after it, before Axis looks */
+	ACT_GONE,	/* the name removed just after it */
+	ACT_BOTH_SIDES,	/* the first and the second */
+	ACT_AT_BACK	/* before it, and once more just before the exchange back */
+} Act;
+
+typedef struct
+{
+	const gchar *path;
+	Act          act;
+	guint        calls;	/* of program_after() */
+	guint64      theirs;	/* its last file */
+	guint64      first;	/* the one it put there before the exchange */
+} Program;
+
+static void
+program_before(gpointer data)
+{
+	Program *program = data;
+
+	if (program->act == ACT_AFTER || program->act == ACT_GONE)
+		return;
+	replace_before_exchange((gpointer)program->path);
+	program->first = program->theirs = inode_of(program->path);
+}
+
+static void
+program_after(gpointer data)
+{
+	Program *program = data;
+
+	program->calls++;
+	if (program->act == ACT_GONE && program->calls == 1) {
+		g_assert_cmpint(g_unlink(program->path), ==, 0);
+	} else if (program->act == ACT_AT_BACK ? program->calls == 2 :
+		   (program->act == ACT_AFTER || program->act == ACT_BOTH_SIDES)) {
+		replace_before_exchange((gpointer)program->path);
+		program->theirs = inode_of(program->path);
+	}
+}
+
+/* Which file a name is to lead to afterwards. */
+typedef enum
+{
+	HOLDS_NOTHING,
+	HOLDS_BACK,	/* the file to put back */
+	HOLDS_OLD,	/* the one that the library's name had */
+	HOLDS_THEIRS,
+	HOLDS_FIRST
+} Holds;
+
+static const struct ExchangeCase
+{
+	const gchar             *name;
+	gboolean                 at_song;	/* the program acts at the song's name, else at Axis's */
+	Act                      act;
+	AxisVolumeExchangeState  state;
+	gboolean                 song_matched;
+	gboolean                 other_matched;
+	Holds                    song;
+	Holds                    other;
+	const gchar             *says;
+} exchange_cases[] = {
+	/* The song saved over just before: the program's file has its name again. */
+	{ "song before", TRUE, ACT_BEFORE, AXIS_VOLUME_EXCHANGE_TAKEN_BACK, TRUE, FALSE, HOLDS_THEIRS, HOLDS_BACK,
+		"Axis's own name changed while two files were exchanged, and the names were exchanged back. The name in the "
+		"library now leads to a file that Axis did not put there, and Axis's own name to the file to put back."
+	},
+	/* Just after: it keeps the name, and is not put in Axis's place. */
+	{ "song after", TRUE, ACT_AFTER, AXIS_VOLUME_EXCHANGE_DONE, FALSE, TRUE, HOLDS_THEIRS, HOLDS_OLD,
+		"The name in the library changed while two files were exchanged, and the exchange was left as it is. The name "
+		"in the library now leads to a file that Axis did not put there, and Axis's own name to the file that it was "
+		"exchanged with. The file to put back has neither name now." },
+	{ "song gone", TRUE, ACT_GONE, AXIS_VOLUME_EXCHANGE_DONE, FALSE, TRUE, HOLDS_NOTHING, HOLDS_OLD,
+		"leads to no file that can be looked at, and Axis's own name to the file that it was exchanged with. The file to "
+		"put back has neither name now." },
+	/* Twice: the last file saved keeps the name. */
+	{ "song before and after", TRUE, ACT_BOTH_SIDES, AXIS_VOLUME_EXCHANGE_DONE, FALSE, FALSE, HOLDS_THEIRS, HOLDS_FIRST,
+		"Both names changed while two files were exchanged, and the exchange was left as it is." },
+	/* The limit that is left: two saves, the second between Axis's look and
+	 * its exchange back.  It is not undone, and it is said. */
+	{ "song before, and at the exchange back", TRUE, ACT_AT_BACK, AXIS_VOLUME_EXCHANGE_TAKEN_BACK, TRUE, FALSE,
+		HOLDS_FIRST, HOLDS_THEIRS,
+		"The name in the library now leads to a file that Axis did not put there, and Axis's own name to a file that Axis "
+		"did not put there. The file to put back has neither name now." },
+	/* Axis's own name replaced: before the exchange it cannot be told from the
+	 * song saved after it, and nothing more is moved. */
+	{ "other before", FALSE, ACT_BEFORE, AXIS_VOLUME_EXCHANGE_DONE, FALSE, TRUE, HOLDS_THEIRS, HOLDS_OLD,
+		"the exchange was left as it is" },
+	{ "other gone", FALSE, ACT_GONE, AXIS_VOLUME_EXCHANGE_DONE, TRUE, FALSE, HOLDS_BACK, HOLDS_NOTHING,
+		"the exchange could not be undone. The name in the library now leads to the file to put back, and Axis's own name "
+		"to no file that can be looked at." }
+};
+
+static guint64
+held_inode(
+	Holds          holds,
+	const Program *program,
+	guint64        back,
+	guint64        old
+){
+	switch (holds) {
+	case HOLDS_BACK:
+		return back;
+	case HOLDS_OLD:
+		return old;
+	case HOLDS_THEIRS:
+		return program->theirs;
+	case HOLDS_FIRST:
+		return program->first;
+	default:
+		return 0;
+	}
+}
+
+/* Every case of the table, by the exchange across folders (@parts: the
+ * recycled file) or, without it, by the one that takes a swap back. */
+static void
+exchange_cases_run(
+	Fixture             *fx,
+	AxisVolumeGuard     *guard,
+	const gchar *const  *parts,
+	const gchar         *song,
+	const gchar         *other
+){
+	g_autofree gchar *folder_path = g_path_get_dirname(song);
+	g_autofree gchar *other_folder = g_path_get_dirname(other);
+	gint folder = open_dir(guard, FOLDER);
+	guint i;
+	guint flush;
+
+	(void)fx;
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*could not be undone*");
+	for (i = 0; i < G_N_ELEMENTS(exchange_cases); i++) {
+		const struct ExchangeCase *c = &exchange_cases[i];
+
+		/* Every flush succeeds; that of the song's folder fails; that of the
+		 * other's. */
+		for (flush = 0; flush < 3; flush++) {
+			g_autoptr(GError) error = NULL;
+			AxisVolumeExchange found;
+			Program program = { .path = c->at_song ? song : other, .act = c->act };
+			gboolean synced = flush != 0;
+			gboolean ok;
+			guint64 back;
+			guint64 old;
+
+			g_test_message("%s, %s, flush %u", parts != NULL ? "recycled" : "swap back", c->name, flush);
+			(void)g_unlink(song);
+			(void)g_unlink(other);
+			axis_test_storage_write(song, "the new file");
+			axis_test_storage_write(other, "the original");
+			back = inode_of(other);
+			old = inode_of(song);
+			axis_volume_write_test_exchange_hook(program_before, &program);
+			axis_volume_write_test_exchanged_hook(program_after, &program);
+			if (flush != 0)
+				axis_volume_write_test_fail_sync_of(inode_of(flush == 1 ? folder_path : other_folder));
+			ok = parts != NULL ?
+				axis_volume_write_exchange_recycled(guard, parts, back, folder, SONG, old, &found, &synced, &error) :
+				axis_volume_write_swap_back(guard, folder, SONG_TEMP, back, SONG, old, &found, &synced, &error);
+			axis_volume_write_test_fail_sync_of(0);
+			axis_volume_write_test_exchange_hook(NULL, NULL);
+			axis_volume_write_test_exchanged_hook(NULL, NULL);
+			g_assert_false(ok);
+			g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+			if (strstr(error->message, c->says) == NULL)
+				g_error("%s: it says: %s", c->name, error->message);
+			/* What it says of the two names is what is there. */
+			g_assert_cmpuint(maybe_inode(song), ==, held_inode(c->song, &program, back, old));
+			g_assert_cmpuint(maybe_inode(other), ==, held_inode(c->other, &program, back, old));
+			g_assert_cmpuint(found.name_ino, ==, maybe_inode(song));
+			g_assert_cmpuint(found.other_ino, ==, maybe_inode(other));
+			g_assert_cmpint(found.state, ==, c->state);
+			g_assert_cmpint(found.name_matched, ==, c->song_matched);
+			g_assert_cmpint(found.other_matched, ==, c->other_matched);
+			g_assert_cmpint(synced, ==, flush == 0);
+		}
+	}
+	close(folder);
+}
+
 /* V3: the exchange of a written file with its original, taken back. */
 static void
 test_swap_back(Fixture *fx, gconstpointer data)
@@ -3057,6 +3335,7 @@ test_swap_back(Fixture *fx, gconstpointer data)
 	g_autofree gchar *song = NULL;
 	g_autofree gchar *temp = NULL;
 	g_autofree gchar *name = NULL;
+	AxisVolumeExchange found;
 	gboolean synced = FALSE;
 	guint64 original;
 	guint64 written;
@@ -3084,33 +3363,40 @@ test_swap_back(Fixture *fx, gconstpointer data)
 	assert_refused(axis_volume_write_swap_synced(guard, folder, SONG_TEMP, original, SONG, written, &synced, &error),
 		&error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	/* Names it does not take, and files that are not the ones recorded. */
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG, original, SONG, written, NULL, &error), &error,
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG, original, SONG, written, NULL, NULL, &error), &error,
 		AXIS_STORAGE_ERROR_INVALID);
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, OTHER_FILE, written, NULL, &error),
-		&error, AXIS_STORAGE_ERROR_INVALID);
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, 0, NULL, &error), &error,
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, OTHER_FILE, written, NULL, NULL,
+		&error), &error, AXIS_STORAGE_ERROR_INVALID);
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, 0, NULL, NULL, &error), &error,
 		AXIS_STORAGE_ERROR_INVALID);
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, original, NULL, &error),
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, original, NULL, NULL, &error),
 		&error, AXIS_STORAGE_ERROR_INVALID);
 	axis_volume_write_test_exchange_hook(no_exchange, NULL);
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, inode_of(fx->source), SONG, written, NULL,
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, inode_of(fx->source), SONG, written, NULL, NULL,
 		&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	synced = TRUE;
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, inode_of(fx->source), &synced,
-		&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	memset(&found, 0xff, sizeof(found));
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, inode_of(fx->source), &found,
+		&synced, &error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	g_assert_cmpint(found.state, ==, AXIS_VOLUME_EXCHANGE_NONE);
 	axis_volume_write_test_exchange_hook(NULL, NULL);
 	g_assert_false(synced);
 	assert_holds(fx, SONG, "the new file");
 	assert_holds(fx, SONG_TEMP, "the original");
 
 	/* Back, and once more with a flush that fails: said. */
-	g_assert_true(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, written, &synced, &error));
+	g_assert_true(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, written, &found, &synced,
+		&error));
 	g_assert_no_error(error);
 	g_assert_true(synced);
+	g_assert_cmpint(found.state, ==, AXIS_VOLUME_EXCHANGE_DONE);
+	g_assert_true(found.name_matched && found.other_matched);
+	g_assert_cmpuint(found.name_ino, ==, original);
+	g_assert_cmpuint(found.other_ino, ==, written);
 	g_assert_cmpuint(inode_of(song), ==, original);
 	g_assert_cmpuint(inode_of(temp), ==, written);
 	axis_volume_write_test_fail_publish_sync(TRUE);
-	g_assert_true(axis_volume_write_swap_back(guard, folder, SONG_TEMP, written, SONG, original, &synced, &error));
+	g_assert_true(axis_volume_write_swap_back(guard, folder, SONG_TEMP, written, SONG, original, NULL, &synced, &error));
 	axis_volume_write_test_fail_publish_sync(FALSE);
 	g_assert_no_error(error);
 	g_assert_false(synced);
@@ -3118,21 +3404,22 @@ test_swap_back(Fixture *fx, gconstpointer data)
 
 	/* Another program's file takes the song's name just before: exchanged
 	 * back, so that it keeps that name. */
-	synced = TRUE;
+	synced = FALSE;
 	axis_volume_write_test_exchange_hook(replace_before_exchange, song);
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, written, &synced, &error),
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, written, NULL, &synced, &error),
 		&error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
-	g_assert_false(synced);
+	g_assert_true(synced);
 	assert_holds(fx, SONG, "another program's");
 	assert_holds(fx, SONG_TEMP, "the original");
 	/* The same at the temporary name. */
 	axis_volume_write_test_exchange_hook(replace_before_exchange, temp);
-	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, inode_of(song), NULL, &error),
-		&error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	assert_refused(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, inode_of(song), NULL, NULL,
+		&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	axis_volume_write_test_exchange_hook(NULL, NULL);
 	assert_holds(fx, SONG, "another program's");
 	assert_holds(fx, SONG_TEMP, "another program's");
 	close(folder);
+	exchange_cases_run(fx, guard, NULL, song, temp);
 }
 
 /* V4: a recycled file and the library's file that took its place, exchanged
@@ -3172,22 +3459,23 @@ test_exchange_recycled(Fixture *fx, gconstpointer data)
 	/* Either inode not the one recorded, before anything moves. */
 	axis_volume_write_test_exchange_hook(no_exchange, NULL);
 	assert_refused(axis_volume_write_exchange_recycled(guard, parts, inode_of(fx->source), folder, SONG, written, NULL,
-		&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		NULL, &error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	synced = TRUE;
 	assert_refused(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, inode_of(fx->source),
-		&synced, &error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		NULL, &synced, &error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	g_assert_false(synced);
-	assert_refused(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG_TEMP, written, NULL,
+	assert_refused(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG_TEMP, written, NULL, NULL,
 		&error), &error, AXIS_STORAGE_ERROR_INVALID);
-	assert_refused(axis_volume_write_exchange_recycled(guard, parts, 0, folder, SONG, written, NULL, &error), &error,
-		AXIS_STORAGE_ERROR_INVALID);
+	assert_refused(axis_volume_write_exchange_recycled(guard, parts, 0, folder, SONG, written, NULL, NULL,
+		&error), &error, AXIS_STORAGE_ERROR_INVALID);
 	/* Not a place in the recycle folder; nothing there. */
 	parts[0] = "Movies";
-	assert_refused(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, &error),
-		&error, AXIS_STORAGE_ERROR_INVALID);
+	assert_refused(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, NULL,
+		&error), &error, AXIS_STORAGE_ERROR_INVALID);
 	parts[0] = AXIS_VOLUME_RECYCLE_DIR;
 	parts[2] = "Nothing (2003)";
-	g_assert_false(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, &error));
+	g_assert_false(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, NULL,
+		&error));
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
 	g_clear_error(&error);
 	parts[2] = "Movie (2001)";
@@ -3196,7 +3484,8 @@ test_exchange_recycled(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(inode_of(recycled), ==, original);
 
 	/* Exchanged; and there and back with each folder's flush failing. */
-	g_assert_true(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, &synced, &error));
+	g_assert_true(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, &synced,
+		&error));
 	g_assert_no_error(error);
 	g_assert_true(synced);
 	assert_holds(fx, SONG, "the original");
@@ -3205,7 +3494,7 @@ test_exchange_recycled(Fixture *fx, gconstpointer data)
 		axis_volume_write_test_fail_sync_of(inode_of(i == 0 ? folder_path : place));
 		synced = TRUE;
 		g_assert_true(axis_volume_write_exchange_recycled(guard, parts, i == 0 ? written : original, folder, SONG,
-			i == 0 ? original : written, &synced, &error));
+			i == 0 ? original : written, NULL, &synced, &error));
 		axis_volume_write_test_fail_sync_of(0);
 		g_assert_no_error(error);
 		g_assert_false(synced);
@@ -3214,17 +3503,18 @@ test_exchange_recycled(Fixture *fx, gconstpointer data)
 
 	/* Another program's file at either name just before: exchanged back. */
 	axis_volume_write_test_exchange_hook(replace_before_exchange, song);
-	assert_refused(axis_volume_write_exchange_recycled(guard, parts, written, folder, SONG, original, NULL, &error),
-		&error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	assert_refused(axis_volume_write_exchange_recycled(guard, parts, written, folder, SONG, original, NULL, NULL,
+		&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	assert_holds(fx, SONG, "another program's");
 	g_assert_cmpuint(inode_of(recycled), ==, written);
 	axis_volume_write_test_exchange_hook(replace_before_exchange, recycled);
-	assert_refused(axis_volume_write_exchange_recycled(guard, parts, written, folder, SONG, inode_of(song), NULL,
+	assert_refused(axis_volume_write_exchange_recycled(guard, parts, written, folder, SONG, inode_of(song), NULL, NULL,
 		&error), &error, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 	axis_volume_write_test_exchange_hook(NULL, NULL);
 	assert_holds(fx, SONG, "another program's");
 	g_assert_cmpuint(inode_of(recycled), !=, written);
 	close(folder);
+	exchange_cases_run(fx, guard, parts, song, recycled);
 }
 
 /* ── Leases ─────────────────────────────────────────────────────── */
@@ -3277,6 +3567,20 @@ writer_thread(gpointer data)
 	writer->err = errno;
 	g_atomic_int_set(&writer->done, 1);
 	return NULL;
+}
+
+/* Another program that writes into the song just before the lease. */
+static void
+write_before_lease(
+	gint     fd,
+	gpointer data
+){
+	gint writing = open(data, O_WRONLY | O_APPEND | O_CLOEXEC);
+
+	(void)fd;
+	g_assert_cmpint(writing, >=, 0);
+	g_assert_cmpint(write(writing, " more", 5), ==, 5);
+	close(writing);
 }
 
 /* What is opened, and what never is. */
@@ -3367,6 +3671,66 @@ test_lease_open(Fixture *fx, gconstpointer data)
 		close(writing);
 		axis_volume_lease_close(lease_song(guard, SONG));
 	}
+	/* So is one that another program has a lease for writing on: refused at
+	 * once, and not waited for. */
+	{
+		gint theirs = open(song, O_RDWR | O_CLOEXEC);
+
+		g_assert_cmpint(theirs, >=, 0);
+		/* (Its break would send this process SIGIO.) */
+		g_assert_cmpint(fcntl(theirs, F_SETSIG, SIGURG), ==, 0);
+		g_assert_cmpint(fcntl(theirs, F_SETLEASE, F_WRLCK), ==, 0);
+		fd = axis_volume_lease_open(guard, parts, NULL, &refusal, &error);
+		g_assert_cmpint(fd, <, 0);
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_BUSY);
+		g_clear_error(&error);
+		g_assert_cmpint(refusal, ==, AXIS_VOLUME_LEASE_BUSY);
+		g_assert_cmpint(fcntl(theirs, F_SETLEASE, F_UNLCK), ==, 0);
+		close(theirs);
+	}
+	/* The file as it is under the lease, not as it was before it: a program
+	 * wrote into it just before. */
+	{
+		gint64 size;
+
+		g_assert_cmpint(stat(song, &st), ==, 0);
+		size = st.st_size;
+		axis_volume_lease_test_hook(write_before_lease, song);
+		fd = axis_volume_lease_open(guard, parts, &st, &refusal, &error);
+		axis_volume_lease_test_hook(NULL, NULL);
+		g_assert_no_error(error);
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(st.st_size, ==, size + 5);
+		axis_volume_lease_close(fd);
+	}
+	/* One name is one name: a path inside one is not taken apart, by which a
+	 * link in its middle would be followed. */
+	{
+		const gchar *const inside[] = { "Movies/Linked", SONG, NULL };
+		const gchar *const empty[] = { "Movies", "", SONG, NULL };
+
+		fd = axis_volume_lease_open(guard, inside, NULL, &refusal, &error);
+		assert_refused(fd >= 0, &error, AXIS_STORAGE_ERROR_INVALID);
+		fd = axis_volume_lease_open(guard, empty, NULL, &refusal, &error);
+		assert_refused(fd >= 0, &error, AXIS_STORAGE_ERROR_INVALID);
+	}
+	/* A filesystem that is not on the list (an overlay, FUSE), whatever lease
+	 * it would give: none is taken (the real overlay is /storage/lease/overlay). */
+	{
+		static const guint32 others[] = { 0x794c7630, 0x65735546 };
+
+		for (i = 0; i < G_N_ELEMENTS(others); i++) {
+			axis_volume_lease_test_fs_type(others[i]);
+			fd = axis_volume_lease_open(guard, parts, NULL, &refusal, &error);
+			g_assert_false(axis_volume_lease_disk(guard));
+			axis_volume_lease_test_fs_type(0);
+			g_assert_cmpint(fd, <, 0);
+			g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+			g_clear_error(&error);
+			g_assert_cmpint(refusal, ==, AXIS_VOLUME_LEASE_NOT_SUPPORTED);
+		}
+		axis_volume_lease_close(lease_song(guard, SONG));
+	}
 	/* The volume proven again: not through a guard whose disk went. */
 	replace_disk(fx, REPLACE_RENAME, TRUE);
 	fd = axis_volume_lease_open(guard, parts, NULL, &refusal, &error);
@@ -3438,12 +3802,13 @@ test_lease_writer_waits(Fixture *fx, gconstpointer data)
 	BOTH_HELD("the link into the recycle folder");
 	g_assert_true(axis_volume_write_swap_synced(guard, folder, SONG_TEMP, written, SONG, original, NULL, &error));
 	BOTH_HELD("the exchange");
-	g_assert_true(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, written, NULL, &error));
+	g_assert_true(axis_volume_write_swap_back(guard, folder, SONG_TEMP, original, SONG, written, NULL, NULL, &error));
 	BOTH_HELD("the exchange back");
 	g_assert_true(axis_volume_write_swap_synced(guard, folder, SONG_TEMP, written, SONG, original, NULL, &error));
 	g_assert_true(axis_volume_write_unlink_temp(guard, folder, SONG_TEMP, original, FALSE, NULL, &error));
 	BOTH_HELD("the removal of the original's temporary name");
-	g_assert_true(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, &error));
+	g_assert_true(axis_volume_write_exchange_recycled(guard, parts, original, folder, SONG, written, NULL, NULL,
+		&error));
 	BOTH_HELD("the exchange with the recycled file");
 	g_assert_cmpint(link(song, other), ==, 0);
 	g_assert_cmpint(g_rename(song, temp), ==, 0);
@@ -3673,6 +4038,75 @@ test_lease_disk(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_volume_lease_disk(guard) == axis_volume_lease_fs_type(info.magic));
 }
 
+#define NO_OVERLAY "no overlay can be mounted here"
+
+/* An overlay gives a lease, and a program that opens the file by its path in
+ * the upper folder is not held off by it: no lease is taken there. */
+static void
+overlay_body(void)
+{
+	const gchar *const parts[] = { "Movies", "Movie (2001)", MOVIE, NULL };
+	g_autoptr(GError) error = NULL;
+	AxisVolumeLeaseRefusal refusal = AXIS_VOLUME_LEASE_OK;
+	Fixture fx;
+	gint fd;
+
+	{
+		g_autofree gchar *layers = g_dir_make_tmp("axis-overlay-XXXXXX", NULL);
+		g_autofree gchar *where = NULL;
+		gint rc;
+
+		g_assert_nonnull(layers);
+		mount_tmpfs(layers);
+		where = g_build_filename(layers, "merged", NULL);
+		axis_test_storage_mkdir(where);
+		rc = mount_overlay(where, layers);
+		if (rc == 0)
+			g_assert_cmpint(umount2(where, MNT_DETACH), ==, 0);
+		g_assert_cmpint(umount2(layers, MNT_DETACH), ==, 0);
+		g_assert_cmpint(g_rmdir(layers), ==, 0);
+		if (rc != 0) {
+			g_print(NO_OVERLAY "\n");
+			return;
+		}
+	}
+	fixture_setup(&fx, GINT_TO_POINTER(DISK_OVERLAY));
+	g_assert_nonnull(fx.t);
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(&fx);
+
+		g_assert_false(axis_volume_lease_disk(guard));
+		fd = axis_volume_lease_open(guard, parts, NULL, &refusal, &error);
+		g_assert_cmpint(fd, <, 0);
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+		g_assert_cmpint(refusal, ==, AXIS_VOLUME_LEASE_NOT_SUPPORTED);
+	}
+	fixture_teardown(&fx, NULL);
+	g_print("a lease on an overlay: refused\n");
+}
+
+static void
+test_lease_overlay(void)
+{
+	if (g_test_subprocess()) {
+		enter_namespace();
+		overlay_body();
+		return;
+	}
+	if (!namespaces_available()) {
+		g_test_skip("unprivileged user and mount namespaces are not available here");
+		return;
+	}
+	if (g_getenv("AXIS_TEST_DATABASE_URL") == NULL && g_strcmp0(g_getenv("AXIS_SKIP_DB_TESTS"), "1") == 0) {
+		g_test_skip("AXIS_SKIP_DB_TESTS=1");
+		return;
+	}
+	/* (Its line says whether an overlay could be mounted.) */
+	g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC,
+		G_TEST_SUBPROCESS_INHERIT_STDERR | G_TEST_SUBPROCESS_INHERIT_STDOUT);
+	g_test_trap_assert_passed();
+}
+
 /* A file that every system has, and that another user than the tests' owns. */
 #define FOREIGN_FILE "/etc/passwd"
 
@@ -3771,6 +4205,7 @@ main(int argc, char **argv)
 	ADD_LEASE("break-signal", test_lease_break_signal);
 	ADD_LEASE("disk", test_lease_disk);
 	g_test_add_func("/storage/lease/not-owner", test_lease_not_owner);
+	g_test_add_func("/storage/lease/overlay", test_lease_overlay);
 	g_test_add_func("/storage/write/replaced-mounts", test_replaced_mounts);
 	return g_test_run();
 }

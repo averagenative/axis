@@ -986,8 +986,9 @@ axis_volume_write_retire_synced(
  * axis_volume_write_unlink_temp_beside() for a name in the recycle folder:
  * removes it only when @other_name, looked at just before, leads to the very
  * file, whatever the file's link count says.  Refuses (changing nothing, with
- * %AXIS_STORAGE_ERROR_NOT_CONTAINED) otherwise, and when both names are in
- * one folder.  Then the folders above it, up to the recycle folder itself
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED) otherwise, and when @other_dir is the
+ * recycle folder or anywhere inside it: such a name is no name in the
+ * library, and the cleanup may remove it.  Then the folders above it, up to the recycle folder itself
  * (not included), are removed while they are empty.
  *
  * Returns: %TRUE when the name is gone (or was not there)
@@ -1004,6 +1005,44 @@ axis_volume_write_unlink_recycled_beside(
 );
 
 /**
+ * AxisVolumeExchangeState:
+ * @AXIS_VOLUME_EXCHANGE_NONE: nothing was exchanged: Axis changed nothing
+ * @AXIS_VOLUME_EXCHANGE_DONE: the names were exchanged, and not back
+ * @AXIS_VOLUME_EXCHANGE_TAKEN_BACK: the names were exchanged, and exchanged
+ *   back
+ */
+typedef enum
+{
+	AXIS_VOLUME_EXCHANGE_NONE = 0,
+	AXIS_VOLUME_EXCHANGE_DONE,
+	AXIS_VOLUME_EXCHANGE_TAKEN_BACK
+} AxisVolumeExchangeState;
+
+/**
+ * AxisVolumeExchange:
+ * @state: what was done
+ * @name_matched: after the exchange, the library's name led to the file it
+ *   was to have
+ * @other_matched: after the exchange, the other name (the temporary or the
+ *   recycled one) led to the file it was to have
+ * @name_ino: what the library's name led to at the last look; 0 for nothing,
+ *   or when it could not be looked at
+ * @other_ino: the same for the other name
+ *
+ * What an exchange of two names did.  With @AXIS_VOLUME_EXCHANGE_NONE the
+ * rest is not filled in.  A caller that failed goes by the two inodes, not by
+ * what it expects to be at a name, and removes neither name by its place.
+ */
+typedef struct
+{
+	AxisVolumeExchangeState state;
+	gboolean                name_matched;
+	gboolean                other_matched;
+	guint64                 name_ino;
+	guint64                 other_ino;
+} AxisVolumeExchange;
+
+/**
  * axis_volume_write_swap_back:
  * @dir: the directory both names are in
  * @temp_name: the temporary name, which leads to the old file since
@@ -1012,29 +1051,42 @@ axis_volume_write_unlink_recycled_beside(
  * @final_name: the name that the new file has (one component, none of Axis's
  *   own)
  * @new_ino: the new file
- * @synced: (out) (optional): whether the directory was flushed after
+ * @found: (out) (optional): what was done, and where each file is
+ * @synced: (out) (optional): whether the directory was flushed after the last
+ *   exchange, also when this fails
  *
  * (add-music-module, stage 6.)  Takes axis_volume_write_swap_synced() back:
  * in one RENAME_EXCHANGE, the old file has its name again and the new file
  * the temporary one.  Unlike that swap, it does not ask that the file which
  * loses @final_name has another name: the new file is Axis's, and keeps the
  * temporary name.  Each name must lead to the file given, before and after;
- * when one does not after, the names are exchanged back, and it fails with
- * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  A filesystem that cannot exchange fails
- * with %G_IO_ERROR_NOT_SUPPORTED, changing nothing.
+ * else it fails with %AXIS_STORAGE_ERROR_NOT_CONTAINED.  After the exchange:
+ *  - when @final_name leads to the old file and @temp_name not to the new one
+ *    (a program replaced the library's file just before the exchange), the
+ *    names are exchanged back, so that this program's file has its name;
+ *  - when @final_name does not lead to the old file (a program saved its own
+ *    file there just after the exchange), nothing is exchanged back, and that
+ *    file keeps the name.  A name that the exchange gave the old file is then
+ *    gone, by that program's act: the old file is left only if it has another.
+ * @found and the error's text say which it was.  The kernel exchanges on no
+ * condition, so a program that acts between a look and the exchange back can
+ * still have its file put at the temporary name: @found is looked up after it,
+ * and says so.  A filesystem that cannot exchange fails with
+ * %G_IO_ERROR_NOT_SUPPORTED, changing nothing.
  *
  * Returns: %TRUE on success
  */
 gboolean
 axis_volume_write_swap_back(
-	AxisVolumeGuard  *guard,
-	gint              dir,
-	const gchar      *temp_name,
-	guint64           old_ino,
-	const gchar      *final_name,
-	guint64           new_ino,
-	gboolean         *synced,
-	GError          **error
+	AxisVolumeGuard     *guard,
+	gint                 dir,
+	const gchar         *temp_name,
+	guint64              old_ino,
+	const gchar         *final_name,
+	guint64              new_ino,
+	AxisVolumeExchange  *found,
+	gboolean            *synced,
+	GError             **error
 );
 
 /**
@@ -1045,12 +1097,16 @@ axis_volume_write_swap_back(
  * @dir: the directory of the library's file, on the guard's filesystem
  * @name: that file's name (one component, none of Axis's own)
  * @ino: the file it must lead to
- * @synced: (out) (optional): whether both directories were flushed after
+ * @found: (out) (optional): what was done, and where each file is
+ * @synced: (out) (optional): whether both directories were flushed after the
+ *   last exchange, also when this fails
  *
  * (add-music-module, stage 6.)  Undo's exchange: in one RENAME_EXCHANGE, the
  * recycled file has the library's name, and the library's file the recycled
  * one's.  Both are checked before and after as axis_volume_write_swap_back()
- * checks them, and it fails as that does; a recycled file or a folder on its
+ * checks them, and it fails as that does, with the recycled name in the place
+ * of the temporary one: a file that a program saved over the library's name
+ * after the exchange is not moved into the recycle folder.  A recycled file or a folder on its
  * way that is not there is %G_IO_ERROR_NOT_FOUND or
  * %AXIS_STORAGE_ERROR_NOT_CONTAINED, changing nothing.
  *
@@ -1064,6 +1120,7 @@ axis_volume_write_exchange_recycled(
 	gint                 dir,
 	const gchar         *name,
 	guint64              ino,
+	AxisVolumeExchange  *found,
 	gboolean            *synced,
 	GError             **error
 );
@@ -1075,6 +1132,14 @@ typedef void (*AxisVolumeWriteExchangeHook)(gpointer data);
 
 void
 axis_volume_write_test_exchange_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+);
+
+/* Tests: the same just after the exchange, before the two names are looked at
+ * again; and once more just before an exchange back. */
+void
+axis_volume_write_test_exchanged_hook(
 	AxisVolumeWriteExchangeHook hook,
 	gpointer                    data
 );
