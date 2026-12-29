@@ -1285,6 +1285,7 @@ axis_books_list(
  */
 static const gchar list_entries[] =
 	"SELECT b.id, " LIST_STATE_SQL " AS st, t.title, t.year,"
+	" " AXIS_META_RELEASED_SQL("t.release_date", "t.year") " AS released,"
 	" least(bf.came, cal.came, CASE WHEN ho.state = 'taken' THEN ho.taken_at END) AS came, b.added_at AS added,"
 	" bf.size, au.name AS made_by"
 	" FROM book b JOIN meta_title t ON t.id = b.title_id"
@@ -1385,6 +1386,35 @@ axis_books_list_page(
 	page->letters = cut.letters;
 	axis_meta_list_cut_clear(&cut);
 	return TRUE;
+}
+
+gboolean
+axis_books_find_held(
+	AxisBooks    *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+){
+	g_autofree gchar *pattern = name_pattern(words);
+	g_autofree gchar *limit = g_strdup_printf("%u", MIN(most, (guint)G_MAXINT));
+	const gchar *params[3];
+
+	*title_ids = NULL;
+	if (pattern == NULL) {
+		*title_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+		return TRUE;
+	}
+	params[0] = pattern;
+	params[1] = words;
+	params[2] = limit;
+	return axis_meta_list_read_ids(self->pool, "SELECT t.id FROM book b JOIN meta_title t ON t.id = b.title_id WHERE "
+		NAMED_SQL " AND (EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+		"  AND lf.state = 'present' WHERE f.book_id = b.id)"
+		" OR EXISTS (SELECT 1 FROM book_calibre_book cb WHERE cb.title_id = b.title_id AND cb.match_state = 'matched')"
+		" OR EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id AND h.state = 'taken'))"
+		" ORDER BY lower(t.title) = lower($2::text) DESC, lower(t.title), t.id LIMIT $3::integer", 3, params, title_ids,
+		error);
 }
 
 gboolean

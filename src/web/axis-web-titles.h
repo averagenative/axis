@@ -110,7 +110,8 @@ extern const AxisWebSort axis_web_sorts_music[];
  * The order to show, kept as axis_web_view_choose() keeps the view: the one
  * asked for (kept as the account's choice for @list), else the one kept,
  * else the first of @sorts.  A name the list does not offer is the first
- * too, and is not kept.  "added", the name of older addresses, is "recent".
+ * too, and is not kept.  The names of older addresses and choices still
+ * count: "added" is "recent", and "year" is "released".
  * Blocks: a worker thread.
  *
  * Returns: (transfer none): one of @sorts

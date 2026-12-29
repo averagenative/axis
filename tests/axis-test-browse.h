@@ -12,6 +12,7 @@
 #include <glib.h>
 
 #include "axis-test-db.h"
+#include "axis-test-plex.h"
 #include "axis-test-web.h"
 #include "modules/books/axis-books.h"
 #include "modules/music/axis-music.h"
@@ -25,17 +26,19 @@ G_BEGIN_DECLS
  *
  *   browse (n, title_id, title, year, days, size, made_by, file_id)
  *
- *   n  title            year  came (days ago)  bytes  by
- *   1  The Amber Quay   2001        1            900  Zora Example
- *   2  9 Lanterns       1950        5             10  Ann Example
- *   3  a Cyrillic name  2020        9           9000  a Cyrillic name
- *   4  Eclair Harbour   2024     never (no file)      Bo Sample
+ *   n  title            year  released  came (days ago)  bytes  by
+ *   1  The Amber Quay   2001  June 1          1            900  Zora Example
+ *   2  9 Lanterns       1950  not known       5             10  Ann Example
+ *   3  a Cyrillic name  2020  June 1          9           9000  a Cyrillic name
+ *   4  Eclair Harbour   2024  June 1       never (no file)      Bo Sample
  *      (with an accent)
- *   5  Zinc Orchard     none       30            300  9 Lamps
+ *   5  Zinc Orchard     none  not known      30            300  9 Lamps
  *   11 to 80  Marlow Field 01 to 70
- *                       1990   100 + n        100 + n  Marlow Sample
+ *                       1990  n days after 100 + n        100 + n  Marlow Sample
+ *                             February 1
  *
- * n 4 was added last, and has no file.
+ * n 4 was added last, and has no file.  Of n 45 (Marlow Field 35) only the
+ * year is known.
  */
 #define AXIS_TEST_BROWSE_ALL 75
 
@@ -71,9 +74,31 @@ void
 axis_test_browse_check(
 	AxisTestBrowseGet  get,
 	gpointer           data,
+	AxisTestDb        *db,
 	const gchar       *path,
 	const gchar       *tab,
 	const gchar       *by
+);
+
+/**
+ * axis_test_browse_library_check:
+ * @providers: (array length=n_providers): the stand-ins of every provider
+ *   the pages could ask
+ * @path: the page of the collection ("/films")
+ * @kind: its kind in the search ("film")
+ *
+ * The search "In your library only" over the same collection: what has a
+ * file is found, n 4 is not, more than are listed are said to be there, and
+ * none of @providers receives a request.
+ */
+void
+axis_test_browse_library_check(
+	AxisTestBrowseGet     get,
+	gpointer              data,
+	AxisTestPlex *const  *providers,
+	guint                 n_providers,
+	const gchar          *path,
+	const gchar          *kind
 );
 
 /* The list of books (of albums) has the one @id in @state, and in no other:

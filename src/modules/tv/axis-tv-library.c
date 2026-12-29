@@ -24,6 +24,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "release/axis-release.h"
+
 #define US(column) "(extract(epoch FROM " column ") * 1000000)::bigint"
 
 /* The volume states a disk is usable in, as a text[] ("{online,...}"). */
@@ -263,7 +265,9 @@ axis_tv_store_list_cut(
 	/* It came into the library when the first of its files did: when it was
 	 * linked, or recognized by identification if that was before. */
 	static const gchar entries[] =
-		"SELECT s.id, x.st, t.title, t.year, z.came, s.added_at AS added, z.size, NULL::text AS made_by"
+		"SELECT s.id, x.st, t.title, t.year,"
+		" " AXIS_META_RELEASED_SQL("t.first_air_date", "t.year") " AS released,"
+		" z.came, s.added_at AS added, z.size, NULL::text AS made_by"
 		" FROM unnest($1::bigint[], $2::text[]) AS x (id, st) JOIN series s ON s.id = x.id"
 		" JOIN meta_title t ON t.id = s.title_id"
 		" LEFT JOIN (SELECT sf.series_id, sum(lf.size)::bigint AS size,"
@@ -271,7 +275,8 @@ axis_tv_store_list_cut(
 		"   FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'"
 		"   LEFT JOIN library_identity ri ON ri.id = sf.identity_id GROUP BY sf.series_id) z ON z.series_id = s.id"
 		" WHERE $3::text IS NULL OR t.name_keys LIKE '%' || $3::text || '%'"
-		" UNION ALL SELECT -t.id, '" AXIS_TV_LIST_ON_DISK "', t.title, t.year, d.found_at, d.found_at, d.size, NULL"
+		" UNION ALL SELECT -t.id, '" AXIS_TV_LIST_ON_DISK "', t.title, t.year,"
+		" " AXIS_META_RELEASED_SQL("t.first_air_date", "t.year") ", d.found_at, d.found_at, d.size, NULL"
 		" FROM (SELECT li.title_id, min(coalesce(li.decided_at, li.created_at)) AS found_at,"
 		"   coalesce(sum(llf.size), 0)::bigint AS size FROM" AXIS_TV_ON_DISK_TABLES AXIS_TV_ON_DISK_WHERE
 		"   GROUP BY li.title_id) d JOIN meta_title t ON t.id = d.title_id AND t.kind = 'series'"
@@ -293,6 +298,38 @@ axis_tv_store_list_cut(
 	params[1] = states->str;
 	params[2] = name_key != NULL && name_key[0] != '\0' ? name_key : NULL;
 	return axis_meta_list_cut(conn, entries, params, G_N_ELEMENTS(params), query, cut, error);
+}
+
+gboolean
+axis_tv_find_held(
+	AxisTv       *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+){
+	g_autofree gchar *key = axis_release_title_key(words);
+	g_autofree gchar *limit = g_strdup_printf("%u", MIN(most, (guint)G_MAXINT));
+	const gchar *params[2];
+
+	*title_ids = NULL;
+	if (key == NULL || key[0] == '\0') {
+		*title_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+		return TRUE;
+	}
+	if (!axis_meta_fill_every_name_key(self->pool, error))
+		return FALSE;
+	params[0] = key;
+	params[1] = limit;
+	return axis_meta_list_read_ids(self->pool, "SELECT e.id FROM (SELECT t.id, t.title, t.name_keys FROM series s"
+		" JOIN meta_title t ON t.id = s.title_id WHERE t.name_keys LIKE '%' || $1::text || '%'"
+		" AND EXISTS (SELECT 1 FROM series_file sf JOIN library_file lf ON lf.id = sf.file_id AND lf.state = 'present'"
+		"  WHERE sf.series_id = s.id)"
+		" UNION ALL SELECT t.id, t.title, t.name_keys FROM meta_title t WHERE t.kind = 'series'"
+		" AND t.name_keys LIKE '%' || $1::text || '%' AND t.id IN (SELECT li.title_id FROM" AXIS_TV_ON_DISK_TABLES
+		AXIS_TV_ON_DISK_WHERE ")) e"
+		" ORDER BY split_part(e.name_keys, '|', 1) = $1::text DESC, lower(e.title), e.id LIMIT $2::integer", 2, params,
+		title_ids, error);
 }
 
 /*

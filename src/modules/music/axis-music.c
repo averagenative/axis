@@ -1419,7 +1419,8 @@ static const gchar list_entries[] =
 	"WITH n AS MATERIALIZED (SELECT x.id, x.release_id, coalesce(nr.track_count, 0) AS tracks"
 	"  FROM (SELECT a.id, " AXIS_MUSIC_COUNTED_SQL " AS release_id FROM music_album a) x"
 	"  LEFT JOIN meta_music_release nr ON nr.id = x.release_id)"
-	" SELECT a.id, " LIST_STATE_SQL " AS st, t.title, t.year, mf.came, a.added_at AS added, mf.size, ar.name AS made_by"
+	" SELECT a.id, " LIST_STATE_SQL " AS st, t.title, t.year,"
+	" " AXIS_META_RELEASED_SQL("t.release_date", "t.year") " AS released, mf.came, a.added_at AS added, mf.size, ar.name AS made_by"
 	" FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN n ON n.id = a.id"
 	" LEFT JOIN (SELECT sf.album_id, count(DISTINCT st.id) AS songs FROM music_file sf"
 	"  JOIN library_file slf ON slf.id = sf.file_id AND slf.state = 'present' JOIN n ON n.id = sf.album_id"
@@ -1517,6 +1518,33 @@ axis_music_list_page(
 	page->letters = cut.letters;
 	axis_meta_list_cut_clear(&cut);
 	return TRUE;
+}
+
+gboolean
+axis_music_find_held(
+	AxisMusic    *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+){
+	g_autofree gchar *pattern = name_pattern(words);
+	g_autofree gchar *limit = g_strdup_printf("%u", MIN(most, (guint)G_MAXINT));
+	const gchar *params[3];
+
+	*title_ids = NULL;
+	if (pattern == NULL) {
+		*title_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+		return TRUE;
+	}
+	params[0] = pattern;
+	params[1] = words;
+	params[2] = limit;
+	return axis_meta_list_read_ids(self->pool, "SELECT t.id FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+		" WHERE " NAMED_SQL " AND EXISTS (SELECT 1 FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		"  AND lf.state = 'present' WHERE f.album_id = a.id)"
+		" ORDER BY lower(t.title) = lower($2::text) DESC, lower(t.title), t.id LIMIT $3::integer", 3, params, title_ids,
+		error);
 }
 
 gboolean

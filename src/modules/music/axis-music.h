@@ -1446,6 +1446,18 @@ axis_music_list_page(
 	GError            **error
 );
 
+/* The titles of the albums with a song in the library whose title or artist
+ * holds @words: at most @most, the one of exactly that title first, then by
+ * title.  One statement. */
+gboolean
+axis_music_find_held(
+	AxisMusic    *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+);
+
 /* One album, %NULL in *@facts when there is none. */
 gboolean
 axis_music_get(

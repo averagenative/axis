@@ -451,7 +451,12 @@ test_browse(Fixture *fx, gconstpointer data)
 		" 1, a.id, 'author' FROM browse b JOIN meta_book_author a ON a.name = b.made_by"
 		" UNION ALL SELECT b.title_id, 0, a.id, 'editor' FROM browse b, meta_book_author a WHERE b.n = 1"
 		" AND a.name = 'Ann Example'");
-	axis_test_browse_check(browse_get, fx, "/books", "in_library", "author");
+	axis_test_browse_check(browse_get, fx, fx->t->db, "/books", "in_library", "author");
+	{
+		AxisTestPlex *providers[] = { fx->ol->api, fx->ol->images, fx->hc->api };
+
+		axis_test_browse_library_check(browse_get, fx, providers, G_N_ELEMENTS(providers), "/books", "book");
+	}
 }
 
 /* Added as the Add page's form does it; returns the book's id. */

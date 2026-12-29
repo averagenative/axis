@@ -562,6 +562,21 @@ axis_web_add_title_actions_full(
 		collect, render, library, free_figures, user_data);
 }
 
+void
+axis_web_add_title_finder(
+	AxisWeb               *self,
+	AxisMetaKind           kind,
+	AxisWebTitleFindFunc   find,
+	gpointer               user_data
+){
+	g_return_if_fail(self != NULL);
+	g_return_if_fail(find != NULL);
+
+	/* The part goes with its module. */
+	axis_web_actions_add_finder(self->actions, self->current_module != NULL ?
+		axis_module_registry_ref_switch(self->registry, self->current_module) : NULL, kind, find, user_data);
+}
+
 AxisWebDashboardParts *
 axis_web_get_dashboard_parts(AxisWeb *self)
 {

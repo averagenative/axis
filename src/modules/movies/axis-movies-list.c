@@ -41,7 +41,7 @@
 
 /* ── Sorts and cursors ──────────────────────────────────────────── */
 
-static const gchar *const sort_names[] = { "added", "title", "year", "size", "recent" };
+static const gchar *const sort_names[] = { "added", "title", "released", "size", "recent", "oldest" };
 
 const gchar *
 axis_movies_sort_name(AxisMoviesSort sort)
@@ -65,6 +65,15 @@ axis_movies_sort_from_name(
 	return FALSE;
 }
 
+/* The day a film came out, as a number of days from 1800 on (AXIS_META_RELEASED_SQL()):
+ * a key that can be turned round, where each order has one direction for all
+ * its keys. */
+#define RELEASED_DAY "(" AXIS_META_RELEASED_SQL("t.release_date", "t.year") " - DATE '1800-01-01')"
+
+/* The last released first, and the first: no date is last in both. */
+#define NEWEST_KEY "(-coalesce(" RELEASED_DAY ", -1000000))"
+#define OLDEST_KEY "coalesce(" RELEASED_DAY ", 1000000)"
+
 /*
  * Each order: its keys in SQL (the last is the film's id), whether the
  * order is descending, and whether each key is a number (else text); then
@@ -85,13 +94,16 @@ static const struct
 	const gchar *lk2;	/* (nullable when k2 is) */
 	const gchar *llast;	/* its title's id, negated where last is a film's */
 } orders[] = {
-	/* movie_added; meta_title_by_name; meta_title_by_year (0029_title_lists.sql). */
+	/* movie_added; meta_title_by_name (0029_title_lists.sql). */
 	[AXIS_MOVIES_SORT_ADDED] = { "m.added_at", NULL, "m.id", TRUE, "timestamptz", NULL,
 		"lib.found_at", NULL, "(-t.id)" },
 	[AXIS_MOVIES_SORT_TITLE] = { "lower(t.title)", "coalesce(t.year, 0)", "t.id", FALSE, "text", "integer",
 		"lower(t.title)", "coalesce(t.year, 0)", "t.id" },
-	[AXIS_MOVIES_SORT_YEAR]  = { "(-coalesce(t.year, 0))", "lower(t.title)", "t.id", FALSE, "integer", "text",
-		"(-coalesce(t.year, 0))", "lower(t.title)", "t.id" },
+	/* Not indexed: the date, or the year where there is none. */
+	[AXIS_MOVIES_SORT_RELEASED] = { NEWEST_KEY, "lower(t.title)", "t.id", FALSE, "integer", "text",
+		NEWEST_KEY, "lower(t.title)", "t.id" },
+	[AXIS_MOVIES_SORT_OLDEST] = { OLDEST_KEY, "lower(t.title)", "t.id", FALSE, "integer", "text",
+		OLDEST_KEY, "lower(t.title)", "t.id" },
 	/* Not indexed: a film's size is the sum of its files'. */
 	[AXIS_MOVIES_SORT_SIZE]  = { "(" "SELECT coalesce(sum(lf.size), 0) FROM movie_file mf JOIN library_file lf"
 		" ON lf.id = mf.file_id WHERE mf.movie_id = m.id AND lf.state = 'present')", NULL, "m.id", TRUE, "bigint",
@@ -1141,6 +1153,37 @@ axis_movies_list_page(
 	if (!spec.library && (query->states == 0 || (query->states & (1u << AXIS_MOVIE_IN_LIBRARY)) != 0))
 		page->matching -= MIN(page->library, page->matching);
 	return TRUE;
+}
+
+gboolean
+axis_movies_find_held(
+	AxisMovies   *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+){
+	g_autofree gchar *key = name_key(words);
+	g_autofree gchar *limit = g_strdup_printf("%u", MIN(most, (guint)G_MAXINT));
+	const gchar *params[2];
+
+	*title_ids = NULL;
+	if (key == NULL) {
+		*title_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+		return TRUE;
+	}
+	if (!axis_meta_fill_every_name_key(self->pool, error))
+		return FALSE;
+	params[0] = key;
+	params[1] = limit;
+	return axis_meta_list_read_ids(self->pool, "SELECT e.id FROM (SELECT t.id, t.title, t.name_keys FROM movie m"
+		" JOIN meta_title t ON t.id = m.title_id WHERE t.name_keys LIKE '%' || $1::text || '%'"
+		" AND EXISTS (SELECT 1 FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id AND lf.state = 'present'"
+		"  WHERE mf.movie_id = m.id)"
+		" UNION ALL SELECT t.id, t.title, t.name_keys" AXIS_MOVIES_LIBRARY_FROM
+		" WHERE t.name_keys LIKE '%' || $1::text || '%') e"
+		" ORDER BY split_part(e.name_keys, '|', 1) = $1::text DESC, lower(e.title), e.id LIMIT $2::integer", 2, params,
+		title_ids, error);
 }
 
 gboolean

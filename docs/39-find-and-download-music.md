@@ -176,6 +176,11 @@ installation, so the search box asks it little:
 - The **Music** results appear in **All** and in the **Music** tab only.
   Axis doesn't look for music while another tab is open.
 
+To see only the albums you have songs of, and their artists, select **In your
+library only** under the tabs. Axis then asks MusicBrainz nothing, whoever
+searches. See [Search your library
+only](04-find-and-download-a-movie.md#search-your-library-only).
+
 When MusicBrainz doesn't answer, the results say "MusicBrainz did not
 answer: ..." and show the artists that Axis has stored instead.
 
@@ -222,7 +227,8 @@ it when Axis refreshes the album's details.
 ## Sort your albums
 
 Open **Media**, then **Music**, then **All**. Select a link after **Sort** to
-order the list by **Title**, **Artist**, **Recently added**, **Year** or **Size**. Select a
+order the list by **Title**, **Artist**, **Recently added**, **Release date**,
+**Oldest release** or **Size**. Select a
 letter above the list to jump to it. For what each order means, see
 [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
 

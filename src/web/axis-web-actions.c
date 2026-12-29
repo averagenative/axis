@@ -27,9 +27,19 @@ typedef struct
 	gpointer                   user_data;
 } Part;
 
+/* A module's search of what it has, for one kind of title. */
+typedef struct
+{
+	AxisModuleSwitch      *sw;	/* its module's flag, or %NULL */
+	AxisMetaKind           kind;
+	AxisWebTitleFindFunc   find;
+	gpointer               user_data;
+} Finder;
+
 struct _AxisWebActions
 {
 	GPtrArray *parts;	/* of Part*: only added to before the first request */
+	GPtrArray *finders;	/* of Finder*: as @parts */
 };
 
 struct _AxisWebActionRun
@@ -45,12 +55,20 @@ part_free(Part *part)
 	g_free(part);
 }
 
+static void
+finder_free(Finder *finder)
+{
+	axis_module_switch_unref(finder->sw);
+	g_free(finder);
+}
+
 AxisWebActions *
 axis_web_actions_new(void)
 {
 	AxisWebActions *self = g_new0(AxisWebActions, 1);
 
 	self->parts = g_ptr_array_new_with_free_func((GDestroyNotify)part_free);
+	self->finders = g_ptr_array_new_with_free_func((GDestroyNotify)finder_free);
 	return self;
 }
 
@@ -60,6 +78,7 @@ axis_web_actions_free(AxisWebActions *self)
 	if (self == NULL)
 		return;
 	g_ptr_array_free(self->parts, TRUE);
+	g_ptr_array_free(self->finders, TRUE);
 	g_free(self);
 }
 
@@ -82,6 +101,44 @@ axis_web_actions_add(
 	part->free_figures = free_figures;
 	part->user_data = user_data;
 	g_ptr_array_add(self->parts, part);
+}
+
+void
+axis_web_actions_add_finder(
+	AxisWebActions        *self,
+	AxisModuleSwitch      *sw,
+	AxisMetaKind           kind,
+	AxisWebTitleFindFunc   find,
+	gpointer               user_data
+){
+	Finder *finder = g_new0(Finder, 1);
+
+	finder->sw = sw;
+	finder->kind = kind;
+	finder->find = find;
+	finder->user_data = user_data;
+	g_ptr_array_add(self->finders, finder);
+}
+
+gboolean
+axis_web_actions_find(
+	AxisWebActions  *self,
+	AxisMetaKind     kind,
+	const gchar     *words,
+	guint            most,
+	GArray         **ids,
+	GError         **error
+){
+	guint i;
+
+	for (i = 0; self != NULL && i < self->finders->len; i++) {
+		const Finder *finder = g_ptr_array_index(self->finders, i);
+
+		if (finder->kind == kind && (finder->sw == NULL || axis_module_switch_is_on(finder->sw)))
+			return finder->find(words, most, ids, finder->user_data, error);
+	}
+	*ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	return TRUE;
 }
 
 static gboolean

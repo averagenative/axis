@@ -1010,6 +1010,19 @@ axis_tv_store_list_cut(
 	GError                  **error
 );
 
+/* The titles of the series with a file in the library, managed or on disk,
+ * one of whose names holds @words, as the list's name filter reads it: at
+ * most @most, the one of exactly that name first, then by title.  One
+ * statement. */
+gboolean
+axis_tv_find_held(
+	AxisTv       *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+);
+
 /* The counts of @series (AxisTvOnDisk, a page's) against their data as of
  * @today: one statement. */
 gboolean

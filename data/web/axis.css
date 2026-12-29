@@ -3661,6 +3661,49 @@ a:focus-visible .chart-bar {
 	border-bottom-color: var(--link);
 }
 
+/* Under the tabs of the results, at the edge everything else starts on: the
+ * switch "In your library only", a link drawn as a check box, and what it
+ * shows. */
+.search-scope {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem 1rem;
+	margin: 0 0 1rem;
+	font-size: 0.875rem;
+}
+
+.scope-switch {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	color: var(--text);
+	text-decoration: none;
+}
+
+.scope-switch:hover {
+	text-decoration: underline;
+}
+
+.scope-switch::before {
+	content: "";
+	flex: none;
+	width: 1rem;
+	height: 1rem;
+	border: 1px solid var(--control-border);
+	border-radius: var(--radius);
+	color: var(--bg);
+	font-weight: 700;
+	line-height: 1rem;
+	text-align: center;
+}
+
+.scope-switch[aria-checked="true"]::before {
+	content: "\2713";
+	background: var(--link);
+	border-color: var(--link);
+}
+
 .tab-count {
 	font-size: 0.8125rem;
 	font-variant-numeric: tabular-nums;
@@ -6306,6 +6349,10 @@ a.folder-mark:hover {
 
 	.kind-tabs::-webkit-scrollbar {
 		display: none;
+	}
+
+	.scope-switch {
+		min-height: 2.75rem;
 	}
 
 	/* The letters run to both edges of the screen, as the tabs do, and are as

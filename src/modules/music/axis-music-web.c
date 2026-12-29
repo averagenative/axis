@@ -5506,6 +5506,18 @@ actions_library(
 	return album_had(album);
 }
 
+/* The search "In your library only". */
+static gboolean
+find_held(
+	const gchar  *words,
+	guint         most,
+	GArray      **ids,
+	gpointer      user_data,
+	GError      **error
+){
+	return axis_music_find_held(user_data, words, most, ids, error);
+}
+
 static void
 actions_free(gpointer figures)
 {
@@ -5521,6 +5533,7 @@ axis_music_web_register(
 	AxisWeb   *web
 ){
 	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, actions_free, self);
+	axis_web_add_title_finder(web, AXIS_META_KIND_ALBUM, find_held, self);
 	axis_web_add_attention_source(web, "the music provider's answers", unreadable_source, self);
 	axis_web_add_attention_source(web, "the albums", albums_source, self);
 	axis_web_add_attention_source(web, "the followed artists", follows_source, self);

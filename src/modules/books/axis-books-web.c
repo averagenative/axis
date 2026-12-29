@@ -3343,6 +3343,18 @@ actions_library(
 	return book_had(book);
 }
 
+/* The search "In your library only". */
+static gboolean
+find_held(
+	const gchar  *words,
+	guint         most,
+	GArray      **ids,
+	gpointer      user_data,
+	GError      **error
+){
+	return axis_books_find_held(user_data, words, most, ids, error);
+}
+
 static void
 actions_free(gpointer figures)
 {
@@ -3433,6 +3445,7 @@ axis_books_web_register(
 	AxisWeb   *web
 ){
 	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, actions_free, self);
+	axis_web_add_title_finder(web, AXIS_META_KIND_BOOK, find_held, self);
 	axis_web_add_attention_source(web, "the books provider's sign-in", signin_source, self);
 	axis_web_add_attention_source(web, "the books", books_source, self);
 	axis_web_add_helper_card(web, books_helpers_card, self);
