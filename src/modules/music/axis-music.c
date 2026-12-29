@@ -104,7 +104,7 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_MUSIC_SETTING_FIX_TAGS_KEEP, AXIS_SETTING_STRING_LIST, "Fields that Fix tags keeps in every album",
 	  "What Fix tags leaves as it is in the files of every album, one on each line: title, artist, album_artist, album, "
 	  "track, disc, date, original_date, release or compilation. Music settings has them as boxes to tick, and the "
-	  "switch of Fix tags. This version of Axis cannot compare or write the tags of files in your library yet.", 0, "", 0,
+	  "switch of Fix tags. This version of Axis cannot write the tags of files in your library yet.", 0, "", 0,
 	  AXIS_MUSIC_FIX_N_GROUPS, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE, AXIS_SETTING_INTEGER, "Share of a disk's free room for Fix tags' "
 	  "originals, in percent",
@@ -987,6 +987,7 @@ static const AxisNavEntry nav_entries[] = {
 	{ "Music settings", "/music/settings", 197, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ "Music on disk", "/music/on-disk", 198, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ "Import folder", AXIS_MUSIC_IMPORT_FOLDER_PATH, 199, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Tag plans", "/music/tags", 200, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

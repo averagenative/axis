@@ -613,6 +613,87 @@ axis_music_web_fix_keep_card(
 gchar *
 axis_music_web_fix_keep_posted(HtmxRequest *request);
 
+/* What every page of a comparison says. */
+#define AXIS_MUSIC_WEB_READS_ONLY "Nothing on this page writes, moves or renames a file, and this version of Axis " \
+	"cannot write the tags of files in your library at all."
+
+/* Tag plans, a comparison's page and the presses that start, stop and go on
+ * with one (axis-music-web-tags.c); an album's plan, and the files left as
+ * they are (axis-music-web-tags-album.c).  Both called by
+ * axis_music_web_register(). */
+void
+axis_music_web_tags_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+void
+axis_music_web_tags_album_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* The Tags card of an album's page, an administrator's: what it shows, read
+ * on a worker thread (%NULL in *@tags for an album without a song on disk),
+ * and the card; @on_plan: on the page of the plan, which it does not lead
+ * to. */
+typedef struct _AxisMusicAlbumTags AxisMusicAlbumTags;
+
+gboolean
+axis_music_album_tags_load(
+	AxisMusic            *self,
+	gint64                album_id,
+	AxisMusicAlbumTags  **tags,
+	GError              **error
+);
+
+void
+axis_music_album_tags_free(AxisMusicAlbumTags *tags);
+
+HtmxNode *
+axis_music_web_tags_card(
+	AxisMusic                 *self,
+	HtmxRequest               *request,
+	const AxisMusicAlbumTags  *tags,
+	gboolean                   on_plan
+);
+
+/* Pieces that both files draw with: @text as a <span>; and a count with a
+ * comma between thousands ("1 album", "2,400 albums"). */
+HtmxNode *
+axis_music_web_tags_words(const gchar *text);
+
+gchar *
+axis_music_web_tags_counted(
+	gint64       n,
+	const gchar *one,
+	const gchar *many
+);
+
+/* A form's hidden scope and id, for a post to /music/tags/compare. */
+void
+axis_music_web_tags_scope(
+	HtmxNode    *form,
+	const gchar *scope,
+	gint64       id
+);
+
+/* A nav of links "@path?show=<word>" with @now marked. */
+typedef struct
+{
+	const gchar *word;
+	const gchar *label;
+} AxisMusicWebShow;
+
+HtmxNode *
+axis_music_web_tags_shows(
+	const gchar            *path,
+	const gchar            *label,
+	const AxisMusicWebShow *shows,
+	guint                   n_shows,
+	const gchar            *now
+);
+
 /* Duplicates of music (axis-music-duplicates.c); called by
  * axis_music_web_register(). */
 void

@@ -3981,7 +3981,7 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "While it is off, Axis starts no new write of their tags and no new rename. While Fix "
 		"tags is off, Axis still finishes or puts back a write or a rename that it began, and releases the originals "
 		"it keeps.");
-	assert_contains(reply.body, "This version of Axis cannot compare or write the tags of files in your library yet");
+	assert_contains(reply.body, "This version of Axis cannot write the tags of files in your library yet");
 	assert_contains(reply.body, "href=\"/music/settings/fix-tags\"");
 	assert_contains(reply.body, ">Switch Fix tags on</a>");
 	assert_lacks(reply.body, "Switch Fix tags off");
@@ -3998,9 +3998,9 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Each original is kept in the recycle folder of its disk for at least a day, 2 days as "
 		"set now.");
 	assert_contains(reply.body, "Axis still finishes or puts back a write or a rename that it began");
-	assert_contains(reply.body, "This version of Axis cannot compare or write");
+	assert_contains(reply.body, "This version of Axis cannot write");
 	assert_contains(reply.body, "If you switch it on now, it stays on when you update Axis: a later version that can "
-		"compare and write is then permitted to write and rename, and does not show this page again.");
+		"write is then permitted to write and rename, and does not show this page again.");
 	assert_contains(reply.body, ">Leave it off</a>");
 	assert_csp_clean(reply.body);
 	save_page("fix-tags-switch.html", reply.body);
@@ -8969,6 +8969,658 @@ test_remove_and_files_stays_off(Fixture *fx, gconstpointer data)
 	assert_off_and_said(fx, album, &reply, "Remove and recycle its files");
 }
 
+/* ── Tag plans (stage 6, task 8.5) ──────────────────────────────── */
+
+#define TAG_PLANS "SELECT count(*) FROM music_tag_plan"
+#define TAG_JOBS  "SELECT count(*) FROM job WHERE kind = 'music.tags_compare'"
+
+/* @n albums by Bo Sample, "Paper Album 1" and on, of two songs each in a Music
+ * folder: rows alone, no file on disk.  Nothing runs the jobs. */
+static void
+paper_albums(
+	Fixture *fx,
+	guint    n
+){
+	const gint64 root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	g_autofree gchar *sql = g_strdup_printf(
+		"INSERT INTO meta_music_artist (mbid, name) VALUES ('33333333-0000-4000-8000-000000000001', 'Bo Sample');"
+		"INSERT INTO meta_title (kind, provider, provider_id, title, year) SELECT 'album', 'musicbrainz',"
+		" '66666666-0000-4000-8000-' || lpad(n::text, 12, '0'), 'Paper Album ' || n, 2018 FROM generate_series(1, %u) n;"
+		"INSERT INTO meta_music_group (title_id, primary_type, releases_fetched_at, releases_whole) SELECT id, 'album',"
+		" now(), true FROM meta_title WHERE provider_id LIKE '66666666-%%';"
+		"INSERT INTO meta_music_credit (title_id, artist_id, position) SELECT t.id, a.id, 0 FROM meta_title t,"
+		" meta_music_artist a WHERE t.provider_id LIKE '66666666-%%';"
+		"INSERT INTO music_album (title_id, profile_id) SELECT id, (SELECT min(id) FROM music_profile) FROM meta_title"
+		" WHERE provider_id LIKE '66666666-%%' ORDER BY id;"
+		"INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,"
+		" inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation, last_seen_generation,"
+		" changed_generation, changed) SELECT %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'Bo Sample/' || t.title || '/0' ||"
+		" s || '.mp3', 'audio', 1000, 1600000000, 0, 1600000000, 0, 800000 + 10 * t.id + s, 1, false, false, false,"
+		" 'present', 1, 1, 1, false FROM meta_title t, generate_series(1, 2) s WHERE t.provider_id LIKE '66666666-%%';"
+		"INSERT INTO music_file (album_id, file_id, format, came) SELECT a.id, f.id, 'mp3', 'identify' FROM music_album a"
+		" JOIN meta_title t ON t.id = a.title_id JOIN library_file f ON f.rel_path LIKE 'Bo Sample/' || t.title || '/%%'",
+		n, root, fx->volume_id);
+
+	switch_music(fx, TRUE);
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+static gint64
+paper_album(
+	Fixture *fx,
+	guint    n
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT a.id FROM music_album a JOIN meta_title t ON t.id = a.title_id"
+		" WHERE t.title = 'Paper Album %u'", n);
+
+	return query_int(fx, sql);
+}
+
+/* A comparison as a press makes one: its number. */
+static gint64
+tag_plan(
+	Fixture           *fx,
+	AxisMusicFixScope  scope,
+	gint64             id
+){
+	g_autoptr(GError) error = NULL;
+	gint64 plan = 0;
+
+	g_assert_true(axis_music_fix_plan(fx->music, scope, id, "alice", &plan, &error));
+	g_assert_no_error(error);
+	return plan;
+}
+
+/* What the comparison stores of every album of the last plan: song 1 changes
+ * in five values, keeps one value and has one that is the same; song 2 has an
+ * ID3v2.2 tag.  Its release is not certain, and 2 releases fit. */
+static void
+tags_compared(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db,
+		"UPDATE music_tag_album SET state = 'planned', compared_at = now(), candidates = '{1,2}', candidates_whole = true;"
+		"INSERT INTO music_tag_file (tag_album_id, music_file_id, library_file_id, root_id, rel_path, verdict, reason, inode,"
+		" size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, nlink, mode, uid, gid, region_sum, audio, id3_version, id3v1,"
+		" apev2, apev2_keys, length_ms, track_length_ms, outlier, fields)"
+		" SELECT a.id, m.id, l.id, l.root_id, l.rel_path, CASE WHEN l.rel_path LIKE '%/01.mp3' THEN 'changes' ELSE 'left' END,"
+		" CASE WHEN l.rel_path LIKE '%/02.mp3' THEN 'id3v22' END, 1, 1, 1, 0, 1, 0, 1, 420, 1000, 1000, repeat('a', 64),"
+		" 'mp3', '2.3', true, true, '{Title}', 185000, 250000, true, '{}' FROM music_tag_album a JOIN music_file m"
+		" ON m.album_id = a.album_id JOIN library_file l ON l.id = m.file_id;"
+		"INSERT INTO music_tag_change (tag_file_id, field, field_group, key, place, action, why, before, before_bytes, after)"
+		" SELECT f.id, x.* FROM music_tag_file f, (VALUES"
+		" ('album', 'album', 'TALB', 0, 'changed', NULL, '<script>alert(1)</script>', '\\x00'::bytea, 'Paper & \"Album\"'),"
+		" ('album_artist', 'album_artist', 'TPE2', 0, 'style', NULL, 'bo sample', '\\x00', 'Bo Sample'),"
+		" ('group_id', 'release', 'TXXX:MusicBrainz Release Group Id', 0, 'added', NULL, NULL, NULL,"
+		"  '66666666-0000-4000-8000-000000000001'),"
+		" ('barcode', 'release', 'TXXX:BARCODE', 0, 'added', NULL, NULL, NULL, '0123456789012'),"
+		" ('label', 'release', 'TXXX:<b>LABEL</b>', 0, 'removed', 'other_release', NULL, '\\xff', NULL),"
+		" ('title', 'title', 'TIT2', 0, 'kept', 'outlier', repeat('x', 400), NULL, 'Lantern Song'),"
+		" ('date', 'date', 'TYER', 0, 'kept', 'not_sure', '2018', NULL, '2019'),"
+		" ('track', 'track', 'TRCK', 0, 'same', NULL, '1', NULL, '1')) x WHERE f.verdict = 'changes';"
+		"UPDATE music_tag_plan SET state = 'ready', compared_at = now()");
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE kind ="
+		" 'music.tags_compare'");
+}
+
+static void
+assert_status(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *path,
+	guint        status
+){
+	AxisTestReply reply = get_as(fx, cookie, path);
+
+	if (reply.status != status)
+		g_test_message("GET %s", path);
+	g_assert_cmpuint(reply.status, ==, status);
+	axis_test_reply_clear(&reply);
+}
+
+/* A post of @form to @path, which leads to an address with @where in it. */
+static void
+press_as_admin(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *form,
+	const gchar *where
+){
+	AxisTestReply reply = post_as(fx, fx->admin, "/music/tags", path, form);
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), where);
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Only an administrator, and only by a press.  A viewer sees no
+ * page of a comparison and starts, stops and goes on with none; a post
+ * without the session's token does nothing; and opening every page starts
+ * nothing.
+ */
+static void
+test_tag_plans_who(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const presses[][2] = {
+		{ "/music/tags/compare", "scope=all&confirm=yes" },
+		{ "/music/tags/compare", "scope=album&id=1" },
+		{ "/music/tags/plans/1/stop", "" },
+		{ "/music/tags/plans/1/go-on", "" }
+	};
+	static const gchar *const pages[] = { "/music/tags", "/music/tags/compare", "/music/tags/compare?artist=1",
+		"/music/tags/compare?scope=all&confirm=yes", "/music/tags/plans/1", "/music/tags/plans/1/status",
+		"/music/tags/albums/1", "/music/albums/1", "/music/artists/1" };
+	g_autofree gchar *folder = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	paper_albums(fx, 1);
+	g_assert_cmpint(paper_album(fx, 1), ==, 1);
+	folder = g_strdup_printf("/music/tags/compare?folder=%" G_GINT64_FORMAT, query_int(fx, "SELECT max(id) FROM"
+		" library_root"));
+	/* Nothing is there, and opening the pages starts nothing. */
+	for (i = 0; i < G_N_ELEMENTS(pages); i++)
+		assert_status(fx, fx->admin, pages[i], strstr(pages[i], "/plans/") != NULL ? (strstr(pages[i], "status") != NULL ?
+			200 : 404) : 200);
+	assert_status(fx, fx->admin, folder, 200);
+	for (i = 0; i < 2; i++) {
+		assert_status(fx, fx->admin, presses[0][0], 200);
+		g_assert_cmpint(query_int(fx, TAG_PLANS), ==, 0);
+	}
+	/* No token, no start; a viewer, neither. */
+	for (i = 0; i < 2; i++) {
+		reply = axis_test_web_request(fx->session, fx->port, "POST", presses[i][0], fx->admin, NULL, presses[i][1]);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->viewer, "/music", presses[i][0], presses[i][1]);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, TAG_PLANS), ==, 0);
+	g_assert_cmpint(query_int(fx, TAG_JOBS), ==, 0);
+	/* The same for one that runs, and one that was cancelled. */
+	g_assert_cmpint(tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0), ==, 1);
+	for (i = 0; i < 7; i++)
+		assert_status(fx, fx->viewer, pages[i], 403);
+	assert_status(fx, fx->viewer, "/music/tags/plans/1/left?reason=id3v22", 403);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", presses[2][0], fx->admin, NULL, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", presses[2][0], NULL);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, TAG_JOBS " AND state = 'queued' AND NOT cancel_requested"), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'cancelled', cancel_requested = true, finished_at = now()"
+		" WHERE kind = 'music.tags_compare'");
+	for (i = 0; i < G_N_ELEMENTS(pages); i++)
+		assert_status(fx, fx->admin, pages[i], 200);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", presses[3][0], fx->admin, NULL, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", presses[3][0], NULL);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, TAG_JOBS), ==, 1);
+	/* A viewer's album and artist show nothing of it. */
+	reply = album_page(fx, fx->viewer, 1);
+	assert_lacks(reply.body, "/music/tags");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/music/artists/1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "/music/tags");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Every album only after the question.  The question says how
+ * many albums and files are read, that nothing is written, that it takes
+ * hours and how it is stopped; a post without its answer leads to it and
+ * starts nothing.  A second press shows the comparison that runs.
+ */
+static void
+test_tag_plans_confirm(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder_form = NULL;
+	g_autofree gchar *folder_page = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	paper_albums(fx, 3);
+	folder_form = g_strdup_printf("scope=folder&id=%" G_GINT64_FORMAT, query_int(fx, "SELECT max(id) FROM library_root"));
+	folder_page = g_strdup_printf("/music/tags/compare?folder=%" G_GINT64_FORMAT, query_int(fx, "SELECT max(id) FROM"
+		" library_root"));
+	g_assert_false(axis_music_fix_tags(fx->music));
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_contains(reply.body, ">Compare every album&#39;s tags</a>");
+	assert_contains(reply.body, "Nothing was compared yet.");
+	assert_contains(reply.body, "Nothing on this page writes, moves or renames a file, and this version of Axis cannot "
+		"write the tags of files in your library at all.");
+	assert_csp_clean(reply.body);
+	save_page("tag-plans-empty.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	press_as_admin(fx, "/music/tags/compare", "scope=all", "/music/tags/compare");
+	press_as_admin(fx, "/music/tags/compare", "scope=all&confirm=no", "/music/tags/compare");
+	press_as_admin(fx, "/music/tags/compare", "scope=artist&id=1", "/music/tags/compare?artist=1");
+	press_as_admin(fx, "/music/tags/compare", folder_form, folder_page);
+	g_assert_cmpint(query_int(fx, TAG_PLANS), ==, 0);
+	reply = post_as(fx, fx->admin, "/music/tags", "/music/tags/compare", "scope=everything&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", "/music/tags/compare", "scope=album&id=987654");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "There is no such album.");
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/music/tags/compare");
+	assert_contains(reply.body, "Compare every album&#39;s tags?</h1>");
+	assert_contains(reply.body, "Axis reads the tags of 6 files in 3 albums, one album after another, and lists what it "
+		"would change. It only reads: no file is written, moved or renamed.");
+	assert_contains(reply.body, "a large collection takes hours");
+	assert_contains(reply.body, "To stop it, open it from Tag plans and select Stop comparing.");
+	assert_contains(reply.body, ">Leave them</a>");
+	assert_csp_clean(reply.body);
+	save_page("tag-plans-question.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, folder_page);
+	assert_contains(reply.body, "Compare the tags in the library folder ");
+	assert_contains(reply.body, ">Compare these albums&#39; tags</button>");
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->admin, "/music/tags/compare?folder=987654", 404);
+	assert_status(fx, fx->admin, "/music/tags/compare?artist=x", 404);
+
+	press_as_admin(fx, "/music/tags/compare", "scope=all&confirm=yes", "/music/tags/plans/1?done=started");
+	g_assert_cmpint(query_int(fx, TAG_PLANS " WHERE scope = 'all' AND made_by = 'root'"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: comparison of tags 1 started (all 0) by=root *"), ==, 1);
+	/* Pressed again, from a page that was open: the one that runs. */
+	press_as_admin(fx, "/music/tags/compare", "scope=all&confirm=yes", "/music/tags/plans/1?done=running");
+	g_assert_cmpint(query_int(fx, TAG_PLANS), ==, 1);
+	g_assert_cmpint(query_int(fx, TAG_JOBS), ==, 1);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?done=running");
+	assert_contains(reply.body, "This comparison runs already, so nothing new was started.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/compare");
+	assert_contains(reply.body, "These albums are being compared now.");
+	assert_contains(reply.body, "href=\"/music/tags/plans/1\"");
+	assert_lacks(reply.body, "name=\"confirm\"");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): A comparison is stopped and gone on with.  Its page says how
+ * far it is and has Stop comparing; after it, and after a job that failed for
+ * good, it says so, with why, and Go on comparing queues one job for what is
+ * left.  Without that press nothing goes on.
+ */
+static void
+test_tag_plans_stop(Fixture *fx, gconstpointer data)
+{
+	static const gchar page[] = "/music/tags/plans/1";
+	AxisTestReply reply;
+
+	(void)data;
+	paper_albums(fx, 3);
+	g_assert_cmpint(tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'planned', compared_at = now() WHERE place = 0");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Tags compared: Every album</h1>");
+	assert_contains(reply.body, "1 of 3 albums done.");
+	assert_contains(reply.body, "It waits for its turn");
+	assert_contains(reply.body, "Asked for by alice at ");
+	assert_contains(reply.body, "hx-get=\"/music/tags/plans/1/status\"");
+	assert_contains(reply.body, ">Stop comparing</button>");
+	assert_lacks(reply.body, "Go on comparing</button>");
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-running.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* The part that is polled: what the job says, and no more while it runs. */
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'running', attempts = 1, lease_token = gen_random_uuid(),"
+		" lease_expires_at = now() + interval '1 hour', started_at = now(), progress_message ="
+		" 'Comparing tags: 1 of 3 albums; waiting for an import' WHERE kind = 'music.tags_compare'");
+	reply = get_part(fx, fx->admin, "/music/tags/plans/1/status");
+	assert_contains(reply.body, "Comparing tags: 1 of 3 albums; waiting for an import");
+	assert_lacks(reply.body, "<h1");
+	g_assert_null(axis_test_reply_header(&reply, "HX-Refresh"));
+	axis_test_reply_clear(&reply);
+
+	/* Stopped while it runs: it says so until the job has heard of it. */
+	press_as_admin(fx, "/music/tags/plans/1/stop", NULL, "/music/tags/plans/1?done=stopping");
+	g_assert_cmpint(query_int(fx, TAG_JOBS " AND state = 'running' AND cancel_requested"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: comparison of tags 1 stopped by=root *"), ==, 1);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "It is stopping, after the file in hand.");
+	assert_lacks(reply.body, "Stop comparing</button>");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'cancelled', finished_at = now(), lease_token = NULL,"
+		" lease_expires_at = NULL WHERE kind = 'music.tags_compare'");
+	reply = get_part(fx, fx->admin, "/music/tags/plans/1/status");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "HX-Refresh"), ==, "true");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, ">Cancelled</span>");
+	assert_contains(reply.body, "The comparison was cancelled.");
+	assert_contains(reply.body, ">Go on comparing</button>");
+	assert_lacks(reply.body, "hx-get=\"/music/tags");
+	save_page("tag-plan-cancelled.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/compare");
+	assert_contains(reply.body, "An earlier comparison of these albums ended before it was done.");
+	axis_test_reply_clear(&reply);
+	press_as_admin(fx, "/music/tags/plans/1/stop", NULL, "done=nothing-to-stop");
+	g_assert_cmpint(query_int(fx, TAG_JOBS), ==, 1);
+
+	/* Gone on with: one job, also of two presses, and the same plan. */
+	press_as_admin(fx, "/music/tags/plans/1/go-on", NULL, "/music/tags/plans/1?done=going-on");
+	press_as_admin(fx, "/music/tags/plans/1/go-on", NULL, "/music/tags/plans/1?done=nothing-left");
+	g_assert_cmpint(query_int(fx, TAG_JOBS " AND state = 'queued'"), ==, 1);
+	g_assert_cmpint(query_int(fx, TAG_PLANS), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_album WHERE state = 'planned'"), ==, 1);
+
+	/* Its job failed for good: why, on the page and in the list. */
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'failed', finished_at = now() + interval '1 minute', last_error ="
+		" 'the database is <away>' WHERE kind = 'music.tags_compare' AND state = 'queued'");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "The comparison stopped: the database is &lt;away&gt;");
+	assert_contains(reply.body, ">Go on comparing</button>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_contains(reply.body, ">Stopped</span>");
+	assert_contains(reply.body, "1 of 3");
+	assert_lacks(reply.body, ">Comparing</span>");
+	assert_csp_clean(reply.body);
+	save_page("tag-plans.html", reply.body);
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): Off by default; The album's Tags card.  An album with songs
+ * has the card for an administrator: Compare tags starts at once, a second
+ * press starts nothing, and the last comparison is in one line with the way
+ * to its plan.
+ */
+static void
+test_tags_card(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *link = NULL;
+	AxisTestReply reply;
+	gint64 album;
+
+	(void)data;
+	paper_albums(fx, 2);
+	album = paper_album(fx, 2);
+	form = g_strdup_printf("scope=album&id=%" G_GINT64_FORMAT, album);
+	link = g_strdup_printf("href=\"/music/tags/albums/%" G_GINT64_FORMAT "\"", album);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "id=\"tags\"");
+	assert_contains(reply.body, ">Compare tags</button>");
+	assert_contains(reply.body, "Fix tags is off in ");
+	assert_contains(reply.body, "href=\"/music/settings#fix-tags\"");
+	assert_contains(reply.body, "this version of Axis cannot write the tags of files in your library.");
+	assert_lacks(reply.body, link);
+	save_page("album-tags-none.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	press_as_admin(fx, "/music/tags/compare", form, "/music/tags/plans/1?done=started");
+	press_as_admin(fx, "/music/tags/compare", form, "/music/tags/plans/1?done=running");
+	g_assert_cmpint(query_int(fx, TAG_JOBS), ==, 1);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "This album is being compared now.");
+	assert_contains(reply.body, "href=\"/music/tags/plans/1\"");
+	assert_lacks(reply.body, ">Compare tags</button>");
+	axis_test_reply_clear(&reply);
+	/* It does not read: why, and when it is tried again. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET tries = 1, error = 'The disk gave an error at 01.mp3.',"
+		" try_at = now() + interval '1 minute'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "This album could not be read: The disk gave an error at 01.mp3. The next try is at ");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET tries = 0, error = NULL, try_at = NULL");
+
+	tags_compared(fx);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "2 files: 5 values would change in 1 of them. 1 is left as it is.");
+	assert_contains(reply.body, "Last compared at ");
+	assert_contains(reply.body, link);
+	assert_contains(reply.body, ">Open the plan</a>");
+	assert_contains(reply.body, ">Compare again</button>");
+	assert_csp_clean(reply.body);
+	save_page("album-tags.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* Left out: why, and what to do. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_file; UPDATE music_tag_album SET state = 'left',"
+		" reason = 'changed_since_scan', candidates = '{}', candidates_whole = false");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Axis leaves this album out. A file of it changed since the last scan. Scan its library "
+		"folder, and then compare the album again.");
+	axis_test_reply_clear(&reply);
+	/* An album with no song has no card. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file");
+	reply = album_page(fx, fx->admin, album);
+	assert_lacks(reply.body, "id=\"tags\"");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): The preview.  Every value that a write changes or removes is
+ * listed by its key, with what it is now, after and why; an outlier's row has
+ * both lengths; a value out of a file is text, whatever it holds.
+ */
+static void
+test_tag_plan_album(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autoptr(GString) long_value = g_string_new(NULL);
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	paper_albums(fx, 1);
+	path = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 1));
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Compare tags</button>");
+	axis_test_reply_clear(&reply);
+	tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	tags_compared(fx);
+
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis is not sure which edition these files are: they may be any of 2.");
+	assert_contains(reply.body, "choose the release on the album&#39;s page</a>");
+	assert_contains(reply.body, "Axis would change 1 of 2 files. Values: 1 changed, 1 in style only, 2 added, 1 removed.");
+	assert_contains(reply.body, "1 file: It has an ID3v2.2 tag.");
+	assert_lacks(reply.body, ">Open the plan</a>");
+	assert_contains(reply.body, "2 of them have an old ID3v1 tag, and 2 an APEv2 tag.");
+	assert_contains(reply.body, "2 APEv2 tags hold titles, artists or other values that Axis writes.");
+	assert_contains(reply.body, "Bo Sample/Paper Album 1/01.mp3");
+	assert_contains(reply.body, "Left as it is: It has an ID3v2.2 tag.");
+	/* The hostile album title, and a frame's name out of the file. */
+	assert_contains(reply.body, "<bdi>&lt;script&gt;alert(1)&lt;/script&gt;</bdi>");
+	assert_contains(reply.body, "<bdi>Paper &amp; &quot;Album&quot;</bdi>");
+	assert_contains(reply.body, "<code>TXXX:&lt;b&gt;LABEL&lt;/b&gt;</code>");
+	assert_lacks(reply.body, "<script>alert");
+	assert_lacks(reply.body, "<b>LABEL");
+	assert_contains(reply.body, "<code>TXXX:MusicBrainz Release Group Id</code>");
+	assert_contains(reply.body, "Not readable as text");
+	assert_contains(reply.body, "it is another release&#39;s");
+	assert_contains(reply.body, "its length is 3:05, its track&#39;s 4:10; it may be another version");
+	assert_contains(reply.body, "Axis is not sure of the edition");
+	assert_contains(reply.body, "1 more value is the same already.");
+	/* What is kept stays: Axis's own value is not shown as its future. */
+	assert_lacks(reply.body, "Lantern Song");
+	assert_lacks(reply.body, "TRCK");
+	/* 300 characters of the 400. */
+	for (i = 0; i < 300; i++)
+		g_string_append_c(long_value, 'x');
+	g_string_append(long_value, " ...");
+	assert_contains(reply.body, long_value->str);
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-album.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* Nothing there but Compare again posts to Music. */
+	reply = get_as(fx, fx->admin, path);
+	{
+		g_auto(GStrv) forms = g_strsplit(reply.body, "action=\"/music", -1);
+
+		g_assert_cmpuint(g_strv_length(forms), ==, 2);
+		g_assert_true(g_str_has_prefix(forms[1], "/tags/compare\""));
+	}
+	axis_test_reply_clear(&reply);
+
+	/* A release that is certain, by each way. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET certain_by = 'person'");
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "Axis is sure which release this is: a person chose it.");
+	assert_lacks(reply.body, "not sure which edition");
+	axis_test_reply_clear(&reply);
+	/* The matched release alone. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET certain_by = NULL, candidates = '{1}'");
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "It would write only the album&#39;s MusicBrainz id and the original date");
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->admin, "/music/tags/albums/987654", 404);
+	assert_status(fx, fx->admin, "/music/tags/albums/x", 404);
+}
+
+/*
+ * Spec (music): The plan of many albums, and the files left as they are.  The
+ * changes by group, each file once; the albums by what was found; those left
+ * out and those that failed, in words; the files of one reason; and pages.
+ */
+static void
+test_tag_plan_many(Fixture *fx, gconstpointer data)
+{
+	static const gchar page[] = "/music/tags/plans/1";
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	paper_albums(fx, 60);
+	g_assert_cmpint(tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ARTIST, query_int(fx, "SELECT min(id) FROM meta_music_artist")), ==,
+		1);
+	tags_compared(fx);
+	/* The first is left out, the second failed, the third has nothing. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_file WHERE tag_album_id IN (SELECT id FROM music_tag_album WHERE"
+		" place < 2);"
+		"UPDATE music_tag_album SET state = 'left', reason = 'folder_not_sure' WHERE place = 0;"
+		"UPDATE music_tag_album SET state = 'failed', compared_at = NULL, tries = 5, error = 'It <does> not read.'"
+		" WHERE place = 1;"
+		"DELETE FROM music_tag_change c USING music_tag_file f, music_tag_album a WHERE f.id = c.tag_file_id AND a.id ="
+		" f.tag_album_id AND a.place = 2;"
+		"UPDATE music_tag_file f SET verdict = 'matches' FROM music_tag_album a WHERE a.id = f.tag_album_id AND a.place = 2"
+		" AND f.verdict = 'changes'");
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Tags compared: The albums of Bo Sample</h1>");
+	assert_contains(reply.body, ">Done</span>");
+	assert_contains(reply.body, "1 album could not be read after 5 tries.");
+	assert_contains(reply.body, "116 files were compared. Axis would change the tags of 57, 1 already matches, and 58 would be "
+		"left as they are.");
+	{
+		/* (The release: two values added and one removed in each file.) */
+		g_autoptr(GRegex) release = g_regex_new("<td[^>]*>The release</td><td[^>]*>57</td><td[^>]*>0</td><td[^>]*>0</td>"
+			"<td[^>]*>57</td>", 0, 0, NULL);
+		g_autoptr(GRegex) rows = g_regex_new(">\\s+<", 0, 0, NULL);
+		g_autofree gchar *flat = g_regex_replace_literal(rows, reply.body, -1, 0, "><", 0, NULL);
+
+		g_assert_true(g_regex_match(release, flat, 0, NULL));
+	}
+	assert_contains(reply.body, "1 album: Axis is not sure that its folder holds this album.");
+	assert_contains(reply.body, "href=\"/music/tags/plans/1/left?reason=id3v22\"");
+	assert_contains(reply.body, ">58 files</a>");
+	assert_contains(reply.body, "Would change 1 of 2 files. 1 left as it is. Axis is not sure which edition it is.");
+	assert_contains(reply.body, "href=\"/music/tags/plans/1?show=all&amp;page=2\"");
+	assert_lacks(reply.body, "Stop comparing</button>");
+	assert_lacks(reply.body, "Go on comparing</button>");
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-many.html", reply.body);
+	{
+		g_auto(GStrv) rows = g_strsplit(reply.body, "href=\"/music/tags/albums/", -1);
+
+		/* (50 on a page, one of them the album that failed.) */
+		g_assert_cmpuint(g_strv_length(rows) - 1, ==, 49);
+	}
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?show=failed");
+	assert_contains(reply.body, "Could not be read after 5 tries: It &lt;does&gt; not read.");
+	assert_lacks(reply.body, "Would change 1 of 2 files.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?show=left");
+	assert_contains(reply.body, "Left out: Axis is not sure that its folder holds this album.");
+	assert_lacks(reply.body, "Would change 1 of 2 files.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?show=same");
+	assert_contains(reply.body, "Nothing to change. 1 left as it is.");
+	assert_lacks(reply.body, "Would change 1 of 2 files.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?show=waiting");
+	assert_contains(reply.body, "No album here.");
+	axis_test_reply_clear(&reply);
+
+	/* The files of one reason, and no reason that Axis has no words for. */
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1/left?reason=id3v22");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "58 files: It has an ID3v2.2 tag.");
+	assert_contains(reply.body, "Bo Sample/Paper Album 60/02.mp3");
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-left.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* (A reason of a later version, which this one has no words for.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET reason = 'made_up' WHERE id = (SELECT max(id) FROM"
+		" music_tag_file WHERE verdict = 'left')");
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1/left?reason=made_up");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "1 file: For another reason.");
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->admin, "/music/tags/plans/1/left?reason=read_only", 404);
+	assert_status(fx, fx->admin, "/music/tags/plans/1/left?reason=%3Cb%3E", 404);
+	assert_status(fx, fx->admin, "/music/tags/plans/1/left", 404);
+
+	/* An album of 30 files: 25 on a page. */
+	for (i = 1; i <= 28; i++) {
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO music_tag_file (tag_album_id, rel_path, verdict, reason) SELECT"
+			" id, 'Bo Sample/Paper Album 9/more-%02u.mp3', 'left', 'read_only' FROM music_tag_album WHERE place = 59", i);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	{
+		g_autofree gchar *path = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, query_int(fx, "SELECT album_id"
+			" FROM music_tag_album WHERE place = 59"));
+		g_auto(GStrv) files = NULL;
+
+		reply = get_as(fx, fx->admin, path);
+		files = g_strsplit(reply.body, "<h3", -1);
+		g_assert_cmpuint(g_strv_length(files) - 1, ==, 25);
+		assert_contains(reply.body, "?page=2\"");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
+ * A press on Compare tags with the module's jobs running: the comparison is
+ * made and its page says what came of it.  (Storage is read-only in this
+ * test, so the album is left out.)
+ */
+static void
+test_tag_plan_runs(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	(void)data;
+	paper_albums(fx, 1);
+	start_jobs(fx);
+	press_as_admin(fx, "/music/tags/compare", "scope=album&id=1", "/music/tags/plans/1?done=started");
+	g_assert_true(axis_test_wait_query(fx->t->db, "SELECT state FROM music_tag_plan", "ready", AXIS_TEST_WAIT_MS));
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1");
+	assert_contains(reply.body, "Tags compared: Paper Album 1</h1>");
+	assert_contains(reply.body, ">Done</span>");
+	assert_contains(reply.body, ">Open the album&#39;s plan</a>");
+	assert_contains(reply.body, "Left out: The setting Read-only storage is on, so Axis changes no file on your disks.");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -9068,6 +9720,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags", Fixture, NULL, test_tags);
 	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-switch", Fixture, NULL, test_fix_tags_switch);
 	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-kept-too-short", Fixture, WITH_IMPORTS, test_fix_tags_kept_too_short);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tags-card", Fixture, NULL, test_tags_card);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-who", Fixture, NULL, test_tag_plans_who);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-confirm", Fixture, NULL, test_tag_plans_confirm);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-stop", Fixture, NULL, test_tag_plans_stop);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-preview", Fixture, NULL, test_tag_plan_album);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-many", Fixture, NULL, test_tag_plan_many);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-runs", Fixture, NULL, test_tag_plan_runs);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/only-new", Fixture, NULL, test_follow_only_new);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/types", Fixture, NULL, test_follow_types);

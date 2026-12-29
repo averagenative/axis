@@ -689,9 +689,61 @@ library already.
 ## Fix the tags of files in your library
 
 Fix tags is for the MP3 and FLAC files that are already in your Music
-folders. It isn't ready to use: this version of Axis can't compare or write
-the tags of those files. You can already make these choices, and Axis keeps
-them for the version that can:
+folders. This version of Axis can compare their tags with what MusicBrainz
+says, and show you what it would change. It can't write the tags of those
+files yet.
+
+### Compare the tags
+
+Comparing only reads your files. Axis doesn't write, move or rename any, and
+you can compare while Fix tags is off. Only an administrator can compare
+tags or see what a comparison found.
+
+To compare one album, open its page and select **Compare tags** in the
+**Tags** card. The comparison starts at once. When it's done, select **Open
+the plan** in the card. The plan lists each file with every value that Axis
+would change, add or remove: what it is now, what it would be after, and
+why. It also says which files Axis would leave as they are, and why.
+
+To compare more than one album:
+
+1. Choose the albums:
+   - For every album, open **Media**, then **Music**, then **Tag plans**, and
+     select **Compare every album's tags**.
+   - For one library folder, select its button on the same page. The buttons
+     are there when more than one Music folder has songs.
+   - For one artist, open the artist's page and select **Compare these
+     albums' tags**.
+2. Read the page that opens. It says how many albums and files Axis reads.
+3. Select the filled button to start, or **Leave them**.
+
+A large collection takes hours, because a comparison gives way to other work.
+Axis rests after each file. Before each album it waits, for up to a minute,
+while an import, a conversion, a scan or the recognition of music runs. You
+can leave the page: **Tag plans** lists each comparison and how far it is. An
+album that you compare by itself goes before a longer comparison.
+
+To stop a comparison, open it from **Tag plans** and select **Stop
+comparing**. The albums compared until then stay compared. To compare the
+rest later, select **Go on comparing** on the same page. Axis never goes on
+with a stopped comparison by itself.
+
+If you ask for the same albums again while they're being compared, Axis shows
+you the comparison that runs and doesn't start another.
+
+These are the outcomes that need something from you:
+
+| What the page says | What to do |
+|---|---|
+| A file of the album changed since the last scan | Scan the album's library folder, and then compare the album again |
+| Axis isn't sure which edition the files are | Choose the release on the album's page, and compare the album again. Until then, Axis would leave the facts of the release as they are |
+| Axis isn't sure that the folder holds the album | Answer the question in **Music on disk** |
+| An album could not be read | Look at the error, which names the file. Axis tries the album five times, over about two and a half hours, and goes on with the others meanwhile |
+
+### Choose what Fix tags keeps
+
+You can already make these choices. A comparison respects the fields that you
+keep:
 
 1. Open **Media**, then **Music**, then **Music settings**.
 2. In the **What Fix tags keeps** card, tick each group of fields that Axis
@@ -700,6 +752,8 @@ them for the version that can:
    percent, that Fix tags may use for the originals that it keeps. The
    default is 50 percent.
 4. Select **Save what Fix tags keeps**.
+
+### Switch Fix tags on or off
 
 Fix tags is off until an administrator switches it on. To switch it on,
 select **Switch Fix tags on** in the **Fix tags** card. A page says what the
@@ -952,8 +1006,8 @@ it.
 
 - Play a song for someone who isn't an administrator, or convert a song
   that a browser can't play. See [Play music in Axis](40-play-music-in-axis.md).
-- Fix the tags of files that are in the library already, or write tags
-  into Ogg Vorbis, Opus or M4A files.
+- Write the tags of files that are in the library already (it can compare
+  them), or write tags into Ogg Vorbis, Opus or M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
 - Take an album's MusicBrainz id from an indexer's answer: a release is
@@ -1155,8 +1209,10 @@ it.
   make. So is the job that compares many albums: its pace, its waits for
   other work, a stop and a restart in the middle, a cancel, a disk that
   fails or is away, a database that is away, an album in which Axis ends or
-  that is removed meanwhile, and that nothing starts it by itself. No page
-  of this version starts that job. Not tested: a disk that is mounted
+  that is removed meanwhile, and that nothing starts it by itself. The
+  pages that start, stop, go on with and show a comparison are covered by
+  `tests/test-web-music.c` (`/web/music/tags-card`, `/web/music/tag-plans-*`
+  and `/web/music/tag-plan-*`), mostly on rows that the tests make. Not tested: a disk that is mounted
   read-only, a real crash of Axis (the tests leave a job's thread where it
   is, and take its job back), and a real collection.
 - Not run against a real download of music, or against files that

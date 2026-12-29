@@ -7,8 +7,8 @@
  * library, through a plan that a person reviewed.  Here are its settings
  * and the groups of fields that a person may keep; the Fix tags cards of
  * Music settings, and the page that switches it on, are in
- * axis-music-web-fix.c.  Nothing compares or writes a tag yet: the
- * comparison is task 8.4 and the run task 8.7.
+ * axis-music-web-fix.c.  Nothing writes a tag yet: the comparison
+ * (axis-music-fix-compare.c) only reads, and the run is task 8.7.
  */
 
 #include "modules/music/axis-music-private.h"

@@ -532,8 +532,9 @@ axis_music_file_tag_fields(
 /* ── Fix tags: comparing an album's tags (axis-music-fix-compare.c) ── */
 
 /* The job that compares the albums of a plan (axis-music-fix-walk.c), on a
- * queue of its own, one at a time.  It has no schedule, and only
- * axis_music_fix_plan() and the job itself queue it. */
+ * queue of its own, one at a time.  It has no schedule: a
+ * person's press queues it (axis_music_fix_plan_ask(), and _go_on() for one
+ * that was cancelled or stopped), and the job itself for what is left. */
 #define AXIS_MUSIC_FIX_COMPARE_KIND     "music.tags_compare"
 #define AXIS_MUSIC_FIX_COMPARE_QUEUE    "music.tags_compare"
 /* How often a job of a comparison is tried, when the database went away while
@@ -577,7 +578,7 @@ typedef enum
  * Makes a plan of the albums, each still to be compared, and queues the job
  * that compares them, in one transaction.  Albums without a song on disk are
  * not in a plan of several.  Only for a person's request: nothing in Axis
- * calls it by itself.  An album's plan goes before an artist's, and that
+ * calls it by itself, and the pages call axis_music_fix_plan_ask().  An album's plan goes before an artist's, and that
  * before a folder's or every album's.  An older plan gives up the albums of
  * this one that it has still to compare, unless it goes first; what was
  * compared before stays until the album is compared again.  Reads no file;
@@ -594,6 +595,77 @@ axis_music_fix_plan(
 	const gchar        *made_by,
 	gint64             *plan_id,
 	GError            **error
+);
+
+/**
+ * axis_music_fix_plan_ask:
+ * @self: the module
+ * @scope: what is to be compared
+ * @id: as for axis_music_fix_plan()
+ * @made_by: who asks
+ * @plan_id: (out): the plan
+ * @started: (out): whether it is a new one
+ * @error: (nullable): return location for an error
+ *
+ * A person's press on a page: axis_music_fix_plan(), but where a comparison
+ * of the same albums goes on already, that one is given back and nothing is
+ * started, since a second plan would begin again from the first album.  Of
+ * two presses at once, one starts.  Blocks: not for the main loop.
+ *
+ * Returns: as axis_music_fix_plan()
+ */
+gboolean
+axis_music_fix_plan_ask(
+	AxisMusic          *self,
+	AxisMusicFixScope   scope,
+	gint64              id,
+	const gchar        *made_by,
+	gint64             *plan_id,
+	gboolean           *started,
+	GError            **error
+);
+
+/**
+ * axis_music_fix_plan_stop:
+ * @self: the module
+ * @plan: a plan (music_tag_plan)
+ * @stopping: (out): whether there was a job to stop
+ * @error: (nullable): return location for an error
+ *
+ * Cancels the plan's jobs: one that waits ends at once, one that runs after
+ * the file in hand, once it hears of it.  The albums that were compared stay
+ * so.  Blocks: not for the main loop.
+ *
+ * Returns: %FALSE on a database error
+ */
+gboolean
+axis_music_fix_plan_stop(
+	AxisMusic  *self,
+	gint64      plan,
+	gboolean   *stopping,
+	GError    **error
+);
+
+/**
+ * axis_music_fix_plan_go_on:
+ * @self: the module
+ * @plan: a plan (music_tag_plan) that was cancelled or stopped
+ * @queued: (out): %FALSE when there is nothing to go on with: no such plan,
+ *   none of its albums is left to compare, or a job of it waits or runs
+ * @error: (nullable): return location for an error
+ *
+ * Queues a job for the albums of the plan that are still to be compared, also
+ * when its last job is no longer kept.  Only for a person's press.  Blocks:
+ * not for the main loop.
+ *
+ * Returns: %FALSE on a database error
+ */
+gboolean
+axis_music_fix_plan_go_on(
+	AxisMusic  *self,
+	gint64      plan,
+	gboolean   *queued,
+	GError    **error
 );
 
 /**
@@ -675,6 +747,23 @@ axis_music_fix_compare(
 	GCancellable  *cancellable,
 	GError       **error
 );
+
+/* What a plan's codes mean, in words for a person (axis-music-fix-words.c):
+ * why an album is left out (a sentence); why a file is left as it is (a
+ * sentence without its full stop); why a value is kept or goes (a part of a
+ * sentence); and the field that a value is of.  %NULL for a code that is not
+ * known. */
+const gchar *
+axis_music_fix_album_reason_words(const gchar *code);
+
+const gchar *
+axis_music_fix_file_reason_words(const gchar *code);
+
+const gchar *
+axis_music_fix_why_words(const gchar *code);
+
+const gchar *
+axis_music_fix_field_words(const gchar *name);
 
 /* @fields as a plan stores them, a JSON object of those with a value, each
  * cleaned; and read back (cleared first; %FALSE when @json is none). */
