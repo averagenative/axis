@@ -23,7 +23,8 @@ typedef struct
 static const Words album_reasons[] = {
 	{ "no_songs", "It has no song in your library." },
 	{ "import_running", "An import of it was running. Compare it again once the import is done." },
-	{ "storage_read_only", "The setting Read-only storage is on, so Axis changes no file on your disks." },
+	/* (Of a comparison by an earlier version, which read no file then.) */
+	{ "storage_read_only", "Read-only storage was on, and Axis read no file of it. Compare it again." },
 	{ "folder_not_sure", "Axis is not sure that its folder holds this album. Music on disk asks you which album it "
 	  "is." },
 	{ "several_releases", "Its songs are matched to more than one release." },
@@ -31,6 +32,12 @@ static const Words album_reasons[] = {
 	{ "changed_since_scan", "A file of it changed since the last scan. Scan its library folder, and then compare the "
 	  "album again." },
 	{ "chosen_not_matched", "Its songs are matched to another release than the one chosen for it." },
+	/* (What the pages work out of a comparison, and no row stores.) */
+	{ "skipped", "A person skips it." },
+	{ "was_skipped", "A person skipped it when it was compared, and does not now. Compare it again." },
+	{ "file_left", "It has a file that Axis cannot write. A run writes a whole album or none of it, so that a player does "
+	  "not show the album as two." },
+	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
 	{ NULL, NULL }
 };
 
