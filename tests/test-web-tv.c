@@ -875,7 +875,7 @@ test_pages(Fixture *fx, gconstpointer data)
 	/* (The name filter is a GET form: it changes nothing.) */
 	assert_lacks(reply.body, "action=\"/series\" method=\"post\"");
 	assert_lacks(reply.body, "action=\"/series/");
-	assert_contains(reply.body, "<form class=\"list-filter\" action=\"/series\" method=\"get\" role=\"search\">");
+	assert_contains(reply.body, "<form class=\"list-filter list-filters\" action=\"/series\" method=\"get\" role=\"search\">");
 	assert_csp_clean(reply.body);
 	/* By name, the views, a page. */
 	{
