@@ -2624,7 +2624,7 @@ edition_words(const gchar *misfit)
  * that ($2 is the one its songs are matched to), and the recording that Axis
  * has it as: not that of a track of $2 which no other release of the album
  * has, as nothing but the match itself says that one.  Last the length that
- * it is off its track, its library folder, and that recording's title. */
+ * it is off its track, and its library folder. */
 #define SONGS_SAID_SQL \
 	"SELECT f.file_id, lf.rel_path, coalesce(m.duration_ms, p.duration_ms, f.length_ms, 0), coalesce(m.track, 0)," \
 	" coalesce(m.disc, 0), m.title, m.artist, m.album, m.recording_id, coalesce(f.track_id, 0)," \
@@ -2632,8 +2632,7 @@ edition_words(const gchar *misfit)
 	" CASE WHEN t.release_id IS DISTINCT FROM $2::bigint OR EXISTS (SELECT 1 FROM meta_music_track o" \
 	"  JOIN meta_music_release r ON r.id = o.release_id AND r.title_id = a.title_id" \
 	"  WHERE o.recording_id = t.recording_id AND o.release_id <> t.release_id) THEN c.mbid END," \
-	" coalesce(f.length_off_ms, 0), lf.root_id, (SELECT r.name FROM library_root r WHERE r.id = lf.root_id)," \
-	" coalesce(t.title, c.title)" \
+	" coalesce(f.length_off_ms, 0), lf.root_id, (SELECT r.name FROM library_root r WHERE r.id = lf.root_id)" \
 	" FROM music_file f JOIN music_album a ON a.id = f.album_id JOIN library_file lf ON lf.id = f.file_id" \
 	" LEFT JOIN meta_music_track t ON t.id = f.track_id" \
 	" LEFT JOIN meta_music_recording c ON c.id = coalesce(t.recording_id, f.recording_id)" \
@@ -2736,13 +2735,14 @@ song_name(
 }
 
 /* Its file's name (song_name()); and, where its title says another song than
- * track @against, which its earlier match says, both titles. */
+ * track @against, which @whose words name, both titles. */
 static gchar *
 song_said(
 	AxisDbResult   *rows,
 	guint           i,
 	const DiskFile *file,
-	const Track    *against
+	const Track    *against,
+	const gchar    *whose
 ){
 	g_autofree gchar *name = song_name(rows, i);
 	g_autofree gchar *own = NULL;
@@ -2752,13 +2752,14 @@ song_said(
 		return g_steal_pointer(&name);
 	own = clean_text(file->title, -1, TITLE_SAID_CHARS);
 	theirs = clean_text(against->title, -1, TITLE_SAID_CHARS);
-	return g_strdup_printf("%s (its title is \"%s\", and its earlier match is \"%s\")", name, own != NULL ? own : "",
+	return g_strdup_printf("%s (its title is \"%s\", and %s is \"%s\")", name, own != NULL ? own : "", whose,
 		theirs != NULL ? theirs : "");
 }
 
 /* The artists of @release's tracks into @tracks (release_facts()): a track's
- * own credit, or the release's where it has none; %NULL where neither is
- * stored.  For a release that a person chose alone: recognition weighs a track
+ * own credit, or the release's where it has none, with a comma between two,
+ * whatever joins them there, so that a guest is looked for in one name at a time
+ * (axis_music_title_form_track()); %NULL where neither is stored.  For a release that a person chose alone: recognition weighs a track
  * without them. */
 static gboolean
 credit_tracks(
@@ -2774,7 +2775,7 @@ credit_tracks(
 	guint i;
 
 #define CREDIT_OF(owner) \
-	"(SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)" \
+	"(SELECT string_agg(coalesce(c.credited, ar.name), ', ' ORDER BY c.position)" \
 	" FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c." owner ")"
 	if (!axis_db_conn_exec(conn, "SELECT t.id, coalesce(" CREDIT_OF("track_id = t.id") ", " CREDIT_OF("release_id ="
 	        " t.release_id") ") FROM meta_music_track t WHERE t.release_id = $1::bigint", 1, params, &rows, error))
@@ -2808,39 +2809,53 @@ typedef struct
 	guint    song;		/* its row, and its file in the songs' Unit */
 	gint64   from;		/* the recording it was of; less than 0, of none: its file */
 	gint64   to;		/* the one it is of now, or its file */
-	gboolean same;		/* the two recordings are one song, by their titles */
+	gint     track;		/* its track of the release now, or -1 */
 } Moved;
 
 /* The files of second copies that are copies of the @moved songs of the album
  * (@said has their files): each with what it is a copy of now, into the arrays
  * of *@files, *@was and *@now (each "{" and its numbers).  A copy goes along
- * with its song where the song is the same still, or where the two files are
- * one song by themselves (axis_music_files_one_song()).  Any other is left a
- * copy of the recording that it was, which the album has no more: it is a song
- * of its own, and recognition takes it up (AXIS_MUSIC_COPY_STALE_SQL). */
+ * with a song to a track of @release only where its own file is that track's by
+ * the same rule (axis_music_place_each()), and with one that is on no track now
+ * only where the two files are one song by themselves
+ * (axis_music_files_one_song()).  Any other is left a copy of what it was: of a
+ * recording that the album has no more, so that recognition takes it up as a
+ * song of its own (AXIS_MUSIC_COPY_STALE_SQL); or of a song on no track by its
+ * file, so that Duplicates takes the two for two songs. */
 static gboolean
 copies_follow(
-	AxisDbConn    *conn,
-	const gchar   *album,
-	const GArray  *moved,
-	const Unit    *said,
-	GString       *files,
-	GString       *was,
-	GString       *now,
-	GError       **error
+	AxisDbConn                   *conn,
+	const gchar                  *album,
+	const GArray                 *moved,
+	const Unit                   *said,
+	const AxisMusicReleaseFacts  *release,
+	GString                      *files,
+	GString                      *was,
+	GString                      *now,
+	GError                      **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GString) from = g_string_new("{");
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(Unit) copies = NULL;
+	g_autofree AxisMusicFileFacts *facts = NULL;
+	g_autofree AxisMusicPlaceSong *songs = NULL;
+	g_autofree AxisMusicPlace *places = NULL;
 	const gchar *params[2] = { album, NULL };
 	guint i;
 	guint k;
 
+	if (moved->len == 0)
+		return TRUE;
 	for (k = 0; k < moved->len; k++)
 		id_add(from, g_array_index(moved, Moved, k).from);
 	g_string_append_c(from, '}');
 	params[1] = from->str;
-	if (moved->len > 0 && !axis_db_conn_exec(conn, "SELECT s.file, s.recording, m.title, m.artist, m.recording_id,"
-	        " coalesce(m.duration_ms, 0) FROM music_disk_unit u, unnest(u.second_files, u.second_recordings)"
+	/* (The first nine as SONGS_SAID_SQL has them.) */
+	if (!axis_db_conn_exec(conn, "SELECT s.file, coalesce(lf.rel_path, ''), coalesce(m.duration_ms, 0), coalesce(m.track, 0),"
+	        " coalesce(m.disc, 0), m.title, m.artist, m.album, m.recording_id, s.recording,"
+	        " (SELECT c.mbid FROM meta_music_recording c WHERE c.id = s.recording)"
+	        " FROM music_disk_unit u, unnest(u.second_files, u.second_recordings)"
 	        " AS s (file, recording) LEFT JOIN library_file lf ON lf.id = s.file"
 	        " LEFT JOIN music_disk_file m ON m.file_id = lf.id AND m.ok AND m.size = lf.size AND m.inode = lf.inode"
 	        "  AND m.mtime_sec IS NOT DISTINCT FROM coalesce(lf.mtime_sec, 0)"
@@ -2848,15 +2863,29 @@ copies_follow(
 	        " WHERE u.album_id = $1::bigint AND u.state = 'sure' AND s.recording = ANY ($2::bigint[])", 2, params, &rows,
 	        error))
 		return FALSE;
-	for (i = 0; rows != NULL && i < axis_db_result_get_n_rows(rows); i++) {
-		const AxisMusicFileFacts copy = { row_int(rows, i, 5) > 0 ? row_int(rows, i, 5) : -1, -1, -1,
-			axis_db_result_get_text(rows, i, 2), axis_db_result_get_text(rows, i, 3), axis_db_result_get_text(rows, i, 4) };
+	copies = songs_said(rows);
+	facts = file_facts(copies, keep);
+	songs = g_new0(AxisMusicPlaceSong, MAX(copies->files->len, 1));
+	places = g_new0(AxisMusicPlace, MAX(copies->files->len, 1));
+	for (i = 0; i < copies->files->len; i++) {
+		songs[i].file = facts[i];
+		songs[i].known = axis_db_result_get_text(rows, i, 10);
+		songs[i].on = -1;
+		songs[i].untagged = g_array_index(copies->files, DiskFile, i).title == NULL;
+		places[i].track = -1;
+	}
+	for (i = 0; i < copies->files->len; i += AXIS_MUSIC_ASSIGN_MAX_FILES)
+		(void)axis_music_place_each(songs + i, MIN(copies->files->len - i, (guint)AXIS_MUSIC_ASSIGN_MAX_FILES), release,
+			places + i);
+	for (i = 0; i < copies->files->len; i++) {
+		const AxisMusicFileFacts copy = tagged_facts(&g_array_index(copies->files, DiskFile, i));
 
 		for (k = 0; k < moved->len; k++) {
 			const Moved *move = &g_array_index(moved, Moved, k);
 			const AxisMusicFileFacts song = tagged_facts(&g_array_index(said->files, DiskFile, move->song));
 
-			if (move->from != row_int(rows, i, 1) || (!move->same && !axis_music_files_one_song(&song, &copy)))
+			if (move->from != row_int(rows, i, 9) || (move->track >= 0 ? places[i].track != move->track :
+			    !axis_music_files_one_song(&song, &copy)))
 				continue;
 			id_add(files, row_int(rows, i, 0));
 			id_add(was, move->from);
@@ -2873,6 +2902,7 @@ axis_music_matched_clear(AxisMusicMatched *matched)
 	g_clear_pointer(&matched->left, g_ptr_array_unref);
 	g_clear_pointer(&matched->copies, g_ptr_array_unref);
 	g_clear_pointer(&matched->earlier, g_ptr_array_unref);
+	g_clear_pointer(&matched->by_id, g_ptr_array_unref);
 	g_clear_pointer(&matched->off, g_ptr_array_unref);
 	g_clear_pointer(&matched->away, g_ptr_array_unref);
 	memset(matched, 0, sizeof(*matched));
@@ -2922,6 +2952,7 @@ axis_music_identify_match_songs(
 	matched->left = g_ptr_array_new_with_free_func(g_free);
 	matched->copies = g_ptr_array_new_with_free_func(g_free);
 	matched->earlier = g_ptr_array_new_with_free_func(g_free);
+	matched->by_id = g_ptr_array_new_with_free_func(g_free);
 	matched->off = g_ptr_array_new_with_free_func(g_free);
 	matched->away = g_ptr_array_new_with_free_func(g_free);
 	params[0] = wanted;
@@ -2977,12 +3008,12 @@ axis_music_identify_match_songs(
 		const Track *t;
 
 		if (songs[i].on < 0)
-			g_ptr_array_add(matched->off, song_said(rows, row_of[i], file, against));
+			g_ptr_array_add(matched->off, song_said(rows, row_of[i], file, against, "its earlier match"));
 		/* (Too many to match, or no track to match to: they stay.) */
 		if (!placed ? songs[i].on >= 0 : place->track >= 0)
 			matched->on++;
 		else if (!placed || place->rival < 0)
-			g_ptr_array_add(matched->left, song_said(rows, row_of[i], file, against));
+			g_ptr_array_add(matched->left, song_said(rows, row_of[i], file, against, "its earlier match"));
 		else if (change || songs[i].on < 0) {
 			g_autofree gchar *path = song_path(rows, row_of[i]);
 			g_autofree gchar *rival = song_path(rows, row_of[place->rival]);
@@ -2994,6 +3025,11 @@ axis_music_identify_match_songs(
 		if (placed && place->track >= 0 && (change || songs[i].on == place->track) && !place->pair.title_fits &&
 		    (place->by == AXIS_MUSIC_PLACED_EARLIER || place->by == AXIS_MUSIC_PLACED_STAYS))
 			g_ptr_array_add(matched->earlier, song_name(rows, row_of[i]));
+		/* (Its file names the recording, and has the title of another song.) */
+		if (placed && place->track >= 0 && (change || songs[i].on == place->track) && !place->pair.title_fits &&
+		    place->by == AXIS_MUSIC_PLACED_RECORDING && file->title != NULL)
+			g_ptr_array_add(matched->by_id, song_said(rows, row_of[i], file, &g_array_index(release->tracks, Track,
+				place->track), "the track's"));
 		if (!placed || !change)
 			continue;
 		if (place->track < 0) {
@@ -3005,7 +3041,7 @@ axis_music_identify_match_songs(
 				g_string_append(recordings, recordings->len > 1 ? ",NULL" : "NULL");
 				g_string_append(lengths, lengths->len > 1 ? ",NULL" : "NULL");
 				if (recording > 0) {
-					const Moved move = { row_of[i], recording, -file->file_id, FALSE };
+					const Moved move = { row_of[i], recording, -file->file_id, -1 };
 
 					g_array_append_val(moved, move);
 				}
@@ -3031,8 +3067,7 @@ axis_music_identify_match_songs(
 				g_string_append(lengths, lengths->len > 1 ? ",NULL" : "NULL");
 		}
 		if (recording != t->recording) {
-			const Moved move = { row_of[i], recording > 0 ? recording : -file->file_id, t->recording, recording <= 0 ||
-				axis_music_titles_same_whole(axis_db_result_get_text(rows, row_of[i], 16), t->title) };
+			const Moved move = { row_of[i], recording > 0 ? recording : -file->file_id, t->recording, place->track };
 
 			g_array_append_val(moved, move);
 		}
@@ -3063,7 +3098,7 @@ axis_music_identify_match_songs(
 	 * that the album lacks, and recognized again (AXIS_MUSIC_COPY_STALE_SQL).
 	 * The copy of a song that is on no track now, and so of no recording, is a
 	 * copy of that song by its file. */
-	if (!copies_follow(conn, album, moved, said, copies, was, now, error))
+	if (!copies_follow(conn, album, moved, said, &rf, copies, was, now, error))
 		return FALSE;
 	g_string_append_c(copies, '}');
 	g_string_append_c(was, '}');
@@ -3101,8 +3136,9 @@ typedef struct
 	AxisMusicPlace *files;		/* each file's track of it, by what it says and by the recording it was matched to */
 	AxisMusicPlace *tracks;		/* that of the track it was matched to, by what MusicBrainz says of the two */
 	GPtrArray      *keep;		/* the text that the facts of its tracks point at */
-	gint64         *bare_of;	/* the song of the album on no track that each file is a copy of, by its file
-					 * (library_file), 0 for none */
+	gint64         *copy_of;	/* the song of the album on no track of that release that each file is a copy
+					 * of: its recording, or, of a song of none, its file (library_file) less than 0;
+					 * 0 for no such song */
 } OnChosen;
 
 static void
@@ -3114,18 +3150,18 @@ on_chosen_free(OnChosen *self)
 	g_free(self->files);
 	g_free(self->tracks);
 	g_clear_pointer(&self->keep, g_ptr_array_unref);
-	g_free(self->bare_of);
+	g_free(self->copy_of);
 	g_free(self);
 }
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(OnChosen, on_chosen_free)
 
-/* Which song of the album (@rows, SONGS_SAID_SQL) that is on no track, and so
- * of no recording, each file of @unit is a copy of, since a copy may be deleted
+/* Which song of the album (@rows, SONGS_SAID_SQL) that is on no track of the
+ * chosen release each file of @unit is a copy of, since a copy may be deleted
  * for it: by what the tags of both say, never by a file's name
  * (axis_music_pair_copies(), which bounds the work). */
 static void
-bare_songs(
+songs_off(
 	OnChosen     *self,
 	AxisDbResult *rows,
 	const Unit   *unit
@@ -3140,7 +3176,7 @@ bare_songs(
 	guint i;
 
 	for (i = 0; i < album->files->len; i++) {
-		if (row_int(rows, i, 10) != 0 || !row_bool(rows, i, 11))
+		if (track_at(self->release, row_int(rows, i, 9)) >= 0 || !row_bool(rows, i, 11))
 			continue;
 		songs[n_songs] = tagged_facts(&g_array_index(album->files, DiskFile, i));
 		row_of[n_songs++] = i;
@@ -3148,10 +3184,12 @@ bare_songs(
 	for (i = 0; i < n; i++)
 		files[i] = tagged_facts(&g_array_index(unit->files, DiskFile, i));
 	axis_music_pair_copies(songs, n_songs, files, n, song_of);
-	self->bare_of = g_new0(gint64, MAX(n, 1));
+	self->copy_of = g_new0(gint64, MAX(n, 1));
 	for (i = 0; i < n; i++) {
+		const guint row = song_of[i] >= 0 ? row_of[song_of[i]] : 0;
+
 		if (song_of[i] >= 0)
-			self->bare_of[i] = row_int(rows, row_of[song_of[i]], 0);
+			self->copy_of[i] = row_int(rows, row, 10) > 0 ? row_int(rows, row, 10) : -row_int(rows, row, 0);
 	}
 }
 
@@ -3225,17 +3263,19 @@ on_chosen(
 	params[1] = axis_db_result_get_text(row, 0, 0);
 	if (!axis_db_conn_exec(conn, SONGS_SAID_SQL, 2, params, &rows, error))
 		return FALSE;
-	bare_songs(self, rows, unit);
+	songs_off(self, rows, unit);
 	*out = g_steal_pointer(&self);
 	return TRUE;
 }
 
 /*
  * Whether the album has file @i of a folder, matched to track @t, as a song
- * already: by the recording of @t, or by that of the chosen release's track
- * that the file, or @t, is; *@held is the recording it is had by.  Or as a
- * song that is on no track (bare_songs()): *@held is that song's file then,
- * less than 0, as music_disk_unit.second_recordings has it.
+ * already.  Where the file is a track of the chosen release by the rule of a
+ * choice, by that track's recording alone, whatever other song recognition took
+ * it for.  Where it is none, by the recording of @t, or by that of the chosen
+ * release's track that @t is.  Or, in either case, as a song that is on no track
+ * of that release (songs_off()).  *@held is the recording it is had by, or that
+ * song's file, less than 0, as music_disk_unit.second_recordings has it.
  */
 static gboolean
 chosen_has(
@@ -3248,19 +3288,18 @@ chosen_has(
 	gint64                    *held,
 	GError                   **error
 ){
-	const gint at[2] = { chosen->files[i].track, chosen->tracks[i].track };
+	const gint own = chosen->files[i].track;
+	const gint at = own >= 0 ? own : chosen->tracks[i].track;
 	g_autoptr(AxisDbResult) there = NULL;
 	g_autoptr(GString) may = g_string_new("{");
 	const gchar *params[2];
-	guint k;
 
 	*had = FALSE;
 	*held = 0;
-	id_add(may, t->recording);
-	for (k = 0; k < G_N_ELEMENTS(at); k++) {
-		if (at[k] >= 0)
-			id_add(may, g_array_index(chosen->release->tracks, Track, at[k]).recording);
-	}
+	if (own < 0)
+		id_add(may, t->recording);
+	if (at >= 0)
+		id_add(may, g_array_index(chosen->release->tracks, Track, at).recording);
 	g_string_append_c(may, '}');
 	params[0] = album;
 	params[1] = may->str;
@@ -3273,8 +3312,8 @@ chosen_has(
 		*held = row_int(there, 0, 0);
 		return TRUE;
 	}
-	*had = chosen->bare_of[i] != 0;
-	*held = -chosen->bare_of[i];
+	*had = chosen->copy_of[i] != 0;
+	*held = chosen->copy_of[i];
 	return TRUE;
 }
 

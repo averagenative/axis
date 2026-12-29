@@ -597,7 +597,9 @@ axis_music_identify_only_fit_now(
  * name): @copies, always with its folders, of a song whose track another file
  * is on, which is named with it; @left, the other songs on no track of it;
  * @earlier, those on a track by their earlier match alone, their files having
- * no title in their tags, as far as Axis has read them, and another name.  In
+ * no title in their tags, as far as Axis has read them, and another name;
+ * @by_id, those on the track whose recording their files name, with both titles,
+ * since the title in the file is another song's.  In
  * @left and @off, one whose title is not that of the track that its earlier
  * match says is named with both titles.  Then as it was before: @off, the songs that were on no
  * track of it, and @away, those whose files are not there.  @too_many: more
@@ -610,6 +612,7 @@ typedef struct
 	GPtrArray *left;
 	GPtrArray *copies;
 	GPtrArray *earlier;
+	GPtrArray *by_id;
 	GPtrArray *off;
 	GPtrArray *away;
 	gboolean   too_many;
@@ -629,7 +632,7 @@ axis_music_matched_clear(AxisMusicMatched *matched);
  * opened, and MusicBrainz is asked nothing.  Without @change nothing is
  * written, and *@matched (always filled; clear it after) says what would be,
  * its @copies only of songs that are on no track of the release now, and its
- * @earlier only of those that stay where they are.
+ * @earlier and @by_id only of those that stay where they are.
  */
 gboolean
 axis_music_identify_match_songs(

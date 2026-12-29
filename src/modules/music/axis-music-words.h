@@ -112,7 +112,12 @@ const gchar *
 axis_music_title_form_folded(const AxisMusicTitleForm *form);
 
 /* As axis_music_titles_same(), of two titles' forms; %FALSE when either is
- * %NULL. */
+ * %NULL.  Of two whole titles (axis_music_title_form_whole()): whether they are
+ * one once their notes are left out, and a credit that only one of them has, or
+ * of which they share a guest.  A credit in no brackets, which nothing bounds,
+ * is left out only when both have the same, or the other title is a track's and
+ * each guest is found inside the name of one of its artists.  Two titles that
+ * credit guests of whom none is the same are not one. */
 gboolean
 axis_music_title_forms_same(
 	const AxisMusicTitleForm *a,
@@ -125,19 +130,29 @@ axis_music_title_forms_same(
  *
  * (R10 of design.md section 13.)  The form for matching songs to a release
  * that a person chose, where a title is evidence by itself and recognition's
- * cleaning drops too much.  What makes no other recording is left out: a part
- * in brackets, or a " - suffix", that is nothing but "Remaster" or
- * "Remastered" (with "Digital", "Version" or a year), "Explicit", "Album
- * Version" or "Bonus Track(s)".  Anything else stays and counts, "(Mono)",
- * "(Radio Edit)", "(With Strings)", "(with Ann Example)" and "(From the Hall)"
- * too.
+ * cleaning drops too much.  Two such forms are compared in three ways:
  *
- * A featuring credit ("feat.", "ft.", "ft", "featuring") is kept apart, for
- * axis_music_title_forms_match().  In brackets it is all that is in them,
- * unless that has a word or a number that may be of the song ("live", "remix",
- * "with", "part"): then the part is of the title.  In no brackets it goes on
- * to the next bracket, " - " or the end, and may have words of the song's own
- * ("feat. Ann Example Rework").
+ *  - axis_music_title_forms_exact(): nothing is left out.  This alone decides
+ *    between two tracks, and says that one file is a copy of another.
+ *  - axis_music_title_forms_same(): a note that makes no other recording is
+ *    left out, and a featuring credit, where it is certain to be nothing else.
+ *    This puts a song on a track that is the only one it may be.
+ *  - axis_music_title_forms_alike(): every credit is left out.  This only says
+ *    which tracks a song may be.
+ *
+ * A note that makes no other recording is a part in brackets, or a " -
+ * suffix", that is nothing but "Remaster" or "Remastered" (with "Digital",
+ * "Version" or a year), "Explicit", "Album Version" or "Bonus Track(s)".
+ * Anything else stays and counts, "(Mono)", "(Radio Edit)", "(With Strings)",
+ * "(with Ann Example)" and "(From the Hall)" too.
+ *
+ * A featuring credit is "feat.", "ft.", "ft" or "featuring" and what follows.
+ * In brackets it is all that is in them, unless that has a word or a number
+ * that may be of the song ("live", "remix", "with", "part"): then the part is
+ * of the title.  In no brackets it goes on to the next bracket, " - " or the
+ * end, and may have words of the song's own ("feat. Ann Example Rework").  One
+ * with a "/", which joins two songs as well, or of more than eight guests is of
+ * the title either way, but for axis_music_title_forms_alike().
  *
  * Returns: (transfer full) (nullable): the form
  */
@@ -145,40 +160,40 @@ AxisMusicTitleForm *
 axis_music_title_form_whole(const gchar *text);
 
 /* The same, of a track whose artists MusicBrainz lists as @artist (nullable),
- * a line. */
+ * a line with a comma or a joining word between two. */
 AxisMusicTitleForm *
 axis_music_title_form_track(
 	const gchar *text,
 	const gchar *artist
 );
 
-/* Whether two whole titles are one. */
-typedef enum
-{
-	AXIS_MUSIC_TITLE_OTHER,		/* they are not */
-	AXIS_MUSIC_TITLE_BUT_CREDIT,	/* they are once a featuring credit is left out */
-	AXIS_MUSIC_TITLE_SAME		/* they are, and credit the same guests, or neither does */
-} AxisMusicTitleMatch;
+/* Whether two whole titles are the same with nothing left out: only case,
+ * spaces, signs and accents, and how "feat." is written, may differ. */
+gboolean
+axis_music_title_forms_exact(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+);
 
-/**
- * axis_music_title_forms_match:
- *
- * Two forms of axis_music_title_form_whole() compared, each credit with it.
- * %AXIS_MUSIC_TITLE_BUT_CREDIT is of two titles of which one credits a guest
- * and the other none, or that share a guest.  A credit in no brackets, which
- * nothing bounds, is left out only when the other title is a track's whose
- * artists have every name of it, and nothing else is in it.  Two titles that
- * credit guests of whom none is the same are not one.
- */
-AxisMusicTitleMatch
-axis_music_title_forms_match(
+/* Whether two whole titles may be of one song: they are the same once their
+ * notes and every credit are left out, whatever else the credit may hold. */
+gboolean
+axis_music_title_forms_alike(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+);
+
+/* Whether whole title @b is all of @a, and more words after it. */
+gboolean
+axis_music_title_forms_more(
 	const AxisMusicTitleForm *a,
 	const AxisMusicTitleForm *b
 );
 
 /* A key that two forms of whole titles have in common only when they are
- * %AXIS_MUSIC_TITLE_SAME; %NULL for a title not known ("[untitled]"). */
-gchar *
+ * axis_music_title_forms_exact(); %NULL for a title not known
+ * ("[untitled]").  The form's own. */
+const gchar *
 axis_music_title_form_key(const AxisMusicTitleForm *form);
 
 /* Whether two forms of whole titles are not one, and have the same words

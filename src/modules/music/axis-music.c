@@ -2355,7 +2355,7 @@ counted_now(
 }
 
 /* The songs that matching them to the release left on no track of it, or on
- * one by their earlier match alone. */
+ * one by their earlier match alone, or against the title in the file. */
 static void
 matched_names(
 	GString                *text,
@@ -2378,6 +2378,12 @@ matched_names(
 
 		g_string_append_printf(text, " Only an earlier match says the track of %s, in whose tags Axis has read no title: %s.",
 			matched->earlier->len == 1 ? "this one" : "these", names);
+	}
+	if (matched->by_id->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(matched->by_id, AXIS_MUSIC_UNPLACED_SAID);
+
+		g_string_append_printf(text, " Only the recording id in the file says the track of %s, against the title: %s.",
+			matched->by_id->len == 1 ? "this one" : "these", names);
 	}
 }
 

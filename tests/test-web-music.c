@@ -10203,12 +10203,12 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	/* One that only its earlier match puts on a track, its title another. */
 	(void)file_song(fx, root, album, query_int(fx, "SELECT t.id FROM meta_music_track t JOIN meta_music_release r"
 		" ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 3"),
-		"41 - Qwx Jkv.flac", SONG_BYTES, "FLAC", "flac");
+		"Qwx Jkv.flac", SONG_BYTES, "FLAC", "flac");
 	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET recording_id = t.recording_id FROM library_file lf,"
-		" meta_music_track t WHERE lf.id = f.file_id AND lf.rel_path LIKE '41 - %' AND t.id = f.track_id");
+		" meta_music_track t WHERE lf.id = f.file_id AND lf.rel_path LIKE 'Qwx Jkv%' AND t.id = f.track_id");
 	reply = album_page(fx, fx->admin, album);
 	assert_contains(reply.body, "1 of the songs is on a track of the chosen release by its earlier match only, since Axis "
-		"has read no title in its tags: 41 - Qwx Jkv.flac. Check that it is that song.");
+		"has read no title in its tags: Qwx Jkv.flac. Check that it is that song.");
 	assert_csp_clean(reply.body);
 	axis_test_reply_clear(&reply);
 
@@ -10216,14 +10216,28 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	 * that recording: on none, and both titles are said. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file"
 		" lf, meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id"
-		" AND lf.rel_path LIKE '41 - %' AND r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 3;"
+		" AND lf.rel_path LIKE 'Qwx Jkv%' AND r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 3;"
 		"INSERT INTO music_disk_file (file_id, size, mtime_sec, mtime_nsec, inode, ok, codec, duration_ms, title)"
 		" SELECT id, size, coalesce(mtime_sec, 0), coalesce(mtime_nsec, 0), inode, true, 'flac', 183000, 'Paper Moths'"
-		" FROM library_file WHERE rel_path LIKE '41 - %'");
+		" FROM library_file WHERE rel_path LIKE 'Qwx Jkv%'");
 	reply = album_page(fx, fx->admin, album);
-	assert_contains(reply.body, "41 - Qwx Jkv.flac (its title is &quot;Paper Moths&quot;, and its earlier match is "
+	assert_contains(reply.body, "Qwx Jkv.flac (its title is &quot;Paper Moths&quot;, and its earlier match is "
 		"&quot;The Saltmere Road&quot;)");
 	assert_lacks(reply.body, "earlier match only");
+	axis_test_reply_clear(&reply);
+
+	/* The same, whose file names the recording of the track that it is on: it
+	 * stays, and both titles are said. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file"
+		" lf, meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id"
+		" AND lf.rel_path LIKE 'Qwx Jkv%' AND r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 3;"
+		"UPDATE music_disk_file m SET recording_id = c.mbid FROM music_file f JOIN meta_music_recording c"
+		" ON c.id = f.recording_id WHERE f.file_id = m.file_id");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "1 of the songs is on a track of the chosen release only by the recording id in its file, "
+		"which has the title of another song: Qwx Jkv.flac (its title is &quot;Paper Moths&quot;, and the track&#39;s is "
+		"&quot;The Saltmere Road&quot;). Check that it is that song.");
+	assert_csp_clean(reply.body);
 	axis_test_reply_clear(&reply);
 }
 

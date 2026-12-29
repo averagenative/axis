@@ -1175,7 +1175,8 @@ untagged_line(
  * are on no track of it: nothing says which track they are, or they were
  * there before a choice matched the songs, or came from a folder recognized
  * since; those of them that are another file of a song that the release has;
- * those on a track by their earlier match alone; and its songs whose files are
+ * those on a track by their earlier match alone, or by the recording that the
+ * file names against its title; and its songs whose files are
  * not there, which a choice leaves out. */
 static gboolean
 unplaced_songs(
@@ -1505,6 +1506,16 @@ add_unplaced(
 		g_autofree gchar *line = g_strdup_printf("%u of the songs %s on %s of the chosen release by %s earlier match only, "
 			"since Axis has read no title in %s tags: %s. Check that %s.", matched->earlier->len, one ? "is" : "are", one ?
 			"a track" : "tracks", one ? "its" : "their", one ? "its" : "their", names, one ? "it is that song" :
+			"they are those songs");
+
+		ADD(card, axis_web_storage_text("notice notice-warning", line));
+	}
+	if (matched->by_id->len > 0) {
+		const gboolean one = matched->by_id->len == 1;
+		g_autofree gchar *names = axis_music_names_said(matched->by_id, AXIS_MUSIC_UNPLACED_SAID);
+		g_autofree gchar *line = g_strdup_printf("%u of the songs %s on %s of the chosen release only by the recording id "
+			"in %s, which has the title of another song: %s. Check that %s.", matched->by_id->len, one ? "is" : "are",
+			one ? "a track" : "tracks", one ? "its file" : "each file", names, one ? "it is that song" :
 			"they are those songs");
 
 		ADD(card, axis_web_storage_text("notice notice-warning", line));

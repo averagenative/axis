@@ -478,7 +478,8 @@ typedef enum
  *   tags say that it is
  * @against: -1, or, of a song on none, the index of the track that its earlier
  *   match says and its title does not
- * @pair: the song and the track, when @track is not -1
+ * @pair: the song and the track, when @track is not -1; its title fits only
+ *   when no other track of the release has the file's exact title
  */
 typedef struct
 {
@@ -496,45 +497,55 @@ typedef struct
  * (R10 of design.md section 13.)  Which track of a release that a person
  * chose each song is, on positive evidence only, since the track decides what
  * is written into a file later.  Stricter than recognition, which has a whole
- * folder that fits:
+ * folder that fits.  First, for each song by itself:
  *
- *  1. By the recording that its file names.  Of several tracks of it, the one
- *     of its number on its disc, then the one of its length.  Not when its
- *     title, its number and its length (within the plain grace) all name a
- *     track of another recording and its title is not that of this one
- *     (recognition's rule 3: a stale id).
- *  2. By title and length together, of the tracks that are left: the titles
- *     are one (axis_music_title_forms_match(); a close one is not enough), both
- *     lengths are known, and they are within the plain grace, or within
- *     %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's too.  Where
- *     they fit several tracks, one of @known's among them, that one, unless
- *     another is nearer to the file's length by a second or more.
- *  3. By @known, an earlier match, where the file names no track itself: its
- *     title is this one's; or it has none in its tags (@untagged), and its name
- *     is not another track's, nor another version of this one's
- *     (axis_music_titles_other_version()).
- *  4. A song that is on a track of the release already (@on), and that no
- *     evidence puts elsewhere, stays, unless another song was put there, on
- *     the terms of 3; without a title in its tags, its name is close to the
- *     track's as well.
+ *  A. The recording that its file names.  Where one track has it, that one.
+ *     Where several have it, C and D decide between them.  Not when its title,
+ *     its number and its length (within the plain grace) all name a track of
+ *     another recording and its title is not that of this one (recognition's
+ *     rule 3: a stale id).
+ *  B. Else the tracks that it may be by its title, notes and credits left out
+ *     (axis_music_title_forms_alike()); where no track has its exact title, also
+ *     another version whose title is all of the file's and more.  Where that is
+ *     one track, that one, if the titles are the same
+ *     (axis_music_title_forms_same()).
+ *  C. Where it is several, the one with its exact title
+ *     (axis_music_title_forms_exact()): on none where no track has that.
+ *  D. Where several have its exact title, the one that the file's own disc and
+ *     number name.  Only where it has no number, the one that an earlier match
+ *     (@known, @on) has it as.
  *
- * A credit is part of a title where the release tells by it.  A song goes on
- * a track that has its title with the credit, or on none, when there is one,
- * whatever its number, its length and its earlier match say; and a track goes
- * to a song that has its title so before any other.  Where several tracks have
- * a song's title only once a credit is left out, it is on none, unless its
- * file names the recording of one.
+ * Of B to D the lengths must fit too: both known, and within the plain grace, or
+ * within %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's as well.  A
+ * length never decides between two tracks.
  *
- * Any other song is on no track, and so is each of those that nothing tells
- * apart: where the songs could be put on tracks in another way as well, by one
- * song or a chain of them changing tracks, or by one that is on none in place
- * of one that isn't its copy, each song that would move is on none.
- * Neither a length alone nor a close title places a song.  %FALSE, and
- * nothing in @places, with more songs or tracks than axis_music_assign()
- * takes, or none.
+ * An earlier match alone puts a song on a track only where the file's length is
+ * not known and B to D name that track, or where the file has no title in its
+ * tags (@untagged) and its name is no track's title, nor another version of this
+ * one's; and in either case only where the file's disc, its number and its
+ * length, as far as it has them, are not another's.
+ *
+ * Then each track goes to one song: first to one that has it by A, then by the
+ * exact title, then by a title that a note or a credit tells from it, then by an
+ * earlier match.  Of several alike, to the one that has its number too; of files
+ * that say the same (title, disc, number and recording, with lengths within half
+ * a second), to one of them; and otherwise to none, nor to one with less.
+ *
+ * Any other song is on no track.  %FALSE, and nothing in @places, with more
+ * songs or tracks than axis_music_assign() takes, or none.
  */
 gboolean
 axis_music_place_songs(
+	const AxisMusicPlaceSong    *songs,
+	guint                        n_songs,
+	const AxisMusicReleaseFacts *release,
+	AxisMusicPlace              *places
+);
+
+/* The same of each song by itself, as if there were no other: several may be on
+ * one track. */
+gboolean
+axis_music_place_each(
 	const AxisMusicPlaceSong    *songs,
 	guint                        n_songs,
 	const AxisMusicReleaseFacts *release,
@@ -549,7 +560,8 @@ axis_music_place_songs(
  *
  * Whether two files are copies of one song, so that one may be deleted for the
  * other: both name one recording; or neither names any, both have title and
- * artist in their tags, those are the same (%AXIS_MUSIC_TITLE_SAME), and their
+ * artist in their tags, those are the same (the titles exactly,
+ * axis_music_title_forms_exact(): a note or a credit makes another), and their
  * lengths are known and at most %AXIS_MUSIC_COPY_LENGTH_MS apart.  The title
  * must be that of the tags, %NULL where they have none.
  */

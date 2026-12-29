@@ -852,22 +852,28 @@ Axis also matches the songs that you already have to the tracks of the chosen
 release. It goes by what it last read of the files, so it opens no file and
 changes none. For each song, Axis uses the first of these that says a track:
 
-1. The MusicBrainz recording that the file's tags name.
+1. The MusicBrainz recording that the file's tags name. When the title in the
+   tags is another song's, the page names the file with both titles.
 2. The song's title and length together. A live take, a remix, a version with
-   strings, or a second part is another song, even when it's as long. A note
-   such as "2011 Remaster" doesn't make another song.
-3. The recording that Axis matched the song to earlier, when the title in the
-   file's tags is the track's, or the tags have no title.
+   strings, or a second part is another song, even when it's as long.
+3. The recording that Axis matched the song to earlier, when the tags have no
+   title, or Axis doesn't know the file's length. An earlier match never goes
+   against the title, disc, number, or length that the file has.
 
-A featured guest is part of the title when the release has the song with and
-without the guest: the file goes to the track that has its whole title, or to
-none. When the release has the song once, a guest in brackets, such as
-"(feat. Ann Example)", makes no difference. A guest without brackets does,
-unless the track names the same guest in its title or its artists.
+A note such as "2011 Remaster" or "Explicit", or a featured guest in brackets,
+such as "(feat. Ann Example)", makes no difference when only one track can be
+the song. A guest without brackets does, unless the track names the same guest
+in its title or its artists.
+
+When several tracks can be the song, such as "Quiet Engine" and
+"Quiet Engine (Explicit)", the file goes to the track that has exactly its
+title. If several tracks have exactly its title, for example on two discs, the
+disc and track number in the file's tags decide. If those don't name one track
+either, the song is on none.
 
 Any other song is on no track of the release. The same goes for songs that
-nothing tells apart, such as two interludes with one title and about the same
-length. After you choose, the page says how many songs are matched. It names
+nothing tells apart, such as two interludes with one title and no track number.
+After you choose, the page says how many songs are matched. It names
 up to 10 of those that aren't. When an earlier match says one track and the
 title in the file says another song, the page gives both titles, so that you
 can see which one is wrong. If it's the title, correct it in the file's tags,

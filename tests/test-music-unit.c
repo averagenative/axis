@@ -1627,14 +1627,21 @@ test_assign_place_songs(void)
 	ASSERT_PLACED("none", "Example Light, Part 2", 1, 241000, NULL, -1);
 	ASSERT_PLACED("none", "Other Words", 1, 241000, NULL, -1);
 	ASSERT_PLACED("none", NULL, 1, 241000, NULL, -1);
-	/* By an earlier match, whatever the number and the length are, where the
-	 * file has no title or the track's: not with any other, be it another
-	 * version, another track's, or one that no track has. */
+	/* By an earlier match, where the file has no title or the track's, and
+	 * neither its number nor its length is against it: not with any other
+	 * title, be it another version, another track's, or one that no track has. */
 	ASSERT_PLACED("none", "Qwx Jkv", 7, 150000, second, -1);
 	ASSERT_PLACED("none", "Qwx Jkv", 2, 198000, second, 1);
 	ASSERT_PLACED("none", "Copperfen Night", 2, 198000, second, 1);
 	ASSERT_PLACED("1 earlier", NULL, -1, -1, second, 1);
-	ASSERT_PLACED("1 earlier", "Copperfen Nights", 7, 150000, second, -1);
+	ASSERT_PLACED("1 earlier", NULL, 2, 198000, second, -1);
+	ASSERT_PLACED("none", NULL, 7, 198000, second, 1);
+	ASSERT_PLACED("none", NULL, -1, 150000, second, 1);
+	ASSERT_PLACED("1 earlier", "Copperfen Nights", -1, -1, second, -1);
+	ASSERT_PLACED("1 earlier", "Copperfen Nights (Explicit)", 2, -1, second, -1);
+	ASSERT_PLACED("none", "Copperfen Nights", 7, -1, second, 1);
+	ASSERT_PLACED("none", "Copperfen Nights", 7, 150000, second, -1);
+	ASSERT_PLACED("none", "Copperfen Nights", 2, 150000, second, 1);
 	ASSERT_PLACED("none", "Copperfen Nights (Demo)", 2, 198000, second, 1);
 	ASSERT_PLACED("none", "Copperfen Nights (With Strings)", 2, 198000, second, 1);
 	ASSERT_PLACED("none", "Copperfen Nights feat. Ada Sample (Live)", 2, 198000, second, 1);
@@ -1682,7 +1689,7 @@ test_assign_place_songs(void)
 		const AxisMusicPlaceSong titled = { { 198000, 2, 1, "Copperfen Nights", "Bo Sample", NULL }, second, 1, FALSE };
 		const AxisMusicPlaceSong named = { { 150000, 9, -1, "Qwx Jkv", "Bo Sample", second }, NULL, -1, FALSE };
 		const AxisMusicPlaceSong bare = { { 198000, 2, 1, "Copperfen Nights", "Bo Sample", NULL }, NULL, -1, FALSE };
-		const AxisMusicPlaceSong earlier = { { 150000, 9, -1, NULL, "Bo Sample", NULL }, second, 1, FALSE };
+		const AxisMusicPlaceSong earlier = { { 198000, -1, -1, NULL, "Bo Sample", NULL }, second, 1, FALSE };
 		const AxisMusicPlaceSong pairs[4][2] = { { named, titled }, { titled, named }, { bare, earlier }, { earlier, bare } };
 		const guint first[4] = { 0, 1, 0, 1 };
 		guint k;
@@ -1731,11 +1738,13 @@ test_assign_place_songs(void)
 	g_assert_false(axis_music_titles_other_version("Example Light (2011 Remaster)", "Example Light"));
 }
 
-/* The tracks that @n songs, all "Interlude" and with no number, are put on of
- * the release of @n_tracks tracks of that title ("0,-,2"). */
+/* The tracks that @n songs, all "Interlude", with the numbers @numbers
+ * (nullable; 0 for none), are put on of the release of @n_tracks tracks of that
+ * title, numbered 1, 5, 9 and 13 ("0,-,2"). */
 static gchar *
 interludes(
 	const gint64 *files,
+	const gint   *numbers,
 	const gint   *on,
 	guint         n,
 	const gint64 *lengths,
@@ -1758,7 +1767,8 @@ interludes(
 	}
 	for (i = 0; i < n; i++) {
 		songs[i].file.length_ms = files[i];
-		songs[i].file.number = songs[i].file.disc = -1;
+		songs[i].file.number = numbers != NULL && numbers[i] > 0 ? numbers[i] : -1;
+		songs[i].file.disc = -1;
 		songs[i].file.title = "Interlude";
 		songs[i].on = on != NULL ? on[i] : -1;
 	}
@@ -1774,9 +1784,10 @@ interludes(
 	return g_string_free(out, FALSE);
 }
 
-/* (R10.)  Of songs that nothing tells apart none is placed: one that could be
- * on another track, two that could change places, and a chain of them; also two
- * songs for one track, but not two copies of one. */
+/* (R10.)  Of songs that nothing tells apart none is placed: of several tracks
+ * of its title a song is on the one that its number names, and never on one by
+ * its length; and of several songs for one track, the one that has its number,
+ * or one of two files of one song, has it. */
 static void
 test_assign_place_ties(void)
 {
@@ -1784,51 +1795,75 @@ test_assign_place_ties(void)
 	{
 		const gchar *want;
 		gint64       files[4];
+		gint         numbers[4];
 		guint        n;
 		gint64       tracks[4];
 		guint        n_tracks;
 	} rows[] = {
-		{ "-", { 61000 }, 1, { 60000, 62000 }, 2 },
-		{ "0,1", { 60100, 64100 }, 2, { 60000, 64000 }, 2 },
-		{ "-,-", { 61900, 62100 }, 2, { 61000, 63000, 90000 }, 2 },
-		/* 61 and 63 s go to 60 and 62, to 60 and 64, or to 62 and 64. */
-		{ "-,-", { 61000, 63000 }, 2, { 60000, 62000, 64000 }, 3 },
-		{ "-,-,-", { 61000, 63000, 65000 }, 3, { 60000, 62000, 64000, 66000 }, 4 },
-		{ "-,-,3", { 61000, 63000, 90100 }, 3, { 60000, 62000, 64000, 90000 }, 4 },
-		{ "-,-", { 61000, 63000 }, 2, { 62000 }, 1 },
-		/* (The last takes 64 s or 66 s, and pushes the first out or not.) */
-		{ "-,-,-", { 61000, 63000, 65000 }, 3, { 62000, 64000 }, 2 },
-		{ "0,-", { 61000, 61100 }, 2, { 61000 }, 1 },
+		{ "-", { 61000 }, { 0 }, 1, { 60000, 62000 }, 2 },
+		{ "-,-", { 60100, 64100 }, { 0 }, 2, { 60000, 64000 }, 2 },
+		{ "-,-,-", { 61000, 63000, 90100 }, { 0 }, 3, { 60000, 62000, 64000, 90000 }, 4 },
+		{ "0,1", { 60100, 60100 }, { 1, 5 }, 2, { 60000, 60000 }, 2 },
+		{ "1,-", { 60100, 60000 }, { 5, 7 }, 2, { 60000, 60100 }, 2 },
+		{ "-", { 60000 }, { 5 }, 1, { 60000, 90000 }, 2 },
+		{ "-,-", { 61000, 63000 }, { 0 }, 2, { 62000 }, 1 },
+		{ "0,-", { 61000, 61100 }, { 0 }, 2, { 61000 }, 1 },
+		{ "-,0", { 61000, 63000 }, { 0, 1 }, 2, { 62000 }, 1 },
+		{ "-,-", { 61000, 61100 }, { 7, 8 }, 2, { 61000 }, 1 },
 	};
+	/* An earlier match says which only where the file has no number. */
+	static const struct { const gchar *want; gint number; } earlier[] = { { "0", 0 }, { "1", 5 }, { "0", 1 }, { "-", 7 } };
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
-		g_autofree gchar *got = interludes(rows[i].files, NULL, rows[i].n, rows[i].tracks, rows[i].n_tracks);
+		g_autofree gchar *got = interludes(rows[i].files, rows[i].numbers, NULL, rows[i].n, rows[i].tracks,
+			rows[i].n_tracks);
 
 		if (strcmp(got, rows[i].want) != 0)
 			g_error("row %u: %s, not %s", i, got, rows[i].want);
 	}
-	/* One that is on a track already stays there when another is nearer by
-	 * less than a second, and not when it is by more. */
-	{
+	for (i = 0; i < G_N_ELEMENTS(earlier); i++) {
 		static const gint64 file = 61000;
-		static const gint64 near[2] = { 61800, 61100 };
-		static const gint64 far[2] = { 62800, 61100 };
+		static const gint64 lengths[2] = { 62800, 61100 };
 		static const gint on = 0;
-		g_autofree gchar *stays = interludes(&file, &on, 1, near, 2);
-		g_autofree gchar *goes = interludes(&file, &on, 1, far, 2);
+		g_autofree gchar *got = interludes(&file, &earlier[i].number, &on, 1, lengths, 2);
 
-		g_assert_cmpstr(stays, ==, "0");
-		g_assert_cmpstr(goes, ==, "1");
+		if (strcmp(got, earlier[i].want) != 0)
+			g_error("number %d: %s, not %s", earlier[i].number, got, earlier[i].want);
 	}
-	/* Of two tracks that title and length fit, the one of the earlier match,
-	 * also against the number; unless the other is nearer by a second. */
+	/* The first track of each of two discs, one title and one length: the disc
+	 * says which, also against the earlier match; and without a disc nothing
+	 * does, as the number is that of both. */
 	{
-		AxisMusicTrackFacts tracks[2] = {
-			{ 1, 3, 3, 180900, "Interlude", NULL, "e7000000-0000-4000-8000-000000000008" },
-			{ 1, 9, 9, 180300, "Interlude", NULL, "e7000000-0000-4000-8000-000000000009" },
+		const AxisMusicTrackFacts tracks[2] = {
+			{ 1, 3, 3, 220000, "Quiet Engine", NULL, "e7000000-0000-4000-8000-000000000008" },
+			{ 2, 3, 15, 220200, "Quiet Engine", NULL, "e7000000-0000-4000-8000-000000000009" },
 		};
-		AxisMusicPlaceSong song = { { 180300, 3, -1, "Interlude", NULL, NULL }, tracks[1].recording_id, -1, FALSE };
+		static const struct { gint number; gint disc; gint want; } files[] = {
+			{ 3, 2, 1 }, { 3, 1, 0 }, { 15, -1, 1 }, { -1, 2, 1 }, { 3, -1, -1 }, { 3, 3, -1 }, { 7, 2, -1 }, { -1, -1, 0 },
+		};
+		AxisMusicReleaseFacts release = copperfen;
+
+		release.tracks = tracks;
+		release.n_tracks = 2;
+		for (i = 0; i < G_N_ELEMENTS(files); i++) {
+			const AxisMusicPlaceSong song = { { 220200, files[i].number, files[i].disc, "Quiet Engine", NULL, NULL },
+				tracks[0].recording_id, -1, FALSE };
+			AxisMusicPlace place;
+
+			g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
+			if (place.track != files[i].want)
+				g_error("disc %d, number %d: track %d", files[i].disc, files[i].number, place.track);
+		}
+	}
+	/* One recording on two tracks: the file that names it is on the one that its
+	 * exact title names, then its number; and on none by the length. */
+	{
+		static const gchar id[] = "e7000000-0000-4000-8000-000000000008";
+		AxisMusicTrackFacts tracks[2] = {
+			{ 1, 3, 3, 220000, "Quiet Engine", NULL, id }, { 1, 9, 9, 230000, "Quiet Engine", NULL, id },
+		};
+		AxisMusicPlaceSong song = { { 230000, 9, -1, "Quiet Engine", NULL, id }, NULL, -1, FALSE };
 		AxisMusicReleaseFacts release = copperfen;
 		AxisMusicPlace place;
 
@@ -1836,35 +1871,22 @@ test_assign_place_ties(void)
 		release.n_tracks = 2;
 		g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
 		g_assert_cmpint(place.track, ==, 1);
-		g_assert_cmpint(place.by, ==, AXIS_MUSIC_PLACED_TITLE);
-		tracks[1].length_ms = 182500;
-		song.file.length_ms = 180900;
+		g_assert_cmpint(place.by, ==, AXIS_MUSIC_PLACED_RECORDING);
+		/* (Not with a length that is neither's, as one track alone would be.) */
+		song.file.length_ms = 300000;
 		g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
-		g_assert_cmpint(place.track, ==, 0);
-	}
-	/* A song that shares a track's title and length with another, so that it is
-	 * on none, is not put on its earlier match's track of that title, which is
-	 * minutes longer. */
-	{
-		const AxisMusicTrackFacts tracks[2] = {
-			{ 1, 3, 3, 181000, "Interlude", NULL, "e7000000-0000-4000-8000-000000000008" },
-			{ 1, 9, 9, 400000, "Interlude", NULL, "e7000000-0000-4000-8000-000000000009" },
-		};
-		AxisMusicPlaceSong songs[2];
-		AxisMusicReleaseFacts release = copperfen;
-		AxisMusicPlace places[2];
-
-		memset(songs, 0, sizeof(songs));
-		songs[0].file.length_ms = 180500;
-		songs[1].file.length_ms = 181500;
-		songs[0].file.title = songs[1].file.title = "Interlude";
-		songs[0].known = tracks[1].recording_id;
-		songs[0].on = songs[1].on = -1;
-		release.tracks = tracks;
-		release.n_tracks = 2;
-		g_assert_true(axis_music_place_songs(songs, 2, &release, places));
-		g_assert_cmpint(places[0].track, ==, -1);
-		g_assert_cmpint(places[1].track, ==, -1);
+		g_assert_cmpint(place.track, ==, -1);
+		song.file.length_ms = 230000;
+		song.file.number = -1;
+		g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
+		g_assert_cmpint(place.track, ==, -1);
+		tracks[0].title = "Quiet Engine (Explicit)";
+		g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
+		g_assert_cmpint(place.track, ==, 1);
+		song.file.title = "Quiet Engine (Album Version)";
+		song.file.number = 9;
+		g_assert_true(axis_music_place_songs(&song, 1, &release, &place));
+		g_assert_cmpint(place.track, ==, -1);
 	}
 }
 
@@ -1989,6 +2011,418 @@ test_assign_place_credits(void)
 	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example", 3, 220000, NULL, NULL, -1), ==, -1);
 	tracks[0].artist = NULL;
 	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example", 3, 220000, NULL, NULL, -1), ==, -1);
+
+	/* A guest is found inside one artist's name, never across two. */
+	tracks[0].artist = "Ann Example Trio, Rework Union";
+	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example", 3, 220000, NULL, NULL, -1), ==, 0);
+	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example & Rework Union", 3, 220000, NULL, NULL, -1), ==, 0);
+	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example Rework", 3, 220000, NULL, NULL, -1), ==, -1);
+	g_assert_cmpint(credited(&release, "Quiet Engine feat. Trio Rework", 3, 220000, NULL, NULL, -1), ==, -1);
+	/* A "/" joins two songs as well as two guests, in brackets and in none, also
+	 * where an artist's name has all of its words. */
+	tracks[0].artist = "Ann Example Extra Verse";
+	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example Extra Verse", 3, 220000, NULL, NULL, -1), ==, 0);
+	g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example / Extra Verse", 3, 220000, NULL, NULL, -1), ==, -1);
+	g_assert_cmpint(credited(&release, "Quiet Engine (feat. Ann Example / Extra Verse)", 3, 220000, NULL, NULL, -1), ==,
+		-1);
+	g_assert_cmpint(credited(&release, "Quiet Engine (feat. Ann Example Extra Verse)", 3, 220000, NULL, NULL, -1), ==, 0);
+}
+
+/* (R10.)  A release that has a song plain and with a note that makes no other
+ * recording: the exact title decides, whatever the number, the length and the
+ * earlier match say, and a file that has neither's is on none. */
+static void
+test_assign_place_notes(void)
+{
+	static const gchar *const notes[] = { "Explicit", "Album Version", "2011 Remaster", "Bonus Track", NULL };
+	AxisMusicTrackFacts tracks[2] = {
+		{ 1, 3, 3, 220000, "Quiet Engine", "Bo Sample", "e7000000-0000-4000-8000-000000000003" },
+		{ 1, 4, 4, 221000, NULL, "Bo Sample", "e7000000-0000-4000-8000-000000000004" },
+	};
+	AxisMusicReleaseFacts release = copperfen;
+	guint i;
+
+	release.tracks = tracks;
+	for (i = 0; notes[i] != NULL; i++) {
+		g_autofree gchar *noted = g_strdup_printf("Quiet Engine (%s)", notes[i]);
+		g_autofree gchar *dashed = g_strdup_printf("quiet engine - %s", notes[i]);
+
+		tracks[0].title = "Quiet Engine";
+		tracks[1].title = noted;
+		release.n_tracks = 2;
+		g_assert_cmpint(credited(&release, noted, 3, 221000, NULL, NULL, -1), ==, 1);
+		g_assert_cmpint(credited(&release, dashed, 3, 220000, NULL, tracks[0].recording_id, 0), ==, 1);
+		g_assert_cmpint(credited(&release, noted, -1, 220400, NULL, NULL, -1), ==, 1);
+		g_assert_cmpint(credited(&release, noted, 3, 215000, NULL, tracks[0].recording_id, 0), ==, -1);
+		g_assert_cmpint(credited(&release, "Quiet Engine", 4, 221000, NULL, tracks[1].recording_id, 1), ==, 0);
+		g_assert_cmpint(credited(&release, "Quiet Engine (Digital Remaster)", 3, 220000, NULL, tracks[0].recording_id, 0),
+			==, -1);
+		/* (A credit that is not certain to be one makes a second track that it
+		 * may be, too.) */
+		g_assert_cmpint(credited(&release, "Quiet Engine feat. Ann Example", 3, 220000, NULL, NULL, -1), ==, -1);
+		/* A plain title where every track has a note may be either's. */
+		tracks[0].title = "Quiet Engine (Live)";
+		g_assert_cmpint(credited(&release, "Quiet Engine", 4, 221000, NULL, NULL, -1), ==, -1);
+		/* With one track alone, the note is no other song. */
+		tracks[0].title = "Quiet Engine";
+		release.n_tracks = 1;
+		g_assert_cmpint(credited(&release, noted, 3, 221000, NULL, NULL, -1), ==, 0);
+		tracks[0].title = noted;
+		g_assert_cmpint(credited(&release, "Quiet Engine", 3, 221000, NULL, NULL, -1), ==, 0);
+	}
+}
+
+/* (R10.)  A credit is read with eight guests at most, so that 200 songs of 40
+ * guests each take no longer than others. */
+static void
+test_assign_place_many_guests(void)
+{
+	g_autoptr(GString) by = g_string_new("Bo Sample");
+	g_autoptr(GString) title = g_string_new("Quiet Engine feat. ");
+	g_autofree gchar *bracket = NULL;
+	g_autofree AxisMusicTrackFacts *tracks = g_new0(AxisMusicTrackFacts, 200);
+	g_autofree AxisMusicPlaceSong *songs = g_new0(AxisMusicPlaceSong, 200);
+	g_autofree AxisMusicPlace *places = g_new0(AxisMusicPlace, 200);
+	AxisMusicReleaseFacts release = copperfen;
+	gint64 began;
+	guint i;
+
+	for (i = 0; i < 40; i++) {
+		/* (No number, by which a part in brackets is no credit.) */
+		g_string_append_printf(by, ", Guest %c%c", 'a' + (gchar)(i % 20), 'k' + (gchar)(i / 20));
+		g_string_append_printf(title, "%sGuest %c%c", i > 0 ? ", " : "", 'a' + (gchar)(i % 20), 'k' + (gchar)(i / 20));
+		if (i == 7 || i == 8) {
+			AxisMusicTrackFacts one = { 1, 3, 3, 220000, "Quiet Engine", by->str, NULL };
+			g_autofree gchar *held = g_strdup_printf("Quiet Engine (%s)", title->str + strlen("Quiet Engine "));
+
+			release.tracks = &one;
+			release.n_tracks = 1;
+			g_assert_cmpint(credited(&release, title->str, 3, 220000, NULL, NULL, -1), ==, i == 7 ? 0 : -1);
+			g_assert_cmpint(credited(&release, held, 3, 220000, NULL, NULL, -1), ==, i == 7 ? 0 : -1);
+		}
+	}
+	bracket = g_strdup_printf("Quiet Engine (%s)", title->str + strlen("Quiet Engine "));
+	for (i = 0; i < 200; i++) {
+		tracks[i].medium = 1;
+		tracks[i].position = tracks[i].index = (gint)i + 1;
+		tracks[i].length_ms = songs[i].file.length_ms = 200000;
+		tracks[i].title = "Quiet Engine";
+		tracks[i].artist = by->str;
+		songs[i].file.number = songs[i].file.disc = songs[i].on = -1;
+		songs[i].file.title = i % 2 == 0 ? title->str : bracket;
+	}
+	release.tracks = tracks;
+	release.n_tracks = 200;
+	began = g_get_monotonic_time();
+	g_assert_true(axis_music_place_songs(songs, 200, &release, places));
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 5 * G_USEC_PER_SEC);
+	for (i = 0; i < 200; i++)
+		g_assert_cmpint(places[i].track, ==, -1);
+}
+
+/* ── Every song on its own track or on none, of made-up releases ── */
+
+#define MADE_SEED     2490612u
+#define MADE_RELEASES 800
+#define MADE_TRACKS   30
+
+typedef struct
+{
+	gchar  title[96];
+	gchar  id[40];
+	gchar  known[40];
+	guint  source;		/* the track that it was made from */
+	gboolean clean;		/* it says all that its track is */
+} MadeFile;
+
+/* @title in lower case with one space for each run of anything but letters and
+ * digits: the test's own way to say that two titles are the same. */
+static gchar *
+made_plain(const gchar *title)
+{
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = title; *p != '\0'; p++) {
+		if (g_ascii_isalnum(*p))
+			g_string_append_c(out, g_ascii_tolower(*p));
+		else if (out->len > 0 && out->str[out->len - 1] != ' ')
+			g_string_append_c(out, ' ');
+	}
+	while (out->len > 0 && out->str[out->len - 1] == ' ')
+		g_string_truncate(out, out->len - 1);
+	return g_string_free(out, FALSE);
+}
+
+static gboolean
+made_same(
+	const gchar *a,
+	const gchar *b
+){
+	g_autofree gchar *x = made_plain(a);
+	g_autofree gchar *y = made_plain(b);
+
+	return strcmp(x, y) == 0;
+}
+
+/* What the disc and the number of @song say of @track: 1 it, 0 nothing, -1
+ * another. */
+static gint
+made_named(
+	const AxisMusicFileFacts  *file,
+	const AxisMusicTrackFacts *track
+){
+	if (file->number > 0) {
+		if (file->disc > 0)
+			return file->number == track->position && file->disc == track->medium ? 1 : -1;
+		return file->number == track->position || file->number == track->index ? 1 : -1;
+	}
+	return file->disc > 0 ? (file->disc == track->medium ? 1 : -1) : 0;
+}
+
+/* Whether track @at is right for @song, which was made from track @source: that
+ * one; or the one that the file's own tags name:
+ *  - the only one of its exact title;
+ *  - of several of that title, the only one of its disc and number, or, when it
+ *    has no number, the only one that an earlier match has and its disc is not
+ *    against (*@why 2), in both cases with a length that fits;
+ *  - the one whose recording the file names, unless its title, its number and
+ *    its length are all another's (*@why 1). */
+static gboolean
+made_right(
+	const AxisMusicPlaceSong    *song,
+	guint                        source,
+	const AxisMusicReleaseFacts *release,
+	guint                        at,
+	guint                       *why
+){
+	const AxisMusicTrackFacts *track = &release->tracks[at];
+	const gboolean exact = made_same(song->file.title, track->title);
+	guint alike = 0;
+	guint named = 0;
+	guint earlier = 0;
+	gboolean stale = FALSE;
+	guint j;
+
+	*why = 0;
+	if (at == source)
+		return TRUE;
+	for (j = 0; j < release->n_tracks; j++) {
+		const AxisMusicTrackFacts *t = &release->tracks[j];
+		const gint said = made_named(&song->file, t);
+
+		if (!made_same(song->file.title, t->title))
+			continue;
+		alike++;
+		named += said > 0 ? 1 : 0;
+		earlier += said >= 0 && (song->on == (gint)j || g_strcmp0(song->known, t->recording_id) == 0) ? 1 : 0;
+		stale = stale || (!exact && song->file.number > 0 && said > 0 &&
+			ABS(song->file.length_ms - t->length_ms) <= AXIS_MUSIC_GRACE_MS);
+	}
+	if (g_strcmp0(song->file.recording_id, track->recording_id) == 0 && !stale) {
+		*why = 1;
+		return TRUE;
+	}
+	if (!exact || ABS(song->file.length_ms - track->length_ms) > AXIS_MUSIC_GRACE_LONG_MS)
+		return FALSE;
+	if (alike == 1 || (named == 1 && made_named(&song->file, track) > 0))
+		return TRUE;
+	*why = 2;
+	return song->file.number <= 0 && earlier == 1 && made_named(&song->file, track) >= 0 && (song->on == (gint)at ||
+		g_strcmp0(song->known, track->recording_id) == 0);
+}
+
+/*
+ * (R10.)  Releases of 2 to 30 tracks over 1 to 3 discs, their titles a few songs
+ * in many versions, and files made from their tracks with a title that lost or
+ * got a note, a disc, a number and a length that are right, wrong or missing, a
+ * recording id and an earlier match that are right or not.  Whatever the files
+ * say, each is on the track that it was made from, or on the one that its own
+ * tags name (made_right()), or on none; and no track has two.  And a file that
+ * says all that its track is, with no recording id of another, is on that track
+ * when no other file is there to have it.
+ */
+static void
+test_assign_place_made_up(void)
+{
+	static const gchar *const bases[] = { "Quiet Engine", "Paper Boats", "Harbour", "Harbour Clerk" };
+	/* (The first is plain; those from OTHER on make another recording.) */
+	static const gchar *const versions[] = {
+		"", " (feat. Ann Example)", " feat. Ann Example", " (Explicit)", " (2011 Remaster)", " (Album Version)",
+		" (Live)", " (Demo)", " - Reprise", " Part 2"
+	};
+	enum { OTHER = 6 };
+	g_autoptr(GRand) rand = g_rand_new_with_seed(MADE_SEED);
+	g_autoptr(GString) first = g_string_new(NULL);
+	guint files = 0;
+	guint on = 0;
+	guint wrong = 0;
+	guint by_id = 0;
+	guint by_earlier = 0;
+	guint clean = 0;
+	guint r;
+	const gint64 began = g_get_monotonic_time();
+
+#define ONE_OF(n) ((guint)g_rand_int_range(rand, 0, (gint32)(n)))
+	for (r = 0; r < MADE_RELEASES; r++) {
+		AxisMusicTrackFacts tracks[MADE_TRACKS];
+		gchar titles[MADE_TRACKS][96];
+		gchar ids[MADE_TRACKS][40];
+		guint base_of[MADE_TRACKS];
+		guint version_of[MADE_TRACKS];
+		AxisMusicPlaceSong songs[MADE_TRACKS + 8];
+		MadeFile made[MADE_TRACKS + 8];
+		AxisMusicPlace places[MADE_TRACKS + 8];
+		gint64 lengths[G_N_ELEMENTS(bases)];
+		AxisMusicReleaseFacts release = copperfen;
+		const guint n_tracks = 2 + ONE_OF(MADE_TRACKS - 1);
+		const guint n_bases = 1 + ONE_OF(G_N_ELEMENTS(bases));
+		const guint discs = 1 + ONE_OF(3);
+		guint n_songs = 0;
+		guint i;
+		guint j;
+
+		memset(tracks, 0, sizeof(tracks));
+		for (i = 0; i < G_N_ELEMENTS(bases); i++)
+			lengths[i] = 60000 + (gint64)ONE_OF(200000);
+		for (j = 0; j < n_tracks; j++) {
+			const guint per = (n_tracks + discs - 1) / discs;
+
+			base_of[j] = ONE_OF(n_bases);
+			version_of[j] = ONE_OF(3) == 0 ? 0 : ONE_OF(G_N_ELEMENTS(versions));
+			g_snprintf(titles[j], sizeof(titles[j]), "%s%s", bases[base_of[j]], versions[version_of[j]]);
+			/* (Now and then one recording is on two tracks of one title.) */
+			g_snprintf(ids[j], sizeof(ids[j]), "e8000000-0000-4000-8000-%012u", j);
+			if (j > 0 && ONE_OF(4) == 0 && strcmp(titles[j], titles[j - 1]) == 0)
+				g_strlcpy(ids[j], ids[j - 1], sizeof(ids[j]));
+			tracks[j].medium = 1 + (gint)(j / per);
+			tracks[j].position = 1 + (gint)(j % per);
+			tracks[j].index = 1 + (gint)j;
+			tracks[j].length_ms = lengths[base_of[j]] + (ONE_OF(4) > 0 ? (gint64)ONE_OF(1000) : 15000 +
+				(gint64)ONE_OF(60000));
+			tracks[j].title = titles[j];
+			tracks[j].artist = ONE_OF(2) == 0 ? "Bo Sample" : "Bo Sample, Ann Example";
+			tracks[j].recording_id = ids[j];
+		}
+		release.tracks = tracks;
+		release.n_tracks = n_tracks;
+
+		for (i = 0; i < n_tracks + 8; i++) {
+			const guint from = i < n_tracks ? i : ONE_OF(n_tracks);
+			AxisMusicPlaceSong *song = &songs[n_songs];
+			MadeFile *file = &made[n_songs];
+			guint pick;
+
+			if (ONE_OF(5) == 0)
+				continue;
+			memset(song, 0, sizeof(*song));
+			memset(file, 0, sizeof(*file));
+			file->source = from;
+			g_strlcpy(file->title, titles[from], sizeof(file->title));
+			file->clean = TRUE;
+			pick = ONE_OF(8);
+			if (pick == 0 && version_of[from] != 0) {
+				/* A note or a credit is dropped. */
+				g_strlcpy(file->title, bases[base_of[from]], sizeof(file->title));
+				file->clean = FALSE;
+			} else if (pick == 1) {
+				/* One is added: of another recording only to a plain title. */
+				g_strlcat(file->title, versions[1 + ONE_OF(version_of[from] == 0 ? G_N_ELEMENTS(versions) - 1 : OTHER - 1)],
+					sizeof(file->title));
+				file->clean = FALSE;
+			}
+			song->file.title = file->title;
+			song->file.artist = "Bo Sample";
+			song->file.number = tracks[from].position;
+			song->file.disc = tracks[from].medium;
+			pick = ONE_OF(8);
+			if (pick == 0) {
+				song->file.disc = -1;
+				song->file.number = tracks[from].index;
+			} else if (pick == 1) {
+				song->file.disc = -1;
+			} else if (pick == 2) {
+				song->file.number = -1;
+			} else if (pick == 3) {
+				song->file.number = song->file.disc = -1;
+			} else if (pick == 4) {
+				song->file.number = 1 + (gint)ONE_OF(MADE_TRACKS);
+			} else if (pick == 5) {
+				song->file.disc = 1 + (gint)ONE_OF(3);
+			}
+			file->clean = file->clean && pick > 5;
+			pick = ONE_OF(8);
+			song->file.length_ms = tracks[from].length_ms + (pick == 0 ? 11000 + (gint64)ONE_OF(50000) : pick == 1 ?
+				(gint64)ONE_OF(10000) : (gint64)ONE_OF(2000) - 1000);
+			file->clean = file->clean && pick > 1;
+			pick = ONE_OF(8);
+			if (pick == 0)
+				g_strlcpy(file->id, ids[from], sizeof(file->id));
+			else if (pick == 1)
+				g_strlcpy(file->id, "e8000000-0000-4000-8000-999999999999", sizeof(file->id));
+			else if (pick == 2)
+				g_strlcpy(file->id, ids[ONE_OF(n_tracks)], sizeof(file->id));
+			song->file.recording_id = file->id[0] != '\0' ? file->id : NULL;
+			file->clean = file->clean && pick != 2;
+			song->on = -1;
+			pick = ONE_OF(4);
+			if (pick < 2) {
+				const guint was = pick == 0 ? from : ONE_OF(n_tracks);
+
+				g_strlcpy(file->known, ids[was], sizeof(file->known));
+				song->known = file->known;
+				song->on = ONE_OF(2) == 0 ? (gint)was : -1;
+			}
+			n_songs++;
+		}
+		if (n_songs == 0)
+			continue;
+		g_assert_true(axis_music_place_songs(songs, n_songs, &release, places));
+		files += n_songs;
+		for (i = 0; i < n_songs; i++) {
+			const gint at = places[i].track;
+			guint why = 0;
+
+			if (made[i].clean) {
+				AxisMusicPlace alone;
+
+				clean++;
+				g_assert_true(axis_music_place_songs(&songs[i], 1, &release, &alone));
+				if (alone.track != (gint)made[i].source && wrong == 0)
+					g_error("seed %u, release %u: \"%s\", which says all that track %u is, is on track %d", MADE_SEED, r,
+						made[i].title, made[i].source, alone.track);
+			}
+			if (at < 0)
+				continue;
+			on++;
+			for (j = 0; j < i; j++) {
+				if (places[j].track == at)
+					g_error("seed %u, release %u: songs %u and %u are both on track %d", MADE_SEED, r, j, i, at);
+			}
+			if (made_right(&songs[i], made[i].source, &release, (guint)at, &why)) {
+				by_id += why == 1 ? 1 : 0;
+				by_earlier += why == 2 ? 1 : 0;
+				continue;
+			}
+			wrong++;
+			if (first->len > 0)
+				continue;
+			g_string_printf(first, "release %u: the file \"%s\" (disc %d, number %d, %" G_GINT64_FORMAT " ms, recording %s,"
+				" earlier match %s, on %d), made from track %u, is on track %d by %d, of\n", r, made[i].title,
+				songs[i].file.disc, songs[i].file.number, songs[i].file.length_ms, songs[i].file.recording_id != NULL ?
+				songs[i].file.recording_id : "-", songs[i].known != NULL ? songs[i].known : "-", songs[i].on, made[i].source,
+				at, (gint)places[i].by);
+			for (j = 0; j < n_tracks; j++)
+				g_string_append_printf(first, "  %u: disc %d, number %d, %" G_GINT64_FORMAT " ms, \"%s\", %s\n", j,
+					tracks[j].medium, tracks[j].position, tracks[j].length_ms, titles[j], ids[j]);
+		}
+	}
+#undef ONE_OF
+	g_test_message("seed %u: %u files of %u releases, %u on a track, %u wrong; %u by the file's recording id alone, %u where "
+		"only an earlier match says which; %u say all that their track is; %" G_GINT64_FORMAT " ms", MADE_SEED, files,
+		MADE_RELEASES, on, wrong, by_id, by_earlier, clean, (g_get_monotonic_time() - began) / 1000);
+	if (wrong > 0)
+		g_error("seed %u: %u of %u files are on a wrong track; the first, %s", MADE_SEED, wrong, files, first->str);
 }
 
 /* (R10.)  Two files are copies of one song by a recording id that both name,
@@ -2001,7 +2435,9 @@ test_assign_copies(void)
 	static const gchar two[] = "e7000000-0000-4000-8000-000000000002";
 	static const struct { gint64 length; const gchar *title; const gchar *artist; const gchar *id; gboolean copy; } rows[] = {
 		{ 187000, "Low Fen Light", "Bo Sample", NULL, TRUE },
-		{ 188000, "low fen light (Explicit)", "bo sample", NULL, TRUE },
+		{ 188000, "low fen light", "bo sample", NULL, TRUE },
+		{ 187000, "Low Fen Light (Explicit)", "Bo Sample", NULL, FALSE },
+		{ 187000, "Low Fen Light (2011 Remaster)", "Bo Sample", NULL, FALSE },
 		{ 186000, "Low Fen Light", "Bo Sample", NULL, TRUE },
 		{ 188001, "Low Fen Light", "Bo Sample", NULL, FALSE },
 		{ -1, "Low Fen Light", "Bo Sample", NULL, FALSE },
@@ -2065,6 +2501,22 @@ test_assign_copies(void)
 		g_assert_cmpint(g_get_monotonic_time() - began, <, 5 * G_USEC_PER_SEC);
 		for (i = 0; i < 300; i++)
 			g_assert_cmpint(song_of[i], ==, (gint)i);
+	}
+
+	/* 1,001 songs that nothing tells apart: 100,000 pairs are weighed, which is
+	 * the first 100 files; any other is no copy, and so is never offered for
+	 * deletion. */
+	{
+		g_autofree AxisMusicFileFacts *many = g_new0(AxisMusicFileFacts, 1001);
+		g_autofree gint *song_of = g_new(gint, 200);
+
+		for (i = 0; i < 1001; i++)
+			many[i] = song;
+		axis_music_pair_copies(many, 1001, many, 200, song_of);
+		for (i = 0; i < 200; i++) {
+			if ((song_of[i] >= 0) != (i < 100))
+				g_error("file %u is a copy of %d", i, song_of[i]);
+		}
 	}
 }
 
@@ -2643,6 +3095,9 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/place-songs", test_assign_place_songs);
 	g_test_add_func("/music/assign/place-ties", test_assign_place_ties);
 	g_test_add_func("/music/assign/place-credits", test_assign_place_credits);
+	g_test_add_func("/music/assign/place-notes", test_assign_place_notes);
+	g_test_add_func("/music/assign/place-many-guests", test_assign_place_many_guests);
+	g_test_add_func("/music/assign/place-made-up", test_assign_place_made_up);
 	g_test_add_func("/music/assign/copies", test_assign_copies);
 	g_test_add_func("/music/words/whole-titles", test_words_whole_titles);
 	g_test_add_func("/music/assign/largest", test_assign_largest);
