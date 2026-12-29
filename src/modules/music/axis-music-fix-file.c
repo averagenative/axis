@@ -32,13 +32,7 @@
 #include "import/axis-import-watch.h"
 #include "probe/axis-probe-file.h"
 #include "storage/axis-storage-fs.h"
-
-/* The filesystems on which a read lease holds off every writer, by the type
- * that statfs() gives. */
-#define FS_EXT   0xef53
-#define FS_XFS   0x58465342
-#define FS_BTRFS 0x9123683e
-#define FS_TMPFS 0x01021994
+#include "storage/axis-volume-lease.h"
 
 void
 axis_music_fix_file_free(AxisMusicFixFile *file)
@@ -314,7 +308,7 @@ rights(
 		axis_music_fix_file_leave(file, "hard_link");
 	if (info.read_only)
 		axis_music_fix_file_leave(file, "disk_read_only");
-	if (magic != FS_EXT && magic != FS_XFS && magic != FS_BTRFS && magic != FS_TMPFS)
+	if (!axis_volume_lease_fs_type(magic))
 		axis_music_fix_file_leave(file, "filesystem");
 	if (faccessat(open->dir_fd, ".", W_OK | X_OK, AT_EACCESS) != 0) {
 		if (errno != EACCES && errno != EROFS && errno != EPERM) {

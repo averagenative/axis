@@ -32,11 +32,19 @@
  *                (axis_volume_write_rename()); a recycled duplicate back to
  *                its place (axis_volume_write_restore())
  *   renameat2(RENAME_EXCHANGE)  the one swap of an upgrade that keeps the
- *                name, after the old file was linked into the recycle folder
+ *                name, after the old file was linked into the recycle folder;
+ *                and for Fix tags (add-music-module, stage 6; nothing calls
+ *                them yet), that swap taken back
+ *                (axis_volume_write_swap_back()), and a file of the recycle
+ *                folder with the library's file that took its place
+ *                (axis_volume_write_exchange_recycled())
  *   unlinkat     a temporary name (see axis_volume_write_unlink_temp()); a
  *                library name whose file the recycle folder already names,
  *                where the filesystem has no RENAME_NOREPLACE; a recorded
- *                file of the recycle folder; every name inside a finished
+ *                file of the recycle folder; a file's name in the recycle
+ *                folder while its name in the library leads to it
+ *                (axis_volume_write_unlink_recycled_beside()); every name
+ *                inside a finished
  *                Usenet download's own folder, and then that folder
  *                (axis_volume_write_remove_folder(), after a survey of the
  *                whole tree that changes nothing); the one file of a Usenet
@@ -243,9 +251,18 @@ look(
  * its copy has its name) must not (axis_volume_write_publish_synced()).  A
  * filesystem that cannot fsync a directory at all (EINVAL) is taken as
  * flushed: it has no other way to be. */
+static gsize fail_sync_ino;	/* tests: the flush of the directory of this inode fails */
+
 static gboolean
 sync_dir(gint dir)
 {
+	const gsize fail = g_atomic_pointer_get(&fail_sync_ino);
+	struct stat st;
+
+	if (fail != 0 && fstat(dir, &st) == 0 && (gsize)st.st_ino == fail) {
+		g_debug("storage: fsync of a directory failed: %s (a test's)", g_strerror(EIO));
+		return FALSE;
+	}
 	if (fsync(dir) != 0 && errno != EINVAL) {
 		g_debug("storage: fsync of a directory failed: %s", g_strerror(errno));
 		return FALSE;
@@ -271,6 +288,12 @@ void
 axis_volume_write_test_fail_folder_sync(gboolean fail)
 {
 	g_atomic_int_set(&fail_folder_sync, fail ? 1 : 0);
+}
+
+void
+axis_volume_write_test_fail_sync_of(guint64 ino)
+{
+	g_atomic_pointer_set(&fail_sync_ino, (gsize)ino);
 }
 
 void
@@ -1337,6 +1360,7 @@ axis_volume_write_written_temp_full(
 	guint64               size,
 	gint                  dst_dir,
 	const gchar          *temp_name,
+	guint                 mode,
 	AxisVolumeCopyStep    step,
 	gpointer              step_data,
 	AxisVolumeWriteFunc   write_func,
@@ -1379,7 +1403,8 @@ axis_volume_write_written_temp_full(
 		return not_contained(error, "The download's file is not the one that was checked.");
 	}
 
-	fd = openat(dst_dir, temp_name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0644);
+	fd = openat(dst_dir, temp_name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC,
+		(mode_t)(mode & 0777));
 	if (fd < 0) {
 		if (errno == EEXIST) {
 			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS, "The temporary name is taken already.");
@@ -1545,8 +1570,8 @@ axis_volume_write_written_temp(
 ){
 	AxisVolumeWrittenRefusal refusal;
 
-	return axis_volume_write_written_temp_full(guard, source, src_dir, src_name, size, dst_dir, temp_name, step,
-		step_data, write_func, write_data, ino_out, written_out, copied, checksum_out, &refusal, refused, error);
+	return axis_volume_write_written_temp_full(guard, source, src_dir, src_name, size, dst_dir, temp_name,
+		AXIS_VOLUME_WRITTEN_MODE, step, step_data, write_func, write_data, ino_out, written_out, copied, checksum_out, &refusal, refused, error);
 }
 
 /* ── Final names ────────────────────────────────────────────────── */
@@ -1747,21 +1772,44 @@ axis_volume_write_swap_synced(
 
 /* ── The recycle folder ─────────────────────────────────────────── */
 
+/* The folder @name in @parent, made as needed.  With @synced (else nothing
+ * more than axis_volume_write_mkdir() does), @parent is flushed also when the
+ * folder was there already, since an earlier try may have made it and failed
+ * to flush it; a flush that fails makes *@synced %FALSE, and nothing makes it
+ * %TRUE again. */
+static gint
+open_recycle_folder(
+	AxisVolumeGuard  *guard,
+	gint              parent,
+	const gchar      *name,
+	guint             dir_mode,
+	gboolean         *synced,
+	GError          **error
+){
+	gboolean made_synced = TRUE;
+	gint fd = axis_volume_write_mkdir_synced(guard, parent, name, dir_mode, NULL, NULL, &made_synced, error);
+
+	if (fd >= 0 && synced != NULL && (!made_synced || !sync_dir(parent)))
+		*synced = FALSE;
+	return fd;
+}
+
 /* The place @where in the recycle folder, made as needed. */
 static gint
 open_recycle(
 	AxisVolumeGuard     *guard,
 	const gchar *const  *where,
 	guint                dir_mode,
+	gboolean            *synced,
 	GError             **error
 ){
 	gint dir;
 	guint i;
 
-	dir = axis_volume_write_mkdir(guard, axis_volume_guard_get_fd(guard), AXIS_VOLUME_RECYCLE_DIR, dir_mode, NULL,
-		NULL, error);
+	dir = open_recycle_folder(guard, axis_volume_guard_get_fd(guard), AXIS_VOLUME_RECYCLE_DIR, dir_mode, synced,
+		error);
 	for (i = 0; dir >= 0 && where != NULL && where[i] != NULL; i++) {
-		gint next = axis_volume_write_mkdir(guard, dir, where[i], dir_mode, NULL, NULL, error);
+		gint next = open_recycle_folder(guard, dir, where[i], dir_mode, synced, error);
 
 		close(dir);
 		dir = next;
@@ -1803,12 +1851,32 @@ axis_volume_write_retire(
 	gchar               **recycle_name,
 	GError              **error
 ){
+	return axis_volume_write_retire_synced(guard, src_dir, src_name, src_ino, where, dir_mode, how, recycle_name, NULL,
+		error);
+}
+
+gboolean
+axis_volume_write_retire_synced(
+	AxisVolumeGuard      *guard,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               src_ino,
+	const gchar *const   *where,
+	guint                 dir_mode,
+	AxisVolumeRetireHow   how,
+	gchar               **recycle_name,
+	gboolean             *synced,
+	GError              **error
+){
 	g_autofree gchar *chosen = NULL;
+	gboolean flushed = TRUE;
 	struct stat st;
 	gint dir;
 	guint n;
 
 	*recycle_name = NULL;
+	if (synced != NULL)
+		*synced = FALSE;
 	if (!may_write(guard, src_dir, error))
 		return FALSE;
 	if (!component_valid(src_name))
@@ -1817,7 +1885,7 @@ axis_volume_write_retire(
 		return system_error(error, errno, "Cannot look at the file to retire");
 	if (!S_ISREG(st.st_mode) || (guint64)st.st_ino != src_ino)
 		return not_contained(error, "The file to retire is not the one Axis knows.");
-	dir = open_recycle(guard, where, dir_mode, error);
+	dir = open_recycle(guard, where, dir_mode, synced != NULL ? &flushed : NULL, error);
 	if (dir < 0)
 		return FALSE;
 
@@ -1879,9 +1947,14 @@ axis_volume_write_retire(
 		close(dir);
 		return not_contained(error, "The file to retire changed while it was being retired.");
 	}
-	sync_dir(dir);
-	sync_dir(src_dir);
+	/* (Both are flushed, whatever the first says.) */
+	if (!sync_dir(dir))
+		flushed = FALSE;
+	if (!sync_dir(src_dir))
+		flushed = FALSE;
 	close(dir);
+	if (synced != NULL)
+		*synced = flushed;
 	*recycle_name = g_steal_pointer(&chosen);
 	return TRUE;
 }
@@ -1967,6 +2040,282 @@ axis_volume_write_remove_recycled(
 out:
 	for (i = depth; i >= 1; i--)
 		close(dirs[i]);
+	return ok;
+}
+
+/* ── Names of the recycle folder, for Fix tags ──────────────────── */
+
+/* As many as open_recycled() may open: the volume's top and 63 folders. */
+#define RECYCLED_DIRS 64
+
+static void
+close_recycled(
+	gint  *dirs,
+	guint  depth
+){
+	/* (dirs[0] is the guard's.) */
+	for (; depth >= 1; depth--)
+		close(dirs[depth]);
+}
+
+/* The folders on the way to the recycled file @parts, from the volume's top,
+ * none a link or on another filesystem: dirs[*@depth] holds the file's name,
+ * which is the last of @parts, and dirs[1] is the recycle folder.  A folder
+ * that is not there is %G_IO_ERROR_NOT_FOUND.  On success the caller closes
+ * them with close_recycled(). */
+static gboolean
+open_recycled(
+	AxisVolumeGuard     *guard,
+	const gchar *const  *parts,
+	gint                *dirs,
+	guint               *depth,
+	const gchar        **name,
+	GError             **error
+){
+	const guint n = parts != NULL ? g_strv_length((gchar **)parts) : 0;
+	guint i;
+
+	*depth = 0;
+	if (n < 2 || n > RECYCLED_DIRS || strcmp(parts[0], AXIS_VOLUME_RECYCLE_DIR) != 0)
+		return invalid(error, "The place is not one inside the recycle folder.");
+	for (i = 0; i < n; i++) {
+		if (!component_valid(parts[i]))
+			return invalid(error, "A recorded place in the recycle folder is not allowed.");
+	}
+	*name = parts[n - 1];
+	dirs[0] = axis_volume_guard_get_fd(guard);
+	for (i = 0; i + 1 < n; i++) {
+		gint next = openat(dirs[*depth], parts[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+
+		if (next < 0) {
+			gint err = errno;
+
+			if (err == ELOOP || err == ENOTDIR)
+				not_contained(error, "A folder of the recycle folder is not there as it was.");
+			else
+				system_error(error, err, "Cannot open a folder of the recycle folder");
+			goto fail;
+		}
+		dirs[++*depth] = next;
+		if (!on_guard_fs(guard, next, error))
+			goto fail;
+	}
+	return TRUE;
+
+fail:
+	close_recycled(dirs, *depth);
+	*depth = 0;
+	return FALSE;
+}
+
+gboolean
+axis_volume_write_unlink_recycled_beside(
+	AxisVolumeGuard     *guard,
+	const gchar *const  *parts,
+	guint64              expected_ino,
+	gint                 other_dir,
+	const gchar         *other_name,
+	gboolean            *removed,
+	GError             **error
+){
+	g_autoptr(GError) local = NULL;
+	gint dirs[RECYCLED_DIRS];
+	const gchar *name = NULL;
+	struct stat here;
+	struct stat there;
+	struct stat other;
+	struct stat st;
+	gboolean ok = FALSE;
+	guint depth;
+	guint i;
+
+	if (removed != NULL)
+		*removed = FALSE;
+	if (!may_write(guard, other_dir, error))
+		return FALSE;
+	if (expected_ino == 0 || !library_name_valid(other_name))
+		return invalid(error, "A name in the recycle folder is removed only beside a name of its file in the library.");
+	if (!open_recycled(guard, parts, dirs, &depth, &name, &local)) {
+		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+			return TRUE;
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	if (!look(dirs[depth], name, &st)) {
+		ok = errno == ENOENT || system_error(error, errno, "Cannot look at a file of the recycle folder");
+		goto out;
+	}
+	if (!S_ISREG(st.st_mode) || (guint64)st.st_ino != expected_ino) {
+		not_contained(error, "The file in the recycle folder is not the one Axis recorded: it is left as it is.");
+		goto out;
+	}
+	/* The other name is not this one again, by which the file would be its
+	 * own proof. */
+	if (fstat(dirs[depth], &here) != 0 || fstat(other_dir, &there) != 0) {
+		system_error(error, errno, "Cannot look at a folder");
+		goto out;
+	}
+	if (here.st_ino == there.st_ino && here.st_dev == there.st_dev) {
+		not_contained(error, "A name in the recycle folder is kept: the other name given is in the same folder.");
+		goto out;
+	}
+	/* The other name, now: the very file.  Its link count says nothing, as in
+	 * axis_volume_write_unlink_temp_beside(). */
+	if (!look(other_dir, other_name, &other) || !S_ISREG(other.st_mode) || other.st_ino != st.st_ino ||
+	    other.st_dev != st.st_dev) {
+		not_contained(error, "A name in the recycle folder is kept: its file's name in the library does not lead to "
+			"it, so it may be the file's one name.");
+		goto out;
+	}
+	if (!axis_volume_guard_writable(guard, error))
+		goto out;
+	if (unlinkat(dirs[depth], name, 0) != 0) {
+		ok = errno == ENOENT || system_error(error, errno, "Cannot remove a name in the recycle folder");
+		goto out;
+	}
+	ok = TRUE;
+	if (removed != NULL)
+		*removed = TRUE;
+	sync_dir(dirs[depth]);
+	/* The folders above it, while they are empty; never the recycle folder
+	 * itself, as axis_volume_write_remove_recycled() does. */
+	for (i = depth; i >= 2; i--) {
+		if (unlinkat(dirs[i - 1], parts[i - 1], AT_REMOVEDIR) != 0)
+			break;
+	}
+
+out:
+	close_recycled(dirs, depth);
+	return ok;
+}
+
+/* Tests: called just before two names are exchanged, after both were looked
+ * at. */
+static AxisVolumeWriteExchangeHook exchange_hook;
+static gpointer exchange_hook_data;
+
+void
+axis_volume_write_test_exchange_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+){
+	exchange_hook = hook;
+	exchange_hook_data = data;
+}
+
+/*
+ * The names @a (which must lead to the regular file @a_ino) and @b (to
+ * @b_ino) exchanged in one rename, and looked at again: @a leads to @b_ino
+ * and @b to @a_ino, or the names are exchanged back.  Then both folders are
+ * flushed; *@synced says whether both flushes succeeded.
+ *
+ * What the look after the exchange cannot tell apart is a name that another
+ * program replaced just before the exchange and one that it replaced just
+ * after: exchanged back, the first is where that program put it, the second
+ * is under the other name.  No file loses its name by either.
+ */
+static gboolean
+exchange_checked(
+	AxisVolumeGuard  *guard,
+	gint              a_dir,
+	const gchar      *a,
+	guint64           a_ino,
+	gint              b_dir,
+	const gchar      *b,
+	guint64           b_ino,
+	gboolean         *synced,
+	GError          **error
+){
+	struct stat a_st;
+	struct stat b_st;
+	gboolean flushed;
+
+	if (a_ino == 0 || b_ino == 0 || a_ino == b_ino)
+		return invalid(error, "Two files are exchanged only when both are known, and are not one file.");
+	if (!look(a_dir, a, &a_st) || !S_ISREG(a_st.st_mode) || (guint64)a_st.st_ino != a_ino)
+		return not_contained(error, "The file to put back is not the one Axis recorded.");
+	if (!look(b_dir, b, &b_st) || !S_ISREG(b_st.st_mode) || (guint64)b_st.st_ino != b_ino)
+		return not_contained(error, "The file in the library is not the one Axis recorded.");
+	if (!axis_volume_guard_writable(guard, error))
+		return FALSE;
+	if (exchange_hook != NULL)
+		exchange_hook(exchange_hook_data);
+	if (renameat2(a_dir, a, b_dir, b, RENAME_EXCHANGE) != 0) {
+		gint err = errno;
+
+		if (err == EINVAL || err == ENOSYS) {
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+				"This filesystem cannot swap two names at once.");
+			return FALSE;
+		}
+		return system_error(error, err, "Cannot exchange the two files");
+	}
+	if (!look(a_dir, a, &a_st) || (guint64)a_st.st_ino != b_ino || !look(b_dir, b, &b_st) ||
+	    (guint64)b_st.st_ino != a_ino) {
+		if (renameat2(a_dir, a, b_dir, b, RENAME_EXCHANGE) != 0) {
+			g_warning("storage: an exchange of two files could not be undone: %s", g_strerror(errno));
+			return not_contained(error, "One of the two files changed while they were exchanged, and the exchange "
+				"could not be undone.");
+		}
+		return not_contained(error, "One of the two files changed while they were exchanged: they are as they were.");
+	}
+	/* (Both are flushed, whatever the first says; one folder once.) */
+	flushed = sync_published(a_dir);
+	if (b_dir != a_dir && !sync_published(b_dir))
+		flushed = FALSE;
+	if (!flushed)
+		g_warning("storage: two files were exchanged, but a folder could not be flushed to the disk");
+	if (synced != NULL)
+		*synced = flushed;
+	return TRUE;
+}
+
+gboolean
+axis_volume_write_swap_back(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	guint64           old_ino,
+	const gchar      *final_name,
+	guint64           new_ino,
+	gboolean         *synced,
+	GError          **error
+){
+	if (synced != NULL)
+		*synced = FALSE;
+	if (!may_write(guard, dir, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !library_name_valid(final_name))
+		return invalid(error, "A name to swap back is not allowed.");
+	return exchange_checked(guard, dir, temp_name, old_ino, dir, final_name, new_ino, synced, error);
+}
+
+gboolean
+axis_volume_write_exchange_recycled(
+	AxisVolumeGuard     *guard,
+	const gchar *const  *parts,
+	guint64              recycled_ino,
+	gint                 dir,
+	const gchar         *name,
+	guint64              ino,
+	gboolean            *synced,
+	GError             **error
+){
+	gint dirs[RECYCLED_DIRS];
+	const gchar *recycled = NULL;
+	gboolean ok;
+	guint depth;
+
+	if (synced != NULL)
+		*synced = FALSE;
+	if (!may_write(guard, dir, error))
+		return FALSE;
+	if (!library_name_valid(name))
+		return invalid(error, "The name to put the file back under is not allowed.");
+	if (!open_recycled(guard, parts, dirs, &depth, &recycled, error))
+		return FALSE;
+	ok = exchange_checked(guard, dirs[depth], recycled, recycled_ino, dir, name, ino, synced, error);
+	close_recycled(dirs, depth);
 	return ok;
 }
 
