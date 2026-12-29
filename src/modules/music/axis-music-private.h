@@ -557,6 +557,78 @@ axis_music_drop_agreed(
 gboolean
 axis_music_part_of_album(const gchar *name);
 
+/* How long an import of an album that Fix tags writes waits before it looks
+ * again. */
+#define AXIS_MUSIC_FIX_WAIT_S 600
+
+/**
+ * axis_music_fix_album_written:
+ * @conn: a connection in a transaction
+ * @writes: (out): whether a run of Fix tags writes the files of the album
+ *   @album_id now, or puts them back (its row of a plan is "writing" or
+ *   "putting_back")
+ *
+ * (Task 8.6, I1.)  Locks the album's row until the transaction ends, then
+ * looks.  A run begins an album under the same lock, and not while an import
+ * of the album is "running"; an import asks here once it is.
+ */
+gboolean
+axis_music_fix_album_written(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *writes,
+	GError     **error
+);
+
+/* A file of a folder of recognition's, as the index has it (library_file;
+ * a time that the index does not have is 0). */
+typedef struct
+{
+	gint64 id;
+	gint64 size;
+	gint64 inode;
+	gint64 mtime_sec;
+	gint64 mtime_nsec;
+} AxisMusicDiskFile;
+
+/* The stamp of a folder of the kind @kind ("album" or "songs"): the SHA-256
+ * of the kind and of its files' ids, sizes, inodes and modification times
+ * (tags written again in place change the last), by id.  A folder whose
+ * stamp is the one stored is not looked at again.  (transfer full) */
+gchar *
+axis_music_disk_stamp(
+	const AxisMusicDiskFile *files,
+	guint                    n_files,
+	const gchar             *kind
+);
+
+/**
+ * axis_music_disk_written:
+ * @conn: a connection in the caller's transaction, in which the file's row
+ *   of the index (library_file) was updated to what Axis wrote
+ * @was: the file as the index had it before that update
+ * @info: what the probe read in the written file
+ * @kept: (out): whether the folder's stamp was written anew
+ *
+ * (Task 8.6, R6.)  Axis wrote the tags of a file: what recognition knows of
+ * the file (music_disk_file) becomes what @info says, and its album folder's
+ * stamp the one that the next scan will find, so that recognition does not
+ * look at the folder again for what Axis itself wrote.  The folder's state,
+ * its album and how its release was chosen stay.  When another file of the
+ * folder changed or went since recognition last looked, the stamp stays, and
+ * recognition looks at the folder after the next scan as it would have.  A
+ * file that recognition reads in no folder is left alone.  One call for each
+ * file.
+ */
+gboolean
+axis_music_disk_written(
+	AxisDbConn               *conn,
+	const AxisMusicDiskFile  *was,
+	const AxisMediaInfo      *info,
+	gboolean                 *kept,
+	GError                  **error
+);
+
 /* The import folder's page and notices (axis-music-web-import-folder.c). */
 void
 axis_music_web_import_folder_register(

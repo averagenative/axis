@@ -8917,6 +8917,38 @@ choose_place(
 	return TRUE;
 }
 
+/* The owner's other work on the title's files, which the import waits for
+ * (AxisImportOwnerInfo.wait_first). */
+static gboolean
+owner_wait(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
+){
+	g_autofree gchar *text = NULL;
+	const gchar *code = NULL;
+	gint64 after_s = 60;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*go = TRUE;
+	if (run->owner->info->wait_first == NULL)
+		return TRUE;
+	conn = axis_db_pool_acquire(run->self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) &&
+		run->owner->info->wait_first(run->owner->data, conn, run->target, &code, &text, &after_s, error) &&
+		axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(run->self->pool, conn);
+	if (!ok || code == NULL)
+		return ok;
+	*go = FALSE;
+	return wait_for(run, code, text, after_s, FALSE, error);
+}
+
 /* ── The run ────────────────────────────────────────────────────── */
 
 static gboolean
@@ -11174,6 +11206,12 @@ axis_import_run(
 	/* (The run holds the title from here on.) */
 	if (!step(&run, "running", 0, error))
 		goto out;
+	if (!owner_wait(&run, &go, error))
+		goto out;
+	if (!go) {
+		ok = TRUE;
+		goto out;
+	}
 	/* A book's: whether it has a file is read again now that the run holds
 	 * it, before anything is placed (its owner's link refuses a second file
 	 * as a last line).  Films and series go on as before. */

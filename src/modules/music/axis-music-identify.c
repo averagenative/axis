@@ -452,18 +452,9 @@ names_of(
 
 typedef struct
 {
-	gint64 id;
-	gint64 size;
-	gint64 inode;
-	gint64 mtime_sec;
-	gint64 mtime_nsec;
-} IndexFile;
-
-typedef struct
-{
 	gchar   *path;
 	gboolean songs;
-	GArray  *files;		/* IndexFile */
+	GArray  *files;		/* AxisMusicDiskFile, by id */
 } Group;
 
 static void
@@ -479,26 +470,25 @@ index_file_cmp(
 	gconstpointer a,
 	gconstpointer b
 ){
-	const IndexFile *x = a;
-	const IndexFile *y = b;
+	const AxisMusicDiskFile *x = a;
+	const AxisMusicDiskFile *y = b;
 
 	return x->id < y->id ? -1 : x->id > y->id;
 }
 
-/* The stamp of a folder: the SHA-256 of its files' ids, sizes, inodes and
- * modification times (tags written again in place change the last). */
-static gchar *
-stamp_of(
-	GArray      *files,
-	const gchar *kind
+gchar *
+axis_music_disk_stamp(
+	const AxisMusicDiskFile *files,
+	guint                    n_files,
+	const gchar             *kind
 ){
 	GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
 	gchar *out;
 	guint i;
 
 	g_checksum_update(sum, (const guchar *)kind, -1);
-	for (i = 0; i < files->len; i++) {
-		const IndexFile *f = &g_array_index(files, IndexFile, i);
+	for (i = 0; i < n_files; i++) {
+		const AxisMusicDiskFile *f = &files[i];
 		g_autofree gchar *line = g_strdup_printf(":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT
 			":%" G_GINT64_FORMAT ".%" G_GINT64_FORMAT, f->id, f->size, f->inode, f->mtime_sec, f->mtime_nsec);
 
@@ -556,6 +546,18 @@ named_after(
 		below[n] == '_' || below[n] == '.');
 }
 
+/* The folder of recognition's that holds the file at @path: its own, or for
+ * a disc's folder, or its bonus tracks', its album's. */
+static gchar *
+folder_of(const gchar *path)
+{
+	g_autofree gchar *dir = dir_of(path);
+
+	if (dir[0] != '\0' && strchr(dir, '/') != NULL && part_of_album(last_of(dir)))
+		return dir_of(dir);
+	return g_steal_pointer(&dir);
+}
+
 /* The folders of the index of @root_id's files, by their paths. */
 static gboolean
 read_groups(
@@ -586,9 +588,8 @@ read_groups(
 	for (i = 0; i < n; i++) {
 		const gchar *path = axis_db_result_get_text(result, i, 0);
 		const gchar *base;
-		g_autofree gchar *dir = NULL;
 		g_autofree gchar *folder = NULL;
-		IndexFile file;
+		AxisMusicDiskFile file;
 		Group *group;
 
 		if (path == NULL)
@@ -596,17 +597,12 @@ read_groups(
 		base = last_of(path);
 		if (!axis_import_audio_extension(base, strlen(base)))
 			continue;
-		dir = dir_of(path);
-		/* A disc's folder, or its bonus tracks', is its album's. */
-		if (dir[0] != '\0' && strchr(dir, '/') != NULL && part_of_album(last_of(dir)))
-			folder = dir_of(dir);
-		else
-			folder = g_strdup(dir);
+		folder = folder_of(path);
 		group = g_hash_table_lookup(*groups, folder);
 		if (group == NULL) {
 			group = g_new0(Group, 1);
 			group->path = g_strdup(folder);
-			group->files = g_array_new(FALSE, FALSE, sizeof(IndexFile));
+			group->files = g_array_new(FALSE, FALSE, sizeof(AxisMusicDiskFile));
 			g_hash_table_insert(*groups, group->path, group);
 		}
 		file.id = row_int(result, i, 1);
@@ -655,7 +651,7 @@ ids_array(GArray *files)
 	guint i;
 
 	for (i = 0; i < files->len; i++)
-		g_string_append_printf(out, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(files, IndexFile, i).id);
+		g_string_append_printf(out, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(files, AxisMusicDiskFile, i).id);
 	g_string_append_c(out, '}');
 	return g_string_free(out, FALSE);
 }
@@ -670,7 +666,8 @@ store_group(
 ){
 	g_autofree gchar *root = int_text(root_id);
 	const gchar *kind = group->songs ? "songs" : "album";
-	g_autofree gchar *stamp = stamp_of(group->files, kind);
+	g_autofree gchar *stamp = axis_music_disk_stamp((const AxisMusicDiskFile *)(gpointer)group->files->data,
+		group->files->len, kind);
 	g_autofree gchar *files = g_strdup_printf("%u", group->files->len);
 	gboolean too_many = !group->songs && group->files->len > AXIS_MUSIC_ASSIGN_MAX_FILES;
 	g_autofree gchar *ids = too_many || group->songs ? g_strdup("{}") : ids_array(group->files);
@@ -834,22 +831,12 @@ group_roots(
 
 /* ── 2. Reading ─────────────────────────────────────────────────── */
 
-/* The file of the index a folder's file is read as. */
-typedef struct
-{
-	gint64 id;
-	gint64 size;
-	gint64 inode;
-	gint64 mtime_sec;
-	gint64 mtime_nsec;
-} ReadAt;
-
 /* What one file said, stored on @conn; or, with @problem, why it could not
  * be opened (then nothing else is known of it). */
 static gboolean
 store_read(
 	AxisDbConn          *conn,
-	const ReadAt        *at,
+	const AxisMusicDiskFile        *at,
 	const AxisMediaInfo *info,
 	const gchar         *problem,
 	GError             **error
@@ -946,6 +933,83 @@ store_read(
 	for (i = 0; i < G_N_ELEMENTS(texts); i++)
 		g_free(texts[i]);
 	return done;
+}
+
+gboolean
+axis_music_disk_written(
+	AxisDbConn               *conn,
+	const AxisMusicDiskFile  *was,
+	const AxisMediaInfo      *info,
+	gboolean                 *kept,
+	GError                  **error
+){
+	g_autoptr(AxisDbResult) place = NULL;
+	g_autoptr(AxisDbResult) unit = NULL;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GArray) before = g_array_new(FALSE, TRUE, sizeof(AxisMusicDiskFile));
+	g_autoptr(GArray) after = g_array_new(FALSE, TRUE, sizeof(AxisMusicDiskFile));
+	g_autofree gchar *id = int_text(was->id);
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *old_stamp = NULL;
+	g_autofree gchar *new_stamp = NULL;
+	const AxisMusicDiskFile *now = NULL;
+	const gchar *params[3];
+	guint i;
+
+	*kept = FALSE;
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT rel_path, root_id FROM library_file WHERE id = $1::bigint AND state = 'present'",
+	        1, params, &place, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(place) == 0 || axis_db_result_get_text(place, 0, 0) == NULL)
+		return TRUE;
+	folder = folder_of(axis_db_result_get_text(place, 0, 0));
+	params[1] = axis_db_result_get_text(place, 0, 1);
+	params[2] = folder;
+	/* (Songs on their own, and a folder of too many, have no ids: recognition
+	 * reads none of their files.) */
+	if (!axis_db_conn_exec(conn, "SELECT id, stamp FROM music_disk_unit WHERE root_id = $2::bigint AND path = $3"
+	        " AND kind = 'album' AND $1::bigint = ANY (file_ids) FOR UPDATE", 3, params, &unit, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(unit) == 0)
+		return TRUE;
+	params[0] = axis_db_result_get_text(unit, 0, 0);
+	/* (In the order of the stamp's files, by id.) */
+	if (!axis_db_conn_exec(conn, "SELECT f.id, f.size, f.inode, coalesce(f.mtime_sec, 0), coalesce(f.mtime_nsec, 0)"
+	        " FROM music_disk_unit u JOIN library_file f ON f.id = ANY (u.file_ids) AND f.state = 'present'"
+	        " WHERE u.id = $1::bigint ORDER BY f.id", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisMusicDiskFile file = { row_int(rows, i, 0), row_int(rows, i, 1), row_int(rows, i, 2), row_int(rows, i, 3),
+			row_int(rows, i, 4) };
+
+		g_array_append_val(after, file);
+		g_array_append_val(before, file);
+		if (file.id == was->id)
+			g_array_index(before, AxisMusicDiskFile, i) = *was;
+	}
+	for (i = 0; i < after->len; i++) {
+		if (g_array_index(after, AxisMusicDiskFile, i).id == was->id)
+			now = &g_array_index(after, AxisMusicDiskFile, i);
+	}
+	if (now == NULL)
+		return TRUE;
+	if (!store_read(conn, now, info, NULL, error))
+		return FALSE;
+	/* Only over the stamp of the folder as it was but for this file: with any
+	 * other, another of its files changed too, or one went, and recognition
+	 * has that to look at. */
+	old_stamp = axis_music_disk_stamp((const AxisMusicDiskFile *)(gpointer)before->data, before->len, "album");
+	if (g_strcmp0(old_stamp, axis_db_result_get_text(unit, 0, 1)) != 0)
+		return TRUE;
+	new_stamp = axis_music_disk_stamp((const AxisMusicDiskFile *)(gpointer)after->data, after->len, "album");
+	params[1] = new_stamp;
+	if (!axis_db_conn_exec(conn, "UPDATE music_disk_unit u SET stamp = $2, has_release_id = u.files_read AND EXISTS"
+	        " (SELECT 1 FROM music_disk_file m WHERE m.file_id = ANY (u.file_ids) AND m.release_id IS NOT NULL)"
+	        " WHERE u.id = $1::bigint", 2, params, NULL, error))
+		return FALSE;
+	*kept = TRUE;
+	return TRUE;
 }
 
 /*
@@ -1080,7 +1144,7 @@ read_unit(
 		const gchar *rel_path = axis_db_result_get_text(files, i, 1);
 		const gchar *root_path = axis_db_result_get_text(files, i, 5);
 		AxisProbeFile pf;
-		ReadAt at;
+		AxisMusicDiskFile at;
 
 		attempts = (gint)row_int(files, i, 9);
 		if (row_bool(files, i, 6))

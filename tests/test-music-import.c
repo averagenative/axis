@@ -1491,6 +1491,138 @@ test_chosen_while_filing(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, ON_C2), ==, 12);
 }
 
+/* A run of Fix tags that begins the album, as task 8.7's does: under the
+ * album's row lock.  It holds the lock while the import looks. */
+typedef struct
+{
+	Fixture     *fx;
+	gint64       import_id;
+	GThread     *thread;
+	GAsyncQueue *locked;		/* given something once it has the lock */
+	gchar       *import_state;	/* as the run sees it then */
+} BeginAlbum;
+
+static gpointer
+begin_album(gpointer data)
+{
+	BeginAlbum *b = data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDbResult) state = NULL;
+	g_autofree gchar *sql = g_strdup_printf("SELECT state FROM import WHERE id = %" G_GINT64_FORMAT, b->import_id);
+	AxisDbConn *conn = axis_db_pool_acquire(b->fx->t->pool, &error);
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT id FROM music_album FOR UPDATE", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_exec(conn, sql, 0, NULL, &state, &error));
+	b->import_state = g_strdup(axis_db_result_get_text(state, 0, 0));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = 'writing'", 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+	g_async_queue_push(b->locked, b);
+	/* (Long enough for the import to look, and to wait on the lock.) */
+	g_usleep(G_USEC_PER_SEC);
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(b->fx->t->pool, conn);
+	return NULL;
+}
+
+static AxisImportHookVerdict
+begin_album_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	BeginAlbum *b = data;
+
+	(void)file_id;
+	if (strcmp(step, "running") == 0 && b->thread == NULL) {
+		b->import_id = import_id;
+		b->thread = g_thread_new("begin", begin_album, b);
+		(void)g_async_queue_pop(b->locked);
+	}
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * (Task 8.6, I1.)  Spec (music): An import waits for a run.  An import of an
+ * album whose files a run of Fix tags writes, or puts back, waits with its
+ * reason: nothing is filed, no try is counted, it is looked at again after 10
+ * minutes and its history says so once.  Once the album is written it is
+ * imported.  A run that writes another album, and a plan of this one that is
+ * not written, hold nothing up.  A run that begins the album at the very
+ * moment the import does is seen, by the album's row lock; and the import is
+ * then "running" for the run to see.
+ */
+static void
+test_fix_waits(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const states[] = { "writing", "putting_back" };
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	BeginAlbum begin;
+	gint64 album;
+	gint64 import_id;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	import_id = import_of(fx, download(fx, album, FLAC));
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_plan (scope, album_id, label, made_by, state, compared_at)"
+		" SELECT 'album', id, 'Copperfen Nights', 'root', 'ready', now() FROM music_album");
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_album (plan_id, album_id, place, state, compared_at)"
+		" SELECT p.id, p.album_id, 1, 'planned', now() FROM music_tag_plan p");
+
+	for (i = 0; i < G_N_ELEMENTS(states); i++) {
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_tag_album SET state = '%s'", states[i]);
+		g_autofree gchar *waits = NULL;
+
+		axis_test_db_exec(fx->t->db, sql);
+		waits = run(fx, import_id);
+		assert_starts(waits, "waiting music_fix_running: Fix tags is writing the tags of this album's songs.");
+		g_assert_cmpint(songs_of(fx, album), ==, 0);
+		g_assert_false(in_music(fx, "Bo Sample"));
+		g_assert_cmpint(query_int(fx, "SELECT attempts FROM import"), ==, 0);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE retry_after BETWEEN now() + interval '590 seconds'"
+			" AND now() + interval '600 seconds'"), ==, 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'import_waiting'"), ==, 1);
+	}
+
+	/* The run begins at the same moment. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'planned'");
+	memset(&begin, 0, sizeof(begin));
+	begin.fx = fx;
+	begin.locked = g_async_queue_new();
+	axis_import_set_hook(fx->import, begin_album_hook, &begin);
+	said = run(fx, import_id);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_nonnull(begin.thread);
+	(void)g_thread_join(begin.thread);
+	g_async_queue_unref(begin.locked);
+	assert_starts(said, "waiting music_fix_running");
+	g_assert_cmpstr(begin.import_state, ==, "running");
+	g_free(begin.import_state);
+	g_assert_cmpint(songs_of(fx, album), ==, 0);
+
+	/* Not written now, while another album is. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'planned'");
+	axis_test_db_exec(fx->t->db, "WITH t AS (INSERT INTO meta_title (kind, provider, provider_id, title)"
+		" VALUES ('album', 'musicbrainz', 'b1999999-0000-4000-8000-000000000001', 'Tidewater Almanac') RETURNING id),"
+		" a AS (INSERT INTO music_album (title_id, root_id, profile_id, added_how) SELECT t.id, m.root_id, m.profile_id,"
+		" m.added_how FROM t, music_album m RETURNING id)"
+		" INSERT INTO music_tag_album (plan_id, album_id, place, state, compared_at)"
+		" SELECT p.id, a.id, 2, 'writing', now() FROM music_tag_plan p, a");
+	g_free(said);
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+}
+
 /*
  * Spec (music): Every song already.  A second download of an album that has
  * every song files nothing: the import is closed (dismissed, nothing
@@ -5137,6 +5269,7 @@ main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	AXIS_TEST_ADD_DB_CASE("/import/music-fix-waits", Fixture, NULL, test_fix_waits);
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
 	AXIS_TEST_ADD_DB_CASE("/music/import/title-close-held", Fixture, NULL, test_title_close_held);
