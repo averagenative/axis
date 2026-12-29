@@ -1519,6 +1519,9 @@ first episode aired), **Oldest release** or **Size**. Select a
 letter above the list to jump to it. For what each order means, see
 [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
 
+To see only one genre or decade, use the filters above the list. See
+[Filter a list](04-find-and-download-a-movie.md#filter-a-list).
+
 ### The calendar
 
 Open **Media**, **TV**, **Calendar**. The page is titled **TV calendar**. It lists the episodes of the series

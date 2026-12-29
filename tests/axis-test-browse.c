@@ -28,7 +28,7 @@ axis_test_browse_make(
 	axis_test_db_exec(db, "CREATE TEMP TABLE browse (n integer PRIMARY KEY, title_id bigint, title text, year integer,"
 		" days integer, size bigint, made_by text, file_id bigint, released date)");
 	axis_test_db_exec(db, "INSERT INTO browse (n, title, year, days, size, made_by) VALUES"
-		" (1, 'The Amber Quay', 2001, 1, 900, 'Zora Example'), (2, '9 Lanterns', 1950, 5, 10, 'Ann Example'),"
+		" (1, 'The Amber Quay', 2000, 1, 900, 'Zora Example'), (2, '9 Lanterns', 1950, 5, 10, 'Ann Example'),"
 		" (3, '" OTHER "', 2020, 9, 9000, '" OTHER "'), (4, '" ACCENT "', 2024, NULL, NULL, 'Bo Sample'),"
 		" (5, 'Zinc Orchard', NULL, 30, 300, '9 Lamps')");
 	axis_test_db_exec(db, "INSERT INTO browse (n, title, year, days, size, made_by) SELECT 10 + g,"
@@ -40,6 +40,11 @@ axis_test_browse_make(
 		" UPDATE browse SET title_id = t.id FROM t WHERE t.provider_id = 'browse' || browse.n",
 		g_str_equal(title_kind, "series") ? "first_air_date" : "release_date", title_kind);
 	axis_test_db_exec(db, titles);
+	/* (The providers of books and of albums give no genres.) */
+	if (g_str_equal(title_kind, "film") || g_str_equal(title_kind, "series"))
+		axis_test_db_exec(db, "UPDATE meta_title t SET genres = CASE b.n WHEN 1 THEN ARRAY['Drama', 'Mystery']"
+			" WHEN 5 THEN ARRAY['Drama'] WHEN 11 THEN ARRAY['Comedy', 'Drama'] ELSE ARRAY['Comedy'] END"
+			" FROM browse b WHERE b.title_id = t.id");
 	files = g_strdup_printf("WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec,"
 		" mtime_nsec, ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads,"
 		" first_seen_generation, last_seen_generation, changed_generation) SELECT r.id, r.volume_id, 'browse/' || b.n,"
@@ -363,6 +368,170 @@ axis_test_browse_check(
 	axis_test_reply_clear(&reply);
 }
 
+/* @path?@query, with the names in the view of rows, lists @wanted: names
+ * separated by '|', in order. */
+static void
+check_filtered(
+	AxisTestBrowseGet  get,
+	gpointer           data,
+	const gchar       *path,
+	const gchar       *query,
+	const gchar       *wanted
+){
+	g_autofree gchar *href = g_strdup_printf("%s?view=overview&%s", path, query);
+	g_autoptr(GPtrArray) names = names_at(get, data, href);
+	g_autofree gchar *found = NULL;
+
+	g_ptr_array_add(names, NULL);
+	found = g_strjoinv("|", (gchar **)names->pdata);
+	if (!g_str_equal(found, wanted))
+		g_error("%s lists %s, not %s", href, found, wanted);
+}
+
+/* @path?@query lists nothing, says so with @words and offers one way back. */
+static void
+check_nothing(
+	AxisTestBrowseGet  get,
+	gpointer           data,
+	const gchar       *path,
+	const gchar       *query,
+	const gchar       *words
+){
+	g_autofree gchar *href = g_strdup_printf("%s?view=overview&%s", path, query);
+	AxisTestReply reply = get(data, FALSE, href);
+	const gchar *clear;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	if (strstr(reply.body, "title-row-name") != NULL || strstr(reply.body, words) == NULL)
+		g_error("%s does not say \"%s\": %s", href, words, reply.body);
+	clear = strstr(reply.body, ">Clear filters</a>");
+	g_assert_nonnull(clear);
+	g_assert_null(strstr(clear + 1, ">Clear filters</a>"));
+	axis_test_reply_clear(&reply);
+}
+
+/* The tab "All" counts @n entries. */
+static void
+assert_all_count(
+	const gchar *body,
+	guint        n
+){
+	g_autofree gchar *pattern = g_strdup_printf(">All</span>\\s*<span[^>]*tab-count[^>]*>%u</span>", n);
+
+	if (!g_regex_match_simple(pattern, body, 0, 0))
+		g_error("the tab All does not count %u: %s", n, body);
+}
+
+void
+axis_test_browse_filter_check(
+	AxisTestBrowseGet  get,
+	gpointer           data,
+	const gchar       *path,
+	const gchar       *tab,
+	gboolean           genres,
+	const gchar       *by
+){
+	static const gchar *const ignored[] = { "decade=1995", "decade=abc", "decade=-1990", "decade=99990", "decade=" };
+	static const gchar *const field[] = { "Marlow Field 01" };
+	g_autofree gchar *decade = g_strdup_printf("%s?view=overview&decade=1990&sort=released", path);
+	g_autofree gchar *back = g_strdup_printf("href=\"%s?sort=released&amp;view=overview\">Clear filters</a>", path);
+	AxisTestReply reply;
+	guint i;
+
+	/* A decade, by its order: every control of the page keeps it, and one
+	 * link leaves it behind, and nothing else. */
+	reply = get(data, FALSE, decade);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_nonnull(strstr(reply.body, "Filtered by the 1990s."));
+	/* The tabs count what is left: not the one of 2000. */
+	assert_all_count(reply.body, 70);
+	g_assert_nonnull(strstr(reply.body, back));
+	g_assert_nonnull(strstr(reply.body, "decade=1990&amp;sort=released&amp;view=overview&amp;page=2"));
+	g_assert_nonnull(strstr(reply.body, "decade=1990&amp;sort=oldest"));
+	g_assert_nonnull(strstr(reply.body, "decade=1990&amp;sort=released&amp;view=table"));
+	g_assert_true(g_regex_match_simple("<option[^>]*value=\"1990\"[^>]*selected", reply.body, 0, 0) ||
+		g_regex_match_simple("<option[^>]*selected[^>]*value=\"1990\"", reply.body, 0, 0));
+	g_assert_nonnull(strstr(reply.body, ">1950s</option>"));
+	g_assert_null(strstr(reply.body, ">1960s</option>"));
+	g_assert_true((strstr(reply.body, "Any genre") != NULL) == genres);
+	{
+		g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+
+		read_names(reply.body, names);
+		g_assert_cmpuint(names->len, ==, PAGE);
+		g_assert_cmpstr(first_of(names), ==, "Marlow Field 70");
+	}
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *second = g_strdup_printf("%s&page=2", decade);
+		g_autoptr(GPtrArray) names = names_at(get, data, second);
+
+		g_assert_cmpuint(names->len, ==, 10);
+	}
+	/* With the name, the order and the letters. */
+	{
+		g_autofree gchar *letters = g_strdup_printf("%s?view=overview&sort=title&decade=1990", path);
+
+		check_letters(get, data, letters, "M", field);
+	}
+	check_filtered(get, data, path, "decade=2000", "The Amber Quay");
+	check_filtered(get, data, path, "decade=1990&q=field+07", "Marlow Field 07");
+	/* No decade: as if it was not there. */
+	for (i = 0; i < G_N_ELEMENTS(ignored); i++) {
+		g_autofree gchar *href = g_strdup_printf("%s?view=overview&sort=title&%s", path, ignored[i]);
+
+		reply = get(data, FALSE, href);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_nonnull(strstr(reply.body, "9 Lanterns"));
+		g_assert_null(strstr(reply.body, "Clear filters"));
+		axis_test_reply_clear(&reply);
+	}
+	check_nothing(get, data, path, "decade=2100", "match: the 2100s.");
+	check_nothing(get, data, path, "decade=2000&q=marlow", "match: name &quot;marlow&quot;, the 2000s.");
+
+	if (genres) {
+		g_autofree gchar *in_tab = g_strdup_printf("genre=Drama&sort=title&state=%s", tab);
+		g_autofree gchar *href = g_strdup_printf("%s?genre=Drama&decade=2000&view=overview", path);
+
+		check_filtered(get, data, path, "genre=Drama&sort=title", "Marlow Field 01|The Amber Quay|Zinc Orchard");
+		check_filtered(get, data, path, in_tab, "Marlow Field 01|The Amber Quay|Zinc Orchard");
+		check_filtered(get, data, path, "genre=Drama&sort=released", "The Amber Quay|Marlow Field 01|Zinc Orchard");
+		check_filtered(get, data, path, "genre=Drama&decade=2000", "The Amber Quay");
+		check_nothing(get, data, path, "genre=Nothing+Of+It", "genre Nothing Of It.");
+		check_nothing(get, data, path, "genre=%27%20OR%20true--", "Clear filters");
+		/* The tabs count what is left, and keep the filters. */
+		reply = get(data, FALSE, href);
+		g_assert_nonnull(strstr(reply.body, "&amp;genre=Drama&amp;decade=2000"));
+		g_assert_nonnull(strstr(reply.body, "Filtered by genre Drama, the 2000s."));
+		assert_all_count(reply.body, 1);
+		axis_test_reply_clear(&reply);
+	} else {
+		/* Not offered here: not read. */
+		g_autofree gchar *href = g_strdup_printf("%s?genre=Drama", path);
+
+		reply = get(data, FALSE, href);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_null(strstr(reply.body, "Clear filters"));
+		axis_test_reply_clear(&reply);
+	}
+	if (by != NULL) {
+		g_autofree gchar *part = g_strdup_printf("%s=eXample&sort=title", by);
+		g_autofree gchar *both = g_strdup_printf("%s=example&decade=2000&sort=title", by);
+		g_autofree gchar *wild = g_strdup_printf("%s=%%25", by);
+		g_autofree gchar *wild_words = g_strdup_printf("%s &quot;%%&quot;.", by);
+		g_autofree gchar *input = g_strdup_printf("name=\"%s\"", by);
+		g_autofree gchar *href = g_strdup_printf("%s?%s", path, part);
+
+		check_filtered(get, data, path, part, "9 Lanterns|The Amber Quay");
+		check_filtered(get, data, path, both, "The Amber Quay");
+		check_nothing(get, data, path, wild, wild_words);
+		reply = get(data, FALSE, href);
+		g_assert_nonnull(strstr(reply.body, input));
+		g_assert_nonnull(strstr(reply.body, "value=\"eXample\""));
+		axis_test_reply_clear(&reply);
+	}
+}
+
 static guint
 requests_of(
 	AxisTestPlex *const  *providers,
@@ -452,7 +621,7 @@ axis_test_browse_book_listed(
 		gboolean found = FALSE;
 		guint i;
 
-		g_assert_true(axis_books_list_page(books, NULL, 1u << s, AXIS_META_LIST_TITLE, 0, 10000, &page, &error));
+		g_assert_true(axis_books_list_page(books, NULL, NULL, 1u << s, AXIS_META_LIST_TITLE, 0, 10000, &page, &error));
 		g_assert_no_error(error);
 		g_assert_cmpuint(page.facts->len, ==, page.counts[s]);
 		for (i = 0; i < page.facts->len; i++)
@@ -478,7 +647,7 @@ axis_test_browse_album_listed(
 		gboolean found = FALSE;
 		guint i;
 
-		g_assert_true(axis_music_list_page(music, NULL, 1u << s, AXIS_META_LIST_TITLE, 0, 10000, &page, &error));
+		g_assert_true(axis_music_list_page(music, NULL, NULL, 1u << s, AXIS_META_LIST_TITLE, 0, 10000, &page, &error));
 		g_assert_no_error(error);
 		g_assert_cmpuint(page.facts->len, ==, page.counts[s]);
 		for (i = 0; i < page.facts->len; i++)

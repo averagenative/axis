@@ -452,6 +452,26 @@ test_browse(Fixture *fx, gconstpointer data)
 		" UNION ALL SELECT b.title_id, 0, a.id, 'editor' FROM browse b, meta_book_author a WHERE b.n = 1"
 		" AND a.name = 'Ann Example'");
 	axis_test_browse_check(browse_get, fx, fx->t->db, "/books", "in_library", "author");
+	axis_test_browse_filter_check(browse_get, fx, "/books", "in_library", FALSE, "author");
+	/* A series, alone and with an author. */
+	{
+		AxisTestReply reply;
+
+		axis_test_db_exec(fx->t->db, "WITH s AS (INSERT INTO meta_book_series (name) VALUES ('The Saltmere Cycle')"
+			" RETURNING id) INSERT INTO meta_book_series_member (series_id, title_id, position) SELECT s.id, b.title_id,"
+			" b.n::text FROM s, browse b WHERE b.n IN (1, 5)");
+		reply = get_as(fx, fx->viewer, "/books?series=saltmere&view=overview");
+		assert_contains(reply.body, "The Amber Quay");
+		assert_contains(reply.body, "Zinc Orchard");
+		assert_lacks(reply.body, "9 Lanterns");
+		assert_contains(reply.body, "Filtered by series &quot;saltmere&quot;.");
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->viewer, "/books?series=saltmere&author=zora&view=overview");
+		assert_contains(reply.body, "The Amber Quay");
+		assert_lacks(reply.body, "Zinc Orchard");
+		save_page("browse-filtered.html", reply.body);
+		axis_test_reply_clear(&reply);
+	}
 	{
 		AxisTestPlex *providers[] = { fx->ol->api, fx->ol->images, fx->hc->api };
 

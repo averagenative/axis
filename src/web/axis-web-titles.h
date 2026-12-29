@@ -196,6 +196,46 @@ axis_web_titles_new(
 
 /* ── The address and its controls ──────────────────────────────── */
 
+/* The filters a list offers besides the name and the decade. */
+#define AXIS_WEB_FILTER_GENRE  (1u << 0)
+#define AXIS_WEB_FILTER_AUTHOR (1u << 1)
+#define AXIS_WEB_FILTER_SERIES (1u << 2)
+#define AXIS_WEB_FILTER_ARTIST (1u << 3)
+
+/**
+ * AxisWebListFilter:
+ * @fields: the filters the list offers (AXIS_WEB_FILTER_...); a decade can
+ *   always be chosen
+ * @values: what each is set to
+ * @choices: the genres and decades to choose from; the page's worker reads
+ *   them (axis_meta_list_read_choices())
+ */
+typedef struct
+{
+	guint               fields;
+	AxisMetaListFilter  values;
+	AxisMetaListChoices choices;
+} AxisWebListFilter;
+
+/**
+ * axis_web_list_filter_new:
+ * @request: the request
+ * @fields: the filters the list offers
+ *
+ * The filters of a list's address: genre=, decade=, author=, series= and
+ * artist=, of those it offers.  What cannot be a decade, or is too long or
+ * no text, is as if it was not there; a genre nothing has is kept, and
+ * finds nothing.
+ */
+AxisWebListFilter *
+axis_web_list_filter_new(
+	HtmxRequest *request,
+	guint        fields
+);
+
+void
+axis_web_list_filter_free(AxisWebListFilter *filter);
+
 /**
  * AxisWebListAddress:
  * @path: the list's page ("/films")
@@ -208,6 +248,8 @@ axis_web_titles_new(
  * @page: the page's number (1 for the first), or 0 when the address names a
  *   cursor, which has no number; written as "page=N" from the second page on
  * @per_page: how many titles a page holds (with @page, the pager's numbers)
+ * @filter: (nullable): the filters the list offers besides the name, with
+ *   what each is set to
  * @more: (nullable): a page's own filters, written after the state as they
  *   are ("reason=exhausted&series=12": names and values the page wrote,
  *   escaped)
@@ -222,6 +264,7 @@ typedef struct
 	const gchar *after;
 	const gchar *before;
 	const gchar *more;
+	const AxisWebListFilter *filter;
 	guint        page;
 	guint        per_page;
 } AxisWebListAddress;
@@ -307,16 +350,32 @@ axis_web_list_href(const AxisWebListAddress *address);
  * @what: what is filtered, for the box's label ("films")
  * @sorts: (nullable): the orders the list offers, or %NULL for a list of
  *   one order
+ * @found: the page has an entry
  *
- * The filter line: the name box with its button (a GET form that keeps the
- * state, the order and the view), and at its right the orders and the
- * views, each a link, the current one marked as a tab is.
+ * The filter line: the name box, the list's other filters and one button (a
+ * GET form that keeps the state, the order and the view), and the orders and
+ * the views, each a link, the current one marked as a tab is.  With a filter
+ * set and something found, a line says what the list is filtered by, with
+ * "Clear filters"; axis_web_list_nothing_new() says it when nothing is.
  */
 HtmxNode *
 axis_web_list_bar_new(
 	const AxisWebListAddress *address,
 	const gchar              *what,
-	const AxisWebSort        *sorts
+	const AxisWebSort        *sorts,
+	gboolean                  found
+);
+
+/* Whether the name or another filter narrows the list. */
+gboolean
+axis_web_list_is_filtered(const AxisWebListAddress *address);
+
+/* The empty state of a list that is filtered: that no @what ("movies") fit,
+ * by what it is filtered, and "Clear filters". */
+HtmxNode *
+axis_web_list_nothing_new(
+	const AxisWebListAddress *address,
+	const gchar              *what
 );
 
 /**

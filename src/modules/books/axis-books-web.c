@@ -487,6 +487,7 @@ typedef struct
 	const AxisWebSort *sort;	/* the order; NULL for the Wanted page's only one */
 	guint       offset;
 	gint64      user_id;
+	AxisWebListFilter *filter;	/* NULL for the Wanted page, which has the name alone */
 	AxisBooksListPage page;	/* those of this page */
 	GPtrArray  *posters;		/* gchar * (nullable), one per fact */
 	const AxisMetaProviderInfo *provider;
@@ -502,6 +503,7 @@ list_work_free(gpointer data)
 	g_free(work->state);
 	g_free(work->view_asked);
 	g_free(work->sort_asked);
+	axis_web_list_filter_free(work->filter);
 	axis_books_list_page_clear(&work->page);
 	g_clear_pointer(&work->posters, g_ptr_array_unref);
 	g_clear_error(&work->error);
@@ -528,7 +530,10 @@ list_run(
 		&work->view);
 	if (!work->wanted)
 		work->sort = axis_web_sort_choose(self->pool, work->user_id, "books", work->sort_asked, axis_web_sorts_books);
-	if (!axis_books_list_page(self, work->name, states, work->sort != NULL ? work->sort->sort : AXIS_META_LIST_TITLE,
+	if (work->filter != NULL && !axis_meta_list_read_choices(self->pool, "SELECT title_id FROM book",
+	        &work->filter->choices, &work->error))
+		return;
+	if (!axis_books_list_page(self, work->name, work->filter != NULL ? &work->filter->values : NULL, states, work->sort != NULL ? work->sort->sort : AXIS_META_LIST_TITLE,
 	        work->offset, LIST_PAGE, &work->page, &work->error))
 		return;
 	work->posters = g_ptr_array_new_with_free_func(g_free);
@@ -587,6 +592,7 @@ list_done(
 	address.path = work->wanted ? "/books/wanted" : "/books";
 	address.state = work->wanted ? NULL : work->state;
 	address.name = work->name;
+	address.filter = work->filter;
 	address.sort = work->sort != NULL ? work->sort->name : NULL;
 	address.view = work->view;
 	/* Numbered pages, unless an older address named an offset that is not
@@ -613,7 +619,8 @@ list_done(
 		ADD(nav, tabs);
 		ADD(content, nav);
 	}
-	ADD(content, axis_web_list_bar_new(&address, "books", work->wanted ? NULL : axis_web_sorts_books));
+	ADD(content, axis_web_list_bar_new(&address, "books", work->wanted ? NULL : axis_web_sorts_books,
+		work->page.facts->len > 0));
 	if (!work->wanted) {
 		HtmxNode *letters = axis_web_list_letters_new(&address, &work->page.letters);
 
@@ -621,10 +628,13 @@ list_done(
 			ADD(content, letters);
 	}
 
-	if (work->page.facts->len == 0) {
+	if (work->page.facts->len == 0 && axis_web_list_is_filtered(&address)) {
+		ADD(content, axis_web_list_nothing_new(&address, "books"));
+	} else if (work->page.facts->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", total == 0 ? (admin ? "No books yet. Add one: find it by "
 			"its title, its author or an ISBN." : "No books yet. An administrator adds them.") :
-			work->wanted ? "No book is wanted now." : "No book matches."));
+			work->wanted ? "No book is wanted now." : "No book is in this state. Choose All to see every "
+			"book."));
 	} else {
 		rows = g_new0(AxisWebTitleRow, work->page.facts->len);
 		for (i = 0; i < work->page.facts->len; i++) {
@@ -705,6 +715,8 @@ start_list(
 	else
 		work->offset = (axis_web_list_page_asked(request) - 1) * LIST_PAGE;
 	work->user_id = axis_web_request_get_user_id(request);
+	if (!wanted)
+		work->filter = axis_web_list_filter_new(request, AXIS_WEB_FILTER_AUTHOR | AXIS_WEB_FILTER_SERIES);
 	return axis_books_web_dispatch(user_data, request, list_run, list_done, work, list_work_free);
 }
 

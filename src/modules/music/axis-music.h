@@ -1424,6 +1424,7 @@ axis_music_list_page_clear(AxisMusicListPage *page);
 /**
  * axis_music_list_page:
  * @name: (nullable): only albums whose title or artist holds this
+ * @filter: (nullable): what else they are narrowed to
  * @states: bit (1 << state) for each state wanted; 0 for every state
  * @sort: the order
  * @skip, @limit: the page
@@ -1438,6 +1439,7 @@ gboolean
 axis_music_list_page(
 	AxisMusic          *self,
 	const gchar        *name,
+	const AxisMetaListFilter *filter,
 	guint               states,
 	AxisMetaListSort    sort,
 	guint               skip,

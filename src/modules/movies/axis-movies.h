@@ -724,6 +724,7 @@ axis_movies_sort_from_name(
  * @name: (nullable): what was typed in the name filter: films whose title,
  *   original title or another name contains it, case, accents and
  *   punctuation aside (meta_title.name_keys)
+ * @filter: (nullable): what else they are narrowed to
  * @sort: the order
  * @limit: the page's size, 1 to %AXIS_MOVIES_PAGE_MAX
  * @after: (nullable): a cursor (a page's next): the films after it
@@ -740,6 +741,7 @@ typedef struct
 {
 	guint           states;
 	const gchar    *name;
+	const AxisMetaListFilter *filter;
 	AxisMoviesSort  sort;
 	guint           limit;
 	const gchar    *after;

@@ -997,12 +997,12 @@ it is dimmed and can't be selected. **#** opens the first entry that begins
 with a digit, a sign or a letter of another alphabet. A letter with an accent
 counts as the plain letter.
 
-The letters follow the tab and the name filter you are in: they cover only
+The letters follow the tab and the filters you are in: they cover only
 what the list shows. In long lists the server's own rules of order decide
 where accented letters and other alphabets go, so some of those entries can
 stand further down than their letter's page.
 
-The page's address holds the order, the view, the tab, the filter and the
+The page's address holds the order, the view, the tab, the filters and the
 page, so you can bookmark it. Axis also remembers the last order and view you
 chose, for your account and for each of the four lists.
 
@@ -1011,6 +1011,36 @@ there now. When you replace every file of a title, it counts as added
 again. For a book in a Calibre library, the date is when Axis first saw the
 book's files there or last saw them grow. The **Added** column of the movie
 and TV tables is another date: when the title was added to the list.
+
+## Filter a list
+
+Above each of the four lists stands a row of filters. Fill in one or more,
+then select **Filter**. A title has to fit all of them.
+
+| Filter | Where | What it finds |
+| --- | --- | --- |
+| **Filter by name** | All four | Titles with these letters in their name. In **Books** and **Music**, the author's or artist's name counts too. |
+| **Any genre** | **Movies** and **TV** | Titles of the genre you choose, as TMDb or TheTVDB names it. |
+| **Author** | **Books** | Books with an author whose name contains what you type. |
+| **Series** | **Books** | Books of a series whose name contains what you type. |
+| **Artist** | **Music** | Albums credited to an artist whose name contains what you type. |
+| **Any decade** | All four | Titles whose year, as their card shows it, is in that decade. |
+
+For example, to see the dramas of the 1990s that you have, open **Movies**,
+select the tab **In library**, choose **Drama** and **1990s**, and select
+**Filter**.
+
+- A line under the filters says what the list is filtered by. To go back to
+  the whole list, select **Clear filters** there. The tab, the order and the
+  view stay.
+- The tabs count the titles that fit the filters.
+- The orders, the letters, the views and the pages keep the filters. The
+  address holds them, so you can bookmark a filtered list. Axis doesn't
+  remember them: the list you open from the menu is whole.
+- **Books** and **Music** have no genres, because Axis doesn't store any for
+  them. The genre of a movie or a series appears once Axis has read its
+  details.
+- The **Wanted** pages of **Books** and **Music** have the name filter only.
 
 ## Where the movie's file goes
 
@@ -1188,6 +1218,8 @@ itself.
 - The orders of the four lists, the row of letters and the order that is
   remembered have run in the tests only, with made-up titles. They have not
   been seen in a browser or on a phone yet.
+- The filters of the four lists have run in the tests only, with made-up
+  titles.
 - The switch **In your library only** has run in the tests, with made-up
   titles and stand-ins for the outside services, which received no request.
   It has not been used on a running installation yet.

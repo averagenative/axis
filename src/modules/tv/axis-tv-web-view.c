@@ -261,6 +261,7 @@ typedef struct
 	 * @summaries) or a series on disk (in @disks); each entry's poster. */
 	GPtrArray   *disks;	/* AxisTvOnDisk, the page's series on disk */
 	GArray      *entries;	/* Entry */
+	AxisWebListFilter *narrowed;	/* the list's filters besides the name */
 	guint        on_disk;	/* series on disk in all (counted as in the library) */
 	guint        review;	/* folders identification holds for a person */
 	guint        waiting;	/* and for the provider */
@@ -314,6 +315,7 @@ all_work_free(gpointer data)
 	g_free(work->done);
 	g_clear_error(&work->error);
 	g_free(work->name);
+	axis_web_list_filter_free(work->narrowed);
 	g_free(work->sort);
 	g_free(work->view_asked);
 	g_free(work->after);
@@ -436,11 +438,14 @@ grid_run(
 	query.skip = (work->page - 1) * query.limit;
 	query.after = cursor_id(work->after);
 	query.before = query.after == 0 ? cursor_id(work->before) : 0;
+	if (!axis_meta_list_read_choices(self->pool, "SELECT title_id FROM series UNION SELECT li.title_id FROM"
+	        AXIS_TV_ON_DISK_TABLES AXIS_TV_ON_DISK_WHERE, &work->narrowed->choices, &work->error))
+		return;
 	conn = axis_db_pool_acquire(self->pool, &work->error);
 	if (conn == NULL)
 		return;
 	ok = axis_tv_store_overview(self, conn, NULL, AXIS_TV_MEMBERS_OF_NONE, &all, NULL, NULL, &work->error) &&
-		axis_tv_store_list_cut(conn, all, key, &query, &cut, &work->error) &&
+		axis_tv_store_list_cut(conn, all, key, &work->narrowed->values, &query, &cut, &work->error) &&
 		axis_tv_store_held(conn, &work->review, &work->waiting, &work->error);
 	/* The page's series on disk. */
 	for (i = 0; ok && i < cut.ids->len; i++) {
@@ -633,6 +638,7 @@ grid_done(
 	address.path = "/series";
 	address.state = work->filtered ? axis_tv_state_name(work->filter) : NULL;
 	address.name = work->name;
+	address.filter = work->narrowed;
 	address.sort = work->order->name;
 	address.view = work->view;
 	address.after = work->after;
@@ -662,14 +668,16 @@ grid_done(
 	}
 	ADD(tabs, list);
 	ADD(content, tabs);
-	ADD(content, axis_web_list_bar_new(&address, "series", axis_web_sorts_titles));
+	ADD(content, axis_web_list_bar_new(&address, "series", axis_web_sorts_titles, work->entries->len > 0));
 	letters = axis_web_list_letters_new(&address, &work->letters);
 	if (letters != NULL)
 		ADD(content, letters);
 	if (work->review > 0 || work->waiting > 0)
 		ADD(content, review_line(work->review, work->waiting, work->identify_on));
 	n = work->entries->len;
-	if (n == 0 && total == 0 && work->name == NULL && work->tv_roots != NULL && work->tv_roots->len > 0) {
+	if (n == 0 && axis_web_list_is_filtered(&address)) {
+		ADD(content, axis_web_list_nothing_new(&address, "series"));
+	} else if (n == 0 && total == 0 && work->tv_roots != NULL && work->tv_roots->len > 0) {
 		/* There are roots for TV, and nothing of them is listed: say why,
 		 * not "none". */
 		g_autofree gchar *roots = NULL;
@@ -689,13 +697,13 @@ grid_done(
 				"too.", work->tv_roots->len == 1 ? "the TV library folder" : "the TV library folders", roots);
 		ADD(content, axis_web_storage_text("no-results", text));
 	} else if (n == 0) {
-		ADD(content, axis_web_storage_text("no-results", total == 0 && work->name == NULL ? "No series yet. Find one "
-			"with the search box above and add it from its page." : work->name != NULL ? "No series' name matches." :
+		ADD(content, axis_web_storage_text("no-results", total == 0 ? "No series yet. Find one "
+			"with the search box above and add it from its page." :
 			"No series is in this state. Choose All to see every series."));
 	}
 	/* An empty library may be one Sonarr manages: the way to migrate it, for
 	 * an administrator while Migrate is on. */
-	if (n == 0 && total == 0 && work->name == NULL) {
+	if (n == 0 && total == 0 && !axis_web_list_is_filtered(&address)) {
 		HtmxNode *hint = axis_web_arr_migrate_hint(request, TRUE);
 
 		if (hint != NULL)
@@ -841,6 +849,7 @@ handle_grid(
 	if (view != NULL && axis_web_view_from_name(view, &viewed))
 		work->view_asked = g_steal_pointer(&view);
 	work->name = query_value(request, "q", 300);
+	work->narrowed = axis_web_list_filter_new(request, AXIS_WEB_FILTER_GENRE);
 	work->after = query_value(request, "after", 24);
 	work->before = query_value(request, "before", 24);
 	work->page = axis_web_list_page_asked(request);

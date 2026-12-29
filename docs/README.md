@@ -53,6 +53,7 @@ folder.
 | --- | --- |
 | Add a movie, and read why Axis chose a release | [Find and download a movie](04-find-and-download-a-movie.md) |
 | Search only what I have, without asking an outside service | [Search your library only](04-find-and-download-a-movie.md#search-your-library-only) |
+| Show only one genre, decade, author, series or artist of my collection | [Filter a list](04-find-and-download-a-movie.md#filter-a-list) |
 | Sort my movies, series, books or albums, and jump to a letter | [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter) |
 | Understand how an import moves files, clear leftovers, and use my own cleanup job | [Imports, leftovers and your own cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md) |
 | Clean up a movie or an episode that has more than one file | [Clean up duplicates](05-imports-leftovers-and-cleanup-jobs.md#clean-up-duplicates) |

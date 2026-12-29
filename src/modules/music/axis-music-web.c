@@ -614,6 +614,7 @@ typedef struct
 	guint       offset;
 	gint64      user_id;
 	gboolean    naming_set;		/* music.naming was chosen */
+	AxisWebListFilter *filter;	/* NULL for the Wanted page, which has the name alone */
 	AxisMusicListPage page;	/* those of this page */
 	GPtrArray  *posters;		/* gchar * (nullable), one per fact */
 	GError     *error;
@@ -628,6 +629,7 @@ list_work_free(gpointer data)
 	g_free(work->state);
 	g_free(work->view_asked);
 	g_free(work->sort_asked);
+	axis_web_list_filter_free(work->filter);
 	axis_music_list_page_clear(&work->page);
 	g_clear_pointer(&work->posters, g_ptr_array_unref);
 	g_clear_error(&work->error);
@@ -655,7 +657,10 @@ list_run(
 	work->naming_set = self->settings != NULL && axis_settings_is_set(self->settings, AXIS_MUSIC_SETTING_NAMING);
 	if (!work->wanted)
 		work->sort = axis_web_sort_choose(self->pool, work->user_id, "music", work->sort_asked, axis_web_sorts_music);
-	if (!axis_music_list_page(self, work->name, states, work->sort != NULL ? work->sort->sort : AXIS_META_LIST_TITLE,
+	if (work->filter != NULL && !axis_meta_list_read_choices(self->pool, "SELECT title_id FROM music_album",
+	        &work->filter->choices, &work->error))
+		return;
+	if (!axis_music_list_page(self, work->name, work->filter != NULL ? &work->filter->values : NULL, states, work->sort != NULL ? work->sort->sort : AXIS_META_LIST_TITLE,
 	        work->offset, LIST_PAGE, &work->page, &work->error))
 		return;
 	work->posters = g_ptr_array_new_with_free_func(g_free);
@@ -722,6 +727,7 @@ list_done(
 	address.path = work->wanted ? "/music/wanted" : "/music";
 	address.state = work->wanted ? NULL : work->state;
 	address.name = work->name;
+	address.filter = work->filter;
 	address.sort = work->sort != NULL ? work->sort->name : NULL;
 	address.view = work->view;
 	address.per_page = LIST_PAGE;
@@ -743,7 +749,8 @@ list_done(
 		ADD(nav, tabs);
 		ADD(content, nav);
 	}
-	ADD(content, axis_web_list_bar_new(&address, "music", work->wanted ? NULL : axis_web_sorts_music));
+	ADD(content, axis_web_list_bar_new(&address, "music", work->wanted ? NULL : axis_web_sorts_music,
+		work->page.facts->len > 0));
 	if (!work->wanted) {
 		HtmxNode *letters = axis_web_list_letters_new(&address, &work->page.letters);
 
@@ -751,10 +758,13 @@ list_done(
 			ADD(content, letters);
 	}
 
-	if (work->page.facts->len == 0) {
+	if (work->page.facts->len == 0 && axis_web_list_is_filtered(&address)) {
+		ADD(content, axis_web_list_nothing_new(&address, "albums"));
+	} else if (work->page.facts->len == 0) {
 		ADD(content, axis_web_storage_text("no-results", total == 0 ? (admin ? "No albums yet. Add one: find it by "
 			"its artist or its title." : "No albums yet. An administrator adds them.") :
-			work->wanted ? "No album is wanted now." : "No album matches."));
+			work->wanted ? "No album is wanted now." : "No album is in this state. Choose All to see "
+			"every album."));
 	} else {
 		AxisWebTitleRow *rows = g_new0(AxisWebTitleRow, work->page.facts->len);
 
@@ -834,6 +844,8 @@ start_list(
 	else
 		work->offset = (axis_web_list_page_asked(request) - 1) * LIST_PAGE;
 	work->user_id = axis_web_request_get_user_id(request);
+	if (!wanted)
+		work->filter = axis_web_list_filter_new(request, AXIS_WEB_FILTER_ARTIST);
 	return axis_music_web_dispatch(user_data, request, list_run, list_done, work, list_work_free);
 }
 

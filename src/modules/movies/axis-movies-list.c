@@ -636,6 +636,18 @@ param(
 	return text;
 }
 
+/* The conditions of @filter (nullable), their values added. */
+static const gchar *
+filter_terms(
+	Params                   *params,
+	const AxisMetaListFilter *filter
+){
+	gchar *text = axis_meta_list_filter_sql(filter, params->values, params->texts);
+
+	g_ptr_array_add(params->texts, text);
+	return text;
+}
+
 /* The key of what was typed, or %NULL for no name filter. */
 static gchar *
 name_key(const gchar *typed)
@@ -652,24 +664,30 @@ read_counts(
 	AxisDbConn          *conn,
 	StateParams         *state,
 	const gchar         *key,
+	const AxisMetaListFilter *filter,
 	AxisMoviesListPage  *page,
 	GError             **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[STATE_PARAMS + 1];
+	g_autoptr(GPtrArray) values = g_ptr_array_new();
+	g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *filters = NULL;
+	g_autofree gchar *sql = NULL;
 	guint i;
 
-	memcpy(params, state->values, sizeof(state->values));
-	params[STATE_PARAMS] = key;
+	for (i = 0; i < STATE_PARAMS; i++)
+		g_ptr_array_add(values, (gpointer)state->values[i]);
+	g_ptr_array_add(values, (gpointer)key);
+	filters = axis_meta_list_filter_sql(filter, values, owned);
 	/* The films by state; the movies on disk (all in the library); and the
 	 * units identification holds, which are in no entry yet. */
-	if (!axis_db_conn_exec(conn, "SELECT st, count(*) FROM (SELECT " STATE_SQL " AS st" STATE_FROM
-	        " WHERE ($14::text IS NULL OR t.name_keys LIKE '%' || $14::text || '%')) x GROUP BY st"
-	        " UNION ALL SELECT 'library', count(*)" AXIS_MOVIES_LIBRARY_FROM
-	        " WHERE ($14::text IS NULL OR t.name_keys LIKE '%' || $14::text || '%')"
-	        " UNION ALL SELECT ri.state, count(*) FROM library_identity ri JOIN library_root rr ON rr.id = ri.root_id"
-	        " AND rr.media_type = 'movies' WHERE ri.state IN ('review', 'waiting') GROUP BY ri.state",
-	        STATE_PARAMS + 1, params, &result, error))
+	sql = g_strconcat("SELECT st, count(*) FROM (SELECT " STATE_SQL " AS st" STATE_FROM
+		" WHERE ($14::text IS NULL OR t.name_keys LIKE '%' || $14::text || '%')", filters, ") x GROUP BY st"
+		" UNION ALL SELECT 'library', count(*)" AXIS_MOVIES_LIBRARY_FROM
+		" WHERE ($14::text IS NULL OR t.name_keys LIKE '%' || $14::text || '%')", filters,
+		" UNION ALL SELECT ri.state, count(*) FROM library_identity ri JOIN library_root rr ON rr.id = ri.root_id"
+		" AND rr.media_type = 'movies' WHERE ri.state IN ('review', 'waiting') GROUP BY ri.state", NULL);
+	if (!axis_db_conn_exec(conn, sql, values->len, (const gchar *const *)values->pdata, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *name = axis_db_result_get_text(result, i, 0);
@@ -708,6 +726,7 @@ typedef struct
 	gboolean        backwards;
 	gboolean        library;
 	const gchar    *key;
+	const AxisMetaListFilter *filter;	/* (nullable) */
 	const gchar    *wanted;
 	const gchar    *c1;
 	const gchar    *c2;
@@ -731,6 +750,7 @@ typedef struct
 	const gchar *op;
 	const gchar *dir;
 	const gchar *name;	/* (nullable) the name filter's placeholder */
+	const gchar *filters;	/* the other filters' conditions, or "" */
 	const gchar *a;		/* (nullable) the cursor's placeholders */
 	const gchar *b;
 	const gchar *c;
@@ -748,6 +768,7 @@ side_tail(
 ){
 	if (terms->name != NULL)
 		g_string_append_printf(sql, " AND t.name_keys LIKE '%%' || %s || '%%'", terms->name);
+	g_string_append(sql, terms->filters);
 	if (terms->c != NULL && k2 != NULL)
 		g_string_append_printf(sql, " AND (%s, %s, %s) %s (%s, %s, %s)", k1, k2, last, terms->op, terms->a, terms->b,
 			terms->c);
@@ -816,6 +837,7 @@ page_statement(
 	}
 	if (spec->key != NULL)
 		terms.name = param(params, spec->key, "text");
+	terms.filters = filter_terms(params, spec->filter);
 	if (spec->last != NULL) {
 		terms.a = param(params, spec->c1, orders[spec->sort].k1_type);
 		if (k2 != NULL)
@@ -859,6 +881,7 @@ page_spec(
 	spec->library = !query->managed_only && (query->states == 0 ||
 		(query->states & (1u << AXIS_MOVIE_IN_LIBRARY)) != 0);
 	spec->key = name_key(query->name);
+	spec->filter = query->filter;
 	if (spec->key != NULL)
 		g_ptr_array_add(owned, (gpointer)spec->key);
 	if (query->states != 0) {
@@ -907,6 +930,7 @@ read_letters(
 		" (SELECT e.o1, row_number() OVER (ORDER BY e.o1, e.o2, e.o3) AS place FROM ((");
 	Params params;
 	const gchar *name = NULL;
+	const gchar *filters;
 	gboolean ok;
 	guint i;
 
@@ -916,6 +940,8 @@ read_letters(
 		name = param(&params, spec->key, "text");
 		g_string_append_printf(sql, " AND t.name_keys LIKE '%%' || %s || '%%'", name);
 	}
+	filters = filter_terms(&params, spec->filter);
+	g_string_append(sql, filters);
 	g_string_append_c(sql, ')');
 	if (spec->library) {
 		g_string_append_printf(sql, " UNION ALL (SELECT NULL::bigint, t.id, %s, %s, %s", orders[spec->sort].lk1,
@@ -923,6 +949,7 @@ read_letters(
 		g_string_append(sql, AXIS_MOVIES_LIBRARY_FROM " WHERE true");
 		if (name != NULL)
 			g_string_append_printf(sql, " AND t.name_keys LIKE '%%' || %s || '%%'", name);
+		g_string_append(sql, filters);
 		g_string_append_c(sql, ')');
 	}
 	g_string_append(sql, ") e) r GROUP BY 1");
@@ -1023,7 +1050,7 @@ axis_movies_list_page(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	if (!state_params_init(self, conn, &state, error) || !read_counts(conn, &state, spec.key, page, error)) {
+	if (!state_params_init(self, conn, &state, error) || !read_counts(conn, &state, spec.key, spec.filter, page, error)) {
 		state_params_clear(&state);
 		axis_db_pool_release(self->pool, conn);
 		return FALSE;

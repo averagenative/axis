@@ -41,3 +41,22 @@ A collection page in order of title, artist or author SHALL have a row of the le
 #### Scenario: An order without letters
 - **WHEN** the list is in the order Recently added, Release date, Oldest release or Size
 - **THEN** the page has no row of letters
+
+### Requirement: Filters of a list
+The list of all movies, series, books and albums SHALL each be able to be narrowed to a decade, the movies and series also to a genre, the books also to an author and a series, and the albums also to an artist, by facts that are stored, with a form that works without a script. Filters SHALL be parameters of the address, SHALL apply together with each other, the name, the state, the order and the letters, and SHALL be kept by every link of the page that shows the list otherwise. The counts of the states SHALL be of what the filters leave. An author, a series and an artist SHALL be found by a part of the name, typed, with no character of it read as a wildcard. The page SHALL say what the list is filtered by and have one link that clears the filters and keeps the state, the order and the view. A value that cannot be a decade SHALL be ignored, and one that nothing has SHALL give an empty list, never an error.
+
+#### Scenario: Two filters and an order
+- **WHEN** a genre and a decade are chosen and the list is in the order Release date
+- **THEN** only the titles of that genre and that decade are listed, the last released first, and the tabs count those alone
+
+#### Scenario: A letter of a filtered list
+- **WHEN** a decade is chosen and the list is in order of title
+- **THEN** only the letters of the titles of that decade are links, and they keep the decade
+
+#### Scenario: A bookmark
+- **WHEN** the address of a filtered list is opened again later
+- **THEN** the same filters are set in the form and applied
+
+#### Scenario: Nothing fits
+- **WHEN** no title fits the filters
+- **THEN** the page says so, names the filters and offers to clear them

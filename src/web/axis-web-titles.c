@@ -444,6 +444,16 @@ axis_web_list_href(const AxisWebListAddress *address)
 	if (address->more != NULL && address->more[0] != '\0')
 		g_string_append_printf(query, "%c%s", query->len > 0 ? '&' : '?', address->more);
 	query_add(query, "q", address->name);
+	if (address->filter != NULL) {
+		const AxisMetaListFilter *values = &address->filter->values;
+		g_autofree gchar *decade = values->decade != 0 ? g_strdup_printf("%u", values->decade) : NULL;
+
+		query_add(query, "genre", values->genre);
+		query_add(query, "decade", decade);
+		query_add(query, "author", values->author);
+		query_add(query, "series", values->series);
+		query_add(query, "artist", values->artist);
+	}
 	query_add(query, "sort", address->sort);
 	query_add(query, "view", axis_web_view_name(address->view));
 	query_add(query, "after", address->after);
@@ -679,11 +689,233 @@ hidden(
 	add(form, input);
 }
 
+/* ── The filters ────────────────────────────────────────────────── */
+
+/* The longest text a filter takes, in bytes. */
+#define FILTER_MAX 300
+
+/* The text of the parameter @name, trimmed; %NULL for none, or for what is
+ * no text. */
+static gchar *
+filter_text(
+	HtmxRequest *request,
+	const gchar *name
+){
+	const gchar *value = htmx_request_get_query_param(request, name);
+	g_autofree gchar *text = NULL;
+
+	if (value == NULL || strlen(value) > FILTER_MAX || !g_utf8_validate(value, -1, NULL))
+		return NULL;
+	text = g_strstrip(g_strdup(value));
+	return text[0] != '\0' ? g_steal_pointer(&text) : NULL;
+}
+
+AxisWebListFilter *
+axis_web_list_filter_new(
+	HtmxRequest *request,
+	guint        fields
+){
+	AxisWebListFilter *filter = g_new0(AxisWebListFilter, 1);
+	const gchar *decade = htmx_request_get_query_param(request, "decade");
+	guint64 year = 0;
+
+	filter->fields = fields;
+	if (decade != NULL && g_ascii_string_to_unsigned(decade, 10, 1000, 9990, &year, NULL) && year % 10 == 0)
+		filter->values.decade = (guint)year;
+	if ((fields & AXIS_WEB_FILTER_GENRE) != 0)
+		filter->values.genre = filter_text(request, "genre");
+	if ((fields & AXIS_WEB_FILTER_AUTHOR) != 0)
+		filter->values.author = filter_text(request, "author");
+	if ((fields & AXIS_WEB_FILTER_SERIES) != 0)
+		filter->values.series = filter_text(request, "series");
+	if ((fields & AXIS_WEB_FILTER_ARTIST) != 0)
+		filter->values.artist = filter_text(request, "artist");
+	return filter;
+}
+
+void
+axis_web_list_filter_free(AxisWebListFilter *filter)
+{
+	if (filter == NULL)
+		return;
+	axis_meta_list_filter_clear(&filter->values);
+	axis_meta_list_choices_clear(&filter->choices);
+	g_free(filter);
+}
+
+gboolean
+axis_web_list_is_filtered(const AxisWebListAddress *address)
+{
+	return (address->name != NULL && address->name[0] != '\0') ||
+		(address->filter != NULL && axis_meta_list_filter_is_set(&address->filter->values));
+}
+
+/* A text field of the filter form; its label is read out, and is what the
+ * empty field shows. */
+static void
+filter_field(
+	HtmxForm    *form,
+	const gchar *name,
+	const gchar *label,
+	const gchar *value
+){
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_TEXT);
+
+	htmx_input_set_name(input, name);
+	htmx_input_set_placeholder(input, label);
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "aria-label", label);
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "maxlength", "100");
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "off");
+	if (value != NULL)
+		htmx_input_set_value(input, value);
+	add(form, input);
+}
+
+static void
+filter_option(
+	HtmxSelect  *select,
+	const gchar *value,
+	const gchar *label,
+	gboolean     chosen
+){
+	HtmxOption *option = htmx_option_new_with_value(value, label);
+
+	if (chosen)
+		htmx_option_set_selected(option, TRUE);
+	add(select, option);
+}
+
+/* A select of the filter form: @any, then the choices.  A choice that is
+ * set and that nothing has is there too, so that the form says what the list
+ * is filtered by. */
+static HtmxSelect *
+filter_select(
+	HtmxForm    *form,
+	const gchar *name,
+	const gchar *label,
+	const gchar *any
+){
+	HtmxSelect *select = htmx_select_new_with_name(name);
+
+	htmx_element_set_attribute(HTMX_ELEMENT(select), "aria-label", label);
+	filter_option(select, "", any, FALSE);
+	add(form, select);
+	return select;
+}
+
+static void
+genre_select(
+	HtmxForm                *form,
+	const AxisWebListFilter *filter
+){
+	const GPtrArray *genres = filter->choices.genres;
+	const gchar *chosen = filter->values.genre;
+	gboolean met = FALSE;
+	HtmxSelect *select;
+	guint i;
+
+	if (chosen == NULL && (genres == NULL || genres->len == 0))
+		return;
+	select = filter_select(form, "genre", "Genre", "Any genre");
+	for (i = 0; genres != NULL && i < genres->len; i++) {
+		const gchar *genre = g_ptr_array_index(genres, i);
+		gboolean this_one = g_strcmp0(genre, chosen) == 0;
+
+		met = met || this_one;
+		filter_option(select, genre, genre, this_one);
+	}
+	if (chosen != NULL && !met)
+		filter_option(select, chosen, chosen, TRUE);
+}
+
+static void
+decade_select(
+	HtmxForm                *form,
+	const AxisWebListFilter *filter
+){
+	const GArray *decades = filter->choices.decades;
+	guint chosen = filter->values.decade;
+	gboolean met = chosen == 0;
+	HtmxSelect *select;
+	guint i;
+
+	if (chosen == 0 && (decades == NULL || decades->len == 0))
+		return;
+	select = filter_select(form, "decade", "Decade", "Any decade");
+	for (i = 0; i <= (decades != NULL ? decades->len : 0); i++) {
+		gboolean last = decades == NULL || i == decades->len;
+		guint decade = last ? chosen : g_array_index(decades, guint, i);
+		g_autofree gchar *value = g_strdup_printf("%u", decade);
+		g_autofree gchar *label = g_strdup_printf("%us", decade);
+
+		if (last && met)
+			break;
+		met = met || decade == chosen;
+		filter_option(select, value, label, decade == chosen);
+	}
+}
+
+/* "name "quay", genre Drama, 1990s" */
+static gchar *
+filtered_words(const AxisWebListAddress *address)
+{
+	g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+	const AxisMetaListFilter *values = address->filter != NULL ? &address->filter->values : NULL;
+
+	if (address->name != NULL && address->name[0] != '\0')
+		g_ptr_array_add(parts, g_strdup_printf("name \"%s\"", address->name));
+	if (values != NULL) {
+		if (values->genre != NULL)
+			g_ptr_array_add(parts, g_strdup_printf("genre %s", values->genre));
+		if (values->author != NULL)
+			g_ptr_array_add(parts, g_strdup_printf("author \"%s\"", values->author));
+		if (values->series != NULL)
+			g_ptr_array_add(parts, g_strdup_printf("series \"%s\"", values->series));
+		if (values->artist != NULL)
+			g_ptr_array_add(parts, g_strdup_printf("artist \"%s\"", values->artist));
+		if (values->decade != 0)
+			g_ptr_array_add(parts, g_strdup_printf("the %us", values->decade));
+	}
+	g_ptr_array_add(parts, NULL);
+	return g_strjoinv(", ", (gchar **)parts->pdata);
+}
+
+/* @text, and the way back to the list without a filter: the state, the
+ * order and the view stay. */
+static HtmxNode *
+filtered_line(
+	const AxisWebListAddress *address,
+	const gchar              *css,
+	const gchar              *text
+){
+	AxisWebListAddress all = *address;
+	HtmxP *line = HTMX_P(text_node(htmx_p_new(), css, text));
+
+	all.name = NULL;
+	all.filter = NULL;
+	all.after = all.before = NULL;
+	all.page = 0;
+	add(line, choice_link(&all, "Clear filters", FALSE));
+	return HTMX_NODE(line);
+}
+
+HtmxNode *
+axis_web_list_nothing_new(
+	const AxisWebListAddress *address,
+	const gchar              *what
+){
+	g_autofree gchar *words = filtered_words(address);
+	g_autofree gchar *text = g_strdup_printf("No %s here match: %s. ", what, words);
+
+	return filtered_line(address, "no-results", text);
+}
+
 HtmxNode *
 axis_web_list_bar_new(
 	const AxisWebListAddress *address,
 	const gchar              *what,
-	const AxisWebSort        *sorts
+	const AxisWebSort        *sorts,
+	gboolean                  found
 ){
 	HtmxDiv *bar = htmx_div_new();
 	HtmxForm *form = htmx_form_new();
@@ -712,6 +944,20 @@ axis_web_list_bar_new(
 	if (address->name != NULL)
 		htmx_input_set_value(input, address->name);
 	add(form, input);
+	if (address->filter != NULL) {
+		const AxisWebListFilter *filter = address->filter;
+
+		htmx_element_add_class(HTMX_ELEMENT(form), "list-filters");
+		if ((filter->fields & AXIS_WEB_FILTER_AUTHOR) != 0)
+			filter_field(form, "author", "Author", filter->values.author);
+		if ((filter->fields & AXIS_WEB_FILTER_SERIES) != 0)
+			filter_field(form, "series", "Series", filter->values.series);
+		if ((filter->fields & AXIS_WEB_FILTER_ARTIST) != 0)
+			filter_field(form, "artist", "Artist", filter->values.artist);
+		if ((filter->fields & AXIS_WEB_FILTER_GENRE) != 0)
+			genre_select(form, filter);
+		decade_select(form, filter);
+	}
 	/* The state, the order and the view stay as they are; a new name starts
 	 * again from the first page. */
 	hidden(form, "state", address->state);
@@ -720,15 +966,13 @@ axis_web_list_bar_new(
 	htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
 	htmx_node_set_text_content(HTMX_NODE(button), "Filter");
 	add(form, button);
-	if (address->name != NULL && address->name[0] != '\0') {
-		AxisWebListAddress all = *address;
-
-		all.name = NULL;
-		all.after = all.before = NULL;
-		all.page = 0;
-		add(form, choice_link(&all, "Clear the name filter", FALSE));
-	}
 	add(bar, form);
+	if (found && axis_web_list_is_filtered(address)) {
+		g_autofree gchar *words = filtered_words(address);
+		g_autofree gchar *text = g_strdup_printf("Filtered by %s. ", words);
+
+		add(bar, filtered_line(address, "list-filtered", text));
+	}
 
 	htmx_element_add_class(HTMX_ELEMENT(choices), "list-choices");
 	if (sorts != NULL) {

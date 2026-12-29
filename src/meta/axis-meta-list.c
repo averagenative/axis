@@ -177,3 +177,134 @@ axis_meta_list_read_ids(
 	}
 	return TRUE;
 }
+
+/* ── The filters ────────────────────────────────────────────────── */
+
+void
+axis_meta_list_filter_clear(AxisMetaListFilter *filter)
+{
+	if (filter == NULL)
+		return;
+	g_free(filter->genre);
+	g_free(filter->author);
+	g_free(filter->series);
+	g_free(filter->artist);
+	memset(filter, 0, sizeof(*filter));
+}
+
+gboolean
+axis_meta_list_filter_is_set(const AxisMetaListFilter *filter)
+{
+	return filter != NULL && (filter->genre != NULL || filter->decade != 0 || filter->author != NULL ||
+		filter->series != NULL || filter->artist != NULL);
+}
+
+/* @text as a pattern that finds it anywhere, its wildcards as they are. */
+static gchar *
+pattern_of(const gchar *text)
+{
+	GString *pattern = g_string_new("%");
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p++) {
+		if (*p == '%' || *p == '_' || *p == '\\')
+			g_string_append_c(pattern, '\\');
+		g_string_append_c(pattern, *p);
+	}
+	g_string_append_c(pattern, '%');
+	return g_string_free(pattern, FALSE);
+}
+
+/* The number of @value's placeholder, added; @owned takes @value. */
+static guint
+add_value(
+	GPtrArray *values,
+	GPtrArray *owned,
+	gchar     *value
+){
+	g_ptr_array_add(owned, value);
+	g_ptr_array_add(values, value);
+	return values->len;
+}
+
+gchar *
+axis_meta_list_filter_sql(
+	const AxisMetaListFilter *filter,
+	GPtrArray                *values,
+	GPtrArray                *owned
+){
+	GString *sql = g_string_new(NULL);
+	guint n;
+
+	if (filter == NULL)
+		return g_string_free(sql, FALSE);
+	if (filter->genre != NULL)
+		g_string_append_printf(sql, " AND $%u::text = ANY (t.genres)", add_value(values, owned, g_strdup(filter->genre)));
+	if (filter->decade != 0) {
+		n = add_value(values, owned, g_strdup_printf("%u", filter->decade));
+		g_string_append_printf(sql, " AND t.year BETWEEN $%u::integer AND $%u::integer + 9", n, n);
+	}
+	/* The people and the series: found by name once, not for each title. */
+	if (filter->author != NULL) {
+		n = add_value(values, owned, pattern_of(filter->author));
+		g_string_append_printf(sql, " AND t.id IN (SELECT fc.title_id FROM meta_book_credit fc JOIN meta_book_author fa"
+			" ON fa.id = fc.author_id WHERE fc.role = 'author' AND (fa.name ILIKE $%u::text"
+			" OR fa.sort_name ILIKE $%u::text))", n, n);
+	}
+	if (filter->series != NULL) {
+		n = add_value(values, owned, pattern_of(filter->series));
+		g_string_append_printf(sql, " AND t.id IN (SELECT fm.title_id FROM meta_book_series_member fm"
+			" JOIN meta_book_series fs ON fs.id = fm.series_id WHERE fs.name ILIKE $%u::text)", n);
+	}
+	if (filter->artist != NULL) {
+		n = add_value(values, owned, pattern_of(filter->artist));
+		g_string_append_printf(sql, " AND t.id IN (SELECT fc.title_id FROM meta_music_credit fc JOIN meta_music_artist fa"
+			" ON fa.id = fc.artist_id WHERE fa.name ILIKE $%u::text OR fa.sort_name ILIKE $%u::text"
+			" OR fc.credited ILIKE $%u::text)", n, n, n);
+	}
+	return g_string_free(sql, FALSE);
+}
+
+void
+axis_meta_list_choices_clear(AxisMetaListChoices *choices)
+{
+	if (choices == NULL)
+		return;
+	g_clear_pointer(&choices->genres, g_ptr_array_unref);
+	g_clear_pointer(&choices->decades, g_array_unref);
+}
+
+gboolean
+axis_meta_list_read_choices(
+	AxisDbPool           *pool,
+	const gchar          *titles,
+	AxisMetaListChoices  *choices,
+	GError              **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *sql = g_strconcat("WITH m AS MATERIALIZED (SELECT t.genres, t.year FROM meta_title t"
+		" WHERE t.id IN (", titles, ")) SELECT g.name, 0 AS decade FROM (SELECT DISTINCT unnest(m.genres) AS name FROM m) g"
+		" WHERE g.name <> '' UNION ALL SELECT DISTINCT NULL::text, m.year / 10 * 10 FROM m WHERE m.year > 0"
+		" ORDER BY decade DESC, name", NULL);
+	guint i;
+
+	memset(choices, 0, sizeof(*choices));
+	if (!axis_db_pool_exec(pool, sql, 0, NULL, &result, error))
+		return FALSE;
+	choices->genres = g_ptr_array_new_with_free_func(g_free);
+	choices->decades = g_array_new(FALSE, FALSE, sizeof(guint));
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *genre = axis_db_result_get_text(result, i, 0);
+		gint64 year = 0;
+		guint decade;
+
+		if (genre != NULL) {
+			g_ptr_array_add(choices->genres, g_strdup(genre));
+			continue;
+		}
+		axis_db_result_get_int64(result, i, 1, &year);
+		decade = (guint)CLAMP(year, 0, 9999);
+		g_array_append_val(choices->decades, decade);
+	}
+	return TRUE;
+}
