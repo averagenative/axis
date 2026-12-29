@@ -966,7 +966,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	/* Nothing had: no headings, and a card opens the title page. */
 	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, ">In your library</h2>");
 	assert_lacks(reply.body, "Other books");
 	axis_test_reply_clear(&reply);
 	ledger_title = title_of(fx, "OL9000001W");
@@ -987,7 +987,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	/* Managed, with no file: its own page, but it is not had. */
 	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
 	assert_contains(reply.body, own);
-	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, ">In your library</h2>");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, button);

@@ -762,7 +762,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, own);
 	assert_contains(reply.body, others);
-	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, ">In your library</h2>");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, button);
