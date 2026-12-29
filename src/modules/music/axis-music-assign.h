@@ -519,11 +519,12 @@ typedef struct
  *     (@known, @on) has it as.
  *
  * No track that a title names (A to C) when the file's own disc and number
- * name another, whose title is all of the file's and more: the file may lack
- * the note.  Nor, of a file without a number, when an earlier match names
- * such a one.  And a title that is only the file's name (@untagged) never
- * goes against either.  Then the song is on none, with both tracks
- * (@titled, @against).
+ * name another, whose title is all of the file's, notes and credits left out,
+ * and more: the file may lack the note, or have a harmless one instead.  Nor
+ * when an earlier match names such a one, unless the file's number is that of
+ * the title's track and not of the other.  And a title that is only the file's
+ * name (@untagged) never goes against either.  Then the song is on none, with
+ * both tracks (@titled, @against).
  *
  * Of B to D the lengths must fit too: both known, and within the plain grace, or
  * within %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's as well.  A

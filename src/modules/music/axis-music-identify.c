@@ -2756,6 +2756,20 @@ song_said(
 		theirs != NULL ? theirs : "");
 }
 
+/* Whether the number of @file is that of track @j of @release, as placing reads
+ * it: on its disc, or without one also counted over all discs. */
+static gboolean
+number_of(
+	const AxisMusicFileFacts *file,
+	const Release            *release,
+	gint                      j
+){
+	const Track *t = &g_array_index(release->tracks, Track, j);
+
+	return file->number > 0 && ((file->number == t->position && (file->disc <= 0 || file->disc == t->medium)) ||
+		(file->disc <= 0 && file->number == j + 1));
+}
+
 /* As song_said(), of @song, for which @place has no track: where its title names
  * one track and its number, its disc or its earlier match another, both. */
 static gchar *
@@ -2785,7 +2799,8 @@ song_off_said(
 	where_other = track_words(release, against);
 	title_other = clean_text(against->title, -1, TITLE_SAID_CHARS);
 	return g_strdup_printf("%s (its %s is that of %s, \"%s\", and its %s that of %s, \"%s\")", name, file->title != NULL ?
-		"title" : "name", where, title != NULL ? title : "", song->file.number > 0 ? "number" : song->file.disc ==
+		"title" : "name", where, title != NULL ? title : "", number_of(&song->file, release, place->against) &&
+		!number_of(&song->file, release, place->titled) ? "number" : song->file.number <= 0 && song->file.disc ==
 		against->medium && song->file.disc != titled->medium ? "disc" : "earlier match", where_other, title_other != NULL ?
 		title_other : "");
 }

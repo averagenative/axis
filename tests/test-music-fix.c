@@ -4135,6 +4135,43 @@ test_chosen_titles(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * (R10.)  The third song is the second release's track 4, another version of its
+ * track 3, and its title lacks the note, or has a harmless one instead.  Choosing
+ * the release takes it off both, also where its number is no track's, and the
+ * comparison plans no title, number, disc or recording id for it.
+ */
+static void
+test_chosen_contradicted(Fixture *fx, gconstpointer data)
+{
+	static const struct { const gchar *theirs; const gchar *title; const gchar *number; const gchar *said; } rows[] = {
+		{ "Quiet Engine (Explicit)", "Quiet Engine", "13", "03.mp3 (its title is that of track 3, \"Quiet Engine\", and its"
+			" earlier match that of track 4, \"Quiet Engine (Explicit)\")" },
+		{ "Quiet Engine (Live)", "Quiet Engine (2011 Remaster)", "4", "03.mp3 (its title is that of track 3, \"Quiet"
+			" Engine\", and its number that of track 4, \"Quiet Engine (Live)\")" },
+	};
+	guint i;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_album(fx, "'best_fit'", "NULL", "true");
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		g_autofree gchar *theirs = g_strdup_printf("UPDATE meta_music_track SET title = '%s', length_ms = 221000"
+			" WHERE position = 4", rows[i].theirs);
+		g_autofree gchar *number = g_strdup_printf("UPDATE music_disk_file SET disc = 1, track = %s%s", rows[i].number,
+			SONG("3"));
+		g_autofree gchar *planned = NULL;
+
+		sql(fx, theirs);
+		sql(fx, number);
+		assert_third(fx, rows[i].title, "221000", "4", SECOND, "none", rows[i].said);
+		planned = axis_test_library_q(fx->t, "SELECT count(*) FROM music_tag_change c JOIN music_tag_file f"
+			" ON f.id = c.tag_file_id WHERE f.tag_album_id = %" G_GINT64_FORMAT " AND f.rel_path LIKE '%%/03.%%'"
+			" AND (c.key IN ('TIT2', 'TRCK', 'TPOS') OR c.key LIKE '%%Track Id%%' OR c.key LIKE 'UFID%%')", fx->compared);
+		g_assert_cmpstr(planned, ==, "0");
+	}
+}
+
+/*
  * (R10.)  A song whose file is not there keeps its track of the release from
  * before the choice, and is left by itself: the others are planned by the
  * chosen release, as they were without a choice.
@@ -4189,6 +4226,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-matched", Fixture, NULL, test_chosen_matched);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-live", Fixture, NULL, test_chosen_live);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-titles", Fixture, NULL, test_chosen_titles);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-contradicted", Fixture, NULL, test_chosen_contradicted);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-file-away", Fixture, NULL, test_chosen_away);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/scope-import", Fixture, NULL, test_scope_import);
 

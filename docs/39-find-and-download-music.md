@@ -857,8 +857,9 @@ changes none. For each song, Axis uses the first of these that says a track:
 2. The song's title and length together. A live take, a remix, a version with
    strings, or a second part is another song, even when it's as long.
 3. The recording that Axis matched the song to earlier, when the tags have no
-   title, or Axis doesn't know the file's length. An earlier match never goes
-   against the title, disc, number, or length that the file has.
+   title, or Axis doesn't know the file's length. An earlier match never puts
+   a song on a track against the title, disc, number, or length that the file
+   has.
 
 A note such as "2011 Remaster" or "Explicit", or a featured guest in brackets,
 such as "(feat. Ann Example)", makes no difference when only one track can be
@@ -874,7 +875,9 @@ either, the song is on none.
 A title often lacks the note that its track has. When a file is titled
 "Quiet Engine", but its track number is that of "Quiet Engine (Explicit)", the
 song is on no track, and the page names both tracks. The same goes for a file
-without a track number whose earlier match is such a track. To put the song on
+whose earlier match is such a track, unless the file's track number is that of
+"Quiet Engine". A note such as "2011 Remaster" in the file's title makes no
+difference here. To put the song on
 the track that you want, correct the title or the track number in the file's
 tags. When the tags have no title, Axis goes by the file's name, but never
 against the track number.

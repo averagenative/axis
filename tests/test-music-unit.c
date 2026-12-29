@@ -2081,9 +2081,10 @@ test_assign_place_notes(void)
 }
 
 /* (R10.)  What goes against the track that a title names: the file's number, its
- * disc, or without a number an earlier match, where that names a track with all
- * of the title and more; and any of them, where the title is the file's name.
- * The song is on none, with both tracks. */
+ * disc, or an earlier match, unless the number is that of the title's track,
+ * where that names a track with all of the title and more, whatever harmless note
+ * or guest the file's title has; and any of them, where the title is the file's
+ * name.  The song is on none, with both tracks. */
 static void
 test_assign_place_contradicted(void)
 {
@@ -2107,7 +2108,16 @@ test_assign_place_contradicted(void)
 		{ "Quiet Engine (Live)", "Quiet Engine", -1, -1, 0, FALSE, 0, -1 },
 		{ "Quiet Engine (Live)", "Quiet Engine", -1, -1, -1, FALSE, 0, -1 },
 		{ "Quiet Engine (Live)", "Quiet Engine", 3, 1, 1, FALSE, 0, -1 },
-		{ "Quiet Engine (Live)", "Quiet Engine", 9, -1, 1, FALSE, 0, -1 },
+		{ "Quiet Engine (Live)", "Quiet Engine", 9, -1, 1, FALSE, -1, 1 },
+		{ "Quiet Engine (Explicit)", "Quiet Engine", 9, 1, 1, FALSE, -1, 1 },
+		{ "Quiet Engine (Live)", "Quiet Engine", 9, -1, 0, FALSE, 0, -1 },
+		{ "Quiet Engine (Live)", "Quiet Engine", 9, -1, -1, FALSE, 0, -1 },
+		{ "Paper Boats", "Quiet Engine", 9, -1, 1, FALSE, 0, -1 },
+		{ "Quiet Engine (Live)", "Quiet Engine (2011 Remaster)", 4, 2, -1, FALSE, -1, 1 },
+		{ "Quiet Engine (Live)", "Quiet Engine - Remastered", -1, -1, 1, FALSE, -1, 1 },
+		{ "Quiet Engine (Live)", "Quiet Engine (feat. Ann Example)", -1, 2, -1, FALSE, -1, 1 },
+		{ "Quiet Engine, Part 2", "Quiet Engine (Explicit)", 4, 2, -1, FALSE, -1, 1 },
+		{ "Quiet Engine (Live)", "Quiet Engine (2011 Remaster)", 3, 1, 1, FALSE, 0, -1 },
 		{ "Quiet Engine (Live)", "Quiet Engine (Live)", 3, 1, 0, FALSE, 1, -1 },
 		{ "Paper Boats", "Quiet Engine", 4, 2, 1, FALSE, 0, -1 },
 		{ "Paper Boats", "Quiet Engine", 4, 2, -1, TRUE, -1, 1 },
@@ -2137,6 +2147,37 @@ test_assign_place_contradicted(void)
 			g_error("row %u: track %d, title of %d, against %d", i, place.track, place.titled, place.against);
 	}
 
+	/* The number is that of both, on two discs: the earlier match says which. */
+	tracks[1].title = "Quiet Engine (Mono)";
+	tracks[1].position = 3;
+	g_assert_cmpint(credited(&release, "Quiet Engine", 3, 220500, NULL, tracks[1].recording_id, 1), ==, -1);
+	g_assert_cmpint(credited(&release, "Quiet Engine", 3, 220500, NULL, tracks[0].recording_id, 0), ==, 0);
+	g_assert_cmpint(credited(&release, "Quiet Engine", 3, 220500, NULL, NULL, -1), ==, 0);
+	tracks[1].position = 4;
+	/* One harmless note, or guest, instead of the other track's note, also where
+	 * the title's track has it too; but strings are no such note. */
+	tracks[1].title = "Quiet Engine (Live)";
+	{
+		static const gchar *const notes[] = { " (2011 Remaster)", " - Album Version", " (feat. Ann Example)",
+			" feat. Ann Example", NULL };
+
+		for (i = 0; notes[i] != NULL; i++) {
+			g_autofree gchar *noted = g_strconcat("Quiet Engine", notes[i], NULL);
+
+			tracks[0].title = noted;
+			if (credited(&release, noted, 4, 220500, NULL, NULL, -1) != -1 || credited(&release, noted, 9, 220500, NULL,
+			    tracks[1].recording_id, 1) != -1 || credited(&release, noted, 3, 220500, NULL, NULL, -1) != 0)
+				g_error("\"%s\"", noted);
+		}
+	}
+	/* The title's track is written otherwise than the file's title. */
+	tracks[0].title = "Quiet Engine?";
+	g_assert_cmpint(credited(&release, "Quiet Engine (2011 Remaster)", 9, 220500, NULL, tracks[1].recording_id, 1), ==, -1);
+	g_assert_cmpint(credited(&release, "Quiet Engine (2011 Remaster)", 3, 220500, NULL, NULL, -1), ==, 0);
+	tracks[0].title = "Quiet Engine";
+	g_assert_cmpint(credited(&release, "Qu*et Engine", 4, 220500, NULL, NULL, -1), ==, -1);
+	tracks[0].title = "Quiet Engine (With Strings)";
+	g_assert_cmpint(credited(&release, "Quiet Engine (With Strings)", 4, 220500, NULL, NULL, -1), ==, 0);
 	/* The note may be before the words that both have. */
 	tracks[0].title = "Quiet Engine (Live)";
 	tracks[1].title = "Quiet Engine (feat. Ann Example) [Live]";
@@ -2251,6 +2292,7 @@ typedef struct
 	gchar  known[40];
 	guint  source;		/* the track that it was made from */
 	gboolean added;		/* its title got a note that its track lacks */
+	gboolean swapped;	/* its title has a harmless note, or a guest, instead of its track's */
 	gboolean clean;		/* it says all that its track is */
 } MadeFile;
 
@@ -2318,8 +2360,9 @@ made_earlier(
  *    only one of its disc and number, or, when it has no number, the only one
  *    that an earlier match has and its disc is not against (*@why 2).  But not
  *    when what else the file has names its own track, and not this one: its
- *    number, or without one its earlier match.  Only a title with a note @added
- *    names the track of all of it, whatever the number.  And a file's name is a
+ *    number, or its earlier match, unless the number is this one's and not its own
+ *    track's.  Only a title with a note @added to all that its track's has names
+ *    the track of all of it, whatever the number.  And a file's name is a
  *    title that is never against the number (AxisMusicPlaceSong.untagged);
  *  - without a title, the one of its number among those of its recording, or the
  *    one of its earlier match, which its disc and number are not against (without
@@ -2373,8 +2416,8 @@ made_right(
 	}
 	if (!exact || ABS(song->file.length_ms - track->length_ms) > AXIS_MUSIC_GRACE_LONG_MS || (song->untagged && here < 0))
 		return FALSE;
-	if (!added && here <= 0 && (own > 0 || (song->file.number <= 0 && own == 0 && made_earlier(song, release, source) &&
-	    !made_earlier(song, release, at))))
+	if (title != NULL && !added && ((here <= 0 && own > 0) || (made_earlier(song, release, source) &&
+	    !made_earlier(song, release, at) && !(here > 0 && own < 0))))
 		return FALSE;
 	if ((title != NULL && alike == 1) || (named == 1 && here > 0))
 		return TRUE;
@@ -2385,9 +2428,10 @@ made_right(
 /*
  * (R10.)  Releases of 2 to 30 tracks over 1 to 3 discs, their titles a few songs
  * in many versions, and files made from their tracks with a title that lost or
- * got a note, or that is only the file's name, right or another song's, or none at
+ * got a note, or has another instead, or that is only the file's name, right or another song's, or none at
  * all; a disc, a number and a length that are right, wrong or missing, a recording
- * id, which two tracks may have, and an earlier match that are right or not.  Whatever the files
+ * id, which two tracks may have, and an earlier match that are right or not.  Of
+ * some releases the files have the numbers of another edition.  Whatever the files
  * say, each is on the track that it was made from, or on the one that its own
  * tags name (made_right()), or on none; and no track has two.  And a file that
  * says all that its track is, with no recording id of another, is on that track
@@ -2402,7 +2446,7 @@ test_assign_place_made_up(void)
 		"", " (feat. Ann Example)", " feat. Ann Example", " (Explicit)", " (2011 Remaster)", " (Album Version)",
 		"?", "#", " (Live)", " (Demo)", " - Reprise", " Part 2"
 	};
-	enum { OTHER = 8 };
+	enum { SIGN = 6, OTHER = 8 };
 	const gchar *asked = g_getenv("AXIS_TEST_MADE_SEED");	/* (another seed, by hand) */
 	const guint32 seed = asked != NULL ? (guint32)g_ascii_strtoull(asked, NULL, 10) : MADE_SEED;
 	g_autoptr(GRand) rand = g_rand_new_with_seed(seed);
@@ -2412,6 +2456,7 @@ test_assign_place_made_up(void)
 	guint wrong = 0;
 	guint by_id = 0;
 	guint by_earlier = 0;
+	guint by_words = 0;
 	guint clean = 0;
 	guint r;
 	const gint64 began = g_get_monotonic_time();
@@ -2431,6 +2476,8 @@ test_assign_place_made_up(void)
 		const guint n_tracks = 2 + ONE_OF(MADE_TRACKS - 1);
 		const guint n_bases = 1 + ONE_OF(G_N_ELEMENTS(bases));
 		const guint discs = 1 + ONE_OF(3);
+		/* (How far the numbers are off that another edition has.) */
+		const guint edition = ONE_OF(3) == 0 ? 1 + ONE_OF(n_tracks + 3) : 0;
 		guint n_songs = 0;
 		guint i;
 		guint j;
@@ -2485,6 +2532,13 @@ test_assign_place_made_up(void)
 					sizeof(file->title));
 				file->added = TRUE;
 				file->clean = FALSE;
+			} else if (pick == 2 && version_of[from] != 0) {
+				/* A harmless one, or a guest, is there instead. */
+				const guint other = 1 + ONE_OF(SIGN - 1);
+
+				g_snprintf(file->title, sizeof(file->title), "%s%s", bases[base_of[from]], versions[other]);
+				file->clean = other == version_of[from];
+				file->swapped = TRUE;
 			}
 			song->file.title = file->title;
 			pick = ONE_OF(12);
@@ -2519,6 +2573,14 @@ test_assign_place_made_up(void)
 				song->file.disc = 1 + (gint)ONE_OF(3);
 			}
 			file->clean = file->clean && pick > 5;
+			if (edition > 0 && song->file.number > 0) {
+				const guint as = (from + edition) % (n_tracks + 4);
+
+				song->file.number = as < n_tracks ? tracks[as].position : (gint)as + 1;
+				if (song->file.disc > 0)
+					song->file.disc = as < n_tracks ? tracks[as].medium : 1;
+				file->clean = FALSE;
+			}
 			pick = ONE_OF(8);
 			song->file.length_ms = tracks[from].length_ms + (pick == 0 ? 11000 + (gint64)ONE_OF(50000) : pick == 1 ?
 				(gint64)ONE_OF(10000) : (gint64)ONE_OF(2000) - 1000);
@@ -2533,7 +2595,7 @@ test_assign_place_made_up(void)
 			song->file.recording_id = file->id[0] != '\0' ? file->id : NULL;
 			file->clean = file->clean && pick != 2;
 			song->on = -1;
-			pick = ONE_OF(4);
+			pick = ONE_OF(edition > 0 ? 2 : 4);
 			if (pick < 2) {
 				const guint was = pick == 0 ? from : ONE_OF(n_tracks);
 
@@ -2572,6 +2634,28 @@ test_assign_place_made_up(void)
 				by_earlier += why == 2 ? 1 : 0;
 				continue;
 			}
+			/* A file whose title has a harmless note, or a guest, instead of what
+			 * its track's has ("Paper Boats (Album Version)" of "Paper Boats
+			 * (Demo)") says that it is the plain song.  Where one track alone is
+			 * that, notes and guests left out, and neither the file's number nor
+			 * its earlier match counts for its own track, its tags are false and
+			 * nothing can tell: that track is right, by what the file says.
+			 * (Decided in the sixth review of pull request 249: the other way,
+			 * "(2011 Remaster)" would be on none wherever a release has the song
+			 * plain and live.)  Counted by itself. */
+			if (made[i].swapped && !songs[i].untagged && base_of[at] == base_of[made[i].source] && version_of[at] < OTHER) {
+				const gint here = made_named(&songs[i].file, &tracks[at]);
+				const gint own = made_named(&songs[i].file, &tracks[made[i].source]);
+				guint plain = 0;
+
+				for (j = 0; j < n_tracks; j++)
+					plain += base_of[j] == base_of[at] && version_of[j] < OTHER ? 1 : 0;
+				if (plain == 1 && !(own > 0 && here <= 0) && (!made_earlier(&songs[i], &release, made[i].source) ||
+				    made_earlier(&songs[i], &release, (guint)at) || (here > 0 && own < 0))) {
+					by_words++;
+					continue;
+				}
+			}
 			wrong++;
 			if (first->len > 0)
 				continue;
@@ -2587,8 +2671,8 @@ test_assign_place_made_up(void)
 	}
 #undef ONE_OF
 	g_test_message("seed %u: %u files of %u releases, %u on a track, %u wrong; %u by the file's recording id alone, %u where "
-		"only an earlier match says which; %u say all that their track is; %" G_GINT64_FORMAT " ms", seed, files,
-		MADE_RELEASES, on, wrong, by_id, by_earlier, clean, (g_get_monotonic_time() - began) / 1000);
+		"only an earlier match says which, %u of another version whose title says the plain one; %u say all that their track is; %" G_GINT64_FORMAT " ms", seed, files,
+		MADE_RELEASES, on, wrong, by_id, by_earlier, by_words, clean, (g_get_monotonic_time() - began) / 1000);
 	if (wrong > 0)
 		g_error("seed %u: %u of %u files are on a wrong track; the first, %s", seed, wrong, files, first->str);
 }

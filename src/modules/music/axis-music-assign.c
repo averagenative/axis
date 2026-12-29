@@ -1002,11 +1002,13 @@ decide(
 }
 
 /* Whether what else is known of @song is against track @at, which its title
- * names, and names another one, *@other (else -1).  A title often lacks the note
- * that tells two versions apart, so that it does not count against the file's
- * number, or without a number against an earlier match, when that names a track
- * with all of the title and more, or of two of one recording the exact title.  And a title that is only the file's name
- * never counts against either. */
+ * names, and names another one, *@other (else -1): the file's disc and number do,
+ * and are not those of @at; or an earlier match does, unless the number is that of
+ * @at and not of the other.  A title often lacks the note that tells two versions
+ * apart, or has a harmless one instead, so that it does not count against a track
+ * of the exact title, or of all of the title and more, notes and credits left out
+ * of the file's.  And a title that is only the file's name never counts against
+ * either. */
 static gboolean
 contradicted(
 	const AxisMusicPlaceSong    *song,
@@ -1018,19 +1020,34 @@ contradicted(
 	gint                        *other
 ){
 	const gint said = place_said(&song->file, &release->tracks[at], &own[at]);
+	/* (The song's title and that of @at, which may be written otherwise, without
+	 * notes and credits.  Recognition's cleaning leaves them out, and only counts
+	 * where it left out nothing else.) */
+	g_autofree gchar *clean = axis_music_clean_title(song->file.title);
+	g_autofree gchar *clean_at = axis_music_clean_title(release->tracks[at].title);
+	g_autoptr(AxisMusicTitleForm) own_less = axis_music_title_form_whole(clean);
+	g_autoptr(AxisMusicTitleForm) at_less = axis_music_title_form_whole(clean_at);
+	const AxisMusicTitleForm *loose[2] = { axis_music_title_forms_alike(own_less, title) ? own_less : title,
+		axis_music_title_forms_alike(at_less, tkeys[at].title) ? at_less : tkeys[at].title };
 	guint j;
+	guint k;
 
 	*other = -1;
-	if (title == NULL || (said >= 0 && (song->file.number > 0 || is_earlier(song, release, (guint)at))))
+	if (title == NULL)
 		return FALSE;
 	for (j = 0; j < release->n_tracks && *other < 0; j++) {
+		const AxisMusicTitleForm *theirs = tkeys[j].title;
 		const gint here = place_said(&song->file, &release->tracks[j], &own[j]);
+		gboolean names;
 
-		if (said < 0 ? here <= 0 : here < 0 || !is_earlier(song, release, j))
+		if (!(said < 0 && here > 0) && (!is_earlier(song, release, j) || is_earlier(song, release, (guint)at) ||
+		    (said > 0 && here < 0)))
 			continue;
-		if (song->untagged || axis_music_title_forms_exact(title, tkeys[j].title) ||
-		    (axis_music_title_forms_more(title, tkeys[j].title) && (axis_music_title_forms_same(title, tkeys[j].title) ||
-		     other_version(title, tkeys[j].title))))
+		names = song->untagged || axis_music_title_forms_exact(title, theirs);
+		for (k = 0; k < G_N_ELEMENTS(loose) && !names; k++)
+			names = axis_music_title_forms_more(loose[k], theirs) && (axis_music_title_forms_same(loose[k], theirs) ||
+				other_version(loose[k], theirs));
+		if (names)
 			*other = (gint)j;
 	}
 	return *other >= 0 || (song->untagged && said < 0);
