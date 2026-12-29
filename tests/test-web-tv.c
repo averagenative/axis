@@ -762,7 +762,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, own);
 	assert_contains(reply.body, others);
-	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, ">In your library</h2>");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, button);
@@ -842,7 +842,12 @@ test_browse(Fixture *fx, gconstpointer data)
 		" ON b.title_id = s.title_id");
 	axis_test_db_exec(fx->t->db, "INSERT INTO series_file_episode (file_id, episode_id) SELECT f.file_id, e.id FROM"
 		" series_file f JOIN series_episode e ON e.series_id = f.series_id");
-	axis_test_browse_check(browse_get, fx, "/series", "in_library", NULL);
+	axis_test_browse_check(browse_get, fx, fx->t->db, "/series", "in_library", NULL);
+	{
+		AxisTestPlex *providers[] = { fx->fa->api, fx->fa->images };
+
+		axis_test_browse_library_check(browse_get, fx, providers, G_N_ELEMENTS(providers), "/series", "series");
+	}
 }
 
 /* ── The pages ──────────────────────────────────────────────────── */

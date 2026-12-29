@@ -885,6 +885,41 @@ axis_web_add_title_actions_full(
 );
 
 /**
+ * AxisWebTitleFindFunc:
+ * @words: what is searched for, cleaned
+ * @most: at most this many
+ * @ids: (out) (transfer full) (element-type gint64): the stored titles, by
+ *   their ids, the one of exactly that name first and then by title
+ * @user_data: (closure): as given to axis_web_add_title_finder()
+ *
+ * The titles of one kind that the module has a file of and whose name holds
+ * @words, as the name filter of the module's own list finds them.  Reads the
+ * database and asks nobody else.  Runs on a worker thread.
+ */
+typedef gboolean (*AxisWebTitleFindFunc)(
+	const gchar  *words,
+	guint         most,
+	GArray      **ids,
+	gpointer      user_data,
+	GError      **error
+);
+
+/**
+ * axis_web_add_title_finder:
+ * @kind: the kind of title @find knows
+ *
+ * A module's part of the search "In your library only".  Call from
+ * register_routes: the part goes with its module.
+ */
+void
+axis_web_add_title_finder(
+	AxisWeb               *self,
+	AxisMetaKind           kind,
+	AxisWebTitleFindFunc   find,
+	gpointer               user_data
+);
+
+/**
  * axis_web_library_piece_new:
  * @mark: (transfer full): the title's state, a label
  * @page: the module's own page of the title

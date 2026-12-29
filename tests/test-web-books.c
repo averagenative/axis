@@ -451,7 +451,12 @@ test_browse(Fixture *fx, gconstpointer data)
 		" 1, a.id, 'author' FROM browse b JOIN meta_book_author a ON a.name = b.made_by"
 		" UNION ALL SELECT b.title_id, 0, a.id, 'editor' FROM browse b, meta_book_author a WHERE b.n = 1"
 		" AND a.name = 'Ann Example'");
-	axis_test_browse_check(browse_get, fx, "/books", "in_library", "author");
+	axis_test_browse_check(browse_get, fx, fx->t->db, "/books", "in_library", "author");
+	{
+		AxisTestPlex *providers[] = { fx->ol->api, fx->ol->images, fx->hc->api };
+
+		axis_test_browse_library_check(browse_get, fx, providers, G_N_ELEMENTS(providers), "/books", "book");
+	}
 }
 
 /* Added as the Add page's form does it; returns the book's id. */
@@ -961,7 +966,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	/* Nothing had: no headings, and a card opens the title page. */
 	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, ">In your library</h2>");
 	assert_lacks(reply.body, "Other books");
 	axis_test_reply_clear(&reply);
 	ledger_title = title_of(fx, "OL9000001W");
@@ -982,7 +987,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	/* Managed, with no file: its own page, but it is not had. */
 	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
 	assert_contains(reply.body, own);
-	assert_lacks(reply.body, "In your library");
+	assert_lacks(reply.body, ">In your library</h2>");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, button);

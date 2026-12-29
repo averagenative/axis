@@ -550,7 +550,7 @@ test_browse(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_credit (title_id, position, artist_id) SELECT b.title_id, 0, m.id"
 		" FROM browse b JOIN meta_music_artist m ON m.mbid LIKE 'a8000000-%' AND (m.name = b.made_by"
 		" OR m.name = 'The ' || b.made_by)");
-	axis_test_browse_check(browse_get, fx, "/music", "wanted", "artist");
+	axis_test_browse_check(browse_get, fx, fx->t->db, "/music", "wanted", "artist");
 }
 
 /* Adds @title as an administrator from the Add page: the album's id. */
@@ -4221,6 +4221,32 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	assert_csp_clean(reply.body);
 	save_page("search-in-library.html", reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* Spec (title-search): Only the library.  The album and its artist, by
+	 * the artist's name too; an administrator's search that was sent asks
+	 * MusicBrainz nothing with the switch on. */
+	{
+		guint asked = axis_test_plex_n_requests(fx->mb->api) + axis_test_plex_n_requests(fx->mb->images);
+
+		reply = get_as(fx, fx->admin, "/search?q=Copperfen+Nights&kind=music&library=1");
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, own);
+		assert_lacks(reply.body, "Other albums");
+		assert_lacks(reply.body, "Press Enter to look for artists");
+		assert_lacks(reply.body, "on Add music");
+		assert_csp_clean(reply.body);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&library=1");
+		assert_contains(reply.body, own);
+		assert_contains(reply.body, "href=\"/music/artists/");
+		axis_test_reply_clear(&reply);
+		/* A stored album that the library does not have. */
+		reply = get_as(fx, fx->admin, "/search?q=Nowhere+Example&kind=music&library=1");
+		assert_contains(reply.body, "No albums in your library match");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->mb->api) + axis_test_plex_n_requests(fx->mb->images), ==,
+			asked);
+	}
 
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, button);

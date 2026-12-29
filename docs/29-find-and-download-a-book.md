@@ -249,10 +249,15 @@ A search of **Books** doesn't wait for movies or TV, and a search of
 In **All**, the books arrive after the movies and TV: the page shows "Looking
 for books." until they do. See [Read the search results](04-find-and-download-a-movie.md#read-the-search-results).
 
+To see only the books you have a file of, select **In your library only**
+under the tabs. Axis then asks no book provider. See [Search your library
+only](04-find-and-download-a-movie.md#search-your-library-only).
+
 ## Sort your books
 
 Open **Media**, then **Books**, then **All**. Select a link after **Sort** to
-order the list by **Title**, **Author**, **Recently added**, **Year** or **Size**. Select a
+order the list by **Title**, **Author**, **Recently added**, **Release date** (the
+publication date), **Oldest release** or **Size**. Select a
 letter above the list to jump to it. For what each order means, see
 [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
 

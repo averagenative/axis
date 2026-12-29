@@ -19,7 +19,8 @@ off. You also need a **TV** library folder on an online disk
 1. Type `Harbour Lights` in the search box at the top of any page. Pick
    **TV** in **Search in**, or open the **TV** tab of the results. A search
    of **TV** doesn't wait for the other kinds. See [Read the search
-   results](04-find-and-download-a-movie.md#read-the-search-results).
+   results](04-find-and-download-a-movie.md#read-the-search-results). To see
+   only the series you have episodes of, select **In your library only**.
 2. Open the right result. Its title page lists **Seasons and air dates**.
 3. In the add form, read: "Not among your series. Add it with what to
    monitor, and Axis looks for each episode once it has aired and until it
@@ -1513,7 +1514,8 @@ now manages links to. Axis removes nothing else, and searches for nothing.
 ### Sort the list of series
 
 Open **Media**, then **TV**, then **All**. Select a link after **Sort** to
-order the list by **Title**, **Recently added**, **Year** or **Size**. Select a
+order the list by **Title**, **Recently added**, **Release date** (the day the
+first episode aired), **Oldest release** or **Size**. Select a
 letter above the list to jump to it. For what each order means, see
 [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
 

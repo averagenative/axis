@@ -33,6 +33,7 @@
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
 #include "core/axis-module-state.h"
+#include "meta/axis-meta-list.h"
 #include "meta/axis-meta.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
@@ -45,6 +46,7 @@
 #define WITH_ACTIONS 1
 #define WITHOUT_KEY  2
 #define WITH_BOOKS   4
+#define WITH_LIBRARY 8
 
 /* How long the stand-in book provider takes to answer. */
 #define BOOKS_DELAY_MS 1500
@@ -128,6 +130,55 @@ static const AxisModuleInfo actions_module = {
 	.description = "Offers an action for every title, for the tests of the action slot."
 };
 
+/* ── A module that has some titles, for the library alone ───────── */
+
+static gboolean
+library_has(
+	const AxisMetaTitle  *title,
+	gpointer              figures,
+	gchar               **page,
+	gpointer              user_data
+){
+	return strcmp(title->title, "The Mazework") == 0;
+}
+
+/* Two films match; only one of them has a file by the module's figures. */
+static gboolean
+library_find(
+	const gchar  *words,
+	guint         most,
+	GArray      **ids,
+	gpointer      user_data,
+	GError      **error
+){
+	const gchar *params[1];
+	Fixture **fx = user_data;
+
+	params[0] = words;
+	return axis_meta_list_read_ids((*fx)->pool, "SELECT id FROM meta_title WHERE kind = 'film' AND title IN"
+		" ('The Mazework', 'The Mazework Reloaded') AND title ILIKE '%' || $1 || '%' ORDER BY title", 1, params, ids,
+		error);
+}
+
+/* The fixture of the test that runs. */
+static Fixture *library_fixture;
+
+static void
+library_routes(
+	AxisWeb  *web,
+	gpointer  user_data
+){
+	axis_web_add_title_actions_full(web, actions_collect, actions_render, library_has, g_free, NULL);
+	axis_web_add_title_finder(web, AXIS_META_KIND_FILM, library_find, &library_fixture);
+}
+
+static const AxisModuleInfo library_module = {
+	.id = "librarytest",
+	.name = "Library test",
+	.register_routes = library_routes,
+	.description = "Has one film, for the tests of the search of the library alone."
+};
+
 /* The Books module, as far as the search needs to know it is on. */
 static const AxisModuleInfo books_module = {
 	.id = "books",
@@ -199,6 +250,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		g_assert_true(axis_module_registry_register(fx->registry, &actions_module, NULL, &error));
 	if ((flags & WITH_BOOKS) != 0)
 		g_assert_true(axis_module_registry_register(fx->registry, &books_module, NULL, &error));
+	library_fixture = fx;
+	if ((flags & WITH_LIBRARY) != 0)
+		g_assert_true(axis_module_registry_register(fx->registry, &library_module, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
@@ -1037,8 +1091,8 @@ test_kind_select(Fixture *fx, gconstpointer data)
 		g_assert_nonnull(input);
 		g_assert_true(select < input);
 	}
-	assert_contains(page.body, "hx-include=\"#search-kind\"");
-	assert_contains(page.body, "hx-include=\"#search-q\"");
+	assert_contains(page.body, "hx-include=\"#search-kind, #search-library\"");
+	assert_contains(page.body, "hx-include=\"#search-q, #search-library\"");
 	assert_csp_clean(page.body);
 	axis_test_reply_clear(&page);
 
@@ -1252,6 +1306,91 @@ test_no_provider(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&viewer);
 	axis_test_reply_clear(&admin);
 	axis_test_reply_clear(&region);
+}
+
+/*
+ * Spec: Only the library.  With the switch on no provider receives a
+ * request, whatever it would have answered; the page says what it shows, and
+ * the tabs and the box keep the switch.
+ */
+static void
+test_library_only(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply = get_as(fx, fx->viewer, "/search?q=mazework");
+	g_autofree gchar *card = NULL;
+	guint asked;
+
+	/* Off, as it always is unless the address has it. */
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Mazework Reloaded");
+	assert_contains(reply.body, "aria-checked=\"false\"");
+	assert_contains(reply.body, "href=\"/search?q=mazework&amp;kind=all&amp;library=1\"");
+	assert_contains(reply.body, "disabled=\"disabled\"");
+	assert_lacks(reply.body, "Showing only what your library has");
+	axis_test_reply_clear(&reply);
+	/* The posters it asked for have come: what is counted from here on is
+	 * this search's. */
+	g_assert_true(wait_for_artwork(fx, 3));
+
+	axis_test_db_exec(fx->db, "UPDATE meta_search SET fetched_at = now() - interval '3 days'");
+	axis_test_db_exec(fx->db, "DELETE FROM meta_artwork");
+	axis_test_plex_route(fx->fa->api, "/search/film", -1, AXIS_TEST_PLEX_STATUS, 503, NULL, 503);
+	axis_test_plex_route(fx->fa->api, "/search/series", -1, AXIS_TEST_PLEX_STATUS, 503, NULL, 503);
+	asked = axis_test_plex_n_requests(fx->fa->api) + axis_test_plex_n_requests(fx->fa->images);
+	reply = get_as(fx, fx->admin, "/search?q=mazework&library=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	card = g_strdup_printf("id=\"title-%" G_GINT64_FORMAT "\"", title_id(fx, "101"));
+	assert_contains(reply.body, card);
+	/* (The finder names it; the module's figures say there is no file.) */
+	assert_lacks(reply.body, "The Mazework Reloaded");
+	assert_lacks(reply.body, "Fixture Street");
+	assert_lacks(reply.body, "notice-warning");
+	assert_lacks(reply.body, "did not answer");
+	assert_contains(reply.body, "aria-checked=\"true\"");
+	assert_contains(reply.body, "Showing only what your library has. No other service was asked.");
+	/* Off again, and the tabs keep it. */
+	assert_contains(reply.body, "href=\"/search?q=mazework&amp;kind=all\"");
+	assert_contains(reply.body, "href=\"/search?q=mazework&amp;kind=series&amp;library=1\"");
+	assert_contains(reply.body, "Test data from the fixture provider");
+	assert_lacks(reply.body, "disabled=\"disabled\"");
+	assert_csp_clean(reply.body);
+	save_page("results-library.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A tab with nothing of the library, and the way out. */
+	reply = get_as(fx, fx->viewer, "/search?q=mazework&kind=series&library=1");
+	assert_contains(reply.body, "No series in your library match &quot;mazework&quot;.");
+	assert_contains(reply.body, ">Search everywhere</a>");
+	assert_lacks(reply.body, "title-card");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/search?q=nothing+of+the+kind&library=1");
+	assert_contains(reply.body, "Nothing in your library matches");
+	axis_test_reply_clear(&reply);
+
+	/* The region alone: the box's field follows the switch. */
+	reply = get_htmx(fx, fx->viewer, "/search?q=mazework&kind=film&library=1", "search-results");
+	assert_contains(reply.body, "id=\"search-library\"");
+	assert_contains(reply.body, card);
+	assert_lacks(reply.body, "disabled=\"disabled\"");
+	assert_lacks(reply.body, "search-pending");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->fa->api) + axis_test_plex_n_requests(fx->fa->images), ==, asked);
+}
+
+/* The library needs no provider at all. */
+static void
+test_library_without_provider(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	axis_test_db_exec(fx->db, "INSERT INTO meta_title (kind, title, provider, provider_id) VALUES"
+		" ('film', 'The Mazework', 'fixture', '101')");
+	reply = get_as(fx, fx->viewer, "/search?q=mazework&library=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "title-card");
+	assert_lacks(reply.body, "TMDb token");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->fa->api), ==, 0);
 }
 
 /* Spec: Slow image host: the list is shown without waiting for artwork, and
@@ -1844,6 +1983,10 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/markup", Fixture, NULL, test_markup_is_text);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/provider-down", Fixture, NULL, test_provider_down);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/no-provider", Fixture, GUINT_TO_POINTER(WITHOUT_KEY), test_no_provider);
+	AXIS_TEST_ADD_DB_CASE("/web-search/search/library-only", Fixture, GUINT_TO_POINTER(WITH_LIBRARY),
+		test_library_only);
+	AXIS_TEST_ADD_DB_CASE("/web-search/search/library-without-provider", Fixture,
+		GUINT_TO_POINTER(WITH_LIBRARY | WITHOUT_KEY), test_library_without_provider);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/slow-images", Fixture, NULL, test_slow_image_host);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/one-kind-books-slow", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
 		test_one_kind_does_not_wait_for_books);

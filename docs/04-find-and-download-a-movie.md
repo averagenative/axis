@@ -91,6 +91,26 @@ it is never asked in the background, nor while you type. See
 - Without htmx (a browser with scripts switched off), **All** waits for
   every kind and shows them together. The kinds are still asked at once.
 
+#### Search your library only
+
+To see only the titles that you have a file of, select **In your library
+only** under the tabs. It works in **All** and in the tab of each kind:
+movies, series, books, and albums with their artists.
+
+With the switch on, Axis asks no other service, so nothing outside your
+server can slow the search down or make it fail. It also finds titles while
+no TMDb token is set.
+
+- The tabs and the search box keep the switch until you select it again, or
+  until you search from another page. A new search starts with it off.
+- The page's address holds the switch, so you can bookmark a search of your
+  library.
+- Each kind lists the first 60 titles that match. When there are more, a
+  link below them opens the kind's own page with the same words in its name
+  filter.
+- A title that you follow, but have no file of, is not shown. To find it, use
+  the name filter of the kind's page.
+
 ### Add several movies from a list
 
 The search results and the **Discover** pages have an **Add to Movies**
@@ -967,7 +987,8 @@ To change the order, select a link after **Sort**, in the row of the views:
 | **Artist** (**Music** only) | A to Z by artist, then by year, then by title. An artist is where the **Artists** page has it. |
 | **Author** (**Books** only) | A to Z by author, then by year, then by title. A book is under its first author's name as Axis shows it, first name first. |
 | **Recently added** | What came into your library last, not what you followed last. What has no file yet comes at the end. |
-| **Year** | The newest. What has no year comes at the end. |
+| **Release date** | The newest, to the day: a movie or an album by its release date, a series by the day its first episode aired, and a book by its publication date. When Axis has only the year, the title counts as released on January 1. What has neither comes at the end. |
+| **Oldest release** | The same dates, oldest first. What has no date comes at the end here too. |
 | **Size** | What takes the most space on your disks. |
 
 In order of title, artist or author, a row of letters stands above the list.
@@ -1167,6 +1188,9 @@ itself.
 - The orders of the four lists, the row of letters and the order that is
   remembered have run in the tests only, with made-up titles. They have not
   been seen in a browser or on a phone yet.
+- The switch **In your library only** has run in the tests, with made-up
+  titles and stand-ins for the outside services, which received no request.
+  It has not been used on a running installation yet.
 - The language filter of the **Discover** lists, its box **Original language**,
   and the five pages kept by default have run in the tests only, with made-up
   titles and a stand-in for TMDb. They have not been seen in a browser yet, and

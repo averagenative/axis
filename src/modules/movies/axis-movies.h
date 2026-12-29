@@ -685,22 +685,27 @@ axis_movies_list(
  * @AXIS_MOVIES_SORT_ADDED: the latest added first (a managed film by when
  *   Axis was given it, with a file or without)
  * @AXIS_MOVIES_SORT_TITLE: by title, then year
- * @AXIS_MOVIES_SORT_YEAR: the newest first, then by title (no year last)
+ * @AXIS_MOVIES_SORT_RELEASED: the last released first, then by title (no
+ *   date last; one of which only the year is known, from its first day)
  * @AXIS_MOVIES_SORT_SIZE: the largest on disk first
  * @AXIS_MOVIES_SORT_RECENT: what came into the library last first: by the
  *   first of its files that was imported or recognized; then the films with
  *   no file, the latest added first
+ * @AXIS_MOVIES_SORT_OLDEST: the first released first, then by title (no
+ *   date last)
  */
 typedef enum
 {
 	AXIS_MOVIES_SORT_ADDED,
 	AXIS_MOVIES_SORT_TITLE,
-	AXIS_MOVIES_SORT_YEAR,
+	AXIS_MOVIES_SORT_RELEASED,
 	AXIS_MOVIES_SORT_SIZE,
-	AXIS_MOVIES_SORT_RECENT
+	AXIS_MOVIES_SORT_RECENT,
+	AXIS_MOVIES_SORT_OLDEST
 } AxisMoviesSort;
 
-/* "added", "title", "year", "size", "recent" (as a list's address carries them). */
+/* "added", "title", "released", "size", "recent", "oldest" (as a list's
+ * address carries them). */
 const gchar *
 axis_movies_sort_name(AxisMoviesSort sort);
 
@@ -804,6 +809,25 @@ axis_movies_list_page(
 	const AxisMoviesListQuery *query,
 	AxisMoviesListPage        *page,
 	GError                   **error
+);
+
+/**
+ * axis_movies_find_held:
+ * @words: a part of a name
+ * @most: at most this many
+ * @title_ids: (out) (transfer full) (element-type gint64): the titles
+ *
+ * The movies with a file in the library, managed or not, one of whose names
+ * holds @words as the list's name filter reads it; the one of exactly that
+ * name first, then by title.  One statement.
+ */
+gboolean
+axis_movies_find_held(
+	AxisMovies   *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
 );
 
 /* How many kinds of reason there are (the size of the arrays below). */

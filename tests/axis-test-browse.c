@@ -26,16 +26,19 @@ axis_test_browse_make(
 		" (1, 'root', '$argon2id$made-up', 'admin'), (2, 'viewer', '$argon2id$made-up', 'user')"
 		" ON CONFLICT DO NOTHING");
 	axis_test_db_exec(db, "CREATE TEMP TABLE browse (n integer PRIMARY KEY, title_id bigint, title text, year integer,"
-		" days integer, size bigint, made_by text, file_id bigint)");
+		" days integer, size bigint, made_by text, file_id bigint, released date)");
 	axis_test_db_exec(db, "INSERT INTO browse (n, title, year, days, size, made_by) VALUES"
 		" (1, 'The Amber Quay', 2001, 1, 900, 'Zora Example'), (2, '9 Lanterns', 1950, 5, 10, 'Ann Example'),"
 		" (3, '" OTHER "', 2020, 9, 9000, '" OTHER "'), (4, '" ACCENT "', 2024, NULL, NULL, 'Bo Sample'),"
 		" (5, 'Zinc Orchard', NULL, 30, 300, '9 Lamps')");
 	axis_test_db_exec(db, "INSERT INTO browse (n, title, year, days, size, made_by) SELECT 10 + g,"
 		" 'Marlow Field ' || lpad(g::text, 2, '0'), 1990, 110 + g, 110 + g, 'Marlow Sample' FROM generate_series(1, 70) g");
-	titles = g_strdup_printf("WITH t AS (INSERT INTO meta_title (kind, title, year, provider, provider_id) SELECT '%s',"
-		" title, year, 'fixture', 'browse' || n FROM browse RETURNING id, provider_id)"
-		" UPDATE browse SET title_id = t.id FROM t WHERE t.provider_id = 'browse' || browse.n", title_kind);
+	axis_test_db_exec(db, "UPDATE browse SET released = CASE WHEN n > 10 THEN DATE '1990-02-01' + n"
+		" ELSE make_date(year, 6, 1) END WHERE n NOT IN (2, 45)");
+	titles = g_strdup_printf("WITH t AS (INSERT INTO meta_title (kind, title, year, %s, provider, provider_id) SELECT"
+		" '%s', title, year, released, 'fixture', 'browse' || n FROM browse RETURNING id, provider_id)"
+		" UPDATE browse SET title_id = t.id FROM t WHERE t.provider_id = 'browse' || browse.n",
+		g_str_equal(title_kind, "series") ? "first_air_date" : "release_date", title_kind);
 	axis_test_db_exec(db, titles);
 	files = g_strdup_printf("WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec,"
 		" mtime_nsec, ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads,"
@@ -167,6 +170,7 @@ void
 axis_test_browse_check(
 	AxisTestBrowseGet  get,
 	gpointer           data,
+	AxisTestDb        *db,
 	const gchar       *path,
 	const gchar       *tab,
 	const gchar       *by
@@ -179,7 +183,8 @@ axis_test_browse_check(
 	} orders[] = {
 		{ "title", "9 Lanterns", OTHER },
 		{ "recent", "The Amber Quay", ACCENT },
-		{ "year", ACCENT, "Zinc Orchard" },
+		{ "released", ACCENT, "Zinc Orchard" },
+		{ "oldest", "9 Lanterns", "Zinc Orchard" },
 		{ "size", OTHER, ACCENT },
 		{ by, "Zinc Orchard", OTHER }
 	};
@@ -239,6 +244,23 @@ axis_test_browse_check(
 			(const gchar *)g_ptr_array_index(names, names->len - 1));
 		g_assert_cmpstr(first_of(names), ==, orders[i].first);
 		g_assert_cmpstr(g_ptr_array_index(names, names->len - 1), ==, orders[i].last);
+		/* By the whole date, not the year alone: of the seventy of one year
+		 * the last released comes first, and the one of which only the year
+		 * is known counts from its first day. */
+		if (g_str_equal(orders[i].sort, "released")) {
+			g_assert_cmpstr(g_ptr_array_index(names, 1), ==, OTHER);
+			g_assert_cmpstr(g_ptr_array_index(names, 2), ==, "The Amber Quay");
+			g_assert_cmpstr(g_ptr_array_index(names, 3), ==, "Marlow Field 70");
+			g_assert_cmpstr(g_ptr_array_index(names, 4), ==, "Marlow Field 69");
+			g_assert_cmpstr(g_ptr_array_index(names, 71), ==, "Marlow Field 01");
+			g_assert_cmpstr(g_ptr_array_index(names, 72), ==, "Marlow Field 35");
+			g_assert_cmpstr(g_ptr_array_index(names, 73), ==, "9 Lanterns");
+		} else if (g_str_equal(orders[i].sort, "oldest")) {
+			g_assert_cmpstr(g_ptr_array_index(names, 1), ==, "Marlow Field 35");
+			g_assert_cmpstr(g_ptr_array_index(names, 2), ==, "Marlow Field 01");
+			g_assert_cmpstr(g_ptr_array_index(names, 71), ==, "The Amber Quay");
+			g_assert_cmpstr(g_ptr_array_index(names, 73), ==, ACCENT);
+		}
 	}
 
 	/* The letters: in the whole list, in a tab, and with a filter, whose
@@ -322,14 +344,98 @@ axis_test_browse_check(
 		assert_current(reply.body, "Title");
 		axis_test_reply_clear(&reply);
 	}
-	/* The name the order had in older addresses. */
+	/* The names two orders had in older addresses, and in what an account
+	 * chose then. */
 	{
-		g_autofree gchar *href = g_strdup_printf("%s?sort=added&view=overview", path);
+		g_autofree gchar *added = g_strdup_printf("%s?sort=added&view=overview", path);
+		g_autofree gchar *year = g_strdup_printf("%s?sort=year&view=overview", path);
 
-		reply = get(data, FALSE, href);
+		reply = get(data, FALSE, added);
 		assert_current(reply.body, "Recently added");
 		axis_test_reply_clear(&reply);
+		reply = get(data, FALSE, year);
+		assert_current(reply.body, "Release date");
+		axis_test_reply_clear(&reply);
 	}
+	axis_test_db_exec(db, "UPDATE user_list_view SET sort = 'year' WHERE sort IS NOT NULL");
+	reply = get(data, FALSE, path);
+	assert_current(reply.body, "Release date");
+	axis_test_reply_clear(&reply);
+}
+
+static guint
+requests_of(
+	AxisTestPlex *const  *providers,
+	guint                 n_providers
+){
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < n_providers; i++)
+		n += axis_test_plex_n_requests(providers[i]);
+	return n;
+}
+
+static void
+assert_found(
+	const gchar *href,
+	const gchar *body,
+	const gchar *text,
+	gboolean     found
+){
+	if ((strstr(body, text) != NULL) != found)
+		g_error("%s: \"%s\" is %s: %s", href, text, found ? "missing" : "there", body);
+}
+
+void
+axis_test_browse_library_check(
+	AxisTestBrowseGet     get,
+	gpointer              data,
+	AxisTestPlex *const  *providers,
+	guint                 n_providers,
+	const gchar          *path,
+	const gchar          *kind
+){
+	guint before = requests_of(providers, n_providers);
+	g_autofree gchar *many = g_strdup_printf("/search?q=marlow+field&kind=%s&library=1", kind);
+	g_autofree gchar *more = g_strdup_printf("&amp;kind=%s&amp;library=1&amp;page=2\"", kind);
+	g_autofree gchar *list = g_strdup_printf("href=\"%s?q=marlow%%20field\"", path);
+	g_autofree gchar *one = g_strdup_printf("/search?q=orchard&kind=%s&library=1", kind);
+	g_autofree gchar *other = g_strdup_printf("/search?q=" OTHER "&kind=%s&library=1", kind);
+	g_autofree gchar *none = g_strdup_printf("/search?q=clair+harbour&kind=%s&library=1", kind);
+	g_autofree gchar *all = g_strdup("/search?q=orchard&library=1");
+	AxisTestReply reply;
+
+	reply = get(data, FALSE, many);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_found(many, reply.body, "Marlow Field 01", TRUE);
+	assert_found(many, reply.body, "Marlow Field 21", FALSE);
+	assert_found(many, reply.body, "(20 of 60 shown)", TRUE);
+	assert_found(many, reply.body, "than the 60 listed here", TRUE);
+	assert_found(many, reply.body, more, TRUE);
+	assert_found(many, reply.body, list, TRUE);
+	axis_test_reply_clear(&reply);
+
+	reply = get(data, FALSE, one);
+	assert_found(one, reply.body, "Zinc Orchard", TRUE);
+	assert_found(one, reply.body, "listed here", FALSE);
+	axis_test_reply_clear(&reply);
+	/* In "All" too. */
+	reply = get(data, FALSE, all);
+	assert_found(all, reply.body, "Zinc Orchard", TRUE);
+	axis_test_reply_clear(&reply);
+	/* The one of another alphabet: a film or a series nobody manages. */
+	reply = get(data, FALSE, other);
+	assert_found(other, reply.body, "title-card", TRUE);
+	axis_test_reply_clear(&reply);
+	/* In the list, without a file: not in the library. */
+	reply = get(data, FALSE, none);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_found(none, reply.body, "title-card", FALSE);
+	assert_found(none, reply.body, "in your library match", TRUE);
+	axis_test_reply_clear(&reply);
+
+	g_assert_cmpuint(requests_of(providers, n_providers), ==, before);
 }
 
 void

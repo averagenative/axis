@@ -110,20 +110,25 @@ axis_web_view_choose(
 		g_debug("lists: the view of %s could not be kept: %s", list, error->message);
 }
 
-#define SORT_TITLE  { "title", "Title", AXIS_META_LIST_TITLE }
-#define SORT_RECENT { "recent", "Recently added", AXIS_META_LIST_RECENT }
-#define SORT_YEAR   { "year", "Year", AXIS_META_LIST_YEAR }
-#define SORT_SIZE   { "size", "Size", AXIS_META_LIST_SIZE }
-#define SORT_END    { NULL, NULL, AXIS_META_LIST_TITLE }
+#define SORT_TITLE    { "title", "Title", AXIS_META_LIST_TITLE }
+#define SORT_RECENT   { "recent", "Recently added", AXIS_META_LIST_RECENT }
+#define SORT_RELEASED { "released", "Release date", AXIS_META_LIST_NEWEST }
+#define SORT_OLDEST   { "oldest", "Oldest release", AXIS_META_LIST_OLDEST }
+#define SORT_SIZE     { "size", "Size", AXIS_META_LIST_SIZE }
+#define SORT_END      { NULL, NULL, AXIS_META_LIST_TITLE }
 
-const AxisWebSort axis_web_sorts_titles[] = { SORT_TITLE, SORT_RECENT, SORT_YEAR, SORT_SIZE, SORT_END };
+const AxisWebSort axis_web_sorts_titles[] = {
+	SORT_TITLE, SORT_RECENT, SORT_RELEASED, SORT_OLDEST, SORT_SIZE, SORT_END
+};
 const AxisWebSort axis_web_sorts_books[] = {
-	SORT_TITLE, { "author", "Author", AXIS_META_LIST_BY }, SORT_RECENT, SORT_YEAR, SORT_SIZE, SORT_END
+	SORT_TITLE, { "author", "Author", AXIS_META_LIST_BY }, SORT_RECENT, SORT_RELEASED, SORT_OLDEST, SORT_SIZE, SORT_END
 };
 const AxisWebSort axis_web_sorts_music[] = {
-	SORT_TITLE, { "artist", "Artist", AXIS_META_LIST_BY }, SORT_RECENT, SORT_YEAR, SORT_SIZE, SORT_END
+	SORT_TITLE, { "artist", "Artist", AXIS_META_LIST_BY }, SORT_RECENT, SORT_RELEASED, SORT_OLDEST, SORT_SIZE, SORT_END
 };
 
+/* The order of @name, by the name it has now or had in older addresses and
+ * choices: "added" is "recent", and "year" is "released". */
 static const AxisWebSort *
 sort_named(
 	const AxisWebSort *sorts,
@@ -131,6 +136,10 @@ sort_named(
 ){
 	guint i;
 
+	if (g_strcmp0(name, "added") == 0)
+		name = "recent";
+	else if (g_strcmp0(name, "year") == 0)
+		name = "released";
 	for (i = 0; name != NULL && sorts[i].name != NULL; i++) {
 		if (strcmp(sorts[i].name, name) == 0)
 			return &sorts[i];
@@ -146,7 +155,7 @@ axis_web_sort_choose(
 	const gchar       *asked,
 	const AxisWebSort *sorts
 ){
-	const AxisWebSort *wanted = sort_named(sorts, g_strcmp0(asked, "added") == 0 ? "recent" : asked);
+	const AxisWebSort *wanted = sort_named(sorts, asked);
 	const AxisWebSort *kept = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(GError) error = NULL;

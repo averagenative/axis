@@ -729,6 +729,19 @@ axis_books_list_page(
 	GError            **error
 );
 
+/* The titles of the books in the library (a file in a folder Axis keeps, in a
+ * Calibre library it reads, or taken by the library application) whose title
+ * or people hold @words: at most @most, the one of exactly that title first,
+ * then by title.  One statement. */
+gboolean
+axis_books_find_held(
+	AxisBooks    *self,
+	const gchar  *words,
+	guint         most,
+	GArray      **title_ids,
+	GError      **error
+);
+
 /* The books of the stored works @title_ids: a table of title id (gint64 *)
  * to its book (AxisBookFacts *). */
 gboolean

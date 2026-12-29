@@ -440,6 +440,18 @@ actions_library(
 	return shown != NULL && shown->facts->n_files > 0;
 }
 
+/* The search "In your library only". */
+static gboolean
+find_held(
+	const gchar  *words,
+	guint         most,
+	GArray      **ids,
+	gpointer      user_data,
+	GError      **error
+){
+	return axis_movies_find_held(user_data, words, most, ids, error);
+}
+
 static HtmxNode *
 actions_render(
 	HtmxRequest         *request,
@@ -1902,6 +1914,7 @@ axis_movies_web_register(
 	AxisWeb    *web
 ){
 	axis_web_add_title_actions_full(web, actions_collect, actions_render, actions_library, action_figures_free, self);
+	axis_web_add_title_finder(web, AXIS_META_KIND_FILM, find_held, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, dash_free, self);
 	axis_web_set_dashboard_part_card(web, AXIS_WEB_DASHBOARD_COMING_IN);
 	axis_web_add_attention_source(web, "the movies", attention_source, self);

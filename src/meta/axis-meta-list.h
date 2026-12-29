@@ -18,6 +18,7 @@
 #include <glib.h>
 
 #include "db/axis-db-conn.h"
+#include "db/axis-db-pool.h"
 
 G_BEGIN_DECLS
 
@@ -28,7 +29,10 @@ G_BEGIN_DECLS
  *   then year, then title; without one last
  * @AXIS_META_LIST_RECENT: what came into the library last first; then what
  *   never came, the last added first
- * @AXIS_META_LIST_YEAR: the newest first, no year last, then by title
+ * @AXIS_META_LIST_NEWEST: the last released first, no date last, then by
+ *   title; one of which only the year is known counts from its first day
+ * @AXIS_META_LIST_OLDEST: the first released first, no date last, then by
+ *   title
  * @AXIS_META_LIST_SIZE: the largest on disk first, then by title
  */
 typedef enum
@@ -36,7 +40,8 @@ typedef enum
 	AXIS_META_LIST_TITLE,
 	AXIS_META_LIST_BY,
 	AXIS_META_LIST_RECENT,
-	AXIS_META_LIST_YEAR,
+	AXIS_META_LIST_NEWEST,
+	AXIS_META_LIST_OLDEST,
 	AXIS_META_LIST_SIZE
 } AxisMetaListSort;
 
@@ -60,6 +65,11 @@ typedef struct
 #define AXIS_META_LETTER_SQL(x) \
 	"CASE WHEN upper(left(normalize(left(" x ", 1), NFD), 1)) COLLATE \"C\" BETWEEN 'A' AND 'Z'" \
 	" THEN upper(left(normalize(left(" x ", 1), NFD), 1)) ELSE '#' END"
+
+/* The day a title came out in SQL, of its date and its year (both nullable):
+ * the date, or where only the year is known its first day. */
+#define AXIS_META_RELEASED_SQL(date, year) \
+	"coalesce(" date ", make_date(nullif(" year ", 0), 1, 1))"
 
 /* Notes that the first entry of @letter ("#", "A") has the place @first. */
 void
@@ -116,8 +126,9 @@ axis_meta_list_cut_clear(AxisMetaListCut *cut);
  * axis_meta_list_cut:
  * @entries: a SELECT that gives, for every entry the name filter keeps, the
  *   columns id (bigint, unique), st (text, its state), title (text), year
- *   (integer, nullable), came (timestamptz, nullable: when it came into the
- *   library), added (timestamptz), size (bigint) and made_by (text,
+ *   (integer, nullable), released (date, nullable: the day it came out,
+ *   AXIS_META_RELEASED_SQL()), came (timestamptz, nullable: when it came
+ *   into the library), added (timestamptz), size (bigint) and made_by (text,
  *   nullable)
  * @params: (array length=n_params): the parameters of @entries
  * @cut: (out caller-allocates): the page; clear it
@@ -138,6 +149,24 @@ axis_meta_list_cut(
 /* "{1,2,3}" of @ids (gint64), for a bigint[] parameter. */
 gchar *
 axis_meta_list_ids(const GArray *ids);
+
+/**
+ * axis_meta_list_read_ids:
+ * @sql: a statement whose first column is a stored title's id
+ * @ids: (out) (transfer full) (element-type gint64): its ids, in order
+ *
+ * For a module's part of the search of the library
+ * (axis_web_add_title_finder()).
+ */
+gboolean
+axis_meta_list_read_ids(
+	AxisDbPool          *pool,
+	const gchar         *sql,
+	guint                n_params,
+	const gchar *const  *params,
+	GArray             **ids,
+	GError             **error
+);
 
 G_END_DECLS
 

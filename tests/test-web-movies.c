@@ -2870,6 +2870,37 @@ page_of(
 	g_assert_cmpuint(page->films->len, ==, page->states->len);
 }
 
+/* The day a film came out as @sort compares it: its date, or the first day of
+ * its year; what has neither is last in both orders. */
+static const gchar *
+released_day(
+	AxisMoviesSort        sort,
+	const AxisMovieFacts *f,
+	gchar                 year[11]
+){
+	if (f->release_date != NULL)
+		return f->release_date;
+	if (f->year > 0) {
+		g_snprintf(year, 11, "%04d-01-01", f->year);
+		return year;
+	}
+	return sort == AXIS_MOVIES_SORT_OLDEST ? "9999-99-99" : "0000-00-00";
+}
+
+/* Below 0 when @a comes before @b by its day alone, 0 for the same day. */
+static gint
+compare_released(
+	AxisMoviesSort        sort,
+	const AxisMovieFacts *a,
+	const AxisMovieFacts *b
+){
+	gchar year_a[11];
+	gchar year_b[11];
+	gint order = strcmp(released_day(sort, a, year_a), released_day(sort, b, year_b));
+
+	return sort == AXIS_MOVIES_SORT_OLDEST ? order : -order;
+}
+
 /* Whether @a comes before @b in @sort (and is not the same film). */
 static gboolean
 in_order(
@@ -2885,10 +2916,13 @@ in_order(
 		return a->added_us > b->added_us || (a->added_us == b->added_us && a->id > b->id);
 	case AXIS_MOVIES_SORT_SIZE:
 		return a->size_bytes > b->size_bytes || (a->size_bytes == b->size_bytes && a->id > b->id);
-	case AXIS_MOVIES_SORT_YEAR:
-		if (a->year != b->year)
-			return a->year > b->year;
-		return strcmp(ta, tb) <= 0;
+	case AXIS_MOVIES_SORT_RELEASED:
+	case AXIS_MOVIES_SORT_OLDEST:
+		{
+			gint released = compare_released(sort, a, b);
+
+			return released != 0 ? released < 0 : strcmp(ta, tb) <= 0;
+		}
 	default:
 		if (strcmp(ta, tb) != 0)
 			return strcmp(ta, tb) < 0;
@@ -3144,9 +3178,12 @@ test_list_at_scale(Fixture *fx, gconstpointer data)
 
 	/* Every order, every film once and in order, forwards (and back for two
 	 * of them). */
-	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_SIZE; s++) {
+	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_OLDEST; s++) {
 		g_autoptr(GArray) order = NULL;
 
+		/* (By when a file came is no fact a film carries.) */
+		if (s == AXIS_MOVIES_SORT_RECENT)
+			continue;
 		start = g_get_monotonic_time();
 		order = walk(fx, (AxisMoviesSort)s, 100, s == AXIS_MOVIES_SORT_TITLE || s == AXIS_MOVIES_SORT_SIZE);
 		g_test_message("by %s: %d films in pages of 100 in %" G_GINT64_FORMAT " ms", axis_movies_sort_name(s),
@@ -3156,7 +3193,7 @@ test_list_at_scale(Fixture *fx, gconstpointer data)
 	/* A page by its number is the page the cursor's walk reaches: the same
 	 * films in the same order, in every order, with the movies on disk
 	 * merged in or not, and past the end there is nothing. */
-	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_RECENT; s++) {
+	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_OLDEST; s++) {
 		g_autofree gchar *cursor = NULL;
 		guint number;
 
@@ -3265,7 +3302,7 @@ test_list_at_scale(Fixture *fx, gconstpointer data)
 
 	/* The bound: in an order an index serves, a page's ids read a page of
 	 * films and titles, not every one (EXPLAIN ANALYZE of the statement). */
-	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_YEAR; s++) {
+	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_TITLE; s++) {
 		gdouble films = 0;
 		gdouble titles = 0;
 
@@ -3341,7 +3378,12 @@ test_browse(Fixture *fx, gconstpointer data)
 		" b.file_id, m.id, 'webdl_1080p', CASE WHEN b.n = 5 THEN now() ELSE now() - make_interval(days => b.days) END,"
 		" li.id FROM browse b JOIN movie m ON m.title_id = b.title_id"
 		" LEFT JOIN library_identity li ON li.title_id = b.title_id WHERE b.file_id IS NOT NULL");
-	axis_test_browse_check(browse_get, fx, "/films", "in_library", NULL);
+	axis_test_browse_check(browse_get, fx, fx->t->db, "/films", "in_library", NULL);
+	{
+		AxisTestPlex *providers[] = { fx->fa->api, fx->fa->images };
+
+		axis_test_browse_library_check(browse_get, fx, providers, G_N_ELEMENTS(providers), "/films", "film");
+	}
 }
 
 /* ── The whole library at scale ─────────────────────────────────── */
@@ -3407,9 +3449,14 @@ entry_in_order(
 		return a->added_us > b->added_us || (a->added_us == b->added_us && entry_key(a) > entry_key(b));
 	case AXIS_MOVIES_SORT_SIZE:
 		return a->size_bytes > b->size_bytes || (a->size_bytes == b->size_bytes && entry_key(a) > entry_key(b));
-	case AXIS_MOVIES_SORT_YEAR:
-		if (a->year != b->year)
-			return a->year > b->year;
+	case AXIS_MOVIES_SORT_RELEASED:
+	case AXIS_MOVIES_SORT_OLDEST:
+		{
+			gint released = compare_released(sort, a, b);
+
+			if (released != 0)
+				return released < 0;
+		}
 		return strcmp(ta, tb) < 0 || (strcmp(ta, tb) == 0 && a->title_id < b->title_id);
 	default:
 		if (strcmp(ta, tb) != 0)
@@ -3557,9 +3604,12 @@ test_library_at_scale(Fixture *fx, gconstpointer data)
 	axis_movies_list_page_clear(&page);
 
 	/* Every order, every entry once and in order, a few statements a page. */
-	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_SIZE; s++) {
+	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_OLDEST; s++) {
 		guint n;
 
+		/* (By when a file came is no fact a film carries.) */
+		if (s == AXIS_MOVIES_SORT_RECENT)
+			continue;
 		start = g_get_monotonic_time();
 		n = walk_entries(fx, (AxisMoviesSort)s, 0, 100, s == AXIS_MOVIES_SORT_ADDED || s == AXIS_MOVIES_SORT_TITLE,
 			&most);

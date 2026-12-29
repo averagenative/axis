@@ -78,6 +78,31 @@ axis_web_actions_add(
 	gpointer                  user_data
 );
 
+/* @sw: (transfer full) (nullable): the module's switch */
+void
+axis_web_actions_add_finder(
+	AxisWebActions        *self,
+	AxisModuleSwitch      *sw,
+	AxisMetaKind           kind,
+	AxisWebTitleFindFunc   find,
+	gpointer               user_data
+);
+
+/*
+ * The titles of @kind that a module whose part is live has and whose name
+ * holds @words, at most @most, by their ids (empty when no module has that
+ * kind).  Reads the database, on a worker thread; no provider is asked.
+ */
+gboolean
+axis_web_actions_find(
+	AxisWebActions  *self,
+	AxisMetaKind     kind,
+	const gchar     *words,
+	guint            most,
+	GArray         **ids,
+	GError         **error
+);
+
 AxisWebActions *
 axis_web_get_actions(AxisWeb *self);
 

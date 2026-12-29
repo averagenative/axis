@@ -14,7 +14,8 @@ static const gchar *const orders[] = {
 	[AXIS_META_LIST_TITLE] = "lower(e.title), coalesce(e.year, 0), e.id",
 	[AXIS_META_LIST_BY] = "lower(e.made_by) NULLS LAST, nullif(e.year, 0) NULLS LAST, lower(e.title), e.id",
 	[AXIS_META_LIST_RECENT] = "e.came DESC NULLS LAST, e.added DESC, e.id DESC",
-	[AXIS_META_LIST_YEAR] = "coalesce(e.year, 0) DESC, lower(e.title), e.id",
+	[AXIS_META_LIST_NEWEST] = "e.released DESC NULLS LAST, lower(e.title), e.id",
+	[AXIS_META_LIST_OLDEST] = "e.released NULLS LAST, lower(e.title), e.id",
 	[AXIS_META_LIST_SIZE] = "coalesce(e.size, 0) DESC, lower(e.title), e.id"
 };
 
@@ -148,6 +149,31 @@ axis_meta_list_cut(
 		} else if (name != NULL) {
 			g_hash_table_replace(cut->counts, g_strdup(name), GUINT_TO_POINTER((guint)number));
 		}
+	}
+	return TRUE;
+}
+
+gboolean
+axis_meta_list_read_ids(
+	AxisDbPool          *pool,
+	const gchar         *sql,
+	guint                n_params,
+	const gchar *const  *params,
+	GArray             **ids,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	guint i;
+
+	*ids = NULL;
+	if (!axis_db_pool_exec(pool, sql, n_params, params, &result, error))
+		return FALSE;
+	*ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = 0;
+
+		axis_db_result_get_int64(result, i, 0, &id);
+		g_array_append_val(*ids, id);
 	}
 	return TRUE;
 }
