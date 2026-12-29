@@ -7,6 +7,7 @@
  *   GET  /account/devices                     a person's device addresses
  *   POST /account/devices                     add one (name=, address=)
  *   POST /account/devices/:n/rename           rename one (the address stays)
+ *   POST /account/devices/:n/default          make one the default
  *   POST /account/devices/:n/remove           remove one
  *   GET  /books/sending                       Sending books (administrators)
  *   POST /books/sending                       its settings
@@ -175,6 +176,8 @@ notice_of(HtmxRequest *request)
 		text = "Removed.";
 	else if (g_strcmp0(done, "renamed") == 0)
 		text = "Renamed. The address stays, and the sends in the history keep the name they had.";
+	else if (g_strcmp0(done, "default") == 0)
+		text = "Default changed: it is the device ticked when you send a book.";
 	else if (g_strcmp0(done, "saved") == 0)
 		text = "Saved.";
 	else if (g_strcmp0(done, "saved-domain") == 0)
@@ -303,12 +306,23 @@ devices_done(
 		g_autofree gchar *rename_id = g_strdup_printf("device-rename-%" G_GINT64_FORMAT, d->id);
 
 		ADD(row, para(NULL, line));
-		/* The edit first; Remove last, in the look of what cannot be undone. */
+		if (d->is_default)
+			ADD(row, para("device-default", "Default: ticked when you send a book."));
+		/* The edit first, then the action; Remove last, in the look of what cannot be undone. */
 		form = axis_web_auth_post_form(request, rename_action);
 		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 		ADD(form, axis_web_storage_text_field(rename_id, "Name", "name", d->name, NULL, NULL));
 		ADD(form, axis_web_auth_button("Rename", "button-small"));
 		ADD(row, form);
+		if (!d->is_default) {
+			g_autofree gchar *default_action = g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT
+				"/default", d->id);
+
+			form = axis_web_auth_post_form(request, default_action);
+			htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+			ADD(form, axis_web_auth_button("Make default", "button-small"));
+			ADD(row, form);
+		}
 		form = axis_web_auth_post_form(request, action);
 		ADD(form, axis_web_auth_button("Remove", "button-small button-danger"));
 		ADD(row, form);
@@ -474,6 +488,47 @@ handle_remove(
 	act = device_act_new(request);
 	act->device = device;
 	return axis_books_web_dispatch(user_data, request, remove_run, remove_done, act, device_act_free);
+}
+
+static void
+default_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	DeviceAct *act = data;
+
+	(void)axis_books_device_make_default(self, &act->who, act->device, &act->found, &act->error);
+}
+
+static HtmxResponse *
+default_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	DeviceAct *act = data;
+
+	if (act->error != NULL)
+		return axis_web_internal_error(request, act->error);
+	if (!act->found)
+		return not_found(request);
+	return axis_web_place_redirect(request, AXIS_BOOKS_DEVICES_PATH, "default", "devices");
+}
+
+static HtmxResponse *
+handle_default(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	DeviceAct *act;
+	gint64 device = param_number(params, "n");
+
+	if (!axis_web_request_may_handle_books(request) || device == 0)
+		return not_found(request);
+	act = device_act_new(request);
+	act->device = device;
+	return axis_books_web_dispatch(user_data, request, default_run, default_done, act, device_act_free);
 }
 
 static void
@@ -1239,23 +1294,8 @@ sends_node(
 /* A field of a box ticked for a device: device-<id>=yes. */
 #define DEVICE_BOX "device-"
 
-static gboolean
-in_last_press(
-	const AxisBooksSendOffer *offer,
-	gint64                    id
-){
-	guint i;
-
-	for (i = 0; offer->last_press != NULL && i < offer->last_press->len; i++) {
-		if (g_array_index(offer->last_press, gint64, i) == id)
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/* The boxes of two devices or more: those of the person's last press of
- * Send, of any book, ticked; when none of them is offered, the device added
- * first. */
+/* The boxes of two devices or more, the default one ticked; when it is not
+ * offered (it waits, say), the offered one that was added first. */
 static HtmxNode *
 send_boxes(
 	HtmxRequest              *request,
@@ -1269,14 +1309,13 @@ send_boxes(
 	HtmxNode *legend = htmx_node_new("legend");
 	HtmxNode *boxes = HTMX_NODE(htmx_div_new());
 	const AxisBooksDevice *first = NULL;
-	gboolean any = FALSE;
 	guint i;
 
 	for (i = 0; i < offer->devices->len; i++) {
 		const AxisBooksDevice *d = g_ptr_array_index(offer->devices, i);
 
-		any = any || in_last_press(offer, d->id);
-		if (first == NULL || d->added_us < first->added_us || (d->added_us == first->added_us && d->id < first->id))
+		if (first == NULL || d->is_default || (!first->is_default && (d->added_us < first->added_us ||
+		    (d->added_us == first->added_us && d->id < first->id))))
 			first = d;
 	}
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
@@ -1289,8 +1328,7 @@ send_boxes(
 		g_autofree gchar *id = g_strdup_printf("send-device-%" G_GINT64_FORMAT, d->id);
 		g_autofree gchar *name = g_strdup_printf(DEVICE_BOX "%" G_GINT64_FORMAT, d->id);
 
-		ADD(boxes, axis_web_storage_checkbox_full(id, d->name, name, FALSE, any ? in_last_press(offer, d->id) :
-			d == first));
+		ADD(boxes, axis_web_storage_checkbox_full(id, d->name, name, FALSE, d == first));
 	}
 	ADD(set, boxes);
 	ADD(form, set);
@@ -1866,6 +1904,8 @@ axis_books_mail_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH, AXIS_WEB_ROUTE_DEFAULT, handle_add, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH "/:n/rename", AXIS_WEB_ROUTE_DEFAULT,
 		handle_rename, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH "/:n/default", AXIS_WEB_ROUTE_DEFAULT,
+		handle_default, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH "/:n/remove", AXIS_WEB_ROUTE_DEFAULT,
 		handle_remove, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_SENDING_PATH, AXIS_WEB_ROUTE_ADMIN, handle_sending, self);

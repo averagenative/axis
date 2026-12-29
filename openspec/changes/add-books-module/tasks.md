@@ -474,11 +474,15 @@ Tests, `books`, `helper-sandbox` and storage:
 
 ### Send to Kindle: several devices with one Send (the owner's request of 2026-12-27)
 
-- [x] 10.167 The Send to Kindle card of a person with two approved devices or more has a box for each, by its name, and one Send, the card's one filled button; the boxes wrap on a phone. Ticked when the card is drawn: the devices of the person's last send by hand, of any book, made with one Send (the sends of one Send share their transaction's `created_at`), else the device added first. One device: the card as it was.
+- [x] 10.167 The Send to Kindle card of a person with two approved devices or more has a box for each, by its name, and one Send, the card's one filled button; the boxes wrap on a phone. Ticked when the card is drawn: the person's default device (task 10.172). One device: the card as it was.
 - [x] 10.168 `POST /books/:id/send` takes `device-<id>=yes` for each box ticked, as the follow's review takes its ticked books, and still `device=<id>`; none ticked shows the card again with "Tick at least one device." and sends nothing. `axis_books_send_ask_several()` checks each device as one alone (`axis_books_send_ask()` is it with one device), counts each as one send of the limits, and makes one send and one job for each in one transaction, or none; a limit with room for fewer says how many were asked for and how many it allows.
 - [x] 10.169 One "Send it again?" page when the book went to one of the devices within 24 hours: each device with what becomes of it ("sent on <day> at <time>; it is sent again", "not sent yet; it is sent now"), "Send to these N devices" (or "Send it again" for one), and Back to the book; nothing is sent before its button.
 - [x] 10.170 Your devices says that a device can be anyone's Kindle, such as a family member's, added under one's own account, and that its owner then does the steps for Amazon on their own account; the guide's page 31 has the procedure, the several devices and their troubleshooting.
 - [x] 10.171 Tests: `/books/kindle/several/sent`, `limit`, `revoked`, `others` and `again`; `/web/books/send-several/card`, `default-ticks`, `post`, `others` and `again`. Seen to fail: one transaction for each device (`/books/kindle/several/limit`, `revoked` and `others` find sends made), and the check that a device is the person's taken out of the two statements that hold it (`/books/kindle/several/others`, `/web/books/send-several/others`). No migration.
+
+### Send to Kindle: a default device (the owner's request of 2026-12-29)
+
+- [x] 10.172 Each person has one default device: the one they chose with "Make default" on Your devices (`POST /account/devices/:n/default`, migration `books_default_device`), else the one added first. The card of several devices ticks it alone, in place of the devices of the last Send; when it is not offered, the offered device added first. Another person's device is answered as one that does not exist. Tests: `/web/books/default-device/make`, `removed` and `others`, and `/web/books/send-several/default-ticks`, each seen to fail before the code.
 
 ## 14. The EPUB check: two strictnesses relaxed (simple, after stage 2c and before stage 3)
 

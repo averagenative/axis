@@ -347,6 +347,26 @@ history keep the name that the device had then. An administrator can **Revoke** 
 approved address, and a send to it that is on its way stops before its
 end.
 
+## Choose your default device
+
+Your default device is the one that is already ticked when you send a book
+and you have two approved devices or more. Until you choose one, it is the
+device that you added first.
+
+To choose another device:
+
+1. Open **Your devices**.
+2. In the row of the device, for example **Mira's Kindle**, click
+   **Make default**.
+
+The row then says "Default". You can tick other devices, or untick the
+default one, each time you send a book. A send doesn't change your default.
+
+If you remove the default device, the device that you added first among
+those that remain becomes the default. While your default device can't take
+a book, for example while it waits for approval, Axis ticks the approved
+device that you added first.
+
 ## Add a family member's Kindle to your account
 
 A device in Axis doesn't have to be your own Kindle. When a family member
@@ -381,8 +401,8 @@ and an administrator sees it under your name on **Sending books**.
    - With one approved device, it is in **Send to**.
    - With two approved devices or more, tick each device that gets the
      book, for example **Kitchen tablet** and **Mira's Kindle**. When the
-     page opens, the devices that you last sent a book to in one click are
-     ticked; before your first send, the device that you added first.
+     page opens, only your default device is ticked. See
+     [Choose your default device](#choose-your-default-device).
 3. Click **Send**.
 4. The card follows each send while it runs: "Waiting to be sent.",
    "Preparing the book for a Kindle.", "Sending.", and then what became of
@@ -597,6 +617,10 @@ a user with **May read and send books** on.
   boxes wrap on a phone is believed from the style sheet, not seen. That
   Amazon delivers to a family member's Kindle once their own account
   approves the address that Axis sends from is believed, not tried.
+- The default device was checked by `test-web-books-kindle` on made-up
+  books and addresses: the first device ticked before any choice, **Make
+  default**, the default device removed, and another person's device
+  refused. No browser or phone was used.
 - Axis's mail client, the sends, the devices and the pages were checked by
   the test programs `test-mail`, `test-books-kindle` and
   `test-web-books-kindle`, against a stand-in mail server on this machine

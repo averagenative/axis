@@ -420,16 +420,31 @@ When a send is asked for, and again when its job begins, Axis SHALL check the fi
 - **WHEN** a person has sent 20 books in the last 24 hours and asks for another
 - **THEN** it is not sent, and the page says when the person can send again
 
+### Requirement: A person has one default device
+Each person with a device SHALL have exactly one default device among their own: the one they chose, or, when they chose none, the one they added first (by the time it was added, then by its id). Your devices SHALL mark it with the word "Default", and SHALL offer the button "Make default" on each of the person's other devices and on none when the person has one device. "Make default" SHALL change nothing for a device that is not the person's, an administrator's post included, and SHALL be answered as for a device that does not exist. When the default device is removed, the default SHALL be the device added first of those that remain.
+
+#### Scenario: Another device is made the default
+- **WHEN** a person with "Kitchen tablet", added first, and "Hall reader" clicks "Make default" on "Hall reader"
+- **THEN** "Hall reader" is marked "Default", and it alone is ticked on the card of a book
+
+#### Scenario: The default device is removed
+- **WHEN** a person removes their default device
+- **THEN** the device added first of those that remain is the default
+
+#### Scenario: Another person's device
+- **WHEN** a post makes another person's device the default
+- **THEN** it is answered as for a device that does not exist, and neither person's default changes
+
 ### Requirement: A book is sent to several of a person's devices in one press
-A person with two or more approved device addresses SHALL be able to send a book to several of them with one Send: the Send to Kindle card SHALL offer a box for each approved device, labelled with its name, and one Send, the card's one filled button; a person with one approved device SHALL see the card as before, without boxes. When the card is drawn, the boxes of the devices of that person's last send by hand, of any book, made with one Send SHALL be ticked, or, when none of them is offered, the box of the device that the person added first. A Send with no box ticked SHALL send nothing and SHALL show the card again saying to tick at least one device. The form SHALL still take the one device field of a page drawn before the boxes. Each device ticked SHALL be checked as a device alone is, and SHALL count as one send of the limits of the last 24 hours. Axis SHALL make one send and its job for each device ticked in one transaction, or none: when one device cannot be sent to, when one is not the person's, when a send of the book to one of them is already on its way, or when the limits leave room for fewer sends than devices ticked, no send SHALL be made, and the page SHALL say why, naming the device, or saying how many sends were asked for and how many the limit still allows. When the person sent the book to one of the devices within 24 hours, Axis SHALL make no send until the person confirms on one page that lists each device ticked with what becomes of it. After the sends are made, the card SHALL show each send as a row of its own that names its device. A device MAY be anyone's Kindle, such as a family member's, kept under the account of the person who sends to it, and Your devices SHALL say so, with the step that its owner takes on their own Amazon account.
+A person with two or more approved device addresses SHALL be able to send a book to several of them with one Send: the Send to Kindle card SHALL offer a box for each approved device, labelled with its name, and one Send, the card's one filled button; a person with one approved device SHALL see the card as before, without boxes. When the card is drawn, only the box of the person's default device SHALL be ticked, or, when that device is not offered, the box of the offered device that the person added first. A Send with no box ticked SHALL send nothing and SHALL show the card again saying to tick at least one device. The form SHALL still take the one device field of a page drawn before the boxes. Each device ticked SHALL be checked as a device alone is, and SHALL count as one send of the limits of the last 24 hours. Axis SHALL make one send and its job for each device ticked in one transaction, or none: when one device cannot be sent to, when one is not the person's, when a send of the book to one of them is already on its way, or when the limits leave room for fewer sends than devices ticked, no send SHALL be made, and the page SHALL say why, naming the device, or saying how many sends were asked for and how many the limit still allows. When the person sent the book to one of the devices within 24 hours, Axis SHALL make no send until the person confirms on one page that lists each device ticked with what becomes of it. After the sends are made, the card SHALL show each send as a row of its own that names its device. A device MAY be anyone's Kindle, such as a family member's, kept under the account of the person who sends to it, and Your devices SHALL say so, with the step that its owner takes on their own Amazon account.
 
 #### Scenario: Two devices with one Send
 - **WHEN** a person ticks "Kitchen tablet" and "Hall reader" on the page of "The Saltmere Ledger" and clicks Send
 - **THEN** two sends are made together, each with its job, each message goes to its own device's address alone, and the card shows a row for each
 
-#### Scenario: The boxes ticked when the card is drawn
-- **WHEN** a person with the devices "Kitchen tablet", "Hall reader" and "Den paperwhite" last sent a book to "Hall reader" and "Den paperwhite" with one Send
-- **THEN** the card of every book has those two ticked; and before the person's first send, only "Kitchen tablet", the device added first
+#### Scenario: The box ticked when the card is drawn
+- **WHEN** a person who chose no default, with the devices "Kitchen tablet", "Hall reader" and "Den paperwhite", sends a book to the last two
+- **THEN** the card of every book has only "Kitchen tablet", the device added first, ticked, before that send and after it
 
 #### Scenario: One device
 - **WHEN** a person has one approved device
