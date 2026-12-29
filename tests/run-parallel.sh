@@ -21,6 +21,15 @@
 #   FAIL     <ITEM> (<seconds> s, stopped at its time limit); the end of its log, <LOG>:
 #       | <its last 30 lines, the last of them saying what the limit was>
 #
+# One that passed but took more than 80% of its limit gets a second line, so
+# that a limit that has grown tight is seen before a run fails on it:
+#
+#   WARN    <ITEM> (<seconds> s, <N>% of its time limit of <L> s); raise line <M> of <TIMES>
+#
+# On GitHub (GITHUB_STEP_SUMMARY set) the end of the run also lists them in
+# the job's summary and names each in a ::warning:: annotation.  It never
+# fails the run.
+#
 # Every ITEM is run, whatever the others did.  At the end come the whole
 # log of each one that failed, the ten that took longest, and the names of
 # those that failed.  Exits 0 when all passed, else 1.
@@ -38,6 +47,29 @@ set -u
 usage() {
 	echo "usage: $0 JOBS LOGDIR LABEL [--with SCRIPT] [--limit TIMES] ITEM... [--serial ITEM...]" >&2
 	exit 2
+}
+
+# advice TIMES LINE: what to change for a program near its limit.
+advice() {
+	if [ "$2" -gt 0 ]; then
+		echo "raise line $2 of $1"
+	else
+		echo "add a line for it to $1"
+	fi
+}
+
+# near LOGDIR TIMES ITEM SECONDS: for an ITEM that passed, says when it took
+# more than 80% of its limit, and leaves LOGDIR/<name>.near, "<seconds>
+# <limit> <percent> <line of TIMES, or 0> <name>", for the end of the run.
+near() {
+	allowed=$(sh "$(dirname "$0")/time-limit.sh" --seconds "$2" "$3") || return 0
+	[ "$allowed" -gt 0 ] && [ $(($4 * 100)) -gt $((allowed * 80)) ] || return 0
+	name=${3##*/}
+	percent=$(($4 * 100 / allowed))
+	number=$(awk -v name="$name" '$1 == name && $2 ~ /^[0-9]+$/ { n = NR } END { print n + 0 }' "$2")
+	echo "$4 $allowed $percent $number $name" >"$1/$name.near"
+	printf '  %-7s %s (%s s, %s%% of its time limit of %s s); %s\n' WARN "$3" "$4" "$percent" "$allowed" \
+		"$(advice "$2" "$number")"
 }
 
 # One ITEM: called by xargs below, never by hand.  Always exits 0, so that
@@ -65,6 +97,9 @@ if [ "${1:-}" = --one ]; then
 	echo "$status $seconds $item" >"$logdir/$name.status"
 	if [ $status -eq 0 ]; then
 		printf '  %-7s %s (%s s)\n' "$label" "$item" "$seconds"
+		if [ "$limit" != - ]; then
+			near "$logdir" "$limit" "$item" "$seconds"
+		fi
 	elif [ "$limit" != - ] && [ $status -eq 124 ]; then
 		# One printf, so that the lines of others do not come between.
 		printf '  %-7s %s (%s s, stopped at its time limit); the end of its log, %s:\n%s\n' FAIL "$item" \
@@ -99,7 +134,7 @@ if [ "${1:-}" = --limit ]; then
 fi
 
 mkdir -p "$logdir" || exit 1
-rm -f "$logdir"/*.log "$logdir"/*.status "$logdir"/parallel.list "$logdir"/serial.list
+rm -f "$logdir"/*.log "$logdir"/*.status "$logdir"/*.near "$logdir"/parallel.list "$logdir"/serial.list
 
 : >"$logdir/parallel.list"
 : >"$logdir/serial.list"
@@ -150,6 +185,29 @@ for item in $(cat "$logdir/parallel.list" "$logdir/serial.list"); do
 		echo "==== end of $item"
 	fi
 done
+
+# On GitHub: the programs near their limit, where a person sees them on the
+# run's own page.
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+	heading=
+	for near_file in "$logdir"/*.near; do
+		[ -f "$near_file" ] || continue
+		read -r seconds allowed percent number name <"$near_file"
+		if [ -z "$heading" ]; then
+			heading=1
+			printf '### Tests near their time limit\n\n' >>"$GITHUB_STEP_SUMMARY"
+		fi
+		what="$seconds s of its time limit of $allowed s ($percent%); $(advice "$limit" "$number")"
+		printf -- '- %s: %s\n' "$name" "$what" >>"$GITHUB_STEP_SUMMARY"
+		where="file=$limit"
+		if [ "$number" -gt 0 ]; then
+			where="$where,line=$number"
+		fi
+		# (%25: a percent sign, in a workflow command.)
+		printf '::warning %s,title=Test near its time limit::%s passed in %s\n' "$where" "$name" \
+			"$(printf '%s' "$what" | sed 's/%/%25/g')"
+	done
+fi
 
 echo
 echo "The ten that took longest (seconds):"

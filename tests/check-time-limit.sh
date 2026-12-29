@@ -20,16 +20,23 @@
 #   - a SIGTERM to tests/time-limit.sh stops the program and its child at
 #     once, or after the grace if they ignore it, and is not taken for the
 #     limit;
-#   - with no setsid(1), a program runs with no limit, and a line says so.
+#   - with no setsid(1), a program runs with no limit, and a line says so;
+#   - a program that passes after more than 80% of its limit is named on a
+#     WARN line, and on GitHub in the job's summary and an annotation, and
+#     the run still passes; one well within its limit is not;
+#   - the shard job's timeout-minutes (.github/workflows/checks.yml) is ten
+#     minutes or more above the largest limit tests/test-times.txt gives.
 # The made-up programs are shell scripts, run by whatever sh is (dash on
 # Ubuntu and Debian), under whatever timeout(1) is installed (uutils' on
 # Ubuntu 26.04), which the limit does not use.  Run from the top of the
-# source tree; needs no build.  About ten seconds.
+# source tree; needs no build.  About half a minute.
 
 set -u
 
 here=$(dirname "$0")
-unset AXIS_TEST_TIME_LIMIT AXIS_TEST_TIME_GRACE
+# (And not the summary of the GitHub job this runs in: the made-up programs
+# must not be listed in it.)
+unset AXIS_TEST_TIME_LIMIT AXIS_TEST_TIME_GRACE GITHUB_STEP_SUMMARY
 failures=0
 work=$(mktemp -d "${TMPDIR:-/tmp}/axis-check-time-limit.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -220,6 +227,45 @@ took=$(($(date +%s) - began))
 [ $took -le 12 ] || fail "a SIGTERM to time-limit.sh took $took s to end a program deaf to it (the grace is 2 s)"
 [ $status -ne 0 ] && [ $status -ne 124 ] || fail "a program killed after a SIGTERM gave status $status"
 gone "$work/stubborn.child" || fail "the stubborn's child outlived a SIGTERM to time-limit.sh"
+
+# ── Near the limit ───────────────────────────────────────────────────
+
+# 17 s of a limit of 20 s: more than 80%, with some seconds to spare for a
+# busy machine.
+cat >"$work/bin/test-made-up-near" <<'EOF'
+#!/bin/sh
+sleep 17
+EOF
+chmod +x "$work/bin/test-made-up-near"
+printf '# made-up times\ntest-made-up-near 9\n' >"$work/near-times.txt"
+AXIS_TEST_TIME_LIMIT=20 GITHUB_STEP_SUMMARY="$work/summary.md" sh "$here/run-parallel.sh" 2 "$work/near" TEST \
+	--limit "$work/near-times.txt" "$work/bin/test-made-up-near" "$work/bin/test-made-up-quick" \
+	>"$work/near.out" 2>&1 || fail "a program near its limit failed the run: $(cat "$work/near.out")"
+has "$work/near.out" "  WARN    $work/bin/test-made-up-near (" || fail "a program near its limit is not warned of"
+has "$work/near.out" "% of its time limit of 20 s); raise line 2 of $work/near-times.txt" ||
+	fail "the warning does not name the limit and the line to change"
+has "$work/near.out" "::warning file=$work/near-times.txt,line=2,title=Test near its time limit::test-made-up-near passed in " ||
+	fail "there is no annotation for a program near its limit"
+has "$work/summary.md" "- test-made-up-near: " || fail "the job's summary does not list a program near its limit"
+grep -q "test-made-up-quick.*time limit" "$work/near.out" "$work/summary.md" &&
+	fail "a program well within its limit is warned of"
+[ "$(grep -c '::warning' "$work/near.out")" -eq 1 ] || fail "there is not exactly one annotation"
+
+# ── The shard job outlasts every program's limit ─────────────────────
+
+# A job that ends first is cancelled by GitHub, which says little of why.
+# Ten minutes above the limit: for the packages and the compile before it.
+workflow=$here/../.github/workflows/checks.yml
+minutes=$(awk '/^  [^ #]/ { job = $1 } job == "check-shard:" && $1 == "timeout-minutes:" { print $2; exit }' \
+	"$workflow")
+longest=$(awk '!/^[ \t]*(#|$)/ && $2 + 0 > max { max = $2 + 0; name = $1 } END { print name }' "$here/test-times.txt")
+largest=$(sh "$here/time-limit.sh" --seconds "$here/test-times.txt" "$longest")
+if [ -z "$minutes" ]; then
+	fail "no timeout-minutes for the job check-shard in $workflow"
+elif [ $((minutes * 60)) -lt $((largest + 600)) ]; then
+	fail "$longest may run $largest s, and the job check-shard is cancelled after $minutes min:" \
+		"raise its timeout-minutes in $workflow to $(((largest + 659) / 60)) or more"
+fi
 
 # ── No setsid(1) ─────────────────────────────────────────────────────
 
