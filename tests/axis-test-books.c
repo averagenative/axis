@@ -123,6 +123,10 @@ handle(
 	by_author = params != NULL && g_hash_table_lookup(params, "author") != NULL;
 	if (request->query != NULL && strstr(request->query, "q=key:/works/OL9000001W") != NULL) {
 		text = read_fixture("people-OL9000001W.json", &length);
+	} else if (request->query != NULL && strstr(request->query, "q=key:/works/OL97") != NULL) {
+		/* A work of axis_test_openlibrary_add_work(). */
+		text = g_strdup("{\"numFound\": 0, \"docs\": []}");
+		length = strlen(text);
 	} else if (request->query != NULL && strstr(request->query, "gus") != NULL) {
 		guint page = page_text != NULL ? (guint)g_ascii_strtoull(page_text, NULL, 10) : 1;
 
@@ -178,6 +182,44 @@ axis_test_openlibrary_free(AxisTestOpenLibrary *self)
 	g_free(self->api_origin);
 	g_free(self->image_origin);
 	g_free(self);
+}
+
+void
+axis_test_openlibrary_add_work(
+	AxisTestOpenLibrary *self,
+	guint                number,
+	const gchar         *title,
+	const gchar         *isbn,
+	guint                work_cover,
+	guint                edition_cover
+){
+	g_autofree gchar *isbn_path = g_strdup_printf("/isbn/%s.json", isbn);
+	g_autofree gchar *work_path = g_strdup_printf("/works/OL97%05uW.json", number);
+	g_autofree gchar *editions_path = g_strdup_printf("/works/OL97%05uW/editions.json", number);
+	g_autofree gchar *edition = g_strdup_printf("{\"key\": \"/books/OL97%05uM\", \"title\": \"%s\", \"isbn_13\":"
+		" [\"%s\"], \"covers\": [%d], \"works\": [{\"key\": \"/works/OL97%05uW\"}]}", number, title, isbn,
+		edition_cover > 0 ? (gint)edition_cover : -1, number);
+	g_autofree gchar *work = g_strdup_printf("{\"key\": \"/works/OL97%05uW\", \"title\": \"%s\", \"covers\": [%d]}",
+		number, title, work_cover > 0 ? (gint)work_cover : -1);
+	static const gchar entries[] = "{\"entries\": []}";
+	g_autoptr(GBytes) edition_bytes = g_bytes_new(edition, strlen(edition));
+	g_autoptr(GBytes) work_bytes = g_bytes_new(work, strlen(work));
+	g_autoptr(GBytes) editions_bytes = g_bytes_new_static(entries, strlen(entries));
+
+	axis_test_plex_route_full(self->api, isbn_path, 200, "application/json", edition_bytes, NULL);
+	axis_test_plex_route_full(self->api, work_path, 200, "application/json", work_bytes, NULL);
+	axis_test_plex_route_full(self->api, editions_path, 200, "application/json", editions_bytes, NULL);
+}
+
+void
+axis_test_books_lose_cover(AxisTestDb *db)
+{
+	axis_test_db_exec(db, "DELETE FROM meta_external_id WHERE scheme = 'openlibrary'");
+	axis_test_db_exec(db, "DELETE FROM meta_search");
+	axis_test_db_exec(db, "UPDATE meta_title SET provider = 'hardcover', provider_id = '9100001', poster_ref = NULL,"
+		" poster_provider = NULL WHERE provider = 'openlibrary' AND provider_id = '" AXIS_TEST_BOOKS_WORK "'");
+	axis_test_db_exec(db, "INSERT INTO meta_external_id (title_id, kind, scheme, value) SELECT id, 'book', 'hardcover',"
+		" provider_id FROM meta_title WHERE provider = 'hardcover'");
 }
 
 void

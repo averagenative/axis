@@ -1187,6 +1187,21 @@ axis_meta_find(
 }
 
 gboolean
+axis_meta_lend_cover(
+	AxisMeta     *self,
+	gint64        title_id,
+	const gchar  *provider,
+	const gchar  *ref,
+	GError      **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	const gchar *params[] = { id, ref, provider };
+
+	return axis_db_pool_exec(self->pool, "UPDATE meta_title SET poster_ref = $2, poster_provider = $3"
+		" WHERE id = $1::bigint AND kind = 'book' AND poster_ref IS NULL", 3, params, NULL, error);
+}
+
+gboolean
 axis_meta_find_book_by_isbn(
 	AxisMeta     *self,
 	const gchar  *isbn,

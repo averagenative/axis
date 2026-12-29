@@ -1174,3 +1174,13 @@ Open:
 
 - [ ] 20.19 The contents of a MOBI: old Mobipocket files have them as a page of links in the text and KF8 ones as an index, and both need the text unpacked, which only the converter's helper does, in its sandbox.
 - [ ] 20.20 The pages of an edition beside a book that is offered: neither provider's reader takes them, and the store has no place for them.
+
+## 21. A cover for every book without one (simple, after section 20)
+
+- [x] 21.1 One way of asking Open Library for a cover, by at most three ISBNs (`axis-books-covers.c`), for an add and for the job `books.covers`; the migration `books_cover_ask`; the cover of an edition for a work that has none.
+- [x] 21.2 `/books/covers/ways`, `on-disk` and `in-calibre`, and `/books/import-folder/cover`: The cover comes to a book added by hand, by a follow, by a request and by an import folder, found on disk and in a Calibre library.
+- [x] 21.3 `/books/covers/bound`, `isbns`, `other-work`, `not-answered`, `never-answered` and `unreadable`: Whom the job leaves alone, five books a run, three ISBNs a round, no question again before its time, a cover of another book not taken, and a provider that fails.
+
+Open:
+
+- [ ] 21.4 The cover inside a book's own EPUB, for a book with no ISBN.

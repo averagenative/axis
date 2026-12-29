@@ -314,6 +314,10 @@ column	book_converted_leftover.last_seen_at	type=timestamp with time zone	null=n
 column	book_converted_leftover.name	type=text	null=no	default=	identity=	generated=	collation=C
 column	book_converted_leftover.size	type=bigint	null=no	default=	identity=	generated=
 column	book_converted_leftover.volume_id	type=bigint	null=no	default=	identity=	generated=
+column	book_cover_ask.asked	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	book_cover_ask.failures	type=integer	null=no	default=0	identity=	generated=
+column	book_cover_ask.next_at	type=timestamp with time zone	null=no	default=	identity=	generated=
+column	book_cover_ask.title_id	type=bigint	null=no	default=	identity=	generated=
 column	book_device.added_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_device.address	type=text	null=no	default=	identity=	generated=
 column	book_device.decided_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -3126,6 +3130,10 @@ constraint	book_conversion.book_conversion_wait	type=check	definition=CHECK wait
 constraint	book_converted_leftover.book_converted_leftover_form	type=check	definition=CHECK octet_lengthname >= 1 AND octet_lengthname <= 1020 AND size >= 0	deferrable=no	valid=yes
 constraint	book_converted_leftover.book_converted_leftover_pkey	type=primary key	columns=volume_id, name	nulls=distinct	deferrable=no	valid=yes
 constraint	book_converted_leftover.book_converted_leftover_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_cover_ask.book_cover_ask_asked	type=check	definition=CHECK cardinalityasked <= 10	deferrable=no	valid=yes
+constraint	book_cover_ask.book_cover_ask_failures	type=check	definition=CHECK failures >= 0 AND failures <= 1000	deferrable=no	valid=yes
+constraint	book_cover_ask.book_cover_ask_pkey	type=primary key	columns=title_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_cover_ask.book_cover_ask_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_device.book_device_decided_by_fkey	type=foreign key	columns=decided_by	references=app_user (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_device.book_device_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 60 AND name !~ '[[:cntrl:]]'::text AND char_lengthaddress <= 254 AND address = loweraddress AND char_lengthsplit_partaddress, '@'::text, 1 >= 1 AND char_lengthsplit_partaddress, '@'::text, 1 <= 64 AND address ~ '^[a-z0-9_+-]+\.[a-z0-9_+-]+*@[a-z0-9][a-z0-9-]*[a-z0-9]?\.+[a-z0-9][a-z0-9-]*[a-z0-9]?$'::text AND state = ANY ARRAY['waiting'::text, 'approved'::text, 'refused'::text, 'revoked'::text] AND decided_by_name IS NULL OR char_lengthdecided_by_name >= 1 AND char_lengthdecided_by_name <= 200 AND state = 'waiting'::text = decided_at IS NULL	deferrable=no	valid=yes
 constraint	book_device.book_device_owner	type=unique	columns=id, user_id	nulls=distinct	deferrable=no	valid=yes
@@ -5036,6 +5044,7 @@ table	book_calibre_library
 table	book_candidate
 table	book_conversion
 table	book_converted_leftover
+table	book_cover_ask
 table	book_device
 table	book_disk_file
 table	book_event

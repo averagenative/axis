@@ -17,6 +17,7 @@
 
 #include <glib.h>
 
+#include "axis-test-db.h"
 #include "axis-test-plex.h"
 #include "core/axis-module.h"
 #include "meta/axis-meta.h"
@@ -42,6 +43,24 @@ axis_test_openlibrary_new(void);
 
 void
 axis_test_openlibrary_free(AxisTestOpenLibrary *self);
+
+/* The work OL97<number>W, called @title, found by @isbn, with the cover
+ * @work_cover of its own and @edition_cover of that edition (0: none).  Its
+ * list of editions is empty and it names nobody. */
+void
+axis_test_openlibrary_add_work(
+	AxisTestOpenLibrary *self,
+	guint                number,
+	const gchar         *title,
+	const gchar         *isbn,
+	guint                work_cover,
+	guint                edition_cover
+);
+
+/* Makes the stored "The Saltmere Ledger" one whose record is Hardcover's
+ * and has no cover, which Open Library was not asked for yet. */
+void
+axis_test_books_lose_cover(AxisTestDb *db);
 
 /* Registers stand-ins of the modules the Books module depends on besides
  * the metadata layer's (indexers, downloads, quality): modules with no

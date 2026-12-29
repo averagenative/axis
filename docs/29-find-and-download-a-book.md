@@ -138,11 +138,17 @@ part, Axis blanks it out before it keeps or shows the error.
   people signed in to Axis. It takes covers only from Hardcover's image
   host, `assets.hardcover.app`, and ignores a cover address of any other
   form.
-- A book that Hardcover has no cover for gets Open Library's: when you add
-  it, Axis asks Open Library for the book by one of its ISBNs, and the page
-  names both, Hardcover for the details and Open Library for the cover. A
-  cover that Open Library gave a book stays, even when Hardcover has one
-  too.
+- A book that Hardcover has no cover for gets Open Library's, when Open
+  Library has one. Axis asks Open Library for the book by its ISBNs, at most
+  three of them. The page names both, Hardcover for the details and Open
+  Library for the cover. A cover that Open Library gave a book stays, even
+  when Hardcover has one too.
+
+  When you add a book from a search, Axis asks at once. For every other book
+  that Axis manages, or finds in a library folder or a Calibre library, it
+  asks in the background: every five minutes, for at most five books. If no
+  ISBN gives a cover, Axis asks again after 30 days. A book with no ISBN in
+  its details keeps the placeholder.
 - If Hardcover doesn't answer, refuses, or Axis has used the day's
   questions, Open Library answers, and the page says so.
 

@@ -109,6 +109,19 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_HANDOVER_INTERVAL_S    60
 #define AXIS_BOOKS_SETTING_HANDOVER_WAIT  "books.handover_wait"
 #define AXIS_BOOKS_HANDOVER_WAIT_DEFAULT_S 3600
+
+/* The covers of books whose record has none (axis-books-covers.c): how many
+ * works a run looks for, how many ISBNs of a work it asks for, how many times
+ * in a row an ISBN may go unanswered, and after how long a work whose ISBNs
+ * gave none is asked for again. */
+#define AXIS_BOOKS_COVERS_KIND            "books.covers"
+#define AXIS_BOOKS_COVERS_SCHEDULE        "books.covers"
+#define AXIS_BOOKS_COVERS_INTERVAL_S      300
+#define AXIS_BOOKS_COVERS_PER_RUN         5
+#define AXIS_BOOKS_COVERS_ISBNS           3
+#define AXIS_BOOKS_COVERS_TRIES           5
+#define AXIS_BOOKS_COVERS_AGAIN_DAYS      30
+
 /* Not declared: a book's languages are its format profile's. */
 #define AXIS_BOOKS_SETTING_LANGUAGES      "books.languages"
 
@@ -493,7 +506,8 @@ axis_books_cover_provider(AxisBooks *self);
  *   adds it ("Added by the follow of the series Saltmere Cycle.")
  * @stored_only: add it from what is stored, asking no provider for its
  *   whole record or a cover (a follow, which keeps to its share of the
- *   provider's day; the record is fetched when its page is opened)
+ *   provider's day; the record is fetched when its page is opened, and a
+ *   cover its record lacks is looked for by books.covers)
  * @by_request: (stage 7) an approved request adds it: it is added as
  *   'request'
  */
@@ -1109,6 +1123,33 @@ axis_books_run_schedule(
 	AxisBooks                *self,
 	AxisBooksScheduleReport  *report,
 	GError                  **error
+);
+
+/**
+ * AxisBooksCoversReport:
+ * @looked: books a cover was looked for (at most AXIS_BOOKS_COVERS_PER_RUN)
+ * @found: of them, those that have one now
+ * @failed: of them, those the provider did not answer for (the run ends at
+ *   the first)
+ */
+typedef struct
+{
+	guint looked;
+	guint found;
+	guint failed;
+} AxisBooksCoversReport;
+
+/* The job books.covers: the books that Axis manages, found on disk or found
+ * in a Calibre library, whose record another provider than Open Library made
+ * and has no cover, and that have an ISBN: Open Library is asked for the
+ * work of at most AXIS_BOOKS_COVERS_ISBNS of them, and its cover is the
+ * book's.  Nothing is asked while Open Library is paused or backs off. */
+gboolean
+axis_books_covers_run(
+	AxisBooks              *self,
+	GCancellable           *cancellable,
+	AxisBooksCoversReport  *report,
+	GError                **error
 );
 
 /* The book's blocklist (AxisAcquireBlock), the latest first. */
