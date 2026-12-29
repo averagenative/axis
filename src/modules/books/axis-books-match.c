@@ -746,19 +746,31 @@ axis_books_title_keys_fit(
 	return keys->subtitle == NULL || other->subtitle == NULL || strcmp(keys->subtitle, other->subtitle) == 0;
 }
 
+/* Whether @title fits the title whose keys are @other. */
+static gboolean
+fits_keys(
+	const gchar              *title,
+	const AxisBooksTitleKeys *other
+){
+	AxisBooksTitleKeys keys;
+	gboolean fits;
+
+	axis_books_title_keys_init(&keys, title);
+	fits = axis_books_title_keys_fit(&keys, other);
+	axis_books_title_keys_clear(&keys);
+	return fits;
+}
+
 gboolean
 axis_books_title_fits(
 	const gchar *title,
 	const gchar *other
 ){
-	AxisBooksTitleKeys keys;
 	AxisBooksTitleKeys other_keys;
 	gboolean fits;
 
-	axis_books_title_keys_init(&keys, title);
 	axis_books_title_keys_init(&other_keys, other);
-	fits = axis_books_title_keys_fit(&keys, &other_keys);
-	axis_books_title_keys_clear(&keys);
+	fits = fits_keys(title, &other_keys);
 	axis_books_title_keys_clear(&other_keys);
 	return fits;
 }
@@ -925,23 +937,30 @@ axis_books_title_ends_with(
 	const gchar *title,
 	const gchar *other
 ){
+	AxisBooksTitleKeys keys;
+	gboolean ends = FALSE;
 	const gchar *p;
 
 	if (title == NULL || other == NULL)
 		return FALSE;
-	for (p = title; *p != '\0'; p++) {
+	/* A title may be nothing but separators, so what decides nearly every one
+	 * of them comes first: whether the rest fits, with the keys of @other made
+	 * once.  (What gathers several books before one separator does before
+	 * every later one too, so the order of the questions changes no answer.) */
+	axis_books_title_keys_init(&keys, other);
+	for (p = title; *p != '\0' && !ends; p++) {
 		g_autofree gchar *rest = after_separator(title, p);
 		g_autofree gchar *before = NULL;
 
-		if (rest == NULL || is_label(rest) || only_volume(rest))
+		if (rest == NULL || !fits_keys(rest, &keys) || only_volume(rest) || is_label(rest))
 			continue;
 		before = g_strndup(title, (gsize)(p - title));
 		if (gathers(before))
-			return FALSE;
-		if (axis_books_title_fits(rest, other))
-			return TRUE;
+			break;
+		ends = TRUE;
 	}
-	return FALSE;
+	axis_books_title_keys_clear(&keys);
+	return ends;
 }
 
 gchar *
@@ -955,10 +974,12 @@ axis_books_title_after_series(const gchar *title)
 		g_autofree gchar *rest = after_separator(title, p);
 		g_autofree gchar *before = NULL;
 
-		if (rest == NULL || is_label(rest) || only_volume(rest))
+		if (rest == NULL)
 			continue;
+		/* (The dearest question, is_label(), last: a title may be nothing but
+		 * separators.) */
 		before = g_strndup(title, (gsize)(p - title));
-		if (names_position(before) && !gathers(before))
+		if (names_position(before) && !gathers(before) && !only_volume(rest) && !is_label(rest))
 			return g_steal_pointer(&rest);
 	}
 	return NULL;
@@ -1153,25 +1174,88 @@ half_after(
 	return NULL;
 }
 
+/* A place where a title names two books: the keys of its first half, and its
+ * second half with its keys, which are made when they are first asked for
+ * (@read). */
+typedef struct
+{
+	AxisBooksTitleKeys  first;
+	gchar              *second;
+	AxisBooksTitleKeys  keys;
+	gboolean            read;
+} Halves;
+
+static void
+halves_clear(gpointer data)
+{
+	Halves *place = data;
+
+	axis_books_title_keys_clear(&place->first);
+	g_clear_pointer(&place->second, g_free);
+	axis_books_title_keys_clear(&place->keys);
+}
+
+/* The keys of the second half of @place. */
+static const AxisBooksTitleKeys *
+second_keys(Halves *place)
+{
+	if (!place->read)
+		axis_books_title_keys_init(&place->keys, place->second);
+	place->read = TRUE;
+	return &place->keys;
+}
+
+/* Every place where @title names two books, in their order (of Halves). */
+static GArray *
+all_halves(const gchar *title)
+{
+	GArray *places = g_array_new(FALSE, TRUE, sizeof(Halves));
+	gsize at = 0;
+	gchar *first = NULL;
+	gchar *second = NULL;
+
+	g_array_set_clear_func(places, halves_clear);
+	while (halves(title, &at, &first, &second)) {
+		Halves place = { 0 };
+
+		axis_books_title_keys_init(&place.first, first);
+		g_free(first);
+		place.second = second;
+		g_array_append_val(places, place);
+	}
+	return places;
+}
+
 gboolean
 axis_books_title_pair(
 	const gchar *title,
 	const gchar *other
 ){
-	gsize at = 0;
-	gchar *a = NULL;
-	gchar *b = NULL;
+	g_autoptr(GArray) places = NULL;
+	g_autoptr(GArray) theirs = NULL;
+	guint i;
+	guint j;
 
-	/* (Each "and" of the one is tried with each of the other.) */
 	if (title == NULL || other == NULL || strlen(title) > PAIR_MAX || strlen(other) > PAIR_MAX)
 		return FALSE;
-	while (halves(title, &at, &a, &b)) {
-		g_autofree gchar *first = a;
-		g_autofree gchar *second = b;
-		g_autofree gchar *theirs = half_after(other, first);
+	/* Each place of the one is tried with each of the other, up to the first
+	 * whose first half fits.  A title may be nothing but "/", so each half is
+	 * read once, and only the keys are compared for every two places: read
+	 * anew for each two, a title of 150 bytes took a third of a second. */
+	places = all_halves(title);
+	theirs = places->len > 0 ? all_halves(other) : NULL;
+	for (i = 0; theirs != NULL && i < places->len; i++) {
+		Halves *place = &g_array_index(places, Halves, i);
 
-		if (theirs != NULL && axis_books_title_fits(second, theirs))
-			return TRUE;
+		for (j = 0; j < theirs->len; j++) {
+			Halves *their = &g_array_index(theirs, Halves, j);
+
+			if (!axis_books_title_keys_fit(&place->first, &their->first))
+				continue;
+			if (axis_books_title_keys_fit(second_keys(place), second_keys(their)))
+				return TRUE;
+			break;
+		}
 	}
 	return FALSE;
 }
