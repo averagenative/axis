@@ -3156,7 +3156,26 @@ typedef struct
 	guint        calls;	/* of program_after() */
 	guint64      theirs;	/* its last file */
 	guint64      first;	/* the one it put there before the exchange */
+	guint64      back;	/* Axis's two files */
+	guint64      old;
 } Program;
+
+/* Whether this process has the file @ino open. */
+static gboolean
+is_open(guint64 ino)
+{
+	g_autoptr(GDir) dir = g_dir_open("/proc/self/fd", 0, NULL);
+	const gchar *name;
+
+	g_assert_nonnull(dir);
+	while ((name = g_dir_read_name(dir)) != NULL) {
+		struct stat st;
+
+		if (fstat(atoi(name), &st) == 0 && S_ISREG(st.st_mode) && (guint64)st.st_ino == ino)
+			return TRUE;
+	}
+	return FALSE;
+}
 
 static void
 program_before(gpointer data)
@@ -3174,6 +3193,11 @@ program_after(gpointer data)
 {
 	Program *program = data;
 
+	/* Both files are held, so that none that the program makes can have the
+	 * inode number of one whose last name it takes (ext4 gives a free number
+	 * out again at once), and be taken for it. */
+	g_assert_true(is_open(program->back));
+	g_assert_true(is_open(program->old));
 	program->calls++;
 	if (program->act == ACT_GONE && program->calls == 1) {
 		g_assert_cmpint(g_unlink(program->path), ==, 0);
@@ -3297,6 +3321,8 @@ exchange_cases_run(
 			axis_test_storage_write(other, "the original");
 			back = inode_of(other);
 			old = inode_of(song);
+			program.back = back;
+			program.old = old;
 			axis_volume_write_test_exchange_hook(program_before, &program);
 			axis_volume_write_test_exchanged_hook(program_after, &program);
 			if (flush != 0)
@@ -3307,6 +3333,8 @@ exchange_cases_run(
 			axis_volume_write_test_fail_sync_of(0);
 			axis_volume_write_test_exchange_hook(NULL, NULL);
 			axis_volume_write_test_exchanged_hook(NULL, NULL);
+			g_assert_false(is_open(back));
+			g_assert_false(is_open(old));
 			g_assert_false(ok);
 			g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
 			if (strstr(error->message, c->says) == NULL)

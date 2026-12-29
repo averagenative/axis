@@ -2265,6 +2265,26 @@ exchange_words(
 	return ino == b_ino ? "the file that it was exchanged with" : "a file that Axis did not put there";
 }
 
+/* The regular file @ino at @name, held without being opened for reading or
+ * writing (O_PATH: no lease is met, no access time is written), or -1.  While
+ * it is held its inode number is given to no other file, also when its last
+ * name goes. */
+static gint
+hold_file(
+	gint         dir,
+	const gchar *name,
+	guint64      ino
+){
+	gint fd = openat(dir, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	struct stat st;
+
+	if (fd >= 0 && (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (guint64)st.st_ino != ino)) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
 /* The names @a (the hidden one) and @b (the library's) looked at now. */
 static void
 look_exchanged(
@@ -2292,11 +2312,14 @@ look_exchanged(
  * exchanged back, since that would take its file off the name and put it in
  * Axis's place.  @found says what became of the two names in every case.
  *
+ * The caller, exchange_checked(), holds both files meanwhile, so that no other
+ * file can have the inode number of either.
+ *
  * Then both folders are flushed, also after a failure that moved something;
  * *@synced says whether both flushes succeeded.
  */
 static gboolean
-exchange_checked(
+exchange_held(
 	AxisVolumeGuard     *guard,
 	gint                 a_dir,
 	const gchar         *a,
@@ -2309,16 +2332,8 @@ exchange_checked(
 	GError             **error
 ){
 	const gchar *what = NULL;
-	struct stat a_st;
-	struct stat b_st;
 	gboolean flushed;
 
-	if (a_ino == 0 || b_ino == 0 || a_ino == b_ino)
-		return invalid(error, "Two files are exchanged only when both are known, and are not one file.");
-	if (!look(a_dir, a, &a_st) || !S_ISREG(a_st.st_mode) || (guint64)a_st.st_ino != a_ino)
-		return not_contained(error, "The file to put back is not the one Axis recorded.");
-	if (!look(b_dir, b, &b_st) || !S_ISREG(b_st.st_mode) || (guint64)b_st.st_ino != b_ino)
-		return not_contained(error, "The file in the library is not the one Axis recorded.");
 	if (!axis_volume_guard_writable(guard, error))
 		return FALSE;
 	if (exchange_hook != NULL)
@@ -2370,6 +2385,39 @@ exchange_checked(
 		what, exchange_words(found->name_ino, a_ino, b_ino), exchange_words(found->other_ino, a_ino, b_ino),
 		found->name_ino != a_ino && found->other_ino != a_ino ? " The file to put back has neither name now." : "");
 	return FALSE;
+}
+
+static gboolean
+exchange_checked(
+	AxisVolumeGuard     *guard,
+	gint                 a_dir,
+	const gchar         *a,
+	guint64              a_ino,
+	gint                 b_dir,
+	const gchar         *b,
+	guint64              b_ino,
+	AxisVolumeExchange  *found,
+	gboolean            *synced,
+	GError             **error
+){
+	gboolean ok;
+	gint a_fd;
+	gint b_fd;
+
+	if (a_ino == 0 || b_ino == 0 || a_ino == b_ino)
+		return invalid(error, "Two files are exchanged only when both are known, and are not one file.");
+	a_fd = hold_file(a_dir, a, a_ino);
+	if (a_fd < 0)
+		return not_contained(error, "The file to put back is not the one Axis recorded.");
+	b_fd = hold_file(b_dir, b, b_ino);
+	if (b_fd < 0) {
+		close(a_fd);
+		return not_contained(error, "The file in the library is not the one Axis recorded.");
+	}
+	ok = exchange_held(guard, a_dir, a, a_ino, b_dir, b, b_ino, found, synced, error);
+	close(b_fd);
+	close(a_fd);
+	return ok;
 }
 
 gboolean
