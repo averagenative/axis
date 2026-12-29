@@ -34,8 +34,9 @@ static const Group groups[AXIS_MUSIC_FIX_N_GROUPS] = {
 	{ "album", "Album", "the album's title", BIT(ALBUM) },
 	{ "track", "Track number", "the track's number, and the number of tracks", BIT(TRACK) | BIT(TRACK_TOTAL) },
 	{ "disc", "Disc number", "the disc's number, and the number of discs", BIT(DISC) | BIT(DISC_TOTAL) },
-	{ "date", "Date", "the date of this release", BIT(DATE) },
-	{ "original_date", "Original date", "the date and the year that the album first came out", BIT(ORIGINAL) },
+	{ "date", "Date", "the year that the album first came out, not the date of this edition", BIT(DATE) },
+	{ "original_date", "Original date", "the full date, where it is known, and the year that the album first came out",
+	  BIT(ORIGINAL) },
 	{ "release", "The release", "the MusicBrainz ids of the release, its group, the recording and the track, and the "
 	  "release's type, status, country, medium, barcode, catalogue number, label, script, ASIN and disc id",
 	  BIT(RELEASE_ID) | BIT(GROUP_ID) | BIT(RECORDING_ID) | BIT(RELEASE_TRACK_ID) | BIT(RELEASE_TYPE) |

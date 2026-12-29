@@ -546,7 +546,10 @@ release that its files matched:
 
 - the song's title and artist, the album's title and album artist, and
   the track and disc numbers with their totals;
-- the release's date, and the date or year that the album first came out;
+- as the date, the year that the album first came out, and as the original
+  date, the full date of that first release where MusicBrainz has it. For a
+  reissue, Axis doesn't write the reissue's own date: MusicBrainz's id of the
+  release says which edition it is;
 - MusicBrainz's ids of the release, the release group, the recording, the
   track, and every artist of the song's credit and of the album's, and the
   release's type, status, medium, barcode, catalogue number and label;
@@ -730,6 +733,13 @@ To stop a comparison, open it from **Tag plans** and select **Stop
 comparing**. The albums compared until then stay compared. To compare the
 rest later, select **Go on comparing** on the same page. Axis never goes on
 with a stopped comparison by itself.
+
+In a comparison, **Date** is the year that the album first came out, not the
+date of the edition that you have. A file that says that year already, alone
+or in a full date such as 2002-10-08, keeps its date as it is. A file with
+another year, such as the year of a reissue, would get the first year. If
+Axis doesn't know when the album first came out, it leaves the date alone. The
+full date of the first release goes in **Original date**.
 
 Axis compares an album in one comparison at a time. If you ask for albums and
 a comparison that goes on has at least one of them, Axis starts nothing. It

@@ -91,7 +91,7 @@ static const Words whys[] = {
 	{ "person", "you keep this field" },
 	{ "outlier", "its length is not its track's; it may be another version" },
 	{ "several_values", "the file names several artists" },
-	{ "more_precise", "the file's date is more precise" },
+	{ "more_precise", "the file's date says as much, or more" },
 	{ "too_long", "Axis does not have the whole value" },
 	{ "no_total", "Axis does not know the total" },
 	{ "editions_differ", "the editions differ" },

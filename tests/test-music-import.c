@@ -3267,7 +3267,9 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 	}
 	after = q(fx, "SELECT string_agg(f::text, '' ORDER BY f.id) FROM music_file f");
 	g_assert_cmpstr(after, ==, before);
-	/* The album's first release date is as precise as Axis has it. */
+	/* The album's first release date is as precise as Axis has it, and the
+	 * date its year, whatever the edition's (2019) is; neither where Axis
+	 * does not know it. */
 	for (i = 0; i < G_N_ELEMENTS(firsts); i++) {
 		g_autofree gchar *sql = g_strdup_printf("UPDATE meta_title SET year = 2018, release_date = %s, date_precision = %s"
 			" WHERE id = (SELECT title_id FROM music_album WHERE id = %" G_GINT64_FORMAT ")", firsts[i].day,
@@ -3277,8 +3279,15 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 		if (!axis_music_file_tag_fields(fx->music, song, &f, &why, NULL))
 			g_error("%s: %s", firsts[i].expected, why);
 		g_assert_cmpstr(f.original_date, ==, firsts[i].expected);
+		g_assert_cmpstr(f.date, ==, "2018");
 		axis_music_tag_fields_clear(&f);
 	}
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET year = NULL, release_date = NULL, date_precision = NULL");
+	if (!axis_music_file_tag_fields(fx->music, song, &f, &why, NULL))
+		g_error("no first release: %s", why);
+	g_assert_null(f.original_date);
+	g_assert_null(f.date);
+	axis_music_tag_fields_clear(&f);
 	{
 		g_autofree gchar *sql = g_strdup_printf("UPDATE music_file SET track_id = NULL WHERE id = %" G_GINT64_FORMAT,
 			song);
@@ -3292,6 +3301,70 @@ test_tags_fields_from_database(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_music_file_tag_fields(fx->music, G_GINT64_CONSTANT(987654321), &f, &why, NULL));
 	g_assert_cmpstr(why, ==, "it is no song of an album any more");
 	g_assert_null(f.title);
+}
+
+/*
+ * Spec (music): The date is the album's first year.  An edition of 2019 of an
+ * album that first came out on 2018-10-08: each file that the import writes
+ * has the date 2018 and the whole first date as its original date (ID3v2.3
+ * holds its year), and a comparison of the album then plans no date.
+ */
+static void
+test_tags_first_year(Fixture *fx, gconstpointer data)
+{
+	const gboolean mp3 = g_strcmp0(data, "mp3") == 0;
+	const gchar *release = mp3 ? MP3_RELEASE : FLAC;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *planned = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	gint64 plan = 0;
+	guint i;
+
+	if (!tools(fx))
+		return;
+	tags_on(fx, TRUE);
+	album = copperfen(fx);
+	if (mp3)
+		axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
+			" 'MP3 for players')");
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET year = 2018, release_date = '2018-10-08',"
+		" date_precision = 'day' WHERE provider_id = '" AXIS_TEST_MB_B1 "'");
+	g_assert_cmpint(query_int(fx, "SELECT extract(year FROM release_date)::integer FROM meta_music_release"
+		" WHERE mbid = '" AXIS_TEST_MB_C1 "'"), ==, 2019);
+	dir = download_dir(fx, release);
+	make_tracks(fx, dir, mp3 ? tagged_mp3 : tagged, 1, 12);
+	said = run(fx, import_of(fx, download(fx, album, release)));
+	assert_starts(said, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE tags = 'axis'"), ==, 12);
+	for (i = 1; i <= 12; i++) {
+		g_autofree gchar *rel = g_strdup_printf("Bo Sample/Copperfen Nights (2018)/%02u - %s.%s", i,
+			tracks[i - 1].title, mp3 ? "mp3" : "flac");
+		g_autofree gchar *filed = g_build_filename(fx->music_dir, rel, NULL);
+		g_autoptr(GBytes) out = bytes_of(filed);
+		g_autoptr(AxisTestTags) t = axis_test_tags_read(g_bytes_get_data(out, NULL), g_bytes_get_size(out));
+
+		g_assert_nonnull(t);
+		g_assert_cmpstr(axis_test_tags_value(t, mp3 ? "TYER" : "DATE", NULL), ==, "2018");
+		g_assert_cmpuint(axis_test_tags_count(t, "TDAT", NULL), ==, 0);
+		g_assert_cmpstr(axis_test_tags_value(t, mp3 ? "TORY" : "ORIGINALDATE", NULL), ==, mp3 ? "2018" : "2018-10-08");
+	}
+	/* Compared, with the release certain. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET chosen_release_id = (SELECT id FROM meta_music_release"
+		" WHERE mbid = '" AXIS_TEST_MB_C1 "')");
+	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALBUM, album, "alice", &plan, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_fix_compare(fx->music, query_int(fx, "SELECT id FROM music_tag_album"), NULL, &error));
+	g_assert_no_error(error);
+	state = q(fx, "SELECT concat_ws(' ', state, reason, certain_by) FROM music_tag_album");
+	g_assert_cmpstr(state, ==, "planned person");
+	planned = q(fx, "SELECT string_agg(DISTINCT concat_ws(' ', field, action, before, after), ',') FROM music_tag_change"
+		" WHERE field = 'date'");
+	g_assert_cmpstr(planned, ==, "date same 2018 2018");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_change WHERE field IN ('date', 'original_date')"
+		" AND action <> 'same'"), ==, 0);
 }
 
 /*
@@ -5140,6 +5213,8 @@ main(int argc, char *argv[])
 		test_tags_fields_from_database);
 	AXIS_TEST_ADD_DB_CASE("/music/tag/fields-from-database/various", Fixture, "various",
 		test_tags_fields_from_database);
+	AXIS_TEST_ADD_DB_CASE("/music/tag/first-year/flac", Fixture, "flac", test_tags_first_year);
+	AXIS_TEST_ADD_DB_CASE("/music/tag/first-year/mp3", Fixture, "mp3", test_tags_first_year);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/unverified-kept", Fixture, NULL, test_tags_unverified_kept);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagged", Fixture, "tagged", test_tags_part_way);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/part-way/tagging", Fixture, "tagging", test_tags_part_way);

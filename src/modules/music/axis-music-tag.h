@@ -178,8 +178,9 @@ typedef struct
 	gint      track_total;
 	gint      disc;
 	gint      disc_total;
-	gchar    *date;		/* YYYY, YYYY-MM or YYYY-MM-DD */
-	gchar    *original_date;	/* the same */
+	gchar    *date;		/* YYYY, YYYY-MM or YYYY-MM-DD: the year of the album's first release,
+				 * or a file's own fuller date of that year; never the edition's */
+	gchar    *original_date;	/* the same form: the album's first release, as precise as known */
 	gchar    *release_id;
 	gchar    *group_id;
 	gchar    *recording_id;

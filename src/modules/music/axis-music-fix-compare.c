@@ -54,7 +54,9 @@
 #define COMPARE_TRIES 3
 
 /* The facts of a release: kept as they are where it is not certain.  (The
- * release's group is the same for every release of the album.) */
+ * release's group is the same for every release of the album.  So is the
+ * date, the album's first year; it stays among these, so that a file of an
+ * edition that is not certain keeps the date that it has.) */
 #define RELEASE_FACTS (BIT(RELEASE_ID) | BIT(RELEASE_TRACK_ID) | BIT(RELEASE_TYPE) | BIT(RELEASE_STATUS) | BIT(MEDIA) | \
 	BIT(BARCODE) | BIT(CATALOGUE) | BIT(LABEL) | BIT(RELEASE_COUNTRY) | BIT(ASIN) | BIT(SCRIPT) | BIT(DISC_ID) | \
 	BIT(DATE) | BIT(TRACK_TOTAL) | BIT(DISC_TOTAL))
@@ -1062,7 +1064,7 @@ typedef enum
 	WHY_PERSON,
 	WHY_OUTLIER,
 	WHY_SEVERAL,	/* the file gives several artists, and Axis one text */
-	WHY_PRECISE,	/* the file's date says more than a write could */
+	WHY_PRECISE,	/* the file's date says as much as a write could, or more */
 	WHY_TOO_LONG,	/* Axis has the value cut */
 	WHY_NO_TOTAL,	/* Axis has no total, and the file's cannot be written again */
 	WHY_DIFFER,	/* the editions differ */
@@ -1343,6 +1345,10 @@ frame_value(
  * write could not give all of what the file has (a time of the day; a month
  * alone, or an original date's month and day, in ID3v2.3), the field stays.
  * A date that contradicts Axis's is no reason for either.
+ *
+ * The date is the year of the album's first release: a file whose own key of
+ * the date says that year, alone or in a fuller date, stays as it is in every
+ * key of it and in whatever form, unless another of them says otherwise.
  */
 static void
 keep_date(
@@ -1359,6 +1365,9 @@ keep_date(
 	gsize holds;
 	gboolean timed = FALSE;
 	gboolean odd = FALSE;
+	gboolean says = FALSE;
+	gboolean against = FALSE;
+	const gchar *own = tags->kind != AXIS_MUSIC_TAG_MP3 ? "DATE" : tags->version == 4 ? "TDRC" : "TYER";
 	guint i;
 	guint k;
 
@@ -1390,7 +1399,10 @@ keep_date(
 					/* ("March 2019") */
 					g_autofree gchar *year = g_strndup(*value, 4);
 
-					odd = odd || strstr(one, year) != NULL;
+					if (strstr(one, year) != NULL)
+						odd = TRUE;
+					else
+						against = TRUE;
 					continue;
 				}
 				/* The day and the month of ID3v2.3 are a frame of their own. */
@@ -1404,8 +1416,11 @@ keep_date(
 					}
 				}
 				n = strlen(date.text);
-				if (strncmp(date.text, *value, MIN(n, strlen(*value))) != 0)
+				if (strncmp(date.text, *value, MIN(n, strlen(*value))) != 0) {
+					against = TRUE;
 					continue;
+				}
+				says = says || is_key(tags, item, own, NULL);
 				timed = timed || date.timed;
 				odd = odd || date.odd;
 				longest = MAX(longest, n);
@@ -1422,7 +1437,11 @@ keep_date(
 		holds = bit == BIT(DATE) && strlen(best) == 10 ? 10 : 4;
 	if (timed || longest > holds || (odd && strlen(best) < 10)) {
 		kept->by[WHY_PRECISE] |= bit;
-	} else if (strlen(best) > strlen(*value)) {
+		return;
+	}
+	if (bit == BIT(DATE) && says && !against)
+		kept->by[WHY_PRECISE] |= bit;
+	if (strlen(best) > strlen(*value)) {
 		g_free(*value);
 		*value = g_steal_pointer(&best);
 	}

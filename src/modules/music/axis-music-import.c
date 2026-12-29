@@ -2570,11 +2570,10 @@ tag_fields(
 
 	params[0] = track;
 	if (!axis_db_pool_exec(self->pool, "SELECT t.title, rel.title, t.medium, t.position, m.track_count,"
-	        " rel.media_count, CASE rel.date_precision WHEN 'day' THEN to_char(rel.release_date, 'YYYY-MM-DD')"
-	        " WHEN 'month' THEN to_char(rel.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(rel.release_date, 'YYYY')"
+	        " rel.media_count,"
 	        /* The group's first release date, as precise as MusicBrainz gives
 	         * it; its year where Axis has no more. */
-	        " END, coalesce(CASE tt.date_precision WHEN 'day' THEN to_char(tt.release_date, 'YYYY-MM-DD')"
+	        " coalesce(CASE tt.date_precision WHEN 'day' THEN to_char(tt.release_date, 'YYYY-MM-DD')"
 	        " WHEN 'month' THEN to_char(tt.release_date, 'YYYY-MM') WHEN 'year' THEN to_char(tt.release_date, 'YYYY')"
 	        " END, CASE WHEN coalesce(tt.year, 0) > 0 THEN lpad(tt.year::text, 4, '0') END), rel.mbid, tt.provider_id,"
 	        " rec.mbid, t.mbid, rel.status,"
@@ -2608,24 +2607,27 @@ tag_fields(
 	fields->track = (gint)row_int(row, 0, 3);
 	fields->track_total = (gint)row_int(row, 0, 4);
 	fields->disc_total = (gint)row_int(row, 0, 5);
-	fields->date = g_strdup(axis_db_result_get_text(row, 0, 6));
-	fields->original_date = g_strdup(axis_db_result_get_text(row, 0, 7));
-	fields->release_id = g_strdup(axis_db_result_get_text(row, 0, 8));
-	fields->group_id = g_strdup(axis_db_result_get_text(row, 0, 9));
-	fields->recording_id = g_strdup(axis_db_result_get_text(row, 0, 10));
-	fields->release_track_id = g_strdup(axis_db_result_get_text(row, 0, 11));
-	fields->release_status = g_strdup(axis_db_result_get_text(row, 0, 12));
-	fields->release_types = lines_list(axis_db_result_get_text(row, 0, 13));
-	fields->media = g_strdup(axis_db_result_get_text(row, 0, 14));
-	fields->barcode = g_strdup(axis_db_result_get_text(row, 0, 15));
-	fields->catalogue = g_strdup(axis_db_result_get_text(row, 0, 16));
-	fields->label = g_strdup(axis_db_result_get_text(row, 0, 17));
-	fields->artist = g_strdup(axis_db_result_get_text(row, 0, 18));
+	/* The date is the year that the album first came out (the owner,
+	 * 2026-12-29); the edition's own date is written nowhere: the release's id
+	 * names the edition. */
+	fields->original_date = g_strdup(axis_db_result_get_text(row, 0, 6));
+	fields->date = fields->original_date != NULL ? g_strndup(fields->original_date, 4) : NULL;
+	fields->release_id = g_strdup(axis_db_result_get_text(row, 0, 7));
+	fields->group_id = g_strdup(axis_db_result_get_text(row, 0, 8));
+	fields->recording_id = g_strdup(axis_db_result_get_text(row, 0, 9));
+	fields->release_track_id = g_strdup(axis_db_result_get_text(row, 0, 10));
+	fields->release_status = g_strdup(axis_db_result_get_text(row, 0, 11));
+	fields->release_types = lines_list(axis_db_result_get_text(row, 0, 12));
+	fields->media = g_strdup(axis_db_result_get_text(row, 0, 13));
+	fields->barcode = g_strdup(axis_db_result_get_text(row, 0, 14));
+	fields->catalogue = g_strdup(axis_db_result_get_text(row, 0, 15));
+	fields->label = g_strdup(axis_db_result_get_text(row, 0, 16));
+	fields->artist = g_strdup(axis_db_result_get_text(row, 0, 17));
 	/* Every artist of the credit, as MusicBrainz Picard writes them. */
-	fields->artist_ids = lines_list(axis_db_result_get_text(row, 0, 20));
+	fields->artist_ids = lines_list(axis_db_result_get_text(row, 0, 19));
 	/* The album artist as the album's folder is named by it. */
 	fields->album_artist = g_strdup(various ? "Various Artists" : artist);
-	fields->album_artist_ids = lines_list(axis_db_result_get_text(row, 0, 22));
+	fields->album_artist_ids = lines_list(axis_db_result_get_text(row, 0, 21));
 	fields->compilation = various;
 	return TRUE;
 }
