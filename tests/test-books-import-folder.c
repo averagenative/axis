@@ -105,6 +105,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
 	g_assert_no_error(error);
 	fx->ol = axis_test_openlibrary_new();
+	/* (Not held to Open Library's request a second, which was most of the
+	 * time of every test here: the pace is test-meta-openlibrary.c's.) */
+	fx->ol->info.default_rate = 20;
+	fx->ol->info.burst = 20;
+	fx->ol->info.rate_without_contact = 0;
 	g_assert_true(axis_meta_add_provider(fx->meta, &fx->ol->info, &error));
 	memset(&tuning, 0, sizeof(tuning));
 	tuning.request_timeout_ms = 3000;
