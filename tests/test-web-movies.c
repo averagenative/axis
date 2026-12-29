@@ -3379,6 +3379,7 @@ test_browse(Fixture *fx, gconstpointer data)
 		" li.id FROM browse b JOIN movie m ON m.title_id = b.title_id"
 		" LEFT JOIN library_identity li ON li.title_id = b.title_id WHERE b.file_id IS NOT NULL");
 	axis_test_browse_check(browse_get, fx, fx->t->db, "/films", "in_library", NULL);
+	axis_test_browse_filter_check(browse_get, fx, "/films", "in_library", TRUE, NULL);
 	{
 		AxisTestPlex *providers[] = { fx->fa->api, fx->fa->images };
 

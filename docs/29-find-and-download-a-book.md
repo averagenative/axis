@@ -261,6 +261,10 @@ publication date), **Oldest release** or **Size**. Select a
 letter above the list to jump to it. For what each order means, see
 [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
 
+To see only the books of one author, series or decade, use the filters above
+the list. See
+[Filter a list](04-find-and-download-a-movie.md#filter-a-list).
+
 ## Read a book's state
 
 Each book has one state, worked out from what Axis knows of it:

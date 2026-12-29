@@ -5024,9 +5024,39 @@ a.folder-mark:hover {
 	font-size: 0.875rem;
 }
 
-.list-filter > a {
+/* With more than the name: one line of the page's width, the orders and
+ * views under it; on a narrow screen it wraps. */
+.list-filters {
+	flex: 1 1 100%;
+	flex-wrap: wrap;
+}
+
+.list-filter.list-filters input[type="text"] {
+	flex: 0 1 12rem;
+	min-width: 0;
+}
+
+.list-filter.list-filters input[name="q"] {
+	flex-basis: 20rem;
+}
+
+.list-filters select {
+	flex: 0 1 auto;
+	width: auto;
+	min-width: 0;
+	max-width: 14rem;
+	height: var(--control-height-small);
+	padding-block: 0;
 	font-size: 0.875rem;
-	white-space: nowrap;
+}
+
+/* What the list is filtered by, right under the fields. */
+.list-filtered {
+	flex: 1 1 100%;
+	margin: 0;
+	color: var(--text-muted);
+	font-size: 0.875rem;
+	overflow-wrap: anywhere;
 }
 
 .list-choices {
@@ -5902,6 +5932,17 @@ a.folder-mark:hover {
 	/* The name box takes the line; the orders and views go under it. */
 	.list-filter {
 		flex-basis: 100%;
+	}
+
+	/* With more filters: the name on its line, the others two by two. */
+	.list-filter.list-filters input[name="q"] {
+		flex: 1 1 100%;
+	}
+
+	.list-filter.list-filters input[type="text"]:not([name="q"]),
+	.list-filters select {
+		flex: 1 1 40%;
+		max-width: none;
 	}
 
 	/* What is needed: the link under its sentence. */

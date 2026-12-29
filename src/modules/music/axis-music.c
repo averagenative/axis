@@ -1454,6 +1454,7 @@ gboolean
 axis_music_list_page(
 	AxisMusic          *self,
 	const gchar        *name,
+	const AxisMetaListFilter *filter,
 	guint               states,
 	AxisMetaListSort    sort,
 	guint               skip,
@@ -1465,6 +1466,10 @@ axis_music_list_page(
 	g_autofree gchar *pattern = name_pattern(name);
 	g_autofree gchar *ids = NULL;
 	g_autoptr(GString) wanted = g_string_new("{");
+	g_autoptr(GPtrArray) values = g_ptr_array_new();
+	g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *filters = NULL;
+	g_autofree gchar *entries = NULL;
 	AxisMetaListQuery query;
 	AxisMetaListCut cut;
 	const gchar *params[1];
@@ -1486,8 +1491,10 @@ axis_music_list_page(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	params[0] = pattern;
-	ok = axis_meta_list_cut(conn, list_entries, params, 1, &query, &cut, error);
+	g_ptr_array_add(values, pattern);
+	filters = axis_meta_list_filter_sql(filter, values, owned);
+	entries = g_strconcat(list_entries, filters, NULL);
+	ok = axis_meta_list_cut(conn, entries, (const gchar *const *)values->pdata, values->len, &query, &cut, error);
 	if (ok) {
 		/* The page's albums, in its order; one removed between the two
 		 * statements is not shown. */

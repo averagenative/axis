@@ -81,6 +81,27 @@ axis_test_browse_check(
 );
 
 /**
+ * axis_test_browse_filter_check:
+ * @path: the page of the collection ("/films")
+ * @tab: the state of what has a file, for the address
+ * @genres: the page offers genres
+ * @by: (nullable): the parameter of who made it ("author", "artist")
+ *
+ * The filters over the same collection: each alone, two together, with an
+ * order, a page, a letter and a state; what is no value; nothing found, and
+ * the way back.
+ */
+void
+axis_test_browse_filter_check(
+	AxisTestBrowseGet  get,
+	gpointer           data,
+	const gchar       *path,
+	const gchar       *tab,
+	gboolean           genres,
+	const gchar       *by
+);
+
+/**
  * axis_test_browse_library_check:
  * @providers: (array length=n_providers): the stand-ins of every provider
  *   the pages could ask

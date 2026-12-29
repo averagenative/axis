@@ -2243,6 +2243,7 @@ typedef struct
 	gint64              user_id;
 	gchar              *state;	/* a state's name, or NULL */
 	gchar              *name;
+	AxisWebListFilter  *filter;
 	gchar              *sort_asked;
 	const AxisWebSort  *sort;	/* the order shown */
 	gchar              *view_asked;
@@ -2273,6 +2274,7 @@ list_work_free(gpointer data)
 	g_free(work->after);
 	g_free(work->before);
 	g_free(work->done);
+	axis_web_list_filter_free(work->filter);
 	axis_movies_list_page_clear(&work->page);
 	g_clear_pointer(&work->shown, g_ptr_array_unref);
 	axis_import_title_files_job_free(work->files_job);
@@ -2304,6 +2306,7 @@ list_run(
 	if (work->state != NULL && axis_movie_state_from_name(work->state, &state))
 		query.states = 1u << state;
 	query.name = work->name;
+	query.filter = &work->filter->values;
 	query.sort = AXIS_MOVIES_SORT_TITLE;
 	axis_movies_sort_from_name(work->sort->name, &query.sort);
 	query.letters = TRUE;
@@ -2313,7 +2316,9 @@ list_run(
 	/* A page by its number, unless the address names a cursor. */
 	if (work->after == NULL && work->before == NULL)
 		query.skip = (work->number - 1) * query.limit;
-	if (!axis_movies_list_page(self, &query, &work->page, &work->error))
+	if (!axis_meta_list_read_choices(self->pool, "SELECT title_id FROM movie UNION SELECT li.title_id FROM"
+	        AXIS_MOVIES_ON_DISK_TABLES AXIS_MOVIES_ON_DISK_WHERE, &work->filter->choices, &work->error) ||
+	    !axis_movies_list_page(self, &query, &work->page, &work->error))
 		return;
 	axis_movies_get_rules(self, &rules);
 	work->shown = g_ptr_array_new_with_free_func((GDestroyNotify)axis_movies_shown_free);
@@ -2488,6 +2493,7 @@ list_done(
 	address.path = "/films";
 	address.state = work->state;
 	address.name = work->name;
+	address.filter = work->filter;
 	address.sort = work->sort->name;
 	address.view = work->view;
 	address.after = work->after;
@@ -2524,24 +2530,26 @@ list_done(
 	/* What identification holds back is said, not left out. */
 	if (work->page.review > 0 || work->page.waiting > 0)
 		ADD(content, review_line(work->page.review, work->page.waiting, work->identify_on));
-	ADD(content, axis_web_list_bar_new(&address, "movies", axis_web_sorts_titles));
+	ADD(content, axis_web_list_bar_new(&address, "movies", axis_web_sorts_titles, work->shown->len > 0));
 	letters = axis_web_list_letters_new(&address, &work->page.letters);
 	if (letters != NULL)
 		ADD(content, letters);
 
 	n = work->shown->len;
-	if (n == 0) {
+	if (n == 0 && axis_web_list_is_filtered(&address)) {
+		ADD(content, axis_web_list_nothing_new(&address, "movies"));
+	} else if (n == 0) {
 		HtmxP *line = htmx_p_new();
 
 		htmx_element_add_class(HTMX_ELEMENT(line), "no-results");
-		htmx_node_set_text_content(HTMX_NODE(line), total == 0 && work->name == NULL ? "No movies yet. Find one with "
+		htmx_node_set_text_content(HTMX_NODE(line), total == 0 ? "No movies yet. Find one with "
 			"the search box above and add it from its page; movies already on disk are listed here once "
-			"identification has recognised them." : work->name != NULL ? "No movie's name matches." :
+			"identification has recognised them." :
 			"No movie is in this state. Choose All to see every movie.");
 		ADD(content, line);
 		/* An empty library may be one Radarr manages: the way to migrate it,
 		 * for an administrator while Migrate is on. */
-		if (total == 0 && work->name == NULL) {
+		if (total == 0) {
 			HtmxNode *hint = axis_web_arr_migrate_hint(request, FALSE);
 
 			if (hint != NULL)
@@ -2653,6 +2661,7 @@ handle_list(
 	if (view != NULL && axis_web_view_from_name(view, &viewed))
 		work->view_asked = g_steal_pointer(&view);
 	work->name = query_value(request, "q", 300);
+	work->filter = axis_web_list_filter_new(request, AXIS_WEB_FILTER_GENRE);
 	work->after = query_value(request, "after", 2000);
 	work->before = query_value(request, "before", 2000);
 	work->number = axis_web_list_page_asked(request);

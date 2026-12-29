@@ -168,6 +168,87 @@ axis_meta_list_read_ids(
 	GError             **error
 );
 
+/* ── The filters ────────────────────────────────────────────────── */
+
+/**
+ * AxisMetaListFilter:
+ * @genre: (nullable): only titles of this genre, as it is stored
+ * @decade: only titles whose year is one of the ten from this on (1990);
+ *   0 for any
+ * @author: (nullable): only books with an author whose name contains this
+ * @series: (nullable): only books of a series whose name contains this
+ * @artist: (nullable): only albums credited to an artist whose name contains
+ *   this
+ *
+ * What a collection page is narrowed to, each by a fact that is stored; the
+ * title has to fit all of them.
+ */
+typedef struct
+{
+	gchar *genre;
+	guint  decade;
+	gchar *author;
+	gchar *series;
+	gchar *artist;
+} AxisMetaListFilter;
+
+/* Frees what @filter holds. */
+void
+axis_meta_list_filter_clear(AxisMetaListFilter *filter);
+
+/* Whether @filter (nullable) keeps any title out. */
+gboolean
+axis_meta_list_filter_is_set(const AxisMetaListFilter *filter);
+
+/**
+ * axis_meta_list_filter_sql:
+ * @filter: (nullable): the filters
+ * @values: (element-type utf8): the statement's parameters so far, which
+ *   the filters' are added to
+ * @owned: (element-type utf8): takes what is made for them; it frees it
+ *
+ * The filters as conditions of a statement, on its title t (meta_title):
+ * " AND ..." of those that are set, or "".  The words are this file's own;
+ * what is asked for is a parameter, never a part of them.  The text can be
+ * used more than once in the statement.
+ */
+gchar *
+axis_meta_list_filter_sql(
+	const AxisMetaListFilter *filter,
+	GPtrArray                *values,
+	GPtrArray                *owned
+);
+
+/**
+ * AxisMetaListChoices:
+ * @genres: (element-type utf8): the genres of a list's titles, A to Z; none
+ *   where no provider of theirs gives any
+ * @decades: (element-type guint): their decades (1990), the latest first
+ */
+typedef struct
+{
+	GPtrArray *genres;
+	GArray    *decades;
+} AxisMetaListChoices;
+
+void
+axis_meta_list_choices_clear(AxisMetaListChoices *choices);
+
+/**
+ * axis_meta_list_read_choices:
+ * @titles: a SELECT of the ids of the list's titles, without parameters
+ * @choices: (out caller-allocates): what they can be narrowed to; clear it
+ *
+ * One statement.
+ */
+gboolean
+axis_meta_list_read_choices(
+	AxisDbPool           *pool,
+	const gchar          *titles,
+	AxisMetaListChoices  *choices,
+	GError              **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_LIST_H */

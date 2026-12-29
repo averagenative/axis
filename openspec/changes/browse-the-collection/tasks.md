@@ -5,6 +5,7 @@
 - [x] 1.4 The order is remembered beside the view (migration `list_sort`)
 - [x] 1.5 Release date by the full date, and Oldest release
 - [x] 1.6 "In your library only" on the results of a search (`src/web/axis-web-search.c`, a finder of each module)
+- [x] 1.7 Filters by genre, decade, author, series and artist (one set of conditions in `src/meta/axis-meta-list.c`, one form in `src/web/axis-web-titles.c`)
 
 ## 2. Proof
 - [x] 2.1 One set of checks run for each of the four pages, and the states worked out in the database held against the derived ones

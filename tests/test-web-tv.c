@@ -843,6 +843,7 @@ test_browse(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "INSERT INTO series_file_episode (file_id, episode_id) SELECT f.file_id, e.id FROM"
 		" series_file f JOIN series_episode e ON e.series_id = f.series_id");
 	axis_test_browse_check(browse_get, fx, fx->t->db, "/series", "in_library", NULL);
+	axis_test_browse_filter_check(browse_get, fx, "/series", "in_library", TRUE, NULL);
 	{
 		AxisTestPlex *providers[] = { fx->fa->api, fx->fa->images };
 

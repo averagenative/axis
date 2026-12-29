@@ -551,6 +551,7 @@ test_browse(Fixture *fx, gconstpointer data)
 		" FROM browse b JOIN meta_music_artist m ON m.mbid LIKE 'a8000000-%' AND (m.name = b.made_by"
 		" OR m.name = 'The ' || b.made_by)");
 	axis_test_browse_check(browse_get, fx, fx->t->db, "/music", "wanted", "artist");
+	axis_test_browse_filter_check(browse_get, fx, "/music", "wanted", FALSE, "artist");
 }
 
 /* Adds @title as an administrator from the Add page: the album's id. */

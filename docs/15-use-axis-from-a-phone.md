@@ -43,6 +43,8 @@ history, has **First**, **Previous** and **Next** only.
 Above **Movies**, **TV**, **Books** and **Music**, a row of letters opens the
 page where a letter begins. Swipe the row sideways to reach the later
 letters. See [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
+The filters stand above the row, two to a line. See
+[Filter a list](04-find-and-download-a-movie.md#filter-a-list).
 
 ## Add a movie or a series
 

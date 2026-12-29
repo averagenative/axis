@@ -1306,7 +1306,7 @@ static const gchar list_entries[] =
 	" LEFT JOIN (SELECT DISTINCT ON (c.title_id) c.title_id, coalesce(a.sort_name, a.name) AS name"
 	"  FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id WHERE c.role = 'author'"
 	"  ORDER BY c.title_id, c.position) au ON au.title_id = b.title_id"
-	" WHERE $1::text IS NULL OR " NAMED_SQL;
+	" WHERE ($1::text IS NULL OR " NAMED_SQL ")";
 
 void
 axis_books_list_page_clear(AxisBooksListPage *page)
@@ -1322,6 +1322,7 @@ gboolean
 axis_books_list_page(
 	AxisBooks          *self,
 	const gchar        *name,
+	const AxisMetaListFilter *filter,
 	guint               states,
 	AxisMetaListSort    sort,
 	guint               skip,
@@ -1333,6 +1334,10 @@ axis_books_list_page(
 	g_autofree gchar *pattern = name_pattern(name);
 	g_autofree gchar *ids = NULL;
 	g_autoptr(GString) wanted = g_string_new("{");
+	g_autoptr(GPtrArray) values = g_ptr_array_new();
+	g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *filters = NULL;
+	g_autofree gchar *entries = NULL;
 	AxisMetaListQuery query;
 	AxisMetaListCut cut;
 	const gchar *params[1];
@@ -1354,8 +1359,10 @@ axis_books_list_page(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	params[0] = pattern;
-	ok = axis_meta_list_cut(conn, list_entries, params, 1, &query, &cut, error);
+	g_ptr_array_add(values, pattern);
+	filters = axis_meta_list_filter_sql(filter, values, owned);
+	entries = g_strconcat(list_entries, filters, NULL);
+	ok = axis_meta_list_cut(conn, entries, (const gchar *const *)values->pdata, values->len, &query, &cut, error);
 	if (ok) {
 		/* The page's books, in its order; one removed between the two
 		 * statements is not shown. */

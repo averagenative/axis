@@ -232,6 +232,10 @@ order the list by **Title**, **Artist**, **Recently added**, **Release date**,
 letter above the list to jump to it. For what each order means, see
 [Sort a list and jump to a letter](04-find-and-download-a-movie.md#sort-a-list-and-jump-to-a-letter).
 
+To see only the albums of one artist or decade, use the filters above the
+list. See
+[Filter a list](04-find-and-download-a-movie.md#filter-a-list).
+
 The list starts in order of album title, as the other lists do. Axis
 remembers **Artist** once you select it.
 

@@ -707,6 +707,7 @@ axis_books_list_page_clear(AxisBooksListPage *page);
 /**
  * axis_books_list_page:
  * @name: (nullable): only books whose title or people contain this
+ * @filter: (nullable): what else they are narrowed to
  * @states: bit (1 << state) for each state wanted; 0 for every state
  * @sort: the order
  * @skip, @limit: the page
@@ -721,6 +722,7 @@ gboolean
 axis_books_list_page(
 	AxisBooks          *self,
 	const gchar        *name,
+	const AxisMetaListFilter *filter,
 	guint               states,
 	AxisMetaListSort    sort,
 	guint               skip,

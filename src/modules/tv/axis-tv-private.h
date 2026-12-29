@@ -994,6 +994,7 @@ axis_tv_store_on_disk(
  * @summaries: (element-type AxisTvSummary): every managed series, with its
  *   state (which its episodes' states make: axis_tv_store_overview())
  * @name_key: (nullable): only those one of whose names holds this key
+ * @filter: (nullable): what else they are narrowed to
  * @cut: (out caller-allocates): the page: a managed series by its id, a
  *   series on disk by its title's id, negated
  *
@@ -1005,6 +1006,7 @@ axis_tv_store_list_cut(
 	AxisDbConn               *conn,
 	const GPtrArray          *summaries,
 	const gchar              *name_key,
+	const AxisMetaListFilter *filter,
 	const AxisMetaListQuery  *query,
 	AxisMetaListCut          *cut,
 	GError                  **error
