@@ -1735,7 +1735,7 @@ test_artist_ticks(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
 
 	/* What is not a type's button is refused. */
-	reply = post_as(fx, fx->admin, page, ticks, "tick=99-all");
+	reply = post_as(fx, fx->admin, page, ticks, "tick=9-all");
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
 
@@ -3448,6 +3448,9 @@ test_header_search_busy(Fixture *fx, gconstpointer data)
 	(void)settled_requests(fx);
 	reply = get_as(fx, fx->admin, "/search?q=Bo+Sample&kind=music");
 	assert_contains(reply.body, BUSY_WORDS);
+	/* (How many there are is not known yet.) */
+	assert_contains(reply.body, "<span>Music</span></a>");
+	assert_lacks(reply.body, "<span>Music</span><span class=\"tab-count\">");
 	save_page("search-music-busy.html", reply.body);
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/search?q=Nowhere+Example");
@@ -3487,6 +3490,18 @@ test_header_search_busy(Fixture *fx, gconstpointer data)
 	reply = get_search(fx, fx->admin, "/search?q=Saltmere&kind=music&wait=1", "search-results", NULL);
 	assert_contains(reply.body, "Asking MusicBrainz for artists.");
 	axis_test_reply_clear(&reply);
+	/* Try again counts as a search, of which one person has only so many. */
+	{
+		guint status = 0;
+		guint i;
+
+		for (i = 0; i < 100 && status != 429; i++) {
+			reply = get_part(fx, fx->admin, "/search/music?kind=music&q=Saltmere&again=1");
+			status = reply.status;
+			axis_test_reply_clear(&reply);
+		}
+		g_assert_cmpuint(status, ==, 429);
+	}
 	/* A viewer has no such part. */
 	reply = get_part(fx, fx->viewer, "/search/music?kind=music&q=Sample");
 	g_assert_cmpuint(reply.status, ==, 403);
@@ -4678,7 +4693,7 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Open in Music</a>");
 	axis_test_reply_clear(&reply);
 
-	own_songs(fx, album, 10);
+	own_songs(fx, album, 12);
 	reply = get_as(fx, fx->admin, "/search?q=Copperfen+Nights&kind=music");
 	g_assert_cmpuint(reply.status, ==, 200);
 	had = strstr(reply.body, ">In your library</h3>");
@@ -4691,6 +4706,15 @@ test_search_in_library(Fixture *fx, gconstpointer data)
 	assert_csp_clean(reply.body);
 	save_page("search-in-library.html", reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* Its artist's page says so too. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT, artist_of(fx, AXIS_TEST_MB_A1));
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, ">In your library</span>");
+		axis_test_reply_clear(&reply);
+	}
 
 	/* Spec (title-search): Only the library.  The album and its artist, by
 	 * the artist's name too; an administrator's search that was sent asks
