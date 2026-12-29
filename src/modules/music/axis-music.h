@@ -578,10 +578,12 @@ typedef enum
  * Makes a plan of the albums, each still to be compared, and queues the job
  * that compares them, in one transaction.  Albums without a song on disk are
  * not in a plan of several.  Only for a person's request: nothing in Axis
- * calls it by itself, and the pages call axis_music_fix_plan_ask().  An album's plan goes before an artist's, and that
- * before a folder's or every album's.  An older plan gives up the albums of
- * this one that it has still to compare, unless it goes first; what was
- * compared before stays until the album is compared again.  Reads no file;
+ * calls it by itself, and the pages call axis_music_fix_plan_ask().  An
+ * album's plan goes before an artist's, and that before a folder's or every
+ * album's.  An older plan that goes on gives up the albums of this one that it
+ * has still to compare, unless it goes first; one that was cancelled or
+ * stopped keeps them until they are compared; and what was compared before
+ * stays until the album is compared again.  Reads no file;
  * whether Fix tags is on does not matter.  Blocks: not for the main loop.
  *
  * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when there is no such
@@ -597,22 +599,100 @@ axis_music_fix_plan(
 	GError            **error
 );
 
+/* What a press says while read-only storage is on, and the pages with it. */
+#define AXIS_MUSIC_FIX_READ_ONLY_WORDS "Axis is set to read-only storage. In that mode a comparison reads no file and " \
+	"leaves every album out, so Axis starts none."
+
+/**
+ * AxisMusicFixRunning:
+ * @plan: a comparison that goes on (music_tag_plan)
+ * @same: it is of the same album, artist or folder as was asked about, or
+ *   both are of every album
+ * @scope: "album", "artist", "folder" or "all"
+ * @label: what it covers, as music_tag_plan has it
+ * @albums: its albums
+ * @done: those that are not still to be compared
+ */
+typedef struct
+{
+	gint64    plan;
+	gboolean  same;
+	gchar    *scope;
+	gchar    *label;
+	gint64    albums;
+	gint64    done;
+} AxisMusicFixRunning;
+
+void
+axis_music_fix_running_free(AxisMusicFixRunning *running);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicFixRunning, axis_music_fix_running_free)
+
+/**
+ * axis_music_fix_running:
+ * @self: the module
+ * @scope: what a person may want compared
+ * @id: as for axis_music_fix_plan()
+ * @running: (out) (nullable): the comparison that goes on and has at least one
+ *   of those albums, first the one of the same scope and id; %NULL for none.
+ *   One that is being stopped does not go on
+ * @error: (nullable): return location for an error
+ *
+ * Blocks: not for the main loop.
+ *
+ * Returns: %FALSE on a database error
+ */
+gboolean
+axis_music_fix_running(
+	AxisMusic            *self,
+	AxisMusicFixScope     scope,
+	gint64                id,
+	AxisMusicFixRunning **running,
+	GError              **error
+);
+
+/* The same, of the albums that the plan @plan has still to compare. */
+gboolean
+axis_music_fix_plan_held(
+	AxisMusic            *self,
+	gint64                plan,
+	AxisMusicFixRunning **running,
+	GError              **error
+);
+
+/**
+ * AxisMusicFixAsked:
+ * @AXIS_MUSIC_FIX_ASKED_STARTED: a new comparison
+ * @AXIS_MUSIC_FIX_ASKED_RUNS: none: the same one goes on already
+ * @AXIS_MUSIC_FIX_ASKED_HELD: none: another one that goes on has at least one
+ *   of the albums
+ */
+typedef enum
+{
+	AXIS_MUSIC_FIX_ASKED_STARTED = 0,
+	AXIS_MUSIC_FIX_ASKED_RUNS,
+	AXIS_MUSIC_FIX_ASKED_HELD
+} AxisMusicFixAsked;
+
 /**
  * axis_music_fix_plan_ask:
  * @self: the module
  * @scope: what is to be compared
  * @id: as for axis_music_fix_plan()
  * @made_by: who asks
- * @plan_id: (out): the plan
- * @started: (out): whether it is a new one
+ * @plan_id: (out): the plan: the new one, or the one that goes on
+ * @asked: (out): which of the two it is
  * @error: (nullable): return location for an error
  *
  * A person's press on a page: axis_music_fix_plan(), but where a comparison
- * of the same albums goes on already, that one is given back and nothing is
- * started, since a second plan would begin again from the first album.  Of
- * two presses at once, one starts.  Blocks: not for the main loop.
+ * goes on that has at least one of the albums, that one is given back and
+ * nothing is started: a second plan would read files twice, or take albums
+ * from the one that goes on.  Of two presses at once, one starts.  Blocks:
+ * not for the main loop.
  *
- * Returns: as axis_music_fix_plan()
+ * Returns: as axis_music_fix_plan(), and %FALSE with
+ *   %AXIS_MUSIC_ERROR_REFUSED (%AXIS_MUSIC_FIX_READ_ONLY_WORDS) while
+ *   read-only storage is on
  */
 gboolean
 axis_music_fix_plan_ask(
@@ -621,7 +701,7 @@ axis_music_fix_plan_ask(
 	gint64              id,
 	const gchar        *made_by,
 	gint64             *plan_id,
-	gboolean           *started,
+	AxisMusicFixAsked  *asked,
 	GError            **error
 );
 
@@ -632,8 +712,9 @@ axis_music_fix_plan_ask(
  * @stopping: (out): whether there was a job to stop
  * @error: (nullable): return location for an error
  *
- * Cancels the plan's jobs: one that waits ends at once, one that runs after
- * the file in hand, once it hears of it.  The albums that were compared stay
+ * Cancels the plan's jobs, also one that is queued while this runs: one that
+ * waits ends at once, one that runs after the file in hand, once it hears of
+ * it.  The albums that were compared stay
  * so.  Blocks: not for the main loop.
  *
  * Returns: %FALSE on a database error
@@ -651,20 +732,25 @@ axis_music_fix_plan_stop(
  * @self: the module
  * @plan: a plan (music_tag_plan) that was cancelled or stopped
  * @queued: (out): %FALSE when there is nothing to go on with: no such plan,
- *   none of its albums is left to compare, or a job of it waits or runs
+ *   none of its albums is left to compare, a job of it waits or runs, or
+ *   @held
+ * @held: (out): whether another comparison that goes on has an album that this
+ *   one has still to compare (axis_music_fix_plan_held())
  * @error: (nullable): return location for an error
  *
  * Queues a job for the albums of the plan that are still to be compared, also
  * when its last job is no longer kept.  Only for a person's press.  Blocks:
  * not for the main loop.
  *
- * Returns: %FALSE on a database error
+ * Returns: %FALSE on a database error, or with %AXIS_MUSIC_ERROR_REFUSED while
+ *   read-only storage is on
  */
 gboolean
 axis_music_fix_plan_go_on(
 	AxisMusic  *self,
 	gint64      plan,
 	gboolean   *queued,
+	gboolean   *held,
 	GError    **error
 );
 

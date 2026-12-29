@@ -111,12 +111,18 @@ struct _AxisMusicAlbumTags
 	gint64               fields;	/* the values that a write would change */
 	/* A newer one, still to be made, or that failed. */
 	gint64               plan;	/* 0: there is none */
-	gboolean             alone;	/* it is of this album alone */
 	gboolean             failed;
 	gchar               *error;
-	gint64               try_at;	/* seconds, 0 for none */
 	AxisMusicFixPlanNow  now;
 	gchar               *why;
+	/* The comparison that goes on and has the album, and how the album is in
+	 * it. */
+	AxisMusicFixRunning *running;	/* (nullable) */
+	gboolean             waits;	/* it is still to be compared there */
+	gboolean             in_hand;	/* and its files are being read */
+	gchar               *trouble;	/* (nullable) and could not be read, for this reason */
+	gint64               try_at;	/* and is tried again then, in seconds */
+	gboolean             read_only;	/* read-only storage is on */
 };
 
 void
@@ -125,6 +131,8 @@ axis_music_album_tags_free(AxisMusicAlbumTags *tags)
 	g_free(tags->reason);
 	g_free(tags->error);
 	g_free(tags->why);
+	g_free(tags->trouble);
+	axis_music_fix_running_free(tags->running);
 	g_free(tags);
 }
 
@@ -138,6 +146,7 @@ axis_music_album_tags_load(
 	g_autoptr(AxisDbResult) songs = NULL;
 	g_autoptr(AxisDbResult) last = NULL;
 	g_autoptr(AxisDbResult) newer = NULL;
+	g_autoptr(AxisMusicFixRunning) running = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" ID, album_id);
 	const gchar *params[1] = { id };
 	AxisMusicAlbumTags *t;
@@ -155,14 +164,36 @@ axis_music_album_tags_load(
 	        " LIMIT 1) a LEFT JOIN music_tag_file f ON f.tag_album_id = a.id LEFT JOIN music_tag_change c"
 	        " ON c.tag_file_id = f.id AND f.verdict = 'changes' AND c.action IN ('added', 'changed', 'style', 'removed')"
 	        " GROUP BY a.id, a.state, a.reason, a.compared_at", 1, params, &last, error) ||
-	    !axis_db_pool_exec(self->pool, "SELECT a.plan_id, (p.scope = 'album')::integer, (a.state = 'failed')::integer,"
-	        " a.error, extract(epoch FROM a.try_at)::bigint FROM music_tag_album a JOIN music_tag_plan p ON p.id = a.plan_id"
-	        " WHERE a.album_id = $1::bigint AND a.state IN ('to_compare', 'failed') AND a.id > coalesce((SELECT max(b.id)"
+	    !axis_db_pool_exec(self->pool, "SELECT a.plan_id, (a.state = 'failed')::integer, a.error"
+	        " FROM music_tag_album a WHERE a.album_id = $1::bigint AND a.state IN ('to_compare', 'failed') AND a.id >"
+	        " coalesce((SELECT max(b.id)"
 	        " FROM music_tag_album b WHERE b.album_id = $1::bigint AND b.state IN ('planned', 'left', 'skipped')), 0)"
-	        " ORDER BY a.id DESC LIMIT 1", 1, params, &newer, error))
+	        " ORDER BY a.id DESC LIMIT 1", 1, params, &newer, error) ||
+	    !axis_music_fix_running(self, AXIS_MUSIC_FIX_SCOPE_ALBUM, album_id, &running, error))
 		return FALSE;
 	t = g_new0(AxisMusicAlbumTags, 1);
 	t->album_id = album_id;
+	t->read_only = axis_storage_is_read_only_mode(self->storage);
+	t->running = g_steal_pointer(&running);
+	if (t->running != NULL) {
+		g_autoptr(AxisDbResult) row = NULL;
+		g_autofree gchar *plan = g_strdup_printf("%" ID, t->running->plan);
+		const gchar *of[2] = { id, plan };
+
+		/* (begun_at is set while the job reads the album's files.) */
+		if (!axis_db_pool_exec(self->pool, "SELECT (begun_at IS NOT NULL)::integer, error, extract(epoch FROM try_at)::bigint"
+		        " FROM music_tag_album WHERE album_id = $1::bigint AND plan_id = $2::bigint AND state = 'to_compare'", 2, of,
+		        &row, error)) {
+			axis_music_album_tags_free(t);
+			return FALSE;
+		}
+		t->waits = axis_db_result_get_n_rows(row) > 0;
+		if (t->waits) {
+			t->in_hand = int_at(row, 0, 0) != 0;
+			t->trouble = g_strdup(axis_db_result_get_text(row, 0, 1));
+			t->try_at = int_at(row, 0, 2);
+		}
+	}
 	if (axis_db_result_get_n_rows(last) > 0) {
 		t->compared = TRUE;
 		t->left_out = int_at(last, 0, 0) != 0;
@@ -175,10 +206,8 @@ axis_music_album_tags_load(
 	}
 	if (axis_db_result_get_n_rows(newer) > 0) {
 		t->plan = int_at(newer, 0, 0);
-		t->alone = int_at(newer, 0, 1) != 0;
-		t->failed = int_at(newer, 0, 2) != 0;
-		t->error = g_strdup(axis_db_result_get_text(newer, 0, 3));
-		t->try_at = int_at(newer, 0, 4);
+		t->failed = int_at(newer, 0, 1) != 0;
+		t->error = g_strdup(axis_db_result_get_text(newer, 0, 2));
 		if (!axis_music_fix_plan_look(self, t->plan, &t->now, &t->why, error)) {
 			axis_music_album_tags_free(t);
 			return FALSE;
@@ -209,6 +238,32 @@ found_line(const AxisMusicAlbumTags *t)
 	return g_string_free(out, FALSE);
 }
 
+/* What a comparison that goes on does with the album. */
+static HtmxNode *
+running_text(const AxisMusicAlbumTags *t)
+{
+	g_autofree gchar *far = axis_music_web_tags_running(t->running);
+	g_autofree gchar *said = NULL;
+
+	if (t->in_hand)
+		return axis_web_storage_text("notice", "This album is being compared now.");
+	if (t->trouble != NULL) {
+		g_autofree gchar *when = axis_web_format_time(t->try_at * G_USEC_PER_SEC, "now");
+
+		said = g_strdup_printf("This album could not be read: %s The next try is at %s.", t->trouble, when);
+		return axis_web_storage_text("notice notice-warning", said);
+	}
+	if (t->waits && t->running->same)
+		return axis_web_storage_text("notice", "This album waits for its turn: Axis makes one comparison at a time.");
+	if (t->waits)
+		said = g_strdup_printf("This album waits for its turn in a comparison that goes on: %s. To compare it by itself, "
+			"open that comparison and stop it first.", far);
+	else
+		said = g_strdup_printf("A comparison that goes on is done with this album already: %s. To compare the album again, "
+			"open that comparison and stop it first, or wait until it ends.", far);
+	return axis_web_storage_text("notice", said);
+}
+
 HtmxNode *
 axis_music_web_tags_card(
 	AxisMusic                 *self,
@@ -218,8 +273,9 @@ axis_music_web_tags_card(
 ){
 	HtmxNode *card = axis_web_storage_card("Tags");
 	AxisWebActionRow *row = axis_web_action_row_new(request);
-	const gboolean goes_on = t->plan > 0 && !t->failed && t->now == AXIS_MUSIC_FIX_PLAN_COMPARING;
-	g_autofree gchar *plan = g_strdup_printf("/music/tags/plans/%" ID, t->plan);
+	const gint64 plan_id = t->running != NULL ? t->running->plan : t->failed ? 0 : t->plan;
+	const gboolean has_plan = t->compared && !t->left_out;
+	g_autofree gchar *plan = g_strdup_printf("/music/tags/plans/%" ID, plan_id);
 	g_autofree gchar *album = g_strdup_printf("/music/tags/albums/%" ID, t->album_id);
 	HtmxP *line;
 
@@ -235,24 +291,22 @@ axis_music_web_tags_card(
 		ADD(card, axis_web_storage_text(NULL, "Axis can compare the tags of this album's files with what MusicBrainz says, "
 			"and list what it would change."));
 	}
-	if (goes_on && t->error == NULL) {
-		ADD(card, axis_web_storage_text("notice", t->alone ? "This album is being compared now." :
-			"This album waits for its turn in a comparison of several albums. Compared by itself, it goes first."));
-	} else if (goes_on) {
-		g_autofree gchar *when = axis_web_format_time(t->try_at * G_USEC_PER_SEC, "now");
-		g_autofree gchar *said = g_strdup_printf("This album could not be read: %s The next try is at %s.", t->error, when);
-
-		ADD(card, axis_web_storage_text("notice notice-warning", said));
-	} else if (t->failed) {
+	if (t->failed) {
 		g_autofree gchar *said = g_strdup_printf("The last comparison could not read this album: %s", t->error != NULL ?
 			t->error : "Axis does not know why.");
 
 		ADD(card, axis_web_storage_text("notice notice-warning", said));
-	} else if (t->plan > 0 && t->why != NULL) {
+	} else if (t->running == NULL && t->plan > 0 && t->why != NULL) {
 		g_autofree gchar *said = g_strdup_printf("%s This album was not compared by then.", t->why);
 
 		ADD(card, axis_web_storage_text("notice", said));
+	} else if (t->running == NULL && t->plan > 0 && t->now == AXIS_MUSIC_FIX_PLAN_COMPARING) {
+		ADD(card, axis_web_storage_text("notice", "The comparison that this album waits in is being stopped."));
 	}
+	if (t->running != NULL)
+		ADD(card, running_text(t));
+	if (t->read_only)
+		ADD(card, axis_web_storage_text("notice", AXIS_MUSIC_FIX_READ_ONLY_WORDS));
 	line = htmx_p_new();
 	htmx_element_add_class(HTMX_ELEMENT(line), "help");
 	ADD(line, axis_music_web_tags_words(axis_music_fix_tags(self) ? "Comparing only reads the files. Fix tags is on in " :
@@ -260,12 +314,15 @@ axis_music_web_tags_card(
 	ADD(line, axis_web_browser_link("/music/settings#fix-tags", "Music settings"));
 	ADD(line, axis_music_web_tags_words(", and this version of Axis cannot write the tags of files in your library."));
 	ADD(card, line);
-	if (t->compared && !on_plan)
+	/* (An album that is left out has no plan to read.) */
+	if (has_plan && !on_plan)
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, album, "Open the plan");
-	if (t->plan > 0 && !t->failed)
+	if (plan_id > 0)
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, plan, "Open the comparison");
-	if (!goes_on || !t->alone)
-		axis_music_web_tags_scope(axis_web_action_row_post(row, t->compared ? AXIS_WEB_ACTION_PLAIN : AXIS_WEB_ACTION_MAIN,
+	if (t->read_only)
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, AXIS_MUSIC_WEB_READ_ONLY_PLACE, AXIS_MUSIC_WEB_READ_ONLY_LABEL);
+	else if (t->running == NULL)
+		axis_music_web_tags_scope(axis_web_action_row_post(row, has_plan ? AXIS_WEB_ACTION_PLAIN : AXIS_WEB_ACTION_MAIN,
 			"/music/tags/compare", t->compared ? "Compare again" : "Compare tags"), "album", t->album_id);
 	if (axis_web_action_row_is_empty(row))
 		axis_web_action_row_free(row);
@@ -292,7 +349,7 @@ typedef struct
 
 /* The columns of AlbumWork.plan. */
 enum { A_ID, A_STATE, A_REASON, A_CERTAIN, A_CANDIDATES, A_WHOLE, A_COMPARED, A_FILES, A_CHANGING, A_MATCHING, A_ID3V1,
-	A_APEV2, A_APEV2_FIELDS, A_V24 };
+	A_APEV2, A_APEV2_FIELDS };
 /* Of AlbumWork.files. */
 enum { F_ID, F_PATH, F_VERDICT, F_REASON, F_LENGTH, F_TRACK_LENGTH, F_OUTLIER, F_AUDIO, F_SAME };
 /* Of AlbumWork.changes. */
@@ -333,8 +390,8 @@ album_run(
 	    !axis_db_pool_exec(self->pool, "SELECT a.id, a.state, a.reason, a.certain_by, cardinality(a.candidates),"
 	        " a.candidates_whole::integer, extract(epoch FROM a.compared_at)::bigint, count(f.id), count(*) FILTER (WHERE"
 	        " f.verdict = 'changes'), count(*) FILTER (WHERE f.verdict = 'matches'), count(*) FILTER (WHERE f.id3v1),"
-	        " count(*) FILTER (WHERE f.apev2), count(*) FILTER (WHERE f.apev2_keys <> '{}'), count(*) FILTER (WHERE"
-	        " f.id3_version = '2.4') FROM (SELECT * FROM music_tag_album WHERE album_id = $1::bigint AND state IN"
+	        " count(*) FILTER (WHERE f.apev2), count(*) FILTER (WHERE f.apev2_keys <> '{}')"
+	        " FROM (SELECT * FROM music_tag_album WHERE album_id = $1::bigint AND state IN"
 	        " ('planned', 'left', 'skipped') ORDER BY id DESC LIMIT 1) a LEFT JOIN music_tag_file f ON f.tag_album_id = a.id"
 	        " GROUP BY a.id, a.state, a.reason, a.certain_by, a.candidates, a.candidates_whole, a.compared_at", 1, params,
 	        &work->plan, &work->error) ||
@@ -416,7 +473,6 @@ numbers_card(AlbumWork *work)
 	const gint64 id3v1 = int_at(work->plan, 0, A_ID3V1);
 	const gint64 apev2 = int_at(work->plan, 0, A_APEV2);
 	const gint64 fields = int_at(work->plan, 0, A_APEV2_FIELDS);
-	const gint64 v24 = int_at(work->plan, 0, A_V24);
 	const guint reasons = axis_db_result_get_n_rows(work->left);
 	g_autofree gchar *files = axis_music_web_tags_counted(int_at(work->plan, 0, A_FILES), "file", "files");
 	g_autofree gchar *when = axis_web_format_time(int_at(work->plan, 0, A_COMPARED) * G_USEC_PER_SEC, "");
@@ -438,11 +494,12 @@ numbers_card(AlbumWork *work)
 	if (reasons > 0) {
 		HtmxUl *list = htmx_ul_new();
 
-		ADD(card, axis_web_storage_text(NULL, "Left as they are:"));
+		ADD(card, axis_web_storage_text(NULL, "Why Axis leaves a file as it is, and how many files. Axis does not touch "
+			"such a file, and you need to do nothing about it:"));
 		for (i = 0; i < reasons; i++) {
 			const gchar *words = axis_music_fix_file_reason_words(axis_db_result_get_text(work->left, i, 0));
 			g_autofree gchar *count = axis_music_web_tags_counted(int_at(work->left, i, 1), "file", "files");
-			g_autofree gchar *item = g_strdup_printf("%s: %s.", count, words != NULL ? words : "For another reason");
+			g_autofree gchar *item = g_strdup_printf("%s: %s", words != NULL ? words : "For another reason", count);
 
 			ADD(list, htmx_li_new_with_text(item));
 		}
@@ -459,11 +516,6 @@ numbers_card(AlbumWork *work)
 		g_autofree gchar *some = axis_music_web_tags_counted(fields, "APEv2 tag holds a title, an artist or other values that "
 			"Axis writes. A player that reads it may show those in place of the new tag's.", "APEv2 tags hold titles, artists "
 			"or other values that Axis writes. A player that reads them may show those in place of the new tag's.");
-
-		ADD(card, axis_web_storage_text(NULL, some));
-	}
-	if (v24 > 0) {
-		g_autofree gchar *some = axis_music_web_tags_counted(v24, "file has an ID3v2.4 tag.", "files have an ID3v2.4 tag.");
 
 		ADD(card, axis_web_storage_text(NULL, some));
 	}
@@ -645,6 +697,10 @@ album_done(
 	back = htmx_p_new();
 	ADD(back, axis_web_browser_link(album, "Open the album"));
 	ADD(content, back);
+	if (work->tags != NULL && work->tags->running != NULL &&
+	    g_strcmp0(htmx_request_get_query_param(request, "done"), "held") == 0)
+		ADD(content, axis_web_storage_text("notice notice-ok", "Nothing was started: a comparison that goes on has this "
+			"album."));
 	if (work->tags != NULL)
 		ADD(content, axis_music_web_tags_card(self, request, work->tags, TRUE));
 	if (work->plan == NULL || axis_db_result_get_n_rows(work->plan) == 0) {
@@ -776,7 +832,8 @@ left_done(
 	ADD(content, axis_web_page_intro("The files whose tags Axis would not change, for one reason. "
 		AXIS_MUSIC_WEB_READS_ONLY));
 	count = axis_music_web_tags_counted(total, "file", "files");
-	why = g_strdup_printf("%s: %s.", count, words != NULL ? words : "For another reason");
+	why = g_strdup_printf("%s: %s. Axis does not touch such a file, and you need to do nothing about it.", words != NULL ?
+		words : "For another reason", count);
 	ADD(content, axis_web_storage_text(NULL, why));
 	back = htmx_p_new();
 	ADD(back, axis_web_browser_link(plan, "Open the comparison"));
@@ -809,6 +866,15 @@ left_done(
 	return axis_web_page_respond(request, "Files left as they are", HTMX_NODE(content));
 }
 
+/* Whether @code can be a reason, as the check of music_tag_file has it. */
+static gboolean
+is_code(const gchar *code)
+{
+	const gsize n = strlen(code);
+
+	return n > 0 && n <= 40 && strspn(code, "abcdefghijklmnopqrstuvwxyz0123456789_") == n;
+}
+
 static HtmxResponse *
 handle_left(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
@@ -816,7 +882,7 @@ handle_left(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	const gint64 id = param_id(params);
 	LeftWork *work;
 
-	if (id <= 0 || reason == NULL)
+	if (id <= 0 || reason == NULL || !is_code(reason))
 		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
 	work = g_new0(LeftWork, 1);
 	work->id = id;

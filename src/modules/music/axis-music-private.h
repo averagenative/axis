@@ -617,6 +617,10 @@ axis_music_web_fix_keep_posted(HtmxRequest *request);
 #define AXIS_MUSIC_WEB_READS_ONLY "Nothing on this page writes, moves or renames a file, and this version of Axis " \
 	"cannot write the tags of files in your library at all."
 
+/* Where read-only storage is switched off. */
+#define AXIS_MUSIC_WEB_READ_ONLY_PLACE "/admin/settings#setting-storage-read_only"
+#define AXIS_MUSIC_WEB_READ_ONLY_LABEL "Open the setting Read-only storage"
+
 /* Tag plans, a comparison's page and the presses that start, stop and go on
  * with one (axis-music-web-tags.c); an album's plan, and the files left as
  * they are (axis-music-web-tags-album.c).  Both called by
@@ -669,6 +673,10 @@ axis_music_web_tags_counted(
 	const gchar *one,
 	const gchar *many
 );
+
+/* "Every album, 500 of 2,400 albums done". */
+gchar *
+axis_music_web_tags_running(const AxisMusicFixRunning *running);
 
 /* A form's hidden scope and id, for a post to /music/tags/compare. */
 void

@@ -715,21 +715,30 @@ To compare more than one album:
    - For one artist, open the artist's page and select **Compare these
      albums' tags**.
 2. Read the page that opens. It says how many albums and files Axis reads.
-3. Select the filled button to start, or **Leave them**.
+3. To start, select **Compare every album's tags**, or **Compare these
+   albums' tags** for a folder or an artist. To go back, select **Leave
+   them**.
 
 A large collection takes hours, because a comparison gives way to other work.
 Axis rests after each file. Before each album it waits, for up to a minute,
 while an import, a conversion, a scan or the recognition of music runs. You
-can leave the page: **Tag plans** lists each comparison and how far it is. An
-album that you compare by itself goes before a longer comparison.
+can leave the page: **Tag plans** lists each comparison and how far it is.
+While you keep a comparison's page open, Axis updates how far it is every few
+seconds, and the numbers of what it found every minute.
 
 To stop a comparison, open it from **Tag plans** and select **Stop
 comparing**. The albums compared until then stay compared. To compare the
 rest later, select **Go on comparing** on the same page. Axis never goes on
 with a stopped comparison by itself.
 
-If you ask for the same albums again while they're being compared, Axis shows
-you the comparison that runs and doesn't start another.
+Axis compares an album in one comparison at a time. If you ask for albums and
+a comparison that goes on has at least one of them, Axis starts nothing. It
+shows you which comparison that is and how far it is. To start yours, select
+**Open the comparison**, select **Stop comparing** there, and ask again. You
+can also wait until the other comparison ends.
+
+You can't compare tags while the setting **Read-only storage** is on. In that
+mode a comparison reads no file, so the pages say so and link to the setting.
 
 These are the outcomes that need something from you:
 
@@ -738,7 +747,7 @@ These are the outcomes that need something from you:
 | A file of the album changed since the last scan | Scan the album's library folder, and then compare the album again |
 | Axis isn't sure which edition the files are | Choose the release on the album's page, and compare the album again. Until then, Axis would leave the facts of the release as they are |
 | Axis isn't sure that the folder holds the album | Answer the question in **Music on disk** |
-| An album could not be read | Look at the error, which names the file. Axis tries the album five times, over about two and a half hours, and goes on with the others meanwhile |
+| An album could not be read | Look at the error, which names the file. Axis tries the album five times, over about two and a half hours, and goes on with the others meanwhile. In a comparison that was cancelled or stopped, Axis tries it again only after you select **Go on comparing** |
 
 ### Choose what Fix tags keeps
 

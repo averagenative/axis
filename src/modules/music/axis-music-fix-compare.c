@@ -2068,8 +2068,8 @@ typedef enum
 	STORE_AGAIN	/* the album changed since it was read: nothing is stored */
 } Stored;
 
-/* The album's comparison in one transaction: its files, itself, what was
- * compared of it before gone, and its plan ready when it was the last.  Under
+/* The album's comparison in one transaction: its files, itself, its rows in
+ * older plans gone, and its plan ready when it was the last.  Under
  * the album's lock it is seen first whether the album is still as it was
  * read, and whether a newer plan of it was compared meanwhile: that one then
  * stays, and this one's row goes with nothing stored. */
@@ -2083,6 +2083,7 @@ store(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) state = NULL;
 	g_autoptr(AxisDbResult) newer = NULL;
+	g_autoptr(AxisDbResult) olds = NULL;
 	g_autofree gchar *id = int_text(album->id);
 	g_autofree gchar *tag_album = int_text(album->tag_album);
 	g_autofree gchar *plan = int_text(album->plan);
@@ -2157,13 +2158,18 @@ store(
 	params[1] = tag_album;
 	params[2] = plan;
 	if (!axis_db_conn_exec(conn, "WITH old AS (DELETE FROM music_tag_album WHERE album_id = $1::bigint"
-	        " AND id < $2::bigint AND state <> 'to_compare' RETURNING plan_id, id)"
-	        " UPDATE music_tag_plan p SET state = 'superseded' WHERE p.id IN (SELECT plan_id FROM old)"
-	        " AND p.id <> $3::bigint AND NOT EXISTS (SELECT 1 FROM music_tag_album a WHERE a.plan_id = p.id"
-	        " AND a.id NOT IN (SELECT id FROM old))", 3, params, NULL, error))
+	        " AND id < $2::bigint RETURNING plan_id, id), gone AS (UPDATE music_tag_plan p SET state = 'superseded'"
+	        " WHERE p.id IN (SELECT plan_id FROM old) AND p.id <> $3::bigint AND NOT EXISTS (SELECT 1 FROM music_tag_album a"
+	        " WHERE a.plan_id = p.id AND a.id NOT IN (SELECT id FROM old)))"
+	        " SELECT '{' || string_agg(id::text, ',') || '}' FROM (SELECT plan_id AS id FROM old UNION SELECT $3::bigint) x",
+	        3, params, &olds, error))
 		goto out;
+	g_free(plans);
+	plans = g_strdup(axis_db_result_get_text(olds, 0, 0));
 
 finish:
+	/* (An older plan that was cancelled or stopped had the album still to be
+	 * compared, and it may have been its last.) */
 	if (!axis_music_fix_plan_settle(conn, plans, error))
 		goto out;
 	stored = axis_db_conn_commit(conn, error) ? STORE_DONE : STORE_FAILED;
