@@ -438,7 +438,7 @@ release_text(AlbumWork *work)
 	album = g_strdup_printf("/music/albums/%" ID "#releases", work->id);
 	if (int_at(work->plan, 0, A_WHOLE) != 0 && candidates > 1)
 		text = g_strdup_printf("Axis is not sure which edition these files are: they may be any of %" ID ". It would keep the "
-			"facts of their release, its date and the numbers of tracks and discs as they are, and each value that these "
+			"facts of their release, their date and the numbers of tracks and discs as they are, and each value that these "
 			"editions write differently. To have the rest written too, ", candidates);
 	else
 		text = g_strdup("Axis is not sure which edition these files are. It would write only the album's MusicBrainz id and "

@@ -267,7 +267,7 @@ While the setting "Write tags at import" is on, which it is by default, Axis SHA
 
 #### Scenario: An album is tagged
 - **WHEN** a download of "Copperfen Nights" in MP3 or FLAC is taken
-- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers with their totals, the album artist and the title, and every other byte of the download's file: its audio, its pictures, its ReplayGain and its other tags
+- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, the year of the album's first release as its date, its track and disc numbers with their totals, the album artist and the title, and every other byte of the download's file: its audio, its pictures, its ReplayGain and its other tags
 
 #### Scenario: An Ogg, Opus or M4A album
 - **WHEN** a download of "Copperfen Nights" in Ogg Vorbis, Opus or M4A is taken
@@ -1358,7 +1358,7 @@ Only an administrator SHALL be able to start, stop or go on with a comparison, o
 - **THEN** it is compared next after the album in hand, and the long comparison then goes on where it was
 
 ### Requirement: A plan shows every change before anything is written
-For each file, a plan SHALL list each field Axis owns there with its value now and after, and whether the write adds, changes, changes in style only, removes, keeps or leaves it, and SHALL list every frame or comment that the write removes or replaces, with why. A field SHALL be left as is when its value is the same as Axis's: texts compared as decoded text, numbers as numbers, a number and its total apart, dates as written, and lists as their values, and SHALL be shown as the same only when a write would leave the same bytes. A date of the file that is more precise than Axis's and agrees with it SHALL NOT be shortened; it SHALL be changed only where it contradicts Axis's or says less. A value that Axis does not have whole SHALL NOT be planned, stored or shown, and an artist or album artist field that holds several values SHALL be kept as it is. A file in which every field is left as is or kept SHALL NOT be written. Its head SHALL state the outcome in numbers. Making, comparing or showing a plan SHALL write no file. A comparison SHALL store a plan only of the album as it is when the plan is stored, with what a person keeps at that time, and an older comparison that ends after a newer one SHALL store nothing. Each comparison of an album SHALL supersede its older plan, whose rows SHALL be deleted unless a run wrote from it, and kept for its undo when one did. When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one, the plan SHALL say that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album. A plan SHALL say how many of its files have an ID3v1 or APEv2 tag, and that it stays, and SHALL count apart the APEv2 tags that hold fields Axis owns.
+For each file, a plan SHALL list each field Axis owns there with its value now and after, and whether the write adds, changes, changes in style only, removes, keeps or leaves it, and SHALL list every frame or comment that the write removes or replaces, with why. A field SHALL be left as is when its value is the same as Axis's: texts compared as decoded text, numbers as numbers, a number and its total apart, dates as written, and lists as their values, and SHALL be shown as the same only when a write would leave the same bytes. The date SHALL be the year of the album's first release, never the edition's date: a file whose date says that year, alone or in a fuller date, SHALL be left as it is, and no date SHALL be planned where Axis does not know when the album first came out. An original date of the file that is more precise than Axis's and agrees with it SHALL NOT be shortened; it SHALL be changed only where it contradicts Axis's or says less. A value that Axis does not have whole SHALL NOT be planned, stored or shown, and an artist or album artist field that holds several values SHALL be kept as it is. A file in which every field is left as is or kept SHALL NOT be written. Its head SHALL state the outcome in numbers. Making, comparing or showing a plan SHALL write no file. A comparison SHALL store a plan only of the album as it is when the plan is stored, with what a person keeps at that time, and an older comparison that ends after a newer one SHALL store nothing. Each comparison of an album SHALL supersede its older plan, whose rows SHALL be deleted unless a run wrote from it, and kept for its undo when one did. When a Navidrome serves the folder, and the plan writes a MusicBrainz album id that the files did not have, or another one, the plan SHALL say that Navidrome gives the album a new id, that its star, rating and play counts move to it, and that an app that kept the old id sees a new album. A plan SHALL say how many of its files have an ID3v1 or APEv2 tag, and that it stays, and SHALL count apart the APEv2 tags that hold fields Axis owns.
 
 #### Scenario: The preview
 - **WHEN** an administrator opens the plan of "Copperfen Nights", whose release is certain and whose 12 files lack MusicBrainz ids and name another release's label
@@ -1379,6 +1379,14 @@ For each file, a plan SHALL list each field Axis owns there with its value now a
 #### Scenario: A more precise date
 - **WHEN** a file's original date is 2019-03-01, and Axis has only the year 2019
 - **THEN** the date is left as it is; and when Axis has 2018, or 2019-03-02, it is changed
+
+#### Scenario: The date is the album's first year
+- **WHEN** "Copperfen Nights" first came out on 2002-10-08, its files name an edition of 2003-04-06 and have the date 2002, and a plan of the album is made
+- **THEN** the date is left as it is, the original date 2002-10-08 is added (in ID3v2.3, its year), and 2003-04-06 is planned in no field; and a file with the date 2003-04-06 gets 2002, while one with 2002-12-24 is left as it is
+
+#### Scenario: The album's first release is not known
+- **WHEN** Axis knows the date of the edition that the files name, and not when the album first came out
+- **THEN** the plan changes, adds and removes no date
 
 #### Scenario: Several artists in a file
 - **WHEN** a file has two artist values, "Bo Sample" and "Cato Example", and Axis has the credit "Bo Sample feat. Cato Example"

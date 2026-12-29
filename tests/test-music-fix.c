@@ -1553,24 +1553,31 @@ test_dates(Fixture *fx, gconstpointer data)
 	sql(fx, "UPDATE meta_music_release SET date_precision = 'day'; UPDATE meta_title SET date_precision = 'day'");
 	compare(fx);
 	assert_change(fx, 1, "DATE", "same: 2019-03-01 -> 2019-03-01");
-	assert_change(fx, 3, "TDRC", "kept more_precise: 2019-03-01T12:30:00 -> 2019-03-01");
+	assert_change(fx, 3, "TDRC", "kept more_precise: 2019-03-01T12:30:00 -> 2019");
+	/* The edition's own date is no reason for a change. */
+	sql(fx, "UPDATE meta_music_release SET release_date = '2020-05-05'");
+	compare(fx);
+	assert_album(fx, "planned person");
+	assert_change(fx, 1, "DATE", "same: 2019-03-01 -> 2019-03-01");
+	assert_change(fx, 2, "TDAT", "same: 0103 -> 0103");
+	assert_change(fx, 3, "TDRC", "kept more_precise: 2019-03-01T12:30:00 -> 2019");
 	sql(fx, "UPDATE music_album SET chosen_release_id = NULL; UPDATE meta_title SET release_date = NULL,"
 		" date_precision = NULL");
 	compare(fx);
 	assert_album(fx, "planned");
 	assert_change(fx, 1, "ORIGINALDATE", "same: 2019-03-01 -> 2019-03-01");
 	assert_change(fx, 3, "TDOR", "same: 2019-03-01 -> 2019-03-01");
-	/* Other days. */
+	/* Another day of the album's first release, in another year. */
 	sql(fx, "UPDATE music_album SET chosen_release_id = (SELECT id FROM meta_music_release WHERE mbid = '" FIRST "');"
 		"UPDATE meta_music_release SET release_date = '2019-03-02';"
 		"UPDATE meta_title SET release_date = '2018-11-02', date_precision = 'day'");
 	compare(fx);
-	assert_change(fx, 1, "DATE", "changed: 2019-03-01 -> 2019-03-02");
+	assert_change(fx, 1, "DATE", "changed: 2019-03-01 -> 2018");
 	assert_change(fx, 1, "ORIGINALDATE", "changed: 2019-03-01 -> 2018-11-02");
 	assert_change(fx, 1, "ORIGINALYEAR", "changed: 2019 -> 2018");
-	assert_change(fx, 2, "TYER", "same: 2019 -> 2019");
-	assert_change(fx, 2, "TDAT", "changed: 0103 -> 0203");
-	assert_change(fx, 3, "TDRC", "changed: 2019-03-01T12:30:00 -> 2019-03-02");
+	assert_change(fx, 2, "TYER", "changed: 2019 -> 2018");
+	assert_change(fx, 2, "TDAT", "removed written_once: 0103 -> -");
+	assert_change(fx, 3, "TDRC", "changed: 2019-03-01T12:30:00 -> 2018");
 	assert_change(fx, 3, "TDOR", "changed: 2019-03-01 -> 2018-11-02");
 }
 
@@ -1609,15 +1616,134 @@ test_date_forms(Fixture *fx, gconstpointer data)
 	assert_change(fx, 2, "TORY", "kept more_precise: 2019-03-01 -> 2019");
 	assert_change(fx, 3, "TDRC", "kept more_precise: 2019-03 -> -");
 	assert_change(fx, 3, "TORY", "changed: 2019-00-00 -> 2019");
-	/* A part of Axis's date gives way to the whole; ID3v2.3's original date
-	 * is a year whatever Axis has. */
+	/* A part of Axis's original date gives way to the whole; ID3v2.3's is a
+	 * year whatever Axis has, and the date is one in every file. */
 	sql(fx, "UPDATE meta_music_release SET release_date = '2019-03-01', date_precision = 'day';"
 		"UPDATE meta_title SET release_date = '2019-03-01', date_precision = 'day'");
 	compare(fx);
 	assert_change(fx, 1, "ORIGINALDATE", "changed: 1 March 2019 -> 2019-03-01");
 	assert_change(fx, 2, "TORY", "kept more_precise: 2019-03-01 -> 2019");
-	assert_change(fx, 3, "TDRC", "removed written_once: 2019-03 -> -");
-	assert_change(fx, 3, "TDAT", "added: - -> 0103");
+	assert_change(fx, 3, "TDRC", "kept more_precise: 2019-03 -> -");
+}
+
+/* An album that first came out on 2002-10-08, whose files name an edition of
+ * 2003-04-06, compared: a FLAC file of @entries, and MP3s of ID3v2.3 and 2.4
+ * with the dates @old (TYER, TDAT) and @new (TDRC), each nullable. */
+static void
+compare_reissue(
+	Fixture            *fx,
+	const gchar *const *entries,
+	const gchar *const  old[2],
+	const gchar        *new
+){
+	g_autoptr(GByteArray) f2 = old_frames("Paper Harbour", "2/3", FIRST);
+	g_autoptr(GByteArray) f3 = g_byte_array_new();
+	g_autoptr(GByteArray) b2 = NULL;
+	g_autoptr(GByteArray) b3 = NULL;
+
+	put_songs(fx, first_release);
+	put_flac(fx, 1, entries);
+	if (old[0] != NULL)
+		text(f2, 3, "TYER", 0, old[0]);
+	if (old[1] != NULL)
+		text(f2, 3, "TDAT", 0, old[1]);
+	b2 = mp3_of(f2);
+	put_file(fx, 2, "mp3", b2);
+	text(f3, 4, "TIT2", 3, "Quiet Engine");
+	if (new != NULL)
+		text(f3, 4, "TDRC", 3, new);
+	b3 = mp3_24_of(f3);
+	put_file(fx, 3, "mp3", b3);
+	make_chosen(fx);
+	sql(fx, "UPDATE meta_music_release SET release_date = '2003-04-06', date_precision = 'day';"
+		"UPDATE meta_title SET year = 2002, release_date = '2002-10-08', date_precision = 'day'");
+	compare(fx);
+	assert_album(fx, "planned person");
+}
+
+/* How many rows of the date the last comparison would write. */
+static void
+assert_dates_written(
+	Fixture     *fx,
+	const gchar *expected
+){
+	assert_q(fx, expected, "SELECT count(*) FROM music_tag_change WHERE field = 'date'"
+		" AND action NOT IN ('same', 'kept')");
+}
+
+/* Spec (music): The date is the album's first year.  Files that say so are
+ * left, whichever edition they name, and get the original date. */
+static void
+test_first_year(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const entries[] = { "TITLE=Lantern Song", "DATE=2002", "MUSICBRAINZ_ALBUMID=" FIRST, NULL };
+	static const gchar *const old[2] = { "2002", NULL };
+
+	(void)data;
+	compare_reissue(fx, entries, old, "2002");
+	assert_dates_written(fx, "0");
+	assert_change(fx, 1, "DATE", "same: 2002 -> 2002");
+	assert_change(fx, 2, "TYER", "same: 2002 -> 2002");
+	assert_change(fx, 3, "TDRC", "same: 2002 -> 2002");
+	assert_change(fx, 1, "ORIGINALDATE", "added: - -> 2002-10-08");
+	assert_change(fx, 2, "TORY", "added: - -> 2002");
+	assert_change(fx, 3, "TDOR", "added: - -> 2002-10-08");
+	/* The edition's date is planned nowhere. */
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_change WHERE after LIKE '%2003%'");
+}
+
+/* A date of another year, the edition's here, gives way to the first year
+ * with its day; a file without one gets the year. */
+static void
+test_first_year_wrong(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const entries[] = { "TITLE=Lantern Song", "DATE=2003-04-06", "YEAR=2002", NULL };
+	static const gchar *const old[2] = { "2003", "0604" };
+
+	(void)data;
+	compare_reissue(fx, entries, old, NULL);
+	assert_change(fx, 1, "DATE", "changed: 2003-04-06 -> 2002");
+	assert_change(fx, 1, "YEAR", "removed written_once: 2002 -> -");
+	assert_change(fx, 2, "TYER", "changed: 2003 -> 2002");
+	assert_change(fx, 2, "TDAT", "removed written_once: 0604 -> -");
+	assert_change(fx, 3, "TDRC", "added: - -> 2002");
+	assert_dates_written(fx, "5");
+}
+
+/* A fuller date of the first year is left, whichever day it says and however
+ * it is written, with what else the file has of it. */
+static void
+test_first_year_fuller(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const entries[] = { "TITLE=Lantern Song", "DATE=2002/10/8", "YEAR=2002", NULL };
+	static const gchar *const old[2] = { "2002", "0810" };
+
+	(void)data;
+	compare_reissue(fx, entries, old, "2002-12-24");
+	assert_dates_written(fx, "0");
+	assert_change(fx, 1, "DATE", "kept more_precise: 2002/10/8 -> 2002-10-08");
+	assert_change(fx, 1, "YEAR", "kept more_precise: 2002 -> -");
+	assert_change(fx, 2, "TYER", "same: 2002 -> 2002");
+	assert_change(fx, 2, "TDAT", "same: 0810 -> 0810");
+	assert_change(fx, 3, "TDRC", "same: 2002-12-24 -> 2002-12-24");
+}
+
+/* Where Axis does not know when the album first came out, no date is planned,
+ * whatever it knows of the edition. */
+static void
+test_first_year_unknown(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const entries[] = { "TITLE=Lantern Song", "DATE=2001", NULL };
+	static const gchar *const old[2] = { "2003", "0604" };
+
+	(void)data;
+	compare_reissue(fx, entries, old, NULL);
+	sql(fx, "UPDATE meta_title SET year = NULL, release_date = NULL, date_precision = NULL");
+	compare(fx);
+	assert_album(fx, "planned person");
+	assert_dates_written(fx, "0");
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_change WHERE field = 'original_date'");
+	assert_q(fx, "t", "SELECT count(*) > 0 FROM music_tag_change WHERE action = 'changed'");
 }
 
 /* A value that Axis has cut, or that the catalogue may have, is not planned:
@@ -4351,6 +4477,10 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/fix/changes", Fixture, NULL, test_changes);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/dates", Fixture, NULL, test_dates);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/date-forms", Fixture, NULL, test_date_forms);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/first-year", Fixture, NULL, test_first_year);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/first-year-wrong", Fixture, NULL, test_first_year_wrong);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/first-year-fuller", Fixture, NULL, test_first_year_fuller);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/first-year-unknown", Fixture, NULL, test_first_year_unknown);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/too-long", Fixture, NULL, test_too_long);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/two-values", Fixture, NULL, test_two_values);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/several-artists", Fixture, NULL, test_several_artists);
