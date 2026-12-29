@@ -80,6 +80,11 @@
 # two tests of those pages, from the 100 seconds it took there, and by 15 for
 # the six of Delete this copy, and 20 for the twelve of the review of pull
 # request 239 (estimates).
+# test-books-irc, test-conversion and test-web-music had each passed after
+# more than 80% of their limits (889 of 1050 s, 1263 of 1386 and 575 of 600),
+# and are set to the means of the runs on GitHub of 2026-12-28 and 29, pushes
+# to main and pull requests, that ran them: 657 s of 25 runs (395 to 889),
+# 938 s of 26 (545 to 1263) and 353 s of 24 (172 to 575).
 
 test-analysis 75
 test-analysis-name 0
@@ -92,7 +97,7 @@ test-book-read 6
 test-books 504
 test-books-convert 99
 test-books-import-folder 990
-test-books-irc 525
+test-books-irc 657
 test-books-sources 350
 test-compat-db 91
 test-compat-jellyfin 0
@@ -102,7 +107,7 @@ test-compat-navidrome 40
 test-compat-notify 65
 test-compat-unit 0
 test-config 0
-test-conversion 693
+test-conversion 938
 test-conversion-options 0
 test-conversion-run-estimate 0
 test-conversion-runs 261
@@ -249,7 +254,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
-test-web-music 135
+test-web-music 353
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0
