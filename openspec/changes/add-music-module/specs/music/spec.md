@@ -1212,7 +1212,37 @@ An album's release SHALL be certain only when a person chose it, when every file
 - **THEN** recognition fills its record from what it stored, the folder's album and release stay, and until then a plan of it treats its release as not certain, with the matched release its only candidate, so that only the release group id and the original date are written
 
 ### Requirement: A comparison of many albums starts on request and gives way
-Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that goes on SHALL NOT compare a finished album again. After each file that it looked at, also one that it could not read, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read, or during which Axis itself ends, SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. A newer comparison SHALL take over the albums that an older one has still to compare, unless the older one goes first. A comparison SHALL end when no album of it is left to compare, also when the last one was removed from Axis. A comparison that was cancelled, or whose job failed for good, SHALL NOT go on by itself, and Axis SHALL be able to say which of the two it was and why. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
+Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that goes on SHALL NOT compare a finished album again. After each file that it looked at, also one that it could not read, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read, or during which Axis itself ends, SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. No request SHALL start a comparison while one that goes on has at least one of its albums. A comparison SHALL end when no album of it is left to compare, also when the last one was removed from Axis. A comparison that was cancelled, or whose job failed for good, SHALL NOT go on by itself, and Axis SHALL be able to say which of the two it was and why. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
+
+Only an administrator SHALL be able to start, stop or go on with a comparison, or to see one, and only by a form with the session's token. A comparison of more than one album SHALL start only from a page that states how many albums and files are read, that no file is written, that it can take hours, what it waits for, and how to stop it. A request for albums of which a comparison that goes on has at least one SHALL start none, SHALL name that comparison and say how far it is, and SHALL leave its albums in it. While read-only storage is on, no comparison SHALL start or go on, and the pages SHALL say so. A press of **Stop comparing** SHALL stop the comparison also at the moment when its job queues the next one. The pages SHALL say that a comparison goes on, or that an album is tried again, only while that is so. A comparison that was cancelled or stopped SHALL offer to go on with the albums that are left. The pages SHALL give each reason in words, and SHALL show values out of files as text.
+
+#### Scenario: Every album, asked about first
+- **WHEN** an administrator selects **Compare every album's tags** in Tag plans
+- **THEN** a page says how many albums and files are read, that nothing is written, that it takes hours and how to stop it, and nothing is compared until the administrator confirms there
+
+#### Scenario: A second press
+- **WHEN** a person asks for every album to be compared while such a comparison goes on
+- **THEN** the page of the one that goes on opens and says so, and no plan and no job is made
+
+#### Scenario: An artist while every album is compared
+- **WHEN** a person asks for an artist's albums while a comparison of every album goes on, with 2,300 of 2,400 albums done
+- **THEN** the page says "Every album, 2,300 of 2,400 albums done", offers **Open the comparison** and no start, and the comparison of every album keeps its 2,400 albums
+
+#### Scenario: Read-only storage
+- **WHEN** an administrator opens the question, or posts its answer, while read-only storage is on
+- **THEN** Axis says that a comparison reads no file in that mode, leads to the setting, and starts none
+
+#### Scenario: Stopped, and gone on with
+- **WHEN** a person selects **Stop comparing** at the 121st of 2,400 albums, and **Go on comparing** the next day
+- **THEN** nothing is compared in between, the page says that it was cancelled, and the 120 albums are not compared again
+
+#### Scenario: A viewer
+- **WHEN** a person who is not an administrator opens a comparison's address, or posts to start, stop or go on with one
+- **THEN** Axis refuses it, and no comparison starts, stops or goes on
+
+#### Scenario: A hostile value
+- **WHEN** a file's album tag is `<script>alert(1)</script>`
+- **THEN** the album's plan shows those characters as text, and no script runs
 
 #### Scenario: Nothing is compared by itself
 - **WHEN** Axis is updated to a version that can compare tags, and runs with its schedules and no person's request

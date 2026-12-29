@@ -21,7 +21,8 @@
  * tried a few times and then left with what was wrong.  How a comparison
  * stands is the plan's state and its jobs' together: axis_music_fix_plan_look()
  * says it, so that one whose job was cancelled or has failed is never taken
- * for one that goes on.
+ * for one that goes on.  axis_music_fix_plan_ask(), _stop() and _go_on() are
+ * a person's presses on the pages (axis-music-web-tags.c).
  *
  * It writes rows of the database and no file.
  */
@@ -133,6 +134,19 @@ axis_music_fix_plan_settle(
 		" WHERE p.id = x.id AND p.state = 'comparing' AND x.left_over = 0", 1, params, NULL, error);
 }
 
+/* The albums a that @scope ($1) of @id ($2) is of. */
+#define ASKED "CASE $1::text WHEN 'album' THEN a.id = $2::bigint WHEN 'artist' THEN EXISTS (SELECT 1" \
+	"  FROM meta_music_credit c WHERE c.title_id = a.title_id AND c.artist_id = $2::bigint)" \
+	"  WHEN 'folder' THEN EXISTS (SELECT 1 FROM music_file g JOIN library_file h ON h.id = g.file_id" \
+	"  WHERE g.album_id = a.id AND h.root_id = $2::bigint) ELSE true END"
+
+/* A job of the plan p that waits or runs. */
+#define LIVE_JOBS "FROM job j WHERE j.kind = '" AXIS_MUSIC_FIX_COMPARE_KIND "' AND j.state IN ('queued', 'running')" \
+	" AND j.payload->>'plan' = p.id::text"
+
+/* The plan p goes on.  (One that is being stopped does not.) */
+#define GOES_ON "p.state = 'comparing' AND EXISTS (SELECT 1 " LIVE_JOBS " AND NOT j.cancel_requested)"
+
 /* The plan's rows, and its job, in the transaction of @conn. */
 static gboolean
 make_plan(
@@ -177,28 +191,27 @@ make_plan(
 	        " SELECT $3::bigint, y.id, row_number() OVER (ORDER BY y.volume, y.root, y.path, y.id) - 1 FROM ("
 	        "SELECT a.id, min(lf.volume_id) AS volume, min(lf.root_id) AS root, min(lf.rel_path) AS path"
 	        " FROM music_album a LEFT JOIN music_file f ON f.album_id = a.id LEFT JOIN library_file lf ON lf.id = f.file_id"
-	        " WHERE CASE $1::text WHEN 'album' THEN a.id = $2::bigint WHEN 'artist' THEN EXISTS (SELECT 1"
-	        "  FROM meta_music_credit c WHERE c.title_id = a.title_id AND c.artist_id = $2::bigint)"
-	        "  WHEN 'folder' THEN EXISTS (SELECT 1 FROM music_file g JOIN library_file h ON h.id = g.file_id"
-	        "  WHERE g.album_id = a.id AND h.root_id = $2::bigint) ELSE true END"
-	        " GROUP BY a.id HAVING $1::text = 'album' OR count(f.id) > 0) y ORDER BY y.id RETURNING id", 3, params, &albums,
-	        error))
+	        " WHERE " ASKED " GROUP BY a.id HAVING $1::text = 'album' OR count(f.id) > 0) y ORDER BY y.id RETURNING id", 3,
+	        params, &albums, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(albums) == 0) {
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND,
 			"No album there has a song on disk, so there is nothing to compare.");
 		return FALSE;
 	}
-	/* Older plans give these albums up where they are still to be compared,
-	 * unless the older plan goes first in the queue: one that a person asked
-	 * for by itself is compared before the many.  (The plans are locked in
-	 * the order of their ids after the albums, as a comparison that is stored
-	 * locks them.) */
+	/* Older plans that go on give these albums up where they are still to be
+	 * compared, unless the older plan goes first in the queue: one that a
+	 * person asked for by itself is compared before the many.  (A person's
+	 * press never comes here while such a plan goes on: plan_of().)  One that
+	 * was cancelled or stopped keeps its albums, and says how many it has
+	 * left, until they are compared.  (The plans are locked in the order of
+	 * their ids after the albums, as a comparison that is stored locks
+	 * them.) */
 	params[0] = plan_text;
 	params[1] = scope == AXIS_MUSIC_FIX_SCOPE_ALBUM ? "{album,artist,folder,all}" :
 		scope == AXIS_MUSIC_FIX_SCOPE_ARTIST ? "{artist,folder,all}" : "{folder,all}";
-	if (!axis_db_conn_exec(conn, "SELECT id FROM music_tag_plan WHERE state = 'comparing' AND id < $1::bigint"
-	        " AND scope = ANY ($2::text[]) ORDER BY id FOR UPDATE", 2, params, &older, error))
+	if (!axis_db_conn_exec(conn, "SELECT p.id FROM music_tag_plan p WHERE " GOES_ON " AND p.id < $1::bigint"
+	        " AND p.scope = ANY ($2::text[]) ORDER BY p.id FOR UPDATE", 2, params, &older, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(older); i++)
 		g_string_append_printf(after, "%s%s", i > 0 ? "," : "", axis_db_result_get_text(older, i, 0));
@@ -211,16 +224,141 @@ make_plan(
 		queue_job(conn, *plan_id, scope, 0, 0, 0, error);
 }
 
+/* One press after another, until the transaction of @conn ends: two at once
+ * must not both find that nothing runs. */
+static gboolean
+lock_presses(
+	AxisDbConn  *conn,
+	GError     **error
+){
+	return axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(hashtext('axis.music.tags_plan'), 0)", 0, NULL, NULL,
+		error);
+}
+
+void
+axis_music_fix_running_free(AxisMusicFixRunning *running)
+{
+	if (running == NULL)
+		return;
+	g_free(running->scope);
+	g_free(running->label);
+	g_free(running);
+}
+
+/* A comparison that goes on and is of the same albums as @scope of @id, or
+ * else has at least one of them, whatever came of it there; with @scope
+ * %NULL, one that has an album that the plan @id has still to compare.
+ * *@running is %NULL for none. */
+static gboolean
+find_running(
+	AxisDbConn           *conn,
+	const gchar          *scope,
+	const gchar          *id,
+	AxisMusicFixRunning **running,
+	GError              **error
+){
+#define RUNNING(same, holds) "SELECT p.id, p.scope, p.label, (" same ")::integer, (SELECT count(*) FROM music_tag_album b" \
+	" WHERE b.plan_id = p.id), (SELECT count(*) FROM music_tag_album b WHERE b.plan_id = p.id AND b.state <> 'to_compare')" \
+	" FROM music_tag_plan p WHERE " GOES_ON " AND ((" same ") OR EXISTS (" holds ")) ORDER BY 4 DESC, p.id LIMIT 1"
+	static const gchar of_scope[] = RUNNING("p.scope = $1::text AND ($1::text = 'all' OR coalesce(p.album_id, p.artist_id,"
+		" p.root_id) = $2::bigint)", "SELECT 1 FROM music_tag_album m JOIN music_album a ON a.id = m.album_id"
+		" WHERE m.plan_id = p.id AND " ASKED);
+	static const gchar of_plan[] = RUNNING("false", "SELECT 1 FROM music_tag_album m JOIN music_tag_album o"
+		" ON o.album_id = m.album_id WHERE m.plan_id = p.id AND o.plan_id = $1::bigint AND o.state = 'to_compare'"
+		" AND o.plan_id <> m.plan_id");
+#undef RUNNING
+	g_autoptr(AxisDbResult) row = NULL;
+	const gchar *params[2] = { scope != NULL ? scope : id, id };
+	AxisMusicFixRunning *r;
+
+	*running = NULL;
+	if (!axis_db_conn_exec(conn, scope != NULL ? of_scope : of_plan, scope != NULL ? 2 : 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	r = *running = g_new0(AxisMusicFixRunning, 1);
+	r->plan = row_int(row, 0);
+	r->scope = g_strdup(axis_db_result_get_text(row, 0, 1));
+	r->label = g_strdup(axis_db_result_get_text(row, 0, 2));
+	r->same = row_int(row, 3) != 0;
+	r->albums = row_int(row, 4);
+	r->done = row_int(row, 5);
+	return TRUE;
+}
+
+static gboolean
+look_for_running(
+	AxisMusic            *self,
+	const gchar          *scope,
+	gint64                id,
+	AxisMusicFixRunning **running,
+	GError              **error
+){
+	g_autofree gchar *text = int_text(id);
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean ok;
+
+	*running = NULL;
+	if (conn == NULL)
+		return FALSE;
+	ok = find_running(conn, scope, text, running, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
 gboolean
-axis_music_fix_plan(
+axis_music_fix_running(
+	AxisMusic            *self,
+	AxisMusicFixScope     scope,
+	gint64                id,
+	AxisMusicFixRunning **running,
+	GError              **error
+){
+	g_return_val_if_fail(self != NULL && running != NULL && (guint)scope < G_N_ELEMENTS(scopes), FALSE);
+
+	return look_for_running(self, scopes[scope].name, id, running, error);
+}
+
+gboolean
+axis_music_fix_plan_held(
+	AxisMusic            *self,
+	gint64                plan,
+	AxisMusicFixRunning **running,
+	GError              **error
+){
+	g_return_val_if_fail(self != NULL && running != NULL, FALSE);
+
+	return look_for_running(self, NULL, plan, running, error);
+}
+
+/* With read-only storage on, a comparison leaves every album out and reads no
+ * file: a person's press starts none. */
+static gboolean
+reads_nothing(
+	AxisMusic  *self,
+	GError    **error
+){
+	if (!axis_storage_is_read_only_mode(self->storage))
+		return FALSE;
+	g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, AXIS_MUSIC_FIX_READ_ONLY_WORDS);
+	return TRUE;
+}
+
+/* @asked: (nullable): a person's press, which starts no plan beside one that
+ * goes on and has any of its albums: that one is given back, and *@asked says
+ * so. */
+static gboolean
+plan_of(
 	AxisMusic          *self,
 	AxisMusicFixScope   scope,
 	gint64              id,
 	const gchar        *made_by,
 	gint64             *plan_id,
+	AxisMusicFixAsked  *asked,
 	GError            **error
 ){
 	g_autoptr(GString) keep = g_string_new("{");
+	g_autoptr(AxisMusicFixRunning) running = NULL;
 	g_autofree gchar *id_text = int_text(id);
 	const guint groups = axis_music_fix_tags_keep(self);
 	AxisDbConn *conn;
@@ -239,13 +377,133 @@ axis_music_fix_plan(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && make_plan(conn, scope, id_text, made_by, keep->str, &plan, error) &&
-		axis_db_conn_commit(conn, error);
+	ok = axis_db_conn_begin(conn, error) && (asked == NULL || (lock_presses(conn, error) &&
+		find_running(conn, scopes[scope].name, id_text, &running, error)));
+	if (ok && running != NULL) {
+		plan = running->plan;
+		*asked = running->same ? AXIS_MUSIC_FIX_ASKED_RUNS : AXIS_MUSIC_FIX_ASKED_HELD;
+	} else if (ok) {
+		ok = make_plan(conn, scope, id_text, made_by, keep->str, &plan, error);
+		if (asked != NULL)
+			*asked = AXIS_MUSIC_FIX_ASKED_STARTED;
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
 	if (ok && plan_id != NULL)
 		*plan_id = plan;
+	return ok;
+}
+
+gboolean
+axis_music_fix_plan(
+	AxisMusic          *self,
+	AxisMusicFixScope   scope,
+	gint64              id,
+	const gchar        *made_by,
+	gint64             *plan_id,
+	GError            **error
+){
+	return plan_of(self, scope, id, made_by, plan_id, NULL, error);
+}
+
+gboolean
+axis_music_fix_plan_ask(
+	AxisMusic          *self,
+	AxisMusicFixScope   scope,
+	gint64              id,
+	const gchar        *made_by,
+	gint64             *plan_id,
+	AxisMusicFixAsked  *asked,
+	GError            **error
+){
+	g_return_val_if_fail(self != NULL && asked != NULL, FALSE);
+
+	return !reads_nothing(self, error) && plan_of(self, scope, id, made_by, plan_id, asked, error);
+}
+
+/* ── Stopping a plan, and going on with it ──────────────────────── */
+
+gboolean
+axis_music_fix_plan_stop(
+	AxisMusic  *self,
+	gint64      plan,
+	gboolean   *stopping,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) jobs = NULL;
+	g_autofree gchar *id = int_text(plan);
+	const gchar *params[1] = { id };
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && stopping != NULL, FALSE);
+
+	*stopping = FALSE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* (Under the lock, the job that runs queues no next one: it did before,
+	 * and that one is found here, or it waits and is told; go_on_later().) */
+	ok = axis_db_conn_begin(conn, error) && lock_presses(conn, error) &&
+		axis_db_conn_exec(conn, "SELECT j.id FROM music_tag_plan p, LATERAL (SELECT j.id " LIVE_JOBS ") j"
+			" WHERE p.id = $1::bigint ORDER BY j.id", 1, params, &jobs, error);
+	for (i = 0; ok && i < axis_db_result_get_n_rows(jobs); i++) {
+		AxisJobCancelOutcome outcome = AXIS_JOB_CANCEL_TOO_LATE;
+		gint64 job = 0;
+
+		(void)axis_db_result_get_int64(jobs, i, 0, &job);
+		ok = axis_job_cancel(conn, job, &outcome, error);
+		*stopping = *stopping || outcome != AXIS_JOB_CANCEL_TOO_LATE;
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_music_fix_plan_go_on(
+	AxisMusic  *self,
+	gint64      plan,
+	gboolean   *queued,
+	gboolean   *held,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisMusicFixRunning) running = NULL;
+	g_autofree gchar *id = int_text(plan);
+	const gchar *params[1] = { id };
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	g_return_val_if_fail(self != NULL && queued != NULL && held != NULL, FALSE);
+
+	*queued = FALSE;
+	*held = FALSE;
+	if (reads_nothing(self, error))
+		return FALSE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && lock_presses(conn, error) && find_running(conn, NULL, id, &running, error) &&
+		axis_db_conn_exec(conn, "SELECT p.scope FROM music_tag_plan p WHERE p.id = $1::bigint AND p.state = 'comparing'"
+			" AND NOT EXISTS (SELECT 1 " LIVE_JOBS ") FOR UPDATE", 1, params, &row, error);
+	*held = ok && running != NULL && axis_db_result_get_n_rows(row) > 0;
+	for (i = 0; ok && !*held && axis_db_result_get_n_rows(row) > 0 && i < G_N_ELEMENTS(scopes); i++) {
+		if (g_strcmp0(axis_db_result_get_text(row, 0, 0), scopes[i].name) != 0)
+			continue;
+		ok = queue_job(conn, plan, (AxisMusicFixScope)i, 0, 0, 0, error);
+		*queued = ok;
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
 	return ok;
 }
 
@@ -582,20 +840,35 @@ settle(
 	return ok;
 }
 
-/* The plan's next job, for what is left of it. */
+/* The plan's next job, for what is left of it.  Under the lock of a person's
+ * presses, and not once this job was told to stop: Stop comparing then never
+ * looks for the plan's jobs between this job's last look at its own cancel
+ * and the next one's row. */
 static gboolean
 go_on_later(
 	Walk    *walk,
 	gint64   delay_ms,
 	GError **error
 ){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(axis_job_context_get_id(walk->context));
+	const gchar *params[1] = { id };
 	AxisDbConn *conn = axis_db_pool_acquire(walk->self->pool, error);
 	gboolean ok;
 
 	if (conn == NULL)
 		return FALSE;
-	ok = queue_job(conn, walk->plan, walk->scope, walk->turn == 0 ? 1 : 0,
-		axis_job_context_get_id(walk->context), delay_ms, error);
+	ok = axis_db_conn_begin(conn, error) && lock_presses(conn, error) &&
+		axis_db_conn_exec(conn, "SELECT 1 FROM job WHERE id = $1::bigint AND cancel_requested", 1, params, &row, error);
+	/* (With the request, the queue records the failure as a cancel.) */
+	if (ok && axis_db_result_get_n_rows(row) > 0) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "The comparison was cancelled.");
+		ok = FALSE;
+	}
+	ok = ok && queue_job(conn, walk->plan, walk->scope, walk->turn == 0 ? 1 : 0,
+		axis_job_context_get_id(walk->context), delay_ms, error) && axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(walk->self->pool, conn);
 	return ok;
 }

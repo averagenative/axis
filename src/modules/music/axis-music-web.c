@@ -1093,6 +1093,7 @@ typedef struct
 	gchar          *copy_folder;	/* that copy's folder, shown */
 	gchar          *copy_root;	/* and its Music folder's name */
 	AxisMusicRemoval *removal;	/* (nullable) Remove's page: its files, and whether they can be recycled */
+	AxisMusicAlbumTags *tags;	/* (nullable) the last comparison of its files' tags (an administrator's page) */
 	GError         *error;
 } AlbumWork;
 
@@ -1117,6 +1118,7 @@ album_work_free(gpointer data)
 	g_free(work->copy_folder);
 	g_free(work->copy_root);
 	g_clear_pointer(&work->removal, axis_music_removal_free);
+	g_clear_pointer(&work->tags, axis_music_album_tags_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -1227,7 +1229,8 @@ album_run(
 			return;
 	}
 	if (work->admin && (!axis_music_profiles(self, &work->profiles, &work->error) ||
-	    !axis_music_folders(self, &work->folders, &work->error)))
+	    !axis_music_folders(self, &work->folders, &work->error) ||
+	    !axis_music_album_tags_load(self, work->id, &work->tags, &work->error)))
 		return;
 	/* Its last automatic search, with what it found; its blocklist. */
 	work->searches = axis_music_searches(self);
@@ -1955,6 +1958,8 @@ album_done(
 	if (work->admin && work->searches)
 		ADD(content, blocklist_card(request, work));
 	ADD(content, tracks_card(request, work, counted));
+	if (work->tags != NULL)
+		ADD(content, axis_music_web_tags_card(self, request, work->tags, FALSE));
 	ADD(content, releases_card(request, work));
 	if (work->admin)
 		ADD(content, settings_card(request, work));
@@ -3335,6 +3340,7 @@ typedef struct
 	gboolean             asking;	/* MusicBrainz is still being asked for its list */
 	gboolean             whole;
 	AxisMusicFollow     *follow;	/* an administrator's page: the follow of it, if any */
+	gboolean             songs;	/* the same: an album that credits the artist has a song on disk */
 	GError              *error;
 } ArtistWork;
 
@@ -3406,6 +3412,16 @@ stored:
 	    !axis_music_folders(self, &work->folders, &work->error) ||
 	    !axis_music_follow_get(self, work->id, &work->follow, &work->error)))
 		return;
+	if (work->admin) {
+		g_autoptr(AxisDbResult) row = NULL;
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->id);
+		const gchar *params[1] = { id };
+
+		if (axis_db_pool_exec(self->pool, "SELECT 1 FROM meta_music_credit c JOIN music_album a ON a.title_id = c.title_id"
+		        " JOIN music_file f ON f.album_id = a.id WHERE c.artist_id = $1::bigint LIMIT 1", 1, params, &row,
+		        &work->error))
+			work->songs = axis_db_result_get_n_rows(row) > 0;
+	}
 }
 
 /* The part of an artist's page that htmx asks for every 2 seconds while its
@@ -3463,6 +3479,18 @@ artist_done(
 		"artist by itself unless you follow the artist." : "The artist's albums as MusicBrainz lists them, by type."));
 	if (work->admin)
 		ADD(content, follow_card(request, work->id, work->follow));
+	if (work->songs) {
+		HtmxNode *card = card_new("Tags");
+		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
+		g_autofree gchar *href = g_strdup_printf("/music/tags/compare?artist=%" G_GINT64_FORMAT, work->id);
+
+		htmx_element_set_id(HTMX_ELEMENT(card), "tags");
+		ADD(card, axis_web_storage_text(NULL, "Axis can compare the tags of this artist's songs in your library with "
+			"what MusicBrainz says. It only reads the files."));
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href, "Compare these albums' tags");
+		ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
+		ADD(content, card);
+	}
 	if (work->problem != NULL)
 		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
 	if (work->can_retry) {
@@ -5364,6 +5392,8 @@ axis_music_web_register(
 	axis_music_web_import_folder_register(self, web);
 	axis_music_duplicates_register(self, web);
 	axis_music_web_fix_register(self, web);
+	axis_music_web_tags_register(self, web);
+	axis_music_web_tags_album_register(self, web);
 	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */

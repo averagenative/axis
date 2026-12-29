@@ -9,8 +9,9 @@
  * And its two cards on Music settings: the switch, and the fields to keep
  * with the share of a disk's room (posted to /music/settings, as the page's
  * other cards are).  (add-music-module, stage 6, task 8.3; design.md section
- * 13.)  Everything here is an administrator's.  Nothing compares or writes a
- * tag yet, and the pages say so.
+ * 13.)  Everything here is an administrator's.  Nothing writes a tag yet, and
+ * the pages say so; the pages of the comparison, which only reads, are in
+ * axis-music-web-tags.c.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -31,8 +32,8 @@
 #define FIX_PAGE  "/music/settings/fix-tags"
 #define FIX_PLACE "fix-tags"
 
-#define NOT_YET "This version of Axis cannot compare or write the tags of files in your library yet, so the switch " \
-	"changes nothing for now."
+#define NOT_YET "This version of Axis cannot write the tags of files in your library yet, so the switch changes " \
+	"nothing for now."
 
 /* (design.md section 13: the card and the confirmation both say it.) */
 #define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began, and " \
@@ -59,11 +60,14 @@ axis_music_web_fix_card(
 		"plan that a person reviewed and confirmed." : "Fix tags is off."));
 	ADD(card, axis_web_storage_text("help", on ? NOT_YET " It stays on when you update Axis, so a later version that can "
 		"write is permitted to." : NOT_YET));
+	ADD(card, axis_web_storage_text("help", "Whether it is on or off, Axis can compare the tags of your files with "
+		"what it would write, which only reads them. Tag plans has the comparisons."));
 	if (on)
 		ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, FIX_PAGE, "Switch Fix tags off"),
 			axis_web_auth_hidden("switch", "off"));
 	else
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, FIX_PAGE, "Switch Fix tags on");
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "/music/tags", "Open Tag plans");
 	ADD(card, axis_web_action_row_end(row));
 	return card;
 }
@@ -234,7 +238,7 @@ switch_done(
 	ADD(card, originals_text(self));
 	ADD(card, axis_web_storage_text(NULL, "You can switch it off again at any time. " REPAIRS));
 	ADD(card, axis_web_storage_text("notice", NOT_YET " If you switch it on now, it stays on when you update Axis: a "
-		"later version that can compare and write is then permitted to write and rename, and does not show this page "
+		"later version that can write is then permitted to write and rename, and does not show this page "
 		"again."));
 	ADD(content, card);
 	row = axis_web_action_row_new(request);
