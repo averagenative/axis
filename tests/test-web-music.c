@@ -10055,16 +10055,18 @@ test_tag_plans_apart(Fixture *fx, gconstpointer data)
 /*
  * Spec (music): A song that is no track of the chosen release.  The album's
  * page names it, from the choice on, and an administrator can have the songs
- * matched again; without a choice, or with every song on the release, it says
- * nothing of it.
+ * matched again, also when every one is on the release; without a choice it
+ * says nothing of it.  After the press the page says what came of it.
  */
 static void
 test_choose_unmatched(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *form = NULL;
+	g_autofree gchar *done = NULL;
 	AxisTestReply reply;
 	gint64 album;
+	gint64 copy;
 	gint64 deluxe;
 	gint64 root;
 
@@ -10083,10 +10085,20 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "on no track of the chosen release");
 	axis_test_reply_clear(&reply);
 
+	/* (Track 2 of the deluxe edition is another take.) */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET recording_id = o.recording_id FROM meta_music_track o,"
+		" meta_music_release r WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 2"
+		" AND o.release_id = r.id AND o.position = 14");
 	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", album);
 	form = g_strdup_printf("release=%" G_GINT64_FORMAT, deluxe);
 	reply = post_as(fx, fx->admin, "/music", path, form);
 	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_nonnull(strstr(axis_test_reply_header(&reply, "Location"), "done=release"));
+	axis_test_reply_clear(&reply);
+	done = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "?done=release", album);
+	reply = get_as(fx, fx->admin, done);
+	assert_contains(reply.body, " 1 of its 2 songs in the library is matched to that release&#39;s tracks. Nothing says "
+		"which track this one is: 40 - Unlisted Hum.flac.</");
 	axis_test_reply_clear(&reply);
 	reply = album_page(fx, fx->admin, album);
 	assert_contains(reply.body, "1 of the album&#39;s 2 songs in the library is on no track of the chosen release: "
@@ -10101,16 +10113,106 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "Match the songs again");
 	axis_test_reply_clear(&reply);
 
-	/* Its file has the name of a track now: the button's post matches it. */
+	/* Its file has the name and the length of a track now: the button's post
+	 * matches it, and is offered still. */
+	{
+		g_autofree gchar *from = g_build_filename(fx->disk, "music", "40 - Unlisted Hum.flac", NULL);
+		g_autofree gchar *to = g_build_filename(fx->disk, "music", "13 - Copperfen Morning.flac", NULL);
+
+		g_assert_cmpint(g_rename(from, to), ==, 0);
+	}
 	axis_test_db_exec(fx->t->db, "UPDATE library_file SET rel_path = '13 - Copperfen Morning.flac'"
-		" WHERE rel_path LIKE '40 - %'");
+		" WHERE rel_path LIKE '40 - %'; UPDATE music_file f SET length_ms = t.length_ms FROM library_file lf,"
+		" meta_music_track t WHERE lf.id = f.file_id AND lf.rel_path LIKE '13 - %' AND t.position = 13");
 	reply = post_as(fx, fx->admin, "/music", path, form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	reply = album_page(fx, fx->admin, album);
 	assert_lacks(reply.body, "on no track of the chosen release");
-	assert_lacks(reply.body, "Match the songs again");
+	assert_contains(reply.body, "Match the songs again");
 	g_assert_cmpuint(count_of(reply.body, ">In the library</span>"), ==, 2);
+	axis_test_reply_clear(&reply);
+
+	/* A second file of a song that the release has, and one that is away: the
+	 * first is named as a copy, the second as missing and not as on no track. */
+	copy = file_song(fx, root, album, query_int(fx, "SELECT t.id FROM meta_music_track t JOIN meta_music_release r"
+		" ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 1"),
+		"Copy of 01.flac", SONG_BYTES, "FLAC", "flac");
+	g_assert_cmpint(copy, >, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET state = 'missing', missing_at = now(), suspected_at = now(),"
+		" suspected_scan_id = 1, suspected_boot_id = 'x', suspected_boottime_us = 1 WHERE rel_path LIKE '13 - %'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "1 of the album&#39;s 2 songs in the library is on no track of the chosen release: "
+		"Copy of 01.flac.");
+	assert_contains(reply.body, "Another file is on the track that this one names: Copy of 01.flac. If it is a second "
+		"copy, move or delete the files that you don&#39;t want");
+	assert_contains(reply.body, "The file of 1 more of its songs is missing, so it is not matched to the chosen release: "
+		"13 - Copperfen Morning.flac.");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * What the Songs card says of many: 10 names at most; with a chosen release
+ * that is no longer listed no button, which could only be refused; and of a
+ * release of more tracks than Axis matches, that it is one.
+ */
+static void
+test_choose_many_unmatched(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 deluxe;
+	gint64 root;
+	guint i;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	deluxe = release_of(fx, AXIS_TEST_MB_C2);
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	/* (Every track of the deluxe edition is another take.) */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_recording (mbid, title)"
+		" VALUES ('dddddddd-0000-4000-8000-000000000001', 'Made Up');"
+		"UPDATE meta_music_track t SET recording_id = c.id FROM meta_music_release r, meta_music_recording c"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "' AND c.title = 'Made Up'");
+	for (i = 1; i <= 12; i++) {
+		g_autofree gchar *name = g_strdup_printf("%u - Unlisted Hum.flac", 50 + i);
+
+		g_autofree gchar *track = g_strdup_printf("SELECT t.id FROM meta_music_track t JOIN meta_music_release r"
+			" ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = %u", i);
+
+		(void)file_song(fx, root, album, query_int(fx, track), name, SONG_BYTES, "FLAC", "flac");
+	}
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", album);
+	form = g_strdup_printf("release=%" G_GINT64_FORMAT, deluxe);
+	reply = post_as(fx, fx->admin, "/music", path, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "12 of the album&#39;s 12 songs in the library are on no track of the chosen release: "
+		"51 - Unlisted Hum.flac, ");
+	assert_contains(reply.body, "60 - Unlisted Hum.flac and 2 more.");
+	assert_lacks(reply.body, "61 - Unlisted Hum.flac");
+	assert_contains(reply.body, "Match the songs again");
+	axis_test_reply_clear(&reply);
+
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_release SET gone = true WHERE mbid = '" AXIS_TEST_MB_C2 "'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "on no track of the chosen release");
+	assert_lacks(reply.body, "Match the songs again");
+	axis_test_reply_clear(&reply);
+
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_release SET gone = false;"
+		"INSERT INTO meta_music_track (mbid, release_id, medium, position, title, length_ms,"
+		" recording_id) SELECT 'abababab-0000-4000-8000-' || lpad(g::text, 12, '0'), r.id, 1, g, 'Filler ' || g, 60000,"
+		" (SELECT id FROM meta_music_recording WHERE title = 'Made Up')"
+		" FROM meta_music_release r, generate_series(16, 201) g WHERE r.mbid = '" AXIS_TEST_MB_C2 "'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "Axis doesn&#39;t match the songs of this album to the chosen release: it matches at most "
+		"200 songs to a release of at most 200 tracks.");
+	assert_lacks(reply.body, "Match the songs again");
 	axis_test_reply_clear(&reply);
 }
 
@@ -10127,6 +10229,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/add/twice", Fixture, NULL, test_add_twice);
 	AXIS_TEST_ADD_DB_CASE("/music/add/chosen-release", Fixture, NULL, test_chosen_release);
 	AXIS_TEST_ADD_DB_CASE("/web/music/choose-release-unmatched", Fixture, NULL, test_choose_unmatched);
+	AXIS_TEST_ADD_DB_CASE("/web/music/choose-release-many-unmatched", Fixture, NULL, test_choose_many_unmatched);
 	AXIS_TEST_ADD_DB_CASE("/web/music/artist-reviewed-list", Fixture, NULL, test_artist_reviewed_list);
 	AXIS_TEST_ADD_DB_CASE("/music/artist/no-later-albums", Fixture, NULL, test_no_later_albums);
 	AXIS_TEST_ADD_DB_CASE("/music/switch/added-whole", Fixture, NULL, test_added_whole);

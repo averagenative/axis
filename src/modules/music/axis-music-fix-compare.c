@@ -616,6 +616,7 @@ in_scope(
 	g_autoptr(AxisDbResult) tracks = NULL;
 	g_autofree gchar *release = NULL;
 	const gchar *params[1];
+	gboolean present = FALSE;
 	guint i;
 
 	if (album->files->len == 0)
@@ -624,11 +625,17 @@ in_scope(
 		album->reason = "import_running";
 	else if (axis_storage_is_read_only_mode(self->storage))
 		album->reason = "storage_read_only";
+	for (i = 0; i < album->files->len; i++)
+		present = present || ((const AxisMusicFixFile *)g_ptr_array_index(album->files, i))->present;
 	for (i = 0; album->reason == NULL && i < album->files->len; i++) {
 		const AxisMusicFixFile *file = g_ptr_array_index(album->files, i);
 
+		/* (A song whose file is not there says nothing of the release: it is
+		 * left by itself, and a choice of the release did not match it.) */
 		if (!file->by_axis && file->unit == 0)
 			album->reason = "folder_not_sure";
+		else if (present && !file->present)
+			continue;
 		else if (file->track > 0 && album->release > 0 && file->release != album->release)
 			album->reason = "several_releases";
 		else if (file->track > 0)

@@ -583,23 +583,48 @@ axis_music_identify_only_fit_now(
 	GError    **error
 );
 
+/* The files that the album's page and its history name at most, of those on no
+ * track of the chosen release. */
+#define AXIS_MUSIC_UNPLACED_SAID 10
+
+/* What came of matching an album's songs to a release: how many songs it has
+ * in the library (@songs), how many of them are on a track of the release
+ * (@on), and the names of the files of the others, shown: @copies of songs
+ * that the release has from another file, @left the rest.  @too_many: more
+ * songs or tracks than Axis matches (AXIS_MUSIC_ASSIGN_MAX_FILES, _TRACKS),
+ * so none was matched. */
+typedef struct
+{
+	guint      songs;
+	guint      on;
+	GPtrArray *left;
+	GPtrArray *copies;
+	gboolean   too_many;
+} AxisMusicMatched;
+
+void
+axis_music_matched_clear(AxisMusicMatched *matched);
+
 /*
  * (R10 of design.md section 13, axis-music-identify.c.)  Matches the present
  * songs of the album @album_id (its row locked by the caller, in the open
  * transaction) again to the tracks of @release_id, a release of its title
- * @title_id: recognition's assignment, of what the files say as they were
- * last read, linking what a person's "It is ..." links.  A song that is no
- * track of the release keeps its own, unless another song takes that one:
- * then it has none.  No folder is recognized again, no file is opened, and
- * MusicBrainz is asked nothing.
+ * @title_id, by axis_music_place_songs(), of what the files say as they were
+ * last read.  A song that is no track of the release keeps its track of
+ * another; one that is on a track of the release that nothing says it is has
+ * none then, and no recording.  No folder is recognized again, no file is
+ * opened, and MusicBrainz is asked nothing.  Without @change nothing is
+ * written, and *@matched (always filled; clear it after) says what would be.
  */
 gboolean
 axis_music_identify_match_songs(
-	AxisDbConn  *conn,
-	gint64       album_id,
-	gint64       title_id,
-	gint64       release_id,
-	GError     **error
+	AxisDbConn        *conn,
+	gint64             album_id,
+	gint64             title_id,
+	gint64             release_id,
+	gboolean           change,
+	AxisMusicMatched  *matched,
+	GError           **error
 );
 
 /* Fix tags (axis-music-fix.c): the checks of its settings' values. */

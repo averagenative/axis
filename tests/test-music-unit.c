@@ -1584,6 +1584,90 @@ test_assign_album_evidence(void)
 	g_assert_null(a.pairs);
 }
 
+/* The place of one song that says @title, @number and @length on @copperfen,
+ * with @known and @on: "track evidence", or "none" and "none taken". */
+static gchar *
+placed(
+	const gchar *title,
+	gint         number,
+	gint64       length,
+	const gchar *known,
+	gint         on
+){
+	static const gchar *const by[] = { "none", "recording", "title", "stays" };
+	AxisMusicPlaceSong song = { { length, number, -1, title, "Bo Sample", NULL }, known, on };
+	AxisMusicPlace place;
+
+	g_assert_true(axis_music_place_songs(&song, 1, &copperfen, &place));
+	return place.track < 0 ? g_strdup(place.taken ? "none taken" : "none") :
+		g_strdup_printf("%d %s", place.track, by[place.by]);
+}
+
+#define ASSERT_PLACED(expected, ...) G_STMT_START { \
+	g_autofree gchar *got = placed(__VA_ARGS__); \
+	g_assert_cmpstr(got, ==, expected); \
+} G_STMT_END
+
+/* (R10.)  The evidence that puts a song on a track of a chosen release, one
+ * piece at a time. */
+static void
+test_assign_place_songs(void)
+{
+	const gchar *second = copperfen_tracks[1].recording_id;
+
+	/* By title and length together; 3 s, or 10 with the number. */
+	ASSERT_PLACED("0 title", "Example Light", 9, 244000, NULL, -1);
+	ASSERT_PLACED("none", "Example Light", 9, 244001, NULL, -1);
+	ASSERT_PLACED("0 title", "Example Light", 1, 251000, NULL, -1);
+	ASSERT_PLACED("none", "Example Light", 1, 251001, NULL, -1);
+	ASSERT_PLACED("none", "Example Light", 1, -1, NULL, -1);
+	/* A length and a number with another title are none, near or not. */
+	ASSERT_PLACED("none", "Example Lights", 1, 241000, NULL, -1);
+	ASSERT_PLACED("none", "Example Light (Live)", 1, 241000, NULL, -1);
+	ASSERT_PLACED("none", "Example Light, Part 2", 1, 241000, NULL, -1);
+	ASSERT_PLACED("none", "Other Words", 1, 241000, NULL, -1);
+	ASSERT_PLACED("none", NULL, 1, 241000, NULL, -1);
+	/* By the recording, whatever the title, the number and the length are;
+	 * but for another version by its title, and for a stale one. */
+	ASSERT_PLACED("1 recording", "Qwx Jkv", 7, 150000, second, -1);
+	ASSERT_PLACED("1 recording", NULL, -1, -1, second, 1);
+	ASSERT_PLACED("none", "Copperfen Nights (Demo)", 2, 198000, second, 1);
+	ASSERT_PLACED("0 title", "Example Light", 1, 241000, second, 1);
+	ASSERT_PLACED("1 recording", "Example Light", 2, 241000, second, -1);
+	/* One that is on a track stays, but not with another song's title. */
+	ASSERT_PLACED("2 stays", "Saltmere Road", 3, -1, NULL, 2);
+	ASSERT_PLACED("2 stays", NULL, -1, -1, NULL, 2);
+	ASSERT_PLACED("none", "Saltmere Road (Live)", 3, 305000, NULL, 2);
+
+	/* A song placed by its title takes no track of one placed by its
+	 * recording, in either order. */
+	{
+		AxisMusicPlaceSong songs[2] = {
+			{ { 198000, 2, 1, "Copperfen Nights", "Bo Sample", NULL }, NULL, -1 },
+			{ { 150000, 9, -1, "Qwx Jkv", "Bo Sample", second }, NULL, -1 },
+		};
+		AxisMusicPlace places[2];
+		guint k;
+
+		for (k = 0; k < 2; k++) {
+			AxisMusicPlaceSong first = songs[0];
+
+			g_assert_true(axis_music_place_songs(songs, 2, &copperfen, places));
+			g_assert_cmpint(places[1 - k].track, ==, 1);
+			g_assert_cmpint(places[1 - k].by, ==, AXIS_MUSIC_PLACED_RECORDING);
+			g_assert_cmpint(places[k].track, ==, -1);
+			g_assert_true(places[k].taken);
+			songs[0] = songs[1];
+			songs[1] = first;
+		}
+	}
+	g_assert_true(axis_music_titles_other_version("Example Light", "Example Light (Live at the Hall)"));
+	g_assert_true(axis_music_titles_other_version("Example Light, Part 1", "Example Light, Part 2"));
+	g_assert_true(axis_music_titles_other_version("Example Light (Acoustic)", "Example Light"));
+	g_assert_false(axis_music_titles_other_version("Example Light", "example light"));
+	g_assert_false(axis_music_titles_other_version("Example Light", "Saltmere Road (Live)"));
+}
+
 /* The largest case Axis matches by itself, 200 files to 200 tracks, each
  * file's title another track's: the assignment finds each one's own. */
 static void
@@ -2074,6 +2158,7 @@ main(int argc, char **argv)
 	g_test_add_func("/music/assign/titles-of-albums", test_assign_titles_of_albums);
 	g_test_add_func("/music/assign/title-anchored", test_assign_title_anchored);
 	g_test_add_func("/music/assign/album-evidence", test_assign_album_evidence);
+	g_test_add_func("/music/assign/place-songs", test_assign_place_songs);
 	g_test_add_func("/music/assign/largest", test_assign_largest);
 	g_test_add_func("/music/assign/name-facts", test_assign_name_facts);
 	g_test_add_func("/music/names/choices", test_names_choices);

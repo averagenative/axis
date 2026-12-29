@@ -1147,6 +1147,22 @@ An album's release SHALL be certain only when a person chose it, when every file
 - **WHEN** a person chooses the standard edition of 12 tracks for an album that also has the deluxe edition's "Almanac"
 - **THEN** "Almanac" keeps its track of the deluxe edition, also when the standard edition has a track of about its length that no file of the album is, and the album's page names its file as one on no track of the chosen release
 
+#### Scenario: Another version of a song of the chosen release
+- **WHEN** a person chooses the standard edition for an album that has "Harbour Clerk (Live)" and not "Harbour Clerk", with the number and the length of the standard edition's "Harbour Clerk"
+- **THEN** the live take is on no track of the standard edition, and the album's page and its history name its file
+
+#### Scenario: A song by its recording
+- **WHEN** the deluxe edition has a song's recording under another number, and the song's file has a wrong title
+- **THEN** choosing the deluxe edition puts the song on that recording's track
+
+#### Scenario: A second copy after a choice
+- **WHEN** a release was chosen for an album, and a folder with another copy of its songs is recognized after it
+- **THEN** the folder is a second copy, and the album has no song more
+
+#### Scenario: A choice dropped
+- **WHEN** a person selects **Use the reference release** for an album to be got, and some of its songs are no track of the release that counts then
+- **THEN** those songs are named, Get this album is turned off and said to be, and nothing is searched for because of it; and when none of its songs is a track of that release, the choice stays and the page says why
+
 #### Scenario: Chosen before Axis matched songs by the choice
 - **WHEN** an album's release was chosen in an earlier version, its songs are matched to another release, and Axis is updated
 - **THEN** its songs stay as they are until a person selects **Match the songs again** or chooses a release

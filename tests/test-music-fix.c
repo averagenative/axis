@@ -3961,6 +3961,67 @@ test_chosen_matched(Fixture *fx, gconstpointer data)
 	assert_album(fx, "left several_releases");
 }
 
+/*
+ * (R10.)  The live take of the second release, which is the song that the
+ * first one has as its track 3 but for its title and a second, is not put on
+ * that track by a choice of the first: the comparison plans no title for it.
+ */
+static void
+test_chosen_live(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	gint64 first;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_album(fx, "'best_fit'", "NULL", "true");
+	album = axis_test_library_n(fx->t, "SELECT id FROM music_album");
+	first = axis_test_library_n(fx->t, "SELECT id FROM meta_music_release WHERE mbid = '" FIRST "'");
+	sql(fx, "UPDATE meta_music_track SET title = 'Quiet Engine (Live)', length_ms = 221000 WHERE position = 4");
+	sql(fx, "UPDATE music_album SET matched_release_id = " OF_SECOND);
+	sql(fx, "UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM music_disk_file m,"
+		" meta_music_track t WHERE m.file_id = f.file_id AND t.release_id = " OF_SECOND
+		" AND t.position = CASE WHEN m.track = 3 THEN 4 ELSE m.track END");
+	sql(fx, "UPDATE music_disk_file SET title = 'Quiet Engine (Live)', track = 3, duration_ms = 221000" SONG("3"));
+	g_assert_true(axis_music_choose_release(fx->music, album, first, "alice", &error));
+	g_assert_no_error(error);
+	assert_q(fx, "4", "SELECT t.position FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+		" JOIN library_file lf ON lf.id = f.file_id WHERE lf.rel_path LIKE '%/03.%'");
+	compare(fx);
+	assert_album(fx, "left several_releases");
+}
+
+/*
+ * (R10.)  A song whose file is not there keeps its track of the release from
+ * before the choice, and is left by itself: the others are planned by the
+ * chosen release, as they were without a choice.
+ */
+static void
+test_chosen_away(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	gint64 second;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_album(fx, "'best_fit'", "NULL", "true");
+	album = axis_test_library_n(fx->t, "SELECT id FROM music_album");
+	second = axis_test_library_n(fx->t, "SELECT id FROM meta_music_release WHERE mbid = '" SECOND "'");
+	sql(fx, "UPDATE library_file SET state = 'missing', missing_at = now(), suspected_at = now(), suspected_scan_id = 1,"
+		" suspected_boot_id = 'x', suspected_boottime_us = 1 WHERE rel_path LIKE '%/01.%'");
+	compare(fx);
+	assert_album(fx, "planned");
+	assert_file(fx, 1, "left not_there");
+	g_assert_true(axis_music_choose_release(fx->music, album, second, "alice", &error));
+	g_assert_no_error(error);
+	compare(fx);
+	assert_album(fx, "planned person");
+	assert_file(fx, 1, "left not_there");
+	assert_change(fx, 2, "TXXX:MusicBrainz Album Id", "added: - -> " SECOND);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -3980,6 +4041,8 @@ main(int argc, char *argv[])
 	ALBUM("chosen-release-not-matched", "UPDATE music_album SET chosen_release_id = " OF_SECOND,
 		"left chosen_not_matched");
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-matched", Fixture, NULL, test_chosen_matched);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-live", Fixture, NULL, test_chosen_live);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-file-away", Fixture, NULL, test_chosen_away);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/scope-import", Fixture, NULL, test_scope_import);
 
 	LEFT("no-track-left", "UPDATE music_file SET track_id = NULL" SONG("1"), NULL, "no_track");

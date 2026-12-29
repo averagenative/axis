@@ -440,6 +440,101 @@ axis_music_assign(
 );
 
 /**
+ * AxisMusicPlaceSong:
+ * @file: what its file says
+ * @known: (nullable): the id of the recording that Axis has it as, from the
+ *   track it is matched to on another release (or on this one, when another
+ *   release of the album has the recording as well)
+ * @on: the index of the track of this release that it is on now, or -1
+ *
+ * A song of an album, for axis_music_place_songs().
+ */
+typedef struct
+{
+	AxisMusicFileFacts  file;
+	const gchar        *known;
+	gint                on;
+} AxisMusicPlaceSong;
+
+/* On what evidence a song is on a track of a release. */
+typedef enum
+{
+	AXIS_MUSIC_PLACED_NOT,		/* on none */
+	AXIS_MUSIC_PLACED_RECORDING,	/* it is the track's recording */
+	AXIS_MUSIC_PLACED_TITLE,	/* its title is the track's, and its length fits */
+	AXIS_MUSIC_PLACED_STAYS		/* it was there, and its file names no other song */
+} AxisMusicPlacedBy;
+
+/**
+ * AxisMusicPlace:
+ * @track: the track's index, or -1
+ * @by: the evidence
+ * @taken: on none because another song is on the track that the evidence
+ *   names: a second file of that song, or one whose tags say that it is
+ * @pair: the song and the track, when @track is not -1
+ */
+typedef struct
+{
+	gint              track;
+	AxisMusicPlacedBy by;
+	gboolean          taken;
+	AxisMusicPair     pair;
+} AxisMusicPlace;
+
+/**
+ * axis_music_place_songs:
+ * @places: (out caller-allocates) (array length=n_songs)
+ *
+ * (R10 of design.md section 13.)  Which track of a release that a person
+ * chose each song is, on positive evidence only, since the track decides what
+ * is written into a file later.  Stricter than recognition, which has a whole
+ * folder that fits:
+ *
+ *  1. By recording: the track of the recording that its file names, else of
+ *     @known.  Of several tracks of it, the one of its number on its disc,
+ *     then the one of its length.  Not when its title, its number and its
+ *     length (within the plain grace) all name a track of another recording
+ *     and its title is not that of this one (recognition's rule 3: a stale id);
+ *     and not by @known where the two titles are another version of one song
+ *     (axis_music_titles_other_version()).
+ *  2. By title and length together, of the tracks that are left: the titles
+ *     are one (axis_music_titles_same(); a close one is not enough), both
+ *     lengths are known, and they are within the plain grace, or within
+ *     %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's too.
+ *  3. A song that is on a track of the release already (@on), and that no
+ *     evidence puts elsewhere, stays, unless another song was put there or
+ *     its file's title is another song's.
+ *
+ * Any other song is on no track, and so is one of two that nothing tells
+ * apart (two tracks of one title, as long, and no number that says which).
+ * Neither a length alone nor a close title places a song.  %FALSE, and
+ * nothing in @places, with more songs or tracks than axis_music_assign()
+ * takes, or none.
+ */
+gboolean
+axis_music_place_songs(
+	const AxisMusicPlaceSong    *songs,
+	guint                        n_songs,
+	const AxisMusicReleaseFacts *release,
+	AxisMusicPlace              *places
+);
+
+/**
+ * axis_music_titles_other_version:
+ *
+ * Whether two titles are of one song in two versions, or of two parts of
+ * one: they differ in what axis_music_titles_near() counts whole (numbers,
+ * "live", "remix", "demo" and the like), and are the same without it, or one
+ * begins with the other ("Example Light" and "Example Light (Live at the
+ * Hall)", "Part 1" and "Part 2").
+ */
+gboolean
+axis_music_titles_other_version(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
  * axis_music_name_facts:
  * @name: a file's name, its extension with it ("03 - Example Light.flac",
  *   "1-03 Example Light.mp3", "Bo Sample - 03 - Example Light.ogg",
