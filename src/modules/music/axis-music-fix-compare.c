@@ -96,6 +96,7 @@ typedef struct
 	gint64       id;
 	gint64       tag_album;
 	gint64       plan;
+	gboolean     alone;	/* the plan is of this album by itself */
 	gint64       title;
 	gint64       chosen;
 	guint32      keep_groups;	/* bit 1 << AxisMusicFixGroup */
@@ -427,6 +428,11 @@ groups_of(const gchar *list)
 	" AND i.state = 'running')"
 #define WRITTEN_SQL "EXISTS (SELECT 1 FROM music_event e WHERE e.album_id = a.id AND e.kind = 'tags_written')"
 
+/* The values of the song f's own identity that a person lets Axis write, each
+ * with the length that the person was shown: "title 185000,artist 185000". */
+#define LET_SQL "coalesce((SELECT string_agg(l.field || ' ' || l.length_ms, ',' ORDER BY l.field) FROM music_tag_let l" \
+	" WHERE l.music_file_id = f.id AND l.track_id = f.track_id), '')"
+
 /* What a comparison of the album $1 goes by, summed: what a person keeps,
  * skips and chose, its songs, their tracks and their files as they are
  * indexed, and its folders.  Read before anything else of the album, and
@@ -436,7 +442,7 @@ static const gchar state_sql[] = "SELECT md5(concat_ws('|', a.title_id, coalesce
 	" a.tags_keep::text, a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL ","
 	" coalesce((SELECT string_agg(concat_ws(',', f.id, coalesce(f.track_id, 0), f.came, f.tags, lf.id, lf.root_id,"
 	"   lf.rel_path, lf.state, lf.size, lf.inode, lf.mtime_sec, lf.mtime_nsec, lf.pinned_downloads, r.mode,"
-	"   " CONVERTING_SQL "), ';' ORDER BY f.id)"
+	"   " CONVERTING_SQL ", " LET_SQL "), ';' ORDER BY f.id)"
 	"  FROM music_file f JOIN library_file lf ON lf.id = f.file_id JOIN library_root r ON r.id = lf.root_id"
 	"  WHERE f.album_id = a.id), '-'),"
 	" coalesce((SELECT string_agg(concat_ws(',', u.id, u.title_id, u.kind, u.state, u.gone_at IS NULL,"
@@ -444,6 +450,28 @@ static const gchar state_sql[] = "SELECT md5(concat_ws('|', a.title_id, coalesce
 	"   u.release_fits_whole, u.release_fits::text, u.file_ids::text), ';' ORDER BY u.id)"
 	"  FROM music_disk_unit u WHERE u.album_id = a.id), '-')))"
 	" FROM music_album a WHERE a.id = $1::bigint";
+
+/* The fields of @text (LET_SQL) that were let for the length @length_ms. */
+static guint32
+let_of(
+	const gchar *text,
+	gint64       length_ms
+){
+	g_auto(GStrv) all = g_strsplit(text != NULL ? text : "", ",", -1);
+	guint32 let = 0;
+	guint i;
+
+	for (i = 0; all[i] != NULL; i++) {
+		gchar *length = strchr(all[i], ' ');
+
+		if (length == NULL)
+			continue;
+		*length++ = '\0';
+		if (g_ascii_strtoll(length, NULL, 10) == MAX(length_ms, -1))
+			let |= axis_music_fix_own_field(all[i]);
+	}
+	return let;
+}
 
 /* The album of the plan's row @tag_album with its songs, or %NULL without an
  * error when it is not to be compared any more. */
@@ -477,7 +505,7 @@ load_album(
 	params[0] = id;
 	if (!axis_db_pool_exec(self->pool, "SELECT a.id, ta.plan_id, a.title_id, coalesce(a.chosen_release_id, 0),"
 	        " array_to_string(a.tags_keep || p.keep, ','), a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL
-	        " FROM music_tag_album ta JOIN music_tag_plan p ON p.id = ta.plan_id JOIN music_album a ON a.id = ta.album_id"
+	        ", p.scope = 'album' FROM music_tag_album ta JOIN music_tag_plan p ON p.id = ta.plan_id JOIN music_album a ON a.id = ta.album_id"
 	        " WHERE ta.id = $1::bigint AND ta.state = 'to_compare'", 1, params, &row, error))
 		return NULL;
 	if (axis_db_result_get_n_rows(row) == 0 || axis_db_result_get_n_rows(state) == 0)
@@ -497,6 +525,7 @@ load_album(
 	album->skipped = row_bool(row, 0, 5);
 	album->importing = row_bool(row, 0, 6);
 	album->written = row_bool(row, 0, 7);
+	album->alone = row_bool(row, 0, 8);
 
 	params[0] = album_id;
 	/* (A folder counts only while recognition is sure that it is this album:
@@ -515,7 +544,7 @@ load_album(
 	        "  AND lf.id = ANY (u.file_ids) AND u.state = 'sure' AND u.kind = 'album' AND u.gone_at IS NULL), 0),"
 	        " m.file_id IS NOT NULL, coalesce(m.ok, false), coalesce(m.size, -1), coalesce(m.inode, 0),"
 	        " coalesce(m.mtime_sec, -1), coalesce(m.mtime_nsec, -1), m.release_id, f.tags = 'axis', lf.size, lf.inode,"
-	        " lf.mtime_sec, lf.mtime_nsec"
+	        " lf.mtime_sec, lf.mtime_nsec, " LET_SQL
 	        " FROM music_file f JOIN music_album a ON a.id = f.album_id JOIN library_file lf ON lf.id = f.file_id"
 	        " JOIN library_root r ON r.id = lf.root_id LEFT JOIN meta_music_track t ON t.id = f.track_id"
 	        " LEFT JOIN music_disk_file m ON m.file_id = lf.id"
@@ -558,6 +587,9 @@ load_album(
 		file->indexed_inode = row_int(songs, i, 26);
 		file->indexed_sec = row_int(songs, i, 27);
 		file->indexed_nsec = row_int(songs, i, 28);
+		/* (Never in a plan of many albums, where nobody looks at each.) */
+		if (album->alone)
+			file->let = let_of(axis_db_result_get_text(songs, i, 29), file->length_ms);
 	}
 
 	/* What recognition recorded of those folders, and of all their files. */
@@ -625,8 +657,6 @@ in_scope(
 		album->reason = "no_songs";
 	else if (album->importing)
 		album->reason = "import_running";
-	else if (axis_storage_is_read_only_mode(self->storage))
-		album->reason = "storage_read_only";
 	for (i = 0; i < album->files->len; i++)
 		present = present || ((const AxisMusicFixFile *)g_ptr_array_index(album->files, i))->present;
 	for (i = 0; album->reason == NULL && i < album->files->len; i++) {
@@ -1062,13 +1092,13 @@ agreed_fields(
 typedef enum
 {
 	WHY_PERSON,
-	WHY_OUTLIER,
 	WHY_SEVERAL,	/* the file gives several artists, and Axis one text */
 	WHY_PRECISE,	/* the file's date says as much as a write could, or more */
 	WHY_TOO_LONG,	/* Axis has the value cut */
 	WHY_NO_TOTAL,	/* Axis has no total, and the file's cannot be written again */
 	WHY_DIFFER,	/* the editions differ */
 	WHY_UNCERTAIN,	/* Axis is not sure of the edition */
+	WHY_OUTLIER,	/* last: it is given where it is the only one, which a person can answer (axis_music_fix_let()) */
 	N_WHYS
 } Why;
 
@@ -1562,7 +1592,7 @@ kept_of(
 			kept->by[WHY_PERSON] |= axis_music_fix_group_fields((AxisMusicFixGroup)i);
 	}
 	if (outlier(file))
-		kept->by[WHY_OUTLIER] = OWN_IDENTITY;
+		kept->by[WHY_OUTLIER] = OWN_IDENTITY & ~file->let;
 	/* (One text in the place of several would lose all but what it says.) */
 	if (several(tags, mp3 ? "TPE1" : "ARTIST"))
 		kept->by[WHY_SEVERAL] |= BIT(ARTIST);
@@ -1599,8 +1629,8 @@ why_kept(
 	AxisMusicTagKind  kind,
 	AxisMusicTagField field
 ){
-	static const gchar *const why_names[N_WHYS] = { "person", "outlier", "several_values", "more_precise", "too_long",
-		"no_total", "editions_differ", "not_sure" };
+	static const gchar *const why_names[N_WHYS] = { "person", "several_values", "more_precise", "too_long",
+		"no_total", "editions_differ", "not_sure", "outlier" };
 	guint32 bits = AXIS_MUSIC_TAG_BIT(field);
 	guint i;
 

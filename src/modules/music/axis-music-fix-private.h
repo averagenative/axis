@@ -47,6 +47,7 @@ typedef struct
 	gboolean  axis_tags;	/* and wrote its tags */
 	gint64    length_ms;	/* of the file as it is indexed; -1: not known; so is the next */
 	gint64    track_length_ms;
+	guint32   let;		/* what of its own identity a person lets Axis write, though the lengths differ */
 	gint64    unit;		/* the folder of recognition's that is sure of it, or 0 */
 	/* (What recognition read of it, music_disk_file.) */
 	gboolean  recorded;

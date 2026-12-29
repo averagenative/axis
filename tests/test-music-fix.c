@@ -805,7 +805,7 @@ assert_change(
 
 typedef struct
 {
-	const gchar *change;	/* SQL, or %NULL */
+	const gchar *change;	/* SQL */
 	const gchar *expected;
 } Scope;
 
@@ -818,10 +818,7 @@ test_scope(Fixture *fx, gconstpointer data)
 
 	put_songs(fx, first_release);
 	make_chosen(fx);
-	if (scope->change != NULL)
-		sql(fx, scope->change);
-	else
-		g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", NULL));
+	sql(fx, scope->change);
 	compare(fx);
 	assert_album(fx, scope->expected);
 	assert_q(fx, "0", "SELECT count(*) FROM music_tag_file");
@@ -3678,7 +3675,7 @@ go_on_with(
 	return queued;
 }
 
-/* A second press for the same albums gives the comparison that goes on, and so
+/* A second press for the same albums gives the running comparison, and so
  * does one for any of its albums by another way: no plan is made beside it,
  * and it keeps its albums.  One that ended, was cancelled, or is being stopped
  * is not given again. */
@@ -3757,31 +3754,23 @@ test_plan_keeps(Fixture *fx, gconstpointer data)
 	g_assert_false(go_on_with(fx, all));
 }
 
-/* With read-only storage on, a press starts nothing and goes on with nothing,
- * and says why. */
+/* With read-only storage on, a press starts a comparison and goes on with one,
+ * since it only reads (question 41). */
 static void
 test_plan_read_only(Fixture *fx, gconstpointer data)
 {
 	const gint64 plan = (make_albums(fx, 1), make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0));
 	g_autoptr(GError) error = NULL;
-	AxisMusicFixAsked asked;
-	gint64 made = 0;
-	gboolean queued = FALSE;
-	gboolean held = FALSE;
 
 	(void)data;
 	g_assert_true(stop_plan(fx, plan));
 	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
 	g_assert_no_error(error);
-	g_assert_false(axis_music_fix_plan_ask(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "alice", &made, &asked, &error));
-	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
-	g_assert_cmpstr(error->message, ==, AXIS_MUSIC_FIX_READ_ONLY_WORDS);
-	g_clear_error(&error);
-	g_assert_false(axis_music_fix_plan_go_on(fx->music, plan, &queued, &held, &error));
-	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
-	g_assert_false(queued);
-	assert_q(fx, "all comparing 2", PLANS);
-	assert_q(fx, "1", JOBS);
+	g_assert_true(go_on_with(fx, plan));
+	g_free(run_job(fx));
+	assert_q(fx, "all ready 2", PLANS);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_album WHERE reason = 'storage_read_only'");
+	g_assert_cmpint(ask_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0, STARTED), !=, plan);
 }
 
 static gpointer
@@ -4005,12 +3994,274 @@ test_stop_at_next(Fixture *fx, gconstpointer data)
 	fx->hooks.attribute = NULL;
 }
 
+/* Read-only storage: the files are read and compared as ever. */
+static void
+test_compare_read_only(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", NULL));
+	compare(fx);
+	assert_album(fx, "planned person");
+	assert_file(fx, 1, "changes");
+}
+
+static gboolean
+keep_group(
+	Fixture           *fx,
+	AxisMusicFixGroup  group,
+	gboolean           keep
+){
+	g_autoptr(GError) error = NULL;
+	gboolean changed = FALSE;
+
+	g_assert_true(axis_music_fix_keep(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), group, keep,
+		"alice", &changed, &error));
+	g_assert_no_error(error);
+	return changed;
+}
+
+/* Keep as it is: the next comparison keeps the field's whole group, and
+ * writes the others; taken back, it changes again.  Each choice is in the
+ * history once, with its person. */
+static void
+test_keep_field(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+	g_assert_true(keep_group(fx, AXIS_MUSIC_FIX_GROUP_TITLE, TRUE));
+	g_assert_false(keep_group(fx, AXIS_MUSIC_FIX_GROUP_TITLE, TRUE));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept person: Quite Engine -> Quiet Engine");
+	assert_change(fx, 3, "TALB", "changed: Old Album -> Copperfen Nights");
+	g_assert_true(keep_group(fx, AXIS_MUSIC_FIX_GROUP_TITLE, FALSE));
+	g_assert_false(keep_group(fx, AXIS_MUSIC_FIX_GROUP_TITLE, FALSE));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+	assert_q(fx, "2 alice", "SELECT count(*) || ' ' || min(by_user) FROM music_event WHERE kind = 'changed'");
+}
+
+/* The release's fields are kept together: none of its ids is written. */
+static void
+test_keep_release(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	compare(fx);
+	assert_q(fx, "t", "SELECT count(*) > 3 FROM music_tag_change WHERE field_group = 'release' AND action = 'added'");
+	g_assert_true(keep_group(fx, AXIS_MUSIC_FIX_GROUP_RELEASE, TRUE));
+	compare(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_change WHERE field_group = 'release' AND action NOT IN ('kept',"
+		" 'same')");
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+}
+
+/* Skip this album: who and when are stored, the plan it has stays, and a
+ * comparison of it leaves it out until it is taken back. */
+static void
+test_skip_album(Fixture *fx, gconstpointer data)
+{
+	const gint64 album = (put_songs(fx, no_release), make_chosen(fx), axis_test_library_n(fx->t, "SELECT id FROM"
+		" music_album"));
+	static const gchar kept[] = "SELECT tags_skipped::text || ' ' || coalesce(tags_skipped_by, '-') || ' ' ||"
+		" (tags_skipped_at IS NOT NULL)::text FROM music_album";
+	g_autoptr(GError) error = NULL;
+	gboolean changed = FALSE;
+
+	(void)data;
+	compare(fx);
+	g_assert_true(axis_music_fix_skip(fx->music, album, TRUE, "alice", &changed, &error));
+	g_assert_no_error(error);
+	g_assert_true(changed);
+	assert_q(fx, "true alice true", kept);
+	assert_album(fx, "planned person");
+	g_assert_true(axis_music_fix_skip(fx->music, album, TRUE, "bob", &changed, &error));
+	g_assert_false(changed);
+	assert_q(fx, "true alice true", kept);
+	compare(fx);
+	assert_album(fx, "skipped");
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_file");
+	g_assert_true(axis_music_fix_skip(fx->music, album, FALSE, "bob", &changed, &error));
+	g_assert_true(changed);
+	assert_q(fx, "false - false", kept);
+	compare(fx);
+	assert_album(fx, "planned person");
+	assert_q(fx, "alice bob", "SELECT string_agg(by_user, ' ' ORDER BY id) FROM music_event WHERE kind = 'changed'");
+	/* No such album. */
+	g_assert_false(axis_music_fix_skip(fx->music, 987654, TRUE, "alice", &changed, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+	g_assert_false(changed);
+}
+
+/* A person lets Axis write one value of a song of another length: that value
+ * alone, in the album's own plan alone, and only while the length is the one
+ * that the person was shown. */
+static void
+test_outlier_let(Fixture *fx, gconstpointer data)
+{
+	const gint64 album = (put_songs(fx, no_release), make_chosen(fx), axis_test_library_n(fx->t, "SELECT id FROM"
+		" music_album"));
+	g_autoptr(GError) error = NULL;
+	gboolean changed = FALSE;
+	gint64 plan = 0;
+	gint64 file;
+
+	(void)data;
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 30000" SONG("3"));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+	/* A song whose length is its track's has no such choice. */
+	file = axis_test_library_n(fx->t, "SELECT id FROM music_tag_file WHERE rel_path LIKE '%%/01.%%'");
+	g_assert_false(axis_music_fix_let(fx->music, album, file, "title", TRUE, "alice", &changed, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	file = axis_test_library_n(fx->t, "SELECT id FROM music_tag_file WHERE rel_path LIKE '%%/03.%%'");
+	g_assert_true(axis_music_fix_let(fx->music, album, file, "title", TRUE, "alice", &changed, &error));
+	g_assert_no_error(error);
+	g_assert_true(changed);
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+	assert_change(fx, 3, "UFID:http://musicbrainz.org", "kept outlier: - -> 44444444-0000-4000-8000-000000000003");
+	/* In a plan of many albums it stays kept. */
+	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "alice", &plan, &error));
+	fx->compared = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE plan_id = %" G_GINT64_FORMAT, plan);
+	g_assert_true(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
+	g_assert_no_error(error);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+	/* Another recording in its place needs a new yes. */
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 5000" SONG("3"));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms - 5000" SONG("3"));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+	/* Taken back. */
+	file = axis_test_library_n(fx->t, "SELECT id FROM music_tag_file WHERE rel_path LIKE '%%/03.%%'");
+	g_assert_true(axis_music_fix_let(fx->music, album, file, "title", FALSE, "alice", &changed, &error));
+	g_assert_true(changed);
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+}
+
+/* The yes or the no of a person for one value of song @n in the last plan. */
+static gboolean
+let_value(
+	Fixture      *fx,
+	guint         n,
+	const gchar  *field,
+	gboolean      let,
+	GError      **error
+){
+	const gint64 file = axis_test_library_n(fx->t, "SELECT id FROM music_tag_file WHERE rel_path LIKE '%%/0%u.%%'", n);
+	gboolean changed = FALSE;
+
+	return axis_music_fix_let(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), file, field, let,
+		"alice", &changed, error) && changed;
+}
+
+/* A value that is kept for its song's length and for another reason too shows
+ * the other one, since a yes to the length alone would not write it. */
+static void
+test_outlier_let_other_reason(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) frames = g_byte_array_new();
+	g_autoptr(GByteArray) b = NULL;
+
+	(void)data;
+	text(frames, 4, "TIT2", 3, "Lantern Sung");
+	frame(frames, 4, "TPE1", "\003Bo Sample\0Cato Example", 23);
+	b = mp3_24_of(frames);
+	put_songs(fx, no_release);
+	put_first(fx, b);
+	make_chosen(fx);
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 30000" SONG("1"));
+	compare(fx);
+	assert_change(fx, 1, "TPE1", "kept several_values: Bo Sample; Cato Example -> Bo Sample");
+	assert_change(fx, 1, "TIT2", "kept outlier: Lantern Sung -> Lantern Song");
+}
+
+/* A yes is for the track and the length that the person was shown: another
+ * track needs a new one, and so does another length, whose yes takes the old
+ * one's place. */
+static void
+test_outlier_let_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 30000" SONG("3"));
+	compare(fx);
+	g_assert_true(let_value(fx, 3, "title", TRUE, &error));
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 5000" SONG("3"));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+	g_assert_true(let_value(fx, 3, "title", TRUE, &error));
+	assert_q(fx, "1", "SELECT count(*) FROM music_tag_let");
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+	/* The same song of the other release: another track. */
+	sql(fx, "UPDATE music_file f SET track_id = n.id, recording_id = n.recording_id FROM meta_music_track o,"
+		" meta_music_track n WHERE o.id = f.track_id AND n.position = o.position AND n.release_id = " OF_SECOND);
+	sql(fx, "UPDATE music_album SET chosen_release_id = " OF_SECOND);
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+}
+
+/* A file whose length Axis does not know could not be told from another in
+ * its place: there is no such choice about it. */
+static void
+test_outlier_let_unknown(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	sql(fx, "UPDATE music_disk_file SET duration_ms = NULL" SONG("3"));
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "kept outlier: Quite Engine -> Quiet Engine");
+	g_assert_false(let_value(fx, 3, "title", TRUE, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_let");
+}
+
+static void
+let_meanwhile(gpointer data, guint place, guint times)
+{
+	if (place == 0 && times == 1)
+		sql(data, "INSERT INTO music_tag_let (music_file_id, field, track_id, length_ms, by_user) SELECT f.id, 'title',"
+			" f.track_id, d.duration_ms, 'alice' FROM music_file f JOIN music_disk_file d ON d.file_id = f.file_id"
+			" JOIN library_file l ON l.id = f.file_id WHERE l.rel_path LIKE '%/03.%' ON CONFLICT DO NOTHING");
+}
+
+/* A yes while the album is compared is in its plan: it is read again. */
+static void
+test_outlier_let_meanwhile(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 30000" SONG("3"));
+	fx->hooks.read = let_meanwhile;
+	fx->hooks.read_data = fx;
+	compare(fx);
+	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
+}
+
 /* Every code that a comparison can store has words, the tag writer's too. */
 static void
 test_words(void)
 {
 	static const gchar *const albums[] = { "no_songs", "import_running", "storage_read_only", "folder_not_sure",
-		"several_releases", "no_track", "chosen_not_matched", "changed_since_scan" };
+		"several_releases", "no_track", "chosen_not_matched", "changed_since_scan", "skipped", "was_skipped", "file_left",
+		"keep_changed" };
 	static const gchar *const files[] = { "no_track", "not_there", "library_mode", "downloads", "converting",
 		"another_track", "undo_too_large", "hard_link", "disk_read_only", "filesystem", "folder_not_writable", "read_only",
 		"owner", "no_lease", "integrity", "changing", "unreadable", "format" };
@@ -4335,7 +4586,6 @@ main(int argc, char *argv[])
 	ALBUM("scope-no-songs", "DELETE FROM music_file", "left no_songs");
 	ALBUM("import-running-left", "INSERT INTO import (module, owner_id, title_label, source_path, state)"
 		" SELECT 'music', id, 'Copperfen Nights', 'downloads/new', 'running' FROM music_album", "left import_running");
-	ALBUM("scope-storage-read-only", NULL, "left storage_read_only");
 	ALBUM("scope-asked", UNIT("state = 'asked'"), "left folder_not_sure");
 	AXIS_TEST_ADD_DB_CASE("/music/fix/scope-states", Fixture, NULL, test_scope_states);
 	ALBUM("scope-songs", UNIT("kind = 'songs'"), "left folder_not_sure");
@@ -4522,6 +4772,15 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-ask-at-once", Fixture, NULL, test_plan_ask_at_once);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-stop-go-on", Fixture, NULL, test_stop_go_on);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/plan-stop-one", Fixture, NULL, test_stop_one);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/compare-read-only", Fixture, NULL, test_compare_read_only);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/keep-field", Fixture, NULL, test_keep_field);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/keep-release", Fixture, NULL, test_keep_release);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/skip-album", Fixture, NULL, test_skip_album);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/outlier-let", Fixture, NULL, test_outlier_let);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/outlier-let-other-reason", Fixture, NULL, test_outlier_let_other_reason);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/outlier-let-again", Fixture, NULL, test_outlier_let_again);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/outlier-let-length-unknown", Fixture, NULL, test_outlier_let_unknown);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/outlier-let-meanwhile", Fixture, NULL, test_outlier_let_meanwhile);
 	g_test_add_func("/music/fix/words", test_words);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/person-waits-later", Fixture, NULL, test_person_waits_later);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/rest-after-failure", Fixture, NULL, test_rest_after_failure);

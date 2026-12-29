@@ -1,4 +1,4 @@
--- 20261229190256_books_cover_ask.sql - what was asked for the cover of a book whose record has none
+-- 20261229202435_books_cover_ask.sql - what was asked for the cover of a book whose record has none
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --
 -- A book that Axis holds or looks for and whose record has no cover is
