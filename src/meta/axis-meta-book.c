@@ -58,6 +58,7 @@ axis_meta_book_edition_free(AxisMetaBookEdition *edition)
 	g_free(edition->format);
 	g_free(edition->publisher);
 	g_free(edition->date);
+	g_free(edition->cover_ref);
 	g_free(edition);
 }
 

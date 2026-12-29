@@ -809,6 +809,17 @@ axis_meta_find(
 	GError               **error
 );
 
+/* Gives the stored book @title_id the cover @ref of @provider, when it has
+ * none; a cover it has stays.  Nothing is asked. */
+gboolean
+axis_meta_lend_cover(
+	AxisMeta     *self,
+	gint64        title_id,
+	const gchar  *provider,
+	const gchar  *ref,
+	GError      **error
+);
+
 /**
  * axis_meta_find_book_by_isbn:
  * @isbn: an ISBN-13 (axis_meta_isbn13_of())

@@ -67,6 +67,15 @@ axis_books_label_of(
 	GError     **error
 );
 
+/* Looks for a cover of the work @title_id now, when its record has none, as
+ * books.covers does, for at most AXIS_BOOKS_META_WAIT_MS.  Nothing is lost
+ * when the provider does not answer (axis-books-covers.c). */
+void
+axis_books_cover_look(
+	AxisBooks *self,
+	gint64     title_id
+);
+
 /* One entry of a book's history, in the open transaction or alone. */
 gboolean
 axis_books_store_event(

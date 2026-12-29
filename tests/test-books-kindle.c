@@ -1965,6 +1965,10 @@ test_follow_after_retention(
 	start(fx);
 	wait_state(fx, first, "sent");
 	wait_job_ended(fx, first);
+	/* (The check that the module's start queued makes sends too: over before
+	 * the test counts what its own checks make.) */
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT count(*) FROM job WHERE kind = 'books.send-check'"
+		" AND state IN ('queued', 'running')", "0", WAIT));
 	g_assert_cmpuint(axis_test_smtp_ends(fx->smtp), ==, 1);
 	/* A year and more later, as the book was filed and sent then: the
 	 * history's clean-up removes the final send (365 days by default). */

@@ -673,6 +673,7 @@ axis_meta_openlibrary_parse_edition(
 		g_clear_pointer(work, g_free);
 		return unreadable(error, "it is not an edition of a work");
 	}
+	edition->cover_ref = first_cover(axis_json_member(root, "covers"));
 	*edition_out = edition;
 	return TRUE;
 }

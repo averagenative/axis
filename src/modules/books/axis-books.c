@@ -930,6 +930,23 @@ send_check_handler(
 	return TRUE;
 }
 
+/* Covers of books whose record has none (axis-books-covers.c). */
+static gboolean
+covers_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksCoversReport report;
+
+	if (!axis_books_covers_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	if (report.looked > 0)
+		g_info("books: a cover was looked for of %u %s without one, and found for %u%s", report.looked,
+			report.looked == 1 ? "book" : "books", report.found, report.failed > 0 ? "; the provider did not answer" : "");
+	return TRUE;
+}
+
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the downloads queue, beside the films' and the series'. */
 	{ AXIS_BOOKS_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
@@ -951,6 +968,11 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Reading the Calibre libraries", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_BOOKS_FOLLOWS_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, follows_handler,
 	  "Looking for new books of the followed series and authors", AXIS_JOB_CLASS_UPKEEP },
+	/* On the metadata's queue, beside its refresh: it waits for a details
+	 * provider, and the imports and the downloads' upkeep do not wait for
+	 * it. */
+	{ AXIS_BOOKS_COVERS_KIND, AXIS_META_QUEUE, 1, covers_handler,
+	  "Looking for covers of books that have none", AXIS_JOB_CLASS_UPKEEP },
 	/* On a queue of its own: a fetch waits for its source's limits. */
 	{ AXIS_BOOKS_FETCH_KIND, AXIS_BOOKS_FETCH_QUEUE, AXIS_BOOKS_FETCH_MAX_ATTEMPTS, fetch_handler,
 	  "Fetching a book from a direct source", AXIS_JOB_CLASS_WORK },
@@ -983,6 +1005,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_IMPORT_FOLDER_SCHEDULE, AXIS_BOOKS_IMPORT_FOLDER_KIND, NULL, AXIS_BOOKS_IMPORT_FOLDER_INTERVAL_S },
 	{ AXIS_BOOKS_CALIBRE_SCHEDULE, AXIS_BOOKS_CALIBRE_KIND, NULL, AXIS_BOOKS_CALIBRE_INTERVAL_S },
 	{ AXIS_BOOKS_FOLLOWS_SCHEDULE, AXIS_BOOKS_FOLLOWS_KIND, NULL, AXIS_BOOKS_FOLLOWS_INTERVAL_S },
+	{ AXIS_BOOKS_COVERS_SCHEDULE, AXIS_BOOKS_COVERS_KIND, NULL, AXIS_BOOKS_COVERS_INTERVAL_S },
 	{ AXIS_BOOKS_SEND_CHECK_SCHEDULE, AXIS_BOOKS_SEND_CHECK_KIND, NULL, AXIS_BOOKS_SEND_CHECK_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
@@ -1734,36 +1757,6 @@ check_choices(
 	return TRUE;
 }
 
-/* A work whose record is Hardcover's has no cover of its own (no image of
- * Hardcover's is fetched): Open Library is asked for the work of one of its
- * ISBNs, whose answer joins the same stored work (found twice) and gives it
- * Open Library's cover.  Nothing is lost when it does not answer. */
-static void
-find_cover(
-	AxisBooks           *self,
-	const AxisMetaTitle *title
-){
-	const AxisMetaProviderInfo *record = axis_meta_provider_find(self->meta, title->provider);
-	const AxisMetaProviderInfo *covers = axis_books_cover_provider(self);
-	g_autoptr(GError) local = NULL;
-	AxisMetaSearchAnswer found;
-	const gchar *isbn = NULL;
-	guint i;
-
-	if (title->poster_ref != NULL || record == NULL || record->signin == NULL || covers == NULL ||
-	    title->book == NULL || title->book->editions == NULL)
-		return;
-	for (i = 0; isbn == NULL && i < title->book->editions->len; i++)
-		isbn = ((const AxisMetaBookEdition *)g_ptr_array_index(title->book->editions, i))->isbn13;
-	if (isbn == NULL)
-		return;
-	memset(&found, 0, sizeof(found));
-	if (!axis_meta_find(self->meta, covers->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, isbn,
-	        AXIS_BOOKS_META_WAIT_MS, &found, &local))
-		g_debug("books: %s was not asked for a cover: %s", covers->label, local->message);
-	axis_meta_search_answer_clear(&found);
-}
-
 gboolean
 axis_books_add_prepare(
 	AxisBooks  *self,
@@ -1789,7 +1782,7 @@ axis_books_add_prepare(
 	/* (Not for a person beyond their share of look-ups: nothing more is asked
 	 * for them.) */
 	if (ok && !answer.held)
-		find_cover(self, answer.title);
+		axis_books_cover_look(self, answer.title->id);
 	axis_meta_title_answer_clear(&answer);
 	if (!ok)
 		return invalid(error, "that title is not a book");

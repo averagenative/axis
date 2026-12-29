@@ -1785,6 +1785,29 @@ test_isbn_differs(Fixture *fx, gconstpointer data)
 	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
 }
 
+/* A book that the import folder added, whose record has no cover, gets Open
+ * Library's from the job books.covers. */
+static void
+test_cover(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = axis_test_books_epub("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_EBOOK, NULL,
+		12000, 'D');
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	g_autoptr(GError) error = NULL;
+	AxisBooksCoversReport report;
+
+	put(dropped, epub->data, epub->len);
+	settle(fx);
+	expect_state(fx, "saltmere.epub", "done");
+	expect_q(fx, "import_folder", "SELECT added_how FROM book");
+	axis_test_books_lose_cover(fx->t->db);
+	g_assert_true(axis_books_covers_run(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.found, ==, 1);
+	expect_q(fx, "openlibrary /b/id/9000001", "SELECT poster_provider || ' ' || poster_ref FROM meta_title"
+		" WHERE provider = 'hardcover'");
+}
+
 /* Task 16.13: a file that waits because no one book fitted it is matched
  * once more when Axis has newer rules of matching than those it stopped by,
  * and not again after that; one that a person dismissed is left alone. */
@@ -7445,6 +7468,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/filed", Fixture, NULL, test_filed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cover", Fixture, NULL, test_cover);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/still-being-copied", Fixture, NULL, test_still_being_copied);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/change-time", Fixture, NULL, test_change_time);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/write-lease", Fixture, NULL, test_write_lease);

@@ -230,6 +230,9 @@ ol_find(
 		return FALSE;
 	if (!work(fetch, work_key, &title, error))
 		return FALSE;
+	/* A work without a cover shows that of the edition asked for. */
+	if (title->poster_ref == NULL)
+		title->poster_ref = g_steal_pointer(&edition->cover_ref);
 	/* The edition asked for is among the work's editions, whatever page of
 	 * them was read. */
 	for (i = 0; i < title->book->editions->len; i++) {
