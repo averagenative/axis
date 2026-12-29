@@ -2558,7 +2558,9 @@ refuse_connections(gpointer data, guint place, guint times)
 	if (place != 0 || times != 0)
 		return;
 	g_free(axis_test_db_admin_query(fx->t->db, statement));
-	sql(fx, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
+	/* (Each is waited for: a connection whose end is still under way takes one
+	 * statement more, and the job would find it lost, not refused.) */
+	sql(fx, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = current_database()"
 		" AND pid <> pg_backend_pid()");
 }
 
