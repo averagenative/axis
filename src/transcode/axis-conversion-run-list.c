@@ -413,7 +413,7 @@ decide(
 			/* The corrected figure decides eligibility as the model's
 			 * does: a file that would save less than the profile's
 			 * minimum is left out. */
-			if (!axis_estimate_saving_enough(&l->target, MAX(file->index.size, 0), corrected)) {
+			if (!l->target.no_checks && !axis_estimate_saving_enough(&l->target, MAX(file->index.size, 0), corrected)) {
 				exclude(l, file, axis_estimate_reason_to_string(AXIS_ESTIMATE_WOULD_NOT_SHRINK));
 				return;
 			}

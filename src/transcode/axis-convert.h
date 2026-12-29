@@ -415,6 +415,9 @@ typedef struct
 	/* convert.any_picture: by size alone, whatever the HDR or the scan
 	 * type (transcode/axis-convert-picture.h); FALSE: as ever. */
 	gboolean           any_picture;
+	/* convert.no_checks: nothing about the picture refuses it
+	 * (transcode/axis-convert-picture.h); FALSE: as ever. */
+	gboolean           no_checks;
 	/* convert.drop_covers: a cover picture of a Matroska output is left
 	 * out, where it would be refused (ffmpeg writes it into Matroska as a
 	 * video track); FALSE: as ever. MP4 carries its covers either way. */

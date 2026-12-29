@@ -45,7 +45,7 @@ static const AxisPluginEventInfo events[] = {
 	{ "conversion.run-finished", "A conversion run ended", RUN },
 	{ "conversion.run-paused", "A conversion run was paused", RUN },
 	{ "conversion.run-started", "A conversion run started", RUN },
-	{ "conversion.skipped", "A conversion run skipped a file", "run_id file_path size_bytes library reason error" },
+	{ "conversion.skipped", "A conversion run skipped a file", "run_id file_id file_path size_bytes library reason error" },
 	{ "conversion.started", "A worker started a conversion", CONVERSION },
 	{ "disk.back", "A disk is back", DISK },
 	{ "disk.low", "A disk has less than 5% free", DISK },

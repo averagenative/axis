@@ -138,6 +138,7 @@ axis_estimator_get_config(
 	if (!axis_encoder_family_from_string(encoder, &config->encoder))
 		config->encoder = AXIS_ENCODER_SOFTWARE;
 	config->any_picture = axis_estimator_get_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
+	config->no_checks = axis_estimator_get_boolean(self, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE);
 }
 
 gchar *
@@ -150,8 +151,9 @@ axis_estimator_config_key(
 	guint i;
 
 	axis_estimator_get_config(self, &config);
-	g_string_append_printf(key, "model %d; %s%s; revisions", AXIS_ESTIMATE_MODEL_VERSION,
-		axis_encoder_family_to_string(config.encoder), config.any_picture ? "; any picture" : "");
+	g_string_append_printf(key, "model %d; %s%s%s; revisions", AXIS_ESTIMATE_MODEL_VERSION,
+		axis_encoder_family_to_string(config.encoder), config.any_picture ? "; any picture" : "",
+		config.no_checks ? "; no checks" : "");
 	for (i = 0; scheduled != NULL && i < scheduled->len; i++) {
 		const AxisProfileRevision *rev = g_ptr_array_index(scheduled, i);
 

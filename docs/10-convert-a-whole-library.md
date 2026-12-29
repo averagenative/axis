@@ -743,6 +743,34 @@ converted file expect what the conversion makes, so a file that does not
 come out so is rejected and its original kept. A run's list is made when it
 is planned: plan a new run after you change the setting.
 
+## Convert every file by size alone, with no checks before converting
+
+Off by default. **Convert every file by size alone, with no checks before
+converting** under **System**, **Settings**, in the conversion settings
+(`convert.no_checks`, on that page only) lets every file through the checks
+made before a conversion, and leaves the decision to what the conversion
+makes: a converted file that is not smaller by the profile's saving (check
+9) keeps its original.
+
+- Nothing about the picture keeps a file out. HDR is taken as **Convert by
+  size alone** takes it, and what that still refuses is converted too: Dolby
+  Vision without a compatible base layer (profile 5) is written as its base
+  layer, whose colours may then be wrong; HDR whose kind cannot be told, such
+  as a 10-bit picture with no colour signalling, is written as SDR; an
+  interlaced picture is converted as it is, not deinterlaced; HDR10 metadata
+  that is not whole, and colour values Axis does not know, are left out.
+- The estimate keeps no file out: not a codec it has no figures for, missing
+  or inconsistent facts, a better codec, already efficient, or would not
+  shrink. A file it cannot size is counted at its own size, so a run's
+  estimated saving leaves it out.
+- Still never converted: files with other hard links, what the output
+  container or the profile's rules cannot carry, HDR that the profile would
+  have to tone-map to SDR, and files not read yet or on a disk that is
+  offline. Every check after the encode is made as before.
+
+A file a standing run already left out is not looked at again: plan a new
+run after you switch the setting on.
+
 ## Quick checks only: a plain transcode
 
 Off by default. **Quick checks only (a plain transcode)** under
