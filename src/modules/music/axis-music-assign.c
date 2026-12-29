@@ -1001,9 +1001,45 @@ decide(
 	return -1;
 }
 
+/* Whether what else is known of @song is against track @at, which its title
+ * names, and names another one, *@other (else -1).  A title often lacks the note
+ * that tells two versions apart, so that it does not count against the file's
+ * number, or without a number against an earlier match, when that names a track
+ * with all of the title and more, or of two of one recording the exact title.  And a title that is only the file's name
+ * never counts against either. */
+static gboolean
+contradicted(
+	const AxisMusicPlaceSong    *song,
+	const AxisMusicTitleForm    *title,
+	const Keys                  *tkeys,
+	const AxisMusicReleaseFacts *release,
+	const AxisMusicPair         *own,
+	gint                         at,
+	gint                        *other
+){
+	const gint said = place_said(&song->file, &release->tracks[at], &own[at]);
+	guint j;
+
+	*other = -1;
+	if (title == NULL || (said >= 0 && (song->file.number > 0 || is_earlier(song, release, (guint)at))))
+		return FALSE;
+	for (j = 0; j < release->n_tracks && *other < 0; j++) {
+		const gint here = place_said(&song->file, &release->tracks[j], &own[j]);
+
+		if (said < 0 ? here <= 0 : here < 0 || !is_earlier(song, release, j))
+			continue;
+		if (song->untagged || axis_music_title_forms_exact(title, tkeys[j].title) ||
+		    (axis_music_title_forms_more(title, tkeys[j].title) && (axis_music_title_forms_same(title, tkeys[j].title) ||
+		     other_version(title, tkeys[j].title))))
+			*other = (gint)j;
+	}
+	return *other >= 0 || (song->untagged && said < 0);
+}
+
 /* The track that a song is by what is known of it alone, and how sure: 0 by
  * its file's recording id, 1 by the exact title, 2 by a title that a note or a
- * credit tells from the track's, 3 by an earlier match. */
+ * credit tells from the track's, 3 by an earlier match.  Of one on none since
+ * its title names @titled and what else is known @against: both. */
 #define RANKS 4
 
 typedef struct
@@ -1011,6 +1047,8 @@ typedef struct
 	gint              track;
 	guint             rank;
 	AxisMusicPlacedBy by;
+	gint              titled;
+	gint              against;
 } Aim;
 
 /* The song's @aim, from its pairs with each track (@own).  Where a track has
@@ -1031,9 +1069,11 @@ aim_of(
 	const AxisMusicPair *pair;
 	gboolean any = FALSE;
 	gint at;
+	gint other;
 	guint n = 0;
 	guint j;
 
+	aim->titled = aim->against = -1;
 	aim->track = -1;
 	aim->rank = RANKS;
 	aim->by = AXIS_MUSIC_PLACED_NOT;
@@ -1055,6 +1095,11 @@ aim_of(
 			n += may[j] ? 1 : 0;
 		}
 		at = decide(song, own, release, may, title != NULL ? exact : may);
+		if (at >= 0 && n > 1 && contradicted(song, title, tkeys, release, own, at, &other)) {
+			aim->titled = other >= 0 ? at : -1;
+			aim->against = other;
+			return;
+		}
 		if (at >= 0 && (n == 1 || (own[at].length_known && own[at].length_fits_anchored))) {
 			aim->track = at;
 			aim->rank = 0;
@@ -1075,6 +1120,11 @@ aim_of(
 		at = decide(song, own, release, may, exact);
 		if (at < 0 || !own[at].title_fits)
 			return;
+		if (contradicted(song, title, tkeys, release, own, at, &other)) {
+			aim->titled = other >= 0 ? at : -1;
+			aim->against = other;
+			return;
+		}
 		if (own[at].length_known && own[at].length_fits_anchored) {
 			aim->track = at;
 			aim->rank = exact[at] ? 1 : 2;
@@ -1216,7 +1266,8 @@ place(
 		memset(&places[i], 0, sizeof(places[i]));
 		places[i].track = alone ? aims[i].track : -1;
 		places[i].rival = -1;
-		places[i].against = -1;
+		places[i].titled = aims[i].titled;
+		places[i].against = aims[i].against;
 	}
 
 	/* Each track to the song with the best evidence; one that several have

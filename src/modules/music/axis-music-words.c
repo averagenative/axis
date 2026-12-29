@@ -27,6 +27,10 @@
 /* The marks a censored title writes for a letter. */
 #define CENSOR_MARKS "*%#@"
 
+/* The signs that tell one whole title from another ("Study in C#"), beside
+ * "&", which folding reads as "and". */
+#define TITLE_SIGNS "#+?!*%@$="
+
 typedef struct
 {
 	GRegex *other;		/* names another recording: kept */
@@ -505,10 +509,44 @@ whole_title(
 	return squeeze(kept);
 }
 
+/* The folded words of @text with each of TITLE_SIGNS as a word of its own; the
+ * sharp of a note, "C#" or with the sign of music, is "sharp", and the flat sign
+ * "flat". */
+static gchar *
+signed_words(const gchar *text)
+{
+	g_autoptr(GString) written = g_string_new(text);
+	g_autofree gchar *folded = NULL;
+	GString *out;
+	const gchar *p;
+
+	g_string_replace(written, "\xe2\x99\xaf", "#", 0);
+	g_string_replace(written, "\xe2\x99\xad", " flat ", 0);
+	folded = title_words(written->str, TITLE_SIGNS);
+	if (folded == NULL)
+		return NULL;
+	out = g_string_new(NULL);
+	for (p = folded; *p != '\0'; p++) {
+		const gboolean sign = strchr(TITLE_SIGNS, *p) != NULL;
+		const gboolean note = *p == '#' && p > folded && p[-1] >= 'a' && p[-1] <= 'g' && (p - 1 == folded || p[-2] == ' ') &&
+			(p[1] == ' ' || p[1] == '\0');
+
+		if (sign && out->len > 0 && out->str[out->len - 1] != ' ')
+			g_string_append_c(out, ' ');
+		if (note)
+			g_string_append(out, "sharp");
+		else
+			g_string_append_c(out, *p);
+		if (sign && p[1] != ' ' && p[1] != '\0')
+			g_string_append_c(out, ' ');
+	}
+	return g_string_free(out, FALSE);
+}
+
 /* What of @text two titles have in common only when nothing at all tells them
- * apart: its folded words, each note and credit among them, "ft." and
- * "featuring" read as "feat."; of @form's kind when that is a title of signs or
- * one not known. */
+ * apart: its words and signs (signed_words()), each note and credit among them,
+ * "ft." and "featuring" read as "feat."; of @form's kind when that is a title of
+ * other signs alone or one not known. */
 static gchar *
 exact_of(
 	const gchar              *text,
@@ -520,7 +558,7 @@ exact_of(
 
 	if (form->placeholder)
 		return g_strdup("\x1e");
-	folded = title_words(text, NULL);
+	folded = signed_words(text);
 	if (folded == NULL || folded[0] == '\0')
 		return g_strconcat("\x1f", form->folded, NULL);
 	words = g_strsplit(folded, " ", -1);
@@ -683,9 +721,21 @@ axis_music_title_forms_more(
 	const AxisMusicTitleForm *a,
 	const AxisMusicTitleForm *b
 ){
-	const gsize n = a != NULL && a->exact != NULL ? strlen(a->exact) : 0;
+	const gchar *at;
+	const gchar *p;
 
-	return n > 0 && b != NULL && b->exact != NULL && strncmp(b->exact, a->exact, n) == 0 && b->exact[n] == ' ';
+	if (a == NULL || b == NULL || a->exact == NULL || b->exact == NULL || axis_music_title_forms_exact(a, b))
+		return FALSE;
+	/* (Word by word: @at is what of @a is still to be found in @b.) */
+	at = a->exact;
+	for (p = b->exact; *p != '\0' && *at != '\0'; ) {
+		const gsize n = strcspn(p, " ");
+
+		if (strcspn(at, " ") == n && strncmp(at, p, n) == 0)
+			at += n + (at[n] == ' ' ? 1 : 0);
+		p += n + (p[n] == ' ' ? 1 : 0);
+	}
+	return *at == '\0';
 }
 
 gboolean

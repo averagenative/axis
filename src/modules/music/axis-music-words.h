@@ -168,7 +168,9 @@ axis_music_title_form_track(
 );
 
 /* Whether two whole titles are the same with nothing left out: only case,
- * spaces, signs and accents, and how "feat." is written, may differ. */
+ * spaces, accents, quotes, dashes, brackets and the like, and how "feat." is
+ * written, may differ.  The signs that tell titles apart ("#", "+", "?", "!",
+ * "&") count: "Study in C#" is "Study in C sharp", and not "Study in C". */
 gboolean
 axis_music_title_forms_exact(
 	const AxisMusicTitleForm *a,
@@ -183,7 +185,8 @@ axis_music_title_forms_alike(
 	const AxisMusicTitleForm *b
 );
 
-/* Whether whole title @b is all of @a, and more words after it. */
+/* Whether whole title @b has every word of @a in its order, and more: the same
+ * title with a note or a credit that @a lacks, wherever it is. */
 gboolean
 axis_music_title_forms_more(
 	const AxisMusicTitleForm *a,

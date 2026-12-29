@@ -476,8 +476,10 @@ typedef enum
  * @rival: -1, or, of a song on none, the index of the song that is on the
  *   track that the evidence names: another file of that song, or one whose
  *   tags say that it is
+ * @titled: -1, or, of a song on none, the index of the track that its title
+ *   names, while its number, its disc or its earlier match names @against
  * @against: -1, or, of a song on none, the index of the track that its earlier
- *   match says and its title does not
+ *   match says and its title does not; with @titled, that other track
  * @pair: the song and the track, when @track is not -1; its title fits only
  *   when no other track of the release has the file's exact title
  */
@@ -486,6 +488,7 @@ typedef struct
 	gint              track;
 	AxisMusicPlacedBy by;
 	gint              rival;
+	gint              titled;
 	gint              against;
 	AxisMusicPair     pair;
 } AxisMusicPlace;
@@ -514,6 +517,13 @@ typedef struct
  *  D. Where several have its exact title, the one that the file's own disc and
  *     number name.  Only where it has no number, the one that an earlier match
  *     (@known, @on) has it as.
+ *
+ * No track that a title names (A to C) when the file's own disc and number
+ * name another, whose title is all of the file's and more: the file may lack
+ * the note.  Nor, of a file without a number, when an earlier match names
+ * such a one.  And a title that is only the file's name (@untagged) never
+ * goes against either.  Then the song is on none, with both tracks
+ * (@titled, @against).
  *
  * Of B to D the lengths must fit too: both known, and within the plain grace, or
  * within %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's as well.  A

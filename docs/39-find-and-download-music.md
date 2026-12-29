@@ -867,9 +867,17 @@ in its title or its artists.
 
 When several tracks can be the song, such as "Quiet Engine" and
 "Quiet Engine (Explicit)", the file goes to the track that has exactly its
-title. If several tracks have exactly its title, for example on two discs, the
+title. Signs count here: "Study in C#" isn't "Study in C". If several tracks have exactly its title, for example on two discs, the
 disc and track number in the file's tags decide. If those don't name one track
 either, the song is on none.
+
+A title often lacks the note that its track has. When a file is titled
+"Quiet Engine", but its track number is that of "Quiet Engine (Explicit)", the
+song is on no track, and the page names both tracks. The same goes for a file
+without a track number whose earlier match is such a track. To put the song on
+the track that you want, correct the title or the track number in the file's
+tags. When the tags have no title, Axis goes by the file's name, but never
+against the track number.
 
 Any other song is on no track of the release. The same goes for songs that
 nothing tells apart, such as two interludes with one title and no track number.

@@ -601,7 +601,8 @@ axis_music_identify_only_fit_now(
  * @by_id, those on the track whose recording their files name, with both titles,
  * since the title in the file is another song's.  In
  * @left and @off, one whose title is not that of the track that its earlier
- * match says is named with both titles.  Then as it was before: @off, the songs that were on no
+ * match says is named with both titles, and one whose number or earlier match
+ * names a track with its title and more with both tracks.  Then as it was before: @off, the songs that were on no
  * track of it, and @away, those whose files are not there.  @too_many: more
  * songs or tracks than Axis matches (AXIS_MUSIC_ASSIGN_MAX_FILES, _TRACKS),
  * so none was matched. */

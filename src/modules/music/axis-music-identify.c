@@ -2756,6 +2756,40 @@ song_said(
 		theirs != NULL ? theirs : "");
 }
 
+/* As song_said(), of @song, for which @place has no track: where its title names
+ * one track and its number, its disc or its earlier match another, both. */
+static gchar *
+song_off_said(
+	AxisDbResult             *rows,
+	guint                     i,
+	const DiskFile           *file,
+	const AxisMusicPlaceSong *song,
+	const Release            *release,
+	const AxisMusicPlace     *place
+){
+	const Track *against = place != NULL && place->against >= 0 ? &g_array_index(release->tracks, Track, place->against) :
+		NULL;
+	const Track *titled = against != NULL && place->titled >= 0 ? &g_array_index(release->tracks, Track, place->titled) :
+		NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *where = NULL;
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *where_other = NULL;
+	g_autofree gchar *title_other = NULL;
+
+	if (titled == NULL)
+		return song_said(rows, i, file, against, "its earlier match");
+	name = song_name(rows, i);
+	where = track_words(release, titled);
+	title = clean_text(titled->title, -1, TITLE_SAID_CHARS);
+	where_other = track_words(release, against);
+	title_other = clean_text(against->title, -1, TITLE_SAID_CHARS);
+	return g_strdup_printf("%s (its %s is that of %s, \"%s\", and its %s that of %s, \"%s\")", name, file->title != NULL ?
+		"title" : "name", where, title != NULL ? title : "", song->file.number > 0 ? "number" : song->file.disc ==
+		against->medium && song->file.disc != titled->medium ? "disc" : "earlier match", where_other, title_other != NULL ?
+		title_other : "");
+}
+
 /* The artists of @release's tracks into @tracks (release_facts()): a track's
  * own credit, or the release's where it has none, with a comma between two,
  * whatever joins them there, so that a guest is looked for in one name at a time
@@ -2812,13 +2846,17 @@ typedef struct
 	gint     track;		/* its track of the release now, or -1 */
 } Moved;
 
-/* The files of second copies that are copies of the @moved songs of the album
- * (@said has their files): each with what it is a copy of now, into the arrays
- * of *@files, *@was and *@now (each "{" and its numbers).  A copy goes along
- * with a song to a track of @release only where its own file is that track's by
- * the same rule (axis_music_place_each()), and with one that is on no track now
- * only where the two files are one song by themselves
- * (axis_music_files_one_song()).  Any other is left a copy of what it was: of a
+/* The files of the album's second copies that are copies of something else now
+ * that its songs are matched to @release, of which the @moved ones are on another
+ * recording than before (@said has their files): each with what it is a copy of
+ * now, into the arrays of *@files, *@was and *@now (each "{" and its numbers).
+ * A copy goes along with a song to a track of @release only where its own file
+ * is that track's by the same rule (axis_music_place_each()), and with one that
+ * is on no track now only where the two files are one song by themselves
+ * (axis_music_files_one_song()).  Any other whose own file is a track of
+ * @release by that rule, also when its song did not move, is a copy of that
+ * track's recording: where the album lacks it, recognition takes the file up
+ * again as the album's song.  The rest are left copies of what they were: of a
  * recording that the album has no more, so that recognition takes it up as a
  * song of its own (AXIS_MUSIC_COPY_STALE_SQL); or of a song on no track by its
  * file, so that Duplicates takes the two for two songs. */
@@ -2828,29 +2866,23 @@ copies_follow(
 	const gchar                  *album,
 	const GArray                 *moved,
 	const Unit                   *said,
-	const AxisMusicReleaseFacts  *release,
+	const Release                *release,
+	const AxisMusicReleaseFacts  *rf,
 	GString                      *files,
 	GString                      *was,
 	GString                      *now,
 	GError                      **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
-	g_autoptr(GString) from = g_string_new("{");
 	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(Unit) copies = NULL;
 	g_autofree AxisMusicFileFacts *facts = NULL;
 	g_autofree AxisMusicPlaceSong *songs = NULL;
 	g_autofree AxisMusicPlace *places = NULL;
-	const gchar *params[2] = { album, NULL };
+	const gchar *params[1] = { album };
 	guint i;
 	guint k;
 
-	if (moved->len == 0)
-		return TRUE;
-	for (k = 0; k < moved->len; k++)
-		id_add(from, g_array_index(moved, Moved, k).from);
-	g_string_append_c(from, '}');
-	params[1] = from->str;
 	/* (The first nine as SONGS_SAID_SQL has them.) */
 	if (!axis_db_conn_exec(conn, "SELECT s.file, coalesce(lf.rel_path, ''), coalesce(m.duration_ms, 0), coalesce(m.track, 0),"
 	        " coalesce(m.disc, 0), m.title, m.artist, m.album, m.recording_id, s.recording,"
@@ -2860,8 +2892,7 @@ copies_follow(
 	        " LEFT JOIN music_disk_file m ON m.file_id = lf.id AND m.ok AND m.size = lf.size AND m.inode = lf.inode"
 	        "  AND m.mtime_sec IS NOT DISTINCT FROM coalesce(lf.mtime_sec, 0)"
 	        "  AND m.mtime_nsec IS NOT DISTINCT FROM coalesce(lf.mtime_nsec, 0)"
-	        " WHERE u.album_id = $1::bigint AND u.state = 'sure' AND s.recording = ANY ($2::bigint[])", 2, params, &rows,
-	        error))
+	        " WHERE u.album_id = $1::bigint AND u.state = 'sure'", 1, params, &rows, error))
 		return FALSE;
 	copies = songs_said(rows);
 	facts = file_facts(copies, keep);
@@ -2875,7 +2906,7 @@ copies_follow(
 		places[i].track = -1;
 	}
 	for (i = 0; i < copies->files->len; i += AXIS_MUSIC_ASSIGN_MAX_FILES)
-		(void)axis_music_place_each(songs + i, MIN(copies->files->len - i, (guint)AXIS_MUSIC_ASSIGN_MAX_FILES), release,
+		(void)axis_music_place_each(songs + i, MIN(copies->files->len - i, (guint)AXIS_MUSIC_ASSIGN_MAX_FILES), rf,
 			places + i);
 	for (i = 0; i < copies->files->len; i++) {
 		const AxisMusicFileFacts copy = tagged_facts(&g_array_index(copies->files, DiskFile, i));
@@ -2891,6 +2922,15 @@ copies_follow(
 			id_add(was, move->from);
 			id_add(now, move->to);
 			break;
+		}
+		if (k == moved->len && places[i].track >= 0) {
+			const gint64 own = g_array_index(release->tracks, Track, places[i].track).recording;
+
+			if (own != row_int(rows, i, 9)) {
+				id_add(files, row_int(rows, i, 0));
+				id_add(was, row_int(rows, i, 9));
+				id_add(now, own);
+			}
 		}
 	}
 	return TRUE;
@@ -3003,17 +3043,15 @@ axis_music_identify_match_songs(
 		const AxisMusicPlace *place = &places[i];
 		const gint64 track = row_int(rows, row_of[i], 9);
 		const gint64 recording = row_int(rows, row_of[i], 10);
-		const Track *against = placed && place->against >= 0 ? &g_array_index(release->tracks, Track, place->against) :
-			NULL;
 		const Track *t;
 
 		if (songs[i].on < 0)
-			g_ptr_array_add(matched->off, song_said(rows, row_of[i], file, against, "its earlier match"));
+			g_ptr_array_add(matched->off, song_off_said(rows, row_of[i], file, &songs[i], release, placed ? place : NULL));
 		/* (Too many to match, or no track to match to: they stay.) */
 		if (!placed ? songs[i].on >= 0 : place->track >= 0)
 			matched->on++;
 		else if (!placed || place->rival < 0)
-			g_ptr_array_add(matched->left, song_said(rows, row_of[i], file, against, "its earlier match"));
+			g_ptr_array_add(matched->left, song_off_said(rows, row_of[i], file, &songs[i], release, placed ? place : NULL));
 		else if (change || songs[i].on < 0) {
 			g_autofree gchar *path = song_path(rows, row_of[i]);
 			g_autofree gchar *rival = song_path(rows, row_of[place->rival]);
@@ -3086,8 +3124,6 @@ axis_music_identify_match_songs(
 			g_string_append(lengths, lengths->len > 1 ? ",NULL" : "NULL");
 		}
 	}
-	if (files->len == 1)
-		return TRUE;
 	g_string_append_c(files, '}');
 	g_string_append_c(onto, '}');
 	g_string_append_c(recordings, '}');
@@ -3098,7 +3134,7 @@ axis_music_identify_match_songs(
 	 * that the album lacks, and recognized again (AXIS_MUSIC_COPY_STALE_SQL).
 	 * The copy of a song that is on no track now, and so of no recording, is a
 	 * copy of that song by its file. */
-	if (!copies_follow(conn, album, moved, said, &rf, copies, was, now, error))
+	if (!copies_follow(conn, album, moved, said, release, &rf, copies, was, now, error))
 		return FALSE;
 	g_string_append_c(copies, '}');
 	g_string_append_c(was, '}');
