@@ -657,6 +657,19 @@ test_cover_on_disk(Fixture *fx, gconstpointer data)
 	identify(fx);
 	expect_unit(fx, FILED, "linked sure The Saltmere Ledger auto");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	/* Not one that waits for a person's word. */
+	{
+		g_autoptr(GError) error = NULL;
+		AxisBooksCoversReport report;
+
+		axis_test_books_lose_cover(fx->t->db);
+		axis_test_db_exec(fx->t->db, "UPDATE library_identity SET state = 'review', linked_how = NULL");
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM library_identity WHERE title_id IS NOT NULL"), ==, 1);
+		g_assert_true(axis_books_covers_run(fx->books, NULL, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(report.looked, ==, 0);
+		axis_test_db_exec(fx->t->db, "UPDATE library_identity SET state = 'linked', linked_how = 'auto'");
+	}
 	expect_cover_comes(fx);
 }
 

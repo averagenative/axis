@@ -219,7 +219,7 @@ axis_test_books_lose_cover(AxisTestDb *db)
 	axis_test_db_exec(db, "UPDATE meta_title SET provider = 'hardcover', provider_id = '9100001', poster_ref = NULL,"
 		" poster_provider = NULL WHERE provider = 'openlibrary' AND provider_id = '" AXIS_TEST_BOOKS_WORK "'");
 	axis_test_db_exec(db, "INSERT INTO meta_external_id (title_id, kind, scheme, value) SELECT id, 'book', 'hardcover',"
-		" provider_id FROM meta_title WHERE provider = 'hardcover'");
+		" provider_id FROM meta_title WHERE provider = 'hardcover' ON CONFLICT DO NOTHING");
 }
 
 void

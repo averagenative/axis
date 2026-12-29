@@ -4948,13 +4948,14 @@ test_covers_bound(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const isbns[] = { "9780000007049", "9780000007056", "9780000007063", "9780000007070",
 		"9780000007087", "9780000007094", "9780000007100" };
+	gint64 no_isbn;
 	gint64 own_record;
 	gint64 with_cover;
 	guint i;
 
 	covers_ready(fx);
 	/* No ISBN. */
-	coverless_book(fx, 1, "Paper Quay", "");
+	no_isbn = coverless_book(fx, 1, "Paper Quay", "");
 	/* Neither held nor wanted. */
 	coverless(fx, 2, "Paper Mill", COVER_A);
 	/* Its record is Open Library's, which has no cover of it. */
@@ -4971,6 +4972,8 @@ test_covers_bound(Fixture *fx, gconstpointer data)
 	/* Nor does a person's add ask for one of them. */
 	add_by_hand(fx, with_cover);
 	add_by_hand(fx, own_record);
+	/* (One without an ISBN is not kept as asked for: it is once it has one.) */
+	add_by_hand(fx, no_isbn);
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask"), ==, 0);
 	/* A run that is cancelled asks for none. */
@@ -5073,6 +5076,22 @@ test_covers_other_work(Fixture *fx, gconstpointer data)
 	other = coverless_book(fx, 5, "Pewter Ferry", "9780000007070");
 	run_covers(fx, 1, 0, 0);
 	expect_cover(fx, other, "none");
+
+	/* A cover that came meanwhile stays. */
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_meta_lend_cover(fx->meta, twin, "openlibrary", "/b/id/9700006", &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE poster_ref = '/editions/6100003/a.jpg'"),
+			==, 1);
+	}
+
+	/* A work with a cover shows its own, not the edition's. */
+	axis_test_openlibrary_add_work(fx->ol, 7, "Zinc Ferry", "9780000007087", 9700007, 9700008);
+	other = coverless_book(fx, 6, "Zinc Ferry", "9780000007087");
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, other, "openlibrary /b/id/9700007");
 
 	axis_test_openlibrary_add_work(fx->ol, 5, "Copper Ferry", "9780000007063", 0, 9700005);
 	edition = coverless_book(fx, 3, "Copper Ferry", "9780000007063");
