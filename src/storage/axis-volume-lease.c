@@ -33,6 +33,7 @@
 static AxisVolumeLeaseHook lease_hook;
 static gpointer lease_hook_data;
 static gint refuse_noatime;
+static gsize test_fs_type;	/* tests: the type every file's filesystem is taken for */
 
 void
 axis_volume_lease_test_hook(
@@ -47,6 +48,12 @@ void
 axis_volume_lease_test_refuse_noatime(gboolean refuse)
 {
 	g_atomic_int_set(&refuse_noatime, refuse ? 1 : 0);
+}
+
+void
+axis_volume_lease_test_fs_type(guint32 fs_type)
+{
+	g_atomic_pointer_set(&test_fs_type, (gsize)fs_type);
 }
 
 const gchar *
@@ -93,6 +100,20 @@ on_guard_fs(
 	return axis_storage_fs_identify(axis_volume_guard_get_fd(guard), &top, &err) &&
 		axis_storage_fs_identify(fd, &here, &err) && here.dev == top.dev &&
 		(!here.has_mnt_id || !top.has_mnt_id || here.mnt_id == top.mnt_id);
+}
+
+/* Whether @fd is on a filesystem of the list.  %FALSE when it cannot be
+ * told. */
+static gboolean
+on_lease_fs(gint fd)
+{
+	const gsize type = g_atomic_pointer_get(&test_fs_type);
+	AxisStorageFsInfo info;
+	gint err = 0;
+
+	if (type != 0)
+		return axis_volume_lease_fs_type(type);
+	return axis_storage_fs_info(fd, &info, &err) && axis_volume_lease_fs_type(info.magic);
 }
 
 /* The file @name in @dir for reading.  O_NONBLOCK, so that nothing at the name
@@ -227,6 +248,14 @@ axis_volume_lease_open(
 	}
 	if (!S_ISREG(now.st_mode) || !on_guard_fs(guard, fd))
 		goto not_file;
+	/* A lease may be given here, and hold nobody off: an overlay's file can be
+	 * written through the folder under it. */
+	if (!on_lease_fs(fd)) {
+		*refusal = AXIS_VOLUME_LEASE_NOT_SUPPORTED;
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+			"On this filesystem a lease does not hold off every program that writes.");
+		goto fail;
+	}
 	if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK) != 0) {
 		system_error(error, errno, "Cannot open the file");
 		goto fail;
@@ -280,9 +309,5 @@ axis_volume_lease_fs_type(guint64 fs_type)
 gboolean
 axis_volume_lease_disk(AxisVolumeGuard *guard)
 {
-	AxisStorageFsInfo info;
-	gint err = 0;
-
-	return axis_storage_fs_info(axis_volume_guard_get_fd(guard), &info, &err) &&
-		axis_volume_lease_fs_type(info.magic);
+	return on_lease_fs(axis_volume_guard_get_fd(guard));
 }
