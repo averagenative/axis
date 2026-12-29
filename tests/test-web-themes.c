@@ -1244,7 +1244,8 @@ test_one_control_height(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *css = asset_body(fx, "axis.css");
 	g_autofree gchar *clean = strip_comments(css);
-	const gchar *rule = strstr(clean, "input[type=\"text\"],\ninput[type=\"password\"],\ninput[type=\"number\"],\n"
+	const gchar *rule = strstr(clean, ":where(.field) input[type=\"search\"],\n"
+		"input[type=\"text\"],\ninput[type=\"password\"],\ninput[type=\"number\"],\n"
 		"input[type=\"time\"],\nselect,\nbutton {");
 	const gchar *small = strstr(clean, ".button-small,\n.data-table button,\n.data-table input[type=\"text\"],\n"
 		".data-table input[type=\"password\"],\n.data-table select,\n.filters input[type=\"text\"],\n"

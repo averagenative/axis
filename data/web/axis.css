@@ -1116,8 +1116,8 @@ col.col-actions {
  * (Number and time fields were left out before add-phone-layout and drawn
  * in the browser's light default in every theme.)
  */
-input[type="text"],
 :where(.field) input[type="search"],
+input[type="text"],
 input[type="password"],
 input[type="number"],
 input[type="time"],
@@ -1133,8 +1133,8 @@ button {
 	border-radius: var(--radius);
 }
 
-input[type="text"],
 :where(.field) input[type="search"],
+input[type="text"],
 input[type="password"],
 input[type="number"],
 input[type="time"],
