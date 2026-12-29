@@ -752,13 +752,14 @@ Axis doesn't know when the album first came out, it leaves the date alone. The
 full date of the first release goes in **Original date**.
 
 Axis compares an album in one comparison at a time. If you ask for albums and
-a comparison that goes on has at least one of them, Axis starts nothing. It
+a running comparison has at least one of them, Axis starts nothing. It
 shows you which comparison that is and how far it is. To start yours, select
 **Open the comparison**, select **Stop comparing** there, and ask again. You
 can also wait until the other comparison ends.
 
-You can't compare tags while the setting **Read-only storage** is on. In that
-mode a comparison reads no file, so the pages say so and link to the setting.
+You can compare tags while the setting **Read-only storage** is on, since that
+only reads your files. The pages then say that nothing can be written while
+the setting is on, and link to it.
 
 These are the outcomes that need something from you:
 
@@ -771,7 +772,65 @@ These are the outcomes that need something from you:
 | Axis isn't sure that the folder holds the album | Answer the question in **Music on disk** |
 | An album could not be read | Look at the error, which names the file. Axis tries the album five times, over about two and a half hours, and goes on with the others meanwhile. In a comparison that was cancelled or stopped, Axis tries it again only after you select **Go on comparing** |
 
-### Choose what Fix tags keeps
+### Decide about one album
+
+Make these choices on the album's plan. Only an administrator can make them.
+Each one is saved with your name and the time, and none of them writes a file.
+
+- **To keep a field as it is in the whole album**, select **Keep as it is** in
+  a row of that field. Axis compares the album again. Some fields go together:
+  for example, the MusicBrainz ids and the label are both part of **The
+  release**. To take the choice back, select **Stop keeping** in the **Fields
+  that you keep** card.
+- **To leave the album out of every run**, select **Skip this album**. The plan
+  and the album's **Tags** card then say who skipped it and when. To take the
+  choice back, select **Stop skipping this album** in either place.
+- **To decide about a song that may be another version**, look at the rows
+  that Axis keeps because the song's length isn't its track's. Each row shows
+  the value that MusicBrainz has. To use that value, select **Write it too**.
+  To take the choice back, select **Keep as it is** in the same row. The choice
+  counts only in a comparison of this album alone, and only while the song has
+  the same length.
+
+If a running comparison has the album, Axis saves your choice and starts
+nothing. When the plan is older than your choices, it says so. In that case,
+select **Compare again**.
+
+The plan also tells you what a write would mean:
+
+- A file with an ID3v2.4 tag stays ID3v2.4, and Axis keeps your own entries as
+  they are.
+- Old ID3v1 and APEv2 tags stay as they are.
+- If the album has a file that Axis can't write, a run writes none of the
+  album's files. Otherwise a player might show the album as two.
+- If Navidrome serves the folder and the album's MusicBrainz id is new,
+  Navidrome gives the album a new id. The star, rating and play counts move to
+  the new id. An app that kept the old id sees a new album.
+
+### See what a run would write
+
+A comparison of more than one album has the **What a run would write** card
+once it is no longer running. The card shows what a later version of Axis
+could write. This version can't write tags, so nothing there starts a run.
+
+1. In **Tag plans**, open the comparison.
+2. For each field, check how many files would change. To look at examples,
+   select **Show 10 changes**.
+3. Tick the fields that you want. Axis ticks a field for you only when it adds
+   values that a file lacks, or changes MusicBrainz ids. A field without a
+   tick stays as it is.
+4. Select **Count with these ticks**. The card then shows the files, the
+   albums, the size and the time for the fields that you ticked, and the room
+   on each disk.
+
+Axis doesn't save the ticks. They are part of the page's address. The numbers
+are for the first 100 albums, because you confirm at most 100 albums at a
+time.
+
+The page also lists the albums that a run would not write, and why. For
+example, you skip the album, or it has a file that Axis can't write.
+
+### Choose what Fix tags keeps in every album
 
 You can already make these choices. A comparison respects the fields that you
 keep:

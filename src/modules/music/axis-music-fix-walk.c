@@ -21,7 +21,7 @@
  * tried a few times and then left with what was wrong.  How a comparison
  * stands is the plan's state and its jobs' together: axis_music_fix_plan_look()
  * says it, so that one whose job was cancelled or has failed is never taken
- * for one that goes on.  axis_music_fix_plan_ask(), _stop() and _go_on() are
+ * for a running one.  axis_music_fix_plan_ask(), _stop() and _go_on() are
  * a person's presses on the pages (axis-music-web-tags.c).
  *
  * It writes rows of the database and no file.
@@ -245,7 +245,7 @@ axis_music_fix_running_free(AxisMusicFixRunning *running)
 	g_free(running);
 }
 
-/* A comparison that goes on and is of the same albums as @scope of @id, or
+/* A running comparison that is of the same albums as @scope of @id, or
  * else has at least one of them, whatever came of it there; with @scope
  * %NULL, one that has an album that the plan @id has still to compare.
  * *@running is %NULL for none. */
@@ -331,19 +331,6 @@ axis_music_fix_plan_held(
 	return look_for_running(self, NULL, plan, running, error);
 }
 
-/* With read-only storage on, a comparison leaves every album out and reads no
- * file: a person's press starts none. */
-static gboolean
-reads_nothing(
-	AxisMusic  *self,
-	GError    **error
-){
-	if (!axis_storage_is_read_only_mode(self->storage))
-		return FALSE;
-	g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, AXIS_MUSIC_FIX_READ_ONLY_WORDS);
-	return TRUE;
-}
-
 /* @asked: (nullable): a person's press, which starts no plan beside one that
  * goes on and has any of its albums: that one is given back, and *@asked says
  * so. */
@@ -420,7 +407,7 @@ axis_music_fix_plan_ask(
 ){
 	g_return_val_if_fail(self != NULL && asked != NULL, FALSE);
 
-	return !reads_nothing(self, error) && plan_of(self, scope, id, made_by, plan_id, asked, error);
+	return plan_of(self, scope, id, made_by, plan_id, asked, error);
 }
 
 /* ── Stopping a plan, and going on with it ──────────────────────── */
@@ -485,8 +472,6 @@ axis_music_fix_plan_go_on(
 
 	*queued = FALSE;
 	*held = FALSE;
-	if (reads_nothing(self, error))
-		return FALSE;
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;

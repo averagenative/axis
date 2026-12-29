@@ -176,3 +176,4 @@
 20261228125348_music_release_how.sql
 20261228145728_music_tags.sql
 20261229160117_books_default_device.sql
+20261229190500_music_tag_choices.sql

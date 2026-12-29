@@ -582,7 +582,7 @@ typedef enum
  * not in a plan of several.  Only for a person's request: nothing in Axis
  * calls it by itself, and the pages call axis_music_fix_plan_ask().  An
  * album's plan goes before an artist's, and that before a folder's or every
- * album's.  An older plan that goes on gives up the albums of this one that it
+ * album's.  An older running plan gives up the albums of this one that it
  * has still to compare, unless it goes first; one that was cancelled or
  * stopped keeps them until they are compared; and what was compared before
  * stays until the album is compared again.  Reads no file;
@@ -601,13 +601,16 @@ axis_music_fix_plan(
 	GError            **error
 );
 
-/* What a press says while read-only storage is on, and the pages with it. */
-#define AXIS_MUSIC_FIX_READ_ONLY_WORDS "Axis is set to read-only storage. In that mode a comparison reads no file and " \
-	"leaves every album out, so Axis starts none."
+/* The most albums of a plan that one confirmation will cover. */
+#define AXIS_MUSIC_FIX_BULK_ALBUMS 100
+
+/* What the pages of a comparison say while read-only storage is on. */
+#define AXIS_MUSIC_FIX_READ_ONLY_WORDS "Read-only storage is on. Axis can compare tags, since that only reads your " \
+	"files, but nothing can be written while the setting is on."
 
 /**
  * AxisMusicFixRunning:
- * @plan: a comparison that goes on (music_tag_plan)
+ * @plan: a running comparison (music_tag_plan)
  * @same: it is of the same album, artist or folder as was asked about, or
  *   both are of every album
  * @scope: "album", "artist", "folder" or "all"
@@ -635,7 +638,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicFixRunning, axis_music_fix_running_free)
  * @self: the module
  * @scope: what a person may want compared
  * @id: as for axis_music_fix_plan()
- * @running: (out) (nullable): the comparison that goes on and has at least one
+ * @running: (out) (nullable): the running comparison that has at least one
  *   of those albums, first the one of the same scope and id; %NULL for none.
  *   One that is being stopped does not go on
  * @error: (nullable): return location for an error
@@ -666,7 +669,7 @@ axis_music_fix_plan_held(
  * AxisMusicFixAsked:
  * @AXIS_MUSIC_FIX_ASKED_STARTED: a new comparison
  * @AXIS_MUSIC_FIX_ASKED_RUNS: none: the same one goes on already
- * @AXIS_MUSIC_FIX_ASKED_HELD: none: another one that goes on has at least one
+ * @AXIS_MUSIC_FIX_ASKED_HELD: none: another running one has at least one
  *   of the albums
  */
 typedef enum
@@ -682,19 +685,17 @@ typedef enum
  * @scope: what is to be compared
  * @id: as for axis_music_fix_plan()
  * @made_by: who asks
- * @plan_id: (out): the plan: the new one, or the one that goes on
+ * @plan_id: (out): the plan: the new one, or the running one
  * @asked: (out): which of the two it is
  * @error: (nullable): return location for an error
  *
  * A person's press on a page: axis_music_fix_plan(), but where a comparison
  * goes on that has at least one of the albums, that one is given back and
  * nothing is started: a second plan would read files twice, or take albums
- * from the one that goes on.  Of two presses at once, one starts.  Blocks:
+ * from the running one.  Of two presses at once, one starts.  Blocks:
  * not for the main loop.
  *
- * Returns: as axis_music_fix_plan(), and %FALSE with
- *   %AXIS_MUSIC_ERROR_REFUSED (%AXIS_MUSIC_FIX_READ_ONLY_WORDS) while
- *   read-only storage is on
+ * Returns: as axis_music_fix_plan()
  */
 gboolean
 axis_music_fix_plan_ask(
@@ -736,7 +737,7 @@ axis_music_fix_plan_stop(
  * @queued: (out): %FALSE when there is nothing to go on with: no such plan,
  *   none of its albums is left to compare, a job of it waits or runs, or
  *   @held
- * @held: (out): whether another comparison that goes on has an album that this
+ * @held: (out): whether another running comparison has an album that this
  *   one has still to compare (axis_music_fix_plan_held())
  * @error: (nullable): return location for an error
  *
@@ -744,8 +745,7 @@ axis_music_fix_plan_stop(
  * when its last job is no longer kept.  Only for a person's press.  Blocks:
  * not for the main loop.
  *
- * Returns: %FALSE on a database error, or with %AXIS_MUSIC_ERROR_REFUSED while
- *   read-only storage is on
+ * Returns: %FALSE on a database error
  */
 gboolean
 axis_music_fix_plan_go_on(
@@ -835,6 +835,84 @@ axis_music_fix_compare(
 	GCancellable  *cancellable,
 	GError       **error
 );
+
+/**
+ * axis_music_fix_keep:
+ * @self: the module
+ * @album_id: an album (music_album)
+ * @group: a group of fields
+ * @keep: "Keep as it is", or %FALSE to take it back
+ * @user: who chose
+ * @changed: (out): %FALSE when it was so already
+ * @error: (nullable): return location for an error
+ *
+ * Adds @group to what Fix tags keeps of the album (music_album.tags_keep), or
+ * takes it out, with an entry in the album's history.  It counts from the
+ * next comparison of the album on.  Blocks: not for the main loop.
+ *
+ * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when there is no such
+ *   album, or the database's error
+ */
+gboolean
+axis_music_fix_keep(
+	AxisMusic          *self,
+	gint64              album_id,
+	AxisMusicFixGroup   group,
+	gboolean            keep,
+	const gchar        *user,
+	gboolean           *changed,
+	GError            **error
+);
+
+/* The same, for "Skip this album": it is left out of every run until a person
+ * takes it back.  What was compared of it stays. */
+gboolean
+axis_music_fix_skip(
+	AxisMusic    *self,
+	gint64        album_id,
+	gboolean      skip,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
+);
+
+/**
+ * axis_music_fix_let:
+ * @self: the module
+ * @album_id: an album (music_album)
+ * @tag_file_id: a file of its plan (music_tag_file), whose length is not its
+ *   track's
+ * @field: a field of the song's own identity (axis_music_fix_own_field())
+ * @let: whether Axis may write it all the same; %FALSE to keep it again
+ * @user: who chose
+ * @changed: (out): %FALSE when it was so already
+ * @error: (nullable): return location for an error
+ *
+ * Counts from the next comparison of this album by itself on, for as long as
+ * the song is matched to the same track and its file has the same length.  A
+ * comparison of many albums keeps such a value always.  Blocks: not for the
+ * main loop.
+ *
+ * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when there is no such
+ *   file or field, or the database's error
+ */
+gboolean
+axis_music_fix_let(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        tag_file_id,
+	const gchar  *field,
+	gboolean      let,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
+);
+
+/* The bit of a field of a song's own identity (its title, its artist, or an id
+ * of its own), which is kept where the file's length is not its track's; 0
+ * for any other. */
+guint32
+axis_music_fix_own_field(const gchar *name);
 
 /* What a plan's codes mean, in words for a person (axis-music-fix-words.c):
  * why an album is left out (a sentence); why a file is left as it is (a

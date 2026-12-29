@@ -682,7 +682,6 @@ axis_music_web_fix_keep_posted(HtmxRequest *request);
 
 /* Where read-only storage is switched off. */
 #define AXIS_MUSIC_WEB_READ_ONLY_PLACE "/admin/settings#setting-storage-read_only"
-#define AXIS_MUSIC_WEB_READ_ONLY_LABEL "Open the setting Read-only storage"
 
 /* Tag plans, a comparison's page and the presses that start, stop and go on
  * with one (axis-music-web-tags.c); an album's plan, and the files left as
@@ -725,7 +724,88 @@ axis_music_web_tags_card(
 	gboolean                   on_plan
 );
 
-/* Pieces that both files draw with: @text as a <span>; and a count with a
+/* What a person chooses about an album's plan, each a post
+ * (axis-music-web-tags-choose.c); called by axis_music_web_register(). */
+void
+axis_music_web_tags_choose_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* Of an album a (music_tag_album) of a plan p, and its music_album m: a write
+ * would change a file of it; it has a file that Axis cannot write; and it was
+ * compared with what a person keeps of it now. */
+#define AXIS_MUSIC_WEB_TAGS_CHANGES_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
+	" AND x.verdict = 'changes')"
+#define AXIS_MUSIC_WEB_TAGS_LEFT_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
+	" AND x.verdict = 'left')"
+#define AXIS_MUSIC_WEB_TAGS_KEEP_SQL "(a.keep @> (m.tags_keep || p.keep) AND a.keep <@ (m.tags_keep || p.keep))"
+
+/* What a run would write of a plan of many albums, with the ticks, and its
+ * page of example changes (axis-music-web-tags-batch.c).  The ticks are in
+ * the address of @request alone.  What the card shows is read on a worker
+ * thread. */
+typedef struct _AxisMusicWebBatch AxisMusicWebBatch;
+
+AxisMusicWebBatch *
+axis_music_web_batch_new(
+	HtmxRequest *request,
+	gint64       plan
+);
+
+void
+axis_music_web_batch_free(AxisMusicWebBatch *batch);
+
+gboolean
+axis_music_web_batch_load(
+	AxisMusic          *self,
+	AxisMusicWebBatch  *batch,
+	GError            **error
+);
+
+/* The person's ticks as a part of an address, "&ticks=yes&tick_title=yes":
+ * empty for Axis's own, and for %NULL. */
+gchar *
+axis_music_web_batch_query(const AxisMusicWebBatch *batch);
+
+HtmxNode *
+axis_music_web_batch_card(const AxisMusicWebBatch *batch);
+
+void
+axis_music_web_tags_batch_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* What read-only storage means for a comparison, with a link to the
+ * setting. */
+HtmxNode *
+axis_music_web_tags_read_only(void);
+
+/* A value out of a file, or one that Axis would write, as a cell of a table:
+ * "-" for none, a long one cut; and the badge of what a write does to it. */
+HtmxNode *
+axis_music_web_tags_value(
+	const gchar *value,
+	gboolean     unreadable
+);
+
+HtmxNode *
+axis_music_web_tags_action(const gchar *action);
+
+/* Adds to @card what the files' ID3v2.4 tags and their old tags mean, each
+ * where there are any: the files with an ID3v1 tag, with an APEv2 tag, with
+ * one that holds fields of Axis's, and with an ID3v2.4 tag. */
+void
+axis_music_web_tags_old(
+	HtmxNode *card,
+	gint64    id3v1,
+	gint64    apev2,
+	gint64    apev2_fields,
+	gint64    v24
+);
+
+/* Pieces that these files draw with: @text as a <span>; and a count with a
  * comma between thousands ("1 album", "2,400 albums"). */
 HtmxNode *
 axis_music_web_tags_words(const gchar *text);
@@ -749,7 +829,7 @@ axis_music_web_tags_scope(
 	gint64       id
 );
 
-/* A nav of links "@path?show=<word>" with @now marked. */
+/* A nav of links "@path?show=<word>@more" with @now marked. */
 typedef struct
 {
 	const gchar *word;
@@ -762,7 +842,8 @@ axis_music_web_tags_shows(
 	const gchar            *label,
 	const AxisMusicWebShow *shows,
 	guint                   n_shows,
-	const gchar            *now
+	const gchar            *now,
+	const gchar            *more
 );
 
 /* Duplicates of music (axis-music-duplicates.c); called by

@@ -1293,9 +1293,9 @@ An album's release SHALL be certain only when a person chose it, when every file
 - **THEN** recognition fills its record from what it stored, the folder's album and release stay, and until then a plan of it treats its release as not certain, with the matched release its only candidate, so that only the release group id and the original date are written
 
 ### Requirement: A comparison of many albums starts on request and gives way
-Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that goes on SHALL NOT compare a finished album again. After each file that it looked at, also one that it could not read, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read, or during which Axis itself ends, SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. No request SHALL start a comparison while one that goes on has at least one of its albums. A comparison SHALL end when no album of it is left to compare, also when the last one was removed from Axis. A comparison that was cancelled, or whose job failed for good, SHALL NOT go on by itself, and Axis SHALL be able to say which of the two it was and why. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
+Axis SHALL compare the tags of albums only after a person asked for it: no schedule, start or update of Axis SHALL begin a comparison. A comparison SHALL cover one album, an artist's albums, those of a library folder, or every album with a song on disk, and SHALL compare one album at a time. An album SHALL be compared whole or stay to be compared: after a stop of Axis, a crash or a cancel, a comparison that is taken up again SHALL NOT compare a finished album again. After each file that it looked at, also one that it could not read, Axis SHALL rest at least as long as the look took, up to 5 seconds, and SHALL read no more than 40 MB a second. Before each album of a plan of several, it SHALL wait while an import, a conversion, a scan of a library folder or recognition runs, for at most 60 seconds. A comparison of one album SHALL go before an artist's, and that before a longer one, after the album in hand. An album that the system cannot read, or during which Axis itself ends, SHALL be tried five times in all, after waits that grow, SHALL then be left with an error that names what was wrong, and SHALL keep no other album waiting. No request SHALL start a comparison while a running one has at least one of its albums. A comparison SHALL end when no album of it is left to compare, also when the last one was removed from Axis. A comparison that was cancelled, or whose job failed for good, SHALL NOT go on by itself, and Axis SHALL be able to say which of the two it was and why. The job's line SHALL say in plain words how many of its albums are compared, and what it waits for.
 
-Only an administrator SHALL be able to start, stop or go on with a comparison, or to see one, and only by a form with the session's token. A comparison of more than one album SHALL start only from a page that states how many albums and files are read, that no file is written, that it can take hours, what it waits for, and how to stop it. A request for albums of which a comparison that goes on has at least one SHALL start none, SHALL name that comparison and say how far it is, and SHALL leave its albums in it. While read-only storage is on, no comparison SHALL start or go on, and the pages SHALL say so. A press of **Stop comparing** SHALL stop the comparison also at the moment when its job queues the next one. The pages SHALL say that a comparison goes on, or that an album is tried again, only while that is so. A comparison that was cancelled or stopped SHALL offer to go on with the albums that are left. The pages SHALL give each reason in words, and SHALL show values out of files as text.
+Only an administrator SHALL be able to start, stop or go on with a comparison, or to see one, and only by a form with the session's token. A comparison of more than one album SHALL start only from a page that states how many albums and files are read, that no file is written, that it can take hours, what it waits for, and how to stop it. A request for albums of which a running comparison has at least one SHALL start none, SHALL name that comparison and say how far it is, and SHALL leave its albums in it. A comparison SHALL start and go on while read-only storage is on too, since it only reads, and the pages SHALL then say that nothing can be written. A press of **Stop comparing** SHALL stop the comparison also at the moment when its job queues the next one. The pages SHALL say that a comparison goes on, or that an album is tried again, only while that is so. A comparison that was cancelled or stopped SHALL offer to go on with the albums that are left. The pages SHALL give each reason in words, and SHALL show values out of files as text.
 
 #### Scenario: Every album, asked about first
 - **WHEN** an administrator selects **Compare every album's tags** in Tag plans
@@ -1303,7 +1303,7 @@ Only an administrator SHALL be able to start, stop or go on with a comparison, o
 
 #### Scenario: A second press
 - **WHEN** a person asks for every album to be compared while such a comparison goes on
-- **THEN** the page of the one that goes on opens and says so, and no plan and no job is made
+- **THEN** the page of the running one opens and says so, and no plan and no job is made
 
 #### Scenario: An artist while every album is compared
 - **WHEN** a person asks for an artist's albums while a comparison of every album goes on, with 2,300 of 2,400 albums done
@@ -1311,7 +1311,7 @@ Only an administrator SHALL be able to start, stop or go on with a comparison, o
 
 #### Scenario: Read-only storage
 - **WHEN** an administrator opens the question, or posts its answer, while read-only storage is on
-- **THEN** Axis says that a comparison reads no file in that mode, leads to the setting, and starts none
+- **THEN** the page says that nothing can be written while the setting is on and leads to it, and the comparison starts
 
 #### Scenario: Stopped, and gone on with
 - **WHEN** a person selects **Stop comparing** at the 121st of 2,400 albums, and **Go on comparing** the next day
@@ -1451,16 +1451,36 @@ Fix tags' first write on an installation SHALL be one album, from its own plan, 
 - **WHEN** an administrator leaves Date unticked and confirms
 - **THEN** no file's date frames change, and every other ticked group is written
 
+#### Scenario: The numbers follow the ticks
+- **WHEN** an administrator takes the tick from Album and counts again
+- **THEN** the files, albums, bytes and time are those of the ticked groups alone, and nothing is stored
+
+#### Scenario: An album that a run leaves out
+- **WHEN** a plan has an album with a file that Axis cannot write, and one whose kept fields changed since it was compared
+- **THEN** neither is counted in what a run would write, and the plan gives the reason of each
+
 #### Scenario: More than 100 albums
 - **WHEN** a plan covers 703 albums
 - **THEN** its confirmation covers the first 100, and the next batch is offered with its own counts once they are written
 
 ### Requirement: A person may keep fields as they are
-"Keep as it is" on a field SHALL add the field's group to the album's list of fields to keep, and Music settings SHALL hold a list for every album. A kept field's frames and comments SHALL stay as they are, byte for byte. The release's MusicBrainz ids and facts SHALL be one group. Fix tags SHALL NOT write or remove genre, comments, lyrics, ReplayGain, pictures, ratings, play counts, sort names or any other frame or comment that Axis does not own. "Skip this album" SHALL leave an album out of every run until a person takes it back.
+"Keep as it is" on a field SHALL add the field's group to the album's list of fields to keep, and Music settings SHALL hold a list for every album. A kept field's frames and comments SHALL stay as they are, byte for byte. The release's MusicBrainz ids and facts SHALL be one group. Fix tags SHALL NOT write or remove genre, comments, lyrics, ReplayGain, pictures, ratings, play counts, sort names or any other frame or comment that Axis does not own. "Skip this album" SHALL leave an album out of every run until a person takes it back. Each of these choices SHALL be an administrator's, SHALL be stored with who made it and when, SHALL write no file, and SHALL be taken back on the album's plan. A value that is kept because the song's length is not its track's MAY be written when a person says so for that value; that SHALL count only in a plan of the album alone, and only while the song has the length and the track that the person was shown. A plan that was compared before a choice SHALL say so.
 
 #### Scenario: Keep the title
 - **WHEN** a person presses Keep as it is on the title of "03 - Example Light.mp3", whose title differs from MusicBrainz, and the album is written
 - **THEN** every file's title frames have the bytes they had, and the other fields are written
+
+#### Scenario: Kept, and taken back
+- **WHEN** an administrator presses Keep as it is on Title, and later Stop keeping Title
+- **THEN** each time the album's history says who chose it, the album is compared again, and no file is written
+
+#### Scenario: Skip an album
+- **WHEN** an administrator presses Skip this album on the plan of "Copperfen Nights"
+- **THEN** the plan and the Tags card say who skips it and since when, a plan of many albums counts it as left out and none of its files, and Stop skipping this album takes that back
+
+#### Scenario: A song of another length
+- **WHEN** a person presses Write it too on the title of a song whose length is not its track's, and another recording then takes the file's place
+- **THEN** the album's plan has the title as a change until then, and as kept after it
 
 #### Scenario: Keep the release
 - **WHEN** "The release" is kept for every album, and an album whose files name another release is written
@@ -1591,7 +1611,7 @@ For each file, Axis SHALL write the new file under a temporary name in the song'
 
 #### Scenario: The read-back differs
 - **WHEN** a byte of the new file changes on the disk after its proof and before it is read back
-- **THEN** the new file is removed, the original stays under its name, the album is put back, and the run stops with one notice
+- **THEN** the new file is removed, the original stays under its name, the album is put back, and the run goes on with the next album
 
 #### Scenario: Changed during the write
 - **WHEN** a hook of a test changes the original's modification time through Axis's own descriptor, which does not break the lease, while Axis writes its new file
@@ -1699,7 +1719,7 @@ At a run's start, and again at each Go on, Axis SHALL note each disk's room, its
 - **THEN** the run finishes the album in hand, begins no other, and has one notice that links to the setting
 
 ### Requirement: A run of many albums is a background job that can be stopped and taken up again
-A run SHALL write album by album in a background job, only within its hours and under its rate, and SHALL keep its place when it is stopped, so that "Go on" takes it up at the next album. An error of a file SHALL put its album back, and the run SHALL go on; an error of a disk, a failed flush among them, SHALL leave that disk's albums for later; a written file that fails its proof or its read-back SHALL put its album back, stop the run and leave its disk out of runs until an administrator clears it. The run's page SHALL show its progress. Notices SHALL be one when a run ends, one for a run while it is paused, and one for each album left part written, each naming its one thing and linking to its page, and none for each album written or put back.
+A run SHALL write album by album in a background job, only within its hours and under its rate, and SHALL keep its place when it is stopped, so that "Go on" takes it up at the next album. An error of a file SHALL put its album back, and the run SHALL go on; an error of a disk, a failed flush among them, SHALL leave that disk's albums for later; a written file that fails its proof or its read-back SHALL put its album back, and the run SHALL go on with the next album. The run's page SHALL show its progress. Notices SHALL be one when a run ends, one for a run while it is paused, and one for each album left part written, each naming its one thing and linking to its page, and none for each album written or put back.
 
 #### Scenario: An error of a disk
 - **WHEN** a disk becomes read-only during a run
@@ -1707,7 +1727,7 @@ A run SHALL write album by album in a background job, only within its hours and 
 
 #### Scenario: A proof fails
 - **WHEN** a written file fails its proof
-- **THEN** its album is put back, the run stops, its page says why, one notice names the run, and no run writes on that disk until an administrator presses The disk is checked
+- **THEN** its album is put back, its line on the run's page says why and names the file, and the run goes on with the next album, also on that disk
 
 #### Scenario: Stop and go on
 - **WHEN** a person presses Stop during an album, and later Go on
