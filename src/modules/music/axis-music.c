@@ -461,26 +461,16 @@ axis_music_group_ticked(AxisMusicGroup group)
 }
 
 const gchar *
-axis_music_group_unticked_why(AxisMusicGroup group)
+axis_music_group_plural(AxisMusicGroup group)
 {
-	switch (group) {
-	case AXIS_MUSIC_GROUP_SINGLES:
-		return "a single";
-	case AXIS_MUSIC_GROUP_LIVE:
-		return "a live album";
-	case AXIS_MUSIC_GROUP_COMPILATIONS:
-		return "a compilation";
-	case AXIS_MUSIC_GROUP_SOUNDTRACKS:
-		return "a soundtrack";
-	case AXIS_MUSIC_GROUP_REMIXES:
-		return "a remix or DJ-mix";
-	case AXIS_MUSIC_GROUP_DEMOS:
-		return "a demo";
-	case AXIS_MUSIC_GROUP_OTHER:
-		return "of another kind";
-	default:
-		return NULL;
-	}
+	static const gchar *const words[AXIS_MUSIC_N_GROUPS] = {
+		"albums", "EPs", "singles", "live albums", "compilations", "soundtracks", "remixes and DJ-mixes", "demos",
+		"albums of other kinds"
+	};
+
+	g_return_val_if_fail((guint)group < AXIS_MUSIC_N_GROUPS, "albums");
+
+	return words[group];
 }
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
@@ -712,6 +702,17 @@ axis_music_set_page_wait_ms(
 	g_mutex_lock(&self->lock);
 	self->page_wait_ms = ms;
 	g_mutex_unlock(&self->lock);
+}
+
+guint
+axis_music_page_wait_ms(AxisMusic *self)
+{
+	guint ms;
+
+	g_mutex_lock(&self->lock);
+	ms = self->page_wait_ms != 0 ? self->page_wait_ms : AXIS_MUSIC_META_WAIT_MS;
+	g_mutex_unlock(&self->lock);
+	return ms;
 }
 
 const AxisMetaProviderInfo *
@@ -1609,6 +1610,33 @@ axis_music_find_titles(
 		AxisAlbumFacts *facts = facts_of(result, i);
 
 		g_hash_table_replace(*albums, &facts->title_id, facts);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_music_count_of_artists(
+	AxisMusic    *self,
+	const GArray *artist_ids,
+	GHashTable  **counts,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *ids = id_array(artist_ids);
+	const gchar *params[1] = { ids };
+	guint i;
+
+	*counts = NULL;
+	if (!axis_db_pool_exec(self->pool, "SELECT c.artist_id, count(DISTINCT a.id) FROM music_album a"
+	        " JOIN meta_music_credit c ON c.title_id = a.title_id WHERE c.artist_id = ANY ($1::bigint[])"
+	        " GROUP BY c.artist_id", 1, params, &result, error))
+		return FALSE;
+	*counts = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 *id = g_new(gint64, 1);
+
+		*id = int_at(result, i, 0);
+		g_hash_table_replace(*counts, id, GUINT_TO_POINTER((guint)int_at(result, i, 1)));
 	}
 	return TRUE;
 }

@@ -457,11 +457,13 @@ send_one(
 	fetch->unconnected = FALSE;
 	ok = axis_http_get_full(&config, path, NULL, body, &response, &local);
 	axis_meta_secret_free(auth);
-	if (alone)
-		axis_meta_limiter_done(fetch->provider->limiter);
 	*status = response.status;
+	/* (The next one's turn begins only once what this one was told is noted:
+	 * a wait that the provider asked for holds for it too.) */
 	if (ok) {
 		axis_meta_limiter_answered(fetch->provider->limiter);
+		if (alone)
+			axis_meta_limiter_done(fetch->provider->limiter);
 		if (content_type != NULL)
 			*content_type = g_steal_pointer(&response.content_type);
 		axis_http_response_clear(&response);
@@ -476,11 +478,15 @@ send_one(
 	}
 	if (quiet_401 && response.status == 401 && g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS)) {
 		axis_meta_limiter_answered(fetch->provider->limiter);
+		if (alone)
+			axis_meta_limiter_done(fetch->provider->limiter);
 		g_propagate_error(error, g_steal_pointer(&local));
 		axis_http_response_clear(&response);
 		return FALSE;
 	}
 	axis_meta_fetch_report_failure(fetch, &response, local, error);
+	if (alone)
+		axis_meta_limiter_done(fetch->provider->limiter);
 	axis_http_response_clear(&response);
 	return FALSE;
 }

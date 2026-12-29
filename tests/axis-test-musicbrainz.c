@@ -404,6 +404,14 @@ handle(
 		turn_away(self, answer, g_atomic_int_get(&self->busy_wait_s));
 		return;
 	}
+	{
+		const gchar *always = g_atomic_pointer_get(&self->busy_path);
+
+		if (always != NULL && (strcmp(always, "*") == 0 || strcmp(always, path) == 0)) {
+			turn_away(self, answer, 0);
+			return;
+		}
+	}
 	switch (pattern_next(self)) {
 	case 'x':
 		turn_away(self, answer, 0);

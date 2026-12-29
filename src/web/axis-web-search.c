@@ -10,6 +10,8 @@
  *   GET /search/section?...      one kind's section of the results, for
  *                                the placeholder that is waiting for it
  *                                (htmx only; see below)
+ *   GET /search/music?...        music's artists, for the line that waits for
+ *                                MusicBrainz (htmx only, administrators)
  *   GET /search/poster?...       one poster, for the card that is waiting
  *                                for it (htmx only; see below)
  *
@@ -64,11 +66,14 @@
  *
  * Music (add-music-module, task 1.1), while its module is on, in "All" and
  * its own tab and never behind another: the artists of that name, each with
- * what tells it from another, and the albums.  MusicBrainz takes one request
- * a second for the whole installation, so a search asks it at most once,
- * and only when an administrator sent it: pressed Enter (the plain form),
- * chose a tab or a kind.  Then it is asked for the artists; the albums are
- * those the store has (Add music asks for albums by their title).  What is
+ * what tells it from another, and the albums.  Those the store has are shown
+ * at once.  MusicBrainz takes one request a second for the whole
+ * installation, so a search asks it for one thing, the artists, and only
+ * when an administrator sent it: pressed Enter (the plain form), chose a tab
+ * or a kind.  No page waits for it: it is asked behind the page
+ * (meta/axis-meta-music-ask.h), whose line (web/axis-web-music-ask.h) looks
+ * for the artists at /search/music and puts them in when they come.  The
+ * albums are the store's (Add music asks for albums by their title).  What is
  * typed, which htmx sends after each pause, asks nothing: the artists and
  * the albums are the store's, and the page says that Enter looks further.
  * Nor does a search of anyone who is not an administrator: what is stored.
@@ -89,6 +94,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-back.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-music-ask.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-private.h"
@@ -119,6 +125,9 @@
 #define MAX_QUERY_BYTES     400
 
 #define RESULTS_ID          "search-results"
+
+/* Where the line of MusicBrainz's answer looks for it. */
+#define MUSIC_PART_PATH     "/search/music"
 
 /* ── The rate limit ─────────────────────────────────────────────── */
 
@@ -387,6 +396,8 @@ search_box(
 	htmx_element_set_attribute(HTMX_ELEMENT(input), "hx-push-url", "true");
 	htmx_element_set_attribute(HTMX_ELEMENT(input), "hx-sync", "this:replace");
 	ADD(form, input);
+	if (music_on(request))
+		ADD(form, axis_web_music_ask_wait_field());
 	return HTMX_NODE(form);
 }
 
@@ -432,8 +443,10 @@ typedef struct
 	gboolean                    known;	/* its number of titles is known (the tab shows it) */
 	gboolean                    deferred;	/* its section comes later, as a placeholder asks for it */
 	GError                     *error;	/* the search failed (not "cannot be asked") */
-	GPtrArray                  *artists;	/* music: AxisMetaMusicArtist *, those found */
-	gboolean                    asked;	/* music: the provider was asked for them (else the store's) */
+	GPtrArray                  *artists;	/* music: AxisMetaMusicArtist *, borrowed: those shown */
+	GPtrArray                  *stored_artists;	/* music: the store's */
+	AxisMetaMusicAsk           *ask;	/* music (nullable): MusicBrainz's, asked for behind the page */
+	AxisMetaMusicAskState       ask_state;	/* ... and how it stands */
 	gboolean                    cut;	/* the library has more that match than are listed */
 } Found;
 
@@ -446,7 +459,10 @@ typedef struct
 	gboolean          region_only;	/* only the results region is wanted */
 	gboolean          books;	/* the Books module is on: books are searched too */
 	gboolean          music;	/* the Music module is on: music is searched too */
-	gboolean          music_asks;	/* an administrator sent the search: MusicBrainz may be asked, once */
+	gboolean          music_asks;	/* an administrator sent the search: MusicBrainz may be asked */
+	AxisMetaMusicAskHow music_how;
+	gboolean          music_waits;	/* read without script: held for MusicBrainz's answer */
+	gboolean          music_part;	/* the request is for music's artists alone */
 	gboolean          library;	/* what the library has alone: nobody is asked */
 	GPtrArray        *sources;	/* with @library: const AxisMetaProviderInfo *, who supplied what is shown */
 	gboolean          may_defer;	/* "All" with htmx: books may come as a section of their own */
@@ -476,6 +492,8 @@ search_work_free(gpointer data)
 		g_clear_error(&work->found[i].error);
 		g_clear_pointer(&work->found[i].posters, g_ptr_array_unref);
 		g_clear_pointer(&work->found[i].artists, g_ptr_array_unref);
+		g_clear_pointer(&work->found[i].stored_artists, g_ptr_array_unref);
+		axis_meta_music_ask_unref(work->found[i].ask);
 	}
 	g_clear_pointer(&work->shown, g_ptr_array_unref);
 	g_clear_pointer(&work->sources, g_ptr_array_unref);
@@ -592,9 +610,11 @@ ask_queued(
 #define MUSIC_ARTISTS 20
 
 /*
- * Music: the albums the store has, and the artists, which an administrator's
- * search that was sent asks MusicBrainz for (one request), and every other
- * search reads from the store.  Touches @found alone, as ask_waiting().
+ * Music: the albums and the artists that the store has, at once; and an
+ * administrator's search that was sent asks MusicBrainz for the artists
+ * behind the page (meta/axis-meta-music-ask.h), whose line says how that
+ * stands.  MusicBrainz's artists come first once they are there, then the
+ * stored ones it did not name.  Touches @found alone, as ask_waiting().
  */
 static void
 ask_music(
@@ -602,7 +622,9 @@ ask_music(
 	SearchWork  *work,
 	Found       *found
 ){
+	g_autoptr(GHashTable) named = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_autoptr(GError) local = NULL;
+	guint i;
 
 	found->waited = TRUE;
 	found->known = TRUE;
@@ -614,27 +636,30 @@ ask_music(
 		return;
 	}
 	if (work->music_asks) {
-		AxisMetaMusicRead read;
-		gboolean ok;
-
-		memset(&read, 0, sizeof(read));
-		ok = axis_meta_music_find_artists(self->meta, work->query, TRUE, NULL, &found->artists, &read, &local);
-		axis_meta_music_read_clear(&read);
-		if (ok) {
-			found->asked = TRUE;
+		found->ask = axis_meta_music_ask(self->meta, AXIS_META_MUSIC_ASK_ARTISTS, work->query, work->music_how,
+			work->music_waits ? AXIS_WEB_MUSIC_ASK_WAIT_MS : 0, &found->ask_state);
+		/* (How many there are is not known before they came.) */
+		found->known = found->ask != NULL && axis_meta_music_ask_ended(found->ask_state);
+		/* A part changes nothing but its line until they did. */
+		if (work->music_part && (found->ask == NULL || found->ask_state != AXIS_META_MUSIC_ASK_FOUND))
 			return;
-		}
-		if (local->domain != AXIS_META_ERROR) {
-			found->error = g_steal_pointer(&local);
-			return;
-		}
-		/* MusicBrainz did not answer: the artists it told of before. */
-		found->problem = g_strdup_printf("MusicBrainz did not answer: %s. The artists shown are those Axis has "
-			"stored.", local->message);
-		g_clear_error(&local);
 	}
-	if (!axis_meta_music_find_stored_artists(self->meta, work->query, MUSIC_ARTISTS, &found->artists, &local))
+	if (!axis_meta_music_find_stored_artists(self->meta, work->query, MUSIC_ARTISTS, &found->stored_artists, &local)) {
 		found->error = g_steal_pointer(&local);
+		return;
+	}
+	found->artists = g_ptr_array_new();
+	if (found->ask != NULL && found->ask_state == AXIS_META_MUSIC_ASK_FOUND)
+		g_ptr_array_extend(found->artists, found->ask->artists, NULL, NULL);
+	g_ptr_array_extend(found->artists, found->stored_artists, NULL, NULL);
+	for (i = 0; i < found->artists->len; ) {
+		AxisMetaMusicArtist *artist = g_ptr_array_index(found->artists, i);
+
+		if (artist->id <= 0 || artist->name == NULL || !g_hash_table_add(named, &artist->id))
+			g_ptr_array_remove_index(found->artists, i);
+		else
+			i++;
+	}
 }
 
 static gpointer
@@ -705,8 +730,10 @@ library_artists(
 	}
 	if (g_hash_table_size(credited) == 0)
 		return TRUE;
-	if (!axis_meta_music_find_stored_artists(self->meta, work->query, MUSIC_ARTISTS, &found->artists, error))
+	if (!axis_meta_music_find_stored_artists(self->meta, work->query, MUSIC_ARTISTS, &found->stored_artists, error))
 		return FALSE;
+	found->artists = g_ptr_array_new();
+	g_ptr_array_extend(found->artists, found->stored_artists, NULL, NULL);
 	for (i = found->artists->len; i > 0; i--) {
 		const AxisMetaMusicArtist *artist = g_ptr_array_index(found->artists, i - 1);
 
@@ -938,7 +965,8 @@ search_url_in(
 	g_autofree gchar *q = g_uri_escape_string(work->query, NULL, FALSE);
 	g_autofree gchar *number = page > 1 ? g_strdup_printf("&page=%u", page) : g_strdup("");
 
-	return g_strdup_printf("/search?q=%s&kind=%s%s%s", q, tab_value(tab), library ? "&library=1" : "", number);
+	return g_strdup_printf("/search?q=%s&kind=%s%s%s%s", q, tab_value(tab), library ? "&library=1" : "", number,
+		work->music_waits ? "&wait=1" : "");
 }
 
 /* The same, with the switch as it is. */
@@ -1354,6 +1382,56 @@ artist_item(const AxisMetaMusicArtist *artist)
 	return HTMX_NODE(item);
 }
 
+/* Whether MusicBrainz was asked and has not answered (yet). */
+static gboolean
+music_unanswered(const Found *found)
+{
+	return found->ask != NULL && found->ask_state != AXIS_META_MUSIC_ASK_FOUND;
+}
+
+/* The line that says how MusicBrainz's answer stands. */
+static HtmxNode *
+music_line(
+	const SearchWork *work,
+	const Found      *found
+){
+	const gchar *const fields[] = { "q", work->query, "kind", tab_value(work->tab), NULL };
+	const AxisWebMusicAskPart line = {
+		"search-music-ask", "artists", MUSIC_PART_PATH, "/search", fields, NULL
+	};
+
+	return axis_web_music_ask_line(&line, found->ask, found->ask_state);
+}
+
+/* The artists, a part of the page that MusicBrainz's answer replaces. */
+static HtmxNode *
+music_artists_new(
+	const SearchWork *work,
+	const Found      *found
+){
+	HtmxDiv *part = htmx_div_new();
+	const guint n = found->artists != NULL ? found->artists->len : 0;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(part), "search-music-artists");
+	if (n > 0) {
+		HtmxHeading *heading = htmx_h3_new();
+		HtmxUl *list = htmx_ul_new();
+
+		htmx_node_set_text_content(HTMX_NODE(heading), "Artists");
+		ADD(part, heading);
+		if (music_unanswered(found))
+			ADD(part, axis_web_storage_text("help", "Axis has stored these artists already:"));
+		htmx_element_add_class(HTMX_ELEMENT(list), "music-artists");
+		for (i = 0; i < n; i++)
+			ADD(list, artist_item(g_ptr_array_index(found->artists, i)));
+		ADD(part, list);
+	} else if (!music_unanswered(found) && (found->answer.titles == NULL || found->answer.titles->len == 0)) {
+		ADD(part, axis_web_storage_text("no-results", "No artist or album of that name."));
+	}
+	return HTMX_NODE(part);
+}
+
 /*
  * Music's results: the albums the person has, the artists, then the other
  * albums.  An administrator is told
@@ -1368,19 +1446,17 @@ music_group_new(
 	AxisWebNotice    *placed
 ){
 	HtmxSection *group = htmx_section_new();
-	guint artists = found->artists != NULL ? found->artists->len : 0;
 	gboolean admin = axis_web_request_is_admin(request);
-	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(group), "search-music");
 	htmx_element_add_class(HTMX_ELEMENT(group), "title-group");
 	if (work->tab == TAB_ALL) {
 		HtmxHeading *heading = htmx_h2_new();
 
-		add_label_and_count(heading, "Music", music_count(found), TRUE);
+		add_label_and_count(heading, "Music", music_count(found), found->known);
 		ADD(group, heading);
 	}
-	if (admin && !work->library && !found->asked && found->problem == NULL)
+	if (admin && !work->library && !work->music_asks)
 		ADD(group, axis_web_storage_text("help", "These are the artists and albums Axis has stored. Press Enter to "
 			"look for artists on MusicBrainz too."));
 	/* The albums the person has, before everything else. */
@@ -1392,21 +1468,9 @@ music_group_new(
 		ADD(group, heading);
 		ADD(group, cards_new(work, request, found, 0, found->had, placed));
 	}
-	if (artists > 0) {
-		HtmxHeading *heading = htmx_h3_new();
-		HtmxUl *list = htmx_ul_new();
-
-		htmx_node_set_text_content(HTMX_NODE(heading), "Artists");
-		ADD(group, heading);
-		htmx_element_add_class(HTMX_ELEMENT(list), "music-artists");
-		for (i = 0; i < artists; i++) {
-			const AxisMetaMusicArtist *artist = g_ptr_array_index(found->artists, i);
-
-			if (artist->id > 0 && artist->name != NULL)
-				ADD(list, artist_item(artist));
-		}
-		ADD(group, list);
-	}
+	if (work->music_asks)
+		ADD(group, music_line(work, found));
+	ADD(group, music_artists_new(work, found));
 	if (found->shown > found->had) {
 		HtmxHeading *heading = htmx_h3_new();
 
@@ -1416,10 +1480,6 @@ music_group_new(
 	}
 	if (found->shown > 0) {
 		add_more(work, found, HTMX_NODE(group));
-	} else if (artists == 0) {
-		/* (Only on Music's own tab: "All" leaves Music out when it found
-		 * nothing.) */
-		ADD(group, axis_web_storage_text("no-results", "No artist or album of that name."));
 	}
 	if (admin && !work->library) {
 		g_autofree gchar *q = g_uri_escape_string(work->query, NULL, FALSE);
@@ -1647,7 +1707,7 @@ results_new(
 	}
 	/* Nothing shown because nothing could be asked is not "nothing matches";
 	 * on Music's own tab, its part says it. */
-	if (total == 0 && !any_saved && !has_deferred && work->tab != TAB_MUSIC) {
+	if (total == 0 && !any_saved && !has_deferred && work->tab != TAB_MUSIC && !music_unanswered(&work->found[MUSIC])) {
 		g_autofree gchar *text = g_strdup_printf("Nothing matches \"%s\". Check the spelling, or try a shorter "
 			"name.", work->query);
 
@@ -1658,12 +1718,13 @@ results_new(
 
 		/* Music's part: when it found something, and on its own tab. */
 		if (found->kind == AXIS_META_KIND_ALBUM) {
-			if (found->provider != NULL && found->waited && (music_count(found) > 0 || work->tab == TAB_MUSIC))
+			if (found->provider != NULL && found->waited && (music_count(found) > 0 || work->tab == TAB_MUSIC ||
+			    music_unanswered(found)))
 				ADD(region, music_group_new(work, request, found, placed));
 		} else if (found->shown > 0) {
 			ADD(region, group_new(work, request, found, placed));
 		} else if (found->deferred) {
-			ADD(region, pending_new(work, found, total == 0 && !any_saved));
+			ADD(region, pending_new(work, found, total == 0 && !any_saved && !music_unanswered(&work->found[MUSIC])));
 		}
 	}
 	/* Whoever supplied what is shown is named, as its terms require. */
@@ -1673,7 +1734,7 @@ results_new(
 		gboolean named = FALSE;
 		guint j;
 
-		if (found->provider == NULL || !shows_any(&work->found[i]))
+		if (found->provider == NULL || !(shows_any(found) || music_unanswered(found)))
 			continue;
 		/* Once per provider, not once per kind. */
 		for (j = 0; j < i; j++)
@@ -1767,7 +1828,9 @@ handle_search(
 	work->library = library_asked(request);
 	/* MusicBrainz is asked for an administrator's search that was sent, not
 	 * for what htmx sends while the box is typed in (its trigger the box). */
-	work->music_asks = work->music && work->asker == 0 && axis_web_request_is_admin(request) &&
+	work->music_how = axis_web_music_ask_how(request, FALSE);
+	work->music_waits = axis_web_music_ask_waits(request);
+	work->music_asks = work->music && !work->library && axis_web_request_is_admin(request) &&
 		!(headers != NULL && htmx_request_is_htmx(request) &&
 		  g_strcmp0(htmx_request_headers_get_trigger_id(headers), "search-q") == 0);
 	work->page = 1;
@@ -1926,6 +1989,81 @@ handle_section(
 	return axis_web_meta_dispatch(self, request, search_run, section_done, work, search_work_free);
 }
 
+/* ── Music's artists, when MusicBrainz's answer comes ──────────── */
+
+static void
+music_part_run(
+	AxisWebMeta *self,
+	gpointer     data
+){
+	SearchWork *work = data;
+	Found *found = &work->found[MUSIC];
+
+	found->kind = AXIS_META_KIND_ALBUM;
+	found->provider = ready_provider(self->meta, found->kind);
+	if (found->provider == NULL)
+		return;
+	ask_music(self, work, found);
+	work->error = g_steal_pointer(&found->error);
+}
+
+static HtmxResponse *
+music_part_done(
+	AxisWebMeta *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	SearchWork *work = data;
+	const Found *found = &work->found[MUSIC];
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (found->ask != NULL && axis_web_music_ask_seen(request, found->ask_state))
+		return axis_web_music_ask_respond(NULL, NULL);
+	return axis_web_music_ask_respond(music_line(work, found), found->ask != NULL && !music_unanswered(found) ?
+		music_artists_new(work, found) : NULL);
+}
+
+/* The line's look for the outcome, which begins nothing, or Try again,
+ * which counts as a search. */
+static HtmxResponse *
+handle_music_part(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	AxisWebMeta *self = user_data;
+	const AxisAuthState *state = axis_web_auth_state(request);
+	const gchar *raw = htmx_request_get_query_param(request, "q");
+	SearchWork *work;
+	g_autofree gchar *query = NULL;
+	guint retry = 0;
+
+	if (raw != NULL && strlen(raw) <= MAX_QUERY_BYTES && g_utf8_validate(raw, -1, NULL))
+		query = axis_meta_query_clean(raw);
+	if (!music_on(request) || query == NULL || g_utf8_strlen(query, -1) < MIN_QUERY_CHARS)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(SearchWork, 1);
+	work->query = g_steal_pointer(&query);
+	work->tab = g_strcmp0(htmx_request_get_query_param(request, "kind"), "music") == 0 ? TAB_MUSIC : TAB_ALL;
+	work->page = 1;
+	work->music = TRUE;
+	work->music_asks = TRUE;
+	work->music_part = TRUE;
+	work->music_how = axis_web_music_ask_how(request, TRUE);
+	if (work->music_how == AXIS_META_MUSIC_ASK_AGAIN && state != NULL && !take_search(self, state->user_id, &retry)) {
+		HtmxResponse *refused;
+		g_autofree gchar *after = g_strdup_printf("%u", retry);
+
+		search_work_free(work);
+		refused = axis_web_error_respond(request, 429, "Too many searches",
+			"You are searching faster than Axis allows. Wait a few seconds and try again.");
+		htmx_response_add_header(refused, "Retry-After", after);
+		return refused;
+	}
+	return axis_web_meta_dispatch(self, request, music_part_run, music_part_done, work, search_work_free);
+}
+
 /* ── The posters that come later ────────────────────────────────── */
 
 typedef struct
@@ -2035,6 +2173,7 @@ axis_web_search_register(
 ){
 	axis_web_route_full(web, HTMX_METHOD_GET, "/search", AXIS_WEB_ROUTE_DEFAULT, handle_search, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/search/section", AXIS_WEB_ROUTE_DEFAULT, handle_section, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, MUSIC_PART_PATH, AXIS_WEB_ROUTE_ADMIN, handle_music_part, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_WEB_META_POSTER_PATH, AXIS_WEB_ROUTE_DEFAULT, handle_poster, self);
 	axis_web_set_search_box(web, search_box, self);
 }

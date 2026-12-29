@@ -40,7 +40,7 @@ A managed album SHALL be one MusicBrainz release group, managed at most once. It
 - **THEN** the album's songs are counted against that release, its songs in the library are matched to that release's tracks, and an import matches only that release
 
 ### Requirement: An artist's albums are added from a list the person reviews
-An artist's page SHALL list the artist's release groups from MusicBrainz grouped by type, with the studio albums and the EPs ticked and every other type listed and not ticked, and SHALL add only the albums the person leaves ticked. Adding an artist's albums SHALL NOT make Axis add later albums of the artist.
+An artist's page SHALL list the artist's release groups from MusicBrainz grouped by type, with the studio albums and the EPs ticked and every other type listed and not ticked, and SHALL add only the albums the person leaves ticked. Each type SHALL show how many albums it holds and which start ticked, and SHALL have a way to tick and to untick all of it that works without script and leaves every other choice on the page as it was. An album that Axis manages SHALL show its state and SHALL NOT be offered to be ticked. Adding an artist's albums SHALL NOT make Axis add later albums of the artist.
 
 #### Scenario: The list
 - **WHEN** a person opens Bo Sample's page, whose release groups are three albums, two singles and a live album
@@ -51,11 +51,11 @@ An artist's page SHALL list the artist's release groups from MusicBrainz grouped
 - **THEN** Axis does not add it
 
 ### Requirement: A page says that MusicBrainz is still being asked
-A page that waits for a search or an artist's list from MusicBrainz SHALL be held for at most about 4 seconds. When the look-up is not done by then, the page SHALL say that Axis is still asking MusicBrainz and that the page can be reloaded, and SHALL show the outcome by itself when it comes. A refresh, a reload and another person who asks the same meanwhile SHALL join the look-up under way and SHALL NOT cause a request of their own. A failure SHALL be shown only when the look-up itself failed, and SHALL say whether MusicBrainz was busy, no connection could be opened, or MusicBrainz answered otherwise, and what to do.
+A page that shows a search SHALL answer at once with the matching artists and albums that Axis has stored, and SHALL ask MusicBrainz for the artists and for the albums apart, so that neither waits for the other. While MusicBrainz is busy the page SHALL say so, and Axis SHALL ask again by itself with a growing pause, for about a minute and only while a page is open for it, within the limits of a person's look-up; then the page SHALL say that Axis has stopped and offer Try again. Read without script, the page SHALL be held for at most about 4 seconds and show the outcome itself. A page that waits for an artist's list from MusicBrainz SHALL be held for at most about 4 seconds. When that look-up is not done by then, the page SHALL say that Axis is still asking MusicBrainz and that the page can be reloaded, and SHALL show the outcome by itself when it comes. A refresh, a reload and another person who asks the same meanwhile SHALL join the look-up under way and SHALL NOT cause a request of their own. A failure SHALL be shown only when the look-up itself failed, and SHALL say whether MusicBrainz was busy, no connection could be opened, or MusicBrainz answered otherwise, and what to do.
 
 #### Scenario: A slow answer
 - **WHEN** a person searches Add music for "Copperfen Nights" and MusicBrainz takes 9 seconds to answer
-- **THEN** the page answers after about 4 seconds with "Still asking MusicBrainz", shows the results by itself when they come, and MusicBrainz was asked once for the artists and once for the albums
+- **THEN** the page answers at once with the albums and artists of those words that Axis has stored and says that it is asking MusicBrainz, shows the results by itself when they come, and MusicBrainz was asked once for the artists and once for the albums
 
 #### Scenario: Two people
 - **WHEN** a second administrator searches for the same words while the first search is still under way
@@ -63,7 +63,15 @@ A page that waits for a search or an artist's list from MusicBrainz SHALL be hel
 
 #### Scenario: Busy to the end
 - **WHEN** MusicBrainz turns the search away as busy each time that Axis may ask
-- **THEN** the page says "MusicBrainz is turning requests away as busy at the moment. Try again in a minute." and does not say that no album matches
+- **THEN** the page says "MusicBrainz is busy. Axis is asking again.", after about a minute says that Axis has stopped, with the button Try again, and does not say that no album matches
+
+#### Scenario: Busy for the artists alone
+- **WHEN** MusicBrainz is busy for the search of artists and answers the search of albums
+- **THEN** the albums are shown, and the artists' part says that Axis is asking again
+
+#### Scenario: Tick a whole type
+- **WHEN** a person unticks one album by hand on Bo Sample's page and then presses "Tick all" of the singles
+- **THEN** every single is ticked, the album stays unticked, and nothing is added until "Add these albums"
 
 ### Requirement: Each album has one switch for its missing songs, and nothing is monitored
 Each album SHALL have one switch, shown as "Get the missing songs" when the album has songs and "Get this album" when it has none, and turned off by "Stop looking". While the switch is on and the album lacks songs, Axis SHALL search for the album on its schedule and take what it lacks. While it is off, Axis SHALL search nothing for it. An album added whole (by hand, from an artist's list, by a follow or by a request) SHALL start with the switch on; an album found on disk or in an import folder SHALL start with it off. No artist, album or release SHALL have a monitored flag.

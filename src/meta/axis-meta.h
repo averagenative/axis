@@ -204,6 +204,8 @@ typedef struct
 	guint signin_poll_ms;
 	guint art_patience_ms;
 	guint person_busy_ms;	/* 0: AXIS_META_MUSICBRAINZ_PERSON_BUSY_MS */
+	guint music_ask_pause_ms;	/* 0: AXIS_META_MUSIC_ASK_PAUSE_MS */
+	guint music_ask_bound_ms;	/* 0: AXIS_META_MUSIC_ASK_BOUND_MS */
 } AxisMetaTuning;
 
 void

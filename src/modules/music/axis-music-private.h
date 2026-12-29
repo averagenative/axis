@@ -39,8 +39,8 @@ struct _AxisMusic
 	 * "releases:<title id>", "artist:<id>" -> MusicFailure. */
 	GHashTable   *failures;		/* (lock) */
 	gint64        retry_wait_us;	/* (lock) how long they are remembered */
-	/* What pages ask MusicBrainz (axis-music-lookup.c): key -> AxisMusicLookup,
-	 * under way, or a search's that ended a short while ago. */
+	/* The artists' lists that pages ask MusicBrainz for, under way
+	 * (axis-music-lookup.c): key -> AxisMusicLookup. */
 	GHashTable   *lookups;		/* (lock) */
 	GCond         looked;		/* (lock) one ended */
 	GThreadPool  *lookup_threads;	/* %NULL once stopped */
@@ -129,15 +129,9 @@ typedef struct
 {
 	gint                  refs;	/* atomic */
 	gchar                *key;
-	gchar                *query;	/* a search: the words; else %NULL */
-	gint64                artist_id;	/* an artist's list */
-	gint64                done_us;	/* (lock) monotonic */
-	gboolean              shown;	/* (lock) a page had its outcome */
+	gint64                artist_id;	/* whose list */
 	gboolean              done;	/* (lock) */
-	GPtrArray            *artists;	/* a search: AxisMetaMusicArtist, %NULL when it failed */
-	gchar                *artists_problem;	/* a search: why, in words for the page */
-	AxisMetaSearchAnswer  answer;	/* a search: the albums */
-	gchar                *problem;	/* a search's albums, or the list: why it failed, in words for the page */
+	gchar                *problem;	/* why it failed, in words for the page */
 } AxisMusicLookup;
 
 void
@@ -148,23 +142,11 @@ axis_music_lookups_init(AxisMusic *self);
 void
 axis_music_lookups_stop(AxisMusic *self);
 
-/* The look-up of the artists and the albums that @query finds, joined when
- * it is under way, else started, and waited for as long as a page waits
- * (with @again, the page's own later ask for the outcome, not at all).
- * *@done: it ended, and its outcome can be read.  An outcome that a page
- * showed already is given to @again alone: a person who searches once more
- * asks once more.  Returns: free with axis_music_lookup_unref(). */
-AxisMusicLookup *
-axis_music_lookup_words(
-	AxisMusic   *self,
-	const gchar *query,
-	gboolean     again,
-	gboolean    *done
-);
-
-/* The same for the list of the stored artist @artist_id's albums, which is
- * stored; a failure is remembered (AXIS_MUSIC_FAILED_ARTIST) in the words
- * of .problem. */
+/* The look-up of the list of the stored artist @artist_id's albums, joined
+ * when it is under way, else started, and waited for as long as a page
+ * waits.  *@done: it ended: the list is stored, or its failure is remembered
+ * (AXIS_MUSIC_FAILED_ARTIST) in the words of .problem.  Returns: free with
+ * axis_music_lookup_unref(). */
 AxisMusicLookup *
 axis_music_lookup_artist(
 	AxisMusic *self,
@@ -178,6 +160,10 @@ axis_music_lookup_artist_running(
 	AxisMusic *self,
 	gint64     artist_id
 );
+
+/* How long a page is held for MusicBrainz (axis_music_set_page_wait_ms()). */
+guint
+axis_music_page_wait_ms(AxisMusic *self);
 
 void
 axis_music_lookup_unref(AxisMusicLookup *lookup);
