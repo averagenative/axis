@@ -968,8 +968,9 @@ axis_music_disk_written(
 	params[2] = folder;
 	/* (Songs on their own, and a folder of too many, have no ids: recognition
 	 * reads none of their files.) */
-	if (!axis_db_conn_exec(conn, "SELECT id, stamp FROM music_disk_unit WHERE root_id = $2::bigint AND path = $3"
-	        " AND kind = 'album' AND $1::bigint = ANY (file_ids) FOR UPDATE", 3, params, &unit, error))
+	if (!axis_db_conn_exec(conn, "SELECT id, stamp, files_read AND state <> 'pending' FROM music_disk_unit"
+	        " WHERE root_id = $2::bigint AND path = $3 AND kind = 'album' AND $1::bigint = ANY (file_ids) FOR UPDATE", 3,
+	        params, &unit, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(unit) == 0)
 		return TRUE;
@@ -996,6 +997,11 @@ axis_music_disk_written(
 		return TRUE;
 	if (!store_read(conn, now, info, NULL, error))
 		return FALSE;
+	/* Recognition has the folder still to read, or is reading it: what it read
+	 * of this file before may be stored over the row above, and only its next
+	 * look, for which the stamp stays, puts that right. */
+	if (!row_bool(unit, 0, 2))
+		return TRUE;
 	/* Only over the stamp of the folder as it was but for this file: with any
 	 * other, another of its files changed too, or one went, and recognition
 	 * has that to look at. */

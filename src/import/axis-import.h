@@ -1088,7 +1088,8 @@ typedef struct
 	 * as a try; *@code %NULL: it goes on.  The owner takes the row lock under
 	 * which that other work begins, and that work looks for a running import
 	 * under it: so one of the two sees the other.  The lock ends with the
-	 * call. */
+	 * call.  A lock that is not had in time (%AXIS_DB_ERROR_LOCK_TIMEOUT) is a
+	 * wait of a minute, "title_in_use", also not counted. */
 	gboolean   (*wait_first)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target, const gchar **code,
 	                         gchar **text, gint64 *after_s, GError **error);
 } AxisImportOwnerInfo;

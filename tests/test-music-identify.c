@@ -7657,11 +7657,111 @@ test_fix_stamp_kept(Fixture *fx, gconstpointer data)
 #undef UNIT_NOW
 }
 
+/* Recognition, in another connection: it marks the folder to be looked at, and
+ * commits once the writer waits for the folder's row. */
+typedef struct
+{
+	Fixture     *fx;
+	GAsyncQueue *marked;	/* given something once the row is marked */
+	gboolean     waited;	/* the writer waited for it */
+} Marker;
+
+static gpointer
+mark_pending(gpointer data)
+{
+	Marker *marker = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(marker->fx->t->pool, &error);
+	guint i;
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE music_disk_unit SET state = 'pending'", 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+	g_async_queue_push(marker->marked, marker);
+	for (i = 0; !marker->waited && i < 1000; i++) {
+		g_autoptr(AxisDbResult) waits = NULL;
+
+		g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'"
+			" AND transactionid::text = pg_current_xact_id()::xid::text", 0, NULL, &waits, &error));
+		g_assert_no_error(error);
+		marker->waited = axis_db_result_get_n_rows(waits) > 0;
+		if (!marker->waited)
+			g_usleep(10000);
+	}
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(marker->fx->t->pool, conn);
+	return NULL;
+}
+
+/*
+ * (Task 8.6, R6; the review's M3 and L5.)  A folder that recognition is still
+ * to read, or is reading, keeps its old stamp when Axis writes a song in it:
+ * recognition may store what it read of the file before, over what Axis
+ * recorded, and only another look at the folder puts that right.  Also when
+ * recognition marks the folder at the same moment, since the folder's row is
+ * locked before it is looked at.
+ */
+static void
+test_fix_stamp_reading(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const marks[] = {
+		/* A scan found it changed: its files are to be read, or being read. */
+		"UPDATE music_disk_unit SET state = 'pending', files_read = false",
+		/* Read, and still to be matched. */
+		"UPDATE music_disk_unit SET state = 'pending'",
+		/* Matched, with a file that is to be read again. */
+		"UPDATE music_disk_unit SET files_read = false"
+	};
+	Marker marker = { fx, NULL, FALSE };
+	GThread *thread;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, with_release, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+
+	for (i = 0; i < G_N_ELEMENTS(marks); i++) {
+		axis_test_db_exec(fx->t->db, "DROP TABLE IF EXISTS read_before");
+		axis_test_db_exec(fx->t->db, "CREATE TABLE read_before AS SELECT * FROM music_disk_file");
+		axis_test_db_exec(fx->t->db, marks[i]);
+		g_test_message("%s", marks[i]);
+		g_assert_false(write_song(fx, 3 + i, TRUE, FALSE));
+		/* Recognition then stores what it read of the song before that, and
+		 * ends its look at the folder. */
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_file m SET size = o.size, inode = o.inode,"
+			" mtime_sec = o.mtime_sec, mtime_nsec = o.mtime_nsec, date = o.date FROM read_before o"
+			" WHERE o.file_id = m.file_id");
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET files_read = true, state = 'sure'");
+		/* The next scan's look reads the song that is there. */
+		g_assert_cmpuint(read_after_scan(fx), ==, 1);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file m JOIN library_file f ON f.id = m.file_id"
+			" WHERE m.size = f.size AND m.inode = f.inode AND m.mtime_nsec = f.mtime_nsec"), ==, 12);
+	}
+
+	/* At the same moment. */
+	marker.marked = g_async_queue_new();
+	thread = g_thread_new("mark", mark_pending, &marker);
+	(void)g_async_queue_pop(marker.marked);
+	g_assert_false(write_song(fx, 8, TRUE, FALSE));
+	(void)g_thread_join(thread);
+	g_async_queue_unref(marker.marked);
+	g_assert_true(marker.waited);
+	g_assert_cmpuint(read_after_scan(fx), ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/stamp-kept", Fixture, NULL, test_fix_stamp_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/stamp-reading", Fixture, NULL, test_fix_stamp_reading);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/release-id", Fixture, NULL, test_release_id);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/nothing-written", Fixture, NULL, test_nothing_written);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/switch-off", Fixture, NULL, test_switch_off);

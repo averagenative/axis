@@ -615,8 +615,10 @@ axis_music_disk_stamp(
  * stamp the one that the next scan will find, so that recognition does not
  * look at the folder again for what Axis itself wrote.  The folder's state,
  * its album and how its release was chosen stay.  When another file of the
- * folder changed or went since recognition last looked, the stamp stays, and
- * recognition looks at the folder after the next scan as it would have.  A
+ * folder changed or went since recognition last looked, or recognition has the
+ * folder still to read or to match ("pending", or its files not read), the
+ * stamp stays, and recognition looks at the folder after the next scan as it
+ * would have.  A
  * file that recognition reads in no folder is left alone.  One call for each
  * file.
  */

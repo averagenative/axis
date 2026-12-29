@@ -1545,6 +1545,100 @@ begin_album_hook(
 	return AXIS_IMPORT_HOOK_GO;
 }
 
+/* Something of Axis's that holds the album's row until the import's run has
+ * ended (the removal of a copy, on a slow disk). */
+typedef struct
+{
+	Fixture    *fx;
+	AxisDbConn *conn;
+} HoldAlbum;
+
+static AxisImportHookVerdict
+hold_album_hook(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	HoldAlbum *hold = data;
+	AxisDbConn *conns[32];
+	guint n_conns = 0;
+	guint i;
+
+	(void)import_id;
+	(void)file_id;
+	if (strcmp(step, "running") != 0 || hold->conn != NULL)
+		return AXIS_IMPORT_HOOK_GO;
+	/* Each connection that the import may be given waits half a second for a
+	 * lock, not 15. */
+	while (n_conns < G_N_ELEMENTS(conns) && n_conns < axis_db_pool_get_size(hold->fx->t->pool)) {
+		g_autoptr(GError) error = NULL;
+
+		conns[n_conns] = axis_db_pool_acquire(hold->fx->t->pool, &error);
+		g_assert_no_error(error);
+		g_assert_true(axis_db_conn_exec(conns[n_conns], "SELECT set_config('lock_timeout', '500', false)", 0, NULL, NULL,
+			&error));
+		g_assert_no_error(error);
+		n_conns++;
+	}
+	g_assert_cmpuint(n_conns, >=, 2);
+	for (i = 1; i < n_conns; i++)
+		axis_db_pool_release(hold->fx->t->pool, conns[i]);
+	hold->conn = conns[0];
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_db_conn_begin(hold->conn, &error));
+		g_assert_true(axis_db_conn_exec(hold->conn, "SELECT id FROM music_album FOR UPDATE", 0, NULL, NULL, &error));
+		g_assert_no_error(error);
+	}
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * (Task 8.6, I1; the review's L4.)  The album's row stays locked for longer
+ * than a connection waits for a lock: the import does not stay "running" with
+ * no reason, but waits a minute and says why, nothing filed and no try
+ * counted; and is imported once the row is free.
+ */
+static void
+test_album_locked(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *after = NULL;
+	HoldAlbum hold = { fx, NULL };
+	gint64 album;
+	gint64 import_id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	import_id = import_of(fx, download(fx, album, FLAC));
+	axis_import_set_hook(fx->import, hold_album_hook, &hold);
+	said = run(fx, import_id);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_nonnull(hold.conn);
+	axis_db_conn_rollback(hold.conn, NULL);
+	axis_db_pool_release(fx->t->pool, hold.conn);
+	assert_starts(said, "waiting title_in_use: Axis is changing something else of this album");
+	g_assert_cmpint(songs_of(fx, album), ==, 0);
+	g_assert_false(in_music(fx, "Bo Sample"));
+	g_assert_cmpint(query_int(fx, "SELECT attempts FROM import"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import WHERE retry_after BETWEEN now() + interval '50 seconds'"
+		" AND now() + interval '60 seconds'"), ==, 1);
+	/* (No line in the history, whose writing would wait for the same row; a
+	 * warning that it could not be written would end this test.) */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'import_waiting'"), ==, 0);
+
+	after = run(fx, import_id);
+	assert_starts(after, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+}
+
 /*
  * (Task 8.6, I1.)  Spec (music): An import waits for a run.  An import of an
  * album whose files a run of Fix tags writes, or puts back, waits with its
@@ -5270,6 +5364,7 @@ main(int argc, char *argv[])
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/import/music-fix-waits", Fixture, NULL, test_fix_waits);
+	AXIS_TEST_ADD_DB_CASE("/import/music-album-locked", Fixture, NULL, test_album_locked);
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
 	AXIS_TEST_ADD_DB_CASE("/music/import/title-close-held", Fixture, NULL, test_title_close_held);
