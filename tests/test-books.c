@@ -4764,6 +4764,443 @@ test_names_keep_the_subtitle(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
+/* ── Covers of books whose record has none ──────────────────────── */
+
+#define COVER_A "9780000007001"
+#define COVER_B "9780000007018"
+#define COVER_C "9780000007025"
+#define COVER_D "9780000007032"
+
+/* A stored work whose record is Hardcover's, with no cover and the editions
+ * @isbns (separated by spaces; "" for none). */
+static gint64
+coverless(
+	Fixture     *fx,
+	guint        number,
+	const gchar *title,
+	const gchar *isbns
+){
+	g_autofree gchar *id = q(fx, "INSERT INTO meta_title (kind, title, provider, provider_id, detail_fetched_at) VALUES"
+		" ('book', '%s', 'hardcover', '97%05u', now()) RETURNING id", title, number);
+
+	g_assert_nonnull(id);
+	g_free(q(fx, "INSERT INTO meta_external_id (title_id, kind, scheme, value) VALUES (%s, 'book', 'hardcover',"
+		" '97%05u')", id, number));
+	g_free(q(fx, "INSERT INTO meta_book_edition (title_id, isbn13) SELECT %s, i FROM unnest(string_to_array('%s', ' '))"
+		" WITH ORDINALITY AS u (i, o) ORDER BY o", id, isbns));
+	return g_ascii_strtoll(id, NULL, 10);
+}
+
+/* The same, managed. */
+static gint64
+coverless_book(
+	Fixture     *fx,
+	guint        number,
+	const gchar *title,
+	const gchar *isbns
+){
+	gint64 id = coverless(fx, number, title, isbns);
+
+	g_free(q(fx, "INSERT INTO book (title_id, profile_id) SELECT %" G_GINT64_FORMAT ", min(id) FROM book_profile", id));
+	return id;
+}
+
+static void
+expect_cover(
+	Fixture     *fx,
+	gint64       title,
+	const gchar *want
+){
+	g_autofree gchar *got = q(fx, "SELECT coalesce(poster_provider || ' ' || poster_ref, 'none') FROM meta_title"
+		" WHERE id = %" G_GINT64_FORMAT, title);
+
+	g_assert_cmpstr(got, ==, want);
+}
+
+/* One run of books.covers: "looked found failed". */
+static void
+run_covers(
+	Fixture *fx,
+	guint    looked,
+	guint    found,
+	guint    failed
+){
+	g_autoptr(GError) error = NULL;
+	AxisBooksCoversReport report;
+
+	g_assert_true(axis_books_covers_run(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.looked, ==, looked);
+	g_assert_cmpuint(report.found, ==, found);
+	g_assert_cmpuint(report.failed, ==, failed);
+}
+
+/* How often Open Library was asked for @isbn. */
+static guint
+asked_for(
+	Fixture     *fx,
+	const gchar *isbn
+){
+	g_autofree gchar *path = g_strdup_printf("/isbn/%s.json", isbn);
+
+	return axis_test_plex_count(fx->ol->api, path);
+}
+
+/* A person adds @title, again when it is managed. */
+static void
+add_by_hand(
+	Fixture *fx,
+	gint64   title
+){
+	g_autoptr(GError) error = NULL;
+	AxisBooksAdd add;
+	gint64 book = 0;
+
+	g_free(q(fx, "DELETE FROM book WHERE title_id = %" G_GINT64_FORMAT, title));
+	memset(&add, 0, sizeof(add));
+	add.title_id = title;
+	g_assert_true(axis_books_add(fx->books, &add, "root", &book, &error));
+	g_assert_no_error(error);
+}
+
+static void
+covers_ready(Fixture *fx)
+{
+	switch_on(fx);
+	/* (The pace is test-meta-openlibrary.c's.) */
+	g_assert_true(axis_meta_skip_waits(fx->meta, "openlibrary"));
+}
+
+/* Each way of an add: by hand the cover is asked for at once; a follow's
+ * book and a request's are added without a question, and the job, which the
+ * module schedules, brings their covers.  (An import folder's, a Calibre
+ * library's and one found on disk: test-books-import-folder.c and
+ * test-identify-books.c.) */
+static void
+test_covers_ways(Fixture *fx, gconstpointer data)
+{
+	const AxisModuleInfo *module = axis_books_get_module();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *follow = NULL;
+	AxisBooksAdd add;
+	AxisDbConn *conn;
+	gboolean scheduled = FALSE;
+	gint64 by_hand;
+	gint64 followed;
+	gint64 requested;
+	gint64 book = 0;
+	guint i;
+
+	covers_ready(fx);
+	axis_test_openlibrary_add_work(fx->ol, 1, "Tin Lighthouse", COVER_A, 9700001, 0);
+	axis_test_openlibrary_add_work(fx->ol, 2, "Tin Harbour", COVER_B, 9700002, 0);
+	axis_test_openlibrary_add_work(fx->ol, 3, "Tin Orchard", COVER_C, 9700003, 0);
+	by_hand = coverless(fx, 1, "Tin Lighthouse", COVER_A);
+	followed = coverless(fx, 2, "Tin Harbour", COVER_B);
+	requested = coverless(fx, 3, "Tin Orchard", COVER_C);
+
+	memset(&add, 0, sizeof(add));
+	add.title_id = by_hand;
+	g_assert_true(axis_books_add(fx->books, &add, "root", &book, &error));
+	g_assert_no_error(error);
+	/* (The answer may come after the add's wait on a busy machine.) */
+	(void)axis_test_wait_query(fx->t->db, "SELECT count(*) FROM meta_title WHERE poster_provider = 'openlibrary'", "1",
+		60000);
+	expect_cover(fx, by_hand, "openlibrary /b/id/9700001");
+
+	follow = q(fx, "WITH a AS (INSERT INTO meta_book_author (name) VALUES ('Ann Example') RETURNING id)"
+		" INSERT INTO book_follow (kind, author_id, name, mode, profile_id) SELECT 'author', a.id, 'Ann Example', 'new',"
+		" (SELECT min(id) FROM book_profile) FROM a RETURNING id");
+	memset(&add, 0, sizeof(add));
+	add.title_id = followed;
+	add.follow_id = g_ascii_strtoll(follow, NULL, 10);
+	add.stored_only = TRUE;
+	g_assert_true(axis_books_add(fx->books, &add, NULL, &book, &error));
+	g_assert_no_error(error);
+
+	memset(&add, 0, sizeof(add));
+	add.title_id = requested;
+	add.by_request = TRUE;
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_books_add_on(fx->books, conn, &add, "root", &book, &error));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+
+	g_assert_cmpuint(asked_for(fx, COVER_B) + asked_for(fx, COVER_C), ==, 0);
+	run_covers(fx, 2, 2, 0);
+	expect_cover(fx, followed, "openlibrary /b/id/9700002");
+	expect_cover(fx, requested, "openlibrary /b/id/9700003");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask"), ==, 0);
+	run_covers(fx, 0, 0, 0);
+
+	for (i = 0; module->job_schedules[i].name != NULL; i++)
+		scheduled = scheduled || g_strcmp0(module->job_schedules[i].kind, AXIS_BOOKS_COVERS_KIND) == 0;
+	g_assert_true(scheduled);
+	(void)data;
+}
+
+/* Whom the job leaves alone, with nothing asked, and its bound. */
+static void
+test_covers_bound(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const isbns[] = { "9780000007049", "9780000007056", "9780000007063", "9780000007070",
+		"9780000007087", "9780000007094", "9780000007100" };
+	gint64 no_isbn;
+	gint64 own_record;
+	gint64 with_cover;
+	guint i;
+
+	covers_ready(fx);
+	/* No ISBN. */
+	no_isbn = coverless_book(fx, 1, "Paper Quay", "");
+	/* Neither held nor wanted. */
+	coverless(fx, 2, "Paper Mill", COVER_A);
+	/* Its record is Open Library's, which has no cover of it. */
+	own_record = coverless_book(fx, 3, "Paper Tide", COVER_B);
+	g_free(q(fx, "UPDATE meta_title SET provider = 'openlibrary', provider_id = 'OL9700090W' WHERE id = %"
+		G_GINT64_FORMAT, own_record));
+	g_free(q(fx, "UPDATE meta_external_id SET scheme = 'openlibrary', value = 'OL9700090W' WHERE title_id = %"
+		G_GINT64_FORMAT, own_record));
+	/* A cover of its own. */
+	with_cover = coverless_book(fx, 4, "Paper Bell", COVER_C);
+	g_free(q(fx, "UPDATE meta_title SET poster_ref = '/editions/6100003/a.jpg' WHERE id = %" G_GINT64_FORMAT,
+		with_cover));
+	run_covers(fx, 0, 0, 0);
+	/* Nor does a person's add ask for one of them. */
+	add_by_hand(fx, with_cover);
+	add_by_hand(fx, own_record);
+	/* (One without an ISBN is not kept as asked for: it is once it has one.) */
+	add_by_hand(fx, no_isbn);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask"), ==, 0);
+	/* A run that is cancelled asks for none. */
+	{
+		g_autoptr(GCancellable) cancelled = g_cancellable_new();
+		g_autoptr(GError) error = NULL;
+		AxisBooksCoversReport report;
+
+		coverless_book(fx, 5, "Paper Gate", COVER_D);
+		g_cancellable_cancel(cancelled);
+		g_assert_true(axis_books_covers_run(fx->books, cancelled, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, 0);
+		axis_test_db_exec(fx->t->db, "DELETE FROM book b USING meta_title t WHERE t.id = b.title_id"
+			" AND t.title = 'Paper Gate'");
+	}
+
+	/* More books than a run looks for: the rest is the next run's. */
+	G_STATIC_ASSERT(G_N_ELEMENTS(isbns) > AXIS_BOOKS_COVERS_PER_RUN);
+	for (i = 0; i < G_N_ELEMENTS(isbns); i++) {
+		g_autofree gchar *title = g_strdup_printf("Made-up Shelf %u", i + 1);
+
+		axis_test_openlibrary_add_work(fx->ol, 10 + i, title, isbns[i], 9700010 + i, 0);
+		coverless_book(fx, 10 + i, title, isbns[i]);
+	}
+	run_covers(fx, AXIS_BOOKS_COVERS_PER_RUN, AXIS_BOOKS_COVERS_PER_RUN, 0);
+	run_covers(fx, G_N_ELEMENTS(isbns) - AXIS_BOOKS_COVERS_PER_RUN, G_N_ELEMENTS(isbns) - AXIS_BOOKS_COVERS_PER_RUN, 0);
+	run_covers(fx, 0, 0, 0);
+	g_assert_cmpuint(asked_for(fx, COVER_A) + asked_for(fx, COVER_B) + asked_for(fx, COVER_C), ==, 0);
+	(void)data;
+}
+
+/* The ISBNs of a book: the next one when one gives no cover, three at most,
+ * and none of them again before its time. */
+static void
+test_covers_isbns(Fixture *fx, gconstpointer data)
+{
+	gint64 title;
+
+	covers_ready(fx);
+	/* Unknown to Open Library, all four: three are asked for. */
+	title = coverless_book(fx, 1, "Salt Almanac", COVER_A " " COVER_B " " COVER_C " " COVER_D);
+	run_covers(fx, 1, 0, 0);
+	expect_cover(fx, title, "none");
+	g_assert_cmpuint(asked_for(fx, COVER_A), ==, 1);
+	g_assert_cmpuint(asked_for(fx, COVER_B), ==, 1);
+	g_assert_cmpuint(asked_for(fx, COVER_C), ==, 1);
+	g_assert_cmpuint(asked_for(fx, COVER_D), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask WHERE cardinality(asked) = 3 AND failures = 0"
+		" AND next_at BETWEEN now() + interval '29 days' AND now() + interval '31 days'"), ==, 1);
+	/* Not again, whatever the store of lookups still knows. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_search");
+	run_covers(fx, 0, 0, 0);
+	add_by_hand(fx, title);
+	g_assert_cmpuint(asked_for(fx, COVER_A), ==, 1);
+	/* Its time come: from the first again, which has a cover now. */
+	axis_test_openlibrary_add_work(fx->ol, 1, "Salt Almanac", COVER_A, 9700001, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE book_cover_ask SET next_at = now() - interval '1 minute'");
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, title, "openlibrary /b/id/9700001");
+	g_assert_cmpuint(asked_for(fx, COVER_A), ==, 2);
+	g_assert_cmpuint(asked_for(fx, COVER_B), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask"), ==, 0);
+	(void)data;
+}
+
+/* An ISBN whose work is not the one the first ISBN gave: its cover is the
+ * book's when it is a work of the same title, and not when it is another
+ * book's.  The cover of an edition serves a work that has none. */
+static void
+test_covers_other_work(Fixture *fx, gconstpointer data)
+{
+	gint64 same;
+	gint64 other;
+	gint64 edition;
+	gint64 twin;
+
+	covers_ready(fx);
+	axis_test_openlibrary_add_work(fx->ol, 1, "Glass Ferry", COVER_A, 0, 0);
+	axis_test_openlibrary_add_work(fx->ol, 2, "Glass Ferry: A Novel", COVER_B, 9700002, 0);
+	same = coverless_book(fx, 1, "Glass Ferry", COVER_A " " COVER_B " " COVER_C);
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, same, "openlibrary /b/id/9700002");
+	/* Found by the second: the third was not asked for. */
+	g_assert_cmpuint(asked_for(fx, COVER_C), ==, 0);
+
+	axis_test_openlibrary_add_work(fx->ol, 3, "Brass Ferry", "9780000007049", 0, 0);
+	axis_test_openlibrary_add_work(fx->ol, 4, "The Ferryman Omnibus", "9780000007056", 9700004, 0);
+	other = coverless_book(fx, 2, "Brass Ferry", "9780000007049 9780000007056");
+	run_covers(fx, 1, 0, 0);
+	expect_cover(fx, other, "none");
+
+	/* Nor is a cover that is not Open Library's: that ISBN's work is known
+	 * already as another record of Hardcover's, with a cover of its own. */
+	axis_test_openlibrary_add_work(fx->ol, 6, "Pewter Ferry", "9780000007070", 9700006, 0);
+	twin = coverless(fx, 4, "Pewter Ferry", "");
+	g_free(q(fx, "UPDATE meta_title SET poster_ref = '/editions/6100003/a.jpg' WHERE id = %" G_GINT64_FORMAT, twin));
+	g_free(q(fx, "INSERT INTO meta_external_id (title_id, kind, scheme, value) VALUES (%" G_GINT64_FORMAT ", 'book',"
+		" 'openlibrary', 'OL9700006W')", twin));
+	other = coverless_book(fx, 5, "Pewter Ferry", "9780000007070");
+	run_covers(fx, 1, 0, 0);
+	expect_cover(fx, other, "none");
+
+	/* A cover that came meanwhile stays. */
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_meta_lend_cover(fx->meta, twin, "openlibrary", "/b/id/9700006", &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE poster_ref = '/editions/6100003/a.jpg'"),
+			==, 1);
+	}
+
+	/* A work with a cover shows its own, not the edition's. */
+	axis_test_openlibrary_add_work(fx->ol, 7, "Zinc Ferry", "9780000007087", 9700007, 9700008);
+	other = coverless_book(fx, 6, "Zinc Ferry", "9780000007087");
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, other, "openlibrary /b/id/9700007");
+
+	axis_test_openlibrary_add_work(fx->ol, 5, "Copper Ferry", "9780000007063", 0, 9700005);
+	edition = coverless_book(fx, 3, "Copper Ferry", "9780000007063");
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, edition, "openlibrary /b/id/9700005");
+	(void)data;
+}
+
+/* A provider that fails changes nothing and is not asked again at once; the
+ * run ends there, and the round goes on later after the ISBN that was
+ * answered. */
+static void
+test_covers_not_answered(Fixture *fx, gconstpointer data)
+{
+	const gchar *const wait[] = { "Retry-After", "600", NULL };
+	gint64 first;
+	gint64 second;
+	guint requests;
+
+	covers_ready(fx);
+	axis_test_plex_route(fx->ol->api, "/isbn/" COVER_B ".json", -1, AXIS_TEST_PLEX_NORMAL, 500, "", 0);
+	axis_test_openlibrary_add_work(fx->ol, 2, "Slate Harbour", COVER_C, 9700002, 0);
+	first = coverless_book(fx, 1, "Slate Lighthouse", COVER_A " " COVER_B);
+	second = coverless_book(fx, 2, "Slate Harbour", COVER_C);
+	run_covers(fx, 1, 0, 1);
+	expect_cover(fx, first, "none");
+	expect_cover(fx, second, "none");
+	g_assert_cmpuint(asked_for(fx, COVER_C), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask WHERE asked = '{" COVER_A "}' AND failures = 1"
+		" AND next_at BETWEEN now() + interval '50 minutes' AND now() + interval '61 minutes'"), ==, 1);
+
+	/* The other book is asked for, and the first not yet. */
+	requests = asked_for(fx, COVER_B);
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, second, "openlibrary /b/id/9700002");
+	run_covers(fx, 0, 0, 0);
+	g_assert_cmpuint(asked_for(fx, COVER_B), ==, requests);
+
+	/* Failed again, asked to wait: twice as long. */
+	axis_test_plex_route_full(fx->ol->api, "/isbn/" COVER_B ".json", 429, NULL, NULL, wait);
+	axis_test_db_exec(fx->t->db, "UPDATE book_cover_ask SET next_at = now() - interval '1 minute'");
+	run_covers(fx, 1, 0, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask WHERE failures = 2 AND next_at BETWEEN now() +"
+		" interval '110 minutes' AND now() + interval '121 minutes'"), ==, 1);
+	/* While Open Library is to be left alone, no book is asked for, by the
+	 * job or by an add, and none is counted as failed. */
+	{
+		gint64 third = coverless(fx, 3, "Slate Orchard", COVER_D);
+
+		requests = axis_test_plex_n_requests(fx->ol->api);
+		add_by_hand(fx, third);
+		run_covers(fx, 0, 0, 0);
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, requests);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_cover_ask"), ==, 1);
+		g_free(q(fx, "DELETE FROM book WHERE title_id = %" G_GINT64_FORMAT, third));
+	}
+
+	/* Answered: the cover, and the first ISBN was not asked for again. */
+	g_assert_true(axis_meta_skip_waits(fx->meta, "openlibrary"));
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_search");
+	axis_test_openlibrary_add_work(fx->ol, 1, "Slate Lighthouse", COVER_B, 9700001, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE book_cover_ask SET next_at = now() - interval '1 minute'");
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, first, "openlibrary /b/id/9700001");
+	g_assert_cmpuint(asked_for(fx, COVER_A), ==, 1);
+	(void)data;
+}
+
+/* An ISBN whose answer always fails is let go after five times, and the
+ * book's next one is asked for. */
+static void
+test_covers_never_answered(Fixture *fx, gconstpointer data)
+{
+	gint64 title;
+	guint i;
+
+	covers_ready(fx);
+	axis_test_plex_route(fx->ol->api, "/isbn/" COVER_A ".json", -1, AXIS_TEST_PLEX_NORMAL, 500, "", 0);
+	axis_test_openlibrary_add_work(fx->ol, 1, "Chalk Harbour", COVER_B, 9700001, 0);
+	title = coverless_book(fx, 1, "Chalk Harbour", COVER_A " " COVER_B);
+	for (i = 0; i < AXIS_BOOKS_COVERS_TRIES; i++) {
+		g_assert_cmpuint(asked_for(fx, COVER_B), ==, 0);
+		run_covers(fx, 1, 0, 1);
+		g_assert_true(axis_meta_skip_waits(fx->meta, "openlibrary"));
+		axis_test_db_exec(fx->t->db, "UPDATE book_cover_ask SET next_at = now() - interval '1 minute'");
+	}
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, title, "openlibrary /b/id/9700001");
+	(void)data;
+}
+
+/* An answer that cannot be read (an edition of no work) is an answer: the
+ * next ISBN is asked for. */
+static void
+test_covers_unreadable(Fixture *fx, gconstpointer data)
+{
+	static const gchar text[] = "{\"key\": \"/books/OL9700009M\", \"title\": \"Moss Harbour\"}";
+	g_autoptr(GBytes) body = g_bytes_new_static(text, strlen(text));
+	gint64 title;
+
+	covers_ready(fx);
+	axis_test_plex_route_full(fx->ol->api, "/isbn/" COVER_A ".json", 200, "application/json", body, NULL);
+	axis_test_openlibrary_add_work(fx->ol, 1, "Moss Harbour", COVER_B, 9700001, 0);
+	title = coverless_book(fx, 1, "Moss Harbour", COVER_A " " COVER_B);
+	run_covers(fx, 1, 1, 0);
+	expect_cover(fx, title, "openlibrary /b/id/9700001");
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4833,6 +5270,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/delete-keeps-a-seen-file", Fixture, NULL, test_delete_keeps_a_seen_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/names-windows-can-show", Fixture, NULL, test_names_windows_can_show);
 	AXIS_TEST_ADD_DB_CASE("/books/import/names-keep-the-subtitle", Fixture, NULL, test_names_keep_the_subtitle);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/ways", Fixture, NULL, test_covers_ways);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/bound", Fixture, NULL, test_covers_bound);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/isbns", Fixture, NULL, test_covers_isbns);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/other-work", Fixture, NULL, test_covers_other_work);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/not-answered", Fixture, NULL, test_covers_not_answered);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/never-answered", Fixture, NULL, test_covers_never_answered);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/unreadable", Fixture, NULL, test_covers_unreadable);
 	g_test_add_func("/books/handover/other-filesystem", test_handover_other_filesystem);
 	return g_test_run();
 }

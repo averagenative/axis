@@ -630,6 +630,63 @@ test_linked_by_isbn(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion"), ==, 0);
 }
 
+/* One run of books.covers brings the cover of the one book there is. */
+static void
+expect_cover_comes(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisBooksCoversReport report;
+
+	axis_test_books_lose_cover(fx->t->db);
+	g_assert_true(axis_meta_skip_waits(fx->meta, "openlibrary"));
+	g_assert_true(axis_books_covers_run(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.looked, ==, 1);
+	g_assert_cmpuint(report.found, ==, 1);
+	expect_q(fx, "openlibrary /b/id/9000001", "SELECT poster_provider || ' ' || poster_ref FROM meta_title"
+		" WHERE provider = 'hardcover'");
+}
+
+/* A book found on disk, or in a Calibre library, that Axis does not manage
+ * and whose record has no cover gets Open Library's. */
+static void
+test_cover_on_disk(Fixture *fx, gconstpointer data)
+{
+	put_book(fx, FILED, "The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_EBOOK, 'a');
+	scan(fx);
+	identify(fx);
+	expect_unit(fx, FILED, "linked sure The Saltmere Ledger auto");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	/* Not one that waits for a person's word. */
+	{
+		g_autoptr(GError) error = NULL;
+		AxisBooksCoversReport report;
+
+		axis_test_books_lose_cover(fx->t->db);
+		axis_test_db_exec(fx->t->db, "UPDATE library_identity SET state = 'review', linked_how = NULL");
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM library_identity WHERE title_id IS NOT NULL"), ==, 1);
+		g_assert_true(axis_books_covers_run(fx->books, NULL, &report, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(report.looked, ==, 0);
+		axis_test_db_exec(fx->t->db, "UPDATE library_identity SET state = 'linked', linked_how = 'auto'");
+	}
+	expect_cover_comes(fx);
+}
+
+static void
+test_cover_in_calibre(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = opf("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_EBOOK, 1);
+
+	put_calibre_top(fx);
+	put_calibre_book(fx, "Ann Example/The Saltmere Ledger (1)", text, "The Saltmere Ledger", "Ann Example",
+		AXIS_TEST_BOOKS_EBOOK);
+	calibre(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book WHERE match_state = 'matched'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	expect_cover_comes(fx);
+}
+
 /* 5.11: Two works fit.  A file whose title and author two works fit waits
  * for a person with both as candidates and is linked to neither; the
  * person's choice links it. */
@@ -2395,6 +2452,8 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/identify/books/linked-by-isbn", Fixture, NULL, test_linked_by_isbn);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/on-disk", Fixture, NULL, test_cover_on_disk);
+	AXIS_TEST_ADD_DB_CASE("/books/covers/in-calibre", Fixture, NULL, test_cover_in_calibre);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/two-works-fit", Fixture, NULL, test_two_works_fit);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/loose-file", Fixture, NULL, test_loose_file);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/loose-file-by-name", Fixture, NULL, test_loose_by_name);

@@ -155,6 +155,21 @@ axis_music_fix_tags_keep(AxisMusic *self)
 	return keep;
 }
 
+gchar *
+axis_music_fix_tags_keep_array(AxisMusic *self)
+{
+	const guint keep = axis_music_fix_tags_keep(self);
+	GString *out = g_string_new("{");
+	guint i;
+
+	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
+		if ((keep & (1u << i)) != 0)
+			g_string_append_printf(out, "%s%s", out->len > 1 ? "," : "", groups[i].name);
+	}
+	g_string_append_c(out, '}');
+	return g_string_free(out, FALSE);
+}
+
 guint
 axis_music_fix_tags_room_share(AxisMusic *self)
 {

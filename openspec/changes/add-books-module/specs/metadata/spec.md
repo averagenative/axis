@@ -54,6 +54,21 @@ While Axis is signed in to Hardcover, the daemon SHALL read a work's cover from 
 - **WHEN** a work with a cover from Open Library is fetched again from Hardcover, which gives a cover of its own
 - **THEN** the work keeps Open Library's cover
 
+### Requirement: A book whose record has no cover gets Open Library's, whatever way it came
+When a work that Axis manages, that identification found on disk or that a Calibre library holds has a record of another provider than Open Library, no cover and an edition with an ISBN, the daemon SHALL look its cover up at Open Library by its ISBNs, one after the other until one gives a cover and at most three in a round. An add by a person from a search SHALL ask at once, within the add's wait; every other work SHALL be looked up by a scheduled job, at most five works a run, so that no import, read or follow waits for Open Library. The cover of a work that Axis stores apart SHALL be taken only when the two works have the same title. What was asked SHALL be stored: a work whose round gave no cover SHALL NOT be asked for again for 30 days, and one whose question was not answered SHALL wait an hour, then twice as long each time; an ISBN not answered five times in a row SHALL be passed over. While Open Library is paused or backs off, nothing SHALL be asked. A work with no ISBN SHALL be left alone.
+
+#### Scenario: A book from an import folder
+- **WHEN** an import folder files "The Saltmere Ledger", whose record is Hardcover's and has no cover, and the job next runs
+- **THEN** Open Library is asked for one of its ISBNs, and the book shows Open Library's cover
+
+#### Scenario: No cover to be had
+- **WHEN** Open Library knows none of a book's four ISBNs
+- **THEN** three are asked for, and none again for 30 days
+
+#### Scenario: Open Library does not answer
+- **WHEN** Open Library fails while the job looks for a book's cover
+- **THEN** the book stays as it was, the run ends, and the book is not asked for again within the hour
+
 ### Requirement: A search for books by words finds an author's works, page by page
 A search of books by words SHALL ask the provider for works that match the words and, when no year is given, for works whose authors' names match them, most read first. A page of results SHALL show first a work whose title is the words, then the works of an author whose name holds every word, most read first, then the other works, each work once. Results SHALL come 20 to a provider's page, with how many the provider counts when it says, and a link to the next page while the provider has more, up to its hundredth page. A page SHALL cost at most three questions of Hardcover's day, or two requests to Open Library. A page after the first SHALL be asked of the provider that answered the first.
 

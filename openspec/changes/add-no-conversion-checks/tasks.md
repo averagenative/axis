@@ -12,7 +12,7 @@
 
 ## 2. The event
 
-- [x] 2.1 Migration `20261229192757_conversion_skipped_at_pickup`: `plugin_on_run_entry()` with `file_id`; `plugin_on_run_excluded()` on `conversion_run_excluded` for rows with `added_at`.
+- [x] 2.1 Migration `20261229234204_conversion_skipped_at_pickup`: `plugin_on_run_entry()` with `file_id`; `plugin_on_run_excluded()` on `conversion_run_excluded` for rows with `added_at`.
 - [x] 2.2 The catalogue and `docs/PLUGIN-EVENTS.md`.
 - [x] 2.3 Tests: `/plugin-events/run/left-out`, `/plugin-events/run/listed-out`.
 

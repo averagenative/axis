@@ -98,6 +98,9 @@ typedef struct
  * @publisher: cleaned, or %NULL
  * @date: "YYYY-MM-DD" at @precision's first day, or %NULL
  * @precision: of @date
+ * @cover_ref: a cover of this edition as its provider refers to it, or
+ *   %NULL: only in an answer about the one edition, and not stored with it
+ *   (it is the work's when the work has none)
  *
  * One edition of a work: evidence for matching and identification only.
  * No edition is followed, searched for or chosen.  An edition needs @key or
@@ -115,6 +118,7 @@ typedef struct
 	gchar                 *publisher;
 	gchar                 *date;
 	AxisMetaDatePrecision  precision;
+	gchar                 *cover_ref;
 } AxisMetaBookEdition;
 
 /**

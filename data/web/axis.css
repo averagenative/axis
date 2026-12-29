@@ -824,6 +824,24 @@ col.col-actions {
 	width: 10.75rem;
 }
 
+/* Fix tags: "Show 10 changes" and "Keep as it is" need more than the room of
+ * a short button. */
+.data-table.kind-music-tag-ticks col.col-actions {
+	width: 10rem;
+}
+
+.data-table.kind-music-tag-changes col.col-actions {
+	width: 8.5rem;
+}
+
+.tag-ticks {
+	margin-bottom: 1rem;
+}
+
+.tag-ticks > .actions {
+	margin-top: 0.75rem;
+}
+
 .data-table.kind-manual-releases td.col-actions {
 	white-space: normal;
 }

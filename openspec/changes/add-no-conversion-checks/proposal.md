@@ -27,5 +27,5 @@ Nothing with the setting off. The event `conversion.skipped` is written in a new
 
 - Specs: conversion-execution (a setting), plugins (an event).
 - Code: `src/transcode/axis-convert-picture.[ch]`, `axis-estimate-eligibility.c`, `axis-convert-plan.c`, `axis-conversion.c`, `axis-conversion-gates.c`, `axis-conversion-run-list.c`, `axis-estimator.c`, `axis-estimate-target.[ch]`, `axis-convert.h`, `src/api/axis-api-conversions.c`, `src/plugin/axis-plugin-catalogue.c`.
-- Migration: `20261229192757_conversion_skipped_at_pickup`.
+- Migration: `20261229234204_conversion_skipped_at_pickup`.
 - Docs: `docs/10-convert-a-whole-library.md`, `docs/PLUGIN-EVENTS.md`.
