@@ -583,6 +583,25 @@ axis_music_identify_only_fit_now(
 	GError    **error
 );
 
+/*
+ * (R10 of design.md section 13, axis-music-identify.c.)  Matches the present
+ * songs of the album @album_id (its row locked by the caller, in the open
+ * transaction) again to the tracks of @release_id, a release of its title
+ * @title_id: recognition's assignment, of what the files say as they were
+ * last read, linking what a person's "It is ..." links.  A song that is no
+ * track of the release keeps its own, unless another song takes that one:
+ * then it has none.  No folder is recognized again, no file is opened, and
+ * MusicBrainz is asked nothing.
+ */
+gboolean
+axis_music_identify_match_songs(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gint64       title_id,
+	gint64       release_id,
+	GError     **error
+);
+
 /* Fix tags (axis-music-fix.c): the checks of its settings' values. */
 void
 axis_music_fix_add_validators(void);

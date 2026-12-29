@@ -3912,6 +3912,55 @@ test_words(void)
 	g_assert_null(axis_music_fix_file_reason_words(NULL));
 }
 
+/*
+ * (R10.)  An album whose release was chosen before its songs were matched by
+ * the choice is left; once a person chooses it again, its songs are on that
+ * release, which is certain, and its facts are in the plan.  A choice that is
+ * dropped leaves the release that recognition took, which is not.  An album
+ * with a song that the chosen release lacks is left, as one of two releases.
+ */
+static void
+test_chosen_matched(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	gint64 first;
+	gint64 second;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_album(fx, "'best_fit'", "NULL", "true");
+	album = axis_test_library_n(fx->t, "SELECT id FROM music_album");
+	first = axis_test_library_n(fx->t, "SELECT id FROM meta_music_release WHERE mbid = '" FIRST "'");
+	second = axis_test_library_n(fx->t, "SELECT id FROM meta_music_release WHERE mbid = '" SECOND "'");
+	sql(fx, "UPDATE music_album SET matched_release_id = " OF_FIRST ", chosen_release_id = " OF_SECOND);
+	compare(fx);
+	assert_album(fx, "left chosen_not_matched");
+
+	g_assert_true(axis_music_choose_release(fx->music, album, second, "alice", &error));
+	g_assert_no_error(error);
+	compare(fx);
+	assert_album(fx, "planned person");
+	assert_change(fx, 1, "TXXX:MusicBrainz Album Id", "added: - -> " SECOND);
+
+	g_assert_true(axis_music_choose_release(fx->music, album, 0, "alice", &error));
+	g_assert_no_error(error);
+	compare(fx);
+	assert_album(fx, "planned");
+	assert_change(fx, 1, "TXXX:MusicBrainz Album Id", "kept not_sure: - -> " FIRST);
+
+	/* (The third song is the second release's Extra Verse.) */
+	sql(fx, "UPDATE music_disk_file SET title = 'Extra Verse', track = 4, duration_ms = 260000" SONG("3"));
+	g_assert_true(axis_music_choose_release(fx->music, album, second, "alice", &error));
+	g_assert_no_error(error);
+	compare(fx);
+	assert_album(fx, "planned person");
+	g_assert_true(axis_music_choose_release(fx->music, album, first, "alice", &error));
+	g_assert_no_error(error);
+	compare(fx);
+	assert_album(fx, "left several_releases");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -3930,6 +3979,7 @@ main(int argc, char *argv[])
 	ALBUM("scope-no-track", "UPDATE music_file SET track_id = NULL", "left no_track");
 	ALBUM("chosen-release-not-matched", "UPDATE music_album SET chosen_release_id = " OF_SECOND,
 		"left chosen_not_matched");
+	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-matched", Fixture, NULL, test_chosen_matched);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/scope-import", Fixture, NULL, test_scope_import);
 
 	LEFT("no-track-left", "UPDATE music_file SET track_id = NULL" SONG("1"), NULL, "no_track");

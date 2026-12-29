@@ -1230,7 +1230,10 @@ axis_music_set_switch(
 
 /* The release a person chose (a release of the album that MusicBrainz still
  * lists), or none (0): its songs are counted against the reference release
- * then. */
+ * then.  The songs in the library are matched to the tracks of the release
+ * that counts, by what their files said when they were last read; one that is
+ * no track of it stays as it was.  Choosing the chosen one again matches them
+ * again.  No file is touched. */
 gboolean
 axis_music_choose_release(
 	AxisMusic    *self,

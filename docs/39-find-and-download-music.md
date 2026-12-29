@@ -746,6 +746,8 @@ These are the outcomes that need something from you:
 |---|---|
 | A file of the album changed since the last scan | Scan the album's library folder, and then compare the album again |
 | Axis isn't sure which edition the files are | Choose the release on the album's page, and compare the album again. Until then, Axis would leave the facts of the release as they are |
+| The songs are matched to another release than the one chosen for the album | Select **Match the songs again** on the album's page, and compare the album again |
+| The songs are matched to more than one release | Choose a release that has all of the album's songs, and compare the album again. Until its songs are on one release, Axis leaves the album out |
 | Axis isn't sure that the folder holds the album | Answer the question in **Music on disk** |
 | An album could not be read | Look at the error, which names the file. Axis tries the album five times, over about two and a half hours, and goes on with the others meanwhile. In a comparison that was cancelled or stopped, Axis tries it again only after you select **Go on comparing** |
 
@@ -844,8 +846,24 @@ To count against another:
 2. Select **Choose** on its row.
 
 **Releases** marks it **Chosen**, and **Songs** lists its songs. Axis
-matches a download's files to the chosen release alone. To go back to the reference release, select **Use the reference
-release**.
+matches a download's files to the chosen release alone.
+
+Axis also matches the songs that you already have to the tracks of the chosen
+release. It goes by what it last read of the files, so it opens no file and
+changes none. A song that the release doesn't have stays as it was. The
+**Songs** card names each song that is on no track of the chosen release, and
+**History** says how many songs are.
+
+To compare the songs with the chosen release once more, select **Match the
+songs again** in the **Songs** card. The button is there only while a song is
+on no track of that release. Use it in these cases:
+
+- You chose the release in an earlier version of Axis, which didn't match
+  the songs. Axis doesn't do that by itself after an update.
+- You corrected a file's tags, and Axis scanned the folder since.
+
+To go back to the reference release, select **Use the reference release**.
+Axis then matches the songs to the release that they're counted against.
 
 When MusicBrainz no longer lists the release that you chose, it's marked
 **No longer listed**, and the album needs attention. When MusicBrainz moves
@@ -1081,6 +1099,10 @@ it.
   checklist item, and the notice of answers that can't be read are covered
   by the test suite on 2026-12-24 (`tests/test-web-music.c`), against a
   stand-in MusicBrainz that answers with made-up artists and albums.
+- Matching the songs in the library to a chosen release is covered on
+  2026-12-28 by `tests/test-music-identify.c`, with silent files read by the
+  real ffprobe, `tests/test-music-fix.c`, and `tests/test-web-music.c`. Not
+  covered: an album of more than 200 songs.
 - Getting the releases in the background, the part of the page that fills
   in, **Try again** and the five-minute wait, a chosen release that moves
   to another album, the **Artists** list after a removal and a new credit,

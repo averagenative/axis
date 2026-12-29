@@ -2323,6 +2323,73 @@ release_words(
 	return g_string_free(g_steal_pointer(&text), FALSE);
 }
 
+/* How many present songs the album $1 has, and how many of them are on a
+ * track of the release $2. */
+static gboolean
+songs_on(
+	AxisDbConn   *conn,
+	const gchar  *album,
+	const gchar  *release,
+	gint64       *songs,
+	gint64       *on,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[2] = { album, release };
+
+	if (!axis_db_conn_exec(conn, "SELECT count(*), count(*) FILTER (WHERE t.release_id = $2::bigint) FROM music_file f"
+	        " JOIN library_file lf ON lf.id = f.file_id AND lf.state = 'present'"
+	        " LEFT JOIN meta_music_track t ON t.id = f.track_id WHERE f.album_id = $1::bigint", 2, params, &result, error))
+		return FALSE;
+	*songs = int_at(result, 0, 0);
+	*on = int_at(result, 0, 1);
+	return TRUE;
+}
+
+/*
+ * (R10.)  The songs of the album matched to the release they are counted
+ * against, now that a person chose it (@chosen) or dropped the one they had
+ * chosen, and what the history says of it added to *@text.  Songs that are
+ * all on the release that counts after a drop stay as they are.
+ */
+static gboolean
+songs_follow(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	gint64        title_id,
+	gboolean      chosen,
+	gchar       **text,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *album = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
+	g_autofree gchar *release = NULL;
+	g_autofree gchar *before = NULL;
+	const gchar *params[1] = { album };
+	gint64 counted;
+	gint64 songs = 0;
+	gint64 on = 0;
+
+	if (!axis_db_conn_exec(conn, "SELECT coalesce(" AXIS_MUSIC_COUNTED_SQL ", 0) FROM music_album a"
+	        " WHERE a.id = $1::bigint", 1, params, &result, error))
+		return FALSE;
+	counted = int_at(result, 0, 0);
+	if (counted == 0)
+		return TRUE;
+	release = g_strdup_printf("%" G_GINT64_FORMAT, counted);
+	if (!songs_on(conn, album, release, &songs, &on, error))
+		return FALSE;
+	if (songs == 0 || (!chosen && on == songs))
+		return TRUE;
+	if (!axis_music_identify_match_songs(conn, album_id, title_id, counted, error) ||
+	    !songs_on(conn, album, release, &songs, &on, error))
+		return FALSE;
+	before = g_steal_pointer(text);
+	*text = g_strdup_printf("%s %" G_GINT64_FORMAT " of its %" G_GINT64_FORMAT " songs in the library %s matched to that "
+		"release's tracks.", before, on, songs, on == 1 ? "is" : "are");
+	return TRUE;
+}
+
 static gboolean
 change_on(
 	AxisMusic   *self,
@@ -2363,6 +2430,8 @@ change_on(
 		params[1] = release;
 		if (!axis_db_conn_exec(conn, "UPDATE music_album SET chosen_release_id = nullif($2::bigint, 0),"
 		        " updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error))
+			return FALSE;
+		if (!songs_follow(conn, change->album_id, title_id, change->release_id != 0, &text, error))
 			return FALSE;
 		kind = "release_chosen";
 	} else if (change->on >= 0) {

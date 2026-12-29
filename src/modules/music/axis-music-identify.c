@@ -5653,6 +5653,164 @@ out:
 	return ok;
 }
 
+/* ── A release a person chose (R10) ─────────────────────────────── */
+
+/* The present songs of the album $1, with what their files say as
+ * recognition last read them; of a file changed since, or that recognition
+ * never read, its name alone. */
+#define SONGS_SAID_SQL \
+	"SELECT f.file_id, lf.rel_path, coalesce(m.duration_ms, 0), coalesce(m.track, 0)," \
+	" coalesce(m.disc, 0), m.title, m.artist, m.album, m.recording_id, coalesce(f.track_id, 0)," \
+	" coalesce(f.recording_id, 0) FROM music_file f JOIN library_file lf ON lf.id = f.file_id" \
+	" LEFT JOIN music_disk_file m ON m.file_id = lf.id AND m.ok AND m.size = lf.size AND m.inode = lf.inode" \
+	"  AND m.mtime_sec IS NOT DISTINCT FROM coalesce(lf.mtime_sec, 0)" \
+	"  AND m.mtime_nsec IS NOT DISTINCT FROM coalesce(lf.mtime_nsec, 0)" \
+	" WHERE f.album_id = $1::bigint AND lf.state = 'present' ORDER BY lf.rel_path"
+
+static void
+id_add(
+	GString *list,
+	gint64   id
+){
+	g_string_append_printf(list, "%s%" G_GINT64_FORMAT, list->len > 1 ? "," : "", id);
+}
+
+/* (Declared in axis-music-private.h.) */
+gboolean
+axis_music_identify_match_songs(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gint64       title_id,
+	gint64       release_id,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) named = NULL;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) releases = NULL;
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(Unit) songs = g_new0(Unit, 1);
+	g_autofree AxisMusicFileFacts *facts = NULL;
+	g_autofree AxisMusicTrackFacts *tracks = NULL;
+	g_autofree gchar *album = int_text(album_id);
+	g_autofree gchar *wanted = int_text(release_id);
+	g_autoptr(GString) files = g_string_new("{");
+	g_autoptr(GString) onto = g_string_new("{");
+	g_autoptr(GString) recordings = g_string_new("{");
+	g_autoptr(GString) lengths = g_string_new("{");
+	g_autoptr(GString) old = g_string_new("{");
+	g_autoptr(GString) now = g_string_new("{");
+	const Release *release;
+	AxisMusicReleaseFacts rf;
+	AxisMusicAssignment fit;
+	Group2 group;
+	const gchar *params[5];
+	guint i;
+
+	params[0] = wanted;
+	if (!axis_db_conn_exec(conn, "SELECT mbid FROM meta_music_release WHERE id = $1::bigint", 1, params, &named, error))
+		return FALSE;
+	params[0] = album;
+	if (!axis_db_conn_exec(conn, SONGS_SAID_SQL, 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(named) == 0 || axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	if (!load_releases(conn, title_id, axis_db_result_get_text(named, 0, 0), RELEASES_EVERY, &releases, error))
+		return FALSE;
+	if (releases->len == 0)
+		return TRUE;
+	release = g_ptr_array_index(releases, 0);
+
+	songs->files = g_array_new(FALSE, TRUE, sizeof(DiskFile));
+	g_array_set_clear_func(songs->files, (GDestroyNotify)disk_file_clear);
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		const gchar *rel = axis_db_result_get_text(rows, i, 1);
+		g_autofree gchar *dir = dir_of(rel != NULL ? rel : "");
+		DiskFile file;
+		gint disc = 0;
+
+		memset(&file, 0, sizeof(file));
+		file.file_id = row_int(rows, i, 0);
+		file.name = shown_of(rel != NULL ? last_of(rel) : "");
+		file.dir = dir[0] != '\0' ? shown_of(last_of(dir)) : NULL;
+		file.duration_ms = row_int(rows, i, 2);
+		file.track = (gint)row_int(rows, i, 3);
+		file.disc = (gint)row_int(rows, i, 4);
+		file.title = db_text(rows, i, 5);
+		file.artist = db_text(rows, i, 6);
+		file.album = without_disc(axis_db_result_get_text(rows, i, 7), &disc);
+		if (file.disc <= 0 && disc > 0)
+			file.disc = disc;
+		file.recording_id = db_text(rows, i, 8);
+		g_array_append_val(songs->files, file);
+	}
+	facts = file_facts(songs, keep);
+	memset(&group, 0, sizeof(group));
+	tracks = release_facts(&group, release, &rf);
+	/* (Too many songs or tracks to match by itself: they stay.) */
+	if (!axis_music_assign(NULL, facts, songs->files->len, &rf, axis_music_grace_ms(AXIS_MUSIC_SOURCE_NONE), &fit))
+		return TRUE;
+	for (i = 0; i < fit.n_files; i++) {
+		const AxisMusicPair *pair = &fit.pairs[i];
+		const Track *t;
+		gint64 recording;
+
+		/* (The assignment gives every file a track while there are any left:
+		 * one that is not the same song at all is no track of it.) */
+		if (!pair_fits(pair, &facts[i], release))
+			continue;
+		t = &g_array_index(release->tracks, Track, pair->track);
+		recording = row_int(rows, i, 10);
+		if (row_int(rows, i, 9) == t->id && recording == t->recording)
+			continue;
+		id_add(files, g_array_index(songs->files, DiskFile, i).file_id);
+		id_add(onto, t->id);
+		id_add(recordings, t->recording);
+		/* (As link_unit() records it.) */
+		if (pair->title_fits && pair->number_fits && pair->length_known && !pair->length_fits_anchored)
+			id_add(lengths, pair->longer_ms);
+		else
+			g_string_append(lengths, lengths->len > 1 ? ",NULL" : "NULL");
+		if (recording > 0 && recording != t->recording) {
+			id_add(old, recording);
+			id_add(now, t->recording);
+		}
+	}
+	axis_music_assignment_clear(&fit);
+	if (files->len == 1)
+		return TRUE;
+	g_string_append_c(files, '}');
+	g_string_append_c(onto, '}');
+	g_string_append_c(recordings, '}');
+	g_string_append_c(lengths, '}');
+	g_string_append_c(old, '}');
+	g_string_append_c(now, '}');
+
+	/* A second copy's files are copies of these songs still, by the
+	 * recordings that they are now: else the copy would be taken for songs
+	 * that the album lacks, and recognized again (AXIS_MUSIC_COPY_STALE_SQL). */
+	params[1] = old->str;
+	params[2] = now->str;
+	if (!axis_db_conn_exec(conn, "UPDATE music_disk_unit u SET second_recordings = ARRAY(SELECT coalesce((SELECT x.now"
+	        " FROM unnest($2::bigint[], $3::bigint[]) AS x (old, now) WHERE x.old = s.recording LIMIT 1), s.recording)"
+	        " FROM unnest(u.second_recordings) WITH ORDINALITY AS s (recording, place) ORDER BY s.place)"
+	        " WHERE u.album_id = $1::bigint AND u.state = 'sure' AND u.second_recordings && $2::bigint[]", 3, params, NULL,
+	        error))
+		return FALSE;
+	/* (One song a track, checked row by row: each track is let go first, by
+	 * a song that goes to none, or whose file is not there, too.) */
+	params[1] = files->str;
+	params[2] = onto->str;
+	if (!axis_db_conn_exec(conn, "UPDATE music_file SET track_id = NULL WHERE album_id = $1::bigint"
+	        " AND (file_id = ANY ($2::bigint[]) OR track_id = ANY ($3::bigint[]))", 3, params, NULL, error))
+		return FALSE;
+	params[3] = recordings->str;
+	params[4] = lengths->str;
+	return axis_db_conn_exec(conn, "UPDATE music_file f SET track_id = x.track, recording_id = x.recording,"
+		" length_off_ms = x.off FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::integer[])"
+		" AS x (file, track, recording, off) WHERE f.album_id = $1::bigint AND f.file_id = x.file", 5, params, NULL,
+		error);
+}
+
 /* ── The run ────────────────────────────────────────────────────── */
 
 /* The next folder to read, or to match (0 for none); one that waits is

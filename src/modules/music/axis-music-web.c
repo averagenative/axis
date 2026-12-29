@@ -94,6 +94,9 @@
 #define HISTORY_PAGE      50
 #define ALBUM_HISTORY     20
 
+/* The songs on no track of the chosen release that the page names at most. */
+#define UNPLACED_SAID     10
+
 /* Albums on a page of a list. */
 #define LIST_PAGE         60
 
@@ -1089,6 +1092,8 @@ typedef struct
 	gchar          *untagged;	/* (nullable) "Filed without tags: ..." (stage 1c's tags) */
 	const gchar    *how;		/* File these songs, shown again: the answer posted */
 	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
+	GPtrArray      *unplaced;	/* (nullable) its songs in the library on no track of the chosen release: file names */
+	guint           in_library;	/* with it: how many songs it has in the library */
 	gint64          copy_unit;	/* a copy on disk its search waits for (Music on disk), 0 for none */
 	gchar          *copy_folder;	/* that copy's folder, shown */
 	gchar          *copy_root;	/* and its Music folder's name */
@@ -1115,6 +1120,7 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_free(work->untagged);
 	g_clear_pointer(&work->songs, axis_music_songs_free);
+	g_clear_pointer(&work->unplaced, g_ptr_array_unref);
 	g_free(work->copy_folder);
 	g_free(work->copy_root);
 	g_clear_pointer(&work->removal, axis_music_removal_free);
@@ -1148,6 +1154,39 @@ untagged_line(
 	if (axis_db_result_get_n_rows(result) == 1 && axis_db_result_get_int64(result, 0, 0, &n) && n > 0)
 		*line = g_strdup_printf("Filed without tags: %" G_GINT64_FORMAT " %s, filed as %s came. Why: %s.", n,
 			n == 1 ? "song" : "songs", n == 1 ? "it" : "they", axis_db_result_get_text(result, 0, 1));
+	return TRUE;
+}
+
+/* (R10.)  Of an album with a chosen release, its songs in the library that
+ * are on no track of it: no track of it fits them, or they were there before
+ * a choice matched the songs, or came from a folder recognized since. */
+static gboolean
+unplaced_songs(
+	AxisMusic  *self,
+	AlbumWork  *work
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->id);
+	g_autofree gchar *chosen = g_strdup_printf("%" G_GINT64_FORMAT, work->facts->chosen_release_id);
+	const gchar *params[2] = { id, chosen };
+	guint i;
+
+	if (work->facts->chosen_release_id == 0 || work->facts->chosen_elsewhere)
+		return TRUE;
+	if (!axis_db_pool_exec(self->pool, "SELECT lf.rel_path, t.release_id IS NOT DISTINCT FROM $2::bigint"
+	        " FROM music_file f JOIN library_file lf ON lf.id = f.file_id AND lf.state = 'present'"
+	        " LEFT JOIN meta_music_track t ON t.id = f.track_id WHERE f.album_id = $1::bigint ORDER BY lf.rel_path", 2,
+	        params, &result, &work->error))
+		return FALSE;
+	work->unplaced = g_ptr_array_new_with_free_func(g_free);
+	work->in_library = (guint)axis_db_result_get_n_rows(result);
+	for (i = 0; i < work->in_library; i++) {
+		const gchar *path = axis_db_result_get_text(result, i, 0);
+		const gchar *slash = strrchr(path, '/');
+
+		if (g_strcmp0(axis_db_result_get_text(result, i, 1), "t") != 0)
+			g_ptr_array_add(work->unplaced, axis_library_name_display(slash != NULL ? slash + 1 : path));
+	}
 	return TRUE;
 }
 
@@ -1213,7 +1252,7 @@ album_run(
 	if (!axis_meta_load_titles(self->meta, ids, &titles, &work->error) ||
 	    !axis_meta_music_load_releases(self->meta, work->facts->title_id, TRUE, &work->releases, &work->error) ||
 	    !axis_music_history(self, work->id, 0, ALBUM_HISTORY, &work->events, &work->error) ||
-	    !untagged_line(self, work->id, &work->untagged, &work->error))
+	    !untagged_line(self, work->id, &work->untagged, &work->error) || !unplaced_songs(self, work))
 		return;
 	if (titles->len > 0)
 		work->title = g_ptr_array_steal_index(titles, 0);
@@ -1347,7 +1386,7 @@ releases_card(
 	}
 	ADD(card, axis_web_storage_text("help", "Each release is one edition of the album. Its songs are counted against "
 		"the reference release (the earliest official one with the fewest tracks) unless you choose another: then "
-		"only that release matches when its files are imported."));
+		"the songs in the library are matched to its tracks, and only that release matches when files are imported."));
 	{
 		HtmxNode *table = axis_web_table_new("music-releases", columns);
 		HtmxTbody *body = htmx_tbody_new();
@@ -1428,6 +1467,25 @@ tracks_card(
 	guint j;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "songs");
+	if (work->unplaced != NULL && work->unplaced->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(work->unplaced, UNPLACED_SAID);
+		g_autofree gchar *line = g_strdup_printf("%u of the album's %u songs in the library %s on no track of the chosen "
+			"release: %s.", work->unplaced->len, work->in_library, work->unplaced->len == 1 ? "is" : "are", names);
+
+		ADD(card, axis_web_storage_text("notice notice-warning", line));
+		if (work->admin && !work->facts->chosen_gone) {
+			g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
+			g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", work->id);
+			g_autofree gchar *chosen = g_strdup_printf("%" G_GINT64_FORMAT, work->facts->chosen_release_id);
+
+			axis_web_action_row_set_small(row);
+			ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, action, "Match the songs again"),
+				hidden("release", chosen));
+			ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
+			ADD(card, axis_web_storage_text("help", "Compares the songs with the chosen release again, by what Axis last "
+				"read of their files. A song that no track of it fits stays as it is."));
+		}
+	}
 	if (release == NULL) {
 		ADD(card, axis_web_storage_text("help", "Its songs are listed once MusicBrainz lists a release of it."));
 		return card;

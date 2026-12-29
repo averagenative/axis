@@ -10052,6 +10052,68 @@ test_tag_plans_apart(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * Spec (music): A song that is no track of the chosen release.  The album's
+ * page names it, from the choice on, and an administrator can have the songs
+ * matched again; without a choice, or with every song on the release, it says
+ * nothing of it.
+ */
+static void
+test_choose_unmatched(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	gint64 album;
+	gint64 deluxe;
+	gint64 root;
+
+	(void)data;
+	switch_music(fx, TRUE);
+	album = add_copperfen(fx);
+	deluxe = release_of(fx, AXIS_TEST_MB_C2);
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "music", AXIS_MEDIA_MUSIC);
+	(void)file_song(fx, root, album, query_int(fx, "SELECT t.id FROM meta_music_track t JOIN meta_music_release r"
+		" ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 1"),
+		"01 - Copperfen Nights.flac", SONG_BYTES, "FLAC", "flac");
+	(void)file_song(fx, root, album, query_int(fx, "SELECT t.id FROM meta_music_track t JOIN meta_music_release r"
+		" ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 2"),
+		"40 - Unlisted Hum.flac", SONG_BYTES, "FLAC", "flac");
+	reply = album_page(fx, fx->admin, album);
+	assert_lacks(reply.body, "on no track of the chosen release");
+	axis_test_reply_clear(&reply);
+
+	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", album);
+	form = g_strdup_printf("release=%" G_GINT64_FORMAT, deluxe);
+	reply = post_as(fx, fx->admin, "/music", path, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "1 of the album&#39;s 2 songs in the library is on no track of the chosen release: "
+		"40 - Unlisted Hum.flac.");
+	assert_contains(reply.body, "Match the songs again");
+	/* (The other is in the list of the chosen release's songs.) */
+	g_assert_cmpuint(count_of(reply.body, ">In the library</span>"), ==, 1);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->viewer, album);
+	assert_contains(reply.body, "40 - Unlisted Hum.flac");
+	assert_lacks(reply.body, "Match the songs again");
+	axis_test_reply_clear(&reply);
+
+	/* Its file has the name of a track now: the button's post matches it. */
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET rel_path = '13 - Copperfen Morning.flac'"
+		" WHERE rel_path LIKE '40 - %'");
+	reply = post_as(fx, fx->admin, "/music", path, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->admin, album);
+	assert_lacks(reply.body, "on no track of the chosen release");
+	assert_lacks(reply.body, "Match the songs again");
+	g_assert_cmpuint(count_of(reply.body, ">In the library</span>"), ==, 2);
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -10064,6 +10126,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/add/from-search", Fixture, NULL, test_add_from_search);
 	AXIS_TEST_ADD_DB_CASE("/music/add/twice", Fixture, NULL, test_add_twice);
 	AXIS_TEST_ADD_DB_CASE("/music/add/chosen-release", Fixture, NULL, test_chosen_release);
+	AXIS_TEST_ADD_DB_CASE("/web/music/choose-release-unmatched", Fixture, NULL, test_choose_unmatched);
 	AXIS_TEST_ADD_DB_CASE("/web/music/artist-reviewed-list", Fixture, NULL, test_artist_reviewed_list);
 	AXIS_TEST_ADD_DB_CASE("/music/artist/no-later-albums", Fixture, NULL, test_no_later_albums);
 	AXIS_TEST_ADD_DB_CASE("/music/switch/added-whole", Fixture, NULL, test_added_whole);
