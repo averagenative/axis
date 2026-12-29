@@ -25,9 +25,9 @@ typedef struct
 	GRegex *noise;		/* a part in brackets that names none */
 	GRegex *suffix;		/* a " - suffix" that names none */
 	GRegex *featured;	/* a trailing "feat. ..." */
-	GRegex *credit;		/* (a whole title) a featuring credit in no brackets, up to what follows it */
+	GRegex *credit;		/* (a whole title) a featuring credit in no brackets, up to a bracket, a dash or the end */
 	GRegex *credit_part;	/* a part in brackets that is one */
-	GRegex *not_credit;	/* a word that no credit is sure to end before */
+	GRegex *not_credit;	/* a word by which such a part says more than a guest */
 	GRegex *harmless;	/* a note that makes no other recording */
 	GRegex *censor;
 	GRegex *edition;	/* a trailing part in brackets that names an edition */
@@ -68,7 +68,7 @@ patterns_new(gpointer unused)
 		flags, 0, NULL);
 	p->featured = g_regex_new("\\s+(?:feat\\.?|ft\\.|featuring)\\s+.*$", flags, 0, NULL);
 	/* (design.md section 13, R10, has these three lists.) */
-	p->credit = g_regex_new("\\s+(?:feat\\.?(?!\\s+of\\b)|ft\\.|featuring)\\s+([^(\\[{<]+?)"
+	p->credit = g_regex_new("\\s+(?:feat\\.?(?!\\s+of\\b)|ft\\.?|featuring)\\s+([^(\\[{<]+?)"
 		"(?=\\s+[-\\x{2013}\\x{2014}]\\s|\\s*[(\\[{<]|\\s*$)", flags, 0, NULL);
 	p->credit_part = g_regex_new("^\\s*(?:feat\\.?(?!\\s+of\\b)|ft\\.?|featuring)\\s+(\\S.*?)\\s*$", flags, 0, NULL);
 	p->not_credit = g_regex_new("\\b(?:live|acoustic|remix(?:ed)?|mix|instrumental|demo|unplugged|sessions?|cappella|"
@@ -76,7 +76,7 @@ patterns_new(gpointer unused)
 		"medley|take|alternate|alternative|outtake|cut|orchestral|strings|piano|mono|stereo|re-?master(?:ed)?|explicit|"
 		"clean|with|from|at|part|pt|vol|volume|ii|iii|iv|vi|vii|viii|ix|\\d+)\\b", flags, 0, NULL);
 	p->harmless = g_regex_new("^\\s*(?:(?:\\d{4}\\s+)?(?:digital(?:ly)?\\s+)?re-?master(?:ed)?(?:\\s+version)?"
-		"(?:\\s+(?:in\\s+)?\\d{4})?|explicit(?:\\s+version)?|album\\s+version|bonus\\s+track)\\s*$", flags, 0, NULL);
+		"(?:\\s+(?:in\\s+)?\\d{4})?|explicit(?:\\s+version)?|album\\s+version|bonus\\s+tracks?)\\s*$", flags, 0, NULL);
 	return p;
 }
 
@@ -228,6 +228,9 @@ axis_music_core_title(const gchar *text)
 	return drop_brackets(clean, TRUE);
 }
 
+static GPtrArray *
+names_of(const gchar *text);
+
 /* Whether two words are one: equal, or a censoring mark for a letter, or
  * "goin" for "going". */
 static gboolean
@@ -268,7 +271,10 @@ struct _AxisMusicTitleForm
 	gboolean  signs;	/* nothing is left of it folded: compared whole, as written */
 	gboolean  placeholder;	/* MusicBrainz's word for a title not known */
 	/* Of a whole title's form alone (axis_music_title_form_whole()): */
-	gchar    *credit;	/* (nullable) who its featuring credit names */
+	gchar    *credit;	/* (nullable) who its featuring credit names; left out of @folded and @words, but not
+				 * when it is in no brackets */
+	AxisMusicTitleForm *less;	/* (nullable) the title without its credit, when that is in no brackets */
+	gchar    *by;		/* (nullable) a track's: its artists, folded, a space at either end */
 	gchar    *core;		/* (nullable) its folded words before any part in brackets and any " - " */
 };
 
@@ -359,19 +365,34 @@ axis_music_title_form_new(const gchar *text)
 	return form_of(text, clean);
 }
 
-/* @text without its featuring credit, which goes into *@credit, and without
- * the notes that make no other recording (axis_music_title_form_whole()). */
+/* @kept without the " - suffixes" at its end that make no other recording. */
+static void
+drop_harmless(gchar *kept)
+{
+	const Patterns *p = patterns();
+	const gchar *dash;
+	gsize dash_length = 0;
+
+	while ((dash = last_dash(kept, &dash_length)) != NULL && dash != kept &&
+	       g_regex_match(p->harmless, dash + dash_length, 0, NULL))
+		kept[dash - kept] = '\0';
+}
+
+/* @text without the notes that make no other recording, and without its
+ * featuring credit when that is in brackets, which goes into *@credit
+ * (axis_music_title_form_whole()).  Of a credit in no brackets, that is in
+ * *@credit and *@less is the title without it: one with a "/", which joins two
+ * songs as well, is none. */
 static gchar *
 whole_title(
 	const gchar  *text,
-	gchar       **credit
+	gchar       **credit,
+	gchar       **less
 ){
 	const Patterns *p = patterns();
 	g_autoptr(GString) out = g_string_new(NULL);
 	g_autofree gchar *kept = NULL;
 	const gchar *at = text;
-	const gchar *dash;
-	gsize dash_length = 0;
 
 	while (*at != '\0') {
 		const gchar close = *at == '(' ? ')' : *at == '[' ? ']' : '\0';
@@ -396,25 +417,24 @@ whole_title(
 		at = end + 1;
 	}
 	kept = squeeze(out->str);
-	{
+	drop_harmless(kept);
+	if (*credit == NULL) {
 		g_autoptr(GMatchInfo) match = NULL;
 		gint start = 0;
 		gint end = 0;
 
-		if (*credit == NULL && g_regex_match(p->credit, kept, 0, &match) &&
-		    g_match_info_fetch_pos(match, 0, &start, &end) && start > 0) {
+		if (g_regex_match(p->credit, kept, 0, &match) && g_match_info_fetch_pos(match, 0, &start, &end) && start > 0) {
 			g_autofree gchar *who = g_match_info_fetch(match, 1);
 
-			/* (What the credit cannot be told from is no credit.) */
-			if (!g_regex_match(p->not_credit, who, 0, NULL)) {
+			if (strchr(who, '/') == NULL) {
+				g_autofree gchar *rest = g_strdup_printf("%.*s%s", start, kept, kept + end);
+
+				drop_harmless(rest);
 				*credit = g_steal_pointer(&who);
-				memmove(kept + start, kept + end, strlen(kept + end) + 1);
+				*less = squeeze(rest);
 			}
 		}
 	}
-	while ((dash = last_dash(kept, &dash_length)) != NULL && dash != kept &&
-	       g_regex_match(p->harmless, dash + dash_length, 0, NULL))
-		kept[dash - kept] = '\0';
 	return squeeze(kept);
 }
 
@@ -422,6 +442,7 @@ AxisMusicTitleForm *
 axis_music_title_form_whole(const gchar *text)
 {
 	g_autofree gchar *credit = NULL;
+	g_autofree gchar *less = NULL;
 	g_autofree gchar *whole = NULL;
 	g_autofree gchar *core = NULL;
 	const gchar *at;
@@ -429,11 +450,11 @@ axis_music_title_form_whole(const gchar *text)
 
 	if (!readable(text))
 		return NULL;
-	whole = whole_title(text, &credit);
+	whole = whole_title(text, &credit, &less);
 	form = form_of(text, whole);
 	if (form == NULL || form->signs)
 		return form;
-	core = drop_brackets(whole, TRUE);
+	core = drop_brackets(less != NULL ? less : whole, TRUE);
 	for (at = core; *at != '\0'; at++) {
 		if (at != core && (g_str_has_prefix(at, " - ") || g_str_has_prefix(at, " \xe2\x80\x93 ") ||
 		    g_str_has_prefix(at, " \xe2\x80\x94 "))) {
@@ -442,7 +463,23 @@ axis_music_title_form_whole(const gchar *text)
 		}
 	}
 	form->core = title_words(core, NULL);
-	form->credit = g_steal_pointer(&credit);
+	if (less != NULL)
+		form->less = form_of(less, less);
+	if (less == NULL || form->less != NULL)
+		form->credit = g_steal_pointer(&credit);
+	return form;
+}
+
+AxisMusicTitleForm *
+axis_music_title_form_track(
+	const gchar *text,
+	const gchar *artist
+){
+	AxisMusicTitleForm *form = axis_music_title_form_whole(text);
+	g_autofree gchar *folded = form != NULL ? axis_music_fold(artist) : NULL;
+
+	if (folded != NULL && folded[0] != '\0')
+		form->by = g_strdup_printf(" %s ", folded);
 	return form;
 }
 
@@ -454,6 +491,8 @@ axis_music_title_form_free(AxisMusicTitleForm *form)
 	g_free(form->folded);
 	g_strfreev(form->words);
 	g_free(form->credit);
+	axis_music_title_form_free(form->less);
+	g_free(form->by);
 	g_free(form->core);
 	g_free(form);
 }
@@ -464,18 +503,14 @@ axis_music_title_form_folded(const AxisMusicTitleForm *form)
 	return form != NULL && !form->signs ? form->folded : NULL;
 }
 
-gboolean
-axis_music_title_forms_same(
+/* Whether the texts of two forms are one title, whatever they credit. */
+static gboolean
+texts_same(
 	const AxisMusicTitleForm *a,
 	const AxisMusicTitleForm *b
 ){
 	guint i;
 
-	if (a == NULL || b == NULL)
-		return FALSE;
-	/* (Two whole titles that credit other guests.) */
-	if (a->credit != NULL && b->credit != NULL && !axis_music_artists_same(a->credit, b->credit))
-		return FALSE;
 	if (a->signs || b->signs)
 		return a->signs && b->signs && strcmp(a->folded, b->folded) == 0;
 	if (strcmp(a->folded, b->folded) == 0 || (a->placeholder && b->placeholder))
@@ -487,6 +522,89 @@ axis_music_title_forms_same(
 			return FALSE;
 	}
 	return TRUE;
+}
+
+/* Who a credit names, folded: its text as written where nothing is left. */
+static gchar *
+credit_key(const gchar *credit)
+{
+	gchar *folded = axis_music_fold(credit);
+
+	if (folded != NULL && folded[0] != '\0')
+		return folded;
+	g_free(folded);
+	return g_strdup(credit);
+}
+
+/* Whether each name of @credit is one of @by's (AxisMusicTitleForm.by), all
+ * its words together, so that nothing but guests is in it. */
+static gboolean
+credit_held(
+	const gchar *credit,
+	const gchar *by
+){
+	g_autoptr(GPtrArray) names = NULL;
+	guint i;
+
+	if (by == NULL)
+		return FALSE;
+	names = names_of(credit);
+	for (i = 0; i < names->len; i++) {
+		g_autofree gchar *name = g_strdup_printf(" %s ", (const gchar *)g_ptr_array_index(names, i));
+
+		if (strstr(by, name) == NULL)
+			return FALSE;
+	}
+	return names->len > 0;
+}
+
+AxisMusicTitleMatch
+axis_music_title_forms_match(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+){
+	if (a == NULL || b == NULL)
+		return AXIS_MUSIC_TITLE_OTHER;
+	/* (As they are written, a credit in no brackets with them.) */
+	if ((a->credit == NULL || a->less != NULL) && (b->credit == NULL || b->less != NULL) && texts_same(a, b))
+		return AXIS_MUSIC_TITLE_SAME;
+	if ((a->credit == NULL && b->credit == NULL) || !texts_same(a->less != NULL ? a->less : a, b->less != NULL ?
+	    b->less : b))
+		return AXIS_MUSIC_TITLE_OTHER;
+	if (a->credit != NULL && b->credit != NULL) {
+		g_autofree gchar *key_a = credit_key(a->credit);
+		g_autofree gchar *key_b = credit_key(b->credit);
+
+		if (strcmp(key_a, key_b) == 0)
+			return AXIS_MUSIC_TITLE_SAME;
+		/* (Two titles that credit other guests.) */
+		if (!axis_music_artists_same(a->credit, b->credit))
+			return AXIS_MUSIC_TITLE_OTHER;
+	}
+	/* Nothing bounds a credit in no brackets: it may have words of the song's
+	 * own, unless the track's artists have all of it. */
+	if ((a->less != NULL && !credit_held(a->credit, b->by)) || (b->less != NULL && !credit_held(b->credit, a->by)))
+		return AXIS_MUSIC_TITLE_OTHER;
+	return AXIS_MUSIC_TITLE_BUT_CREDIT;
+}
+
+gboolean
+axis_music_title_forms_same(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+){
+	return axis_music_title_forms_match(a, b) != AXIS_MUSIC_TITLE_OTHER;
+}
+
+gchar *
+axis_music_title_form_key(const AxisMusicTitleForm *form)
+{
+	const AxisMusicTitleForm *title = form != NULL && form->less != NULL ? form->less : form;
+	g_autofree gchar *credit = form != NULL && form->credit != NULL ? credit_key(form->credit) : NULL;
+
+	if (form == NULL || form->placeholder)
+		return NULL;
+	return g_strdup_printf("%s%s\x1f%s", title->signs ? "\x1f" : "", title->folded, credit != NULL ? credit : "");
 }
 
 gboolean

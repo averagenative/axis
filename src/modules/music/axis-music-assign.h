@@ -446,6 +446,8 @@ axis_music_assign(
  *   track it is matched to on another release (or on this one, when another
  *   release of the album has the recording as well)
  * @on: the index of the track of this release that it is on now, or -1
+ * @untagged: its file has no title in its tags, as far as Axis has read them:
+ *   the title of @file, if any, is from the file's name
  *
  * A song of an album, for axis_music_place_songs().
  */
@@ -454,6 +456,7 @@ typedef struct
 	AxisMusicFileFacts  file;
 	const gchar        *known;
 	gint                on;
+	gboolean            untagged;
 } AxisMusicPlaceSong;
 
 /* On what evidence a song is on a track of a release. */
@@ -463,7 +466,7 @@ typedef enum
 	AXIS_MUSIC_PLACED_RECORDING,	/* its file names the track's recording */
 	AXIS_MUSIC_PLACED_TITLE,	/* its title is the track's, and its length fits */
 	AXIS_MUSIC_PLACED_EARLIER,	/* Axis has it as the track's recording by an earlier match */
-	AXIS_MUSIC_PLACED_STAYS		/* it was there, and its file names no other song */
+	AXIS_MUSIC_PLACED_STAYS		/* it was there, and its title is the track's, or it has none */
 } AxisMusicPlacedBy;
 
 /**
@@ -473,6 +476,8 @@ typedef enum
  * @rival: -1, or, of a song on none, the index of the song that is on the
  *   track that the evidence names: another file of that song, or one whose
  *   tags say that it is
+ * @against: -1, or, of a song on none, the index of the track that its earlier
+ *   match says and its title does not
  * @pair: the song and the track, when @track is not -1
  */
 typedef struct
@@ -480,6 +485,7 @@ typedef struct
 	gint              track;
 	AxisMusicPlacedBy by;
 	gint              rival;
+	gint              against;
 	AxisMusicPair     pair;
 } AxisMusicPlace;
 
@@ -498,17 +504,26 @@ typedef struct
  *     track of another recording and its title is not that of this one
  *     (recognition's rule 3: a stale id).
  *  2. By title and length together, of the tracks that are left: the titles
- *     are one (axis_music_title_form_whole(); a close one is not enough), both
+ *     are one (axis_music_title_forms_match(); a close one is not enough), both
  *     lengths are known, and they are within the plain grace, or within
  *     %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's too.  Where
  *     they fit several tracks, one of @known's among them, that one, unless
  *     another is nearer to the file's length by a second or more.
  *  3. By @known, an earlier match, where the file names no track itself: its
- *     title is no other track's, and not another version of this one's
+ *     title is this one's; or it has none in its tags (@untagged), and its name
+ *     is not another track's, nor another version of this one's
  *     (axis_music_titles_other_version()).
  *  4. A song that is on a track of the release already (@on), and that no
- *     evidence puts elsewhere, stays, unless another song was put there or
- *     its file's title is another song's.
+ *     evidence puts elsewhere, stays, unless another song was put there, on
+ *     the terms of 3; without a title in its tags, its name is close to the
+ *     track's as well.
+ *
+ * A credit is part of a title where the release tells by it.  A song goes on
+ * a track that has its title with the credit, or on none, when there is one,
+ * whatever its number, its length and its earlier match say; and a track goes
+ * to a song that has its title so before any other.  Where several tracks have
+ * a song's title only once a credit is left out, it is on none, unless its
+ * file names the recording of one.
  *
  * Any other song is on no track, and so is each of those that nothing tells
  * apart: where the songs could be put on tracks in another way as well, by one
@@ -526,13 +541,51 @@ axis_music_place_songs(
 	AxisMusicPlace              *places
 );
 
+/* The most that the lengths of two copies of one song differ. */
+#define AXIS_MUSIC_COPY_LENGTH_MS 1000
+
+/**
+ * axis_music_files_one_song:
+ *
+ * Whether two files are copies of one song, so that one may be deleted for the
+ * other: both name one recording; or neither names any, both have title and
+ * artist in their tags, those are the same (%AXIS_MUSIC_TITLE_SAME), and their
+ * lengths are known and at most %AXIS_MUSIC_COPY_LENGTH_MS apart.  The title
+ * must be that of the tags, %NULL where they have none.
+ */
+gboolean
+axis_music_files_one_song(
+	const AxisMusicFileFacts *a,
+	const AxisMusicFileFacts *b
+);
+
+/**
+ * axis_music_pair_copies:
+ * @song_of: (out caller-allocates) (array length=n_files): the index of the
+ *   song that each file is a copy of, or -1
+ *
+ * Which of @songs each of @files is a copy of (axis_music_files_one_song()),
+ * each song of one file at most, those of the nearest lengths first.  Each
+ * title is read once, and only files that have title and artist, or the
+ * recording, in common are weighed: at most 100,000 pairs, and any beyond are
+ * no copies, so that hundreds of songs take milliseconds.
+ */
+void
+axis_music_pair_copies(
+	const AxisMusicFileFacts *songs,
+	guint                     n_songs,
+	const AxisMusicFileFacts *files,
+	guint                     n_files,
+	gint                     *song_of
+);
+
 /**
  * axis_music_titles_other_version:
  *
  * Whether two titles are of one song in two versions, or of two parts of
  * one: their whole forms are the same but for what is in brackets or after a
- * dash (axis_music_title_forms_other_note()); or they differ in what axis_music_titles_near() counts whole (numbers,
- * "live", "remix", "demo" and the like), and are the same without it, or one
+ * dash (axis_music_title_forms_other_note()); or they differ in what
+ * axis_music_titles_near() counts whole (numbers, "live", "remix", "demo" and the like), and are the same without it, or one
  * begins with the other ("Example Light" and "Example Light (Live at the
  * Hall)", "Part 1" and "Part 2").
  */

@@ -2257,7 +2257,7 @@ typedef struct
 	gint         on;		/* the switch: -1 unchanged */
 	gboolean     choose;	/* the release chosen */
 	gint64       release_id;
-	gint64       accept;	/* the fewest tracks with a song that the choice may leave; -1 any */
+	gint64       accept;	/* the tracks with a song that a person said yes to; -1 any, G_MAXINT64 none yet */
 	gint64       songs;	/* out: how many it leaves */
 	gboolean     remove;
 	const gchar *user;
@@ -2376,7 +2376,7 @@ matched_names(
 	if (matched->earlier->len > 0) {
 		g_autofree gchar *names = axis_music_names_said(matched->earlier, AXIS_MUSIC_UNPLACED_SAID);
 
-		g_string_append_printf(text, " Only an earlier match says the track of %s, whose title is not the track's: %s.",
+		g_string_append_printf(text, " Only an earlier match says the track of %s, in whose tags Axis has read no title: %s.",
 			matched->earlier->len == 1 ? "this one" : "these", names);
 	}
 }
@@ -2484,7 +2484,7 @@ songs_follow(
 	        " RETURNING id", 1, params, &off, error))
 		goto done;
 	change->songs = after.songs;
-	if (matched.songs > 0 && after.songs < before->songs && after.songs < change->accept) {
+	if (matched.songs > 0 && after.songs < before->songs && change->accept >= 0 && after.songs != change->accept) {
 		g_autoptr(GString) ask = g_string_new(NULL);
 
 		if (off != NULL && axis_db_result_get_n_rows(off) > 0)

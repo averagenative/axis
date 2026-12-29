@@ -304,6 +304,18 @@ number_of(const gchar *text)
 	return (gint64)value;
 }
 
+/* The whole number, 0 or more, that a form says; G_MAXINT64 when it says
+ * none. */
+static gint64
+count_said(const gchar *text)
+{
+	guint64 value = 0;
+
+	if (text == NULL || strlen(text) > 18 || !g_ascii_string_to_unsigned(text, 10, 0, G_MAXINT64, &value, NULL))
+		return G_MAXINT64;
+	return (gint64)value;
+}
+
 static gint64
 param_id(GHashTable *params)
 {
@@ -1491,7 +1503,7 @@ add_unplaced(
 		const gboolean one = matched->earlier->len == 1;
 		g_autofree gchar *names = axis_music_names_said(matched->earlier, AXIS_MUSIC_UNPLACED_SAID);
 		g_autofree gchar *line = g_strdup_printf("%u of the songs %s on %s of the chosen release by %s earlier match only, "
-			"since %s title is not the track's: %s. Check that %s.", matched->earlier->len, one ? "is" : "are", one ?
+			"since Axis has read no title in %s tags: %s. Check that %s.", matched->earlier->len, one ? "is" : "are", one ?
 			"a track" : "tracks", one ? "its" : "their", one ? "its" : "their", names, one ? "it is that song" :
 			"they are those songs");
 
@@ -4701,10 +4713,10 @@ start_act(
 			const gchar *release = htmx_request_get_form_value(request, "release");
 
 			work->release_id = number_of(release);
-			/* (What the page before it said that it would leave: more songs lost
-			 * since then are asked about again.) */
-			work->accept = axis_web_storage_form_yes(request, "confirm") && htmx_request_get_form_value(request, "songs")
-				!= NULL ? number_of(htmx_request_get_form_value(request, "songs")) : G_MAXINT64;
+			/* (What the page before it said that it would leave: another number
+			 * by now, or none that can be read, is asked about again.) */
+			work->accept = axis_web_storage_form_yes(request, "confirm") ? count_said(htmx_request_get_form_value(request,
+				"songs")) : G_MAXINT64;
 			if (release == NULL || (work->release_id == 0 && g_strcmp0(release, "0") != 0)) {
 				act_work_free(work);
 				return axis_web_error_respond(request, 400, "Not saved", "Choose a release of the album.");

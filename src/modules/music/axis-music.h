@@ -1252,10 +1252,10 @@ axis_music_choose_release(
 );
 
 /* The same, asking first: when the album would have songs for fewer tracks than
- * before, and for fewer than @accept, nothing is changed, it is
+ * before, and @accept is not how many exactly, nothing is changed, it is
  * %AXIS_MUSIC_ERROR_ASK with what would be in the error's words, and *@songs is
  * the number of those tracks, which a yes gives as @accept.  G_MAXINT64: no yes
- * was given. */
+ * was given; -1: any number is right. */
 gboolean
 axis_music_choose_release_asked(
 	AxisMusic    *self,

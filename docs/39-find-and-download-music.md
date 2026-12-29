@@ -854,29 +854,41 @@ changes none. For each song, Axis uses the first of these that says a track:
 
 1. The MusicBrainz recording that the file's tags name.
 2. The song's title and length together. A live take, a remix, a version with
-   strings, or a second part is another song, even when it's as long. A
-   featured guest or a note such as "2011 Remaster" doesn't make another
-   song.
-3. The recording that Axis matched the song to earlier, unless the file's
-   title is another song's.
+   strings, or a second part is another song, even when it's as long. A note
+   such as "2011 Remaster" doesn't make another song.
+3. The recording that Axis matched the song to earlier, when the title in the
+   file's tags is the track's, or the tags have no title.
+
+A featured guest is part of the title when the release has the song with and
+without the guest: the file goes to the track that has its whole title, or to
+none. When the release has the song once, a guest in brackets, such as
+"(feat. Ann Example)", makes no difference. A guest without brackets does,
+unless the track names the same guest in its title or its artists.
 
 Any other song is on no track of the release. The same goes for songs that
 nothing tells apart, such as two interludes with one title and about the same
 length. After you choose, the page says how many songs are matched. It names
-up to 10 of those that aren't, and up to 10 that only an earlier match puts on
-a track. Check those: the title in the file isn't the track's. The **Songs**
-card keeps naming them. It also names the songs whose files are missing, which
-Axis leaves out until the files are back.
+up to 10 of those that aren't. When an earlier match says one track and the
+title in the file says another song, the page gives both titles, so that you
+can see which one is wrong. If it's the title, correct it in the file's tags,
+scan the library folder, and select **Match the songs again**.
+
+The page also names up to 10 songs that only an earlier match puts on a track,
+because their tags have no title. Check those. The **Songs** card keeps naming
+the songs of both kinds. It also names the songs whose files are missing,
+which Axis leaves out until the files are back.
 
 If the album would have fewer of its songs on the release than it has now,
 Axis first shows how many and which ones, and changes nothing until you
 confirm. If none of the songs is on the release, Axis doesn't choose it and
 says why. You can always choose the release that counted before again.
 
-If the album lacks more songs than before, Axis turns **Get this album** off
-and says so, so that it doesn't look for songs because of the change. To look
-for them, turn it on again. When you have none of the album's songs yet, the
-switch stays as it is.
+**Caution:** Choosing an edition with extra songs, such as a deluxe edition,
+turns **Get this album** off. Axis doesn't ask first when all of your songs
+are on that edition. It does the same whenever the album lacks more songs than
+before, so that it doesn't look for songs because of the change, and the page
+says so afterwards. To get the extra songs, select **Get this album** again.
+When you have none of the album's songs yet, the switch stays as it is.
 
 When the **Songs** card says that another file is on a song's track, you
 might have a second copy. The card names both files with their folders:

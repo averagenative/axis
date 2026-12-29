@@ -10110,12 +10110,25 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE chosen_release_id IS NOT NULL"), ==, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'release_chosen'"), ==, 0);
-	/* (A yes to more songs than there would be is asked again.) */
-	yes = g_strdup_printf("%s&confirm=yes&songs=2", form);
-	reply = post_as(fx, fx->admin, "/music", path, yes);
-	g_assert_cmpuint(reply.status, ==, 200);
-	axis_test_reply_clear(&reply);
-	g_free(yes);
+	/* (A yes to any other number of songs than there would be, or to none that
+	 * can be read, is asked again.) */
+	{
+		static const gchar *const other[] = {
+			"&songs=2", "&songs=0", "&songs=x", "&songs=", "", "&songs=-1", "&songs=1x", "&songs=%201", "&songs=1.0",
+			"&songs=99999999999999999999", NULL
+		};
+		guint i;
+
+		for (i = 0; other[i] != NULL; i++) {
+			yes = g_strdup_printf("%s&confirm=yes%s", form, other[i]);
+			reply = post_as(fx, fx->admin, "/music", path, yes);
+			if (reply.status != 200 || strstr(reply.body, "<h1>Choose this release?</h1>") == NULL)
+				g_error("\"%s\" was taken for a yes (%u)", other[i], reply.status);
+			axis_test_reply_clear(&reply);
+			g_clear_pointer(&yes, g_free);
+		}
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE chosen_release_id IS NOT NULL"), ==, 0);
 	yes = g_strdup_printf("%s&confirm=yes&songs=1", form);
 	reply = post_as(fx, fx->admin, "/music", path, yes);
 	g_assert_cmpuint(reply.status, ==, 303);
@@ -10194,9 +10207,23 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET recording_id = t.recording_id FROM library_file lf,"
 		" meta_music_track t WHERE lf.id = f.file_id AND lf.rel_path LIKE '41 - %' AND t.id = f.track_id");
 	reply = album_page(fx, fx->admin, album);
-	assert_contains(reply.body, "1 of the songs is on a track of the chosen release by its earlier match only, since its "
-		"title is not the track&#39;s: 41 - Qwx Jkv.flac. Check that it is that song.");
+	assert_contains(reply.body, "1 of the songs is on a track of the chosen release by its earlier match only, since Axis "
+		"has read no title in its tags: 41 - Qwx Jkv.flac. Check that it is that song.");
 	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The same with a title in its tags, still on the other edition's track of
+	 * that recording: on none, and both titles are said. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file"
+		" lf, meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id"
+		" AND lf.rel_path LIKE '41 - %' AND r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 3;"
+		"INSERT INTO music_disk_file (file_id, size, mtime_sec, mtime_nsec, inode, ok, codec, duration_ms, title)"
+		" SELECT id, size, coalesce(mtime_sec, 0), coalesce(mtime_nsec, 0), inode, true, 'flac', 183000, 'Paper Moths'"
+		" FROM library_file WHERE rel_path LIKE '41 - %'");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "41 - Qwx Jkv.flac (its title is &quot;Paper Moths&quot;, and its earlier match is "
+		"&quot;The Saltmere Road&quot;)");
+	assert_lacks(reply.body, "earlier match only");
 	axis_test_reply_clear(&reply);
 }
 

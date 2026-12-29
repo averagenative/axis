@@ -4001,6 +4001,101 @@ test_chosen_live(Fixture *fx, gconstpointer data)
 	assert_album(fx, "left several_releases");
 }
 
+/* The third song says @title and is @ms long, on the track @on of the first
+ * release (1 to 3) or the second's (4), and the release @chosen is chosen: it
+ * is on the track @want of that ("none"), and the history has @said. */
+static void
+assert_third(
+	Fixture     *fx,
+	const gchar *title,
+	const gchar *ms,
+	const gchar *on,
+	const gchar *chosen,
+	const gchar *want,
+	const gchar *said
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *put = g_strconcat("UPDATE music_disk_file SET title = '", title, "', duration_ms = ", ms, SONG("3"),
+		NULL);
+	g_autofree gchar *track = g_strdup_printf("UPDATE music_file SET track_id = t.id, recording_id = t.recording_id"
+		" FROM meta_music_track t JOIN meta_music_release r ON r.id = t.release_id AND r.track_count = CASE WHEN %s = 4 THEN 4"
+		" ELSE 3 END WHERE t.position = %s AND file_id = (SELECT id FROM library_file WHERE rel_path LIKE '%%/03.%%')", on, on);
+	g_autofree gchar *release = g_strdup_printf("SELECT id FROM meta_music_release WHERE mbid = '%s'", chosen);
+	g_autofree gchar *is = NULL;
+	g_autofree gchar *text = NULL;
+
+	sql(fx, put);
+	sql(fx, track);
+	g_assert_true(axis_music_choose_release(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"),
+		axis_test_library_n(fx->t, "%s", release), "alice", &error));
+	g_assert_no_error(error);
+	is = axis_test_db_query(fx->t->db, "SELECT coalesce(t.position::text, 'none') FROM library_file lf JOIN music_file f"
+		" ON f.file_id = lf.id LEFT JOIN music_album a ON a.id = f.album_id LEFT JOIN meta_music_track t ON t.id = f.track_id"
+		" AND t.release_id = a.chosen_release_id WHERE lf.rel_path LIKE '%/03.%'");
+	g_assert_cmpstr(is, ==, want);
+	text = axis_test_db_query(fx->t->db, "SELECT text FROM music_event WHERE kind = 'release_chosen' ORDER BY id DESC LIMIT 1");
+	if (strstr(text, said) == NULL)
+		g_error("the history says \"%s\"", text);
+	/* (Whatever track it is on, no other title is planned for it.) */
+	compare(fx);
+	text = (g_free(text), axis_test_library_q(fx->t, "SELECT count(*) FROM music_tag_change c JOIN music_tag_file f"
+		" ON f.id = c.tag_file_id WHERE f.tag_album_id = %" G_GINT64_FORMAT " AND f.rel_path LIKE '%%/03.%%'"
+		" AND c.key = 'TIT2' AND c.after = 'Quiet Engine'", fx->compared));
+	g_assert_cmpstr(text, ==, "0");
+}
+
+/*
+ * (R10.)  A release that has the song plain and with a guest: the file that has
+ * the guest's title is on the guest's track, whichever of the two it is on
+ * before and whatever its number says.  One whose title has more than a guest,
+ * and one whose title is another, are on none by their earlier match, and the
+ * history has both titles.
+ */
+static void
+test_chosen_titles(Fixture *fx, gconstpointer data)
+{
+	static const gchar all[] = " 3 of its 3 songs in the library are matched to that release's tracks.";
+	static const gchar guest[] = "Quiet Engine (feat. Ann Example)";
+	static const gchar *const others[] = {
+		"Quiet Engine feat. Ann Example Rework", "Quiet Engine feat. Ann Example / Extra Verse", "Paper Moths",
+		"Quite Another Thing (Live)", NULL
+	};
+	guint i;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_album(fx, "'best_fit'", "NULL", "true");
+	sql(fx, "UPDATE meta_music_track SET title = 'Quiet Engine (feat. Ann Example)', length_ms = 221000 WHERE position = 4");
+	assert_third(fx, guest, "221000", "3", SECOND, "4", all);
+	assert_third(fx, guest, "221000", "4", SECOND, "4", all);
+	sql(fx, "INSERT INTO meta_music_credit (release_id, artist_id, position) SELECT r.id, a.id, 0 FROM meta_music_release r,"
+		" meta_music_artist a");
+	for (i = 0; others[i] != NULL; i++) {
+		g_autofree gchar *said = g_strdup_printf(" 2 of its 3 songs in the library are matched to that release's tracks."
+			" Nothing says which track this one is: 03.mp3 (its title is \"%s\", and its earlier match is \"Quiet Engine\").",
+			others[i]);
+
+		assert_third(fx, others[i], "220040", "3", FIRST, "none", said);
+	}
+	/* (The guest that the track's own artists have.) */
+	sql(fx, "INSERT INTO meta_music_artist (mbid, name) VALUES ('33333333-0000-4000-8000-000000000002', 'Ann Example')");
+	assert_third(fx, "Quiet Engine feat. Ann Example", "220040", "3", FIRST, "none", " 2 of its 3 songs");
+	sql(fx, "INSERT INTO meta_music_credit (track_id, artist_id, position, join_phrase) SELECT t.id, a.id,"
+		" CASE WHEN a.name = 'Bo Sample' THEN 0 ELSE 1 END, CASE WHEN a.name = 'Bo Sample' THEN ' feat. ' END"
+		" FROM meta_music_track t, meta_music_artist a WHERE t.position = 3");
+	sql(fx, "UPDATE meta_music_track SET title = 'Quiet Engine' WHERE position = 3");
+	{
+		g_autoptr(GError) error = NULL;
+
+		sql(fx, "UPDATE music_disk_file SET title = 'Quiet Engine feat. Ann Example', duration_ms = 220040" SONG("3"));
+		g_assert_true(axis_music_choose_release(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"),
+			axis_test_library_n(fx->t, "SELECT id FROM meta_music_release WHERE mbid = '" FIRST "'"), "alice", &error));
+		g_assert_no_error(error);
+		assert_q(fx, "3", "SELECT t.position FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+			" JOIN library_file lf ON lf.id = f.file_id WHERE lf.rel_path LIKE '%/03.%'");
+	}
+}
+
 /*
  * (R10.)  A song whose file is not there keeps its track of the release from
  * before the choice, and is left by itself: the others are planned by the
@@ -4055,6 +4150,7 @@ main(int argc, char *argv[])
 		" suspected_boot_id = 'x', suspected_boottime_us = 1", "left chosen_not_matched");
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-matched", Fixture, NULL, test_chosen_matched);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-live", Fixture, NULL, test_chosen_live);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-titles", Fixture, NULL, test_chosen_titles);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-file-away", Fixture, NULL, test_chosen_away);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/scope-import", Fixture, NULL, test_scope_import);
 

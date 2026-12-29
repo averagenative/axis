@@ -596,8 +596,10 @@ axis_music_identify_only_fit_now(
  * (@on), and the names of files, shown (with their folders where two have one
  * name): @copies, always with its folders, of a song whose track another file
  * is on, which is named with it; @left, the other songs on no track of it;
- * @earlier, those on a track by their earlier match alone, their title not
- * being the track's.  Then as it was before: @off, the songs that were on no
+ * @earlier, those on a track by their earlier match alone, their files having
+ * no title in their tags, as far as Axis has read them, and another name.  In
+ * @left and @off, one whose title is not that of the track that its earlier
+ * match says is named with both titles.  Then as it was before: @off, the songs that were on no
  * track of it, and @away, those whose files are not there.  @too_many: more
  * songs or tracks than Axis matches (AXIS_MUSIC_ASSIGN_MAX_FILES, _TRACKS),
  * so none was matched. */
