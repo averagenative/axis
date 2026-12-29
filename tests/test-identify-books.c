@@ -26,6 +26,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "axis-test-books.h"
@@ -1788,6 +1789,42 @@ test_pair_bounded(void)
 	g_string_free(a, TRUE);
 }
 
+/* The processor's time that this thread has used, in microseconds: a pause
+ * of the machine is none of it. */
+static gint64
+thread_time(void)
+{
+	struct timespec now;
+
+	g_assert_cmpint(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now), ==, 0);
+	return (gint64)now.tv_sec * G_USEC_PER_SEC + now.tv_nsec / 1000;
+}
+
+/* (Found by fuzz-books-copy.)  Every "/" of a title may part two books: two
+ * made-up titles within the bound that are nearly all "/" are compared in no
+ * time (it took seconds while the halves were read anew for each two places).
+ * And what a title of nearly nothing but separators names is still found. */
+static void
+test_separators_bounded(void)
+{
+	g_autofree gchar *slashes = g_strnfill(380, '/');
+	g_autofree gchar *colons = g_strnfill(900, ':');
+	g_autofree gchar *a = g_strconcat("The Grey", slashes, "mn", NULL);
+	g_autofree gchar *b = g_strconcat("The Lantern", slashes, "mn", NULL);
+	g_autofree gchar *c = g_strconcat("Saltmere", colons, "Grey", NULL);
+	g_autofree gchar *after = NULL;
+	gint64 began = thread_time();
+
+	g_assert_false(axis_books_title_pair(a, b));
+	g_assert_false(axis_books_title_pair(b, a));
+	g_assert_cmpint(thread_time() - began, <, G_USEC_PER_SEC);
+	g_assert_false(axis_books_title_ends_with(c, "Lantern"));
+	after = axis_books_title_after_series(c);
+	g_assert_null(after);
+	g_assert_true(axis_books_title_ends_with(c, "Grey"));
+	g_assert_true(axis_books_title_pair("Grey///Lantern", "Grey and Lantern"));
+}
+
 /* (Attack on Books, part A, findings 1 and 2; design.md section 7, "Which
  * second copy goes by itself".)  The rule of a second copy, which is stricter
  * than the match: the table of the guide's page and of the design. */
@@ -2372,6 +2409,7 @@ main(int argc, char **argv)
 	g_test_add_func("/books/match/title-around", test_title_around);
 	g_test_add_func("/books/match/cut-text", test_cut_text);
 	g_test_add_func("/books/match/pair-bounded", test_pair_bounded);
+	g_test_add_func("/books/match/separators-bounded", test_separators_bounded);
 	g_test_add_func("/books/match/copy-of", test_copy_of);
 	g_test_add_func("/books/match/number-titles", test_number_titles);
 	g_test_add_func("/books/match/near-titles", test_near_titles);

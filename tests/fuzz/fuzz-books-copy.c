@@ -48,6 +48,8 @@
  * Ledger" and waits now), the omnibus of its finding 3 (whose record was
  * the novel's), a longer copy, one that says nothing and one by another
  * author ("waits-"); and the shapes that still go by themselves ("goes-").
+ * Two more are slow for a reading that starts anew at every place where a
+ * title may be parted ("slow-"): titles of "a and a", and of slashes.
  * Each "waits-" seed stops a rule that lets a copy go when its title fits
  * the book's file's or the book's by the match, as the clean-up's did.
  */
