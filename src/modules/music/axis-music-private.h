@@ -209,12 +209,16 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicLookup, axis_music_lookup_unref)
  * copy was deleted, or its files are gone).  Such a copy is recognized again
  * first (axis-music-identify.c), and the album's search waits for it
  * (axis-music-search.c).  (Of an album a person removed, album_id is NULL:
- * never, or the album would come back by itself.) */
+ * never, or the album would come back by itself.)
+ *
+ * second_recordings has, for each of second_files, the recording that the
+ * album's song is of; or, of a song that is on no track and so of none (R10),
+ * that song's file, less than 0. */
 #define AXIS_MUSIC_COPY_STALE_SQL(u) \
 	"(" u ".album_id IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(" u ".second_files, " u ".second_recordings)" \
 	" AS cs (file_id, recording_id) JOIN library_file csf ON csf.id = cs.file_id AND csf.state = 'present'" \
 	" WHERE NOT EXISTS (SELECT 1 FROM music_file csm WHERE csm.album_id = " u ".album_id" \
-	" AND csm.recording_id = cs.recording_id)))"
+	" AND (csm.recording_id = cs.recording_id OR csm.file_id = -cs.recording_id))))"
 
 /* Of the album $1: its imports that are open (waiting, running or held),
  * and its grabs that are open (a download sent, or waiting To import).
@@ -581,6 +585,65 @@ axis_music_identify_only_fit_now(
 	gint64      unit_id,
 	gboolean   *only_fit,
 	GError    **error
+);
+
+/* The files that the album's page and its history name at most, of those on no
+ * track of the chosen release. */
+#define AXIS_MUSIC_UNPLACED_SAID 10
+
+/* What came of matching an album's songs to a release: how many songs it has
+ * in the library (@songs), how many of them are on a track of the release
+ * (@on), and the names of files, shown (with their folders where two have one
+ * name): @copies, always with its folders, of a song whose track another file
+ * is on, which is named with it; @left, the other songs on no track of it;
+ * @earlier, those on a track by their earlier match alone, their files having
+ * no title in their tags, as far as Axis has read them, and another name;
+ * @by_id, those on the track whose recording their files name, with both titles,
+ * since the title in the file is another song's.  In
+ * @left and @off, one whose title is not that of the track that its earlier
+ * match says is named with both titles, and one whose number or earlier match
+ * names a track with its title and more with both tracks.  Then as it was before: @off, the songs that were on no
+ * track of it, and @away, those whose files are not there.  @too_many: more
+ * songs or tracks than Axis matches (AXIS_MUSIC_ASSIGN_MAX_FILES, _TRACKS),
+ * so none was matched. */
+typedef struct
+{
+	guint      songs;
+	guint      on;
+	GPtrArray *left;
+	GPtrArray *copies;
+	GPtrArray *earlier;
+	GPtrArray *by_id;
+	GPtrArray *off;
+	GPtrArray *away;
+	gboolean   too_many;
+} AxisMusicMatched;
+
+void
+axis_music_matched_clear(AxisMusicMatched *matched);
+
+/*
+ * (R10 of design.md section 13, axis-music-identify.c.)  Matches the present
+ * songs of the album @album_id (its row locked by the caller, in the open
+ * transaction) again to the tracks of @release_id, a release of its title
+ * @title_id, by axis_music_place_songs(), of what the files say as they were
+ * last read.  A song that is no track of the release keeps its track of
+ * another; one that is on a track of the release that nothing says it is has
+ * none then, and no recording.  No folder is recognized again, no file is
+ * opened, and MusicBrainz is asked nothing.  Without @change nothing is
+ * written, and *@matched (always filled; clear it after) says what would be,
+ * its @copies only of songs that are on no track of the release now, and its
+ * @earlier and @by_id only of those that stay where they are.
+ */
+gboolean
+axis_music_identify_match_songs(
+	AxisDbConn        *conn,
+	gint64             album_id,
+	gint64             title_id,
+	gint64             release_id,
+	gboolean           change,
+	AxisMusicMatched  *matched,
+	GError           **error
 );
 
 /* Fix tags (axis-music-fix.c): the checks of its settings' values. */

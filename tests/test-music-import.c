@@ -1394,6 +1394,103 @@ test_chosen_release_only(Fixture *fx, gconstpointer data)
 	assert_starts(said, "blocked music_part: The download brings 12 of the 15 songs Copperfen Nights lacks.");
 }
 
+/* The deluxe edition chosen as the @at-th song is written. */
+typedef struct
+{
+	AxisMusic *music;
+	gint64     album;
+	gint64     release;
+	guint      at;
+	guint      seen;
+	gboolean   chosen;
+} ChooseAt;
+
+static AxisImportHookVerdict
+choose_at_hook(
+	const gchar *step_name,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	ChooseAt *c = data;
+
+	(void)import_id;
+	(void)file_id;
+	if (g_strcmp0(step_name, "linked") == 0 && ++c->seen == c->at) {
+		g_autoptr(GError) error = NULL;
+
+		c->chosen = axis_music_choose_release(c->music, c->album, c->release, "root", &error);
+		g_assert_no_error(error);
+	}
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * A person chooses another release, whose recordings are its own, while an
+ * import files the album's songs: those filed before go to its tracks, and
+ * none after is recorded as a song of the release from before, by which the
+ * album could have it twice.  The run ends saying why, and the next one
+ * files the rest by the chosen release.  A choice ("same") of the release that
+ * the songs are filed by changes nothing for them: the run goes on.
+ */
+#define ON_C2 "SELECT count(DISTINCT f.track_id) FROM music_file f JOIN meta_music_track t ON t.id = f.track_id" \
+	" JOIN meta_music_release r ON r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'" \
+	" WHERE f.recording_id = t.recording_id"
+static void
+test_chosen_while_filing(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	AxisImportReport report;
+	ChooseAt choose;
+	gint64 import_id;
+
+	if (!tools(fx))
+		return;
+	memset(&choose, 0, sizeof(choose));
+	choose.music = fx->music;
+	choose.album = copperfen(fx);
+	choose.release = query_int(fx, "SELECT id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "'");
+	choose.at = 5;
+	/* (A deluxe edition of the same 12 songs.) */
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_music_track WHERE position > 12;"
+		"UPDATE meta_music_release SET track_count = 12");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_recording (mbid, title, length_ms)"
+		" SELECT 'dddddddd-0000-4000-8000-0000000000' || to_char(t.position, 'FM00'), t.title, t.length_ms"
+		" FROM meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C2 "';"
+		"UPDATE meta_music_track t SET recording_id = c.id FROM meta_music_recording c, meta_music_release r"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" AND c.mbid = 'dddddddd-0000-4000-8000-0000000000' || to_char(t.position, 'FM00')");
+	axis_import_set_hook(fx->import, choose_at_hook, &choose);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	import_id = import_of(fx, download(fx, choose.album, FLAC));
+	if (data != NULL) {
+		choose.release = query_int(fx, "SELECT id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C1 "'");
+		said = run(fx, import_id);
+		axis_import_set_hook(fx->import, NULL, NULL);
+		g_assert_true(choose.chosen);
+		assert_starts(said, "imported");
+		g_assert_cmpint(songs_of(fx, choose.album), ==, 12);
+		g_assert_cmpint(query_int(fx, ON_C2), ==, 0);
+		return;
+	}
+	/* (The run ends with an error, as its job does, which is run again.) */
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(fx->import, import_id, NULL, &report, &error));
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_true(choose.chosen);
+	g_assert_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED);
+	assert_starts(error->message, "the release that Copperfen Nights by Bo Sample is counted against was changed");
+	g_assert_cmpint(songs_of(fx, choose.album), ==, 5);
+	g_assert_cmpint(query_int(fx, ON_C2), ==, 5);
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, choose.album), ==, 12);
+	g_assert_cmpint(query_int(fx, ON_C2), ==, 12);
+}
+
 /*
  * Spec (music): Every song already.  A second download of an album that has
  * every song files nothing: the import is closed (dismissed, nothing
@@ -4978,6 +5075,8 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import/archive", Fixture, NULL, test_archive);
 	AXIS_TEST_ADD_DB_CASE("/music/import/every-song-already", Fixture, NULL, test_every_song_already);
 	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-release-only", Fixture, NULL, test_chosen_release_only);
+	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-while-filing", Fixture, NULL, test_chosen_while_filing);
+	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-same-while-filing", Fixture, "same", test_chosen_while_filing);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/part", Fixture, NULL, test_part_then_rest);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/other-work-goes-on", Fixture, NULL, test_other_work_goes_on);
 	AXIS_TEST_ADD_DB_CASE("/music/setup/naming-changed", Fixture, NULL, test_naming_changed);

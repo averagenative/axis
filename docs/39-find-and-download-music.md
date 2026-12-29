@@ -746,6 +746,8 @@ These are the outcomes that need something from you:
 |---|---|
 | A file of the album changed since the last scan | Scan the album's library folder, and then compare the album again |
 | Axis isn't sure which edition the files are | Choose the release on the album's page, and compare the album again. Until then, Axis would leave the facts of the release as they are |
+| The songs are matched to another release than the one chosen for the album | Select **Match the songs again** on the album's page, and compare the album again |
+| The songs are matched to more than one release | Choose a release that has all of the album's songs, and compare the album again. Until its songs are on one release, Axis leaves the album out |
 | Axis isn't sure that the folder holds the album | Answer the question in **Music on disk** |
 | An album could not be read | Look at the error, which names the file. Axis tries the album five times, over about two and a half hours, and goes on with the others meanwhile. In a comparison that was cancelled or stopped, Axis tries it again only after you select **Go on comparing** |
 
@@ -844,8 +846,92 @@ To count against another:
 2. Select **Choose** on its row.
 
 **Releases** marks it **Chosen**, and **Songs** lists its songs. Axis
-matches a download's files to the chosen release alone. To go back to the reference release, select **Use the reference
-release**.
+matches a download's files to the chosen release alone.
+
+Axis also matches the songs that you already have to the tracks of the chosen
+release. It goes by what it last read of the files, so it opens no file and
+changes none. For each song, Axis uses the first of these that says a track:
+
+1. The MusicBrainz recording that the file's tags name. When the title in the
+   tags is another song's, the page names the file with both titles.
+2. The song's title and length together. A live take, a remix, a version with
+   strings, or a second part is another song, even when it's as long.
+3. The recording that Axis matched the song to earlier, when the tags have no
+   title, or Axis doesn't know the file's length. An earlier match never puts
+   a song on a track against the title, disc, number, or length that the file
+   has.
+
+A note such as "2011 Remaster" or "Explicit", or a featured guest in brackets,
+such as "(feat. Ann Example)", makes no difference when only one track can be
+the song. A guest without brackets does, unless the track names the same guest
+in its title or its artists.
+
+When several tracks can be the song, such as "Quiet Engine" and
+"Quiet Engine (Explicit)", the file goes to the track that has exactly its
+title. Signs count here: "Study in C#" isn't "Study in C". If several tracks have exactly its title, for example on two discs, the
+disc and track number in the file's tags decide. If those don't name one track
+either, the song is on none.
+
+A title often lacks the note that its track has. When a file is titled
+"Quiet Engine", but its track number is that of "Quiet Engine (Explicit)", the
+song is on no track, and the page names both tracks. The same goes for a file
+whose earlier match is such a track, unless the file's track number is that of
+"Quiet Engine". A note such as "2011 Remaster" in the file's title makes no
+difference here. To put the song on
+the track that you want, correct the title or the track number in the file's
+tags. When the tags have no title, Axis goes by the file's name, but never
+against the track number.
+
+Any other song is on no track of the release. The same goes for songs that
+nothing tells apart, such as two interludes with one title and no track number.
+After you choose, the page says how many songs are matched. It names
+up to 10 of those that aren't. When an earlier match says one track and the
+title in the file says another song, the page gives both titles, so that you
+can see which one is wrong. If it's the title, correct it in the file's tags,
+scan the library folder, and select **Match the songs again**.
+
+The page also names up to 10 songs that only an earlier match puts on a track,
+because their tags have no title. Check those. The **Songs** card keeps naming
+the songs of both kinds. It also names the songs whose files are missing,
+which Axis leaves out until the files are back.
+
+If the album would have fewer of its songs on the release than it has now,
+Axis first shows how many and which ones, and changes nothing until you
+confirm. If none of the songs is on the release, Axis doesn't choose it and
+says why. You can always choose the release that counted before again.
+
+**Caution:** Choosing an edition with extra songs, such as a deluxe edition,
+turns **Get this album** off. Axis doesn't ask first when all of your songs
+are on that edition. It does the same whenever the album lacks more songs than
+before, so that it doesn't look for songs because of the change, and the page
+says so afterwards. To get the extra songs, select **Get this album** again.
+When you have none of the album's songs yet, the switch stays as it is.
+
+When the **Songs** card says that another file is on a song's track, you
+might have a second copy. The card names both files with their folders:
+
+1. If it's a second copy, move or delete the file that you don't want. If it
+   isn't, correct the title in the file's tags.
+2. Scan the library folder.
+3. In the **Songs** card, select **Match the songs again**.
+
+To compare the songs with the chosen release once more, select **Match the
+songs again** in the **Songs** card. Use it in these cases:
+
+- You chose the release in an earlier version of Axis, which didn't match
+  the songs. Axis doesn't do that by itself after an update.
+- You corrected a file's tags, and Axis scanned the folder since.
+- A song is on a wrong track, and the file's own title and length say which
+  one it is.
+
+Axis doesn't match an album of more than 200 songs, or a release of more than
+200 tracks. It doesn't choose such a release when none of the songs is on it,
+and says why.
+
+To go back to the reference release, select **Use the reference release**.
+Axis then matches the songs to the release that they're counted against, and
+asks first in the same way. If none of the songs is on that release, Axis
+keeps the chosen release and says why.
 
 When MusicBrainz no longer lists the release that you chose, it's marked
 **No longer listed**, and the album needs attention. When MusicBrainz moves
@@ -1081,6 +1167,10 @@ it.
   checklist item, and the notice of answers that can't be read are covered
   by the test suite on 2026-12-24 (`tests/test-web-music.c`), against a
   stand-in MusicBrainz that answers with made-up artists and albums.
+- Matching the songs in the library to a chosen release is covered on
+  2026-12-28 by `tests/test-music-identify.c`, with silent files read by the
+  real ffprobe, `tests/test-music-fix.c`, and `tests/test-web-music.c`. Not
+  covered: an album of more than 200 songs.
 - Getting the releases in the background, the part of the page that fills
   in, **Try again** and the five-minute wait, a chosen release that moves
   to another album, the **Artists** list after a removal and a new credit,

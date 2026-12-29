@@ -48,6 +48,7 @@
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "modules/music/axis-music.h"
+#include "modules/music/axis-music-private.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 
@@ -5999,6 +6000,1493 @@ test_release_how_gives_way(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit WHERE release_how IS NULL"), ==, 0);
 }
 
+/* ── A release a person chose (R10) ─────────────────────────────── */
+
+/* Every folder's row, but the recordings of a second copy's songs. */
+#define UNITS_SQL \
+	"SELECT md5(string_agg((to_jsonb(u) - 'second_recordings')::text, ' ' ORDER BY u.id)) FROM music_disk_unit u"
+
+/* Of the album's songs: each file's name to the edition (1 or 2) and place of
+ * its track, "=" when its recording is the track's. */
+#define SONGS_AT_SQL \
+	"SELECT string_agg(substring(lf.rel_path FROM '([0-9]+) - [^/]*$') || coalesce('>' || right(r.mbid, 1) || '.' ||" \
+	" t.position || CASE WHEN f.recording_id = t.recording_id THEN '=' ELSE '!' END, '>none'), ' ' ORDER BY lf.rel_path)" \
+	" FROM music_file f JOIN library_file lf ON lf.id = f.file_id LEFT JOIN meta_music_track t ON t.id = f.track_id" \
+	" LEFT JOIN meta_music_release r ON r.id = t.release_id"
+
+#define ALL_ON(edition) \
+	"01>" edition ".1= 02>" edition ".2= 03>" edition ".3= 04>" edition ".4= 05>" edition ".5= 06>" edition ".6= 07>" \
+	edition ".7= 08>" edition ".8= 09>" edition ".9= 10>" edition ".10= 11>" edition ".11= 12>" edition ".12="
+
+static void
+assert_songs(
+	Fixture     *fx,
+	const gchar *expected
+){
+	g_autofree gchar *got = axis_test_db_query(fx->t->db, SONGS_AT_SQL);
+
+	g_assert_cmpstr(got, ==, expected);
+}
+
+/* The release @mbid chosen by a person for the one album (%NULL: the choice
+ * dropped).  Nothing but its songs changes by it: no folder's row, no file,
+ * and MusicBrainz is asked nothing. */
+static void
+choose(
+	Fixture     *fx,
+	const gchar *mbid
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *units = axis_test_db_query(fx->t->db, UNITS_SQL);
+	g_autofree gchar *files = snapshot(fx);
+	g_autofree gchar *units_after = NULL;
+	g_autofree gchar *files_after = NULL;
+	const guint asked = axis_test_musicbrainz_requests(fx->mb);
+	const gint64 album = n(fx, "SELECT id FROM music_album");
+	const gint64 release = mbid != NULL ? n(fx, "SELECT id FROM meta_music_release WHERE mbid = '%s'", mbid) : 0;
+	gboolean ok;
+
+	ok = axis_music_choose_release(fx->music, album, release, "root", &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	units_after = axis_test_db_query(fx->t->db, UNITS_SQL);
+	g_assert_cmpstr(units_after, ==, units);
+	files_after = snapshot(fx);
+	g_assert_cmpstr(files_after, ==, files);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+}
+
+/* The last words of the history's newest entry of a choice. */
+static void
+assert_choice_said(
+	Fixture     *fx,
+	const gchar *ending
+){
+	g_autofree gchar *said = q(fx, "SELECT text FROM music_event WHERE kind = 'release_chosen' ORDER BY id DESC LIMIT 1");
+
+	if (!g_str_has_suffix(said, ending))
+		g_error("the history says \"%s\"", said);
+}
+
+/* The history's newest entry of a choice has @words. */
+static void
+assert_choice_has(
+	Fixture     *fx,
+	const gchar *words
+){
+	g_autofree gchar *said = q(fx, "SELECT text FROM music_event WHERE kind = 'release_chosen' ORDER BY id DESC LIMIT 1");
+
+	if (said == NULL || strstr(said, words) == NULL)
+		g_error("the history says \"%s\"", said);
+}
+
+/* That a choice of @mbid, with @accept, is not made, by error @code whose
+ * words have @words: nothing at all is changed by it.  How many tracks with a
+ * song it would have left. */
+static gint64
+not_chosen(
+	Fixture        *fx,
+	const gchar    *mbid,
+	gint64          accept,
+	AxisMusicError  code,
+	const gchar    *words
+){
+	static const gchar everything[] = "SELECT (SELECT md5(string_agg(f::text, ' ' ORDER BY f.id)) FROM music_file f)"
+		" || (SELECT md5(string_agg(u::text, ' ' ORDER BY u.id)) FROM music_disk_unit u) || (SELECT md5(a::text)"
+		" FROM music_album a) || (SELECT count(*) FROM music_event)";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = axis_test_db_query(fx->t->db, everything);
+	g_autofree gchar *after = NULL;
+	gint64 songs = -1;
+
+	g_assert_false(axis_music_choose_release_asked(fx->music, n(fx, "SELECT id FROM music_album"), mbid != NULL ? n(fx,
+		"SELECT id FROM meta_music_release WHERE mbid = '%s'", mbid) : 0, accept, &songs, "root", &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, (gint)code);
+	if (strstr(error->message, words) == NULL)
+		g_error("the error says \"%s\"", error->message);
+	after = axis_test_db_query(fx->t->db, everything);
+	g_assert_cmpstr(after, ==, before);
+	return songs;
+}
+
+/* The songs of the album's standard edition, in one folder, recognized; its
+ * deluxe edition has recordings of its own. */
+static void
+standard_recognized(Fixture *fx)
+{
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "A Folder/Copperfen Nights", "sure -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "'"), ==, 1);
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_recording (mbid, title, length_ms)"
+		" SELECT 'dddddddd-0000-4000-8000-0000000000' || to_char(t.position, 'FM00'), t.title, t.length_ms"
+		" FROM meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C2 "';"
+		"UPDATE meta_music_track t SET recording_id = c.id FROM meta_music_recording c, meta_music_release r"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" AND c.mbid = 'dddddddd-0000-4000-8000-0000000000' || to_char(t.position, 'FM00')");
+	assert_songs(fx, ALL_ON("1"));
+}
+
+/*
+ * Spec (music): A chosen release.  The songs of an album recognized as its
+ * standard edition are matched to the tracks of the deluxe one when a person
+ * chooses it, also one 8 seconds off by its length.  No folder is
+ * recognized again by it, then or by a later run, and a second copy stays
+ * one.  Without the choice the songs are matched to the first release again.
+ */
+static void
+test_choose_matches_songs(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	/* (Track 3 is 8 seconds longer there.) */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET length_ms = 191000 FROM meta_music_release r"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 3");
+	/* (How the releases were chosen is recorded by a run of its own.) */
+	(void)identify(fx);
+
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	assert_choice_said(fx, " 12 of its 12 songs in the library are matched to that release's tracks.");
+	{
+		g_autofree gchar *before = axis_test_db_query(fx->t->db, UNITS_SQL);
+		g_autofree gchar *after = NULL;
+		AxisMusicIdentifyReport report = identify(fx);
+
+		g_assert_cmpuint(report.looked, ==, 0);
+		after = axis_test_db_query(fx->t->db, UNITS_SQL);
+		g_assert_cmpstr(after, ==, before);
+		assert_songs(fx, ALL_ON("2"));
+	}
+
+	choose(fx, NULL);
+	assert_songs(fx, ALL_ON("1"));
+	assert_choice_said(fx, " 12 of its 12 songs in the library are matched to that release's tracks.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE length_off_ms IS NOT NULL"), ==, 0);
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	assert_songs(fx, ALL_ON("1"));
+}
+
+/* The deluxe edition's first 12 tracks have the recordings of the standard
+ * edition's again, as editions mostly do. */
+static void
+share_recordings(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET recording_id = o.recording_id FROM meta_music_track o,"
+		" meta_music_release r, meta_music_release s WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" AND s.id = o.release_id AND s.mbid = '" AXIS_TEST_MB_C1 "' AND o.position = t.position");
+}
+
+/* The songs on tracks 1 and 2 put on each other's. */
+static void
+cross_two(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db, "CREATE TEMP TABLE was AS SELECT f.id, t.position, t.release_id FROM music_file f"
+		" JOIN meta_music_track t ON t.id = f.track_id WHERE t.position <= 2;"
+		"UPDATE music_file SET track_id = NULL WHERE id IN (SELECT id FROM was);"
+		"UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM was JOIN meta_music_track t"
+		" ON t.release_id = was.release_id AND t.position = 3 - was.position WHERE f.id = was.id; DROP TABLE was");
+}
+
+/* An album whose release was chosen before Axis matched its songs by it
+ * keeps them where they are, whatever runs, until a person chooses it again:
+ * then also two that are on each other's track go to their own.  A choice
+ * dropped changes nothing of songs that are all on the release that counts
+ * after it. */
+static void
+test_choose_only_by_a_person(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET chosen_release_id = (SELECT id FROM meta_music_release"
+		" WHERE mbid = '" AXIS_TEST_MB_C2 "')");
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_songs(fx, ALL_ON("1"));
+	{
+		g_autofree gchar *before = NULL;
+
+		cross_two(fx);
+		before = axis_test_db_query(fx->t->db, SONGS_AT_SQL);
+		g_assert_true(g_str_has_prefix(before, "01>1.2= 02>1.1= "));
+		choose(fx, NULL);
+		assert_songs(fx, before);
+	}
+
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	cross_two(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+}
+
+/* A file that recognition has not read as it is now is known by its name and
+ * by the length of the library's probe: without a length, nothing says which
+ * track it is, unless Axis has it as a recording that the release has. */
+static void
+test_choose_by_name(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	/* (Of each file another time of change was recorded than it has, or
+	 * another size.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET title = 'Another Song', track = 9, mtime_nsec ="
+		" mtime_nsec + CASE WHEN mtime_nsec < 1000 THEN 1 ELSE -1 END;"
+		"DELETE FROM media_info; UPDATE music_file SET length_ms = NULL");
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, -1, AXIS_MUSIC_ERROR_REFUSED, "none of the album's songs in the library is a track"
+		" of that release, by its recording or by its title and length. Nothing was changed.");
+	axis_test_db_exec(fx->t->db, "INSERT INTO media_info (file_id, status, probe_version, file_size, mtime_sec,"
+		" mtime_nsec, ctime_sec, ctime_nsec, inode, container, duration_ms) SELECT lf.id, 'ok', 1, lf.size, lf.mtime_sec,"
+		" lf.mtime_nsec, 0, 0, lf.inode, 'flac', t.length_ms FROM library_file lf JOIN music_file f ON f.file_id = lf.id"
+		" JOIN meta_music_track t ON t.id = f.track_id");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file m SET mtime_nsec = lf.mtime_nsec, size = m.size + 1"
+		" FROM library_file lf WHERE lf.id = m.file_id");
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_songs(fx, ALL_ON("1"));
+	/* By their recordings, without a length: not with the title of another
+	 * song in their tags, and with none there. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file m SET size = m.size - 1, duration_ms = NULL;"
+		"DELETE FROM media_info");
+	share_recordings(fx);
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, -1, AXIS_MUSIC_ERROR_REFUSED, "none of the album's songs");
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET title = NULL");
+	/* (Nor against the number in their tags, 9 in each still.) */
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>1.5= 06>1.6= 07>1.7= 08>1.8= 09>2.9= 10>1.10= 11>1.11="
+		" 12>1.12=");
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET track = NULL");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+}
+
+/*
+ * Spec (music): A song that is no track of the chosen release.  Of the deluxe
+ * edition's songs 1 to 5 and 13 to 15, the standard edition of 12 has the
+ * first five: they go to its tracks, and the others keep theirs, though it
+ * has free tracks of about their length.  A song whose file is not there
+ * keeps its own.  A song on a track that is another's gives it up.
+ */
+static void
+test_choose_song_on_no_track(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const deluxe[] = {
+		"-f", "mp3", "-a", "Bo Sample", "-A", "Copperfen Nights", "-R", AXIS_TEST_MB_C2, "-y", "2019", NULL
+	};
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, deluxe, 1, 5);
+	make_tracks(fx, ALBUM_DIR, deluxe, 13, 15);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_music_fetch_releases(fx->music, n(fx, "SELECT title_id FROM music_album"), NULL, &error));
+		g_assert_no_error(error);
+	}
+	assert_songs(fx, "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 13>2.13= 14>2.14= 15>2.15=");
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET state = 'missing', missing_at = now(), suspected_at = now(),"
+		" suspected_scan_id = 1, suspected_boot_id = 'x', suspected_boottime_us = 1 WHERE rel_path LIKE '%/05 - %'");
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>2.5= 13>2.13= 14>2.14= 15>2.15=");
+	assert_choice_said(fx, " 4 of its 7 songs in the library are matched to that release's tracks. Nothing says which"
+		" track these are: 13 - Copperfen Morning.mp3, 14 - Placeholder Waltz.mp3 and 15 - Almanac.mp3.");
+
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = NULL FROM library_file lf WHERE lf.id = f.file_id"
+		" AND lf.rel_path LIKE '%/02 - %';"
+		"UPDATE music_file f SET track_id = t.id FROM library_file lf, meta_music_track t JOIN meta_music_release r"
+		" ON r.id = t.release_id WHERE lf.id = f.file_id AND lf.rel_path LIKE '%/13 - %' AND t.position = 2"
+		" AND r.mbid = '" AXIS_TEST_MB_C1 "'");
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>2.5= 13>none 14>2.14= 15>2.15=");
+	/* (Its recording went with the track.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE recording_id IS NULL"), ==, 1);
+}
+
+/* What the album is counted against, "edition songs/tracks", and whether the
+ * scheduler would search for it. */
+static void
+assert_counted(
+	Fixture     *fx,
+	const gchar *expected
+){
+	g_autofree gchar *got = axis_test_db_query(fx->t->db, "SELECT (SELECT right(r.mbid, 1) FROM meta_music_release r"
+		" WHERE r.id = " AXIS_MUSIC_COUNTED_SQL ") || ' ' || " AXIS_MUSIC_SONGS_SQL " || '/' || " AXIS_MUSIC_TRACKS_SQL
+		" || CASE WHEN a.get_missing AND NOT " AXIS_MUSIC_WHOLE_SQL " THEN ' due' ELSE '' END FROM music_album a");
+
+	g_assert_cmpstr(got, ==, expected);
+}
+
+/*
+ * Spec (music): A song that is no track of the chosen release.  Songs of the
+ * deluxe edition whose numbers, lengths and nearly whose titles are those of
+ * tracks that the standard one has and the album lacks: a live take, the
+ * second part, and a title of a few other letters.  Each keeps its own track
+ * and is named.
+ */
+static void
+test_choose_other_songs(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const versions[] = {
+		"Live", "Remix", "Demo", "Acoustic", "Instrumental", "Part 2", "2", NULL
+	};
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	/* (The files are the deluxe edition's 1 to 4, and its 13 to 15 as 5, 10
+	 * and 9.) */
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file f USING library_file lf WHERE lf.id = f.file_id"
+		" AND lf.rel_path ~ '/(06|07|08|11|12) - ';"
+		"UPDATE meta_music_track t SET title = x.title, length_ms = x.length FROM meta_music_release r, (VALUES"
+		" (13, 'Harbour Clerk (Live)', 186000), (14, 'The Ledger, Part 2', 191000), (15, 'Paper Goats', 189000))"
+		" x (position, title, length) WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" AND t.position = x.position;"
+		"UPDATE meta_music_track SET title = 'The Ledger, Part 1' WHERE position = 10;"
+		"UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file lf, meta_music_track t"
+		" JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id AND r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" AND ((lf.rel_path LIKE '%/05 - %' AND t.position = 13) OR (lf.rel_path LIKE '%/10 - %' AND t.position = 14)"
+		" OR (lf.rel_path LIKE '%/09 - %' AND t.position = 15));"
+		"UPDATE music_disk_file m SET title = t.title, duration_ms = t.length_ms FROM music_file f JOIN meta_music_track t"
+		" ON t.id = f.track_id WHERE f.file_id = m.file_id AND t.position > 12");
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>2.13= 09>2.15= 10>2.14=");
+	assert_choice_said(fx, " 4 of its 7 songs in the library are matched to that release's tracks. Nothing says which"
+		" track these are: 05 - Harbour Clerk.flac, 09 - Paper Boats.flac and 10 - The Ledger.flac.");
+	assert_counted(fx, "1 4/12");
+
+	/* One that is on such a track already, by a match that was wrong: it is
+	 * off it once the songs are matched again, by any word of a version, also
+	 * when another edition has that recording. */
+	for (i = 0; versions[i] != NULL; i++) {
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id"
+			" FROM library_file lf, meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id ="
+			" f.file_id AND r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 5 AND lf.rel_path LIKE '%%/05 - %%';"
+			"UPDATE music_disk_file m SET title = 'Harbour Clerk (%s)' FROM library_file lf WHERE lf.id = m.file_id"
+			" AND lf.rel_path LIKE '%%/05 - %%'", versions[i]);
+
+		if (i == 3)
+			share_recordings(fx);
+		axis_test_db_exec(fx->t->db, sql);
+		choose(fx, AXIS_TEST_MB_C1);
+		assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>none 09>2.15= 10>2.14=");
+	}
+}
+
+/*
+ * A song whose file names a recording that the chosen release has is on that
+ * recording's track, whatever its number: two songs of one title that the two
+ * editions have in another order, one whose title tag is wrong, and one that is
+ * 20 seconds longer there.  The recording that the file names counts before
+ * the one that it is matched to.  A second press changes nothing.
+ */
+static void
+test_choose_by_recording(Fixture *fx, gconstpointer data)
+{
+	static const gchar in_order[] = "01>2.2= 02>2.3= 03>2.10= 04>2.5= 05>2.6= 06>2.7= 07>2.8= 08>2.9= 09>2.4= 10>2.11="
+		" 11>2.12= 12>2.13=";
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	share_recordings(fx);
+	/* (An intro first there, so that each number is one more.) */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track SET title = 'Interlude', length_ms = 180000 + position * 100"
+		" WHERE position IN (3, 9);"
+		"UPDATE music_disk_file SET title = 'Interlude', duration_ms = 180000 + track * 100 WHERE track IN (3, 9);"
+		"UPDATE music_disk_file m SET title = CASE WHEN m.track = 2 THEN 'Qwx Jkv Zpy' ELSE m.title END, recording_id ="
+		" c.mbid FROM music_file f JOIN meta_music_recording c ON c.id = f.recording_id WHERE f.file_id = m.file_id"
+		" AND m.track IN (2, 3, 4, 9);"
+		"CREATE TEMP TABLE w AS SELECT t.id, t.position, t.recording_id, t.length_ms FROM meta_music_track t"
+		" JOIN meta_music_release r ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position IN (3, 9);"
+		"UPDATE meta_music_track t SET recording_id = w.recording_id, length_ms = w.length_ms FROM w"
+		" WHERE t.id IN (SELECT id FROM w) AND w.position = 12 - t.position; DROP TABLE w;"
+		"UPDATE meta_music_track t SET position = position + 100 FROM meta_music_release r WHERE r.id = t.release_id"
+		" AND r.mbid = '" AXIS_TEST_MB_C2 "';"
+		"UPDATE meta_music_track SET position = position - 99 WHERE position > 100;"
+		"UPDATE meta_music_track SET length_ms = length_ms + 20000 WHERE position = 5 AND title = 'A Quiet Orchard'");
+	for (i = 0; i < 2; i++) {
+		choose(fx, AXIS_TEST_MB_C2);
+		assert_songs(fx, in_order);
+	}
+	/* (As it is on a track by its title and number, how far off it is is
+	 * recorded.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET track = 5 WHERE title = 'A Quiet Orchard'");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, in_order);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE length_off_ms < -10000"), ==, 1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET track = 4 WHERE title = 'A Quiet Orchard'");
+
+	/* The file of the wrong title names the recording of track 13's song, the
+	 * file of which is away. */
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET state = 'missing', missing_at = now(), suspected_at = now(),"
+		" suspected_scan_id = 1, suspected_boot_id = 'x', suspected_boottime_us = 1 WHERE rel_path LIKE '%/12 - %';"
+		"UPDATE music_disk_file m SET recording_id = c.mbid FROM meta_music_recording c JOIN meta_music_track t"
+		" ON t.recording_id = c.id JOIN meta_music_release r ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" AND t.position = 13 AND m.title = 'Qwx Jkv Zpy'");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.2= 02>2.13= 03>2.10= 04>2.5= 05>2.6= 06>2.7= 07>2.8= 08>2.9= 09>2.4= 10>2.11= 11>2.12="
+		" 12>none");
+	/* (The one that is away gave its recording up too.) */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE recording_id IS NULL"), ==, 1);
+}
+
+/*
+ * A release that has one recording on two tracks: the number says which, and
+ * where it does not, the song is on neither, however near its length is.
+ */
+static void
+test_choose_recording_twice(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	share_recordings(fx);
+	/* (Track 14 is track 2's recording again, 3 seconds longer.) */
+#define TWICE "UPDATE meta_music_track t SET recording_id = o.recording_id, title = o.title, length_ms = o.length_ms + "
+#define TWICE_OF " FROM meta_music_track o, meta_music_release r WHERE r.id = t.release_id AND r.mbid = '" \
+	AXIS_TEST_MB_C2 "' AND o.release_id = r.id AND o.position = 2 AND t.position = 14"
+	axis_test_db_exec(fx->t->db, TWICE "3000" TWICE_OF ";"
+		"UPDATE music_disk_file SET track = 14 WHERE track = 2");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.14= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	choose(fx, AXIS_TEST_MB_C1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET track = 40 WHERE track = 14");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>1.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	choose(fx, AXIS_TEST_MB_C1);
+	axis_test_db_exec(fx->t->db, TWICE "100" TWICE_OF);
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>1.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	assert_choice_said(fx, " Nothing says which track this one is: 02 - Lantern Weather.flac.");
+}
+
+/*
+ * Two discs, each with an "Intro" of one length as its first track: the disc
+ * that the files state says which is which, and without it neither is on one,
+ * also where an earlier match had them there.
+ */
+static void
+test_choose_discs(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_medium (release_id, position, format, track_count)"
+		" SELECT id, 2, 'CD', 8 FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "';"
+		"UPDATE meta_music_track t SET medium = 2, position = t.position - 7 FROM meta_music_release r"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position > 7;"
+		"UPDATE meta_music_track t SET title = 'Intro', length_ms = 181000 FROM meta_music_release r WHERE r.id = t.release_id"
+		" AND r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 1;"
+		/* (By their paths the second disc's file comes first.) */
+		"UPDATE music_disk_file SET disc = CASE WHEN track > 7 THEN 2 ELSE 1 END, track = CASE WHEN track > 7"
+		" THEN track - 7 ELSE track END;"
+		"UPDATE music_disk_file SET title = 'Intro', duration_ms = 181000, disc = 3 - disc WHERE track = 1");
+	choose(fx, AXIS_TEST_MB_C2);
+#define ON_DISCS "SELECT string_agg(substring(lf.rel_path FROM '([0-9]+) - [^/]*$') || '>' || right(r.mbid, 1) || '.' ||" \
+	" t.medium || '.' || t.position, ' ' ORDER BY lf.rel_path) FROM music_file f JOIN library_file lf ON lf.id = f.file_id" \
+	" JOIN meta_music_track t ON t.id = f.track_id JOIN meta_music_release r ON r.id = t.release_id"
+	{
+		g_autofree gchar *got = axis_test_db_query(fx->t->db, ON_DISCS);
+
+		g_assert_cmpstr(got, ==, "01>2.2.1 02>2.1.2 03>2.1.3 04>2.1.4 05>2.1.5 06>2.1.6 07>2.1.7 08>2.1.1 09>2.2.2"
+			" 10>2.2.3 11>2.2.4 12>2.2.5");
+	}
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET disc = NULL");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_choice_said(fx, " 10 of its 12 songs in the library are matched to that release's tracks. Nothing says which"
+		" track these are: 01 - Copperfen Nights.flac and 08 - Example Bay.flac.");
+	{
+		g_autofree gchar *got = axis_test_db_query(fx->t->db, ON_DISCS " WHERE lf.rel_path ~ '/0[18] - '");
+
+		g_assert_cmpstr(got, ==, NULL);
+	}
+}
+
+/*
+ * A song that gives its track up gives up its recording too: file 02 says that
+ * it is track 3's song now, and file 03 says nothing that fits.
+ */
+static void
+test_choose_gives_up(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET title = 'Qqqq', duration_ms = 9000, track = 77 WHERE track = 3;"
+		"UPDATE music_disk_file SET title = 'The Saltmere Road', duration_ms = 183000, track = 3 WHERE track = 2");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.3= 03>none 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE recording_id IS NULL"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(DISTINCT recording_id) FROM music_file"), ==, 11);
+}
+
+/*
+ * A second copy that is read again after a choice, since a person's tagger
+ * wrote its files, and one that is put on the disk after it (@data "new"),
+ * are second copies still: no song of the album more, and none is lost.
+ */
+static void
+test_choose_second_copy(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const again[] = { "-a", "Bo Sample", "-A", "Copperfen Nights", "-y", "2020", NULL };
+
+	if (!tools(fx))
+		return;
+	if (data == NULL)
+		make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	/* (And two songs of the album that a copy is known by nothing but their
+	 * files: one that is on no track, and one that has kept its own.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = NULL, recording_id = NULL FROM library_file lf"
+		" WHERE lf.id = f.file_id AND lf.rel_path LIKE 'A Folder/%/07 - %';"
+		"UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file lf, meta_music_track t"
+		" JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id AND r.mbid = '" AXIS_TEST_MB_C1 "'"
+		" AND t.position = 8 AND lf.rel_path LIKE 'A Folder/%/08 - %'");
+	make_tracks(fx, "Z Folder/Copperfen Nights", again, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 12);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.rel_path LIKE 'Z Folder/%%'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE code = 'second_copy'"), ==, 12);
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+
+	/* An album whose copy was taken for songs of it: its page and its history
+	 * say that they are other files of songs that it has. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, came)"
+		" SELECT a.id, lf.id, t.id, t.recording_id, 'FLAC', 'identify' FROM music_album a, library_file lf,"
+		" meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.rel_path LIKE 'Z Folder/%/01 - %'"
+		" AND t.position = 1 AND r.mbid = '" AXIS_TEST_MB_C1 "'");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_choice_said(fx, " 12 of its 13 songs in the library are matched to that release's tracks. Another file is on"
+		" the track of this one: Z Folder/Copperfen Nights/01 - Copperfen Nights.flac (A Folder/Copperfen Nights/01 -"
+		" Copperfen Nights.flac is on the track).");
+}
+
+/*
+ * The recordings of a second copy's files are changed each at its place, when
+ * the songs of the album are: each file is recorded with its own song's.
+ */
+static void
+test_choose_second_order(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u, unnest(u.second_files, u.second_recordings) AS s (file,"
+		" recording) JOIN library_file lf ON lf.id = s.file JOIN meta_music_track t ON t.recording_id = s.recording"
+		" JOIN meta_music_release r ON r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'"
+		" WHERE lf.rel_path LIKE '%%/' || to_char(t.position, 'FM00') || ' - %%'"), ==, 12);
+}
+
+/*
+ * The choice dropped, when the release that the songs were matched to before
+ * it is no longer listed: they go to that one's tracks all the same, and the
+ * album, which is to be got, is not searched for because of it.
+ */
+static void
+test_choose_dropped_gone(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET get_missing = true");
+	assert_counted(fx, "1 12/12");
+	/* (A deluxe edition of the same 12 songs.) */
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_music_track WHERE position > 12;"
+		"UPDATE meta_music_release SET track_count = 12");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_counted(fx, "2 12/12");
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_release SET gone = true WHERE mbid = '" AXIS_TEST_MB_C1 "'");
+	choose(fx, NULL);
+	assert_songs(fx, ALL_ON("1"));
+	assert_counted(fx, "1 12/12");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 1);
+}
+
+/*
+ * A choice dropped by which some songs fit no track of the release that counts
+ * then: they are named, and Get this album is turned off, and said to be, in
+ * place of a search for songs that the album has.  One by which none fits is
+ * refused, and nothing changes.
+ */
+static void
+test_choose_dropped_nothing(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_music_track WHERE position > 12;"
+		"UPDATE meta_music_release SET track_count = 12; UPDATE music_album SET get_missing = true");
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = 'Another Song ' || chr(64 + t.position)"
+		" FROM meta_music_release r WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C1 "'");
+	g_assert_false(axis_music_choose_release(fx->music, n(fx, "SELECT id FROM music_album"), 0, "root", &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
+	assert_songs(fx, ALL_ON("2"));
+	assert_counted(fx, "2 12/12");
+
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = o.title FROM meta_music_track o"
+		" WHERE o.release_id <> t.release_id AND o.position = t.position AND t.title LIKE 'Another%' AND t.position < 12");
+	choose(fx, NULL);
+	assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>1.5= 06>1.6= 07>1.7= 08>1.8= 09>1.9= 10>1.10= 11>1.11="
+		" 12>2.12=");
+	assert_counted(fx, "1 11/12");
+	assert_choice_said(fx, " The album lacks more songs of that release, so Get this album is off now: Axis does not look"
+		" for them until you turn it on. 11 of its 12 songs in the library are matched to that release's tracks. Nothing"
+		" says which track this one is: 12 - Last Ferry.flac.");
+}
+
+/* A release of more tracks than Axis matches: no song would be on it, so it
+ * is not chosen, and it says why. */
+static void
+test_choose_too_many(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_track (mbid, release_id, medium, position, title, length_ms,"
+		" recording_id) SELECT 'abababab-0000-4000-8000-' || lpad(g::text, 12, '0'), r.id, 1, g, 'Filler ' || g, 60000,"
+		" (SELECT min(id) FROM meta_music_recording) FROM meta_music_release r, generate_series(16, 201) g"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C2 "'");
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, -1, AXIS_MUSIC_ERROR_REFUSED, "Axis can't match them to it: it matches at most 200"
+		" songs to a release of at most 200 tracks.");
+	assert_songs(fx, ALL_ON("1"));
+}
+
+/* The deluxe edition's tracks of @where (SQL, of its track t) are other songs. */
+static void
+other_titles(
+	Fixture     *fx,
+	const gchar *mbid,
+	const gchar *where
+){
+	g_autofree gchar *sql = g_strdup_printf("UPDATE meta_music_track t SET title = 'Another Song ' || chr(64 + t.position)"
+		" FROM meta_music_release r WHERE r.id = t.release_id AND r.mbid = '%s' AND %s", mbid, where);
+
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+/*
+ * Spec (music): A choice that would leave fewer songs.  It is not made until
+ * a person says yes to how many: then the songs that are no track of the
+ * release are named and Get this album is turned off, which is said.  The
+ * person goes back, and has every song on the release from before.  A choice
+ * by which none of the songs would be on the release is refused, but for the
+ * release that counts without a choice, so that there is always a way back.
+ */
+static void
+test_choose_fewer(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 songs = 0;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET get_missing = true");
+	other_titles(fx, AXIS_TEST_MB_C2, "t.position BETWEEN 6 AND 12");
+	g_assert_cmpint(not_chosen(fx, AXIS_TEST_MB_C2, G_MAXINT64, AXIS_MUSIC_ERROR_ASK, " (deluxe edition). The album would"
+		" have songs for 5 of its 15 tracks; of the release that counts now it has them for 12 of 12. Nothing says which"
+		" track these are: "), ==, 5);
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, G_MAXINT64, AXIS_MUSIC_ERROR_ASK, "5 of the album's 12 songs in the library would"
+		" be on the tracks of the release of ");
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, G_MAXINT64, AXIS_MUSIC_ERROR_ASK, "Get this album would be turned off, so that Axis doesn't"
+		" look for the songs that the album would lack. 5 of the album's 12 songs");
+	/* (A yes to more songs than it leaves now, or fewer, is none.) */
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, 6, AXIS_MUSIC_ERROR_ASK, "5 of the album's 12 songs");
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, 4, AXIS_MUSIC_ERROR_ASK, "5 of the album's 12 songs");
+	g_assert_true(axis_music_choose_release_asked(fx->music, n(fx, "SELECT id FROM music_album"), n(fx, "SELECT id FROM"
+		" meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "'"), 5, &songs, "root", &error));
+	g_assert_no_error(error);
+	assert_counted(fx, "2 5/15");
+	assert_choice_has(fx, " The album lacks more songs of that release, so Get this album is off now: Axis does not look"
+		" for them until you turn it on. 5 of its 12 songs in the library are matched to that release's tracks. Nothing"
+		" says which track these are: 06 - Tidewater.flac, ");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album WHERE get_missing"), ==, 0);
+
+	/* Back again, which leaves no fewer, so that nothing is asked. */
+	g_assert_true(axis_music_choose_release_asked(fx->music, n(fx, "SELECT id FROM music_album"), 0, G_MAXINT64, &songs,
+		"root", &error));
+	g_assert_no_error(error);
+	assert_songs(fx, ALL_ON("1"));
+	assert_counted(fx, "1 12/12");
+
+	/* None at all is refused; a deluxe edition that has every song, and 3
+	 * that the album lacks, is chosen without a question, and not got. */
+	other_titles(fx, AXIS_TEST_MB_C2, "t.position <= 12");
+	(void)not_chosen(fx, AXIS_TEST_MB_C2, 0, AXIS_MUSIC_ERROR_REFUSED, "none of the album's songs");
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = o.title FROM meta_music_track o"
+		" WHERE o.release_id <> t.release_id AND o.position = t.position AND t.title LIKE 'Another%';"
+		"UPDATE music_album SET get_missing = true");
+	g_assert_true(axis_music_choose_release_asked(fx->music, n(fx, "SELECT id FROM music_album"), n(fx, "SELECT id FROM"
+		" meta_music_release WHERE mbid = '" AXIS_TEST_MB_C2 "'"), G_MAXINT64, &songs, "root", &error));
+	g_assert_no_error(error);
+	assert_songs(fx, ALL_ON("2"));
+	assert_counted(fx, "2 12/15");
+
+	/* The way back to a release that nothing says the songs are of any more:
+	 * the choice can't be dropped, but that release can be chosen. */
+	other_titles(fx, AXIS_TEST_MB_C1, "true");
+	(void)not_chosen(fx, NULL, 0, AXIS_MUSIC_ERROR_REFUSED, "so the chosen release stays");
+	g_assert_cmpint(not_chosen(fx, AXIS_TEST_MB_C1, G_MAXINT64, AXIS_MUSIC_ERROR_ASK, "0 of the album's 12 songs"), ==, 0);
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_counted(fx, "1 0/12");
+
+	/* An album with no song in the library is got as the release chosen. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file; UPDATE music_album SET get_missing = true");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_counted(fx, "2 0/15 due");
+}
+
+/*
+ * Spec (music): Another version of a song of the chosen release.  A live take
+ * whose title credits a guest before it says so, with the studio song's number
+ * and length, is on no track of the standard edition; and titles that differ by
+ * a remaster and its year, each 4 seconds longer, are the songs.
+ */
+static void
+test_choose_whole_titles(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = t.title || CASE WHEN t.position % 2 = 0"
+		" THEN ' (2011 Remaster)' ELSE ' - Remastered 2011' END, length_ms = t.length_ms + 4000 FROM meta_music_release r"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = 'Harbour Clerk feat. Ada Sample (Live)', length_ms ="
+		" 186000 FROM meta_music_release r WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 13;"
+		"UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file lf, meta_music_track t"
+		" JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id AND lf.rel_path LIKE '%/05 - %'"
+		" AND t.position = 13 AND r.mbid = '" AXIS_TEST_MB_C2 "';"
+		"UPDATE music_disk_file SET title = 'Harbour Clerk feat. Ada Sample (Live)', duration_ms = 186000 WHERE track = 5");
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_songs(fx, "01>1.1= 02>1.2= 03>1.3= 04>1.4= 05>2.13= 06>1.6= 07>1.7= 08>1.8= 09>1.9= 10>1.10= 11>1.11="
+		" 12>1.12=");
+	assert_choice_has(fx, " Nothing says which track this one is: 05 - Harbour Clerk.flac.");
+}
+
+/*
+ * Spec (music): A song that its earlier match had as another.  A file that says
+ * "Paper Moths" is matched to "Paper Boats", whose recording the deluxe edition
+ * has too.  Where that has "Paper Moths" as another track, as long, the file
+ * goes there, whatever its number; where it has not, it is on no track of it,
+ * and is named with both titles.  A file without a title tag goes by the
+ * earlier match, and is named where its name says something else.
+ */
+static void
+test_choose_earlier_match(Fixture *fx, gconstpointer data)
+{
+	static const gchar named[] = " 11 of its 12 songs in the library are matched to that release's tracks. Nothing says"
+		" which track this one is: 09 - Paper Boats.flac (its title is \"Paper Moths\", and its earlier match is"
+		" \"Paper Boats\").";
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	share_recordings(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET title = 'Paper Moths' WHERE track = 9");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>1.9= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	assert_choice_said(fx, named);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = 'Paper Moths', length_ms = (SELECT duration_ms FROM"
+		" music_disk_file WHERE track = 9) FROM meta_music_release r WHERE r.id = t.release_id AND r.mbid = '"
+		AXIS_TEST_MB_C2 "' AND t.position = 15");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.15= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	assert_choice_said(fx, " 12 of its 12 songs in the library are matched to that release's tracks.");
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_choice_has(fx, " Nothing says which track this one is: 09 - Paper Boats.flac.");
+	/* (From the first release, as a person who chooses the edition that has
+	 * the song.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file"
+		" lf, meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id AND r.mbid = '"
+		AXIS_TEST_MB_C1 "' AND t.position = 9 AND lf.rel_path LIKE '%/09 - %'");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.15= 10>2.10= 11>2.11="
+		" 12>2.12=");
+
+	/* Without a title tag, by the recording that both editions have. */
+	choose(fx, AXIS_TEST_MB_C1);
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET track_id = t.id, recording_id = t.recording_id FROM library_file"
+		" lf, meta_music_track t JOIN meta_music_release r ON r.id = t.release_id WHERE lf.id = f.file_id AND r.mbid = '"
+		AXIS_TEST_MB_C1 "' AND t.position = 9 AND lf.rel_path LIKE '%/09 - %';"
+		"UPDATE music_disk_file SET title = NULL WHERE track = 9;"
+		"UPDATE meta_music_track SET title = 'Qwx Jkv' WHERE position = 9");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	assert_choice_said(fx, " Only an earlier match says the track of this one, in whose tags Axis has read no title:"
+		" 09 - Paper Boats.flac.");
+}
+
+/*
+ * A second copy of an album whose songs are all on no track is recorded with
+ * its files, and not looked at again while they are there; when they go, it is
+ * recognized again, and its songs become the album's, on the chosen release.
+ */
+static void
+test_choose_copy_of_no_track(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET track_id = NULL, recording_id = NULL");
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 12);
+#define COPY_OF_SQL "SELECT count(*) FROM music_disk_unit u, unnest(u.second_files, u.second_recordings) AS s (file, song)" \
+	" JOIN library_file z ON z.id = s.file JOIN library_file a ON a.id = -s.song" \
+	" WHERE substr(z.rel_path, 2) = substr(a.rel_path, 2) AND a.rel_path LIKE 'A Folder/%%'"
+	g_assert_cmpint(n(fx, COPY_OF_SQL), ==, 12);
+	{
+		AxisMusicIdentifyReport report = identify(fx);
+
+		g_assert_cmpuint(report.looked, ==, 0);
+	}
+	/* (Duplicates: neither copy holds a song that the other has not.) */
+	{
+		g_autoptr(GPtrArray) albums = NULL;
+		g_autoptr(GError) error = NULL;
+		const AxisMusicCopies *copies;
+		guint i;
+
+		g_assert_true(axis_music_copies_list(fx->music, 0, &albums, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(albums->len, ==, 1);
+		copies = g_ptr_array_index(albums, 0);
+		g_assert_cmpuint(copies->copies->len, ==, 2);
+		for (i = 0; i < copies->copies->len; i++)
+			g_assert_cmpuint(((const AxisMusicCopy *)g_ptr_array_index(copies->copies, i))->lost->len, ==, 0);
+		/* (The second one gone, the album has every song, so the switch stays.) */
+		g_assert_false(((const AxisMusicCopy *)g_ptr_array_index(copies->copies, 1))->own);
+		g_assert_false(((const AxisMusicCopy *)g_ptr_array_index(copies->copies, 1))->switch_off);
+	}
+	/* Songs that go on a track take the copy's record along, and one that
+	 * comes off its track again does too, as its copy says what it says. */
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	g_assert_cmpint(n(fx, COPY_OF_SQL), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u, unnest(u.second_recordings) AS s (song) JOIN music_file f"
+		" ON f.recording_id = s.song"), ==, 12);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track SET title = 'Qqqq' WHERE position = 3");
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track SET title = 'The Saltmere Road' WHERE position = 3");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file WHERE recording_id IS NULL"), ==, 1);
+	g_assert_cmpint(n(fx, COPY_OF_SQL), ==, 1);
+	{
+		AxisMusicIdentifyReport report = identify(fx);
+
+		g_assert_cmpuint(report.looked, ==, 0);
+	}
+
+	axis_test_db_exec(fx->t->db, "UPDATE music_file SET track_id = NULL, recording_id = NULL;"
+		"UPDATE music_disk_unit u SET second_recordings = ARRAY(SELECT -f.file_id FROM unnest(u.second_files) WITH ORDINALITY"
+		" AS s (file, place) JOIN library_file z ON z.id = s.file JOIN library_file a ON substr(z.rel_path, 2) ="
+		" substr(a.rel_path, 2) AND a.rel_path LIKE 'A Folder/%' JOIN music_file f ON f.file_id = a.id ORDER BY s.place)"
+		" WHERE u.code = 'second_copy'");
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	axis_test_db_exec(fx->t->db, "DELETE FROM library_file WHERE rel_path LIKE 'A Folder/%'");
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure -");
+	assert_songs(fx, ALL_ON("2"));
+}
+
+/* What Duplicates says that only the album's copy in @folder holds; %NULL:
+ * that it has no copy of the album to delete. */
+static void
+assert_lost(
+	Fixture     *fx,
+	const gchar *folder,
+	const gchar *expected
+){
+	g_autoptr(GPtrArray) albums = NULL;
+	g_autoptr(GError) error = NULL;
+	const AxisMusicCopies *copies;
+	guint i;
+
+	g_assert_true(axis_music_copies_list(fx->music, 0, &albums, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(albums->len, ==, expected != NULL ? 1 : 0);
+	if (expected == NULL)
+		return;
+	copies = g_ptr_array_index(albums, 0);
+	for (i = 0; i < copies->copies->len; i++) {
+		const AxisMusicCopy *copy = g_ptr_array_index(copies->copies, i);
+
+		if (g_str_has_prefix(copy->folder, folder)) {
+			g_autofree gchar *lost = axis_music_names_said(copy->lost, 20);
+
+			g_assert_cmpstr(lost, ==, expected);
+			return;
+		}
+	}
+	g_error("no copy is in %s", folder);
+}
+
+/*
+ * A file is a copy of an album's song on no track only when it is that song by
+ * its tags and its length.  Another song of the title, 2 seconds longer, that
+ * the chosen release has and the album lacks, becomes the album's: Duplicates
+ * does not offer its folder, and once another copy makes it list the album's
+ * folders, says that it is lost with that one, and the album's own song on no
+ * track with the album's.
+ */
+static void
+test_choose_copy_twin(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *twin = g_strdup_printf("13:%d:%s", tracks[6].seconds + 2, tracks[6].title);
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = o.title, length_ms = o.length_ms + 2000 FROM"
+		" meta_music_track o WHERE t.release_id = o.release_id AND t.position = 13 AND o.position = 7;"
+		"UPDATE music_file f SET track_id = NULL, recording_id = NULL FROM library_file lf WHERE lf.id = f.file_id"
+		" AND lf.rel_path LIKE 'A Folder/%/07 - %'");
+	make_tracks(fx, "Y Folder/Copperfen Nights", plain, 8, 12);
+	make_track(fx, "Y Folder/Copperfen Nights", plain, twin);
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT t.position FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" JOIN meta_music_track t ON t.id = f.track_id WHERE lf.rel_path LIKE 'Y Folder/%%'"), ==, 13);
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE path LIKE 'Y Folder/%%'"), ==, 5);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u, unnest(u.second_recordings) AS s (song) WHERE s.song < 0"),
+		==, 0);
+	assert_lost(fx, "Y Folder", NULL);
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 6);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	assert_lost(fx, "Y Folder", "Low Fen Light");
+	assert_lost(fx, "Z Folder", "");
+	assert_lost(fx, "A Folder", "Example Bay, Paper Boats, The Ledger, Marrowfield, Last Ferry and Low Fen Light");
+}
+
+/*
+ * A song that a choice takes off its track (03), or puts on another (09, @data
+ * "moved" that one alone), since its file says that it is another song: the
+ * second copy's file of the track's own song is no copy of it, and becomes the
+ * album's.
+ */
+static void
+test_choose_copy_other_song(Fixture *fx, gconstpointer data)
+{
+	const gboolean moved = data != NULL;
+
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file m SET title = CASE WHEN m.track = 3 THEN 'Qqqq' ELSE 'Paper Moths' END"
+		" FROM library_file lf WHERE lf.id = m.file_id AND lf.rel_path ~ '^A Folder/.*/0[39] - ';"
+		"UPDATE meta_music_track t SET title = 'Paper Moths', length_ms = o.length_ms FROM meta_music_track o"
+		" WHERE t.release_id = o.release_id AND t.position = 15 AND o.position = 9");
+	if (moved)
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET title = 'The Saltmere Road' WHERE track = 3");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, moved ? "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.15= 10>2.10= 11>2.11="
+		" 12>2.12=" : "01>2.1= 02>2.2= 03>none 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.15= 10>2.10= 11>2.11="
+		" 12>2.12=");
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_songs(fx, moved ? "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.15= 10>2.10= 11>2.11="
+		" 12>2.12= 09>2.9=" : "01>2.1= 02>2.2= 03>none 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.15= 10>2.10= 11>2.11="
+		" 12>2.12= 03>2.3= 09>2.9=");
+	assert_lost(fx, "Z Folder", NULL);
+}
+
+/*
+ * The chosen edition has song 3 plain, and as track 13 in another version (@data
+ * is what its title has more).  The album's file is that version, and its second
+ * copy the plain song: the copy does not go along to track 13, but becomes the
+ * album's song on track 3, so that Duplicates never offers it as one of which
+ * nothing is lost.
+ */
+static void
+test_choose_copy_version(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *put = g_strdup_printf("UPDATE meta_music_track SET title = 'The Saltmere Road%s', length_ms = 184000"
+		" WHERE position = 13; UPDATE music_disk_file m SET title = 'The Saltmere Road%s', duration_ms = 184000"
+		" FROM library_file lf WHERE lf.id = m.file_id AND lf.rel_path LIKE 'A Folder/%%/03 - %%'", (const gchar *)data,
+		(const gchar *)data);
+
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	axis_test_db_exec(fx->t->db, put);
+	choose(fx, AXIS_TEST_MB_C2);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_songs(fx, "01>2.1= 02>2.2= 03>2.13= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11="
+		" 12>2.12= 03>2.3=");
+	assert_lost(fx, "Z Folder", NULL);
+}
+
+/*
+ * A song on no track, and its copy, whose number is another.  The song goes on
+ * one of the two tracks of their title, by its number; nothing says that of the
+ * copy, which stays recorded as a copy of the song's file: Duplicates says that
+ * its song is lost with it.
+ */
+static void
+test_choose_copy_unsure(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track SET title = 'The Saltmere Road', length_ms = 183000"
+		" WHERE position = 13;"
+		"UPDATE music_disk_unit u SET second_recordings = ARRAY(SELECT CASE WHEN s.recording = f.recording_id THEN -f.file_id"
+		"  ELSE s.recording END FROM unnest(u.second_files, u.second_recordings) WITH ORDINALITY AS s (file, recording, place),"
+		"  music_file f JOIN meta_music_track t ON t.id = f.track_id WHERE t.position = 3 ORDER BY s.place)"
+		" WHERE u.code = 'second_copy';"
+		"UPDATE music_file f SET track_id = NULL, recording_id = NULL FROM meta_music_track t WHERE t.id = f.track_id"
+		" AND t.position = 3;"
+		"UPDATE music_disk_file m SET track = 40 FROM library_file lf WHERE lf.id = m.file_id"
+		" AND lf.rel_path LIKE 'Z Folder/%/03 - %'");
+	assert_lost(fx, "Z Folder", "");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	(void)identify(fx);
+	assert_unit(fx, "Z Folder/Copperfen Nights", "sure second_copy");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u, unnest(u.second_recordings) AS s (song) WHERE s.song < 0"),
+		==, 1);
+	assert_lost(fx, "Z Folder", "The Saltmere Road");
+}
+
+/*
+ * A folder recognized after a choice has another version (@data) of a song that
+ * the album has, which is a track of the chosen edition that the album lacks,
+ * while recognition takes it for the album's: it is the album's song on that
+ * track, and no copy.
+ */
+static void
+test_choose_version_after(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *put = g_strdup_printf("UPDATE meta_music_track SET title = 'The Saltmere Road%s', length_ms = 184000"
+		" WHERE position = 13", (const gchar *)data);
+	g_autofree gchar *version = g_strdup_printf("3:184:The Saltmere Road%s", (const gchar *)data);
+
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	share_recordings(fx);
+	axis_test_db_exec(fx->t->db, put);
+	choose(fx, AXIS_TEST_MB_C2);
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 2);
+	make_track(fx, "Z Folder/Copperfen Nights", plain, version);
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 4, 12);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT t.position FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" JOIN meta_music_track t ON t.id = f.track_id WHERE lf.rel_path LIKE 'Z Folder/%%'"), ==, 13);
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE path LIKE 'Z Folder/%%'"), ==, 11);
+	assert_lost(fx, "Z Folder", NULL);
+}
+
+/*
+ * A folder recognized after a choice.  Its songs that the album lacks go on the
+ * chosen release's tracks, though recognition matches the folder to another
+ * release; and those that it has are known, one by its title, which only the
+ * chosen release has, and one with a misspelt title by the track that recognition
+ * matched it to.  Of two songs of one title, the one that is not as long as the
+ * album's own, which is on no track, is a song that it lacks; and so is one as
+ * long as another such song of the album, whose title is not its own.
+ */
+static void
+test_choose_folder_after(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *wrong = g_strdup_printf("3:%d:The Saltmere Raod", tracks[2].seconds);
+	g_autofree gchar *twin = g_strdup_printf("13:%d:%s", tracks[6].seconds + 2, tracks[6].title);
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_file f USING library_file lf WHERE lf.id = f.file_id"
+		" AND lf.rel_path LIKE '%/12 - %';"
+		/* (Track 4 has another title on the standard edition now.) */
+		"UPDATE meta_music_track t SET title = t.title || 's' FROM meta_music_release r WHERE r.id = t.release_id"
+		" AND r.mbid = '" AXIS_TEST_MB_C1 "' AND t.position = 4");
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 2);
+	make_track(fx, "Z Folder/Copperfen Nights", plain, wrong);
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 4, 12);
+	scan(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u JOIN meta_music_release r ON r.id = u.release_id"
+		" WHERE r.mbid = '" AXIS_TEST_MB_C1 "' AND u.path LIKE 'Z Folder/%%'"), ==, 1);
+	assert_songs(fx, ALL_ON("2"));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.rel_path LIKE 'Z Folder/%%'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE path LIKE 'Z Folder/%%'"), ==, 11);
+
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = o.title, length_ms = o.length_ms + 2000 FROM"
+		" meta_music_track o WHERE t.release_id = o.release_id AND t.position = 13 AND o.position = 7;"
+		"UPDATE music_file f SET track_id = NULL, recording_id = NULL FROM library_file lf WHERE lf.id = f.file_id"
+		" AND (lf.rel_path LIKE 'A Folder/%/07 - %' OR lf.rel_path LIKE 'A Folder/%/05 - %');"
+		"UPDATE music_disk_file m SET title = 'Unlisted Hum' FROM library_file lf WHERE lf.id = m.file_id"
+		" AND lf.rel_path LIKE 'A Folder/%/05 - %'");
+	make_tracks(fx, "Y Folder/Copperfen Nights", plain, 5, 11);
+	make_track(fx, "Y Folder/Copperfen Nights", plain, twin);
+	scan(fx);
+	(void)identify(fx);
+	{
+		g_autofree gchar *got = q(fx, "SELECT string_agg(lf.rel_path || ' ' || t.position, ' ' ORDER BY t.position) FROM music_file f JOIN"
+			" library_file lf ON lf.id = f.file_id JOIN meta_music_track t ON t.id = f.track_id"
+			" WHERE lf.rel_path LIKE 'Y Folder/%%'");
+		g_autofree gchar *want = g_strdup_printf("Y Folder/Copperfen Nights/05 - Harbour Clerk.flac 5"
+			" Y Folder/Copperfen Nights/13 - %s.flac 13", tracks[6].title);
+
+		g_assert_cmpstr(got, ==, want);
+	}
+}
+
+/* (Files that name the deluxe edition.) */
+static const gchar *const of_deluxe[] = { "-a", "Bo Sample", "-A", "Copperfen Nights", "-R", AXIS_TEST_MB_C2, NULL };
+
+/* Track 13 of the deluxe edition is song 3 in another version, whose title has
+ * @note more. */
+static void
+version_of_three(
+	Fixture     *fx,
+	const gchar *note
+){
+	g_autofree gchar *put = g_strdup_printf("UPDATE meta_music_track SET title = 'The Saltmere Road%s', length_ms = 184000"
+		" WHERE position = 13; UPDATE meta_music_recording c SET title = t.title FROM meta_music_track t"
+		" WHERE t.recording_id = c.id AND t.position = 13", note);
+
+	axis_test_db_exec(fx->t->db, put);
+}
+
+/*
+ * The release that the album is matched to already is chosen.  Its file 13 is
+ * titled without the note of its track, as song 3, which the album has not, or
+ * with a harmless note instead (@data: the one, "|" and the other): no song goes
+ * on another track, and never file 13 on song 3's.  It is on none, and the history
+ * names it with both tracks, and nothing else.
+ */
+static void
+test_choose_note_dropped(Fixture *fx, gconstpointer data)
+{
+	g_auto(GStrv) notes = g_strsplit(data, "|", 2);
+	g_autofree gchar *put = g_strdup_printf("UPDATE music_disk_file SET title = 'The Saltmere Road%s', duration_ms = 184000"
+		" WHERE track = 13", notes[1]);
+	g_autofree gchar *said = g_strdup_printf(" 13 of its 14 songs in the library are matched to that release's tracks."
+		" Nothing says which track this one is: 13 - Copperfen Morning.flac (its title is that of track 3, \"The Saltmere"
+		" Road\", and its number that of track 13, \"The Saltmere Road%s\").", notes[0]);
+
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, of_deluxe, 1, 2);
+	make_tracks(fx, ALBUM_DIR, of_deluxe, 4, 15);
+	scan(fx);
+	(void)identify(fx);
+	assert_songs(fx, "01>2.1= 02>2.2= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11= 12>2.12= 13>2.13="
+		" 14>2.14= 15>2.15=");
+	version_of_three(fx, notes[0]);
+	axis_test_db_exec(fx->t->db, put);
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.2= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11= 12>2.12= 13>none"
+		" 14>2.14= 15>2.15=");
+	assert_choice_said(fx, said);
+}
+
+/* Track 5 of the standard edition is the deluxe one's 13, the same recording;
+ * and that has no song of the standard's old track 5 any more. */
+static void
+five_is_thirteen(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET title = o.title, length_ms = o.length_ms,"
+		" recording_id = o.recording_id FROM meta_music_track o, meta_music_release r, meta_music_release q"
+		" WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C1 "' AND q.id = o.release_id"
+		" AND q.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 5 AND o.position = 13;"
+		"UPDATE meta_music_track t SET title = 'Harbour Clerk' FROM meta_music_release q WHERE q.id = t.release_id"
+		" AND q.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 5");
+}
+
+/*
+ * The album is on the deluxe edition, whose track 13 is another version (@data)
+ * of song 3, which the album has not.  File 13 is titled without the note.  The
+ * standard edition, which has that recording as its track 5, is chosen: the
+ * number in the file is no track's there, and what is left against the title is
+ * the earlier match.  The song is not put on track 3, but on none, and named with
+ * both tracks.
+ */
+static void
+test_choose_renumbered(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *said = g_strdup_printf("13 - Copperfen Morning.flac (its title is that of track 3, \"The Saltmere"
+		" Road\", and its earlier match that of track 5, \"The Saltmere Road%s\")", (const gchar *)data);
+
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, of_deluxe, 1, 2);
+	make_tracks(fx, ALBUM_DIR, of_deluxe, 4, 15);
+	scan(fx);
+	(void)identify(fx);
+	version_of_three(fx, data);
+	five_is_thirteen(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_file SET title = 'The Saltmere Road', duration_ms = 184000"
+		" WHERE track = 13");
+	choose(fx, AXIS_TEST_MB_C1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+		" JOIN library_file lf ON lf.id = f.file_id WHERE lf.rel_path LIKE '%%/13 - %%' AND t.position <> 13"), ==, 0);
+	assert_choice_has(fx, said);
+}
+
+/*
+ * The album has every song of the chosen standard edition but 5, another version
+ * (@data) of song 3.  A folder of the deluxe edition recognized later has that
+ * one, as its number 13 and titled without the note, and no song 3: it is no copy
+ * of song 3, and Duplicates does not offer to delete the only file of it.
+ */
+static void
+test_choose_renumbered_after(Fixture *fx, gconstpointer data)
+{
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	share_recordings(fx);
+	version_of_three(fx, data);
+	five_is_thirteen(fx);
+	choose(fx, AXIS_TEST_MB_C1);
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 1, 2);
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 4, 4);
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 6, 12);
+	make_track(fx, "Y Folder/Copperfen Nights", of_deluxe, "13:184:The Saltmere Road");
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.rel_path LIKE 'Y Folder/%%/13 - %%'"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE path LIKE 'Y Folder/%%'"), ==, 10);
+	assert_lost(fx, "Y Folder", NULL);
+}
+
+/*
+ * The album has every song of the chosen edition but 13, another version (@data)
+ * of song 3.  A folder recognized later has that one, titled without the note,
+ * and no song 3: it is the album's song on track 13, and Duplicates does not
+ * offer to delete the only file of it.
+ */
+static void
+test_choose_note_dropped_after(Fixture *fx, gconstpointer data)
+{
+	if (!tools(fx))
+		return;
+	standard_recognized(fx);
+	share_recordings(fx);
+	version_of_three(fx, data);
+	make_tracks(fx, "A Folder/Copperfen Nights", plain, 14, 15);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 1, 2);
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 4, 12);
+	make_track(fx, "Y Folder/Copperfen Nights", of_deluxe, "13:184:The Saltmere Road");
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 14, 15);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_songs(fx, "01>2.1= 02>2.2= 03>2.3= 04>2.4= 05>2.5= 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11="
+		" 12>2.12= 14>2.14= 15>2.15= 13>2.13=");
+	g_assert_cmpint(n(fx, "SELECT cardinality(second_files) FROM music_disk_unit WHERE path LIKE 'Y Folder/%%'"), ==, 13);
+	assert_lost(fx, "Y Folder", NULL);
+}
+
+/*
+ * As test_choose_copy_version(), but the album's file is the plain song, whose
+ * recording both editions have, so that the choice does not move it, and its
+ * second copy is the other version (@data), which the chosen edition alone has.
+ * The copy is one of track 13 from the choice on: Duplicates says at once that
+ * it is lost with it, and it becomes the album's song.
+ */
+static void
+test_choose_copy_song_stays(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *put = g_strdup_printf("UPDATE music_disk_file m SET title = 'The Saltmere Road%s', duration_ms = 184000"
+		" FROM library_file lf WHERE lf.id = m.file_id AND lf.rel_path LIKE 'Z Folder/%%/03 - %%'", (const gchar *)data);
+	g_autofree gchar *lost = g_strdup_printf("The Saltmere Road%s", (const gchar *)data);
+
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	share_recordings(fx);
+	version_of_three(fx, data);
+	axis_test_db_exec(fx->t->db, put);
+	assert_lost(fx, "Z Folder", "");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	assert_lost(fx, "Z Folder", lost);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_songs(fx, ALL_ON("2") " 03>2.13=");
+	assert_lost(fx, "Z Folder", NULL);
+}
+
+/*
+ * Every song of the album is on its track of the chosen edition already, so that
+ * choosing it again changes none; but the tags of a second copy's file, corrected
+ * and scanned since, say now that it is another version (@data) of song 3, which
+ * that edition has as track 13: it is a copy of that from then on.
+ */
+static void
+test_choose_copy_corrected(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *put = g_strdup_printf("UPDATE music_disk_file m SET title = 'The Saltmere Road%s', duration_ms = 184000"
+		" FROM library_file lf WHERE lf.id = m.file_id AND lf.rel_path LIKE 'Z Folder/%%/03 - %%'", (const gchar *)data);
+	g_autofree gchar *lost = g_strdup_printf("The Saltmere Road%s", (const gchar *)data);
+
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	share_recordings(fx);
+	version_of_three(fx, data);
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	assert_lost(fx, "Z Folder", "");
+	axis_test_db_exec(fx->t->db, put);
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, ALL_ON("2"));
+	assert_lost(fx, "Z Folder", lost);
+}
+
+/*
+ * Songs 3 and 5 say one title and nothing that tells them apart, so that neither
+ * is on the one track of it; the second copy of 3 has that track's number too.
+ * The copy goes along with song 3, its file being one song with it, and is not
+ * recorded a second time as that track's.  Song 9 has the recording that 3 was
+ * of now, by which the copy is still known as the album's.
+ */
+static void
+test_choose_copy_once(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "Z Folder/Copperfen Nights", plain, 1, 12);
+	standard_recognized(fx);
+	choose(fx, AXIS_TEST_MB_C2);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_music_track t SET recording_id = o.recording_id FROM meta_music_track o,"
+		" meta_music_release r WHERE r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "' AND o.release_id = r.id"
+		" AND t.position IN (3, 9) AND o.position = 12 - t.position;"
+		"UPDATE meta_music_track SET title = 'Interlude', length_ms = 181000 WHERE position = 3;"
+		"UPDATE music_disk_file m SET title = 'Interlude', track = CASE WHEN lf.rel_path LIKE 'Z %' THEN 3 ELSE 40 + m.track END,"
+		" duration_ms = CASE m.track WHEN 3 THEN 180000 ELSE 182000 END FROM library_file lf WHERE lf.id = m.file_id"
+		" AND (lf.rel_path LIKE '%/03 - %' OR lf.rel_path LIKE 'A Folder/%/05 - %')");
+	choose(fx, AXIS_TEST_MB_C2);
+	assert_songs(fx, "01>2.1= 02>2.2= 03>none 04>2.4= 05>none 06>2.6= 07>2.7= 08>2.8= 09>2.9= 10>2.10= 11>2.11= 12>2.12=");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u, unnest(u.second_files, u.second_recordings)"
+		" AS s (file, song) JOIN library_file z ON z.id = s.file JOIN music_file f ON f.recording_id = s.song"
+		" JOIN library_file a ON a.id = f.file_id WHERE z.rel_path LIKE 'Z Folder/%%/03 - %%'"
+		" AND a.rel_path LIKE 'A Folder/%%/09 - %%'"), ==, 1);
+}
+
+/*
+ * The album's "Almanac" is on a track of the deluxe edition, while a person chose
+ * the standard one, which has no such song.  MusicBrainz has had another recording
+ * on that track since.  A folder recognized later has the same song: by the tags
+ * of the two files it is a copy of the album's, and no song of its own.
+ */
+static void
+test_choose_copy_other_release(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, "A Folder/Copperfen Nights", of_deluxe, 1, 15);
+	scan(fx);
+	(void)identify(fx);
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_music_fetch_releases(fx->music, n(fx, "SELECT title_id FROM music_album"), NULL, &error));
+		g_assert_no_error(error);
+	}
+	choose(fx, AXIS_TEST_MB_C1);
+	assert_songs(fx, ALL_ON("1") " 13>2.13= 14>2.14= 15>2.15=");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_music_recording (mbid, title, length_ms) SELECT"
+		" 'dddddddd-0000-4000-8000-000000000015', title, length_ms FROM meta_music_track WHERE position = 15;"
+		"UPDATE meta_music_track SET recording_id = (SELECT id FROM meta_music_recording"
+		" WHERE mbid = 'dddddddd-0000-4000-8000-000000000015') WHERE position = 15");
+	make_tracks(fx, "Y Folder/Copperfen Nights", of_deluxe, 1, 15);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, "Y Folder/Copperfen Nights", "sure second_copy");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 15);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_unit u, unnest(u.second_files, u.second_recordings) AS s (file, song)"
+		" JOIN library_file z ON z.id = s.file JOIN music_file f ON f.recording_id = s.song JOIN library_file a"
+		" ON a.id = f.file_id WHERE z.rel_path LIKE 'Y Folder/%%/15 - %%' AND a.rel_path LIKE 'A Folder/%%/15 - %%'"), ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -6006,6 +7494,45 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/identify/release-id", Fixture, NULL, test_release_id);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/nothing-written", Fixture, NULL, test_nothing_written);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/switch-off", Fixture, NULL, test_switch_off);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/matches-songs", Fixture, NULL, test_choose_matches_songs);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/only-by-a-person", Fixture, NULL, test_choose_only_by_a_person);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/by-name", Fixture, NULL, test_choose_by_name);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/song-on-no-track", Fixture, NULL, test_choose_song_on_no_track);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/other-songs", Fixture, NULL, test_choose_other_songs);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/by-recording", Fixture, NULL, test_choose_by_recording);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/recording-twice", Fixture, NULL, test_choose_recording_twice);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/discs", Fixture, NULL, test_choose_discs);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/gives-up", Fixture, NULL, test_choose_gives_up);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/second-copy", Fixture, NULL, test_choose_second_copy);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/second-copy-new", Fixture, "new", test_choose_second_copy);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/second-copy-order", Fixture, NULL, test_choose_second_order);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/dropped-gone", Fixture, NULL, test_choose_dropped_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/dropped-fits-nothing", Fixture, NULL, test_choose_dropped_nothing);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/too-many", Fixture, NULL, test_choose_too_many);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/fewer", Fixture, NULL, test_choose_fewer);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/whole-titles", Fixture, NULL, test_choose_whole_titles);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/earlier-match", Fixture, NULL, test_choose_earlier_match);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-of-no-track", Fixture, NULL, test_choose_copy_of_no_track);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-twin", Fixture, NULL, test_choose_copy_twin);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-other-song", Fixture, NULL, test_choose_copy_other_song);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-moved-song", Fixture, "moved", test_choose_copy_other_song);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-guest", Fixture, " (feat. Ann Example)", test_choose_copy_version);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-remaster", Fixture, " (2011 Remaster)", test_choose_copy_version);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-unsure", Fixture, NULL, test_choose_copy_unsure);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/note-dropped", Fixture, " (Explicit)|", test_choose_note_dropped);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/note-swapped", Fixture, " (Live)| (2011 Remaster)", test_choose_note_dropped);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/renumbered", Fixture, " (Explicit)", test_choose_renumbered);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/renumbered-after", Fixture, " (Explicit)", test_choose_renumbered_after);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-corrected", Fixture, " (feat. Ann Example)",
+		test_choose_copy_corrected);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-once", Fixture, NULL, test_choose_copy_once);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/note-dropped-after", Fixture, " (Explicit)", test_choose_note_dropped_after);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-song-stays", Fixture, " (feat. Ann Example)",
+		test_choose_copy_song_stays);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/copy-other-release", Fixture, NULL, test_choose_copy_other_release);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/folder-after", Fixture, NULL, test_choose_folder_after);
+	AXIS_TEST_ADD_DB_CASE("/music/choose-release/folder-after-guest", Fixture, " (feat. Ann Example)",
+		test_choose_version_after);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/managed-already", Fixture, NULL, test_managed_already);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/disc-folders", Fixture, NULL, test_disc_folders);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/two-albums", Fixture, NULL, test_two_albums);

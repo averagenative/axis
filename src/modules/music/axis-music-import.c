@@ -2763,7 +2763,9 @@ link_file(
 	GError                **error
 ){
 	const Filed *filed = linked->unit != NULL ? linked->unit->owner_data : NULL;
+	const Album *planned = target->owner_data;
 	g_autoptr(AxisDbResult) held = NULL;
+	g_autoptr(AxisDbResult) counted = NULL;
 	g_autoptr(AxisDbResult) other = NULL;
 	g_autofree gchar *album = int_text(target->owner_id);
 	g_autofree gchar *file = int_text(linked->library_file_id);
@@ -2814,6 +2816,22 @@ link_file(
 	if (axis_db_result_get_n_rows(held) == 0) {
 		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "%s is not an album Axis manages any more",
 			target->label != NULL ? target->label : "The album");
+		return FALSE;
+	}
+	/* (R10.)  A person chose a release, or dropped it, since this import took
+	 * the song's track: the album's songs are matched to another release's
+	 * tracks now, by which this one may be a song that it has.  The choice
+	 * locks the album too, so it is seen here, or it matches this song as
+	 * well. */
+	if (!axis_db_conn_exec(conn, "SELECT coalesce((SELECT c.id FROM meta_music_release c WHERE c.id = a.chosen_release_id"
+	        " AND c.title_id = a.title_id), 0), coalesce((SELECT t.release_id FROM meta_music_track t WHERE t.id ="
+	        " $3::bigint) = " AXIS_MUSIC_COUNTED_SQL ", false) FROM music_album a WHERE a.id = $1::bigint"
+	        " AND $2::bigint IS NOT NULL", 3, params, &counted, error))
+		return FALSE;
+	if (planned != NULL && row_int(counted, 0, 0) != planned->chosen && !row_bool(counted, 0, 1)) {
+		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "the release that %s is counted against was "
+			"changed while its songs were being filed, so this one's track is not known any more",
+			target->label != NULL ? target->label : "the album");
 		return FALSE;
 	}
 	/* (A row of a file that is not there any more gives way.) */

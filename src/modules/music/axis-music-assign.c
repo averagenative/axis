@@ -280,6 +280,73 @@ axis_music_titles_near(
 	return same || titles_close(fa, fb, apart);
 }
 
+/* Folded title @folded without the words that counted_of() counts whole. */
+static gchar *
+uncounted_of(const gchar *folded)
+{
+	GString *out = g_string_new(NULL);
+	g_auto(GStrv) words = g_strsplit(folded, " ", -1);
+	guint i;
+	guint k;
+
+	for (i = 0; words[i] != NULL; i++) {
+		gboolean counted = words[i][0] == '\0' || strspn(words[i], "0123456789") == strlen(words[i]);
+
+		for (k = 0; k < G_N_ELEMENTS(counted_words) && !counted; k++)
+			counted = strcmp(words[i], counted_words[k]) == 0;
+		if (!counted)
+			g_string_append_printf(out, "%s%s", out->len > 0 ? " " : "", words[i]);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* Whether @longer is @start, or begins with it and another word. */
+static gboolean
+begins_with(
+	const gchar *longer,
+	const gchar *start
+){
+	const gsize n = strlen(start);
+
+	return strcmp(longer, start) == 0 || (n > 0 && strncmp(longer, start, n) == 0 && longer[n] == ' ');
+}
+
+static gboolean
+other_version(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+){
+	const gchar *fa = axis_music_title_form_folded(a);
+	const gchar *fb = axis_music_title_form_folded(b);
+	g_autofree gchar *ca = NULL;
+	g_autofree gchar *cb = NULL;
+	g_autofree gchar *ra = NULL;
+	g_autofree gchar *rb = NULL;
+
+	if (fa == NULL || fb == NULL || axis_music_title_forms_same(a, b))
+		return FALSE;
+	if (axis_music_title_forms_other_note(a, b))
+		return TRUE;
+	ca = counted_of(fa);
+	cb = counted_of(fb);
+	if (strcmp(ca, cb) == 0)
+		return FALSE;
+	ra = uncounted_of(fa);
+	rb = uncounted_of(fb);
+	return begins_with(ra, rb) || begins_with(rb, ra);
+}
+
+gboolean
+axis_music_titles_other_version(
+	const gchar *a,
+	const gchar *b
+){
+	g_autoptr(AxisMusicTitleForm) fa = axis_music_title_form_whole(a);
+	g_autoptr(AxisMusicTitleForm) fb = axis_music_title_form_whole(b);
+
+	return other_version(fa, fb);
+}
+
 /* ── An album's title written a little otherwise (rule 6's last try) ── */
 
 /* Words that say little of which album a title is: no album is like another
@@ -830,6 +897,581 @@ axis_music_assign(
 	for (j = 0; j < n_tracks; j++)
 		keys_clear(&tkeys[j]);
 	return TRUE;
+}
+
+/* ── The songs of a release a person chose (R10) ────────────────── */
+
+/* Two files whose lengths differ by at most so much, and that say the same of
+ * their song, are two files of one song. */
+#define COPY_APART_MS 500
+
+static gboolean
+same_id(
+	const gchar *a,
+	const gchar *b
+){
+	return a != NULL && b != NULL && g_ascii_strcasecmp(a, b) == 0;
+}
+
+/* Whether the release has recording @id, which the file of @pairs names, and
+ * the song may go by it: not when title, number and length name another
+ * recording's track. */
+static gboolean
+recording_holds(
+	const AxisMusicReleaseFacts *release,
+	const AxisMusicPair         *pairs,
+	const gchar                 *id
+){
+	gboolean has = FALSE;
+	gboolean titled = FALSE;
+	gboolean other = FALSE;
+	guint j;
+
+	for (j = 0; j < release->n_tracks; j++) {
+		if (same_id(id, release->tracks[j].recording_id)) {
+			has = TRUE;
+			titled = titled || pairs[j].title_fits;
+		} else {
+			other = other || (pairs[j].title_fits && pairs[j].number_fits && pairs[j].length_known &&
+				pairs[j].length_fits);
+		}
+	}
+	return has && (titled || !other);
+}
+
+/* What the disc and the number of @file say of @track, whose pair is @pair: 1
+ * that it is the one, 0 nothing, since the file has neither, -1 that it is
+ * another. */
+static gint
+place_said(
+	const AxisMusicFileFacts  *file,
+	const AxisMusicTrackFacts *track,
+	const AxisMusicPair       *pair
+){
+	if (file->number > 0)
+		return pair->number_fits ? 1 : -1;
+	if (file->disc > 0)
+		return file->disc == track->medium ? 1 : -1;
+	return 0;
+}
+
+/* Whether an earlier match has @song as track @j. */
+static gboolean
+is_earlier(
+	const AxisMusicPlaceSong    *song,
+	const AxisMusicReleaseFacts *release,
+	guint                        j
+){
+	return song->on == (gint)j || same_id(song->known, release->tracks[j].recording_id);
+}
+
+/* Which of the tracks @may the song is, -1 for none, with no look at its
+ * length: the only one; else the only one of them that is @exact; else, of
+ * those that are, the only one that the file's disc and number name, or, where
+ * it has no number, the only one that an earlier match has it as. */
+static gint
+decide(
+	const AxisMusicPlaceSong    *song,
+	const AxisMusicPair         *own,
+	const AxisMusicReleaseFacts *release,
+	const gboolean              *may,
+	const gboolean              *exact
+){
+	gint only[4] = { -1, -1, -1, -1 };
+	guint n[4] = { 0, 0, 0, 0 };
+	guint j;
+	guint k;
+
+	for (j = 0; j < release->n_tracks; j++) {
+		const gint said = place_said(&song->file, &release->tracks[j], &own[j]);
+		const gboolean is[4] = { may[j], may[j] && exact[j], may[j] && exact[j] && said > 0,
+			may[j] && exact[j] && said >= 0 && song->file.number <= 0 && is_earlier(song, release, j) };
+
+		for (k = 0; k < G_N_ELEMENTS(is); k++) {
+			if (is[k]) {
+				only[k] = (gint)j;
+				n[k]++;
+			}
+		}
+	}
+	for (k = 0; k < G_N_ELEMENTS(n); k++) {
+		if (n[k] == 1)
+			return only[k];
+	}
+	return -1;
+}
+
+/* Whether what else is known of @song is against track @at, which its title
+ * names, and names another one, *@other (else -1): the file's disc and number do,
+ * and are not those of @at; or an earlier match does, unless the number is that of
+ * @at and not of the other.  A title often lacks the note that tells two versions
+ * apart, or has a harmless one instead, so that it does not count against a track
+ * of the exact title, or of all of the title and more, notes and credits left out
+ * of the file's.  And a title that is only the file's name never counts against
+ * either. */
+static gboolean
+contradicted(
+	const AxisMusicPlaceSong    *song,
+	const AxisMusicTitleForm    *title,
+	const Keys                  *tkeys,
+	const AxisMusicReleaseFacts *release,
+	const AxisMusicPair         *own,
+	gint                         at,
+	gint                        *other
+){
+	const gint said = place_said(&song->file, &release->tracks[at], &own[at]);
+	/* (The song's title and that of @at, which may be written otherwise, without
+	 * notes and credits.  Recognition's cleaning leaves them out, and only counts
+	 * where it left out nothing else.) */
+	g_autofree gchar *clean = axis_music_clean_title(song->file.title);
+	g_autofree gchar *clean_at = axis_music_clean_title(release->tracks[at].title);
+	g_autoptr(AxisMusicTitleForm) own_less = axis_music_title_form_whole(clean);
+	g_autoptr(AxisMusicTitleForm) at_less = axis_music_title_form_whole(clean_at);
+	const AxisMusicTitleForm *loose[2] = { axis_music_title_forms_alike(own_less, title) ? own_less : title,
+		axis_music_title_forms_alike(at_less, tkeys[at].title) ? at_less : tkeys[at].title };
+	guint j;
+	guint k;
+
+	*other = -1;
+	if (title == NULL)
+		return FALSE;
+	for (j = 0; j < release->n_tracks && *other < 0; j++) {
+		const AxisMusicTitleForm *theirs = tkeys[j].title;
+		const gint here = place_said(&song->file, &release->tracks[j], &own[j]);
+		gboolean names;
+
+		if (!(said < 0 && here > 0) && (!is_earlier(song, release, j) || is_earlier(song, release, (guint)at) ||
+		    (said > 0 && here < 0)))
+			continue;
+		names = song->untagged || axis_music_title_forms_exact(title, theirs);
+		for (k = 0; k < G_N_ELEMENTS(loose) && !names; k++)
+			names = axis_music_title_forms_more(loose[k], theirs) && (axis_music_title_forms_same(loose[k], theirs) ||
+				other_version(loose[k], theirs));
+		names = names || axis_music_title_forms_more_bare(title, theirs) || axis_music_title_forms_more_bare(tkeys[at].title, theirs);
+		if (names)
+			*other = (gint)j;
+	}
+	return *other >= 0 || (song->untagged && said < 0);
+}
+
+/* The track that a song is by what is known of it alone, and how sure: 0 by
+ * its file's recording id, 1 by the exact title, 2 by a title that a note or a
+ * credit tells from the track's, 3 by an earlier match.  Of one on none since
+ * its title names @titled and what else is known @against: both. */
+#define RANKS 4
+
+typedef struct
+{
+	gint              track;
+	guint             rank;
+	AxisMusicPlacedBy by;
+	gint              titled;
+	gint              against;
+} Aim;
+
+/* The song's @aim, from its pairs with each track (@own).  Where a track has
+ * its exact title, a title that is only alike is not that track's
+ * (AxisMusicPair.title_fits). */
+static void
+aim_of(
+	const AxisMusicPlaceSong    *song,
+	const AxisMusicTitleForm    *title,
+	const Keys                  *tkeys,
+	const AxisMusicReleaseFacts *release,
+	AxisMusicPair               *own,
+	Aim                         *aim
+){
+	const guint n_tracks = release->n_tracks;
+	g_autofree gboolean *may = g_new0(gboolean, n_tracks);
+	g_autofree gboolean *exact = g_new0(gboolean, n_tracks);
+	const AxisMusicPair *pair;
+	gboolean any = FALSE;
+	gint at;
+	gint other;
+	guint n = 0;
+	guint j;
+
+	aim->titled = aim->against = -1;
+	aim->track = -1;
+	aim->rank = RANKS;
+	aim->by = AXIS_MUSIC_PLACED_NOT;
+	for (j = 0; j < n_tracks; j++) {
+		exact[j] = axis_music_title_forms_exact(title, tkeys[j].title);
+		any = any || exact[j];
+	}
+	for (j = 0; any && j < n_tracks; j++) {
+		if (!exact[j]) {
+			own[j].title_fits = own[j].title_fits_anchored = FALSE;
+			own[j].length_fits_anchored = own[j].length_fits;
+		}
+	}
+
+	/* The recording that the file names. */
+	if (recording_holds(release, own, song->file.recording_id)) {
+		for (j = 0; j < n_tracks; j++) {
+			may[j] = same_id(song->file.recording_id, release->tracks[j].recording_id);
+			n += may[j] ? 1 : 0;
+		}
+		at = decide(song, own, release, may, title != NULL ? exact : may);
+		if (at >= 0 && n > 1 && contradicted(song, title, tkeys, release, own, at, &other)) {
+			aim->titled = other >= 0 ? at : -1;
+			aim->against = other;
+			return;
+		}
+		if (at >= 0 && (n == 1 || (own[at].length_known && own[at].length_fits_anchored))) {
+			aim->track = at;
+			aim->rank = 0;
+			aim->by = AXIS_MUSIC_PLACED_RECORDING;
+		}
+		return;
+	}
+
+	/* Its title: each track that may be the song by it.  Where none has the
+	 * exact title, so may one that has all of it and more, of another version:
+	 * the file may lack the note that tells them apart. */
+	for (j = 0; title != NULL && j < n_tracks; j++) {
+		may[j] = exact[j] || axis_music_title_forms_alike(title, tkeys[j].title) || (!any &&
+			axis_music_title_forms_more(title, tkeys[j].title) && other_version(title, tkeys[j].title));
+		n += may[j] ? 1 : 0;
+	}
+	if (n > 0) {
+		at = decide(song, own, release, may, exact);
+		if (at < 0 || !own[at].title_fits)
+			return;
+		if (contradicted(song, title, tkeys, release, own, at, &other)) {
+			aim->titled = other >= 0 ? at : -1;
+			aim->against = other;
+			return;
+		}
+		if (own[at].length_known && own[at].length_fits_anchored) {
+			aim->track = at;
+			aim->rank = exact[at] ? 1 : 2;
+			aim->by = AXIS_MUSIC_PLACED_TITLE;
+		} else if (!own[at].length_known && is_earlier(song, release, (guint)at) &&
+		           place_said(&song->file, &release->tracks[at], &own[at]) >= 0) {
+			aim->track = at;
+			aim->rank = 3;
+			aim->by = same_id(song->known, release->tracks[at].recording_id) ? AXIS_MUSIC_PLACED_EARLIER :
+				AXIS_MUSIC_PLACED_STAYS;
+		}
+		return;
+	}
+
+	/* No title in its tags, and a name that is no track's: an earlier match,
+	 * where nothing that the file says is against it. */
+	if (title != NULL && !song->untagged)
+		return;
+	for (j = 0; j < n_tracks; j++)
+		may[j] = is_earlier(song, release, j);
+	at = decide(song, own, release, may, may);
+	if (at < 0)
+		return;
+	pair = &own[at];
+	if (place_said(&song->file, &release->tracks[at], pair) < 0 || (pair->length_known && !pair->length_fits) ||
+	    other_version(title, tkeys[at].title))
+		return;
+	aim->by = same_id(song->known, release->tracks[at].recording_id) ? AXIS_MUSIC_PLACED_EARLIER : AXIS_MUSIC_PLACED_STAYS;
+	/* (By nothing but where it is, only with a name close to the track's.) */
+	if (aim->by == AXIS_MUSIC_PLACED_STAYS && title != NULL && !pair->title_fits_anchored)
+		return;
+	aim->track = at;
+	aim->rank = 3;
+}
+
+/* Whether two songs that are of one track by the same evidence are two files of
+ * one song: they say the same title, about the same length, and nothing else
+ * that tells them apart. */
+static gboolean
+one_song(
+	const AxisMusicPlaceSong *a,
+	const AxisMusicTitleForm *title_a,
+	const AxisMusicPlaceSong *b,
+	const AxisMusicTitleForm *title_b
+){
+	const AxisMusicFileFacts *x = &a->file;
+	const AxisMusicFileFacts *y = &b->file;
+
+	return axis_music_title_forms_exact(title_a, title_b) && x->length_ms >= 0 && y->length_ms >= 0 &&
+		ABS(x->length_ms - y->length_ms) <= COPY_APART_MS &&
+		(x->recording_id == NULL || y->recording_id == NULL || same_id(x->recording_id, y->recording_id)) &&
+		(x->number <= 0 || y->number <= 0 || x->number == y->number) &&
+		(x->disc <= 0 || y->disc <= 0 || x->disc == y->disc);
+}
+
+/* Which song has track @j, of those whose aim it is by @rank: the only one, or
+ * the only one that has its number too, or one of the files of one song; -1 for
+ * none, *@tie when that is because nothing tells several songs apart. */
+static gint
+holder_of(
+	const AxisMusicPlaceSong *songs,
+	const Keys               *skeys,
+	const AxisMusicPair      *pairs,
+	guint                     n_songs,
+	guint                     n_tracks,
+	const Aim                *aims,
+	guint                     j,
+	guint                     rank,
+	gboolean                 *tie
+){
+	gboolean numbered = FALSE;
+	gint best = -1;
+	guint i;
+
+#define OF_TRACK(i) (aims[i].track == (gint)j && aims[i].rank == rank)
+#define PAIR(i) (&pairs[(gsize)(i) * n_tracks + j])
+	for (i = 0; i < n_songs; i++)
+		numbered = numbered || (OF_TRACK(i) && PAIR(i)->number_fits);
+	/* (Of the files of one song: the one that has its title, then the one that
+	 * is there already, then the nearest in length.) */
+	for (i = 0; i < n_songs; i++) {
+		const AxisMusicPair *x = PAIR(i);
+		const AxisMusicPair *y = best >= 0 ? PAIR(best) : NULL;
+		const gboolean there = songs[i].on == (gint)j;
+
+		if (!OF_TRACK(i) || x->number_fits != numbered)
+			continue;
+		if (y == NULL || (x->title_fits != y->title_fits ? x->title_fits : there != (songs[best].on == (gint)j) ? there :
+		    ABS(x->longer_ms) < ABS(y->longer_ms)))
+			best = (gint)i;
+	}
+	*tie = FALSE;
+	for (i = 0; best >= 0 && rank > 0 && i < n_songs; i++) {
+		if (OF_TRACK(i) && PAIR(i)->number_fits == numbered && i != (guint)best &&
+		    !one_song(&songs[i], skeys[i].title, &songs[best], skeys[best].title))
+			*tie = TRUE;
+	}
+#undef OF_TRACK
+#undef PAIR
+	return *tie ? -1 : best;
+}
+
+/* axis_music_place_songs(), or with @alone axis_music_place_each(). */
+static gboolean
+place(
+	const AxisMusicPlaceSong    *songs,
+	guint                        n_songs,
+	const AxisMusicReleaseFacts *release,
+	gboolean                     alone,
+	AxisMusicPlace              *places
+){
+	const guint n_tracks = release->n_tracks;
+	g_autofree Keys *skeys = NULL;
+	g_autofree Keys *tkeys = NULL;
+	g_autofree AxisMusicPair *pairs = NULL;
+	g_autofree Aim *aims = NULL;
+	guint rank;
+	guint i;
+	guint j;
+
+	if (n_songs == 0 || n_tracks == 0 || n_songs > AXIS_MUSIC_ASSIGN_MAX_FILES || n_tracks > AXIS_MUSIC_ASSIGN_MAX_TRACKS)
+		return FALSE;
+	skeys = g_new0(Keys, n_songs);
+	tkeys = g_new0(Keys, n_tracks);
+	pairs = g_new0(AxisMusicPair, (gsize)n_songs * n_tracks);
+	aims = g_new0(Aim, n_songs);
+	/* (The whole titles: recognition's cleaning drops what tells a take from
+	 * another.) */
+	for (j = 0; j < n_tracks; j++)
+		tkeys[j].title = axis_music_title_form_track(release->tracks[j].title, release->tracks[j].artist);
+	for (i = 0; i < n_songs; i++) {
+		AxisMusicPair *own = &pairs[(gsize)i * n_tracks];
+
+		skeys[i].title = axis_music_title_form_whole(songs[i].file.title);
+		for (j = 0; j < n_tracks; j++)
+			(void)pair_distance(&songs[i].file, &skeys[i], &release->tracks[j], &tkeys[j], AXIS_MUSIC_GRACE_MS, NULL,
+				&own[j]);
+		aim_of(&songs[i], skeys[i].title, tkeys, release, own, &aims[i]);
+		memset(&places[i], 0, sizeof(places[i]));
+		places[i].track = alone ? aims[i].track : -1;
+		places[i].rival = -1;
+		places[i].titled = aims[i].titled;
+		places[i].against = aims[i].against;
+	}
+
+	/* Each track to the song with the best evidence; one that several have
+	 * alike to none of them, and to none with less. */
+	for (j = 0; !alone && j < n_tracks; j++) {
+		gboolean tie = FALSE;
+		gint holder = -1;
+
+		for (rank = 0; rank < RANKS && holder < 0 && !tie; rank++)
+			holder = holder_of(songs, skeys, pairs, n_songs, n_tracks, aims, j, rank, &tie);
+		for (i = 0; holder >= 0 && i < n_songs; i++) {
+			if (aims[i].track != (gint)j)
+				continue;
+			if (i == (guint)holder)
+				places[i].track = (gint)j;
+			else
+				places[i].rival = holder;
+		}
+	}
+	for (i = 0; i < n_songs; i++) {
+		const AxisMusicPair *own = &pairs[(gsize)i * n_tracks];
+
+		if (places[i].track >= 0) {
+			places[i].by = aims[i].by;
+			places[i].pair = own[places[i].track];
+			places[i].pair.track = places[i].track;
+			continue;
+		}
+		/* (One that its title keeps off the track of its earlier match.) */
+		for (j = 0; places[i].against < 0 && skeys[i].title != NULL && j < n_tracks; j++) {
+			if ((songs[i].on >= 0 ? songs[i].on == (gint)j : same_id(songs[i].known, release->tracks[j].recording_id)) &&
+			    !own[j].title_fits)
+				places[i].against = (gint)j;
+		}
+	}
+	for (i = 0; i < n_songs; i++)
+		keys_clear(&skeys[i]);
+	for (j = 0; j < n_tracks; j++)
+		keys_clear(&tkeys[j]);
+	return TRUE;
+}
+
+gboolean
+axis_music_place_songs(
+	const AxisMusicPlaceSong    *songs,
+	guint                        n_songs,
+	const AxisMusicReleaseFacts *release,
+	AxisMusicPlace              *places
+){
+	return place(songs, n_songs, release, FALSE, places);
+}
+
+gboolean
+axis_music_place_each(
+	const AxisMusicPlaceSong    *songs,
+	guint                        n_songs,
+	const AxisMusicReleaseFacts *release,
+	AxisMusicPlace              *places
+){
+	return place(songs, n_songs, release, TRUE, places);
+}
+
+/* ── Files that are copies of one song (R10) ────────────────────── */
+
+/* The most pairs of files that axis_music_pair_copies() weighs. */
+#define COPY_PAIRS 100000
+
+/* What two files have in common when they may be one song: the recording id
+ * that both have, else, where neither has one, exact title and artist; %NULL when a
+ * file has too little of it. */
+static gchar *
+copy_key(const AxisMusicFileFacts *file)
+{
+	g_autoptr(AxisMusicTitleForm) form = NULL;
+	g_autofree gchar *artist = NULL;
+	const gchar *title;
+
+	if (file->recording_id != NULL) {
+		g_autofree gchar *id = g_ascii_strdown(file->recording_id, -1);
+
+		return g_strconcat("id\x1f", id, NULL);
+	}
+	if (file->title == NULL || file->artist == NULL || file->length_ms <= 0)
+		return NULL;
+	form = axis_music_title_form_whole(file->title);
+	title = axis_music_title_form_key(form);
+	artist = axis_music_artist_key(file->artist);
+	return title != NULL && artist != NULL && artist[0] != '\0' ? g_strconcat("title\x1f", title, "\x1f", artist, NULL) :
+		NULL;
+}
+
+/* How far apart the lengths of two files of one key are, or -1 when they are
+ * no copies by them. */
+static gint64
+copy_apart(
+	const AxisMusicFileFacts *a,
+	const AxisMusicFileFacts *b
+){
+	const gint64 apart = a->length_ms > 0 && b->length_ms > 0 ? ABS(a->length_ms - b->length_ms) : 0;
+
+	return a->recording_id != NULL || apart <= AXIS_MUSIC_COPY_LENGTH_MS ? apart : -1;
+}
+
+gboolean
+axis_music_files_one_song(
+	const AxisMusicFileFacts *a,
+	const AxisMusicFileFacts *b
+){
+	g_autofree gchar *key_a = copy_key(a);
+	g_autofree gchar *key_b = copy_key(b);
+
+	return key_a != NULL && key_b != NULL && strcmp(key_a, key_b) == 0 && copy_apart(a, b) >= 0;
+}
+
+typedef struct
+{
+	gint64 apart;
+	guint  song;
+	guint  file;
+} CopyPair;
+
+static gint
+copy_pair_cmp(
+	gconstpointer a,
+	gconstpointer b
+){
+	const CopyPair *x = a;
+	const CopyPair *y = b;
+
+	if (x->apart != y->apart)
+		return x->apart < y->apart ? -1 : 1;
+	if (x->song != y->song)
+		return x->song < y->song ? -1 : 1;
+	return x->file < y->file ? -1 : x->file > y->file;
+}
+
+void
+axis_music_pair_copies(
+	const AxisMusicFileFacts *songs,
+	guint                     n_songs,
+	const AxisMusicFileFacts *files,
+	guint                     n_files,
+	gint                     *song_of
+){
+	g_autoptr(GHashTable) by_key = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_array_unref);
+	g_autoptr(GArray) pairs = g_array_new(FALSE, FALSE, sizeof(CopyPair));
+	g_autofree gboolean *used = g_new0(gboolean, MAX(n_songs, 1));
+	guint i;
+	guint k;
+
+	for (k = 0; k < n_songs; k++) {
+		gchar *key = copy_key(&songs[k]);
+		GArray *group = key != NULL ? g_hash_table_lookup(by_key, key) : NULL;
+
+		if (key == NULL)
+			continue;
+		if (group == NULL) {
+			group = g_array_new(FALSE, FALSE, sizeof(guint));
+			g_hash_table_insert(by_key, key, group);
+		} else {
+			g_free(key);
+		}
+		g_array_append_val(group, k);
+	}
+	for (i = 0; i < n_files; i++) {
+		g_autofree gchar *key = copy_key(&files[i]);
+		const GArray *group = key != NULL ? g_hash_table_lookup(by_key, key) : NULL;
+
+		song_of[i] = -1;
+		for (k = 0; group != NULL && k < group->len && pairs->len < COPY_PAIRS; k++) {
+			CopyPair pair = { 0, g_array_index(group, guint, k), i };
+
+			pair.apart = copy_apart(&songs[pair.song], &files[i]);
+			if (pair.apart >= 0)
+				g_array_append_val(pairs, pair);
+		}
+	}
+	g_array_sort(pairs, copy_pair_cmp);
+	for (i = 0; i < pairs->len; i++) {
+		const CopyPair *pair = &g_array_index(pairs, CopyPair, i);
+
+		if (used[pair->song] || song_of[pair->file] >= 0)
+			continue;
+		used[pair->song] = TRUE;
+		song_of[pair->file] = (gint)pair->song;
+	}
 }
 
 /* ── What a file's name says ────────────────────────────────────── */
