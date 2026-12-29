@@ -1092,13 +1092,13 @@ agreed_fields(
 typedef enum
 {
 	WHY_PERSON,
-	WHY_OUTLIER,
 	WHY_SEVERAL,	/* the file gives several artists, and Axis one text */
 	WHY_PRECISE,	/* the file's date says as much as a write could, or more */
 	WHY_TOO_LONG,	/* Axis has the value cut */
 	WHY_NO_TOTAL,	/* Axis has no total, and the file's cannot be written again */
 	WHY_DIFFER,	/* the editions differ */
 	WHY_UNCERTAIN,	/* Axis is not sure of the edition */
+	WHY_OUTLIER,	/* last: it is given where it is the only one, which a person can answer (axis_music_fix_let()) */
 	N_WHYS
 } Why;
 
@@ -1629,8 +1629,8 @@ why_kept(
 	AxisMusicTagKind  kind,
 	AxisMusicTagField field
 ){
-	static const gchar *const why_names[N_WHYS] = { "person", "outlier", "several_values", "more_precise", "too_long",
-		"no_total", "editions_differ", "not_sure" };
+	static const gchar *const why_names[N_WHYS] = { "person", "several_values", "more_precise", "too_long",
+		"no_total", "editions_differ", "not_sure", "outlier" };
 	guint32 bits = AXIS_MUSIC_TAG_BIT(field);
 	guint i;
 

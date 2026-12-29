@@ -759,7 +759,10 @@ can also wait until the other comparison ends.
 
 You can compare tags while the setting **Read-only storage** is on, since that
 only reads your files. The pages then say that nothing can be written while
-the setting is on, and link to it.
+the setting is on, and link to it. The files on a disk that is mounted
+read-only, such as with `:ro` in the examples of the setup guide, are left out
+of a comparison: you see no changes for them until the disk is mounted for
+writing.
 
 These are the outcomes that need something from you:
 
@@ -790,11 +793,14 @@ Each one is saved with your name and the time, and none of them writes a file.
   the value that MusicBrainz has. To use that value, select **Write it too**.
   To take the choice back, select **Keep as it is** in the same row. The choice
   counts only in a comparison of this album alone, and only while the song has
-  the same length.
+  the same length and is matched to the same track. A row that Axis keeps for
+  another reason too shows that reason and has no such button. Neither does a
+  song whose length Axis doesn't know.
 
 If a running comparison has the album, Axis saves your choice and starts
-nothing. When the plan is older than your choices, it says so. In that case,
-select **Compare again**.
+nothing. When the plan is older than your choices, it says so. That includes
+the fields that you keep in every album. In that case, select **Compare
+again**.
 
 The plan also tells you what a write would mean:
 
@@ -842,6 +848,10 @@ keep:
    percent, that Fix tags may use for the originals that it keeps. The
    default is 50 percent.
 4. Select **Save what Fix tags keeps**.
+
+An album that you compared before you changed these fields is not part of what
+a run would write. Its plan says so. To bring it up to date, compare the album
+again.
 
 ### Switch Fix tags on or off
 

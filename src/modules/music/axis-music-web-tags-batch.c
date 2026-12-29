@@ -49,11 +49,12 @@
 /* The actions of a change that a write makes. */
 #define WRITES "c.action IN ('added', 'changed', 'style', 'removed')"
 
-/* The albums that a run could write of the plan $1, numbered in its order. */
+/* The albums that a run could write of the plan $1, numbered in its order;
+ * $2: what a person keeps in every album now. */
 #define CAN "WITH can AS (SELECT a.id, a.album_id, a.place, row_number() OVER (ORDER BY a.place) AS n" \
-	" FROM music_tag_album a JOIN music_tag_plan p ON p.id = a.plan_id JOIN music_album m ON m.id = a.album_id" \
+	" FROM music_tag_album a JOIN music_album m ON m.id = a.album_id" \
 	" WHERE a.plan_id = $1::bigint AND a.state = 'planned' AND NOT m.tags_skipped AND " AXIS_MUSIC_WEB_TAGS_CHANGES_SQL \
-	" AND NOT " AXIS_MUSIC_WEB_TAGS_LEFT_SQL " AND " AXIS_MUSIC_WEB_TAGS_KEEP_SQL ")," \
+	" AND NOT " AXIS_MUSIC_WEB_TAGS_LEFT_SQL " AND " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") ")," \
 	" batch AS (SELECT * FROM can WHERE n <= " G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) ") "
 
 static gint64
@@ -212,7 +213,8 @@ axis_music_web_batch_load(
 	g_autoptr(GString) ticks = g_string_new("{");
 	g_autofree gchar *id = g_strdup_printf("%" ID, batch->plan);
 	g_autofree gchar *tried = NULL;
-	const gchar *params[2] = { id, NULL };
+	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
+	const gchar *params[3] = { id, every, NULL };
 	guint i;
 
 	batch->share = axis_music_fix_tags_room_share(self);
@@ -222,7 +224,7 @@ axis_music_web_batch_load(
 	batch->tried = tried != NULL && tried[0] != '\0';
 	/* (typed: it replaces or removes what a person may have typed, which is
 	 * anything but MusicBrainz's ids.) */
-	if (!axis_db_pool_exec(self->pool, CAN "SELECT count(*) FROM can", 1, params, &can, error) ||
+	if (!axis_db_pool_exec(self->pool, CAN "SELECT count(*) FROM can", 2, params, &can, error) ||
 	    !axis_db_pool_exec(self->pool, CAN "SELECT x.field_group, count(*), count(*) FILTER (WHERE x.added),"
 	        " count(*) FILTER (WHERE x.changed), count(*) FILTER (WHERE x.style), count(*) FILTER (WHERE x.removed),"
 	        " bool_or(x.typed)::integer FROM (SELECT c.tag_file_id, c.field_group, bool_or(c.action = 'added') AS added,"
@@ -231,7 +233,7 @@ axis_music_web_batch_load(
 	        "  AND c.field NOT IN ('release_id', 'group_id', 'recording_id', 'release_track_id', 'artist_id',"
 	        "  'album_artist_id'))) AS typed FROM batch b JOIN music_tag_file f ON f.tag_album_id = b.id"
 	        " JOIN music_tag_change c ON c.tag_file_id = f.id WHERE f.verdict = 'changes' AND " WRITES
-	        " GROUP BY c.tag_file_id, c.field_group) x GROUP BY x.field_group", 1, params, &batch->groups, error))
+	        " GROUP BY c.tag_file_id, c.field_group) x GROUP BY x.field_group", 2, params, &batch->groups, error))
 		return FALSE;
 	batch->can = int_at(can, 0, 0);
 	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
@@ -243,13 +245,13 @@ axis_music_web_batch_load(
 			g_string_append_printf(ticks, "%s%s", ticks->len > 1 ? "," : "", axis_music_fix_group_name(i));
 	}
 	g_string_append_c(ticks, '}');
-	params[1] = ticks->str;
+	params[2] = ticks->str;
 	/* (The whole first, then each disk.) */
 	if (!axis_db_pool_exec(self->pool, CAN "SELECT grouping(r.volume_id), r.volume_id, count(DISTINCT b.id), count(*),"
 	        " coalesce(sum(f.size), 0)::bigint FROM batch b JOIN music_tag_file f ON f.tag_album_id = b.id"
 	        " LEFT JOIN library_root r ON r.id = f.root_id WHERE f.verdict = 'changes' AND EXISTS (SELECT 1"
-	        "  FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES " AND c.field_group = ANY ($2::text[]))"
-	        " GROUP BY GROUPING SETS ((), (r.volume_id)) ORDER BY 1 DESC, 2", 2, params, &sums, error))
+	        "  FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES " AND c.field_group = ANY ($3::text[]))"
+	        " GROUP BY GROUPING SETS ((), (r.volume_id)) ORDER BY 1 DESC, 2", 3, params, &sums, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(sums); i++) {
 		if (int_at(sums, i, 0) == 0) {
@@ -487,7 +489,8 @@ examples_run(
 	ExamplesWork *work = data;
 	g_autofree gchar *id = g_strdup_printf("%" ID, work->plan);
 	g_autofree gchar *offset = g_strdup_printf("%u", (work->page - 1) * EXAMPLES_PAGE);
-	const gchar *params[4] = { id, axis_music_fix_group_name(work->group), kinds[work->kind].word, offset };
+	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
+	const gchar *params[5] = { id, every, axis_music_fix_group_name(work->group), kinds[work->kind].word, offset };
 
 	/* (Drawn across the albums: one of each, then a second of each.) */
 	(void)axis_db_pool_exec(self->pool, CAN "SELECT x.album_id, t.title, x.rel_path, c.field, c.key, c.action, c.why,"
@@ -495,10 +498,10 @@ examples_run(
 		" AND c.before_bytes IS NOT NULL)::integer, x.total FROM (SELECT b.album_id, b.place, f.rel_path, c.id,"
 		" row_number() OVER (PARTITION BY b.id ORDER BY f.rel_path, c.id) AS turn, count(*) OVER () AS total"
 		" FROM batch b JOIN music_tag_file f ON f.tag_album_id = b.id JOIN music_tag_change c ON c.tag_file_id = f.id"
-		" WHERE f.verdict = 'changes' AND c.field_group = $2 AND " WRITES " AND $3::text IN ('all', c.action)"
-		" ORDER BY turn, b.place LIMIT " G_STRINGIFY(EXAMPLES_PAGE) " OFFSET $4::bigint) x"
+		" WHERE f.verdict = 'changes' AND c.field_group = $3 AND " WRITES " AND $4::text IN ('all', c.action)"
+		" ORDER BY turn, b.place LIMIT " G_STRINGIFY(EXAMPLES_PAGE) " OFFSET $5::bigint) x"
 		" JOIN music_tag_change c ON c.id = x.id JOIN music_album m ON m.id = x.album_id JOIN meta_title t"
-		" ON t.id = m.title_id ORDER BY x.turn, x.place", 4, params, &work->changes, &work->error);
+		" ON t.id = m.title_id ORDER BY x.turn, x.place", 5, params, &work->changes, &work->error);
 }
 
 static gchar *

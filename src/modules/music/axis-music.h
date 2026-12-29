@@ -606,7 +606,9 @@ axis_music_fix_plan(
 
 /* What the pages of a comparison say while read-only storage is on. */
 #define AXIS_MUSIC_FIX_READ_ONLY_WORDS "Read-only storage is on. Axis can compare tags, since that only reads your " \
-	"files, but nothing can be written while the setting is on."
+	"files, but nothing can be written while the setting is on. Files on a disk that is mounted read-only, such as one that a " \
+	"container mounts with :ro, are left out of a comparison: Axis shows no changes for them until the disk is mounted " \
+	"for writing."
 
 /**
  * AxisMusicFixRunning:
@@ -865,7 +867,8 @@ axis_music_fix_keep(
 );
 
 /* The same, for "Skip this album": it is left out of every run until a person
- * takes it back.  What was compared of it stays. */
+ * takes it back.  What was compared of it stays until a comparison comes to
+ * the album, also one that it waits in already: that one drops it. */
 gboolean
 axis_music_fix_skip(
 	AxisMusic    *self,
@@ -881,7 +884,7 @@ axis_music_fix_skip(
  * @self: the module
  * @album_id: an album (music_album)
  * @tag_file_id: a file of its plan (music_tag_file), whose length is not its
- *   track's
+ *   track's and is known
  * @field: a field of the song's own identity (axis_music_fix_own_field())
  * @let: whether Axis may write it all the same; %FALSE to keep it again
  * @user: who chose
@@ -894,7 +897,8 @@ axis_music_fix_skip(
  * main loop.
  *
  * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when there is no such
- *   file or field, or the database's error
+ *   file or field, or the song is of another album now, or the database's
+ *   error
  */
 gboolean
 axis_music_fix_let(

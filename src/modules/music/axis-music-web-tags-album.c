@@ -392,14 +392,14 @@ enum { F_ID, F_PATH, F_VERDICT, F_REASON, F_LENGTH, F_TRACK_LENGTH, F_OUTLIER, F
 /* Of AlbumWork.changes. */
 enum { C_FILE, C_FIELD, C_KEY, C_ACTION, C_WHY, C_BEFORE, C_AFTER, C_UNREADABLE, C_GROUP, C_LET };
 /* Of AlbumWork.chosen: the groups that a person keeps of the album, and those
- * kept in every album when it was compared ("title,date"); whether what a
+ * kept in every album, both as they are now ("title,date"); whether what a
  * person chose is another now than the comparison went by; and whether
  * Navidrome gives the album a new id. */
 enum { K_ALBUM, K_ALL, K_STALE, K_NAVIDROME };
 
-/* A person lets Axis write the value c of the file f. */
+/* A person lets Axis write the value c of the file f, whose length is known. */
 #define LET_NOW "EXISTS (SELECT 1 FROM music_tag_let l WHERE l.music_file_id = f.music_file_id AND l.track_id = f.track_id" \
-	" AND l.field = c.field AND l.length_ms = coalesce(f.length_ms, -1))"
+	" AND l.field = c.field AND l.length_ms = f.length_ms)"
 
 static void
 album_work_free(gpointer data)
@@ -426,8 +426,10 @@ album_run(
 	AlbumWork *work = data;
 	g_autofree gchar *id = g_strdup_printf("%" ID, work->id);
 	g_autofree gchar *offset = g_strdup_printf("%u", (work->page - 1) * FILES_PAGE);
+	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
 	g_autoptr(GString) shown = g_string_new("{");
 	const gchar *params[3] = { id, G_STRINGIFY(FILES_PAGE), offset };
+	const gchar *of[2] = { NULL, every };
 	guint i;
 
 	if (!axis_db_pool_exec(self->pool, "SELECT t.title FROM music_album a JOIN meta_title t ON t.id = a.title_id"
@@ -446,18 +448,19 @@ album_run(
 	    axis_db_result_get_n_rows(work->plan) == 0)
 		return;
 	params[0] = axis_db_result_get_text(work->plan, 0, A_ID);
+	of[0] = params[0];
 	/* (A value of a song's own identity is kept for its length, or a person
 	 * lets Axis write it: the comparison and the choice must say the same.) */
-	if (!axis_db_pool_exec(self->pool, "SELECT array_to_string(m.tags_keep, ','), array_to_string(p.keep, ','),"
-	        " (NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL " OR EXISTS (SELECT 1"
+	if (!axis_db_pool_exec(self->pool, "SELECT array_to_string(m.tags_keep, ','), array_to_string($2::text[], ','),"
+	        " (NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " OR EXISTS (SELECT 1"
 	        "  FROM music_tag_file f JOIN music_tag_change c ON c.tag_file_id = f.id WHERE f.tag_album_id = a.id AND f.outlier"
 	        "  AND c.field IN ('title', 'artist', 'artist_id', 'recording_id', 'release_track_id') AND c.action <> 'same'"
 	        "  AND (c.action <> 'kept' OR c.why = 'outlier') AND (c.action = 'kept') = " LET_NOW "))::integer,"
 	        " (EXISTS (SELECT 1 FROM music_tag_file f JOIN music_tag_change c ON c.tag_file_id = f.id"
 	        "  JOIN navidrome_root n ON n.root_id = f.root_id WHERE f.tag_album_id = a.id AND f.verdict = 'changes'"
 	        "  AND c.field = 'release_id' AND c.action IN ('added', 'changed')))::integer"
-	        " FROM music_tag_album a JOIN music_tag_plan p ON p.id = a.plan_id JOIN music_album m ON m.id = a.album_id"
-	        " WHERE a.id = $1::bigint", 1, params, &work->chosen, &work->error) ||
+	        " FROM music_tag_album a JOIN music_album m ON m.id = a.album_id"
+	        " WHERE a.id = $1::bigint", 2, of, &work->chosen, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT c.action, count(*) FROM music_tag_file f JOIN music_tag_change c"
 	        " ON c.tag_file_id = f.id WHERE f.tag_album_id = $1::bigint AND f.verdict = 'changes' GROUP BY c.action", 1,
 	        params, &work->counts, &work->error) ||
@@ -733,9 +736,11 @@ is_in(
 }
 
 /* A row's button.  A value that is kept because the song's length is not its
- * track's may be written if a person says so, and that is taken back here; any
- * other change is kept with its group.  What was chosen since the comparison
- * has none, but for that taking back. */
+ * track's, and for no other reason, may be written if a person says so, and
+ * that is taken back here, whatever the value is kept for since; any other
+ * change is kept with its group.  What was chosen since the comparison has
+ * none, but for that taking back.  (Without a length, another file in the
+ * song's place would have the yes too: axis_music_fix_let().) */
 static HtmxNode *
 choice_cell(
 	HtmxRequest *request,
@@ -749,7 +754,9 @@ choice_cell(
 	const gchar *words = axis_music_fix_field_words(field);
 	const gboolean kept = g_strcmp0(axis_db_result_get_text(work->changes, change, C_ACTION), "kept") == 0;
 	const gboolean own = int_at(work->files, file, F_OUTLIER) != 0 && axis_music_fix_own_field(field) != 0;
-	const gboolean let = int_at(work->changes, change, C_LET) != 0;
+	const gboolean let = own && int_at(work->changes, change, C_LET) != 0;
+	const gboolean may_let = own && int_at(work->files, file, F_LENGTH) > 0 &&
+		g_strcmp0(axis_db_result_get_text(work->changes, change, C_WHY), "outlier") == 0;
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *page = g_strdup_printf("%u", work->page);
 	g_autofree gchar *place = g_strdup_printf("%u", file);
@@ -758,8 +765,7 @@ choice_cell(
 	HtmxNode *form;
 
 	if ((work->tags != NULL && work->tags->skipped) ||
-	    (kept && g_strcmp0(axis_db_result_get_text(work->changes, change, C_WHY), "outlier") != 0) ||
-	    (!kept && (own ? !let : is_in(axis_db_result_get_text(work->chosen, 0, K_ALBUM), group))))
+	    (kept ? !let && !may_let : own ? !let : is_in(axis_db_result_get_text(work->chosen, 0, K_ALBUM), group)))
 		return HTMX_NODE(cell);
 	row = axis_web_action_row_new(request);
 	path = g_strdup_printf("/music/tags/albums/%" ID "/%s", work->id, own ? "let" : "keep");
@@ -997,9 +1003,9 @@ album_done(
 		return axis_web_page_respond(request, title, HTMX_NODE(content));
 	if (int_at(work->chosen, 0, K_STALE) != 0)
 		ADD(content, axis_web_storage_text("notice notice-warning", work->tags != NULL && work->tags->running != NULL ?
-			"What you chose for this album is not in the plan below, which is from before. The comparison is not done yet." :
-			"What you chose for this album is not in the plan below, which is from before, or from a comparison of many "
-			"albums. Compare the album again to see it."));
+			"What you chose for this album, or for every album, is not in the plan below, which is from before. The "
+			"comparison is not done yet." : "What you chose for this album, or for every album, is not in the plan below, "
+			"which is from before, or from a comparison of many albums. Compare the album again to see it."));
 	ADD(content, release_text(work));
 	ADD(content, numbers_card(work, has_navidrome(self)));
 	kept = kept_card(request, work);

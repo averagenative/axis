@@ -183,13 +183,15 @@ axis_music_fix_let(
 
 	*changed = FALSE;
 	/* (The song, the track and the length are those that the person was shown:
-	 * the plan's.  A file that was compared again since has another row.) */
+	 * the plan's.  A file that was compared again since has another row, and a
+	 * song can be of another album now.  A length that is not known would take
+	 * any other of that kind for the same.) */
 	if (axis_music_fix_own_field(field) == 0)
 		return no_such("There is no such field.", error);
-	if (!axis_db_pool_exec(self->pool, "SELECT f.music_file_id, f.track_id, coalesce(f.length_ms, -1), f.rel_path"
-	        " FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id WHERE f.id = $1::bigint"
-	        " AND a.album_id = $2::bigint AND f.outlier AND f.music_file_id IS NOT NULL AND f.track_id IS NOT NULL", 2,
-	        params, &row, error))
+	if (!axis_db_pool_exec(self->pool, "SELECT f.music_file_id, f.track_id, f.length_ms, f.rel_path"
+	        " FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id JOIN music_file s"
+	        " ON s.id = f.music_file_id AND s.album_id = a.album_id WHERE f.id = $1::bigint AND a.album_id = $2::bigint"
+	        " AND f.outlier AND f.length_ms > 0 AND f.track_id IS NOT NULL", 2, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
 		return no_such("This plan changed since you opened the page. Open the album's plan again.", error);

@@ -344,23 +344,17 @@ plan_of(
 	AxisMusicFixAsked  *asked,
 	GError            **error
 ){
-	g_autoptr(GString) keep = g_string_new("{");
+	g_autofree gchar *keep = NULL;
 	g_autoptr(AxisMusicFixRunning) running = NULL;
 	g_autofree gchar *id_text = int_text(id);
-	const guint groups = axis_music_fix_tags_keep(self);
 	AxisDbConn *conn;
 	gint64 plan = 0;
 	gboolean ok;
-	guint i;
 
 	g_return_val_if_fail(self != NULL && (guint)scope < G_N_ELEMENTS(scopes), FALSE);
 	g_return_val_if_fail(made_by != NULL && made_by[0] != '\0', FALSE);
 
-	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
-		if ((groups & (1u << i)) != 0)
-			g_string_append_printf(keep, "%s%s", keep->len > 1 ? "," : "", axis_music_fix_group_name((AxisMusicFixGroup)i));
-	}
-	g_string_append_c(keep, '}');
+	keep = axis_music_fix_tags_keep_array(self);
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
@@ -370,7 +364,7 @@ plan_of(
 		plan = running->plan;
 		*asked = running->same ? AXIS_MUSIC_FIX_ASKED_RUNS : AXIS_MUSIC_FIX_ASKED_HELD;
 	} else if (ok) {
-		ok = make_plan(conn, scope, id_text, made_by, keep->str, &plan, error);
+		ok = make_plan(conn, scope, id_text, made_by, keep, &plan, error);
 		if (asked != NULL)
 			*asked = AXIS_MUSIC_FIX_ASKED_STARTED;
 	}

@@ -725,7 +725,8 @@ plan_run(
 	g_autofree gchar *id = g_strdup_printf("%" ID, work->id);
 	g_autofree gchar *offset = g_strdup_printf("%u", (work->page - 1) * ALBUMS_PAGE);
 	g_autofree gchar *list = NULL;
-	const gchar *params[3] = { id, G_STRINGIFY(ALBUMS_PAGE), offset };
+	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
+	const gchar *params[4] = { id, every, G_STRINGIFY(ALBUMS_PAGE), offset };
 
 	if (!axis_music_fix_plan_look(self, work->id, &work->now, &work->why, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT p.scope, p.label, p.made_by, extract(epoch FROM p.made_at)::bigint,"
@@ -768,10 +769,10 @@ plan_run(
 	        " WHEN a.state IN ('to_compare', 'failed') THEN NULL WHEN m.tags_skipped THEN 'skipped'"
 	        " WHEN a.state = 'skipped' THEN 'was_skipped' WHEN a.state = 'left' THEN a.reason"
 	        " WHEN NOT " AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " THEN NULL"
-	        " WHEN NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL " THEN 'keep_changed'"
+	        " WHEN NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " THEN 'keep_changed'"
 	        " WHEN " AXIS_MUSIC_WEB_TAGS_LEFT_SQL " THEN 'file_left' END AS code FROM music_tag_album a"
-	        " JOIN music_tag_plan p ON p.id = a.plan_id JOIN music_album m ON m.id = a.album_id"
-	        " WHERE a.plan_id = $1::bigint) x WHERE x.code IS NOT NULL GROUP BY x.code ORDER BY 2 DESC, 1", 1, params,
+	        " JOIN music_album m ON m.id = a.album_id"
+	        " WHERE a.plan_id = $1::bigint) x WHERE x.code IS NOT NULL GROUP BY x.code ORDER BY 2 DESC, 1", 2, params,
 	        &work->out, &work->error))
 		return;
 	if (work->part == PART_FOUND)
@@ -786,14 +787,14 @@ plan_run(
 	}
 	list = g_strdup_printf("SELECT a.album_id, a.state, a.reason, a.error, extract(epoch FROM a.try_at)::bigint, a.tries,"
 		" t.title, cr.credit, n.files, n.changes, n.left_alone, (a.certain_by IS NULL)::integer, count(*) OVER (),"
-		" m.tags_skipped::integer"
+		" m.tags_skipped::integer, (NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") ")::integer"
 		" FROM music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id"
 		" LEFT JOIN LATERAL " AXIS_MUSIC_CREDIT_SQL("title_id = t.id") " cr ON true"
 		" LEFT JOIN LATERAL (SELECT count(*) AS files, count(*) FILTER (WHERE f.verdict = 'changes') AS changes,"
 		" count(*) FILTER (WHERE f.verdict = 'left') AS left_alone FROM music_tag_file f WHERE f.tag_album_id = a.id) n"
-		" ON true WHERE a.plan_id = $1::bigint AND %s ORDER BY a.place LIMIT $2::bigint OFFSET $3::bigint",
+		" ON true WHERE a.plan_id = $1::bigint AND %s ORDER BY a.place LIMIT $3::bigint OFFSET $4::bigint",
 		show_sql[work->show]);
-	(void)axis_db_pool_exec(self->pool, list, 3, params, &work->albums, &work->error);
+	(void)axis_db_pool_exec(self->pool, list, 4, params, &work->albums, &work->error);
 }
 
 static gboolean
@@ -1125,6 +1126,9 @@ album_found(
 		if (left > 0)
 			g_string_append_printf(out, " %" ID " left as %s%s.", left, left == 1 ? "it is" : "they are",
 				changes > 0 ? ", so a run would not write this album" : "");
+		if (changes > 0 && int_at(albums, i, 14) != 0)
+			g_string_append(out, " What a person keeps in it changed since it was compared, so a run would not write this "
+				"album.");
 		if (int_at(albums, i, 11) != 0)
 			g_string_append(out, " Axis is not sure which edition it is.");
 		return g_string_free(out, FALSE);

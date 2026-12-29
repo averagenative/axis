@@ -1464,7 +1464,7 @@ Fix tags' first write on an installation SHALL be one album, from its own plan, 
 - **THEN** its confirmation covers the first 100, and the next batch is offered with its own counts once they are written
 
 ### Requirement: A person may keep fields as they are
-"Keep as it is" on a field SHALL add the field's group to the album's list of fields to keep, and Music settings SHALL hold a list for every album. A kept field's frames and comments SHALL stay as they are, byte for byte. The release's MusicBrainz ids and facts SHALL be one group. Fix tags SHALL NOT write or remove genre, comments, lyrics, ReplayGain, pictures, ratings, play counts, sort names or any other frame or comment that Axis does not own. "Skip this album" SHALL leave an album out of every run until a person takes it back. Each of these choices SHALL be an administrator's, SHALL be stored with who made it and when, SHALL write no file, and SHALL be taken back on the album's plan. A value that is kept because the song's length is not its track's MAY be written when a person says so for that value; that SHALL count only in a plan of the album alone, and only while the song has the length and the track that the person was shown. A plan that was compared before a choice SHALL say so.
+"Keep as it is" on a field SHALL add the field's group to the album's list of fields to keep, and Music settings SHALL hold a list for every album. A kept field's frames and comments SHALL stay as they are, byte for byte. The release's MusicBrainz ids and facts SHALL be one group. Fix tags SHALL NOT write or remove genre, comments, lyrics, ReplayGain, pictures, ratings, play counts, sort names or any other frame or comment that Axis does not own. "Skip this album" SHALL leave an album out of every run until a person takes it back. Each of these choices SHALL be an administrator's, SHALL be stored with who made it and when, SHALL write no file, and SHALL be taken back on the album's plan. A value that is kept only because the song's length, which Axis knows, is not its track's MAY be written when a person says so for that value; that SHALL count only in a plan of the album alone, and only while the song has the length and the track that the person was shown. A plan that was compared before a choice, or before the list for every album changed, SHALL say so, and a run SHALL leave out an album whose fields to keep are not those that its plan was made with.
 
 #### Scenario: Keep the title
 - **WHEN** a person presses Keep as it is on the title of "03 - Example Light.mp3", whose title differs from MusicBrainz, and the album is written
@@ -1473,6 +1473,14 @@ Fix tags' first write on an installation SHALL be one album, from its own plan, 
 #### Scenario: Kept, and taken back
 - **WHEN** an administrator presses Keep as it is on Title, and later Stop keeping Title
 - **THEN** each time the album's history says who chose it, the album is compared again, and no file is written
+
+#### Scenario: Kept in every album after the comparison
+- **WHEN** an administrator ticks Album in Music settings after a comparison of many albums that changes it
+- **THEN** no album of that comparison is counted in what a run would write, the comparison gives the reason, and each album's plan says that it is from before, until the album is compared again
+
+#### Scenario: Kept for two reasons
+- **WHEN** a song whose length is not its track's lists several artists
+- **THEN** its artist is shown as kept because of the several artists, without Write it too, and a choice that was made before can still be taken back
 
 #### Scenario: Skip an album
 - **WHEN** an administrator presses Skip this album on the plan of "Copperfen Nights"

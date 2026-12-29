@@ -650,6 +650,11 @@ axis_music_identify_match_songs(
 void
 axis_music_fix_add_validators(void);
 
+/* The groups that a person keeps in every album now, as an array of
+ * PostgreSQL's: "{title,date}". */
+gchar *
+axis_music_fix_tags_keep_array(AxisMusic *self);
+
 /* Its pages (axis-music-web-fix.c); called by axis_music_web_register().
  * And its cards on Music settings, and the groups that the second one's form
  * ticked, as the setting's text (one name a line).  @refused: that form was
@@ -732,14 +737,16 @@ axis_music_web_tags_choose_register(
 	AxisWeb   *web
 );
 
-/* Of an album a (music_tag_album) of a plan p, and its music_album m: a write
+/* Of an album a (music_tag_album) of a plan, and its music_album m: a write
  * would change a file of it; it has a file that Axis cannot write; and it was
- * compared with what a person keeps of it now. */
+ * compared with what a person keeps of it now, in it and, as the parameter
+ * @every (axis_music_fix_tags_keep_array()), in every album. */
 #define AXIS_MUSIC_WEB_TAGS_CHANGES_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
 	" AND x.verdict = 'changes')"
 #define AXIS_MUSIC_WEB_TAGS_LEFT_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
 	" AND x.verdict = 'left')"
-#define AXIS_MUSIC_WEB_TAGS_KEEP_SQL "(a.keep @> (m.tags_keep || p.keep) AND a.keep <@ (m.tags_keep || p.keep))"
+#define AXIS_MUSIC_WEB_TAGS_KEEP_SQL(every) "(a.keep @> (m.tags_keep || " every "::text[])" \
+	" AND a.keep <@ (m.tags_keep || " every "::text[]))"
 
 /* What a run would write of a plan of many albums, with the ticks, and its
  * page of example changes (axis-music-web-tags-batch.c).  The ticks are in
