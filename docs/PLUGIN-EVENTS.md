@@ -533,7 +533,9 @@ What a standing run leaves out at pick-up has one of these ids:
 With **Convert every file by size alone, with no checks before converting**
 on, only `pinned`, `kept`, `in_flight`, `offline`, the decided ones,
 `not_applicable`, `not_present`, `repeated_timestamps`, `probe_failed`,
-`hdr_to_sdr` and `layout` remain.
+`hdr_to_sdr`, `layout` and, for audio, `lossy_source` remain. A file a
+standing run left out at pick-up for one of the others is looked at again
+once the setting is switched on, so a skip before that is not final.
 
 Fields: `run_id`, `file_id`, `file_path`, `size_bytes`, `library`, `reason`, `error`
 

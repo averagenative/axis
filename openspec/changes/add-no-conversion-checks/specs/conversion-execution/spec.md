@@ -25,3 +25,15 @@ While `convert.no_checks` is on, files with other hard links, what the output ca
 #### Scenario: Not smaller
 - **WHEN** the setting is on and the converted file is not smaller by the profile's saving
 - **THEN** check 9 fails and the original is kept
+
+### Requirement: Left out before the setting was on
+
+A standing run SHALL look again, at its next look, at each file it left out after its list was made for a reason `convert.no_checks` lifts, once that setting is on, and decide it as it is now. It SHALL NOT look again at a file of its first list.
+
+#### Scenario: Already efficient, then the setting is switched on
+- **WHEN** a standing run left out a new file as already efficient, and the setting is then switched on
+- **THEN** its next look adds the file, and the exclusion goes
+
+#### Scenario: Setting off
+- **WHEN** the setting stays off
+- **THEN** the file stays left out, and its next look changes nothing

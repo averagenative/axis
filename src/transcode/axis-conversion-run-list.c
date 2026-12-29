@@ -54,7 +54,15 @@
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
+#include "transcode/axis-convert-picture.h"
 #include "transcode/axis-estimator-load.h"
+
+/* The reasons for leaving a file out that "Convert every file by size
+ * alone, with no checks before converting" lifts (docs/PLUGIN-EVENTS.md,
+ * conversion.skipped). */
+#define LIFTED_BY_NO_CHECKS_SQL "'hdr_uncertain', 'dolby_vision', 'hdr10plus', 'interlaced', " \
+	"'field_order_unknown', 'codec_unknown', 'facts_missing', 'facts_inconsistent', " \
+	"'better_codec', 'already_efficient', 'would_not_shrink'"
 
 #define BATCH "2000"
 
@@ -591,14 +599,20 @@ read_scope(
 	}
 	/* Looked at again: the files the run left out as pinned after its
 	 * list was made whose links have dropped since (the download client
-	 * removed its copy, and a scan saw it). */
+	 * removed its copy, and a scan saw it).  With "Convert every file by
+	 * size alone" on, also the files it left out after its list was made
+	 * for a reason that setting lifts: switched on later, it reaches the
+	 * files that arrived before.  None of those reasons comes back while
+	 * the setting stays on, so a file is not looked at again each time. */
 	if (l->relooking) {
 		g_autofree gchar *scope_only = g_steal_pointer(&where);
 
-		where = g_strdup_printf("%s AND NOT f.pinned AND f.nlink = 1 AND f.id IN (SELECT px.file_id"
-			" FROM conversion_run_excluded px WHERE px.run_id = %" G_GINT64_FORMAT " AND px.reason = 'pinned'"
-			" AND px.added_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM conversion_run_entry pe WHERE pe.file_id = f.id"
-			" AND pe.run_id = %" G_GINT64_FORMAT ")", scope_only, l->run_id, l->run_id);
+		where = g_strdup_printf("%s AND f.id IN (SELECT px.file_id FROM conversion_run_excluded px"
+			" WHERE px.run_id = %" G_GINT64_FORMAT " AND px.added_at IS NOT NULL"
+			" AND ((px.reason = 'pinned' AND NOT f.pinned AND f.nlink = 1)%s))"
+			" AND NOT EXISTS (SELECT 1 FROM conversion_run_entry pe WHERE pe.file_id = f.id"
+			" AND pe.run_id = %" G_GINT64_FORMAT ")", scope_only, l->run_id,
+			l->target.no_checks ? " OR (px.reason IN (" LIFTED_BY_NO_CHECKS_SQL ") AND f.size > 0)" : "", l->run_id);
 	}
 	if (l->picking)
 		columns = g_strdup_printf(", " AXIS_CONVERSION_SETTLE_SQL ","
@@ -661,15 +675,15 @@ read_scope(
 			gint64 waiting = l->quiet + l->held;
 
 			decide(l, file, result, i);
-			/* Decided again: its exclusion as pinned goes, for what it is
-			 * now (written by flush(), or left out as pinned once more). */
+			/* Decided again: its exclusion goes, for what it is now
+			 * (written by flush(), or left out once more). */
 			if (l->relooking && l->quiet + l->held == waiting)
 				g_array_append_val(l->relooked, file->index.file_id);
 		}
 		if (l->relooking && l->relooked->len > 0) {
 			GString *ids = g_string_new("{");
 			g_autofree gchar *run = int_text(l->run_id);
-			const gchar *params[2];
+			const gchar *params[3];
 			guint k;
 			gboolean deleted;
 
@@ -679,8 +693,10 @@ read_scope(
 			g_string_append_c(ids, '}');
 			params[0] = run;
 			params[1] = ids->str;
+			params[2] = l->target.no_checks ? "true" : "false";
 			deleted = axis_db_conn_exec(l->conn, "DELETE FROM conversion_run_excluded WHERE run_id = $1::bigint"
-				" AND reason = 'pinned' AND file_id = ANY ($2::bigint[])", 2, params, NULL, error);
+				" AND added_at IS NOT NULL AND (reason = 'pinned' OR ($3::boolean AND reason IN ("
+				LIFTED_BY_NO_CHECKS_SQL "))) AND file_id = ANY ($2::bigint[])", 3, params, NULL, error);
 			g_string_free(ids, TRUE);
 			if (!deleted)
 				return FALSE;
@@ -1535,14 +1551,18 @@ axis_conversion_runs_pick_up(
 	GError                        **error
 ){
 	g_autoptr(AxisDbResult) runs = NULL;
+	const gchar *params[1];
 	guint i;
 
 	if (report != NULL)
 		memset(report, 0, sizeof(*report));
+	params[0] = axis_conversion_setting_boolean(self->conversions, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE) ?
+		"true" : "false";
 	/*
 	 * One statement for every standing run that is not over: whether a
 	 * present video file is past its mark, or a file it left out as pinned
-	 * has lost its other links; whether its revision can still replace;
+	 * has lost its other links, or (with no checks before converting) one it
+	 * left out for a reason that lifts; whether its revision can still replace;
 	 * whether its time budget is used up, or its caps are reached with no
 	 * file waiting within them.  A run with no such file has looked, and its
 	 * mark moves past the files older than the margin (none of them is a
@@ -1554,7 +1574,10 @@ axis_conversion_runs_pick_up(
 	        "   AND f.state = 'present')"
 	        "  OR EXISTS (SELECT 1 FROM conversion_run_excluded x JOIN library_file f ON f.id = x.file_id"
 	        "   WHERE x.run_id = r.id AND x.reason = 'pinned' AND x.added_at IS NOT NULL AND NOT f.pinned"
-	        "   AND f.nlink = 1 AND f.state = 'present') AS news,"
+	        "   AND f.nlink = 1 AND f.state = 'present')"
+	        "  OR ($1::boolean AND EXISTS (SELECT 1 FROM conversion_run_excluded x JOIN library_file f ON f.id = x.file_id"
+	        "   WHERE x.run_id = r.id AND x.reason IN (" LIFTED_BY_NO_CHECKS_SQL ") AND x.added_at IS NOT NULL"
+	        "   AND f.size > 0 AND f.kind = 'video' AND f.state = 'present')) AS news,"
 	        "  EXISTS (SELECT 1 FROM conversion_profile_proof pf WHERE pf.revision_id = r.revision_id)"
 	        "   AND p.current_revision_id = r.revision_id AND NOT p.archived AS may,"
 	        "  r.cap_seconds IS NOT NULL AND r.started_at IS NOT NULL"
@@ -1571,7 +1594,7 @@ axis_conversion_runs_pick_up(
 	        "   * interval '1 second'))"
 	        "  FROM s WHERE c.id = s.id AND NOT s.news AND s.may AND s.state <> 'paused' RETURNING c.id)"
 	        " SELECT s.id, s.state, s.news, s.may, s.spent, s.capped, s.budget, (SELECT count(*) FROM looked)"
-	        " FROM s ORDER BY s.id", 0, NULL, &runs, error))
+	        " FROM s ORDER BY s.id", 1, params, &runs, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(runs); i++) {
 		gint64 run = int_at(runs, i, 0, 0);

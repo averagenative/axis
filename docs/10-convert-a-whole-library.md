@@ -768,8 +768,9 @@ makes: a converted file that is not smaller by the profile's saving (check
   have to tone-map to SDR, and files not read yet or on a disk that is
   offline. Every check after the encode is made as before.
 
-A file a standing run already left out is not looked at again: plan a new
-run after you switch the setting on.
+A standing run looks again at the new files it left out for a reason this
+setting lifts, at its next look after you switch the setting on. The files of
+its first list are not looked at again: plan a new run for those.
 
 ## Quick checks only: a plain transcode
 

@@ -15,3 +15,8 @@
 - [x] 2.1 Migration `20261229192757_conversion_skipped_at_pickup`: `plugin_on_run_entry()` with `file_id`; `plugin_on_run_excluded()` on `conversion_run_excluded` for rows with `added_at`.
 - [x] 2.2 The catalogue and `docs/PLUGIN-EVENTS.md`.
 - [x] 2.3 Tests: `/plugin-events/run/left-out`, `/plugin-events/run/listed-out`.
+
+## 3. Looked at again
+
+- [x] 3.1 The pick-up's second pass takes the files left out at pick-up for a reason `convert.no_checks` lifts, while it is on.
+- [x] 3.2 Test: `/conversion-runs/standing/no-checks-relook`.
