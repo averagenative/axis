@@ -71,9 +71,9 @@
 # on one machine).
 # (test-music-identify is raised by 320 for the 38 cases of how a release was
 # chosen, release-how-* and release-fits*: twice the 159 seconds they took on a
-# developer's machine; then by 140 for the twenty of a release that a person
-# chose, choose-release/*: twice the 70 seconds there; and test-music-import by
-# 10 for the one more of a release chosen while it files.)
+# developer's machine; then by 40 for those of a release that a person chose,
+# choose-release/*.  With all twenty of them it took 1180 seconds on GitHub on
+# 2026-12-29.)
 # test-music-import-folder is new (stage 4 of the Music module, the import
 # folder and Duplicates): set from twice the 107 seconds it took on one
 # machine, and the 50 seconds that the eight tests of the review of pull
@@ -180,8 +180,8 @@ test-modules 16
 test-movies 247
 test-movies-unit 0
 test-music-fix 755
-test-music-identify 1520
-test-music-import 1110
+test-music-identify 1420
+test-music-import 1100
 test-music-import-folder 340
 test-music-tag 2
 test-outbound 21
