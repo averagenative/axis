@@ -10064,6 +10064,7 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *done = NULL;
+	g_autofree gchar *yes = NULL;
 	AxisTestReply reply;
 	gint64 album;
 	gint64 copy;
@@ -10091,14 +10092,47 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 		" AND o.release_id = r.id AND o.position = 14");
 	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", album);
 	form = g_strdup_printf("release=%" G_GINT64_FORMAT, deluxe);
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET recording_id = t.recording_id FROM meta_music_track t"
+		" WHERE t.id = f.track_id");
+	/* It would leave the album with fewer of its songs: the page says what
+	 * would be, and nothing changes before the yes. */
 	reply = post_as(fx, fx->admin, "/music", path, form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Choose this release?</h1>");
+	assert_contains(reply.body, "1 of the album&#39;s 2 songs in the library would be on the tracks of ");
+	assert_contains(reply.body, "The album would have songs for 1 of its 15 tracks; of the release that counts now it has "
+		"them for 2 of 12. Nothing says which track this one is: 40 - Unlisted Hum.flac.");
+	assert_contains(reply.body, "Nothing has changed yet.");
+	assert_contains(reply.body, "Keep the release that counts now");
+	assert_contains(reply.body, "name=\"confirm\"");
+	assert_contains(reply.body, "name=\"songs\"");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE chosen_release_id IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE kind = 'release_chosen'"), ==, 0);
+	/* (A yes to more songs than there would be is asked again.) */
+	yes = g_strdup_printf("%s&confirm=yes&songs=2", form);
+	reply = post_as(fx, fx->admin, "/music", path, yes);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_free(yes);
+	yes = g_strdup_printf("%s&confirm=yes&songs=1", form);
+	reply = post_as(fx, fx->admin, "/music", path, yes);
 	g_assert_cmpuint(reply.status, ==, 303);
 	g_assert_nonnull(strstr(axis_test_reply_header(&reply, "Location"), "done=release"));
 	axis_test_reply_clear(&reply);
 	done = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "?done=release", album);
 	reply = get_as(fx, fx->admin, done);
-	assert_contains(reply.body, " 1 of its 2 songs in the library is matched to that release&#39;s tracks. Nothing says "
-		"which track this one is: 40 - Unlisted Hum.flac.</");
+	/* (The notice itself, and not the history, which has the same words.) */
+	{
+		const gchar *notice = strstr(reply.body, "notice notice-ok");
+		const gchar *end = notice != NULL ? strstr(notice, "</p>") : NULL;
+		g_autofree gchar *text = end != NULL ? g_strndup(notice, (gsize)(end - notice)) : NULL;
+
+		g_assert_nonnull(text);
+		assert_contains(text, " 1 of its 2 songs in the library is matched to that release&#39;s tracks. Nothing says "
+			"which track this one is: 40 - Unlisted Hum.flac.");
+	}
 	axis_test_reply_clear(&reply);
 	reply = album_page(fx, fx->admin, album);
 	assert_contains(reply.body, "1 of the album&#39;s 2 songs in the library is on no track of the chosen release: "
@@ -10144,10 +10178,25 @@ test_choose_unmatched(Fixture *fx, gconstpointer data)
 	reply = album_page(fx, fx->admin, album);
 	assert_contains(reply.body, "1 of the album&#39;s 2 songs in the library is on no track of the chosen release: "
 		"Copy of 01.flac.");
-	assert_contains(reply.body, "Another file is on the track that this one names: Copy of 01.flac. If it is a second "
-		"copy, move or delete the files that you don&#39;t want");
+	assert_contains(reply.body, "Another file is on the track that this one names: Copy of 01.flac (01 - Copperfen "
+		"Nights.flac is on the track). If it is a second copy, move or delete the files that you don&#39;t want, scan the "
+		"library folder, and then select Match the songs again. If not, correct the title in the tags, scan the library "
+		"folder, and then select Match the songs again.");
+	assert_lacks(reply.body, "earlier match only");
 	assert_contains(reply.body, "The file of 1 more of its songs is missing, so it is not matched to the chosen release: "
 		"13 - Copperfen Morning.flac.");
+	axis_test_reply_clear(&reply);
+
+	/* One that only its earlier match puts on a track, its title another. */
+	(void)file_song(fx, root, album, query_int(fx, "SELECT t.id FROM meta_music_track t JOIN meta_music_release r"
+		" ON r.id = t.release_id WHERE r.mbid = '" AXIS_TEST_MB_C2 "' AND t.position = 3"),
+		"41 - Qwx Jkv.flac", SONG_BYTES, "FLAC", "flac");
+	axis_test_db_exec(fx->t->db, "UPDATE music_file f SET recording_id = t.recording_id FROM library_file lf,"
+		" meta_music_track t WHERE lf.id = f.file_id AND lf.rel_path LIKE '41 - %' AND t.id = f.track_id");
+	reply = album_page(fx, fx->admin, album);
+	assert_contains(reply.body, "1 of the songs is on a track of the chosen release by its earlier match only, since its "
+		"title is not the track&#39;s: 41 - Qwx Jkv.flac. Check that it is that song.");
+	assert_csp_clean(reply.body);
 	axis_test_reply_clear(&reply);
 }
 
@@ -10187,9 +10236,15 @@ test_choose_many_unmatched(Fixture *fx, gconstpointer data)
 	}
 	path = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", album);
 	form = g_strdup_printf("release=%" G_GINT64_FORMAT, deluxe);
+	/* A choice that none is a track of is refused, and says why. */
 	reply = post_as(fx, fx->admin, "/music", path, form);
-	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "None of the album&#39;s songs in the library is a track of that release, by its recording "
+		"or by its title and length. Nothing was changed.");
 	axis_test_reply_clear(&reply);
+	/* (Chosen before Axis matched the songs to a choice.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET chosen_release_id = (SELECT id FROM meta_music_release"
+		" WHERE mbid = '" AXIS_TEST_MB_C2 "')");
 	reply = album_page(fx, fx->admin, album);
 	assert_contains(reply.body, "12 of the album&#39;s 12 songs in the library are on no track of the chosen release: "
 		"51 - Unlisted Hum.flac, ");

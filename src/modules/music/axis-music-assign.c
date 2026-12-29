@@ -325,6 +325,8 @@ other_version(
 
 	if (fa == NULL || fb == NULL || axis_music_title_forms_same(a, b))
 		return FALSE;
+	if (axis_music_title_forms_other_note(a, b))
+		return TRUE;
 	ca = counted_of(fa);
 	cb = counted_of(fb);
 	if (strcmp(ca, cb) == 0)
@@ -339,8 +341,8 @@ axis_music_titles_other_version(
 	const gchar *a,
 	const gchar *b
 ){
-	g_autoptr(AxisMusicTitleForm) fa = axis_music_title_form_new(a);
-	g_autoptr(AxisMusicTitleForm) fb = axis_music_title_form_new(b);
+	g_autoptr(AxisMusicTitleForm) fa = axis_music_title_form_whole(a);
+	g_autoptr(AxisMusicTitleForm) fb = axis_music_title_form_whole(b);
 
 	return other_version(fa, fb);
 }
@@ -908,6 +910,17 @@ axis_music_assign(
 #define PLACE_MOVED  1.0
 #define PLACE_APART  0.5
 
+/* No way from one song to another (place_by()). */
+#define NO_WAY       1.0e12
+
+/* Two files whose lengths differ by at most so much, and that name one track
+ * alike, are two copies of its song. */
+#define COPY_APART_MS 500
+
+/* Of the tracks that a file's title and length fit, one so much nearer to its
+ * length than that of its earlier match is the file's own word against it. */
+#define NEARER_MS     1000
+
 static gdouble
 place_cost(
 	const AxisMusicPair *pair,
@@ -934,8 +947,9 @@ same_id(
 	return a != NULL && b != NULL && g_ascii_strcasecmp(a, b) == 0;
 }
 
-/* Whether the release has recording @id, and the song of @pairs may go by
- * it: not when title, number and length name another recording's track. */
+/* Whether the release has recording @id, which the file of @pairs names, and
+ * the song may go by it: not when title, number and length name another
+ * recording's track. */
 static gboolean
 recording_holds(
 	const AxisMusicReleaseFacts *release,
@@ -959,19 +973,107 @@ recording_holds(
 	return has && (titled || !other);
 }
 
+/* Which of the songs that are put (@song, @m of them, each on @to of @cost)
+ * nothing holds where they are, into @unsure: there is another way to put as
+ * many songs that costs less than PLACE_APART more, by however many songs
+ * changing tracks one after another, the last to a free track (@left) or back
+ * to the first's; or, with @rivals, by a song that is on none taking the
+ * place of one of another length. */
+static void
+find_unsure(
+	const gdouble            *cost,
+	const AxisMusicPlaceSong *songs,
+	guint                     n_songs,
+	guint                     n_tracks,
+	const gint               *to,
+	const gboolean           *left,
+	gboolean                  rivals,
+	gboolean                 *unsure
+){
+	g_autofree guint *song = g_new(guint, n_songs);
+	g_autofree gdouble *way = NULL;
+	guint m = 0;
+	guint size;
+	guint a;
+	guint b;
+	guint i;
+	guint j;
+	guint k;
+
+	for (i = 0; i < n_songs; i++) {
+		if (to[i] >= 0)
+			song[m++] = i;
+	}
+	if (m == 0)
+		return;
+	/* (The songs, then the free tracks as one, then the songs on none as
+	 * one: what each step costs more, and the least of every way.) */
+	size = m + 2;
+	way = g_new(gdouble, (gsize)size * size);
+#define COST(i, track) cost[(gsize)(i) * n_tracks + (track)]
+#define WAY(from, onto) way[(gsize)(from) * size + (onto)]
+	for (a = 0; a < size; a++) {
+		for (b = 0; b < size; b++)
+			WAY(a, b) = NO_WAY;
+	}
+	for (a = 0; a < m; a++) {
+		const gdouble here = COST(song[a], to[song[a]]);
+
+		for (b = 0; b < m; b++) {
+			if (a != b && COST(song[a], to[song[b]]) < PLACE_NEVER)
+				WAY(a, b) = COST(song[a], to[song[b]]) - here;
+		}
+		for (j = 0; j < n_tracks; j++) {
+			if (left[j] && COST(song[a], j) < PLACE_NEVER)
+				WAY(a, m) = MIN(WAY(a, m), COST(song[a], j) - here);
+		}
+		WAY(m, a) = 0.0;
+		for (i = 0; rivals && i < n_songs; i++) {
+			const gint64 x = songs[i].file.length_ms;
+			const gint64 y = songs[song[a]].file.length_ms;
+
+			if (to[i] >= 0 || COST(i, to[song[a]]) >= PLACE_NEVER || (x >= 0 && y >= 0 && ABS(x - y) <= COPY_APART_MS))
+				continue;
+			WAY(m + 1, a) = MIN(WAY(m + 1, a), COST(i, to[song[a]]));
+		}
+		if (rivals)
+			WAY(a, m + 1) = -here;
+	}
+	for (k = 0; k < size; k++) {
+		for (a = 0; a < size; a++) {
+			if (WAY(a, k) >= NO_WAY)
+				continue;
+			for (b = 0; b < size; b++) {
+				if (WAY(k, b) < NO_WAY && WAY(a, k) + WAY(k, b) < WAY(a, b))
+					WAY(a, b) = WAY(a, k) + WAY(k, b);
+			}
+		}
+	}
+	for (a = 0; a < m; a++) {
+		for (b = 0; b < size; b++) {
+			if (a != b && WAY(a, b) < NO_WAY && WAY(b, a) < NO_WAY && WAY(a, b) + WAY(b, a) < PLACE_APART)
+				unsure[song[a]] = TRUE;
+		}
+	}
+#undef COST
+#undef WAY
+}
+
 /* The songs without a place put on the free tracks at the least total
- * @cost (PLACE_NEVER for a pair that is not to be); one that could as well be
- * on another free track, or change places with another song put so, is put on
- * none. */
+ * @cost (PLACE_NEVER for a pair that is not to be), and the tracks that each
+ * names noted in @names; one that nothing holds where it is put
+ * (find_unsure()) is put on none. */
 static void
 place_by(
-	const gdouble       *cost,
-	const AxisMusicPair *pairs,
-	guint                n_songs,
-	guint                n_tracks,
-	AxisMusicPlacedBy    by,
-	gboolean            *free_track,
-	AxisMusicPlace      *places
+	const AxisMusicPlaceSong *songs,
+	const gdouble            *cost,
+	const AxisMusicPair      *pairs,
+	guint                     n_songs,
+	guint                     n_tracks,
+	AxisMusicPlacedBy         by,
+	gboolean                 *free_track,
+	gboolean                 *names,
+	AxisMusicPlace           *places
 ){
 	g_autofree gdouble *now = g_new(gdouble, (gsize)n_songs * n_tracks);
 	g_autofree gint *to = g_new(gint, n_songs);
@@ -980,31 +1082,24 @@ place_by(
 	guint i;
 	guint j;
 
-#define COST(song, track) now[(gsize)(song) * n_tracks + (track)]
 	for (i = 0; i < n_songs; i++) {
-		for (j = 0; j < n_tracks; j++)
-			COST(i, j) = free_track[j] ? cost[(gsize)i * n_tracks + j] : PLACE_NEVER;
+		for (j = 0; j < n_tracks; j++) {
+			const gsize at = (gsize)i * n_tracks + j;
+
+			now[at] = free_track[j] && places[i].track < 0 ? cost[at] : PLACE_NEVER;
+			names[at] = names[at] || cost[at] < PLACE_NEVER;
+		}
 	}
 	axis_music_hungarian(now, n_songs, n_tracks, to);
 	memcpy(left, free_track, n_tracks * sizeof(gboolean));
 	for (i = 0; i < n_songs; i++) {
-		if (to[i] >= 0 && COST(i, to[i]) >= PLACE_NEVER)
+		if (to[i] >= 0 && now[(gsize)i * n_tracks + to[i]] >= PLACE_NEVER)
 			to[i] = -1;
 		if (to[i] >= 0)
 			left[to[i]] = FALSE;
 	}
-	for (i = 0; i < n_songs; i++) {
-		guint k;
-
-		if (to[i] < 0)
-			continue;
-		for (j = 0; j < n_tracks && !unsure[i]; j++)
-			unsure[i] = left[j] && COST(i, j) - COST(i, to[i]) < PLACE_APART;
-		for (k = i + 1; k < n_songs; k++) {
-			if (to[k] >= 0 && COST(i, to[k]) + COST(k, to[i]) - COST(i, to[i]) - COST(k, to[k]) < PLACE_APART)
-				unsure[i] = unsure[k] = TRUE;
-		}
-	}
+	/* (Files of one recording are one song, whatever their lengths.) */
+	find_unsure(now, songs, n_songs, n_tracks, to, left, by == AXIS_MUSIC_PLACED_TITLE, unsure);
 	for (i = 0; i < n_songs; i++) {
 		if (to[i] >= 0 && !unsure[i]) {
 			places[i].track = to[i];
@@ -1014,12 +1109,47 @@ place_by(
 			free_track[to[i]] = FALSE;
 		}
 	}
-	/* (A song that nothing but its rivals keeps off.) */
-	for (i = 0; i < n_songs; i++) {
-		for (j = 0; places[i].track < 0 && j < n_tracks; j++)
-			places[i].taken = places[i].taken || (!free_track[j] && cost[(gsize)i * n_tracks + j] < PLACE_NEVER);
+}
+
+/* What a song's file says of the tracks by its title, against the recording
+ * that Axis has it as. */
+typedef struct
+{
+	gboolean fits;		/* its title and its length are a track's */
+	gboolean known_fits;	/* and a track's of the known recording, no other being much nearer */
+	gboolean another;	/* its title is another track's, and not that of the known recording's */
+} Said;
+
+static void
+said_of(
+	const AxisMusicPlaceSong    *song,
+	const AxisMusicPair         *pairs,
+	const AxisMusicReleaseFacts *release,
+	Said                        *said
+){
+	gint64 known_ms = G_MAXINT64;
+	gint64 other_ms = G_MAXINT64;
+	gboolean own = FALSE;
+	guint j;
+
+	memset(said, 0, sizeof(*said));
+	for (j = 0; j < release->n_tracks; j++) {
+		const gboolean known = same_id(song->known, release->tracks[j].recording_id);
+
+		if (!pairs[j].title_fits)
+			continue;
+		own = own || known;
+		said->another = said->another || !known;
+		if (!title_and_length(&pairs[j]))
+			continue;
+		said->fits = TRUE;
+		if (known)
+			known_ms = MIN(known_ms, ABS(pairs[j].longer_ms));
+		else
+			other_ms = MIN(other_ms, ABS(pairs[j].longer_ms));
 	}
-#undef COST
+	said->another = said->another && !own;
+	said->known_fits = known_ms < G_MAXINT64 && (other_ms == G_MAXINT64 || known_ms - other_ms < NEARER_MS);
 }
 
 gboolean
@@ -1035,7 +1165,9 @@ axis_music_place_songs(
 	g_autofree AxisMusicPair *pairs = NULL;
 	g_autofree gdouble *cost = NULL;
 	g_autofree gboolean *free_track = NULL;
-	g_autofree gboolean *by_recording = NULL;
+	g_autofree gboolean *by_id = NULL;
+	g_autofree gboolean *names = NULL;
+	g_autofree Said *said = NULL;
 	guint i;
 	guint j;
 
@@ -1046,51 +1178,61 @@ axis_music_place_songs(
 	pairs = g_new0(AxisMusicPair, (gsize)n_songs * n_tracks);
 	cost = g_new(gdouble, (gsize)n_songs * n_tracks);
 	free_track = g_new(gboolean, n_tracks);
-	by_recording = g_new0(gboolean, n_songs);
+	by_id = g_new0(gboolean, n_songs);
+	names = g_new0(gboolean, (gsize)n_songs * n_tracks);
+	said = g_new0(Said, n_songs);
+	/* (The whole titles: recognition's cleaning drops what tells a take from
+	 * another.) */
 	for (i = 0; i < n_songs; i++)
-		keys_of(&skeys[i], songs[i].file.title, NULL);
+		skeys[i].title = axis_music_title_form_whole(songs[i].file.title);
 	for (j = 0; j < n_tracks; j++) {
-		keys_of(&tkeys[j], release->tracks[j].title, NULL);
+		tkeys[j].title = axis_music_title_form_whole(release->tracks[j].title);
 		free_track[j] = TRUE;
 	}
 
-	/* 1. By recording. */
+	/* 1. By the recording that the file names. */
 	for (i = 0; i < n_songs; i++) {
 		AxisMusicPair *own = &pairs[(gsize)i * n_tracks];
-		const gchar *id;
-		gboolean named;
 
 		memset(&places[i], 0, sizeof(places[i]));
 		places[i].track = -1;
+		places[i].rival = -1;
 		for (j = 0; j < n_tracks; j++)
 			(void)pair_distance(&songs[i].file, &skeys[i], &release->tracks[j], &tkeys[j], AXIS_MUSIC_GRACE_MS, NULL,
 				&own[j]);
-		named = recording_holds(release, own, songs[i].file.recording_id);
-		id = named ? songs[i].file.recording_id : recording_holds(release, own, songs[i].known) ? songs[i].known : NULL;
-		for (j = 0; j < n_tracks; j++) {
-			const gboolean may = same_id(id, release->tracks[j].recording_id) &&
-				(named || !other_version(skeys[i].title, tkeys[j].title));
-
-			by_recording[i] = by_recording[i] || may;
-			/* (Two songs of one recording: the one whose file names it.) */
-			cost[(gsize)i * n_tracks + j] = may ? place_cost(&own[j], songs[i].on == (gint)j) + (named ? 0.0 :
-				10 * PLACE_NUMBER) : PLACE_NEVER;
-		}
+		said_of(&songs[i], own, release, &said[i]);
+		by_id[i] = recording_holds(release, own, songs[i].file.recording_id);
+		for (j = 0; j < n_tracks; j++)
+			cost[(gsize)i * n_tracks + j] = by_id[i] && same_id(songs[i].file.recording_id,
+				release->tracks[j].recording_id) ? place_cost(&own[j], songs[i].on == (gint)j) : PLACE_NEVER;
 	}
-	place_by(cost, pairs, n_songs, n_tracks, AXIS_MUSIC_PLACED_RECORDING, free_track, places);
+	place_by(songs, cost, pairs, n_songs, n_tracks, AXIS_MUSIC_PLACED_RECORDING, free_track, names, places);
 
-	/* 2. By title and length, on what is left. */
+	/* 2. By its title and length.  Of several tracks that they fit, that of
+	 * the recording that Axis has it as. */
 	for (i = 0; i < n_songs; i++) {
 		for (j = 0; j < n_tracks; j++) {
 			const AxisMusicPair *pair = &pairs[(gsize)i * n_tracks + j];
 
-			cost[(gsize)i * n_tracks + j] = !by_recording[i] && title_and_length(pair) ?
-				place_cost(pair, songs[i].on == (gint)j) : PLACE_NEVER;
+			cost[(gsize)i * n_tracks + j] = !by_id[i] && title_and_length(pair) && (!said[i].known_fits ||
+				same_id(songs[i].known, release->tracks[j].recording_id)) ? place_cost(pair, songs[i].on == (gint)j) :
+				PLACE_NEVER;
 		}
 	}
-	place_by(cost, pairs, n_songs, n_tracks, AXIS_MUSIC_PLACED_TITLE, free_track, places);
+	place_by(songs, cost, pairs, n_songs, n_tracks, AXIS_MUSIC_PLACED_TITLE, free_track, names, places);
 
-	/* 3. Where it is already. */
+	/* 3. By the recording that Axis has it as, where the file names no track
+	 * itself and does not say that it is another version. */
+	for (i = 0; i < n_songs; i++) {
+		for (j = 0; j < n_tracks; j++)
+			cost[(gsize)i * n_tracks + j] = !by_id[i] && !said[i].fits && !said[i].another &&
+				same_id(songs[i].known, release->tracks[j].recording_id) &&
+				!other_version(skeys[i].title, tkeys[j].title) ?
+				place_cost(&pairs[(gsize)i * n_tracks + j], songs[i].on == (gint)j) : PLACE_NEVER;
+	}
+	place_by(songs, cost, pairs, n_songs, n_tracks, AXIS_MUSIC_PLACED_EARLIER, free_track, names, places);
+
+	/* 4. Where it is already. */
 	for (i = 0; i < n_songs; i++) {
 		const gint on = songs[i].on;
 		const AxisMusicPair *pair;
@@ -1098,14 +1240,25 @@ axis_music_place_songs(
 		if (places[i].track >= 0 || on < 0 || (guint)on >= n_tracks || !free_track[on])
 			continue;
 		pair = &pairs[(gsize)i * n_tracks + on];
-		if (skeys[i].title != NULL && !pair->title_fits_anchored)
+		if (skeys[i].title != NULL && !pair->title_fits && (!pair->title_fits_anchored || said[i].another ||
+		    other_version(skeys[i].title, tkeys[on].title)))
 			continue;
 		places[i].track = on;
 		places[i].by = AXIS_MUSIC_PLACED_STAYS;
-		places[i].taken = FALSE;
 		places[i].pair = *pair;
 		places[i].pair.track = on;
 		free_track[on] = FALSE;
+	}
+	/* (A song that nothing but its rival keeps off.) */
+	for (i = 0; i < n_songs; i++) {
+		guint k;
+
+		for (j = 0; places[i].track < 0 && places[i].rival < 0 && j < n_tracks; j++) {
+			for (k = 0; names[(gsize)i * n_tracks + j] && k < n_songs; k++) {
+				if (places[k].track == (gint)j)
+					places[i].rival = (gint)k;
+			}
+		}
 	}
 	for (i = 0; i < n_songs; i++)
 		keys_clear(&skeys[i]);

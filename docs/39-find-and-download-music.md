@@ -850,20 +850,41 @@ matches a download's files to the chosen release alone.
 
 Axis also matches the songs that you already have to the tracks of the chosen
 release. It goes by what it last read of the files, so it opens no file and
-changes none. A song goes on a track in one of these cases:
+changes none. For each song, Axis uses the first of these that says a track:
 
-- The release has the song's recording.
-- The song has the track's title and its length. A live take, a remix, or a
-  second part is another song, even when it's as long.
+1. The MusicBrainz recording that the file's tags name.
+2. The song's title and length together. A live take, a remix, a version with
+   strings, or a second part is another song, even when it's as long. A
+   featured guest or a note such as "2011 Remaster" doesn't make another
+   song.
+3. The recording that Axis matched the song to earlier, unless the file's
+   title is another song's.
 
-Any other song is on no track of the release. After you choose, the page says
-how many songs are matched and names up to 10 of those that aren't. The
-**Songs** card keeps naming them. It also names the songs whose files are
-missing, which Axis leaves out until the files are back.
+Any other song is on no track of the release. The same goes for songs that
+nothing tells apart, such as two interludes with one title and about the same
+length. After you choose, the page says how many songs are matched. It names
+up to 10 of those that aren't, and up to 10 that only an earlier match puts on
+a track. Check those: the title in the file isn't the track's. The **Songs**
+card keeps naming them. It also names the songs whose files are missing, which
+Axis leaves out until the files are back.
+
+If the album would have fewer of its songs on the release than it has now,
+Axis first shows how many and which ones, and changes nothing until you
+confirm. If none of the songs is on the release, Axis doesn't choose it and
+says why. You can always choose the release that counted before again.
+
+If the album lacks more songs than before, Axis turns **Get this album** off
+and says so, so that it doesn't look for songs because of the change. To look
+for them, turn it on again. When you have none of the album's songs yet, the
+switch stays as it is.
 
 When the **Songs** card says that another file is on a song's track, you
-might have a second copy. Move or delete the files that you don't want, and
-then scan the library folder.
+might have a second copy. The card names both files with their folders:
+
+1. If it's a second copy, move or delete the file that you don't want. If it
+   isn't, correct the title in the file's tags.
+2. Scan the library folder.
+3. In the **Songs** card, select **Match the songs again**.
 
 To compare the songs with the chosen release once more, select **Match the
 songs again** in the **Songs** card. Use it in these cases:
@@ -871,16 +892,17 @@ songs again** in the **Songs** card. Use it in these cases:
 - You chose the release in an earlier version of Axis, which didn't match
   the songs. Axis doesn't do that by itself after an update.
 - You corrected a file's tags, and Axis scanned the folder since.
+- A song is on a wrong track, and the file's own title and length say which
+  one it is.
 
 Axis doesn't match an album of more than 200 songs, or a release of more than
-200 tracks. The page says so, and the songs stay on the tracks that they're
-on.
+200 tracks. It doesn't choose such a release when none of the songs is on it,
+and says why.
 
 To go back to the reference release, select **Use the reference release**.
-Axis then matches the songs to the release that they're counted against. If
-the album then lacks more songs than before, Axis turns **Get this album**
-off, so that it doesn't look for songs because of the change. If none of the
-songs is on that release, Axis keeps the chosen release and says why.
+Axis then matches the songs to the release that they're counted against, and
+asks first in the same way. If none of the songs is on that release, Axis
+keeps the chosen release and says why.
 
 When MusicBrainz no longer lists the release that you chose, it's marked
 **No longer listed**, and the album needs attention. When MusicBrainz moves

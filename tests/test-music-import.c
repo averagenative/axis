@@ -1430,7 +1430,8 @@ choose_at_hook(
  * import files the album's songs: those filed before go to its tracks, and
  * none after is recorded as a song of the release from before, by which the
  * album could have it twice.  The run ends saying why, and the next one
- * files the rest by the chosen release.
+ * files the rest by the chosen release.  A choice ("same") of the release that
+ * the songs are filed by changes nothing for them: the run goes on.
  */
 #define ON_C2 "SELECT count(DISTINCT f.track_id) FROM music_file f JOIN meta_music_track t ON t.id = f.track_id" \
 	" JOIN meta_music_release r ON r.id = t.release_id AND r.mbid = '" AXIS_TEST_MB_C2 "'" \
@@ -1445,7 +1446,6 @@ test_chosen_while_filing(Fixture *fx, gconstpointer data)
 	ChooseAt choose;
 	gint64 import_id;
 
-	(void)data;
 	if (!tools(fx))
 		return;
 	memset(&choose, 0, sizeof(choose));
@@ -1466,6 +1466,16 @@ test_chosen_while_filing(Fixture *fx, gconstpointer data)
 	dir = download_dir(fx, FLAC);
 	make_tracks(fx, dir, tagged, 1, 12);
 	import_id = import_of(fx, download(fx, choose.album, FLAC));
+	if (data != NULL) {
+		choose.release = query_int(fx, "SELECT id FROM meta_music_release WHERE mbid = '" AXIS_TEST_MB_C1 "'");
+		said = run(fx, import_id);
+		axis_import_set_hook(fx->import, NULL, NULL);
+		g_assert_true(choose.chosen);
+		assert_starts(said, "imported");
+		g_assert_cmpint(songs_of(fx, choose.album), ==, 12);
+		g_assert_cmpint(query_int(fx, ON_C2), ==, 0);
+		return;
+	}
 	/* (The run ends with an error, as its job does, which is run again.) */
 	memset(&report, 0, sizeof(report));
 	g_assert_false(axis_import_run(fx->import, import_id, NULL, &report, &error));
@@ -5066,6 +5076,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/import/every-song-already", Fixture, NULL, test_every_song_already);
 	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-release-only", Fixture, NULL, test_chosen_release_only);
 	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-while-filing", Fixture, NULL, test_chosen_while_filing);
+	AXIS_TEST_ADD_DB_CASE("/music/import/chosen-same-while-filing", Fixture, "same", test_chosen_while_filing);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/part", Fixture, NULL, test_part_then_rest);
 	AXIS_TEST_ADD_DB_CASE("/music/hold/other-work-goes-on", Fixture, NULL, test_other_work_goes_on);
 	AXIS_TEST_ADD_DB_CASE("/music/setup/naming-changed", Fixture, NULL, test_naming_changed);

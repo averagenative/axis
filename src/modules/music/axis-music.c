@@ -2257,6 +2257,8 @@ typedef struct
 	gint         on;		/* the switch: -1 unchanged */
 	gboolean     choose;	/* the release chosen */
 	gint64       release_id;
+	gint64       accept;	/* the fewest tracks with a song that the choice may leave; -1 any */
+	gint64       songs;	/* out: how many it leaves */
 	gboolean     remove;
 	const gchar *user;
 } Change;
@@ -2352,6 +2354,33 @@ counted_now(
 	return TRUE;
 }
 
+/* The songs that matching them to the release left on no track of it, or on
+ * one by their earlier match alone. */
+static void
+matched_names(
+	GString                *text,
+	const AxisMusicMatched *matched
+){
+	if (matched->left->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(matched->left, AXIS_MUSIC_UNPLACED_SAID);
+
+		g_string_append_printf(text, " Nothing says which track %s: %s.", matched->left->len == 1 ? "this one is" :
+			"these are", names);
+	}
+	if (matched->copies->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(matched->copies, AXIS_MUSIC_UNPLACED_SAID);
+
+		g_string_append_printf(text, " Another file is on the track of %s: %s.", matched->copies->len == 1 ? "this one" :
+			"these", names);
+	}
+	if (matched->earlier->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(matched->earlier, AXIS_MUSIC_UNPLACED_SAID);
+
+		g_string_append_printf(text, " Only an earlier match says the track of %s, whose title is not the track's: %s.",
+			matched->earlier->len == 1 ? "this one" : "these", names);
+	}
+}
+
 /* What the history, and the album's page after the press, say of the songs
  * matched to the release. */
 static void
@@ -2368,46 +2397,62 @@ matched_words(
 	}
 	g_string_append_printf(text, " %u of its %u songs in the library %s matched to that release's tracks.", matched->on,
 		matched->songs, matched->on == 1 ? "is" : "are");
-	if (matched->left->len > 0) {
-		g_autofree gchar *names = axis_music_names_said(matched->left, AXIS_MUSIC_UNPLACED_SAID);
+	matched_names(text, matched);
+}
 
-		g_string_append_printf(text, " Nothing says which track %s: %s.", matched->left->len == 1 ? "this one is" :
-			"these are", names);
-	}
-	if (matched->copies->len > 0) {
-		g_autofree gchar *names = axis_music_names_said(matched->copies, AXIS_MUSIC_UNPLACED_SAID);
-
-		g_string_append_printf(text, " Another file is on the track of %s: %s.", matched->copies->len == 1 ? "this one" :
-			"these", names);
-	}
+/* A choice that none of the songs is a track of. */
+static gboolean
+refuse_none(
+	const AxisMusicMatched  *matched,
+	GError                 **error
+){
+	if (matched->too_many)
+		g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "none of the album's songs in the library is on a "
+			"track of that release, and Axis can't match them to it: it matches at most %d songs to a release of at most "
+			"%d tracks. Nothing was changed. Choose another release", AXIS_MUSIC_ASSIGN_MAX_FILES,
+			AXIS_MUSIC_ASSIGN_MAX_TRACKS);
+	else
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "none of the album's songs in the library "
+			"is a track of that release, by its recording or by its title and length. Nothing was changed. Choose another "
+			"release; or, if the songs are that release's, correct the titles in their tags, scan the library folder, and "
+			"then choose it again");
+	return FALSE;
 }
 
 /*
  * (R10.)  The songs of the album matched to the release they are counted
- * against, now that a person chose it (@chosen) or dropped the one they had
- * chosen (@before is what it was counted against then), and what the history
- * says of it added to @text.  Songs that are all on the release that counts
- * after a drop stay as they are.  A drop is refused when the album would have
- * none of its songs by it; and one by which it lacks more songs than before
- * turns Get this album off, so that nothing is searched for because of it.
+ * against, now that a person chose it or dropped the one they had chosen
+ * (@before is what it was counted against then, @without the release that
+ * counts without a choice, @words the release that counts now), and what the
+ * history says of it added to @text.  Songs that are all on the release that
+ * counts after a drop stay as they are.  Refused when the album would have none
+ * of its songs by it, but for @without chosen by hand, the way back.  A change
+ * by which it lacks more songs than before turns Get this album off, so that
+ * nothing is searched for because of it.  One that leaves it with fewer is
+ * asked about first (Change.accept).
  */
 static gboolean
 songs_follow(
 	AxisDbConn     *conn,
-	gint64          album_id,
+	Change         *change,
 	gint64          title_id,
-	gboolean        chosen,
 	const Counted  *before,
+	gint64          without,
+	const gchar    *words,
 	GString        *text,
 	GError        **error
 ){
+	const gboolean chosen = change->release_id != 0;
 	g_autoptr(AxisDbResult) elsewhere = NULL;
 	g_autoptr(AxisDbResult) off = NULL;
-	g_autofree gchar *album = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
+	g_autofree gchar *album = g_strdup_printf("%" G_GINT64_FORMAT, change->album_id);
 	g_autofree gchar *release = NULL;
 	const gchar *params[2];
+	AxisMusicMatched matched;
 	Counted after;
+	gboolean ok = FALSE;
 
+	memset(&matched, 0, sizeof(matched));
 	if (!counted_now(conn, album, &after, error))
 		return FALSE;
 	release = g_strdup_printf("%" G_GINT64_FORMAT, after.release);
@@ -2419,32 +2464,48 @@ songs_follow(
 	        error))
 		return FALSE;
 	if (after.release != 0 && (chosen || axis_db_result_get_n_rows(elsewhere) > 0)) {
-		AxisMusicMatched matched;
-		gboolean ok = axis_music_identify_match_songs(conn, album_id, title_id, after.release, TRUE, &matched, error);
-
-		if (ok)
-			matched_words(text, &matched);
-		axis_music_matched_clear(&matched);
-		if (!ok || !counted_now(conn, album, &after, error))
-			return FALSE;
+		if (!axis_music_identify_match_songs(conn, change->album_id, title_id, after.release, TRUE, &matched, error) ||
+		    !counted_now(conn, album, &after, error))
+			goto done;
 	}
-	if (chosen)
-		return TRUE;
-	if (before->songs > 0 && after.songs == 0) {
+	if (chosen && matched.songs > 0 && matched.on == 0 && after.release != without) {
+		(void)refuse_none(&matched, error);
+		goto done;
+	}
+	if (!chosen && before->songs > 0 && after.songs == 0) {
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED, "none of the album's songs in the library "
 			"is a track of the release that they would be counted against, so the chosen release stays. Choose another "
 			"release instead");
-		return FALSE;
+		goto done;
 	}
-	if (after.tracks - after.songs <= before->tracks - before->songs)
-		return TRUE;
-	if (!axis_db_conn_exec(conn, "UPDATE music_album SET get_missing = false WHERE id = $1::bigint AND get_missing"
+	/* (An album with no song in the library is got as the release chosen.) */
+	if ((!chosen || matched.songs > 0) && after.tracks - after.songs > before->tracks - before->songs &&
+	    !axis_db_conn_exec(conn, "UPDATE music_album SET get_missing = false WHERE id = $1::bigint AND get_missing"
 	        " RETURNING id", 1, params, &off, error))
-		return FALSE;
-	if (axis_db_result_get_n_rows(off) > 0)
+		goto done;
+	change->songs = after.songs;
+	if (matched.songs > 0 && after.songs < before->songs && after.songs < change->accept) {
+		g_autoptr(GString) ask = g_string_new(NULL);
+
+		if (off != NULL && axis_db_result_get_n_rows(off) > 0)
+			g_string_append(ask, "Get this album would be turned off, so that Axis doesn't look for the songs that the "
+				"album would lack. ");
+		g_string_append_printf(ask, "%u of the album's %u songs in the library would be on the tracks of %s. The album would "
+			"have songs for %" G_GINT64_FORMAT " of its %" G_GINT64_FORMAT " tracks; of the release that counts now it has "
+			"them for %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT ".", matched.on, matched.songs, words, after.songs,
+			after.tracks, before->songs, before->tracks);
+		matched_names(ask, &matched);
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_ASK, ask->str);
+		goto done;
+	}
+	if (off != NULL && axis_db_result_get_n_rows(off) > 0)
 		g_string_append(text, " The album lacks more songs of that release, so Get this album is off now: Axis does not "
 			"look for them until you turn it on.");
-	return TRUE;
+	matched_words(text, &matched);
+	ok = TRUE;
+done:
+	axis_music_matched_clear(&matched);
+	return ok;
 }
 
 static gboolean
@@ -2471,14 +2532,19 @@ change_on(
 	if (change->choose) {
 		g_autofree gchar *release = g_strdup_printf("%" G_GINT64_FORMAT, change->release_id);
 		g_autoptr(GString) said = NULL;
+		g_autoptr(AxisDbResult) without = NULL;
+		g_autofree gchar *words = NULL;
 		Counted before;
 
-		if (!counted_now(conn, id, &before, error))
+		if (!counted_now(conn, id, &before, error) ||
+		    !axis_db_conn_exec(conn, "SELECT coalesce(" AXIS_MUSIC_COUNTED_SQL ", 0) FROM (SELECT id, title_id,"
+		        " matched_release_id, NULL::bigint AS chosen_release_id FROM music_album) a WHERE a.id = $1::bigint", 1,
+		        params, &without, error))
 			return FALSE;
 		if (change->release_id != 0) {
 			gboolean gone = FALSE;
-			g_autofree gchar *words = release_words(conn, change->release_id, title_id, &gone, error);
 
+			words = release_words(conn, change->release_id, title_id, &gone, error);
 			if (words == NULL)
 				return FALSE;
 			if (gone)
@@ -2493,7 +2559,8 @@ change_on(
 		        " updated_at = now() WHERE id = $1::bigint", 2, params, NULL, error))
 			return FALSE;
 		said = g_string_new(text);
-		if (!songs_follow(conn, change->album_id, title_id, change->release_id != 0, &before, said, error))
+		if (!songs_follow(conn, change, title_id, &before, int_at(without, 0, 0), words != NULL ? words : "the release "
+		        "that counts without a choice", said, error))
 			return FALSE;
 		g_free(text);
 		text = g_strdup(said->str);
@@ -2578,6 +2645,31 @@ axis_music_set_switch(
 }
 
 gboolean
+axis_music_choose_release_asked(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        release_id,
+	gint64        accept,
+	gint64       *songs,
+	const gchar  *user,
+	GError      **error
+){
+	Change what;
+	gboolean ok;
+
+	memset(&what, 0, sizeof(what));
+	what.album_id = album_id;
+	what.on = -1;
+	what.choose = TRUE;
+	what.release_id = release_id;
+	what.accept = accept;
+	what.user = user;
+	ok = change(self, &what, error);
+	*songs = what.songs;
+	return ok;
+}
+
+gboolean
 axis_music_choose_release(
 	AxisMusic    *self,
 	gint64        album_id,
@@ -2585,15 +2677,9 @@ axis_music_choose_release(
 	const gchar  *user,
 	GError      **error
 ){
-	Change what;
+	gint64 songs = 0;
 
-	memset(&what, 0, sizeof(what));
-	what.album_id = album_id;
-	what.on = -1;
-	what.choose = TRUE;
-	what.release_id = release_id;
-	what.user = user;
-	return change(self, &what, error);
+	return axis_music_choose_release_asked(self, album_id, release_id, -1, &songs, user, error);
 }
 
 gboolean

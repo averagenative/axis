@@ -30,7 +30,9 @@
  *   POST /music/albums/:id/edit      its profile and folder
  *   POST /music/albums/:id/switch    its switch (on=yes, or off)
  *   POST /music/albums/:id/release   the release a person chose (release=,
- *                                    0 for none)
+ *                                    0 for none; confirm=yes and songs= from
+ *                                    the page that asks, when it would leave
+ *                                    the album with fewer of its songs)
  *   POST /music/albums/:id/remove    stop managing it (confirm=yes)
  *   POST /music/albums/:id/fetch     Try again: its releases asked for now
  *   POST /music/artists/:id/add      add the ticked albums of that artist
@@ -1093,11 +1095,7 @@ typedef struct
 	gchar          *untagged;	/* (nullable) "Filed without tags: ..." (stage 1c's tags) */
 	const gchar    *how;		/* File these songs, shown again: the answer posted */
 	AxisMusicSongs *songs;		/* (nullable) its songs that have a file (stage 2) */
-	GPtrArray      *unplaced;	/* (nullable) its songs in the library on no track of the chosen release: file names */
-	GPtrArray      *copies;		/* (nullable) those of them that are another file of a song it is on it with */
-	GPtrArray      *away;		/* (nullable) with a chosen release: its songs whose files are not there: file names */
-	guint           in_library;	/* with it: how many songs it has in the library */
-	gboolean        too_many;	/* with it: more songs or tracks than Axis matches */
+	AxisMusicMatched matched;	/* with a chosen release: its songs against it, as Match the songs again would leave them */
 	gint64          copy_unit;	/* a copy on disk its search waits for (Music on disk), 0 for none */
 	gchar          *copy_folder;	/* that copy's folder, shown */
 	gchar          *copy_root;	/* and its Music folder's name */
@@ -1124,9 +1122,7 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_free(work->untagged);
 	g_clear_pointer(&work->songs, axis_music_songs_free);
-	g_clear_pointer(&work->unplaced, g_ptr_array_unref);
-	g_clear_pointer(&work->copies, g_ptr_array_unref);
-	g_clear_pointer(&work->away, g_ptr_array_unref);
+	axis_music_matched_clear(&work->matched);
 	g_free(work->copy_folder);
 	g_free(work->copy_root);
 	g_clear_pointer(&work->removal, axis_music_removal_free);
@@ -1167,56 +1163,23 @@ untagged_line(
  * are on no track of it: nothing says which track they are, or they were
  * there before a choice matched the songs, or came from a folder recognized
  * since; those of them that are another file of a song that the release has;
- * and its songs whose files are not there, which a choice leaves out. */
+ * those on a track by their earlier match alone; and its songs whose files are
+ * not there, which a choice leaves out. */
 static gboolean
 unplaced_songs(
 	AxisMusic  *self,
 	AlbumWork  *work
 ){
-	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->id);
-	g_autofree gchar *chosen = g_strdup_printf("%" G_GINT64_FORMAT, work->facts->chosen_release_id);
-	const gchar *params[2] = { id, chosen };
-	AxisMusicMatched matched;
 	AxisDbConn *conn;
 	gboolean ok;
-	guint i;
 
 	if (work->facts->chosen_release_id == 0 || work->facts->chosen_elsewhere)
 		return TRUE;
-	if (!axis_db_pool_exec(self->pool, "SELECT lf.rel_path, t.release_id IS NOT DISTINCT FROM $2::bigint,"
-	        " lf.state = 'present' FROM music_file f JOIN library_file lf ON lf.id = f.file_id"
-	        " LEFT JOIN meta_music_track t ON t.id = f.track_id WHERE f.album_id = $1::bigint ORDER BY lf.rel_path", 2,
-	        params, &result, &work->error))
-		return FALSE;
-	work->unplaced = g_ptr_array_new_with_free_func(g_free);
-	work->away = g_ptr_array_new_with_free_func(g_free);
-	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		const gchar *path = axis_db_result_get_text(result, i, 0);
-		const gchar *slash = strrchr(path, '/');
-		const gboolean present = g_strcmp0(axis_db_result_get_text(result, i, 2), "t") == 0;
-
-		work->in_library += present ? 1 : 0;
-		if (!present || g_strcmp0(axis_db_result_get_text(result, i, 1), "t") != 0)
-			g_ptr_array_add(present ? work->unplaced : work->away, axis_library_name_display(slash != NULL ? slash + 1 :
-				path));
-	}
-	if (work->in_library == 0)
-		return TRUE;
-	/* What Match the songs again would do, without doing it. */
 	conn = axis_db_pool_acquire(self->pool, &work->error);
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_music_identify_match_songs(conn, work->id, work->facts->title_id, work->facts->chosen_release_id, FALSE,
-		&matched, &work->error);
-	work->too_many = matched.too_many;
-	/* (Only what is on no track now: the rest is as a choice left it.) */
-	work->copies = g_ptr_array_new_with_free_func(g_free);
-	for (i = 0; ok && i < matched.copies->len; i++) {
-		if (g_ptr_array_find_with_equal_func(work->unplaced, g_ptr_array_index(matched.copies, i), g_str_equal, NULL))
-			g_ptr_array_add(work->copies, g_strdup(g_ptr_array_index(matched.copies, i)));
-	}
-	axis_music_matched_clear(&matched);
+		&work->matched, &work->error);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
 }
@@ -1505,33 +1468,46 @@ add_unplaced(
 	HtmxRequest *request,
 	AlbumWork   *work
 ){
-	if (work->unplaced->len > 0) {
-		g_autofree gchar *names = axis_music_names_said(work->unplaced, AXIS_MUSIC_UNPLACED_SAID);
+	const AxisMusicMatched *matched = &work->matched;
+
+	if (matched->off->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(matched->off, AXIS_MUSIC_UNPLACED_SAID);
 		g_autofree gchar *line = g_strdup_printf("%u of the album's %u songs in the library %s on no track of the chosen "
-			"release: %s.", work->unplaced->len, work->in_library, work->unplaced->len == 1 ? "is" : "are", names);
+			"release: %s.", matched->off->len, matched->songs, matched->off->len == 1 ? "is" : "are", names);
 
 		ADD(card, axis_web_storage_text("notice notice-warning", line));
 	}
-	if (work->copies != NULL && work->copies->len > 0) {
-		g_autofree gchar *names = axis_music_names_said(work->copies, AXIS_MUSIC_UNPLACED_SAID);
-		g_autofree gchar *line = g_strdup_printf("Another file is on the track that %s: %s. If %s a second copy, move or "
-			"delete the files that you don't want, and scan the library folder. If not, correct the title in the "
-			"tags, scan, and select Match the songs again.", work->copies->len == 1 ? "this one names" : "these name",
-			names, work->copies->len == 1 ? "it is" : "they are");
+	if (matched->copies->len > 0) {
+		const gboolean one = matched->copies->len == 1;
+		g_autofree gchar *names = axis_music_names_said(matched->copies, AXIS_MUSIC_UNPLACED_SAID);
+		g_autofree gchar *line = g_strdup_printf("Another file is on the track that %s: %s. If %s, move or delete the "
+			"files that you don't want, scan the library folder, and then select Match the songs again. If not, correct "
+			"the title in the tags, scan the library folder, and then select Match the songs again.", one ?
+			"this one names" : "these name", names, one ? "it is a second copy" : "they are second copies");
 
 		ADD(card, axis_web_storage_text("help", line));
 	}
-	if (work->away->len > 0) {
-		g_autofree gchar *names = axis_music_names_said(work->away, AXIS_MUSIC_UNPLACED_SAID);
-		g_autofree gchar *line = g_strdup_printf("The %s of %u more of its songs %s missing, so %s not matched to the "
-			"chosen release: %s.", work->away->len == 1 ? "file" : "files", work->away->len, work->away->len == 1 ?
-			"is" : "are", work->away->len == 1 ? "it is" : "they are", names);
+	if (matched->earlier->len > 0) {
+		const gboolean one = matched->earlier->len == 1;
+		g_autofree gchar *names = axis_music_names_said(matched->earlier, AXIS_MUSIC_UNPLACED_SAID);
+		g_autofree gchar *line = g_strdup_printf("%u of the songs %s on %s of the chosen release by %s earlier match only, "
+			"since %s title is not the track's: %s. Check that %s.", matched->earlier->len, one ? "is" : "are", one ?
+			"a track" : "tracks", one ? "its" : "their", one ? "its" : "their", names, one ? "it is that song" :
+			"they are those songs");
 
 		ADD(card, axis_web_storage_text("notice notice-warning", line));
 	}
-	if (work->in_library == 0)
+	if (matched->away->len > 0) {
+		g_autofree gchar *names = axis_music_names_said(matched->away, AXIS_MUSIC_UNPLACED_SAID);
+		g_autofree gchar *line = g_strdup_printf("The %s of %u more of its songs %s missing, so %s not matched to the "
+			"chosen release: %s.", matched->away->len == 1 ? "file" : "files", matched->away->len, matched->away->len
+			== 1 ? "is" : "are", matched->away->len == 1 ? "it is" : "they are", names);
+
+		ADD(card, axis_web_storage_text("notice notice-warning", line));
+	}
+	if (matched->songs == 0)
 		return;
-	if (work->too_many) {
+	if (matched->too_many) {
 		g_autofree gchar *line = g_strdup_printf("Axis doesn't match the songs of this album to the chosen release: it "
 			"matches at most %d songs to a release of at most %d tracks. The songs stay on the tracks they are on.",
 			AXIS_MUSIC_ASSIGN_MAX_FILES, AXIS_MUSIC_ASSIGN_MAX_TRACKS);
@@ -1572,7 +1548,7 @@ tracks_card(
 	guint j;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "songs");
-	if (work->unplaced != NULL)
+	if (work->matched.off != NULL)
 		add_unplaced(card, request, work);
 	if (release == NULL) {
 		ADD(card, axis_web_storage_text("help", "Its songs are listed once MusicBrainz lists a release of it."));
@@ -4382,6 +4358,8 @@ typedef struct
 	gboolean   root_given;
 	gboolean   on;
 	gint64     release_id;
+	gint64     accept;	/* release: the tracks with a song that a person said yes to, or G_MAXINT64 */
+	gint64     songs;	/* out: release: how many it would leave */
 	gint64     entry_id;	/* unblock: the blocklist's entry */
 	gint64     import_id;	/* file held, retry held: the import the page showed */
 	gchar     *question;	/* file held: the token of the question it showed */
@@ -4480,7 +4458,8 @@ act_run(
 		(void)axis_music_set_switch(self, work->id, work->on, work->user, &work->error);
 		break;
 	case ACT_RELEASE:
-		(void)axis_music_choose_release(self, work->id, work->release_id, work->user, &work->error);
+		(void)axis_music_choose_release_asked(self, work->id, work->release_id, work->accept, &work->songs, work->user,
+			&work->error);
 		break;
 	case ACT_SEARCH:
 		(void)axis_music_ask_search(self, work->id, FALSE, work->user, &work->asked, &work->error);
@@ -4504,6 +4483,37 @@ act_run(
 	}
 }
 
+/* A release that would leave the album with fewer of its songs than before:
+ * what would be, first, and nothing is changed until the yes. */
+static HtmxResponse *
+release_asked(
+	HtmxRequest   *request,
+	const ActWork *work
+){
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autoptr(AxisWebActionRow) row = NULL;
+	g_autofree gchar *back = album_href(work->id);
+	g_autofree gchar *action = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/release", work->id);
+	g_autofree gchar *release = g_strdup_printf("%" G_GINT64_FORMAT, work->release_id);
+	g_autofree gchar *songs = g_strdup_printf("%" G_GINT64_FORMAT, work->songs);
+	const gchar *title = work->release_id != 0 ? "Choose this release?" : "Use the reference release?";
+	HtmxNode *form;
+
+	ADD(content, heading(1, title));
+	ADD(content, axis_web_storage_text(NULL, work->error->message));
+	ADD(content, axis_web_storage_text(NULL, "Nothing has changed yet. No file is moved or changed by the choice, and you "
+		"can go back to the release that counts now afterwards."));
+	row = axis_web_action_row_new(request);
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back, "Keep the release that counts now");
+	form = axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, action, work->release_id != 0 ? "Choose this release" :
+		"Use the reference release");
+	ADD(form, hidden("release", release));
+	ADD(form, hidden("confirm", "yes"));
+	ADD(form, hidden("songs", songs));
+	ADD(content, axis_web_action_row_end(g_steal_pointer(&row)));
+	return axis_web_page_respond(request, title, HTMX_NODE(content));
+}
+
 static HtmxResponse *
 act_done(
 	AxisMusic   *self,
@@ -4521,6 +4531,8 @@ act_done(
 
 		if (work->error->domain != AXIS_MUSIC_ERROR)
 			return axis_web_internal_error(request, work->error);
+		if (work->error->code == AXIS_MUSIC_ERROR_ASK)
+			return release_asked(request, work);
 		message = g_strdup_printf("%c%s.", g_ascii_toupper(work->error->message[0]), work->error->message + 1);
 		if (work->act == ACT_FILE_HELD && work->error->code == AXIS_MUSIC_ERROR_EXPIRED && work->facts != NULL) {
 			/* The question as it is now, to answer or not. */
@@ -4689,6 +4701,10 @@ start_act(
 			const gchar *release = htmx_request_get_form_value(request, "release");
 
 			work->release_id = number_of(release);
+			/* (What the page before it said that it would leave: more songs lost
+			 * since then are asked about again.) */
+			work->accept = axis_web_storage_form_yes(request, "confirm") && htmx_request_get_form_value(request, "songs")
+				!= NULL ? number_of(htmx_request_get_form_value(request, "songs")) : G_MAXINT64;
 			if (release == NULL || (work->release_id == 0 && g_strcmp0(release, "0") != 0)) {
 				act_work_free(work);
 				return axis_web_error_respond(request, 400, "Not saved", "Choose a release of the album.");

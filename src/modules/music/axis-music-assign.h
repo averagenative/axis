@@ -460,8 +460,9 @@ typedef struct
 typedef enum
 {
 	AXIS_MUSIC_PLACED_NOT,		/* on none */
-	AXIS_MUSIC_PLACED_RECORDING,	/* it is the track's recording */
+	AXIS_MUSIC_PLACED_RECORDING,	/* its file names the track's recording */
 	AXIS_MUSIC_PLACED_TITLE,	/* its title is the track's, and its length fits */
+	AXIS_MUSIC_PLACED_EARLIER,	/* Axis has it as the track's recording by an earlier match */
 	AXIS_MUSIC_PLACED_STAYS		/* it was there, and its file names no other song */
 } AxisMusicPlacedBy;
 
@@ -469,15 +470,16 @@ typedef enum
  * AxisMusicPlace:
  * @track: the track's index, or -1
  * @by: the evidence
- * @taken: on none because another song is on the track that the evidence
- *   names: a second file of that song, or one whose tags say that it is
+ * @rival: -1, or, of a song on none, the index of the song that is on the
+ *   track that the evidence names: another file of that song, or one whose
+ *   tags say that it is
  * @pair: the song and the track, when @track is not -1
  */
 typedef struct
 {
 	gint              track;
 	AxisMusicPlacedBy by;
-	gboolean          taken;
+	gint              rival;
 	AxisMusicPair     pair;
 } AxisMusicPlace;
 
@@ -490,23 +492,28 @@ typedef struct
  * is written into a file later.  Stricter than recognition, which has a whole
  * folder that fits:
  *
- *  1. By recording: the track of the recording that its file names, else of
- *     @known.  Of several tracks of it, the one of its number on its disc,
- *     then the one of its length.  Not when its title, its number and its
- *     length (within the plain grace) all name a track of another recording
- *     and its title is not that of this one (recognition's rule 3: a stale id);
- *     and not by @known where the two titles are another version of one song
- *     (axis_music_titles_other_version()).
+ *  1. By the recording that its file names.  Of several tracks of it, the one
+ *     of its number on its disc, then the one of its length.  Not when its
+ *     title, its number and its length (within the plain grace) all name a
+ *     track of another recording and its title is not that of this one
+ *     (recognition's rule 3: a stale id).
  *  2. By title and length together, of the tracks that are left: the titles
- *     are one (axis_music_titles_same(); a close one is not enough), both
+ *     are one (axis_music_title_form_whole(); a close one is not enough), both
  *     lengths are known, and they are within the plain grace, or within
- *     %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's too.
- *  3. A song that is on a track of the release already (@on), and that no
+ *     %AXIS_MUSIC_GRACE_LONG_MS when the number is the track's too.  Where
+ *     they fit several tracks, one of @known's among them, that one, unless
+ *     another is nearer to the file's length by a second or more.
+ *  3. By @known, an earlier match, where the file names no track itself: its
+ *     title is no other track's, and not another version of this one's
+ *     (axis_music_titles_other_version()).
+ *  4. A song that is on a track of the release already (@on), and that no
  *     evidence puts elsewhere, stays, unless another song was put there or
  *     its file's title is another song's.
  *
- * Any other song is on no track, and so is one of two that nothing tells
- * apart (two tracks of one title, as long, and no number that says which).
+ * Any other song is on no track, and so is each of those that nothing tells
+ * apart: where the songs could be put on tracks in another way as well, by one
+ * song or a chain of them changing tracks, or by one that is on none in place
+ * of one that isn't its copy, each song that would move is on none.
  * Neither a length alone nor a close title places a song.  %FALSE, and
  * nothing in @places, with more songs or tracks than axis_music_assign()
  * takes, or none.
@@ -523,7 +530,8 @@ axis_music_place_songs(
  * axis_music_titles_other_version:
  *
  * Whether two titles are of one song in two versions, or of two parts of
- * one: they differ in what axis_music_titles_near() counts whole (numbers,
+ * one: their whole forms are the same but for what is in brackets or after a
+ * dash (axis_music_title_forms_other_note()); or they differ in what axis_music_titles_near() counts whole (numbers,
  * "live", "remix", "demo" and the like), and are the same without it, or one
  * begins with the other ("Example Light" and "Example Light (Live at the
  * Hall)", "Part 1" and "Part 2").

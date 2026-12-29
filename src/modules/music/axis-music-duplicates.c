@@ -122,7 +122,8 @@ axis_music_names_said(
 /* The audio files of one copy: id, root, volume, root path, path, inode,
  * size, codec, matched to a track of the album (linked to it, or, of a
  * second copy, fitting a song the album has elsewhere), the recording it is
- * of, that song's title, its place on the album (0 when not known), its
+ * of (of a song on no track, that song's file, less than 0:
+ * AXIS_MUSIC_COPY_STALE_SQL), that song's title, its place on the album (0 when not known), its
  * modification time (FILES_MTIME), and whether it is in the copy's folder
  * (recognition lists a file that was moved away until it groups the folders
  * again). */
@@ -131,9 +132,9 @@ axis_music_names_said(
 #define FILES_SQL \
 	"SELECT lf.id, lf.root_id, r.volume_id, r.rel_path AS root_path, lf.rel_path AS file_path, lf.inode, lf.size," \
 	" coalesce(f.codec, m.codec) AS codec, f.id IS NOT NULL OR lf.id = ANY (u.second_files) AS matched," \
-	" coalesce(f.recording_id, u.second_recordings[array_position(u.second_files, lf.id)]) AS recording," \
+	" coalesce(f.recording_id, -f.file_id, u.second_recordings[array_position(u.second_files, lf.id)]) AS recording," \
 	" coalesce(t.title, (SELECT mr.title FROM meta_music_recording mr WHERE mr.id = coalesce(f.recording_id," \
-	"  u.second_recordings[array_position(u.second_files, lf.id)]))) AS title," \
+	"  u.second_recordings[array_position(u.second_files, lf.id)])), m.title) AS title," \
 	" coalesce(t.medium * 1000 + t.position, 0) AS place, lf.mtime_sec, lf.mtime_nsec," \
 	" u.id IS NULL OR (lf.root_id = u.root_id AND (u.path = '' OR left(lf.rel_path, length(u.path) + 1) = u.path || '/'))" \
 	"  AS inside" \
@@ -153,7 +154,7 @@ axis_music_names_said(
 	"WITH x AS (" FILES_SQL ") SELECT l.recording, l.title FROM (SELECT DISTINCT ON (x.recording) x.recording," \
 	" x.title, x.place, x.file_path FROM x WHERE x.matched AND x.recording IS NOT NULL" \
 	" AND NOT EXISTS (SELECT 1 FROM music_file o JOIN library_file ol ON ol.id = o.file_id WHERE o.album_id = $1::bigint" \
-	"  AND ol.state = 'present' AND o.recording_id = x.recording AND ol.id NOT IN (SELECT y.id FROM x y))" \
+	"  AND ol.state = 'present' AND coalesce(o.recording_id, -o.file_id) = x.recording AND ol.id NOT IN (SELECT y.id FROM x y))" \
 	" AND NOT EXISTS (SELECT 1 FROM music_disk_unit s, unnest(s.second_files, s.second_recordings) AS sc (file_id," \
 	"  recording_id) JOIN library_file sl ON sl.id = sc.file_id AND sl.state = 'present' WHERE s.album_id = $1::bigint" \
 	"  AND s.state = 'sure' AND s.code = 'second_copy' AND s.gone_at IS NULL AND s.kind = 'album'" \
@@ -170,7 +171,7 @@ axis_music_names_said(
 #define UNSURE_SQL \
 	"WITH x AS (" FILES_SQL ") SELECT count(*) FROM x WHERE x.matched AND (x.recording IS NULL OR (NOT EXISTS (SELECT 1" \
 	" FROM music_file o JOIN library_file ol ON ol.id = o.file_id WHERE o.album_id = $1::bigint" \
-	"  AND ol.state = 'present' AND o.recording_id = x.recording AND ol.id NOT IN (SELECT y.id FROM x y)" \
+	"  AND ol.state = 'present' AND coalesce(o.recording_id, -o.file_id) = x.recording AND ol.id NOT IN (SELECT y.id FROM x y)" \
 	"  AND CASE WHEN EXISTS (SELECT 1 FROM music_disk_unit s WHERE " OWN_UNIT("s") ")" \
 	"   THEN EXISTS (SELECT 1 FROM music_disk_unit s WHERE " OWN_UNIT("s") " AND ol.id = ANY (s.file_ids))" \
 	"   ELSE NOT EXISTS (SELECT 1 FROM music_disk_unit s WHERE s.gone_at IS NULL AND s.state <> 'sure'" \

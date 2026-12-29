@@ -164,7 +164,9 @@ typedef enum
 	AXIS_MUSIC_ERROR_IN_FLIGHT,
 	AXIS_MUSIC_ERROR_UNUSABLE,
 	AXIS_MUSIC_ERROR_EXPIRED,
-	AXIS_MUSIC_ERROR_FAILED
+	AXIS_MUSIC_ERROR_FAILED,
+	/* A choice of a release that wants a yes first (axis_music_choose_release_asked()). */
+	AXIS_MUSIC_ERROR_ASK
 } AxisMusicError;
 
 GQuark
@@ -1233,14 +1235,34 @@ axis_music_set_switch(
  * then.  The songs in the library are matched to the tracks of the release
  * that counts, by their recordings, or by title and length, as their files
  * said when they were last read; the history names those that nothing says a
- * track of.  Choosing the chosen one again matches them again.  Dropping it is
- * %AXIS_MUSIC_ERROR_REFUSED when the album would have none of its songs by it,
- * and turns its switch off when it would lack more.  No file is touched. */
+ * track of, and those that only their earlier match puts on one.  Choosing the
+ * chosen one again matches them again.  Either is %AXIS_MUSIC_ERROR_REFUSED
+ * when none of the songs in the library would be on the release; only the
+ * release that the songs are counted against without a choice can be chosen
+ * all the same, so that a person can always go back to it.  Either turns the
+ * album's switch off when the album, having songs in the library, would lack
+ * more than before.  No file is touched. */
 gboolean
 axis_music_choose_release(
 	AxisMusic    *self,
 	gint64        album_id,
 	gint64        release_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* The same, asking first: when the album would have songs for fewer tracks than
+ * before, and for fewer than @accept, nothing is changed, it is
+ * %AXIS_MUSIC_ERROR_ASK with what would be in the error's words, and *@songs is
+ * the number of those tracks, which a yes gives as @accept.  G_MAXINT64: no yes
+ * was given. */
+gboolean
+axis_music_choose_release_asked(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        release_id,
+	gint64        accept,
+	gint64       *songs,
 	const gchar  *user,
 	GError      **error
 );

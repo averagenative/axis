@@ -3990,6 +3990,15 @@ test_chosen_live(Fixture *fx, gconstpointer data)
 		" JOIN library_file lf ON lf.id = f.file_id WHERE lf.rel_path LIKE '%/03.%'");
 	compare(fx);
 	assert_album(fx, "left several_releases");
+	/* (Nor one that credits a guest before it says so.) */
+	sql(fx, "UPDATE meta_music_track SET title = 'Quiet Engine feat. Ann Example (Live)' WHERE position = 4");
+	sql(fx, "UPDATE music_disk_file SET title = 'Quiet Engine feat. Ann Example (Live)'" SONG("3"));
+	g_assert_true(axis_music_choose_release(fx->music, album, first, "alice", &error));
+	g_assert_no_error(error);
+	assert_q(fx, "4", "SELECT t.position FROM music_file f JOIN meta_music_track t ON t.id = f.track_id"
+		" JOIN library_file lf ON lf.id = f.file_id WHERE lf.rel_path LIKE '%/03.%'");
+	compare(fx);
+	assert_album(fx, "left several_releases");
 }
 
 /*
@@ -4040,6 +4049,10 @@ main(int argc, char *argv[])
 	ALBUM("scope-no-track", "UPDATE music_file SET track_id = NULL", "left no_track");
 	ALBUM("chosen-release-not-matched", "UPDATE music_album SET chosen_release_id = " OF_SECOND,
 		"left chosen_not_matched");
+	/* (All of its files away: said of the release still.) */
+	ALBUM("chosen-release-all-away", "UPDATE music_album SET chosen_release_id = " OF_SECOND ";"
+		"UPDATE library_file SET state = 'missing', missing_at = now(), suspected_at = now(), suspected_scan_id = 1,"
+		" suspected_boot_id = 'x', suspected_boottime_us = 1", "left chosen_not_matched");
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-matched", Fixture, NULL, test_chosen_matched);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-live", Fixture, NULL, test_chosen_live);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/chosen-release-file-away", Fixture, NULL, test_chosen_away);

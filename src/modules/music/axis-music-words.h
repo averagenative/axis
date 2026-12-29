@@ -120,6 +120,48 @@ axis_music_title_forms_same(
 );
 
 /**
+ * axis_music_title_form_whole:
+ * @text: (nullable): a song's title as written
+ *
+ * (R10 of design.md section 13.)  The form for matching songs to a release
+ * that a person chose, where a title is evidence by itself and recognition's
+ * cleaning drops too much.  Only two things are left out:
+ *
+ *  - the featuring credit itself, in brackets or not ("feat.", "ft.",
+ *    "featuring"), and nothing after it: "Example Light feat. Ann Example
+ *    (Live)" is "Example Light (Live)".  One that holds a word or a number
+ *    that may be of the song ("live", "remix", "with", "part") stays;
+ *  - a part in brackets, or a " - suffix", that is nothing but "Remaster" or
+ *    "Remastered" (with "Digital", "Version" or a year), "Explicit",
+ *    "Album Version" or "Bonus Track".
+ *
+ * Anything else stays and counts, "(Mono)", "(Radio Edit)", "(With Strings)"
+ * and "(From the Hall)" too.  Two titles that credit guests of whom none is
+ * the same are not one.  Compared by axis_music_title_forms_same(), with
+ * another form of this kind.
+ *
+ * Returns: (transfer full) (nullable): the form
+ */
+AxisMusicTitleForm *
+axis_music_title_form_whole(const gchar *text);
+
+/* Whether two forms of whole titles are not one, and have the same words
+ * before their parts in brackets and their " - suffixes": another recording
+ * of one song ("Example Light" and "Example Light (With Strings)"). */
+gboolean
+axis_music_title_forms_other_note(
+	const AxisMusicTitleForm *a,
+	const AxisMusicTitleForm *b
+);
+
+/* As axis_music_titles_same(), of the forms of the whole titles. */
+gboolean
+axis_music_titles_same_whole(
+	const gchar *a,
+	const gchar *b
+);
+
+/**
  * axis_music_artist_key:
  * @text: (nullable): an artist as written
  *

@@ -209,12 +209,16 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicLookup, axis_music_lookup_unref)
  * copy was deleted, or its files are gone).  Such a copy is recognized again
  * first (axis-music-identify.c), and the album's search waits for it
  * (axis-music-search.c).  (Of an album a person removed, album_id is NULL:
- * never, or the album would come back by itself.) */
+ * never, or the album would come back by itself.)
+ *
+ * second_recordings has, for each of second_files, the recording that the
+ * album's song is of; or, of a song that is on no track and so of none (R10),
+ * that song's file, less than 0. */
 #define AXIS_MUSIC_COPY_STALE_SQL(u) \
 	"(" u ".album_id IS NOT NULL AND EXISTS (SELECT 1 FROM unnest(" u ".second_files, " u ".second_recordings)" \
 	" AS cs (file_id, recording_id) JOIN library_file csf ON csf.id = cs.file_id AND csf.state = 'present'" \
 	" WHERE NOT EXISTS (SELECT 1 FROM music_file csm WHERE csm.album_id = " u ".album_id" \
-	" AND csm.recording_id = cs.recording_id)))"
+	" AND (csm.recording_id = cs.recording_id OR csm.file_id = -cs.recording_id))))"
 
 /* Of the album $1: its imports that are open (waiting, running or held),
  * and its grabs that are open (a download sent, or waiting To import).
@@ -589,8 +593,12 @@ axis_music_identify_only_fit_now(
 
 /* What came of matching an album's songs to a release: how many songs it has
  * in the library (@songs), how many of them are on a track of the release
- * (@on), and the names of the files of the others, shown: @copies of songs
- * that the release has from another file, @left the rest.  @too_many: more
+ * (@on), and the names of files, shown (with their folders where two have one
+ * name): @copies, always with its folders, of a song whose track another file
+ * is on, which is named with it; @left, the other songs on no track of it;
+ * @earlier, those on a track by their earlier match alone, their title not
+ * being the track's.  Then as it was before: @off, the songs that were on no
+ * track of it, and @away, those whose files are not there.  @too_many: more
  * songs or tracks than Axis matches (AXIS_MUSIC_ASSIGN_MAX_FILES, _TRACKS),
  * so none was matched. */
 typedef struct
@@ -599,6 +607,9 @@ typedef struct
 	guint      on;
 	GPtrArray *left;
 	GPtrArray *copies;
+	GPtrArray *earlier;
+	GPtrArray *off;
+	GPtrArray *away;
 	gboolean   too_many;
 } AxisMusicMatched;
 
@@ -614,7 +625,9 @@ axis_music_matched_clear(AxisMusicMatched *matched);
  * another; one that is on a track of the release that nothing says it is has
  * none then, and no recording.  No folder is recognized again, no file is
  * opened, and MusicBrainz is asked nothing.  Without @change nothing is
- * written, and *@matched (always filled; clear it after) says what would be.
+ * written, and *@matched (always filled; clear it after) says what would be,
+ * its @copies only of songs that are on no track of the release now, and its
+ * @earlier only of those that stay where they are.
  */
 gboolean
 axis_music_identify_match_songs(
