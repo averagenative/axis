@@ -1054,29 +1054,158 @@ test_several_default_ticks(
 	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
 	gint64 den = reader_device(fx, "Den paperwhite", "den@kindle.example", 2);
 
-	/* No send yet: the device added first. */
+	/* Nobody chose: the device added first. */
 	before = page(fx, fx->reader, path, 200);
 	g_assert_true(ticked(before, fx->device));
 	g_assert_false(ticked(before, hall));
 	g_assert_false(ticked(before, den));
-	/* After a press to two of them: those two, on any book's page. */
+	/* A press to the two others changes nothing about what is ticked. */
 	form = g_strdup_printf("device-%" G_GINT64_FORMAT "=yes&device-%" G_GINT64_FORMAT "=yes", hall, den);
 	g_assert_cmpuint(post(fx, fx->reader, path, send, form, &location, NULL), ==, 303);
 	g_assert_nonnull(strstr(location, "done=send-queued-several"));
 	after = page(fx, fx->reader, pdf, 200);
-	g_assert_false(ticked(after, fx->device));
-	g_assert_true(ticked(after, hall));
-	g_assert_true(ticked(after, den));
-	/* A send that arrived is no press. */
-	exec_sql(fx, "INSERT INTO book_send (book_id, book_file_id, user_id, device_id, address_key, book_label,"
-		" user_label, device_label, why, state, lease, ended_at) SELECT %" G_GINT64_FORMAT ", (SELECT id FROM book_file"
-		" WHERE book_id = %" G_GINT64_FORMAT "), 3, %" G_GINT64_FORMAT ", sha256(convert_to('" DEVICE "', 'UTF8')),"
-		" 'The Gull Road by Ann Example', 'reader', 'Kitchen tablet', 'arrived', 'failed', gen_random_uuid(), now()",
-		fx->pdf, fx->pdf, fx->device);
-	g_clear_pointer(&after, g_free);
-	after = page(fx, fx->reader, pdf, 200);
-	g_assert_false(ticked(after, fx->device));
-	g_assert_true(ticked(after, hall));
+	g_assert_true(ticked(after, fx->device));
+	g_assert_false(ticked(after, hall));
+	g_assert_false(ticked(after, den));
+}
+
+/* The path of "Make default" of @device. */
+static gchar *
+default_path(gint64 device)
+{
+	return g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT "/default", device);
+}
+
+/* The row of @name on Your devices, to the next row or the card's end. */
+static gchar *
+device_row(
+	const gchar *html,
+	const gchar *name
+){
+	g_autofree gchar *start_of = g_strdup_printf(">%s, ", name);
+	const gchar *start = strstr(html, start_of);
+	const gchar *end;
+
+	g_assert_nonnull(start);
+	end = strstr(start, "device-row");
+	if (end == NULL)
+		end = strstr(start, "Add a device");
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start));
+}
+
+/* Spec: A person makes another device their default */
+static void
+test_default_make(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *location = NULL;
+	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	gint64 den = reader_device(fx, "Den paperwhite", "den@kindle.example", 2);
+	g_autofree gchar *make_hall = default_path(hall);
+	g_autofree gchar *make_den = default_path(den);
+
+	{
+		g_autofree gchar *devices = page(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, 200);
+		g_autofree gchar *kitchen = device_row(devices, "Kitchen tablet");
+		g_autofree gchar *other = device_row(devices, "Hall reader");
+		const gchar *make = strstr(other, ">Make default</button>");
+
+		g_assert_nonnull(strstr(kitchen, ">Default: "));
+		g_assert_null(strstr(kitchen, "Make default"));
+		g_assert_null(strstr(other, ">Default: "));
+		g_assert_nonnull(make);
+		/* The edit, the action, and the destructive one last; none filled. */
+		g_assert_true(strstr(other, ">Rename</button>") < make);
+		g_assert_true(make < strstr(other, ">Remove</button>"));
+		g_assert_null(strstr(other, "button-primary"));
+		g_assert_nonnull(strstr(other, make_hall));
+	}
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, make_hall, NULL, &location, NULL), ==, 303);
+	g_assert_nonnull(strstr(location, "done=default"));
+	{
+		g_autofree gchar *devices = page(fx, fx->reader, location, 200);
+		g_autofree gchar *kitchen = device_row(devices, "Kitchen tablet");
+		g_autofree gchar *chosen = device_row(devices, "Hall reader");
+		g_autofree gchar *card = page(fx, fx->reader, path, 200);
+
+		g_assert_nonnull(strstr(chosen, ">Default: "));
+		g_assert_null(strstr(chosen, "Make default"));
+		g_assert_nonnull(strstr(kitchen, "Make default"));
+		g_assert_false(ticked(card, fx->device));
+		g_assert_true(ticked(card, hall));
+		g_assert_false(ticked(card, den));
+	}
+	/* Another choice takes the place of the one before. */
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, make_den, NULL, NULL, NULL), ==, 303);
+	{
+		g_autofree gchar *card = page(fx, fx->reader, path, 200);
+
+		g_assert_false(ticked(card, hall));
+		g_assert_true(ticked(card, den));
+	}
+}
+
+/* Spec: The default device is removed */
+static void
+test_default_removed(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	/* (Den is added last and Hall between, so neither names nor ids decide.) */
+	gint64 den = reader_device(fx, "Den paperwhite", "den@kindle.example", 2);
+	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	g_autofree gchar *make_den = default_path(den);
+	g_autofree gchar *remove_den = g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT "/remove", den);
+	g_autofree gchar *remove_kitchen = g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT "/remove",
+		fx->device);
+
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, make_den, NULL, NULL, NULL), ==, 303);
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, remove_den, NULL, NULL, NULL), ==, 303);
+	{
+		g_autofree gchar *card = page(fx, fx->reader, path, 200);
+
+		g_assert_true(ticked(card, fx->device));
+		g_assert_false(ticked(card, hall));
+	}
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, remove_kitchen, NULL, NULL, NULL), ==, 303);
+	{
+		g_autofree gchar *devices = page(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, 200);
+		g_autofree gchar *only = device_row(devices, "Hall reader");
+
+		g_assert_nonnull(strstr(only, ">Default: "));
+		g_assert_null(strstr(devices, "Make default"));
+	}
+}
+
+/* Spec: Another person's device cannot be made the default */
+static void
+test_default_others(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	gint64 hall = reader_device(fx, "Hall reader", "hall@kindle.example", 1);
+	g_autofree gchar *make_hall = default_path(hall);
+	g_autofree gchar *make_admins = default_path(fx->admin_device);
+
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, make_hall, NULL, NULL, NULL), ==, 303);
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, make_admins, NULL, NULL, NULL), ==, 404);
+	/* An administrator's post of the reader's device is refused too. */
+	{
+		g_autofree gchar *make_kitchen = default_path(fx->device);
+
+		g_assert_cmpuint(post(fx, fx->admin, AXIS_BOOKS_DEVICES_PATH, make_kitchen, NULL, NULL, NULL), ==, 404);
+	}
+	{
+		g_autofree gchar *card = page(fx, fx->reader, path, 200);
+
+		g_assert_true(ticked(card, hall));
+		g_assert_false(ticked(card, fx->device));
+	}
 }
 
 /* Spec: One device ticked of three, none ticked, and the field of before */
@@ -1233,6 +1362,9 @@ main(int argc, char **argv)
 	ADD_CASE("/web/books/send-several/post", test_several_post);
 	ADD_CASE("/web/books/send-several/others", test_several_others);
 	ADD_CASE("/web/books/send-several/again", test_several_again);
+	ADD_CASE("/web/books/default-device/make", test_default_make);
+	ADD_CASE("/web/books/default-device/removed", test_default_removed);
+	ADD_CASE("/web/books/default-device/others", test_default_others);
 
 	return g_test_run();
 }

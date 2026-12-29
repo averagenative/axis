@@ -539,10 +539,16 @@ axis_books_device_name_clean(const gchar *name)
 	return g_string_free(out, FALSE);
 }
 
+/* The id of the person's default device: the one they chose, else the one
+ * added first. */
+#define DEFAULT_OF(user) \
+	"(SELECT f.id FROM book_device f WHERE f.user_id = " user " ORDER BY f.is_default DESC, f.added_at, f.id LIMIT 1)"
+
 #define DEVICE_COLUMNS \
 	"d.id, d.user_id, u.username, d.name, d.address, d.state, " US("d.added_at") ", d.decided_by_name," \
 	" " US("d.decided_at") ", (SELECT string_agg(o.username, ', ' ORDER BY o.username) FROM book_device x" \
-	" JOIN app_user o ON o.id = x.user_id WHERE x.address = d.address AND x.user_id <> d.user_id)"
+	" JOIN app_user o ON o.id = x.user_id WHERE x.address = d.address AND x.user_id <> d.user_id)," \
+	" d.id = " DEFAULT_OF("d.user_id")
 
 static AxisBooksDevice *
 device_from(
@@ -561,6 +567,7 @@ device_from(
 	d->decided_by = text_at(result, row, 7);
 	d->decided_us = int_at(result, row, 8);
 	d->also_of = text_at(result, row, 9);
+	d->is_default = bool_at(result, row, 10);
 	return d;
 }
 
@@ -726,6 +733,60 @@ axis_books_device_remove(
 		return FALSE;
 	*found = axis_db_result_get_n_rows(result) > 0;
 	return TRUE;
+}
+
+typedef struct
+{
+	gchar    *user;
+	gchar    *device;
+	gboolean  found;
+} MakeDefault;
+
+static gboolean
+make_default_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	MakeDefault *make = data;
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[2] = { make->device, make->user };
+
+	make->found = FALSE;
+	/* The person's row first: two choices of one person wait for each other. */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM app_user WHERE id = $1::bigint FOR UPDATE", 1, params + 1, NULL,
+	        error))
+		return FALSE;
+	/* (Never another person's, an administrator's post included.) */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM book_device WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
+	        2, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 0)
+		return TRUE;
+	make->found = TRUE;
+	/* The old one first: the index is checked row by row. */
+	return axis_db_conn_exec(conn, "UPDATE book_device SET is_default = false WHERE user_id = $1::bigint AND is_default",
+		1, params + 1, NULL, error) &&
+		axis_db_conn_exec(conn, "UPDATE book_device SET is_default = true WHERE id = $1::bigint", 1, params, NULL,
+		error);
+}
+
+gboolean
+axis_books_device_make_default(
+	AxisBooks              *self,
+	const AxisBooksPerson  *who,
+	gint64                  device_id,
+	gboolean               *found,
+	GError                **error
+){
+	g_autofree gchar *device = int_text(device_id);
+	g_autofree gchar *user = int_text(who->id);
+	MakeDefault make = { user, device, FALSE };
+	gboolean ok;
+
+	ok = axis_db_pool_transact(self->pool, "choose a default device", make_default_work, &make, error);
+	*found = make.found;
+	return ok;
 }
 
 gboolean
@@ -999,7 +1060,6 @@ axis_books_send_offer_clear(AxisBooksSendOffer *offer)
 	g_clear_pointer(&offer->waiting, g_ptr_array_unref);
 	g_clear_pointer(&offer->sends, g_ptr_array_unref);
 	g_clear_pointer(&offer->wishes, g_ptr_array_unref);
-	g_clear_pointer(&offer->last_press, g_array_unref);
 	memset(offer, 0, sizeof(*offer));
 }
 
@@ -1269,23 +1329,6 @@ axis_books_send_offer(
 			goto out;
 		for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 			g_ptr_array_add(offer->wishes, device_from(result, i));
-	}
-	{
-		/* The devices of the person's last press of Send, of any book: the
-		 * sends of one press share their transaction's time. */
-		g_autoptr(AxisDbResult) result = NULL;
-		const gchar *mine[1] = { user };
-
-		offer->last_press = g_array_new(FALSE, FALSE, sizeof(gint64));
-		if (!axis_db_conn_exec(conn, "SELECT s.device_id FROM book_send s WHERE s.user_id = $1::bigint"
-		        " AND s.why = 'by_hand' AND s.device_id IS NOT NULL AND s.created_at = (SELECT max(l.created_at)"
-		        " FROM book_send l WHERE l.user_id = $1::bigint AND l.why = 'by_hand')", 1, mine, &result, error))
-			goto out;
-		for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-			gint64 device = int_at(result, i, 0);
-
-			g_array_append_val(offer->last_press, device);
-		}
 	}
 	if (!sends_of(conn, book_id, who, &offer->sends, &offer->open, error))
 		goto out;

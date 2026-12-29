@@ -320,6 +320,7 @@ column	book_device.decided_at	type=timestamp with time zone	null=yes	default=	id
 column	book_device.decided_by	type=bigint	null=yes	default=	identity=	generated=
 column	book_device.decided_by_name	type=text	null=yes	default=	identity=	generated=
 column	book_device.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_device.is_default	type=boolean	null=no	default=false	identity=	generated=
 column	book_device.name	type=text	null=no	default=	identity=	generated=
 column	book_device.state	type=text	null=no	default='waiting'::text	identity=	generated=
 column	book_device.user_id	type=bigint	null=no	default=	identity=	generated=
@@ -4499,6 +4500,7 @@ index	book_conversion.book_conversion_one_ready	unique=yes	definition=USING btre
 index	book_conversion.book_conversion_volume_idx	unique=no	definition=USING btree (volume_id)	valid=yes
 index	book_device.book_device_address	unique=no	definition=USING btree (address)	valid=yes
 index	book_device.book_device_decided_by	unique=no	definition=USING btree (decided_by)	valid=yes
+index	book_device.book_device_default	unique=yes	definition=USING btree (user_id) WHERE is_default	valid=yes
 index	book_device.book_device_name	unique=yes	definition=USING btree (user_id, lower(name))	valid=yes
 index	book_device.book_device_waiting	unique=no	definition=USING btree (added_at) WHERE (state = 'waiting'::text)	valid=yes
 index	book_disk_file.book_disk_file_isbn	unique=no	definition=USING btree (said_isbn) WHERE (said_isbn IS NOT NULL)	valid=yes

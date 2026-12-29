@@ -165,6 +165,7 @@ typedef struct
 	gchar  *decided_by;	/* nullable */
 	gint64  decided_us;
 	gchar  *also_of;	/* nullable: other persons who hold the same address, ", " between */
+	gboolean is_default;	/* the person's default: the one they chose, else the one added first */
 } AxisBooksDevice;
 
 void
@@ -202,6 +203,17 @@ axis_books_device_add(
 /* Removes @who's device @device_id; *@found FALSE for another person's. */
 gboolean
 axis_books_device_remove(
+	AxisBooks              *self,
+	const AxisBooksPerson  *who,
+	gint64                  device_id,
+	gboolean               *found,
+	GError                **error
+);
+
+/* Makes @who's device @device_id their default, the one ticked when the card
+ * of a book is drawn; *@found FALSE for another person's. */
+gboolean
+axis_books_device_make_default(
 	AxisBooks              *self,
 	const AxisBooksPerson  *who,
 	gint64                  device_id,
@@ -290,7 +302,6 @@ typedef struct
 	GPtrArray *waiting;	/* AxisBooksDevice: the person's that wait */
 	GPtrArray *sends;	/* AxisBooksSend: the last ones */
 	GPtrArray *wishes;	/* AxisBooksDevice: the devices of the person's wishes for this book */
-	GArray    *last_press;	/* gint64: the devices of the person's last send by hand, of any book, in one press */
 	gint64     person_day;	/* the person's sends of the last 24 hours */
 	gint64     installation_day;
 	gint64     per_person;
