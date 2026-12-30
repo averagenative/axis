@@ -893,11 +893,44 @@ the middle, Axis finishes the album or puts it back after it starts again.
 
 A file that another program holds or changes during the write can stay with the
 new tags while the others get their originals back. The album's page then says
-that it is written in part. If that happens to the first album, this version of
-Axis writes no other album. For the first album, choose one that no other
-program uses at that time.
+that it is written in part. If that happens to the first album, Axis writes no
+other album until you undo that one and each of its files is the original
+again. For the first album, choose one that no other program uses at that time.
 
-This version of Axis has no button that puts a written album back later.
+#### Put the original files back
+
+As long as Axis keeps the originals, you can undo what Fix tags wrote. Each
+song is then the file that it was before, byte for byte. You can do this while
+Fix tags is off, but not while **Read-only storage** is on.
+
+1. Open the page of what you want to undo:
+   - For one album, open its plan, and select **Undo this album**.
+   - For all the albums of a run, open the page of the run, and select **Undo
+     this run**.
+2. Read what goes back, how long it takes, and which files stay as they are and
+   why. Nothing changes until you confirm.
+3. To start, select **Undo this album** or **Undo this run** there. To leave
+   everything as it is, select **Keep the new tags**.
+
+The undo works in the background, at the pace and in the hours of the run. The
+page of the run says how far it is. Axis keeps the originals until the undo
+ends. The files with the new tags go to the recycle folder, and Axis removes
+them after the time that **Keep replaced files** says, and at least a day.
+
+Axis puts back a whole album or none of it. An album stays as it is when one
+of its files can't go back, for example because another program changed the
+song after Axis wrote it, or because its original is gone. To put back the
+others anyway, select **Put back the files that can be** on the same page. A
+player may then show the album as two.
+
+If a later run wrote the same album, undo that run first.
+
+To stop, select **Stop the undo** on the page of the run. Axis finishes the
+album in hand. The albums that it didn't come to keep their new tags, and you
+can undo them later, as long as their originals are there.
+
+While an undo goes on, Axis starts no run and removes none of its albums. After
+the originals are removed, this version of Axis can't bring the old tags back.
 
 #### How long Axis keeps the originals
 
@@ -914,12 +947,14 @@ Axis keeps an original longer in these cases:
 - The song is no longer at its place on the disk. Its original can then be the
   only copy.
 - The disk is offline or read-only, or another program holds the song.
+- An undo that you confirmed still has to come to the album.
 
 If the check finds that a song is damaged, or that another program wrote into
 its original, Axis puts the original back and says so in the album's history.
 
 If you remove an album from Axis, its originals get the same time again, from
-the removal on.
+the removal on. Axis can't undo what it wrote to that album afterwards. The page
+that you confirm says so.
 
 #### Room for the originals
 
@@ -1315,7 +1350,8 @@ it.
 
 - Play a song for someone who isn't an administrator, or convert a song
   that a browser can't play. See [Play music in Axis](40-play-music-in-axis.md).
-- Put an album back after Fix tags wrote it.
+- Bring an album's old tags back once the originals that Fix tags kept are
+  removed.
 - Write tags into Ogg Vorbis, Opus or M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
@@ -1542,6 +1578,12 @@ it.
   the notices are covered by `tests/test-web-music.c`
   (`/web/music/tag-run-progress`, `/web/music/tag-run-notices`). Not tested: a
   period that really passes (the tests set the time), and two disks in one run.
+- Undoing an album or a run is covered by `tests/test-music-fix-undo.c`, on files
+  that the tests make: each song byte for byte the file that it was, Axis ended
+  at each step, a song that another program changed or holds, an original that
+  is gone or changed, and a stop. The pages are covered by the same tests
+  (`/music/fix/undo-press-to-file`) and by `tests/test-web-music.c`
+  (`/web/music/tag-undo`). Not tested: a real power cut, and a real collection.
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

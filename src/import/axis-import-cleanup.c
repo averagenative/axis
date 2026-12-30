@@ -91,19 +91,44 @@ may_purge(
 		AXIS_PLUGIN_GUARD_PASS;
 }
 
+/* A connection with a transaction open, which has a row locked. */
+typedef struct
+{
+	AxisDbPool *pool;
+	AxisDbConn *conn;
+} HeldRow;
+
+static void
+held_free(HeldRow *own)
+{
+	/* (After a commit there is nothing to take back.) */
+	axis_db_conn_rollback(own->conn, NULL);
+	axis_db_pool_release(own->pool, own->conn);
+	g_free(own);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(HeldRow, held_free)
+
+/* Whether the row is still due (*@due), locked by *@own from here on. */
 static gboolean
 still_due(
 	AxisImport   *self,
 	const gchar  *row,
+	HeldRow     **own,
 	gboolean     *due,
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
-	const gchar *params[1];
+	const gchar *params[1] = { row };
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 
-	params[0] = row;
-	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM import_recycle WHERE id = $1::bigint AND state = 'kept'"
-	        " AND remove_after <= now()", 1, params, &rows, error))
+	if (conn == NULL)
+		return FALSE;
+	*own = g_new0(HeldRow, 1);
+	(*own)->pool = self->pool;
+	(*own)->conn = conn;
+	if (!axis_db_conn_begin(conn, error) || !axis_db_conn_exec(conn, "SELECT 1 FROM import_recycle WHERE id = $1::bigint"
+	        " AND state = 'kept' AND remove_after <= now() FOR UPDATE", 1, params, &rows, error))
 		return FALSE;
 	*due = axis_db_result_get_n_rows(rows) > 0;
 	return TRUE;
@@ -204,6 +229,7 @@ remove_rows(
 		gint64 inode = 0;
 		gint64 size = 0;
 		gboolean due = FALSE;
+		g_autoptr(HeldRow) own = NULL;
 		GError *local = NULL;
 
 		axis_db_result_get_int64(rows, i, 0, &row);
@@ -217,11 +243,6 @@ remove_rows(
 				g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
 				continue;
 			}
-			/* Asking may have taken long: whether it is still due. */
-			if (!still_due(self, axis_db_result_get_text(rows, i, 0), &due, error))
-				return FALSE;
-			if (!due)
-				continue;
 		}
 		guard = g_hash_table_lookup(guards, &volume);
 		if (guard == NULL) {
@@ -242,6 +263,14 @@ remove_rows(
 		    memchr(bytes->str, '\0', bytes->len) != NULL)
 			continue;
 		parts = g_strsplit(bytes->str, "/", 70);
+		/* The rows were read some time ago, and asking a plugin may have
+		 * taken long.  The row stays locked until it says what became of the
+		 * file: whoever wants to keep the file after all (an undo of Fix tags)
+		 * changes the row before, or finds it removed. */
+		if (!still_due(self, axis_db_result_get_text(rows, i, 0), &own, &due, error))
+			return FALSE;
+		if (!due)
+			continue;
 		if (!axis_volume_write_remove_recycled(guard, (const gchar *const *)parts, (guint64)inode, (guint64)size,
 		        &outcome, &local)) {
 			if (local->domain == AXIS_STORAGE_ERROR && (local->code == AXIS_STORAGE_ERROR_UNAVAILABLE ||
@@ -280,8 +309,8 @@ remove_rows(
 		more[0] = row_text;
 		more[1] = state;
 		more[2] = note;
-		if (!axis_db_pool_exec(self->pool, "UPDATE import_recycle SET state = $2, removed_at = now(), note = $3"
-		        " WHERE id = $1::bigint AND state = 'kept'", 3, more, NULL, error))
+		if (!axis_db_conn_exec(own->conn, "UPDATE import_recycle SET state = $2, removed_at = now(), note = $3"
+		        " WHERE id = $1::bigint AND state = 'kept'", 3, more, NULL, error) || !axis_db_conn_commit(own->conn, error))
 			return FALSE;
 	}
 	return TRUE;

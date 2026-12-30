@@ -415,7 +415,8 @@ confirm_on(
 	/* (One confirmation after another, and not beside a comparison that is
 	 * asked for: its lock.) */
 	if (!axis_music_fix_lock_presses(conn, error) ||
-	    !axis_db_conn_exec(conn, "SELECT state, (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting', 'running'))"
+	    !axis_db_conn_exec(conn, "SELECT state, (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting', 'running')),"
+	        " (SELECT count(*) FROM music_tag_undo WHERE state IN ('waiting', 'running'))"
 	        " FROM music_tag_plan WHERE id = $1::bigint FOR UPDATE", 1, params, &state, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(state) == 0)
@@ -425,6 +426,8 @@ confirm_on(
 			"plan took them.");
 	if (row_int(state, 0, 1) != 0)
 		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "Fix tags is writing already. Wait until that run is done.");
+	if (row_int(state, 0, 2) != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "An undo of Fix tags goes on. Wait until it is done.");
 	if (!first_first(self, conn, id, error) || !batch_on(self, conn, plan, ask, &batch, error))
 		return FALSE;
 	if (batch.albums == 0)

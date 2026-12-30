@@ -992,6 +992,117 @@ axis_music_fix_run_stop(
 	GError    **error
 );
 
+/* A file that an undo leaves as Axis wrote it, or (without @said) an album that
+ * a later run wrote again. */
+typedef struct
+{
+	gint64       album;	/* music_album */
+	gchar       *title;
+	const gchar *code;	/* static; axis_music_fix_file_reason_words() */
+	gchar       *said;	/* with the file's name, nullable */
+} AxisMusicFixUndoLeft;
+
+/**
+ * AxisMusicFixUndo:
+ * @run: the run whose writes it takes back
+ * @tag_album: the one album of it (music_tag_album), or 0 for all of them
+ * @partial: an album with a file that cannot go back has the others put back
+ * @album: that one album (music_album), or 0
+ * @title: and its title, nullable
+ * @albums: how many albums it would undo
+ * @can: how many of their files go back, byte for byte
+ * @bytes: how much it reads for that
+ * @files: the files that the run wrote, of every album but those of @later
+ * @parts: the albums with a file that cannot go back, and one that can
+ * @later: the albums that a later run wrote again, which is to be undone first
+ * @left: (element-type AxisMusicFixUndoLeft): what stays as it is
+ * @rate_mb: how fast it reads, as the run did
+ * @window_start: and its hours, in minutes after midnight; -1: any time
+ * @window_end: their end
+ * @digest: of all this, for the confirmation
+ * @ids: the albums (music_tag_album), as an array of PostgreSQL
+ * @files_held: and the files (music_tag_file) that go back
+ *
+ * What an undo would do now.
+ */
+typedef struct
+{
+	gint64     run;
+	gint64     tag_album;
+	gboolean   partial;
+	gint64     album;
+	gchar     *title;
+	guint      albums;
+	guint      can;
+	gint64     bytes;
+	guint      files;
+	guint      parts;
+	guint      later;
+	GPtrArray *left;
+	guint      rate_mb;
+	gint       window_start;
+	gint       window_end;
+	gchar     *digest;
+	gchar     *ids;
+	gchar     *files_held;
+} AxisMusicFixUndo;
+
+void
+axis_music_fix_undo_clear(AxisMusicFixUndo *undo);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisMusicFixUndo, axis_music_fix_undo_clear)
+
+/* What an undo of @run, or of its album @tag_album alone, would do, by the names
+ * of the files on their disks.  No file is opened, and nothing is changed.
+ * %AXIS_MUSIC_ERROR_NOT_FOUND for no such run or album. */
+gboolean
+axis_music_fix_undo_look(
+	AxisMusic         *self,
+	gint64             run,
+	gint64             tag_album,
+	gboolean           partial,
+	AxisMusicFixUndo  *undo,
+	GError           **error
+);
+
+/**
+ * axis_music_fix_undo_confirm:
+ * @self: the module
+ * @run: the run
+ * @tag_album: its one album (music_tag_album), or 0
+ * @partial: see #AxisMusicFixUndo
+ * @digest: that of the page to which the person said yes
+ * @by: who did
+ * @id: (out): the undo (music_tag_undo)
+ * @error: (nullable): return location for an error
+ *
+ * A person's yes: the only thing that makes an undo.  It does not need Fix tags
+ * to be on.  %AXIS_MUSIC_ERROR_REFUSED while storage is read-only,
+ * %AXIS_MUSIC_ERROR_IN_FLIGHT while a run or another undo goes on,
+ * %AXIS_MUSIC_ERROR_EXPIRED when the undo is not what the page showed, or an
+ * original was removed meanwhile.  It touches no file, and holds the originals
+ * until the undo is over.
+ */
+gboolean
+axis_music_fix_undo_confirm(
+	AxisMusic    *self,
+	gint64        run,
+	gint64        tag_album,
+	gboolean      partial,
+	const gchar  *digest,
+	const gchar  *by,
+	gint64       *id,
+	GError      **error
+);
+
+/* Asks the undo @undo to stop after the album in hand. */
+gboolean
+axis_music_fix_undo_stop(
+	AxisMusic  *self,
+	gint64      undo,
+	GError    **error
+);
+
 /**
  * axis_music_fix_compare:
  * @self: the module
@@ -1577,6 +1688,8 @@ axis_music_remove(
  *   name on their disk (a hard link), which Axis never moves
  * @busy: an import or a download of the album is open
  * @retention_s: how long the recycle folder keeps a file, as set now
+ * @undo_says: (nullable): what becomes of the originals that Fix tags holds of
+ *   the album: its undo goes with it
  * @digest: of what the page states: the album's name, @retention_s, every
  *   file that goes (its id, inode, size, number of names and path), every
  *   file that stays (its id and path) and every second copy
@@ -1601,6 +1714,7 @@ typedef struct
 	guint      linked;
 	gboolean   busy;
 	gint64     retention_s;
+	gchar     *undo_says;
 	gchar     *digest;
 } AxisMusicRemoval;
 

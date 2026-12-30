@@ -653,7 +653,7 @@ axis_music_web_batch_card(
 			if ((batch->ticks & (1u << i)) != 0)
 				g_string_append_printf(href, "&tick_%s=yes", axis_music_fix_group_name(i));
 		}
-		/* (Not filled while no Undo exists: design.md section 13.) */
+		/* (Outlined until the owner decides: design.md section 13.) */
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href->str, "Write these tags");
 		ADD(card, axis_web_action_row_end(row));
 	}

@@ -2614,6 +2614,9 @@ axis_music_fix_song_put_back(
 		return stays(w, s, "changed_since", error);
 	if (old_file != PROOF_SAME)
 		return stays(w, s, "original_changed", error);
+	/* (Both were read whole now, whatever a restart of the system did.) */
+	if (new_file == PROOF_SAME)
+		set_text(&s->proof_boot, w->boot);
 	s->back = TRUE;
 	if (!record(w, w->conn, s, AXIS_MUSIC_FIX_STEP_UNDOING, error) || !axis_music_fix_point(w->self, "undoing", error))
 		goto out;
@@ -2700,6 +2703,118 @@ recover_undoing(
 	}
 	close_files(s);
 	return end;
+}
+
+/* What the song's place in the recycle folder holds, by its recorded name
+ * alone. */
+static gboolean
+look_kept(
+	AxisMusicFixWriter  *w,
+	AxisMusicFixSong    *s,
+	Holds               *holds,
+	struct stat         *st,
+	GError             **error
+){
+	g_autofree gchar *name = recycle_name(s);
+	g_autoptr(GError) local = NULL;
+	gboolean ok;
+	gint dir;
+
+	*holds = NOTHING;
+	memset(st, 0, sizeof(*st));
+	if (name == NULL)
+		return TRUE;
+	dir = open_recycle(w, s, &local);
+	if (dir < 0 && local == NULL)
+		return TRUE;
+	if (dir < 0) {
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	ok = look(s, dir, name, holds, st, error);
+	close(dir);
+	return ok;
+}
+
+const gchar *
+axis_music_fix_song_undo_look(
+	AxisMusicFixWriter *w,
+	AxisMusicFixSong   *s
+){
+	const gchar *code = NULL;
+	Holds song = NOTHING;
+	Holds kept = NOTHING;
+	struct stat song_st;
+	struct stat kept_st;
+
+	if (s->step != AXIS_MUSIC_FIX_STEP_SETTLED)
+		code = "names_changed";
+	else if (w->guard == NULL || !open_folder(w, s, NULL) || !look(s, s->dir, s->name, &song, &song_st, NULL) ||
+	         !look_kept(w, s, &kept, &kept_st, NULL))
+		code = "not_there_now";
+	else if (song != WRITTEN || (gint64)song_st.st_size != s->written_size)
+		code = "changed_since";
+	else if (kept == NOTHING)
+		code = "original_gone";
+	else if (kept != ORIGINAL || (gint64)kept_st.st_size != s->source_size)
+		code = "original_changed";
+	if (code != NULL)
+		say(s, code, NULL);
+	return code;
+}
+
+/* The song's undo is to be made again.  Its original is held as before, and
+ * the place in the recycle folder is no other file's. */
+static gboolean
+undo_again_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Record *r = data;
+	AxisMusicFixSong *s = r->s;
+	g_autofree gchar *id = int_text(s->recycle_id);
+	g_autofree gchar *ino = int_text((gint64)s->temp_inode);
+	const gchar *params[3] = { id, ino, s->recycle_path };
+
+	s->back = TRUE;
+	return axis_db_conn_exec(conn, "UPDATE import_recycle w SET state = 'gone', removed_at = now(), remove_after = NULL,"
+			" note = 'Its disk lost the exchange of its names when the power went.' FROM import_recycle o"
+			" WHERE o.id = $1::bigint AND w.volume_id = o.volume_id AND w.recycle_path = $3 AND w.inode = $2::bigint"
+			" AND w.how = 'moved' AND w.state = 'kept'", 3, params, NULL, error) &&
+		axis_db_conn_exec(conn, "UPDATE import_recycle SET state = 'kept', restored_at = NULL, remove_after = NULL"
+			" WHERE id = $1::bigint", 1, params, NULL, error) &&
+		record(r->w, conn, s, AXIS_MUSIC_FIX_STEP_UNDOING, error);
+}
+
+gboolean
+axis_music_fix_song_undone_look(
+	AxisMusicFixWriter *w,
+	AxisMusicFixSong   *s,
+	gboolean           *lost,
+	GError            **error
+){
+	Record r = { w, s, FALSE, { 0 }, NULL, NULL, FALSE };
+	Holds song = NOTHING;
+	Holds kept = NOTHING;
+	struct stat song_st;
+	struct stat kept_st;
+
+	*lost = FALSE;
+	if (s->step != AXIS_MUSIC_FIX_STEP_UNDONE || !rebooted(w, s))
+		return TRUE;
+	if (!open_folder(w, s, NULL) || !look(s, s->dir, s->name, &song, &song_st, NULL) ||
+	    !look_kept(w, s, &kept, &kept_st, NULL))
+		return TRUE;
+	if (song == WRITTEN && kept == ORIGINAL && s->recycle_id != 0) {
+		*lost = TRUE;
+		g_message("music: a disk lost the undo of a song when the power went; it is made again");
+		return axis_db_conn_transact(w->conn, "taking up a song's undo again", undo_again_work, &r, error);
+	}
+	/* (Looked at once after each start: a file that is undone is read by
+	 * nothing any more.) */
+	set_text(&s->proof_boot, w->boot);
+	return record(w, w->conn, s, s->step, error);
 }
 
 /* ── A disk that does not come back ─────────────────────────────── */

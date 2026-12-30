@@ -2251,6 +2251,8 @@ remove_page_done(
 			work->facts->title, files);
 	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
+	if (work->removal->undo_says != NULL)
+		ADD(content, axis_web_storage_text(NULL, work->removal->undo_says));
 	if (n > 0)
 		ADD(content, axis_web_storage_text(NULL, for_good ? "To remove it and delete those files for good as well, "
 			"select Remove and delete its files for good: the recycle folder keeps nothing now "
@@ -5975,6 +5977,7 @@ axis_music_web_register(
 	axis_music_web_tags_batch_register(self, web);
 	axis_music_web_tags_write_register(self, web);
 	axis_music_web_tags_run_register(self, web);
+	axis_music_web_tags_undo_register(self, web);
 	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */

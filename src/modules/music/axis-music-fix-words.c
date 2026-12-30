@@ -54,6 +54,7 @@ static const Words album_reasons[] = {
 	  "new tags, and some may be the originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },
 	{ "switched_off", "Fix tags was switched off while the album was written." },
+	{ "undo_in_part", "Its undo came to a file that could not go back." },
 	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
 	{ NULL, NULL }
 };
@@ -137,6 +138,9 @@ static const Words file_reasons[] = {
 	{ "read_error", "It could not be read whole. Its disk may have damaged sectors" },
 	{ "disk_error", "Its disk refused the write" },
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
+	{ "not_there_now", "Its disk or its folder cannot be read now" },
+	{ "import_running", "An import of the album is running" },
+	{ "later_run", "A later run wrote the album again" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },
 	{ "no_exchange", "Its disk cannot exchange the names of two files" },

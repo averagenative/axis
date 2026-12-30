@@ -5,7 +5,8 @@
  *
  *   GET /music/tags/runs/:id          the run's page
  *   GET /music/tags/runs/:id/status   its progress, which the page asks for
- *                                     again while the run goes on
+ *                                     again while the run, or its undo, goes
+ *                                     on
  *
  * (add-music-module, stage 6, task 8.8; design.md section 13, Pace, stop and
  * progress.)  An administrator's.  It starts nothing: a run is confirmed and
@@ -62,6 +63,7 @@ typedef struct
 	AxisDbResult *hand;	/* the album in hand */
 	AxisDbResult *disks;
 	AxisDbResult *says;	/* those that were not written whole */
+	AxisMusicWebUndo undo;
 	guint64      *most;	/* for each of disks, what Fix tags may keep there; 0: not known */
 	GError       *error;
 } RunWork;
@@ -81,6 +83,7 @@ run_work_free(gpointer data)
 	g_clear_pointer(&work->hand, axis_db_result_free);
 	g_clear_pointer(&work->disks, axis_db_result_free);
 	g_clear_pointer(&work->says, axis_db_result_free);
+	axis_music_web_undo_clear(&work->undo);
 	g_free(work->most);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -122,7 +125,8 @@ run_run(
 	    !axis_db_pool_exec(self->pool, "SELECT d.volume_id, v.name, d.room, d.paused::integer FROM music_tag_run_disk d"
 	        " JOIN volume v ON v.id = d.volume_id WHERE d.run_id = $1::bigint ORDER BY v.name, v.id", 1, params, &work->disks,
 	        &work->error) ||
-	    !axis_music_web_write_says(self, work->id, &work->says, &work->error))
+	    !axis_music_web_write_says(self, work->id, &work->says, &work->error) ||
+	    !axis_music_web_undo_load(self, work->id, &work->undo, &work->error))
 		return;
 	work->most = g_new0(guint64, axis_db_result_get_n_rows(work->disks) * 2 + 1);
 	for (i = 0; i < axis_db_result_get_n_rows(work->disks); i++) {
@@ -147,9 +151,8 @@ goes_on(const RunWork *work)
 	return is_state(work, "waiting") || is_state(work, "running");
 }
 
-/* "about 3 hours", without its rests. */
-static gchar *
-time_words(gint64 seconds)
+gchar *
+axis_music_web_tags_time(gint64 seconds)
 {
 	const gint64 minutes = (seconds + 59) / 60;
 
@@ -190,6 +193,7 @@ status_block(
 	HtmxDiv *block = htmx_div_new();
 	HtmxNode *card = axis_web_storage_card("Progress");
 	HtmxNode *counts;
+	HtmxNode *undo;
 	const gint64 files = int_at(work->run, 0, U_FILES);
 	const gint64 files_done = int_at(work->run, 0, U_FILES_DONE);
 	const gint64 bytes = int_at(work->run, 0, U_BYTES);
@@ -201,11 +205,12 @@ status_block(
 
 	htmx_element_set_id(HTMX_ELEMENT(block), "run-status");
 	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
-	if (goes_on(work)) {
+	if (goes_on(work) || work->undo.goes_on) {
 		g_autofree gchar *href = g_strdup_printf("/music/tags/runs/%" ID "/status", work->id);
 
 		htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-get", href);
-		htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-trigger", is_state(work, "running") ? "every 3s" : "every 60s");
+		htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-trigger", is_state(work, "running") || work->undo.runs ?
+			"every 3s" : "every 60s");
 		htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-swap", "outerHTML");
 	}
 	ADD(card, axis_web_storage_text(NULL, is_state(work, "running") ? "Fix tags is writing." : is_state(work, "waiting") ?
@@ -233,7 +238,7 @@ status_block(
 		ADD(card, axis_music_web_write_waits(axis_db_result_get_text(work->run, 0, U_WAITS), int_at(work->run, 0, U_UNTIL),
 			axis_db_result_get_text(work->run, 0, U_SAID)));
 	if (goes_on(work) && files > files_done) {
-		g_autofree gchar *time = time_words(axis_music_fix_run_seconds(bytes - bytes_done, (guint)MIN(files - files_done,
+		g_autofree gchar *time = axis_music_web_tags_time(axis_music_fix_run_seconds(bytes - bytes_done, (guint)MIN(files - files_done,
 			G_MAXUINT), (guint)int_at(work->run, 0, U_RATE)));
 		g_autofree gchar *said = g_strdup_printf("The rest takes %s of writing at %" ID " MB a second. The time in which the run "
 			"waits comes on top.", time, int_at(work->run, 0, U_RATE));
@@ -251,6 +256,9 @@ status_block(
 		ADD(form, axis_web_auth_hidden("from", "run"));
 		ADD(card, axis_web_action_row_end(row));
 	}
+	undo = axis_music_web_undo_card(request, &work->undo);
+	if (undo != NULL)
+		ADD(block, undo);
 	ADD(block, card);
 	if (axis_db_result_get_n_rows(work->says) > 0) {
 		HtmxNode *others = axis_web_storage_card("Not written whole");
@@ -300,7 +308,7 @@ run_done(
 		htmx_response_set_content_type(response, "text/html; charset=utf-8");
 		htmx_response_add_header(response, "Vary", "HX-Request, HX-History-Restore-Request");
 		/* It ended: the page is drawn again, whole. */
-		if (!goes_on(work))
+		if (!goes_on(work) && !work->undo.goes_on)
 			htmx_response_add_header(response, "HX-Refresh", "true");
 		return response;
 	}
@@ -330,6 +338,11 @@ run_done(
 	row = axis_web_action_row_new(request);
 	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, plan, int_at(work->run, 0, U_ALBUM) > 0 ? "Open the album's tags" :
 		"Open the comparison");
+	if (work->undo.offer) {
+		g_autofree gchar *undo = g_strdup_printf("/music/tags/runs/%" ID "/undo", work->id);
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, undo, "Undo this run");
+	}
 	ADD(card, axis_web_action_row_end(row));
 	ADD(content, card);
 	return axis_web_page_respond(request, "A run of Fix tags", HTMX_NODE(content));
@@ -455,7 +468,7 @@ run_source(
 		return TRUE;
 	/* (A run that a person stopped before it wrote anything says nothing.) */
 	if (!axis_db_pool_query_bounded(self->pool, "SELECT r.id, r.state, r.waits_for, (r.ended_at > now() - interval '7 days')"
-	        "::integer, count(a.id) FILTER (WHERE a.state = 'written'), count(a.id) FILTER (WHERE a.state = 'put_back'),"
+	        "::integer, count(a.id) FILTER (WHERE a.state IN ('written', 'undone')), count(a.id) FILTER (WHERE a.state = 'put_back'),"
 	        " count(a.id) FILTER (WHERE a.state = 'not_written') FROM music_tag_run r LEFT JOIN music_tag_album a"
 	        " ON a.run_id = r.id WHERE r.id = (SELECT max(id) FROM music_tag_run) GROUP BY r.id", reading->deadline_ms, &last,
 	        error) ||

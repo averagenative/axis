@@ -174,7 +174,8 @@ end_forgotten(
 /* The file f, of the album a, with its original c, may be released: its period
  * is over, and nothing holds it. */
 #define DUE "f.step = 'settled' AND f.original_until <= now() AND c.state = 'kept' AND c.remove_after IS NULL AND" \
-	" a.state NOT IN ('writing', 'putting_back') AND " AN_ORIGINAL
+	" a.state NOT IN ('writing', 'putting_back') AND NOT EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.id = a.undo_id" \
+	" AND a.undo_over IS NULL AND u.state IN ('waiting', 'running')) AND " AN_ORIGINAL
 
 typedef struct
 {
@@ -352,6 +353,86 @@ out:
 	return ok;
 }
 
+/* ── Undos that a disk lost ──────────────────────────────────────── */
+
+/* The undone files f of the album a that no look since the last start of the
+ * system found as they were left, as long as Axis's file is still kept; and
+ * those whose undo this job took up again and did not end. */
+#define UNSEEN "a.state NOT IN ('writing', 'putting_back') AND (f.step = 'undoing' OR (f.step = 'undone' AND f.step_boot <> $1" \
+	" AND f.proof_boot IS DISTINCT FROM $1 AND EXISTS (SELECT 1 FROM import_recycle c WHERE c.how = 'moved'" \
+	" AND c.state = 'kept' AND c.inode = f.temp_inode AND c.recycle_path = f.recycle_path)))"
+
+/* The album @rows' row @at.  (design.md section 13: a power cut that lost the
+ * exchange of an undo whose record says that it is made.) */
+static gboolean
+look_undone(
+	AxisMusic     *self,
+	GCancellable  *cancellable,
+	const gchar   *boot,
+	AxisDbResult  *rows,
+	guint          at,
+	GError       **error
+){
+	g_autoptr(GPtrArray) songs = NULL;
+	g_autofree gchar *said = NULL;
+	const gchar *busy = NULL;
+	AxisMusicFixWriter w;
+	gboolean moved = FALSE;
+	gboolean ok = FALSE;
+	guint i;
+
+	memset(&w, 0, sizeof(w));
+	w.self = self;
+	w.cancellable = cancellable;
+	w.boot = (gchar *)boot;
+	w.album = row_int(rows, at, 1);
+	w.title = row_int(rows, at, 2);
+	w.volume = row_int(rows, at, 3);
+	w.groups = (1u << AXIS_MUSIC_FIX_N_GROUPS) - 1;
+	w.dir_mode = axis_import_watch_dir_mode(self->settings);
+	w.retention_s = axis_music_recycle_retention(self);
+	if (!axis_music_fix_writer_open(&w, &busy, &said, error))
+		goto out;
+	if (busy != NULL) {
+		ok = TRUE;
+		goto out;
+	}
+	songs = axis_music_fix_songs_load(&w, row_int(rows, at, 0), TRUE, error);
+	if (songs == NULL)
+		goto out;
+	for (i = 0; i < songs->len; i++) {
+		AxisMusicFixSong *s = g_ptr_array_index(songs, i);
+		AxisMusicFixEnd end;
+		gboolean lost = FALSE;
+
+		if (g_cancellable_set_error_if_cancelled(cancellable, error) ||
+		    !axis_music_fix_song_undone_look(&w, s, &lost, error))
+			goto out;
+		if (s->step != AXIS_MUSIC_FIX_STEP_UNDOING)
+			continue;
+		end = axis_music_fix_song_recover(&w, s, error);
+		if (end == AXIS_MUSIC_FIX_END_FAILED)
+			goto out;
+		moved = TRUE;
+		/* (One that waits for a lease or its disk stays "undoing", and is
+		 * taken up by the next job.) */
+		if (end == AXIS_MUSIC_FIX_END_WRITTEN || end == AXIS_MUSIC_FIX_END_STUCK) {
+			Act act = { &w, row_int(rows, at, 0), s, 0, 0 };
+
+			if (!axis_db_conn_transact(w.conn, "keeping an album's originals", turned_work, &act, error))
+				goto out;
+		}
+	}
+	if (moved)
+		axis_music_fix_tell(&w, songs);
+	ok = TRUE;
+
+out:
+	g_clear_pointer(&songs, g_ptr_array_unref);
+	axis_music_fix_writer_close(&w);
+	return ok;
+}
+
 /* ── The job ────────────────────────────────────────────────────── */
 
 gboolean
@@ -362,7 +443,9 @@ axis_music_fix_release(
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GHashTable) disks = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	g_autoptr(AxisDbResult) undone = NULL;
 	g_autofree gchar *boot = NULL;
+	const gchar *params[1];
 	GCancellable *cancellable = context != NULL ? axis_job_context_get_cancellable(context) : NULL;
 	const gint64 began = g_get_monotonic_time();
 	guint let_go = 0;
@@ -372,6 +455,17 @@ axis_music_fix_release(
 
 	if (!end_forgotten(self, error))
 		return FALSE;
+	boot = axis_music_fix_boot(self);
+	params[0] = boot;
+	if (!axis_db_pool_exec(self->pool, "SELECT a.id, a.album_id, m.title_id, min(r.volume_id) FROM music_tag_file f"
+	        " JOIN music_tag_album a ON a.id = f.tag_album_id JOIN music_album m ON m.id = a.album_id JOIN library_file l"
+	        " ON l.id = f.library_file_id JOIN library_root r ON r.id = l.root_id WHERE " UNSEEN " GROUP BY a.id, a.album_id,"
+	        " m.title_id HAVING count(DISTINCT r.volume_id) = 1 ORDER BY a.id", 1, params, &undone, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(undone); i++) {
+		if (!look_undone(self, cancellable, boot, undone, i, error))
+			return FALSE;
+	}
 	/* (The one album that can be written before a person's answer.) */
 	if (!axis_music_fix_tags_tried(self))
 		return TRUE;
@@ -380,7 +474,6 @@ axis_music_fix_release(
 	        " ON c.id = f.recycle_id WHERE " DUE " GROUP BY a.id, a.album_id, m.title_id, c.volume_id"
 	        " ORDER BY min(f.original_until), a.id", 0, NULL, &rows, error))
 		return FALSE;
-	boot = axis_music_fix_boot(self);
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gint64 volume = row_int(rows, i, 3);
 		gboolean away = FALSE;

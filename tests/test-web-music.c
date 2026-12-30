@@ -4469,8 +4469,7 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Fix tags is off.");
 	assert_contains(reply.body, "While it is off, Axis starts no new write of their tags and no new rename. While Fix "
 		"tags is off, Axis still finishes or puts back a write or a rename that it began.");
-	assert_contains(reply.body, "This version of Axis does not rename albums yet, and has no button that puts a written "
-		"album back later");
+	assert_contains(reply.body, "This version of Axis does not rename albums yet.");
 	assert_contains(reply.body, "href=\"/music/settings/fix-tags\"");
 	assert_contains(reply.body, ">Switch Fix tags on</a>");
 	assert_lacks(reply.body, "Switch Fix tags off");
@@ -12310,20 +12309,22 @@ test_tag_plan_write(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The release in 1 file (1 added, 1 removed)");
 	assert_contains(reply.body, "Album artist in 1 file (1 in style only)");
 	assert_contains(reply.body, "The original goes to the recycle folder of its disk.");
-	assert_contains(reply.body, "This version of Axis has no button that puts an album back later");
+	assert_lacks(reply.body, "This version of Axis has no button");
 	assert_contains(reply.body, "The originals stay in the recycle folder for 2 days after their album is written, and those "
-		"of this first album until you say that it looks right, and take up room there. Axis removes them then.");
+		"of this first album until you say that it looks right, and take up room there. Until Axis removes them then, Undo this album puts each file back "
+		"byte for byte.");
 	assert_contains(reply.body, "Keep each file&#39;s date");
 	assert_contains(reply.body, ">Write these tags</button>");
 	assert_contains(reply.body, ">Leave the files as they are</a>");
-	/* No Undo exists yet, so the button is not the filled one. */
+	/* (Whether the button is the filled one, now that Undo exists, is the
+	 * owner's to say: design.md section 13.) */
 	assert_lacks(reply.body, "button-primary");
 	/* What can go wrong, before the press: also that then no other album is
 	 * written, since this is the first. */
 	assert_contains(reply.body, "If a file fails a check, Axis puts the album&#39;s originals back. A file that another program "
 		"holds or changes by then can stay with the new tags");
 	assert_contains(reply.body, "This is the first album that Fix tags writes. If it ends with new tags in some files and "
-		"originals in the others, this version of Axis writes no other album.");
+		"originals in the others, Axis writes no other album until this one is undone.");
 	/* The files by their names. */
 	assert_contains(reply.body, "Show the files");
 	assert_contains(reply.body, "Bo Sample/Paper Album 1/01.mp3");
@@ -12546,7 +12547,7 @@ test_tag_plan_right(Fixture *fx, gconstpointer data)
 		" WHERE id = 1");
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, "Some have the new tags, and some are the originals.");
-	assert_contains(reply.body, "This version of Axis then writes no other album. The originals are in the recycle folder");
+	assert_contains(reply.body, "Axis writes no other album until its undo put every file back.");
 	assert_lacks(reply.body, "They look right");
 	save_page("tag-plan-first-in-part.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -13039,6 +13040,159 @@ test_tag_run_progress(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_run_disk SET paused = true");
 	assert_notice(fx, "Fix tags was stopped: 1 album written, 1 put back.", "Fix tags paused");
+}
+
+#define UNDOS "SELECT count(*) FROM music_tag_undo"
+
+/*
+ * Spec (music): Undo within the period, its pages.  A run that wrote albums
+ * offers its undo, and an album its own; not while a run or an undo goes on,
+ * and nothing of it to a viewer.  An undo with nothing to put back has no
+ * button, one that goes on says how far it is and can be stopped, and one that
+ * left a file names the album.
+ */
+static void
+test_tag_undo(Fixture *fx, gconstpointer data)
+{
+	static const gchar run[] = "/music/tags/runs/1";
+	static const gchar undo[] = "/music/tags/runs/1/undo";
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *of_album = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 2);
+	page = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 1));
+	assert_status(fx, fx->admin, undo, 404);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at)"
+		" VALUES (1, 'done', '{release}', 50, 'alice', now());"
+		"UPDATE music_tag_album SET run_id = 1, state = 'written', ended_at = now()");
+	of_album = g_strdup_printf("%s?album=%" G_GINT64_FORMAT, undo, query_int(fx, "SELECT min(id) FROM music_tag_album"));
+	assert_status(fx, fx->viewer, undo, 403);
+	assert_status(fx, fx->admin, "/music/tags/runs/2/undo", 404);
+	assert_status(fx, fx->admin, "/music/tags/runs/1/undo?album=999", 404);
+	assert_status(fx, fx->admin, "/music/tags/runs/1/undo?album=x", 404);
+	reply = get_as(fx, fx->admin, run);
+	assert_contains(reply.body, ">Undo this run</a>");
+	assert_lacks(reply.body, "button-primary");
+	assert_csp_clean(reply.body);
+	save_page("tag-run-undo.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Nothing is held of it (the rows of these albums have no originals). */
+	reply = get_as(fx, fx->admin, undo);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Undo this run?");
+	assert_contains(reply.body, "Fix tags holds nothing of it any more that can be put back.");
+	assert_contains(reply.body, ">Keep the new tags</a>");
+	assert_lacks(reply.body, "name=\"digest\"");
+	assert_csp_clean(reply.body);
+	save_page("tag-undo-nothing.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, of_album);
+	assert_contains(reply.body, "Undo this album?");
+	axis_test_reply_clear(&reply);
+	/* A post for something else than the page showed, and one with no digest. */
+	press_as_admin(fx, undo, "digest=0123", "done=undo-changed");
+	reply = post_as(fx, fx->admin, "/music/tags", undo, "partial=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	/* (With a token of the viewer's own.) */
+	reply = post_as(fx, fx->viewer, "/music", undo, "digest=0123");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, UNDOS), ==, 0);
+	/* An album that has no original left offers no undo. */
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, "Undo this album");
+	axis_test_reply_clear(&reply);
+
+	/* One goes on: how far, why it waits, and Stop. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_undo (run_id, confirmed_by, state, waits_for, waits_until) VALUES"
+		" (1, '<script>alert(1)</script>', 'waiting', 'album', now() + interval '1 minute');"
+		"UPDATE music_tag_album SET undo_id = 1;"
+		"UPDATE music_tag_album SET state = 'undone', undo_over = now() WHERE place = (SELECT min(place) FROM"
+		" music_tag_album)");
+	reply = get_as(fx, fx->admin, run);
+	assert_contains(reply.body, "The undo waits.");
+	assert_contains(reply.body, "1 of 2 albums looked after. &lt;script&gt;alert(1)");
+	assert_contains(reply.body, "Undone: 1 album");
+	assert_contains(reply.body, "every 60s");
+	assert_contains(reply.body, ">Stop the undo</button>");
+	assert_lacks(reply.body, "Undo this run");
+	assert_lacks(reply.body, "<script>alert");
+	assert_csp_clean(reply.body);
+	save_page("tag-undo-progress.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_undo SET state = 'running'");
+	reply = get_as(fx, fx->admin, "/music/tags/runs/1/status");
+	assert_contains(reply.body, "Axis is putting the original files back.");
+	assert_contains(reply.body, "every 3s");
+	g_assert_null(axis_test_reply_header(&reply, "HX-Refresh"));
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->viewer, run, 403);
+	reply = post_as(fx, fx->viewer, "/music", "/music/tags/undos/1/stop", "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, UNDOS " WHERE stop_asked"), ==, 0);
+	press_as_admin(fx, "/music/tags/undos/1/stop", "", "/music/tags/runs/1?done=undo-stopping");
+	g_assert_cmpint(query_int(fx, UNDOS " WHERE stop_asked"), ==, 1);
+	reply = get_as(fx, fx->admin, run);
+	assert_contains(reply.body, "It was told to stop, and ends once the album in hand is over.");
+	assert_lacks(reply.body, "Stop the undo");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", "/music/tags/undos/7/stop", "");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* It ended with a file left: the page is loaded again, whole, and names
+	 * the album with what became of it. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_undo SET state = 'stopped', ended_at = now(), waits_for = NULL,"
+		" waits_until = NULL;"
+		"UPDATE music_tag_album SET undo_over = now(), undo_left = 'original_gone', said = '<script>alert(2)</script>'"
+		" WHERE state = 'written'");
+	reply = get_as(fx, fx->admin, "/music/tags/runs/1/status");
+	g_assert_cmpstr(axis_test_reply_header(&reply, "HX-Refresh"), ==, "true");
+	assert_contains(reply.body, "The undo was stopped.");
+	assert_contains(reply.body, "Albums with a file that did not go back:");
+	assert_contains(reply.body, "&lt;script&gt;alert(2)");
+	assert_lacks(reply.body, "<script>alert");
+	assert_lacks(reply.body, "hx-get");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	press_as_admin(fx, "/music/tags/undos/1/stop", "", "done=undo-ended");
+	/* The album that is still written can be undone again. */
+	reply = get_as(fx, fx->admin, run);
+	assert_contains(reply.body, ">Undo this run</a>");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'undone', undo_left = NULL");
+	reply = get_as(fx, fx->admin, run);
+	assert_lacks(reply.body, "Undo this run");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * No run is offered while an undo goes on, and the page says why.
+ */
+static void
+test_tag_undo_blocks(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 2);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?ticks=yes&tick_release=yes");
+	assert_contains(reply.body, "Write these tags");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_plan (scope, label, made_by, state) VALUES"
+		" ('all', 'every album', 'alice', 'superseded');"
+		"INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at) VALUES"
+		" ((SELECT max(id) FROM music_tag_plan), 'done', '{release}', 50, 'alice', now());"
+		"INSERT INTO music_tag_undo (run_id, confirmed_by) VALUES (1, 'alice')");
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1?ticks=yes&tick_release=yes");
+	assert_contains(reply.body, "An undo of Fix tags goes on. Once it is done, you can confirm a run.");
+	assert_lacks(reply.body, "Write these tags");
+	axis_test_reply_clear(&reply);
 }
 
 /*
@@ -13554,6 +13708,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room", Fixture, WITH_IMPORTS, test_tag_plan_room);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room-part", Fixture, WITH_IMPORTS, test_tag_plan_room_part);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-progress", Fixture, WITH_IMPORTS, test_tag_run_progress);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-undo", Fixture, WITH_IMPORTS, test_tag_undo);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-undo-blocks", Fixture, WITH_IMPORTS, test_tag_undo_blocks);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-notices", Fixture, WITH_IMPORTS, test_tag_run_notices);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hostile", Fixture, NULL, test_tag_plan_hostile);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-navidrome-ids", Fixture, WITH_NAVIDROME, test_tag_plan_navidrome);

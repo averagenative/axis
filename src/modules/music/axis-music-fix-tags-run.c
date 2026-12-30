@@ -17,6 +17,9 @@
  *  - An album that a crash or a stop of Axis cut short is taken up first, from
  *    what its files' names hold.  While Fix tags is off it is put back, since
  *    writing its other files would be a new write.
+ *  - An undo that a person confirmed (axis_music_fix_undo_confirm()) goes the
+ *    same way: album by album, each file's names exchanged back as when a run
+ *    puts an album back.  No undo goes on beside a run.
  *  - Nothing waits inside the job but the rate after a file: when no album can
  *    be begun now, the job ends and is queued again.  So the release of
  *    originals (axis-music-fix-release.c), on the same queue, can give back the
@@ -63,6 +66,8 @@ typedef struct
 	guint           rate_mb;
 	guint           share;
 	gboolean        stop;
+	gboolean        undo;	/* the job takes back what a run wrote: @id is of music_tag_undo */
+	gchar          *by;	/* who confirmed that */
 	gchar          *boot;
 	GHashTable     *away;	/* the ids of the disks that failed in this job */
 	GHashTable     *full;	/* and Full, of those with no room for an album now */
@@ -182,7 +187,8 @@ axis_music_fix_run_wake(
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) &&
-		axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_run WHERE state IN ('waiting', 'running') AND NOT EXISTS"
+		axis_db_conn_exec(conn, "SELECT 1 FROM (SELECT state FROM music_tag_run UNION ALL SELECT state FROM music_tag_undo) x"
+			" WHERE state IN ('waiting', 'running') AND NOT EXISTS"
 			" (SELECT 1 FROM job WHERE kind = '" AXIS_MUSIC_FIX_TAGS_KIND "' AND state IN ('queued', 'running'))", 0, NULL,
 			&row, error) &&
 		(axis_db_result_get_n_rows(row) == 0 || queue_job(conn, 0, 0, error)) && axis_db_conn_commit(conn, error);
@@ -251,11 +257,19 @@ abandon(
 	GError      **error
 );
 
+/* Whether the album's files are in hand: its names may be exchanged. */
+static gboolean
+in_hand(const Album *a)
+{
+	return strcmp(a->state, "writing") == 0 || strcmp(a->state, "putting_back") == 0;
+}
+
 /* The album waits for its disk, or for its folder on it.  One that is in hand
  * holds the run, and imports and removals of it, so that a disk that never
  * comes back must have an end: once a person stopped the run, or switched Fix
- * tags off, it is tried so often more, and then left where it is.  (Read-only
- * storage is a person's to switch off again, and says nothing of the disk.) */
+ * tags off, it is tried so often more, and then left where it is.  (An undo
+ * goes on while Fix tags is off.  Read-only storage is a person's to switch
+ * off again, and says nothing of the disk.) */
 static gboolean
 disk_wait(
 	Run          *run,
@@ -263,7 +277,7 @@ disk_wait(
 	const gchar  *said,
 	GError      **error
 ){
-	const gboolean ends = strcmp(a->state, "planned") != 0 && (run->stop || !axis_music_fix_tags(run->self)) &&
+	const gboolean ends = in_hand(a) && (run->stop || (!run->undo && !axis_music_fix_tags(run->self))) &&
 		!axis_storage_is_read_only_mode(run->self->storage);
 
 	if (ends && a->tries + 1 >= TRIES)
@@ -353,13 +367,15 @@ take(
 	}
 	if (busy != NULL)
 		return later(run, a, busy, said, FALSE, error);
-	a->songs = axis_music_fix_songs_load(&a->w, a->row, FALSE, error);
+	/* (An undo finds a song where it is now, also in a folder that was renamed
+	 * since; the run writes a song at its plan's place only.) */
+	a->songs = axis_music_fix_songs_load(&a->w, a->row, run->undo, error);
 	if (a->songs == NULL)
 		return FALSE;
 	for (i = a->songs->len; i > 0; i--) {
 		const AxisMusicFixSong *s = g_ptr_array_index(a->songs, i - 1);
 
-		if (!s->wanted)
+		if (run->undo ? s->step == AXIS_MUSIC_FIX_STEP_NONE || s->step == AXIS_MUSIC_FIX_STEP_GIVEN_UP : !s->wanted)
 			g_ptr_array_remove_index(a->songs, i - 1);
 	}
 	*had = TRUE;
@@ -968,6 +984,288 @@ one_album(
 	return write_files(run, &a, FALSE, error);
 }
 
+/* ── An undo ────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	Run         *run;
+	Album       *a;
+	const gchar *state;
+	const gchar *left;	/* why a file did not go back, nullable */
+	guint        back;	/* files that are the original again */
+	guint        stay;	/* and that are not */
+} Undone;
+
+static gboolean
+undone_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Undone *u = data;
+	const Album *a = u->a;
+	const gboolean part = strcmp(u->state, "part_written") == 0;
+	const gchar *said = a->said != NULL ? a->said : "";
+	g_autofree gchar *id = int_text(a->row);
+	g_autofree gchar *label = axis_music_label_of(conn, a->title, error);
+	g_autofree gchar *text = NULL;
+	const gchar *params[5] = { id, u->state, part ? a->reason != NULL ? a->reason : "undo_in_part" : NULL,
+		u->left != NULL ? a->said : NULL, u->left };
+
+	if (label == NULL)
+		return FALSE;
+	if (u->left == NULL)
+		text = g_strdup_printf("The tags that Axis wrote were taken back: %u %s the original again.", u->back, u->back == 1 ?
+			"file is" : "files are");
+	else if (u->back == 0)
+		text = g_strdup_printf("The tags that Axis wrote were not taken back, and no file was changed. %s", said);
+	else
+		text = g_strdup_printf("The tags that Axis wrote were taken back in part: %u %s the original again, and %u %s not. %s",
+			u->back, u->back == 1 ? "file is" : "files are", u->stay, u->stay == 1 ? "is" : "are", said);
+	/* (What is left of an album in part has no end of its period, as after a
+	 * run: a person chooses what becomes of it.) */
+	return axis_music_store_event(conn, a->album, a->title, label, "tags_put_back", text, u->run->by, 0, 0, error) &&
+		(!part || axis_db_conn_exec(conn, "UPDATE music_tag_file SET original_until = NULL WHERE tag_album_id = $1::bigint", 1,
+			params, NULL, error)) &&
+		axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = $2, reason = $3, said = left($4, 1000),"
+			" undo_left = $5, undo_over = now(), run_tries = 0, run_try_at = NULL WHERE id = $1::bigint", 5, params, NULL, error);
+}
+
+/* The undo is over with the album; @left: why it did not end with every
+ * original in its place, or %NULL. */
+static Went
+undo_finish(
+	Run          *run,
+	Album        *a,
+	const gchar  *left,
+	GError      **error
+){
+	Undone u = { run, a, "undone", left, 0, 0 };
+	gboolean stuck = FALSE;
+	guint i;
+
+	if (!axis_music_fix_point(run->self, "end", error))
+		return WENT_WRONG;
+	if (!flush_disk(run, a)) {
+		disk_away(run, a);
+		return disk_wait(run, a, "Its disk did not confirm the write.", error) ? WENT_ON : WENT_WRONG;
+	}
+	for (i = 0; i < a->songs->len; i++) {
+		AxisMusicFixSong *s = g_ptr_array_index(a->songs, i);
+
+		if (s->step == AXIS_MUSIC_FIX_STEP_UNDONE) {
+			switch (axis_music_fix_song_settle(&a->w, s, error)) {
+			case AXIS_MUSIC_FIX_END_FAILED:
+				return WENT_WRONG;
+			case AXIS_MUSIC_FIX_END_DISK:
+				disk_away(run, a);
+				return disk_wait(run, a, s->said, error) ? WENT_ON : WENT_WRONG;
+			case AXIS_MUSIC_FIX_END_WAIT:
+				return later(run, a, "lease", s->said, FALSE, error) ? WENT_ON : WENT_WRONG;
+			default:
+				break;
+			}
+		}
+		if (s->step == AXIS_MUSIC_FIX_STEP_UNDONE) {
+			u.back++;
+			continue;
+		}
+		u.stay++;
+		stuck = stuck || s->step == AXIS_MUSIC_FIX_STEP_STUCK;
+		if (u.left == NULL) {
+			u.left = s->outcome != NULL ? s->outcome : "names_changed";
+			set_text(&a->said, s->said);
+		}
+	}
+	/* (An album that was whole is so again when nothing of it went back.  One
+	 * that the run left in part has its reason still.) */
+	if (u.stay > 0)
+		u.state = u.back == 0 && !stuck && a->reason == NULL ? "written" : "part_written";
+	if (!axis_music_fix_point(run->self, "settled", error) ||
+	    !axis_db_conn_transact(a->w.conn, "recording an undo of Fix tags", undone_work, &u, error))
+		return WENT_WRONG;
+	if (u.back > 0)
+		axis_music_fix_tell(&a->w, a->songs);
+	return WENT_ON;
+}
+
+/* The album stays as the run left it: nothing of it was begun. */
+static Went
+undo_not(
+	Run          *run,
+	Album        *a,
+	const gchar  *code,
+	const gchar  *said,
+	GError      **error
+){
+	Undone u = { run, a, a->state, code, 0, 0 };
+
+	set_text(&a->said, said != NULL ? said : axis_music_fix_file_reason_words(code));
+	return axis_db_conn_transact(a->w.conn, "recording an undo of Fix tags", undone_work, &u, error) ? WENT_ON : WENT_WRONG;
+}
+
+/* The album is the undo's, decided under its lock as a run's begin().  *@why:
+ * why not, or %NULL; without a reason and not begun, the undo was stopped. */
+static gboolean
+undo_begin(
+	Run          *run,
+	Album        *a,
+	gboolean     *begun,
+	const gchar **why,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) goes_on = NULL;
+	g_autoptr(AxisDbResult) imports = NULL;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(a->row);
+	g_autofree gchar *album = int_text(a->album);
+	const gchar *params[2] = { id, run->id_text };
+	const gchar *undo[1] = { run->id_text };
+	const gchar *of[1] = { album };
+	gboolean writes = FALSE;
+	gboolean ok;
+
+	*begun = FALSE;
+	*why = NULL;
+	ok = axis_db_conn_begin(a->w.conn, error) &&
+		axis_db_conn_exec(a->w.conn, "SELECT 1 FROM music_tag_undo WHERE id = $1::bigint AND state = 'running'"
+			" AND NOT stop_asked FOR SHARE", 1, undo, &goes_on, error);
+	if (ok && (axis_db_result_get_n_rows(goes_on) == 0 || axis_storage_is_read_only_mode(run->self->storage))) {
+		axis_db_conn_rollback(a->w.conn, NULL);
+		return TRUE;
+	}
+	/* (An import asks for the same lock once it runs, and waits.) */
+	ok = ok && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
+		axis_db_conn_exec(a->w.conn, "SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "' AND owner_id = $1::bigint"
+			" AND state = 'running' LIMIT 1", 1, of, &imports, error);
+	if (ok && axis_db_result_get_n_rows(imports) > 0) {
+		*why = "import_running";
+	} else if (ok) {
+		ok = axis_db_conn_exec(a->w.conn, "UPDATE music_tag_album a SET state = 'putting_back', run_tries = 0,"
+			" run_try_at = NULL WHERE a.id = $1::bigint AND a.undo_id = $2::bigint AND a.undo_over IS NULL"
+			" AND a.state IN ('written', 'part_written') AND NOT EXISTS (SELECT 1 FROM music_tag_album n"
+			"  WHERE n.album_id = a.album_id AND n.id > a.id AND n.run_id IS NOT NULL"
+			"  AND n.state IN ('written', 'part_written', 'writing', 'putting_back')) RETURNING a.id", 2, params, &row, error);
+		*begun = ok && axis_db_result_get_n_rows(row) == 1;
+		if (ok && !*begun)
+			*why = "later_run";
+	}
+	ok = ok && axis_db_conn_commit(a->w.conn, error);
+	if (!ok) {
+		axis_db_conn_rollback(a->w.conn, NULL);
+		*begun = FALSE;
+		return FALSE;
+	}
+	if (*begun) {
+		set_text(&a->state, "putting_back");
+		a->tries = 0;
+	}
+	return TRUE;
+}
+
+/* One album of the undo: in hand, or still as the run left it.  Its files get
+ * their originals back, last written first.  At the first that does not, the
+ * rest stay too, but for "Put back the files that can be". */
+static Went
+undo_album(
+	Run          *run,
+	AxisDbResult *rows,
+	GError      **error
+){
+	g_auto(Album) a;
+	const gchar *left = NULL;
+	const gchar *code;
+	gboolean had = FALSE;
+	guint can = 0;
+	guint i;
+
+	album_of(&a, rows);
+	if (!take(run, &a, &had, error))
+		return WENT_WRONG;
+	if (!had)
+		return WENT_ON;
+	if (!in_hand(&a)) {
+		const gchar *why = NULL;
+		g_autofree gchar *said = NULL;
+		gboolean begun = FALSE;
+
+		for (i = 0; i < a.songs->len; i++) {
+			AxisMusicFixSong *s = g_ptr_array_index(a.songs, i);
+
+			if (s->step == AXIS_MUSIC_FIX_STEP_UNDONE)
+				continue;
+			code = axis_music_fix_song_undo_look(&a.w, s);
+			if (g_strcmp0(code, "not_there_now") == 0) {
+				disk_away(run, &a);
+				return later(run, &a, "disk", s->said, FALSE, error) ? WENT_ON : WENT_WRONG;
+			}
+			can += code == NULL ? 1 : 0;
+			if (code != NULL && why == NULL) {
+				why = code;
+				said = g_strdup(s->said);
+			}
+		}
+		if (can == 0 || (why != NULL && !run->partial))
+			return undo_not(run, &a, why != NULL ? why : "names_changed", said, error);
+		if (!axis_music_fix_point(run->self, "undo-checked", error) || !undo_begin(run, &a, &begun, &why, error))
+			return WENT_WRONG;
+		if (!begun && why == NULL)
+			return WENT_ON;
+		if (!begun && strcmp(why, "import_running") == 0)
+			return later(run, &a, "import", axis_music_fix_file_reason_words(why), FALSE, error) ? WENT_ON : WENT_WRONG;
+		if (!begun)
+			return undo_not(run, &a, why, NULL, error);
+		if (!axis_music_fix_point(run->self, "undo-begun", error))
+			return WENT_WRONG;
+	}
+	for (i = a.songs->len; i > 0 && (left == NULL || run->partial); i--) {
+		AxisMusicFixSong *s = g_ptr_array_index(a.songs, i - 1);
+		const gint64 began = g_get_monotonic_time();
+		AxisMusicFixEnd end;
+		gboolean lost = FALSE;
+		gboolean whole = FALSE;
+		gboolean cut;
+
+		if (stopping(run, error) || !axis_music_fix_song_undone_look(&a.w, s, &lost, error))
+			return WENT_WRONG;
+		if (s->step == AXIS_MUSIC_FIX_STEP_UNDONE)
+			continue;
+		cut = s->step == AXIS_MUSIC_FIX_STEP_UNDOING;
+		/* (One that the run left whole goes back by the proofs of that alone: to
+		 * the recovery, an original that somebody wrote into would be the song,
+		 * and it is not the file that a person asks for here.) */
+		end = s->step == AXIS_MUSIC_FIX_STEP_SETTLED ? AXIS_MUSIC_FIX_END_WRITTEN : axis_music_fix_song_recover(&a.w, s, error);
+		/* (Where an undo was cut short, the recovery made it, or says why it
+		 * could not be.) */
+		if (end == AXIS_MUSIC_FIX_END_WRITTEN && !cut) {
+			whole = TRUE;
+			end = axis_music_fix_song_put_back(&a.w, s, error);
+		}
+		switch (end) {
+		case AXIS_MUSIC_FIX_END_FAILED:
+			return WENT_WRONG;
+		case AXIS_MUSIC_FIX_END_DISK:
+			disk_away(run, &a);
+			return disk_wait(run, &a, s->said, error) ? WENT_ON : WENT_WRONG;
+		case AXIS_MUSIC_FIX_END_WAIT:
+			if (!whole || a.tries + 1 < TRIES)
+				return later(run, &a, "lease", s->said, whole, error) ? WENT_ON : WENT_WRONG;
+			break;
+		case AXIS_MUSIC_FIX_END_WRITTEN:
+		case AXIS_MUSIC_FIX_END_STUCK:
+			break;
+		default:
+			rest(run, s->source_size + s->written_size, g_get_monotonic_time() - began);
+			continue;
+		}
+		if (left == NULL) {
+			left = s->outcome != NULL ? s->outcome : "names_changed";
+			set_text(&a.said, s->said);
+		}
+	}
+	return undo_finish(run, &a, left, error);
+}
+
 /* ── The run ────────────────────────────────────────────────────── */
 
 static gboolean
@@ -1007,6 +1305,35 @@ load_run(
 	return TRUE;
 }
 
+/* The undo that a person confirmed, when there is no run. */
+static gboolean
+load_undo(
+	Run     *run,
+	GError **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+
+	/* (At its run's pace and in its hours.) */
+	if (!axis_db_pool_exec(run->self->pool, "UPDATE music_tag_undo u SET state = 'running', waits_for = NULL,"
+	        " waits_until = NULL FROM music_tag_run r WHERE r.id = u.run_id AND u.state IN ('waiting', 'running') RETURNING u.id,"
+	        " u.partial, coalesce(r.window_start, -1), coalesce(r.window_end, -1), r.rate_mb, u.stop_asked, u.confirmed_by", 0,
+	        NULL, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	run->undo = TRUE;
+	run->id = row_int(row, 0, 0);
+	run->id_text = int_text(run->id);
+	run->groups = (1u << AXIS_MUSIC_FIX_N_GROUPS) - 1;
+	run->partial = row_bool(row, 0, 1);
+	run->window_start = (gint)row_int(row, 0, 2);
+	run->window_end = (gint)row_int(row, 0, 3);
+	run->rate_mb = (guint)row_int(row, 0, 4);
+	run->stop = row_bool(row, 0, 5);
+	run->by = g_strdup(axis_db_result_get_text(row, 0, 6));
+	return TRUE;
+}
+
 /* The run waits, for @code, and its job is queued again in @wait_s. */
 static gboolean
 wait_until(
@@ -1024,7 +1351,10 @@ wait_until(
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) &&
-		axis_db_conn_exec(conn, "UPDATE music_tag_run SET state = 'waiting', waits_for = CASE WHEN $2 = 'album' AND"
+		axis_db_conn_exec(conn, run->undo ? "UPDATE music_tag_undo SET state = 'waiting', waits_for = CASE WHEN $4::boolean"
+			" THEN 'room' ELSE $2 END, waits_until = now() + $3::bigint * interval '1 second' WHERE id = $1::bigint"
+			" AND state = 'running'" :
+			"UPDATE music_tag_run SET state = 'waiting', waits_for = CASE WHEN $2 = 'album' AND"
 			" $4::boolean THEN 'room' ELSE $2 END, waits_until = now() + $3::bigint * interval '1 second' WHERE id = $1::bigint"
 			" AND state = 'running'", 4, params, NULL, error) &&
 		queue_job(conn, turn == 0 ? 1 : 0, wait_s * 1000, error) && axis_db_conn_commit(conn, error);
@@ -1045,7 +1375,8 @@ end_run(
 
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && axis_music_fix_run_end(conn, run->id, stopped, error) &&
+	ok = axis_db_conn_begin(conn, error) && (run->undo ? axis_music_fix_undo_end(conn, run->id, stopped, error) :
+		axis_music_fix_run_end(conn, run->id, stopped, error)) &&
 		axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
@@ -1081,7 +1412,7 @@ go(
 		g_autoptr(GError) why = NULL;
 		const gchar *params[1] = { run->id_text };
 		gint64 wait;
-		gboolean in_hand;
+		gboolean held;
 
 		if (stopping(run, error))
 			return FALSE;
@@ -1106,10 +1437,10 @@ go(
 		        " count(*) FILTER (WHERE state = 'planned') FROM music_tag_album WHERE run_id = $1::bigint", 1, params,
 		        &waits, error))
 			return FALSE;
-		in_hand = row_int(waits, 0, 0) > 0;
+		held = row_int(waits, 0, 0) > 0;
 		if (run->stop || !axis_music_fix_may_write(run->self, &why)) {
 			/* An album in hand is finished before the run is over. */
-			if (in_hand)
+			if (held)
 				return wait_until(run, turn, "album", row_int(waits, 0, 1), error);
 			/* (Neither read-only storage nor a short keep of replaced files is a
 			 * person's no: the run waits for them to change.) */
@@ -1124,7 +1455,7 @@ go(
 		        " AND (a.run_try_at IS NULL OR a.run_try_at <= now()) ORDER BY a.place LIMIT 1", 1, params, &next, error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(next) == 0) {
-			if (in_hand || row_int(waits, 0, 2) > 0)
+			if (held || row_int(waits, 0, 2) > 0)
 				return wait_until(run, turn, "album", row_int(waits, 0, 1), error);
 			return end_run(run, FALSE, error);
 		}
@@ -1136,6 +1467,61 @@ go(
 		if (wait > 0)
 			return wait_until(run, turn, "hours", wait, error);
 		if (one_album(run, next, error) == WENT_WRONG)
+			return FALSE;
+	}
+}
+
+static gboolean
+go_back(
+	Run     *run,
+	guint    turn,
+	GError **error
+){
+	for (;;) {
+		g_autoptr(AxisDbResult) next = NULL;
+		g_autoptr(AxisDbResult) waits = NULL;
+		g_autoptr(AxisDbResult) asked = NULL;
+		g_autoptr(AxisDbResult) size = NULL;
+		const gchar *params[1] = { run->id_text };
+		gint64 wait;
+		gboolean held;
+
+		if (stopping(run, error))
+			return FALSE;
+		if (!axis_db_pool_exec(run->self->pool, "SELECT stop_asked FROM music_tag_undo WHERE id = $1::bigint", 1, params,
+		        &asked, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(asked) == 0)
+			return TRUE;
+		run->stop = row_bool(asked, 0, 0);
+		if (!axis_db_pool_exec(run->self->pool, "SELECT count(*) FILTER (WHERE state = 'putting_back'),"
+		        " greatest(ceil(extract(epoch FROM min(run_try_at) FILTER (WHERE run_try_at > now()) - now())), 1)::bigint,"
+		        " count(*) FROM music_tag_album WHERE undo_id = $1::bigint AND undo_over IS NULL", 1, params, &waits, error))
+			return FALSE;
+		held = row_int(waits, 0, 0) > 0;
+		if (row_int(waits, 0, 2) == 0 || (run->stop && !held))
+			return end_run(run, run->stop && row_int(waits, 0, 2) > 0, error);
+		if (axis_storage_is_read_only_mode(run->self->storage))
+			return wait_until(run, turn, "read_only", AGAIN_S, error);
+		/* The album in hand first; after a stop, no other. */
+		if (!axis_db_pool_exec(run->self->pool, "SELECT " ALBUM_COLUMNS " FROM music_tag_album a JOIN music_album m"
+		        " ON m.id = a.album_id WHERE a.undo_id = $1::bigint AND a.undo_over IS NULL"
+		        " AND (a.run_try_at IS NULL OR a.run_try_at <= now()) ORDER BY a.state <> 'putting_back', a.place LIMIT 1", 1,
+		        params, &next, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(next) == 0 ||
+		    (run->stop && strcmp(axis_db_result_get_text(next, 0, 3), "putting_back") != 0))
+			return wait_until(run, turn, "album", row_int(waits, 0, 1), error);
+		if (strcmp(axis_db_result_get_text(next, 0, 3), "putting_back") != 0) {
+			params[0] = axis_db_result_get_text(next, 0, 0);
+			if (!axis_db_pool_exec(run->self->pool, "SELECT coalesce(sum(source_size + written_size), 0)::bigint, count(*)"
+			        " FROM music_tag_file WHERE tag_album_id = $1::bigint AND step = 'settled'", 1, params, &size, error))
+				return FALSE;
+			wait = hours_wait(run, row_int(size, 0, 0), (guint)row_int(size, 0, 1));
+			if (wait > 0)
+				return wait_until(run, turn, "hours", wait, error);
+		}
+		if (undo_album(run, next, error) == WENT_WRONG)
 			return FALSE;
 	}
 }
@@ -1160,13 +1546,15 @@ axis_music_fix_tags_run(
 	run.full = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, full_free);
 	run.boot = axis_music_fix_boot(self);
 	/* (Without a run that a person confirmed there is nothing to do.) */
-	ok = load_run(&run, error) && (run.id == 0 || go(&run, turn, error));
+	ok = load_run(&run, error) && (run.id != 0 || load_undo(&run, error)) &&
+		(run.id == 0 || (run.undo ? go_back(&run, turn, error) : go(&run, turn, error)));
 	/* A job that a person cancels is a run that a person stops: its next job
 	 * finishes the album in hand (axis_music_fix_run_wake()). */
 	if (!ok && context != NULL && run.id != 0 && axis_job_context_get_stop_reason(context) == AXIS_JOB_STOP_CANCELLED)
-		(void)axis_music_fix_run_stop(self, run.id, NULL);
+		(void)(run.undo ? axis_music_fix_undo_stop(self, run.id, NULL) : axis_music_fix_run_stop(self, run.id, NULL));
 	g_hash_table_unref(run.away);
 	g_hash_table_unref(run.full);
+	g_free(run.by);
 	g_free(run.id_text);
 	g_free(run.boot);
 	return ok;

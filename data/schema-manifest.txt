@@ -2546,6 +2546,9 @@ column	music_tag_album.said	type=text	null=yes	default=	identity=	generated=
 column	music_tag_album.state	type=text	null=no	default='to_compare'::text	identity=	generated=
 column	music_tag_album.tries	type=integer	null=no	default=0	identity=	generated=
 column	music_tag_album.try_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_tag_album.undo_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_tag_album.undo_left	type=text	null=yes	default=	identity=	generated=
+column	music_tag_album.undo_over	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_tag_change.action	type=text	null=no	default=	identity=	generated=
 column	music_tag_change.after	type=text	null=yes	default=	identity=	generated=
 column	music_tag_change.before	type=text	null=yes	default=	identity=	generated=
@@ -2655,6 +2658,17 @@ column	music_tag_run_disk.paused	type=boolean	null=no	default=false	identity=	ge
 column	music_tag_run_disk.room	type=bigint	null=no	default=	identity=	generated=
 column	music_tag_run_disk.run_id	type=bigint	null=no	default=	identity=	generated=
 column	music_tag_run_disk.volume_id	type=bigint	null=no	default=	identity=	generated=
+column	music_tag_undo.confirmed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_tag_undo.confirmed_by	type=text	null=no	default=	identity=	generated=
+column	music_tag_undo.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_tag_undo.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_tag_undo.partial	type=boolean	null=no	default=false	identity=	generated=
+column	music_tag_undo.run_id	type=bigint	null=no	default=	identity=	generated=
+column	music_tag_undo.state	type=text	null=no	default='waiting'::text	identity=	generated=
+column	music_tag_undo.stop_asked	type=boolean	null=no	default=false	identity=	generated=
+column	music_tag_undo.tag_album_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_tag_undo.waits_for	type=text	null=yes	default=	identity=	generated=
+column	music_tag_undo.waits_until	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	navidrome_library.library_id	type=text	null=no	default=	identity=	generated=
 column	navidrome_library.name	type=text	null=no	default=	identity=	generated=
 column	navidrome_library.seen_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -4209,8 +4223,10 @@ constraint	music_tag_album.music_tag_album_plan_id_fkey	type=foreign key	columns
 constraint	music_tag_album.music_tag_album_release_id_fkey	type=foreign key	columns=release_id	references=meta_music_release (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_run	type=check	definition=CHECK run_tries >= 0 AND char_lengthsaid >= 1 AND char_lengthsaid <= 1000	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_run_id_fkey	type=foreign key	columns=run_id	references=music_tag_run (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	music_tag_album.music_tag_album_state	type=check	definition=CHECK state = ANY ARRAY['to_compare'::text, 'planned'::text, 'left'::text, 'skipped'::text, 'failed'::text, 'writing'::text, 'putting_back'::text, 'written'::text, 'put_back'::text, 'not_written'::text, 'part_written'::text] AND state = ANY ARRAY['to_compare'::text, 'failed'::text] = compared_at IS NULL AND state = 'putting_back'::text OR state = ANY ARRAY['left'::text, 'put_back'::text, 'not_written'::text, 'part_written'::text] = reason IS NOT NULL AND reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
+constraint	music_tag_album.music_tag_album_state	type=check	definition=CHECK state = ANY ARRAY['to_compare'::text, 'planned'::text, 'left'::text, 'skipped'::text, 'failed'::text, 'writing'::text, 'putting_back'::text, 'written'::text, 'put_back'::text, 'not_written'::text, 'part_written'::text, 'undone'::text] AND state = ANY ARRAY['to_compare'::text, 'failed'::text] = compared_at IS NULL AND state = 'putting_back'::text OR state = ANY ARRAY['left'::text, 'put_back'::text, 'not_written'::text, 'part_written'::text] = reason IS NOT NULL AND reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_tries	type=check	definition=CHECK tries >= 0 AND error IS NULL OR char_lengtherror >= 1 AND char_lengtherror <= 1000 AND state = 'to_compare'::text OR try_at IS NULL AND begun_at IS NULL AND state = 'to_compare'::text OR state = 'failed'::text = error IS NOT NULL	deferrable=no	valid=yes
+constraint	music_tag_album.music_tag_album_undo	type=check	definition=CHECK undo_left IS NULL OR undo_left ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
+constraint	music_tag_album.music_tag_album_undo_id_fkey	type=foreign key	columns=undo_id	references=music_tag_undo (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_unique	type=unique	columns=plan_id, album_id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_tag_change.music_tag_change_action	type=check	definition=CHECK CASE action WHEN 'added'::text THEN before IS NULL AND before_bytes IS NULL AND after IS NOT NULL WHEN 'removed'::text THEN before_bytes IS NOT NULL AND after IS NULL WHEN 'changed'::text THEN before_bytes IS NOT NULL AND after IS NOT NULL WHEN 'style'::text THEN before IS NOT NULL AND before_bytes IS NOT NULL AND after IS NOT NULL WHEN 'kept'::text THEN true WHEN 'same'::text THEN true ELSE false END	deferrable=no	valid=yes
 constraint	music_tag_change.music_tag_change_group	type=check	definition=CHECK field_group = ANY ARRAY['title'::text, 'artist'::text, 'album_artist'::text, 'album'::text, 'track'::text, 'disc'::text, 'date'::text, 'original_date'::text, 'release'::text, 'compilation'::text]	deferrable=no	valid=yes
@@ -4265,6 +4281,11 @@ constraint	music_tag_run_disk.music_tag_run_disk_pkey	type=primary key	columns=r
 constraint	music_tag_run_disk.music_tag_run_disk_room	type=check	definition=CHECK room >= 0	deferrable=no	valid=yes
 constraint	music_tag_run_disk.music_tag_run_disk_run_id_fkey	type=foreign key	columns=run_id	references=music_tag_run (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_tag_run_disk.music_tag_run_disk_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_tag_undo.music_tag_undo_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_tag_undo.music_tag_undo_run_id_fkey	type=foreign key	columns=run_id	references=music_tag_run (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_tag_undo.music_tag_undo_state	type=check	definition=CHECK state = ANY ARRAY['waiting'::text, 'running'::text, 'stopped'::text, 'done'::text] AND state = ANY ARRAY['stopped'::text, 'done'::text] = ended_at IS NOT NULL	deferrable=no	valid=yes
+constraint	music_tag_undo.music_tag_undo_tag_album_id_fkey	type=foreign key	columns=tag_album_id	references=music_tag_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_tag_undo.music_tag_undo_texts	type=check	definition=CHECK char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200 AND waits_for IS NULL OR waits_for ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
 constraint	navidrome_library.navidrome_library_id	type=check	definition=CHECK library_id ~ '^[A-Za-z0-9_-]{1,64}$'::text	deferrable=no	valid=yes
 constraint	navidrome_library.navidrome_library_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 128 AND name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	navidrome_library.navidrome_library_pkey	type=primary key	columns=library_id	nulls=distinct	deferrable=no	valid=yes
@@ -4928,6 +4949,7 @@ index	music_tag_album.music_tag_album_in_hand	unique=no	definition=USING btree (
 index	music_tag_album.music_tag_album_next	unique=no	definition=USING btree (plan_id, place) WHERE (state = 'to_compare'::text)	valid=yes
 index	music_tag_album.music_tag_album_release	unique=no	definition=USING btree (release_id) WHERE (release_id IS NOT NULL)	valid=yes
 index	music_tag_album.music_tag_album_run	unique=no	definition=USING btree (run_id, place) WHERE (run_id IS NOT NULL)	valid=yes
+index	music_tag_album.music_tag_album_undo	unique=no	definition=USING btree (undo_id, place) WHERE (undo_id IS NOT NULL)	valid=yes
 index	music_tag_file.music_tag_file_file	unique=no	definition=USING btree (library_file_id) WHERE (library_file_id IS NOT NULL)	valid=yes
 index	music_tag_file.music_tag_file_original	unique=no	definition=USING btree (original_until) WHERE (original_until IS NOT NULL)	valid=yes
 index	music_tag_file.music_tag_file_recycle	unique=no	definition=USING btree (recycle_id) WHERE (recycle_id IS NOT NULL)	valid=yes
@@ -4942,6 +4964,9 @@ index	music_tag_plan.music_tag_plan_root	unique=no	definition=USING btree (root_
 index	music_tag_run.music_tag_run_one	unique=yes	definition=USING btree ((true)) WHERE (state = ANY (ARRAY['waiting'::text, 'running'::text]))	valid=yes
 index	music_tag_run.music_tag_run_plan	unique=no	definition=USING btree (plan_id)	valid=yes
 index	music_tag_run_disk.music_tag_run_disk_volume	unique=no	definition=USING btree (volume_id)	valid=yes
+index	music_tag_undo.music_tag_undo_album	unique=no	definition=USING btree (tag_album_id) WHERE (tag_album_id IS NOT NULL)	valid=yes
+index	music_tag_undo.music_tag_undo_one	unique=yes	definition=USING btree ((true)) WHERE (state = ANY (ARRAY['waiting'::text, 'running'::text]))	valid=yes
+index	music_tag_undo.music_tag_undo_run	unique=no	definition=USING btree (run_id)	valid=yes
 index	plugin_delivery.plugin_delivery_event	unique=no	definition=USING btree (event_id)	valid=yes
 index	plugin_delivery.plugin_delivery_next	unique=no	definition=USING btree (plugin_id, run_at, id) WHERE (state = 'waiting'::text)	valid=yes
 index	plugin_delivery.plugin_delivery_parked	unique=no	definition=USING btree (finished_at) WHERE (state = 'parked'::text)	valid=yes
@@ -5103,6 +5128,7 @@ sequence	music_tag_change.id	type=bigint	increment=1	minimum=1	maximum=922337203
 sequence	music_tag_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_tag_plan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_tag_run.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_tag_undo.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	plugin_delivery.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	plugin_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	plugin_hold.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -5303,6 +5329,7 @@ table	music_tag_let
 table	music_tag_plan
 table	music_tag_run
 table	music_tag_run_disk
+table	music_tag_undo
 table	navidrome_library
 table	navidrome_root
 table	plugin

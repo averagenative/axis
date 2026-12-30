@@ -2895,6 +2895,13 @@ axis_music_remove_on(
 			"Remove the album once that is done.");
 		return FALSE;
 	}
+	if (!axis_music_fix_undo_active(conn, album_id, &writes, error))
+		return FALSE;
+	if (writes) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, "An undo of Fix tags still has to put this "
+			"album's original files back. Remove the album once that is done, or stop the undo first.");
+		return FALSE;
+	}
 	params[0] = id;
 	/* No follow adds it again, whoever added it (stage 5).  (The album's
 	 * events keep its name; this one no longer names it.) */
