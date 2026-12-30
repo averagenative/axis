@@ -353,6 +353,10 @@ test_provider_down_is_a_notice(Fixture *fx, gconstpointer data)
 	AxisTestReply bad;
 
 	g_assert_cmpuint(first.status, ==, 200);
+	/* The posters that the lookup asked for in the background are all in:
+	 * an answer to one of them after the 503 would clear the failure that
+	 * the page is to show. */
+	g_assert_true(axis_test_pump_until(posters_kept, fx, AXIS_TEST_WAIT_MS));
 	axis_test_db_exec(fx->db, "UPDATE meta_search SET fetched_at = now() - interval '3 days'");
 	axis_test_plex_route(fx->fa->api, "/search/film", -1, AXIS_TEST_PLEX_STATUS, 503, NULL, 503);
 	down = get_as(fx, fx->admin, "/metadata?provider=fixture&kind=film&q=mazework");
