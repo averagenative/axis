@@ -334,6 +334,9 @@ on_line(
 
 	line->text = g_strdup(text);
 	line->at_us = g_get_monotonic_time();
+	/* Before a test can see the line: what it tells after it has waited for
+	 * a line is for the lines that follow, never for that one. */
+	rules_for(irc, text, &reply, &offer);
 	g_mutex_lock(&irc->lock);
 	g_ptr_array_add(irc->lines, line);
 	g_cond_broadcast(&irc->changed);
@@ -342,7 +345,6 @@ on_line(
 		g_free(client->nick);
 		client->nick = g_strdup(text + 5);
 	}
-	rules_for(irc, text, &reply, &offer);
 	if (reply != NULL) {
 		write_lines(client, reply);
 	} else if (g_str_has_prefix(text, "NICK ") && !client->welcomed) {
