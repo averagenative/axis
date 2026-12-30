@@ -582,7 +582,6 @@ test_nickname_taken(Fixture *fx, gconstpointer data)
 static void
 test_nickname_changed(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *said = NULL;
 	AxisBooksIrcVisitInfo info;
 
 	be_asked(fx);
@@ -595,10 +594,11 @@ test_nickname_changed(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(info.joined_us, >, 0);
 	g_assert_cmpstr(info.nick, ==, "Guest1234");
 	axis_books_irc_visit_info_clear(&info);
-	/* and the row says to choose another. */
-	said = axis_test_sources_q(&fx->s, "SELECT refusal FROM book_source WHERE kind = 'irc'");
-	g_assert_cmpstr(said, ==, "The network gave Axis another nickname: the one set here belongs to someone else there. Choose "
-		"another one.");
+	/* and the row says to choose another.  (It is written after the line
+	 * was read, and the answer above does not wait for that write.) */
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT refusal FROM book_source WHERE kind = 'irc'",
+		"The network gave Axis another nickname: the one set here belongs to someone else there. Choose another one.",
+		WAIT));
 	g_assert_cmpuint(axis_test_irc_count(fx->irc, "NICK "), ==, 1);
 }
 

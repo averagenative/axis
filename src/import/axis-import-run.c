@@ -677,14 +677,16 @@ history(
 		axis_db_pool_release(run->self->pool, conn);
 }
 
-/* The import waits, for @code, and is looked at again after @after_s. */
+/* The import waits, for @code, and is looked at again after @after_s.  With
+ * @note its title's history says so, once for each kind of wait. */
 static gboolean
-wait_for(
+set_waiting(
 	Run          *run,
 	const gchar  *code,
 	const gchar  *text,
 	gint64        after_s,
 	gboolean      count_attempt,
+	gboolean      note,
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
@@ -705,13 +707,25 @@ wait_for(
 	        &result, error))
 		return FALSE;
 	/* Its history learns of the first wait of each kind. */
-	if (axis_db_result_get_n_rows(result) > 0 && g_strcmp0(axis_db_result_get_text(result, 0, 0), code) != 0)
+	if (note && axis_db_result_get_n_rows(result) > 0 && g_strcmp0(axis_db_result_get_text(result, 0, 0), code) != 0)
 		history(run, "import_waiting", text);
 	if (run->report != NULL) {
 		run->report->state = "waiting";
 		run->report->reason = g_intern_string(code);
 	}
 	return TRUE;
+}
+
+static gboolean
+wait_for(
+	Run          *run,
+	const gchar  *code,
+	const gchar  *text,
+	gint64        after_s,
+	gboolean      count_attempt,
+	GError      **error
+){
+	return set_waiting(run, code, text, after_s, count_attempt, TRUE, error);
 }
 
 /* The import is blocked, with every reason. */
@@ -8917,6 +8931,56 @@ choose_place(
 	return TRUE;
 }
 
+/* The owner's other work on the title's files, which the import waits for
+ * (AxisImportOwnerInfo.wait_first). */
+static gboolean
+owner_wait(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
+){
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *code = NULL;
+	gint64 after_s = 60;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*go = TRUE;
+	if (run->owner->info->wait_first == NULL)
+		return TRUE;
+	conn = axis_db_pool_acquire(run->self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, &local) &&
+		run->owner->info->wait_first(run->owner->data, conn, run->target, &code, &text, &after_s, &local) &&
+		axis_db_conn_commit(conn, &local);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(run->self->pool, conn);
+	/* The title's row stayed locked (the removal of its files on a slow disk):
+	 * looked at again soon, not left "running" with no reason until the sweep
+	 * finds it. */
+	if (!ok && g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_LOCK_TIMEOUT)) {
+		g_autofree gchar *busy = g_strdup_printf("Axis is changing something else of this %s, which takes longer than "
+			"usual (deleting a copy of its files, for example). Nothing is imported yet, and Axis looks again in a minute.",
+			run->owner->info->noun);
+
+		*go = FALSE;
+		/* (Without a line in the title's history, which needs the very row and
+		 * would wait for it in vain once more; the import's page says it.) */
+		return set_waiting(run, "title_in_use", busy, 60, FALSE, FALSE, error);
+	}
+	if (!ok) {
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	if (code == NULL)
+		return TRUE;
+	*go = FALSE;
+	return wait_for(run, code, text, after_s, FALSE, error);
+}
+
 /* ── The run ────────────────────────────────────────────────────── */
 
 static gboolean
@@ -11174,6 +11238,12 @@ axis_import_run(
 	/* (The run holds the title from here on.) */
 	if (!step(&run, "running", 0, error))
 		goto out;
+	if (!owner_wait(&run, &go, error))
+		goto out;
+	if (!go) {
+		ok = TRUE;
+		goto out;
+	}
 	/* A book's: whether it has a file is read again now that the run holds
 	 * it, before anything is placed (its owner's link refuses a second file
 	 * as a last line).  Films and series go on as before. */

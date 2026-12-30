@@ -166,8 +166,8 @@ axis_music_tag_refusal_name(AxisMusicTagRefusal refusal)
 	static const gchar *const names[] = { "none", "id3v22", "unsynchronised", "extended_header", "footer", "tag_flags",
 		"frame_flags", "plain_size_24", "aspi_seek", "junk_before_audio", "second_tag", "tag_at_end", "too_large",
 		"too_many_items", "no_audio", "flac_id3_before", "flac_padding", "flac_blocks", "not_mp3_or_flac", "other",
-		"stopped", "read_failed", "write_failed", "proof_size", "proof_audio_start", "proof_source_region",
-		"proof_items", "proof_values", "proof_audio" };
+		"stopped", "read_failed", "write_failed", "region_changed", "proof_size", "proof_audio_start",
+		"proof_source_region", "proof_items", "proof_values", "proof_audio" };
 
 	G_STATIC_ASSERT(G_N_ELEMENTS(names) == AXIS_MUSIC_TAG_N_REFUSALS);
 	return (guint)refusal < G_N_ELEMENTS(names) ? names[refusal] : "other";

@@ -224,6 +224,28 @@ make_plan(
 		queue_job(conn, *plan_id, scope, 0, 0, 0, error);
 }
 
+gboolean
+axis_music_fix_album_written(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *writes,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(album_id);
+	const gchar *params[1] = { id };
+
+	*writes = FALSE;
+	/* Two statements: the second sees what the holder of the lock before
+	 * committed, which one statement of both would not. */
+	if (!axis_db_conn_exec(conn, "SELECT id FROM music_album WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_album WHERE album_id = $1::bigint"
+	        " AND state IN ('writing', 'putting_back') LIMIT 1", 1, params, &row, error))
+		return FALSE;
+	*writes = axis_db_result_get_n_rows(row) > 0;
+	return TRUE;
+}
+
 /* One press after another, until the transaction of @conn ends: two at once
  * must not both find that nothing runs. */
 static gboolean

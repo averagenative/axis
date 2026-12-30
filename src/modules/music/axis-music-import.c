@@ -3034,6 +3034,32 @@ block_state(
 	return TRUE;
 }
 
+/* I1 of design.md section 13: an import of an album whose files a run of Fix
+ * tags writes, or puts back, waits for its end. */
+static gboolean
+wait_first(
+	gpointer                 data,
+	AxisDbConn              *conn,
+	const AxisImportTarget  *target,
+	const gchar            **code,
+	gchar                  **text,
+	gint64                  *after_s,
+	GError                 **error
+){
+	gboolean writes = FALSE;
+
+	(void)data;
+	if (!axis_music_fix_album_written(conn, target->owner_id, &writes, error))
+		return FALSE;
+	if (!writes)
+		return TRUE;
+	*code = "music_fix_running";
+	*text = g_strdup("Fix tags is writing the tags of this album's songs. Axis imports the download after that, and "
+		"looks again in 10 minutes.");
+	*after_s = AXIS_MUSIC_FIX_WAIT_S;
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_MUSIC_MODULE_ID,
 	"album",
@@ -3060,7 +3086,8 @@ static const AxisImportOwnerInfo owner_info = {
 	NULL,	/* book_judge */
 	block_state,
 	album_decide,
-	album_tag
+	album_tag,
+	wait_first
 };
 
 void
