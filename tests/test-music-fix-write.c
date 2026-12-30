@@ -100,6 +100,8 @@ struct _Fixture
 	AxisMusicTagTamper  tamper;	/* of the next song's write */
 	guint               copies;	/* pieces of audio copied */
 	gboolean            outlast;	/* the system's limit for a lease */
+	gint                flushes;	/* of the whole disk, at an album's end */
+	gint                flush_error;	/* what the next one fails with */
 	GThread            *thread;
 	gint                locked;	/* (atomic) */
 };
@@ -627,6 +629,12 @@ act(
 		path = path_of(fx, fx->target, TRUE);
 		append_to(path);
 		break;
+	case 'e':	/* the same, by a program that keeps the file's date */
+		path = path_of(fx, fx->target, TRUE);
+		g_assert_cmpint(g_stat(path, &st), ==, 0);
+		append_to(path);
+		g_assert_cmpint(utimensat(AT_FDCWD, path, (const struct timespec[2]){ st.st_atim, st.st_mtim }, 0), ==, 0);
+		break;
 	case 'c':	/* another chmod of the original */
 		path = path_of(fx, fx->target, FALSE);
 		g_assert_cmpint(g_chmod(path, 0600), ==, 0);
@@ -653,6 +661,26 @@ act(
 		close(fd);
 		statement = g_strdup_printf("UPDATE music_tag_file SET placed_ctime_ns = %" G_GINT64_FORMAT " WHERE tag_album_id = %"
 			G_GINT64_FORMAT " AND " ROW, (gint64)st.st_ctim.tv_sec * 1000000000 + st.st_ctim.tv_nsec, fx->row, fx->target);
+		sql(fx, statement);
+		break;
+	case 'D': {	/* the same, its record as it is: the times are the exchange's */
+		g_autofree gchar *original = path_of(fx, fx->target, FALSE);
+
+		path = path_of(fx, fx->target, TRUE);
+		fd = open(path, O_WRONLY | O_CLOEXEC);
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(fstat(fd, &st), ==, 0);
+		g_assert_cmpint(pwrite(fd, "\0\0\0\0\0\0\0\0", 8, 300), ==, 8);
+		g_assert_cmpint(futimens(fd, (const struct timespec[2]){ st.st_atim, st.st_mtim }), ==, 0);
+		close(fd);
+		/* (A change time cannot be set back; the other file's is set on.) */
+		g_assert_cmpint(g_stat(original, &st), ==, 0);
+		g_assert_cmpint(g_chmod(original, st.st_mode & 07777), ==, 0);
+		break;
+	}
+	case 'l':	/* the clock was an hour later when Axis wrote the song */
+		statement = g_strdup_printf("UPDATE music_tag_file SET placed_ctime_ns = placed_ctime_ns + 3600000000000 WHERE"
+			" tag_album_id = %" G_GINT64_FORMAT " AND " ROW, fx->row, fx->target);
 		sql(fx, statement);
 		break;
 	case 'X': {	/* a program saves the song by a rename over it */
@@ -783,6 +811,17 @@ unreadable(
 	return EIO;
 }
 
+static gint
+flush_disk(gpointer data)
+{
+	Fixture *fx = data;
+	const gint err = fx->flush_error;
+
+	fx->flushes++;
+	fx->flush_error = 0;
+	return err;
+}
+
 /* ── The fixture ────────────────────────────────────────────────── */
 
 static void
@@ -839,6 +878,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->hooks.read_data = fx;
 	fx->hooks.point = at_point;
 	fx->hooks.unreadable = unreadable;
+	fx->hooks.flush_disk = flush_disk;
 	fx->hooks.boot = "this-boot";
 	axis_music_fix_set_hooks(fx->music, &fx->hooks);
 }
@@ -1187,6 +1227,8 @@ static const Cell cells[] = {
 	{ "back-before-exchange-written", 1, "exchanged", "c", "back", "W", NULL, "W+ O O", "part_written new_file_opened",
 	  "O W+ -", "stuck new_file_opened" },
 	{ "exchanged-damaged", 1, NULL, NULL, "exchanged", "dB", NULL, "W+ O O", "put_back damaged", "O - W+", "undone damaged" },
+	/* (A program's write, though the clock went back since the exchange.) */
+	{ "exchanged-clock-back", 1, NULL, NULL, "exchanged", "WlB", NULL, "W+ O O", "written", "W+ - O", "settled" },
 	/* (Within a boot no disk lost it: a program wrote it.) */
 	{ "exchanged-not-damaged", 1, NULL, NULL, "exchanged", "d", NULL, "W+ O O", "written", "W+ - O", "settled" },
 	{ "read-error-stuck", 1, NULL, NULL, "exchanged", "", "original", "W O O", "part_written read_error", "W O O",
@@ -1571,6 +1613,31 @@ truncate_temp(Fixture *fx)
 	close(fd);
 }
 
+/* The same with the file that Axis wrote, wherever it is. */
+static void
+truncate_written(Fixture *fx)
+{
+	g_autofree gchar *path = path_of(fx, fx->target, TRUE);
+	const gint fd = open(path, O_RDONLY | O_TRUNC | O_CLOEXEC);
+
+	g_assert_cmpint(fd, >=, 0);
+	close(fd);
+}
+
+/* A program saves the song by a rename over it, just after the exchange. */
+static void
+save_over(gpointer data)
+{
+	axis_volume_write_test_exchanged_hook(NULL, NULL);
+	act(data, 'X');
+}
+
+static void
+save_after_exchange(Fixture *fx)
+{
+	axis_volume_write_test_exchanged_hook(save_over, fx);
+}
+
 /* A change that has the file's own time after it. */
 static void
 edit_and_restore(Fixture *fx)
@@ -1621,6 +1688,11 @@ static const Meddler meddlers[] = {
 	  "given_up changed_during", "linking" },
 	{ "truncated-by-reader", "exchanged", truncate_temp, NULL, NULL, NULL, NULL, "put_back changed_during", "O+ - -",
 	  "given_up changed_during", NULL },
+	{ "truncated-before-ready", "owned", truncate_temp, NULL, NULL, NULL, NULL, "put_back new_file_opened", "O - -",
+	  "given_up new_file_opened", "ready" },
+	{ "song-saved-after-exchange", "exchanging", save_after_exchange, NULL, NULL, NULL, NULL, "put_back song_replaced",
+	  "X - O", "given_up song_replaced", "swapped" },
+	{ "song-written-before-record", "placed", NULL, "W", NULL, NULL, NULL, "written", "W+ - O", "settled", NULL },
 	{ "third-hard-link", "linking", NULL, "h", NULL, NULL, NULL, "put_back link_during", "O - -", "given_up link_during", "exchanging" },
 	{ "song-replaced-before-record", "placed", NULL, "X", NULL, NULL, NULL, "put_back song_replaced", "X - O",
 	  "given_up song_replaced", NULL },
@@ -2111,15 +2183,20 @@ test_put_back_changed(Fixture *fx, gconstpointer data)
 		at(fx, "done", "W", spoil, 1, FALSE);
 	else
 		at(fx, "done", NULL, spoil, 1, FALSE);
-	if (strcmp(how, "before") != 0) {
+	if (g_str_has_prefix(how, "emptied")) {
+		fx->target = 2;
+		at(fx, strcmp(how, "emptied before") == 0 ? "undoing" : "undone-exchanged", NULL, truncate_written, 0, FALSE);
+	} else if (strcmp(how, "before") != 0) {
 		/* (Last written first: song 2 is put back first.) */
 		fx->target = 2;
 		at(fx, "undone-exchanged", NULL, strcmp(how, "during") == 0 ? writer_of_recycled : NULL, 0,
-			strcmp(how, "crash") == 0);
+			g_str_has_prefix(how, "crash"));
 	}
-	if (strcmp(how, "crash") == 0) {
+	if (g_str_has_prefix(how, "crash")) {
 		run_until_crash(fx);
 		act(fx, 'W');
+		if (strcmp(how, "crash, restart") == 0)
+			act(fx, 'B');
 	}
 	run_once(fx);
 	end_writers(fx);
@@ -2127,7 +2204,8 @@ test_put_back_changed(Fixture *fx, gconstpointer data)
 	assert_names(fx, 3 - fx->target, "O - W");
 	assert_names(fx, 3, "O - -");
 	assert_album(fx, "part_written proof_audio");
-	assert_outcome(fx, fx->target, strcmp(how, "during") == 0 ? "settled opened_during" : "settled changed_since");
+	assert_outcome(fx, fx->target, strcmp(how, "during") == 0 || strcmp(how, "emptied after") == 0 ?
+		"settled opened_during" : "settled changed_since");
 	/* The original has no end of its period until a person chooses. */
 	assert_q(fx, "1", "SELECT count(*) FROM import_recycle c JOIN music_tag_file t ON t.recycle_id = c.id WHERE c.state ="
 		" 'kept' AND c.remove_after IS NULL AND t.original_until IS NULL AND t.step = 'settled'");
@@ -2249,6 +2327,439 @@ test_wake(Fixture *fx, gconstpointer data)
 	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'music.tags_run' AND state = 'queued'");
 }
 
+/* ── The reviewer's attacks (pull requests 266 and 267) ─────────── */
+
+/* The disk loses Axis's file when the power goes in the middle of an undo:
+ * after its exchange ("undone-exchanged"), or before ("undoing").  The
+ * original is whole, and is the song. */
+static void
+test_attack_undo_damaged(Fixture *fx, gconstpointer data)
+{
+	const gboolean as_noted = strcmp(data, "undone-exchanged, noted") != 0;
+
+	ready(fx);
+	fx->tamper = AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE;
+	at(fx, "done", NULL, spoil, 1, FALSE);
+	fx->target = 2;
+	at(fx, as_noted ? data : "undone-exchanged", NULL, NULL, 0, TRUE);
+	run_until_crash(fx);
+	/* (The undo's own exchange changed the times that Axis noted.) */
+	act(fx, as_noted ? 'd' : 'D');
+	act(fx, 'B');
+	run_once(fx);
+	assert_names(fx, 1, "O - W");
+	assert_names(fx, 2, "O - W+");
+	assert_outcome(fx, 2, "undone damaged");
+	assert_album(fx, "put_back proof_audio");
+}
+
+static void
+switch_off(Fixture *fx)
+{
+	set_on(fx, "false");
+}
+
+static void
+press_stop(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_music_fix_run_stop(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_tag_run"), &error));
+	g_assert_no_error(error);
+}
+
+/* Fix tags goes off, or Stop is pressed, while the album's checks are made:
+ * nothing of it was begun, so nothing of it is written. */
+static void
+test_attack_off_during_checks(Fixture *fx, gconstpointer data)
+{
+	ready(fx);
+	at(fx, "checked", NULL, data != NULL ? press_stop : switch_off, 0, FALSE);
+	run_once(fx);
+	assert_names(fx, 1, "O - -");
+	assert_names(fx, 2, "O - -");
+	assert_names(fx, 3, "O - -");
+	assert_album(fx, "planned");
+	assert_q(fx, "stopped 0", "SELECT concat_ws(' ', state, (SELECT count(*) FROM music_tag_album WHERE run_id IS NOT NULL))"
+		" FROM music_tag_run");
+}
+
+/* A program changes the new file between its read-back and its lease, with as
+ * many bytes as before. */
+static void
+flip_temp(Fixture *fx)
+{
+	g_autofree gchar *path = temp_path(fx, 1);
+	const gint fd = open(path, O_RDWR | O_CLOEXEC);
+	struct stat st;
+
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(fstat(fd, &st), ==, 0);
+	g_assert_cmpint(pwrite(fd, "DAMAGED!", 8, st.st_size - 200), ==, 8);
+	close(fd);
+}
+
+/* And gives it its old modification time. */
+static void
+flip_temp_and_date(Fixture *fx)
+{
+	g_autofree gchar *path = temp_path(fx, 1);
+	struct stat st;
+
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	flip_temp(fx);
+	g_assert_cmpint(utimensat(AT_FDCWD, path, (const struct timespec[2]){ st.st_atim, st.st_mtim }, 0), ==, 0);
+}
+
+static void
+test_attack_unproven_new_file(Fixture *fx, gconstpointer data)
+{
+	ready(fx);
+	at(fx, "written", NULL, data != NULL ? flip_temp_and_date : flip_temp, 0, FALSE);
+	run_once(fx);
+	assert_names(fx, 1, "O - -");
+	assert_album(fx, "put_back new_file_opened");
+}
+
+/* Both files were written into after the temporary name went. */
+static void
+test_attack_both_changed_late(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	crash_at(fx, "unlinked");
+	act(fx, 'O');
+	act(fx, 'W');
+	run_once(fx);
+	assert_names(fx, 1, "W+ - O+");
+	assert_outcome(fx, 1, "stuck both_changed");
+}
+
+/* A song begun again after a restart, and Axis ends once more, in this boot:
+ * a program's write is no damage. */
+static void
+test_attack_stale_boot(Fixture *fx, gconstpointer data)
+{
+	ready(fx);
+	crash_at(fx, "written");
+	act(fx, 'B');
+	crash_at(fx, "swapped");
+	act(fx, data != NULL ? 'e' : 'W');
+	run_once(fx);
+	assert_names(fx, 1, "W+ - O");
+}
+
+/* A field that is kept in every album since the yes. */
+static void
+keep_every(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_KEEP, "date", &error));
+	g_assert_no_error(error);
+}
+
+static void
+test_attack_keep_every(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	keep_every(fx);
+	run_once(fx);
+	assert_names(fx, 1, "O - -");
+	assert_album(fx, "not_written changed_since_plan");
+}
+
+static void
+read_only_on(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_no_error(error);
+}
+
+/* Storage goes read-only in the middle of a file: no name moves until it is
+ * writable again, and then the album ends. */
+static void
+test_attack_read_only_middle(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	ready(fx);
+	at(fx, data, NULL, read_only_on, 0, FALSE);
+	run_once(fx);
+	before = names_of(fx, 1);
+	g_test_message("with storage read-only: %s", before);
+	later(fx);
+	run_once(fx);
+	after = names_of(fx, 1);
+	g_assert_cmpstr(after, ==, before);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	later(fx);
+	run_once(fx);
+	assert_q(fx, "t", "SELECT state IN ('written', 'put_back') FROM music_tag_album");
+}
+
+/* Axis ends between the removal of the original's recycle name and the record
+ * of it, going back: the recycle row names no file any more. */
+static void
+test_attack_recycle_row_left(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	at(fx, "exchanged", "c", NULL, 0, FALSE);
+	crash_at(fx, "backed");
+	act(fx, 'r');
+	run_once(fx);
+	assert_names(fx, 1, "O - -");
+	assert_q(fx, "0", "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND how = 'linked'");
+}
+
+/* A person renames the album's folder while Axis is down in the middle of the
+ * album: Stop must end the run, and the album must not be held for good. */
+static void
+test_attack_folder_renamed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *moved = g_strdup_printf("%s, renamed", fx->folder);
+	guint i;
+
+	(void)data;
+	ready(fx);
+	crash_at(fx, "exchanged");
+	g_assert_cmpint(g_rename(fx->folder, moved), ==, 0);
+	press_stop(fx);
+	for (i = 0; i < 5; i++) {
+		later(fx);
+		run_once(fx);
+	}
+	assert_q(fx, "stopped", "SELECT concat_ws(' ', state, waits_for) FROM music_tag_run");
+	assert_q(fx, "f", "SELECT state IN ('writing', 'putting_back') FROM music_tag_album");
+}
+
+/* The album is left for a person: its names as they were, and its originals
+ * held, and another run may begin. */
+static void
+assert_let_go(Fixture *fx)
+{
+	assert_q(fx, "stopped", "SELECT concat_ws(' ', state, waits_for) FROM music_tag_run");
+	assert_album(fx, "part_written not_reached");
+	assert_outcome(fx, 1, "stuck not_reached");
+	assert_outcome(fx, 2, "-");
+	assert_q(fx, "t", "SELECT said LIKE '01.mp3: %music/" FOLDER "/01.mp3 and at music/" FOLDER "/.axis-partial-2%, and at"
+		" .axis-recycle/%/01.mp3, which%' FROM music_tag_file WHERE step = 'stuck'");
+	assert_q(fx, "1", "SELECT count(*) FROM import_recycle c JOIN music_tag_file t ON t.recycle_id = c.id WHERE c.state ="
+		" 'kept' AND c.remove_after IS NULL AND t.original_until IS NULL");
+	assert_q(fx, "1", "SELECT count(*) FROM music_event WHERE text LIKE '%could not be reached: 1 of them may have%'");
+}
+
+/* The folder, or the library folder's row, is gone.  Without a person's stop
+ * the album waits as long as it takes; a switch that went off is one. */
+static void
+test_attack_gone(Fixture *fx, gconstpointer data)
+{
+	const gchar *how = data;
+	g_autofree gchar *moved = g_strdup_printf("%s, renamed", fx->folder);
+	guint i;
+
+	ready(fx);
+	crash_at(fx, "exchanged");
+	g_assert_cmpint(g_rename(fx->folder, moved), ==, 0);
+	if (strcmp(how, "off") == 0)
+		set_on(fx, "false");
+	for (i = 0; i < 5; i++) {
+		later(fx);
+		run_once(fx);
+	}
+	if (strcmp(how, "off") != 0) {
+		assert_q(fx, "waiting album", "SELECT concat_ws(' ', state, waits_for) FROM music_tag_run");
+		/* (An error of the disk puts the album back, once it can be.) */
+		assert_album(fx, "putting_back disk_error");
+		g_assert_cmpint(g_rename(moved, fx->folder), ==, 0);
+		later(fx);
+		run_once(fx);
+		assert_album(fx, "put_back disk_error");
+		assert_names(fx, 1, "O - W");
+		return;
+	}
+	assert_let_go(fx);
+	g_assert_cmpint(g_rename(moved, fx->folder), ==, 0);
+	assert_names(fx, 1, "W O O");
+	assert_unrecorded(fx, 0, NULL);
+}
+
+/* Read-only storage is a setting, not a disk that is gone: a stopped run keeps
+ * its album until it is off again. */
+static void
+test_attack_stop_read_only(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	(void)data;
+	ready(fx);
+	crash_at(fx, "exchanged");
+	read_only_on(fx);
+	press_stop(fx);
+	for (i = 0; i < 5; i++) {
+		later(fx);
+		run_once(fx);
+	}
+	assert_album(fx, "writing");
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	later(fx);
+	run_once(fx);
+	assert_album(fx, "written");
+	assert_q(fx, "stopped", "SELECT state FROM music_tag_run");
+}
+
+/* A program opened the song at the moment of the exchange, and Axis and then
+ * the system ended: its write is no damage, though Axis noted no time. */
+static void
+test_attack_opened_unnoted(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	at(fx, "swapped", NULL, writer_of_song, 0, FALSE);
+	crash_at(fx, "exchanged");
+	end_writers(fx);
+	act(fx, 'B');
+	assert_q(fx, "t", "SELECT placed_ctime_ns IS NULL FROM music_tag_file WHERE rel_path LIKE '%/01.mp3'");
+	run_once(fx);
+	assert_names(fx, 1, "W+ - O");
+	assert_album(fx, "written");
+}
+
+/* Axis's file is emptied, by a program that opens it for reading, at the end
+ * of its proof: its name stays, for a person. */
+static void
+test_attack_emptied_at_proof(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	at(fx, "exchanged", "c", NULL, 0, FALSE);
+	crash_at(fx, "back-unrecycled");
+	at(fx, "proved", NULL, truncate_written, 0, FALSE);
+	run_once(fx);
+	assert_names(fx, 1, "O W+ -");
+	assert_album(fx, "writing");
+	later(fx);
+	run_once(fx);
+	assert_names(fx, 1, "O W+ -");
+	assert_outcome(fx, 1, "stuck new_file_opened");
+}
+
+/* No original loses its temporary name before the disk was flushed whole. */
+static void
+test_flush_at_end(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	fx->flush_error = EIO;
+	run_once(fx);
+	g_assert_cmpint(fx->flushes, ==, 1);
+	assert_names(fx, 1, "W O O");
+	assert_names(fx, 3, "W O O");
+	assert_album(fx, "writing");
+	assert_not_passed(fx, "settling");
+	later(fx);
+	run_once(fx);
+	g_assert_cmpint(fx->flushes, ==, 2);
+	assert_written(fx);
+}
+
+/* Its tags are changed, with as many bytes, between the album's checks and the
+ * file's write: only the sum of its tags tells. */
+static void
+test_tags_changed_late(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	at(fx, "begun", "p", NULL, 0, FALSE);
+	run_once(fx);
+	assert_names(fx, 1, "O+ - -");
+	assert_album(fx, "put_back region_changed");
+	assert_others_back(fx);
+}
+
+/* A fact of a release that Axis has no value for stays in a person's own file
+ * that names no release. */
+static void
+test_fact_stays(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *path = song_path(fx, i);
+		g_autoptr(GByteArray) f = g_byte_array_new();
+		g_autoptr(GByteArray) b = g_byte_array_new();
+
+		text(f, 3, "TIT2", 0, (const gchar *[]){ "Lantern Song", "Paper Harbour", "Quiet Engine" }[i - 1]);
+		text(f, 3, "TALB", 0, "Old Album");
+		txxx(f, 3, "ASIN", "B000EXAMPLE");
+		id3(b, 3, 0, f);
+		mpeg_frames(b, 12, 5 + i);
+		g_assert_true(g_file_set_contents(path, (const gchar *)b->data, (gssize)b->len, NULL));
+		g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+	}
+	make_album(fx);
+	plan(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_change WHERE action = 'removed'");
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_written(fx);
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *path = song_path(fx, i);
+		g_autoptr(GBytes) bytes = bytes_of(path);
+
+		g_assert_nonnull(memmem(g_bytes_get_data(bytes, NULL), 1200, "B000EXAMPLE", 11));
+	}
+}
+
+/* The room that Fix tags holds: the originals of what it wrote, and its own
+ * files where it put originals back. */
+static void
+test_held(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	guint64 held = 0;
+	gint64 expected;
+
+	ready(fx);
+	fx->tamper = AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE;
+	if (data != NULL)
+		at(fx, "done", NULL, spoil, 1, FALSE);
+	run_once(fx);
+	assert_names(fx, 1, data != NULL ? "O - W" : "W - O");
+	expected = axis_test_library_n(fx->t, data != NULL ? "SELECT sum(written_size)::bigint FROM music_tag_file WHERE step ="
+		" 'undone'" : "SELECT sum(source_size)::bigint FROM music_tag_file");
+	g_assert_cmpint(expected, >, 0);
+	g_assert_true(axis_music_fix_held_bytes(fx->music, axis_test_library_n(fx->t, "SELECT id FROM volume"), &held, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint((gint64)held, ==, expected);
+}
+
+/* A plan from before the migration is not offered for a yes. */
+static void
+test_attack_old_plan(Fixture *fx, gconstpointer data)
+{
+	static const AxisMusicFixAsk all = { ALL_GROUPS, FALSE, FALSE, -1, -1 };
+	g_auto(AxisMusicFixBatch) batch = { 0 };
+
+	(void)data;
+	put_songs(fx, 12);
+	make_album(fx);
+	plan(fx);
+	set_on(fx, "true");
+	sql(fx, "UPDATE music_tag_file SET track_by = NULL, track_writes = NULL");
+	g_assert_true(axis_music_fix_batch(fx->music, fx->plan, &all, &batch, NULL));
+	g_assert_cmpuint(batch.albums, ==, 0);
+}
+
 /* A case of one of the tables above.  (AXIS_TEST_ADD_DB_CASE() has one place
  * for its data wherever it is written, so that in a loop every case would run
  * with the table's last entry.) */
@@ -2321,5 +2832,36 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/run-moving", Fixture, "moving", test_before);
 	AXIS_TEST_ADD_DB_CASE("/check/database/fix-temp-names", Fixture, NULL, test_check);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/run-wake", Fixture, NULL, test_wake);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/undo-exchanged-damaged", Fixture, "undone-exchanged", test_attack_undo_damaged);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/undoing-damaged", Fixture, "undoing", test_attack_undo_damaged);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/off-during-checks", Fixture, NULL, test_attack_off_during_checks);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/stop-during-checks", Fixture, "stop", test_attack_off_during_checks);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/unproven-new-file", Fixture, NULL, test_attack_unproven_new_file);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/unproven-new-file-date", Fixture, "date", test_attack_unproven_new_file);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/both-changed-late", Fixture, NULL, test_attack_both_changed_late);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/stale-boot", Fixture, NULL, test_attack_stale_boot);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/stale-boot-date", Fixture, "date", test_attack_stale_boot);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/keep-every", Fixture, NULL, test_attack_keep_every);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/read-only-ready", Fixture, "ready", test_attack_read_only_middle);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/read-only-linked", Fixture, "linked", test_attack_read_only_middle);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/read-only-exchanged", Fixture, "exchanged", test_attack_read_only_middle);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/recycle-row-left", Fixture, NULL, test_attack_recycle_row_left);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/folder-renamed", Fixture, NULL, test_attack_folder_renamed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/folder-renamed-off", Fixture, "off", test_attack_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/folder-comes-back", Fixture, "back", test_attack_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/stop-read-only", Fixture, NULL, test_attack_stop_read_only);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/undo-exchanged-damaged-noted", Fixture, "undone-exchanged, noted",
+		test_attack_undo_damaged);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/opened-unnoted", Fixture, NULL, test_attack_opened_unnoted);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/emptied-at-proof", Fixture, NULL, test_attack_emptied_at_proof);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/put-back-emptied-before", Fixture, "emptied before", test_put_back_changed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/put-back-emptied-after", Fixture, "emptied after", test_put_back_changed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/crash/putting-back-written-restart", Fixture, "crash, restart", test_put_back_changed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/flush-at-end", Fixture, NULL, test_flush_at_end);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/tags-changed-late", Fixture, NULL, test_tags_changed_late);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-fact-stays", Fixture, NULL, test_fact_stays);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/held-originals", Fixture, NULL, test_held);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/held-put-back", Fixture, "put back", test_held);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/old-plan", Fixture, NULL, test_attack_old_plan);
 	return g_test_run();
 }

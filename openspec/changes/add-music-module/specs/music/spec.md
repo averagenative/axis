@@ -1557,7 +1557,7 @@ Before an album is written, and again before each of its files on the descriptor
 - **THEN** the file gets the title the plan showed
 
 ### Requirement: An album is the unit of a run
-When a file of an album cannot be written, Fix tags SHALL write none of the album's files, saying why, unless a person chose "Write the files Axis can" on the album's plan, whose confirmation says that a player may show the album as two. An error of a file during an album's run SHALL put back the files of the album already written, byte for byte, last first. A run's hours, Stop and Fix tags switched off SHALL let the album in hand finish, and an album SHALL be begun only when its estimate fits what is left of the hours. An album SHALL be left part written only when one of its written files changed since Axis wrote it or its disk refuses, and its page SHALL then list which files are originals and which are Axis's, with one notice that names the album; its originals SHALL be held until a person chooses to undo the album or write the rest, and its page SHALL say so with the bytes held. Axis SHALL take the scan lock of the album's disk, shared, at the album's start, before any lease, without waiting for it, and hold it until the album's end; while a scan of the disk runs, the album SHALL NOT be begun, which SHALL NOT be an error.
+When a file of an album cannot be written, Fix tags SHALL write none of the album's files, saying why, unless a person chose "Write the files Axis can" on the album's plan, whose confirmation says that a player may show the album as two. An error of a file during an album's run SHALL put back the files of the album already written, byte for byte, last first. A run's hours, Stop and Fix tags switched off SHALL let the album in hand finish, and an album SHALL be begun only when its estimate fits what is left of the hours. An album whose checks are still being made when a person presses Stop, or switches Fix tags off, SHALL NOT be begun. An album SHALL be left part written only when one of its written files changed since Axis wrote it, when its disk refuses, or when a person stopped the run and its disk or folder does not come back, and its page SHALL then list which files are originals and which are Axis's, with one notice that names the album; its originals SHALL be held until a person chooses to undo the album or write the rest, and its page SHALL say so with the bytes held. Axis SHALL take the scan lock of the album's disk, shared, at the album's start, before any lease, without waiting for it, and hold it until the album's end; while a scan of the disk runs, the album SHALL NOT be begun, which SHALL NOT be an error.
 
 #### Scenario: One file cannot be written
 - **WHEN** one of the 12 files of "Copperfen Nights" has an ID3v2.2 tag, and a plan of every album runs
@@ -1582,6 +1582,14 @@ When a file of an album cannot be written, Fix tags SHALL write none of the albu
 #### Scenario: Stop
 - **WHEN** a person presses Stop during the fifth file of an album
 - **THEN** the run's page says that it stops after the album, the album is written whole, and no temporary file is left
+
+#### Scenario: Stop during an album's checks
+- **WHEN** a person presses Stop while Axis reads the files of the next album, of which nothing is written yet
+- **THEN** no file of that album is written, the run ends as stopped, and the album can be confirmed again
+
+#### Scenario: Stop while the album's folder is gone
+- **WHEN** Axis ended in the middle of an album, its folder was renamed, and a person presses Stop
+- **THEN** Axis tries three times more, 10 minutes apart, then leaves the album part written with the names of each file that had begun, its originals held, and the run ends
 
 #### Scenario: An album that cannot be put back
 - **WHEN** another program writes into a file that Axis wrote, and a later file of the album fails
