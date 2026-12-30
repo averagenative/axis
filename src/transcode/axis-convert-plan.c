@@ -489,6 +489,7 @@ check_file(
 	const AxisMediaInfo         *info,
 	gboolean                     any_picture,
 	gboolean                     no_checks,
+	gboolean                     unsure,
 	gboolean                     drop_covers,
 	const AxisMediaStream      **main_out,
 	AxisHdrFormat               *hdr_out,
@@ -532,19 +533,22 @@ check_file(
 	 * expect; a scan type that is not known is taken as progressive.  With
 	 * no checks (convert.no_checks), what is left unclassified is taken
 	 * too, HDR10 metadata that is not whole is left out, and an interlaced
-	 * picture is converted as it is. */
-	if (any_picture || no_checks) {
-		AxisHdrFormat hdr = no_checks ? axis_convert_picture_hdr_any(main) : axis_convert_picture_hdr(main);
+	 * picture is converted as it is.  With convert.unsure, the same of a
+	 * doubt only: Dolby Vision, HDR10+ and interlaced are refused. */
+	if (any_picture || no_checks || unsure) {
+		AxisHdrFormat hdr = axis_convert_picture_hdr_taken(main, any_picture, unsure, no_checks);
 
 		if (hdr == AXIS_HDR_NONE || (guint)hdr > AXIS_HDR_DOLBY_VISION)
 			return AXIS_CONVERT_REFUSE_HDR_UNCERTAIN;
 		if (hdr == AXIS_HDR_DOLBY_VISION)
 			return AXIS_CONVERT_REFUSE_DOLBY_VISION;
+		if (hdr == AXIS_HDR_HDR10PLUS)
+			return AXIS_CONVERT_REFUSE_HDR10PLUS;
 		if ((hdr == AXIS_HDR_HDR10 || hdr == AXIS_HDR_HLG) && (!def->keep_hdr || def->codec != AXIS_TCODEC_HEVC))
 			return AXIS_CONVERT_REFUSE_HDR_TO_SDR;
 		/* Metadata that is there must be whole; none is written then. */
 		if (!axis_hdr10_metadata_valid(&main->hdr10)) {
-			if (!no_checks)
+			if (!no_checks && !unsure)
 				return AXIS_CONVERT_REFUSE_HDR10_METADATA;
 			*drop_hdr10 = TRUE;
 		}
@@ -586,9 +590,9 @@ picture_known:
 	colour->transfer = colour_value(main->color_transfer, axis_convert_colour_names("transfer"), &bad);
 	colour->matrix = colour_value(main->color_space, axis_convert_colour_names("matrix"), &bad);
 	colour->range = colour_value(main->color_range, axis_convert_colour_names("range"), &bad);
-	/* A value not known is not written: with no checks, the file is
-	 * converted without it. */
-	if (bad && !no_checks)
+	/* A value not known is not written: with no checks, or with files Axis
+	 * is not sure of taken, the file is converted without it. */
+	if (bad && !no_checks && !unsure)
 		return AXIS_CONVERT_REFUSE_COLOUR;
 
 	/* What the container and the profile's rules can carry. */
@@ -781,7 +785,7 @@ axis_convert_plan_build(
 		goto refuse;
 	}
 	refusal = check_file(def, info, given != NULL && given->any_picture, given != NULL && given->no_checks,
-		given != NULL && given->drop_covers, &main, &hdr, &drop_hdr10, &colour);
+		given != NULL && given->unsure, given != NULL && given->drop_covers, &main, &hdr, &drop_hdr10, &colour);
 	if (refusal != AXIS_CONVERT_OK)
 		goto refuse;
 	mp4 = def->container == AXIS_CONTAINER_MP4;
@@ -858,7 +862,8 @@ axis_convert_plan_build(
 	video->color_space = colour.matrix;
 	video->color_range = colour.range;
 	video->hdr_format = hdr;
-	/* HDR10 metadata that is not whole is left out (convert.no_checks). */
+	/* HDR10 metadata that is not whole is left out (convert.no_checks,
+	 * convert.unsure). */
 	if ((hdr == AXIS_HDR_HDR10 || hdr == AXIS_HDR_HLG) && !drop_hdr10)
 		video->hdr10 = main->hdr10;
 	/* A Dolby Vision source becomes its base layer: x265 must not write

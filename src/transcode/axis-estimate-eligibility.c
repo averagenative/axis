@@ -282,20 +282,56 @@ index_reason(
 	return AXIS_ESTIMATE_ELIGIBLE;
 }
 
+/* Whether the source's codec is better than the target's. */
+static gboolean
+better_codec(
+	const AxisEstimateShape  *shape,
+	const AxisEstimateTarget *target
+){
+	return in_list(shape->video->codec, target->codec == AXIS_TCODEC_H264 ? better_than_h264 : better_than_hevc);
+}
+
+/* Whether the source is in the target's codec at or below its threshold; no,
+ * when its bits per pixel are not known. */
+static gboolean
+already_efficient(
+	const AxisMediaInfo      *info,
+	const AxisEstimateShape  *shape,
+	const AxisEstimateTarget *target
+){
+	gdouble bpp = info->bits_per_pixel >= 0 ? info->bits_per_pixel : shape->source_bpp;
+
+	return g_strcmp0(shape->video->codec, axis_target_codec_to_string(target->codec)) == 0 && bpp >= 0 &&
+		bpp * 1000.0 <= (gdouble)target->efficient_milli;
+}
+
 /* With no checks (convert.no_checks), a file the estimate cannot size is
  * converted all the same, counted at its own size (no saving is claimed):
- * the converted file's size decides (check 9).  Else @reason. */
+ * the converted file's size decides (check 9).  With files Axis is not sure
+ * of (convert.unsure), one whose facts are missing or do not add up is too,
+ * unless what is known of it says a better codec or already efficient.
+ * Else @reason. */
 static AxisEstimateReason
 unsized(
 	const AxisEstimateFile   *file,
 	const AxisEstimateTarget *target,
+	const AxisEstimateShape  *shape,
 	AxisEstimateResult       *result,
 	AxisEstimateReason        reason
 ){
 	gdouble size = (gdouble)MAX(file->index.size, 0);
 
-	if (!target->no_checks || file->index.size <= 0)
+	if (file->index.size <= 0)
 		return reason;
+	if (!target->no_checks) {
+		if (!target->unsure || reason == AXIS_ESTIMATE_CODEC_UNKNOWN)
+			return reason;
+		if (better_codec(shape, target))
+			return AXIS_ESTIMATE_BETTER_CODEC;
+		if (already_efficient(file->info, shape, target))
+			return AXIS_ESTIMATE_ALREADY_EFFICIENT;
+	}
+	result->own_size = TRUE;
 	result->quality = axis_estimate_target_quality_for(target, file->info->resolution_class, file->index.size);
 	set_size(result, size, size, size, 0);
 	return AXIS_ESTIMATE_ELIGIBLE;
@@ -320,7 +356,6 @@ video_reason(
 	gdouble added_low = 0;
 	gdouble added_mid = 0;
 	gdouble added_high = 0;
-	gdouble bpp;
 	AxisEstimatePart part;
 	gint quality;
 	guint i;
@@ -332,8 +367,10 @@ video_reason(
 	 * type that is not known is taken as progressive.  Interlaced is still
 	 * not converted, nor HDR that cannot be told, nor Dolby Vision without
 	 * a compatible base layer.  With no checks (convert.no_checks) none of
-	 * those either: what the picture is never keeps it out. */
-	if (shape.n_video > 0 && (target->any_picture || target->no_checks)) {
+	 * those either: what the picture is never keeps it out.  With files Axis
+	 * is not sure of (convert.unsure), a doubt does not: Dolby Vision,
+	 * HDR10+ and interlaced do. */
+	if (shape.n_video > 0 && (target->any_picture || target->no_checks || target->unsure)) {
 		AxisHdrFormat taken = AXIS_HDR_SDR;
 
 		for (i = 0; i < info->streams->len; i++) {
@@ -342,11 +379,13 @@ video_reason(
 
 			if (s->kind != AXIS_STREAM_VIDEO || s->attached_pic)
 				continue;
-			hdr = target->no_checks ? axis_convert_picture_hdr_any(s) : axis_convert_picture_hdr(s);
+			hdr = axis_convert_picture_hdr_taken(s, target->any_picture, target->unsure, target->no_checks);
 			if (hdr == AXIS_HDR_NONE || (guint)hdr > AXIS_HDR_DOLBY_VISION)
 				return AXIS_ESTIMATE_HDR_UNCERTAIN;
 			if (hdr == AXIS_HDR_DOLBY_VISION)
 				return AXIS_ESTIMATE_DOLBY_VISION;
+			if (hdr == AXIS_HDR_HDR10PLUS)
+				return AXIS_ESTIMATE_HDR10PLUS;
 			if (hdr > taken)
 				taken = hdr;
 		}
@@ -357,7 +396,7 @@ video_reason(
 		    (info->interlaced == AXIS_TRI_YES || (shape.video != NULL && field_based(shape.video->field_order))))
 			return AXIS_ESTIMATE_INTERLACED;
 		/* What is written decides the estimate's HDR. */
-		if (target->no_checks)
+		if (target->no_checks || target->unsure)
 			worst = taken;
 	} else if (shape.n_video > 0) {
 		gboolean uncertain = info->hdr_uncertain || info->hdr_format == AXIS_HDR_NONE;
@@ -418,11 +457,11 @@ video_reason(
 		return AXIS_ESTIMATE_LAYOUT;
 
 	if (shape.video == NULL || axis_estimate_codec_efficiency(shape.video->codec) <= 0)
-		return unsized(file, target, result, AXIS_ESTIMATE_CODEC_UNKNOWN);
+		return unsized(file, target, &shape, result, AXIS_ESTIMATE_CODEC_UNKNOWN);
 
 	if (shape.seconds <= 0 || shape.pixels <= 0 || shape.fps <= 0 || shape.video_bitrate <= 0 ||
 	    shape.source_bpp <= 0 || idx->size <= 0)
-		return unsized(file, target, result, AXIS_ESTIMATE_FACTS_MISSING);
+		return unsized(file, target, &shape, result, AXIS_ESTIMATE_FACTS_MISSING);
 	for (i = 0; i < info->streams->len; i++) {
 		const AxisMediaStream *s = g_ptr_array_index(info->streams, i);
 
@@ -430,7 +469,7 @@ video_reason(
 			gdouble bytes = stream_bytes(s, shape.seconds);
 
 			if (bytes < 0)
-				return unsized(file, target, result, AXIS_ESTIMATE_FACTS_MISSING);
+				return unsized(file, target, &shape, result, AXIS_ESTIMATE_FACTS_MISSING);
 			dropped_bytes += bytes;
 		}
 	}
@@ -440,22 +479,19 @@ video_reason(
 	 * the whole file cannot be estimated from. */
 	video_bytes = (gdouble)shape.video_bitrate * shape.seconds / 8.0;
 	if (!isfinite(video_bytes) || video_bytes + dropped_bytes > size * 1.05)
-		return unsized(file, target, result, AXIS_ESTIMATE_FACTS_INCONSISTENT);
+		return unsized(file, target, &shape, result, AXIS_ESTIMATE_FACTS_INCONSISTENT);
 	residual = MAX(size - video_bytes - dropped_bytes, 0.0);
 
-	if (!target->no_checks &&
-	    in_list(shape.video->codec, target->codec == AXIS_TCODEC_H264 ? better_than_h264 : better_than_hevc))
+	if (!target->no_checks && better_codec(&shape, target))
 		return AXIS_ESTIMATE_BETTER_CODEC;
-	bpp = info->bits_per_pixel >= 0 ? info->bits_per_pixel : shape.source_bpp;
-	if (!target->no_checks && g_strcmp0(shape.video->codec, axis_target_codec_to_string(target->codec)) == 0 &&
-	    bpp * 1000.0 <= (gdouble)target->efficient_milli)
+	if (!target->no_checks && already_efficient(info, &shape, target))
 		return AXIS_ESTIMATE_ALREADY_EFFICIENT;
 
 	quality = axis_estimate_target_quality_for(target, info->resolution_class, idx->size);
 	result->quality = quality;
 	if (!axis_estimate_model_video(model, target, &shape, shape.video->codec,
 	        worst == AXIS_HDR_HDR10 || worst == AXIS_HDR_HLG, quality, &part))
-		return unsized(file, target, result, AXIS_ESTIMATE_FACTS_MISSING);
+		return unsized(file, target, &shape, result, AXIS_ESTIMATE_FACTS_MISSING);
 	/* Never more than the source picture: the estimate does not claim a
 	 * file will grow. */
 	part.low = MIN(part.low, video_bytes * 0.95);

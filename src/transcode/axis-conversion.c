@@ -192,6 +192,16 @@ static const AxisSettingInfo setting_table[] = {
 	  "the output container cannot carry, files with other hard links, a file whose HDR the conversion profile "
 	  "would have to tone-map to SDR, and a converted file that is not smaller than the original (check 9), which "
 	  "keeps the original.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_UNSURE, AXIS_SETTING_BOOLEAN, "Convert files Axis is not sure of",
+	  "Off (the default): a file that Axis has a doubt about is left out. On: it is converted, and the checks after "
+	  "the conversion decide. A picture not known to be progressive is taken as progressive. HDR that is uncertain "
+	  "is taken by what the file says (PQ as HDR10, HLG as HLG), and as SDR when it says nothing; HDR10 metadata "
+	  "that is not whole, and colour values Axis does not know, are left out. A file whose facts are missing or do "
+	  "not add up is counted at its own size. Still left out: Dolby Vision, HDR10+ (and dynamic HDR metadata of a "
+	  "kind Axis does not know), interlaced pictures, HDR that the conversion profile would have to tone-map to SDR, "
+	  "a better codec, a codec without figures, already efficient, would not shrink, streams the profile cannot "
+	  "carry, and files with other hard links. \"Convert every file by size alone, with no checks before "
+	  "converting\" goes further: with that on, this changes nothing.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_QUICK_CHECKS, AXIS_SETTING_BOOLEAN, "Quick checks only (a plain transcode)",
 	  "Off (the default): every converted file passes all ten checks. On: checks 4 to 8, which read or decode "
 	  "the whole of both files (the picture's own HDR values, a complete decode, the packets, the copied tracks "
@@ -457,6 +467,7 @@ axis_conversion_options(
 		options->n_family_order = 0;
 	options->any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
 	options->no_checks = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE);
+	options->unsure = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_UNSURE, FALSE);
 	options->drop_covers = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_DROP_COVERS, FALSE);
 }
 

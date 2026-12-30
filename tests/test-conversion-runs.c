@@ -48,6 +48,7 @@
 #include "transcode/axis-conversion-run.h"
 #include "transcode/axis-convert-caps.h"
 #include "transcode/axis-estimator.h"
+#include "transcode/axis-estimator-private.h"
 #include "transcode/axis-profile-store.h"
 
 typedef struct
@@ -6014,6 +6015,203 @@ test_standing_no_checks_relook(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(report.left_out, ==, 0);
 }
 
+/* A new file a standing run left out: the id of the reason, or "". */
+static const gchar *
+left_out_as(
+	Fixture *fx,
+	gint64   run,
+	gint64   file
+){
+	return Q(fx, "SELECT coalesce((SELECT reason FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND added_at IS NOT NULL), '')", run, file);
+}
+
+/*
+ * Spec (conversion-execution, add-unsure-conversions): Left out for a doubt
+ * before the setting was on.  New files a standing run left out for each of
+ * the four doubts are added at the next look once "Convert files Axis is not
+ * sure of" is on, and are asked for in turn; one that is also already
+ * efficient, one with dynamic HDR metadata and one that is Dolby Vision with
+ * a doubt are left out once more, each for that, and are not looked at again;
+ * one left out as already efficient before is not looked at at all, and with
+ * no checks on besides, that setting reaches it.
+ */
+static void
+test_standing_unsure_relook(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *title;
+		const gchar *codec;
+		gdouble      mbits;
+		const gchar *change;	/* of its picture */
+		const gchar *file;	/* of its file */
+		const gchar *before;
+		const gchar *after;	/* "": added */
+	} cases[] = {
+		{ "Copper Road (2002)", "h264", 12, "field_order = NULL", "interlaced = NULL", "field_order_unknown", "" },
+		{ "Glass Orchard (2003)", "h264", 12, "hdr_format = NULL, hdr_uncertain = true, bit_depth = 10,"
+			" pixel_format = 'yuv420p10le'", "hdr_format = NULL, hdr_uncertain = true", "hdr_uncertain", "" },
+		{ "Paper Tide (2004)", "h264", 12, "bitrate = NULL", "bitrate = NULL", "facts_missing", "" },
+		{ "Quiet Field (2005)", "h264", 12, "bitrate = bitrate * 3", "interlaced = false", "facts_inconsistent", "" },
+		{ "Faint Signal (2006)", "hevc", 1.5, "field_order = NULL", "interlaced = NULL", "field_order_unknown",
+			"already_efficient" },
+		{ "Amber Coast (2007)", "h264", 12, "hdr_format = NULL, hdr_uncertain = true, color_transfer = 'smpte2084',"
+			" hdr_note = 'Dynamic HDR metadata of an unrecognised kind is present.'",
+			"hdr_format = NULL, hdr_uncertain = true", "hdr_uncertain", "hdr10plus" },
+		{ "Silver Mill (2008)", "h264", 12, "hdr_format = 'dolby_vision', hdr_uncertain = true",
+			"hdr_format = 'dolby_vision', hdr_uncertain = true", "hdr_uncertain", "dolby_vision" },
+		{ "Hollow Pine (2009)", "hevc", 1.5, "field_order = 'progressive'", "interlaced = false", "already_efficient",
+			"already_efficient" }
+	};
+	AxisConversionRunPickupReport report;
+	g_autofree gchar *key_off = NULL;
+	g_autofree gchar *key_on = NULL;
+	g_autofree gchar *looked = NULL;
+	gint64 files[G_N_ELEMENTS(cases)];
+	gint64 run;
+	guint added = 0;
+	guint i;
+
+	run = standing_idle(fx);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *rel = g_strdup_printf("%s/%s.mkv", cases[i].title, cases[i].title);
+
+		put_video(fx, fx->movies, rel, cases[i].codec, cases[i].mbits, FALSE, -1, -1);
+		settle(fx);
+		files[i] = file_of(fx, fx->movies, rel);
+		arrived(fx, files[i], 24 * 7);
+		sql(fx, "UPDATE media_stream SET %s WHERE file_id = %" G_GINT64_FORMAT " AND kind = 'video'", cases[i].change,
+			files[i]);
+		sql(fx, "UPDATE media_info SET %s WHERE file_id = %" G_GINT64_FORMAT, cases[i].file, files[i]);
+		added += cases[i].after[0] == '\0' ? 1 : 0;
+	}
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, G_N_ELEMENTS(cases));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+		g_assert_cmpstr(left_out_as(fx, run, files[i]), ==, cases[i].before);
+	/* Off: nothing is looked at again. */
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added + report.left_out, ==, 0);
+
+	key_off = axis_estimator_config_key(fx->estimator, NULL);
+	set(fx, AXIS_CONVERSION_SETTING_UNSURE, "true");
+	key_on = axis_estimator_config_key(fx->estimator, NULL);
+	g_assert_cmpstr(key_off, !=, key_on);
+	looked = g_strdup(Q(fx, "SELECT added_at::text FROM conversion_run_excluded WHERE file_id = %" G_GINT64_FORMAT,
+		files[G_N_ELEMENTS(cases) - 1]));
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, added);
+	/* (The three with another reason; the last was not looked at.) */
+	g_assert_cmpuint(report.left_out, ==, G_N_ELEMENTS(cases) - added - 1);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_assert_cmpstr(left_out_as(fx, run, files[i]), ==, cases[i].after);
+		g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+			" AND file_id = %" G_GINT64_FORMAT, run, files[i]), ==, cases[i].after[0] == '\0' ? 1 : 0);
+	}
+	g_assert_cmpstr(Q(fx, "SELECT added_at::text FROM conversion_run_excluded WHERE file_id = %" G_GINT64_FORMAT,
+		files[G_N_ELEMENTS(cases) - 1]), ==, looked);
+	/* And no file is looked at again while it stays on. */
+	for (i = 0; i < 2; i++) {
+		report = pick_up(fx);
+		g_assert_cmpuint(report.added + report.left_out, ==, 0);
+	}
+	/* The plan would refuse the dynamic metadata too: it is told of it. */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AxisMediaInfo) info = NULL;
+		AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+
+		g_assert_no_error(error);
+		g_assert_true(axis_probe_load_info(conn, files[5], &info, &error));
+		g_assert_no_error(error);
+		axis_db_pool_release(fx->t->pool, conn);
+		g_assert_cmpstr(((const AxisMediaStream *)g_ptr_array_index(info->streams, 0))->hdr_note, ==,
+			AXIS_HDR_NOTE_DYNAMIC_OTHER);
+	}
+	/* Each is asked for and planned as the setting has it. */
+	work_through(fx, run);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		if (cases[i].after[0] == '\0')
+			g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+				" AND file_id = %" G_GINT64_FORMAT, run, files[i]), ==, "done");
+	}
+
+	/* A file with no size cannot be counted at it: its reason comes back, so
+	 * it is not looked at again. */
+	arrived_movie(fx, "Misty Vale (2010)", 12);
+	sql(fx, "UPDATE library_file SET size = 0 WHERE id = %" G_GINT64_FORMAT, files[6]);
+	sql(fx, "UPDATE media_info SET file_size = 0, hdr_format = 'sdr', hdr_uncertain = false WHERE file_id = %"
+		G_GINT64_FORMAT, files[6]);
+	sql(fx, "UPDATE media_stream SET hdr_format = 'sdr', hdr_uncertain = false WHERE file_id = %" G_GINT64_FORMAT
+		" AND kind = 'video'", files[6]);
+	sql(fx, "UPDATE conversion_run_excluded SET reason = 'facts_missing' WHERE file_id = %" G_GINT64_FORMAT, files[6]);
+	g_free(looked);
+	looked = g_strdup(Q(fx, "SELECT added_at::text FROM conversion_run_excluded WHERE file_id = %" G_GINT64_FORMAT,
+		files[6]));
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpuint(report.left_out, ==, 0);
+	g_assert_cmpstr(Q(fx, "SELECT added_at::text FROM conversion_run_excluded WHERE file_id = %" G_GINT64_FORMAT,
+		files[6]), ==, looked);
+	sql(fx, "UPDATE library_file SET size = 1500000 WHERE id = %" G_GINT64_FORMAT, files[6]);
+	sql(fx, "UPDATE media_info SET file_size = 1500000 WHERE file_id = %" G_GINT64_FORMAT, files[6]);
+
+	/* No checks on besides: that setting's own reasons. */
+	set(fx, AXIS_CONVERSION_SETTING_NO_CHECKS, "true");
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, G_N_ELEMENTS(cases) - added);
+	g_assert_cmpuint(report.left_out, ==, 0);
+}
+
+/*
+ * Spec (conversion-execution, add-unsure-conversions): Counted at its own
+ * size.  Five files of one kind came out far larger than the model said, so
+ * a file of that kind is corrected; one whose facts do not add up is of the
+ * same kind, and is listed at its own size, not left out as one that would
+ * not shrink, and its figure is not one that others are corrected by.
+ */
+static void
+test_list_unsure_own_size(Fixture *fx, gconstpointer data)
+{
+	gint64 series;
+	gint64 first;
+	gint64 run;
+	gint64 quiet;
+	guint i;
+
+	for (i = 1; i <= 5; i++)
+		episode(fx, "Glass Harbour", 1, (gint)i, 14.0 + i);
+	movie(fx, "Copper Road (2002)", 12);
+	movie(fx, "Quiet Field (2005)", 12);
+	settle(fx);
+	quiet = file_of(fx, fx->movies, "Quiet Field (2005)/Quiet Field (2005).mkv");
+	sql(fx, "UPDATE media_stream SET bitrate = bitrate * 3 / 2 WHERE file_id = %" G_GINT64_FORMAT " AND kind = 'video'",
+		quiet);
+	series = identify_series(fx, "Glass Harbour", "Glass Harbour", 2018);
+	first = make_run(fx, AXIS_CONVERSION_RUN_SERIES, NULL, 0, series, fx->space_saver);
+	start(fx, first, AXIS_CONVERSION_TRIAL);
+	step(fx);
+	for (i = 0; i < 5; i++)
+		done_at(fx, first, 0.7);
+
+	set(fx, AXIS_CONVERSION_SETTING_UNSURE, "true");
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id <> %" G_GINT64_FORMAT " AND corrected_from = 5 AND kind = '%d/software/h264/1080p/high'", run, quiet,
+		AXIS_ESTIMATE_MODEL_VERSION), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND mid = size AND corrected_from IS NULL AND prior_mid IS NULL"
+		" AND kind = '%d/software/h264/1080p/high'", run, quiet, AXIS_ESTIMATE_MODEL_VERSION), ==, 1);
+
+	/* With no checks on besides, as that setting has it. */
+	set(fx, AXIS_CONVERSION_SETTING_NO_CHECKS, "true");
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND corrected_from = 5 AND prior_mid = size", run, quiet), ==, 1);
+}
+
 /*
  * Spec (space-estimate, dvd-disc-folders): A DVD title whose frames repeat a
  * timestamp at a join is not converted.  Its import keeps the count with its
@@ -6321,6 +6519,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/pinned", Fixture, NULL, test_standing_pinned);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/no-checks-relook", Fixture, NULL,
 		test_standing_no_checks_relook);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/unsure-relook", Fixture, NULL, test_standing_unsure_relook);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/unsure-own-size", Fixture, NULL, test_list_unsure_own_size);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/repeated-timestamps", Fixture, NULL, test_repeated_timestamps);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/repeated-timestamps", Fixture, NULL,
 		test_standing_repeated_timestamps);

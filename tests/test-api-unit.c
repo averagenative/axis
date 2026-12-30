@@ -60,7 +60,8 @@ test_settings_lists(void)
 	static const gchar *const never[] = {
 		"convert.ffmpeg_path", "convert.ffprobe_path", "convert.quick_checks", "convert.min_similarity",
 		"convert.keep_original", "convert.prove_trials", "convert.any_picture", "convert.allow_network_fs",
-		"convert.allow_other_owner", "convert.wait_after_start", "convert.run_pickup_limit", NULL
+		"convert.allow_other_owner", "convert.wait_after_start", "convert.run_pickup_limit", "convert.unsure",
+		NULL
 	};
 	guint n = 0;
 	guint i;

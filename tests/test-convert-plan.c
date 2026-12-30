@@ -2736,6 +2736,121 @@ test_no_checks(void)
 	g_clear_pointer(&plan, axis_convert_plan_free);
 }
 
+/* ── Files Axis is not sure of (convert.unsure) ────────────────── */
+
+/* With the setting on alone; and with convert.no_checks on as well, the plan
+ * or the refusal is that setting's own. */
+static AxisConvertRefusal
+unsure_plan(
+	const AxisProfileDefinition   *def,
+	const AxisMediaInfo           *info,
+	const AxisEncoderCapabilities *caps,
+	AxisConvertPlan              **plan
+){
+	g_autoptr(AxisConvertPlan) open = NULL;
+	g_autoptr(AxisConvertPlan) both = NULL;
+	AxisConvertOptions options;
+	AxisConvertRefusal open_refusal = AXIS_CONVERT_OK;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+
+	memset(&options, 0, sizeof(options));
+	options.no_checks = TRUE;
+	axis_convert_plan_build(def, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, &open, &open_refusal);
+	options.unsure = TRUE;
+	axis_convert_plan_build(def, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, &both, &refusal);
+	g_assert_cmpint(refusal, ==, open_refusal);
+	g_assert_true((both != NULL) == (open != NULL));
+	if (both != NULL) {
+		g_autofree gchar *line = joined(open);
+
+		assert_args(both, line);
+		g_assert_cmpint(both->hdr_format, ==, open->hdr_format);
+	}
+
+	options.no_checks = FALSE;
+	refusal = AXIS_CONVERT_OK;
+	*plan = NULL;
+	if (!axis_convert_plan_build(def, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, plan, &refusal))
+		return refusal;
+	g_assert_true(axis_convert_args_valid((const gchar *const *)(*plan)->args, info, NULL));
+	return AXIS_CONVERT_OK;
+}
+
+/* A doubt is planned: HDR that cannot be told as SDR, PQ as HDR10 and HLG as
+ * HLG, a scan type not known, HDR10 metadata that is not whole and a colour
+ * value not known left out.  Dolby Vision, HDR10+, dynamic metadata of a kind
+ * not known, interlaced and HDR an SDR profile would tone-map are refused. */
+static void
+test_unsure(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = hdr_film();
+	AxisMediaStream *v = g_ptr_array_index(info->streams, 0);
+	AxisProfileDefinition space;
+	AxisProfileDefinition compat;
+	AxisConvertPlan *plan = NULL;
+	guint i;
+
+	builtin("space_saver", &space);
+	builtin("max_compat", &compat);
+	/* 10 bits, no transfer, not classified; the scan type not known; a
+	 * colour value Axis does not know. */
+	v->hdr_format = info->hdr_format = AXIS_HDR_NONE;
+	v->hdr_uncertain = info->hdr_uncertain = TRUE;
+	g_clear_pointer(&v->color_transfer, g_free);
+	g_clear_pointer(&v->field_order, g_free);
+	info->interlaced = AXIS_TRI_UNKNOWN;
+	g_free(v->color_primaries);
+	v->color_primaries = g_strdup("not-a-colour");
+	g_assert_cmpint(refusal_of(&space, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps), ==,
+		AXIS_CONVERT_REFUSE_HDR_UNCERTAIN);
+	g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_SDR);
+	g_assert_null(out_stream(plan, 0)->color_primaries);
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	/* HLG; PQ, with HDR10 metadata that is not whole. */
+	v->color_transfer = g_strdup("arib-std-b67");
+	g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_HLG);
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	g_free(v->color_transfer);
+	v->color_transfer = g_strdup("smpte2084");
+	v->hdr10.mastering = TRUE;
+	v->hdr10.max_luminance = -1;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR10_METADATA);
+	g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_HDR10);
+	g_assert_false(out_stream(plan, 0)->hdr10.mastering);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_null(strstr(line, "master-display"));
+	}
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	/* Into an SDR profile. */
+	g_assert_cmpint(unsure_plan(&compat, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR_TO_SDR);
+	/* Dynamic metadata of a kind not known. */
+	v->hdr_note = AXIS_HDR_NOTE_DYNAMIC_OTHER;
+	g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR10PLUS);
+	v->hdr_note = NULL;
+	/* Interlaced. */
+	info->interlaced = AXIS_TRI_YES;
+	g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_INTERLACED);
+	info->interlaced = AXIS_TRI_UNKNOWN;
+	/* Dolby Vision and HDR10+, their signalling whole or not. */
+	for (i = 0; i < 2; i++) {
+		v->hdr_uncertain = info->hdr_uncertain = i > 0;
+		v->hdr_format = info->hdr_format = AXIS_HDR_DOLBY_VISION;
+		v->dv_bl_compat_id = 0;
+		g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_DOLBY_VISION);
+		v->dv_bl_compat_id = 1;
+		g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_DOLBY_VISION);
+		v->hdr_format = info->hdr_format = AXIS_HDR_HDR10PLUS;
+		g_assert_cmpint(unsure_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR10PLUS);
+		g_assert_null(plan);
+	}
+}
+
 /* ── Leave out cover pictures (convert.drop_covers) ───────────── */
 
 /* A cover into Matroska is left out of the plan and the arguments, the
@@ -2875,6 +2990,7 @@ main(int argc, char **argv)
 	g_test_add_func("/convert/refusal-names", test_refusal_names);
 	g_test_add_func("/convert/any-picture", test_any_picture);
 	g_test_add_func("/convert/no-checks", test_no_checks);
+	g_test_add_func("/convert/unsure", test_unsure);
 	g_test_add_func("/convert/vorbis", test_vorbis_plan);
 	g_test_add_func("/convert/drop-covers", test_drop_covers);
 

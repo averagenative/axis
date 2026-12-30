@@ -52,6 +52,7 @@
 #include "storage/axis-volume-marker.h"
 #include "storage/axis-volume-write.h"
 #include "transcode/axis-conversion.h"
+#include "transcode/axis-convert-picture.h"
 #include "transcode/axis-conversion-run.h"
 #include "transcode/axis-convert-caps.h"
 #include "transcode/axis-estimator.h"
@@ -5772,6 +5773,39 @@ test_quick_checks(Fixture *fx, gconstpointer data)
 	stop_worker(fx, w);
 }
 
+/* Files Axis is not sure of: a file whose HDR is uncertain and whose scan type
+ * is not known is converted, and every check after the encode is made of it,
+ * by the same plan made again. */
+static void
+test_unsure(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *picture = NULL;
+	g_autofree gchar *info = NULL;
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_UNSURE, "true", &error));
+	g_assert_no_error(error);
+	w = start_worker(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	picture = g_strdup_printf("UPDATE media_stream SET field_order = NULL, hdr_uncertain = true WHERE file_id = %"
+		G_GINT64_FORMAT " AND kind = 'video'", file);
+	axis_test_db_exec(fx->t->db, picture);
+	info = g_strdup_printf("UPDATE media_info SET interlaced = NULL, hdr_uncertain = true WHERE file_id = %"
+		G_GINT64_FORMAT, file);
+	axis_test_db_exec(fx->t->db, info);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	stop_worker(fx, w);
+}
+
 /* ── The checks measured on a worker (verify-on-worker) ─────────── */
 
 /* Claims work of @kind as the worker of @token: %NULL when there is none. */
@@ -8347,6 +8381,7 @@ main(int argc, char **argv)
 	ADD("failure-ends-conversion", test_failure_ends_conversion);
 	ADD("not-smaller-earlier-daemon", test_not_smaller_earlier_daemon);
 	ADD("quick-checks", test_quick_checks);
+	ADD("unsure", test_unsure);
 	ADD("checks-on-worker", test_checks_on_worker);
 	ADD("checks-not-of-this-file", test_checks_not_of_this_file);
 	ADD("checks-refused", test_checks_refused);

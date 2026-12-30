@@ -58,11 +58,21 @@
 #include "transcode/axis-estimator-load.h"
 
 /* The reasons for leaving a file out that "Convert every file by size
- * alone, with no checks before converting" lifts (docs/PLUGIN-EVENTS.md,
- * conversion.skipped). */
-#define LIFTED_BY_NO_CHECKS_SQL "'hdr_uncertain', 'dolby_vision', 'hdr10plus', 'interlaced', " \
-	"'field_order_unknown', 'codec_unknown', 'facts_missing', 'facts_inconsistent', " \
-	"'better_codec', 'already_efficient', 'would_not_shrink'"
+ * alone, with no checks before converting" lifts, and those that "Convert
+ * files Axis is not sure of" lifts (docs/PLUGIN-EVENTS.md,
+ * conversion.skipped), as arrays of PostgreSQL.  None of a setting's comes
+ * back for a file with a size while it is on. */
+#define LIFTED_BY_NO_CHECKS "{hdr_uncertain,dolby_vision,hdr10plus,interlaced,field_order_unknown,codec_unknown," \
+	"facts_missing,facts_inconsistent,better_codec,already_efficient,would_not_shrink}"
+#define LIFTED_BY_UNSURE "{hdr_uncertain,field_order_unknown,facts_missing,facts_inconsistent}"
+
+static const gchar *
+lifted_reasons(
+	gboolean no_checks,
+	gboolean unsure
+){
+	return no_checks ? LIFTED_BY_NO_CHECKS : unsure ? LIFTED_BY_UNSURE : "{}";
+}
 
 #define BATCH "2000"
 
@@ -403,7 +413,9 @@ decide(
 	kind_text = axis_estimate_video_kind(file->info, l->target.encoder);
 	memset(&prior, 0, sizeof(prior));
 	axis_estimate_eligibility(file, &l->target, l->prior, &prior);
-	if (prior.sized)
+	/* A file counted at its own size has no figure to correct, nor one to
+	 * correct others by (with no checks, as that setting has it). */
+	if (prior.sized && (l->target.no_checks || !prior.own_size))
 		prior_mid = prior.mid;
 	low = estimate.low;
 	mid = estimate.mid;
@@ -600,8 +612,9 @@ read_scope(
 	/* Looked at again: the files the run left out as pinned after its
 	 * list was made whose links have dropped since (the download client
 	 * removed its copy, and a scan saw it).  With "Convert every file by
-	 * size alone" on, also the files it left out after its list was made
-	 * for a reason that setting lifts: switched on later, it reaches the
+	 * size alone" or "Convert files Axis is not sure of" on, also the files
+	 * it left out after its list was made for a reason that setting lifts
+	 * (lifted_reasons()): switched on later, it reaches the
 	 * files that arrived before.  None of those reasons comes back while
 	 * the setting stays on, so a file is not looked at again each time. */
 	if (l->relooking) {
@@ -609,10 +622,11 @@ read_scope(
 
 		where = g_strdup_printf("%s AND f.id IN (SELECT px.file_id FROM conversion_run_excluded px"
 			" WHERE px.run_id = %" G_GINT64_FORMAT " AND px.added_at IS NOT NULL"
-			" AND ((px.reason = 'pinned' AND NOT f.pinned AND f.nlink = 1)%s))"
+			" AND ((px.reason = 'pinned' AND NOT f.pinned AND f.nlink = 1)"
+			" OR (px.reason = ANY ('%s'::text[]) AND f.size > 0)))"
 			" AND NOT EXISTS (SELECT 1 FROM conversion_run_entry pe WHERE pe.file_id = f.id"
 			" AND pe.run_id = %" G_GINT64_FORMAT ")", scope_only, l->run_id,
-			l->target.no_checks ? " OR (px.reason IN (" LIFTED_BY_NO_CHECKS_SQL ") AND f.size > 0)" : "", l->run_id);
+			lifted_reasons(l->target.no_checks, l->target.unsure), l->run_id);
 	}
 	if (l->picking)
 		columns = g_strdup_printf(", " AXIS_CONVERSION_SETTLE_SQL ","
@@ -693,10 +707,10 @@ read_scope(
 			g_string_append_c(ids, '}');
 			params[0] = run;
 			params[1] = ids->str;
-			params[2] = l->target.no_checks ? "true" : "false";
+			params[2] = lifted_reasons(l->target.no_checks, l->target.unsure);
 			deleted = axis_db_conn_exec(l->conn, "DELETE FROM conversion_run_excluded WHERE run_id = $1::bigint"
-				" AND added_at IS NOT NULL AND (reason = 'pinned' OR ($3::boolean AND reason IN ("
-				LIFTED_BY_NO_CHECKS_SQL "))) AND file_id = ANY ($2::bigint[])", 3, params, NULL, error);
+				" AND added_at IS NOT NULL AND (reason = 'pinned' OR reason = ANY ($3::text[]))"
+				" AND file_id = ANY ($2::bigint[])", 3, params, NULL, error);
 			g_string_free(ids, TRUE);
 			if (!deleted)
 				return FALSE;
@@ -1556,14 +1570,15 @@ axis_conversion_runs_pick_up(
 
 	if (report != NULL)
 		memset(report, 0, sizeof(*report));
-	params[0] = axis_conversion_setting_boolean(self->conversions, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE) ?
-		"true" : "false";
+	params[0] = lifted_reasons(
+		axis_conversion_setting_boolean(self->conversions, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE),
+		axis_conversion_setting_boolean(self->conversions, AXIS_CONVERSION_SETTING_UNSURE, FALSE));
 	/*
 	 * One statement for every standing run that is not over: whether a
 	 * present video file is past its mark, or a file it left out as pinned
-	 * has lost its other links, or (with no checks before converting) one it
-	 * left out for a reason that lifts; whether its revision can still replace;
-	 * whether its time budget is used up, or its caps are reached with no
+	 * has lost its other links, or one it left out for a reason that a
+	 * setting now lifts (lifted_reasons()); whether its revision can still
+	 * replace; whether its time budget is used up, or its caps are reached with no
 	 * file waiting within them.  A run with no such file has looked, and its
 	 * mark moves past the files older than the margin (none of them is a
 	 * present video file past the mark): that is all an idle standing run
@@ -1575,9 +1590,9 @@ axis_conversion_runs_pick_up(
 	        "  OR EXISTS (SELECT 1 FROM conversion_run_excluded x JOIN library_file f ON f.id = x.file_id"
 	        "   WHERE x.run_id = r.id AND x.reason = 'pinned' AND x.added_at IS NOT NULL AND NOT f.pinned"
 	        "   AND f.nlink = 1 AND f.state = 'present')"
-	        "  OR ($1::boolean AND EXISTS (SELECT 1 FROM conversion_run_excluded x JOIN library_file f ON f.id = x.file_id"
-	        "   WHERE x.run_id = r.id AND x.reason IN (" LIFTED_BY_NO_CHECKS_SQL ") AND x.added_at IS NOT NULL"
-	        "   AND f.size > 0 AND f.kind = 'video' AND f.state = 'present')) AS news,"
+	        "  OR EXISTS (SELECT 1 FROM conversion_run_excluded x JOIN library_file f ON f.id = x.file_id"
+	        "   WHERE x.run_id = r.id AND x.reason = ANY ($1::text[]) AND x.added_at IS NOT NULL"
+	        "   AND f.size > 0 AND f.kind = 'video' AND f.state = 'present') AS news,"
 	        "  EXISTS (SELECT 1 FROM conversion_profile_proof pf WHERE pf.revision_id = r.revision_id)"
 	        "   AND p.current_revision_id = r.revision_id AND NOT p.archived AS may,"
 	        "  r.cap_seconds IS NOT NULL AND r.started_at IS NOT NULL"

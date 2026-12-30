@@ -61,6 +61,37 @@ axis_convert_picture_hdr(const AxisMediaStream *stream);
 AxisHdrFormat
 axis_convert_picture_hdr_any(const AxisMediaStream *stream);
 
+/* The setting's key, a boolean; off by default.  On, a file is not left out
+ * for a doubt: HDR that is uncertain, a scan type not known (taken as
+ * progressive), and facts that are missing or do not add up.  HDR10 metadata
+ * that is not whole and colour values not known are left out, as with
+ * %AXIS_CONVERSION_SETTING_NO_CHECKS.  What Axis is sure of still refuses: Dolby
+ * Vision, HDR10+, interlaced, a better codec, already efficient, would not
+ * shrink.  %AXIS_CONVERSION_SETTING_NO_CHECKS on as well: it decides alone. */
+#define AXIS_CONVERSION_SETTING_UNSURE "convert.unsure"
+
+/* A picture's HDR by the settings that are on (at least one), for the
+ * eligibility and the plan alike: %AXIS_HDR_SDR, %AXIS_HDR_HDR10 or
+ * %AXIS_HDR_HLG as it is written; or why it is not converted:
+ * %AXIS_HDR_DOLBY_VISION, %AXIS_HDR_HDR10PLUS, or %AXIS_HDR_NONE (cannot be
+ * told).
+ *
+ * @no_checks: axis_convert_picture_hdr_any(), whatever the others say.
+ * @any_picture: axis_convert_picture_hdr().
+ * @unsure: with @any_picture, what that cannot tell; alone, every picture that
+ * is neither Dolby Vision nor HDR10+: axis_convert_picture_hdr_any().  Dolby
+ * Vision and HDR10+ are what the probe says they are, its signalling whole or
+ * not, whatever the base layer; and dynamic metadata of a kind the probe
+ * does not know (%AXIS_HDR_NOTE_DYNAMIC_OTHER) counts as HDR10+, since it would be
+ * lost the same way.  Never %AXIS_HDR_NONE. */
+AxisHdrFormat
+axis_convert_picture_hdr_taken(
+	const AxisMediaStream *stream,
+	gboolean               any_picture,
+	gboolean               unsure,
+	gboolean               no_checks
+);
+
 G_END_DECLS
 
 #endif /* AXIS_CONVERT_PICTURE_H */
