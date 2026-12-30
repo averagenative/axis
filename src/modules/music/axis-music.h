@@ -541,6 +541,16 @@ axis_music_file_tag_fields(
 /* How often a job of a comparison is tried, when the database went away while
  * it ran or Axis crashed.  The next job counts anew, and so does Retry. */
 #define AXIS_MUSIC_FIX_COMPARE_ATTEMPTS 8
+/* The job that writes tags (axis-music-fix-tags-run.c), on a queue of its own,
+ * one at a time.  It has no schedule: only a person's yes makes a run, and the
+ * job does nothing without one. */
+#define AXIS_MUSIC_FIX_TAGS_KIND     "music.tags_run"
+#define AXIS_MUSIC_FIX_TAGS_QUEUE    "music.tags"
+#define AXIS_MUSIC_FIX_TAGS_ATTEMPTS 8
+/* The temporary name of the row n of music_tag_file is .axis-partial- and this
+ * number plus n: above those of the conversions (10^18), below those of the
+ * renames (3 x 10^18) and of the Books import folder (9 x 10^18). */
+#define AXIS_MUSIC_FIX_TEMP_BASE G_GINT64_CONSTANT(2000000000000000000)
 /* The pace of its reads (design.md section 13, As built: the job): after each
  * file a rest as long as its look took, at least and at most this long, and
  * at most so many bytes a second. */
@@ -1062,10 +1072,18 @@ axis_music_fix_fields_from_json(
  * @read: (nullable): called before a song's file is looked at, with its
  *   place among the album's (from 0) and how often it was before
  * @rest: (nullable): called in place of the rest after a file, with its length
- * @read_data: for @read and @rest
+ * @read_data: for @read, @rest, @point, @unreadable and @flush_disk
  * @give_way_ms: in place of AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S (0: that)
+ * @point: (nullable): called at each point of a run's write, with its name;
+ *   %FALSE ends the run there, as a crash of Axis would, with nothing undone
+ * @boot: (nullable): in place of the system's boot id
+ * @unreadable: (nullable): the errno with which the whole read of "original"
+ *   or "written" fails, 0 for none
+ * @flush_disk: (nullable): the errno with which the flush of the whole disk at
+ *   an album's end fails, 0 to make it
  *
- * Tests only: what a comparison is told of the disk and of Axis's rights.
+ * Tests only: what a comparison and a run are told of the disk and of Axis's
+ * rights.
  */
 typedef struct
 {
@@ -1078,6 +1096,10 @@ typedef struct
 	void    (*rest)(gpointer data, gint64 us);
 	gpointer  read_data;
 	guint     give_way_ms;
+	gboolean (*point)(gpointer data, const gchar *point);
+	const gchar *boot;
+	gint    (*unreadable)(gpointer data, const gchar *file);
+	gint    (*flush_disk)(gpointer data);
 } AxisMusicFixHooks;
 
 /* Tests only.  @hooks is not copied. */

@@ -126,7 +126,7 @@ port = 7800
 # How many connections to keep open, 1 to 64.  Leave it unset and Axis
 # chooses: what its job queue needs (the [jobs] concurrency added up, plus
 # 2) and 4 more for the pages, the health checks and the worker API, never
-# fewer than 10 (18 with the default concurrency).  If you set it, it must be
+# fewer than 10 (22 with the default concurrency).  If you set it, it must be
 # at least the concurrency added up plus 2, and 4 more is recommended; a
 # smaller one stops axisd at start, before it changes anything in the
 # database, with the number it needs.
@@ -259,11 +259,14 @@ level = info
 # it at 1.
 # Comparing the tags of albums runs on "music.tags_compare", which has nothing
 # to do until a person asks for a comparison.  Keep it at 1.
+# Writing the tags that a person confirmed runs on "music.tags", which has
+# nothing to do while Fix tags is off.  Keep it at 1: two never write at once.
 # The database pool needs at least the total plus 2 connections: with the
 # defaults (maintenance:1, scan:1, probe:1, sample:1, compat:1, metadata:1,
 # downloads:1, searches:1, convert:1, youtube:1, books.convert:1,
-# books.fetch:1, books.irc:1, books.mail:1, music.tags_compare:1) that is 15
-# plus 2, and with scan:2 and probe:2 as below, 17 plus 2.  Without a
+# books.fetch:1, books.irc:1, books.mail:1, music.tags_compare:1,
+# music.tags:1) that is 16
+# plus 2, and with scan:2 and probe:2 as below, 18 plus 2.  Without a
 # pool_size Axis makes the pool that and 4 more by itself.  With one, set it to
 # at least the total plus 2 (plus 4 is recommended): a pool_size chosen for an
 # earlier version, whose queues were fewer, can be too small now, and axisd

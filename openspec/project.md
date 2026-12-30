@@ -798,7 +798,7 @@ Three phrases are used with a fixed meaning:
 - Logs, JSON or not, go to standard error.
 - `/metrics` sees what the shell answers, not requests that libsoup refuses itself, and counts event streams without timing them.
 - The documented restore goes into a database created empty. Never restore over a database Axis has used. The examples create the database with data checksums; an existing database needs `pg_checksums --enable` with PostgreSQL stopped. There is no point-in-time recovery in the examples.
-- An older backup restored over disks that moved on loses no file, but titles are downloaded again, imports block, and recycle and partial files are orphaned. `axisd --check-database` lists those files and removes none.
+- An older backup restored over disks that moved on loses no file, but titles are downloaded again, imports block, and recycle and partial files are orphaned. `axisd --check-database` lists those files and removes none. A file at a temporary name of Fix tags (`.axis-partial-` and a number from 2 x 10^18, below 3 x 10^18) that no unfinished write accounts for is said apart: it may be the only copy of a person's song, so it is not to be removed as a leftover.
 
 ### Outbound binding
 

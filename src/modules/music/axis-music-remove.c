@@ -664,6 +664,37 @@ not_written_now(
 }
 
 gboolean
+axis_music_moving_try(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *got,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *album = int_text(album_id);
+	const gchar *params[1] = { album };
+
+	*got = FALSE;
+	if (!axis_db_conn_exec(conn, "SELECT pg_try_advisory_lock" MOVING_KEY, 1, params, &row, error))
+		return FALSE;
+	(void)axis_db_result_get_boolean(row, 0, 0, got);
+	if (*got)
+		axis_db_conn_note_session_lock(conn);
+	return TRUE;
+}
+
+void
+axis_music_moving_leave(
+	AxisDbConn *conn,
+	gint64      album_id
+){
+	g_autofree gchar *album = int_text(album_id);
+	const gchar *params[1] = { album };
+
+	(void)axis_db_conn_unlock(conn, "SELECT pg_advisory_unlock" MOVING_KEY, 1, params, NULL);
+}
+
+gboolean
 axis_music_moving_begin(
 	AxisMusic   *self,
 	gint64       album_id,

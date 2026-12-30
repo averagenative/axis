@@ -880,9 +880,14 @@ same_audio(
 
 		if (stopped(options, refusal, why))
 			return FALSE;
-		if (!read_fd(&source, from + pos, a, n) || !read_fd(&out, at + pos, b, n)) {
+		if (!read_fd(&source, from + pos, a, n)) {
 			*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
 			*why = g_strdup("the written file's audio could not be compared with the download's");
+			return FALSE;
+		}
+		if (!read_fd(&out, at + pos, b, n)) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_WRITTEN_UNREADABLE;
+			*why = g_strdup("the written file's audio could not be read back");
 			return FALSE;
 		}
 		if (memcmp(a, b, n) != 0) {
@@ -1228,7 +1233,7 @@ write_song(
 	/* The size predicted. */
 	predicted = (guint64)length + (before->size - before->audio);
 	if (fstat(out, &st) != 0 || !S_ISREG(st.st_mode)) {
-		*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_WRITTEN_UNREADABLE;
 		*why = g_strdup("the written file could not be read back");
 		return FALSE;
 	}
@@ -1256,7 +1261,8 @@ write_song(
 	 * reader. */
 	after = axis_music_tag_file_read_full(read_fd, &out, (guint64)st.st_size, &cause, &problem);
 	if (after == NULL) {
-		*refusal = cause == AXIS_MUSIC_TAG_REFUSAL_READ_FAILED ? cause : AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS;
+		*refusal = cause == AXIS_MUSIC_TAG_REFUSAL_READ_FAILED ? AXIS_MUSIC_TAG_REFUSAL_WRITTEN_UNREADABLE :
+			AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS;
 		*why = g_strdup_printf("the written file does not read back (%s)", problem);
 		return FALSE;
 	}

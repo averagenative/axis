@@ -40,6 +40,15 @@ static const Words album_reasons[] = {
 	/* (What a run says of an album that it did not write.) */
 	{ "compared_again", "It was compared again before the run came to it. The newer comparison says what a run would "
 	  "write now." },
+	{ "changed_since_plan", "It changed since its plan. Compare it again." },
+	{ "track_not_sure", "Nothing in one of its files says by itself that the file is the track that Axis takes it for, and "
+	  "the write would give it that track's title or number." },
+	{ "several_disks", "Its files are on more than one disk." },
+	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
+	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped. Some of its files may have the "
+	  "new tags, and some may be the originals." },
+	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },
+	{ "switched_off", "Fix tags was switched off while the album was written." },
 	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
 	{ NULL, NULL }
 };
@@ -86,6 +95,7 @@ static const Words file_reasons[] = {
 	{ "other", "Its tag is damaged, or not as its format has it" },
 	{ "stopped", "Reading it was stopped" },
 	{ "read_failed", "It could not be read" },
+	{ "written_unreadable", "The new file could not be read back from its disk" },
 	{ "write_failed", "A new file could not be written" },
 	{ "region_changed", "Its tags changed after Axis compared it" },
 	{ "proof_size", "A new file would not have the size that it must have" },
@@ -94,6 +104,37 @@ static const Words file_reasons[] = {
 	{ "proof_items", "A new file would not keep every entry of its tags" },
 	{ "proof_values", "A new file would not have the values that Axis writes" },
 	{ "proof_audio", "A new file would not have the same audio" },
+	/* (The volume layer's, axis_volume_written_refusal_name().) */
+	{ "no_checksum", "A new file was not proven" },
+	{ "readback_empty", "The new file was empty when it was read back from its disk" },
+	{ "readback_changed", "The new file changed before it was read back from its disk" },
+	{ "readback_differs", "The new file was not the same when it was read back from its disk" },
+	/* (What a run says of a file that it did not write, or left.) */
+	{ "stale", "It changed since it was compared" },
+	{ "stale_song", "Its song or its place changed since it was compared" },
+	{ "no_evidence", "Nothing in the file itself says that it is the track that Axis takes it for" },
+	{ "kept_open", "Another program keeps it open for writing" },
+	{ "opened_during", "Another program opened it for writing during the write" },
+	{ "changed_during", "It changed during the write" },
+	{ "link_during", "It got another hard link during the write" },
+	{ "new_file_opened", "Another program opened Axis's new file during the write" },
+	{ "attributes_not_kept", "Its attributes could not be kept" },
+	{ "song_replaced", "Another program replaced the song during the write" },
+	{ "original_written", "Another program wrote into its original during the write" },
+	{ "both_changed", "The song and its original both changed during the write" },
+	{ "damaged", "It was damaged when the power was cut" },
+	{ "damaged_gone", "It was damaged when the power was cut, and its original is gone" },
+	{ "original_gone", "Its original is no longer in the recycle folder" },
+	{ "original_changed", "Its original in the recycle folder is not the file that Axis kept" },
+	{ "changed_since", "It changed after Axis wrote it" },
+	{ "temp_foreign", "Another file has the temporary name that Axis writes it under" },
+	{ "names_changed", "Its names are not as Axis left them" },
+	{ "read_error", "It could not be read whole. Its disk may have damaged sectors" },
+	{ "disk_error", "Its disk refused the write" },
+	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
+	{ "no_space", "Its disk is full" },
+	{ "flush_failed", "Its disk did not confirm the write" },
+	{ "no_exchange", "Its disk cannot exchange the names of two files" },
 	{ NULL, NULL }
 };
 

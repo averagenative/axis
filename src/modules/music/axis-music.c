@@ -873,7 +873,7 @@ schedule_handler(
 	AxisMusicScheduleReport report;
 
 	(void)context;
-	if (!axis_music_run_schedule(user_data, &report, error))
+	if (!axis_music_run_schedule(user_data, &report, error) || !axis_music_fix_run_wake(user_data, error))
 		return FALSE;
 	if (report.queued > 0)
 		g_info("music: %u album searches queued of %u due", report.queued, report.due);
@@ -931,6 +931,18 @@ tags_compare_handler(
 	return axis_music_fix_walk(user_data, context, error);
 }
 
+static gboolean
+tags_run_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	JsonObject *payload = axis_job_context_get_payload(context);
+
+	return axis_music_fix_tags_run(user_data, context,
+		payload != NULL && json_object_get_int_member_with_default(payload, "turn", 0) == 1 ? 1 : 0, error);
+}
+
 /* None adds an album by itself, except recognition, which adds an album
  * it found on disk with its switch off, the import folder, which adds one
  * put into it when its page says so, also with its switch off, and the
@@ -964,6 +976,10 @@ static const AxisJobHandlerInfo handlers[] = {
 	 * scheduled: only a person's request queues it. */
 	{ AXIS_MUSIC_FIX_COMPARE_KIND, AXIS_MUSIC_FIX_COMPARE_QUEUE, AXIS_MUSIC_FIX_COMPARE_ATTEMPTS, tags_compare_handler,
 	  "Comparing albums' tags", AXIS_JOB_CLASS_WORK },
+	/* Never scheduled either, and it writes nothing without a run that a
+	 * person confirmed while Fix tags was on. */
+	{ AXIS_MUSIC_FIX_TAGS_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, AXIS_MUSIC_FIX_TAGS_ATTEMPTS, tags_run_handler,
+	  "Writing albums' tags", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 

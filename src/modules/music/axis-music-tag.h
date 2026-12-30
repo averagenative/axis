@@ -100,7 +100,7 @@ typedef enum
 	AXIS_MUSIC_TAG_REFUSAL_OTHER,		/* any other: a tag cut short, a frame past its end, ... */
 	/* What stopped it. */
 	AXIS_MUSIC_TAG_REFUSAL_STOPPED,		/* the cancellable */
-	AXIS_MUSIC_TAG_REFUSAL_READ_FAILED,	/* either file could not be read, or changed while it was */
+	AXIS_MUSIC_TAG_REFUSAL_READ_FAILED,	/* the file could not be read, or changed while it was */
 	AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED,	/* the new file could not be written (no room, the disk) */
 	AXIS_MUSIC_TAG_REFUSAL_REGION_CHANGED,	/* the file's tags are not those of the plan (@region_sha256) */
 	/* The proof. */
@@ -110,6 +110,7 @@ typedef enum
 	AXIS_MUSIC_TAG_REFUSAL_PROOF_ITEMS,	/* the written region, or an item Axis does not own */
 	AXIS_MUSIC_TAG_REFUSAL_PROOF_VALUES,	/* a value Axis owns */
 	AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO,
+	AXIS_MUSIC_TAG_REFUSAL_WRITTEN_UNREADABLE,	/* the new file could not be read back: the disk, not the source */
 	AXIS_MUSIC_TAG_N_REFUSALS
 } AxisMusicTagRefusal;
 
@@ -749,9 +750,10 @@ typedef enum
 						 * memory or the disk would, with no stat to show) */
 } AxisMusicTagTamper;
 
-/* Tests only: called as each step of a write begins ("read", "write",
+/* Called as each step of a write begins ("read", "write",
  * "proof"), after each piece of the audio copied ("copied") and compared
- * ("compared"), and once the file is proven ("proven"). */
+ * ("compared"), and once the file is proven ("proven"): for a run of Fix tags,
+ * which looks at its lease there, and for tests. */
 typedef void (*AxisMusicTagProgress)(
 	gpointer     data,
 	const gchar *step
@@ -776,7 +778,7 @@ typedef void (*AxisMusicTagProgress)(
  *   whose region or size is another once it was copied is refused
  * @cancellable: (nullable): stops the write within one piece of the audio
  * @tamper: tests only
- * @progress: (nullable): tests only
+ * @progress: (nullable): as #AxisMusicTagProgress says
  * @progress_data: (closure progress)
  */
 typedef struct

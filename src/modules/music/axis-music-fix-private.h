@@ -138,6 +138,44 @@ axis_music_fix_walk(
 	GError         **error
 );
 
+/* The fields of @names, a list with commas, as a mask of AXIS_MUSIC_TAG_BIT();
+ * and those that a write takes from the song's track. */
+guint32
+axis_music_fix_field_bits(const gchar *names);
+
+guint32
+axis_music_fix_track_facts(void);
+
+/**
+ * axis_music_fix_compare_again:
+ * @tag_album: a row of a plan that is compared ("planned")
+ * @same: (out): whether a comparison of the album now would say what the plan
+ *   says: the same songs, tracks, files, tags, values and reasons
+ * @state: (out) (transfer full) (nullable): what the album is now, to be
+ *   compared by axis_music_fix_album_as_read() under its lock
+ *
+ * What a run asks before it writes an album: every check of the comparison
+ * again, by the comparison itself.  Reads files, and stores nothing.
+ */
+gboolean
+axis_music_fix_compare_again(
+	AxisMusic     *self,
+	gint64         tag_album,
+	GCancellable  *cancellable,
+	gboolean      *same,
+	gchar        **state,
+	GError       **error
+);
+
+gboolean
+axis_music_fix_album_as_read(
+	AxisDbConn   *conn,
+	gint64        album_id,
+	const gchar  *state,
+	gboolean     *same,
+	GError      **error
+);
+
 /* One press of a person after another, until the transaction of @conn ends. */
 gboolean
 axis_music_fix_lock_presses(
@@ -154,6 +192,17 @@ axis_music_fix_run_seconds(
 	gint64 bytes,
 	guint  files,
 	guint  rate_mb
+);
+
+/* The room of the disk @volume that Fix tags holds in the recycle folder: the
+ * originals of the songs that it wrote, and its own files where an original
+ * was put back. */
+gboolean
+axis_music_fix_held_bytes(
+	AxisMusic  *self,
+	gint64      volume,
+	guint64    *held,
+	GError    **error
 );
 
 /* How many seconds from @now_s (after midnight, local time) an album that
@@ -188,6 +237,34 @@ axis_music_fix_run_room(
 	guint64 held_bytes,
 	guint64 needs_bytes,
 	guint   share
+);
+
+/* One run of the job music.tags_run: the run that a person confirmed, if there
+ * is one, until nothing of it can be done now.  @context: %NULL in tests.
+ * @turn: of the job's payload. */
+gboolean
+axis_music_fix_tags_run(
+	AxisMusic       *self,
+	AxisJobContext  *context,
+	guint            turn,
+	GError         **error
+);
+
+/* The job of a run just confirmed, or (@stop) of one that is to stop, in the
+ * transaction of @conn. */
+gboolean
+axis_music_fix_run_queue(
+	AxisDbConn  *conn,
+	gboolean     stop,
+	GError     **error
+);
+
+/* A run that goes on and has no job (its last one failed for good, or Axis was
+ * taken back to a backup) gets one: an album in hand is never left so. */
+gboolean
+axis_music_fix_run_wake(
+	AxisMusic  *self,
+	GError    **error
 );
 
 /* The run @run is over: it was @stopped, or has no album left. */

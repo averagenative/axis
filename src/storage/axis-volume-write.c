@@ -276,6 +276,9 @@ sync_dir(gint dir)
 static gint fail_publish_sync;
 static gint fail_folder_sync;
 static gint fail_file_sync;
+static gint no_exchange;
+static AxisVolumeWriteExchangeHook exchanged_hook;
+static gpointer exchanged_hook_data;
 static gint refuse_owner;
 
 void
@@ -294,6 +297,12 @@ void
 axis_volume_write_test_fail_sync_of(guint64 ino)
 {
 	g_atomic_pointer_set(&fail_sync_ino, (gsize)ino);
+}
+
+void
+axis_volume_write_test_no_exchange(gboolean on)
+{
+	g_atomic_int_set(&no_exchange, on ? 1 : 0);
 }
 
 void
@@ -1351,6 +1360,19 @@ axis_volume_written_refusal_name(AxisVolumeWrittenRefusal refusal)
 	return (guint)refusal < G_N_ELEMENTS(names) ? names[refusal] : "none";
 }
 
+static void
+source_id(
+	const struct stat   *st,
+	AxisVolumeSourceId  *id
+){
+	if (id == NULL)
+		return;
+	id->ino = (guint64)st->st_ino;
+	id->size = (guint64)st->st_size;
+	id->mtime_ns = (gint64)st->st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + st->st_mtim.tv_nsec;
+	id->ctime_ns = (gint64)st->st_ctim.tv_sec * G_GINT64_CONSTANT(1000000000) + st->st_ctim.tv_nsec;
+}
+
 gboolean
 axis_volume_write_written_temp_full(
 	AxisVolumeGuard      *guard,
@@ -1368,6 +1390,7 @@ axis_volume_write_written_temp_full(
 	guint64              *ino_out,
 	guint64              *written_out,
 	AxisVolumeSourceId   *copied,
+	AxisVolumeSourceId   *made,
 	gchar               **checksum_out,
 	AxisVolumeWrittenRefusal *refusal,
 	gchar               **refused,
@@ -1392,6 +1415,8 @@ axis_volume_write_written_temp_full(
 	*refusal = AXIS_VOLUME_WRITTEN_OK;
 	if (copied != NULL)
 		memset(copied, 0, sizeof(*copied));
+	if (made != NULL)
+		memset(made, 0, sizeof(*made));
 	if (!may_write(guard, dst_dir, error))
 		return FALSE;
 	if (!axis_volume_write_temp_name_valid(temp_name))
@@ -1533,12 +1558,9 @@ axis_volume_write_written_temp_full(
 	}
 	*written_out = offset;
 	*checksum_out = g_strdup(g_checksum_get_string(read_sum));
-	if (copied != NULL) {
-		copied->ino = (guint64)before.st_ino;
-		copied->size = (guint64)before.st_size;
-		copied->mtime_ns = (gint64)before.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + before.st_mtim.tv_nsec;
-		copied->ctime_ns = (gint64)before.st_ctim.tv_sec * G_GINT64_CONSTANT(1000000000) + before.st_ctim.tv_nsec;
-	}
+	source_id(&before, copied);
+	/* (Its last look, once its last byte was read back.) */
+	source_id(&after, made);
 	return TRUE;
 
 fail:
@@ -1571,7 +1593,8 @@ axis_volume_write_written_temp(
 	AxisVolumeWrittenRefusal refusal;
 
 	return axis_volume_write_written_temp_full(guard, source, src_dir, src_name, size, dst_dir, temp_name,
-		AXIS_VOLUME_WRITTEN_MODE, step, step_data, write_func, write_data, ino_out, written_out, copied, checksum_out, &refusal, refused, error);
+		AXIS_VOLUME_WRITTEN_MODE, step, step_data, write_func, write_data, ino_out, written_out, copied, NULL, checksum_out,
+		&refusal, refused, error);
 }
 
 /* ── Final names ────────────────────────────────────────────────── */
@@ -1744,8 +1767,8 @@ axis_volume_write_swap_synced(
 	if (final_st.st_nlink < 2)
 		return not_contained(error, "The file to replace has no other name: its name in the recycle folder must be "
 			"made first.");
-	if (renameat2(dir, temp_name, dir, final_name, RENAME_EXCHANGE) != 0) {
-		gint err = errno;
+	if (g_atomic_int_get(&no_exchange) || renameat2(dir, temp_name, dir, final_name, RENAME_EXCHANGE) != 0) {
+		const gint err = g_atomic_int_get(&no_exchange) ? EINVAL : errno;
 
 		if (err == EINVAL || err == ENOSYS) {
 			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
@@ -1754,8 +1777,13 @@ axis_volume_write_swap_synced(
 		}
 		return system_error(error, err, "Cannot swap the new file in");
 	}
-	if (!look(dir, temp_name, &temp_st) || (guint64)temp_st.st_ino != old_ino ||
-	    !look(dir, final_name, &final_st) || (guint64)final_st.st_ino != temp_ino) {
+	if (exchanged_hook != NULL)
+		exchanged_hook(exchanged_hook_data);
+	/* Another file under the final name was put there after the exchange (a
+	 * program that saves by a rename): it keeps that name. */
+	if (!look(dir, final_name, &final_st) || (guint64)final_st.st_ino != temp_ino)
+		return not_contained(error, "Another file took the name just after the new file was swapped in.");
+	if (!look(dir, temp_name, &temp_st) || (guint64)temp_st.st_ino != old_ino) {
 		/* Something else was there: put the names back as they were. */
 		if (renameat2(dir, temp_name, dir, final_name, RENAME_EXCHANGE) != 0)
 			g_warning("storage: a swap could not be undone: %s", g_strerror(errno));
@@ -1856,11 +1884,12 @@ axis_volume_write_retire(
 }
 
 gboolean
-axis_volume_write_retire_synced(
+axis_volume_write_retire_as(
 	AxisVolumeGuard      *guard,
 	gint                  src_dir,
 	const gchar          *src_name,
 	guint64               src_ino,
+	const gchar          *as_name,
 	const gchar *const   *where,
 	guint                 dir_mode,
 	AxisVolumeRetireHow   how,
@@ -1879,7 +1908,7 @@ axis_volume_write_retire_synced(
 		*synced = FALSE;
 	if (!may_write(guard, src_dir, error))
 		return FALSE;
-	if (!component_valid(src_name))
+	if (!component_valid(src_name) || !component_valid(as_name))
 		return invalid(error, "The name to retire is not allowed.");
 	if (!look(src_dir, src_name, &st))
 		return system_error(error, errno, "Cannot look at the file to retire");
@@ -1893,7 +1922,7 @@ axis_volume_write_retire_synced(
 		gint rc;
 
 		g_free(chosen);
-		chosen = axis_volume_write_recycle_candidate(src_name, n);
+		chosen = axis_volume_write_recycle_candidate(as_name, n);
 		if (!axis_volume_guard_writable(guard, error)) {
 			close(dir);
 			return FALSE;
@@ -1957,6 +1986,23 @@ axis_volume_write_retire_synced(
 		*synced = flushed;
 	*recycle_name = g_steal_pointer(&chosen);
 	return TRUE;
+}
+
+gboolean
+axis_volume_write_retire_synced(
+	AxisVolumeGuard      *guard,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               src_ino,
+	const gchar *const   *where,
+	guint                 dir_mode,
+	AxisVolumeRetireHow   how,
+	gchar               **recycle_name,
+	gboolean             *synced,
+	GError              **error
+){
+	return axis_volume_write_retire_as(guard, src_dir, src_name, src_ino, src_name, where, dir_mode, how, recycle_name,
+		synced, error);
 }
 
 gboolean
@@ -2230,8 +2276,6 @@ out:
  * exchange back. */
 static AxisVolumeWriteExchangeHook exchange_hook;
 static gpointer exchange_hook_data;
-static AxisVolumeWriteExchangeHook exchanged_hook;
-static gpointer exchanged_hook_data;
 
 void
 axis_volume_write_test_exchange_hook(
