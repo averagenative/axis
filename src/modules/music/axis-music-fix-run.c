@@ -31,10 +31,12 @@
 
 /* The albums a of the plan $1 that a run may write, with its music_album m;
  * $2: the groups kept in every album now; $3: "Write the files Axis can".  A
- * run looks at each again before it begins it. */
+ * run looks at each again before it begins it.  (A file without track_writes
+ * was compared by a version that did not ask what puts it on its track.) */
 #define MAY "a.plan_id = $1::bigint AND a.state = 'planned' AND a.run_id IS NULL AND NOT m.tags_skipped AND " \
 	AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " AND ($3::boolean OR NOT " AXIS_MUSIC_WEB_TAGS_LEFT_SQL ") AND " \
-	AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2")
+	AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " AND NOT EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
+	" AND x.verdict = 'changes' AND x.track_writes IS NULL)"
 
 static gchar *
 int_text(gint64 value)

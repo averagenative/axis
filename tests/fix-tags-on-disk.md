@@ -31,9 +31,11 @@ disk that holds your music, before you switch on **Fix tags**.
 
    It takes about five minutes. One test waits for almost a minute.
 
-3. Read the last line. If it says that every test passed, the disk does what
-   Fix tags needs. If it doesn't, leave **Fix tags** off, and report the lines
-   that start with `not ok`.
+3. Read the last line. If it says that every test that the disk needs ran and
+   passed, the disk does what Fix tags needs. If it doesn't, leave **Fix tags**
+   off, and report the lines that start with `not ok` or that contain `SKIP`. A
+   test that was skipped shows nothing about your disk, so the check fails when
+   a test of the lease, the exchange, or the write didn't run.
 
 4. Remove the empty folder:
 

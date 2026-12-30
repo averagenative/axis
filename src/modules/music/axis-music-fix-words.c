@@ -45,6 +45,8 @@ static const Words album_reasons[] = {
 	  "the write would give it that track's title or number." },
 	{ "several_disks", "Its files are on more than one disk." },
 	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
+	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped. Some of its files may have the "
+	  "new tags, and some may be the originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },
 	{ "switched_off", "Fix tags was switched off while the album was written." },
 	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
@@ -129,6 +131,7 @@ static const Words file_reasons[] = {
 	{ "names_changed", "Its names are not as Axis left them" },
 	{ "read_error", "It could not be read whole. Its disk may have damaged sectors" },
 	{ "disk_error", "Its disk refused the write" },
+	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },
 	{ "no_exchange", "Its disk cannot exchange the names of two files" },

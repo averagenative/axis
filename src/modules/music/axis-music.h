@@ -1072,13 +1072,15 @@ axis_music_fix_fields_from_json(
  * @read: (nullable): called before a song's file is looked at, with its
  *   place among the album's (from 0) and how often it was before
  * @rest: (nullable): called in place of the rest after a file, with its length
- * @read_data: for @read, @rest, @point and @unreadable
+ * @read_data: for @read, @rest, @point, @unreadable and @flush_disk
  * @give_way_ms: in place of AXIS_MUSIC_FIX_COMPARE_GIVE_WAY_S (0: that)
  * @point: (nullable): called at each point of a run's write, with its name;
  *   %FALSE ends the run there, as a crash of Axis would, with nothing undone
  * @boot: (nullable): in place of the system's boot id
  * @unreadable: (nullable): the errno with which the whole read of "original"
  *   or "written" fails, 0 for none
+ * @flush_disk: (nullable): the errno with which the flush of the whole disk at
+ *   an album's end fails, 0 to make it
  *
  * Tests only: what a comparison and a run are told of the disk and of Axis's
  * rights.
@@ -1097,6 +1099,7 @@ typedef struct
 	gboolean (*point)(gpointer data, const gchar *point);
 	const gchar *boot;
 	gint    (*unreadable)(gpointer data, const gchar *file);
+	gint    (*flush_disk)(gpointer data);
 } AxisMusicFixHooks;
 
 /* Tests only.  @hooks is not copied. */

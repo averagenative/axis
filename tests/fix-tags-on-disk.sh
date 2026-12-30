@@ -44,18 +44,42 @@ echo "fix-tags-on-disk: $folder, on $(stat -f -c %T "$folder") ($(df -P "$folder
 TMPDIR=$folder
 AXIS_TEST_ON_DISK=1
 export TMPDIR AXIS_TEST_ON_DISK
+# (Either would have the tests skipped, or run with another's database.)
+unset AXIS_SKIP_DB_TESTS AXIS_TEST_DATABASE_URL
 status=0
-sh tests/with-postgres.sh "$programs/test-volume-write" -k -p /storage/lease -p /storage/write/swap-back \
+
+# Runs the tests of a program with these arguments, shows what they say, and
+# fails when a test fails, when none ran, or when one was skipped.  Three may
+# be: they need something of the machine, and say nothing of the disk (another
+# label of SELinux, another user's file, an overlay of one's own).
+run() {
+	{ sh tests/with-postgres.sh "$@"; echo "fix-tags-on-disk-status $?"; } | awk '
+		$1 == "fix-tags-on-disk-status" { ended = $2; next }
+		{ print; fflush() }
+		$1 == "not" && $2 == "ok" { bad = 1; next }
+		$1 == "ok" && !/# SKIP/ { ran++; next }
+		$1 == "ok" {
+			if ($3 ~ /\/(selinux-label|lease\/not-owner|lease\/overlay)$/) { may++; next }
+			lost++
+		}
+		END {
+			if (may) printf "fix-tags-on-disk: %d skipped, which this machine cannot run and which say nothing of the disk\n", may
+			if (lost) printf "fix-tags-on-disk: %d of the tests that the disk needs did NOT run\n", lost
+			if (!ran) print "fix-tags-on-disk: no test ran"
+			exit (ended != 0 || bad || lost || !ran)
+		}'
+}
+run "$programs/test-volume-write" -k -p /storage/lease -p /storage/write/swap-back \
 	-p /storage/write/exchange-recycled -p /storage/write/retire-flush-result -p /storage/write/unlink-beside \
 	-p /storage/write/unlink-recycled-beside -p /storage/write/written-temp || status=1
-sh tests/with-postgres.sh "$programs/test-music-fix-write" -k || status=1
+run "$programs/test-music-fix-write" -k || status=1
 if [ -n "$(ls -A "$folder")" ]; then
 	echo "fix-tags-on-disk: a test left files in $folder; look at them, and remove them yourself"
 	status=1
 fi
 if [ $status = 0 ]; then
-	echo "fix-tags-on-disk: every test passed on this disk (see above for those that were skipped)"
+	echo "fix-tags-on-disk: every test that the disk needs ran, and passed"
 else
-	echo "fix-tags-on-disk: NOT every test passed: leave Fix tags off for the music on this disk"
+	echo "fix-tags-on-disk: NOT every test ran and passed: leave Fix tags off for the music on this disk"
 fi
 exit $status

@@ -609,7 +609,9 @@ axis_volume_write_written_temp(
  * whether the reason itself is in *@refused or in @error, and the temporary
  * file made with @mode (its permission bits, less the umask's) from the
  * start: 0600 for a file that nobody else may read before it is given the
- * mode of the one it replaces. */
+ * mode of the one it replaces.  *@made (nullable) is what the new file was
+ * once its last byte was read back: a caller that holds it later compares
+ * with that, since what comes after the read-back is not proven. */
 gboolean
 axis_volume_write_written_temp_full(
 	AxisVolumeGuard      *guard,
@@ -627,6 +629,7 @@ axis_volume_write_written_temp_full(
 	guint64              *ino,
 	guint64              *written,
 	AxisVolumeSourceId   *copied,
+	AxisVolumeSourceId   *made,
 	gchar               **checksum,
 	AxisVolumeWrittenRefusal *refusal,
 	gchar               **refused,
@@ -807,7 +810,9 @@ axis_volume_write_flush_file(
  * whole file.  Afterwards @temp_name names the old file; the caller removes
  * that name with axis_volume_write_unlink_temp().  When what came back is
  * not @old_ino, the names are exchanged back and it fails with
- * %AXIS_STORAGE_ERROR_NOT_CONTAINED; a filesystem that cannot exchange
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  When @final_name does not lead to the
+ * new file right after the exchange, a program saved its own file there: it
+ * keeps the name, and the call fails the same way.  A filesystem that cannot exchange
  * fails with %G_IO_ERROR_NOT_SUPPORTED, changing nothing.
  *
  * Returns: %TRUE on success
@@ -1159,7 +1164,8 @@ axis_volume_write_test_exchange_hook(
 	gpointer                    data
 );
 
-/* Tests: the same just after the exchange, before the two names are looked at
+/* Tests: the same just after the exchange (that of
+ * axis_volume_write_swap_synced() too), before the two names are looked at
  * again; and once more just before an exchange back. */
 void
 axis_volume_write_test_exchanged_hook(

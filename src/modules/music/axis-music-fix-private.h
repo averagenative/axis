@@ -194,6 +194,17 @@ axis_music_fix_run_seconds(
 	guint  rate_mb
 );
 
+/* The room of the disk @volume that Fix tags holds in the recycle folder: the
+ * originals of the songs that it wrote, and its own files where an original
+ * was put back. */
+gboolean
+axis_music_fix_held_bytes(
+	AxisMusic  *self,
+	gint64      volume,
+	guint64    *held,
+	GError    **error
+);
+
 /* How many seconds from @now_s (after midnight, local time) an album that
  * takes @needs_s waits for the hours of its run (minutes after midnight; -1:
  * any time): 0 when it is begun now, since it is done before they end, or

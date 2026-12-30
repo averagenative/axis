@@ -1984,7 +1984,7 @@ test_written_temp_codes(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(lseek(source, 0, SEEK_SET), ==, 0);
 		ok = axis_volume_write_written_temp_full(guard, source, -1, NULL, cases[i].size, folder,
 			AXIS_VOLUME_TEMP_PREFIX "16", AXIS_VOLUME_WRITTEN_MODE, step, temp, tag_writer,
-			(gpointer)cases[i].writer, &ino, &written, &copied, &checksum, &code, &refused, &error);
+			(gpointer)cases[i].writer, &ino, &written, &copied, NULL, &checksum, &code, &refused, &error);
 		if (code != cases[i].code)
 			g_error("case %u is %s, not %s", i, axis_volume_written_refusal_name(code), cases[i].name);
 		g_assert_cmpstr(axis_volume_written_refusal_name(code), ==, cases[i].name);
@@ -2882,6 +2882,7 @@ test_temp_mode(Fixture *fx, gconstpointer data)
 		guint64 written = 0;
 		guint64 ino = 0;
 		const mode_t mask = umask(0);
+		AxisVolumeSourceId made = { 0, 0, 0, 0 };
 		gboolean ok;
 
 		look.path = temp;
@@ -2889,7 +2890,7 @@ test_temp_mode(Fixture *fx, gconstpointer data)
 		look.calls = 0;
 		if (i == 0)
 			ok = axis_volume_write_written_temp_full(guard, source, -1, NULL, 26, folder, SONG_TEMP, 0600,
-				mode_at_step, &look, tag_writer, NULL, &ino, &written, NULL, &checksum, &code, &refused, &error);
+				mode_at_step, &look, tag_writer, NULL, &ino, &written, NULL, &made, &checksum, &code, &refused, &error);
 		else
 			ok = axis_volume_write_written_temp(guard, source, -1, NULL, 26, folder, SONG_TEMP, mode_at_step, &look,
 				tag_writer, NULL, &ino, &written, NULL, &checksum, &refused, &error);
@@ -2897,6 +2898,16 @@ test_temp_mode(Fixture *fx, gconstpointer data)
 		g_assert_no_error(error);
 		g_assert_true(ok);
 		g_assert_cmpuint(look.calls, ==, 2);
+		/* What the new file was at its read-back is what it is. */
+		if (i == 0) {
+			struct stat st;
+
+			g_assert_cmpint(g_stat(temp, &st), ==, 0);
+			g_assert_cmpuint(made.ino, ==, st.st_ino);
+			g_assert_cmpuint(made.size, ==, st.st_size);
+			g_assert_cmpint(made.mtime_ns, ==, (gint64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec);
+			g_assert_cmpint(made.ctime_ns, ==, (gint64)st.st_ctim.tv_sec * 1000000000 + st.st_ctim.tv_nsec);
+		}
 		g_assert_cmpint(g_unlink(temp), ==, 0);
 	}
 	close(source);

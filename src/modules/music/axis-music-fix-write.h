@@ -207,6 +207,17 @@ axis_music_fix_song_settle(
 	GError            **error
 );
 
+/* The write of the album's songs ends where it is, since their disk or their
+ * folder does not come back: each that has begun and is not over is left for a
+ * person ("stuck"), with its names.  *@left: how many may have the new tags. */
+gboolean
+axis_music_fix_songs_leave(
+	AxisDbConn  *conn,
+	gint64       tag_album,
+	guint       *left,
+	GError     **error
+);
+
 /* Whether a lease can be had on @song's file now, taken and given back:
  * AXIS_MUSIC_FIX_END_AGAIN; AXIS_MUSIC_FIX_END_WAIT while a program has it open
  * for writing; AXIS_MUSIC_FIX_END_GIVEN_UP when it is not the plan's. */

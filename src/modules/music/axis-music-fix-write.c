@@ -783,51 +783,6 @@ lease(
 	return -1;
 }
 
-typedef enum
-{
-	PROOF_SAME,
-	PROOF_DIFFERS,
-	PROOF_UNREADABLE,
-	PROOF_BROKEN	/* the lease: a program is about to write into it */
-} Proof;
-
-/* Reads the whole file and compares its SHA-256 with @sum, with a look at its
- * lease between two pieces. */
-static Proof
-prove(
-	AxisMusicFixWriter *w,
-	gint                fd,
-	gint64              size,
-	const gchar        *sum,
-	const gchar        *which
-){
-	const AxisMusicFixHooks *hooks = w->self->fix_hooks;
-	g_autoptr(GChecksum) checksum = g_checksum_new(G_CHECKSUM_SHA256);
-	g_autofree guint8 *piece = g_malloc(PIECE);
-	struct stat st;
-	gint64 at = 0;
-
-	if (hooks != NULL && hooks->unreadable != NULL && hooks->unreadable(hooks->read_data, which) != 0)
-		return PROOF_UNREADABLE;
-	if (fstat(fd, &st) != 0)
-		return PROOF_UNREADABLE;
-	if (sum == NULL || (gint64)st.st_size != size)
-		return axis_volume_lease_held(fd) ? PROOF_DIFFERS : PROOF_BROKEN;
-	while (at < size) {
-		const gssize n = pread(fd, piece, PIECE, (off_t)at);
-
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (!axis_volume_lease_held(fd))
-			return PROOF_BROKEN;
-		if (n <= 0)
-			return PROOF_UNREADABLE;
-		g_checksum_update(checksum, piece, n);
-		at += n;
-	}
-	return strcmp(g_checksum_get_string(checksum), sum) == 0 ? PROOF_SAME : PROOF_DIFFERS;
-}
-
 /* What a file must still be at a look: its size, its times and its names.  An
  * open that empties it does not break the lease and shows in the change time. */
 typedef struct
@@ -847,6 +802,64 @@ unchanged(
 
 	return axis_volume_lease_held(fd) && fstat(fd, &st) == 0 && (gint64)st.st_size == seen->size &&
 		ns_of(st.st_mtim) == seen->mtime && ns_of(st.st_ctim) == seen->ctime && st.st_nlink == seen->names;
+}
+
+typedef enum
+{
+	PROOF_SAME,
+	PROOF_DIFFERS,
+	PROOF_UNREADABLE,
+	PROOF_BROKEN	/* the lease: a program is about to write into it, or did meanwhile */
+} Proof;
+
+/* Reads the whole file and compares its SHA-256 with @sum, with a look at its
+ * lease between two pieces, and at the file too at the end: an open that
+ * empties it does not break the lease.  @seen (nullable) is what it was: a
+ * later look asks unchanged() of it. */
+static Proof
+prove(
+	AxisMusicFixWriter *w,
+	gint                fd,
+	gint64              size,
+	const gchar        *sum,
+	const gchar        *which,
+	Seen               *seen
+){
+	const AxisMusicFixHooks *hooks = w->self->fix_hooks;
+	g_autoptr(GChecksum) checksum = g_checksum_new(G_CHECKSUM_SHA256);
+	g_autofree guint8 *piece = g_malloc(PIECE);
+	struct stat st;
+	Seen was;
+	gint64 at = 0;
+
+	if (hooks != NULL && hooks->unreadable != NULL && hooks->unreadable(hooks->read_data, which) != 0)
+		return PROOF_UNREADABLE;
+	if (fstat(fd, &st) != 0)
+		return PROOF_UNREADABLE;
+	was.size = (gint64)st.st_size;
+	was.mtime = ns_of(st.st_mtim);
+	was.ctime = ns_of(st.st_ctim);
+	was.names = st.st_nlink;
+	if (seen != NULL)
+		*seen = was;
+	if (sum == NULL || (gint64)st.st_size != size)
+		return axis_volume_lease_held(fd) ? PROOF_DIFFERS : PROOF_BROKEN;
+	while (at < size) {
+		const gssize n = pread(fd, piece, PIECE, (off_t)at);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (!axis_volume_lease_held(fd))
+			return PROOF_BROKEN;
+		if (n <= 0)
+			return PROOF_UNREADABLE;
+		g_checksum_update(checksum, piece, n);
+		at += n;
+	}
+	(void)axis_music_fix_point(w->self, "proved", NULL);
+	if (!unchanged(fd, &was))
+		return PROOF_BROKEN;
+	return strcmp(g_checksum_get_string(checksum), sum) == 0 ? PROOF_SAME : PROOF_DIFFERS;
 }
 
 /* What the file is right after an act of Axis's that changed its change time
@@ -1214,16 +1227,23 @@ make_record(
 
 /* ── What an earlier run left ───────────────────────────────────── */
 
+/* The kernel gives the two files of one exchange their change times one after
+ * the other. */
+#define ONE_EXCHANGE_NS G_GINT64_CONSTANT(1000000000)
+
 /* Axis's file, whose bytes are not those that Axis wrote, lost them with the
- * power: its change time is not later than the exchange.  A program's write
- * gives it a later one. */
+ * power: its modification time is the one that Axis noted, and its change time
+ * is not later than @exchanged, that of its last exchange.  A program's write
+ * gives it a later change time, and another modification time also where the
+ * clock went back meanwhile. */
 static gboolean
 damaged(
 	const AxisMusicFixSong *s,
 	const struct stat      *st,
+	gint64                  exchanged,
 	gboolean                reboot
 ){
-	return reboot && (s->placed_ctime == 0 || ns_of(st->st_ctim) <= s->placed_ctime);
+	return reboot && ns_of(st->st_mtim) == s->written_mtime && ns_of(st->st_ctim) <= exchanged;
 }
 
 /* The original, in the recycle folder, and Axis's file, under the song's name,
@@ -1278,10 +1298,10 @@ drop_new_file(
 		fd = lease(w, s, s->temp_parts, s->temp_inode, &st, end);
 		if (fd < 0)
 			return FALSE;
-		proof = prove(w, fd, s->written_size, s->written_sum, "written");
-		if (proof != PROOF_SAME || !axis_volume_lease_held(fd)) {
+		proof = prove(w, fd, s->written_size, s->written_sum, "written", NULL);
+		if (proof != PROOF_SAME) {
 			axis_volume_lease_close(fd);
-			*end = proof == PROOF_BROKEN || proof == PROOF_SAME ? wait_for(s, "kept_open") :
+			*end = proof == PROOF_BROKEN ? wait_for(s, "kept_open") :
 				stuck(w, s, proof == PROOF_UNREADABLE ? "read_error" : "new_file_opened", error);
 			return FALSE;
 		}
@@ -1390,6 +1410,21 @@ turn_back(
 	return record(w, w->conn, s, s->step, error);
 }
 
+/* The original's name in the recycle folder is not there any more, and its row
+ * may not say so yet: Axis ended between the two. */
+static gboolean
+recycle_forget(
+	AxisMusicFixWriter *w,
+	AxisMusicFixSong   *s,
+	GError            **error
+){
+	if (!recycle_gone(w->conn, s, "removed", error))
+		return FALSE;
+	s->recycle_id = 0;
+	g_clear_pointer(&s->recycle_path, g_free);
+	return TRUE;
+}
+
 /* Cells 5 and 7 of the crash table, and 8: Axis's file has the song's name.
  * @temp: the original has its temporary name too.  *@again: something was
  * done, and the names are looked at again. */
@@ -1413,6 +1448,10 @@ recover_exchanged(
 	Proof new_file = PROOF_SAME;
 	struct stat old_st = { 0 };
 	struct stat new_st = names->song_st;
+	Seen old_seen = { 0, 0, 0, 0 };
+	Seen new_seen = { 0, 0, 0, 0 };
+	gboolean old_read = FALSE;
+	gint64 exchanged;
 	gint old_fd = -1;
 	gint new_fd = -1;
 
@@ -1421,17 +1460,26 @@ recover_exchanged(
 		old_fd = lease(w, s, temp ? s->temp_parts : parts, s->inode, &old_st, &end);
 		if (old_fd < 0)
 			return end;
-		if (whole || ns_of(old_st.st_ctim) != s->settled_ctime)
-			old_file = prove(w, old_fd, s->source_size, s->source_sum, "original");
+		old_read = whole || ns_of(old_st.st_ctim) != s->settled_ctime;
+		if (old_read)
+			old_file = prove(w, old_fd, s->source_size, s->source_sum, "original", &old_seen);
 	}
-	if (temp || reboot) {
+	/* (An original that a program wrote into takes the song's name again only
+	 * from a file that nobody wrote into.) */
+	if (temp || reboot || old_file == PROOF_DIFFERS) {
 		new_fd = lease(w, s, s->parts, s->temp_inode, &new_st, &end);
 		if (new_fd < 0) {
 			axis_volume_lease_close(old_fd);
 			return end;
 		}
-		new_file = prove(w, new_fd, s->written_size, s->written_sum, "written");
+		new_file = prove(w, new_fd, s->written_size, s->written_sum, "written", &new_seen);
+		/* (The one was read while the other could still be changed.) */
+		if (old_read && old_file != PROOF_UNREADABLE && !unchanged(old_fd, &old_seen))
+			old_file = PROOF_BROKEN;
 	}
+	/* (Axis may have ended before it noted the exchange, or could not note it:
+	 * the original's change time is then of the same one.) */
+	exchanged = s->placed_ctime != 0 ? s->placed_ctime : gone ? G_MAXINT64 : ns_of(old_st.st_ctim) + ONE_EXCHANGE_NS;
 	/* (What is decided below removes no name; a program that opens one of the
 	 * two from here on writes into a file that keeps its place.) */
 	if (old_file == PROOF_BROKEN || new_file == PROOF_BROKEN) {
@@ -1443,7 +1491,7 @@ recover_exchanged(
 		end = stuck(w, s, "read_error", error);
 	else if (old_file == PROOF_DIFFERS && (new_file == PROOF_DIFFERS || gone))
 		end = stuck(w, s, "both_changed", error);
-	else if (gone && new_file == PROOF_DIFFERS && damaged(s, &new_st, reboot))
+	else if (gone && new_file == PROOF_DIFFERS && damaged(s, &new_st, exchanged, reboot))
 		end = stuck(w, s, "damaged_gone", error);
 	else if (old_file == PROOF_DIFFERS && temp) {
 		/* A program wrote into the original: it is the song. */
@@ -1451,7 +1499,7 @@ recover_exchanged(
 	} else if (old_file == PROOF_DIFFERS) {
 		*again = turn_back(w, s, "original_written", error) &&
 			exchange_with_recycled(w, s, s->inode, s->temp_inode, &end, error);
-	} else if (new_file == PROOF_DIFFERS && damaged(s, &new_st, reboot)) {
+	} else if (new_file == PROOF_DIFFERS && damaged(s, &new_st, exchanged, reboot)) {
 		*again = turn_back(w, s, "damaged", error) &&
 			exchange_with_recycled(w, s, s->inode, s->temp_inode, &end, error);
 	} else {
@@ -1509,10 +1557,10 @@ recover_replaced(
 		fd = lease(w, s, s->temp_parts, s->inode, &st, &end);
 		if (fd < 0)
 			return end;
-		proof = prove(w, fd, s->source_size, s->source_sum, "original");
-		if (proof != PROOF_SAME || !axis_volume_lease_held(fd)) {
+		proof = prove(w, fd, s->source_size, s->source_sum, "original", NULL);
+		if (proof != PROOF_SAME) {
 			axis_volume_lease_close(fd);
-			return proof == PROOF_BROKEN || proof == PROOF_SAME ? wait_for(s, "kept_open") :
+			return proof == PROOF_BROKEN ? wait_for(s, "kept_open") :
 				stuck(w, s, proof == PROOF_UNREADABLE ? "read_error" : "song_replaced", error);
 		}
 		if (!drop_old_temp(w, s, TRUE, &end, error)) {
@@ -1521,6 +1569,8 @@ recover_replaced(
 		}
 		axis_volume_lease_close(fd);
 	}
+	if (names->recycled != ORIGINAL && !recycle_forget(w, s, error))
+		return AXIS_MUSIC_FIX_END_FAILED;
 	say(s, "song_replaced", NULL);
 	return given_up(w, s, error);
 }
@@ -1604,7 +1654,7 @@ axis_music_fix_song_recover(
 						continue;
 					return end;
 				}
-				return given_up(w, s, error);
+				return recycle_forget(w, s, error) ? given_up(w, s, error) : AXIS_MUSIC_FIX_END_FAILED;
 			} else {
 				/* Cell 1. */
 				s->temp_inode = 0;
@@ -1615,10 +1665,10 @@ axis_music_fix_song_recover(
 				g_clear_pointer(&s->proof_boot, g_free);
 				g_clear_pointer(&s->outcome, g_free);
 				g_clear_pointer(&s->said, g_free);
-				if (!recycle_gone(w->conn, s, "removed", error))
+				/* (Its next write is of this start of the system.) */
+				g_clear_pointer(&s->step_boot, g_free);
+				if (!recycle_forget(w, s, error))
 					return AXIS_MUSIC_FIX_END_FAILED;
-				s->recycle_id = 0;
-				g_clear_pointer(&s->recycle_path, g_free);
 				return record(w, w->conn, s, AXIS_MUSIC_FIX_STEP_NONE, error) ? AXIS_MUSIC_FIX_END_AGAIN :
 					AXIS_MUSIC_FIX_END_FAILED;
 			}
@@ -1888,6 +1938,7 @@ write_new_file(
 	AxisMusicFixSong   *s,
 	struct stat        *original,
 	Seen               *old,
+	AxisVolumeSourceId *made,
 	AxisMusicFixEnd    *end,
 	GError            **error
 ){
@@ -1923,7 +1974,7 @@ write_new_file(
 	if (!record(w, w->conn, s, AXIS_MUSIC_FIX_STEP_WRITING, error) || !axis_music_fix_point(w->self, "writing", error))
 		return FALSE;
 	ok = axis_volume_write_written_temp_full(w->guard, s->old_fd, s->dir, s->name, (guint64)s->size, s->dir, s->temp_name,
-		0600, making_step, &m, making_write, &m, &ino, &written, &copied, &sum, &refusal, &refused, &local);
+		0600, making_step, &m, making_write, &m, &ino, &written, &copied, made, &sum, &refusal, &refused, &local);
 	/* (A read-back can outlast what the lease holds off.) */
 	(void)still_held(&m);
 	if (m.database != NULL) {
@@ -2090,6 +2141,7 @@ axis_music_fix_song_write(
 	AxisMusicFixEnd end = AXIS_MUSIC_FIX_END_FAILED;
 	Record r = { w, s, FALSE, { 0 }, NULL, NULL, FALSE };
 	AxisVolumeLeaseRefusal refusal = AXIS_VOLUME_LEASE_OK;
+	AxisVolumeSourceId made = { 0, 0, 0, 0 };
 	struct stat original;
 	struct stat st;
 	Seen old = { 0, 0, 0, 0 };
@@ -2100,13 +2152,16 @@ axis_music_fix_song_write(
 	g_return_val_if_fail(s->step == AXIS_MUSIC_FIX_STEP_NONE, AXIS_MUSIC_FIX_END_STUCK);
 
 	/* 1 and 2. */
-	if (!write_new_file(w, s, &original, &old, &end, error))
+	if (!write_new_file(w, s, &original, &old, &made, &end, error))
 		goto out;
 	end = AXIS_MUSIC_FIX_END_FAILED;
 
 	/* 3. */
 	s->new_fd = axis_volume_lease_open(w->guard, (const gchar *const *)s->temp_parts, &st, &refusal, &local);
-	if (s->new_fd < 0 || (guint64)st.st_ino != s->temp_inode) {
+	/* (The proof is of the file at its read-back: what is held now must be that
+	 * file, untouched since.) */
+	if (s->new_fd < 0 || (guint64)st.st_ino != s->temp_inode || st.st_nlink != 1 || (guint64)st.st_size != made.size ||
+	    ns_of(st.st_mtim) != made.mtime_ns || ns_of(st.st_ctim) != made.ctime_ns) {
 		end = give_up(w, s, "new_file_opened", NULL, error);
 		goto out;
 	}
@@ -2120,7 +2175,7 @@ axis_music_fix_song_write(
 		goto out;
 	}
 	if (!axis_volume_lease_held(s->new_fd) || fstat(s->new_fd, &st) != 0 || (gint64)st.st_size != s->written_size ||
-	    st.st_nlink != 1) {
+	    ns_of(st.st_mtim) != (w->keep_date ? ns_of(original.st_mtim) : made.mtime_ns) || st.st_nlink != 1) {
 		end = give_up(w, s, "new_file_opened", NULL, error);
 		goto out;
 	}
@@ -2324,6 +2379,9 @@ prove_both(
 	gboolean            undone,
 	Proof              *old_file,
 	Proof              *new_file,
+	Seen               *old,
+	Seen               *new,
+	struct stat        *new_st,
 	AxisMusicFixEnd    *end
 ){
 	g_auto(GStrv) parts = recycle_parts(s);
@@ -2336,11 +2394,11 @@ prove_both(
 	s->old_fd = lease(w, s, undone ? s->parts : parts, s->inode, &st, end);
 	if (s->old_fd < 0)
 		return FALSE;
-	s->new_fd = lease(w, s, undone ? parts : s->parts, s->temp_inode, &st, end);
+	s->new_fd = lease(w, s, undone ? parts : s->parts, s->temp_inode, new_st, end);
 	if (s->new_fd < 0)
 		return FALSE;
-	*old_file = prove(w, s->old_fd, s->source_size, s->source_sum, "original");
-	*new_file = prove(w, s->new_fd, s->written_size, s->written_sum, "written");
+	*old_file = prove(w, s->old_fd, s->source_size, s->source_sum, "original", old);
+	*new_file = prove(w, s->new_fd, s->written_size, s->written_sum, "written", new);
 	if (*old_file == PROOF_BROKEN || *new_file == PROOF_BROKEN) {
 		*end = wait_for(s, "kept_open");
 		return FALSE;
@@ -2358,6 +2416,9 @@ axis_music_fix_song_put_back(
 	AxisMusicFixEnd end = AXIS_MUSIC_FIX_END_FAILED;
 	Proof old_file = PROOF_SAME;
 	Proof new_file = PROOF_SAME;
+	Seen old = { 0, 0, 0, 0 };
+	Seen new = { 0, 0, 0, 0 };
+	struct stat new_st;
 	gboolean database = FALSE;
 	Names names;
 
@@ -2371,23 +2432,26 @@ axis_music_fix_song_put_back(
 		return stays(w, s, "song_replaced", error);
 	if (names.recycled != ORIGINAL)
 		return stays(w, s, "original_gone", error);
-	if (!prove_both(w, s, FALSE, &old_file, &new_file, &end)) {
+	if (!prove_both(w, s, FALSE, &old_file, &new_file, &old, &new, &new_st, &end)) {
 		close_files(s);
 		return end;
 	}
 	if (old_file == PROOF_UNREADABLE || new_file == PROOF_UNREADABLE)
 		return stays(w, s, "read_error", error);
-	/* Nothing is put over a song that changed, and nothing but the original
-	 * takes its place. */
-	if (new_file != PROOF_SAME)
+	/* Nothing is put over a song that a program changed, and nothing but the
+	 * original takes its place. */
+	if (old_file == PROOF_SAME && new_file != PROOF_SAME && damaged(s, &new_st, s->placed_ctime, rebooted(w, s)))
+		say(s, "damaged", NULL);
+	else if (new_file != PROOF_SAME)
 		return stays(w, s, "changed_since", error);
 	if (old_file != PROOF_SAME)
 		return stays(w, s, "original_changed", error);
 	s->back = TRUE;
 	if (!record(w, w->conn, s, AXIS_MUSIC_FIX_STEP_UNDOING, error) || !axis_music_fix_point(w->self, "undoing", error))
 		goto out;
-	if (!axis_volume_lease_held(s->new_fd) || !axis_volume_lease_held(s->old_fd)) {
-		end = stays(w, s, "kept_open", error);
+	if (!unchanged(s->new_fd, &new) || !unchanged(s->old_fd, &old)) {
+		end = stays(w, s, !axis_volume_lease_held(s->new_fd) || !axis_volume_lease_held(s->old_fd) ? "kept_open" :
+			"changed_since", error);
 		goto out;
 	}
 	if (!exchange_with_recycled(w, s, s->inode, s->temp_inode, &end, error))
@@ -2395,19 +2459,14 @@ axis_music_fix_song_put_back(
 	end = AXIS_MUSIC_FIX_END_FAILED;
 	if (!axis_music_fix_point(w->self, "undone-exchanged", error))
 		goto out;
-	/* A program opened the song while it was Axis's file: it gets it. */
-	if (!axis_volume_lease_held(s->new_fd)) {
+	/* A program opened the song while it was Axis's file, or emptied it: it
+	 * gets it. */
+	if (!note_after(s->new_fd, &new, new.names)) {
 		if (exchange_with_recycled(w, s, s->temp_inode, s->inode, &end, error))
 			end = stays(w, s, "opened_during", error);
 		goto out;
 	}
-	{
-		struct stat st;
-		const gboolean same = axis_volume_lease_held(s->old_fd) && fstat(s->old_fd, &st) == 0 &&
-			(gint64)st.st_size == s->source_size && ns_of(st.st_mtim) == s->source_mtime;
-
-		end = make_record(w, s, FALSE, FALSE, same, error);
-	}
+	end = make_record(w, s, FALSE, FALSE, note_after(s->old_fd, &old, old.names), error);
 	/* (Replaced by a program a moment after.) */
 	if (end == AXIS_MUSIC_FIX_END_AGAIN)
 		end = stuck(w, s, "song_replaced", error);
@@ -2428,6 +2487,9 @@ recover_undoing(
 	AxisMusicFixEnd end = AXIS_MUSIC_FIX_END_FAILED;
 	Proof old_file = PROOF_SAME;
 	Proof new_file = PROOF_SAME;
+	Seen old = { 0, 0, 0, 0 };
+	Seen new = { 0, 0, 0, 0 };
+	struct stat new_st;
 	gboolean database = FALSE;
 	Names names;
 
@@ -2445,7 +2507,7 @@ recover_undoing(
 		end = make_record(w, s, FALSE, TRUE, FALSE, error);
 		return end == AXIS_MUSIC_FIX_END_AGAIN ? stuck(w, s, "song_replaced", error) : end;
 	}
-	if (!prove_both(w, s, TRUE, &old_file, &new_file, &end)) {
+	if (!prove_both(w, s, TRUE, &old_file, &new_file, &old, &new, &new_st, &end)) {
 		close_files(s);
 		return end;
 	}
@@ -2453,16 +2515,71 @@ recover_undoing(
 		end = stuck(w, s, "read_error", error);
 	else if (new_file == PROOF_DIFFERS && old_file == PROOF_DIFFERS)
 		end = stuck(w, s, "both_changed", error);
-	else if (new_file == PROOF_DIFFERS) {
+	/* (The undo's exchange came after the one that Axis noted: the original's
+	 * change time is of the same one.) */
+	else if (new_file == PROOF_DIFFERS &&
+	         !damaged(s, &new_st, MAX(s->placed_ctime, old.ctime + ONE_EXCHANGE_NS), rebooted(w, s))) {
 		/* A program wrote into Axis's file, which was the song when it opened
 		 * it: that is the song. */
 		if (exchange_with_recycled(w, s, s->temp_inode, s->inode, &end, error))
 			end = stays(w, s, "opened_during", error);
 	} else {
+		if (new_file == PROOF_DIFFERS)
+			say(s, "damaged", NULL);
 		end = make_record(w, s, FALSE, FALSE, old_file == PROOF_SAME, error);
 		if (end == AXIS_MUSIC_FIX_END_AGAIN)
 			end = stuck(w, s, "song_replaced", error);
 	}
 	close_files(s);
 	return end;
+}
+
+/* ── A disk that does not come back ─────────────────────────────── */
+
+gboolean
+axis_music_fix_songs_leave(
+	AxisDbConn  *conn,
+	gint64       tag_album,
+	guint       *left,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *album = int_text(tag_album);
+	const gchar *params[1] = { album };
+	guint i;
+
+	*left = 0;
+	if (!axis_db_conn_exec(conn, "SELECT f.id, f.rel_path, f.temp_name, f.recycle_path, coalesce(r.rel_path, ''), f.step"
+	        " FROM music_tag_file f LEFT JOIN library_root r ON r.id = f.root_id WHERE f.tag_album_id = $1::bigint"
+	        " AND f.step IS NOT NULL AND f.step <> 'given_up' ORDER BY f.rel_path, f.id", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		const gchar *step = axis_db_result_get_text(rows, i, 5);
+		const gchar *stored = axis_db_result_get_text(rows, i, 1);
+		const gchar *root = axis_db_result_get_text(rows, i, 4);
+		const gchar *slash = strrchr(stored, '/');
+		g_autofree gchar *place = root[0] != '\0' ? g_strconcat(root, "/", NULL) : g_strdup("");
+		g_autofree gchar *shown = axis_library_name_display(stored);
+		g_autofree gchar *folder = slash != NULL ? g_strndup(stored, (gsize)(slash - stored) + 1) : g_strdup("");
+		g_autofree gchar *shown_folder = axis_library_name_display(folder);
+		g_autofree gchar *recycled = axis_db_result_get_text(rows, i, 3) != NULL ?
+			axis_library_name_display(axis_db_result_get_text(rows, i, 3)) : NULL;
+		g_autofree gchar *said = NULL;
+		const gchar *row[2] = { axis_db_result_get_text(rows, i, 0), NULL };
+
+		/* (One that is undone may still have its temporary name.) */
+		if (strcmp(step, "undone") != 0)
+			++*left;
+		if (strcmp(step, "settled") == 0 || strcmp(step, "stuck") == 0)
+			continue;
+		said = g_strdup_printf("%s: %s. Once it is there again, look at %s%s and at %s%s%s%s%s, which Axis left as they are.",
+			strrchr(shown, '/') != NULL ? strrchr(shown, '/') + 1 : shown, axis_music_fix_file_reason_words("not_reached"), place, shown,
+			place, shown_folder, axis_db_result_get_text(rows, i, 2), recycled != NULL ? ", and at " : "",
+			recycled != NULL ? recycled : "");
+		row[1] = said;
+		if (!axis_db_conn_exec(conn, "UPDATE music_tag_file SET step = 'stuck', outcome = 'not_reached',"
+		        " said = left($2, 2000) WHERE id = $1::bigint", 2, row, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
 }

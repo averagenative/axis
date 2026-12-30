@@ -1172,6 +1172,13 @@ check-time-limit:
 	$(ECHO) "  CHECK   the test programs' time limit"
 	$(Q)sh $(TESTDIR)/check-time-limit.sh
 
+# What tests/fix-tags-on-disk.sh says of a disk, on made-up test programs
+# (tests/check-fix-tags-on-disk.sh).  No build needed.
+.PHONY: check-fix-tags-on-disk
+check-fix-tags-on-disk:
+	$(ECHO) "  CHECK   the check of a disk for Fix tags"
+	$(Q)sh $(TESTDIR)/check-fix-tags-on-disk.sh
+
 # The two scripts that let a change of documents alone skip the heavy checks
 # on GitHub (tests/documents-only.sh, which paths are documents, and
 # tests/gate.sh, whether a gate passed), on made-up input; and that no page a
@@ -1211,7 +1218,7 @@ check-documents: $(CHECK_DOCUMENTS)
 # migrations is not a check of the documents: a change of documents alone
 # cannot touch data/, src/ or tests/ (tests/documents-only.sh).
 CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards check-time-limit \
-	check-book-markup check-libmobi-pin check-book-convert-wired
+	check-fix-tags-on-disk check-book-markup check-libmobi-pin check-book-convert-wired
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.
