@@ -37,6 +37,7 @@
 #include "modules/music/axis-music-names.h"
 #include "modules/music/axis-music-tag.h"
 #include "modules/music/axis-music-words.h"
+#include "modules/music/axis-music-move.h"
 
 #include <string.h>
 
@@ -3047,12 +3048,21 @@ wait_first(
 	GError                 **error
 ){
 	gboolean writes = FALSE;
+	gboolean renames = FALSE;
 
 	(void)data;
-	if (!axis_music_fix_album_written(conn, target->owner_id, &writes, error))
+	if (!axis_music_fix_album_written(conn, target->owner_id, &writes, error) ||
+	    !axis_music_move_in_hand(conn, target->owner_id, &renames, error))
 		return FALSE;
 	if (!writes)
 		return TRUE;
+	if (renames) {
+		*code = "music_renaming";
+		*text = g_strdup("Axis is renaming this album's files. It imports the download after that, and looks again in 10 "
+			"minutes.");
+		*after_s = AXIS_MUSIC_FIX_WAIT_S;
+		return TRUE;
+	}
 	*code = "music_fix_running";
 	*text = g_strdup("Fix tags is writing the tags of this album's songs. Axis imports the download after that, and "
 		"looks again in 10 minutes.");

@@ -40,6 +40,7 @@
 #include "axis-test-library.h"
 #include "axis-test-web.h"
 #include "check/axis-database-check.h"
+#include "compat/axis-compat.h"
 #include "core/axis-data-dir.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
@@ -902,6 +903,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_test_books_register_dependencies(fx->registry);
 	g_assert_true(axis_module_registry_register(fx->registry, axis_music_get_module(), fx->music, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
+	        &error));
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_COMPAT_MODULE_ID, axis_compat_get_setting_table(),
 	        &error));
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));

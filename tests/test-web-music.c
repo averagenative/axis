@@ -41,6 +41,7 @@
 #include "axis-test-web.h"
 #include "compat/axis-compat.h"
 #include "core/axis-data-dir.h"
+#include "core/axis-error.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
@@ -1150,7 +1151,7 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	 * their switch off (tests/test-music-identify.c), and the import folder
 	 * only the albums of the folders a person put into it, with their switch
 	 * off (tests/test-music-import-folder.c).  The comparison and the run of
-	 * Fix tags (stage 6) and the plan of new names (stage 8) add no album, and
+	 * Fix tags (stage 6) and the plan and the run of new names (stage 8) add no album, and
 	 * have no schedule; the release of the originals that a run kept has one, and adds none either. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
@@ -1163,8 +1164,9 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[7].kind, ==, AXIS_MUSIC_FIX_COMPARE_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[8].kind, ==, AXIS_MUSIC_FIX_TAGS_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[9].kind, ==, AXIS_MUSIC_MOVE_PLAN_KIND);
-	g_assert_cmpstr(axis_music_get_module()->job_handlers[10].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[11].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[10].kind, ==, AXIS_MUSIC_MOVE_RUN_KIND);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[11].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[12].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
@@ -10868,7 +10870,7 @@ test_album_names(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, ">Show every album&#39;s new names</button>");
 	assert_contains(reply.body, "Bo Sample/Copperfen Nights (2019)");
-	assert_contains(reply.body, "It does not rename albums yet.");
+	assert_contains(reply.body, "A plan renames nothing until you confirm it.");
 	assert_contains(reply.body, "There is no plan here.");
 	assert_csp_clean(reply.body);
 	save_page("names-empty.html", reply.body);
@@ -10941,7 +10943,8 @@ test_album_names(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Stays as it is");
 	assert_contains(reply.body, "This file names the songs by their old names, and Axis does not change what is in it.");
 	assert_contains(reply.body, "so the folder is not moved.");
-	assert_contains(reply.body, "It does not rename albums yet.");
+	/* (Rename albums is off, as it is at first.) */
+	assert_contains(reply.body, "Rename albums is off in Music settings, so you cannot confirm this now.");
 	assert_lacks(reply.body, "Rename these files");
 	assert_csp_clean(reply.body);
 	save_page("names-plan.html", reply.body);
@@ -10954,6 +10957,200 @@ test_album_names(Fixture *fx, gconstpointer data)
 	save_page("names.html", reply.body);
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, NAME_PLANS), ==, 1);
+}
+
+/* The value of the hidden field @name in @body. */
+static gchar *
+hidden_of(
+	const gchar *body,
+	const gchar *name
+){
+	g_autofree gchar *pattern = g_strdup_printf("name=\"%s\"[^>]*value=\"([^\"]*)\"|value=\"([^\"]*)\"[^>]*name=\"%s\"",
+		name, name);
+	g_autoptr(GRegex) regex = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+	gchar *one;
+
+	g_assert_true(g_regex_match(regex, body, 0, &match));
+	one = g_match_info_fetch(match, 1);
+	if (one != NULL && one[0] != '\0')
+		return one;
+	g_free(one);
+	return g_match_info_fetch(match, 2);
+}
+
+#define NAME_RUNS "SELECT count(*) FROM music_move_run"
+
+/*
+ * Spec (music): Albums are renamed only at an administrator's yes to a plan.
+ * Rename albums is off at first, and its switch has a page of its own.  The
+ * plan's page says what the yes does; the post needs the session's token, an
+ * administrator, and the digest of what the page showed, and a second press
+ * starts no second run.  The run's page says what came of each album, and leads
+ * to the undo, which is a question too.
+ */
+static void
+test_album_rename(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	paper_albums(fx, 2);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans", "scope=all&id=0");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET state = 'planned', folder_from = 'Bo Sample/Paper ' || place,"
+		" folder_to = 'Bo Sample/Paper ' || place || ' (2019)';"
+		"INSERT INTO music_move_file (move_album_id, kind, place, name_from, name_to, inode) SELECT id, 'album', 0, 'Paper',"
+		" 'Paper (2019)', 1 FROM music_move_album;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode, size, mtime_ns)"
+		" SELECT move_album_id, 'song', 1, id, id, '01.mp3', '01 - Lantern Song.mp3', 2, 3, 4 FROM music_move_file;"
+		"UPDATE music_move_plan SET state = 'ready', ready_at = now()");
+	reply = get_as(fx, fx->admin, "/music/names/plans/1");
+	assert_contains(reply.body, "Axis renames 2 files and moves or renames 2 folders of 2 albums, each within its disk.");
+	assert_contains(reply.body, "Players that keep playlists by file path lose these songs from them.");
+	assert_contains(reply.body, "href=\"/music/settings/rename-albums\"");
+	assert_lacks(reply.body, "Rename these files");
+	axis_test_reply_clear(&reply);
+
+	/* The switch: a question, and a post of its own words with the token. */
+	reply = get_as(fx, fx->admin, "/music/settings");
+	assert_contains(reply.body, "Rename albums is off.");
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->viewer, "/music/settings/rename-albums", 403);
+	reply = get_as(fx, fx->admin, "/music/settings/rename-albums");
+	assert_contains(reply.body, "Switch Rename albums on?");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/music/settings/rename-albums", fx->admin, NULL,
+		"switch=on");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", "/music/settings/rename-albums", "switch=on");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/settings/rename-albums", "switch=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	/* (No other page switches it on, nor shows it, nor does the environment.) */
+	reply = get_as(fx, fx->admin, "/admin/settings");
+	assert_lacks(reply.body, "music.rename_albums");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/admin/settings", "/admin/settings/music", "music.rename_albums=true");
+	axis_test_reply_clear(&reply);
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(axis_settings_give(fx->settings, AXIS_MUSIC_SETTING_RENAME_ALBUMS, "true", "AXIS_EXAMPLE", &error));
+		g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
+	}
+	g_assert_false(axis_settings_get_boolean(fx->settings, AXIS_MUSIC_SETTING_RENAME_ALBUMS));
+	/* (Off, a post with the right digest is refused too.) */
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans/1/run", "digest=x&from=0");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/settings/rename-albums", "switch=on");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/music/names/plans/1");
+	assert_contains(reply.body, ">Rename these files</button>");
+	assert_csp_clean(reply.body);
+	save_page("names-confirm.html", reply.body);
+	digest = hidden_of(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("digest=%s&from=0", digest);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/music/names/plans/1/run", fx->admin, NULL, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", "/music/names/plans/1/run", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans/1/run", "from=0");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	/* (One name is another by now.) */
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_file SET name_to = '01 - Lantern.mp3' WHERE id = 3");
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans/1/run", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/names/plans/1?done=rename-changed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, NAME_RUNS), ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_file SET name_to = '01 - Lantern Song.mp3' WHERE id = 3");
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans/1/run", form);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/names/runs/1?done=rename-started");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans/1/run", form);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/names/runs/1?done=rename-goes-on");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, NAME_RUNS " WHERE confirmed_by = 'root'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = 'music.move_run'"), ==, 1);
+
+	reply = get_as(fx, fx->admin, "/music/names/runs/1?done=rename-started");
+	assert_contains(reply.body, "Axis is renaming the albums.");
+	assert_contains(reply.body, ">Stop the run</button>");
+	assert_lacks(reply.body, "Undo this run");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->viewer, "/music/names/runs/1", 403);
+	assert_status(fx, fx->viewer, "/music/names/runs/1/undo", 403);
+	reply = post_as(fx, fx->viewer, "/music", "/music/names/runs/1/stop", "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/runs/1/stop", "");
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=rename-stopping");
+	axis_test_reply_clear(&reply);
+
+	/* What came of it: one is renamed, and one only in part. */
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'cancelled', finished_at = now() WHERE kind = 'music.move_run';"
+		"UPDATE music_move_run SET state = 'stopped', ended_at = now();"
+		"UPDATE music_move_album SET state = 'moved', ended_at = now() WHERE place = 0;"
+		"UPDATE music_move_file SET at_name = 'to' WHERE kind = 'album';"
+		"UPDATE music_move_album SET state = 'part_moved', reason = 'file_lost', said = 'Bo Sample/<b>x</b>',"
+		" ended_at = now() WHERE place = 1");
+	reply = get_as(fx, fx->admin, "/music/names/runs/1");
+	assert_contains(reply.body, "1 are renamed in part");
+	assert_contains(reply.body, "&lt;b&gt;x");
+	assert_contains(reply.body, "href=\"/music/names/runs/1/undo\"");
+	assert_csp_clean(reply.body);
+	save_page("names-run.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "href=\"/music/names/runs/1\"");
+	assert_contains(reply.body, "The run&#39;s page says which file is where.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/names/runs/1/undo");
+	assert_contains(reply.body, "Undo this run?");
+	assert_contains(reply.body, "Keep the new names");
+	assert_csp_clean(reply.body);
+	save_page("names-undo.html", reply.body);
+	g_free(digest);
+	digest = hidden_of(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("digest=%s", digest);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/music/names/runs/1/undo", fx->admin, NULL, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", "/music/names/runs/1/undo", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/runs/1/undo", "digest=another");
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=undo-changed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, NAME_RUNS), ==, 1);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/runs/1/undo", form);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/names/runs/2?done=undo-started");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, NAME_RUNS " WHERE undo AND of_run = 1"), ==, 1);
+	assert_status(fx, fx->admin, "/music/names/runs/9", 404);
+	assert_status(fx, fx->admin, "/music/names/runs/9/undo", 404);
+	reply = get_as(fx, fx->admin, "/music/names");
+	assert_contains(reply.body, "href=\"/music/names/runs/2\"");
+	axis_test_reply_clear(&reply);
 }
 
 /*
@@ -14319,6 +14516,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-kept-too-short", Fixture, WITH_IMPORTS, test_fix_tags_kept_too_short);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-card", Fixture, NULL, test_tags_card);
 	AXIS_TEST_ADD_DB_CASE("/web/music/album-names", Fixture, NULL, test_album_names);
+	AXIS_TEST_ADD_DB_CASE("/web/music/album-rename", Fixture, NULL, test_album_rename);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-who", Fixture, NULL, test_tag_plans_who);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-confirm", Fixture, NULL, test_tag_plans_confirm);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-stop", Fixture, NULL, test_tag_plans_stop);

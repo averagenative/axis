@@ -1152,13 +1152,15 @@ These limits hold for the files that Axis writes:
   it. In a rare case the song can be lost, so keep a backup of music that you
   can't get again.
 - After the originals are removed, Axis can't bring the old tags back.
-- Fix tags doesn't rename files or folders to fit the new tags.
+- Fix tags doesn't rename files or folders to fit the new tags. To do that, see
+  [Rename albums to the naming choice](#rename-albums-to-the-naming-choice).
 
 ## See the names that your albums would have
 
 When you change the naming choice, or bring in music that was named
-otherwise, Axis can show what each folder and file would be called. This
-version only shows the plan. It doesn't rename or move anything yet.
+otherwise, Axis can show what each folder and file would be called. A plan
+renames nothing until you confirm it. To have it done, see
+[Rename albums to the naming choice](#rename-albums-to-the-naming-choice).
 
 To make a plan:
 
@@ -1191,6 +1193,86 @@ Axis leaves an album as it is, and says why, for example when:
 
 When an album's folder also holds songs of something else, the plan keeps the
 folder where it is and gives only the album's files their names.
+
+## Rename albums to the naming choice
+
+Axis can give the files and folders of your albums the names that a plan
+shows. It does that only for a plan that an administrator confirmed, and only
+while **Rename albums** is on. Nothing else in Axis starts it.
+
+### What stops working after a rename
+
+- A playlist that names songs by their paths no longer finds them. That
+  includes `.m3u` files, and the playlists of a player that keeps paths.
+- A cue sheet, a log or a playlist in the album's folder still names the songs
+  by their old names. Axis moves the file with its folder, and doesn't change
+  what is in it. The plan marks cue sheets and playlists.
+- A program that has the folder open, or that was told the old path, has to be
+  told the new one. A torrent client is such a program. Axis leaves an album
+  alone when one of its songs has another hard link.
+
+In Axis itself, each song stays the same song: its page, its links and what
+Axis knows about it stay. If you connected Plex, Jellyfin or Navidrome, Axis
+tells it once which folder changed.
+
+### Switch Rename albums on
+
+1. Check each disk that holds your music with `tests/fix-tags-on-disk.sh`, as
+   `tests/fix-tags-on-disk.md` in the source describes. It moves the folder of
+   a made-up album on your disk and back.
+2. Open **Media** > **Music** > **Settings**, and in the **Rename albums** card
+   select **Switch Rename albums on**.
+3. Read the page that opens, and select **Switch Rename albums on** there.
+
+The switch itself renames nothing. While storage is read-only, Axis renames
+nothing either.
+
+### Rename the albums of a plan
+
+1. Make a plan, as in
+   [See the names that your albums would have](#see-the-names-that-your-albums-would-have).
+2. Read each folder and file on the page, and the albums that are left as they
+   are.
+3. At the end of the page, select **Rename these files**. This covers the
+   albums on that page, not those on the next pages.
+
+If anything in the plan changed after the page opened, Axis confirms nothing
+and shows the plan again.
+
+The run's page shows how far it is. For each album, just before its first
+rename, Axis reads the folder again. If anything isn't as the plan says, such
+as a new file or a name that is taken, the album keeps its names, and the run
+goes on with the next one. **Stop the run** ends it after the album in hand.
+You can confirm the albums that it didn't come to again from the plan.
+
+Axis never replaces a file or a folder, copies nothing, and moves nothing to
+another disk. If a rename fails in the middle of an album, Axis gives that
+album's files their old names again. If the machine stops in the middle, Axis
+finds each file after the restart and finishes the album or puts it back, even
+if **Rename albums** is off by then.
+
+A folder that Axis took everything out of, such as an artist's old folder, is
+removed if nothing is left in it. A folder that holds anything stays.
+
+### If an album is renamed only in part
+
+In a rare case Axis can neither finish an album nor put it back, for example
+when another program took both names of a song, or a song disappeared.
+**Needs attention** then links to the run, whose page says which file is where.
+A file that has neither name has a temporary one that starts with
+`.axis-partial-`. It is your song, so don't delete it. Make one of its two
+names free, and Axis gives it that name within about an hour.
+
+### Undo a rename
+
+Open the run from **Album names**, and select **Undo this run**. To undo one
+album of several, select **Undo this album** in its row. A page says what goes
+back. Confirm it there.
+
+An undo gives each file its old name and moves the folder back, whether or not
+**Rename albums** is on. Files that you put into the folder since go with it.
+A song that you moved or renamed yourself stays where it is, and the page lists
+it. If you renamed an album twice, undo the later run first.
 
 ## When a download waits for you
 

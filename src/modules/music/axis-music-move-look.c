@@ -36,6 +36,8 @@
 
 /* A path in a library folder that Axis makes is at most this long. */
 #define PATH_BYTES 4000
+/* And an album's folder, as music_album.folder has room for. */
+#define FOLDER_BYTES 1024
 /* Folders inside an album's are read this deep. */
 #define DEPTH 16
 
@@ -1127,7 +1129,7 @@ taken(
 
 			return leave(w, thing->kind == AXIS_MUSIC_MOVE_SONG ? "same_name" : "taken", said);
 		}
-		if (strlen(after) > PATH_BYTES || strlen(last_of(after)) > AXIS_LIBRARY_NAME_MAX) {
+		if (strlen(after) > PATH_BYTES || (thing->kind == AXIS_MUSIC_MOVE_ALBUM && strlen(after) > FOLDER_BYTES) || strlen(last_of(after)) > AXIS_LIBRARY_NAME_MAX) {
 			g_autofree gchar *said = axis_library_name_display(before);
 
 			return leave(w, "name_too_long", said);

@@ -32,6 +32,7 @@
 #endif
 
 #include "modules/music/axis-music-fix-private.h"
+#include "modules/music/axis-music-move.h"
 
 #include <errno.h>
 #include <string.h>
@@ -243,7 +244,7 @@ axis_music_fix_album_written(
 	        " AND state IN ('writing', 'putting_back') LIMIT 1", 1, params, &row, error))
 		return FALSE;
 	*writes = axis_db_result_get_n_rows(row) > 0;
-	return TRUE;
+	return *writes || axis_music_move_in_hand(conn, album_id, writes, error);
 }
 
 /* One press after another, until the transaction of @conn ends: two at once

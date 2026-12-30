@@ -67,8 +67,15 @@ static const struct
 	{ "is_artist_folder", "Its songs are in the artist's own folder, so the folder is not moved." },
 	/* (What a run finds.) */
 	{ "changed_since_plan", "Something in it is not as the plan showed. Make a new plan." },
-	{ "stopped", "The run was stopped before this album." },
+	{ "stopped", "The run was stopped before this album was done." },
 	{ "switched_off", "Rename albums was switched off before this album." },
+	{ "name_taken", "Another program made a file or folder at a name that was needed." },
+	{ "rename_failed", "The disk refused a new name." },
+	{ "file_lost", "A file was at neither its old name nor its new one." },
+	{ "folder_lost", "Its folder was at neither its old name nor its new one." },
+	{ "not_recorded", "Axis could not store the new names." },
+	{ "not_reached", "Its files could not be reached." },
+	{ "renamed_since", "It was renamed again since. Undo that run first." },
 };
 
 /* ── Names of things ────────────────────────────────────────────── */
@@ -344,6 +351,35 @@ axis_music_move_things_store(
 		thing->id = row_int(row, 0, 0);
 		g_free(thing->temp);
 		thing->temp = g_strdup(axis_db_result_get_text(row, 0, 1));
+	}
+	return TRUE;
+}
+
+/* ── The switch ─────────────────────────────────────────────────── */
+
+gboolean
+axis_music_move_on(AxisMusic *self)
+{
+	return self->settings != NULL && axis_settings_lookup(self->settings, AXIS_MUSIC_SETTING_RENAME_ALBUMS, NULL) != NULL &&
+		axis_settings_get_boolean(self->settings, AXIS_MUSIC_SETTING_RENAME_ALBUMS);
+}
+
+gboolean
+axis_music_move_may(
+	AxisMusic  *self,
+	GError    **error
+){
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (!axis_music_move_on(self)) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED,
+			"Rename albums is off. An administrator switches it on in Music settings.");
+		return FALSE;
+	}
+	if (axis_storage_is_read_only_mode(self->storage)) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED,
+			"Read-only storage is on, so Axis renames nothing.");
+		return FALSE;
 	}
 	return TRUE;
 }

@@ -209,6 +209,8 @@ names. To see what a setting gives before you save it, open **Activity**,
 then **Imports**, and select **File naming**.
 
 Axis does not rename a file that it did not import, unless you ask it to.
+Albums can be renamed through a plan that you confirm
+([Rename albums to the naming choice](39-find-and-download-music.md#rename-albums-to-the-naming-choice)).
 A file that you link by hand keeps its name until you select **Rename it to
 match its link** on the title's links page
 ([Find and download a movie](04-find-and-download-a-movie.md)). Files

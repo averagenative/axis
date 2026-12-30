@@ -9,8 +9,9 @@
  *                                 on, page= for the albums that are left
  *
  * (add-music-module, stage 6, task 8.12; design.md section 13, Names and
- * folders.)  An administrator's.  A plan reads folders and renames nothing, and
- * this version has no way to have it done.
+ * folders.)  An administrator's.  A plan reads folders and renames nothing.  Its
+ * page is the question whether to do it; the yes, the runs and their undo are in
+ * axis-music-web-move-run.c.
  */
 
 #include "modules/music/axis-music-move.h"
@@ -37,8 +38,6 @@
 /* Plans, and left albums, on a page. */
 #define PLANS_PAGE 50
 #define LEFT_PAGE  100
-
-#define NOT_YET "This version of Axis only shows the plan. It does not rename albums yet."
 
 static gint64
 int_at(
@@ -106,6 +105,7 @@ typedef struct
 	AxisDbResult *plans;
 	AxisDbResult *total;
 	AxisDbResult *folders;
+	AxisDbResult *runs;
 	GError       *error;
 } ListWork;
 
@@ -117,6 +117,7 @@ list_work_free(gpointer data)
 	g_clear_pointer(&work->plans, axis_db_result_free);
 	g_clear_pointer(&work->total, axis_db_result_free);
 	g_clear_pointer(&work->folders, axis_db_result_free);
+	g_clear_pointer(&work->runs, axis_db_result_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -136,7 +137,9 @@ list_run(
 	        " LEFT JOIN music_move_album a ON a.plan_id = p.id AND a.undo_of IS NULL"
 	        " GROUP BY p.id, p.scope, p.label, p.made_by, p.made_at, p.state ORDER BY p.id DESC", 2, params, &work->plans,
 	        &work->error) ||
-	    !axis_db_pool_exec(self->pool, "SELECT count(*) FROM music_move_plan", 0, NULL, &work->total, &work->error))
+	    !axis_db_pool_exec(self->pool, "SELECT count(*) FROM music_move_plan", 0, NULL, &work->total, &work->error) ||
+	    !axis_db_pool_exec(self->pool, AXIS_MUSIC_WEB_MOVE_RUNS "ORDER BY id DESC LIMIT 20", 0, NULL, &work->runs,
+	        &work->error))
 		return;
 	(void)axis_db_pool_exec(self->pool, "SELECT r.id, r.name FROM library_root r WHERE r.media_type = 'music'"
 		" AND EXISTS (SELECT 1 FROM library_file l JOIN music_file f ON f.file_id = l.id WHERE l.root_id = r.id)"
@@ -213,7 +216,7 @@ list_done(
 	folders = axis_db_result_get_n_rows(work->folders);
 	ADD(content, heading(1, "Album names"));
 	ADD(content, axis_web_page_intro("What the files and folders of your albums would be called by the naming choice in "
-		"Music settings. " NOT_YET));
+		"Music settings, and the runs that renamed them. A plan renames nothing until you confirm it."));
 	card = axis_web_storage_card("Make a plan");
 	if (folders == 0) {
 		ADD(card, axis_web_storage_text(NULL, "No album in Music has a song in your library, so there is nothing to rename "
@@ -238,6 +241,9 @@ list_done(
 		ADD(card, axis_web_action_row_end(row));
 	}
 	ADD(content, card);
+	card = axis_music_web_move_runs(work->runs);
+	if (card != NULL)
+		ADD(content, card);
 	ADD(content, heading(2, "Plans"));
 	if (axis_db_result_get_n_rows(work->plans) == 0) {
 		ADD(content, axis_web_storage_text("no-results", "There is no plan here."));
@@ -362,6 +368,7 @@ typedef struct
 	AxisDbResult       *left;
 	AxisDbResult       *albums;	/* those of the batch, by place */
 	GPtrArray          *things;	/* a GPtrArray for each of them */
+	AxisDbResult       *runs;
 	AxisMusicMoveBatch  batch;
 	GError             *error;
 } PlanWork;
@@ -381,6 +388,7 @@ plan_work_free(gpointer data)
 	g_clear_pointer(&work->follows, axis_db_result_free);
 	g_clear_pointer(&work->left, axis_db_result_free);
 	g_clear_pointer(&work->albums, axis_db_result_free);
+	g_clear_pointer(&work->runs, axis_db_result_free);
 	g_clear_pointer(&work->things, g_ptr_array_unref);
 	axis_music_move_batch_clear(&work->batch);
 	g_clear_error(&work->error);
@@ -454,6 +462,8 @@ plan_run(
 				" JOIN music_album b ON b.id = a.album_id JOIN meta_title t ON t.id = b.title_id"
 				" WHERE a.plan_id = $1::bigint AND a.undo_of IS NULL AND a.state = 'left' ORDER BY a.reason, a.place"
 				" LIMIT $2::bigint OFFSET $3::bigint", 3, params, &work->left, &work->error) &&
+			axis_db_conn_exec(conn, AXIS_MUSIC_WEB_MOVE_RUNS "WHERE plan_id = $1::bigint ORDER BY id DESC LIMIT 20", 1, params,
+				&work->runs, &work->error) &&
 			load_batch(conn, work, &work->error);
 	/* (It wrote nothing.) */
 	(void)ok;
@@ -657,8 +667,11 @@ plan_done(
 	g_autofree gchar *here = g_strdup_printf(PLANS "/%" ID, work->id);
 	g_autofree gchar *title = NULL;
 	AxisWebActionRow *row;
+	HtmxNode *card;
+	guint made = 0;
+	guint emptied = 0;
+	guint i;
 
-	(void)self;
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	if (axis_db_result_get_n_rows(work->plan) == 0)
@@ -667,7 +680,9 @@ plan_done(
 	title = g_strdup_printf("New names: %s", axis_db_result_get_text(work->plan, 0, P_LABEL));
 	ADD(content, heading(1, title));
 	ADD(content, axis_web_page_intro("Every folder and file, with its name now and its new name, below the library folder. "
-		NOT_YET));
+		"Nothing is renamed until you confirm it here."));
+	if (axis_music_web_move_notice(request) != NULL)
+		ADD(content, axis_music_web_move_notice(request));
 	row = axis_web_action_row_new(request);
 	if (int_at(work->plan, 0, P_READY) == 0) {
 		const gint64 all = int_at(work->plan, 0, P_ALL);
@@ -688,7 +703,25 @@ plan_done(
 	if (axis_db_result_get_n_rows(work->left) > 0)
 		add_left(HTMX_NODE(content), work);
 	add_page(HTMX_NODE(content), work->page, int_at(work->plan, 0, P_LEFT), LEFT_PAGE, left_href, work);
+	card = axis_music_web_move_runs(work->runs);
+	if (card != NULL)
+		ADD(content, card);
 	add_albums(HTMX_NODE(content), work);
+	/* (After everything that it is about.) */
+	for (i = 0; i < work->things->len; i++) {
+		const GPtrArray *things = g_ptr_array_index(work->things, i);
+		guint k;
+
+		for (k = 0; k < things->len; k++) {
+			const AxisMusicMoveThing *thing = g_ptr_array_index(things, k);
+
+			made += thing->made ? 1 : 0;
+			emptied += thing->empties ? 1 : 0;
+		}
+	}
+	card = axis_music_web_move_confirm_card(self, request, work->id, work->from, &work->batch, made, emptied);
+	if (card != NULL)
+		ADD(content, card);
 	if (work->from > 0)
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, here, "Show the first albums");
 	if (work->batch.next >= 0) {
@@ -725,4 +758,5 @@ axis_music_web_move_register(
 	axis_web_route_full(web, HTMX_METHOD_GET, NAMES_PAGE, AXIS_WEB_ROUTE_ADMIN, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, PLANS, AXIS_WEB_ROUTE_ADMIN, handle_make, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, PLANS "/:id", AXIS_WEB_ROUTE_ADMIN, handle_plan, self);
+	axis_music_web_move_run_register(self, web);
 }

@@ -89,6 +89,9 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SETTING_FIX_TAGS_KEEP       "music.fix_tags_keep"
 #define AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE "music.fix_tags_room_share"
 #define AXIS_MUSIC_SETTING_FIX_TAGS_TRIED      "music.fix_tags_tried"
+/* Whether Axis may rename files and folders of albums on disk, through a plan
+ * that a person confirmed (stage 8, design.md section 13).  Off by default. */
+#define AXIS_MUSIC_SETTING_RENAME_ALBUMS       "music.rename_albums"
 
 /* (Stage 8, design.md section 13, "Names and folders".)  Rename albums: whether
  * Axis may rename the files and folders of albums that are already in a
@@ -562,6 +565,10 @@ axis_music_file_tag_fields(
  * number plus n: above those of the conversions (10^18), below those of the
  * renames (3 x 10^18) and of the Books import folder (9 x 10^18). */
 #define AXIS_MUSIC_FIX_TEMP_BASE G_GINT64_CONSTANT(2000000000000000000)
+
+/* The temporary name of a thing on its way is this and its row's id (the
+ * migration's too: music_move_file.temp_name). */
+#define AXIS_MUSIC_MOVE_TEMP_BASE G_GINT64_CONSTANT(3000000000000000000)
 /* The pace of its reads (design.md section 13, As built: the job): after each
  * file a rest as long as its look took, at least and at most this long, and
  * at most so many bytes a second. */

@@ -4676,7 +4676,7 @@ settings_done(
 			work->keep != NULL ? "fix-tags-keep" : "musicbrainz");
 	ADD(content, heading(1, "Music settings"));
 	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, "
-		"whether imports write the songs' tags, whether Axis may fix the tags of files in your library, and how Axis "
+		"whether imports write the songs' tags, whether Axis may fix the tags of files in your library or rename them, and how Axis "
 		"asks MusicBrainz."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
@@ -4691,6 +4691,7 @@ settings_done(
 	ADD(content, tags_card(request, work));
 	ADD(content, axis_music_web_fix_card(self, request, work->held));
 	ADD(content, axis_music_web_fix_keep_card(self, request, work->refused != NULL && work->keep != NULL));
+	ADD(content, axis_music_web_move_switch_card(self, request));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
 }

@@ -114,6 +114,9 @@ static const AxisSettingInfo settings_table[] = {
 	  "room, in percent, that those originals may take. The rest stays for imports.", 0, "50", 10, 90, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, AXIS_SETTING_STRING, "The first album that Fix tags wrote and a person checked",
 	  NULL, AXIS_SETTING_OWN_PAGE, "", 0, 400, 0, 0, NULL },
+	{ AXIS_MUSIC_SETTING_RENAME_ALBUMS, AXIS_SETTING_BOOLEAN, "Rename albums",
+	  "Whether Axis may rename the files and folders of albums that are already in a Music folder, through a plan that a "
+	  "person reviewed and confirmed.", AXIS_SETTING_OWN_PAGE, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_PROVIDER_SHARE, AXIS_SETTING_INTEGER, "Share of MusicBrainz's requests for followed artists",
 	  "The refresh of followed artists sends at most this many percent of the requests that MusicBrainz allows Axis "
 	  "in an hour (2,880, one every 1.25 seconds), so that your searches and the recognition of your music go on while "
@@ -874,7 +877,8 @@ schedule_handler(
 	AxisMusicScheduleReport report;
 
 	(void)context;
-	if (!axis_music_run_schedule(user_data, &report, error) || !axis_music_fix_run_wake(user_data, error))
+	if (!axis_music_run_schedule(user_data, &report, error) || !axis_music_fix_run_wake(user_data, error) ||
+	    !axis_music_move_wake(user_data, error))
 		return FALSE;
 	if (report.queued > 0)
 		g_info("music: %u album searches queued of %u due", report.queued, report.due);
@@ -954,6 +958,18 @@ move_plan_handler(
 }
 
 static gboolean
+move_run_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	JsonObject *payload = axis_job_context_get_payload(context);
+
+	return axis_music_move_run(user_data, context,
+		payload != NULL && json_object_get_int_member_with_default(payload, "turn", 0) == 1 ? 1 : 0, error);
+}
+
+static gboolean
 tags_release_handler(
 	AxisJobContext  *context,
 	gpointer         user_data,
@@ -1002,6 +1018,10 @@ static const AxisJobHandlerInfo handlers[] = {
 	/* (Stage 8.)  It reads folders, at a person's asking. */
 	{ AXIS_MUSIC_MOVE_PLAN_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, 5, move_plan_handler,
 	  "Finding albums' new names", AXIS_JOB_CLASS_WORK },
+	/* It begins no album without a person's yes, and finishes or puts back
+	 * what a crash left. */
+	{ AXIS_MUSIC_MOVE_RUN_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, AXIS_MUSIC_MOVE_RUN_ATTEMPTS, move_run_handler,
+	  "Renaming albums' files and folders", AXIS_JOB_CLASS_WORK },
 	/* It writes no file of a person's.  Whatever the switch of Fix tags says. */
 	{ AXIS_MUSIC_FIX_RELEASE_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, 1, tags_release_handler,
 	  "Letting go of the originals that Fix tags kept", AXIS_JOB_CLASS_UPKEEP },
@@ -2905,8 +2925,13 @@ axis_music_remove_on(
 	if (!axis_music_fix_album_written(conn, album_id, &writes, error))
 		return FALSE;
 	if (writes) {
-		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, "Fix tags is writing this album's files. "
-			"Remove the album once that is done.");
+		gboolean renames = FALSE;
+
+		if (!axis_music_move_in_hand(conn, album_id, &renames, error))
+			return FALSE;
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, renames ? "Axis is renaming this album's "
+			"files. Remove the album once that is done." : "Fix tags is writing this album's files. Remove the album once that "
+			"is done.");
 		return FALSE;
 	}
 	if (!axis_music_fix_undo_active(conn, album_id, &writes, error))

@@ -202,6 +202,7 @@ test-music-fix 755
 test-music-fix-release 450
 test-music-fix-undo 600
 test-music-move 300
+test-music-move-run 300
 test-music-fix-write 870
 test-music-identify 1475
 test-music-import 1100
