@@ -805,6 +805,112 @@ axis_music_fix_plan_look(
 	GError              **error
 );
 
+/* ── A run of Fix tags: what a person confirms ──────────────────── */
+
+/**
+ * AxisMusicFixAsk:
+ * @groups: the groups of fields that are ticked, bit 1 << AxisMusicFixGroup:
+ *   any other is kept
+ * @partial: "Write the files Axis can": also an album with a file that Axis
+ *   cannot write
+ * @keep_date: "Keep each file's date"
+ * @window_start: minutes after midnight, local time, or -1: at any time
+ * @window_end: as @window_start
+ */
+typedef struct
+{
+	guint    groups;
+	gboolean partial;
+	gboolean keep_date;
+	gint     window_start;
+	gint     window_end;
+} AxisMusicFixAsk;
+
+/**
+ * AxisMusicFixBatch:
+ * @albums: how many albums of the plan one yes covers, at most
+ *   %AXIS_MUSIC_FIX_BULK_ALBUMS
+ * @files: the files of them that would be written
+ * @bytes: and their size
+ * @digest: of all this and what was asked: a yes is to these numbers alone
+ */
+typedef struct
+{
+	guint   albums;
+	guint   files;
+	gint64  bytes;
+	gchar  *digest;
+} AxisMusicFixBatch;
+
+void
+axis_music_fix_batch_clear(AxisMusicFixBatch *batch);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisMusicFixBatch, axis_music_fix_batch_clear)
+
+/* What a yes to @ask would cover of the plan now.  It changes nothing. */
+gboolean
+axis_music_fix_batch(
+	AxisMusic              *self,
+	gint64                  plan,
+	const AxisMusicFixAsk  *ask,
+	AxisMusicFixBatch      *batch,
+	GError                **error
+);
+
+/* @groups as an array of PostgreSQL. */
+gchar *
+axis_music_fix_group_array(guint groups);
+
+/* Whether a person said of the first album that Fix tags wrote that it looks
+ * right. */
+gboolean
+axis_music_fix_tags_tried(AxisMusic *self);
+
+/* Whether Fix tags may write a file now: it is on, storage is not read-only,
+ * and replaced files are kept for at least a day.  %AXIS_MUSIC_ERROR_REFUSED
+ * with the reason when not. */
+gboolean
+axis_music_fix_may_write(
+	AxisMusic  *self,
+	GError    **error
+);
+
+/**
+ * axis_music_fix_run_confirm:
+ * @self: the module
+ * @plan: a plan (music_tag_plan)
+ * @ask: what is to be written of it
+ * @digest: that of the page to which the person said yes
+ * @by: who did
+ * @run: (out): the run (music_tag_run)
+ * @error: (nullable): return location for an error
+ *
+ * A person's yes: the only thing that makes a run.  Refused with
+ * %AXIS_MUSIC_ERROR_REFUSED as by axis_music_fix_may_write(), and until a
+ * person looked at a first album, for more than that one album;
+ * %AXIS_MUSIC_ERROR_IN_FLIGHT while another run goes on;
+ * %AXIS_MUSIC_ERROR_EXPIRED when the plan is not what the page showed.  It
+ * touches no file.
+ */
+gboolean
+axis_music_fix_run_confirm(
+	AxisMusic              *self,
+	gint64                  plan,
+	const AxisMusicFixAsk  *ask,
+	const gchar            *digest,
+	const gchar            *by,
+	gint64                 *run,
+	GError                **error
+);
+
+/* Asks the run @run to stop after the album in hand. */
+gboolean
+axis_music_fix_run_stop(
+	AxisMusic  *self,
+	gint64      run,
+	GError    **error
+);
+
 /**
  * axis_music_fix_compare:
  * @self: the module

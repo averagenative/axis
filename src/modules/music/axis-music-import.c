@@ -2867,7 +2867,7 @@ link_file(
 	        " lossless, bit_depth, sample_rate, bitrate, length_ms, grab_id, import_id, release_name, tags, tags_note)"
 	        " VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5, $6, $7::boolean, $8::integer, $9::integer,"
 	        " $10::bigint, $11::integer, $12::bigint, $13::bigint, $14, $15, $16)"
-	        " ON CONFLICT (file_id) DO UPDATE SET album_id = EXCLUDED.album_id, track_id = EXCLUDED.track_id,"
+	        " ON CONFLICT (file_id) DO UPDATE SET album_id = EXCLUDED.album_id, track_id = EXCLUDED.track_id, track_by = NULL,"
 	        " recording_id = EXCLUDED.recording_id, format = EXCLUDED.format, codec = EXCLUDED.codec,"
 	        " lossless = EXCLUDED.lossless, bit_depth = EXCLUDED.bit_depth, sample_rate = EXCLUDED.sample_rate,"
 	        " bitrate = EXCLUDED.bitrate, length_ms = EXCLUDED.length_ms, tags = EXCLUDED.tags,"

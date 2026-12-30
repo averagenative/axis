@@ -37,6 +37,9 @@ static const Words album_reasons[] = {
 	{ "was_skipped", "A person skipped it when it was compared, and does not now. Compare it again." },
 	{ "file_left", "It has a file that Axis cannot write. A run writes a whole album or none of it, so that a player does "
 	  "not show the album as two." },
+	/* (What a run says of an album that it did not write.) */
+	{ "compared_again", "It was compared again before the run came to it. The newer comparison says what a run would "
+	  "write now." },
 	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
 	{ NULL, NULL }
 };

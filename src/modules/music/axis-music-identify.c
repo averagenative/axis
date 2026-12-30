@@ -3048,6 +3048,25 @@ axis_music_matched_clear(AxisMusicMatched *matched)
 	memset(matched, 0, sizeof(*matched));
 }
 
+/* music_file.track_by, of a song that was put on its track. */
+static const gchar *
+placed_by_name(AxisMusicPlacedBy by)
+{
+	switch (by) {
+	case AXIS_MUSIC_PLACED_RECORDING:
+		return "recording_id";
+	case AXIS_MUSIC_PLACED_TITLE:
+		return "title_length";
+	case AXIS_MUSIC_PLACED_EARLIER:
+		return "earlier";
+	case AXIS_MUSIC_PLACED_STAYS:
+		return "stays";
+	case AXIS_MUSIC_PLACED_NOT:
+	default:
+		return "NULL";
+	}
+}
+
 /* (Declared in axis-music-private.h.) */
 gboolean
 axis_music_identify_match_songs(
@@ -3076,6 +3095,8 @@ axis_music_identify_match_songs(
 	g_autoptr(GString) onto = g_string_new("{");
 	g_autoptr(GString) recordings = g_string_new("{");
 	g_autoptr(GString) lengths = g_string_new("{");
+	g_autoptr(GString) before = g_string_new("{");
+	g_autoptr(GString) by = g_string_new("{");
 	g_autoptr(GArray) moved = g_array_new(FALSE, FALSE, sizeof(Moved));
 	g_autoptr(GString) copies = g_string_new("{");
 	g_autoptr(GString) was = g_string_new("{");
@@ -3083,7 +3104,7 @@ axis_music_identify_match_songs(
 	const Release *release = NULL;
 	AxisMusicReleaseFacts rf;
 	Group2 group;
-	const gchar *params[5];
+	const gchar *params[7];
 	gboolean placed = FALSE;
 	guint n = 0;
 	guint i;
@@ -3178,6 +3199,8 @@ axis_music_identify_match_songs(
 				g_string_append(onto, onto->len > 1 ? ",NULL" : "NULL");
 				g_string_append(recordings, recordings->len > 1 ? ",NULL" : "NULL");
 				g_string_append(lengths, lengths->len > 1 ? ",NULL" : "NULL");
+				g_string_append(before, before->len > 1 ? ",NULL" : "NULL");
+				g_string_append(by, by->len > 1 ? ",NULL" : "NULL");
 				if (recording > 0) {
 					const Moved move = { row_of[i], recording, -file->file_id, -1 };
 
@@ -3198,6 +3221,8 @@ axis_music_identify_match_songs(
 				continue;
 			id_add(files, file->file_id);
 			id_add(onto, t->id);
+			id_add(before, track);
+			g_string_append_printf(by, "%s%s", by->len > 1 ? "," : "", placed_by_name(place->by));
 			id_add(recordings, t->recording);
 			if (off != 0)
 				id_add(lengths, off);
@@ -3222,12 +3247,16 @@ axis_music_identify_match_songs(
 			g_string_append(onto, onto->len > 1 ? ",NULL" : "NULL");
 			g_string_append(recordings, recordings->len > 1 ? ",NULL" : "NULL");
 			g_string_append(lengths, lengths->len > 1 ? ",NULL" : "NULL");
+			g_string_append(before, before->len > 1 ? ",NULL" : "NULL");
+			g_string_append(by, by->len > 1 ? ",NULL" : "NULL");
 		}
 	}
 	g_string_append_c(files, '}');
 	g_string_append_c(onto, '}');
 	g_string_append_c(recordings, '}');
 	g_string_append_c(lengths, '}');
+	g_string_append_c(before, '}');
+	g_string_append_c(by, '}');
 
 	/* A second copy's files are copies of these songs still, by the
 	 * recordings that they are now: else the copy would be taken for songs
@@ -3247,9 +3276,16 @@ axis_music_identify_match_songs(
 	params[2] = onto->str;
 	params[3] = recordings->str;
 	params[4] = lengths->str;
+	params[5] = before->str;
+	params[6] = by->str;
+	/* (track_by: what a file says whose tags Axis wrote is what Axis wrote.
+	 * It is no evidence for another track, and what the file said before
+	 * holds only for the track that it is on.) */
 	if (!axis_db_conn_exec(conn, "UPDATE music_file f SET track_id = x.track, recording_id = x.recording,"
-	        " length_off_ms = x.off FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::integer[])"
-	        " AS x (file, track, recording, off) WHERE f.album_id = $1::bigint AND f.file_id = x.file", 5, params, NULL,
+	        " length_off_ms = x.off, track_by = CASE WHEN f.tags <> 'axis' THEN x.by WHEN x.before = x.track"
+	        " THEN f.track_by END FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::integer[], $6::bigint[],"
+	        " $7::text[]) AS x (file, track, recording, off, before, by)"
+	        " WHERE f.album_id = $1::bigint AND f.file_id = x.file", 7, params, NULL,
 	        error))
 		return FALSE;
 	/* (Another song of the album may be of the recording that one gave up.) */

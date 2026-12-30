@@ -248,8 +248,8 @@ axis_music_fix_album_written(
 
 /* One press after another, until the transaction of @conn ends: two at once
  * must not both find that nothing runs. */
-static gboolean
-lock_presses(
+gboolean
+axis_music_fix_lock_presses(
 	AxisDbConn  *conn,
 	GError     **error
 ){
@@ -380,7 +380,7 @@ plan_of(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && (asked == NULL || (lock_presses(conn, error) &&
+	ok = axis_db_conn_begin(conn, error) && (asked == NULL || (axis_music_fix_lock_presses(conn, error) &&
 		find_running(conn, scopes[scope].name, id_text, &running, error)));
 	if (ok && running != NULL) {
 		plan = running->plan;
@@ -450,7 +450,7 @@ axis_music_fix_plan_stop(
 		return FALSE;
 	/* (Under the lock, the job that runs queues no next one: it did before,
 	 * and that one is found here, or it waits and is told; go_on_later().) */
-	ok = axis_db_conn_begin(conn, error) && lock_presses(conn, error) &&
+	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) &&
 		axis_db_conn_exec(conn, "SELECT j.id FROM music_tag_plan p, LATERAL (SELECT j.id " LIVE_JOBS ") j"
 			" WHERE p.id = $1::bigint ORDER BY j.id", 1, params, &jobs, error);
 	for (i = 0; ok && i < axis_db_result_get_n_rows(jobs); i++) {
@@ -491,7 +491,7 @@ axis_music_fix_plan_go_on(
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && lock_presses(conn, error) && find_running(conn, NULL, id, &running, error) &&
+	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) && find_running(conn, NULL, id, &running, error) &&
 		axis_db_conn_exec(conn, "SELECT p.scope FROM music_tag_plan p WHERE p.id = $1::bigint AND p.state = 'comparing'"
 			" AND NOT EXISTS (SELECT 1 " LIVE_JOBS ") FOR UPDATE", 1, params, &row, error);
 	*held = ok && running != NULL && axis_db_result_get_n_rows(row) > 0;
@@ -859,7 +859,7 @@ go_on_later(
 
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_db_conn_begin(conn, error) && lock_presses(conn, error) &&
+	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) &&
 		axis_db_conn_exec(conn, "SELECT 1 FROM job WHERE id = $1::bigint AND cancel_requested", 1, params, &row, error);
 	/* (With the request, the queue records the failure as a cancel.) */
 	if (ok && axis_db_result_get_n_rows(row) > 0) {

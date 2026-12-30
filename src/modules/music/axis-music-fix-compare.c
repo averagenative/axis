@@ -62,6 +62,10 @@
 	BIT(DATE) | BIT(TRACK_TOTAL) | BIT(DISC_TOTAL))
 /* What is written whichever release of the album the files are. */
 #define GROUP_FACTS (BIT(GROUP_ID) | BIT(ORIGINAL))
+/* What a write takes from the song's track, which is only as true as the
+ * song's place on it (design.md section 13, A song that is on its track by
+ * its file). */
+#define TRACK_FACTS (OWN_IDENTITY | BIT(TRACK) | BIT(DISC))
 #define ALL_FIELDS (AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_N_FIELDS) - 1)
 /* A song's identity, kept where its length is not its track's. */
 #define OWN_IDENTITY (BIT(RECORDING_ID) | BIT(RELEASE_TRACK_ID) | BIT(TITLE) | BIT(ARTIST) | BIT(ARTIST_ID))
@@ -88,6 +92,7 @@ typedef struct
 {
 	gint64              id;
 	AxisMusicTitleForm *title;	/* nullable */
+	AxisMusicTitleForm *whole;	/* with nothing left out; nullable */
 	gchar              *recording;	/* its MusicBrainz id */
 } Track;
 
@@ -163,6 +168,7 @@ track_free(gpointer data)
 	Track *track = data;
 
 	g_clear_pointer(&track->title, axis_music_title_form_free);
+	g_clear_pointer(&track->whole, axis_music_title_form_free);
 	g_free(track->recording);
 	g_free(track);
 }
@@ -440,7 +446,7 @@ groups_of(const gchar *list)
  * was. */
 static const gchar state_sql[] = "SELECT md5(concat_ws('|', a.title_id, coalesce(a.chosen_release_id, 0),"
 	" a.tags_keep::text, a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL ","
-	" coalesce((SELECT string_agg(concat_ws(',', f.id, coalesce(f.track_id, 0), f.came, f.tags, lf.id, lf.root_id,"
+	" coalesce((SELECT string_agg(concat_ws(',', f.id, coalesce(f.track_id, 0), f.came, f.tags, coalesce(f.track_by, '-'), lf.id, lf.root_id,"
 	"   lf.rel_path, lf.state, lf.size, lf.inode, lf.mtime_sec, lf.mtime_nsec, lf.pinned_downloads, r.mode,"
 	"   " CONVERTING_SQL ", " LET_SQL "), ';' ORDER BY f.id)"
 	"  FROM music_file f JOIN library_file lf ON lf.id = f.file_id JOIN library_root r ON r.id = lf.root_id"
@@ -473,6 +479,44 @@ let_of(
 	return let;
 }
 
+/* What music_file.track_by says that the file itself said, before Axis wrote
+ * its tags. */
+static const gchar *
+track_by_of(const gchar *text)
+{
+	return g_strcmp0(text, "recording_id") == 0 ? "recording_id" : g_strcmp0(text, "title") == 0 ? "title" : NULL;
+}
+
+/* A run writes the files of the album now. */
+static void
+say_written_now(GError **error)
+{
+	g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED,
+		"Fix tags is writing this album. Compare it again once that is done.");
+}
+
+/* Whether the album of the plan's row @tag_album is not being written, under
+ * the lock of its row. */
+static gboolean
+not_written_now(
+	AxisMusic    *self,
+	gint64        album_id,
+	GError      **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean writes = FALSE;
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && axis_music_fix_album_written(conn, album_id, &writes, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	if (ok && writes)
+		say_written_now(error);
+	return ok && !writes;
+}
+
 /* The album of the plan's row @tag_album with its songs, or %NULL without an
  * error when it is not to be compared any more. */
 static Album *
@@ -498,6 +542,8 @@ load_album(
 	if (axis_db_result_get_n_rows(row) == 0)
 		return NULL;
 	album_id = int_text(row_int(row, 0, 0));
+	if (!not_written_now(self, row_int(row, 0, 0), error))
+		return NULL;
 	params[0] = album_id;
 	if (!axis_db_pool_exec(self->pool, state_sql, 1, params, &state, error))
 		return NULL;
@@ -544,7 +590,7 @@ load_album(
 	        "  AND lf.id = ANY (u.file_ids) AND u.state = 'sure' AND u.kind = 'album' AND u.gone_at IS NULL), 0),"
 	        " m.file_id IS NOT NULL, coalesce(m.ok, false), coalesce(m.size, -1), coalesce(m.inode, 0),"
 	        " coalesce(m.mtime_sec, -1), coalesce(m.mtime_nsec, -1), m.release_id, f.tags = 'axis', lf.size, lf.inode,"
-	        " lf.mtime_sec, lf.mtime_nsec, " LET_SQL
+	        " lf.mtime_sec, lf.mtime_nsec, " LET_SQL ", f.track_by"
 	        " FROM music_file f JOIN music_album a ON a.id = f.album_id JOIN library_file lf ON lf.id = f.file_id"
 	        " JOIN library_root r ON r.id = lf.root_id LEFT JOIN meta_music_track t ON t.id = f.track_id"
 	        " LEFT JOIN music_disk_file m ON m.file_id = lf.id"
@@ -587,6 +633,7 @@ load_album(
 		file->indexed_inode = row_int(songs, i, 26);
 		file->indexed_sec = row_int(songs, i, 27);
 		file->indexed_nsec = row_int(songs, i, 28);
+		file->track_by = track_by_of(axis_db_result_get_text(songs, i, 30));
 		/* (Never in a plan of many albums, where nobody looks at each.) */
 		if (album->alone)
 			file->let = let_of(axis_db_result_get_text(songs, i, 29), file->length_ms);
@@ -698,6 +745,7 @@ in_scope(
 		g_ptr_array_add(album->tracks, track);
 		track->id = row_int(tracks, i, 0);
 		track->title = axis_music_title_form_new(axis_db_result_get_text(tracks, i, 1));
+		track->whole = axis_music_title_form_whole(axis_db_result_get_text(tracks, i, 1));
 		track->recording = g_strdup(axis_db_result_get_text(tracks, i, 2));
 	}
 	return TRUE;
@@ -1572,6 +1620,88 @@ of_another_track(
 	return (other[0] && !own[0]) || (other[1] && !own[1]);
 }
 
+/* What of @file itself says that it is the song of the track it is matched to:
+ * "recording_id", its own recording id, or "title", a title that is the
+ * track's with nothing left out; %NULL when neither does.  Only where no other
+ * track of the release may be it by the same: one of the same recording, or
+ * one whose title is the same in any version, or this one with more to it.  A
+ * title counts only with the track's length (outlier()): it may be another
+ * recording of the song.
+ *
+ * The tags of a file that Axis wrote say what Axis wrote: they count only
+ * where the file said it by itself before (music_file.track_by). */
+static const gchar *
+said_track(
+	const Album             *album,
+	const AxisMusicFixFile  *file,
+	const AxisMusicTagFile  *tags
+){
+	const gboolean mp3 = tags->kind == AXIS_MUSIC_TAG_MP3;
+	GArray *items = items_of(tags);
+	const Track *own = NULL;
+	gboolean by_id = FALSE;
+	gboolean by_title = FALSE;
+	guint ids = 0;
+	guint titles = 0;
+	guint i;
+	guint t;
+
+	for (t = 0; t < album->tracks->len; t++) {
+		const Track *track = g_ptr_array_index(album->tracks, t);
+
+		if (track->id == file->track)
+			own = track;
+	}
+	if (own == NULL)
+		return NULL;
+	/* (Every value that the file has of the two must be the track's: a file
+	 * that names two songs says neither.) */
+	for (i = 0; items != NULL && i < items->len; i++) {
+		const AxisMusicTagItem *item = &g_array_index(items, AxisMusicTagItem, i);
+		const gboolean title = is_key(tags, item, mp3 ? "TIT2" : "TITLE", NULL);
+		const gboolean id = mp3 ? is_key(tags, item, "UFID", "http://musicbrainz.org") ||
+			is_key(tags, item, "TXXX", "MusicBrainz Track Id") || is_key(tags, item, "TXXX", "MUSICBRAINZ_TRACKID") :
+			is_key(tags, item, "MUSICBRAINZ_TRACKID", NULL) || is_key(tags, item, "MUSICBRAINZ TRACK ID", NULL);
+		g_autofree gchar *value = NULL;
+		const gchar *one;
+		gsize length = 0;
+		gsize at = 0;
+
+		if (!title && !id)
+			continue;
+		value = axis_music_tag_item_value(tags, item, &length);
+		while ((one = next_value(value, length, &at)) != NULL) {
+			g_autoptr(AxisMusicTitleForm) form = title ? axis_music_title_form_whole(one) : NULL;
+
+			if (id) {
+				by_id = (ids++ == 0 || by_id) && g_ascii_strcasecmp(one, own->recording) == 0;
+				continue;
+			}
+			by_title = (titles++ == 0 || by_title) && axis_music_title_forms_exact(form, own->whole);
+			for (t = 0; by_title && t < album->tracks->len; t++) {
+				const Track *track = g_ptr_array_index(album->tracks, t);
+
+				if (track != own && (axis_music_title_forms_exact(form, track->whole) ||
+				    axis_music_title_forms_alike(form, track->whole) ||
+				    axis_music_title_forms_more(form, track->whole) ||
+				    axis_music_title_forms_more(track->whole, form) ||
+				    axis_music_title_forms_other_note(form, track->whole)))
+					by_title = FALSE;
+			}
+		}
+	}
+	for (t = 0; by_id && t < album->tracks->len; t++) {
+		const Track *track = g_ptr_array_index(album->tracks, t);
+
+		if (track != own && g_ascii_strcasecmp(track->recording, own->recording) == 0)
+			by_id = FALSE;
+	}
+	/* (An id that is another song's is against the title.) */
+	if (!by_id && (!by_title || ids > 0 || outlier(file)))
+		return NULL;
+	return file->axis_tags ? file->track_by : by_id ? "recording_id" : "title";
+}
+
 static gboolean
 kept_of(
 	AxisMusic               *self,
@@ -1873,6 +2003,8 @@ typedef struct
 	gchar       *fields;	/* nullable */
 	gchar       *rows;	/* a JSON array of music_tag_change's rows, nullable */
 	guint32      kept;
+	const gchar *track_by;	/* what of the file says that it is its track, or %NULL */
+	gboolean     track_writes;	/* a write puts a value of the track into it */
 } Outcome;
 
 static void
@@ -2007,6 +2139,8 @@ work_out(
 	json_builder_end_array(builder);
 	outcome->rows = builder_text(builder);
 	outcome->verdict = changes->changed != 0 ? "changes" : "matches";
+	outcome->track_by = said_track(album, file, tags);
+	outcome->track_writes = (changes->changed & TRACK_FACTS) != 0;
 	goto out;
 
 refused:
@@ -2051,7 +2185,7 @@ store_file(
 	g_autofree gchar *ape_json = names_json(file->ape_keys);
 	gchar *label = file->selinux != NULL && file->selinux[0] != '\0' ? g_utf8_substring(file->selinux, 0,
 		MIN(g_utf8_strlen(file->selinux, -1), 1000)) : NULL;
-	const gchar *params[34];
+	const gchar *params[36];
 	const gchar *change[2];
 	guint n = 0;
 	guint i;
@@ -2095,14 +2229,16 @@ store_file(
 	params[n++] = file->track > 0 && outlier(file) ? "true" : "false";
 	params[n++] = kept_json;
 	params[n++] = left ? NULL : outcome->fields;
+	params[n++] = left ? NULL : outcome->track_by;
+	params[n++] = left ? NULL : outcome->track_writes ? "true" : "false";
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_tag_file (tag_album_id, music_file_id, track_id, library_file_id,"
 	        " root_id, rel_path, verdict, reason, inode, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, nlink, mode,"
 	        " uid, gid, region_sum, audio, id3_version, id3v1, apev2, apev2_keys, selinux, selinux_differs, length_ms,"
-	        " track_length_ms, outlier, kept, fields) VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::bigint,"
+	        " track_length_ms, outlier, kept, fields, track_by, track_writes) VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5::bigint,"
 	        " $6, $7, $8, $9::bigint, $10::bigint, $11::bigint, $12::integer, $13::bigint, $14::integer, $15::bigint,"
 	        " $16::integer, $17::bigint, $18::bigint, $19, $20, $21, $22::boolean, $23::boolean,"
 	        " ARRAY(SELECT jsonb_array_elements_text($24::jsonb)), $25, $26::boolean, $27::integer, $28::integer,"
-	        " $29::boolean, ARRAY(SELECT jsonb_array_elements_text($30::jsonb)), $31::jsonb) RETURNING id", n, params, &row,
+	        " $29::boolean, ARRAY(SELECT jsonb_array_elements_text($30::jsonb)), $31::jsonb, $32, $33::boolean) RETURNING id", n, params, &row,
 	        error))
 		return FALSE;
 	if (left || outcome->rows == NULL)
@@ -2148,6 +2284,7 @@ store(
 	g_autofree gchar *candidates = ids_text(album->candidates);
 	g_autoptr(GString) keep = g_string_new("{");
 	const gboolean compared = album->reason == NULL && !album->skipped;
+	gboolean writes = FALSE;
 	const gchar *params[8];
 	AxisDbConn *conn;
 	Stored stored = STORE_FAILED;
@@ -2165,8 +2302,13 @@ store(
 		goto out;
 	params[0] = id;
 	params[1] = tag_album;
-	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_album WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) ||
-	    !axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_album WHERE album_id = $1::bigint AND id > $2::bigint"
+	if (!axis_music_fix_album_written(conn, album->id, &writes, error))
+		goto out;
+	if (writes) {
+		say_written_now(error);
+		goto out;
+	}
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_album WHERE album_id = $1::bigint AND id > $2::bigint"
 	        " AND state NOT IN ('to_compare', 'failed') LIMIT 1", 2, params, &newer, error) ||
 	    !axis_db_conn_exec(conn, state_sql, 1, params, &state, error))
 		goto out;
@@ -2208,13 +2350,17 @@ store(
 		if (!store_file(conn, album, g_ptr_array_index(album->files, i), g_ptr_array_index(outcomes, i), error))
 			goto out;
 	}
-	/* (Nothing has written from a plan yet: with task 8.7, one that a run
-	 * wrote from is kept for its undo.) */
+	/* One that a run wrote from stays, for its undo and for the originals it
+	 * names.  One that a run was still to write is not written from a plan
+	 * that is no longer the newest, and its run says so. */
 	params[0] = id;
 	params[1] = tag_album;
 	params[2] = plan;
-	if (!axis_db_conn_exec(conn, "WITH old AS (DELETE FROM music_tag_album WHERE album_id = $1::bigint"
-	        " AND id < $2::bigint RETURNING plan_id, id), gone AS (UPDATE music_tag_plan p SET state = 'superseded'"
+	if (!axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = 'not_written', reason = 'compared_again',"
+	        " ended_at = now() WHERE album_id = $1::bigint AND id < $2::bigint AND state = 'planned'"
+	        " AND run_id IS NOT NULL", 2, params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "WITH old AS (DELETE FROM music_tag_album WHERE album_id = $1::bigint"
+	        " AND id < $2::bigint AND run_id IS NULL RETURNING plan_id, id), gone AS (UPDATE music_tag_plan p SET state = 'superseded'"
 	        " WHERE p.id IN (SELECT plan_id FROM old) AND p.id <> $3::bigint AND NOT EXISTS (SELECT 1 FROM music_tag_album a"
 	        " WHERE a.plan_id = p.id AND a.id NOT IN (SELECT id FROM old)))"
 	        " SELECT '{' || string_agg(id::text, ',') || '}' FROM (SELECT plan_id AS id FROM old UNION SELECT $3::bigint) x",
