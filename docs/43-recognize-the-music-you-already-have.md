@@ -411,8 +411,14 @@ that album. To say yes to several folders together:
    - The folders to look at first, each with the reason. These aren't
      ticked, because some files don't fit the album, their tags name another
      album or edition, or Axis hasn't compared the files with the album yet.
-     Tick a folder if the album is right all the same.
-3. Select **Confirm**.
+     Tick a folder if the album is right all the same. To tick all of them,
+     select **Tick all** and their number above that part. **Untick all**
+     clears that part again. Neither button saves anything.
+3. Select **Confirm**, above or below the folders.
+
+A folder that you leave unticked isn't removed: it stays in the list as a
+question, and its files stay on disk. Its songs that aren't in Music yet
+don't show there until you confirm the album.
 
 You return to the same page of the list. A line says how many folders Axis
 confirmed. It names each folder that it left out, with the reason and a link
