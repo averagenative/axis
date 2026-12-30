@@ -1149,7 +1149,8 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	 * their switch off (tests/test-music-identify.c), and the import folder
 	 * only the albums of the folders a person put into it, with their switch
 	 * off (tests/test-music-import-folder.c).  The comparison and the run of
-	 * Fix tags (stage 6) add no album, and have no schedule. */
+	 * Fix tags (stage 6) add no album, and have no schedule; the release of
+	 * the originals that a run kept has one, and adds none either. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
@@ -1160,14 +1161,16 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[6].kind, ==, AXIS_MUSIC_IMPORT_FOLDER_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[7].kind, ==, AXIS_MUSIC_FIX_COMPARE_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[8].kind, ==, AXIS_MUSIC_FIX_TAGS_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[9].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[9].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[10].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[2].kind, ==, AXIS_MUSIC_IDENTIFY_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[3].kind, ==, AXIS_MUSIC_REFRESH_FOLLOWS_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[4].kind, ==, AXIS_MUSIC_IMPORT_FOLDER_KIND);
-	g_assert_null(axis_music_get_module()->job_schedules[5].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_schedules[5].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
+	g_assert_null(axis_music_get_module()->job_schedules[6].kind);
 	{
 		AxisMusicScheduleReport schedule;
 
@@ -12776,7 +12779,7 @@ tag_plan_room(
 		many_ready(fx, 4);
 		/* (A fifth of the free room each, of which half is the share.) */
 		/* (The last is small: it waits behind the third, and does not pass it.) */
-		sql = g_strdup_printf("UPDATE music_tag_file SET size = CASE WHEN id = (SELECT max(id) FROM music_tag_file) THEN 1"
+		sql = g_strdup_printf("UPDATE music_tag_file SET size = CASE WHEN id = (SELECT max(id) FROM music_tag_file WHERE verdict = 'changes') THEN 1"
 			" ELSE %" G_GUINT64_FORMAT " END", info->available_bytes / 5);
 		axis_test_db_exec(fx->t->db, sql);
 		reply = get_as(fx, fx->admin, TICK_RELEASE);
@@ -12812,7 +12815,7 @@ tag_plan_room(
 		/* And one that is larger than the share is left. */
 		g_free(sql);
 		sql = g_strdup_printf("UPDATE music_tag_file SET size = %" G_GUINT64_FORMAT " WHERE id = (SELECT max(id) FROM"
-			" music_tag_file)", info->available_bytes * 2);
+			" music_tag_file WHERE verdict = 'changes')", info->available_bytes * 2);
 		axis_test_db_exec(fx->t->db, sql);
 		reply = get_as(fx, fx->admin, TICK_RELEASE);
 		assert_contains(reply.body, "There is room for only 3 of these albums: ");
