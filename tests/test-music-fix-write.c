@@ -1617,15 +1617,7 @@ test_share_full(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(axis_music_fix_album_reason_words("share_full"));
 }
 
-/* ── From the press to the written file ─────────────────────────── */
-
-static gboolean
-over(gpointer data)
-{
-	Fixture *fx = data;
-
-	return axis_test_library_n(fx->t, "SELECT count(*) FROM music_tag_run WHERE state = 'done'") == 1;
-}
+/* ── Old tags, versions, and files that stay (questions 15 to 17) ─ */
 
 /* A program that knows nothing of Axis: @length bytes at the end of the file
  * at @path. */
@@ -1638,6 +1630,335 @@ end_of(
 
 	g_assert_cmpuint(g_bytes_get_size(all), >, length);
 	return g_bytes_new_from_bytes(all, g_bytes_get_size(all) - length, length);
+}
+
+static void
+put_song(
+	Fixture    *fx,
+	guint       n,
+	GByteArray *b
+){
+	g_autofree gchar *path = song_path(fx, n);
+
+	g_assert_true(g_file_set_contents(path, (const gchar *)b->data, (gssize)b->len, NULL));
+	g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+}
+
+/* What put_songs() made of the song @n, to add to. */
+static GByteArray *
+song_bytes(
+	Fixture *fx,
+	guint    n
+){
+	g_autofree gchar *path = song_path(fx, n);
+	g_autoptr(GBytes) bytes = bytes_of(path);
+	GByteArray *b = g_byte_array_new();
+
+	g_byte_array_append(b, g_bytes_get_data(bytes, NULL), (guint)g_bytes_get_size(bytes));
+	return b;
+}
+
+/* An APEv2 tag at the end of a file: a title, and what MP3Gain keeps to undo
+ * its change. */
+static void
+ape(GByteArray *b)
+{
+	static const gchar *const items[][2] = { { "Title", "Another Title" }, { "MP3GAIN_UNDO", "+003,+003,N" } };
+	g_autoptr(GByteArray) body = g_byte_array_new();
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(items); i++) {
+		put32le(body, (guint32)strlen(items[i][1]));
+		put32le(body, 0);
+		g_byte_array_append(body, (const guint8 *)items[i][0], (guint)strlen(items[i][0]) + 1);
+		put_str(body, items[i][1]);
+	}
+	g_byte_array_append(b, body->data, body->len);
+	put_str(b, "APETAGEX");
+	put32le(b, 2000);
+	put32le(b, body->len + 32);
+	put32le(b, G_N_ELEMENTS(items));
+	put32le(b, 0);
+	put32le(b, 0);
+	put32le(b, 0);
+}
+
+static void
+id3v1(GByteArray *b)
+{
+	guint8 tag[128] = "TAGAnother Title, of an old tag";
+
+	g_byte_array_append(b, tag, sizeof(tag));
+}
+
+/*
+ * Spec (music): Old tags after the audio stay.  Song 1 has an ID3v1 tag, song 2
+ * an APEv2 tag, song 3 both; the comparison records them, and a write keeps
+ * each byte from the audio's start to the file's end.
+ */
+static void
+test_old_tags_stay(Fixture *fx, gconstpointer data)
+{
+	gsize tail[SONGS + 1] = { 0 };
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	for (i = 1; i <= SONGS; i++) {
+		g_autoptr(GByteArray) b = song_bytes(fx, i);
+		const guint before = b->len;
+
+		if (i != 1)
+			ape(b);
+		if (i != 2)
+			id3v1(b);
+		tail[i] = 12 * 417 + b->len - before;
+		put_song(fx, i, b);
+	}
+	make_album(fx);
+	plan(fx);
+	assert_q(fx, "t f {} f t {Title} t t {Title}", "SELECT string_agg(concat_ws(' ', id3v1, apev2, apev2_keys), ' ' ORDER BY"
+		" rel_path) FROM music_tag_file");
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_written(fx);
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *path = song_path(fx, i);
+		g_autoptr(GBytes) now = end_of(path, tail[i]);
+		g_autoptr(GBytes) was = g_bytes_new_from_bytes(fx->bytes[i], g_bytes_get_size(fx->bytes[i]) - tail[i], tail[i]);
+
+		g_assert_true(g_bytes_equal(now, was));
+	}
+}
+
+/*
+ * Spec (music): No tag is converted between versions.  A file with an ID3v2.4
+ * tag is written as ID3v2.4, and one with ID3v2.3 as ID3v2.3; each frame that
+ * is not Axis's stays byte for byte, those with no form in the other version
+ * among them.
+ */
+static void
+test_no_version_converted(Fixture *fx, gconstpointer data)
+{
+	static const gchar people[] = "\3producer\0Cato Example";
+	static const gchar genres[] = "\3Folk\0Lo-Fi";
+	static const guint8 louder[] = { 'a', 'l', 'b', 'u', 'm', 0, 1, 0xfe, 0, 0 };
+	g_autoptr(GByteArray) own = g_byte_array_new();
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	frame(own, 4, "TIPL", people, sizeof(people) - 1);
+	frame(own, 4, "TCON", genres, sizeof(genres) - 1);
+	frame(own, 4, "RVA2", louder, sizeof(louder));
+	text(own, 4, "TDEN", 0, "2020-02-02");
+	for (i = 1; i <= 2; i++) {
+		g_autoptr(GByteArray) f = g_byte_array_new();
+		g_autoptr(GByteArray) b = g_byte_array_new();
+
+		text(f, 4, "TIT2", 3, i == 1 ? "Lantern Song" : "Paper Harbour");
+		text(f, 4, "TALB", 3, "Old Album");
+		text(f, 4, "TDRC", 3, "2003");
+		g_byte_array_append(f, own->data, own->len);
+		id3(b, 4, 0, f);
+		mpeg_frames(b, 12, 4 + i);
+		put_song(fx, i, b);
+	}
+	make_album(fx);
+	plan(fx);
+	assert_q(fx, "2.4 2.4 2.3", "SELECT string_agg(id3_version, ' ' ORDER BY rel_path) FROM music_tag_file");
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_written(fx);
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *path = song_path(fx, i);
+		g_autoptr(GBytes) now = bytes_of(path);
+		const guint8 *a = g_bytes_get_data(now, NULL);
+		const gsize size = g_bytes_get_size(now);
+
+		g_assert_cmpmem(a, 4, i == 3 ? "ID3\3" : "ID3\4", 4);
+		g_assert_nonnull(memmem(a, size, "Copperfen Nights", 16));
+		if (i == 3) {
+			g_assert_null(memmem(a, size, "TDRC", 4));
+			continue;
+		}
+		{
+			/* Each by itself: their order is the writer's. */
+			static const gsize lengths[] = { 10 + sizeof(people) - 1, 10 + sizeof(genres) - 1, 10 + sizeof(louder), 21 };
+			gsize from = 0;
+			guint k;
+
+			for (k = 0; k < G_N_ELEMENTS(lengths); k++) {
+				g_assert_nonnull(memmem(a, size, own->data + from, lengths[k]));
+				from += lengths[k];
+			}
+			g_assert_cmpuint(from, ==, own->len);
+		}
+		/* Axis's own are in the forms of 2.4. */
+		g_assert_nonnull(memmem(a, size, "TDRC", 4));
+		g_assert_null(memmem(a, size, "TYER", 4));
+	}
+}
+
+/*
+ * Spec (music): A file without an ID3v2 tag gets ID3v2.3.  Nothing in such a
+ * file says which track it is, so its album is written only when the fields of
+ * the track are kept.
+ */
+static void
+test_no_tag_gets_23(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) b = g_byte_array_new();
+	g_autoptr(GBytes) now = NULL;
+	g_autoptr(GBytes) audio = NULL;
+	g_autofree gchar *path = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	mpeg_frames(b, 12, 5);
+	put_song(fx, 1, b);
+	make_album(fx);
+	sql(fx, "UPDATE music_album SET tags_keep = '{title,artist,track,disc,release}'");
+	plan(fx);
+	assert_q(fx, "none", "SELECT id3_version FROM music_tag_file WHERE rel_path LIKE '%/01.mp3'");
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_album(fx, "written");
+	assert_names(fx, 1, "W - O");
+	path = song_path(fx, 1);
+	now = bytes_of(path);
+	g_assert_cmpmem(g_bytes_get_data(now, NULL), 5, "ID3\3\0", 5);
+	g_assert_nonnull(memmem(g_bytes_get_data(now, NULL), g_bytes_get_size(now), "Copperfen Nights", 16));
+	audio = end_of(path, b->len);
+	g_assert_cmpmem(g_bytes_get_data(audio, NULL), g_bytes_get_size(audio), b->data, b->len);
+}
+
+/* A file that Axis cannot write, and its other name. */
+static void
+second_name(Fixture *fx)
+{
+	g_autofree gchar *path = song_path(fx, 1);
+	g_autofree gchar *other = g_build_filename(fx->disk, "seeded.mp3", NULL);
+
+	g_assert_cmpint(link(path, other), ==, 0);
+}
+
+static void
+tag_of_22(Fixture *fx)
+{
+	g_autoptr(GByteArray) f = g_byte_array_new();
+	g_autoptr(GByteArray) b = g_byte_array_new();
+
+	/* (A frame of 2.2: three letters, three bytes of length.) */
+	g_byte_array_append(f, (const guint8 *)"TT2\0\0\x0d\0Lantern Song", 19);
+	id3(b, 2, 0, f);
+	mpeg_frames(b, 12, 5);
+	put_song(fx, 1, b);
+}
+
+typedef struct
+{
+	const gchar *name;
+	const gchar *reason;
+	void       (*make)(Fixture *fx);
+	guint        links;
+} Stays;
+
+static const Stays stays[] = {
+	{ "id3v22-left", "id3v22", tag_of_22, 1 },
+	{ "hard-link-stays", "hard_link", second_name, 2 },
+};
+
+/*
+ * Spec (music): A file with an ID3v2.2 tag, or with another hard link, is left
+ * as it is, and counted.  No run writes its album but by Write the files Axis
+ * can, and that leaves this file alone: its bytes, its inode, its times and its
+ * names.
+ */
+static void
+test_stays(Fixture *fx, gconstpointer data)
+{
+	static const AxisMusicFixAsk whole = { ALL_GROUPS, FALSE, FALSE, -1, -1 };
+	static const AxisMusicFixAsk partial = { ALL_GROUPS, TRUE, FALSE, -1, -1 };
+	const Stays *s = data;
+	g_auto(AxisMusicFixBatch) batch = { 0 };
+	g_autofree gchar *path = NULL;
+	struct stat st;
+
+	put_songs(fx, 12);
+	s->make(fx);
+	make_album(fx);
+	plan(fx);
+	assert_q(fx, s->reason, "SELECT string_agg(reason, ' ') FROM music_tag_file WHERE verdict = 'left'");
+	set_on(fx, "true");
+	g_assert_true(axis_music_fix_batch(fx->music, fx->plan, &whole, &batch, NULL));
+	g_assert_cmpuint(batch.albums, ==, 0);
+	confirm(fx, &partial);
+	run_once(fx);
+	assert_album(fx, "written");
+	assert_names(fx, 1, "O - -");
+	assert_names(fx, 2, "W - O");
+	assert_names(fx, 3, "W - O");
+	path = song_path(fx, 1);
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	g_assert_cmpuint(st.st_nlink, ==, s->links);
+	g_assert_cmpint(st.st_ctim.tv_sec, ==, fx->st[1].st_ctim.tv_sec);
+	g_assert_cmpint(st.st_ctim.tv_nsec, ==, fx->st[1].st_ctim.tv_nsec);
+}
+
+/* The mode, the group, the access list and the attribute of the original are
+ * the new file's, and its time is the write's. */
+static void
+test_attributes_kept(Fixture *fx, gconstpointer data)
+{
+	const AxisMusicFixAsk ask = { ALL_GROUPS, FALSE, data != NULL, -1, -1 };
+	guint i;
+
+	put_songs(fx, 12);
+	give_attributes(fx);
+	make_album(fx);
+	plan(fx);
+	confirm(fx, &ask);
+	run_once(fx);
+	assert_written(fx);
+	for (i = 1; i <= SONGS; i++)
+		assert_attributes(fx, i, data != NULL);
+}
+
+/* A folder can give each new file in it an access list.  The original has none,
+ * and so the new file has none. */
+static void
+test_folder_list_not_taken(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *folder = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	path = song_path(fx, 1);
+	folder = g_path_get_dirname(path);
+	if (setxattr(folder, "system.posix_acl_default", an_access_list, sizeof(an_access_list), 0) != 0) {
+		g_assert_cmpint(errno, ==, ENOTSUP);
+		g_test_skip("this disk keeps no access lists");
+		return;
+	}
+	make_album(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_written(fx);
+	g_assert_cmpint(getxattr(path, "system.posix_acl_access", NULL, 0), ==, -1);
+	g_assert_cmpint(errno, ==, ENODATA);
+}
+
+/* ── From the press to the written file ─────────────────────────── */
+
+static gboolean
+over(gpointer data)
+{
+	Fixture *fx = data;
+
+	return axis_test_library_n(fx->t, "SELECT count(*) FROM music_tag_run WHERE state = 'done'") == 1;
 }
 
 /*
@@ -1823,6 +2144,14 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/record-beside-recognition", Fixture, NULL, test_recognition);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/own-recycle-link", Fixture, NULL, test_own_link);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/selinux-label", Fixture, NULL, test_label);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/old-tags-stay", Fixture, NULL, test_old_tags_stay);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/no-version-converted", Fixture, NULL, test_no_version_converted);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/no-tag-gets-23", Fixture, NULL, test_no_tag_gets_23);
+	for (i = 0; i < G_N_ELEMENTS(stays); i++)
+		add_case("/music/fix/", stays[i].name, &stays[i], test_stays);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attributes-kept", Fixture, NULL, test_attributes_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/folder-list-not-taken", Fixture, NULL, test_folder_list_not_taken);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attributes-kept-date", Fixture, "keep", test_attributes_kept);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/keep-date", Fixture, "keep", test_keep_date);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/keep-date-not-asked", Fixture, NULL, test_keep_date);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/repairs-while-off", Fixture, "off", test_while_off);

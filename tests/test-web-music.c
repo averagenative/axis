@@ -12951,6 +12951,62 @@ test_tag_plan_hundred(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (music): The files left as they are, counted first.  The page that
+ * confirms a run of many albums counts by reason the files that Axis cannot
+ * write in all of the comparison, and what the old tags of the files that it
+ * writes mean: of those alone.
+ */
+static void
+test_tag_plan_confirm_counts(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 5);
+	/* Song 1 of album 1 is written, with a tag of version 2.4, an ID3v1 tag and
+	 * no APEv2 tag; song 2 would change by its title alone, which has no tick.
+	 * 2 and 3 have a file that Axis cannot write; a person skips 4, which
+	 * has one too; 5 matches. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET id3_version = '2.4', apev2 = false, apev2_keys = '{}'"
+		" WHERE rel_path LIKE '%Album 1/%';"
+		"UPDATE music_tag_file SET verdict = 'changes', track_writes = false WHERE rel_path LIKE '%Album 1/02.mp3';"
+		"INSERT INTO music_tag_change (tag_file_id, field, field_group, key, place, action, before, before_bytes, after)"
+		" SELECT id, 'title', 'title', 'TIT2', 0, 'changed', 'x', '\\x00', 'Paper Harbour' FROM music_tag_file WHERE rel_path LIKE"
+		" '%Album 1/02.mp3';"
+		"UPDATE music_tag_file SET verdict = 'left', reason = 'hard_link' WHERE rel_path LIKE '%Album 2/02.mp3';"
+		"UPDATE music_tag_file SET verdict = 'left', reason = 'unsynchronised' WHERE rel_path LIKE '%Album 3/%';"
+		"UPDATE music_tag_file SET verdict = 'left', reason = 'extended_header' WHERE rel_path LIKE '%Album 4/%';"
+		"UPDATE music_tag_file SET verdict = 'matches' WHERE rel_path LIKE '%Album 5/%';"
+		"UPDATE music_album SET tags_skipped = true WHERE id = (SELECT a.id FROM music_album a JOIN meta_title t"
+		" ON t.id = a.title_id WHERE t.title = 'Paper Album 4')");
+	reply = get_as(fx, fx->admin, TICK_RELEASE);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis writes the tags of 1 file of 1 album, ");
+	assert_contains(reply.body, "Axis cannot write 3 files of this comparison. This run leaves each album with such a file as "
+		"it is, whole:");
+	assert_contains(reply.body, "Its tag is unsynchronised: </span><a href=\"/music/tags/plans/1/left?reason=unsynchronised\">"
+		"2 files</a>");
+	assert_contains(reply.body, "It has another hard link: </span><a href=\"/music/tags/plans/1/left?reason=hard_link\">"
+		"1 file</a>");
+	assert_lacks(reply.body, "extended header");
+	assert_contains(reply.body, "1 file has an ID3v2.4 tag.");
+	assert_contains(reply.body, "After the audio, 1 file has an old ID3v1 tag, and 0 files have an APEv2 tag.");
+	assert_lacks(reply.body, "holds a title");
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-confirm-counts.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* With none, the page has no such list. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET verdict = 'matches', reason = NULL WHERE verdict = 'left';"
+		"UPDATE music_tag_file SET id3v1 = false, apev2 = false, apev2_keys = '{}', id3_version = '2.3'");
+	reply = get_as(fx, fx->admin, TICK_RELEASE);
+	assert_contains(reply.body, "Axis writes the tags of ");
+	assert_lacks(reply.body, "Axis cannot write");
+	assert_lacks(reply.body, "After the audio");
+	assert_lacks(reply.body, "ID3v2.4");
+	axis_test_reply_clear(&reply);
+}
+
+/*
  * Spec (music): The room is what the run goes by.  An album that does not fit
  * has no button, and a post for it starts nothing; of albums that fit in part,
  * the page says how many; and what Fix tags holds already counts.
@@ -12990,15 +13046,17 @@ tag_plan_room(
 		assert_contains(reply.body, ">Write these tags</button>");
 		save_page("tag-plan-room-part.html", reply.body);
 		axis_test_reply_clear(&reply);
-		/* What earlier runs hold there: the same as the disk has free, so that
-		 * the share is all taken. */
+		/* What earlier runs hold there: twice what the disk has free, so that
+		 * the share is more than taken, also when another program frees some of
+		 * the disk meanwhile.  (With as much as is free, a little more room let
+		 * the small album in.) */
 		g_free(sql);
 		sql = g_strdup_printf("INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state,"
 			" owner_module, owner_id, owner_items) SELECT f.volume_id, f.rel_path, '.axis-recycle/made-up.mp3', %" G_GUINT64_FORMAT ","
 			" f.inode, 'linked', 'kept', 'music', 1, '{}' FROM library_file f WHERE f.id = (SELECT max(library_file_id) FROM"
 			" music_tag_file);"
 			"UPDATE music_tag_file SET recycle_id = (SELECT max(id) FROM import_recycle) WHERE library_file_id ="
-			" (SELECT max(library_file_id) FROM music_tag_file)", info->available_bytes);
+			" (SELECT max(library_file_id) FROM music_tag_file)", info->available_bytes * 2);
 		axis_test_db_exec(fx->t->db, sql);
 		reply = get_as(fx, fx->admin, "/music/tags/plans/1?ticks=yes&tick_release=yes");
 		assert_contains(reply.body, " of earlier runs. None of these albums fits, and Axis would write none of them.");
@@ -14175,6 +14233,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-look-right", Fixture, NULL, test_tag_plan_right);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-write-part", Fixture, NULL, test_tag_plan_write_part);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hundred", Fixture, NULL, test_tag_plan_hundred);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-confirm-counts", Fixture, NULL, test_tag_plan_confirm_counts);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hundred-slide", Fixture, "slide", test_tag_plan_hundred);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room", Fixture, WITH_IMPORTS, test_tag_plan_room);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room-part", Fixture, WITH_IMPORTS, test_tag_plan_room_part);

@@ -998,6 +998,87 @@ put_songs(
 	}
 }
 
+/* Another group than the one that this process makes files with, which it may
+ * give a file: one it is in, or any for the system's administrator.  -1: there
+ * is none here. */
+static gid_t
+another_group(void)
+{
+	gid_t groups[64];
+	const gint n = geteuid() == 0 ? 0 : getgroups(G_N_ELEMENTS(groups), groups);
+	gint i;
+
+	if (geteuid() == 0)
+		return 12345;
+	for (i = 0; i < n; i++) {
+		if (groups[i] != getegid())
+			return groups[i];
+	}
+	return (gid_t)-1;
+}
+
+/* An access list as the system stores it: the owner may read and write, the
+ * user 12345 and the group may read, others nothing. */
+static const guint8 an_access_list[] = { 2, 0, 0, 0, 1, 0, 6, 0, 0xff, 0xff, 0xff, 0xff, 2, 0, 4, 0, 0x39, 0x30, 0, 0,
+	4, 0, 4, 0, 0xff, 0xff, 0xff, 0xff, 0x10, 0, 4, 0, 0xff, 0xff, 0xff, 0xff, 0x20, 0, 0, 0, 0xff, 0xff, 0xff, 0xff };
+
+/* Gives each song a mode, a group, an access list, an attribute and a time that
+ * a new file does not get by itself. */
+static void
+give_attributes(Fixture *fx)
+{
+	const struct timespec old[2] = { { 1500000000, 0 }, { 1500000000, 123456789 } };
+	const gid_t group = another_group();
+	guint i;
+
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *path = song_path(fx, i);
+
+		if (group == (gid_t)-1)
+			g_test_message("this user is in one group only: the group is not tested");
+		else
+			g_assert_cmpint(chown(path, (uid_t)-1, group), ==, 0);
+		g_assert_cmpint(g_chmod(path, 0640), ==, 0);
+		g_assert_cmpint(setxattr(path, "user.baloo.rating", "8", 1, 0), ==, 0);
+		if (setxattr(path, "system.posix_acl_access", an_access_list, sizeof(an_access_list), 0) != 0) {
+			g_assert_cmpint(errno, ==, ENOTSUP);
+			g_test_message("this disk keeps no access lists: they are not tested");
+		}
+		g_assert_cmpint(utimensat(AT_FDCWD, path, old, 0), ==, 0);
+	}
+}
+
+/* The song @n has what its original had when it was compared, and with @date
+ * its time too. */
+static void
+assert_attributes(
+	Fixture  *fx,
+	guint     n,
+	gboolean  date
+){
+	g_autofree gchar *path = song_path(fx, n);
+	const gid_t group = another_group();
+	guint8 list[128];
+	gchar rating = 0;
+	gssize length;
+	struct stat st;
+
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	g_assert_cmpuint(st.st_mode & 07777, ==, 0640);
+	g_assert_cmpuint(st.st_uid, ==, fx->st[n].st_uid);
+	g_assert_cmpuint(st.st_gid, ==, fx->st[n].st_gid);
+	if (group != (gid_t)-1)
+		g_assert_cmpuint(st.st_gid, ==, group);
+	g_assert_cmpint(getxattr(path, "user.baloo.rating", &rating, 1), ==, 1);
+	g_assert_cmpint(rating, ==, '8');
+	length = getxattr(path, "system.posix_acl_access", list, sizeof(list));
+	if (length >= 0)
+		g_assert_cmpmem(list, length, an_access_list, sizeof(an_access_list));
+	else
+		g_assert_cmpint(errno, ==, ENOTSUP);
+	g_assert_cmpint(st.st_mtim.tv_sec == 1500000000 && st.st_mtim.tv_nsec == 123456789, ==, date);
+}
+
 /* The album in the store, its files scanned, matched and recognized. */
 static void
 make_album(Fixture *fx)
