@@ -32,8 +32,7 @@
 #define FIX_PAGE  "/music/settings/fix-tags"
 #define FIX_PLACE "fix-tags"
 
-#define NOT_YET "This version of Axis does not rename albums yet, has no button that puts a written album back later, " \
-	"and does not remove the originals after a time."
+#define NOT_YET "This version of Axis does not rename albums yet, and has no button that puts a written album back later."
 
 /* (design.md section 13: the card and the confirmation both say it.) */
 #define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began."
@@ -46,7 +45,8 @@
 HtmxNode *
 axis_music_web_fix_card(
 	AxisMusic   *self,
-	HtmxRequest *request
+	HtmxRequest *request,
+	guint64      held
 ){
 	HtmxNode *card = axis_web_storage_card("Fix tags");
 	AxisWebActionRow *row = axis_web_action_row_new(request);
@@ -60,6 +60,14 @@ axis_music_web_fix_card(
 	ADD(card, axis_web_storage_text("help", on ? NOT_YET " The switch stays on when you update Axis." : NOT_YET));
 	ADD(card, axis_web_storage_text("help", "Whether it is on or off, Axis can compare the tags of your files with "
 		"what it would write, which only reads them. Tag plans has the comparisons."));
+	if (held > 0) {
+		g_autofree gchar *bytes = axis_web_browser_format_size(held);
+		g_autofree gchar *said = g_strdup_printf("Fix tags keeps %s of files in the recycle folders of your disks now, and "
+			"removes them after their time. While the Music module is off, nothing removes them. Tag plans says which of them "
+			"Axis keeps without an end, if there are any, and why.", bytes);
+
+		ADD(card, axis_web_storage_text("help", said));
+	}
 	if (on)
 		ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, FIX_PAGE, "Switch Fix tags off"),
 			axis_web_auth_hidden("switch", "off"));
@@ -200,7 +208,9 @@ switch_run(
 		g_set_error(&work->error, AXIS_ERROR, AXIS_ERROR_SETTING, "Axis has no settings to store it in");
 		return;
 	}
-	(void)axis_settings_set(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS, work->on ? "true" : "false", &work->error);
+	if (axis_settings_set(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS, work->on ? "true" : "false", &work->error) &&
+	    !work->on)
+		(void)axis_music_fix_run_stop_any(self, &work->error);
 }
 
 static HtmxResponse *

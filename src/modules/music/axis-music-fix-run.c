@@ -102,6 +102,48 @@ axis_music_fix_run_wait_s(
 	return DAY_S - into;
 }
 
+/* @a + @b, at most the largest number there is. */
+static guint64
+plus(
+	guint64 a,
+	guint64 b
+){
+	return a > G_MAXUINT64 - b ? G_MAXUINT64 : a + b;
+}
+
+guint64
+axis_music_fix_all_room(
+	guint64 free_bytes,
+	guint64 floor_bytes,
+	guint64 held_bytes
+){
+	const guint64 all = plus(free_bytes, held_bytes);
+
+	return all > floor_bytes ? all - floor_bytes : 0;
+}
+
+AxisMusicFixRoom
+axis_music_fix_run_room_of(
+	guint64 all_bytes,
+	guint64 free_bytes,
+	guint64 floor_bytes,
+	guint64 held_bytes,
+	guint64 needs_bytes,
+	guint   share
+){
+	const guint64 most = all_bytes / 100 * MIN(share, 90);
+	/* What the album's new files must leave free: the floor, and what is not
+	 * Fix tags' to take. */
+	const guint64 leaves = plus(plus(needs_bytes, floor_bytes), all_bytes - most);
+
+	if (needs_bytes > most)
+		return AXIS_MUSIC_FIX_ROOM_NEVER;
+	if (held_bytes <= most - needs_bytes && free_bytes >= leaves)
+		return AXIS_MUSIC_FIX_ROOM_FITS;
+	/* (Not even with every original gone.) */
+	return plus(free_bytes, held_bytes) < leaves ? AXIS_MUSIC_FIX_ROOM_DISK : AXIS_MUSIC_FIX_ROOM_SHARE;
+}
+
 AxisMusicFixRoom
 axis_music_fix_run_room(
 	guint64 free_bytes,
@@ -110,19 +152,8 @@ axis_music_fix_run_room(
 	guint64 needs_bytes,
 	guint   share
 ){
-	/* (The room without what Fix tags itself holds of it: the same at the
-	 * run's start and in its middle.) */
-	const guint64 all = free_bytes > G_MAXUINT64 - held_bytes ? G_MAXUINT64 : free_bytes + held_bytes;
-	const guint64 room = all > floor_bytes ? all - floor_bytes : 0;
-	const guint64 most = room / 100 * MIN(share, 90);
-
-	if (needs_bytes > most)
-		return AXIS_MUSIC_FIX_ROOM_NEVER;
-	if (held_bytes > most - needs_bytes)
-		return AXIS_MUSIC_FIX_ROOM_SHARE;
-	if (free_bytes < needs_bytes || free_bytes - needs_bytes < floor_bytes)
-		return AXIS_MUSIC_FIX_ROOM_DISK;
-	return AXIS_MUSIC_FIX_ROOM_FITS;
+	return axis_music_fix_run_room_of(axis_music_fix_all_room(free_bytes, floor_bytes, held_bytes), free_bytes, floor_bytes,
+		held_bytes, needs_bytes, share);
 }
 
 guint64
@@ -169,7 +200,8 @@ disk_free(gpointer data)
 
 /* The room of the batch's albums, one after another as a run comes to them:
  * each new file takes room of the disk, and its original stays in the recycle
- * folder and counts as held. */
+ * folder and counts as held, until its period ends (has_room() of
+ * axis-music-fix-tags-run.c). */
 static gboolean
 room_on(
 	AxisMusic          *self,
@@ -183,6 +215,7 @@ room_on(
 	const guint share = axis_music_fix_tags_room_share(self);
 	const guint64 floor_bytes = axis_music_fix_floor_bytes(self);
 	AxisMusicFixDisk *disk = NULL;
+	AxisMusicFixHeld held = { 0 };
 	guint64 room = 0;
 	guint i;
 
@@ -209,15 +242,26 @@ room_on(
 			disk->online = info != NULL && info->state == AXIS_VOLUME_ONLINE;
 			disk->known = disk->online && info->has_space;
 			room = disk->known ? info->available_bytes : 0;
-			if (volume > 0 && !axis_music_fix_held_bytes(self, volume, &disk->held, error))
+			memset(&held, 0, sizeof(held));
+			if (volume > 0 && !axis_music_fix_held(self, volume, &held, error))
 				return FALSE;
-			disk->most = room + disk->held > floor_bytes ? (room + disk->held - floor_bytes) / 100 * MIN(share, 90) : 0;
+			disk->held = held.bytes;
+			disk->most = axis_music_fix_all_room(room, floor_bytes, held.bytes) / 100 * MIN(share, 90);
 		}
 		disk->albums++;
 		disk->bytes += (gint64)needs;
-		if (volume == 0 || (disk->known && axis_music_fix_run_room(room - (guint64)disk->fit_bytes, floor_bytes,
-		    disk->held + (guint64)disk->fit_bytes, needs, share) != AXIS_MUSIC_FIX_ROOM_FITS))
+		if (volume == 0)
 			continue;
+		/* (An album waits behind one that waits on its disk.) */
+		if (disk->known && (disk->waits > 0 || axis_music_fix_run_room(room - (guint64)disk->fit_bytes, floor_bytes,
+		    disk->held + (guint64)disk->fit_bytes, needs, share) != AXIS_MUSIC_FIX_ROOM_FITS)) {
+			if (axis_music_fix_run_room(room + held.ending, floor_bytes, held.bytes - held.ending, needs, share) ==
+			    AXIS_MUSIC_FIX_ROOM_FITS) {
+				disk->waits++;
+				batch->waits++;
+			}
+			continue;
+		}
 		disk->fits++;
 		disk->fit_bytes += (gint64)needs;
 		batch->fits++;
@@ -390,7 +434,7 @@ confirm_on(
 		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The plan changed since the page was shown, so nothing was "
 			"confirmed. Look at it again.");
 	/* (A run would come to the end of it without a file written.) */
-	if (batch.fits == 0)
+	if (batch.fits + batch.waits == 0)
 		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, AXIS_MUSIC_FIX_NO_ROOM);
 	params[1] = groups;
 	params[2] = ask->partial ? "true" : "false";
@@ -514,6 +558,26 @@ axis_music_fix_run_stop(
 	ok = axis_music_fix_run_queue(conn, TRUE, error);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
+}
+
+gboolean
+axis_music_fix_run_stop_any(
+	AxisMusic  *self,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GError) local = NULL;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (!axis_db_pool_exec(self->pool, "SELECT id FROM music_tag_run WHERE state IN ('waiting', 'running')", 0, NULL, &row,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0 || axis_music_fix_run_stop(self, row_int(row, 0, 0), &local) ||
+	    g_error_matches(local, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND))
+		return TRUE;
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
 }
 
 gboolean

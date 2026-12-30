@@ -897,17 +897,108 @@ that it is written in part. If that happens to the first album, this version of
 Axis writes no other album. For the first album, choose one that no other
 program uses at that time.
 
-This version of Axis has no button that puts a written album back later. It
-also doesn't remove the originals after a time, so they take up room in the
-recycle folder. When they reach their share of the disk's free room, Axis
-writes no more albums there: a run leaves each album that doesn't fit as it is,
-and ends. The page that you confirm says how many of the albums fit. If none
-fits, there is no button.
+This version of Axis has no button that puts a written album back later.
 
-To stop a run, select **Stop writing** on the page of the plan. Axis finishes
-the album in hand, or puts it back. The albums that it didn't come to need a
-new confirmation, on a page that you open again. If the disk of the album in
-hand is gone, Axis tries three times more, 10 minutes apart. Then it leaves the
+#### How long Axis keeps the originals
+
+Axis keeps each original for as long as **Keep replaced files** says, and at
+least a day, counted from the end of the write of its album. The album's page
+says until when. Then Axis reads every song of the album. If each song is the
+file that Axis wrote, or has the audio of its original with other tags that a
+player can read past, the next hourly cleanup removes the album's originals,
+all of them together. Right before that, the cleanup checks that the song is
+still the file that Axis read. This goes on when Fix tags is switched off, and
+stops while the Music module is off.
+
+Axis keeps an original longer in these cases:
+
+- The album is the first one, until you select **They look right**. If you
+  remove the album from Axis, that answer isn't needed any more, and the rule for
+  removed albums applies.
+- The album is written in part, until a later run writes it whole.
+- A song isn't at its place on the disk, is on another disk, or no longer has
+  the audio of its original where a player finds it. The original can then be
+  the only good copy.
+- Axis can't open the song or its folder, for example because the folder is a
+  symbolic link now, or its rights changed. The other albums of the disk aren't
+  affected.
+- Something changed an original in the recycle folder. Axis leaves both files
+  where they are, and changes neither.
+- The disk is offline or read-only, or another program holds the song.
+
+One such song keeps the originals of the whole album, without an end. The
+album's page and the page of the run say which file it is and why, and a notice
+says so for a week. Axis looks at the album again each day. When every song is
+as it should be, the originals go. If you know better, you can
+[let them go yourself](#let-originals-go-that-axis-keeps).
+
+After a restart of the server, Axis can find that the power was cut before the
+disk had stored a song that it wrote. It then puts that song's original back,
+keeps the others of the album, and says so in the album's history.
+
+If you remove an album from Axis, the same check decides about its originals,
+once **Keep replaced files** has passed since the removal, and at least a day. If
+a song is missing or damaged, or you moved the songs to the recycle folder with
+the album, Axis keeps the originals without an end. The page **Originals that
+Axis keeps** still lists them, with the name that the album had. They are in the
+`.axis-recycle` folder at the top of the disk.
+
+#### Let originals go that Axis keeps
+
+Axis never gives up an original that can be the only good copy, so the ones
+that it keeps without an end take up room until you decide. Let them go if you
+played the songs and they are fine, or if you don't want the album any more:
+
+1. Open **Media**, then **Music**, then **Tag plans**.
+2. In the **Originals that Axis keeps** card, select **See these originals**.
+   The card is there only while Axis keeps such originals. The page says for
+   each album which file is the reason, and since when.
+3. Select **Let these originals go** for one album, or **Let all of these
+   originals go** at the end of the page.
+4. Read how many originals go, of which albums, and when. Then select **Let
+   these originals go**.
+
+Like every replaced file, the originals then stay in the recycle folder for as
+long as **Keep replaced files** says, and at least a day. The next hourly
+cleanup after that deletes them for good, whatever the songs are by then. Until
+then, you can copy them from the `.axis-recycle` folder. After that, you can't
+get them back.
+
+You can also delete such originals from the `.axis-recycle` folder yourself.
+Axis notices within a day, and no longer counts them.
+
+#### Room for the originals
+
+The originals of a run can take up a share of each disk's free room, 50 percent
+by default. When they reach it, the run waits until enough of them are removed,
+and goes on by itself. A large collection on a small disk can take many days.
+No other run can start in that time. The page that you confirm says how many of
+the albums fit now, how many wait, and how many never fit. If none can be
+written, there is no button.
+
+An import comes first. When an import waits for room on a disk, or something
+else took the room that Fix tags leaves free, the run pauses on that disk, and
+a notice says so. Axis looks again every 10 minutes. If the other files are to
+stay there, stop the run and confirm the albums again: Axis then measures the
+room anew.
+
+If you switch Fix tags off, the run ends too, as with **Stop writing**.
+
+#### Follow or stop a run
+
+To see how far a run is, select **Open the run** on the page of the plan, or
+select it under **The last runs of Fix tags** on **Tag plans**. The page of the
+run says which album Axis is writing, what the run waits for and until when,
+how much it keeps on each disk, and which albums it didn't write whole and why.
+
+One notice says when a run ends. Another one names the albums that a run left
+written in part. A third one names the albums with a song that wasn't as Fix tags
+left it when the time of its original was over.
+
+To stop a run, select **Stop writing** on the page of the run or of the plan.
+Axis finishes the album in hand, or puts it back. The albums that it didn't
+come to need a new confirmation, on a page that you open again. If the disk of
+the album in hand is gone, Axis tries three times more, 10 minutes apart. Then it leaves the
 album written in part, and the run ends.
 
 Axis doesn't write an album in these cases, and the plan says which one it is:
@@ -919,7 +1010,7 @@ Axis doesn't write an album in these cases, and the plan says which one it is:
 | It changed since its plan | Compare the album again |
 | Its files are on more than one disk | Nothing: Axis leaves the album as it is |
 | There is not room on its disk | Free some room, or raise the share in **Music settings** |
-| The originals that Fix tags keeps took up its share of the room | Free some room, or raise the share in **Music settings**. Then compare the album again |
+| The originals that Fix tags keeps took up its share of the room | Too many of them wait for your answer, are of albums that are written in part, or are kept because a song isn't as it should be. Decide about those albums, [let the originals go](#let-originals-go-that-axis-keeps), or raise the share in **Music settings**. Then compare the album again |
 
 ### Choose what Fix tags keeps in every album
 
@@ -1132,10 +1223,12 @@ To remove it and keep its files:
 
 1. On its page, select **Remove**.
 2. Read what removing does. The page says how many audio files the album
-   has and the folder they're in. Select **Remove**.
+   has and the folder they're in. If Fix tags keeps originals of the album, the
+   page also says how many, and what becomes of them. Select **Remove**.
 
 Axis stops looking after the album. Its files in the Music folder stay
-where they are: nothing is deleted. Its details stay known, and
+where they are. Only originals that Fix tags keeps can be deleted later; see
+[How long Axis keeps the originals](#how-long-axis-keeps-the-originals). Its details stay known, and
 **History** keeps its name. You can add it again later. No follow of an
 artist adds it again; see
 [What no follow adds](42-follow-an-artist.md#what-no-follow-adds).
@@ -1275,8 +1368,7 @@ it.
 
 - Play a song for someone who isn't an administrator, or convert a song
   that a browser can't play. See [Play music in Axis](40-play-music-in-axis.md).
-- Put an album back after Fix tags wrote it, or remove the originals that Fix
-  tags keeps.
+- Put an album back after Fix tags wrote it.
 - Write tags into Ogg Vorbis, Opus or M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
@@ -1498,6 +1590,13 @@ it.
   and `/web/music/tag-plan-*`), mostly on rows that the tests make. Not tested: a disk that is mounted
   read-only, a real crash of Axis (the tests leave a job's thread where it
   is, and take its job back), and a real collection.
+- What becomes of the originals that Fix tags keeps, and a run that waits for
+  room, are covered by `tests/test-music-fix-release.c`. The page of a run and
+  the notices are covered by `tests/test-web-music.c`
+  (`/web/music/tag-run-progress`, `/web/music/tag-run-notices`,
+  `/web/music/tag-run-kept`, `/web/music/tag-kept-let-go`,
+  `/web/music/tag-remove-says`). Not tested: a period
+  that really passes (the tests set the time), and two disks in one run.
 - Not run against a real download of music, or against files that
   other taggers wrote. The import with M4A or Ogg Vorbis files isn't
   covered by a test of the import; an Opus album is. The music wording of the confirmation page of **Refuse this

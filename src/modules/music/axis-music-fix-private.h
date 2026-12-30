@@ -194,9 +194,31 @@ axis_music_fix_run_seconds(
 	guint  rate_mb
 );
 
-/* The room of the disk @volume that Fix tags holds in the recycle folder: the
- * originals of the songs that it wrote, and its own files where an original
- * was put back. */
+/**
+ * AxisMusicFixHeld:
+ * @bytes: the room of a disk that Fix tags holds in the recycle folder: the
+ *   originals of the songs that it wrote, and its own files where an original
+ *   was put back
+ * @ending: of these, those that go at the end of a period, or whose period
+ *   ended less than a day ago
+ * @first_s: in how many seconds the first of those periods ends, 0 for now
+ */
+typedef struct
+{
+	guint64 bytes;
+	guint64 ending;
+	gint64  first_s;
+} AxisMusicFixHeld;
+
+gboolean
+axis_music_fix_held(
+	AxisMusic         *self,
+	gint64             volume,
+	AxisMusicFixHeld  *held,
+	GError           **error
+);
+
+/* The same, its @bytes alone. */
 gboolean
 axis_music_fix_held_bytes(
 	AxisMusic  *self,
@@ -223,7 +245,7 @@ typedef enum
 {
 	AXIS_MUSIC_FIX_ROOM_FITS = 0,
 	AXIS_MUSIC_FIX_ROOM_SHARE,	/* once originals that Fix tags holds there are gone */
-	AXIS_MUSIC_FIX_ROOM_DISK,	/* others took the room that imports need */
+	AXIS_MUSIC_FIX_ROOM_DISK,	/* others took room, so that this would not do */
 	AXIS_MUSIC_FIX_ROOM_NEVER	/* the album is larger than the share */
 } AxisMusicFixRoom;
 
@@ -232,6 +254,28 @@ typedef enum
  * hold. */
 AxisMusicFixRoom
 axis_music_fix_run_room(
+	guint64 free_bytes,
+	guint64 floor_bytes,
+	guint64 held_bytes,
+	guint64 needs_bytes,
+	guint   share
+);
+
+/* What of a disk is free beyond what imports leave free, with what Fix tags
+ * holds there counted as free. */
+guint64
+axis_music_fix_all_room(
+	guint64 free_bytes,
+	guint64 floor_bytes,
+	guint64 held_bytes
+);
+
+/* The same as axis_music_fix_run_room() for a run that found @all_bytes of room
+ * on the disk (axis_music_fix_all_room()) when it first came to it: what is not
+ * its share of that stays for others, whatever they took since. */
+AxisMusicFixRoom
+axis_music_fix_run_room_of(
+	guint64 all_bytes,
 	guint64 free_bytes,
 	guint64 floor_bytes,
 	guint64 held_bytes,
@@ -277,6 +321,41 @@ gboolean
 axis_music_fix_run_wake(
 	AxisMusic  *self,
 	GError    **error
+);
+
+/* One run of the job music.tags_release (axis-music-fix-release.c): the
+ * originals whose period is over are let go, for the cleanup of the recycle
+ * folders to remove.  @context: %NULL in tests. */
+gboolean
+axis_music_fix_release(
+	AxisMusic       *self,
+	AxisJobContext  *context,
+	GError         **error
+);
+
+/* The originals that are kept without an end for what a look at their songs
+ * found, those of the album @album or (0) of all, in the order of their albums:
+ * the row's id, the album's (also of one that is gone), the size, the reason
+ * (NULL: kept with another song's of the album), since when, the original's
+ * path, its place in the recycle folder, the disk's name, the album's title, the
+ * name it had, its id again when it is in Axis, else 0, and its title's. */
+gboolean
+axis_music_fix_kept_rows(
+	AxisDbConn    *conn,
+	gint64         album,
+	AxisDbResult **rows,
+	GError       **error
+);
+
+/* The cleanup removes the originals @ids (an array's text) in @keep_s seconds,
+ * whatever their songs are by then. */
+gboolean
+axis_music_fix_kept_end_rows(
+	AxisDbConn   *conn,
+	const gchar  *ids,
+	gint64        keep_s,
+	guint        *ended,
+	GError      **error
 );
 
 /* The run @run is over: it was @stopped, or has no album left. */

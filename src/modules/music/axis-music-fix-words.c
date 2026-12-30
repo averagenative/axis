@@ -47,9 +47,10 @@ static const Words album_reasons[] = {
 	  "again." },
 	{ "several_disks", "Its files are on more than one disk." },
 	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
-	{ "share_full", "The originals that Fix tags keeps took up its share of the room on the disk, and this version of Axis "
-	  "cannot remove them. Nothing of the album was written. Free some room, or raise the share in Music settings, and "
-	  "compare it again." },
+	{ "share_full", "The originals that Fix tags keeps took up its share of the room on the disk, and too many of them have no "
+	  "end to their time, because their albums are written only in part or wait for your answer, or because a song is not as it should be. Nothing of the album was "
+	  "written. Decide about those albums, or about the originals that Axis keeps, which Tag plans leads to, or raise the "
+	  "share in Music settings, and compare it again." },
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped. Some of its files may have the "
 	  "new tags, and some may be the originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },
@@ -139,6 +140,17 @@ static const Words file_reasons[] = {
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },
+	/* (Why its original is kept, when the look before its removal found that the
+	 * song is not as it should be.) */
+	{ "song_gone", "The song is gone from its place" },
+	{ "song_unknown", "Another file has the song's name, and no scan has seen it yet" },
+	{ "song_changed", "The song is not the audio of its original where a player finds it. The song can be damaged, or "
+	  "a program changed more than its tags, such as its volume" },
+	{ "song_damaged", "The song is damaged, although no program wrote into it" },
+	{ "song_elsewhere", "The song is on another disk now, or in no library folder" },
+	{ "not_opened", "Axis cannot open the song, its folder or its original, although their disk answers. A symbolic link in the "
+	  "path, the rights of the folder or a damaged part of the disk can be the cause" },
+	{ "record_gone", "Axis no longer knows which song it is the original of" },
 	{ "no_exchange", "Its disk cannot exchange the names of two files" },
 	{ NULL, NULL }
 };
