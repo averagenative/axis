@@ -13046,15 +13046,17 @@ tag_plan_room(
 		assert_contains(reply.body, ">Write these tags</button>");
 		save_page("tag-plan-room-part.html", reply.body);
 		axis_test_reply_clear(&reply);
-		/* What earlier runs hold there: the same as the disk has free, so that
-		 * the share is all taken. */
+		/* What earlier runs hold there: twice what the disk has free, so that
+		 * the share is more than taken, also when another program frees some of
+		 * the disk meanwhile.  (With as much as is free, a little more room let
+		 * the small album in.) */
 		g_free(sql);
 		sql = g_strdup_printf("INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state,"
 			" owner_module, owner_id, owner_items) SELECT f.volume_id, f.rel_path, '.axis-recycle/made-up.mp3', %" G_GUINT64_FORMAT ","
 			" f.inode, 'linked', 'kept', 'music', 1, '{}' FROM library_file f WHERE f.id = (SELECT max(library_file_id) FROM"
 			" music_tag_file);"
 			"UPDATE music_tag_file SET recycle_id = (SELECT max(id) FROM import_recycle) WHERE library_file_id ="
-			" (SELECT max(library_file_id) FROM music_tag_file)", info->available_bytes);
+			" (SELECT max(library_file_id) FROM music_tag_file)", info->available_bytes * 2);
 		axis_test_db_exec(fx->t->db, sql);
 		reply = get_as(fx, fx->admin, "/music/tags/plans/1?ticks=yes&tick_release=yes");
 		assert_contains(reply.body, " of earlier runs. None of these albums fits, and Axis would write none of them.");
