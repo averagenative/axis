@@ -6117,6 +6117,19 @@ test_standing_unsure_relook(Fixture *fx, gconstpointer data)
 		report = pick_up(fx);
 		g_assert_cmpuint(report.added + report.left_out, ==, 0);
 	}
+	/* The plan would refuse the dynamic metadata too: it is told of it. */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AxisMediaInfo) info = NULL;
+		AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+
+		g_assert_no_error(error);
+		g_assert_true(axis_probe_load_info(conn, files[5], &info, &error));
+		g_assert_no_error(error);
+		axis_db_pool_release(fx->t->pool, conn);
+		g_assert_cmpstr(((const AxisMediaStream *)g_ptr_array_index(info->streams, 0))->hdr_note, ==,
+			AXIS_HDR_NOTE_DYNAMIC_OTHER);
+	}
 	/* Each is asked for and planned as the setting has it. */
 	work_through(fx, run);
 	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
@@ -6124,6 +6137,26 @@ test_standing_unsure_relook(Fixture *fx, gconstpointer data)
 			g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
 				" AND file_id = %" G_GINT64_FORMAT, run, files[i]), ==, "done");
 	}
+
+	/* A file with no size cannot be counted at it: its reason comes back, so
+	 * it is not looked at again. */
+	arrived_movie(fx, "Misty Vale (2010)", 12);
+	sql(fx, "UPDATE library_file SET size = 0 WHERE id = %" G_GINT64_FORMAT, files[6]);
+	sql(fx, "UPDATE media_info SET file_size = 0, hdr_format = 'sdr', hdr_uncertain = false WHERE file_id = %"
+		G_GINT64_FORMAT, files[6]);
+	sql(fx, "UPDATE media_stream SET hdr_format = 'sdr', hdr_uncertain = false WHERE file_id = %" G_GINT64_FORMAT
+		" AND kind = 'video'", files[6]);
+	sql(fx, "UPDATE conversion_run_excluded SET reason = 'facts_missing' WHERE file_id = %" G_GINT64_FORMAT, files[6]);
+	g_free(looked);
+	looked = g_strdup(Q(fx, "SELECT added_at::text FROM conversion_run_excluded WHERE file_id = %" G_GINT64_FORMAT,
+		files[6]));
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpuint(report.left_out, ==, 0);
+	g_assert_cmpstr(Q(fx, "SELECT added_at::text FROM conversion_run_excluded WHERE file_id = %" G_GINT64_FORMAT,
+		files[6]), ==, looked);
+	sql(fx, "UPDATE library_file SET size = 1500000 WHERE id = %" G_GINT64_FORMAT, files[6]);
+	sql(fx, "UPDATE media_info SET file_size = 1500000 WHERE file_id = %" G_GINT64_FORMAT, files[6]);
 
 	/* No checks on besides: that setting's own reasons. */
 	set(fx, AXIS_CONVERSION_SETTING_NO_CHECKS, "true");
@@ -6171,6 +6204,12 @@ test_list_unsure_own_size(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
 		" AND file_id = %" G_GINT64_FORMAT " AND mid = size AND corrected_from IS NULL AND prior_mid IS NULL"
 		" AND kind = '%d/software/h264/1080p/high'", run, quiet, AXIS_ESTIMATE_MODEL_VERSION), ==, 1);
+
+	/* With no checks on besides, as that setting has it. */
+	set(fx, AXIS_CONVERSION_SETTING_NO_CHECKS, "true");
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND corrected_from = 5 AND prior_mid = size", run, quiet), ==, 1);
 }
 
 /*
