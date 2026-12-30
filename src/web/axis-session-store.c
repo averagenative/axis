@@ -697,6 +697,11 @@ axis_session_store_put_user(
 		g_hash_table_remove(self->users_by_name, old->username);
 
 	copy = axis_user_copy(user);
+	/* An epoch never goes back.  Two changes of an account can be answered
+	 * in the other order than they were made in: the older copy would end
+	 * what was made since, and bring back what the newer change ended. */
+	if (old != NULL)
+		copy->epoch = MAX(copy->epoch, old->epoch);
 	add_user(self, copy);
 	drop_sessions_of(self, copy->id, keep_if_valid_for, copy);
 

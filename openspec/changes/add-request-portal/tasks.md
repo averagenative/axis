@@ -207,7 +207,7 @@ After the first review (`design.md`, "As built in P2", "After the review"):
 
 After the review of `add-portal-invites` (its slice S0):
 
-- [x] 2.91 "End portal sessions" moves the account's epoch, in one transaction with deleting the rows, and a login through the portal API is refused when the account or its epoch changed since it was begun. A login that was under way: `/portal/api/cut-off/` `end`, `disable`, `password`, `role` and `delete`, `/portal/api/end-sessions/is-the-end` and `/portal/api/end-sessions/between-the-two`. Killed after the answer: `/portal/api/end-sessions/killed-at-that-moment`. `/portal/api/end-sessions/fails-whole` and `/portal/api/end-sessions/engine-untouched`; a revoked token in `/portal/api/cut-off/token`; the engine's own login in `/web/auth/cut-off-during-login`.
+- [x] 2.91 "End portal sessions" moves the account's epoch, in one transaction with deleting the rows, and a login through the portal API is refused when the account or its epoch changed since it was begun. A login that was under way: `/portal/api/cut-off/` `end`, `disable`, `password`, `role` and `delete`, `/portal/api/end-sessions/is-the-end` and `/portal/api/end-sessions/between-the-two`. Killed after the answer: `/portal/api/end-sessions/killed-at-that-moment`. `/portal/api/end-sessions/fails-whole` and `/portal/api/end-sessions/engine-untouched`; a revoked token in `/portal/api/cut-off/token`; the engine's own login in `/web/auth/cut-off-during-login`. After its review: an account's epoch in memory never goes back (`/portal/api/end-sessions/older-answer`), and a change whose answer was lost is found out by the next login (`/portal/api/end-sessions/answer-lost`).
 
 Gate:
 

@@ -556,6 +556,28 @@ answer(
 	login->done(&result, login->user_data);
 }
 
+/*
+ * Whether the account of @login's name, as this daemon knows it, is no longer
+ * the one of the beginning of the login, or no longer under its epoch: it was
+ * changed, or its sessions were ended, during the login.
+ */
+static gboolean
+changed_meanwhile(Login *login)
+{
+	const AxisUser *account = axis_session_store_find_user(login->auth->sessions, login->username);
+
+	return account == NULL || account->id != login->account_id || account->epoch != login->account_epoch;
+}
+
+/* What the log says of a login with the right password that was refused for
+ * the account's state: what is known, and no cause that is only likely. */
+static const gchar *
+refused_why(Login *login)
+{
+	return changed_meanwhile(login) ? " (the account was changed or its sessions were ended during the login)" :
+		" (the database and the daemon's memory did not agree about the account)";
+}
+
 /* On the main loop. */
 static void
 login_after(
@@ -566,7 +588,7 @@ login_after(
 	Login *login = data;
 	gint64 now = axis_web_auth_now_monotonic(self);
 	const AxisUser *cached = NULL;
-	gboolean moved = FALSE;
+	const gchar *why = " (wrong password)";
 	gboolean ok;
 
 	self->portal_hashing = FALSE;
@@ -588,6 +610,8 @@ login_after(
 	if (ok) {
 		cached = axis_session_store_get_user(self->sessions, login->user->id);
 		ok = cached != NULL && !cached->disabled && cached->role == AXIS_USER_ROLE_REQUESTER;
+		if (!ok)
+			why = refused_why(login);
 	}
 	/* And the same account under the same epoch from the beginning of the
 	 * login to now.  A login that waited or was being checked while an
@@ -595,10 +619,22 @@ login_after(
 	 * password, the account itself) ends with it: whichever side of that
 	 * change the worker read the account on, it leaves no session and no
 	 * remembered browser. */
-	if (ok) {
-		moved = login->user->id != login->account_id || login->user->epoch != login->account_epoch ||
-			cached->epoch != login->account_epoch;
-		ok = !moved;
+	if (ok && (login->user->id != login->account_id || login->user->epoch != login->account_epoch ||
+	           cached->epoch != login->account_epoch)) {
+		ok = FALSE;
+		why = refused_why(login);
+		/* The database is ahead: a change was made there whose answer is
+		 * still to come, or was lost with its connection.  The memory
+		 * follows now, which ends what was there before, so that the next
+		 * login works.  This one stays refused, and so does each that was
+		 * begun before now.  (A requester has no session of the engine's
+		 * interface that a new password would have kept.) */
+		if (login->user->epoch > cached->epoch) {
+			g_autoptr(AxisUser) updated = axis_user_copy(cached);
+
+			updated->epoch = login->user->epoch;
+			axis_session_store_put_user(self->sessions, updated);
+		}
 	}
 
 	if (ok) {
@@ -629,8 +665,7 @@ login_after(
 		else
 			axis_web_auth_audit("portal login failed: user=%s reported_client=%s%s", login->user->username,
 				login->address, login->user->role != AXIS_USER_ROLE_REQUESTER ? " (not a requester)" :
-				login->user->disabled ? " (account disabled)" :
-				moved ? " (the account's sessions were ended while it was checked)" : " (wrong password)");
+				login->user->disabled ? " (account disabled)" : why);
 		answer(login, AXIS_PORTAL_LOGIN_REFUSED);
 	}
 	login_free(login);

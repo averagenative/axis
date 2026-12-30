@@ -28,7 +28,7 @@ There SHALL be a third role, requester, below the ordinary user. A requester SHA
 
 #### Scenario: Created by an administrator
 - **WHEN** an administrator creates the account `robin` with the role requester
-- **THEN** the account exists with that role and with both automatic-approval switches off
+- **THEN** the account exists with that role, and each of its automatic-approval switches starts as its setting `requests.new_auto_*` is (off by default)
 
 #### Scenario: No session for a requester
 - **WHEN** a session row exists for an account whose role is requester (written from outside, or left from before a role change)
