@@ -128,14 +128,13 @@ G_BEGIN_DECLS
  * album needs attention and is searched once a week. */
 #define AXIS_MUSIC_SEARCHES_BEFORE_ATTENTION 20
 
-/* How long a page (Add music's results, an artist's list) waits for a
- * look-up at MusicBrainz before it says that Axis is still asking, and asks
- * for the outcome by itself every two seconds.  The look-up goes on: one
- * request of it can take 44 seconds (its turn 4, the connection 30, the
- * answer 10; axis-meta-musicbrainz.c, get()), and a search sends two. */
+/* How long an artist's page waits for the artist's list from MusicBrainz
+ * before it says that Axis is still asking, and asks for the outcome by
+ * itself every two seconds; and how long Add music is held for its answers
+ * when it is read without script (else it is not held at all).  The look-up
+ * goes on: one request of it can take 44 seconds (its turn 4, the connection
+ * 30, the answer 10; axis-meta-musicbrainz.c, get()). */
 #define AXIS_MUSIC_META_WAIT_MS           4000
-/* How long the outcome of a search is kept for the pages that asked. */
-#define AXIS_MUSIC_LOOKUP_KEEP_S          60
 
 /* The job that fetches an album's releases in the background, after it is
  * added (or when an administrator's visit finds them never fetched): on the
@@ -409,9 +408,9 @@ axis_music_group_label(AxisMusicGroup group);
 gboolean
 axis_music_group_ticked(AxisMusicGroup group);
 
-/* Why an album of @group is not ticked, in a few words ("a single"). */
+/* What the albums of @group are, plural, in running words ("live albums"). */
 const gchar *
-axis_music_group_unticked_why(AxisMusicGroup group);
+axis_music_group_plural(AxisMusicGroup group);
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
 
@@ -1558,6 +1557,17 @@ axis_music_find_titles(
 	AxisMusic    *self,
 	const GArray *title_ids,
 	GHashTable  **albums,
+	GError      **error
+);
+
+/* How many albums in Music credit each of the artists @artist_ids
+ * (meta_music_artist): id (gint64 *) -> the count (GPOINTER_TO_UINT()); one
+ * with none is not there. */
+gboolean
+axis_music_count_of_artists(
+	AxisMusic    *self,
+	const GArray *artist_ids,
+	GHashTable  **counts,
 	GError      **error
 );
 

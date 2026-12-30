@@ -116,11 +116,21 @@ for.
    from Example Bay". Below them, **Albums** shows each album with its type,
    its year and its artist.
 
-   MusicBrainz often answers in a few seconds. When it takes longer than
-   four seconds, the page says "Still asking MusicBrainz", and the results
-   appear by themselves when they come. You can also reload the page. Axis
-   goes on with the same search either way, and doesn't ask MusicBrainz
-   twice.
+   The page opens at once with the artists and albums that match and that
+   Axis has stored already. An artist with albums in Axis has a mark that
+   says how many. Meanwhile, Axis asks MusicBrainz for the artists and for
+   the albums. Neither waits for the other, and each list fills in by itself
+   when its answer comes. You can add a stored album without waiting.
+
+   When MusicBrainz is busy, the list says "MusicBrainz is busy. Axis is
+   asking again." You don't have to select **Find** again: Axis asks again
+   by itself, with a longer pause each time, for about a minute while the
+   page is open. After that, the list says that Axis has stopped, and has a
+   **Try again** button.
+
+   In a browser that doesn't run scripts, the page waits up to four seconds
+   for MusicBrainz and shows the answer in the page. When the answer takes
+   longer, reload the page to see it.
 
 4. Choose a **Format profile** and a **Library folder** for the album. Both
    apply to the album that you add from this page. When there is only one
@@ -164,9 +174,12 @@ the Music module is on.
 Axis asks MusicBrainz at most once every 1.25 seconds for the whole
 installation, so the search box asks it little:
 
-- When an administrator presses Enter, or chooses a tab or a kind, Axis
-  asks MusicBrainz once, for the artists of that name. The albums are those
-  that Axis has stored already. To look for an album by its title on
+- When an administrator presses Enter, or chooses a tab or a kind, the
+  results open at once with the artists and albums that Axis has stored.
+  Axis asks MusicBrainz for the artists of that name meanwhile, and they
+  appear by themselves. For a minute after that, the same words, in **All**,
+  in **Music**, or on **Add music**, show the same answer without another
+  request. To look for an album by its title on
   MusicBrainz, select **Find "Bo Sample" on Add music** below the results.
 - While you type, the results that appear after each pause ask MusicBrainz
   nothing: they show the artists and albums that Axis has stored, and an
@@ -181,8 +194,10 @@ library only** under the tabs. Axis then asks MusicBrainz nothing, whoever
 searches. See [Search your library
 only](04-find-and-download-a-movie.md#search-your-library-only).
 
-When MusicBrainz doesn't answer, the results say "MusicBrainz did not
-answer: ..." and show the artists that Axis has stored instead.
+When MusicBrainz is busy, the results say so, and Axis asks again by itself,
+as on **Add music**. When MusicBrainz doesn't answer, the results say
+"MusicBrainz did not answer: ..." with a **Try again** button, and still show
+the artists that Axis has stored.
 
 ## Add an artist's albums
 
@@ -190,11 +205,14 @@ answer: ..." and show the artists that Axis has stored instead.
 
    The artist's page lists the artist's albums from MusicBrainz, grouped by
    type: **Albums**, **EPs**, **Singles**, **Live**, **Compilations**,
-   **Soundtracks**, **Remixes**, **Demos** and **Other**. The studio albums
-   and the EPs are ticked. The others are listed and not ticked, each with
-   why, such as "not ticked, as a single".
+   **Soundtracks**, **Remixes**, **Demos** and **Other**. Each type has a
+   list with the title, the year and the state of each album, and its heading
+   says how many albums it holds. The studio albums and the EPs are ticked to
+   start with. The other types aren't, and a line under the heading says so.
 
-2. Tick the albums that you want, and untick the ones you don't.
+2. Tick the albums that you want, and untick the ones you don't. To change a
+   whole type at once, select **Tick all** or **Untick all** under its
+   heading. Your ticks in the other types stay as they are.
 3. Choose a **Format profile** and a **Library folder**.
 4. Select **Add these albums**.
 
@@ -202,7 +220,8 @@ Axis adds only the albums that you left ticked, all at once, and gets their
 releases afterwards in the background, as for one album: twelve albums take
 about twelve seconds. It doesn't add a later album of the artist by itself:
 to add one, open the artist's page again. An album that Axis manages
-already shows its state, with a link to its page, and has no box to tick.
+already shows its state, such as **In your library** or **Wanted**, with a
+link to its page, and has no box to tick.
 Only the artist's own albums can be added from its page.
 
 The first time that an administrator opens an artist's page, Axis asks
@@ -1218,10 +1237,13 @@ it.
 | **Music** is missing from **Media** | The Music module is off. | Switch it on under **System**, then **General**, then **Modules**. |
 | The search box shows no album that you know exists | The search box shows only the albums that Axis has stored, and asks MusicBrainz for artists alone. | Select **Find "..." on Add music** below the results, or open the artist's page. |
 | "Press Enter to look for artists on MusicBrainz too." | The results were the ones that appear as you type, which ask MusicBrainz nothing. | Press Enter. |
-| "Still asking MusicBrainz" on **Add music** or an artist's page | MusicBrainz is slow or busy, and Axis is still waiting for its answer or asking again. | Wait: the page fills in by itself. It can take over a minute when the connection to MusicBrainz is slow. |
-| "MusicBrainz is turning requests away as busy at the moment. Try again in a minute." | MusicBrainz is busy with everyone's requests, and turned this one away each of the six times that Axis asked. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
+| "Asking MusicBrainz for artists." or "Asking MusicBrainz for albums." on **Add music** or in the results of the search box | Axis is waiting for MusicBrainz's answer. | Wait: the list fills in by itself. What Axis has stored already is shown meanwhile. |
+| "MusicBrainz is busy. Axis is asking again." | MusicBrainz is busy with everyone's requests and turned this one away. Nothing is wrong with your installation. | Wait with the page open: Axis asks again by itself for about a minute. |
+| "MusicBrainz is still busy. Axis asked again for about a minute, and has stopped." | MusicBrainz turned the request away each time. | Select **Try again**. |
+| "Axis no longer has MusicBrainz's answer to this search." | Axis restarted, or the page was in the background for a long time. | Select **Try again**. |
+| "Still asking MusicBrainz" on an artist's page | MusicBrainz is slow or busy, and Axis is still waiting for its answer or asking again. | Wait: the page fills in by itself. It can take over a minute when the connection to MusicBrainz is slow. |
+| "MusicBrainz is turning requests away as busy at the moment. Try again in a minute." on an artist's page | MusicBrainz is busy with everyone's requests, and turned this one away each of the six times that Axis asked. Nothing is wrong with your installation. | Select **Try again** in a minute. |
 | "Axis could not open a connection to MusicBrainz." | MusicBrainz's server refused the connection, or didn't open it within 30 seconds. | Check the server's internet connection, or try again in a minute. |
-| "MusicBrainz did not answer: MusicBrainz is busy, and Axis asked again by itself, 6 times in all." in the results of the search box | MusicBrainz is busy with everyone's requests, and turned this one away each time. Nothing is wrong with your installation. | Search again, or select **Try again**, in a minute. |
 | "MusicBrainz did not answer: ..." | MusicBrainz didn't answer within its turn, asked Axis to slow down, or answered with an error. The reason says which. | Select **Try again** in a minute. Axis asks again by itself on an administrator's visit after five minutes. |
 | "Getting its releases from MusicBrainz" on an album's page | Axis is getting the album's releases in the background. | Wait: the page fills in by itself. With many albums added at once, each takes about 1.25 seconds. |
 | "MusicBrainz did not answer when Axis asked for its releases: ..." | MusicBrainz didn't answer the three times that Axis asked. | Select **Try again**. |
@@ -1276,6 +1298,12 @@ it.
   are covered by the same tests on 2026-12-28
   (`/web/music/search-still-asking` and those after it), against the
   stand-in. Not run against the real MusicBrainz.
+- The stored matches at once, a list that asks again while MusicBrainz is
+  busy, its end after about a minute, **Try again**, one list that doesn't
+  hold the other, the search box's **Music** tab in the same way, and **Tick
+  all** and **Untick all** are covered by the same tests on 2026-12-29, and
+  were looked at in Chrome with made-up data, against the stand-in. Not run
+  against the real MusicBrainz.
 - Changing a format profile's wait and words, and the refusals, are covered
   by the same tests on 2026-12-25 (`/web/music/profiles-change`). How a
   profile decides on one release (its formats' order, the wait, a release
