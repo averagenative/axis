@@ -1621,6 +1621,227 @@ test_no_checks(void)
 	case_clear(&c);
 }
 
+/* ── Files Axis is not sure of (convert.unsure) ────────────────── */
+
+/* With the setting on alone; and with convert.no_checks on as well, what is
+ * decided is that setting's own answer, figures and all. */
+static AxisEstimateReason
+unsure_reason(
+	Case                    *c,
+	const gchar             *id,
+	const AxisEstimateModel *model,
+	AxisEstimateResult      *result
+){
+	AxisEstimateTarget unsure = *target(id);
+	AxisEstimateResult open;
+	AxisEstimateResult both;
+
+	unsure.no_checks = TRUE;
+	axis_estimate_eligibility(&c->file, &unsure, model, &open);
+	unsure.unsure = TRUE;
+	axis_estimate_eligibility(&c->file, &unsure, model, &both);
+	g_assert_cmpint(both.reason, ==, open.reason);
+	g_assert_cmpint(both.sized, ==, open.sized);
+	g_assert_cmpint(both.own_size, ==, open.own_size);
+	g_assert_cmpint(both.low, ==, open.low);
+	g_assert_cmpint(both.mid, ==, open.mid);
+	g_assert_cmpint(both.high, ==, open.high);
+	g_assert_cmpint(both.quality, ==, open.quality);
+
+	unsure.no_checks = FALSE;
+	return axis_estimate_eligibility(&c->file, &unsure, model, result);
+}
+
+/* As unsure_reason(), with convert.any_picture on as well. */
+static AxisEstimateReason
+unsure_any_reason(
+	Case                    *c,
+	const AxisEstimateModel *model
+){
+	AxisEstimateTarget both = *target("space_saver");
+	AxisEstimateResult result;
+
+	both.any_picture = TRUE;
+	both.unsure = TRUE;
+	return axis_estimate_eligibility(&c->file, &both, model, &result);
+}
+
+/* Each doubt is lifted: a scan type not known, HDR uncertain, facts missing
+ * and facts that do not add up. */
+static void
+test_unsure(void)
+{
+	g_autoptr(AxisEstimateModel) model = axis_estimate_model_new();
+	AxisEstimateResult result;
+	AxisEstimateResult sdr;
+	AxisMediaStream *v;
+	Case c;
+
+	/* The scan type not known. */
+	case_film(&c);
+	v = g_ptr_array_index(c.info->streams, 0);
+	g_clear_pointer(&v->field_order, g_free);
+	c.info->interlaced = AXIS_TRI_UNKNOWN;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FIELD_ORDER_UNKNOWN);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_false(result.own_size);
+	g_assert_cmpint(result.mid, <, c.file.index.size);
+	c.info->interlaced = AXIS_TRI_NO;
+
+	/* HDR that cannot be told: 10 bits and no colour signalling, sized as
+	 * SDR; PQ as HDR10, which an SDR profile would tone-map. */
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_NONE;
+	c.info->hdr_uncertain = v->hdr_uncertain = TRUE;
+	v->bit_depth = 10;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_cmpint(unsure_reason(&c, "balanced", model, &sdr), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_cmpint(unsure_any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_cmpint(unsure_reason(&c, "max_compat", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	v->color_transfer = g_strdup("smpte2084");
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	/* (Balanced writes SDR at 8 bits and HDR at 10: sized as what is
+	 * written.) */
+	g_assert_cmpint(unsure_reason(&c, "balanced", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_cmpint(result.mid, !=, sdr.mid);
+	assert_reason(&c, "max_compat", model, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(unsure_reason(&c, "max_compat", model, &result), ==, AXIS_ESTIMATE_HDR_TO_SDR);
+	g_free(v->color_transfer);
+	v->color_transfer = g_strdup("arib-std-b67");
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_cmpint(unsure_reason(&c, "max_compat", model, &result), ==, AXIS_ESTIMATE_HDR_TO_SDR);
+	case_clear(&c);
+
+	/* Facts missing, and facts that do not add up: at its own size. */
+	case_film(&c);
+	((AxisMediaStream *)g_ptr_array_index(c.info->streams, 0))->bitrate = AXIS_PROBE_UNKNOWN;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_MISSING);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_true(result.sized);
+	g_assert_true(result.own_size);
+	g_assert_cmpint(result.mid, ==, c.file.index.size);
+	/* No size at all: there is nothing to count it at. */
+	c.file.index.size = 0;
+	c.info->file_size = 0;
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_FACTS_MISSING);
+	case_clear(&c);
+	case_film(&c);
+	c.file.index.size /= 3;
+	c.info->file_size = c.file.index.size;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_INCONSISTENT);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_true(result.own_size);
+	g_assert_cmpint(result.mid, ==, c.file.index.size);
+	case_clear(&c);
+	/* An HEVC file whose bits per pixel are not known is not taken for one
+	 * already efficient. */
+	case_video(&c, "hevc", 1920, 1080, 4000000);
+	((AxisMediaStream *)g_ptr_array_index(c.info->streams, 0))->bitrate = AXIS_PROBE_UNKNOWN;
+	c.info->bits_per_pixel = -1;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_MISSING);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	case_clear(&c);
+}
+
+/* What Axis is sure of keeps a file out as ever, also a file with a doubt
+ * besides. */
+static void
+test_unsure_stays(void)
+{
+	g_autoptr(AxisEstimateModel) model = axis_estimate_model_new();
+	AxisEstimateResult result;
+	AxisMediaStream *v;
+	guint i;
+	Case c;
+
+	/* Dolby Vision, whatever its base layer and whether or not its
+	 * signalling is whole; with "by size alone" on too, profile 5 only. */
+	case_film(&c);
+	v = g_ptr_array_index(c.info->streams, 0);
+	v->bit_depth = 10;
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_DOLBY_VISION;
+	for (i = 0; i < 2; i++) {
+		c.info->hdr_uncertain = v->hdr_uncertain = i > 0;
+		v->dv_bl_compat_id = 0;	/* profile 5 */
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_DOLBY_VISION);
+		g_assert_cmpint(unsure_any_reason(&c, model), ==, AXIS_ESTIMATE_DOLBY_VISION);
+		v->dv_bl_compat_id = AXIS_PROBE_UNKNOWN;	/* no record */
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_DOLBY_VISION);
+		v->dv_bl_compat_id = 1;
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_DOLBY_VISION);
+		g_assert_cmpint(unsure_any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	}
+	/* HDR10+, the same; and dynamic metadata of a kind not known. */
+	v->dv_bl_compat_id = AXIS_PROBE_UNKNOWN;
+	v->color_transfer = g_strdup("smpte2084");
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_HDR10PLUS;
+	for (i = 0; i < 2; i++) {
+		c.info->hdr_uncertain = v->hdr_uncertain = i > 0;
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_HDR10PLUS);
+	}
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_NONE;
+	v->hdr_note = AXIS_HDR_NOTE_DYNAMIC_OTHER;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_HDR10PLUS);
+	v->hdr_note = NULL;
+	/* HDR10 into an SDR profile. */
+	c.info->hdr_uncertain = v->hdr_uncertain = FALSE;
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_HDR10;
+	g_assert_cmpint(unsure_reason(&c, "max_compat", model, &result), ==, AXIS_ESTIMATE_HDR_TO_SDR);
+	case_clear(&c);
+
+	/* Interlaced: the file says so, or its field order does. */
+	case_film(&c);
+	v = g_ptr_array_index(c.info->streams, 0);
+	c.info->interlaced = AXIS_TRI_YES;
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_INTERLACED);
+	c.info->interlaced = AXIS_TRI_UNKNOWN;
+	g_free(v->field_order);
+	v->field_order = g_strdup("tt");
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_INTERLACED);
+	case_clear(&c);
+
+	/* The layout, other hard links, and a codec without figures. */
+	case_film(&c);
+	c.file.index.nlink = 2;
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_PINNED);
+	c.file.index.nlink = 1;
+	c.file.index.changed = TRUE;
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_PROBE_STALE);
+	c.file.index.changed = FALSE;
+	c.file.index.volume_usable = FALSE;
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_OFFLINE);
+	c.file.index.volume_usable = TRUE;
+	axis_test_add_stream(c.info, AXIS_STREAM_DATA, "bin_data");
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_LAYOUT);
+	case_clear(&c);
+	case_video(&c, "prores", 1920, 1080, 8000000);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_CODEC_UNKNOWN);
+	case_clear(&c);
+
+	/* A better codec, and already efficient: with its facts whole, with
+	 * facts that do not add up, and with one missing. */
+	for (i = 0; i < 2; i++) {
+		AxisEstimateReason stays = i == 0 ? AXIS_ESTIMATE_BETTER_CODEC : AXIS_ESTIMATE_ALREADY_EFFICIENT;
+
+		case_video(&c, i == 0 ? "av1" : "hevc", 1920, 1080, 4000000);
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, stays);
+		c.file.index.size /= 3;
+		c.info->file_size = c.file.index.size;
+		assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_INCONSISTENT);
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, stays);
+		((AxisMediaStream *)g_ptr_array_index(c.info->streams, 0))->bitrate = AXIS_PROBE_UNKNOWN;
+		assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_MISSING);
+		g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, stays);
+		case_clear(&c);
+	}
+	/* Would not shrink. */
+	case_video(&c, "h264", 1920, 1080, 1500000);
+	g_assert_cmpint(unsure_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_WOULD_NOT_SHRINK);
+	case_clear(&c);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1630,6 +1851,8 @@ main(int argc, char **argv)
 	g_test_add_func("/estimate/each-reason", test_each_reason);
 	g_test_add_func("/estimate/any-picture", test_any_picture);
 	g_test_add_func("/estimate/no-checks", test_no_checks);
+	g_test_add_func("/estimate/unsure", test_unsure);
+	g_test_add_func("/estimate/unsure-stays", test_unsure_stays);
 	g_test_add_func("/estimate/order-video", test_order_video);
 	g_test_add_func("/estimate/order-audio", test_order_audio);
 	g_test_add_func("/estimate/never-larger", test_never_larger);

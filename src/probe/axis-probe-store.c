@@ -527,6 +527,7 @@ stream_from_row(
 ){
 	g_autofree gchar *kind = col_text(result, row, "kind");
 	g_autofree gchar *sub = col_text(result, row, "subtitle_kind");
+	g_autofree gchar *note = col_text(result, row, "hdr_note");
 
 	s->index = (gint)col_int(result, row, "idx", 0);
 	s->kind = AXIS_STREAM_UNKNOWN;
@@ -555,6 +556,7 @@ stream_from_row(
 	s->color_primaries = col_text(result, row, "color_primaries");
 	s->hdr_format = col_hdr(result, row, "hdr_format");
 	s->hdr_uncertain = col_bool(result, row, "hdr_uncertain");
+	s->hdr_note = axis_hdr_note_stored(note);
 	s->signals.has_mastering = col_bool(result, row, "has_mastering_display");
 	s->signals.has_content_light = col_bool(result, row, "has_content_light");
 	memset(&s->hdr10, 0, sizeof(s->hdr10));

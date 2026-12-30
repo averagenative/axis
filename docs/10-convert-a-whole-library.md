@@ -743,6 +743,40 @@ converted file expect what the conversion makes, so a file that does not
 come out so is rejected and its original kept. A run's list is made when it
 is planned: plan a new run after you change the setting.
 
+## Convert files Axis is not sure of
+
+Off by default. A run leaves a file out when Axis has a doubt about it. If
+you can download a file again, you might prefer to have it converted. To do
+that, switch on **Convert files Axis is not sure of** under **System**,
+**Settings**, in the conversion settings (`convert.unsure`, on that page
+only). With it on, a file is no longer left out for one of these reasons:
+
+- **Not known to be progressive**: the picture is taken as progressive.
+- **HDR uncertain**: the picture is taken by what the file says: PQ as HDR10,
+  HLG as HLG, and otherwise SDR. A 10-bit picture with no colour signalling
+  is written as SDR. HDR10 metadata that is not whole, and colour values Axis
+  does not know, are left out.
+- **Facts missing** and **Facts do not add up**: the file is counted at its
+  own size, so a run's estimated saving leaves it out. A file known to be in
+  a better codec, or already efficient, is still left out.
+
+Everything that Axis is sure of still keeps a file out: Dolby Vision, HDR10+,
+interlaced pictures, HDR that the profile would have to tone-map to SDR, a
+better codec, a codec without figures, already efficient, would not shrink,
+streams the profile cannot carry, and other hard links. Dynamic HDR metadata
+of a kind Axis does not know is left out too, as **HDR10+**. Every check after
+the encode is made as before, so a converted file that does not come out as
+planned, or is not smaller by the profile's saving, keeps its original.
+
+The other two settings go further. With **Convert by size alone** on too,
+Dolby Vision with a compatible base layer and HDR10+ are converted as that
+setting says. With **Convert every file by size alone, with no checks before
+converting** on, that setting decides alone and this one changes nothing.
+
+A standing run looks again at the new files it left out for one of these
+reasons, at its next look after you switch the setting on. The files of its
+first list are not looked at again: plan a new run for those.
+
 ## Convert every file by size alone, with no checks before converting
 
 Off by default. **Convert every file by size alone, with no checks before

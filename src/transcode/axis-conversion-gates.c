@@ -369,6 +369,7 @@ axis_conversion_plan_recorded(
 	/* The setting as it is now: a plan made again is judged by it. */
 	options.any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
 	options.no_checks = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE);
+	options.unsure = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_UNSURE, FALSE);
 	options.drop_covers = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_DROP_COVERS, FALSE);
 	return plan_with(facts, caps, &options, refusal);
 }

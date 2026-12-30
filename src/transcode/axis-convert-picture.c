@@ -99,3 +99,28 @@ axis_convert_picture_hdr_any(const AxisMediaStream *stream)
 		return AXIS_HDR_HLG;
 	return AXIS_HDR_SDR;
 }
+
+AxisHdrFormat
+axis_convert_picture_hdr_taken(
+	const AxisMediaStream *stream,
+	gboolean               any_picture,
+	gboolean               unsure,
+	gboolean               no_checks
+){
+	g_return_val_if_fail(stream != NULL, AXIS_HDR_NONE);
+
+	if (no_checks)
+		return axis_convert_picture_hdr_any(stream);
+	if (any_picture) {
+		AxisHdrFormat hdr = axis_convert_picture_hdr(stream);
+
+		if (hdr != AXIS_HDR_NONE || !unsure)
+			return hdr;
+	}
+	/* What is known to be there, and would be lost, is not a doubt. */
+	if (stream->hdr_format == AXIS_HDR_DOLBY_VISION || stream->hdr_format == AXIS_HDR_HDR10PLUS)
+		return stream->hdr_format;
+	if (g_strcmp0(stream->hdr_note, AXIS_HDR_NOTE_DYNAMIC_OTHER) == 0)
+		return AXIS_HDR_HDR10PLUS;
+	return axis_convert_picture_hdr_any(stream);
+}

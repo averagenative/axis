@@ -277,6 +277,7 @@ axis_estimate_target_configure(
 		return;
 	target->any_picture = config->any_picture;
 	target->no_checks = config->no_checks;
+	target->unsure = config->unsure;
 	/* Audio is always encoded in software: the families are about
 	 * pictures.  A video target assumes the encoder the workers have when
 	 * its profile allows that one, else the profile's first choice. */

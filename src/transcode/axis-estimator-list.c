@@ -62,6 +62,11 @@ scope_sql(const AxisEstimateTarget *target)
 #define SQL_PROBED_OK \
 	"f.state = 'present' AND NOT f.pinned AND f.nlink = 1 AND m.status = 'ok' AND NOT f.changed"
 
+/* (By convert.any_picture, convert.unsure or convert.no_checks a picture the
+ * probe could not classify, or Dolby Vision's base layer, may be HDR10 or HLG,
+ * and dynamic metadata of an unknown kind counts as HDR10+: the conditions of
+ * those two reasons take them in, and the eligibility decides.) */
+
 /* A picture stream whose HDR facts satisfy @cond (over s). */
 #define SQL_PICTURE(cond) \
 	"EXISTS (SELECT 1 FROM media_stream s WHERE s.file_id = f.id AND s.kind = 'video' AND NOT s.attached_pic" \
@@ -98,10 +103,11 @@ axis_estimator_list_narrowing(
 	else if (strcmp(outcome, "dolby_vision") == 0)
 		more = SQL_PROBED_OK " AND (m.hdr_format = 'dolby_vision' OR " SQL_PICTURE("s.hdr_format = 'dolby_vision'") ")";
 	else if (strcmp(outcome, "hdr10plus") == 0)
-		more = SQL_PROBED_OK " AND (m.hdr_format = 'hdr10plus' OR " SQL_PICTURE("s.hdr_format = 'hdr10plus'") ")";
+		more = SQL_PROBED_OK " AND (m.hdr_format = 'hdr10plus'"
+			" OR " SQL_PICTURE("s.hdr_format = 'hdr10plus' OR s.hdr_format IS NULL") ")";
 	else if (strcmp(outcome, "hdr_to_sdr") == 0)
 		more = SQL_PROBED_OK " AND (m.hdr_format IN ('hdr10', 'hlg')"
-			" OR " SQL_PICTURE("s.hdr_format IN ('hdr10', 'hlg')") ")";
+			" OR " SQL_PICTURE("s.hdr_format IS DISTINCT FROM 'sdr'") ")";
 	else if (strcmp(outcome, "interlaced") == 0)
 		more = SQL_PROBED_OK " AND (m.interlaced IS TRUE OR " SQL_PICTURE("s.field_order IN ('tt', 'bb', 'tb', 'bt')") ")";
 	else if (strcmp(outcome, "field_order_unknown") == 0)

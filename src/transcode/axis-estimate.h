@@ -324,6 +324,8 @@ axis_estimate_model_target_cells(
  * @low, @mid, @high: the estimated size after, whole bytes
  * @cell: the model cell the estimate came from
  * @quality: the quality level used (after the target's 4K rule)
+ * @own_size: the file could not be sized and is counted at its own size
+ *   (convert.no_checks, convert.unsure)
  */
 typedef struct
 {
@@ -337,6 +339,7 @@ typedef struct
 	gint64             high;
 	guint              cell;
 	gint               quality;
+	gboolean           own_size;
 } AxisEstimateResult;
 
 /**

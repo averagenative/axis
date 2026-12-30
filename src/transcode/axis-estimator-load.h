@@ -116,7 +116,7 @@ axis_estimate_rows_new(void);
 	"SELECT file_id, idx, kind, codec, profile, duration_ms, bitrate, bitrate_estimated, language, is_default," \
 	" is_forced, attached_pic, width, height, bit_depth, frame_rate, real_frame_rate, field_order, hdr_format," \
 	" hdr_uncertain, channels, sample_rate, bit_depth_audio, lossless, subtitle_kind," \
-	" dv_bl_compat_id, color_transfer" \
+	" dv_bl_compat_id, color_transfer, hdr_note" \
 	" FROM media_stream WHERE file_id = ANY($1::bigint[]) ORDER BY file_id, idx"
 
 /* Reads row @row of a result of AXIS_ESTIMATE_SQL_COLUMNS (strings go to

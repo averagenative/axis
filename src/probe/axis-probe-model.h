@@ -120,6 +120,17 @@ axis_hdr_format_from_string(
 const gchar *
 axis_hdr_format_label(AxisHdrFormat format);
 
+/* The hdr_note of a picture with dynamic HDR metadata of a kind the probe
+ * does not know: the one note a conversion decides by
+ * (transcode/axis-convert-picture.h), so the one a stream read from the
+ * database has (axis_hdr_note_stored()). */
+#define AXIS_HDR_NOTE_DYNAMIC_OTHER "Dynamic HDR metadata of an unrecognised kind is present."
+
+/* The stored @note as a stream's hdr_note: %AXIS_HDR_NOTE_DYNAMIC_OTHER, or
+ * %NULL for any other. */
+const gchar *
+axis_hdr_note_stored(const gchar *note);
+
 typedef enum
 {
 	AXIS_SUBTITLE_UNKNOWN,

@@ -537,6 +537,13 @@ on, only `pinned`, `kept`, `in_flight`, `offline`, the decided ones,
 standing run left out at pick-up for one of the others is looked at again
 once the setting is switched on, so a skip before that is not final.
 
+**Convert files Axis is not sure of** does the same for four of them only:
+`hdr_uncertain`, `field_order_unknown`, `facts_missing` and
+`facts_inconsistent`. With it on, a file with one of those is converted, or
+gets the id of another reason that still holds, such as `already_efficient`,
+`interlaced`, `dolby_vision` or `hdr10plus`. (`hdr10plus` then also stands for
+dynamic HDR metadata of a kind Axis does not know.)
+
 Fields: `run_id`, `file_id`, `file_path`, `size_bytes`, `library`, `reason`, `error`
 
 ### `conversion.started`

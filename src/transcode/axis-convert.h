@@ -418,6 +418,9 @@ typedef struct
 	/* convert.no_checks: nothing about the picture refuses it
 	 * (transcode/axis-convert-picture.h); FALSE: as ever. */
 	gboolean           no_checks;
+	/* convert.unsure: a doubt about the picture does not refuse it
+	 * (transcode/axis-convert-picture.h); FALSE: as ever. */
+	gboolean           unsure;
 	/* convert.drop_covers: a cover picture of a Matroska output is left
 	 * out, where it would be refused (ffmpeg writes it into Matroska as a
 	 * video track); FALSE: as ever. MP4 carries its covers either way. */

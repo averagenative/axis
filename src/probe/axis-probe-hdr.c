@@ -120,7 +120,7 @@ axis_hdr_format_label(AxisHdrFormat format)
 #define NOTE_DV_BAD        "A Dolby Vision record is present but not in the expected form."
 #define NOTE_DV_RPU        "Dolby Vision frame data is present without a configuration record."
 #define NOTE_DV_AND_PLUS   "Both Dolby Vision and HDR10+ metadata are present."
-#define NOTE_DYNAMIC_OTHER "Dynamic HDR metadata of an unrecognised kind is present."
+#define NOTE_DYNAMIC_OTHER AXIS_HDR_NOTE_DYNAMIC_OTHER
 #define NOTE_PLUS_NOT_PQ   "HDR10+ metadata is present but the transfer function is not PQ."
 #define NOTE_PLUS_PARTIAL  "HDR10+ metadata is present without the static HDR10 metadata that goes with it."
 #define NOTE_PQ_NO_MASTER  "PQ transfer function without mastering display metadata."
@@ -135,6 +135,12 @@ axis_hdr_format_label(AxisHdrFormat format)
 #define NOTE_COLOR_CONFLICT "The stream and its frames disagree about the colour signalling."
 #define NOTE_HDR10_VALUES  "The HDR10 mastering display or content light values are incomplete, out of range, " \
 	"or not the same everywhere they are given."
+
+const gchar *
+axis_hdr_note_stored(const gchar *note)
+{
+	return g_strcmp0(note, AXIS_HDR_NOTE_DYNAMIC_OTHER) == 0 ? AXIS_HDR_NOTE_DYNAMIC_OTHER : NULL;
+}
 
 /* ── Reading side data ──────────────────────────────────────────── */
 

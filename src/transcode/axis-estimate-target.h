@@ -257,6 +257,9 @@ typedef struct
 	/* convert.no_checks (transcode/axis-convert-picture.h); FALSE: the
 	 * rules as ever. */
 	gboolean              no_checks;
+	/* convert.unsure (transcode/axis-convert-picture.h); FALSE: the rules
+	 * as ever. */
+	gboolean              unsure;
 } AxisEstimateTarget;
 
 /* Whatever a target says, a file (or album) that would save less than this
@@ -289,6 +292,7 @@ typedef struct
 	AxisEncoderFamily encoder;
 	gboolean          any_picture;	/* convert.any_picture */
 	gboolean          no_checks;	/* convert.no_checks */
+	gboolean          unsure;	/* convert.unsure */
 } AxisEstimateConfig;
 
 /* The default of the setting. */
