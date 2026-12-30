@@ -2212,6 +2212,7 @@ typedef struct
 	gint64 song_files;
 	gint64 roots;		/* Music folders of the mode Keep */
 	gint64 unscanned;	/* of them, never scanned completely */
+	gint64 proposed;	/* of @asked, those with one album proposed */
 } AxisMusicDiskProgress;
 
 gboolean
@@ -2240,6 +2241,7 @@ typedef struct
  * @album_id: the album it was recognized as, 0 for none; @album_label
  * @candidates: (element-type AxisMusicDiskCandidate)
  * @person: a person's answer or search waits for the job
+ * @answer_label: (nullable) the album a person said it is, until the job acts
  * @decided_by: (nullable) who answered
  * @problem: (nullable) why a folder that is not looked at yet waits (a
  *   file that could not be opened, MusicBrainz that did not answer); @waits:
@@ -2262,6 +2264,7 @@ typedef struct
 	gchar     *name_album;
 	gint64     album_id;
 	gchar     *album_label;
+	gchar     *answer_label;
 	GPtrArray *candidates;
 	gboolean   person;
 	gchar     *decided_by;
@@ -2273,12 +2276,15 @@ void
 axis_music_disk_unit_free(AxisMusicDiskUnit *unit);
 
 /* The folders of @state ("asked", "sure", "not_recognized", "pending"; or
- * the one @unit_id, whatever its state), by path, from @offset. */
+ * the one @unit_id, whatever its state), by path, from @offset.  @also: a
+ * folder that stands in its place among them whatever its state (0: none), so
+ * that the page of a folder just answered is the page it was answered on. */
 gboolean
 axis_music_disk_list(
 	AxisMusic    *self,
 	const gchar  *state,
 	gint64        unit_id,
+	gint64        also,
 	guint         offset,
 	guint         limit,
 	GPtrArray   **units,
@@ -2298,6 +2304,70 @@ axis_music_disk_answer(
 	gint64        title_id,
 	const gchar  *user,
 	GError      **error
+);
+
+/* An album that a person found by a search of their own and chose for a folder
+ * that waits, or that was not recognized: it becomes one of the albums the
+ * folder may be, so that axis_music_disk_answer() takes it like any other.
+ * Refused (%AXIS_MUSIC_ERROR_EXPIRED) for a folder in another state. */
+gboolean
+axis_music_disk_offer(
+	AxisMusic    *self,
+	gint64        unit_id,
+	gint64        title_id,
+	GError      **error
+);
+
+/**
+ * AxisMusicDiskProposal:
+ * @unit_id, @title_id: a folder that waits, and the one album asked about
+ * @shown, @label: both in words
+ * @reason: (nullable): the question, as the folder's card has it
+ * @files: its audio files
+ * @songs: with @weighed, how many of them a yes links to the album's songs
+ * @weighed: Axis has the album's releases stored and compared them
+ * @weak: the files do not fit the album cleanly, or their tags name another
+ *   edition or another album
+ */
+typedef struct
+{
+	gint64    unit_id;
+	gint64    title_id;
+	gchar    *shown;
+	gchar    *label;
+	gchar    *reason;
+	gint      files;
+	guint     songs;
+	gboolean  weighed;
+	gboolean  weak;
+} AxisMusicDiskProposal;
+
+void
+axis_music_disk_proposal_free(AxisMusicDiskProposal *proposal);
+
+/* The folders that wait with one album proposed: those of @ids, or every one
+ * (%NULL), without those of @except (nullable), by path, at most @limit;
+ * *@total counts them all (0 when none is given back).  With @weigh each is
+ * compared with its album from what is stored: MusicBrainz is asked nothing. */
+gboolean
+axis_music_disk_proposals(
+	AxisMusic     *self,
+	const GArray  *ids,
+	const GArray  *except,
+	guint          limit,
+	gboolean       weigh,
+	GPtrArray    **proposals,
+	gint64        *total,
+	GError       **error
+);
+
+/* The folders @ids in words, by id (gint64 *); one that is gone is left out. */
+gboolean
+axis_music_disk_names(
+	AxisMusic     *self,
+	const GArray  *ids,
+	GHashTable   **names,
+	GError       **error
 );
 
 /* "Search for its album" of a folder that was not recognized (or waits):

@@ -767,7 +767,7 @@ test_odd_tags(Fixture *fx, gconstpointer data)
 	for (i = 0; i < 4; i++) {
 		static const gchar *const states[] = { "sure", "asked", "not_recognized", "pending" };
 
-		g_assert_true(axis_music_disk_list(fx->music, states[i], 0, 0, 10, &units, &total, &error));
+		g_assert_true(axis_music_disk_list(fx->music, states[i], 0, 0, 0, 10, &units, &total, &error));
 		g_assert_no_error(error);
 		for (k = 0; k < units->len; k++) {
 			const AxisMusicDiskUnit *unit = g_ptr_array_index(units, k);
@@ -804,7 +804,7 @@ test_two_groups_asked(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_album"), ==, 0);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_file"), ==, 0);
 	id = unit_id(fx, ALBUM_DIR);
-	g_assert_true(axis_music_disk_list(fx->music, "asked", 0, 0, 10, &units, &total, &error));
+	g_assert_true(axis_music_disk_list(fx->music, "asked", 0, 0, 0, 10, &units, &total, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(total, ==, 1);
 	unit = g_ptr_array_index(units, 0);
@@ -921,7 +921,7 @@ test_release_ids_first(Fixture *fx, gconstpointer data)
 		" AND retry_after > now() AND attempts = 1 AND has_release_id AND problem LIKE 'MusicBrainz did not answer%%'"),
 		==, 1);
 	/* Shown on Music on disk, with why it waits. */
-	g_assert_true(axis_music_disk_list(fx->music, "pending", 0, 0, 10, &units, &total, &error));
+	g_assert_true(axis_music_disk_list(fx->music, "pending", 0, 0, 0, 10, &units, &total, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(total, ==, 1);
 	unit = g_ptr_array_index(units, 0);
@@ -1943,6 +1943,9 @@ test_answer_links_fitting(Fixture *fx, gconstpointer data)
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisAlbumFacts) facts = NULL;
 	g_autofree gchar *reason = NULL;
+	g_autoptr(GPtrArray) proposals = NULL;
+	const AxisMusicDiskProposal *proposal;
+	gint64 total;
 	gint64 id;
 	gint64 title;
 	gint64 album;
@@ -1958,6 +1961,18 @@ test_answer_links_fitting(Fixture *fx, gconstpointer data)
 	assert_unit(fx, ALBUM_DIR, "asked near");
 	id = unit_id(fx, ALBUM_DIR);
 	title = n(fx, "SELECT candidates[1] FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT, id);
+	/* (The confirmation of many folders says beforehand how many of its files
+	 * the yes below links, and that the folder is one to look at.) */
+	g_assert_true(axis_music_disk_proposals(fx->music, NULL, NULL, 10, TRUE, &proposals, &total, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(total, ==, 1);
+	proposal = g_ptr_array_index(proposals, 0);
+	g_assert_cmpint(proposal->unit_id, ==, id);
+	g_assert_cmpint(proposal->title_id, ==, title);
+	g_assert_true(proposal->weighed);
+	g_assert_true(proposal->weak);
+	g_assert_cmpuint(proposal->songs, ==, 11);
+	g_assert_cmpint(proposal->files, ==, 12);
 	g_assert_true(axis_music_disk_answer(fx->music, id, title, "root", &error));
 	g_assert_no_error(error);
 	(void)identify(fx);
@@ -2003,7 +2018,7 @@ test_unopenable_file(Fixture *fx, gconstpointer data)
 	assert_unit(fx, "B Artist/Copperfen Nights", "sure -");
 	assert_unit(fx, "A Artist/A Album", "pending -");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file WHERE problem IS NOT NULL AND NOT ok"), ==, 1);
-	g_assert_true(axis_music_disk_list(fx->music, "pending", 0, 0, 10, &units, &total, &error));
+	g_assert_true(axis_music_disk_list(fx->music, "pending", 0, 0, 0, 10, &units, &total, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(total, ==, 1);
 	g_assert_true(((const AxisMusicDiskUnit *)g_ptr_array_index(units, 0))->waits);

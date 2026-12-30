@@ -1470,16 +1470,16 @@ said_by(GPtrArray *values)
 
 static void unit_sum(Unit *unit);
 
-/* The folder @unit_id and what its files said; %NULL when it is not one
- * the job takes now: a pending one to match, or with @sure a recognized one
- * whose release's choice is to be recorded, of which nothing is written
- * here. */
+/* The folder @unit_id and what its files said; %NULL when it is not
+ * in @state: "pending", one to match; "sure", one whose release's choice is to
+ * be recorded; or "asked", one whose proposed album a page weighs.  Of the last
+ * two nothing is written here. */
 static Unit *
 load_unit(
-	AxisMusic  *self,
-	gint64      unit_id,
-	gboolean    sure,
-	GError    **error
+	AxisMusic    *self,
+	gint64        unit_id,
+	const gchar  *state,
+	GError      **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) files = NULL;
@@ -1489,7 +1489,7 @@ load_unit(
 	guint i;
 
 	params[0] = id;
-	params[1] = sure ? "sure" : "pending";
+	params[1] = state;
 	if (!axis_db_pool_exec(self->pool, "SELECT u.root_id, r.name, u.path, u.shown, u.stamp, u.name_artist,"
 	        " u.name_album, coalesce(u.name_year, 0), coalesce(u.answer_title_id, 0), u.search_artist, u.search_album,"
 	        " u.decided_by, coalesce(u.title_id, 0), u.attempts, u.problem, coalesce(u.release_id, 0)"
@@ -1509,7 +1509,7 @@ load_unit(
 	/* (Its names read again from its path, and kept: they were read when
 	 * the folder was grouped, maybe by an Axis that read less of them.) */
 	names_of(unit->path, &unit->name_artist, &unit->name_album, &unit->name_year);
-	if (!sure) {
+	if (strcmp(state, "pending") == 0) {
 		g_autofree gchar *artist = db_text(row, 0, 5);
 		g_autofree gchar *album = db_text(row, 0, 6);
 
@@ -1999,6 +1999,21 @@ pair_fits(
 		return TRUE;
 	return pair->length_fits && facts->length_ms > 0 && t->length_ms > 0 &&
 		pair->distance < AXIS_MUSIC_TRACK_DISTANCE_MAX;
+}
+
+/* How many of the files a person's "It is ..." links: the songs of @group's
+ * best release (pair_fits()). */
+static guint
+songs_fitting(
+	const Group2             *group,
+	const AxisMusicFileFacts *facts
+){
+	guint fits = 0;
+	guint i;
+
+	for (i = 0; group->fitted && i < group->fit.n_files; i++)
+		fits += pair_fits(&group->fit.pairs[i], &facts[i], group->best) ? 1 : 0;
+	return fits;
 }
 
 /* Whether the artist @said (a tag, a folder's name) names the album's
@@ -5370,7 +5385,7 @@ examine(
 	g_autoptr(Unit) unit = NULL;
 
 	*came = LOOKED_UP;
-	unit = load_unit(self, unit_id, FALSE, error);
+	unit = load_unit(self, unit_id, "pending", error);
 	if (unit == NULL)
 		return error == NULL || *error == NULL;
 	return judge(self, unit, until, others, cancellable, report, came, error);
@@ -5648,12 +5663,9 @@ judge(
 	 * others named and left as they are. */
 	if (unit->answer > 0) {
 		Group2 *group = g_ptr_array_index(groups, 0);
-		guint fits = 0;
 		guint linked = 0;
 
-		for (i = 0; group->fitted && i < group->fit.n_files; i++)
-			fits += pair_fits(&group->fit.pairs[i], &facts[i], group->best) ? 1 : 0;
-		if (fits > 0) {
+		if (songs_fitting(group, facts) > 0) {
 			if (!link_unit(self, unit, facts, group, TRUE, NULL, &linked, error))
 				return FALSE;
 			report->sure++;
@@ -6315,7 +6327,7 @@ record_how(
 	gboolean ok = FALSE;
 
 	*looked = LOOKED_UP;
-	unit = load_unit(self, unit_id, TRUE, error);
+	unit = load_unit(self, unit_id, "sure", error);
 	if (unit == NULL)
 		return error == NULL || *error == NULL;
 	facts = file_facts(unit, keep);
@@ -6396,7 +6408,7 @@ axis_music_identify_only_fit_now(
 	gboolean ok = FALSE;
 
 	*only_fit = FALSE;
-	unit = load_unit(self, unit_id, TRUE, &local);
+	unit = load_unit(self, unit_id, "sure", &local);
 	if (unit == NULL) {
 		if (local == NULL)
 			return TRUE;
@@ -6854,7 +6866,8 @@ axis_music_disk_progress(
 	        " count(*) FILTER (WHERE kind = 'songs'), coalesce(sum(files) FILTER (WHERE kind = 'songs'), 0),"
 	        " (SELECT count(*) FROM library_root r WHERE r.media_type = 'music' AND r.mode = 'keep'),"
 	        " (SELECT count(*) FROM library_root r JOIN library_root_state s ON s.root_id = r.id"
-	        "  WHERE r.media_type = 'music' AND r.mode = 'keep' AND s.last_complete_scan_id IS NULL)"
+	        "  WHERE r.media_type = 'music' AND r.mode = 'keep' AND s.last_complete_scan_id IS NULL),"
+	        " count(*) FILTER (WHERE kind = 'album' AND state = 'asked' AND cardinality(candidates) = 1)"
 	        " FROM music_disk_unit WHERE gone_at IS NULL", 0, NULL, &result, error))
 		return FALSE;
 	progress->albums = row_int(result, 0, 0);
@@ -6866,6 +6879,7 @@ axis_music_disk_progress(
 	progress->song_files = row_int(result, 0, 6);
 	progress->roots = row_int(result, 0, 7);
 	progress->unscanned = row_int(result, 0, 8);
+	progress->proposed = row_int(result, 0, 9);
 	return TRUE;
 }
 
@@ -6893,6 +6907,7 @@ axis_music_disk_unit_free(AxisMusicDiskUnit *unit)
 	g_free(unit->name_artist);
 	g_free(unit->name_album);
 	g_free(unit->album_label);
+	g_free(unit->answer_label);
 	if (unit->candidates != NULL)
 		g_ptr_array_unref(unit->candidates);
 	g_free(unit->decided_by);
@@ -6910,6 +6925,7 @@ axis_music_disk_list(
 	AxisMusic    *self,
 	const gchar  *state,
 	gint64        unit_id,
+	gint64        also,
 	guint         offset,
 	guint         limit,
 	GPtrArray   **units,
@@ -6919,9 +6935,10 @@ axis_music_disk_list(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(GPtrArray) out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_disk_unit_free);
 	g_autofree gchar *id = int_text(unit_id);
+	g_autofree gchar *kept = int_text(also);
 	g_autofree gchar *from = g_strdup_printf("%u", offset);
 	g_autofree gchar *most = g_strdup_printf("%u", MAX(limit, 1));
-	const gchar *params[4];
+	const gchar *params[5];
 	guint i;
 
 	*units = NULL;
@@ -6930,15 +6947,17 @@ axis_music_disk_list(
 	params[1] = id;
 	params[2] = from;
 	params[3] = most;
+	params[4] = kept;
 	if (!axis_db_pool_exec(self->pool, "SELECT u.id, u.root_id, r.name, u.kind, u.shown, u.files, u.state, u.code,"
 	        " u.reason, u.read_artist, u.read_album, u.name_artist, u.name_album, coalesce(u.album_id, 0),"
 	        " (SELECT " LABEL_SQL("t") " FROM music_album a JOIN meta_title t ON t.id = a.title_id"
 	        "  WHERE a.id = u.album_id), u.candidates::text, u.answer_title_id IS NOT NULL OR u.search_album IS NOT NULL,"
-	        " u.decided_by, count(*) OVER (), u.problem, u.retry_after > now()"
+	        " u.decided_by, count(*) OVER (), u.problem, u.retry_after > now(),"
+	        " (SELECT " LABEL_SQL("t") " FROM meta_title t WHERE t.id = u.answer_title_id)"
 	        " FROM music_disk_unit u JOIN library_root r ON r.id = u.root_id"
 	        " WHERE CASE WHEN $2::bigint > 0 THEN u.id = $2::bigint WHEN $1 = 'songs' THEN u.kind = 'songs'"
-	        " ELSE u.state = $1 AND u.kind = 'album' END AND (u.gone_at IS NULL OR $2::bigint > 0)"
-	        " ORDER BY u.kind, r.name, u.path LIMIT $4::integer OFFSET $3::integer", 4, params, &result, error))
+	        " ELSE (u.state = $1 OR u.id = $5::bigint) AND u.kind = 'album' END AND (u.gone_at IS NULL OR $2::bigint > 0)"
+	        " ORDER BY u.kind, r.name, u.path LIMIT $4::integer OFFSET $3::integer", 5, params, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		AxisMusicDiskUnit *unit = g_new0(AxisMusicDiskUnit, 1);
@@ -6965,6 +6984,7 @@ axis_music_disk_list(
 		*total = row_int(result, i, 18);
 		unit->problem = db_text(result, i, 19);
 		unit->waits = row_bool(result, i, 20);
+		unit->answer_label = db_text(result, i, 21);
 		if (candidates != NULL && strcmp(candidates, "{}") != 0) {
 			g_autoptr(AxisDbResult) labels = NULL;
 			const gchar *cp[1];
@@ -6993,10 +7013,11 @@ axis_music_disk_list(
 	}
 	if (axis_db_result_get_n_rows(result) == 0 && offset > 0) {
 		g_autoptr(AxisDbResult) count = NULL;
+		const gchar *of[2] = { params[0], kept };
 
 		if (!axis_db_pool_exec(self->pool, "SELECT count(*) FROM music_disk_unit WHERE CASE WHEN $1 = 'songs'"
-		        " THEN kind = 'songs' ELSE state = $1 AND kind = 'album' END AND gone_at IS NULL", 1, params, &count,
-		        error))
+		        " THEN kind = 'songs' ELSE (state = $1 OR id = $2::bigint) AND kind = 'album' END AND gone_at IS NULL",
+		        2, of, &count, error))
 			return FALSE;
 		*total = row_int(count, 0, 0);
 	}
@@ -7125,6 +7146,175 @@ axis_music_disk_search(
 	        " search_album = $3, answer_title_id = NULL, title_id = NULL, asked_at = now(), decided_by = $4, code = NULL,"
 	        " reason = NULL, retry_after = NULL WHERE id = $1::bigint AND kind = 'album' AND state IN ('not_recognized', 'asked')"
 	        " RETURNING id", 4, params, "Axis is already checking this folder", error);
+}
+
+/* ── Many answers at once ──────────────────────────────────────── */
+
+void
+axis_music_disk_proposal_free(AxisMusicDiskProposal *proposal)
+{
+	if (proposal == NULL)
+		return;
+	g_free(proposal->shown);
+	g_free(proposal->label);
+	g_free(proposal->reason);
+	g_free(proposal);
+}
+
+/* What a yes to @proposal would link, by what is stored alone: weighed as
+ * judge() weighs a person's answer, with nothing fetched and nothing
+ * written.  Weak where the code itself doubts the album: the files do not fit
+ * it cleanly (group_clean()), or its question is that their tags name
+ * another edition or another album. */
+static gboolean
+weigh_proposal(
+	AxisMusic              *self,
+	const gchar            *code,
+	AxisMusicDiskProposal  *proposal,
+	GError                **error
+){
+	g_autoptr(Unit) unit = load_unit(self, proposal->unit_id, "asked", error);
+	g_autoptr(GPtrArray) groups = g_ptr_array_new_with_free_func((GDestroyNotify)group2_free);
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autofree AxisMusicFileFacts *facts = NULL;
+	g_autoptr(GError) local = NULL;
+	Group2 *group = NULL;
+	Looked looked = LOOKED_UP;
+
+	proposal->weak = TRUE;
+	if (unit == NULL)
+		return error == NULL || *error == NULL;
+	facts = file_facts(unit, keep);
+	/* (A time that is up: releases that were never fetched stay so.) */
+	if (!weigh_title(self, unit, facts, proposal->title_id, NULL, TRUE, 1, NULL, NULL, &group, &looked, &local, error))
+		return FALSE;
+	if (group == NULL)
+		return TRUE;
+	g_ptr_array_add(groups, group);
+	if (!weigh_widely(self, unit, facts, groups, error))
+		return FALSE;
+	proposal->weighed = TRUE;
+	proposal->songs = songs_fitting(group, facts);
+	proposal->weak = !group_clean(group) || proposal->songs < (guint)MAX(proposal->files, 0) ||
+		g_strcmp0(code, "release_other") == 0 || g_strcmp0(code, "tags_other") == 0;
+	return TRUE;
+}
+
+/* An array of ids for the database, "{1,2}". */
+static gchar *
+ids_text(const GArray *ids)
+{
+	GString *text = g_string_new("{");
+	guint i;
+
+	for (i = 0; ids != NULL && i < ids->len; i++)
+		g_string_append_printf(text, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
+	g_string_append_c(text, '}');
+	return g_string_free(text, FALSE);
+}
+
+gboolean
+axis_music_disk_proposals(
+	AxisMusic     *self,
+	const GArray  *ids,
+	const GArray  *except,
+	guint          limit,
+	gboolean       weigh,
+	GPtrArray    **proposals,
+	gint64        *total,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_disk_proposal_free);
+	g_autofree gchar *wanted = ids != NULL ? ids_text(ids) : NULL;
+	g_autofree gchar *left = ids_text(except);
+	g_autofree gchar *most = g_strdup_printf("%u", limit);
+	const gchar *params[3] = { wanted, left, most };
+	guint i;
+
+	*proposals = NULL;
+	*total = 0;
+	if (!axis_db_pool_exec(self->pool, "SELECT u.id, u.candidates[1], u.shown, u.files, u.reason, u.code,"
+	        " " LABEL_SQL("t") ", count(*) OVER () FROM music_disk_unit u JOIN library_root r ON r.id = u.root_id"
+	        " JOIN meta_title t ON t.id = u.candidates[1] WHERE u.kind = 'album' AND u.state = 'asked'"
+	        " AND u.gone_at IS NULL AND cardinality(u.candidates) = 1"
+	        " AND ($1::bigint[] IS NULL OR u.id = ANY ($1::bigint[])) AND u.id <> ALL ($2::bigint[])"
+	        " ORDER BY r.name, u.path LIMIT $3::integer", 3, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisMusicDiskProposal *proposal = g_new0(AxisMusicDiskProposal, 1);
+
+		g_ptr_array_add(out, proposal);
+		proposal->unit_id = row_int(rows, i, 0);
+		proposal->title_id = row_int(rows, i, 1);
+		proposal->shown = db_text(rows, i, 2);
+		proposal->files = (gint)row_int(rows, i, 3);
+		proposal->reason = db_text(rows, i, 4);
+		proposal->label = db_text(rows, i, 6);
+		*total = row_int(rows, i, 7);
+		if (weigh && !weigh_proposal(self, axis_db_result_get_text(rows, i, 5), proposal, error))
+			return FALSE;
+	}
+	*proposals = g_steal_pointer(&out);
+	return TRUE;
+}
+
+gboolean
+axis_music_disk_names(
+	AxisMusic     *self,
+	const GArray  *ids,
+	GHashTable   **names,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *wanted = ids_text(ids);
+	const gchar *params[1] = { wanted };
+	guint i;
+
+	*names = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	if (!axis_db_pool_exec(self->pool, "SELECT id, shown FROM music_disk_unit WHERE id = ANY ($1::bigint[])", 1, params,
+	        &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 *id = g_new(gint64, 1);
+
+		*id = row_int(rows, i, 0);
+		g_hash_table_insert(*names, id, db_text(rows, i, 1));
+	}
+	return TRUE;
+}
+
+gboolean
+axis_music_disk_offer(
+	AxisMusic    *self,
+	gint64        unit_id,
+	gint64        title_id,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = int_text(unit_id);
+	g_autofree gchar *title = int_text(title_id);
+	const gchar *params[2] = { id, title };
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	/* (At most five candidates, as the column's rule says.) */
+	if (!axis_db_pool_exec(self->pool, "UPDATE music_disk_unit u SET"
+	        " candidates = (ARRAY[$2::bigint] || array_remove(u.candidates, $2::bigint))[1:5],"
+	        " code = CASE WHEN u.state = 'asked' THEN u.code ELSE 'searched' END,"
+	        " reason = CASE WHEN u.state = 'asked' THEN u.reason ELSE 'Your search found an album. Say whether it is this"
+	        " one, or search again.' END, state = 'asked'"
+	        " WHERE u.id = $1::bigint AND u.kind = 'album' AND u.state IN ('asked', 'not_recognized')"
+	        " AND u.code IS DISTINCT FROM 'too_many' AND u.gone_at IS NULL"
+	        " AND EXISTS (SELECT 1 FROM meta_music_group g WHERE g.title_id = $2::bigint) RETURNING u.id", 2, params, &rows,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED, "this folder no longer waits for an album, "
+			"or Axis no longer has that album. Look at the folder's card, and search again");
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* ── Missing songs ──────────────────────────────────────────────── */

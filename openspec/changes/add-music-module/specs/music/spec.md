@@ -639,6 +639,25 @@ A folder SHALL wait for a person, with one question on Music on disk, when two g
 - **WHEN** a folder a person answered is not found by a scan, and is found by a later one
 - **THEN** the folder is left out of the lists meanwhile, and has the person's answer again
 
+### Requirement: A person answers many folders at once, and one without leaving the list
+On Music on disk an administrator SHALL be able to tick folders for which one album is proposed, all of the page or all of the list at once, and to confirm them together, with and without scripting. A confirmation page SHALL first show each folder with its album and how many of its files are songs of it, and SHALL say that nothing on disk changes and that a new album is added with its switch off. Folders of which Axis is not sure (some files do not fit the album, their tags name another album or edition, or they were not compared) SHALL be listed apart with the reason and SHALL NOT be ticked by default. Each confirmed folder SHALL be answered by the same rules as "Yes, it is this album" on its card. A folder that no longer waits with the album that the person saw SHALL be left out and named, never answered. One confirmation SHALL take a bounded number of folders, and SHALL say how many are left. "No" SHALL NOT be offered for many folders at once. An answer, or a search, for one folder SHALL keep the person in the list at that folder.
+
+#### Scenario: Confirm many
+- **WHEN** a person ticks every folder of the page, two of which hold files that do not fit, and selects "Confirm the ticked albums"
+- **THEN** the page lists the two apart, unticked, each with its reason, and "Confirm" answers only the folders still ticked
+
+#### Scenario: A folder changed meanwhile
+- **WHEN** a ticked folder was answered in another window, or Axis proposes another album for it, before the person confirms
+- **THEN** that folder is not answered, the others are, and the list names it with the reason and a link
+
+#### Scenario: One answer in place
+- **WHEN** a person answers one folder on page 2 of the list
+- **THEN** only that folder's card changes and says the answer; without scripting, page 2 opens at that card
+
+#### Scenario: A search in the card
+- **WHEN** a person searches for a folder's album in its card while MusicBrainz is busy
+- **THEN** the card says so and Axis asks again by itself, and "Use this album" on a result answers the folder with that album
+
 ### Requirement: Recognition is paced and keeps its place
 Recognition SHALL be a job that asks MusicBrainz in its background lane, so that a person's searches go first, and that takes a bounded number of folders a run: the folders a person answered or searched for first, then those whose files carry a release id, then the others in the order of their paths. What it has done SHALL be stored for each folder, so that after a restart it goes on with the folders left. A run SHALL keep its time limit, SHALL start no look-up and send no request in its last 5 seconds, SHALL never cut a request that is under way, and SHALL give way after the folder it is at when another job waits on the metadata queue. A folder whose file cannot be opened, or that MusicBrainz does not answer for, SHALL be recorded with why, shown on Music on disk, and tried again after a wait that grows each time, after every folder never tried, the one whose wait ended first before the others, and SHALL NOT stop them; MusicBrainz being busy with everyone's requests, which is asked again at the pace until the run's last 5 seconds, MusicBrainz asking Axis to slow down, and a look-up refused before any request was sent (MusicBrainz held back after its failures, a wait it asked for), SHALL NOT count as a try, SHALL NOT leave a problem or a wait on the folder, and SHALL leave it first for the next run; after 5 tries in a row a folder of files that cannot all be opened SHALL be matched with the others, and one MusicBrainz does not answer for while it answers others SHALL be not recognized with that reason. No folder SHALL be marked not recognized while MusicBrainz answers no folder. No page SHALL ask MusicBrainz for recognition. Music on disk SHALL show how many folders were looked at of how many, how many wait for a person and how many were not recognized.
 
