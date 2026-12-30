@@ -637,6 +637,32 @@ axis_music_get_switch(
 	return !*changed || axis_music_store_event(conn, album_id, title_id, label, "changed", text, user, 0, 0, error);
 }
 
+/* Whether no run of Fix tags has the files of @album in hand, asked with the
+ * claim held; the claim goes when one does. */
+static gboolean
+not_written_now(
+	AxisMusic    *self,
+	gint64        album_id,
+	AxisDbConn  **conn,
+	GError      **error
+){
+	g_autoptr(GError) local = NULL;
+	gboolean writes = FALSE;
+
+	if (axis_db_conn_begin(*conn, &local) && axis_music_fix_album_written(*conn, album_id, &writes, &local) && !writes) {
+		axis_db_conn_rollback(*conn, NULL);
+		return TRUE;
+	}
+	axis_music_moving_end(self, album_id, *conn);
+	*conn = NULL;
+	if (local != NULL) {
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags is writing this album's files, so nothing was moved. Wait "
+		"until that is done, then open the page again");
+}
+
 gboolean
 axis_music_moving_begin(
 	AxisMusic   *self,
@@ -658,7 +684,7 @@ axis_music_moving_begin(
 		if (axis_db_conn_exec(*conn, "SELECT pg_try_advisory_lock" MOVING_KEY, 1, params, &row, error)) {
 			if (axis_db_result_get_n_rows(row) > 0 && g_strcmp0(axis_db_result_get_text(row, 0, 0), "t") == 0) {
 				axis_db_conn_note_session_lock(*conn);
-				return TRUE;
+				return not_written_now(self, album_id, conn, error);
 			}
 		} else {
 			axis_db_pool_release(self->pool, *conn);

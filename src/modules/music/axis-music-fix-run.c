@@ -1,0 +1,406 @@
+/*
+ * axis-music-fix-run.c - Fix tags: what a person confirms for a run, and when
+ * a run may begin an album
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * (add-music-module, stage 6, task 8.7; design.md section 13, A run, and one
+ * file's write.)  A run is one confirmation: at most AXIS_MUSIC_FIX_BULK_ALBUMS
+ * albums of one plan, the groups of fields ticked, and its limits.  It is made
+ * here alone, by a person's yes to a page that said what it would do
+ * (AxisMusicFixBatch.digest), and only while Fix tags is on and storage is not
+ * read-only.  At most one run waits or runs on an installation.
+ *
+ * This file writes rows of the database and no file.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "modules/music/axis-music-fix-private.h"
+
+#include <string.h>
+
+#define DAY_S 86400
+#define DAY_MINUTES 1440
+
+/* How often a run reads or writes each byte of a file: the writer's copy and
+ * its comparison read the original; the new file is written, compared, and
+ * read back (design.md section 13, Pace, stop and progress). */
+#define PASSES 5
+
+/* The albums a of the plan $1 that a run may write, with its music_album m;
+ * $2: the groups kept in every album now; $3: "Write the files Axis can".  A
+ * run looks at each again before it begins it. */
+#define MAY "a.plan_id = $1::bigint AND a.state = 'planned' AND a.run_id IS NULL AND NOT m.tags_skipped AND " \
+	AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " AND ($3::boolean OR NOT " AXIS_MUSIC_WEB_TAGS_LEFT_SQL ") AND " \
+	AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2")
+
+static gchar *
+int_text(gint64 value)
+{
+	return g_strdup_printf("%" G_GINT64_FORMAT, value);
+}
+
+static gint64
+row_int(
+	AxisDbResult *result,
+	guint         row,
+	guint         column
+){
+	gint64 value = 0;
+
+	return axis_db_result_get_int64(result, row, column, &value) ? value : 0;
+}
+
+static gboolean
+refuse(
+	GError      **error,
+	gint          code,
+	const gchar  *text
+){
+	g_set_error_literal(error, AXIS_MUSIC_ERROR, code, text);
+	return FALSE;
+}
+
+/* ── The limits ─────────────────────────────────────────────────── */
+
+gint64
+axis_music_fix_run_seconds(
+	gint64 bytes,
+	guint  files,
+	guint  rate_mb
+){
+	const gint64 rate = (gint64)MAX(rate_mb, 1) * 1000 * 1000;
+
+	return MAX(bytes, 0) / rate * PASSES + (MAX(bytes, 0) % rate * PASSES + rate - 1) / rate + files;
+}
+
+gint64
+axis_music_fix_run_wait_s(
+	gint   window_start,
+	gint   window_end,
+	gint   now_s,
+	gint64 needs_s
+){
+	gint64 length;
+	gint64 into;
+
+	if (window_start < 0 || window_end < 0)
+		return 0;
+	length = (gint64)((window_end - window_start + DAY_MINUTES) % DAY_MINUTES) * 60;
+	into = (now_s - (gint64)window_start * 60 + DAY_S) % DAY_S;
+	/* (One that is longer than the window begins with it, within its first
+	 * minute; it is finished past its end.) */
+	if (into < length && (needs_s <= length - into || (needs_s > length && into < 60)))
+		return 0;
+	return DAY_S - into;
+}
+
+AxisMusicFixRoom
+axis_music_fix_run_room(
+	guint64 free_bytes,
+	guint64 floor_bytes,
+	guint64 held_bytes,
+	guint64 needs_bytes,
+	guint   share
+){
+	/* (The room without what Fix tags itself holds of it: the same at the
+	 * run's start and in its middle.) */
+	const guint64 all = free_bytes > G_MAXUINT64 - held_bytes ? G_MAXUINT64 : free_bytes + held_bytes;
+	const guint64 room = all > floor_bytes ? all - floor_bytes : 0;
+	const guint64 most = room / 100 * MIN(share, 90);
+
+	if (needs_bytes > most)
+		return AXIS_MUSIC_FIX_ROOM_NEVER;
+	if (held_bytes > most - needs_bytes)
+		return AXIS_MUSIC_FIX_ROOM_SHARE;
+	if (free_bytes < needs_bytes || free_bytes - needs_bytes < floor_bytes)
+		return AXIS_MUSIC_FIX_ROOM_DISK;
+	return AXIS_MUSIC_FIX_ROOM_FITS;
+}
+
+/* ── What a person confirms ─────────────────────────────────────── */
+
+gchar *
+axis_music_fix_group_array(guint groups)
+{
+	GString *out = g_string_new("{");
+	guint i;
+
+	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
+		if ((groups & (1u << i)) != 0)
+			g_string_append_printf(out, "%s%s", out->len > 1 ? "," : "", axis_music_fix_group_name((AxisMusicFixGroup)i));
+	}
+	g_string_append_c(out, '}');
+	return g_string_free(out, FALSE);
+}
+
+void
+axis_music_fix_batch_clear(AxisMusicFixBatch *batch)
+{
+	g_free(batch->digest);
+	memset(batch, 0, sizeof(*batch));
+}
+
+/* The digest is of the plan, its albums and what is asked of them: a page that
+ * shows other numbers than those that would be written has another one. */
+static gboolean
+batch_on(
+	AxisMusic              *self,
+	AxisDbConn             *conn,
+	gint64                  plan,
+	const AxisMusicFixAsk  *ask,
+	AxisMusicFixBatch      *batch,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(plan);
+	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
+	g_autofree gchar *groups = axis_music_fix_group_array(ask->groups);
+	const gchar *params[4] = { id, every, ask->partial ? "true" : "false", groups };
+
+	memset(batch, 0, sizeof(*batch));
+	if (!axis_db_conn_exec(conn, "WITH may AS (SELECT a.id, a.place FROM music_tag_album a JOIN music_album m"
+	        " ON m.id = a.album_id WHERE " MAY " ORDER BY a.place LIMIT " G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) "),"
+	        " files AS (SELECT may.id AS album, f.id, f.size FROM may JOIN music_tag_file f ON f.tag_album_id = may.id"
+	        "  WHERE f.verdict = 'changes' AND EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id"
+	        "  AND c.action IN ('added', 'changed', 'style', 'removed') AND c.field_group = ANY ($4::text[])))"
+	        " SELECT count(DISTINCT album), count(*), coalesce(sum(size), 0)::bigint, md5(concat_ws('|', $1::text, $3::text,"
+	        " $4::text, string_agg(album || ':' || id || ':' || size, ',' ORDER BY id))) FROM files", 4, params, &row,
+	        error))
+		return FALSE;
+	batch->albums = (guint)row_int(row, 0, 0);
+	batch->files = (guint)row_int(row, 0, 1);
+	batch->bytes = row_int(row, 0, 2);
+	batch->digest = g_strdup(axis_db_result_get_text(row, 0, 3));
+	return TRUE;
+}
+
+gboolean
+axis_music_fix_batch(
+	AxisMusic              *self,
+	gint64                  plan,
+	const AxisMusicFixAsk  *ask,
+	AxisMusicFixBatch      *batch,
+	GError                **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && ask != NULL && batch != NULL, FALSE);
+
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = batch_on(self, conn, plan, ask, batch, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_music_fix_tags_tried(AxisMusic *self)
+{
+	g_autofree gchar *tried = NULL;
+
+	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, NULL) != NULL)
+		tried = axis_settings_get_string(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED);
+	return tried != NULL && tried[0] != '\0';
+}
+
+gboolean
+axis_music_fix_may_write(
+	AxisMusic  *self,
+	GError    **error
+){
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (!axis_music_fix_tags(self))
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED,
+			"Fix tags is off. An administrator switches it on in Music settings.");
+	if (axis_storage_is_read_only_mode(self->storage))
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Read-only storage is on, so Axis writes no file.");
+	/* (At 0 an original would go with the next cleanup.) */
+	if (axis_music_recycle_retention(self) < DAY_S)
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Keep replaced files is set to less than a day. Fix tags keeps "
+			"each original for at least a day.");
+	return TRUE;
+}
+
+/* The first write of an installation is one album, which a person looks at
+ * before any other is written. */
+static gboolean
+first_first(
+	AxisMusic     *self,
+	AxisDbConn    *conn,
+	const gchar   *plan,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	const gchar *params[1] = { plan };
+
+	if (axis_music_fix_tags_tried(self))
+		return TRUE;
+	if (!axis_db_conn_exec(conn, "SELECT (scope = 'album')::integer, (EXISTS (SELECT 1 FROM music_tag_album"
+	        " WHERE state IN ('writing', 'putting_back', 'written', 'part_written')))::integer FROM music_tag_plan"
+	        " WHERE id = $1::bigint", 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0 && row_int(row, 0, 0) == 0)
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED,
+			"Write one album first, from its own plan, and look at it in your player.");
+	if (axis_db_result_get_n_rows(row) > 0 && row_int(row, 0, 1) != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Look at the first album that Fix tags wrote in your player, and "
+			"say on its page that it looks right. Axis writes no other album until then.");
+	return TRUE;
+}
+
+/* The confirmation, in the transaction of @conn. */
+static gboolean
+confirm_on(
+	AxisMusic              *self,
+	AxisDbConn             *conn,
+	gint64                  plan,
+	const AxisMusicFixAsk  *ask,
+	const gchar            *digest,
+	const gchar            *by,
+	gint64                 *run,
+	GError                **error
+){
+	g_auto(AxisMusicFixBatch) batch = { 0 };
+	g_autoptr(AxisDbResult) state = NULL;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) taken = NULL;
+	g_autofree gchar *id = int_text(plan);
+	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
+	g_autofree gchar *groups = axis_music_fix_group_array(ask->groups);
+	g_autofree gchar *from = ask->window_start >= 0 ? int_text(ask->window_start) : NULL;
+	g_autofree gchar *to = ask->window_start >= 0 ? int_text(ask->window_end) : NULL;
+	g_autofree gchar *share = int_text(axis_music_fix_tags_room_share(self));
+	g_autofree gchar *run_id = NULL;
+	const gchar *params[9] = { id, NULL };
+
+	/* (One confirmation after another, and not beside a comparison that is
+	 * asked for: its lock.) */
+	if (!axis_music_fix_lock_presses(conn, error) ||
+	    !axis_db_conn_exec(conn, "SELECT state, (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting', 'running'))"
+	        " FROM music_tag_plan WHERE id = $1::bigint FOR UPDATE", 1, params, &state, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(state) == 0)
+		return refuse(error, AXIS_MUSIC_ERROR_NOT_FOUND, "There is no such plan.");
+	if (strcmp(axis_db_result_get_text(state, 0, 0), "ready") != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The plan is not ready: its albums are still compared, or a newer "
+			"plan took them.");
+	if (row_int(state, 0, 1) != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "Fix tags is writing already. Wait until that run is done.");
+	if (!first_first(self, conn, id, error) || !batch_on(self, conn, plan, ask, &batch, error))
+		return FALSE;
+	if (batch.albums == 0)
+		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The plan has no album left that Axis can write with these "
+			"fields.");
+	if (g_strcmp0(batch.digest, digest) != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The plan changed since the page was shown, so nothing was "
+			"confirmed. Look at it again.");
+	params[1] = groups;
+	params[2] = ask->partial ? "true" : "false";
+	params[3] = ask->keep_date ? "true" : "false";
+	params[4] = from;
+	params[5] = to;
+	params[6] = share;
+	params[7] = by;
+	if (!axis_db_conn_exec(conn, "INSERT INTO music_tag_run (plan_id, field_groups, partial, keep_date, window_start,"
+	        " window_end, room_share, confirmed_by) VALUES ($1::bigint, $2::text[], $3::boolean, $4::boolean, $5::integer,"
+	        " $6::integer, $7::integer, $8) RETURNING id", 8, params, &row, error))
+		return FALSE;
+	*run = row_int(row, 0, 0);
+	run_id = int_text(*run);
+	params[1] = every;
+	params[3] = groups;
+	params[4] = run_id;
+	if (!axis_db_conn_exec(conn, "UPDATE music_tag_album o SET run_id = $5::bigint FROM (SELECT x.id FROM (SELECT a.id,"
+	        " a.place FROM music_tag_album a JOIN music_album m ON m.id = a.album_id WHERE " MAY
+	        " ORDER BY a.place LIMIT " G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) ") x WHERE EXISTS (SELECT 1"
+	        " FROM music_tag_file f JOIN music_tag_change c ON c.tag_file_id = f.id WHERE f.tag_album_id = x.id"
+	        "  AND f.verdict = 'changes' AND c.action IN ('added', 'changed', 'style', 'removed')"
+	        "  AND c.field_group = ANY ($4::text[]))) y WHERE o.id = y.id RETURNING o.id", 5, params, &taken, error))
+		return FALSE;
+	/* (Both read under the plan's lock, but what a person keeps or skips is
+	 * another row: it may have changed between the two.) */
+	if (axis_db_result_get_n_rows(taken) != batch.albums)
+		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The plan changed since the page was shown, so nothing was "
+			"confirmed. Look at it again.");
+	return TRUE;
+}
+
+gboolean
+axis_music_fix_run_confirm(
+	AxisMusic              *self,
+	gint64                  plan,
+	const AxisMusicFixAsk  *ask,
+	const gchar            *digest,
+	const gchar            *by,
+	gint64                 *run,
+	GError                **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && ask != NULL && run != NULL && by != NULL && by[0] != '\0', FALSE);
+
+	*run = 0;
+	if (!axis_music_fix_may_write(self, error))
+		return FALSE;
+	if (ask->groups == 0 || ask->groups >= 1u << AXIS_MUSIC_FIX_N_GROUPS)
+		return refuse(error, AXIS_MUSIC_ERROR_INVALID, "No field is ticked, so there is nothing to write.");
+	if (ask->window_start >= 0 && (ask->window_start >= DAY_MINUTES || ask->window_end < 0 ||
+	    ask->window_end >= DAY_MINUTES || ask->window_start == ask->window_end))
+		return refuse(error, AXIS_MUSIC_ERROR_INVALID, "The hours are not two times of a day.");
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && confirm_on(self, conn, plan, ask, digest, by, run, error) &&
+		axis_db_conn_commit(conn, error);
+	if (!ok) {
+		axis_db_conn_rollback(conn, NULL);
+		*run = 0;
+	}
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_music_fix_run_stop(
+	AxisMusic  *self,
+	gint64      run,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(run);
+	const gchar *params[1] = { id };
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (!axis_db_pool_exec(self->pool, "UPDATE music_tag_run SET stop_asked = true WHERE id = $1::bigint"
+	        " AND state IN ('waiting', 'running') RETURNING id", 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return refuse(error, AXIS_MUSIC_ERROR_NOT_FOUND, "The run is not going on.");
+	return TRUE;
+}
+
+gboolean
+axis_music_fix_run_end(
+	AxisDbConn   *conn,
+	gint64        run,
+	gboolean      stopped,
+	GError      **error
+){
+	g_autofree gchar *id = int_text(run);
+	const gchar *params[2] = { id, stopped ? "stopped" : "done" };
+
+	/* The albums that it did not come to are the plan's again, to be confirmed
+	 * anew: a yes holds for one run. */
+	return axis_db_conn_exec(conn, "UPDATE music_tag_album SET run_id = NULL, run_tries = 0, run_try_at = NULL"
+			" WHERE run_id = $1::bigint AND state = 'planned'", 1, params, NULL, error) &&
+		axis_db_conn_exec(conn, "UPDATE music_tag_run SET state = $2, ended_at = now(), waits_for = NULL,"
+			" waits_until = NULL WHERE id = $1::bigint AND state IN ('waiting', 'running')", 2, params, NULL, error);
+}

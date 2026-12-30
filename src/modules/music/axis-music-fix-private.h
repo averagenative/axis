@@ -45,6 +45,7 @@ typedef struct
 	gboolean  converting;
 	gboolean  by_axis;	/* Axis's import filed it */
 	gboolean  axis_tags;	/* and wrote its tags */
+	const gchar *track_by;	/* what the file said of its track before Axis wrote its tags, or %NULL */
 	gint64    length_ms;	/* of the file as it is indexed; -1: not known; so is the next */
 	gint64    track_length_ms;
 	guint32   let;		/* what of its own identity a person lets Axis write, though the lengths differ */
@@ -135,6 +136,67 @@ axis_music_fix_walk(
 	AxisMusic       *self,
 	AxisJobContext  *context,
 	GError         **error
+);
+
+/* One press of a person after another, until the transaction of @conn ends. */
+gboolean
+axis_music_fix_lock_presses(
+	AxisDbConn  *conn,
+	GError     **error
+);
+
+/* ── A run (axis-music-fix-run.c) ───────────────────────────────── */
+
+/* How long the write of @files files of @bytes takes at @rate_mb million bytes
+ * read and written a second, and a second a file. */
+gint64
+axis_music_fix_run_seconds(
+	gint64 bytes,
+	guint  files,
+	guint  rate_mb
+);
+
+/* How many seconds from @now_s (after midnight, local time) an album that
+ * takes @needs_s waits for the hours of its run (minutes after midnight; -1:
+ * any time): 0 when it is begun now, since it is done before they end, or
+ * they begin and it is longer than they are. */
+gint64
+axis_music_fix_run_wait_s(
+	gint   window_start,
+	gint   window_end,
+	gint   now_s,
+	gint64 needs_s
+);
+
+/* Whether a disk has room for an album's new files, which stand beside its
+ * originals. */
+typedef enum
+{
+	AXIS_MUSIC_FIX_ROOM_FITS = 0,
+	AXIS_MUSIC_FIX_ROOM_SHARE,	/* once originals that Fix tags holds there are gone */
+	AXIS_MUSIC_FIX_ROOM_DISK,	/* others took the room that imports need */
+	AXIS_MUSIC_FIX_ROOM_NEVER	/* the album is larger than the share */
+} AxisMusicFixRoom;
+
+/* @held_bytes: the originals that Fix tags holds on the disk; @floor_bytes:
+ * what imports leave free; @share: the percent of the rest that Fix tags may
+ * hold. */
+AxisMusicFixRoom
+axis_music_fix_run_room(
+	guint64 free_bytes,
+	guint64 floor_bytes,
+	guint64 held_bytes,
+	guint64 needs_bytes,
+	guint   share
+);
+
+/* The run @run is over: it was @stopped, or has no album left. */
+gboolean
+axis_music_fix_run_end(
+	AxisDbConn   *conn,
+	gint64        run,
+	gboolean      stopped,
+	GError      **error
 );
 
 G_END_DECLS

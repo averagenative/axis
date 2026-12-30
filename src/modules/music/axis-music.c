@@ -2854,7 +2854,17 @@ axis_music_remove_on(
 ){
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
 	const gchar *params[1];
+	gboolean writes = FALSE;
 
+	/* (What a run of Fix tags has in hand is known by the album's rows alone,
+	 * and they go with it.) */
+	if (!axis_music_fix_album_written(conn, album_id, &writes, error))
+		return FALSE;
+	if (writes) {
+		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, "Fix tags is writing this album's files. "
+			"Remove the album once that is done.");
+		return FALSE;
+	}
 	params[0] = id;
 	/* No follow adds it again, whoever added it (stage 5).  (The album's
 	 * events keep its name; this one no longer names it.) */

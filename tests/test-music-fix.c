@@ -33,6 +33,7 @@
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
+#include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
@@ -40,6 +41,7 @@
 #include "jobs/axis-job-queue.h"
 #include "meta/axis-meta.h"
 #include "modules/music/axis-music.h"
+#include "modules/music/axis-music-fix-private.h"
 #include "modules/music/axis-music-tag.h"
 #include "storage/axis-storage.h"
 
@@ -122,6 +124,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, &meta_stand_in, NULL, &error));
 	axis_test_books_register_dependencies(fx->registry);
 	g_assert_true(axis_module_registry_register(fx->registry, axis_music_get_module(), fx->music, &error));
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
+	        &error));
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
 	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
@@ -4257,13 +4261,386 @@ test_outlier_let_meanwhile(Fixture *fx, gconstpointer data)
 	assert_change(fx, 3, "TIT2", "changed: Quite Engine -> Quiet Engine");
 }
 
+/* A run begins the album while its files are read the second time. */
+static void
+write_meanwhile(gpointer data, guint place, guint times)
+{
+	if (place == 0 && times == 1)
+		sql(data, "UPDATE music_tag_album SET state = 'writing' WHERE plan_id = 1");
+}
+
+/* ── What a run records and what it may write (task 8.7) ───────── */
+
+/* A run of the plan, as a person's yes made it. */
+#define RUN_OF(plan) "INSERT INTO music_tag_run (plan_id, field_groups, room_share, confirmed_by) VALUES (" plan \
+	", '{title}', 50, 'alice');"
+
+/* A comparison of an album that a run writes is neither begun nor stored, and
+ * what a run wrote from stays. */
+static void
+test_compare_during_run(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+	guint i;
+	static const gchar *const states[] = { "writing", "putting_back" };
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	id = axis_test_library_n(fx->t, "SELECT id FROM music_album");
+	compare(fx);
+	sql(fx, RUN_OF("1") "UPDATE music_tag_album SET run_id = 1");
+	for (i = 0; i < G_N_ELEMENTS(states); i++) {
+		g_autofree gchar *set = g_strdup_printf("UPDATE music_tag_album SET state = '%s' WHERE plan_id = 1", states[i]);
+
+		/* Not begun: no file of it is read. */
+		sql(fx, set);
+		g_assert_true(plan_album(fx, id, "alice", &error));
+		fx->hooks.read = never_read;
+		g_assert_false(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
+		g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED);
+		g_clear_error(&error);
+		assert_album(fx, "to_compare");
+
+		/* Not stored: the run began it while its files were read. */
+		sql(fx, "UPDATE music_tag_album SET state = 'planned' WHERE plan_id = 1");
+		fx->hooks.read = write_meanwhile;
+		fx->hooks.read_data = fx;
+		g_assert_false(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
+		g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED);
+		g_clear_error(&error);
+		assert_album(fx, "to_compare");
+		assert_q(fx, "writing 3", "SELECT state || ' ' || (SELECT count(*) FROM music_tag_file f WHERE f.tag_album_id = a.id)"
+			" FROM music_tag_album a WHERE plan_id = 1");
+	}
+
+	/* Once it is written, the album is compared again, and the row that names
+	 * its originals stays. */
+	fx->hooks.read = NULL;
+	sql(fx, "UPDATE music_tag_album SET state = 'written' WHERE plan_id = 1");
+	g_assert_true(axis_music_fix_compare(fx->music, fx->compared, NULL, &error));
+	g_assert_no_error(error);
+	assert_album(fx, "planned person");
+	assert_q(fx, "written 3", "SELECT state || ' ' || (SELECT count(*) FROM music_tag_file f WHERE f.tag_album_id = a.id)"
+		" FROM music_tag_album a WHERE plan_id = 1");
+
+	/* One that its run was still to write is not written from the old plan. */
+	sql(fx, "UPDATE music_tag_run SET state = 'done', ended_at = now();");
+	sql(fx, "INSERT INTO music_tag_run (plan_id, field_groups, room_share, confirmed_by) SELECT max(id), '{title}', 50, 'alice'"
+		" FROM music_tag_plan");
+	sql(fx, "UPDATE music_tag_album SET run_id = 2 WHERE state = 'planned'");
+	compare(fx);
+	assert_q(fx, "written -,not_written compared_again,planned -", "SELECT string_agg(state || ' ' || coalesce(reason,"
+		" '-'), ',' ORDER BY id) FROM music_tag_album");
+}
+
+/* The album's files stay where they are, and the album itself, while a run
+ * writes them: its rows are all that knows what is in hand. */
+static void
+test_remove_during_run(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = NULL;
+	gint64 id;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	id = axis_test_library_n(fx->t, "SELECT id FROM music_album");
+	compare(fx);
+	sql(fx, "UPDATE music_tag_album SET state = 'writing'");
+	g_assert_false(axis_music_remove(fx->music, id, "alice", &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT);
+	g_clear_error(&error);
+	g_assert_false(axis_music_moving_begin(fx->music, id, &conn, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_null(conn);
+	assert_q(fx, "1", "SELECT count(*) FROM music_tag_album");
+	/* (The claim went with the refusal.) */
+	sql(fx, "UPDATE music_tag_album SET state = 'written'");
+	g_assert_true(axis_music_moving_begin(fx->music, id, &conn, &error));
+	g_assert_no_error(error);
+	axis_music_moving_end(fx->music, id, conn);
+	g_assert_true(axis_music_remove(fx->music, id, "alice", &error));
+	g_assert_no_error(error);
+}
+
+/* What the plan has of the songs' evidence, "title writes,- writes". */
+#define SAID "SELECT string_agg(coalesce(track_by, '-') || CASE WHEN track_writes THEN ' writes' ELSE '' END, ',' ORDER BY" \
+	" rel_path) FROM music_tag_file WHERE tag_album_id = (SELECT max(id) FROM music_tag_album)"
+
+/* A song is on its track by its file when that has the track's recording id,
+ * or its exact title that no other track of the release may be; and the tags
+ * that Axis wrote prove nothing. */
+static void
+test_track_by(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) frames = NULL;
+	g_autoptr(GByteArray) bytes = NULL;
+
+	(void)data;
+	put_songs(fx, no_release);
+	/* (The third song, whose title is not its track's, names its recording.) */
+	frames = old_frames("Quite Engine", "3/9", NULL);
+	txxx(frames, 3, "MusicBrainz Track Id", "44444444-0000-4000-8000-000000000003");
+	bytes = mp3_of(frames);
+	make_chosen(fx);
+	compare(fx);
+	assert_q(fx, "title writes,title writes,- writes", SAID);
+	put_file(fx, 3, "mp3", bytes);
+	scan_again(fx);
+	compare(fx);
+	assert_q(fx, "title writes,title writes,recording_id writes", SAID);
+
+	/* A file that names another recording is not its track by its title. */
+	g_byte_array_set_size(bytes, 0);
+	g_clear_pointer(&frames, g_byte_array_unref);
+	frames = old_frames("Quiet Engine", "3/9", NULL);
+	txxx(frames, 3, "MusicBrainz Track Id", "44444444-0000-4000-8000-0000000000aa");
+	id3(bytes, 3, 0, frames);
+	mpeg_frames(bytes, 12, 5);
+	put_file(fx, 3, "mp3", bytes);
+	scan_again(fx);
+	compare(fx);
+	assert_q(fx, "title writes,title writes,- writes", SAID);
+	g_byte_array_set_size(bytes, 0);
+	g_clear_pointer(&frames, g_byte_array_unref);
+	frames = old_frames("Quite Engine", "3/9", NULL);
+	txxx(frames, 3, "MusicBrainz Track Id", "44444444-0000-4000-8000-000000000003");
+	id3(bytes, 3, 0, frames);
+	mpeg_frames(bytes, 12, 5);
+	put_file(fx, 3, "mp3", bytes);
+	scan_again(fx);
+
+	/* Another track may be the song by the same title: with a note, or with
+	 * less of one. */
+	sql(fx, "UPDATE meta_music_track SET title = 'Lantern Song (Live)' WHERE position = 2");
+	compare(fx);
+	assert_q(fx, "- writes,- writes,recording_id writes", SAID);
+	sql(fx, "UPDATE meta_music_track SET title = 'Paper Harbour' WHERE position = 2");
+	/* And another track may be the same recording. */
+	sql(fx, "UPDATE meta_music_track t SET recording_id = (SELECT id FROM meta_music_recording WHERE mbid LIKE '%3')"
+		" WHERE position = 2");
+	compare(fx);
+	assert_q(fx, "title writes,title writes,- writes", SAID);
+	sql(fx, "UPDATE meta_music_track t SET recording_id = (SELECT id FROM meta_music_recording WHERE mbid LIKE '%2')"
+		" WHERE position = 2");
+	/* A title says it with the track's length only. */
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms + 30000" SONG("1"));
+	compare(fx);
+	assert_q(fx, "- writes,title writes,recording_id writes", SAID);
+	sql(fx, "UPDATE music_disk_file SET duration_ms = duration_ms - 30000" SONG("1"));
+
+	/* What Axis wrote is no evidence, but for what was there before it. */
+	sql(fx, "UPDATE music_file SET tags = 'axis', track_by = 'title_length'");
+	compare(fx);
+	assert_q(fx, "- writes,- writes,- writes", SAID);
+	sql(fx, "UPDATE music_file SET track_by = 'title'");
+	compare(fx);
+	assert_q(fx, "title writes,title writes,title writes", SAID);
+
+	/* A write of nothing that is the track's needs none. */
+	sql(fx, "UPDATE music_album SET tags_keep = '{title,artist,track,disc,release}'");
+	compare(fx);
+	assert_q(fx, "title,title,title", SAID);
+}
+
+/* The rule that puts a song on its track is written with it; of a file whose
+ * tags Axis wrote, what was known holds for its own track alone. */
+static void
+test_track_by_placed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 album;
+	gint64 second;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_album(fx, "'best_fit'", "NULL", "true");
+	album = axis_test_library_n(fx->t, "SELECT id FROM music_album");
+	second = axis_test_library_n(fx->t, "SELECT id FROM meta_music_release WHERE mbid = '" SECOND "'");
+	sql(fx, "UPDATE music_disk_file SET recording_id = '44444444-0000-4000-8000-000000000002'" SONG("2"));
+	sql(fx, "UPDATE music_file SET tags = 'axis', track_by = 'title'" SONG("3"));
+	g_assert_true(axis_music_choose_release(fx->music, album, second, "alice", &error));
+	g_assert_no_error(error);
+	assert_q(fx, "title_length,recording_id,-", "SELECT string_agg(coalesce(m.track_by, '-'), ',' ORDER BY f.rel_path)"
+		" FROM music_file m JOIN library_file f ON f.id = m.file_id");
+	/* On the same track again, matched anew. */
+	sql(fx, "UPDATE music_file SET track_by = 'title', length_off_ms = 7" SONG("3"));
+	g_assert_true(axis_music_choose_release(fx->music, album, second, "alice", &error));
+	g_assert_no_error(error);
+	assert_q(fx, "- title", "SELECT coalesce(length_off_ms::text, '-') || ' ' || track_by FROM music_file" SONG("3"));
+	/* Off its track: nothing is known of it. */
+	sql(fx, "UPDATE music_disk_file SET title = 'Another Song'" SONG("1"));
+	g_assert_true(axis_music_choose_release(fx->music, album, second, "alice", &error));
+	g_assert_no_error(error);
+	assert_q(fx, "- -", "SELECT coalesce(track_id::text, '-') || ' ' || coalesce(track_by, '-') FROM music_file" SONG("1"));
+}
+
+/* Whether a yes to all fields of the plan @plan is taken; @code: how it is
+ * refused, or -1. */
+static void
+assert_confirmed(
+	Fixture     *fx,
+	gint64       plan,
+	const gchar *digest,
+	gint         code
+){
+	static const AxisMusicFixAsk ask = { (1u << AXIS_MUSIC_FIX_N_GROUPS) - 1, FALSE, FALSE, -1, -1 };
+	g_auto(AxisMusicFixBatch) batch = { 0 };
+	g_autoptr(GError) error = NULL;
+	const gint64 before = axis_test_library_n(fx->t, "SELECT count(*) FROM music_tag_run");
+	gint64 run = 0;
+	gboolean ok;
+
+	g_assert_true(axis_music_fix_batch(fx->music, plan, &ask, &batch, &error));
+	ok = axis_music_fix_run_confirm(fx->music, plan, &ask, digest != NULL ? digest : batch.digest, "alice", &run, &error);
+	if (code < 0) {
+		g_assert_no_error(error);
+		g_assert_true(ok);
+		g_assert_cmpint(run, >, 0);
+	} else {
+		g_assert_error(error, AXIS_MUSIC_ERROR, code);
+		g_assert_false(ok);
+		g_assert_cmpint(run, ==, 0);
+	}
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM music_tag_run"), ==, before + (code < 0 ? 1 : 0));
+}
+
+/* A run is made by a person's yes alone, to the numbers that the page showed,
+ * with Fix tags on, storage not read-only and originals kept for a day. */
+static void
+test_run_confirm(Fixture *fx, gconstpointer data)
+{
+	static const AxisMusicFixAsk none = { 0, FALSE, FALSE, -1, -1 };
+	static const AxisMusicFixAsk title = { 1u << AXIS_MUSIC_FIX_GROUP_TITLE, FALSE, FALSE, -1, -1 };
+	static const AxisMusicFixAsk hours = { 1, FALSE, FALSE, 60, 60 };
+	g_auto(AxisMusicFixBatch) batch = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 plan;
+	gint64 all;
+	gint64 run;
+
+	(void)data;
+	put_songs(fx, no_release);
+	make_chosen(fx);
+	before = tree(fx->folder);
+	compare(fx);
+	plan = axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_plan");
+
+	/* Off, as it is until an administrator switches it on. */
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_REFUSED);
+	g_assert_true(axis_settings_set(fx->settings, "music.fix_tags", "true", &error));
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_REFUSED);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "23h", &error));
+	g_assert_no_error(error);
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_REFUSED);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "24h", &error));
+	g_assert_no_error(error);
+
+	/* What is asked. */
+	g_assert_false(axis_music_fix_run_confirm(fx->music, plan, &none, "", "alice", &run, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(axis_music_fix_run_confirm(fx->music, plan, &hours, "", "alice", &run, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_true(axis_music_fix_batch(fx->music, plan, &title, &batch, &error));
+	g_assert_cmpuint(batch.albums, ==, 1);
+	g_assert_cmpuint(batch.files, ==, 2);
+	assert_confirmed(fx, 987654321, NULL, AXIS_MUSIC_ERROR_NOT_FOUND);
+	/* (The page showed the title alone.) */
+	assert_confirmed(fx, plan, batch.digest, AXIS_MUSIC_ERROR_EXPIRED);
+	/* A person keeps a field, or skips the album, since the comparison. */
+	sql(fx, "UPDATE music_album SET tags_keep = '{date}'");
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_EXPIRED);
+	sql(fx, "UPDATE music_album SET tags_keep = '{}', tags_skipped = true, tags_skipped_by = 'alice', tags_skipped_at = now()");
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_EXPIRED);
+	sql(fx, "UPDATE music_album SET tags_skipped = false, tags_skipped_by = NULL, tags_skipped_at = NULL");
+	/* An album with a file left as it is, unless a person asks for the rest. */
+	sql(fx, "UPDATE music_tag_file SET verdict = 'left', reason = 'read_only' WHERE rel_path LIKE '%/01.%'");
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_EXPIRED);
+	sql(fx, "UPDATE music_tag_file SET verdict = 'changes', reason = NULL WHERE rel_path LIKE '%/01.%'");
+
+	/* A plan of many, before a person looked at a first album. */
+	all = make_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	assert_confirmed(fx, all, NULL, AXIS_MUSIC_ERROR_EXPIRED);
+	sql(fx, "UPDATE music_tag_plan SET state = 'ready', compared_at = now() WHERE state = 'comparing'");
+	assert_confirmed(fx, all, NULL, AXIS_MUSIC_ERROR_REFUSED);
+
+	assert_confirmed(fx, plan, NULL, -1);
+	assert_q(fx, "waiting alice {title,artist,album_artist,album,track,disc,date,original_date,release,compilation} 50 1",
+		"SELECT concat_ws(' ', state, confirmed_by, field_groups, room_share, (SELECT count(*) FROM music_tag_album a"
+		" WHERE a.run_id = r.id)) FROM music_tag_run r");
+	/* One at a time. */
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_IN_FLIGHT);
+	sql(fx, "UPDATE music_tag_run SET state = 'done', ended_at = now()");
+	sql(fx, "UPDATE music_tag_album SET state = 'written' WHERE run_id IS NOT NULL");
+	g_assert_true(axis_settings_set(fx->settings, "music.fix_tags", "false", &error));
+	compare(fx);
+	g_assert_true(axis_settings_set(fx->settings, "music.fix_tags", "true", &error));
+	plan = axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_plan");
+	/* The first album is written, and nobody has said that it looks right. */
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_REFUSED);
+	g_assert_true(axis_settings_set(fx->settings, "music.fix_tags_tried", "1 1766000000 alice", &error));
+	g_assert_no_error(error);
+	assert_confirmed(fx, plan, NULL, -1);
+	g_assert_true(axis_music_fix_run_stop(fx->music, axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_run"), &error));
+	g_assert_no_error(error);
+	assert_q(fx, "f,t", "SELECT string_agg(left(stop_asked::text, 1), ',' ORDER BY id) FROM music_tag_run");
+	g_assert_false(axis_music_fix_run_stop(fx->music, 1, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND);
+	after = tree(fx->folder);
+	g_assert_cmpstr(after, ==, before);
+}
+
+/* The hours, the time an album takes and the room on its disk. */
+static void
+test_run_limits(void)
+{
+	/* 100 MB, five times, at 40 MB a second, and a second a file. */
+	g_assert_cmpint(axis_music_fix_run_seconds(100 * 1000 * 1000, 12, 40), ==, 13 + 12);
+	g_assert_cmpint(axis_music_fix_run_seconds(1, 1, 40), ==, 2);
+	g_assert_cmpint(axis_music_fix_run_seconds(G_MAXINT64, 0, 1), >, 0);
+
+	/* At any time. */
+	g_assert_cmpint(axis_music_fix_run_wait_s(-1, -1, 0, 1000000), ==, 0);
+	/* From 23:00 to 01:00, over midnight. */
+	g_assert_cmpint(axis_music_fix_run_wait_s(1380, 60, 23 * 3600, 7200), ==, 0);
+	g_assert_cmpint(axis_music_fix_run_wait_s(1380, 60, 0, 3600), ==, 0);
+	g_assert_cmpint(axis_music_fix_run_wait_s(1380, 60, 1, 3600), ==, 23 * 3600 - 1);
+	g_assert_cmpint(axis_music_fix_run_wait_s(1380, 60, 3600, 1), ==, 22 * 3600);
+	/* Longer than they are: with them, or not. */
+	g_assert_cmpint(axis_music_fix_run_wait_s(1380, 60, 23 * 3600 + 5, 9999), ==, 0);
+	g_assert_cmpint(axis_music_fix_run_wait_s(1380, 60, 23 * 3600 + 60, 9999), ==, 86400 - 60);
+
+	/* 300 free, 20 of them for imports: at most 140. */
+	g_assert_cmpint(axis_music_fix_run_room(300, 20, 0, 100, 50), ==, AXIS_MUSIC_FIX_ROOM_FITS);
+	g_assert_cmpint(axis_music_fix_run_room(3000, 200, 0, 1400, 50), ==, AXIS_MUSIC_FIX_ROOM_FITS);
+	g_assert_cmpint(axis_music_fix_run_room(3000, 200, 0, 1401, 50), ==, AXIS_MUSIC_FIX_ROOM_NEVER);
+	/* With 1000 held, the room is the same, and 400 are left. */
+	g_assert_cmpint(axis_music_fix_run_room(2000, 200, 1000, 400, 50), ==, AXIS_MUSIC_FIX_ROOM_FITS);
+	g_assert_cmpint(axis_music_fix_run_room(2000, 200, 1000, 401, 50), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
+	/* Others took it. */
+	g_assert_cmpint(axis_music_fix_run_room(500, 200, 1000, 301, 90), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
+	g_assert_cmpint(axis_music_fix_run_room(1300, 1000, 200, 200, 90), ==, AXIS_MUSIC_FIX_ROOM_FITS);
+	g_assert_cmpint(axis_music_fix_run_room(1100, 1000, 2000, 101, 90), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
+	g_assert_cmpint(axis_music_fix_run_room(0, 0, 0, 1, 90), ==, AXIS_MUSIC_FIX_ROOM_NEVER);
+}
+
 /* Every code that a comparison can store has words, the tag writer's too. */
 static void
 test_words(void)
 {
 	static const gchar *const albums[] = { "no_songs", "import_running", "storage_read_only", "folder_not_sure",
 		"several_releases", "no_track", "chosen_not_matched", "changed_since_scan", "skipped", "was_skipped", "file_left",
-		"keep_changed" };
+		"keep_changed", "compared_again" };
 	static const gchar *const files[] = { "no_track", "not_there", "library_mode", "downloads", "converting",
 		"another_track", "undo_too_large", "hard_link", "disk_read_only", "filesystem", "folder_not_writable", "read_only",
 		"owner", "no_lease", "integrity", "changing", "unreadable", "format" };
@@ -4798,6 +5175,12 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/fix/person-first", Fixture, NULL, test_person_first);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/pace", Fixture, NULL, test_pace);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/rests", Fixture, NULL, test_rests);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/compare-during-run", Fixture, NULL, test_compare_during_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/remove-during-run", Fixture, NULL, test_remove_during_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/track-by", Fixture, NULL, test_track_by);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/track-by-placed", Fixture, NULL, test_track_by_placed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/run-confirm", Fixture, NULL, test_run_confirm);
+	g_test_add_func("/music/fix/run-limits", test_run_limits);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/nothing-starts", Fixture, NULL, test_nothing_starts);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/queue-stop", Fixture, NULL, test_queue);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/queue-cancel", Fixture, "cancel", test_queue);
