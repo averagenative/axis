@@ -311,6 +311,7 @@ axis_meta_new(
 	self->music_share = axis_meta_share_new();
 	self->release_flights = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_cond_init(&self->flight_done);
+	axis_meta_music_asks_init(self);
 	return self;
 }
 
@@ -350,6 +351,7 @@ axis_meta_stop(AxisMeta *self)
 	if (g_atomic_int_exchange(&self->stopped, 1))
 		return;
 	g_cancellable_cancel(self->cancel);
+	axis_meta_music_asks_stop(self);
 	for (i = 0; i < self->providers->len; i++) {
 		AxisMetaProviderEntry *entry = g_ptr_array_index(self->providers, i);
 
@@ -387,6 +389,7 @@ axis_meta_unref(AxisMeta *self)
 	g_hash_table_unref(self->answered);
 	/* (Empty: each flight is its fetch's, which holds a reference.) */
 	g_hash_table_unref(self->release_flights);
+	axis_meta_music_asks_clear(self);
 	g_mutex_clear(&self->lock);
 	g_cond_clear(&self->done);
 	g_cond_clear(&self->flight_done);

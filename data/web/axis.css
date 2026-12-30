@@ -709,6 +709,49 @@ col.col-actions {
 	margin: 0.0625rem 0.5rem 0 0.25rem;
 }
 
+/* The line that waits for MusicBrainz, with Try again under it. */
+.music-ask form {
+	margin: 0.5rem 0 1rem;
+}
+
+/* A list to tick (an artist's albums): the box and the name it ticks, which
+ * is its label; a name with no box starts where the others do. */
+.pick-table td.col-name > input[type="checkbox"] {
+	margin: 0 0.625rem 0 0;
+	vertical-align: -0.125rem;
+}
+
+.pick-table td.col-name > label {
+	cursor: pointer;
+}
+
+.pick-table td.pick-none {
+	padding-left: 2.1875rem;
+}
+
+/* What starts ticked of a type, and its two buttons, above its table. */
+.pick-line {
+	margin: 0 0 0.5rem;
+}
+
+.pick-line > .help {
+	margin: 0 0.5rem 0 0;
+}
+
+/* The forms of Add music and of an artist's list, which end a part. */
+.music-find .inline-form {
+	margin-bottom: var(--space);
+}
+
+.music-artists .badge {
+	margin-left: 0.5rem;
+}
+
+.pick-form > .card,
+.pick-form > .button-primary {
+	margin-top: 1.5rem;
+}
+
 /* An identifier (a job's kind, an encoder) breaks only where it may; a
  * path (in a name column) wraps anywhere, whole. */
 .data-table code {
@@ -1073,6 +1116,7 @@ col.col-actions {
  * (Number and time fields were left out before add-phone-layout and drawn
  * in the browser's light default in every theme.)
  */
+:where(.field) input[type="search"],
 input[type="text"],
 input[type="password"],
 input[type="number"],
@@ -1089,6 +1133,7 @@ button {
 	border-radius: var(--radius);
 }
 
+:where(.field) input[type="search"],
 input[type="text"],
 input[type="password"],
 input[type="number"],
@@ -6925,6 +6970,42 @@ a.folder-mark:hover {
 	.data-table td > input[type="checkbox"] + a {
 		margin-left: 0;
 		padding-left: 0;
+	}
+
+	/* A list to tick: the box a thumb's size, its name beside it, and the
+	 * whole of that a tap. */
+	.pick-table td.col-name:has(> input[type="checkbox"]) {
+		display: grid;
+		grid-template-columns: 2.25rem minmax(0, 1fr);
+		align-items: center;
+	}
+
+	.pick-table td.col-name > input[type="checkbox"] {
+		width: 1.5rem;
+		height: 1.5rem;
+		margin: 0;
+	}
+
+	.pick-table td.col-name > label {
+		padding: 0.625rem 0;
+	}
+
+	.pick-table td.col-name > label + .help {
+		grid-column: 2;
+	}
+
+	.pick-line > .help {
+		flex: 1 1 100%;
+	}
+
+	/* The year under the name, which says what it is without its label. */
+	.pick-table tr > td.pick-none.col-name[data-label],
+	.pick-table tr > td.col-count[data-label] {
+		padding-left: 2.25rem;
+	}
+
+	.pick-table tr > td.col-count[data-label]::before {
+		content: none;
 	}
 
 	/* The padding of a link at the edge of a line may reach past the screen: clipped, not scrolled to. */

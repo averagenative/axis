@@ -1,4 +1,4 @@
--- 20261229213428_music_tag_writing.sql - an album whose files a run of Fix tags writes
+-- 20261230003000_music_tag_writing.sql - an album whose files a run of Fix tags writes
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --
 -- (add-music-module, stage 6, task 8.6: I1 of design.md section 13.)  Two

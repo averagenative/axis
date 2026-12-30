@@ -511,9 +511,33 @@ Fields: `run_id`, `state`, `old_state`, `outcome`, `reason`, `error`, `user`, `p
 
 ### `conversion.skipped`
 
-A conversion run skipped a file.
+A conversion run skipped a file: a file of its list, at its turn, or a file
+that arrived later, which a standing run left out when it picked it up.
+`reason` is always an id, for a plugin to act on; `error` is Axis's words for
+a file skipped at its turn, and empty for one left out at pick-up.
 
-Fields: `run_id`, `file_path`, `size_bytes`, `library`, `reason`, `error`
+What a standing run leaves out at pick-up has one of these ids:
+
+- Not converted while it stays so: `pinned` (other hard links, or under a
+  downloads folder; the run looks at the file again when its links drop),
+  `kept` (a person keeps it), `in_flight` (another conversion of it is under
+  way), `offline` (its disk is offline).
+- Already decided for the profile's version: `converted`, `not_smaller` (a
+  conversion of it was not smaller), `not_worth_it`.
+- What the file is: `not_applicable`, `not_present`, `repeated_timestamps`,
+  `probe_failed`, `hdr_uncertain`, `dolby_vision`, `hdr10plus`, `hdr_to_sdr`,
+  `interlaced`, `field_order_unknown`, `layout`, `codec_unknown`,
+  `lossy_source`, `facts_missing`, `facts_inconsistent`, `better_codec`,
+  `already_efficient`, `album`, `would_not_shrink`.
+
+With **Convert every file by size alone, with no checks before converting**
+on, only `pinned`, `kept`, `in_flight`, `offline`, the decided ones,
+`not_applicable`, `not_present`, `repeated_timestamps`, `probe_failed`,
+`hdr_to_sdr`, `layout` and, for audio, `lossy_source` remain. A file a
+standing run left out at pick-up for one of the others is looked at again
+once the setting is switched on, so a skip before that is not final.
+
+Fields: `run_id`, `file_id`, `file_path`, `size_bytes`, `library`, `reason`, `error`
 
 ### `conversion.started`
 

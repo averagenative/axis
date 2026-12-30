@@ -42,6 +42,7 @@
 #include "library/axis-analysis.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-file-check.h"
+#include "transcode/axis-convert-picture.h"
 #include "storage/axis-volume-write.h"
 #include "transcode/axis-conversion.h"
 #include "transcode/axis-conversion-run.h"
@@ -5956,6 +5957,64 @@ test_standing_pinned(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (conversion-execution, add-no-conversion-checks): Left out before the
+ * setting was on.  A new file a standing run left out as already efficient
+ * stays out while "Convert every file by size alone" is off; switched on, the
+ * next look adds it and its exclusion goes.  A file of the run's first list
+ * left out for the same reason is not looked at again.
+ */
+static void
+test_standing_no_checks_relook(Fixture *fx, gconstpointer data)
+{
+	AxisConversionRunPickupReport report;
+	gint64 early;
+	gint64 late;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	put_video(fx, fx->movies, "Quiet Field (2005)/Quiet Field (2005).mkv", "hevc", 1.5, FALSE, -1, -1);
+	settle(fx);
+	early = file_of(fx, fx->movies, "Quiet Field (2005)/Quiet Field (2005).mkv");
+	prove(fx);
+	run = make_standing(fx, AXIS_CONVERSION_RUN_MOVIES, 0, FALSE);
+	start(fx, run, AXIS_CONVERSION_REPLACE);
+	work_through(fx, run);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND added_at IS NULL", run, early), ==, 1);
+
+	put_video(fx, fx->movies, "Faint Signal (2006)/Faint Signal (2006).mkv", "hevc", 1.5, FALSE, -1, -1);
+	settle(fx);
+	late = file_of(fx, fx->movies, "Faint Signal (2006)/Faint Signal (2006).mkv");
+	arrived(fx, late, 24 * 7);
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 1);
+	g_assert_cmpstr(Q(fx, "SELECT reason FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, late), ==, "already_efficient");
+	/* Off: looked at again, nothing changes. */
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 0);
+
+	set(fx, AXIS_CONVERSION_SETTING_NO_CHECKS, "true");
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, late), ==, 0);
+	g_assert_cmpstr(Q(fx, "SELECT state FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT " AND file_id = %"
+		G_GINT64_FORMAT, run, late), ==, "waiting");
+	/* The first list's file stays out. */
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_excluded WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT " AND added_at IS NULL", run, early), ==, 1);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND file_id = %" G_GINT64_FORMAT, run, early), ==, 0);
+	/* And once more: nothing changes. */
+	report = pick_up(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpuint(report.left_out, ==, 0);
+}
+
+/*
  * Spec (space-estimate, dvd-disc-folders): A DVD title whose frames repeat a
  * timestamp at a join is not converted.  Its import keeps the count with its
  * library file (library_file.equal_dts, written here as the import writes
@@ -6260,6 +6319,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/handout", Fixture, NULL, test_standing_handout);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/movie-out", Fixture, NULL, test_standing_movie_out);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/pinned", Fixture, NULL, test_standing_pinned);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/no-checks-relook", Fixture, NULL,
+		test_standing_no_checks_relook);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/list/repeated-timestamps", Fixture, NULL, test_repeated_timestamps);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/standing/repeated-timestamps", Fixture, NULL,
 		test_standing_repeated_timestamps);

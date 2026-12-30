@@ -116,7 +116,23 @@ struct _AxisMeta
 	 * own) -> its flight, which a second caller waits for and shares. */
 	GHashTable    *release_flights;	/* (lock) */
 	GCond          flight_done;	/* (lock) a fetch of an album's releases ended */
+	/* What pages ask of the provider of music (axis-meta-music-ask.c): key
+	 * -> AxisMetaMusicAsk. */
+	GHashTable    *asks;		/* (lock) */
+	GCond          asked;		/* (lock) a round of one ended */
+	GThreadPool   *ask_threads;	/* (lock) %NULL once stopped */
 };
+
+/* The asks (axis-meta-music-ask.c): made with the layer; ended, with their
+ * threads awaited, once the layer's cancellable is cancelled; freed. */
+void
+axis_meta_music_asks_init(AxisMeta *self);
+
+void
+axis_meta_music_asks_stop(AxisMeta *self);
+
+void
+axis_meta_music_asks_clear(AxisMeta *self);
 
 /* For tests: how many callers wait for the fetch of @title_id's releases
  * under way (axis_meta_music_fetch_releases()), 0 when none is. */

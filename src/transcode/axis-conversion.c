@@ -182,6 +182,16 @@ static const AxisSettingInfo setting_table[] = {
 	  "characteristics, and a scan type that is not known is taken as progressive. Still never converted: Dolby "
 	  "Vision without a compatible base layer (profile 5), HDR that cannot be told at all, interlaced pictures, and "
 	  "files with other hard links.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_NO_CHECKS, AXIS_SETTING_BOOLEAN, "Convert every file by size alone, with no checks before converting",
+	  "Off (the default): a file is converted only when the checks before converting allow it: its picture (HDR, "
+	  "Dolby Vision, scan type, colour) and the estimate (a known codec and figures, not already in a better codec "
+	  "or already efficient, a big enough saving). On: none of them keeps a file out. Dolby Vision without a "
+	  "compatible base layer (profile 5) is written as its base layer and its colours may then be wrong; HDR that "
+	  "cannot be told is written as SDR; an interlaced picture is converted as it is, not deinterlaced; HDR10 "
+	  "metadata that is not whole, and colour values Axis does not know, are left out. Still never converted: what "
+	  "the output container cannot carry, files with other hard links, a file whose HDR the conversion profile "
+	  "would have to tone-map to SDR, and a converted file that is not smaller than the original (check 9), which "
+	  "keeps the original.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_QUICK_CHECKS, AXIS_SETTING_BOOLEAN, "Quick checks only (a plain transcode)",
 	  "Off (the default): every converted file passes all ten checks. On: checks 4 to 8, which read or decode "
 	  "the whole of both files (the picture's own HDR values, a complete decode, the packets, the copied tracks "
@@ -446,6 +456,7 @@ axis_conversion_options(
 	if (!axis_convert_family_order_parse(order, options->family_order, &options->n_family_order, NULL))
 		options->n_family_order = 0;
 	options->any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
+	options->no_checks = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_NO_CHECKS, FALSE);
 	options->drop_covers = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_DROP_COVERS, FALSE);
 }
 

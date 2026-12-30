@@ -46,7 +46,7 @@ Every request to MusicBrainz SHALL be paced at one every 1.25 seconds for the wh
 
 #### Scenario: Busy each time
 - **WHEN** MusicBrainz answers a person's search so every time
-- **THEN** it is sent at most 6 times, and the page says that MusicBrainz is busy; the header's search says that Axis asked again by itself, and shows the artists Axis has stored
+- **THEN** it is sent at most 6 times, and Add music and the header's search say that MusicBrainz is busy, show what Axis has stored, and begin the look-up again after a growing pause, for about a minute
 
 #### Scenario: Syntax in the words
 - **WHEN** a person searches for `Bo Sample AND "Copperfen` followed by 300 more letters
@@ -105,7 +105,7 @@ A page that shows details from MusicBrainz SHALL say that they come from MusicBr
 - **THEN** it says that the details come from MusicBrainz with a link to the release group, and that the cover comes from the Cover Art Archive
 
 ### Requirement: Albums are found in the header's search
-When the Music module is on, the header's search SHALL show artists and albums under a Music tab and in "All", each album with its type, year and artist, and each artist with its disambiguation and a link to its page in Music. It SHALL ask MusicBrainz at most once a search, for the artists, and only for a search that an administrator sent (the box's form, a tab or a kind chosen); the albums SHALL be those the store has, by title or by an artist's name. What is sent while the box is typed in, a search of a person who is not an administrator, and another kind's tab SHALL ask MusicBrainz nothing.
+When the Music module is on, the header's search SHALL show artists and albums under a Music tab and in "All", each album with its type, year and artist, and each artist with its disambiguation and a link to its page in Music. It SHALL show what the store has at once, and ask MusicBrainz behind the page for the artists alone, once a search unless MusicBrainz is busy, and only for a search that an administrator sent (the box's form, a tab or a kind chosen); the albums SHALL be those the store has, by title or by an artist's name. What is sent while the box is typed in, a search of a person who is not an administrator, and another kind's tab SHALL ask MusicBrainz nothing.
 
 #### Scenario: Two artists of one name
 - **WHEN** an administrator searches the header for "Bo Sample" and MusicBrainz knows two artists of that name

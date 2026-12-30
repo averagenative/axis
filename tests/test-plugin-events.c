@@ -246,6 +246,14 @@ static const Case cases[] = {
 	{ "run/skipped", "INSERT INTO conversion_run_entry (id, run_id, root_id, rel_path, state) OVERRIDING SYSTEM VALUE SELECT n, 1,"
 	  " 1, 'a' || n, 'waiting' FROM generate_series(1, 3) n", "UPDATE conversion_run_entry SET state = 'skipped'",
 	  "conversion.skipped conversion.skipped conversion.skipped", "UPDATE conversion_run_entry SET state = 'skipped'" },
+	/* A file a standing run left out when it picked it up; one a first list
+	 * left out (no added_at) tells nothing. */
+	{ "run/left-out", "INSERT INTO library_file (id, root_id, rel_path) OVERRIDING SYSTEM VALUE VALUES (2, 1, 'a/b.mkv')",
+	  "INSERT INTO conversion_run_excluded (run_id, reason, file_id, size, added_at) VALUES (1, 'hdr_uncertain', 2, 10,"
+	  " now())", "conversion.skipped", NULL },
+	{ "run/listed-out", "INSERT INTO library_file (id, root_id, rel_path) OVERRIDING SYSTEM VALUE VALUES (2, 1, 'a/b.mkv')",
+	  "INSERT INTO conversion_run_excluded (run_id, reason, file_id, size) VALUES (1, 'hdr_uncertain', 2, 10)", "",
+	  NULL },
 	{ "file/linked", IMPORT("running") "; INSERT INTO import_file (id, import_id) OVERRIDING SYSTEM VALUE VALUES (1, 6);"
 	  " INSERT INTO library_file (id, root_id, rel_path) OVERRIDING SYSTEM VALUE VALUES (2, 1, 'a/b.mkv')",
 	  "UPDATE import_file SET library_file_id = 2", "file.linked", "UPDATE import_file SET library_file_id = 2" },
@@ -459,6 +467,13 @@ test_case(Fixture *fx, gconstpointer data)
 		field_is(fx, "client", "Client one");
 		field_is(fx, "old_state", "downloading");
 		field_is(fx, "state", "completed");
+	} else if (strcmp(c->name, "run/left-out") == 0) {
+		field_is(fx, "file_id", "2");
+		field_is(fx, "reason", "hdr_uncertain");
+		field_is(fx, "size_bytes", "10");
+		field_is(fx, "error", NULL);
+	} else if (strcmp(c->name, "run/skipped") == 0) {
+		field_is(fx, "file_id", NULL);
 	} else if (strcmp(c->name, "download/progress") == 0) {
 		field_is(fx, "percent", "15");
 	} else if (strcmp(c->name, "episodes/added") == 0) {

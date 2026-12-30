@@ -63,6 +63,7 @@ typedef struct
 	gint                  busy_skip;	/* atomic: answers given as usual before them */
 	gint                  busy_wait_s;	/* atomic: their Retry-After, in seconds */
 	gpointer              busy_zone;	/* atomic (a string): the X-RateLimit-Zone of those and of the pattern's */
+	gpointer              busy_path;	/* atomic (a string): every request of this path is turned away, "*" all */
 	gpointer              busy_pattern;	/* atomic (a string): the next requests, 'x' turned away, '.' answered */
 	gint                  busy_at;	/* atomic: how many of its places were used */
 	gint                  turned_away;	/* atomic: requests answered 503 by either */
