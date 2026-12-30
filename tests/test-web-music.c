@@ -51,6 +51,7 @@
 #include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/music/axis-music.h"
+#include "modules/music/axis-music-move.h"
 #include "modules/tv/axis-tv.h"
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
@@ -1149,8 +1150,8 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	 * their switch off (tests/test-music-identify.c), and the import folder
 	 * only the albums of the folders a person put into it, with their switch
 	 * off (tests/test-music-import-folder.c).  The comparison and the run of
-	 * Fix tags (stage 6) add no album, and have no schedule; the release of
-	 * the originals that a run kept has one, and adds none either. */
+	 * Fix tags (stage 6) and the plan of new names (stage 8) add no album, and
+	 * have no schedule; the release of the originals that a run kept has one, and adds none either. */
 	g_assert_nonnull(axis_music_get_module()->job_handlers);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[0].kind, ==, AXIS_MUSIC_RELEASES_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[1].kind, ==, AXIS_MUSIC_SEARCH_KIND);
@@ -1161,8 +1162,9 @@ test_no_later_albums(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[6].kind, ==, AXIS_MUSIC_IMPORT_FOLDER_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[7].kind, ==, AXIS_MUSIC_FIX_COMPARE_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_handlers[8].kind, ==, AXIS_MUSIC_FIX_TAGS_KIND);
-	g_assert_cmpstr(axis_music_get_module()->job_handlers[9].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
-	g_assert_null(axis_music_get_module()->job_handlers[10].kind);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[9].kind, ==, AXIS_MUSIC_MOVE_PLAN_KIND);
+	g_assert_cmpstr(axis_music_get_module()->job_handlers[10].kind, ==, AXIS_MUSIC_FIX_RELEASE_KIND);
+	g_assert_null(axis_music_get_module()->job_handlers[11].kind);
 	g_assert_nonnull(axis_music_get_module()->job_schedules);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[0].kind, ==, AXIS_MUSIC_FOLLOW_KIND);
 	g_assert_cmpstr(axis_music_get_module()->job_schedules[1].kind, ==, AXIS_MUSIC_SCHEDULE_KIND);
