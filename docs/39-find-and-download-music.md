@@ -1088,10 +1088,16 @@ again.
 
 ### Switch Fix tags on or off
 
-Fix tags is off until an administrator switches it on. To switch it on,
-select **Switch Fix tags on** in the **Fix tags** card. A page says what the
-switch permits: Axis may write tags and rename albums, only through a plan
-that a person reviewed and confirmed. The switch itself writes nothing.
+Fix tags is off until an administrator switches it on. Before you switch it on,
+check each disk that holds your music with `tests/fix-tags-on-disk.sh`, as
+`tests/fix-tags-on-disk.md` in the source describes. Axis's own tests don't run
+on your disks, and only this check shows that a disk does what a safe write
+needs. If the check fails for a disk, leave Fix tags off.
+
+To switch it on, select **Switch Fix tags on** in the **Fix tags** card. A page
+says what the switch permits: Axis may write tags and rename albums, only
+through a plan that a person reviewed and confirmed. The switch itself writes
+nothing.
 This version can write tags and doesn't rename albums yet. The switch stays on
 when you update Axis, so a later version is then permitted to rename. Select
 **Switch Fix tags on** there, or **Leave it off**. To switch it off again,

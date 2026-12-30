@@ -767,7 +767,7 @@ After the decision and the names (section 6), as each song is placed, and in pla
 
 ### The setting
 
-`music.tags_at_import`, "Write tags at import", on by default, on the Music settings page. Off, an import files every song as it came, its `tags` recorded as `own` without a reason, and no line on the album's page. Writing the tags of files in the library is stage 6's Fix tags, off until an administrator switches it on; it is to use this writer, on a person's own files, where the file is the only copy. The third review of pull request 202 set what that needs beyond the import's writer (tasks 8.11 to 8.17): the original kept in the recycle folder until the compared checksums match, the release rule with a preview of each album's removals for a person's yes, hard links found, the file's mode, owner and extended attributes kept, a count up front of the files left as they are and why, a decision about ID3v1 and APEv2, and a job that can be stopped and taken up again.
+`music.tags_at_import`, "Write tags at import", on by default, on the Music settings page. Off, an import files every song as it came, its `tags` recorded as `own` without a reason, and no line on the album's page. Writing the tags of files in the library is stage 6's Fix tags, off until an administrator switches it on; it is to use this writer, on a person's own files, where the file is the only copy. The third review of pull request 202 set what that needs beyond the import's writer (tasks 8.17 and 8.19 to 8.24, which were 8.11 to 8.17 until 2026-12-30): the original kept in the recycle folder until the compared checksums match, the release rule with a preview of each album's removals for a person's yes, hard links found, the file's mode, owner and extended attributes kept, a count up front of the files left as they are and why, a decision about ID3v1 and APEv2, and a job that can be stopped and taken up again.
 
 ### Why not ffmpeg
 
@@ -1809,7 +1809,7 @@ A download for an album that has every song can come only from a person's grab b
 - **The run** is the import's own path for an upgrade (`src/import/axis-import.h:31-37`): each new file placed and verified first; then the old file retired into the recycle folder of its own disk, or, for a new file of the old one's name, the old one linked into the recycle folder and the two names exchanged. Each `music_file` row of the album moves to its new file, keeping its id. The album's other files (the cover, a cue sheet) stay. A song whose old file is in another folder is filed in the album's folder, and its old file is retired from where it is.
 - **Not an upgrade.** It is never automatic, never offered by a search, and never for an album that lacks songs (that is the ordinary import). "No upgrades, ever" (`openspec/project.md`, `quality.upgrades` never) forbids replacing a file by a better release without a person. Here a person grabbed the release by hand and confirms the outcome, which the project allows: "A person can still replace it from a manual search."
 
-**The songs' rows are kept.** A song's `music_file` keeps its id through a write of its tags, a rename and a replacement, and its `library_file` through a write and a rename, so that what stage 14 keeps of a song (its star, its play count) is kept with it. Pull request 211's design of stage 14 refers to this rule as tasks 8.11 and 13.5; in this list it is carried by tasks 8.7, 8.12 and 8.15, with the tests `/music/fix/rows-kept`, `/music/rename/rows-kept` and `/music/replace/rows-kept`.
+**The songs' rows are kept.** A song's `music_file` keeps its id through a write of its tags, a rename and a replacement, and its `library_file` through a write and a rename, so that what stage 14 keeps of a song (its star, its play count) is kept with it. Pull request 211's design of stage 14 refers to this rule as tasks 8.18 and 13.5; in this list it is carried by tasks 8.7, 8.12 and 8.15, with the tests `/music/fix/rows-kept`, `/music/rename/rows-kept` and `/music/replace/rows-kept`.
 
 ### The record
 
@@ -1914,6 +1914,27 @@ As built (task 8.3, migration `music_tags`), where it differs from the list abov
 - After the recycle period, undo is by values: the order of the frames and the padding are not brought back.
 - No rename between disks; a cue sheet or a playlist that names files by their old names is not changed; a file left at a rename's temporary name loses its record in the index 30 days after it is missed, which its notice says.
 - A large collection on a disk with little free room takes many recycle periods, since a run keeps at most its share of the room.
+
+### Open points for the owner
+
+Gathered on 2026-12-30 from this section and from "Decisions for the owner". None is answered here. Each says what is built meanwhile.
+
+1. **The look of Write these tags and Write the files Axis can** ("An album's plan", as built). Is **Write these tags** to be the filled button, now that Undo exists? Built: it is outlined everywhere, and **Write the files Axis can** has the warning look.
+2. **May a person take They look right back?** Built: no.
+3. **May an undo take They look right back?** Built: yes, when an undo leaves nothing that Fix tags wrote. The next write is then one album again.
+4. **A song that nothing in its file puts on its track** (R10). How does a person say yes to it? Built: there is no such button. Its album is not written, and a person can keep the fields that come from the track, or correct the title or the match and compare again.
+5. **A disk that is mounted read-only.** Are its files to be compared all the same, and left out of a run alone? Built: they are left as they are before their tags are compared, so a person sees no changes for them.
+6. **Music switched off.** Is a confirmation wanted that says how many bytes of originals Fix tags holds? Built: the card **Fix tags** in Music settings says it, and the switch of the module is one press as for every module.
+7. **An original that changed in the recycle folder.** Should Axis offer to put it back as the song, and may it ever remove one? Built: Axis keeps the song and the changed original, and says so.
+8. **How a person ends a hold for good.** Built: the page **Originals that Axis keeps**, with **Let these originals go**. Is that the way wanted?
+9. **A first album in part that cannot be put back whole.** Is a button wanted by which a person accepts the album as it is? Built: there is none. Fix tags offers no other album until the album is removed from Axis and added again.
+10. **The end of an undo.** Is a notice wanted that says that it ended, or that it left files? Built: the run's page says both, and there is no notice.
+11. **Go on for a run or an undo that a person stopped.** This design has the button; built is a new confirmation of what is left, so that a yes is not kept for weeks. Is that enough, or is the button wanted (task 8.17)?
+12. **Question 17:** are files with ID3v2.2 tags to be converted and written? Built: they are left as they are, and counted.
+13. **Question 21:** does a rename move albums between disks? Nothing of renames is built. The default is no.
+14. **Question 23:** does Fix tags write on a disk where a read lease is no proof? Built: no. Such files are left as they are, and counted.
+
+One step is not a question, and is for a person with the disks: the check of each disk that holds music, before Fix tags is switched on (`tests/fix-tags-on-disk.sh`, task 8.25).
 
 ### The pull requests, and what each review tries
 
