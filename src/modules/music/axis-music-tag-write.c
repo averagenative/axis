@@ -856,7 +856,8 @@ copy_audio(
 }
 
 /* The proof's first step: the audio of both, from their files, each piece
- * of the download's added to @sum once it is found the same. */
+ * of the download's added to @sum, and to @source_sum (nullable), once it is
+ * found the same. */
 static gboolean
 same_audio(
 	const AxisMusicTagOptions  *options,
@@ -866,6 +867,7 @@ same_audio(
 	gint                        out,
 	guint64                     at,
 	GChecksum                  *sum,
+	GChecksum                  *source_sum,
 	AxisMusicTagRefusal        *refusal,
 	gchar                     **why
 ){
@@ -889,6 +891,8 @@ same_audio(
 			return FALSE;
 		}
 		g_checksum_update(sum, a, n);
+		if (source_sum != NULL)
+			g_checksum_update(source_sum, a, n);
 		pos += n;
 		progress(options, "compared");
 	}
@@ -1127,6 +1131,13 @@ axis_music_tag_audio_begins(
 
 /* ── The write ──────────────────────────────────────────────────── */
 
+/* The file's bytes before its audio, never %NULL. */
+static const guint8 *
+region_bytes(const AxisMusicTagFile *file)
+{
+	return file->region != NULL ? file->region : (const guint8 *)"";
+}
+
 /* axis_music_tag_write(), with the reason's code. */
 static gboolean
 write_song(
@@ -1145,6 +1156,7 @@ write_song(
 	g_autoptr(AxisMusicTagPlan) plan = NULL;
 	g_autoptr(GArray) layout = g_array_new(FALSE, TRUE, sizeof(Placed));
 	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	g_autoptr(GChecksum) source_sum = options->source_sha256 != NULL ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
 	g_autofree guint8 *region = NULL;
 	g_autofree gchar *problem = NULL;
 	AxisMusicTagRefusal cause = AXIS_MUSIC_TAG_REFUSAL_NONE;
@@ -1165,6 +1177,17 @@ write_song(
 	before = axis_music_tag_file_read_full(read_fd, &source, (guint64)src_st.st_size, refusal, why);
 	if (before == NULL)
 		return FALSE;
+	/* The plan's file, by the bytes that the write goes by. */
+	if (options->region_sha256 != NULL) {
+		g_autofree gchar *read = g_compute_checksum_for_data(G_CHECKSUM_SHA256, region_bytes(before),
+			(gsize)before->audio);
+
+		if (strcmp(read, options->region_sha256) != 0) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_REGION_CHANGED;
+			*why = g_strdup("its tags are not those that Axis compared");
+			return FALSE;
+		}
+	}
 	if (options->expected != AXIS_MUSIC_TAG_NONE && before->kind != options->expected) {
 		*refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
 		*why = g_strdup(options->expected == AXIS_MUSIC_TAG_MP3 ? "its bytes are not those of an MP3 file" :
@@ -1250,14 +1273,31 @@ write_song(
 			AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION : cause;
 		return FALSE;
 	}
+	/* The source's own checksum: of its region as it was copied and, a second
+	 * time, read (prove() looks at what is kept only), then of its audio as it
+	 * is compared below. */
+	if (source_sum != NULL) {
+		if (memcmp(region_bytes(again), region_bytes(before), (gsize)before->audio) != 0) {
+			*refusal = AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION;
+			*why = g_strdup("the file's tags do not read the same a second time");
+			return FALSE;
+		}
+		g_checksum_update(source_sum, region_bytes(again), (gssize)again->audio);
+	}
 	/* What is proven is hashed in the file's order: the region as it was read
 	 * back, then the audio as it was compared, for the volume layer to
 	 * compare with what it reads back from the disk. */
 	g_checksum_update(sum, after->region, (gssize)length);
 	/* Its audio, byte for byte. */
-	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, refusal, why) ||
+	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, source_sum,
+	    refusal, why) ||
 	    stopped(options, refusal, why))
 		return FALSE;
+	if (source_sum != NULL && (fstat(source, &src_st) != 0 || (guint64)src_st.st_size != again->size)) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
+		*why = g_strdup("the file changed while it was read");
+		return FALSE;
+	}
 	/* (Tests only: a byte changed after the proof, whose fstat() below then
 	 * shows nothing, as a fault of the memory or the disk would not.) */
 	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_AFTER_PROOF && st.st_size > (off_t)length) {
@@ -1279,6 +1319,8 @@ write_song(
 		return FALSE;
 	}
 	*sha256 = g_strdup(g_checksum_get_string(sum));
+	if (source_sum != NULL)
+		*options->source_sha256 = g_strdup(g_checksum_get_string(source_sum));
 	progress(options, "proven");
 	return TRUE;
 }
@@ -1301,6 +1343,8 @@ axis_music_tag_write(
 		options = &none;
 	*why = NULL;
 	*sha256 = NULL;
+	if (options->source_sha256 != NULL)
+		*options->source_sha256 = NULL;
 	memset(proven, 0, sizeof(*proven));
 	ok = write_song(options, fields, source, out, proven, sha256, &refusal, why);
 	if (options->refusal != NULL)

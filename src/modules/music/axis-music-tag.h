@@ -102,6 +102,7 @@ typedef enum
 	AXIS_MUSIC_TAG_REFUSAL_STOPPED,		/* the cancellable */
 	AXIS_MUSIC_TAG_REFUSAL_READ_FAILED,	/* either file could not be read, or changed while it was */
 	AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED,	/* the new file could not be written (no room, the disk) */
+	AXIS_MUSIC_TAG_REFUSAL_REGION_CHANGED,	/* the file's tags are not those of the plan (@region_sha256) */
 	/* The proof. */
 	AXIS_MUSIC_TAG_REFUSAL_PROOF_SIZE,
 	AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START,	/* the second way found it elsewhere */
@@ -764,6 +765,15 @@ typedef void (*AxisMusicTagProgress)(
  *   the import's rule)
  * @refusal: (nullable): where the reason's code is put, NONE when @out is
  *   written
+ * @region_sha256: (nullable): the SHA-256 (hexadecimal, lower case) of the
+ *   tag region that the plan was made from, the source's bytes before its
+ *   audio (of no bytes for a file without tags).  A source whose region is
+ *   another is refused (REGION_CHANGED) before a byte is written.  The import
+ *   has no plan, and gives none
+ * @source_sha256: (nullable) (out) (transfer full): on %TRUE, the SHA-256 of
+ *   the whole source as the write read it: its region, then its audio as the
+ *   comparison read it, in the same pass; %NULL on %FALSE.  With it, a source
+ *   whose region or size is another once it was copied is refused
  * @cancellable: (nullable): stops the write within one piece of the audio
  * @tamper: tests only
  * @progress: (nullable): tests only
@@ -774,6 +784,8 @@ typedef struct
 	AxisMusicTagKind      expected;
 	AxisMusicTagKeep      keep;
 	AxisMusicTagRefusal  *refusal;
+	const gchar          *region_sha256;
+	gchar               **source_sha256;
 	GCancellable         *cancellable;
 	AxisMusicTagTamper    tamper;
 	AxisMusicTagProgress  progress;
