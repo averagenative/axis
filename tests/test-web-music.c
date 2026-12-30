@@ -4467,9 +4467,9 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "id=\"fix-tags\"");
 	assert_contains(reply.body, "Fix tags is off.");
-	assert_contains(reply.body, "While it is off, Axis starts no new write of their tags and no new rename. While Fix "
-		"tags is off, Axis still finishes or puts back a write or a rename that it began.");
-	assert_contains(reply.body, "This version of Axis does not rename albums yet.");
+	assert_contains(reply.body, "While it is off, Axis starts no new write of their tags. While Fix tags is off, "
+		"Axis still finishes or puts back a write that it began.");
+	assert_contains(reply.body, "Fix tags does not rename a file or a folder.");
 	assert_contains(reply.body, "href=\"/music/settings/fix-tags\"");
 	assert_contains(reply.body, ">Switch Fix tags on</a>");
 	assert_lacks(reply.body, "Switch Fix tags off");
@@ -4481,13 +4481,11 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Switch Fix tags on?");
-	assert_contains(reply.body, "Axis may then write the tags of albums in your Music folders, and rename them to the "
-		"naming choice, only through a plan that a person reviewed and confirmed.");
+	assert_contains(reply.body, "Axis may then write the tags of albums in your Music folders, only through a plan that a person reviewed and confirmed.");
 	assert_contains(reply.body, "Each original goes to the recycle folder of its disk.");
-	assert_contains(reply.body, "Axis still finishes or puts back a write or a rename that it began");
+	assert_contains(reply.body, "Axis still finishes or puts back a write that it began");
 	assert_contains(reply.body, "nothing is written until a person confirms there.");
-	assert_contains(reply.body, "The switch stays on when you update Axis: a later version that can rename is then "
-		"permitted to, and does not show this page again.");
+	assert_contains(reply.body, "It does not rename a file or a folder.");
 	assert_contains(reply.body, ">Leave it off</a>");
 	assert_csp_clean(reply.body);
 	save_page("fix-tags-switch.html", reply.body);
@@ -4537,7 +4535,6 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/settings");
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: Fix tags switched on by=root *"), ==, 1);
 	assert_contains(reply.body, "Fix tags is on.");
-	assert_contains(reply.body, "The switch stays on when you update Axis.");
 	assert_contains(reply.body, ">Switch Fix tags off</button>");
 	assert_lacks(reply.body, "Switch Fix tags on");
 	save_page("settings-fix-tags-on.html", reply.body);
@@ -10846,6 +10843,117 @@ test_tag_plans_who(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+#define NAME_PLANS "SELECT count(*) FROM music_move_plan"
+
+/*
+ * Spec (music): A rename plan brings albums to the naming choice, at a person's
+ * word.  Only an administrator's press with the session's token makes a plan,
+ * and opening a page makes none; the plan's page has every folder and file with
+ * both names, what stays, what is left and why, and says that nothing is
+ * renamed.  A name with markup in it is text.
+ */
+static void
+test_album_names(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const pages[] = { "/music/names", "/music/names/plans/1" };
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	paper_albums(fx, 3);
+	g_assert_cmpint(paper_album(fx, 1), ==, 1);
+	reply = get_as(fx, fx->admin, pages[0]);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Show every album&#39;s new names</button>");
+	assert_contains(reply.body, "Bo Sample/Copperfen Nights (2019)");
+	assert_contains(reply.body, "It does not rename albums yet.");
+	assert_contains(reply.body, "There is no plan here.");
+	assert_csp_clean(reply.body);
+	save_page("names-empty.html", reply.body);
+	axis_test_reply_clear(&reply);
+	assert_status(fx, fx->admin, pages[1], 404);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", "/music/names/plans", fx->admin, NULL, "scope=all&id=0");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", "/music/names/plans", "scope=all&id=0");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans", "scope=everything&id=1");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans", "scope=album&id=987654");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, NAME_PLANS), ==, 0);
+
+	/* The album's page leads to it, an administrator's only. */
+	reply = album_page(fx, fx->admin, 1);
+	assert_contains(reply.body, "action=\"/music/names/plans\"");
+	assert_contains(reply.body, ">Show the new names</button>");
+	axis_test_reply_clear(&reply);
+	reply = album_page(fx, fx->viewer, 1);
+	assert_lacks(reply.body, "/music/names");
+	axis_test_reply_clear(&reply);
+
+	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans", "scope=all&id=0");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/names/plans/");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_plan SET naming = 'album-year'");
+	g_assert_cmpint(query_int(fx, NAME_PLANS " WHERE id = 1 AND made_by = 'root'"), ==, 1);
+	for (i = 0; i < G_N_ELEMENTS(pages); i++)
+		assert_status(fx, fx->viewer, pages[i], 403);
+	reply = get_as(fx, fx->admin, pages[1]);
+	assert_contains(reply.body, "Axis reads the folders in the background: 0 of 3 albums so far.");
+	assert_contains(reply.body, ">Look again</a>");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'failed', finished_at = now() WHERE kind = 'music.move_plan'");
+	reply = get_as(fx, fx->admin, pages[1]);
+	assert_contains(reply.body, "This plan ended before it was ready: 0 of 3 albums were read.");
+	axis_test_reply_clear(&reply);
+
+	/* Two albums to rename, and one that is left. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET state = 'left', reason = 'folder_taken',"
+		" said = 'Bo Sample/<i>Other</i>', follows = 'year-album' WHERE place = 2;"
+		"UPDATE music_move_album SET state = 'planned', follows = 'year-album', folder_from = 'Bo Sample/2019 - Paper',"
+		" folder_to = 'Bo Sample/Paper (2019)' WHERE place < 2;"
+		"UPDATE music_move_album SET folder_stays = 'other_songs' WHERE place = 1;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, name_from, name_to, inode, made, at_name)"
+		" SELECT id, 'artist', 0, 'Bo Sample', 'Bo Sample', 1, false, 'from' FROM music_move_album WHERE place < 2;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode, size, note)"
+		" SELECT f.move_album_id, x.kind, x.place, f.id, f.id, x.a, x.b, 2, 3, x.note FROM music_move_file f, (VALUES"
+		" ('song', 1, '01<script>.mp3', '01 - Lantern Song.mp3', NULL),"
+		" ('beside', 2, 'cover.jpg', 'cover.jpg', NULL), ('beside', 3, 'album.cue', 'album.cue', 'names_songs'))"
+		" x (kind, place, a, b, note) WHERE f.kind = 'artist';"
+		"UPDATE music_move_plan SET state = 'ready', ready_at = now()");
+	reply = get_as(fx, fx->admin, pages[1]);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The plan covers 3 albums. To be renamed: 2, for which Axis moves 2 album folders. Named so "
+		"already: 0. Left as they are: 1.");
+	assert_contains(reply.body, "Most of these folders are named like Artist/Year - Album/NN - Title, so this plan would "
+		"rename 2 of 3 folders.");
+	assert_contains(reply.body, "Another folder has the album&#39;s new name");
+	assert_contains(reply.body, "&lt;i&gt;Other");
+	assert_contains(reply.body, "01&lt;script&gt;.");
+	assert_lacks(reply.body, "01<script>");
+	assert_contains(reply.body, "Stays as it is");
+	assert_contains(reply.body, "This file names the songs by their old names, and Axis does not change what is in it.");
+	assert_contains(reply.body, "so the folder is not moved.");
+	assert_contains(reply.body, "It does not rename albums yet.");
+	assert_lacks(reply.body, "Rename these files");
+	assert_csp_clean(reply.body);
+	save_page("names-plan.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/names/plans/1?from=1");
+	assert_contains(reply.body, ">Show the first albums</a>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, pages[0]);
+	assert_contains(reply.body, "2 of 3");
+	save_page("names.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, NAME_PLANS), ==, 1);
+}
+
 /*
  * Spec (music): Every album only after the question.  The question says how
  * many albums and files are read, that nothing is written, that it takes
@@ -14208,6 +14316,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-switch", Fixture, NULL, test_fix_tags_switch);
 	AXIS_TEST_ADD_DB_CASE("/web/music/fix-tags-kept-too-short", Fixture, WITH_IMPORTS, test_fix_tags_kept_too_short);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-card", Fixture, NULL, test_tags_card);
+	AXIS_TEST_ADD_DB_CASE("/web/music/album-names", Fixture, NULL, test_album_names);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-who", Fixture, NULL, test_tag_plans_who);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-confirm", Fixture, NULL, test_tag_plans_confirm);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-stop", Fixture, NULL, test_tag_plans_stop);

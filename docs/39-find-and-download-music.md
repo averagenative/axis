@@ -1108,12 +1108,9 @@ on your disks, and only this check shows that a disk does what a safe write
 needs. If the check fails for a disk, leave Fix tags off.
 
 To switch it on, select **Switch Fix tags on** in the **Fix tags** card. A page
-says what the switch permits: Axis may write tags and rename albums, only
-through a plan that a person reviewed and confirmed. The switch itself writes
-nothing.
-This version can write tags and doesn't rename albums yet. The switch stays on
-when you update Axis, so a later version is then permitted to rename. Select
-**Switch Fix tags on** there, or **Leave it off**. To switch it off again,
+says what the switch permits: Axis may write tags, only through a plan that a
+person reviewed and confirmed. The switch itself writes nothing, and it
+doesn't let Axis rename a file or a folder. Select **Switch Fix tags on** there, or **Leave it off**. To switch it off again,
 select **Switch Fix tags off** in the card.
 
 The **Settings** page for the whole of Axis doesn't show the switch, so that
@@ -1155,7 +1152,45 @@ These limits hold for the files that Axis writes:
   it. In a rare case the song can be lost, so keep a backup of music that you
   can't get again.
 - After the originals are removed, Axis can't bring the old tags back.
-- Axis doesn't rename files or folders to fit the new tags.
+- Fix tags doesn't rename files or folders to fit the new tags.
+
+## See the names that your albums would have
+
+When you change the naming choice, or bring in music that was named
+otherwise, Axis can show what each folder and file would be called. This
+version only shows the plan. It doesn't rename or move anything yet.
+
+To make a plan:
+
+- For one album, open its page and select **Show the new names** in the
+  **Names of files and folders** card.
+- For one artist, do the same on the artist's page.
+- For every album, or for one library folder, open **Media** > **Music** >
+  **Album names**, and select **Show every album's new names** or the
+  button of the folder.
+
+Only an administrator can make or open a plan. Axis reads the folders in the
+background. Select **Look again** to see how far it is.
+
+The plan lists every folder and file of an album with its name now and its new
+name, below the library folder. Files that aren't songs, such as covers, cue
+sheets, logs and booklets, are listed too: they keep their names and go where
+their folder goes. A lyrics file with a song's name gets the song's new name.
+A plan of many albums has several pages.
+
+Axis leaves an album as it is, and says why, for example when:
+
+- another file or folder already has a new name, or one that differs only in
+  capital letters or in the way an accent is stored
+- a song isn't matched to a track, or Axis isn't sure which album the folder is
+- a song has another hard link, such as one that a torrent client still shares
+- its songs are in several folders
+- its disk isn't ext2, ext3, ext4, XFS, Btrfs or tmpfs, or the new folder is on
+  another disk
+- two albums would get the same folder
+
+When an album's folder also holds songs of something else, the plan keeps the
+folder where it is and gives only the album's files their names.
 
 ## When a download waits for you
 
@@ -1694,6 +1729,10 @@ it.
   Fix tags keeps are covered by `tests/test-web-music.c`
   (`/web/music/fix-tags-switch`, `/web/music/fix-tags-kept-too-short`) and
   `tests/test-music.c` (`/music/fix/off-by-default`).
+- The plan of new names is covered by `tests/test-music-move.c` on 2026-12-30
+  (the tests whose names begin with `/music/rename/`) and its pages by
+  `tests/test-web-music.c` (`/web/music/album-names`), with made-up albums.
+  It was not tried on a real collection.
 - The part of Fix tags that compares an album's files with the tags that Axis
   would write is covered by `tests/test-music-fix.c`, on files that the tests
   make. So is the job that compares many albums: its pace, its waits for

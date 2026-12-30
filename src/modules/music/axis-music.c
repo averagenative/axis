@@ -11,6 +11,7 @@
 #include "modules/music/axis-music-private.h"
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-fix-private.h"
+#include "modules/music/axis-music-move.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -100,8 +101,8 @@ static const AxisSettingInfo settings_table[] = {
 	/* (Not on the Settings page: Music settings leads to the page that says
 	 * what switching it on permits.) */
 	{ AXIS_MUSIC_SETTING_FIX_TAGS, AXIS_SETTING_BOOLEAN, "Fix tags",
-	  "Whether Axis may write the tags of files that are already in a Music folder, and rename them, through a plan "
-	  "that a person reviewed and confirmed.", AXIS_SETTING_OWN_PAGE, "false", 0, 0, 0, 0, NULL },
+	  "Whether Axis may write the tags of files that are already in a Music folder, through a plan that a person "
+	  "reviewed and confirmed.", AXIS_SETTING_OWN_PAGE, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_FIX_TAGS_KEEP, AXIS_SETTING_STRING_LIST, "Fields that Fix tags keeps in every album",
 	  "What Fix tags leaves as it is in the files of every album, one on each line: title, artist, album_artist, album, "
 	  "track, disc, date, original_date, release or compilation. Music settings has them as boxes to tick, and the "
@@ -944,6 +945,15 @@ tags_run_handler(
 }
 
 static gboolean
+move_plan_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	return axis_music_move_plan_job(user_data, context, error);
+}
+
+static gboolean
 tags_release_handler(
 	AxisJobContext  *context,
 	gpointer         user_data,
@@ -989,6 +999,9 @@ static const AxisJobHandlerInfo handlers[] = {
 	 * person confirmed while Fix tags was on. */
 	{ AXIS_MUSIC_FIX_TAGS_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, AXIS_MUSIC_FIX_TAGS_ATTEMPTS, tags_run_handler,
 	  "Writing albums' tags", AXIS_JOB_CLASS_WORK },
+	/* (Stage 8.)  It reads folders, at a person's asking. */
+	{ AXIS_MUSIC_MOVE_PLAN_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, 5, move_plan_handler,
+	  "Finding albums' new names", AXIS_JOB_CLASS_WORK },
 	/* It writes no file of a person's.  Whatever the switch of Fix tags says. */
 	{ AXIS_MUSIC_FIX_RELEASE_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, 1, tags_release_handler,
 	  "Letting go of the originals that Fix tags kept", AXIS_JOB_CLASS_UPKEEP },
@@ -1019,6 +1032,7 @@ static const AxisNavEntry nav_entries[] = {
 	{ "Music on disk", "/music/on-disk", 198, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ "Import folder", AXIS_MUSIC_IMPORT_FOLDER_PATH, 199, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ "Tag plans", "/music/tags", 200, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
+	{ "Album names", "/music/names", 201, AXIS_NAV_GROUP_MEDIA, TRUE, "Music", 1 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
 

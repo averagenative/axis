@@ -558,6 +558,12 @@ folder_of(const gchar *path)
 	return g_steal_pointer(&dir);
 }
 
+gchar *
+axis_music_disk_folder_of(const gchar *path)
+{
+	return folder_of(path);
+}
+
 /* The folders of the index of @root_id's files, by their paths. */
 static gboolean
 read_groups(

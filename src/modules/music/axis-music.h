@@ -90,6 +90,11 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SETTING_FIX_TAGS_ROOM_SHARE "music.fix_tags_room_share"
 #define AXIS_MUSIC_SETTING_FIX_TAGS_TRIED      "music.fix_tags_tried"
 
+/* (Stage 8, design.md section 13, "Names and folders".)  Rename albums: whether
+ * Axis may rename the files and folders of albums that are already in a
+ * library, through a plan a person confirmed (off by default, and switched on
+ * only on its own page). */
+
 /* An album's search: on the acquisition layer's queue, beside the films',
  * the series' and the books'.  Its de-duplication key is the prefix and the
  * album's id (":list" after it for a manual search).  Its payload is
