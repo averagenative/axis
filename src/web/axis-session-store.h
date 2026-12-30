@@ -167,6 +167,10 @@ axis_session_store_list_users(AxisSessionStore *self);
  * has changed it.  Sessions that are no longer valid under the new
  * record (disabled, or another epoch) are dropped from memory at once;
  * the database change already deleted their rows.
+ *
+ * An account's epoch never goes back: when the epoch known here is later
+ * than @user's (the answers of two changes came in the other order), it is
+ * kept, and the rest is taken from @user.
  */
 void
 axis_session_store_put_user(

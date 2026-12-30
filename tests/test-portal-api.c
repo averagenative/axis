@@ -2546,6 +2546,686 @@ on_flood_login(
 		flood->refused++;
 }
 
+/* ── What an administrator cuts off ─────────────────────────────── */
+
+/* A login that was begun before an account was cut off, and what it got. */
+typedef struct
+{
+	gboolean              done;
+	AxisPortalLoginStatus status;
+	gchar                *proof;
+	gchar                *device;
+} LateLogin;
+
+static void
+late_login_clear(LateLogin *late)
+{
+	g_free(late->proof);
+	g_free(late->device);
+	memset(late, 0, sizeof(*late));
+}
+
+static void
+on_late_login(
+	const AxisPortalLoginResult *result,
+	gpointer                     user_data
+){
+	LateLogin *late = user_data;
+
+	late->done = TRUE;
+	late->status = result->status;
+	late->proof = g_strdup(result->proof);
+	late->device = g_strdup(result->device);
+}
+
+/* The browser that holds @device is a stranger to @username's account now. */
+static void
+assert_stranger(
+	Fixture     *fx,
+	const gchar *username,
+	const gchar *device
+){
+	const AxisUser *user = axis_session_store_find_user(fx->auth->sessions, username);
+	g_autofree gchar *key = axis_web_auth_device_of_value(fx->auth, device, user);
+
+	if (key != NULL)
+		g_error("a browser of before is remembered for %s", username);
+}
+
+/* Nothing that the login brought is accepted. */
+static void
+assert_late_has_nothing(
+	Fixture         *fx,
+	const gchar     *username,
+	const LateLogin *late
+){
+	if (late->proof != NULL) {
+		g_autofree gchar *body = proof_body(late->proof);
+
+		g_free(expect(fx, "whoami", body, 401));
+	}
+	if (late->device != NULL)
+		assert_stranger(fx, username, late->device);
+}
+
+/* What happens to an account while a login of it waits. */
+typedef void (*CutFunc)(Fixture *fx, const gchar *admin, const gchar *username);
+
+typedef struct
+{
+	Fixture     *fx;
+	const gchar *admin;
+	const gchar *username;
+	CutFunc      cut;
+	LateLogin   *late;
+	gboolean     done;
+} Meanwhile;
+
+static void
+on_meanwhile(
+	const AxisPortalLoginResult *result,
+	gpointer                     user_data
+){
+	Meanwhile *meanwhile = user_data;
+
+	/* The next login is checked only after this returns. */
+	meanwhile->cut(meanwhile->fx, meanwhile->admin, meanwhile->username);
+	g_assert_false(meanwhile->late->done);
+	meanwhile->done = TRUE;
+}
+
+/* A login of @username that is begun, then @cut, then the login's check: the
+ * whole of @cut runs in the answer to the login that is checked before it, so
+ * the order is the same in every run. */
+static void
+login_around(
+	Fixture     *fx,
+	const gchar *admin,
+	const gchar *username,
+	const gchar *password,
+	CutFunc      cut,
+	LateLogin   *late
+){
+	AxisPortalLoginResult at_once;
+	Meanwhile meanwhile = { fx, admin, username, cut, late, FALSE };
+
+	memset(late, 0, sizeof(*late));
+	g_assert_true(axis_web_auth_portal_login(fx->auth, "nobody", "a-password-of-nobody", NULL, "203.0.113.9", "t",
+		&at_once, on_meanwhile, &meanwhile));
+	g_assert_true(axis_web_auth_portal_login(fx->auth, username, password, NULL, "203.0.113.8", "t", &at_once,
+		on_late_login, late));
+	while (!late->done)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(meanwhile.done);
+}
+
+static void
+admin_does(
+	Fixture     *fx,
+	const gchar *admin,
+	const gchar *username,
+	const gchar *action,
+	const gchar *form
+){
+	gint64 id = N("SELECT id FROM app_user WHERE username = '%s'", username);
+	g_autofree gchar *path = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/%s", id, action);
+	AxisTestReply reply = admin_post(fx, admin, "/admin/users", path, form);
+
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+}
+
+#define CUT_PASSWORD "a-password-after-the-cut"
+#define CUT_PASSWORD_FORM "password=" CUT_PASSWORD "&password_confirm=" CUT_PASSWORD
+
+static void
+cut_end(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	admin_does(fx, admin, username, "portal-sessions/end", "");
+}
+
+static void
+cut_disable(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	admin_does(fx, admin, username, "disable", "");
+}
+
+static void
+cut_password(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	admin_does(fx, admin, username, "password", CUT_PASSWORD_FORM);
+}
+
+static void
+cut_role(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	admin_does(fx, admin, username, "role", "role=user&" CUT_PASSWORD_FORM);
+}
+
+static void
+cut_delete(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	admin_does(fx, admin, username, "delete", "");
+}
+
+/* Each of them, after which the login that waits finds an account that its
+ * password opens. */
+static void
+cut_disable_and_enable(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	cut_disable(fx, admin, username);
+	admin_does(fx, admin, username, "enable", "");
+}
+
+static void
+cut_role_and_back(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	cut_role(fx, admin, username);
+	admin_does(fx, admin, username, "role", "role=requester");
+}
+
+static void
+cut_delete_and_create(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	g_autofree gchar *form = g_strdup_printf("username=%s&role=requester&" CUT_PASSWORD_FORM, username);
+	AxisTestReply reply;
+
+	cut_delete(fx, admin, username);
+	reply = admin_post(fx, admin, "/admin/users", "/admin/users", form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+}
+
+typedef struct
+{
+	CutFunc      cut;	/* the action alone */
+	CutFunc      and_back;	/* the action, and the account is there again */
+	const gchar *typed;	/* what opens the account after @and_back (NULL: robin's password) */
+} Cut;
+
+enum { CUT_END, CUT_DISABLE, CUT_NEW_PASSWORD, CUT_ROLE, CUT_DELETE };
+
+/* The cases' data; the fixture's own variants are numbers below 100. */
+#define CUT_FIRST 100
+static const Cut cuts[] = {
+	[CUT_END] = { cut_end, cut_end, NULL },
+	[CUT_DISABLE] = { cut_disable, cut_disable_and_enable, NULL },
+	[CUT_NEW_PASSWORD] = { cut_password, cut_password, CUT_PASSWORD },
+	[CUT_ROLE] = { cut_role, cut_role_and_back, CUT_PASSWORD },
+	[CUT_DELETE] = { cut_delete, cut_delete_and_create, CUT_PASSWORD },
+};
+
+/* What the login's worker would have read before the action. */
+typedef struct
+{
+	gint64  id;
+	gint64  epoch;
+	gchar  *hash;
+} RowBefore;
+
+static RowBefore row_before;
+static CutFunc cut_then_old_row_of;
+
+static void
+row_before_take(
+	Fixture     *fx,
+	const gchar *username
+){
+	row_before.id = N("SELECT id FROM app_user WHERE username = '%s'", username);
+	row_before.epoch = N("SELECT auth_epoch FROM app_user WHERE username = '%s'", username);
+	row_before.hash = Q("SELECT password_hash FROM app_user WHERE username = '%s'", username);
+}
+
+/* The account's row as it was, whatever became of it: a worker that read it
+ * before the action, with the daemon's memory as the action left it. */
+static void
+row_before_put_back(
+	Fixture     *fx,
+	const gchar *username,
+	const gchar *role
+){
+	N("INSERT INTO app_user (id, username, password_hash, role, auth_epoch) OVERRIDING SYSTEM VALUE"
+		" VALUES (%" G_GINT64_FORMAT ", '%s', '%s', '%s', %" G_GINT64_FORMAT ") ON CONFLICT (id) DO UPDATE SET"
+		" password_hash = excluded.password_hash, role = excluded.role, auth_epoch = excluded.auth_epoch,"
+		" disabled = false RETURNING id", row_before.id, username, row_before.hash, role, row_before.epoch);
+	g_clear_pointer(&row_before.hash, g_free);
+}
+
+/* What the log says of a login that was refused beside a change. */
+#define LOG_CHANGED_MEANWHILE \
+	"*portal login failed: user=%s *(the account was changed or its sessions were ended during the login)"
+#define LOG_NOT_THE_SAME \
+	"*portal login failed: user=%s *(the database and the daemon's memory did not agree about the account)"
+
+static guint
+refusals_logged(
+	const gchar *format,
+	const gchar *username
+){
+	g_auto(GStrv) parts = g_strsplit(format, "%s", 2);
+	g_autofree gchar *pattern = g_strjoinv(username, parts);
+
+	return axis_test_log_count(G_LOG_LEVEL_MESSAGE, pattern);
+}
+
+static void
+cut_then_old_row(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	row_before_take(fx, username);
+	cut_then_old_row_of(fx, admin, username);
+	row_before_put_back(fx, username, "requester");
+}
+
+/* Whatever cuts an account off ends what was there, and a login that was begun
+ * before it leaves nothing, whether its worker read the account after the
+ * action (robin) or before it (sam). */
+static void
+test_cut_off(Fixture *fx, gconstpointer data)
+{
+	const Cut *cut = &cuts[GPOINTER_TO_UINT(data) - CUT_FIRST];
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *device = NULL;
+	g_autofree gchar *before = login_with(fx, "robin", ROBIN_PASSWORD, NULL, &device);
+	g_autofree gchar *before_body = proof_body(before);
+	LateLogin late;
+
+	g_free(expect(fx, "whoami", before_body, 200));
+
+	login_around(fx, admin, "robin", cut->typed != NULL ? cut->typed : ROBIN_PASSWORD, cut->and_back, &late);
+	g_free(expect(fx, "whoami", before_body, 401));
+	assert_stranger(fx, "robin", device);
+	assert_late_has_nothing(fx, "robin", &late);
+	g_assert_cmpint(late.status, ==, AXIS_PORTAL_LOGIN_REFUSED);
+	g_assert_cmpuint(refusals_logged(LOG_CHANGED_MEANWHILE, "robin"), ==, 1);
+	g_assert_cmpuint(refusals_logged(LOG_NOT_THE_SAME, "robin"), ==, 0);
+	late_login_clear(&late);
+	/* The account is not shut: a login that is begun now works. */
+	{
+		g_autofree gchar *again = login(fx, "robin", cut->typed != NULL ? cut->typed : ROBIN_PASSWORD);
+		g_autofree gchar *again_body = proof_body(again);
+
+		g_free(expect(fx, "whoami", again_body, 200));
+	}
+
+	cut_then_old_row_of = cut->cut;
+	login_around(fx, admin, "sam", SAM_PASSWORD, cut_then_old_row, &late);
+	assert_late_has_nothing(fx, "sam", &late);
+	g_assert_cmpint(late.status, ==, AXIS_PORTAL_LOGIN_REFUSED);
+	late_login_clear(&late);
+}
+
+/* Revoking a portal token cuts off the portal that holds it, and no person: a
+ * login that was begun before brings a proof that the token cannot use. */
+static void
+cut_token(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	g_autofree gchar *path = g_strdup_printf("/admin/portal/tokens/%" G_GINT64_FORMAT "/revoke", fx->token_id);
+	AxisTestReply reply = admin_post(fx, admin, "/admin/portal", path, "");
+
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+}
+
+static void
+test_cut_off_token(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *body = NULL;
+	g_autoptr(GError) error = NULL;
+	LateLogin late;
+
+	login_around(fx, admin, "robin", ROBIN_PASSWORD, cut_token, &late);
+	g_assert_cmpint(late.status, ==, AXIS_PORTAL_LOGIN_OK);
+	body = proof_body(late.proof);
+	g_free(expect(fx, "whoami", body, 401));
+	g_free(expect(fx, "hello", "{}", 401));
+	/* The person's session goes on with the portal's next token, so that a
+	 * token is replaced without logging everybody out. */
+	axis_secret_free(fx->token);
+	fx->token = NULL;
+	g_assert_true(axis_portal_tokens_create(fx->tokens, fx->r->t->pool, "root", &fx->token, &fx->token_id, &error));
+	g_assert_no_error(error);
+	g_free(expect(fx, "whoami", body, 200));
+	late_login_clear(&late);
+}
+
+/* The same at the engine's own login: a password that was right when the
+ * account was read, and replaced before the answer, leaves no session and no
+ * remembered browser. */
+static void
+test_cut_off_engine_login(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *cookies = NULL;
+	AxisTestReply reply;
+
+	row_before_take(fx, "uma");
+	cut_password(fx, admin, "uma");
+	row_before_put_back(fx, "uma", "user");
+	reply = engine_login(fx, "uma", USER_PASSWORD);
+	cookies = cookies_after(&reply);
+	axis_test_reply_clear(&reply);
+	assert_lacks(cookies, "axis_device");
+	g_assert_cmpuint(axis_web_auth_count_devices(fx->auth, fx->uma), ==, 0);
+	reply = axis_test_web_request(fx->session, fx->port, "GET", "/requests", cookies, NULL, NULL);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+}
+
+/* "End portal sessions" is for the portal's sessions: for an account that is
+ * not a requester it ends nothing of the engine's interface. */
+static void
+test_end_sessions_engine_untouched(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *uma = engine_session(fx, "uma", USER_PASSWORD);
+	AxisTestReply reply;
+
+	axis_web_auth_wait_writes(fx->auth);
+	cut_end(fx, admin, "uma");
+	cut_end(fx, admin, "root");
+	reply = axis_test_web_request(fx->session, fx->port, "GET", "/requests", uma, NULL, NULL);
+	assert_status(&reply, 200);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "GET", "/admin/users", admin, NULL, NULL);
+	assert_status(&reply, 200);
+	axis_test_reply_clear(&reply);
+	axis_web_auth_wait_writes(fx->auth);
+	g_assert_cmpint(N("SELECT count(*) FROM web_session WHERE kind = 'web'"), ==, 2);
+	g_assert_cmpint(N("SELECT max(auth_epoch) FROM app_user WHERE username IN ('uma', 'root')"), ==, 0);
+}
+
+static gchar *
+portal_row(
+	Fixture *fx,
+	gint64   user_id,
+	gint64   epoch
+){
+	gchar *proof = axis_random_token();
+	g_autofree gchar *hash = axis_token_hash(proof);
+	g_autofree gchar *public_id = axis_random_public_id();
+
+	N("INSERT INTO web_session (token_hash, public_id, user_id, user_epoch, created_at, last_seen_at, client_address,"
+		" user_agent, kind) VALUES ('%s', '%s', %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", now(), now(), '192.0.2.9',"
+		" 'test', 'portal') RETURNING user_id", hash, public_id, user_id, epoch);
+	return proof;
+}
+
+/* Scenario: Killed at that moment.  When the button is answered the database
+ * has it all: the rows are gone and the epoch has moved, so that a daemon that
+ * is killed then finds no session of before when it starts, not even one whose
+ * row was written late. */
+static void
+test_end_sessions_killed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *before = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *unknown = NULL;
+	g_autofree gchar *others = NULL;
+	g_autofree gchar *late = NULL;
+	g_autofree gchar *fresh = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisSessionStore *started;
+	gint64 epoch = N("SELECT auth_epoch FROM app_user WHERE username = 'robin'");
+
+	axis_web_auth_wait_writes(fx->auth);
+	/* A second row, of which the daemon's memory knows nothing: the session
+	 * writer cannot delete it, only the button's own transaction. */
+	unknown = portal_row(fx, fx->r->robin, epoch);
+	/* And one of another person, who is not to be logged out. */
+	others = portal_row(fx, fx->r->sam, 0);
+	g_assert_cmpint(N("SELECT count(*) FROM web_session WHERE kind = 'portal'"), ==, 3);
+	cut_end(fx, admin, "robin");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*portal sessions ended: user=robin sessions=1 by=root*"),
+		==, 1);
+	/* (Not waited for the session writer.) */
+	g_assert_cmpint(N("SELECT count(*) FROM web_session WHERE kind = 'portal' AND user_id = %" G_GINT64_FORMAT,
+		fx->r->robin), ==, 0);
+	g_assert_cmpint(N("SELECT auth_epoch FROM app_user WHERE username = 'robin'"), ==, epoch + 1);
+
+	late = portal_row(fx, fx->r->robin, epoch);
+	fresh = portal_row(fx, fx->r->robin, epoch + 1);
+	started = axis_session_store_new(fx->r->t->pool, g_get_real_time(), &error);
+	g_assert_no_error(error);
+	g_assert_null(axis_session_store_lookup_kind(started, AXIS_SESSION_PORTAL, before, g_get_real_time(), NULL));
+	g_assert_null(axis_session_store_lookup_kind(started, AXIS_SESSION_PORTAL, late, g_get_real_time(), NULL));
+	g_assert_nonnull(axis_session_store_lookup_kind(started, AXIS_SESSION_PORTAL, fresh, g_get_real_time(), NULL));
+	g_assert_nonnull(axis_session_store_lookup_kind(started, AXIS_SESSION_PORTAL, others, g_get_real_time(), NULL));
+	axis_session_store_free(started);
+}
+
+/* The moment between the two halves of the button: the database has moved the
+ * account's epoch, and the daemon's memory has not.  A login that is checked
+ * then has read the new epoch, and must not have a session under it. */
+static void
+cut_in_the_database(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	N("UPDATE app_user SET auth_epoch = auth_epoch + 1 WHERE username = '%s' RETURNING id", username);
+}
+
+static void
+test_end_sessions_between(Fixture *fx, gconstpointer data)
+{
+	const AxisUser *robin;
+	LateLogin late;
+
+	login_around(fx, NULL, "robin", ROBIN_PASSWORD, cut_in_the_database, &late);
+	g_assert_cmpint(late.status, ==, AXIS_PORTAL_LOGIN_REFUSED);
+	/* It counts as a failure, as a wrong password does (the other one is the
+	 * made-up name's), and the log names no cause that is not known. */
+	g_assert_cmpuint(axis_web_auth_portal_failures(fx->auth), ==, 2);
+	g_assert_cmpuint(refusals_logged(LOG_NOT_THE_SAME, "robin"), ==, 1);
+	g_assert_cmpuint(refusals_logged(LOG_CHANGED_MEANWHILE, "robin"), ==, 0);
+	/* The memory has followed, and the login has nothing under the new epoch
+	 * either. */
+	robin = axis_session_store_get_user(fx->auth->sessions, fx->r->robin);
+	g_assert_cmpint(robin->epoch, ==, 1);
+	assert_late_has_nothing(fx, "robin", &late);
+	late_login_clear(&late);
+}
+
+/* The database moved the account's epoch and the daemon never heard so (the
+ * connection broke after the commit).  The first login with the right password
+ * finds it out: it is refused, and so is one that was begun before the daemon
+ * knew; what was there before ends; and the next login works. */
+static void
+test_end_sessions_answer_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *device = NULL;
+	g_autofree gchar *before = login_with(fx, "robin", ROBIN_PASSWORD, NULL, &device);
+	g_autofree gchar *before_body = proof_body(before);
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *again_body = NULL;
+	AxisPortalLoginResult at_once;
+	LateLogin late[2];
+	guint i;
+
+	cut_in_the_database(fx, NULL, "robin");
+	memset(late, 0, sizeof(late));
+	/* A wrong password tells the daemon nothing. */
+	g_assert_true(axis_web_auth_portal_login(fx->auth, "robin", "not-the-password-of-robin", NULL, "203.0.113.8", "t",
+		&at_once, on_late_login, &late[0]));
+	while (!late[0].done)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpint(axis_session_store_get_user(fx->auth->sessions, fx->r->robin)->epoch, ==, 0);
+	late_login_clear(&late[0]);
+
+	for (i = 0; i < G_N_ELEMENTS(late); i++)
+		g_assert_true(axis_web_auth_portal_login(fx->auth, "robin", ROBIN_PASSWORD, NULL, "203.0.113.8", "t", &at_once,
+			on_late_login, &late[i]));
+	for (i = 0; i < G_N_ELEMENTS(late); i++) {
+		while (!late[i].done)
+			g_main_context_iteration(NULL, TRUE);
+		g_assert_cmpint(late[i].status, ==, AXIS_PORTAL_LOGIN_REFUSED);
+		assert_late_has_nothing(fx, "robin", &late[i]);
+		late_login_clear(&late[i]);
+	}
+	g_free(expect(fx, "whoami", before_body, 401));
+	assert_stranger(fx, "robin", device);
+
+	again = login(fx, "robin", ROBIN_PASSWORD);
+	again_body = proof_body(again);
+	g_free(expect(fx, "whoami", again_body, 200));
+}
+
+/* An enable that was recorded before the button and is answered after it: its
+ * copy of the account is older than what the daemon knows by then. */
+static void
+cut_end_then_older_answer(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	g_autoptr(AxisUser) older = NULL;
+
+	row_before_take(fx, username);
+	/* What an enable of an enabled account returns. */
+	older = axis_user_copy(axis_session_store_get_user(fx->auth->sessions, row_before.id));
+	cut_end(fx, admin, username);
+	axis_session_store_put_user(fx->auth->sessions, older);
+}
+
+static void
+cut_end_then_older_answer_and_row(Fixture *fx, const gchar *admin, const gchar *username)
+{
+	cut_end_then_older_answer(fx, admin, username);
+	row_before_put_back(fx, username, "requester");
+}
+
+static void
+test_end_sessions_older_answer(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *device = NULL;
+	g_autofree gchar *before = login_with(fx, "robin", ROBIN_PASSWORD, NULL, &device);
+	g_autofree gchar *before_body = proof_body(before);
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *again_body = NULL;
+	g_autoptr(AxisUser) older = NULL;
+	AxisPortalLoginResult at_once;
+	LateLogin late;
+
+	cut_end_then_older_answer(fx, admin, "robin");
+	g_clear_pointer(&row_before.hash, g_free);
+	g_free(expect(fx, "whoami", before_body, 401));
+	assert_stranger(fx, "robin", device);
+	/* The right password works at the first try. */
+	again = login(fx, "robin", ROBIN_PASSWORD);
+	again_body = proof_body(again);
+	g_free(expect(fx, "whoami", again_body, 200));
+	g_assert_cmpint(axis_session_store_get_user(fx->auth->sessions, fx->r->robin)->epoch, ==, 1);
+
+	/* A login that was begun before all of it, and whose worker read the
+	 * account before it too. */
+	login_around(fx, admin, "sam", SAM_PASSWORD, cut_end_then_older_answer_and_row, &late);
+	g_assert_cmpint(late.status, ==, AXIS_PORTAL_LOGIN_REFUSED);
+	assert_late_has_nothing(fx, "sam", &late);
+	late_login_clear(&late);
+
+	/* An older answer of a disable leaves the account disabled in memory
+	 * until it is enabled again: nobody is let in, and the log does not say
+	 * that the password was wrong. */
+	older = axis_user_copy(axis_session_store_get_user(fx->auth->sessions, fx->r->robin));
+	older->disabled = TRUE;
+	axis_session_store_put_user(fx->auth->sessions, older);
+	memset(&late, 0, sizeof(late));
+	g_assert_true(axis_web_auth_portal_login(fx->auth, "robin", ROBIN_PASSWORD, NULL, "203.0.113.8", "t", &at_once,
+		on_late_login, &late));
+	while (!late.done)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpint(late.status, ==, AXIS_PORTAL_LOGIN_REFUSED);
+	g_assert_cmpuint(refusals_logged(LOG_NOT_THE_SAME, "robin"), ==, 1);
+	late_login_clear(&late);
+}
+
+/* The button says that it worked only when it did: when the rows cannot be
+ * deleted the epoch has not moved either, and an account that is gone is not
+ * found. */
+static void
+test_end_sessions_fails(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *robin = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/portal-sessions/end", fx->r->robin);
+	g_autofree gchar *tess = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/portal-sessions/end", fx->tess);
+	AxisTestReply reply;
+
+	axis_web_auth_wait_writes(fx->auth);
+	axis_test_db_exec(fx->r->t->db, "ALTER TABLE web_session RENAME COLUMN kind TO kind_away");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*kind*");
+	reply = admin_post(fx, admin, "/admin/users", robin, "");
+	assert_status(&reply, 500);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT auth_epoch FROM app_user WHERE username = 'robin'"), ==, 0);
+	axis_test_db_exec(fx->r->t->db, "ALTER TABLE web_session RENAME COLUMN kind_away TO kind");
+
+	N("DELETE FROM app_user WHERE username = 'tess' RETURNING id");
+	reply = admin_post(fx, admin, "/admin/users", tess, "");
+	assert_status(&reply, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "*portal sessions ended:*"), ==, 0);
+}
+
+/* What the review of add-portal-invites found (part C, point 1): "End portal
+ * sessions" left the login that was being checked at that moment, and the
+ * browsers that are remembered.  Here the login races the button. */
+static void
+test_end_sessions_is_the_end(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *admin = engine_session(fx, "root", ADMIN_PASSWORD);
+	g_autofree gchar *before = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *before_body = proof_body(before);
+	g_autofree gchar *path = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/portal-sessions/end", fx->r->robin);
+	AxisPortalLoginResult at_once;
+	AxisTestReply opened;
+	AxisTestReply reply;
+	LateLogin first;
+	LateLogin late;
+	g_autofree gchar *csrf = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 epoch = N("SELECT auth_epoch FROM app_user WHERE username = 'robin'");
+	guint i;
+
+	/* A browser that logged in before, and is remembered. */
+	memset(&first, 0, sizeof(first));
+	g_assert_true(axis_web_auth_portal_login(fx->auth, "robin", ROBIN_PASSWORD, NULL, "203.0.113.7", "t", &at_once,
+		on_late_login, &first));
+	while (!first.done)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpint(first.status, ==, AXIS_PORTAL_LOGIN_OK);
+
+	opened = axis_test_web_request(fx->session, fx->port, "GET", "/admin/users", admin, NULL, NULL);
+	csrf = axis_test_web_csrf_token(opened.body);
+	axis_test_reply_clear(&opened);
+	escaped = g_uri_escape_string(csrf, NULL, TRUE);
+	form = g_strdup_printf("_csrf=%s", escaped);
+
+	/* A login whose password is being checked while the administrator's post
+	 * is answered.  (The two are held apart by the queue: eight made-up names
+	 * are checked before it.) */
+	for (i = 0; i < AXIS_PORTAL_LOGIN_MAX_WAITING; i++) {
+		g_autofree gchar *name = g_strdup_printf("nobody%u", i);
+		static LateLogin nobody;
+
+		g_assert_true(axis_web_auth_portal_login(fx->auth, name, "a-password-of-nobody", NULL, "203.0.113.9", "t",
+			&at_once, on_late_login, &nobody));
+	}
+	memset(&late, 0, sizeof(late));
+	g_assert_true(axis_web_auth_portal_login(fx->auth, "robin", ROBIN_PASSWORD, NULL, "203.0.113.8", "t", &at_once,
+		on_late_login, &late));
+	reply = axis_test_web_request(fx->session, fx->port, "POST", path, admin, NULL, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	g_test_message("the login was %s when the administrator's post was answered", late.done ? "over" : "under way");
+	while (!late.done)
+		g_main_context_iteration(NULL, TRUE);
+
+	/* What was there has ended, and so has what the login may have made. */
+	g_free(expect(fx, "whoami", before_body, 401));
+	assert_late_has_nothing(fx, "robin", &late);
+	assert_stranger(fx, "robin", first.device);
+	g_assert_cmpint(N("SELECT auth_epoch FROM app_user WHERE username = 'robin'"), ==, epoch + 1);
+	late_login_clear(&first);
+	late_login_clear(&late);
+}
+
 static void
 test_hashing(Fixture *fx, gconstpointer data)
 {
@@ -5644,6 +6324,21 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/one-password", Fixture, NULL, test_login_throttle);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/across-names", Fixture, NULL, test_login_ceiling);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/hashing/queue-bounded", Fixture, NULL, test_hashing);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/is-the-end", Fixture, NULL, test_end_sessions_is_the_end);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/killed-at-that-moment", Fixture, NULL, test_end_sessions_killed);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/between-the-two", Fixture, NULL, test_end_sessions_between);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/answer-lost", Fixture, NULL, test_end_sessions_answer_lost);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/older-answer", Fixture, NULL, test_end_sessions_older_answer);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/fails-whole", Fixture, NULL, test_end_sessions_fails);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/end-sessions/engine-untouched", Fixture, NULL,
+		test_end_sessions_engine_untouched);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/end", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_END), test_cut_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/disable", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_DISABLE), test_cut_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/password", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_NEW_PASSWORD), test_cut_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/role", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_ROLE), test_cut_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/delete", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_DELETE), test_cut_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/token", Fixture, NULL, test_cut_off_token);
+	AXIS_TEST_ADD_DB_CASE("/web/auth/cut-off-during-login", Fixture, NULL, test_cut_off_engine_login);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/search-budget", Fixture, NULL, test_search_budget);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/daily-ceiling", Fixture, NULL, test_request_limits);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/one-persons-share", Fixture, NULL, test_portal_share);

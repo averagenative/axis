@@ -604,8 +604,11 @@ characters). An account that you make a requester keeps its password.
 
 When a requester is logged in through a portal, the account's row shows
 **End 1 portal session** (or the number of sessions). Select it to log that
-person out of the portal at once. Disabling the account or setting a new
-password does the same.
+person out of the portal at once. Axis also refuses a login that it is
+checking at that moment, and forgets the browsers that it remembers for the
+account. The person can log in again with their password. To keep the person
+out, disable the account. Disabling the account or setting a new password ends
+the same things.
 
 A requester's limits and automatic approval are set like any other person's.
 See [Set limits and automatic approval for a

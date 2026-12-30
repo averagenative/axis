@@ -399,6 +399,63 @@ axis_user_store_set_password(
 	return TRUE;
 }
 
+typedef struct
+{
+	const gchar *id;
+	gint         epoch;
+} EndPortalSessions;
+
+static gboolean
+end_portal_sessions_body(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	EndPortalSessions *op = data;
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[1];
+	gint64 epoch = 0;
+
+	params[0] = op->id;
+	if (!axis_db_conn_exec(conn,
+	                       "UPDATE app_user SET auth_epoch = auth_epoch + CASE WHEN role = 'requester' THEN 1 ELSE 0 END, "
+	                       "updated_at = now() WHERE id = $1 RETURNING auth_epoch",
+	                       1, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) == 0) {
+		g_set_error_literal(error, AXIS_USER_ERROR, AXIS_USER_ERROR_NOT_FOUND,
+			"the account no longer exists");
+		return FALSE;
+	}
+	axis_db_result_get_int64(result, 0, 0, &epoch);
+	op->epoch = (gint)epoch;
+
+	return axis_db_conn_exec(conn, "DELETE FROM web_session WHERE user_id = $1 AND kind = 'portal'", 1, params, NULL,
+		error);
+}
+
+gboolean
+axis_user_store_end_portal_sessions(
+	AxisDbPool  *pool,
+	gint64       id,
+	gint        *epoch,
+	GError     **error
+){
+	gchar id_text[32];
+	EndPortalSessions op;
+
+	g_return_val_if_fail(epoch != NULL, FALSE);
+
+	g_snprintf(id_text, sizeof(id_text), "%" G_GINT64_FORMAT, id);
+	memset(&op, 0, sizeof(op));
+	op.id = id_text;
+	if (!in_transaction(pool, end_portal_sessions_body, &op, error))
+		return FALSE;
+
+	*epoch = op.epoch;
+	return TRUE;
+}
+
 gboolean
 axis_user_store_replace_hash(
 	AxisDbPool   *pool,
