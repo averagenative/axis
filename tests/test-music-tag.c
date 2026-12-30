@@ -3059,8 +3059,8 @@ test_refusal_codes(void)
 	static const gchar *const names[] = { "none", "id3v22", "unsynchronised", "extended_header", "footer",
 		"tag_flags", "frame_flags", "plain_size_24", "aspi_seek", "junk_before_audio", "second_tag", "tag_at_end",
 		"too_large", "too_many_items", "no_audio", "flac_id3_before", "flac_padding", "flac_blocks",
-		"not_mp3_or_flac", "other", "stopped", "read_failed", "write_failed", "proof_size", "proof_audio_start",
-		"proof_source_region", "proof_items", "proof_values", "proof_audio" };
+		"not_mp3_or_flac", "other", "stopped", "read_failed", "write_failed", "region_changed", "proof_size",
+		"proof_audio_start", "proof_source_region", "proof_items", "proof_values", "proof_audio" };
 	static const gchar *const one[] = { "TITLE=Old", NULL };
 	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
 	g_autoptr(GByteArray) good = NULL;
@@ -3242,6 +3242,20 @@ test_refusal_codes(void)
 			codes_seen |= 1u << said;
 		}
 	}
+	/* Tags other than the plan's (R11; test_region_changed()). */
+	{
+		g_autoptr(GByteArray) out = NULL;
+		g_autofree gchar *why = NULL;
+		AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_NONE;
+		AxisMusicTagOptions options;
+
+		memset(&options, 0, sizeof(options));
+		options.refusal = &said;
+		options.region_sha256 = "";
+		g_assert_false(write_through(good->data, good->len, &options, &f, &out, &why));
+		g_assert_cmpint(said, ==, AXIS_MUSIC_TAG_REFUSAL_REGION_CHANGED);
+		codes_seen |= 1u << said;
+	}
 	/* Written: no code, whatever was there before. */
 	{
 		g_autoptr(GByteArray) out = NULL;
@@ -3326,6 +3340,213 @@ test_proof_codes(void)
 		b->data[t->region + 5] ^= 0x5a;
 	}
 	assert_code(b, AXIS_MUSIC_TAG_REFUSAL_PROOF_AUDIO_START);
+}
+
+/* ── What a run asks of the writer (8.6, R3, R11) ───────────────── */
+
+/* A change made to the source while it is written. */
+typedef struct
+{
+	const gchar *step;	/* at the first of these */
+	gint         fd;	/* the source, open for writing */
+	guint64      at;	/* this byte changed ... */
+	gboolean     grow;	/* ... or, instead, one byte added at the end */
+	gboolean     done;
+} Meanwhile;
+
+static void
+change_meanwhile(
+	gpointer     data,
+	const gchar *step
+){
+	Meanwhile *m = data;
+	guint8 b = 0;
+
+	if (m->step == NULL || m->done || strcmp(step, m->step) != 0)
+		return;
+	m->done = TRUE;
+	if (m->grow) {
+		struct stat st;
+
+		g_assert_cmpint(fstat(m->fd, &st), ==, 0);
+		g_assert_cmpint(pwrite(m->fd, "x", 1, st.st_size), ==, 1);
+		return;
+	}
+	g_assert_cmpint(pread(m->fd, &b, 1, (off_t)m->at), ==, 1);
+	b ^= 0x01;
+	g_assert_cmpint(pwrite(m->fd, &b, 1, (off_t)m->at), ==, 1);
+}
+
+/* @in written, with what a run gives: the code; the bytes that reached the
+ * new file in *@written; the source's sum in *@source_sum. */
+static AxisMusicTagRefusal
+run_write(
+	GByteArray    *in,
+	const gchar   *region_sha256,
+	Meanwhile     *meanwhile,
+	gboolean       ask,
+	goffset       *written,
+	gchar        **source_sum
+){
+	g_autofree gchar *src = g_strdup_printf("%s/run-in", scratch);
+	g_autofree gchar *dst = g_strdup_printf("%s/run-out", scratch);
+	g_autofree gchar *sum = NULL;
+	g_autofree gchar *why = NULL;
+	AxisMusicTagRefusal said = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	AxisMusicTagOptions options;
+	AxisMusicTagFields f;
+	struct stat proven;
+	struct stat st;
+	gboolean ok;
+	gint source;
+	gint target;
+
+	fields_fill(&f);
+	*source_sum = g_strdup("what was there before");
+	g_assert_true(g_file_set_contents(src, (const gchar *)in->data, (gssize)in->len, NULL));
+	source = open(src, O_RDWR | O_CLOEXEC);
+	target = open(dst, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	g_assert_cmpint(source, >=, 0);
+	g_assert_cmpint(target, >=, 0);
+	memset(&options, 0, sizeof(options));
+	options.refusal = &said;
+	options.region_sha256 = region_sha256;
+	if (ask) {
+		g_clear_pointer(source_sum, g_free);
+		*source_sum = GINT_TO_POINTER(1);	/* (Set by the writer whatever comes.) */
+		options.source_sha256 = source_sum;
+	}
+	if (meanwhile != NULL) {
+		meanwhile->fd = source;
+		options.progress = change_meanwhile;
+		options.progress_data = meanwhile;
+	}
+	ok = axis_music_tag_write(&options, &f, source, target, &proven, &sum, &why);
+	g_assert_true(ok == (said == AXIS_MUSIC_TAG_REFUSAL_NONE));
+	g_assert_true(ok == (why == NULL));
+	g_assert_cmpint(fstat(target, &st), ==, 0);
+	*written = st.st_size;
+	close(source);
+	close(target);
+	g_assert_cmpint(g_unlink(src), ==, 0);
+	g_assert_cmpint(g_unlink(dst), ==, 0);
+	axis_music_tag_fields_clear(&f);
+	return said;
+}
+
+/* An MP3 with a tag, an MP3 without one, and a FLAC of more than one piece
+ * of the audio. */
+static GByteArray *
+run_song(guint which)
+{
+	GByteArray *b;
+
+	if (which == 2) {
+		b = flac_full();
+		put_noise(b, AXIS_MUSIC_TAG_CHUNK + 4321, 86);
+		return b;
+	}
+	b = g_byte_array_new();
+	if (which == 0) {
+		g_autoptr(GByteArray) frames = mp3_v23_frames();
+
+		id3(b, 3, 0, frames);
+	}
+	mpeg_frames(b, 30, 41);
+	return b;
+}
+
+/*
+ * (Task 8.6, R3.)  The writer gives the SHA-256 of the source as it read it,
+ * which is the file's own, for an MP3 with a tag and without one, and for a
+ * FLAC of several pieces.  A source that changed under the write has no sum:
+ * neither one whose tags changed in a value that the write replaces (which
+ * the proof of what is kept does not see), nor one that grew.  Without the
+ * question, both are written as before.
+ */
+static void
+test_source_sum(void)
+{
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		g_autoptr(GByteArray) in = run_song(i);
+		g_autofree gchar *want = g_compute_checksum_for_data(G_CHECKSUM_SHA256, in->data, in->len);
+		g_autofree gchar *got = NULL;
+		goffset written = 0;
+
+		g_assert_cmpint(run_write(in, NULL, NULL, TRUE, &written, &got), ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+		g_assert_cmpstr(got, ==, want);
+	}
+	for (i = 0; i < 4; i++) {
+		g_autoptr(GByteArray) in = run_song(0);
+		const gboolean ask = i < 2;
+		g_autofree gchar *got = NULL;
+		Meanwhile m = { "proof", -1, 0, (i & 1) != 0, FALSE };
+		const guint8 *title = memmem(in->data, in->len, "TIT2", 4);
+		goffset written = 0;
+		AxisMusicTagRefusal said;
+
+		g_assert_nonnull(title);
+		m.at = (guint64)(title - in->data) + 11;
+		said = run_write(in, NULL, &m, ask, &written, &got);
+		g_assert_true(m.done);
+		if (!ask) {
+			g_assert_cmpint(said, ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+			continue;
+		}
+		g_assert_cmpint(said, ==, m.grow ? AXIS_MUSIC_TAG_REFUSAL_READ_FAILED :
+			AXIS_MUSIC_TAG_REFUSAL_PROOF_SOURCE_REGION);
+		g_assert_null(got);
+	}
+}
+
+/*
+ * (Task 8.6, R11.)  With the checksum of the tags that the plan read, a file
+ * with those tags is written, and one whose tags differ in one byte, in a
+ * value or in the padding, is refused before a byte is written.  A change of
+ * the audio alone is not the region's.  Without a checksum nothing is asked.
+ */
+static void
+test_region_changed(void)
+{
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		g_autoptr(GByteArray) in = run_song(i);
+		g_autoptr(AxisTestTags) read = axis_test_tags_read(in->data, in->len);
+		const guint64 length = read->region;
+		g_autofree gchar *planned = g_compute_checksum_for_data(G_CHECKSUM_SHA256, in->data, (gsize)length);
+		g_autofree gchar *got = NULL;
+		g_autofree gchar *again = NULL;
+		g_autofree gchar *other = NULL;
+		goffset written = 0;
+
+		g_assert_true((length == 0) == (i == 1));
+		g_assert_cmpint(run_write(in, planned, NULL, TRUE, &written, &got), ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+		g_assert_cmpint(written, >, 0);
+		/* The audio's last byte. */
+		in->data[in->len - 1] ^= 0x01;
+		g_assert_cmpint(run_write(in, planned, NULL, TRUE, &written, &again), ==, AXIS_MUSIC_TAG_REFUSAL_NONE);
+		g_assert_cmpstr(got, !=, again);
+		in->data[in->len - 1] ^= 0x01;
+		if (i == 1) {
+			/* A tag where the plan saw none. */
+			g_autoptr(GByteArray) tagged = run_song(0);
+
+			g_assert_cmpint(run_write(tagged, planned, NULL, TRUE, &written, &other), ==,
+				AXIS_MUSIC_TAG_REFUSAL_REGION_CHANGED);
+		} else {
+			guint8 *title = memmem(in->data, (gsize)length, i == 0 ? "TIT2" : "TITLE=", i == 0 ? 4 : 6);
+
+			g_assert_nonnull(title);
+			title[i == 0 ? 11 : 6] ^= 0x01;
+			g_assert_cmpint(run_write(in, planned, NULL, TRUE, &written, &other), ==,
+				AXIS_MUSIC_TAG_REFUSAL_REGION_CHANGED);
+		}
+		g_assert_cmpint(written, ==, 0);
+		g_assert_null(other);
+	}
 }
 
 /* ── What is kept, and what a write would change (8.2, R2, R4) ──── */
@@ -4021,6 +4242,8 @@ main(int argc, char *argv[])
 	g_test_add_func("/music-tag/write/cancelled", test_cancelled);
 	g_test_add_func("/music/tag/refusal-codes", test_refusal_codes);
 	g_test_add_func("/music/tag/proof-codes", test_proof_codes);
+	g_test_add_func("/music/tag/source-sum", test_source_sum);
+	g_test_add_func("/music/tag/region-changed", test_region_changed);
 	g_test_add_func("/music/tag/keep-mask", test_keep_mask);
 	g_test_add_func("/music/tag/removal-rule", test_removal_rule);
 	g_test_add_func("/music/tag/import-unchanged", test_import_unchanged);

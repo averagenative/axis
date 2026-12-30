@@ -84,6 +84,7 @@ static const Words file_reasons[] = {
 	{ "stopped", "Reading it was stopped" },
 	{ "read_failed", "It could not be read" },
 	{ "write_failed", "A new file could not be written" },
+	{ "region_changed", "Its tags changed after Axis compared it" },
 	{ "proof_size", "A new file would not have the size that it must have" },
 	{ "proof_audio_start", "Axis finds the start of its audio at two places" },
 	{ "proof_source_region", "Its tags were not the same when they were read again" },

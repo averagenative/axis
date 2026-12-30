@@ -1078,6 +1078,20 @@ typedef struct
 	gboolean   (*album_tag)(gpointer data, const AxisImportTarget *target, const AxisImportUnit *unit, gint source,
 	                        gint out, GCancellable *cancellable, struct stat *proven, gchar **proven_sum,
 	                        gchar **why);
+	/* (nullable; the last member, so that an owner that does not name it has
+	 * none; add-music-module, stage 6) On @conn, in a transaction of the
+	 * run's, once the run holds the title (its state "running" is committed)
+	 * and before it reads or changes anything on a disk: whether other work
+	 * of the owner's on the title's files goes on, which the import waits
+	 * for.  *@code (transfer none, a constant) and *@text say what, and the
+	 * import is looked at again after *@after_s seconds, the wait not counted
+	 * as a try; *@code %NULL: it goes on.  The owner takes the row lock under
+	 * which that other work begins, and that work looks for a running import
+	 * under it: so one of the two sees the other.  The lock ends with the
+	 * call.  A lock that is not had in time (%AXIS_DB_ERROR_LOCK_TIMEOUT) is a
+	 * wait of a minute, "title_in_use", also not counted. */
+	gboolean   (*wait_first)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target, const gchar **code,
+	                         gchar **text, gint64 *after_s, GError **error);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */

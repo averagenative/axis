@@ -7502,10 +7502,281 @@ test_choose_copy_other_release(Fixture *fx, gconstpointer data)
 		" ON a.id = f.file_id WHERE z.rel_path LIKE 'Y Folder/%%/15 - %%' AND a.rel_path LIKE 'A Folder/%%/15 - %%'"), ==, 1);
 }
 
+/* ── What Fix tags writes (8.6, R6) ─────────────────────────────── */
+
+/* The song @number of ALBUM_DIR as a run of Fix tags leaves it: a new file
+ * with a new date, renamed over the old one, its row of the index updated,
+ * and, with @tell, recognition told in the same transaction, which is taken
+ * back with @back.  Whether the folder's stamp was written anew. */
+static gboolean
+write_song(
+	Fixture  *fx,
+	guint     number,
+	gboolean  tell,
+	gboolean  back
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisMediaInfo) info = NULL;
+	g_autofree gchar *id = q(fx, "SELECT f.id FROM library_file f JOIN music_disk_file m ON m.file_id = f.id"
+		" WHERE m.track = %u", number);
+	g_autofree gchar *rel = q(fx, "SELECT rel_path FROM library_file WHERE id = %s", id);
+	g_autofree gchar *path = g_build_filename(fx->music_dir, rel, NULL);
+	g_autofree gchar *temp = g_strdup_printf("%s.new", path);
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisMusicTagFields fields;
+	AxisMusicTagOptions options;
+	AxisMusicDiskFile was;
+	AxisDbConn *conn;
+	struct stat st;
+	gchar *sum = NULL;
+	gchar *why = NULL;
+	gboolean kept = FALSE;
+	gint source = open(path, O_RDONLY | O_CLOEXEC);
+	gint out = open(temp, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+
+	g_assert_cmpint(source, >=, 0);
+	g_assert_cmpint(out, >=, 0);
+	memset(&fields, 0, sizeof(fields));
+	memset(&options, 0, sizeof(options));
+	fields.date = g_strdup_printf("2019-04-%02u", number);
+	if (!axis_music_tag_write(&options, &fields, source, out, &st, &sum, &why))
+		g_error("not written: %s", why);
+	g_free(sum);
+	axis_music_tag_fields_clear(&fields);
+	was.id = g_ascii_strtoll(id, NULL, 10);
+	was.size = n(fx, "SELECT size FROM library_file WHERE id = %s", id);
+	was.inode = n(fx, "SELECT inode FROM library_file WHERE id = %s", id);
+	was.mtime_sec = n(fx, "SELECT mtime_sec FROM library_file WHERE id = %s", id);
+	was.mtime_nsec = n(fx, "SELECT mtime_nsec FROM library_file WHERE id = %s", id);
+	g_assert_cmpint(rename(temp, path), ==, 0);
+	g_assert_cmpint(fstat(out, &st), ==, 0);
+	g_assert_true(axis_probe_inspect_fd(fx->probe, out, st.st_size, &info, &error));
+	g_assert_no_error(error);
+	close(source);
+	close(out);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	sql = g_strdup_printf("UPDATE library_file SET size = %" G_GINT64_FORMAT ", inode = %" G_GINT64_FORMAT
+		", mtime_sec = %" G_GINT64_FORMAT ", mtime_nsec = %ld, ctime_sec = %" G_GINT64_FORMAT ", ctime_nsec = %ld,"
+		" changed = true, content_changed_at = now() WHERE id = %s", (gint64)st.st_size, (gint64)st.st_ino,
+		(gint64)st.st_mtim.tv_sec, (glong)st.st_mtim.tv_nsec, (gint64)st.st_ctim.tv_sec, (glong)st.st_ctim.tv_nsec, id);
+	g_assert_true(axis_db_conn_exec(conn, sql, 0, NULL, NULL, &error));
+	if (tell)
+		g_assert_true(axis_music_disk_written(conn, &was, info, &kept, &error));
+	g_assert_no_error(error);
+	if (back)
+		axis_db_conn_rollback(conn, NULL);
+	else
+		g_assert_true(axis_db_conn_commit(conn, &error));
+	axis_db_pool_release(fx->t->pool, conn);
+	said = q(fx, "SELECT coalesce(m.date, '-') || ' ' || (m.size = f.size AND m.inode = f.inode AND m.mtime_sec ="
+		" f.mtime_sec AND m.mtime_nsec = f.mtime_nsec) FROM music_disk_file m JOIN library_file f ON f.id = m.file_id"
+		" WHERE f.id = %s", id);
+	if (tell && !back) {
+		g_autofree gchar *want = g_strdup_printf("2019-04-%02u true", number);
+
+		g_assert_cmpstr(said, ==, want);
+	} else {
+		g_assert_false(g_str_has_prefix(said, "2019-04"));
+	}
+	return kept;
+}
+
+/* A scan, then recognition: how many folders it read. */
+static guint
+read_after_scan(Fixture *fx)
+{
+	AxisMusicIdentifyReport report;
+
+	scan(fx);
+	report = identify(fx);
+	g_assert_cmpuint(report.grouped, ==, 1);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	return report.read;
+}
+
+/*
+ * (Task 8.6, R6.)  Songs that Axis wrote, with recognition told in the
+ * transaction that records them: the next scan and run read no file, match
+ * no folder and ask MusicBrainz nothing, and the folder is as it was.  Not
+ * told, taken back, or with another song changed by a program meanwhile, the
+ * folder is looked at again.
+ */
+static void
+test_fix_stamp_kept(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *other = NULL;
+	struct timespec times[2] = { { 0, UTIME_OMIT }, { 1500000000, 5 } };
+	guint asked;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	/* (One of the discs' folders is its album's.) */
+	make_tracks(fx, ALBUM_DIR "/CD1", with_release, 1, 6);
+	make_tracks(fx, ALBUM_DIR "/CD2", with_release, 7, 12);
+	scan(fx);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+	/* (A run with nothing to look at records how the release was chosen, for
+	 * which it asks once.) */
+	(void)identify(fx);
+#define UNIT_NOW "SELECT to_jsonb(u) - 'stamp' FROM music_disk_unit u WHERE path = '" ALBUM_DIR "'"
+	before = q(fx, UNIT_NOW);
+	asked = axis_test_musicbrainz_requests(fx->mb);
+
+	/* Two songs, one transaction each. */
+	g_assert_true(write_song(fx, 3, TRUE, FALSE));
+	g_assert_true(write_song(fx, 9, TRUE, FALSE));
+	g_assert_cmpuint(read_after_scan(fx), ==, 0);
+	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, asked);
+	after = q(fx, UNIT_NOW);
+	g_assert_cmpstr(after, ==, before);
+
+	/* Not told: looked at again, as for any program's change. */
+	g_assert_false(write_song(fx, 4, FALSE, FALSE));
+	g_assert_cmpuint(read_after_scan(fx), ==, 1);
+
+	/* Told, but the record was taken back: looked at again. */
+	g_assert_true(write_song(fx, 5, TRUE, TRUE));
+	g_assert_cmpuint(read_after_scan(fx), ==, 1);
+
+	/* Another program changed a song, which a scan has and recognition not
+	 * yet: Axis's song does not hide it. */
+	other = q(fx, "SELECT '%s/' || f.rel_path FROM library_file f JOIN music_disk_file m ON m.file_id = f.id"
+		" WHERE m.track = 7", fx->music_dir);
+	g_assert_cmpint(utimensat(AT_FDCWD, other, times, 0), ==, 0);
+	scan(fx);
+	g_assert_false(write_song(fx, 6, TRUE, FALSE));
+	g_assert_cmpuint(read_after_scan(fx), ==, 1);
+
+	/* A song in no folder that recognition reads. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET file_ids = '{}'");
+	{
+		g_autoptr(GError) error = NULL;
+		AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+		AxisMusicDiskFile was = { n(fx, "SELECT min(id) FROM library_file"), 1, 1, 1, 1 };
+		AxisMediaInfo *none = NULL;
+		gboolean kept = TRUE;
+
+		g_assert_true(axis_music_disk_written(conn, &was, none, &kept, &error));
+		g_assert_no_error(error);
+		g_assert_false(kept);
+		axis_db_pool_release(fx->t->pool, conn);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file WHERE NOT ok"), ==, 0);
+	}
+#undef UNIT_NOW
+}
+
+/* Recognition, in another connection: it marks the folder to be looked at, and
+ * commits once the writer waits for the folder's row. */
+typedef struct
+{
+	Fixture     *fx;
+	GAsyncQueue *marked;	/* given something once the row is marked */
+	gboolean     waited;	/* the writer waited for it */
+} Marker;
+
+static gpointer
+mark_pending(gpointer data)
+{
+	Marker *marker = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(marker->fx->t->pool, &error);
+	guint i;
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE music_disk_unit SET state = 'pending'", 0, NULL, NULL, &error));
+	g_assert_no_error(error);
+	g_async_queue_push(marker->marked, marker);
+	for (i = 0; !marker->waited && i < 1000; i++) {
+		g_autoptr(AxisDbResult) waits = NULL;
+
+		g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'"
+			" AND transactionid::text = pg_current_xact_id()::xid::text", 0, NULL, &waits, &error));
+		g_assert_no_error(error);
+		marker->waited = axis_db_result_get_n_rows(waits) > 0;
+		if (!marker->waited)
+			g_usleep(10000);
+	}
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(marker->fx->t->pool, conn);
+	return NULL;
+}
+
+/*
+ * (Task 8.6, R6; the review's M3 and L5.)  A folder that recognition is still
+ * to read, or is reading, keeps its old stamp when Axis writes a song in it:
+ * recognition may store what it read of the file before, over what Axis
+ * recorded, and only another look at the folder puts that right.  Also when
+ * recognition marks the folder at the same moment, since the folder's row is
+ * locked before it is looked at.
+ */
+static void
+test_fix_stamp_reading(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const marks[] = {
+		/* A scan found it changed: its files are to be read, or being read. */
+		"UPDATE music_disk_unit SET state = 'pending', files_read = false",
+		/* Read, and still to be matched. */
+		"UPDATE music_disk_unit SET state = 'pending'",
+		/* Matched, with a file that is to be read again. */
+		"UPDATE music_disk_unit SET files_read = false"
+	};
+	Marker marker = { fx, NULL, FALSE };
+	GThread *thread;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	make_tracks(fx, ALBUM_DIR, with_release, 1, 12);
+	scan(fx);
+	(void)identify(fx);
+	(void)identify(fx);
+	assert_unit(fx, ALBUM_DIR, "sure -");
+
+	for (i = 0; i < G_N_ELEMENTS(marks); i++) {
+		axis_test_db_exec(fx->t->db, "DROP TABLE IF EXISTS read_before");
+		axis_test_db_exec(fx->t->db, "CREATE TABLE read_before AS SELECT * FROM music_disk_file");
+		axis_test_db_exec(fx->t->db, marks[i]);
+		g_test_message("%s", marks[i]);
+		g_assert_false(write_song(fx, 3 + i, TRUE, FALSE));
+		/* Recognition then stores what it read of the song before that, and
+		 * ends its look at the folder. */
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_file m SET size = o.size, inode = o.inode,"
+			" mtime_sec = o.mtime_sec, mtime_nsec = o.mtime_nsec, date = o.date FROM read_before o"
+			" WHERE o.file_id = m.file_id");
+		axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET files_read = true, state = 'sure'");
+		/* The next scan's look reads the song that is there. */
+		g_assert_cmpuint(read_after_scan(fx), ==, 1);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM music_disk_file m JOIN library_file f ON f.id = m.file_id"
+			" WHERE m.size = f.size AND m.inode = f.inode AND m.mtime_nsec = f.mtime_nsec"), ==, 12);
+	}
+
+	/* At the same moment. */
+	marker.marked = g_async_queue_new();
+	thread = g_thread_new("mark", mark_pending, &marker);
+	(void)g_async_queue_pop(marker.marked);
+	g_assert_false(write_song(fx, 8, TRUE, FALSE));
+	(void)g_thread_join(thread);
+	g_async_queue_unref(marker.marked);
+	g_assert_true(marker.waited);
+	g_assert_cmpuint(read_after_scan(fx), ==, 1);
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/stamp-kept", Fixture, NULL, test_fix_stamp_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/stamp-reading", Fixture, NULL, test_fix_stamp_reading);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/release-id", Fixture, NULL, test_release_id);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/nothing-written", Fixture, NULL, test_nothing_written);
 	AXIS_TEST_ADD_DB_CASE("/music/identify/switch-off", Fixture, NULL, test_switch_off);
