@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * (Included once by each of these programs, whose functions these are:
- * test-music-fix-write.c, test-music-fix-release.c.)  The album is "Copperfen
+ * test-music-fix-write.c, test-music-fix-release.c, test-music-fix-undo.c.)  The album is "Copperfen
  * Nights" by Bo Sample, three songs of one release; its rows are written by
  * SQL, as an import and recognition would leave them.  Each title, name and id
  * is made up.

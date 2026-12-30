@@ -1621,6 +1621,11 @@ axis_import_leftovers_delete_reviewed(
 	AxisImportLeftoversReport       *report
 );
 
+/* For tests: how long the cleanup's transaction for a file may be idle; 0: as it
+ * is, an hour. */
+void
+axis_import_cleanup_test_idle_ms(guint ms);
+
 /* The cleanup job's work (import.cleanup); @import_id 0 for everything due,
  * else only that import's recycled files that are due. */
 gboolean

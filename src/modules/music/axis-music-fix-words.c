@@ -55,6 +55,7 @@ static const Words album_reasons[] = {
 	  "new tags, and some may be the originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },
 	{ "switched_off", "Fix tags was switched off while the album was written." },
+	{ "undo_in_part", "Its undo came to a file that could not go back." },
 	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
 	{ NULL, NULL }
 };
@@ -132,12 +133,17 @@ static const Words file_reasons[] = {
 	{ "damaged_gone", "It was damaged when the power was cut, and its original is gone" },
 	{ "original_gone", "Its original is no longer in the recycle folder" },
 	{ "original_changed", "Its original in the recycle folder is not the file that Axis kept" },
+	{ "original_damaged", "Its original lost some of its bytes when the power was cut" },
+	{ "written_since", "Another program wrote into it as Axis put it back, so it is not quite the file that it was" },
 	{ "changed_since", "It changed after Axis wrote it" },
 	{ "temp_foreign", "Another file has the temporary name that Axis writes it under" },
 	{ "names_changed", "Its names are not as Axis left them" },
 	{ "read_error", "It could not be read whole. Its disk may have damaged sectors" },
 	{ "disk_error", "Its disk refused the write" },
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
+	{ "not_there_now", "Its disk or its folder cannot be read now" },
+	{ "import_running", "An import of the album is running" },
+	{ "later_run", "A later run wrote the album again" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },
 	/* (Why its original is kept, when the look before its removal found that the
@@ -150,6 +156,8 @@ static const Words file_reasons[] = {
 	{ "song_elsewhere", "The song is on another disk now, or in no library folder" },
 	{ "not_opened", "Axis cannot open the song, its folder or its original, although their disk answers. A symbolic link in the "
 	  "path, the rights of the folder or a damaged part of the disk can be the cause" },
+	{ "undone_changed", "The song that an undo put back no longer has its audio, so this file, which Axis wrote before the undo, can "
+	  "be the only good copy" },
 	{ "record_gone", "Axis no longer knows which song it is the original of" },
 	{ "no_exchange", "Its disk cannot exchange the names of two files" },
 	{ NULL, NULL }

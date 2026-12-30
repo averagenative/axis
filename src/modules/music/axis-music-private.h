@@ -608,6 +608,17 @@ axis_music_fix_album_written(
 	GError     **error
 );
 
+/* Whether an undo of Fix tags goes on that still has to do with the album
+ * @album_id (0: any undo).  Asked under the lock of the album's row, which its
+ * confirmation takes. */
+gboolean
+axis_music_fix_undo_active(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *active,
+	GError     **error
+);
+
 /* The room that Fix tags holds in the recycle folders of every disk. */
 gboolean
 axis_music_fix_held_all(
@@ -1163,6 +1174,45 @@ axis_music_web_runs_card(AxisDbResult *runs);
 
 void
 axis_music_web_tags_run_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* The last undo of a run, and whether another can be asked for
+ * (axis-music-web-tags-undo.c). */
+typedef struct
+{
+	AxisDbResult *undo;	/* no row: there was none */
+	AxisDbResult *left;	/* the albums with a file that did not go back */
+	gboolean      goes_on;
+	gboolean      runs;	/* and has its job now */
+	gboolean      offer;	/* the run has an album that is still written, and nothing goes on */
+} AxisMusicWebUndo;
+
+gboolean
+axis_music_web_undo_load(
+	AxisMusic        *self,
+	gint64            run,
+	AxisMusicWebUndo *undo,
+	GError          **error
+);
+
+void
+axis_music_web_undo_clear(AxisMusicWebUndo *undo);
+
+/* %NULL when there was none. */
+HtmxNode *
+axis_music_web_undo_card(
+	HtmxRequest            *request,
+	const AxisMusicWebUndo *undo
+);
+
+/* "about 3 hours", without what a run waits. */
+gchar *
+axis_music_web_tags_time(gint64 seconds);
+
+void
+axis_music_web_tags_undo_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

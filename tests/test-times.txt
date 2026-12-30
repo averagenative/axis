@@ -66,6 +66,10 @@
 # test-music-fix-release is new (the originals of Fix tags let go, and the
 # room): set from about four times the 70 seconds it took on one machine.  Then 450,
 # with the tests of its review, which more than doubled its cases (2026-12-30).
+# test-music-fix-undo is new (the originals of Fix tags put back at a person's
+# word): set from four times the 108 seconds it took on one machine.  Then 600,
+# with the tests of its review, one of which waits 15 seconds for a lock
+# (2026-12-30).
 # test-music-identify is new (stage 4 of the Music module): set from the
 # 424 seconds it took on a GitHub runner with the tests of the lengths of a
 # real collection's first folders (/music/identify/lengths/*), after that
@@ -196,6 +200,7 @@ test-movies 247
 test-movies-unit 0
 test-music-fix 755
 test-music-fix-release 450
+test-music-fix-undo 600
 test-music-fix-write 870
 test-music-identify 1475
 test-music-import 1100

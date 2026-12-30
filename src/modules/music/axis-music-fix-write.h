@@ -173,6 +173,8 @@ typedef struct
 	guint64             stood_inode;	/* and which one that was */
 	AxisMusicFixSeen    stood;
 	gint64              kept_ctime;	/* its original's; 0: it is gone */
+	gboolean     keep_new;	/* Axis's file stays in the recycle folder without an end: the song that an undo put back
+				 * has another audio by now */
 } AxisMusicFixSong;
 
 void
@@ -245,6 +247,53 @@ AxisMusicFixEnd
 axis_music_fix_song_settle(
 	AxisMusicFixWriter *writer,
 	AxisMusicFixSong   *song,
+	GError            **error
+);
+
+/* Whether the original of a written @song could be put back, by its two names
+ * alone: nothing is opened, recorded or changed, and no lease is taken.  %NULL
+ * when it could; else why not, a code (static), with the reason in @song.
+ * @writer needs its guard only, which may be for reading; %NULL there: the
+ * disk is away. */
+const gchar *
+axis_music_fix_song_undo_look(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song
+);
+
+/* The same by reading both files whole, by their leases, as the undo itself
+ * does before it exchanges their names.  Nothing is recorded or changed.
+ * AXIS_MUSIC_FIX_END_WRITTEN with *@code %NULL: the original could be put back
+ * now; with a code (static), why not.  Any other end: not now, or an error. */
+AxisMusicFixEnd
+axis_music_fix_song_undo_prove(
+	AxisMusicFixWriter  *writer,
+	AxisMusicFixSong    *song,
+	const gchar        **code,
+	GError             **error
+);
+
+/* @song's files are left as they are for a person ("stuck"), for @code: what
+ * it waited for did not come, and its undo was told to stop. */
+AxisMusicFixEnd
+axis_music_fix_song_leave(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	const gchar        *code,
+	GError            **error
+);
+
+/* Whether a disk lost the undo of @song, which its record says is made, when
+ * the power went (*@lost): Axis's file has the song's name again, and the
+ * original the one in the recycle folder.  The record then says that the undo
+ * is to be made, and axis_music_fix_song_recover() makes it.  %FALSE for an
+ * error of the database; a disk that does not answer has lost nothing that is
+ * known. */
+gboolean
+axis_music_fix_song_undone_look(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	gboolean           *lost,
 	GError            **error
 );
 

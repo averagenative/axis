@@ -93,20 +93,73 @@ may_purge(
 		AXIS_PLUGIN_GUARD_PASS;
 }
 
+/* How long the removal of one file may take before the database gives its row's
+ * lock up: a disk that hangs must not keep a connection, and the rows that
+ * PostgreSQL's vacuum could clear, for as long as it hangs.  What became of the
+ * file is recorded all the same. */
+static guint idle_ms = 60 * 60 * 1000;
+
+void
+axis_import_cleanup_test_idle_ms(guint ms)
+{
+	idle_ms = ms != 0 ? ms : 60 * 60 * 1000;
+}
+
+/* A connection with a transaction open, which has a row locked. */
+typedef struct
+{
+	AxisDbPool *pool;
+	AxisDbConn *conn;
+} HeldRow;
+
+static void
+held_free(HeldRow *own)
+{
+	/* (After a commit there is nothing to take back.) */
+	axis_db_conn_rollback(own->conn, NULL);
+	axis_db_pool_release(own->pool, own->conn);
+	g_free(own);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(HeldRow, held_free)
+
+/* Whether the row is still due (*@due), locked by *@own from here on.  One that
+ * somebody else has locked for longer than a lock is waited for is not due now:
+ * the next cleanup comes to it.  (The server ends a session that is idle in a
+ * transaction after some minutes, and a removal on a slow disk can take longer:
+ * this one transaction has no such limit.) */
 static gboolean
 still_due(
 	AxisImport   *self,
 	const gchar  *row,
+	HeldRow     **own,
 	gboolean     *due,
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
-	const gchar *params[1];
+	g_autoptr(GError) local = NULL;
+	const gchar *params[1] = { row };
+	g_autofree gchar *idle = g_strdup_printf("SET LOCAL idle_in_transaction_session_timeout = %u", idle_ms);
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 
-	params[0] = row;
-	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM import_recycle WHERE id = $1::bigint AND state = 'kept'"
-	        " AND remove_after <= now()", 1, params, &rows, error))
+	if (conn == NULL)
 		return FALSE;
+	*own = g_new0(HeldRow, 1);
+	(*own)->pool = self->pool;
+	(*own)->conn = conn;
+	*due = FALSE;
+	if (!axis_db_conn_begin(conn, error) ||
+	    !axis_db_conn_exec(conn, idle, 0, NULL, NULL, error))
+		return FALSE;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM import_recycle WHERE id = $1::bigint AND state = 'kept' AND remove_after"
+	        " <= now() FOR UPDATE", 1, params, &rows, &local)) {
+		if (!g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_LOCK_TIMEOUT)) {
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
+		g_info("import cleanup: a recycled file is left for the next cleanup: %s", local->message);
+		return TRUE;
+	}
 	*due = axis_db_result_get_n_rows(rows) > 0;
 	return TRUE;
 }
@@ -162,6 +215,8 @@ look_stands(
  * again. */
 #define TAKE_BACK "UPDATE import_recycle SET remove_after = NULL, stands_path = NULL, stands_inode = NULL, stands_size = NULL," \
 	" stands_mtime_ns = NULL, stands_ctime_ns = NULL WHERE id = $1::bigint AND state = 'kept' AND stands_path IS NOT NULL"
+
+#define WHAT_BECAME "UPDATE import_recycle SET state = $2, removed_at = now(), note = $3 WHERE id = $1::bigint AND state = 'kept'"
 
 static gboolean remove_rows(AxisImport *self, AxisDbResult *rows, GHashTable *guards, GHashTable *away, GString *held,
                             AxisImportCleanupReport *report, GError **error);
@@ -259,6 +314,7 @@ remove_rows(
 		gint64 inode = 0;
 		gint64 size = 0;
 		gboolean due = FALSE;
+		g_autoptr(HeldRow) own = NULL;
 		GError *local = NULL;
 
 		axis_db_result_get_int64(rows, i, 0, &row);
@@ -272,11 +328,6 @@ remove_rows(
 				g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
 				continue;
 			}
-			/* Asking may have taken long: whether it is still due. */
-			if (!still_due(self, axis_db_result_get_text(rows, i, 0), &due, error))
-				return FALSE;
-			if (!due)
-				continue;
 		}
 		guard = g_hash_table_lookup(guards, &volume);
 		if (guard == NULL) {
@@ -297,6 +348,17 @@ remove_rows(
 		    memchr(bytes->str, '\0', bytes->len) != NULL)
 			continue;
 		parts = g_strsplit(bytes->str, "/", 70);
+		/* The rows were read some time ago, and asking a plugin may have
+		 * taken long.  The row stays locked until it says what became of the
+		 * file: whoever wants to keep the file after all (an undo of Fix tags)
+		 * changes the row before, or finds it removed. */
+		if (!still_due(self, axis_db_result_get_text(rows, i, 0), &own, &due, error))
+			return FALSE;
+		if (!due) {
+			/* (It is not in the next batch of this cleanup either.) */
+			g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
+			continue;
+		}
 		stands = look_stands(guard, rows, i);
 		if (stands == STANDS_AWAY) {
 			gint64 *key = g_new(gint64, 1);
@@ -308,7 +370,7 @@ remove_rows(
 		if (stands == STANDS_NOT) {
 			more[0] = axis_db_result_get_text(rows, i, 0);
 			g_message("import cleanup: a recycled file stays, since the file that made it needless changed");
-			if (!axis_db_pool_exec(self->pool, TAKE_BACK, 1, more, NULL, error))
+			if (!axis_db_conn_exec(own->conn, TAKE_BACK, 1, more, NULL, error) || !axis_db_conn_commit(own->conn, error))
 				return FALSE;
 			continue;
 		}
@@ -350,9 +412,16 @@ remove_rows(
 		more[0] = row_text;
 		more[1] = state;
 		more[2] = note;
-		if (!axis_db_pool_exec(self->pool, "UPDATE import_recycle SET state = $2, removed_at = now(), note = $3"
-		        " WHERE id = $1::bigint AND state = 'kept'", 3, more, NULL, error))
-			return FALSE;
+		if (!axis_db_conn_exec(own->conn, WHAT_BECAME, 3, more, NULL, &local) || !axis_db_conn_commit(own->conn, &local)) {
+			/* The file is gone, whatever became of the connection: it is said on
+			 * another one, so that no later cleanup takes it for a file that
+			 * somebody else took away. */
+			g_message("import cleanup: what became of a recycled file is recorded once more: %s", local->message);
+			g_clear_error(&local);
+			g_clear_pointer(&own, held_free);
+			if (!axis_db_pool_exec(self->pool, WHAT_BECAME, 3, more, NULL, error))
+				return FALSE;
+		}
 	}
 	return TRUE;
 }

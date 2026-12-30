@@ -660,7 +660,8 @@ not_written_now(
 	g_autoptr(GError) local = NULL;
 	gboolean writes = FALSE;
 
-	if (axis_db_conn_begin(*conn, &local) && axis_music_fix_album_written(*conn, album_id, &writes, &local) && !writes) {
+	if (axis_db_conn_begin(*conn, &local) && axis_music_fix_album_written(*conn, album_id, &writes, &local) && !writes &&
+	    axis_music_fix_undo_active(*conn, album_id, &writes, &local) && !writes) {
 		axis_db_conn_rollback(*conn, NULL);
 		return TRUE;
 	}
@@ -670,7 +671,7 @@ not_written_now(
 		g_propagate_error(error, g_steal_pointer(&local));
 		return FALSE;
 	}
-	return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags is writing this album's files, so nothing was moved. Wait "
+	return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags is writing or putting back this album's files, so nothing was moved. Wait "
 		"until that is done, then open the page again");
 }
 

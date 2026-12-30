@@ -241,6 +241,7 @@ axis_music_fix_originals_say(
 		else
 			g_string_append_printf(said, "With no song in the library to compare %s with, Axis keeps %s without an end.",
 				o->files == 1 ? "it" : "them", o->files == 1 ? "it" : "them");
+		g_string_append(said, " You cannot undo what Fix tags wrote to the album after this.");
 	}
 	if (o->going > 0) {
 		/* (In a while: a person let them go.) */
@@ -288,11 +289,12 @@ follow_disk(
 	guint i;
 
 	if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path FROM import_recycle c LEFT JOIN"
-	        " music_tag_original o ON o.recycle_id = c.id WHERE c.state = 'kept' AND c.remove_after IS NULL AND " AN_ORIGINAL
-	        " AND (o.until IS NULL OR o.until <= now()) AND (o.reason IS NULL OR o.looked_at IS NULL OR o.looked_at <= now() - " AGAIN ")"
+	        " music_tag_original o ON o.recycle_id = c.id WHERE c.state = 'kept' AND c.remove_after IS NULL AND ((" AN_ORIGINAL ")"
+	        " OR o.reason = 'undone_changed') AND (o.until IS NULL OR o.until <= now()) AND (o.reason IS NULL OR o.looked_at IS NULL OR o.looked_at <= now() - " AGAIN ")"
 	        " AND NOT EXISTS (SELECT 1 FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id"
 	        " WHERE f.recycle_id = c.id AND (f.step IS DISTINCT FROM 'settled' OR f.original_until > now() OR a.state IN"
-	        " ('writing', 'putting_back'))) ORDER BY c.volume_id, c.id", 0, NULL, &rows, error))
+	        " ('writing', 'putting_back') OR EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.id = a.undo_id AND a.undo_over IS NULL"
+	        " AND u.state IN ('waiting', 'running')))) ORDER BY c.volume_id, c.id", 0, NULL, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		gboolean is = TRUE;
@@ -317,7 +319,7 @@ follow_disk(
 	/* (Of those that no look at a song comes to, this is the look.) */
 	return axis_db_pool_exec(self->pool, "WITH ends AS (UPDATE import_recycle SET remove_after = now(), " NOTHING_STANDS " WHERE id ="
 		" ANY ($1::bigint[]) AND state = 'kept' AND remove_after IS NULL RETURNING id), looked AS (UPDATE music_tag_original SET"
-		" looked_at = now() WHERE recycle_id = ANY ($2::bigint[]) AND reason = 'record_gone') DELETE FROM music_tag_original"
+		" looked_at = now() WHERE recycle_id = ANY ($2::bigint[]) AND reason IN ('record_gone', 'undone_changed')) DELETE FROM music_tag_original"
 		" WHERE recycle_id IN (SELECT id FROM ends)", 2, params, NULL, error);
 }
 
@@ -328,11 +330,13 @@ follow_disk(
  * writing ended in part and was not made whole since, holds the originals of
  * the earlier ones too: the first run's are the only files that Axis never
  * wrote.  (A song in another step than its last had its recovery cut short: it
- * is looked at with the others.) */
-#define DUE "f.step NOT IN ('undone', 'given_up') AND f.original_until <= now() AND c.state = 'kept' AND c.remove_after IS NULL AND" \
+ * is looked at with the others.)  So does an undo that still has to come to the
+ * album. */
+#define DUE "f.step NOT IN ('undone', 'given_up') AND a.state <> 'undone' AND f.original_until <= now() AND c.state = 'kept' AND c.remove_after IS NULL AND" \
 	" a.state NOT IN ('writing', 'putting_back') AND NOT EXISTS (SELECT 1 FROM music_tag_album n WHERE n.album_id = a.album_id" \
 	" AND (n.state IN ('writing', 'putting_back') OR (n.state = 'part_written' AND n.id >= a.id AND NOT EXISTS (SELECT 1 FROM" \
-	" music_tag_album w WHERE w.album_id = n.album_id AND w.id > n.id AND w.state = 'written')))) AND " AN_ORIGINAL
+	" music_tag_album w WHERE w.album_id = n.album_id AND w.id > n.id AND w.state = 'written')))) AND NOT EXISTS (SELECT 1 FROM" \
+	" music_tag_undo u WHERE u.id = a.undo_id AND a.undo_over IS NULL AND u.state IN ('waiting', 'running')) AND " AN_ORIGINAL
 
 /* And no song of its album was found not to be as it was left in the last
  * day. */
@@ -502,7 +506,9 @@ keep_work(
 
 /* A file of the album was not as the run left it, and has its original again,
  * or its names are left for a person: the album is no longer one that Fix tags
- * wrote.  The originals of its other files are held for a person's choice. */
+ * wrote.  The originals of its other files are held for a person's choice.  An
+ * undo that was confirmed meanwhile has nothing left to do in an album that is
+ * whole again. */
 static gboolean
 turned_work(
 	AxisDbConn  *conn,
@@ -530,7 +536,8 @@ turned_work(
 	params[2] = act->outcome != NULL ? act->outcome : "names_changed";
 	params[3] = act->said;
 	return axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = $2, reason = $3, said = left($4, 1000),"
-			" turned_at = now() WHERE id = $1::bigint", 4, params, NULL, error) &&
+			" turned_at = now(), undo_over = CASE WHEN undo_id IS NOT NULL AND $2 = 'put_back' THEN coalesce(undo_over, now())"
+			" ELSE undo_over END WHERE id = $1::bigint", 4, params, NULL, error) &&
 		axis_db_conn_exec(conn, "UPDATE music_tag_file SET original_until = NULL WHERE tag_album_id = $1::bigint", 1, params,
 			NULL, error) &&
 		axis_music_store_event(conn, act->album, act->title, label, part ? "tags_written" : "tags_put_back", text,
@@ -764,6 +771,95 @@ out:
 	return came;
 }
 
+/* ── Undos that a disk lost ──────────────────────────────────────── */
+
+/* The undone files f of the album a that no look since the last start of the
+ * system found as they were left, as long as the recycle folder may hold one
+ * of the two files: Axis's, which is kept, or something else than Axis's, as
+ * the cleanup found when its time came.  And those whose undo a job took up
+ * again and did not end.  (One "undoing" in an album that is written is of the
+ * look at its originals, which was cut short.) */
+#define UNSEEN "((f.step = 'undoing' AND a.state IN ('undone', 'part_written')) OR (f.step = 'undone' AND f.step_boot <> $1" \
+	" AND a.state NOT IN ('writing', 'putting_back') AND f.proof_boot IS DISTINCT FROM $1 AND EXISTS (SELECT 1 FROM" \
+	" import_recycle c WHERE c.how = 'moved' AND c.state IN ('kept', 'changed') AND c.inode = f.temp_inode" \
+	" AND c.recycle_path = f.recycle_path)))"
+
+/* The album @rows' row @at.  (design.md section 13: a power cut that lost the
+ * exchange of an undo whose record says that it is made.) */
+static gboolean
+look_undone(
+	AxisMusic     *self,
+	GCancellable  *cancellable,
+	const gchar   *boot,
+	AxisDbResult  *rows,
+	guint          at,
+	GError       **error
+){
+	g_autoptr(GPtrArray) songs = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *said = NULL;
+	const gchar *busy = NULL;
+	AxisMusicFixWriter w;
+	gboolean moved = FALSE;
+	gboolean ok = FALSE;
+	guint i;
+
+	writer_of(&w, self, cancellable, boot);
+	w.looks = FALSE;
+	w.album = row_int(rows, at, 1);
+	w.title = row_int(rows, at, 2);
+	w.volume = row_int(rows, at, 3);
+	if (!axis_music_fix_writer_open(&w, &busy, &said, error))
+		goto out;
+	if (busy != NULL) {
+		ok = TRUE;
+		goto out;
+	}
+	songs = axis_music_fix_songs_load(&w, row_int(rows, at, 0), TRUE, &local);
+	if (songs == NULL) {
+		/* (A song has no place any more: it is about this album alone, and the
+		 * others are looked at.) */
+		ok = local != NULL && local->domain == AXIS_MUSIC_ERROR;
+		if (ok)
+			g_message("music: the files of an album that was undone are not looked at, since its songs could not be loaded: %s",
+				local->message);
+		else
+			g_propagate_error(error, g_steal_pointer(&local));
+		goto out;
+	}
+	for (i = 0; i < songs->len; i++) {
+		AxisMusicFixSong *s = g_ptr_array_index(songs, i);
+		AxisMusicFixEnd end;
+		gboolean lost = FALSE;
+
+		if (g_cancellable_set_error_if_cancelled(cancellable, error) ||
+		    !axis_music_fix_song_undone_look(&w, s, &lost, error))
+			goto out;
+		if (s->step != AXIS_MUSIC_FIX_STEP_UNDOING)
+			continue;
+		end = axis_music_fix_song_recover(&w, s, error);
+		if (end == AXIS_MUSIC_FIX_END_FAILED)
+			goto out;
+		moved = TRUE;
+		/* (One that waits for a lease or its disk stays "undoing", and is
+		 * taken up by the next job.) */
+		if (end == AXIS_MUSIC_FIX_END_WRITTEN || end == AXIS_MUSIC_FIX_END_STUCK) {
+			Act act = { self, row_int(rows, at, 0), w.album, w.title, NULL, s->outcome, s->said, 0, 0 };
+
+			if (!axis_db_conn_transact(w.conn, "keeping an album's originals", turned_work, &act, error))
+				goto out;
+		}
+	}
+	if (moved)
+		axis_music_fix_tell(&w, songs);
+	ok = TRUE;
+
+out:
+	g_clear_pointer(&songs, g_ptr_array_unref);
+	axis_music_fix_writer_close(&w);
+	return ok;
+}
+
 /* ── What is kept ───────────────────────────────────────────────── */
 
 /* The original y is held for a reason that a look found. */
@@ -822,7 +918,9 @@ axis_music_fix_release(
 	GError         **error
 ){
 	g_autoptr(GHashTable) disks = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	g_autoptr(AxisDbResult) undone = NULL;
 	g_autofree gchar *boot = NULL;
+	const gchar *params[1];
 	GCancellable *cancellable = context != NULL ? axis_job_context_get_cancellable(context) : NULL;
 	const gint64 began = g_get_monotonic_time();
 	guint let_go = 0;
@@ -834,6 +932,16 @@ axis_music_fix_release(
 	if (!keep_forgotten(self, error) || !finish_looks(self, error) || !follow_disk(self, cancellable, error))
 		return FALSE;
 	boot = axis_music_fix_boot(self);
+	params[0] = boot;
+	if (!axis_db_pool_exec(self->pool, "SELECT a.id, a.album_id, m.title_id, min(r.volume_id) FROM music_tag_file f"
+	        " JOIN music_tag_album a ON a.id = f.tag_album_id JOIN music_album m ON m.id = a.album_id JOIN library_file l"
+	        " ON l.id = f.library_file_id JOIN library_root r ON r.id = l.root_id WHERE " UNSEEN " GROUP BY a.id, a.album_id,"
+	        " m.title_id HAVING count(DISTINCT r.volume_id) = 1 ORDER BY a.id", 1, params, &undone, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(undone); i++) {
+		if (!look_undone(self, cancellable, boot, undone, i, error))
+			return FALSE;
+	}
 	/* The originals of removed albums, then those of the others. */
 	for (pass = 0; pass < 2; pass++) {
 		g_autoptr(AxisDbResult) rows = NULL;

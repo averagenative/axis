@@ -193,6 +193,9 @@ ask_page(
 	ADD(card, axis_web_storage_text("notice notice-warning", "An original here can be the only good copy of its song: Axis "
 		"didn't find a whole song in its place. Until the period is over, you can copy the files from the recycle folder. After "
 		"it, this cannot be taken back."));
+	ADD(card, axis_web_storage_text(NULL, "An undo needs these files too. While they are there, you can undo what Fix tags wrote to "
+		"an album that is still in Axis, for the songs that are as Axis left them. After the period, Axis cannot put the old tags "
+		"back."));
 	ADD(content, card);
 	for (i = 0; i < work->kept.albums->len; i++)
 		ADD(content, album_card(g_ptr_array_index(work->kept.albums, i), FALSE));

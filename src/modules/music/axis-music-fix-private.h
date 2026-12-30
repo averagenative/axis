@@ -293,7 +293,7 @@ axis_music_fix_floor_bytes(AxisMusic *self);
 
 /* Why nothing is written any more when the first album ended part written. */
 #define AXIS_MUSIC_FIX_FIRST_IN_PART "The first album that Fix tags wrote is written in part, so nobody can say that it " \
-	"looks right. This version of Axis then writes no other album."
+	"looks right. Axis writes no other album until its undo put every file back."
 
 /* One run of the job music.tags_run: the run that a person confirmed, if there
  * is one, until nothing of it can be done now.  @context: %NULL in tests.
@@ -331,6 +331,15 @@ axis_music_fix_release(
 	AxisMusic       *self,
 	AxisJobContext  *context,
 	GError         **error
+);
+
+/* The undo @undo is over: it was @stopped, or has no album left. */
+gboolean
+axis_music_fix_undo_end(
+	AxisDbConn  *conn,
+	gint64       undo,
+	gboolean     stopped,
+	GError     **error
 );
 
 /* The originals that are kept without an end for what a look at their songs

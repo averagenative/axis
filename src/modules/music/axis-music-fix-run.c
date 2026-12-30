@@ -18,6 +18,7 @@
 #endif
 
 #include "modules/music/axis-music-fix-private.h"
+#include "modules/music/axis-music-fix-write.h"
 
 #include <string.h>
 
@@ -415,7 +416,8 @@ confirm_on(
 	/* (One confirmation after another, and not beside a comparison that is
 	 * asked for: its lock.) */
 	if (!axis_music_fix_lock_presses(conn, error) ||
-	    !axis_db_conn_exec(conn, "SELECT state, (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting', 'running'))"
+	    !axis_db_conn_exec(conn, "SELECT state, (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting', 'running')),"
+	        " (SELECT count(*) FROM music_tag_undo WHERE state IN ('waiting', 'running'))"
 	        " FROM music_tag_plan WHERE id = $1::bigint FOR UPDATE", 1, params, &state, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(state) == 0)
@@ -425,6 +427,8 @@ confirm_on(
 			"plan took them.");
 	if (row_int(state, 0, 1) != 0)
 		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "Fix tags is writing already. Wait until that run is done.");
+	if (row_int(state, 0, 2) != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "An undo of Fix tags goes on. Wait until it is done.");
 	if (!first_first(self, conn, id, error) || !batch_on(self, conn, plan, ask, &batch, error))
 		return FALSE;
 	if (batch.albums == 0)
@@ -512,23 +516,45 @@ axis_music_fix_looks_right(
 	g_autofree gchar *id = int_text(album);
 	g_autofree gchar *value = NULL;
 	const gchar *params[1] = { id };
+	AxisDbConn *conn;
+	gboolean undo = FALSE;
 
 	g_return_val_if_fail(self != NULL && by != NULL && by[0] != '\0' && changed != NULL, FALSE);
 
 	*changed = FALSE;
 	if (axis_music_fix_tags_tried(self))
 		return TRUE;
-	if (!axis_db_pool_exec(self->pool, "SELECT count(*) FILTER (WHERE album_id = $1::bigint AND state = 'written'),"
-	        " count(*) FILTER (WHERE state IN ('writing', 'putting_back', 'part_written')) FROM music_tag_album", 1, params,
-	        &row, error))
-		return FALSE;
-	if (row_int(row, 0, 0) == 0 || row_int(row, 0, 1) != 0)
-		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags has not written this album whole, so there is nothing "
-			"to say of it yet.");
 	if (self->settings == NULL)
 		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Axis has no settings to store the answer in.");
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* (No undo of the album is confirmed between the look and the answer: it
+	 * takes the same lock.) */
+	if (!axis_db_conn_begin(conn, error) || !axis_music_fix_lock_presses(conn, error) ||
+	    !axis_music_fix_undo_active(conn, album, &undo, error) ||
+	    !axis_db_conn_exec(conn, "SELECT count(*) FILTER (WHERE id = (SELECT max(id) FROM music_tag_album WHERE album_id ="
+	        " $1::bigint AND run_id IS NOT NULL) AND state = 'written'), count(*) FILTER (WHERE state IN ('writing',"
+	        " 'putting_back', 'part_written')) FROM music_tag_album", 1, params, &row, error))
+		goto out;
+	if (undo) {
+		(void)refuse(error, AXIS_MUSIC_ERROR_REFUSED, "An undo of this album is confirmed, so its new tags do not stay. "
+			"Stop the undo first if you want to keep them.");
+		goto out;
+	}
+	if (row_int(row, 0, 0) == 0 || row_int(row, 0, 1) != 0) {
+		(void)refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags has not written this album whole, or it was undone, so "
+			"there is nothing to say of it yet.");
+		goto out;
+	}
+	if (!axis_music_fix_point(self, "looks-right", error))
+		goto out;
 	value = g_strdup_printf("%" G_GINT64_FORMAT " %" G_GINT64_FORMAT " %s", album, g_get_real_time() / G_USEC_PER_SEC, by);
 	*changed = axis_settings_set(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, value, error);
+
+out:
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
 	return *changed;
 }
 

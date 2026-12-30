@@ -82,11 +82,12 @@ struct _AxisMusicWebWrite
 	AxisDbResult *run;	/* the last one that had it: no row for none */
 	AxisDbResult *albums;	/* of a plan of many: by state */
 	AxisDbResult *says;	/* of a plan of many: those that were not written */
+	AxisDbResult *earlier;	/* of an album that is back as it was before the last run: the run whose tags it has */
 };
 
 /* The columns of run. */
 enum { R_ID, R_STATE, R_WAITS, R_UNTIL, R_STOP, R_BY, R_AT, R_ALBUM_STATE, R_REASON, R_SAID, R_ENDED, R_FILES, R_KEPT,
-	R_BYTES, R_GO, R_GOING, R_WHY, R_WHY_FILE, R_GOES };
+	R_BYTES, R_GO, R_GOING, R_WHY, R_WHY_FILE, R_GOES, R_ROW, R_UNDO, R_UNDO_LEFT };
 
 void
 axis_music_web_write_free(AxisMusicWebWrite *write)
@@ -96,6 +97,7 @@ axis_music_web_write_free(AxisMusicWebWrite *write)
 	g_clear_pointer(&write->run, axis_db_result_free);
 	g_clear_pointer(&write->albums, axis_db_result_free);
 	g_clear_pointer(&write->says, axis_db_result_free);
+	g_clear_pointer(&write->earlier, axis_db_result_free);
 	g_free(write);
 }
 
@@ -124,10 +126,13 @@ look_blocked(
 	}
 	if (!axis_db_pool_exec(self->pool, "SELECT (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting',"
 	        " 'running')), count(*) FILTER (WHERE state IN ('writing', 'putting_back', 'written')), count(*) FILTER (WHERE"
-	        " state = 'part_written') FROM music_tag_album", 0, NULL, &row, error))
+	        " state = 'part_written'), (SELECT count(*) FROM music_tag_undo WHERE state IN ('waiting', 'running'))"
+	        " FROM music_tag_album", 0, NULL, &row, error))
 		return FALSE;
 	if (int_at(row, 0, 0) != 0)
 		*why = g_strdup("Fix tags is writing already. Once that run is done, you can confirm another.");
+	else if (int_at(row, 0, 3) != 0)
+		*why = g_strdup("An undo of Fix tags goes on. Once it is done, you can confirm a run.");
 	else if (axis_music_fix_tags_tried(self))
 		*why = NULL;
 	else if (int_at(row, 0, 2) != 0)
@@ -204,7 +209,8 @@ axis_music_web_write_load(
 	        " extract(epoch FROM max(x.original_until) FILTER (WHERE c.id IS NOT NULL))::bigint, count(c.remove_after),"
 	        " (array_agg(o.reason ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1],"
 	        " (array_agg(x.rel_path ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1],"
-	        " extract(epoch FROM max(c.remove_after) FILTER (WHERE c.remove_after > now()))::bigint"
+	        " extract(epoch FROM max(c.remove_after) FILTER (WHERE c.remove_after > now()))::bigint,"
+	        " a.id, (EXISTS (SELECT 1 FROM music_tag_undo WHERE state IN ('waiting', 'running')))::integer, a.undo_left"
 	        " FROM music_tag_album a JOIN music_tag_run r ON r.id = a.run_id LEFT JOIN music_tag_file x"
 	        " ON x.tag_album_id = a.id LEFT JOIN import_recycle c ON c.id = x.recycle_id AND c.state = 'kept'"
 	        " LEFT JOIN music_tag_original o ON o.recycle_id = c.id"
@@ -215,6 +221,13 @@ axis_music_web_write_load(
 	        "  WHERE a.run_id = r.id AND a.state IN ('planned', 'writing', 'putting_back') AND a.said IS NOT NULL"
 	        "  ORDER BY a.place LIMIT 1), extract(epoch FROM r.ended_at)::bigint FROM music_tag_run r"
 	        " WHERE r.plan_id = $1::bigint ORDER BY r.id DESC LIMIT 1", 1, ids, &w->run, error))
+		goto fail;
+	if (album > 0 && !axis_db_pool_exec(self->pool, "SELECT a.run_id, a.id, (EXISTS (SELECT 1 FROM music_tag_file f JOIN"
+	        " import_recycle c ON c.id = f.recycle_id WHERE f.tag_album_id = a.id AND c.state = 'kept'))::integer FROM"
+	        " music_tag_album a WHERE a.album_id = $1::bigint AND a.state IN ('written', 'part_written') AND a.id < (SELECT"
+	        " max(id) FROM music_tag_album WHERE album_id = $1::bigint AND run_id IS NOT NULL) AND (SELECT state FROM"
+	        " music_tag_album WHERE album_id = $1::bigint AND run_id IS NOT NULL ORDER BY id DESC LIMIT 1) IN ('undone',"
+	        " 'put_back', 'not_written') ORDER BY a.id DESC LIMIT 1", 1, ids, &w->earlier, error))
 		goto fail;
 	if (album <= 0 && axis_db_result_get_n_rows(w->run) > 0) {
 		ids[0] = axis_db_result_get_text(w->run, 0, R_ID);
@@ -247,7 +260,8 @@ outcome_words(const gchar *state)
 		{ "put_back", "Fix tags put this album back: each of its files is the original again." },
 		{ "not_written", "Fix tags wrote none of this album's files." },
 		{ "part_written", "Fix tags could not put every file of this album back. Some have the new tags, and some are the "
-		  "originals." }
+		  "originals." },
+		{ "undone", "Fix tags wrote this album, and it was undone: each of its files is the original again." }
 	};
 	guint i;
 
@@ -286,7 +300,8 @@ axis_music_web_write_counts(AxisDbResult *albums)
 {
 	static const gchar *const states[][2] = { { "written", "Written" }, { "writing", "Being written" },
 		{ "putting_back", "Being put back" }, { "planned", "Still to write" }, { "put_back", "Put back" },
-		{ "not_written", "Not written" }, { "part_written", "Written in part" } };
+		{ "not_written", "Not written" }, { "part_written", "Written in part" },
+		{ "undone", "Undone" } };
 	HtmxUl *list;
 	guint i;
 	guint k;
@@ -351,7 +366,7 @@ axis_music_web_write_says_list(AxisDbResult *says)
 static gboolean
 asks(const AxisMusicWebWrite *write)
 {
-	return write->album > 0 && !write->tried &&
+	return write->album > 0 && !write->tried && int_at(write->run, 0, R_UNDO) == 0 &&
 		g_strcmp0(axis_db_result_get_text(write->run, 0, R_ALBUM_STATE), "written") == 0;
 }
 
@@ -383,6 +398,7 @@ axis_music_web_write_run_card(
 	const gchar *state;
 	const gchar *album;
 	gboolean goes_on;
+	gboolean stands;	/* the album has files with the new tags, which an undo takes back */
 	g_autofree gchar *run = NULL;
 
 	if (axis_db_result_get_n_rows(write->run) == 0)
@@ -394,13 +410,22 @@ axis_music_web_write_run_card(
 	state = axis_db_result_get_text(write->run, 0, R_STATE);
 	album = axis_db_result_get_text(write->run, 0, R_ALBUM_STATE);
 	goes_on = strcmp(state, "waiting") == 0 || strcmp(state, "running") == 0;
+	stands = write->album > 0 && int_at(write->run, 0, R_KEPT) > 0 && (g_strcmp0(album, "written") == 0 ||
+		g_strcmp0(album, "part_written") == 0);
 	{
 		g_autofree gchar *when = axis_web_format_time(int_at(write->run, 0, R_AT) * G_USEC_PER_SEC, "");
 		g_autofree gchar *said = g_strdup_printf("%s confirmed it at %s.%s", axis_db_result_get_text(write->run, 0, R_BY), when,
 			strcmp(state, "stopped") == 0 ? " The run was stopped." : "");
 
 		if (write->album > 0) {
-			ADD(card, axis_web_storage_text(NULL, outcome_words(album)));
+			const gboolean before = axis_db_result_get_n_rows(write->earlier) > 0;
+
+			/* (An undo brings back what the last run found, which can be what an
+			 * earlier one wrote.) */
+			ADD(card, axis_web_storage_text(NULL, before && g_strcmp0(album, "undone") == 0 ? "Fix tags wrote this album more "
+				"than once, and the last time was undone: its files have the tags that an earlier run wrote." : before &&
+				g_strcmp0(album, "put_back") == 0 ? "Fix tags put this album back: its files have the tags that an earlier run "
+				"wrote." : outcome_words(album)));
 			add_reason(card, album, axis_db_result_get_text(write->run, 0, R_REASON),
 				axis_db_result_get_text(write->run, 0, R_SAID));
 		} else {
@@ -445,14 +470,15 @@ axis_music_web_write_run_card(
 			G_USEC_PER_SEC, "") : NULL;
 		g_autofree gchar *let = goes != NULL ? g_strdup_printf("A person let them go. Axis removes them at the first cleanup of "
 			"the recycle folders after %s, whatever the songs are then.", goes) : NULL;
-		g_autofree gchar *said = g_strdup_printf("%s in the recycle folder of the disk, %s. %s%s%s This version of Axis has no "
-			"button that puts them back.", files, bytes, held != NULL ? held : let != NULL ? let : int_at(write->run, 0, R_GOING) > 0 ?
+		g_autofree gchar *said = g_strdup_printf("%s in the recycle folder of the disk, %s. %s%s%s %s", files, bytes,
+			held != NULL ? held : let != NULL ? let : int_at(write->run, 0, R_GOING) > 0 ?
 			"Axis removes them at the next cleanup of the recycle folders." : when == NULL ?
-			"Axis keeps them until this album is written whole." :
+			"Axis keeps them until this album is written whole, or undone." :
 			!write->tried ? "Axis keeps them until you say that this album looks right, and at least until " :
 			"Axis reads the album's songs again, and removes the originals when every song is whole, after ",
 			when != NULL && held == NULL && int_at(write->run, 0, R_GOING) == 0 ? when : "",
-			when != NULL && held == NULL && int_at(write->run, 0, R_GOING) == 0 ? "." : "");
+			when != NULL && held == NULL && int_at(write->run, 0, R_GOING) == 0 ? "." : "", held != NULL ?
+			"An undo puts back the files that are as Axis left them." : "Until then, an undo puts them back.");
 
 		ADD(card, axis_web_storage_text(NULL, said));
 		if (held != NULL) {
@@ -461,13 +487,23 @@ axis_music_web_write_run_card(
 			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, path, "Let these originals go");
 		}
 	}
+	if (write->album > 0 && axis_db_result_get_text(write->run, 0, R_UNDO_LEFT) != NULL) {
+		const gchar *said = axis_db_result_get_text(write->run, 0, R_SAID);
+		g_autofree gchar *text = g_strdup_printf("Its undo did not put every file back.%s%s", said != NULL && g_strcmp0(album,
+			"written") == 0 ? " " : "", said != NULL && g_strcmp0(album, "written") == 0 ? said : "");
+
+		ADD(card, axis_web_storage_text("notice notice-warning", text));
+	}
+	if (stands && int_at(write->run, 0, R_UNDO) != 0)
+		ADD(card, axis_web_storage_text(NULL, "An undo of Fix tags goes on now. You can ask for this album's once that is "
+			"done."));
 	if (asks(write)) {
 		g_autofree gchar *path = g_strdup_printf("/music/tags/albums/%" ID "/right", write->album);
 
 		ADD(card, axis_web_storage_text("notice", "Play a few of these songs, and look at the album in your player. Do its "
 			"songs, titles and cover show as you expect? Once you say so, Axis can write other albums, up to "
-			G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) " for each time that you confirm. The answer is asked once and cannot be taken "
-			"back."));
+			G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) " for each time that you confirm. You cannot take the answer back. Axis asks again "
+			"only when you undo all that Fix tags wrote."));
 		axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, path, "They look right");
 	}
 	run = g_strdup_printf("/music/tags/runs/%" ID, int_at(write->run, 0, R_ID));
@@ -476,6 +512,19 @@ axis_music_web_write_run_card(
 		g_autofree gchar *path = g_strdup_printf("/music/tags/runs/%" ID "/stop", int_at(write->run, 0, R_ID));
 
 		axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, path, "Stop writing");
+	}
+	if (stands && !goes_on && int_at(write->run, 0, R_UNDO) == 0) {
+		g_autofree gchar *path = g_strdup_printf("/music/tags/runs/%" ID "/undo?album=%" ID, int_at(write->run, 0, R_ID),
+			int_at(write->run, 0, R_ROW));
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, path, "Undo this album");
+	}
+	if (write->album > 0 && axis_db_result_get_n_rows(write->earlier) > 0 && int_at(write->earlier, 0, 2) != 0 && !goes_on &&
+	    int_at(write->run, 0, R_UNDO) == 0) {
+		g_autofree gchar *path = g_strdup_printf("/music/tags/runs/%" ID "/undo?album=%" ID, int_at(write->earlier, 0, 0),
+			int_at(write->earlier, 0, 1));
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, path, "Undo the earlier run too");
 	}
 	ADD(card, axis_web_action_row_end(row));
 	return card;
@@ -510,7 +559,7 @@ axis_music_web_write_card(
 	} else {
 		ADD(card, axis_web_storage_text(NULL, "Axis can write the changes below into the files. The next page says what "
 			"happens, and asks you to confirm."));
-		/* (Not filled while no Undo exists: design.md section 13.) */
+		/* (Outlined until the owner decides: design.md section 13.) */
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, path, "Write these tags");
 	}
 	ADD(card, axis_web_action_row_end(row));
@@ -531,6 +580,12 @@ axis_music_web_write_notice(HtmxRequest *request)
 		{ "write-goes-on", "Fix tags is writing already. This press started nothing more." },
 		{ "write-stopping", "Axis was told to stop writing. An album in hand is written whole or put back first." },
 		{ "write-ended", "There was nothing to stop: that run is over." },
+		{ "undo-started", "Confirmed. Axis puts the original files back in the background, and you can leave this page." },
+		{ "undo-changed", "Nothing was confirmed and nothing is undone: what the undo would do changed since the page was "
+		  "shown. Open it again." },
+		{ "undo-goes-on", "Nothing more was started: a run or an undo of Fix tags goes on already." },
+		{ "undo-stopping", "Axis was told to stop the undo. The album in hand is finished first." },
+		{ "undo-ended", "There was nothing to stop: that undo is over." },
 		{ "right", "Saved. Axis can now write other albums, each time after you confirm." },
 		{ "let-go", "Saved. The recycle folders keep these originals for the time that the page said, and then Axis deletes them for "
 		  "good. The history of each album says so." },
@@ -725,11 +780,11 @@ write_done(
 		"the new tags, and the album's page says so."));
 	if (!work->tried)
 		ADD(card, axis_web_storage_text("notice notice-warning", "This is the first album that Fix tags writes. If it ends "
-			"with new tags in some files and originals in the others, this version of Axis writes no other album. Choose an "
-			"album that no other program uses now."));
+			"with new tags in some files and originals in the others, Axis writes no other album until this one is undone. "
+			"Choose an album that no other program uses now."));
 	kept = axis_music_kept_for(MAX(axis_music_recycle_retention(self), 86400));
 	room = g_strdup_printf("The originals stay in the recycle folder for %s after their album is written%s, and take up room "
-		"there. Axis removes them then. This version of Axis has no button that puts an album back later.", kept, work->tried ?
+		"there. Until Axis removes them then, Undo this album puts each file back byte for byte.", kept, work->tried ?
 		"" : ", and those of this first album until you say that it looks right");
 	ADD(card, axis_web_storage_text("notice notice-warning", room));
 	ADD(content, card);

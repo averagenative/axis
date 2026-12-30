@@ -32,7 +32,7 @@
 #define FIX_PAGE  "/music/settings/fix-tags"
 #define FIX_PLACE "fix-tags"
 
-#define NOT_YET "This version of Axis does not rename albums yet, and has no button that puts a written album back later."
+#define NOT_YET "This version of Axis does not rename albums yet."
 
 /* (design.md section 13: the card and the confirmation both say it.) */
 #define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began."

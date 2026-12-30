@@ -1431,8 +1431,10 @@ meet(
 	racer->go = &go;
 	thread = g_thread_new("racer", racer_main, racer);
 	for (tries = 0; tries < 3000 && waiting == 0; tries++) {
-		waiting = N("SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database"
-			" WHERE datname = current_database()) OR NOT granted AND locktype = 'transactionid'");
+		/* (Of this test's database alone.  A wait for a transaction names no
+		 * database, and the other test programs use the same server.) */
+		waiting = N("SELECT count(*) FROM pg_locks l JOIN pg_stat_activity s ON s.pid = l.pid WHERE NOT l.granted"
+			" AND s.datname = current_database()");
 		if (waiting == 0)
 			g_usleep(10 * 1000);
 	}
