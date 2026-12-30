@@ -490,8 +490,8 @@ axis_music_web_write_run_card(
 
 		ADD(card, axis_web_storage_text("notice", "Play a few of these songs, and look at the album in your player. Do its "
 			"songs, titles and cover show as you expect? Once you say so, Axis can write other albums, up to "
-			G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) " for each time that you confirm. The answer is asked once and cannot be taken "
-			"back."));
+			G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) " for each time that you confirm. You cannot take the answer back. Axis asks again "
+			"only when you undo all that Fix tags wrote."));
 		axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, path, "They look right");
 	}
 	run = g_strdup_printf("/music/tags/runs/%" ID, int_at(write->run, 0, R_ID));

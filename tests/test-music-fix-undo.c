@@ -1126,6 +1126,7 @@ test_press_to_file(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(reply.body, form));
 	g_assert_nonnull(strstr(reply.body, ">Undo this album</a>"));
 	g_assert_nonnull(strstr(reply.body, ">They look right</button>"));
+	g_assert_nonnull(strstr(reply.body, "Axis asks again only when you undo all that Fix tags wrote."));
 	axis_test_reply_clear(&reply);
 	/* Read-only storage: what it would do, and why there is no button. */
 	read_only(fx, "true");
