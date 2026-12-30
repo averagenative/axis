@@ -4208,6 +4208,254 @@ test_lease_not_owner(void)
 	g_test_trap_assert_stdout("*root of a namespace: refused*");
 }
 
+/* ── An album's files and folders moved (add-music-module, stage 8) ── */
+
+#define SHELF       "Movies"
+#define ALBUM_OLD   "Copperfen Nights"
+#define ALBUM_NEW   "Copperfen Nights (2019)"
+
+/* Its folder replaced by another just before the move. */
+typedef struct
+{
+	gchar *path;
+	gchar *away;
+} Moving;
+
+static void
+replace_folder(gpointer data)
+{
+	const Moving *moving = data;
+
+	axis_volume_write_test_moving_hook(NULL, NULL);
+	g_assert_cmpint(rename(moving->path, moving->away), ==, 0);
+	g_assert_cmpint(g_mkdir(moving->path, 0755), ==, 0);
+}
+
+static void
+not_moved(gpointer data)
+{
+	(void)data;
+	g_error("a folder that is not the one looked at was about to be moved");
+}
+
+/* Spec (music, "Renames are written down before they are made"): a folder moved
+ * with all that is in it, by a rename that never replaces a name: not onto a
+ * folder, even an empty one, nor onto a name like its own in other letters, nor
+ * into itself; not another folder than the one looked at; and not at all while
+ * storage is read-only. */
+static void
+test_move_folder(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *shelf = NULL;
+	g_autofree gchar *from = NULL;
+	g_autofree gchar *to = NULL;
+	g_autofree gchar *song = NULL;
+	g_autofree gchar *moved_song = NULL;
+	g_autofree gchar *deep = NULL;
+	g_autofree gchar *alike = NULL;
+	g_autofree gchar *away = NULL;
+	g_autofree gchar *other = NULL;
+	struct stat before;
+	struct stat after;
+	guint64 ino;
+	guint64 song_ino;
+	gboolean synced = FALSE;
+	gint parent;
+	gint inside;
+
+	if (fx->t == NULL)
+		return;
+	shelf = g_build_filename(fx->disk, SHELF, NULL);
+	from = g_build_filename(shelf, ALBUM_OLD, NULL);
+	to = g_build_filename(shelf, ALBUM_NEW, NULL);
+	song = g_build_filename(from, "CD 1", "01.flac", NULL);
+	moved_song = g_build_filename(to, "CD 1", "01.flac", NULL);
+	deep = g_build_filename(from, "CD 1", NULL);
+	alike = g_build_filename(shelf, "copperfen nights (2019)", NULL);
+	away = g_build_filename(shelf, "Moved away", NULL);
+	other = g_build_filename(shelf, "Another shelf", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(deep, 0755), ==, 0);
+	g_assert_cmpint(g_mkdir(other, 0755), ==, 0);
+	axis_test_storage_write(song, "the song");
+	ino = inode_of(from);
+	song_ino = inode_of(song);
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+
+		parent = open_dir(guard, SHELF);
+		inside = open_dir(guard, SHELF "/" ALBUM_OLD "/CD 1");
+		/* An empty folder has the name: a plain rename() would replace it. */
+		g_assert_cmpint(g_mkdir(to, 0755), ==, 0);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, ALBUM_NEW, &synced, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+		g_clear_error(&error);
+		g_assert_false(synced);
+		g_assert_cmpint(g_rmdir(to), ==, 0);
+		/* A name like it. */
+		g_assert_cmpint(g_mkdir(alike, 0755), ==, 0);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, ALBUM_NEW, NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+		g_clear_error(&error);
+		g_assert_cmpint(g_rmdir(alike), ==, 0);
+		/* Into itself, at any depth. */
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, inside, ALBUM_NEW, NULL, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		/* Another folder than the one looked at; a file; names of Axis's. */
+		axis_volume_write_test_moving_hook(not_moved, NULL);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino + 1, parent, ALBUM_NEW, NULL, &error));
+		axis_volume_write_test_moving_hook(NULL, NULL);
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_move_folder(guard, inside, "01.flac", song_ino, parent, ALBUM_NEW, NULL, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_move_file(guard, parent, ALBUM_OLD, ino, parent, ALBUM_NEW, NULL, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, AXIS_VOLUME_RECYCLE_DIR, NULL,
+			&error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, "../" ALBUM_NEW, NULL, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_clear_error(&error);
+		set_read_only(fx, TRUE);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, ALBUM_NEW, NULL, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY);
+		g_clear_error(&error);
+		set_read_only(fx, FALSE);
+		g_assert_cmpuint(inode_of(from), ==, ino);
+		g_assert_false(g_file_test(to, G_FILE_TEST_EXISTS));
+		close(parent);
+		close(inside);
+	}
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		Moving moving = { from, away };
+
+		/* Another folder took the name between the look and the rename: it has
+		 * its name back, and neither is lost. */
+		parent = open_dir(guard, SHELF);
+		axis_volume_write_test_moving_hook(replace_folder, &moving);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, ALBUM_NEW, NULL, &error));
+		axis_volume_write_test_moving_hook(NULL, NULL);
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+		g_clear_error(&error);
+		g_assert_false(g_file_test(to, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(from, G_FILE_TEST_IS_DIR));
+		g_assert_cmpuint(inode_of(away), ==, ino);
+		g_assert_cmpint(g_rmdir(from), ==, 0);
+		g_assert_cmpint(rename(away, from), ==, 0);
+		close(parent);
+	}
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		g_autofree gchar *content = NULL;
+		gint elsewhere = open_dir(guard, SHELF "/Another shelf");
+
+		parent = open_dir(guard, SHELF);
+		g_assert_cmpint(lstat(song, &before), ==, 0);
+		g_assert_true(axis_volume_write_move_folder(guard, parent, ALBUM_OLD, ino, parent, ALBUM_NEW, &synced, &error));
+		g_assert_no_error(error);
+		g_assert_true(synced);
+		g_assert_false(g_file_test(from, G_FILE_TEST_EXISTS));
+		g_assert_cmpuint(inode_of(to), ==, ino);
+		g_assert_cmpint(lstat(moved_song, &after), ==, 0);
+		g_assert_cmpuint(after.st_ino, ==, before.st_ino);
+		g_assert_cmpint(mtime_of(&after), ==, mtime_of(&before));
+		content = axis_test_storage_read(moved_song);
+		g_assert_cmpstr(content, ==, "the song");
+		/* Another parent, and a flush of the old one that fails is said. */
+		axis_volume_write_test_fail_sync_of(inode_of(shelf));
+		g_assert_true(axis_volume_write_move_folder(guard, parent, ALBUM_NEW, ino, elsewhere, ALBUM_OLD, &synced, &error));
+		axis_volume_write_test_fail_sync_of(0);
+		g_assert_no_error(error);
+		g_assert_false(synced);
+		/* Only the letters' case differs: its own old name is not in its way. */
+		g_assert_true(axis_volume_write_move_folder(guard, elsewhere, ALBUM_OLD, ino, elsewhere, "copperfen nights", &synced,
+			&error));
+		g_assert_no_error(error);
+		g_assert_true(synced);
+		close(parent);
+		close(elsewhere);
+	}
+}
+
+/* Spec (the same requirement, "A disk without the rename"): where the
+ * filesystem cannot rename without replacing, neither move does anything: no
+ * link, no removal, no plain rename.  And a file is never moved onto another. */
+static void
+test_rename_noreplace_only(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *movie = NULL;
+	g_autofree gchar *taken = NULL;
+	g_autofree gchar *temp = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *content = NULL;
+	struct stat st;
+	guint64 ino;
+	guint64 folder_ino;
+	nlink_t links;
+	gboolean synced = FALSE;
+
+	if (fx->t == NULL)
+		return;
+	movie = g_build_filename(fx->disk, FOLDER, MOVIE, NULL);
+	taken = g_build_filename(fx->disk, FOLDER, "Taken.mkv", NULL);
+	temp = g_build_filename(fx->disk, FOLDER, AXIS_VOLUME_TEMP_PREFIX "3000000000000000001", NULL);
+	folder = g_build_filename(fx->disk, FOLDER, NULL);
+	ino = inode_of(movie);
+	folder_ino = inode_of(folder);
+	g_assert_cmpint(lstat(movie, &st), ==, 0);
+	links = st.st_nlink;
+	axis_test_storage_write(taken, "another file of that name");
+	{
+		g_autoptr(AxisVolumeGuard) guard = guard_of(fx);
+		g_autofree gchar *parent_path = g_path_get_dirname(FOLDER);
+		g_autofree gchar *name = g_path_get_basename(FOLDER);
+		gint dir = open_dir(guard, FOLDER);
+		gint parent = open_dir(guard, parent_path);
+
+		axis_volume_write_test_move_no_noreplace(TRUE);
+		g_assert_false(axis_volume_write_move_file(guard, dir, MOVIE, ino, dir, "01 - Lantern Song.mkv", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+		g_assert_cmpstr(error->message, ==, "This disk cannot rename without replacing.");
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_move_folder(guard, parent, name, folder_ino, parent, "Renamed", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED);
+		g_clear_error(&error);
+		axis_volume_write_test_move_no_noreplace(FALSE);
+		g_assert_cmpint(lstat(movie, &st), ==, 0);
+		g_assert_cmpuint(st.st_nlink, ==, links);
+		g_assert_cmpuint(inode_of(folder), ==, folder_ino);
+
+		g_assert_false(axis_volume_write_move_file(guard, dir, MOVIE, ino, dir, "Taken.mkv", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+		g_clear_error(&error);
+		g_assert_false(axis_volume_write_move_file(guard, dir, MOVIE, ino, dir, "TAKEN.mkv", NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+		g_clear_error(&error);
+		content = axis_test_storage_read(taken);
+		g_assert_cmpstr(content, ==, "another file of that name");
+		g_assert_cmpuint(inode_of(movie), ==, ino);
+		/* To a temporary name, and on to its new one. */
+		g_assert_true(axis_volume_write_move_file(guard, dir, MOVIE, ino, dir, AXIS_VOLUME_TEMP_PREFIX "3000000000000000001",
+			&synced, &error));
+		g_assert_no_error(error);
+		g_assert_true(synced);
+		g_assert_cmpuint(inode_of(temp), ==, ino);
+		g_assert_true(axis_volume_write_move_file(guard, dir, AXIS_VOLUME_TEMP_PREFIX "3000000000000000001", ino, dir,
+			"01 - Lantern Song.mkv", &synced, &error));
+		g_assert_no_error(error);
+		g_assert_false(g_file_test(movie, G_FILE_TEST_EXISTS));
+		close(dir);
+		close(parent);
+	}
+}
+
 #define ADD(name, func) g_test_add("/storage/write/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 #define ADD_LEASE(name, func) g_test_add("/storage/lease/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
@@ -4230,6 +4478,8 @@ main(int argc, char **argv)
 	ADD("copy-changed-during-read-back", test_copy_changed_during_read_back);
 	ADD("unlink-beside", test_unlink_beside);
 	ADD("rename-and-restore", test_rename_and_restore);
+	ADD("move-folder", test_move_folder);
+	ADD("rename-noreplace-only", test_rename_noreplace_only);
 	ADD("import-stage", test_import_stage);
 	ADD("listed-name", test_listed_name);
 	ADD("temp-mode", test_temp_mode);

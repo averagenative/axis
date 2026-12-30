@@ -51,7 +51,9 @@
  * file of the library is never removed: it can only be renamed (or, for an
  * upgrade or a conversion that keeps its name, hardlinked) into the recycle
  * folder of its own volume, given a new name in its own folder
- * (axis_volume_write_rename()), or put back from the recycle folder at its
+ * (axis_volume_write_rename()), moved to another name on its volume, alone or
+ * with its folder, where nothing has that name
+ * (axis_volume_write_move_file(), axis_volume_write_move_folder()), or put back from the recycle folder at its
  * place (axis_volume_write_restore()), never over a name that is taken; or
  * exchanged with the recycled file whose place it took
  * (axis_volume_write_exchange_recycled()), so that both keep a name.
@@ -365,6 +367,62 @@ axis_volume_write_rename(
 	const gchar      *to_name,
 	GError          **error
 );
+
+/**
+ * axis_volume_write_move_folder:
+ * @from_parent: the directory the folder is in, on the guard's filesystem
+ * @from_name: its name there (one component: a name of the library, or a
+ *   temporary one)
+ * @ino: the inode the caller checked it has (not 0)
+ * @to_parent: the directory it goes to, on the same filesystem; may be
+ *   @from_parent
+ * @to_name: the name it gets there (the same rules)
+ * @synced: (out) (optional): whether each directory was flushed to the disk
+ *   after the move
+ *
+ * (add-music-module, stage 8.)  Moves a folder of the library with all that is
+ * in it by one renameat2(RENAME_NOREPLACE), and in no other way: where the
+ * filesystem has no such rename it fails with %G_IO_ERROR_NOT_SUPPORTED, and
+ * another filesystem with %AXIS_STORAGE_ERROR_NOT_CONTAINED, changing nothing.
+ * Nothing in the folder is opened, read or changed.  A name that is taken, and
+ * one that something there has in other letters or another Unicode form
+ * (axis_volume_write_folded_entry()), fails with %G_IO_ERROR_EXISTS: a folder
+ * whose new name differs from its old one only so goes by way of a temporary
+ * name on a disk that ignores case.  A folder is not moved into itself.  When
+ * the name turns out to have led to another thing, that thing is put back and
+ * this fails with %AXIS_STORAGE_ERROR_NOT_CONTAINED.
+ *
+ * Returns: %TRUE when the folder has its new name (whatever @synced says)
+ */
+gboolean
+axis_volume_write_move_folder(
+	AxisVolumeGuard  *guard,
+	gint              from_parent,
+	const gchar      *from_name,
+	guint64           ino,
+	gint              to_parent,
+	const gchar      *to_name,
+	gboolean         *synced,
+	GError          **error
+);
+
+/* The same for one regular file: a song, or a file beside it. */
+gboolean
+axis_volume_write_move_file(
+	AxisVolumeGuard  *guard,
+	gint              from_dir,
+	const gchar      *from_name,
+	guint64           ino,
+	gint              to_dir,
+	const gchar      *to_name,
+	gboolean         *synced,
+	GError          **error
+);
+
+/* Tests: while @on, these two act as on a filesystem that has no
+ * RENAME_NOREPLACE. */
+void
+axis_volume_write_test_move_no_noreplace(gboolean on);
 
 /**
  * axis_volume_write_restore:
@@ -1160,6 +1218,15 @@ typedef void (*AxisVolumeWriteExchangeHook)(gpointer data);
 
 void
 axis_volume_write_test_exchange_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+);
+
+/* Tests: the same for axis_volume_write_move_file() and
+ * axis_volume_write_move_folder(), once the thing was looked at, just before
+ * its rename. */
+void
+axis_volume_write_test_moving_hook(
 	AxisVolumeWriteExchangeHook hook,
 	gpointer                    data
 );
