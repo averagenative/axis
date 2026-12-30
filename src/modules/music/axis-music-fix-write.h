@@ -85,6 +85,8 @@ typedef struct
 	gboolean         keep_date;
 	guint            dir_mode;	/* of folders made in the recycle folder */
 	gint64           retention_s;	/* of Axis's file, where an original went back */
+	gboolean         claimed;	/* (axis_music_fix_writer_open()'s) */
+	gboolean         locked;	/* against a scan of the disk */
 } AxisMusicFixWriter;
 
 /**
@@ -98,9 +100,10 @@ typedef struct
 	gint64              id;
 	gint64              song;
 	gint64              library_file;
+	guint64             indexed;	/* the inode that the index has at the song's path; 0: none */
 	gint64              root;
 	gchar              *root_path;	/* now; %NULL when the folder is gone */
-	gchar              *rel_path;	/* in the stored form, as the plan has it */
+	gchar              *rel_path;	/* in the stored form */
 	gboolean            wanted;	/* the run writes it: a change of a ticked group */
 	gboolean            track_writes;	/* and that puts a value of its track in it */
 
@@ -156,12 +159,31 @@ typedef struct
 void
 axis_music_fix_song_free(AxisMusicFixSong *song);
 
+/* Takes for @writer (its self, album, volume and cancellable set) what every act
+ * on the album's files needs: its claim and the shared scan lock of its disk,
+ * each tried once, and the disk.  *@busy: %NULL when it has them; else "moving",
+ * "scan" or "disk", with *@said the reason in words.  %FALSE for an error of
+ * the database.  axis_music_fix_writer_close() in every case. */
+gboolean
+axis_music_fix_writer_open(
+	AxisMusicFixWriter  *writer,
+	const gchar        **busy,
+	gchar              **said,
+	GError             **error
+);
+
+void
+axis_music_fix_writer_close(AxisMusicFixWriter *writer);
+
 /* The songs of the row @tag_album of music_tag_album, in the order of their
- * paths; those only that the comparison did not leave as they are. */
+ * paths; those only that the comparison did not leave as they are.  @now: each
+ * at the path that the index has for it now, where a rename may have moved it;
+ * else at the plan's, the only one that a run writes. */
 GPtrArray *
 axis_music_fix_songs_load(
 	AxisMusicFixWriter *writer,
 	gint64              tag_album,
+	gboolean            now,
 	GError            **error
 );
 
@@ -207,6 +229,21 @@ axis_music_fix_song_settle(
 	GError            **error
 );
 
+/* Whether the original of a written @song, whose period is over, may go
+ * (*@release): the song's name leads to Axis's file, or to one that the index
+ * has there since, and the original is as Axis left it.  After a restart of the
+ * system both files are read whole first.  What is not as it was left goes to
+ * the recovery, and what comes of that is returned: anything but
+ * AXIS_MUSIC_FIX_END_WRITTEN changed the song, or could not be done now.  It
+ * removes no name of the original in the recycle folder. */
+AxisMusicFixEnd
+axis_music_fix_song_release(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	gboolean           *release,
+	GError            **error
+);
+
 /* The write of the album's songs ends where it is, since their disk or their
  * folder does not come back: each that has begun and is not over is left for a
  * person ("stuck"), with its names.  *@left: how many may have the new tags. */
@@ -226,6 +263,14 @@ axis_music_fix_song_try(
 	AxisMusicFixWriter *writer,
 	AxisMusicFixSong   *song,
 	GError            **error
+);
+
+/* The media servers are told of each folder of @songs (AxisMusicFixSong) that a
+ * write began in, once.  @writer has the disk. */
+void
+axis_music_fix_tell(
+	const AxisMusicFixWriter *writer,
+	GPtrArray                *songs
 );
 
 /* Calls the tests' hook; %FALSE ends the run as a crash would. */

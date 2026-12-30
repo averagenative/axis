@@ -377,6 +377,7 @@ axis_music_refuse_on(
  * caller settles the artists' rows (axis_music_artists_settle()) after. */
 gboolean
 axis_music_remove_on(
+	AxisMusic    *self,
 	AxisDbConn   *conn,
 	gint64        album_id,
 	gint64        title_id,
@@ -607,6 +608,25 @@ axis_music_fix_album_written(
 	GError     **error
 );
 
+/* The room that Fix tags holds in the recycle folders of every disk. */
+gboolean
+axis_music_fix_held_all(
+	AxisMusic  *self,
+	guint64    *held,
+	GError    **error
+);
+
+/* The originals that Fix tags holds of the album @album_id, which is about to be
+ * removed from Axis, get an end of their period, @retention_s (at least a day)
+ * from now, since nothing names them afterwards. */
+gboolean
+axis_music_fix_originals_end(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gint64       retention_s,
+	GError     **error
+);
+
 /* A file of a folder of recognition's, as the index has it (library_file;
  * a time that the index does not have is 0). */
 typedef struct
@@ -769,7 +789,8 @@ axis_music_web_fix_register(
 HtmxNode *
 axis_music_web_fix_card(
 	AxisMusic   *self,
-	HtmxRequest *request
+	HtmxRequest *request,
+	guint64      held
 );
 
 HtmxNode *
@@ -980,6 +1001,51 @@ axis_music_web_write_card(
 /* What a press did; %NULL for a word of another page's. */
 HtmxNode *
 axis_music_web_write_notice(HtmxRequest *request);
+
+/* What the run's card and the run's page both show: why a run waits (@said: of
+ * the album that waits, nullable), its albums by state (%NULL for none), and
+ * those that it did not write whole, with why. */
+HtmxNode *
+axis_music_web_write_waits(
+	const gchar *waits,
+	gint64       until,
+	const gchar *said
+);
+
+HtmxNode *
+axis_music_web_write_counts(AxisDbResult *albums);
+
+gboolean
+axis_music_web_write_says(
+	AxisMusic     *self,
+	gint64         run,
+	AxisDbResult **says,
+	GError       **error
+);
+
+HtmxNode *
+axis_music_web_write_says_list(AxisDbResult *says);
+
+#define AXIS_MUSIC_WEB_WRITE_STOPS "It was told to stop, and ends once the album in hand is written whole or put back. " \
+	"When that album's disk does not come back, the run ends after three more tries."
+
+/* A run's page, and the notices about runs (axis-music-web-tags-run.c).  The
+ * card of the last runs is of Tag plans; %NULL when there was none. */
+gboolean
+axis_music_web_runs_load(
+	AxisMusic     *self,
+	AxisDbResult **runs,
+	GError       **error
+);
+
+HtmxNode *
+axis_music_web_runs_card(AxisDbResult *runs);
+
+void
+axis_music_web_tags_run_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
 
 void
 axis_music_web_tags_write_register(

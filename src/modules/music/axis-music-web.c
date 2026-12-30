@@ -4411,6 +4411,7 @@ typedef struct
 	gint64           default_id;
 	AxisMetaProviderStatus status;
 	gboolean         have_status;
+	guint64          held;		/* what Fix tags keeps in the recycle folders */
 	GError          *error;
 } SettingsWork;
 
@@ -4507,6 +4508,8 @@ settings_run(
 		return;
 	work->default_id = axis_music_default_profile(self, &work->error);
 	work->have_status = music_status(self, &work->status);
+	if (work->error == NULL)
+		(void)axis_music_fix_held_all(self, &work->held, &work->error);
 }
 
 static HtmxNode *
@@ -4675,7 +4678,7 @@ settings_done(
 	ADD(content, naming_card(request, work));
 	ADD(content, profile_card(request, work));
 	ADD(content, tags_card(request, work));
-	ADD(content, axis_music_web_fix_card(self, request));
+	ADD(content, axis_music_web_fix_card(self, request, work->held));
 	ADD(content, axis_music_web_fix_keep_card(self, request, work->refused != NULL && work->keep != NULL));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
@@ -5971,6 +5974,7 @@ axis_music_web_register(
 	axis_music_web_tags_choose_register(self, web);
 	axis_music_web_tags_batch_register(self, web);
 	axis_music_web_tags_write_register(self, web);
+	axis_music_web_tags_run_register(self, web);
 	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */

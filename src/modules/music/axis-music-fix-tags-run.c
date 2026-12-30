@@ -18,7 +18,9 @@
  *    what its files' names hold.  While Fix tags is off it is put back, since
  *    writing its other files would be a new write.
  *  - Nothing waits inside the job but the rate after a file: when no album can
- *    be begun now, the job ends and is queued again.
+ *    be begun now, the job ends and is queued again.  So the release of
+ *    originals (axis-music-fix-release.c), on the same queue, can give back the
+ *    room that a run waits for.
  */
 
 #ifndef _GNU_SOURCE
@@ -31,12 +33,10 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
-#include "compat/axis-compat-notify.h"
 #include "import/axis-import.h"
 #include "import/axis-import-watch.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
-#include "library/axis-library.h"
 #include "library/axis-library-name.h"
 #include "storage/axis-volume-write.h"
 
@@ -65,7 +65,15 @@ typedef struct
 	gboolean        stop;
 	gchar          *boot;
 	GHashTable     *away;	/* the ids of the disks that failed in this job */
+	GHashTable     *full;	/* and Full, of those with no room for an album now */
 } Run;
+
+/* A disk on which no album is begun in this job, for want of room. */
+typedef struct
+{
+	gchar  *said;
+	gint64  wait_s;
+} Full;
 
 /* The album in hand. */
 typedef struct
@@ -79,8 +87,6 @@ typedef struct
 	gint                tries;
 	AxisMusicFixWriter  w;
 	GPtrArray          *songs;	/* AxisMusicFixSong, those of the run */
-	gboolean            claimed;
-	gboolean            locked;	/* against a scan of its disk */
 } Album;
 
 typedef enum
@@ -192,19 +198,7 @@ static void
 album_clear(Album *a)
 {
 	g_clear_pointer(&a->songs, g_ptr_array_unref);
-	g_clear_pointer(&a->w.guard, axis_volume_guard_release);
-	if (a->w.conn != NULL) {
-		if (a->locked) {
-			g_autofree gchar *volume = int_text(a->w.volume);
-			const gchar *params[1] = { volume };
-
-			(void)axis_db_conn_unlock(a->w.conn, "SELECT pg_advisory_unlock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1,
-				params, NULL);
-		}
-		if (a->claimed)
-			axis_music_moving_leave(a->w.conn, a->album);
-		axis_db_pool_release(a->w.self->pool, a->w.conn);
-	}
+	axis_music_fix_writer_close(&a->w);
 	g_free(a->state);
 	g_free(a->reason);
 	g_free(a->said);
@@ -213,7 +207,30 @@ album_clear(Album *a)
 
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Album, album_clear)
 
-/* Notes what the album waits for; nothing of it is done now. */
+/* Notes what the album waits for, and that it is looked at again in @wait_s;
+ * nothing of it is done now. */
+static gboolean
+later_in(
+	Run          *run,
+	Album        *a,
+	const gchar  *code,
+	const gchar  *said,
+	gboolean      count,
+	gint64        wait_s,
+	GError      **error
+){
+	g_autofree gchar *id = int_text(a->row);
+	g_autofree gchar *wait = int_text(wait_s);
+	const gchar *params[4] = { id, said, count ? "1" : "0", wait };
+
+	g_info("music: Fix tags leaves an album for later (%s)", code);
+	if (count)
+		a->tries++;
+	return axis_db_pool_exec(run->self->pool, "UPDATE music_tag_album SET run_try_at = now() + $4::bigint"
+		" * interval '1 second', run_tries = run_tries + $3::integer, said = left($2, 1000) WHERE id = $1::bigint", 4,
+		params, NULL, error);
+}
+
 static gboolean
 later(
 	Run          *run,
@@ -223,15 +240,7 @@ later(
 	gboolean      count,
 	GError      **error
 ){
-	g_autofree gchar *id = int_text(a->row);
-	const gchar *params[4] = { id, said, count ? "1" : "0", G_STRINGIFY(AGAIN_S) };
-
-	g_info("music: Fix tags leaves an album for later (%s)", code);
-	if (count)
-		a->tries++;
-	return axis_db_pool_exec(run->self->pool, "UPDATE music_tag_album SET run_try_at = now() + $4::integer"
-		" * interval '1 second', run_tries = run_tries + $3::integer, said = left($2, 1000) WHERE id = $1::bigint", 4,
-		params, NULL, error);
+	return later_in(run, a, code, said, count, AGAIN_S, error);
 }
 
 static gboolean
@@ -279,6 +288,18 @@ not_written(
 		" AND state IN ('planned', 'writing')", 3, params, NULL, error);
 }
 
+/* A disk that refused an act: none of its albums is begun in this job. */
+static void
+disk_away(
+	Run         *run,
+	const Album *a
+){
+	gint64 *away = g_new(gint64, 1);
+
+	*away = a->w.volume;
+	g_hash_table_add(run->away, away);
+}
+
 /* The album's locks, tried once each, its disk and its songs.  *@had: %FALSE
  * when it waits (noted), or its disk is away. */
 static gboolean
@@ -288,12 +309,12 @@ take(
 	gboolean  *had,
 	GError   **error
 ){
-	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) disks = NULL;
-	g_autoptr(GError) local = NULL;
 	g_autofree gchar *id = int_text(a->row);
-	g_autofree gchar *volume = NULL;
+	g_autofree gchar *said = NULL;
 	const gchar *params[1] = { id };
+	const gchar *busy = NULL;
+	const Full *full;
 	guint i;
 
 	*had = FALSE;
@@ -317,35 +338,22 @@ take(
 		return disk_wait(run, a, "Its library folder is not there.", error);
 	}
 	a->w.volume = row_int(disks, 0, 0);
-	volume = int_text(a->w.volume);
 	if (g_hash_table_contains(run->away, &a->w.volume))
 		return later(run, a, "disk", a->said, FALSE, error);
+	/* (An album in hand has its room.) */
+	full = strcmp(a->state, "planned") == 0 ? g_hash_table_lookup(run->full, &a->w.volume) : NULL;
+	if (full != NULL)
+		return later_in(run, a, "room", full->said, FALSE, full->wait_s, error);
 
-	a->w.conn = axis_db_pool_acquire(run->self->pool, error);
-	if (a->w.conn == NULL)
+	if (!axis_music_fix_writer_open(&a->w, &busy, &said, error))
 		return FALSE;
-	if (!axis_music_moving_try(a->w.conn, a->album, &a->claimed, error))
-		return FALSE;
-	if (!a->claimed)
-		return later(run, a, "moving", "Another action works on its files.", FALSE, error);
-	params[0] = volume;
-	if (!axis_db_conn_exec(a->w.conn, "SELECT pg_try_advisory_lock_shared(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params,
-	        &row, error))
-		return FALSE;
-	(void)axis_db_result_get_boolean(row, 0, 0, &a->locked);
-	if (!a->locked)
-		return later(run, a, "scan", "A scan of its disk is running.", FALSE, error);
-	axis_db_conn_note_session_lock(a->w.conn);
-
-	a->w.guard = axis_volume_guard_acquire(run->self->storage, a->w.volume, AXIS_VOLUME_INTENT_WRITE, &local);
-	if (a->w.guard == NULL) {
-		gint64 *away = g_new(gint64, 1);
-
-		*away = a->w.volume;
-		g_hash_table_add(run->away, away);
-		return disk_wait(run, a, local->message, error);
+	if (g_strcmp0(busy, "disk") == 0) {
+		disk_away(run, a);
+		return disk_wait(run, a, said, error);
 	}
-	a->songs = axis_music_fix_songs_load(&a->w, a->row, error);
+	if (busy != NULL)
+		return later(run, a, busy, said, FALSE, error);
+	a->songs = axis_music_fix_songs_load(&a->w, a->row, FALSE, error);
 	if (a->songs == NULL)
 		return FALSE;
 	for (i = a->songs->len; i > 0; i--) {
@@ -356,18 +364,6 @@ take(
 	}
 	*had = TRUE;
 	return TRUE;
-}
-
-/* A disk that refused an act: none of its albums is begun in this job. */
-static void
-disk_away(
-	Run         *run,
-	const Album *a
-){
-	gint64 *away = g_new(gint64, 1);
-
-	*away = a->w.volume;
-	g_hash_table_add(run->away, away);
 }
 
 /* The album's state while its files are in hand. */
@@ -429,12 +425,15 @@ ending_work(
 		text = g_strdup_printf("Fix tags left the album part written: %u of its files %s not have the original back. %s",
 			e->left, e->left == 1 ? "does" : "do", a->said != NULL ? a->said : "");
 	/* (Originals of an album left part written have no end of their period
-	 * until a person chooses what becomes of it.) */
+	 * until a person chooses what becomes of it: to have it written whole by a
+	 * later run is one choice, and ends the hold of the earlier one's.) */
 	return axis_music_store_event(conn, a->album, a->title, label, strcmp(e->state, "put_back") == 0 ? "tags_put_back" :
 			"tags_written", text, "Fix tags", 0, 0, error) &&
 		(strcmp(e->state, "written") != 0 ||
 		 axis_db_conn_exec(conn, "UPDATE music_tag_file SET original_until = now() + $2::bigint * interval '1 second'"
-			" WHERE tag_album_id = $1::bigint AND step = 'settled' AND recycle_id IS NOT NULL", 2, hold, NULL, error)) &&
+			" WHERE step = 'settled' AND recycle_id IS NOT NULL AND (tag_album_id = $1::bigint OR (original_until IS NULL"
+			" AND tag_album_id IN (SELECT o.id FROM music_tag_album o JOIN music_tag_album a ON a.album_id = o.album_id"
+			" WHERE a.id = $1::bigint AND o.id < a.id AND o.state = 'part_written')))", 2, hold, NULL, error)) &&
 		axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = $2, reason = $3, said = left($4, 1000),"
 			" ended_at = now(), run_try_at = NULL WHERE id = $1::bigint", 4, params, NULL, error);
 }
@@ -459,35 +458,6 @@ abandon(
 	set_text(&a->said, said);
 	g_message("music: Fix tags lets go of an album whose files do not come back: %s", said != NULL ? said : "");
 	return axis_db_conn_transact(a->w.conn, "leaving an album of Fix tags", ending_work, &e, error);
-}
-
-/* The media servers are told of each folder of the album, once. */
-static void
-tell(
-	Run         *run,
-	const Album *a
-){
-	g_autoptr(GHashTable) told = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	guint i;
-
-	for (i = 0; i < a->songs->len; i++) {
-		const AxisMusicFixSong *s = g_ptr_array_index(a->songs, i);
-		g_autoptr(AxisVolumeInfo) info = NULL;
-		g_autoptr(GError) local = NULL;
-		gchar *folder;
-
-		if (s->step == AXIS_MUSIC_FIX_STEP_NONE || s->folder == NULL)
-			continue;
-		info = axis_storage_get_volume(run->self->storage, a->w.volume);
-		if (info == NULL)
-			return;
-		folder = g_build_filename(info->path, s->folder, NULL);
-		if (!g_hash_table_add(told, folder))
-			continue;
-		if (!axis_compat_notify_record(run->self->pool, run->self->settings, folder, AXIS_COMPAT_CHANGE_MODIFIED, &local))
-			g_warning("music: the media servers could not be told which folder changed (they find it when they scan): %s",
-				local != NULL ? local->message : "unknown");
-	}
 }
 
 static Went
@@ -563,7 +533,7 @@ finish(
 	if (!axis_music_fix_point(run->self, "settled", error) ||
 	    !axis_db_conn_transact(a->w.conn, "recording an album of Fix tags", ending_work, &e, error))
 		return WENT_WRONG;
-	tell(run, a);
+	axis_music_fix_tell(&a->w, a->songs);
 	return WENT_ON;
 }
 
@@ -616,27 +586,107 @@ put_back(
 
 /* ── The next album ─────────────────────────────────────────────── */
 
-gboolean
-axis_music_fix_held_bytes(
-	AxisMusic  *self,
-	gint64      volume,
-	guint64    *held,
-	GError    **error
+static void
+full_free(gpointer data)
+{
+	Full *full = data;
+
+	g_free(full->said);
+	g_free(full);
+}
+
+/* No album of @a's disk is begun in this job. */
+static gboolean
+no_room(
+	Run          *run,
+	Album        *a,
+	const gchar  *said,
+	gint64        wait_s,
+	GError      **error
+){
+	Full *full = g_new0(Full, 1);
+	gint64 *volume = g_new(gint64, 1);
+
+	full->said = g_strdup(said);
+	full->wait_s = wait_s;
+	*volume = a->w.volume;
+	g_hash_table_replace(run->full, volume, full);
+	return later_in(run, a, "room", said, FALSE, wait_s, error);
+}
+
+/* Whether the album's new files, of @needs bytes, have room on its disk now
+ * (design.md section 13, Room on the disk): *@fits.  When not, what becomes of
+ * the album is recorded. */
+static gboolean
+has_room(
+	Run       *run,
+	Album     *a,
+	guint64    needs,
+	gboolean  *fits,
+	GError   **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
-	g_autofree gchar *id = int_text(volume);
-	const gchar *params[1] = { id };
+	g_autoptr(AxisVolumeInfo) info = axis_storage_get_volume(run->self->storage, a->w.volume);
+	const gchar *name = info != NULL ? info->name : "its disk";
+	const guint64 floor_bytes = axis_music_fix_floor_bytes(run->self);
+	g_autofree gchar *volume = int_text(a->w.volume);
+	g_autofree gchar *noted = NULL;
+	g_autofree gchar *said = NULL;
+	const gchar *params[3] = { run->id_text, volume, NULL };
+	AxisMusicFixHeld held;
+	AxisMusicFixRoom room;
+	struct statvfs disk;
+	guint64 available;
+	gboolean imports;
+	gboolean paused;
+	guint64 all;
 
-	*held = 0;
-	if (!axis_db_pool_exec(self->pool, "SELECT coalesce(sum(c.size), 0)::bigint FROM import_recycle c"
-	        " WHERE c.volume_id = $1::bigint AND c.owner_module = '" AXIS_MUSIC_MODULE_ID "' AND c.state IN ('moving',"
-	        " 'kept') AND ((c.how = 'linked' AND EXISTS (SELECT 1 FROM music_tag_file f WHERE f.recycle_id = c.id))"
-	        /* (Its row has the number of Axis's file, by which the undo made
-	         * it.) */
-	        " OR (c.how = 'moved' AND EXISTS (SELECT 1 FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id"
-	        "  WHERE f.step = 'undone' AND f.temp_inode = c.inode AND a.album_id = c.owner_id)))", 1, params, &row, error))
+	*fits = FALSE;
+	if (fstatvfs(axis_volume_guard_get_fd(a->w.guard), &disk) != 0) {
+		disk_away(run, a);
+		return later(run, a, "disk", "The room on its disk cannot be read.", FALSE, error);
+	}
+	available = (guint64)disk.f_bavail * disk.f_frsize;
+	if (!axis_music_fix_held(run->self, a->w.volume, &held, error))
 		return FALSE;
-	*held = (guint64)MAX(row_int(row, 0, 0), 0);
+	/* The room that the run found when it first came to the disk, so that what
+	 * others take of it later is seen; and an import that waits for room. */
+	noted = int_text((gint64)MIN(axis_music_fix_all_room(available, floor_bytes, held.bytes), (guint64)G_MAXINT64));
+	params[2] = noted;
+	if (!axis_db_pool_exec(run->self->pool, "INSERT INTO music_tag_run_disk (run_id, volume_id, room) VALUES ($1::bigint,"
+	        " $2::bigint, $3::bigint) ON CONFLICT DO NOTHING", 3, params, NULL, error) ||
+	    !axis_db_pool_exec(run->self->pool, "SELECT room, (EXISTS (SELECT 1 FROM import WHERE state = 'waiting' AND reason ="
+	        " 'no_space' AND dest_volume_id = $2::bigint))::integer FROM music_tag_run_disk WHERE run_id = $1::bigint AND"
+	        " volume_id = $2::bigint", 2, params, &row, error))
+		return FALSE;
+	all = (guint64)MAX(row_int(row, 0, 0), 0);
+	imports = row_int(row, 0, 1) != 0;
+	room = axis_music_fix_run_room_of(all, available, floor_bytes, held.bytes, needs, run->share);
+	/* (An album that never fits is no reason to pause.) */
+	paused = room != AXIS_MUSIC_FIX_ROOM_NEVER && (imports || room == AXIS_MUSIC_FIX_ROOM_DISK);
+	params[2] = paused ? "true" : "false";
+	if (!axis_db_pool_exec(run->self->pool, "UPDATE music_tag_run_disk SET paused = $3::boolean WHERE run_id = $1::bigint"
+	        " AND volume_id = $2::bigint AND paused <> $3::boolean", 3, params, NULL, error))
+		return FALSE;
+	if (room == AXIS_MUSIC_FIX_ROOM_NEVER)
+		return not_written(run, a, "never_fits", NULL, error);
+	if (paused) {
+		said = g_strdup_printf(imports ? "An import waits for room on %s, so Fix tags takes none there now." :
+			"%s needs its room for imports: something else took the room that Fix tags leaves free there.", name);
+		return no_room(run, a, said, AGAIN_S, error);
+	}
+	if (room == AXIS_MUSIC_FIX_ROOM_SHARE) {
+		/* (Would it have room once every original there is gone whose period
+		 * ends?  Those of an album left part written have none, and a run that
+		 * waited for them would wait for good.) */
+		if (axis_music_fix_run_room_of(all, available + held.ending, floor_bytes, held.bytes - held.ending, needs,
+		        run->share) != AXIS_MUSIC_FIX_ROOM_FITS)
+			return not_written(run, a, "share_full", NULL, error);
+		said = g_strdup_printf("Fix tags keeps as many originals on %s as it may. The next album there waits until enough of "
+			"them are removed.", name);
+		return no_room(run, a, said, held.first_s > 0 ? held.first_s : AGAIN_S, error);
+	}
+	*fits = TRUE;
 	return TRUE;
 }
 
@@ -650,10 +700,9 @@ check(
 	gchar    **state,
 	GError   **error
 ){
-	struct statvfs disk;
 	guint64 needs = 0;
-	guint64 held = 0;
 	gboolean same = FALSE;
+	gboolean fits = FALSE;
 	guint i;
 
 	*ready = FALSE;
@@ -671,25 +720,10 @@ check(
 			return not_written(run, a, "track_not_sure", name, error);
 		}
 	}
-	if (fstatvfs(axis_volume_guard_get_fd(a->w.guard), &disk) != 0) {
-		disk_away(run, a);
-		return later(run, a, "disk", "The room on its disk cannot be read.", FALSE, error);
-	}
-	if (!axis_music_fix_held_bytes(run->self, a->w.volume, &held, error))
+	if (!has_room(run, a, needs, &fits, error))
 		return FALSE;
-	/* (Nothing removes an original yet, task 8.8: a run that waited for its
-	 * share to be free would wait for good, and hold the one place for a run.
-	 * It leaves the album, and a smaller one after it may still fit.) */
-	switch (axis_music_fix_run_room((guint64)disk.f_bavail * disk.f_frsize, axis_music_fix_floor_bytes(run->self), held,
-	        needs, run->share)) {
-	case AXIS_MUSIC_FIX_ROOM_NEVER:
-		return not_written(run, a, "never_fits", NULL, error);
-	case AXIS_MUSIC_FIX_ROOM_SHARE:
-	case AXIS_MUSIC_FIX_ROOM_DISK:
-		return not_written(run, a, "share_full", NULL, error);
-	default:
-		break;
-	}
+	if (!fits)
+		return TRUE;
 	/* Every check of the comparison, by the comparison. */
 	if (!axis_music_fix_compare_again(run->self, a->row, run->cancellable, &same, state, error))
 		return FALSE;
@@ -983,15 +1017,16 @@ wait_until(
 	GError      **error
 ){
 	g_autofree gchar *seconds = int_text(wait_s);
-	const gchar *params[3] = { run->id_text, code, seconds };
+	const gchar *params[4] = { run->id_text, code, seconds, g_hash_table_size(run->full) > 0 ? "true" : "false" };
 	AxisDbConn *conn = axis_db_pool_acquire(run->self->pool, error);
 	gboolean ok;
 
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) &&
-		axis_db_conn_exec(conn, "UPDATE music_tag_run SET state = 'waiting', waits_for = $2, waits_until = now()"
-			" + $3::bigint * interval '1 second' WHERE id = $1::bigint AND state = 'running'", 3, params, NULL, error) &&
+		axis_db_conn_exec(conn, "UPDATE music_tag_run SET state = 'waiting', waits_for = CASE WHEN $2 = 'album' AND"
+			" $4::boolean THEN 'room' ELSE $2 END, waits_until = now() + $3::bigint * interval '1 second' WHERE id = $1::bigint"
+			" AND state = 'running'", 4, params, NULL, error) &&
 		queue_job(conn, turn == 0 ? 1 : 0, wait_s * 1000, error) && axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
@@ -1122,6 +1157,7 @@ axis_music_fix_tags_run(
 	run.context = context;
 	run.cancellable = context != NULL ? axis_job_context_get_cancellable(context) : NULL;
 	run.away = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	run.full = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, full_free);
 	run.boot = axis_music_fix_boot(self);
 	/* (Without a run that a person confirmed there is nothing to do.) */
 	ok = load_run(&run, error) && (run.id == 0 || go(&run, turn, error));
@@ -1130,6 +1166,7 @@ axis_music_fix_tags_run(
 	if (!ok && context != NULL && run.id != 0 && axis_job_context_get_stop_reason(context) == AXIS_JOB_STOP_CANCELLED)
 		(void)axis_music_fix_run_stop(self, run.id, NULL);
 	g_hash_table_unref(run.away);
+	g_hash_table_unref(run.full);
 	g_free(run.id_text);
 	g_free(run.boot);
 	return ok;

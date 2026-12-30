@@ -228,7 +228,7 @@ axis_music_web_batch_names(
 const gchar *
 axis_music_web_batch_no_room(const AxisMusicWebBatch *batch)
 {
-	return batch->fix.albums > 0 && batch->fix.fits == 0 ? AXIS_MUSIC_FIX_NO_ROOM : NULL;
+	return batch->fix.albums > 0 && batch->fix.fits + batch->fix.waits == 0 ? AXIS_MUSIC_FIX_NO_ROOM : NULL;
 }
 
 /* "about 20 minutes", at a run's pace. */
@@ -244,8 +244,8 @@ run_time(gint64 bytes)
 	return g_strdup_printf("about %" ID " hours", (minutes + 30) / 60);
 }
 
-/* What a disk has room for.  Nothing removes an original yet (task 8.8), so
- * what does not fit is left as it is, and no run waits for it. */
+/* What a disk has room for now, what waits until originals are removed there,
+ * and what never fits. */
 static HtmxNode *
 disk_item(
 	const AxisMusicWebBatch *batch,
@@ -255,6 +255,7 @@ disk_item(
 	g_autofree gchar *most = axis_web_browser_format_size(disk->most);
 	g_autofree gchar *held = axis_web_browser_format_size(disk->held);
 	g_autofree gchar *fit = axis_web_browser_format_size((guint64)disk->fit_bytes);
+	const guint left = disk->albums - disk->fits - disk->waits;
 	g_autoptr(GString) text = g_string_new(NULL);
 
 	if (disk->volume == 0) {
@@ -274,13 +275,20 @@ disk_item(
 		if (disk->held > 0)
 			g_string_append_printf(text, ", and it holds %s of earlier runs", held);
 		g_string_append_c(text, '.');
-		if (disk->fits == 0 && disk->albums == 1)
+		if (left == disk->albums && disk->albums == 1)
 			g_string_append(text, " This album does not fit, and Axis would not write it.");
-		else if (disk->fits == 0)
+		else if (left == disk->albums)
 			g_string_append(text, " None of these albums fits, and Axis would write none of them.");
-		else if (disk->fits < disk->albums)
-			g_string_append_printf(text, " That is room for %u of the %u albums, %s. Axis leaves the others as they are, "
-				"because this version cannot remove originals.", disk->fits, disk->albums, fit);
+		else if (disk->fits < disk->albums) {
+			if (disk->fits > 0)
+				g_string_append_printf(text, " That is room for %u of the %u albums now, %s.", disk->fits, disk->albums, fit);
+			if (disk->waits > 0)
+				g_string_append_printf(text, " %u %s until Axis removes originals that it kept.", disk->waits,
+					disk->waits == 1 ? "waits" : "wait");
+			if (left > 0)
+				g_string_append_printf(text, " %u %s not fit, and Axis leaves %s.", left, left == 1 ? "does" : "do",
+					left == 1 ? "it as it is" : "them as they are");
+		}
 	}
 	return HTMX_NODE(htmx_li_new_with_text(text->str));
 }
@@ -529,10 +537,14 @@ axis_music_web_batch_outcome(
 	g_autofree gchar *albums = axis_music_web_tags_counted(batch->fix.albums, "album", "albums");
 	g_autofree gchar *bytes = axis_web_browser_format_size((guint64)batch->fix.bytes);
 	g_autofree gchar *time = run_time(batch->fix.bytes);
-	g_autofree gchar *said = batch->fix.fits == batch->fix.albums ? g_strdup_printf("Axis writes the tags of %s of %s, %s: %s "
-		"at 40 MB a second. These are the fields:", files, albums, bytes, time) : g_strdup_printf("You confirm the tags of "
-		"%s of %s, %s. There is room for only %u of these albums: Axis writes them in their order, and leaves each one that "
-		"does not fit as it is. These are the fields:", files, albums, bytes, batch->fix.fits);
+	const guint written = batch->fix.fits + batch->fix.waits;
+	g_autofree gchar *waits = batch->fix.waits == 0 ? g_strdup("") : g_strdup_printf(" There is room for %u of them now. The "
+		"run waits with the others until Axis removes originals that it kept, which can take days, and no other run can start "
+		"in that time.", batch->fix.fits);
+	g_autofree gchar *said = written == batch->fix.albums ? g_strdup_printf("Axis writes the tags of %s of %s, %s: %s "
+		"at 40 MB a second.%s These are the fields:", files, albums, bytes, time, waits) : g_strdup_printf("You confirm the "
+		"tags of %s of %s, %s. There is room for only %u of these albums: Axis writes them in their order, and leaves each one "
+		"that does not fit as it is.%s These are the fields:", files, albums, bytes, written, waits);
 	g_autofree gchar *unticked = unticked_text(batch);
 	HtmxUl *list = htmx_ul_new();
 	guint i;

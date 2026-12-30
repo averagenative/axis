@@ -85,7 +85,7 @@ struct _AxisMusicWebWrite
 
 /* The columns of run. */
 enum { R_ID, R_STATE, R_WAITS, R_UNTIL, R_STOP, R_BY, R_AT, R_ALBUM_STATE, R_REASON, R_SAID, R_ENDED, R_FILES, R_KEPT,
-	R_BYTES };
+	R_BYTES, R_GO };
 
 void
 axis_music_web_write_free(AxisMusicWebWrite *write)
@@ -190,7 +190,7 @@ axis_music_web_write_load(
 
 				if (!axis_music_fix_batch(self, w->plan, &ask, &batch, error))
 					goto fail;
-				if (batch.albums > 0 && batch.fits == 0)
+				if (batch.albums > 0 && batch.fits + batch.waits == 0)
 					w->never = g_strdup(AXIS_MUSIC_FIX_NO_ROOM);
 			}
 		}
@@ -199,7 +199,8 @@ axis_music_web_write_load(
 	if (!axis_db_pool_exec(self->pool, album > 0 ? "SELECT r.id, r.state, r.waits_for, extract(epoch FROM"
 	        " r.waits_until)::bigint, r.stop_asked::integer, r.confirmed_by, extract(epoch FROM r.confirmed_at)::bigint,"
 	        " a.state, a.reason, a.said, extract(epoch FROM a.ended_at)::bigint, (SELECT count(*) FROM music_tag_file f"
-	        "  WHERE f.tag_album_id = a.id AND f.step = 'settled'), count(c.id), coalesce(sum(c.size), 0)::bigint"
+	        "  WHERE f.tag_album_id = a.id AND f.step = 'settled'), count(c.id), coalesce(sum(c.size), 0)::bigint,"
+	        " extract(epoch FROM max(x.original_until) FILTER (WHERE c.id IS NOT NULL))::bigint"
 	        " FROM music_tag_album a JOIN music_tag_run r ON r.id = a.run_id LEFT JOIN music_tag_file x"
 	        " ON x.tag_album_id = a.id LEFT JOIN import_recycle c ON c.id = x.recycle_id AND c.state = 'kept'"
 	        " WHERE a.id = (SELECT max(id) FROM music_tag_album WHERE album_id = $1::bigint AND run_id IS NOT NULL)"
@@ -214,10 +215,7 @@ axis_music_web_write_load(
 		ids[0] = axis_db_result_get_text(w->run, 0, R_ID);
 		if (!axis_db_pool_exec(self->pool, "SELECT state, count(*) FROM music_tag_album WHERE run_id = $1::bigint"
 		        " GROUP BY state", 1, ids, &w->albums, error) ||
-		    !axis_db_pool_exec(self->pool, "SELECT a.album_id, t.title, a.state, a.reason, a.said FROM music_tag_album a"
-		        " JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.run_id = $1::bigint"
-		        " AND a.state IN ('put_back', 'not_written', 'part_written') ORDER BY a.place LIMIT "
-		        G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS), 1, ids, &w->says, error))
+		    !axis_music_web_write_says(self, int_at(w->run, 0, R_ID), &w->says, error))
 			goto fail;
 	}
 	*write = w;
@@ -255,27 +253,93 @@ outcome_words(const gchar *state)
 	return "Fix tags had this album.";
 }
 
-/* Why a run rests, and until when. */
-static HtmxNode *
-waits_text(const AxisMusicWebWrite *write)
-{
-	const gchar *waits = axis_db_result_get_text(write->run, 0, R_WAITS);
-	const gchar *said = axis_db_result_get_text(write->run, 0, R_SAID);
+HtmxNode *
+axis_music_web_write_waits(
+	const gchar *waits,
+	gint64       until,
+	const gchar *said
+){
 	g_autofree gchar *when = NULL;
 	g_autofree gchar *text = NULL;
 
 	if (waits == NULL)
 		return axis_web_storage_text(NULL, "It waits for its turn.");
-	when = axis_web_format_time(int_at(write->run, 0, R_UNTIL) * G_USEC_PER_SEC, "now");
-	/* (On the page of an album, what it says is above already.) */
-	if (strcmp(waits, "album") != 0 || write->album > 0)
+	when = axis_web_format_time(until * G_USEC_PER_SEC, "now");
+	if (strcmp(waits, "album") != 0 && strcmp(waits, "room") != 0)
 		said = NULL;
 	text = g_strdup_printf("%s%s%s %s %s.", strcmp(waits, "hours") == 0 ? "It waits for its hours, or for enough "
 		"of them to finish the next album." : strcmp(waits, "read_only") == 0 ? "It waits: read-only storage is on." :
 		strcmp(waits, "retention") == 0 ? "It waits: Keep replaced files is set to less than a day." :
+		strcmp(waits, "room") == 0 ? "It waits for room on a disk." :
 		"It waits: an album cannot be written now.", said != NULL ? " " : "", said != NULL ? said : "",
 		strcmp(waits, "hours") == 0 ? "It goes on at" : "It looks again at", when);
 	return axis_web_storage_text(NULL, text);
+}
+
+HtmxNode *
+axis_music_web_write_counts(AxisDbResult *albums)
+{
+	static const gchar *const states[][2] = { { "written", "Written" }, { "writing", "Being written" },
+		{ "putting_back", "Being put back" }, { "planned", "Still to write" }, { "put_back", "Put back" },
+		{ "not_written", "Not written" }, { "part_written", "Written in part" } };
+	HtmxUl *list;
+	guint i;
+	guint k;
+
+	if (axis_db_result_get_n_rows(albums) == 0)
+		return NULL;
+	list = htmx_ul_new();
+	for (i = 0; i < G_N_ELEMENTS(states); i++) {
+		for (k = 0; k < axis_db_result_get_n_rows(albums); k++) {
+			g_autofree gchar *count = axis_music_web_tags_counted(int_at(albums, k, 1), "album", "albums");
+			g_autofree gchar *item = g_strdup_printf("%s: %s", states[i][1], count);
+
+			if (strcmp(axis_db_result_get_text(albums, k, 0), states[i][0]) == 0)
+				ADD(list, htmx_li_new_with_text(item));
+		}
+	}
+	return HTMX_NODE(list);
+}
+
+gboolean
+axis_music_web_write_says(
+	AxisMusic     *self,
+	gint64         run,
+	AxisDbResult **says,
+	GError       **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" ID, run);
+	const gchar *params[1] = { id };
+
+	return axis_db_pool_exec(self->pool, "SELECT a.album_id, t.title, a.state, a.reason, a.said FROM music_tag_album a"
+		" JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.run_id = $1::bigint"
+		" AND a.state IN ('put_back', 'not_written', 'part_written') ORDER BY a.place LIMIT "
+		G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS), 1, params, says, error);
+}
+
+HtmxNode *
+axis_music_web_write_says_list(AxisDbResult *says)
+{
+	HtmxUl *list = htmx_ul_new();
+	guint i;
+
+	for (i = 0; i < axis_db_result_get_n_rows(says); i++) {
+		g_autofree gchar *href = g_strdup_printf("/music/tags/albums/%s", axis_db_result_get_text(says, i, 0));
+		const gchar *reason = axis_db_result_get_text(says, i, 3);
+		const gchar *words = reason != NULL ? axis_music_fix_album_reason_words(reason) : NULL;
+		const gchar *said = axis_db_result_get_text(says, i, 4);
+		g_autofree gchar *text = g_strdup_printf(": %s%s%s%s%s",
+			strcmp(axis_db_result_get_text(says, i, 2), "not_written") == 0 ? "not written." :
+			strcmp(axis_db_result_get_text(says, i, 2), "put_back") == 0 ? "put back; each file is the original again." :
+			"some files have the new tags, and some are the originals.", words != NULL ? " " : "", words != NULL ? words : "",
+			said != NULL ? " " : "", said != NULL ? said : "");
+		HtmxLi *item = htmx_li_new();
+
+		ADD(item, axis_web_browser_link(href, axis_db_result_get_text(says, i, 1)));
+		ADD(item, axis_music_web_tags_words(text));
+		ADD(list, item);
+	}
+	return HTMX_NODE(list);
 }
 
 /* Whether a person can still answer for the album, and has to. */
@@ -309,11 +373,12 @@ axis_music_web_write_run_card(
 	const AxisMusicWebWrite *write
 ){
 	HtmxNode *card;
+	HtmxNode *counts;
 	AxisWebActionRow *row;
 	const gchar *state;
 	const gchar *album;
 	gboolean goes_on;
-	guint i;
+	g_autofree gchar *run = NULL;
 
 	if (axis_db_result_get_n_rows(write->run) == 0)
 		return NULL;
@@ -341,50 +406,17 @@ axis_music_web_write_run_card(
 		}
 		ADD(card, axis_web_storage_text("help", said));
 	}
-	if (write->albums != NULL && axis_db_result_get_n_rows(write->albums) > 0) {
-		static const gchar *const states[][2] = { { "written", "Written" }, { "writing", "Being written" },
-			{ "putting_back", "Being put back" }, { "planned", "Still to write" }, { "put_back", "Put back" },
-			{ "not_written", "Not written" }, { "part_written", "Written in part" } };
-		HtmxUl *list = htmx_ul_new();
-		guint k;
-
-		for (i = 0; i < G_N_ELEMENTS(states); i++) {
-			for (k = 0; k < axis_db_result_get_n_rows(write->albums); k++) {
-				g_autofree gchar *count = axis_music_web_tags_counted(int_at(write->albums, k, 1), "album", "albums");
-				g_autofree gchar *item = g_strdup_printf("%s: %s", states[i][1], count);
-
-				if (strcmp(axis_db_result_get_text(write->albums, k, 0), states[i][0]) == 0)
-					ADD(list, htmx_li_new_with_text(item));
-			}
-		}
-		ADD(card, list);
-	}
-	if (write->says != NULL && axis_db_result_get_n_rows(write->says) > 0) {
-		HtmxUl *list = htmx_ul_new();
-
-		for (i = 0; i < axis_db_result_get_n_rows(write->says); i++) {
-			g_autofree gchar *href = g_strdup_printf("/music/tags/albums/%s", axis_db_result_get_text(write->says, i, 0));
-			const gchar *reason = axis_db_result_get_text(write->says, i, 3);
-			const gchar *words = reason != NULL ? axis_music_fix_album_reason_words(reason) : NULL;
-			const gchar *said = axis_db_result_get_text(write->says, i, 4);
-			g_autofree gchar *text = g_strdup_printf(": %s%s%s%s%s",
-				strcmp(axis_db_result_get_text(write->says, i, 2), "not_written") == 0 ? "not written." :
-				strcmp(axis_db_result_get_text(write->says, i, 2), "put_back") == 0 ? "put back; each file is the original again." :
-				"some files have the new tags, and some are the originals.", words != NULL ? " " : "", words != NULL ? words : "",
-				said != NULL ? " " : "", said != NULL ? said : "");
-			HtmxLi *item = htmx_li_new();
-
-			ADD(item, axis_web_browser_link(href, axis_db_result_get_text(write->says, i, 1)));
-			ADD(item, axis_music_web_tags_words(text));
-			ADD(list, item);
-		}
-		ADD(card, list);
-	}
+	counts = write->albums != NULL ? axis_music_web_write_counts(write->albums) : NULL;
+	if (counts != NULL)
+		ADD(card, counts);
+	if (write->says != NULL && axis_db_result_get_n_rows(write->says) > 0)
+		ADD(card, axis_music_web_write_says_list(write->says));
 	if (goes_on && strcmp(state, "waiting") == 0)
-		ADD(card, waits_text(write));
+		/* (On the page of an album, what it says is above already.) */
+		ADD(card, axis_music_web_write_waits(axis_db_result_get_text(write->run, 0, R_WAITS), int_at(write->run, 0, R_UNTIL),
+			write->album > 0 ? NULL : axis_db_result_get_text(write->run, 0, R_SAID)));
 	if (goes_on && int_at(write->run, 0, R_STOP) != 0)
-		ADD(card, axis_web_storage_text("notice", "It was told to stop, and ends once the album in hand is written whole or "
-			"put back. When that album's disk does not come back, the run ends after three more tries."));
+		ADD(card, axis_web_storage_text("notice", AXIS_MUSIC_WEB_WRITE_STOPS));
 	if (write->album > 0 && !write->tried && g_strcmp0(album, "part_written") == 0)
 		ADD(card, axis_web_storage_text("notice notice-warning", AXIS_MUSIC_FIX_FIRST_IN_PART " The originals are in the "
 			"recycle folder of the album's disk."));
@@ -392,8 +424,14 @@ axis_music_web_write_run_card(
 		g_autofree gchar *files = axis_music_web_tags_counted(int_at(write->run, 0, R_KEPT), "original file is",
 			"original files are");
 		g_autofree gchar *bytes = axis_web_browser_format_size((guint64)int_at(write->run, 0, R_BYTES));
-		g_autofree gchar *said = g_strdup_printf("%s in the recycle folder of the disk, %s. This version of Axis neither "
-			"removes them after a time nor has a button that puts them back.", files, bytes);
+		/* (Without an end: the album is written in part, or it is the first
+		 * one, and the person's answer is awaited.) */
+		g_autofree gchar *when = int_at(write->run, 0, R_GO) > 0 ? axis_web_format_time(int_at(write->run, 0, R_GO) *
+			G_USEC_PER_SEC, "") : NULL;
+		g_autofree gchar *said = g_strdup_printf("%s in the recycle folder of the disk, %s. %s%s%s This version of Axis has no "
+			"button that puts them back.", files, bytes, when == NULL ? "Axis keeps them until this album is written whole." :
+			!write->tried ? "Axis keeps them until you say that this album looks right, and at least until " :
+			"Axis removes them after ", when != NULL ? when : "", when != NULL ? "." : "");
 
 		ADD(card, axis_web_storage_text(NULL, said));
 	}
@@ -406,15 +444,14 @@ axis_music_web_write_run_card(
 			"back."));
 		axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, path, "They look right");
 	}
+	run = g_strdup_printf("/music/tags/runs/%" ID, int_at(write->run, 0, R_ID));
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, run, "Open the run");
 	if (goes_on && int_at(write->run, 0, R_STOP) == 0) {
 		g_autofree gchar *path = g_strdup_printf("/music/tags/runs/%" ID "/stop", int_at(write->run, 0, R_ID));
 
 		axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, path, "Stop writing");
 	}
-	if (axis_web_action_row_is_empty(row))
-		axis_web_action_row_free(row);
-	else
-		ADD(card, axis_web_action_row_end(row));
+	ADD(card, axis_web_action_row_end(row));
 	return card;
 }
 
@@ -618,10 +655,11 @@ write_done(
 	WriteWork *work = data;
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	g_autofree gchar *back = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *room = NULL;
 	const gchar *title;
 	HtmxNode *card;
 
-	(void)self;
 	if (work->error != NULL && (work->error->domain != AXIS_MUSIC_ERROR || axis_db_result_get_n_rows(work->of) == 0))
 		return axis_web_internal_error(request, work->error);
 	if (axis_db_result_get_n_rows(work->of) == 0)
@@ -659,8 +697,11 @@ write_done(
 		ADD(card, axis_web_storage_text("notice notice-warning", "This is the first album that Fix tags writes. If it ends "
 			"with new tags in some files and originals in the others, this version of Axis writes no other album. Choose an "
 			"album that no other program uses now."));
-	ADD(card, axis_web_storage_text("notice notice-warning", "This version of Axis has no button that puts an album back "
-		"later, and does not remove the originals after a time. They stay in the recycle folder and take up room there."));
+	kept = axis_music_kept_for(MAX(axis_music_recycle_retention(self), 86400));
+	room = g_strdup_printf("The originals stay in the recycle folder for %s after their album is written%s, and take up room "
+		"there. Axis removes them then. This version of Axis has no button that puts an album back later.", kept, work->tried ?
+		"" : ", and those of this first album until you say that it looks right");
+	ADD(card, axis_web_storage_text("notice notice-warning", room));
 	ADD(content, card);
 	ADD(content, write_form(request, work, back));
 	return axis_web_page_respond(request, title, HTMX_NODE(content));
@@ -748,6 +789,7 @@ typedef struct
 {
 	gint64        id;	/* the run, or the album */
 	gboolean      right;
+	gboolean      from_run;	/* pressed on the run's page */
 	gboolean      did;
 	gchar        *user;
 	AxisDbResult *of;	/* the run's plan and the plan's album */
@@ -809,7 +851,8 @@ press_done(
 	}
 	if (axis_db_result_get_n_rows(work->of) == 0)
 		return axis_web_error_respond(request, 404, "Not found", "There is no such run.");
-	location = int_at(work->of, 0, 1) > 0 ? g_strdup_printf("/music/tags/albums/%" ID, int_at(work->of, 0, 1)) :
+	location = work->from_run ? g_strdup_printf("/music/tags/runs/%" ID, work->id) : int_at(work->of, 0, 1) > 0 ?
+		g_strdup_printf("/music/tags/albums/%" ID, int_at(work->of, 0, 1)) :
 		g_strdup_printf("/music/tags/plans/%" ID, int_at(work->of, 0, 0));
 	if (work->did)
 		axis_web_storage_audit(request, "Fix tags: run %" ID " told to stop", work->id);
@@ -832,6 +875,7 @@ press(
 	work = g_new0(PressWork, 1);
 	work->id = id;
 	work->right = right;
+	work->from_run = g_strcmp0(htmx_request_get_form_value(request, "from"), "run") == 0;
 	work->user = g_strdup(user != NULL && user[0] != '\0' ? user : "an administrator");
 	return axis_music_web_dispatch(self, request, press_run, press_done, work, press_work_free);
 }

@@ -63,6 +63,8 @@
 # seconds on GitHub (2026-12-30), and on a slower runner it was stopped at the
 # limit of 960 after 152 of 155 tests with nothing wrong: set to 870, between
 # the two.
+# test-music-fix-release is new (the originals of Fix tags let go, and the
+# room): set from about four times the 70 seconds it took on one machine.
 # test-music-identify is new (stage 4 of the Music module): set from the
 # 424 seconds it took on a GitHub runner with the tests of the lengths of a
 # real collection's first folders (/music/identify/lengths/*), after that
@@ -192,6 +194,7 @@ test-modules 16
 test-movies 247
 test-movies-unit 0
 test-music-fix 755
+test-music-fix-release 300
 test-music-fix-write 870
 test-music-identify 1475
 test-music-import 1100

@@ -4640,6 +4640,18 @@ test_run_limits(void)
 	g_assert_cmpint(axis_music_fix_run_room(1300, 1000, 200, 200, 90), ==, AXIS_MUSIC_FIX_ROOM_FITS);
 	g_assert_cmpint(axis_music_fix_run_room(1100, 1000, 2000, 101, 90), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
 	g_assert_cmpint(axis_music_fix_run_room(0, 0, 0, 1, 90), ==, AXIS_MUSIC_FIX_ROOM_NEVER);
+
+	/* A run that found 1000: its share is 500, and the other 500 stay free
+	 * for others, over the floor of 200. */
+	g_assert_cmpuint(axis_music_fix_all_room(1100, 200, 100), ==, 1000);
+	g_assert_cmpuint(axis_music_fix_all_room(100, 200, 50), ==, 0);
+	g_assert_cmpint(axis_music_fix_run_room_of(1000, 800, 200, 400, 100, 50), ==, AXIS_MUSIC_FIX_ROOM_FITS);
+	g_assert_cmpint(axis_music_fix_run_room_of(1000, 799, 200, 400, 100, 50), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
+	g_assert_cmpint(axis_music_fix_run_room_of(1000, 5000, 200, 401, 100, 50), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
+	/* Not even with the 400 gone. */
+	g_assert_cmpint(axis_music_fix_run_room_of(1000, 400, 200, 400, 100, 50), ==, AXIS_MUSIC_FIX_ROOM_SHARE);
+	g_assert_cmpint(axis_music_fix_run_room_of(1000, 399, 200, 400, 100, 50), ==, AXIS_MUSIC_FIX_ROOM_DISK);
+	g_assert_cmpint(axis_music_fix_run_room_of(1000, 9000, 200, 0, 501, 50), ==, AXIS_MUSIC_FIX_ROOM_NEVER);
 }
 
 /* Every code that a comparison can store has words, the tag writer's too. */

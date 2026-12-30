@@ -547,6 +547,12 @@ axis_music_file_tag_fields(
 #define AXIS_MUSIC_FIX_TAGS_KIND     "music.tags_run"
 #define AXIS_MUSIC_FIX_TAGS_QUEUE    "music.tags"
 #define AXIS_MUSIC_FIX_TAGS_ATTEMPTS 8
+/* The job that lets go of the originals whose period is over
+ * (axis-music-fix-release.c), each hour.  On the queue of the runs, so that it
+ * never acts on a file beside one. */
+#define AXIS_MUSIC_FIX_RELEASE_KIND       "music.tags_release"
+#define AXIS_MUSIC_FIX_RELEASE_SCHEDULE   "music.tags_release"
+#define AXIS_MUSIC_FIX_RELEASE_INTERVAL_S 3600
 /* The temporary name of the row n of music_tag_file is .axis-partial- and this
  * number plus n: above those of the conversions (10^18), below those of the
  * renames (3 x 10^18) and of the Books import folder (9 x 10^18). */
@@ -847,6 +853,8 @@ typedef struct
  * @ids: the albums (music_tag_album), as an array's text: a yes is to these
  * @fits: how many of the albums have room now, one after another in the plan's
  *   order (one whose disk is away counts: its run waits for the disk)
+ * @waits: how many have it once originals are removed whose period ends: the
+ *   run waits for that
  * @disks: (element-type AxisMusicFixDisk): where they are
  */
 typedef struct
@@ -857,6 +865,7 @@ typedef struct
 	gchar     *digest;
 	gchar     *ids;
 	guint      fits;
+	guint      waits;
 	GPtrArray *disks;
 } AxisMusicFixBatch;
 
@@ -872,8 +881,9 @@ typedef struct
  * @held: what it holds there now, the originals of earlier runs
  * @albums: the albums of a batch there
  * @bytes: the size of their files that would be written
- * @fits: how many of the albums have room, one after another: nothing removes
- *   an original, so a run leaves the others as they are
+ * @fits: how many of the albums have room now, one after another
+ * @waits: how many of the others have it once originals are removed: a run
+ *   leaves the rest as they are
  * @fit_bytes: and the size of the files of those
  */
 typedef struct
@@ -887,6 +897,7 @@ typedef struct
 	guint     albums;
 	gint64    bytes;
 	guint     fits;
+	guint     waits;
 	gint64    fit_bytes;
 } AxisMusicFixDisk;
 

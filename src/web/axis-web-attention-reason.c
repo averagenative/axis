@@ -115,6 +115,13 @@
 #define PROBE_MUSIC_FOLLOW "SELECT ar.name, CASE WHEN f.failures > 0 THEN 'failing' ELSE 'ok' END" \
 	" FROM music_follow f JOIN meta_music_artist ar ON ar.id = f.artist_id WHERE f.id = $1::bigint"
 
+/* A run of Fix tags (the Music module, stage 6), by its id.  It has no name.
+ * "goes_on" while it does, "later" when another one came after it, else
+ * "over". */
+#define PROBE_FIX_RUN "SELECT NULL::text, CASE WHEN r.state IN ('waiting', 'running') THEN 'goes_on'" \
+	" WHEN EXISTS (SELECT 1 FROM music_tag_run n WHERE n.id > r.id) THEN 'later' ELSE 'over' END" \
+	" FROM music_tag_run r WHERE r.id = $1::bigint"
+
 /* A file of an import folder of Books (stage 3), by its row's id: its path
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
@@ -584,6 +591,35 @@ music_follow(
 	if (state_is(end, "ok"))
 		return say("Axis read %s at MusicBrainz again.", artist);
 	return say("%s no longer needs attention.", artist);
+}
+
+/* The last run of Fix tags ended (the Music module, stage 6): another one
+ * came, or a week passed. */
+static gchar *
+music_fix_run(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	(void)alone;
+	if (end->probed && end->gone)
+		return g_strdup("The record of that run of Fix tags is gone, with its album.");
+	if (state_is(end, "later"))
+		return g_strdup("A newer run of Fix tags began.");
+	return g_strdup("That run of Fix tags is no longer new.");
+}
+
+/* A run of Fix tags that waited for room, or for a setting. */
+static gchar *
+music_fix_paused(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	(void)alone;
+	if (end->probed && end->gone)
+		return g_strdup("The run of Fix tags that was paused is gone, with its album.");
+	if (state_is(end, "goes_on"))
+		return g_strdup("Fix tags is no longer paused, and its run goes on.");
+	return g_strdup("The run of Fix tags that was paused is over.");
 }
 
 /* A book's file handed to an ingest folder and not taken (stage 2): taken
@@ -1333,6 +1369,13 @@ static const Kind catalogue[] = {
 	  "Axis no longer counts the movies whose release chosen by hand failed", NULL, NULL },
 	{ { "music.chosen_release", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether the release chosen for %s is one of its own", "album", NULL },
+	{ { "music.fix_album", "the runs of Fix tags", NULL, ALONE }, NULL,
+	  "No album of that run of Fix tags is written in part now%s.",
+	  "Axis no longer checks for albums that Fix tags wrote in part", NULL, NULL },
+	{ { "music.fix_paused", "the runs of Fix tags", PROBE_FIX_RUN, ALONE }, music_fix_paused, NULL,
+	  "Axis no longer checks whether Fix tags is paused", NULL, NULL },
+	{ { "music.fix_run", "the runs of Fix tags", PROBE_FIX_RUN, ALONE }, music_fix_run, NULL,
+	  "Axis no longer checks how the last run of Fix tags ended", NULL, NULL },
 	{ { "music.follow", "the followed artists", PROBE_MUSIC_FOLLOW, NAMED }, music_follow, NULL,
 	  "Axis no longer checks whether %s can be read at MusicBrainz", "followed artist", NULL },
 	{ { "music.held", "the albums", PROBE_ALBUM_HELD, NAMED }, music_held, NULL,

@@ -1051,7 +1051,7 @@ axis_music_remove_and_recycle(
 		text = g_strdup_printf("Removed from Music with its files: %u audio file%s went to the recycle folder of %s "
 			"disk. Its details stay known.", done->moved, done->moved == 1 ? "" : "s", done->moved == 1 ? "its" :
 			"their");
-		done->removed = axis_music_remove_on(conn, album_id, title_id, plan->label, text, user, &lost) &&
+		done->removed = axis_music_remove_on(self, conn, album_id, title_id, plan->label, text, user, &lost) &&
 			axis_music_artists_settle(conn, &lost) && axis_db_conn_commit(conn, &lost);
 	} else {
 		/* Stopped part-way: the album stays, and its history says what went

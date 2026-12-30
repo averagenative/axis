@@ -237,6 +237,7 @@ typedef struct
 	AxisMusicFixPlanNow  now[PLANS_PAGE];
 	gint64               total;
 	AxisDbResult        *folders;	/* the Music folders with songs */
+	AxisDbResult        *runs;	/* the last ones; on the first page */
 	gboolean             read_only;
 	GError              *error;
 } ListWork;
@@ -248,6 +249,7 @@ list_work_free(gpointer data)
 
 	g_clear_pointer(&work->plans, axis_db_result_free);
 	g_clear_pointer(&work->folders, axis_db_result_free);
+	g_clear_pointer(&work->runs, axis_db_result_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -274,7 +276,8 @@ list_run(
 	        &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT r.id, r.name FROM library_root r WHERE r.media_type = 'music'"
 	        " AND EXISTS (SELECT 1 FROM library_file l JOIN music_file f ON f.file_id = l.id WHERE l.root_id = r.id)"
-	        " ORDER BY r.name, r.id", 0, NULL, &work->folders, &work->error))
+	        " ORDER BY r.name, r.id", 0, NULL, &work->folders, &work->error) ||
+	    (work->page <= 1 && !axis_music_web_runs_load(self, &work->runs, &work->error)))
 		return;
 	work->total = int_at(total, 0, 0);
 	for (i = 0; i < axis_db_result_get_n_rows(work->plans) && i < PLANS_PAGE; i++) {
@@ -343,6 +346,7 @@ list_done(
 	ListWork *work = data;
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	HtmxNode *table;
+	HtmxNode *runs;
 	HtmxTbody *body;
 	guint i;
 
@@ -353,6 +357,9 @@ list_done(
 	ADD(content, axis_web_page_intro("What Axis would change in the tags of the songs in your library, from "
 		"comparisons that a person asked for. " AXIS_MUSIC_WEB_READS_ONLY));
 	ADD(content, start_card(request, work));
+	runs = axis_music_web_runs_card(work->runs);
+	if (runs != NULL)
+		ADD(content, runs);
 	ADD(content, heading(2, "Comparisons"));
 	if (axis_db_result_get_n_rows(work->plans) == 0) {
 		ADD(content, axis_web_storage_text("no-results", work->total == 0 ? "Nothing was compared yet." :

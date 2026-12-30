@@ -750,6 +750,7 @@ typedef struct
  * transaction, and is weighed only then. */
 static gboolean
 remove_listed(
+	AxisMusic    *self,
 	AxisDbConn   *conn,
 	StopWork     *work,
 	gint64        follow_id,
@@ -813,7 +814,7 @@ remove_listed(
 			flight ? "a download of it is under way now, so it stays" :
 			!its ? "it is no longer an album this follow added, so it stays" : NULL;
 		if (why == NULL) {
-			if (!axis_music_remove_on(conn, album_id, title_id, label, text, work->user, error))
+			if (!axis_music_remove_on(self, conn, album_id, title_id, label, text, work->user, error))
 				return FALSE;
 			work->removed++;
 			continue;
@@ -843,7 +844,6 @@ stop_on(
 	const gchar *params[1];
 	gint64 follow_id;
 
-	(void)self;
 	params[0] = artist_id;
 	if (!axis_db_conn_exec(conn, "SELECT f.id, ar.name FROM music_follow f JOIN meta_music_artist ar"
 	        " ON ar.id = f.artist_id WHERE f.artist_id = $1::bigint FOR UPDATE OF f", 1, params, &found, error))
@@ -855,7 +855,7 @@ stop_on(
 	follow_id = int_of(found, 0, 0);
 	name = text_of(found, 0, 1);
 	follow_text = g_strdup_printf("%" G_GINT64_FORMAT, follow_id);
-	if (work->remove && !remove_listed(conn, work, follow_id, name, error))
+	if (work->remove && !remove_listed(self, conn, work, follow_id, name, error))
 		return FALSE;
 	params[0] = follow_text;
 	if (!axis_db_conn_exec(conn, "DELETE FROM music_follow WHERE id = $1::bigint", 1, params, NULL, error) ||

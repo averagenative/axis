@@ -943,6 +943,15 @@ tags_run_handler(
 		payload != NULL && json_object_get_int_member_with_default(payload, "turn", 0) == 1 ? 1 : 0, error);
 }
 
+static gboolean
+tags_release_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	return axis_music_fix_release(user_data, context, error);
+}
+
 /* None adds an album by itself, except recognition, which adds an album
  * it found on disk with its switch off, the import folder, which adds one
  * put into it when its page says so, also with its switch off, and the
@@ -980,6 +989,9 @@ static const AxisJobHandlerInfo handlers[] = {
 	 * person confirmed while Fix tags was on. */
 	{ AXIS_MUSIC_FIX_TAGS_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, AXIS_MUSIC_FIX_TAGS_ATTEMPTS, tags_run_handler,
 	  "Writing albums' tags", AXIS_JOB_CLASS_WORK },
+	/* It writes no file of a person's.  Whatever the switch of Fix tags says. */
+	{ AXIS_MUSIC_FIX_RELEASE_KIND, AXIS_MUSIC_FIX_TAGS_QUEUE, 1, tags_release_handler,
+	  "Letting go of the originals that Fix tags kept", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -990,6 +1002,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_MUSIC_REFRESH_FOLLOWS_SCHEDULE, AXIS_MUSIC_REFRESH_FOLLOWS_KIND, NULL,
 	  AXIS_MUSIC_REFRESH_FOLLOWS_INTERVAL_S },
 	{ AXIS_MUSIC_IMPORT_FOLDER_SCHEDULE, AXIS_MUSIC_IMPORT_FOLDER_KIND, NULL, AXIS_MUSIC_IMPORT_FOLDER_INTERVAL_S },
+	{ AXIS_MUSIC_FIX_RELEASE_SCHEDULE, AXIS_MUSIC_FIX_RELEASE_KIND, NULL, AXIS_MUSIC_FIX_RELEASE_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -2612,7 +2625,7 @@ change_on(
 		return FALSE;
 	params[0] = id;
 	if (change->remove)
-		return axis_music_remove_on(conn, change->album_id, title_id, label, "Removed from Music. Its details stay "
+		return axis_music_remove_on(self, conn, change->album_id, title_id, label, "Removed from Music. Its details stay "
 			"known.", change->user, error) && artists_settle(conn, error);
 	if (change->choose) {
 		g_autofree gchar *release = g_strdup_printf("%" G_GINT64_FORMAT, change->release_id);
@@ -2860,6 +2873,7 @@ axis_music_refuse_on(
 
 gboolean
 axis_music_remove_on(
+	AxisMusic    *self,
 	AxisDbConn   *conn,
 	gint64        album_id,
 	gint64        title_id,
@@ -2885,6 +2899,7 @@ axis_music_remove_on(
 	/* No follow adds it again, whoever added it (stage 5).  (The album's
 	 * events keep its name; this one no longer names it.) */
 	return axis_music_refuse_on(conn, title_id, "removed", user, error) &&
+		axis_music_fix_originals_end(conn, album_id, axis_music_recycle_retention(self), error) &&
 		axis_db_conn_exec(conn, "DELETE FROM music_album WHERE id = $1::bigint", 1, params, NULL, error) &&
 		store_event(conn, 0, title_id, label, "removed", text, user, error);
 }

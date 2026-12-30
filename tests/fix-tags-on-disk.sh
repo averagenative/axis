@@ -5,13 +5,13 @@
 # Usage: tests/fix-tags-on-disk.sh FOLDER
 #
 # Runs, with every file in FOLDER, the tests of the read lease, of the
-# exchange of two names and of the write of one album with each crash of it
-# (tests/fix-tags-on-disk.md).  Each test makes a folder of its own in FOLDER
+# exchange of two names, of the write of one album with each crash of it, and
+# of the release of the originals that it kept (tests/fix-tags-on-disk.md).  Each test makes a folder of its own in FOLDER
 # with made-up files and removes it.  Nothing outside FOLDER is written, but
 # for the build and a throwaway PostgreSQL in a container
 # (tests/with-postgres.sh).
 #
-#   AXIS_TEST_PROGRAMS   the folder with the two built test programs; not
+#   AXIS_TEST_PROGRAMS   the folder with the three built test programs; not
 #                        set: they are built here
 
 set -u
@@ -35,10 +35,13 @@ cd "$(dirname "$0")/.." || exit 2
 
 programs=${AXIS_TEST_PROGRAMS:-}
 if [ -z "$programs" ]; then
-	make build/gcc-debug/tests/test-volume-write build/gcc-debug/tests/test-music-fix-write DEBUG=1 || exit 1
+	make build/gcc-debug/tests/test-volume-write build/gcc-debug/tests/test-music-fix-write \
+		build/gcc-debug/tests/test-music-fix-release DEBUG=1 || exit 1
 	programs=build/gcc-debug/tests
 fi
-[ -x "$programs/test-volume-write" ] && [ -x "$programs/test-music-fix-write" ] || die "no test programs in $programs"
+for program in test-volume-write test-music-fix-write test-music-fix-release; do
+	[ -x "$programs/$program" ] || die "no $program in $programs"
+done
 
 echo "fix-tags-on-disk: $folder, on $(stat -f -c %T "$folder") ($(df -P "$folder" | awk 'NR == 2 { print $1 }')), Linux $(uname -r)"
 TMPDIR=$folder
@@ -73,6 +76,7 @@ run "$programs/test-volume-write" -k -p /storage/lease -p /storage/write/swap-ba
 	-p /storage/write/exchange-recycled -p /storage/write/retire-flush-result -p /storage/write/unlink-beside \
 	-p /storage/write/unlink-recycled-beside -p /storage/write/written-temp || status=1
 run "$programs/test-music-fix-write" -k || status=1
+run "$programs/test-music-fix-release" -k || status=1
 if [ -n "$(ls -A "$folder")" ]; then
 	echo "fix-tags-on-disk: a test left files in $folder; look at them, and remove them yourself"
 	status=1
