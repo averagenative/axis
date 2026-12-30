@@ -25,6 +25,8 @@
 #include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <htmx-glib.h>
+#include <libsoup/soup.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -33,12 +35,16 @@
 
 #include "axis-test-books.h"
 #include "axis-test-case.h"
+#include "axis-test-jobs.h"
 #include "axis-test-library.h"
+#include "axis-test-web.h"
 #include "check/axis-database-check.h"
 #include "core/axis-data-dir.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
+#include "jobs/axis-job-queue.h"
+#include "jobs/axis-job-registry.h"
 #include "library/axis-library-name.h"
 #include "meta/axis-meta.h"
 #include "modules/music/axis-music.h"
@@ -47,6 +53,8 @@
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 #include "storage/axis-volume-write.h"
+#include "web/axis-web.h"
+#include "web/axis-web-auth.h"
 
 #define ARTIST_FOLDER "Bo Sample"
 #define FOLDER ARTIST_FOLDER "/Copperfen Nights (2019)"
@@ -2743,6 +2751,179 @@ test_held(Fixture *fx, gconstpointer data)
 	g_assert_cmpint((gint64)held, ==, expected);
 }
 
+/* The share is taken by originals, which nothing removes: the run leaves the
+ * album and ends.  It must not wait, since that would be for good. */
+static void
+test_share_full(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	sql(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state, owner_module,"
+		" owner_id, owner_items) SELECT f.volume_id, 'music/made-up.mp3', '.axis-recycle/made-up.mp3', 1000000000000000, 1, 'linked',"
+		" 'kept', 'music', a.id, '{}' FROM library_file f, music_album a LIMIT 1;"
+		"UPDATE music_tag_file SET recycle_id = (SELECT max(id) FROM import_recycle) WHERE id = (SELECT min(id) FROM"
+		" music_tag_file)");
+	run_once(fx);
+	g_assert_cmpstr(fx->points->str, ==, "");
+	assert_names(fx, 1, "O - -");
+	assert_album(fx, "not_written share_full");
+	assert_q(fx, "done", "SELECT state FROM music_tag_run");
+	g_assert_nonnull(axis_music_fix_album_reason_words("share_full"));
+}
+
+/* ── From the press to the written file ─────────────────────────── */
+
+static gboolean
+over(gpointer data)
+{
+	Fixture *fx = data;
+
+	return axis_test_library_n(fx->t, "SELECT count(*) FROM music_tag_run WHERE state = 'done'") == 1;
+}
+
+/* A program that knows nothing of Axis: @length bytes at the end of the file
+ * at @path. */
+static GBytes *
+end_of(
+	const gchar *path,
+	gsize        length
+){
+	g_autoptr(GBytes) all = bytes_of(path);
+
+	g_assert_cmpuint(g_bytes_get_size(all), >, length);
+	return g_bytes_new_from_bytes(all, g_bytes_get_size(all) - length, length);
+}
+
+/*
+ * Spec (music): A run starts by a person's yes alone, and what it writes is
+ * what the page showed.  One case with all of it: the album's plan leads to
+ * the page that confirms; the form that this page has is posted; the job that
+ * the press queued runs on the real queue; each song is then a new file with
+ * the new tags and the original's audio, and each original is in the recycle
+ * folder byte for byte; and the album's page asks whether it looks right.
+ */
+static void
+test_press_to_file(Fixture *fx, gconstpointer data)
+{
+	static const gchar field[] = "name=\"digest\" value=\"";
+	const AxisJobHandlerInfo *handlers = axis_music_get_module()->job_handlers;
+	const gsize audio = 12 * 417;
+	g_autoptr(AxisJobRegistry) kinds = NULL;
+	g_autoptr(AxisJobQueue) jobs = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(SoupSession) session = NULL;
+	g_autoptr(GString) body = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *admin = NULL;
+	HtmxServer *server = htmx_server_new();
+	AxisWebAuth *auth;
+	AxisWeb *web;
+	AxisTestReply reply;
+	const gchar *at_digest;
+	guint16 port;
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	make_album(fx);
+	plan(fx);
+	set_on(fx, "true");
+	g_assert_true(htmx_server_listen_on(server, "127.0.0.1", 0, &error));
+	auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
+	g_assert_no_error(error);
+	web = axis_web_new(server, fx->registry, auth);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, TRUE, &error));
+	g_assert_true(htmx_server_start(server, &error));
+	g_assert_no_error(error);
+	admin = axis_web_auth_open_test_session(auth, "root", AXIS_USER_ROLE_ADMIN);
+	port = axis_test_web_port(server);
+	session = soup_session_new_with_options("timeout", 30, NULL);
+
+	page = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, axis_test_library_n(fx->t, "SELECT id FROM music_album"));
+	path = g_strdup_printf("/music/tags/plans/%" G_GINT64_FORMAT "/write", fx->plan);
+	reply = axis_test_web_request(session, port, "GET", page, admin, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_nonnull(strstr(reply.body, path));
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(session, port, "GET", path, admin, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_run");
+	/* The form as the page has it: its token, digest and ticks. */
+	token = axis_test_web_csrf_token(reply.body);
+	g_assert_nonnull(token);
+	{
+		g_autofree gchar *escaped = g_uri_escape_string(token, NULL, TRUE);
+
+		body = g_string_new("_csrf=");
+		g_string_append(body, escaped);
+	}
+	at_digest = strstr(reply.body, field);
+	g_assert_nonnull(at_digest);
+	g_string_append_printf(body, "&digest=%.32s", at_digest + strlen(field));
+	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
+		g_autofree gchar *name = g_strdup_printf("tick_%s", axis_music_fix_group_name(i));
+		g_autofree gchar *hidden = g_strdup_printf("name=\"%s\" value=\"yes\"", name);
+
+		if (strstr(reply.body, hidden) != NULL)
+			g_string_append_printf(body, "&%s=yes", name);
+	}
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(session, port, "POST", path, admin, NULL, body->str);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_nonnull(strstr(axis_test_reply_header(&reply, "Location"), "done=write-started"));
+	axis_test_reply_clear(&reply);
+	assert_names(fx, 1, "O - -");
+
+	/* (plan() compared the album by hand.) */
+	sql(fx, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE kind = 'music.tags_compare'");
+	kinds = axis_job_registry_new();
+	for (i = 0; handlers[i].kind != NULL; i++) {
+		if (strcmp(handlers[i].kind, AXIS_MUSIC_FIX_TAGS_KIND) == 0)
+			g_assert_true(axis_job_registry_add(kinds, &handlers[i], fx->music, &error));
+	}
+	jobs = axis_job_queue_new(fx->t->pool, kinds);
+	axis_job_queue_set_poll_interval(jobs, 50);
+	g_assert_true(axis_job_queue_start(jobs, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_test_pump_until(over, fx, AXIS_TEST_WAIT_MS));
+	axis_job_queue_stop(jobs, 10000);
+	g_assert_true(axis_job_queue_wait_threads(jobs, AXIS_TEST_WAIT_MS));
+
+	assert_written(fx);
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *song = song_path(fx, i);
+		g_autofree gchar *base = g_path_get_basename(song);
+		g_autofree gchar *kept = g_build_filename(fx->recycled, base, NULL);
+		g_autoptr(GBytes) now = bytes_of(song);
+		g_autoptr(GBytes) original = bytes_of(kept);
+		g_autoptr(GBytes) old_audio = NULL;
+		g_autoptr(GBytes) new_audio = NULL;
+
+		g_assert_true(g_bytes_equal(original, fx->bytes[i]));
+		g_assert_false(g_bytes_equal(now, original));
+		old_audio = end_of(kept, audio);
+		new_audio = end_of(song, audio);
+		g_assert_true(g_bytes_equal(old_audio, new_audio));
+		/* (The tag is UTF-16 or Latin-1: the album's id is plain in either.) */
+		g_assert_nonnull(memmem(g_bytes_get_data(now, NULL), g_bytes_get_size(now), "MusicBrainz Album Id", 20));
+		g_assert_null(memmem(g_bytes_get_data(original, NULL), g_bytes_get_size(original), "MusicBrainz Album Id", 20));
+	}
+	reply = axis_test_web_request(session, port, "GET", page, admin, NULL, NULL);
+	g_assert_nonnull(strstr(reply.body, "Fix tags wrote this album."));
+	g_assert_nonnull(strstr(reply.body, "They look right"));
+	axis_test_reply_clear(&reply);
+
+	htmx_server_stop(server);
+	axis_web_stop(web);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	axis_web_free(web);
+	axis_web_auth_free(auth);
+	g_object_unref(server);
+}
+
 /* A plan from before the migration is not offered for a yes. */
 static void
 test_attack_old_plan(Fixture *fx, gconstpointer data)
@@ -2862,6 +3043,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/release-fact-stays", Fixture, NULL, test_fact_stays);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/held-originals", Fixture, NULL, test_held);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/held-put-back", Fixture, "put back", test_held);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/share-full", Fixture, NULL, test_share_full);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/press-to-file", Fixture, NULL, test_press_to_file);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/old-plan", Fixture, NULL, test_attack_old_plan);
 	return g_test_run();
 }

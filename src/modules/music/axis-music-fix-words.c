@@ -43,8 +43,13 @@ static const Words album_reasons[] = {
 	{ "changed_since_plan", "It changed since its plan. Compare it again." },
 	{ "track_not_sure", "Nothing in one of its files says by itself that the file is the track that Axis takes it for, and "
 	  "the write would give it that track's title or number." },
+	{ "compared_before", "An earlier version of Axis compared it, which did not record what a write needs. Compare it "
+	  "again." },
 	{ "several_disks", "Its files are on more than one disk." },
 	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
+	{ "share_full", "The originals that Fix tags keeps took up its share of the room on the disk, and this version of Axis "
+	  "cannot remove them. Nothing of the album was written. Free some room, or raise the share in Music settings, and "
+	  "compare it again." },
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped. Some of its files may have the "
 	  "new tags, and some may be the originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },

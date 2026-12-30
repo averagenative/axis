@@ -4551,6 +4551,13 @@ test_run_confirm(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_music_fix_run_confirm(fx->music, plan, &hours, "", "alice", &run, &error));
 	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_INVALID);
 	g_clear_error(&error);
+	/* (Nothing in these files says which track each is, and the write would
+	 * give each its track's title: there is no album to confirm.) */
+	g_assert_true(axis_music_fix_batch(fx->music, plan, &title, &batch, &error));
+	g_assert_cmpuint(batch.albums, ==, 0);
+	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_EXPIRED);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET track_by = 'title'");
+	axis_music_fix_batch_clear(&batch);
 	g_assert_true(axis_music_fix_batch(fx->music, plan, &title, &batch, &error));
 	g_assert_cmpuint(batch.albums, ==, 1);
 	g_assert_cmpuint(batch.files, ==, 2);
@@ -4586,6 +4593,7 @@ test_run_confirm(Fixture *fx, gconstpointer data)
 	compare(fx);
 	g_assert_true(axis_settings_set(fx->settings, "music.fix_tags", "true", &error));
 	plan = axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_plan");
+	sql(fx, "UPDATE music_tag_file SET track_by = 'title'");
 	/* The first album is written, and nobody has said that it looks right. */
 	assert_confirmed(fx, plan, NULL, AXIS_MUSIC_ERROR_REFUSED);
 	g_assert_true(axis_settings_set(fx->settings, "music.fix_tags_tried", "1 1766000000 alice", &error));
@@ -4640,7 +4648,7 @@ test_words(void)
 {
 	static const gchar *const albums[] = { "no_songs", "import_running", "storage_read_only", "folder_not_sure",
 		"several_releases", "no_track", "chosen_not_matched", "changed_since_scan", "skipped", "was_skipped", "file_left",
-		"keep_changed", "compared_again" };
+		"keep_changed", "compared_again", "compared_before", "track_not_sure" };
 	static const gchar *const files[] = { "no_track", "not_there", "library_mode", "downloads", "converting",
 		"another_track", "undo_too_large", "hard_link", "disk_read_only", "filesystem", "folder_not_writable", "read_only",
 		"owner", "no_lease", "integrity", "changing", "unreadable", "format" };

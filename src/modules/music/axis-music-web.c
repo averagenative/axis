@@ -5970,6 +5970,7 @@ axis_music_web_register(
 	axis_music_web_tags_album_register(self, web);
 	axis_music_web_tags_choose_register(self, web);
 	axis_music_web_tags_batch_register(self, web);
+	axis_music_web_tags_write_register(self, web);
 	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */

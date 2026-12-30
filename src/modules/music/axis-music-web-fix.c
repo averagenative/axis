@@ -9,9 +9,9 @@
  * And its two cards on Music settings: the switch, and the fields to keep
  * with the share of a disk's room (posted to /music/settings, as the page's
  * other cards are).  (add-music-module, stage 6, task 8.3; design.md section
- * 13.)  Everything here is an administrator's.  Nothing writes a tag yet, and
- * the pages say so; the pages of the comparison, which only reads, are in
- * axis-music-web-tags.c.
+ * 13.)  Everything here is an administrator's.  Nothing here writes a tag: the
+ * switch permits it, and axis-music-web-tags-write.c has the pages that ask a
+ * person to confirm each run.  This version renames nothing yet.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -32,12 +32,11 @@
 #define FIX_PAGE  "/music/settings/fix-tags"
 #define FIX_PLACE "fix-tags"
 
-#define NOT_YET "This version of Axis cannot write the tags of files in your library yet, so the switch changes " \
-	"nothing for now."
+#define NOT_YET "This version of Axis does not rename albums yet, has no button that puts a written album back later, " \
+	"and does not remove the originals after a time."
 
 /* (design.md section 13: the card and the confirmation both say it.) */
-#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began, and " \
-	"releases the originals it keeps."
+#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began."
 
 /* Where Axis's Settings page has the time that replaced files are kept. */
 #define RETENTION_PLACE "/admin/settings#setting-import-recycle_retention"
@@ -58,8 +57,7 @@ axis_music_web_fix_card(
 		"folders. While it is off, Axis starts no new write of their tags and no new rename. " REPAIRS));
 	ADD(card, axis_web_storage_text(NULL, on ? "Fix tags is on. Axis may write tags and rename albums, only through a "
 		"plan that a person reviewed and confirmed." : "Fix tags is off."));
-	ADD(card, axis_web_storage_text("help", on ? NOT_YET " It stays on when you update Axis, so a later version that can "
-		"write is permitted to." : NOT_YET));
+	ADD(card, axis_web_storage_text("help", on ? NOT_YET " The switch stays on when you update Axis." : NOT_YET));
 	ADD(card, axis_web_storage_text("help", "Whether it is on or off, Axis can compare the tags of your files with "
 		"what it would write, which only reads them. Tag plans has the comparisons."));
 	if (on)
@@ -116,8 +114,8 @@ axis_music_web_fix_keep_card(
 	}
 	ADD(form, set);
 	ADD(form, axis_web_storage_text_field("fix-room-share", "Share of a disk's free room for originals, in percent",
-		"room_share", share, "50", "From 10 to 90. Fix tags keeps each original in the recycle folder of its disk for a "
-		"while. This is the most of the disk's free room that those originals may take. The rest stays for imports."));
+		"room_share", share, "50", "From 10 to 90. Fix tags keeps each original in the recycle folder of its disk. This "
+		"is the most of the disk's free room that those originals may take. The rest stays for imports."));
 	ADD(form, axis_web_auth_button("Save what Fix tags keeps", "button-primary"));
 	ADD(card, form);
 	return card;
@@ -143,7 +141,8 @@ axis_music_web_fix_keep_posted(HtmxRequest *request)
 
 /* ── Switching it on, and off ───────────────────────────────────── */
 
-/* How long an original is kept: at least a day, whatever is set. */
+/* Where an original goes, and what the setting has to do with it: nothing is
+ * written while it is under a day. */
 static HtmxNode *
 originals_text(AxisMusic *self)
 {
@@ -155,18 +154,15 @@ originals_text(AxisMusic *self)
 	HtmxSpan *before;
 	HtmxSpan *after;
 
-	if (retention >= 86400) {
-		text = g_strdup_printf("Each original is kept in the recycle folder of its disk for at least a day, %s as set "
-			"now.", kept);
-		return axis_web_storage_text(NULL, text);
-	}
+	if (retention >= 86400)
+		return axis_web_storage_text(NULL, "Each original goes to the recycle folder of its disk.");
 	/* (Less than the default was set, so the setting is declared.) */
 	info = axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_RETENTION, NULL);
 	line = htmx_p_new();
 	before = htmx_span_new();
 	after = htmx_span_new();
-	htmx_node_set_text_content(HTMX_NODE(before), "Each original is kept in the recycle folder of its disk for at "
-		"least a day. The setting ");
+	htmx_node_set_text_content(HTMX_NODE(before), "Each original goes to the recycle folder of its disk. The "
+		"setting ");
 	ADD(line, before);
 	ADD(line, axis_web_browser_link(RETENTION_PLACE, info->label));
 	text = g_strdup_printf(" is %s now, and Fix tags writes nothing while it is less than a day.", kept);
@@ -237,9 +233,11 @@ switch_done(
 		"writes nothing."));
 	ADD(card, originals_text(self));
 	ADD(card, axis_web_storage_text(NULL, "You can switch it off again at any time. " REPAIRS));
-	ADD(card, axis_web_storage_text("notice", NOT_YET " If you switch it on now, it stays on when you update Axis: a "
-		"later version that can write is then permitted to write and rename, and does not show this page "
-		"again."));
+	ADD(card, axis_web_storage_text(NULL, "The plan of an album then has the button Write these tags. It opens a page that "
+		"says what happens to which files, and nothing is written until a person confirms there. The first time, Axis "
+		"writes one album and waits until a person says that it looks right."));
+	ADD(card, axis_web_storage_text("notice", NOT_YET " The switch stays on when you update Axis: a later version that can "
+		"rename is then permitted to, and does not show this page again."));
 	ADD(content, card);
 	row = axis_web_action_row_new(request);
 	ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, FIX_PAGE, "Switch Fix tags on"),
