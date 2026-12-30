@@ -1436,6 +1436,11 @@ column	import_recycle.restored_at	type=timestamp with time zone	null=yes	default
 column	import_recycle.restored_by	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.retired_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	import_recycle.size	type=bigint	null=no	default=	identity=	generated=
+column	import_recycle.stands_ctime_ns	type=bigint	null=yes	default=	identity=	generated=
+column	import_recycle.stands_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_recycle.stands_mtime_ns	type=bigint	null=yes	default=	identity=	generated=
+column	import_recycle.stands_path	type=text	null=yes	default=	identity=	generated=	collation=C
+column	import_recycle.stands_size	type=bigint	null=yes	default=	identity=	generated=
 column	import_recycle.state	type=text	null=no	default='moving'::text	identity=	generated=
 column	import_recycle.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	indexer_definition.body	type=text	null=no	default=	identity=	generated=
@@ -2631,6 +2636,7 @@ column	music_tag_let.track_id	type=bigint	null=no	default=	identity=	generated=
 column	music_tag_original.album_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_tag_original.audio	type=text	null=yes	default=	identity=	generated=
 column	music_tag_original.inode	type=bigint	null=yes	default=	identity=	generated=
+column	music_tag_original.label	type=text	null=yes	default=	identity=	generated=
 column	music_tag_original.library_file_id	type=bigint	null=yes	default=	identity=	generated=
 column	music_tag_original.looked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_tag_original.placed_ctime_ns	type=bigint	null=yes	default=	identity=	generated=
@@ -3718,6 +3724,7 @@ constraint	import_recycle.import_recycle_link	type=check	definition=CHECK link_q
 constraint	import_recycle.import_recycle_owner	type=check	definition=CHECK owner_module IS NULL AND owner_id IS NULL AND owner_items IS NULL OR owner_module ~ '^[a-z][a-z0-9_]{0,31}$'::text AND owner_id > 0 AND owner_items IS NOT NULL AND cardinalityowner_items <= 64	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_standing	type=check	definition=CHECK link_kept_how IS NULL OR link_kept_how = 'brought'::text AND link_hand_how IS NULL OR link_hand_how = ANY ARRAY['forced'::text, 'assigned'::text, 'linked'::text, 'brought'::text] AND link_hand_by IS NULL OR char_lengthlink_hand_by >= 1 AND char_lengthlink_hand_by <= 200 AND link_hand_how IS NULL = link_hand_at IS NULL AND link_kept IS NOT NULL OR link_kept_how IS NULL AND link_hand_how IS NULL AND link_hand_by IS NULL AND link_kept_how IS NULL OR link_kept	deferrable=no	valid=yes
+constraint	import_recycle.import_recycle_stands	type=check	definition=CHECK num_nullsstands_path, stands_inode, stands_size, stands_mtime_ns, stands_ctime_ns = ANY ARRAY[0, 5]	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_state	type=check	definition=CHECK state = ANY ARRAY['moving'::text, 'kept'::text, 'removed'::text, 'gone'::text, 'changed'::text, 'restoring'::text, 'restored'::text]	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	indexer_definition.indexer_definition_def_id_key	type=unique	columns=def_id	nulls=distinct	deferrable=no	valid=yes

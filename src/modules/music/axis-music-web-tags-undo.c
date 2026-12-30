@@ -260,6 +260,14 @@ add_outcome(
 	ADD(card, axis_web_storage_text(NULL, "The files that Axis wrote go to the recycle folder in their place, and Axis removes "
 		"them there after the time that replaced files are kept, at least a day. The originals stay held until the undo ends. "
 		"Your player shows the old tags again."));
+	if (undo->let > 0) {
+		g_autofree gchar *let = axis_music_web_tags_counted(undo->let, "of these originals", "of these originals");
+		g_autofree gchar *when = axis_web_format_time(undo->let_at * G_USEC_PER_SEC, "");
+		g_autofree gchar *said = g_strdup_printf("A person let %s go. Axis deletes them for good at a cleanup after %s, and they "
+			"cannot be put back then. If you confirm this undo before that, Axis holds them again.", let, when);
+
+		ADD(card, axis_web_storage_text("notice notice-warning", said));
+	}
 	if (undo->partial) {
 		ADD(card, axis_web_storage_text(NULL, "Each file is checked before it changes places. If a song or its original is not "
 			"the file that Axis knows, that song stays as it is."));

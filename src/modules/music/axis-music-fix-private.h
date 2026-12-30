@@ -342,6 +342,31 @@ axis_music_fix_undo_end(
 	GError     **error
 );
 
+/* The originals that are kept without an end for what a look at their songs
+ * found, those of the album @album or (0) of all, in the order of their albums:
+ * the row's id, the album's (also of one that is gone), the size, the reason
+ * (NULL: kept with another song's of the album), since when, the original's
+ * path, its place in the recycle folder, the disk's name, the album's title, the
+ * name it had, its id again when it is in Axis, else 0, and its title's. */
+gboolean
+axis_music_fix_kept_rows(
+	AxisDbConn    *conn,
+	gint64         album,
+	AxisDbResult **rows,
+	GError       **error
+);
+
+/* The cleanup removes the originals @ids (an array's text) in @keep_s seconds,
+ * whatever their songs are by then. */
+gboolean
+axis_music_fix_kept_end_rows(
+	AxisDbConn   *conn,
+	const gchar  *ids,
+	gint64        keep_s,
+	guint        *ended,
+	GError      **error
+);
+
 /* The run @run is over: it was @stopped, or has no album left. */
 gboolean
 axis_music_fix_run_end(

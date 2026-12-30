@@ -231,6 +231,7 @@ axis_music_fix_undo_look(
 ){
 	g_autoptr(AxisDbResult) of = NULL;
 	g_autoptr(AxisDbResult) albums = NULL;
+	g_autoptr(AxisDbResult) let = NULL;
 	g_autoptr(GHashTable) guards = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, guard_free);
 	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
 	g_autoptr(GString) ids = g_string_new("{");
@@ -285,6 +286,14 @@ axis_music_fix_undo_look(
 	undo->digest = g_strdup(g_checksum_get_string(sum));
 	undo->ids = g_strdup(ids->str);
 	undo->files_held = g_strdup(held->str);
+	/* (Only a person's press gives an original a time that is still to come.) */
+	params[0] = undo->files_held;
+	if (!axis_db_conn_exec(conn, "SELECT count(*), coalesce(floor(extract(epoch FROM min(c.remove_after))), 0)::bigint FROM"
+	        " music_tag_file f JOIN import_recycle c ON c.id = f.recycle_id WHERE f.id = ANY ($1::bigint[]) AND c.state = 'kept'"
+	        " AND c.remove_after > now()", 1, params, &let, error))
+		goto out;
+	undo->let = (guint)row_int(let, 0, 0);
+	undo->let_at = row_int(let, 0, 1);
 	ok = TRUE;
 
 out:

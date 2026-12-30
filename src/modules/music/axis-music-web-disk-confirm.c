@@ -10,6 +10,11 @@
  *                                 of here= that are not ticked): the page that
  *                                 says what becomes of each; then with
  *                                 confirm=yes the answers (administrators)
+ *   POST /music/on-disk/confirm/ticks
+ *                                 that page again with every folder that Axis
+ *                                 is not sure of ticked (tick=all) or none
+ *                                 (tick=none), and the other boxes as they
+ *                                 were; stores nothing (administrators)
  *
  * Each folder is answered by axis_music_disk_answer(), as its own "Yes, it is
  * this album" is, so that a rule of one yes holds for each.  A folder's field
@@ -40,6 +45,10 @@
 #define MAX_HERE  100
 /* The folders left out that the list names; the rest are counted. */
 #define MAX_NAMED 40
+
+/* The folders that a confirmation page lists, at most: those it confirms, and
+ * those of the page of the list that it left out. */
+#define MAX_LISTED (AXIS_MUSIC_DISK_CONFIRM_MAX + MAX_HERE)
 
 /* Why a folder was left out: the word in the list's address, and what the
  * list says. */
@@ -139,6 +148,37 @@ axis_music_web_disk_ids(
 	return TRUE;
 }
 
+/* The folders that a confirmation page listed (listed=), "<id>-<title id>"
+ * each: %FALSE for anything else, or for more than such a page has. */
+static gboolean
+listed_read(
+	const gchar  *text,
+	GHashTable  **listed
+){
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	*listed = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	if (text == NULL || text[0] == '\0')
+		return FALSE;
+	parts = g_strsplit(text, ",", MAX_LISTED + 2);
+	for (i = 0; parts[i] != NULL; i++) {
+		gchar *dash = strchr(parts[i], '-');
+		gint64 unit;
+		gint64 title;
+
+		if (dash == NULL || i >= MAX_LISTED)
+			return FALSE;
+		*dash = '\0';
+		unit = id_of(parts[i]);
+		title = id_of(dash + 1);
+		if (unit == 0 || title == 0)
+			return FALSE;
+		g_hash_table_insert(*listed, id_new(unit), id_new(title));
+	}
+	return TRUE;
+}
+
 void
 axis_music_web_disk_left_out(
 	const gchar  *text,
@@ -180,11 +220,16 @@ typedef struct
 	GHashTable *ticks;	/* folder id -> the album proposed */
 	GArray     *except;	/* every: the page's folders left unticked */
 	gboolean    confirm;
+	/* Tick all and Untick all: the page as it was, sent back. */
+	GHashTable *boxes;	/* folder id: ticked; NULL: as the page starts */
+	gboolean    tick_all;	/* ... and which of the two, for the weak */
+	gint64      more;	/* folders that wait beyond those of the page */
 	gchar      *user;
 	GPtrArray  *proposals;	/* AxisMusicDiskProposal, those of the page */
 	gint64      total;	/* ... and how many there were in all */
 	GArray     *left;	/* folder ids that changed since they were ticked */
 	GArray     *why;	/* Left, one for each */
+	GArray     *was;	/* the album ticked, one for each */
 	GHashTable *names;	/* of @left */
 	GArray     *done;	/* confirmed: folder ids */
 	GError     *error;
@@ -197,10 +242,12 @@ confirm_work_free(gpointer data)
 
 	g_clear_pointer(&work->ticks, g_hash_table_unref);
 	g_clear_pointer(&work->except, g_array_unref);
+	g_clear_pointer(&work->boxes, g_hash_table_unref);
 	g_free(work->user);
 	g_clear_pointer(&work->proposals, g_ptr_array_unref);
 	g_array_unref(work->left);
 	g_array_unref(work->why);
+	g_array_unref(work->was);
 	g_clear_pointer(&work->names, g_hash_table_unref);
 	g_array_unref(work->done);
 	g_clear_error(&work->error);
@@ -211,10 +258,12 @@ static void
 leave_out(
 	ConfirmWork *work,
 	gint64       unit_id,
+	gint64       title_id,
 	Left         why
 ){
 	g_array_append_val(work->left, unit_id);
 	g_array_append_val(work->why, why);
+	g_array_append_val(work->was, title_id);
 }
 
 /* Why the ticked folder @unit_id no longer waits with one album proposed.  (A
@@ -257,16 +306,18 @@ confirm_run(
 		while (g_hash_table_iter_next(&iter, &key, NULL))
 			g_array_append_val(ids, *(gint64 *)key);
 	}
-	if (!axis_music_disk_proposals(self, ids, work->except, AXIS_MUSIC_DISK_CONFIRM_MAX, !work->confirm,
-	        &work->proposals, &work->total, &work->error))
+	if (!axis_music_disk_proposals(self, ids, work->except, work->boxes != NULL ? MAX_LISTED : AXIS_MUSIC_DISK_CONFIRM_MAX,
+	        !work->confirm, &work->proposals, &work->total, &work->error))
 		return;
+	if (work->boxes == NULL)
+		work->more = work->total - (gint64)work->proposals->len;
 	/* A folder that Axis proposes another album for than the one ticked. */
 	for (i = 0; i < work->proposals->len; ) {
 		const AxisMusicDiskProposal *p = g_ptr_array_index(work->proposals, i);
 		const gint64 *title = g_hash_table_lookup(work->ticks, &p->unit_id);
 
 		if (title != NULL && *title != p->title_id) {
-			leave_out(work, p->unit_id, LEFT_CHANGED);
+			leave_out(work, p->unit_id, *title, LEFT_CHANGED);
 			g_hash_table_remove(work->ticks, &p->unit_id);
 			g_ptr_array_remove_index(work->proposals, i);
 			continue;
@@ -284,7 +335,7 @@ confirm_run(
 			continue;
 		if (!why_not(self, *(gint64 *)key, &why, &work->error))
 			return;
-		leave_out(work, *(gint64 *)key, why);
+		leave_out(work, *(gint64 *)key, *(gint64 *)value, why);
 	}
 	if (!work->confirm) {
 		(void)axis_music_disk_names(self, work->left, &work->names, &work->error);
@@ -299,15 +350,18 @@ confirm_run(
 			continue;
 		}
 		if (local->domain == AXIS_MUSIC_ERROR) {
-			leave_out(work, p->unit_id, local->code == AXIS_MUSIC_ERROR_NOT_FOUND ? LEFT_GONE : LEFT_REFUSED);
+			leave_out(work, p->unit_id, p->title_id, local->code == AXIS_MUSIC_ERROR_NOT_FOUND ? LEFT_GONE :
+				LEFT_REFUSED);
 			continue;
 		}
 		/* The database: the rest would fail alike.  What was confirmed is
 		 * said, and what was not. */
 		g_warning("music on disk: the answers of %u folders were not saved: %s", work->proposals->len - i,
 			local->message);
-		for (; i < work->proposals->len; i++)
-			leave_out(work, ((const AxisMusicDiskProposal *)g_ptr_array_index(work->proposals, i))->unit_id, LEFT_FAILED);
+		for (; i < work->proposals->len; i++) {
+			p = g_ptr_array_index(work->proposals, i);
+			leave_out(work, p->unit_id, p->title_id, LEFT_FAILED);
+		}
 	}
 }
 
@@ -324,11 +378,51 @@ heading(
 	return node;
 }
 
+/* Whether the box of @p is ticked: those where every file fits to start with;
+ * after Tick all or Untick all the weak as that said, the others as they were. */
+static gboolean
+is_ticked(
+	const ConfirmWork           *work,
+	const AxisMusicDiskProposal *p
+){
+	if (work->boxes == NULL)
+		return !p->weak;
+	return p->weak ? work->tick_all : g_hash_table_contains(work->boxes, &p->unit_id);
+}
+
+/* The button that ticks or unticks the folders that Axis is not sure of, @n of
+ * them.  It sends the form as it is and gets the page back; with htmx the part
+ * below the page's heading alone. */
+static HtmxNode *
+tick_button(
+	gboolean all,
+	guint    n
+){
+	static const gchar *const path = "/music/on-disk/confirm/ticks";
+	HtmxButton *button = htmx_button_new_submit();
+	g_autofree gchar *label = all ? g_strdup_printf("Tick all %u", n) : g_strdup("Untick all");
+	g_autofree gchar *aria = g_strdup_printf("%s to look at first", label);
+
+	htmx_node_set_text_content(HTMX_NODE(button), label);
+	htmx_element_set_id(HTMX_ELEMENT(button), all ? "confirm-tick-all" : "confirm-tick-none");
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-label", aria);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "name", "tick");
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "value", all ? "all" : "none");
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "formaction", path);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-post", path);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-target", "#disk-confirm-page");
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-select", "#disk-confirm-page");
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-swap", "outerHTML");
+	return HTMX_NODE(button);
+}
+
 /* One folder: its box, the album, how many of its songs a yes links, and for
  * a weak one why Axis is not sure. */
 static HtmxNode *
-proposal_row(const AxisMusicDiskProposal *p)
-{
+proposal_row(
+	const AxisMusicDiskProposal *p,
+	gboolean                     ticked
+){
 	HtmxTr *row = htmx_tr_new();
 	HtmxTd *cell = htmx_td_new();
 	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
@@ -344,7 +438,7 @@ proposal_row(const AxisMusicDiskProposal *p)
 	htmx_input_set_name(box, field);
 	htmx_input_set_value(box, value);
 	htmx_element_set_attribute(HTMX_ELEMENT(box), "autocomplete", "off");
-	if (!p->weak)
+	if (ticked)
 		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
 	ADD(cell, box);
 	label = htmx_label_new_for(id);
@@ -370,6 +464,7 @@ proposal_row(const AxisMusicDiskProposal *p)
 /* The folders that are weak, or not, in a table; %NULL when there are none. */
 static HtmxNode *
 proposal_part(
+	HtmxRequest       *request,
 	const ConfirmWork *work,
 	gboolean           weak
 ){
@@ -398,7 +493,7 @@ proposal_part(
 
 		if (p->weak != weak)
 			continue;
-		ADD(body, proposal_row(p));
+		ADD(body, proposal_row(p, is_ticked(work, p)));
 		n++;
 	}
 	if (n == 0) {
@@ -410,9 +505,22 @@ proposal_part(
 	htmx_element_add_class(HTMX_ELEMENT(part), "title-group");
 	title = weak ? g_strdup_printf("%u to look at first", n) : g_strdup_printf("%u where every file fits", n);
 	ADD(part, heading(2, title));
-	ADD(part, axis_web_storage_text("help", weak ? "These are not ticked, since some files do not fit the album, or their "
-		"tags name another one. Tick a folder if the album is right all the same." : "These are ticked. Untick a folder "
+	ADD(part, axis_web_storage_text("help", weak ? "These start unticked, since some files do not fit the album, or "
+		"their tags name another one. Tick a folder if the album is right all the same." : "These start are ticked. Untick a folder "
 		"to leave it in the list."));
+	if (weak) {
+		AxisWebActionRow *row = axis_web_action_row_new(request);
+		HtmxNode *node;
+
+		ADD(part, axis_web_storage_text(NULL, "A folder that you leave unticked stays in the list as a question: its files "
+			"stay on disk and nothing is removed, but its songs that are not in Music yet do not show there until you "
+			"confirm the album."));
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, tick_button(TRUE, n));
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, tick_button(FALSE, n));
+		node = axis_web_action_row_end(row);
+		htmx_element_add_class(HTMX_ELEMENT(node), "disk-bar");
+		ADD(part, node);
+	}
 	table = weak ? axis_web_table_new("disk-unsure", weak_columns) : axis_web_table_new("disk-confirm", columns);
 	htmx_element_add_class(HTMX_ELEMENT(table), "pick-table");
 	ADD(table, body);
@@ -473,6 +581,8 @@ confirm_page(
 	ConfirmWork *work
 ){
 	g_autoptr(HtmxDiv) content = htmx_div_new();
+	HtmxDiv *whole = htmx_div_new();
+	g_autoptr(GString) listed = g_string_new(NULL);
 	g_autoptr(GHashTable) albums = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_autofree gchar *back = g_strdup_printf("/music/on-disk?show=asked&page=%u", work->page);
 	g_autofree gchar *page = g_strdup_printf("%u", work->page);
@@ -480,54 +590,83 @@ confirm_page(
 	HtmxNode *form;
 	HtmxNode *part;
 	guint fit = 0;
+	guint weak = 0;
+	gboolean all_weak = TRUE;
 	guint i;
 
 	ADD(content, heading(1, "Confirm the ticked albums"));
+	/* (What Tick all changes: the boxes, and what is said of them.) */
+	htmx_element_set_id(HTMX_ELEMENT(whole), "disk-confirm-page");
+	ADD(content, whole);
 	part = left_notice(work);
 	if (part != NULL)
-		ADD(content, part);
+		ADD(whole, part);
 	if (work->proposals->len == 0) {
-		ADD(content, axis_web_storage_text("no-results", "No folder is left to confirm."));
-		ADD(content, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Go back to the list"));
+		ADD(whole, axis_web_storage_text("no-results", "No folder is left to confirm."));
+		ADD(whole, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Go back to the list"));
 		return axis_web_page_respond(request, "Confirm the ticked albums", HTMX_NODE(content));
 	}
 	for (i = 0; i < work->proposals->len; i++) {
 		const AxisMusicDiskProposal *p = g_ptr_array_index(work->proposals, i);
 
-		if (p->weak)
+		g_string_append_printf(listed, "%s%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT, i > 0 ? "," : "", p->unit_id,
+			p->title_id);
+		all_weak = all_weak && p->weak;
+		if (!is_ticked(work, p))
 			continue;
+		if (p->weak) {
+			weak++;
+			continue;
+		}
 		fit++;
 		g_hash_table_add(albums, (gpointer)&p->title_id);
 	}
-	text = fit == 0 ? g_strdup("No folder is ticked below, since Axis is not sure of any of them.") :
-		g_strdup_printf("%u %s ticked below, and %s %u %s in Music.", fit, fit == 1 ? "folder is" : "folders are",
-		fit == 1 ? "becomes" : "become", g_hash_table_size(albums), g_hash_table_size(albums) == 1 ? "album" : "albums");
-	ADD(content, axis_web_storage_text(NULL, text));
-	ADD(content, axis_web_storage_text(NULL, "Nothing on disk changes. An album that is new to Music is added with Get this "
+	/* (Those left out too, so that Tick all names them again.) */
+	for (i = 0; i < work->left->len; i++)
+		g_string_append_printf(listed, ",%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT, g_array_index(work->left, gint64, i),
+			g_array_index(work->was, gint64, i));
+	if (weak > 0)
+		text = fit == 0 ? g_strdup_printf("%u %s ticked below, and Axis is not sure of %s.", weak, weak == 1 ?
+			"folder is" : "folders are", weak == 1 ? "it" : "any of them") :
+			g_strdup_printf("%u folders are ticked below, and Axis is not sure of %u of them.", fit + weak, weak);
+	else if (fit > 0)
+		text = g_strdup_printf("%u %s ticked below, and %s %u %s in Music.", fit, fit == 1 ? "folder is" : "folders are",
+			fit == 1 ? "becomes" : "become", g_hash_table_size(albums), g_hash_table_size(albums) == 1 ? "album" :
+			"albums");
+	else
+		text = g_strdup(all_weak ? "No folder is ticked below, since Axis is not sure of any of them." :
+			"No folder is ticked below.");
+	ADD(whole, axis_web_storage_text(NULL, text));
+	ADD(whole, axis_web_storage_text(NULL, "Nothing on disk changes. An album that is new to Music is added with Get this "
 		"album off, so Axis downloads nothing for it."));
-	ADD(content, axis_web_storage_text(NULL, "A file that does not fit its album is left alone, and the folder's card names "
+	ADD(whole, axis_web_storage_text(NULL, "A file that does not fit its album is left alone, and the folder's card names "
 		"it. When no file fits, Axis lists the folder as not recognized."));
-	if (work->total > (gint64)AXIS_MUSIC_DISK_CONFIRM_MAX) {
+	if (work->more > 0) {
 		g_autofree gchar *more = g_strdup_printf("Axis confirms at most %u folders at once. The other %" G_GINT64_FORMAT
-			" stay in the list: tick and confirm them after these.", AXIS_MUSIC_DISK_CONFIRM_MAX, work->total -
-			AXIS_MUSIC_DISK_CONFIRM_MAX);
+			" stay in the list: tick and confirm them after these.", AXIS_MUSIC_DISK_CONFIRM_MAX, work->more);
 
-		ADD(content, axis_web_storage_text("notice", more));
+		ADD(whole, axis_web_storage_text("notice", more));
 	}
 	form = axis_web_auth_post_form(request, "/music/on-disk/confirm");
 	htmx_element_add_class(HTMX_ELEMENT(form), "pick-form");
 	htmx_element_set_id(HTMX_ELEMENT(form), "disk-confirm");
 	ADD(form, axis_web_auth_hidden("page", page));
 	ADD(form, axis_web_auth_hidden("confirm", "yes"));
+	ADD(form, axis_web_auth_hidden("listed", listed->str));
+	if (work->more > 0) {
+		g_autofree gchar *more = g_strdup_printf("%" G_GINT64_FORMAT, work->more);
+
+		ADD(form, axis_web_auth_hidden("more", more));
+	}
 	ADD(form, confirm_row(request, back));
-	part = proposal_part(work, FALSE);
+	part = proposal_part(request, work, FALSE);
 	if (part != NULL)
 		ADD(form, part);
-	part = proposal_part(work, TRUE);
+	part = proposal_part(request, work, TRUE);
 	if (part != NULL)
 		ADD(form, part);
 	ADD(form, confirm_row(request, back));
-	ADD(content, form);
+	ADD(whole, form);
 	return axis_web_page_respond(request, "Confirm the ticked albums", HTMX_NODE(content));
 }
 
@@ -567,6 +706,23 @@ confirm_done(
 	return axis_web_place_redirect(request, location->str, NULL, NULL);
 }
 
+/* The work of a request, from page @page of the list. */
+static ConfirmWork *
+confirm_work_new(
+	HtmxRequest *request,
+	gint64       page
+){
+	ConfirmWork *work = g_new0(ConfirmWork, 1);
+
+	work->page = (guint)CLAMP(page, 1, (gint64)AXIS_WEB_LIST_PAGE_MAX);
+	work->user = g_strdup(axis_web_request_get_username(request));
+	work->left = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->why = g_array_new(FALSE, FALSE, sizeof(Left));
+	work->was = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->done = g_array_new(FALSE, FALSE, sizeof(gint64));
+	return work;
+}
+
 static HtmxResponse *
 handle_confirm(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
@@ -593,14 +749,9 @@ handle_confirm(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 		return axis_web_place_redirect(request, back, "none-ticked", NULL);
 	}
-	work = g_new0(ConfirmWork, 1);
-	work->page = (guint)CLAMP(page, 1, (gint64)AXIS_WEB_LIST_PAGE_MAX);
+	work = confirm_work_new(request, page);
 	work->every = every;
 	work->confirm = confirm;
-	work->user = g_strdup(axis_web_request_get_username(request));
-	work->left = g_array_new(FALSE, FALSE, sizeof(gint64));
-	work->why = g_array_new(FALSE, FALSE, sizeof(Left));
-	work->done = g_array_new(FALSE, FALSE, sizeof(gint64));
 	if (every) {
 		work->except = g_array_new(FALSE, FALSE, sizeof(gint64));
 		for (i = 0; i < here->len; i++) {
@@ -612,10 +763,35 @@ handle_confirm(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return axis_music_web_dispatch(user_data, request, confirm_run, confirm_done, work, confirm_work_free);
 }
 
+/* Tick all or Untick all of the folders that Axis is not sure of: the page
+ * again, of the folders that it listed.  Nothing is stored. */
+static HtmxResponse *
+handle_confirm_ticks(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	const gchar *tick = htmx_request_get_form_value(request, "tick");
+	g_autoptr(GHashTable) boxes = NULL;
+	g_autoptr(GHashTable) listed = NULL;
+	ConfirmWork *work;
+
+	(void)params;
+	if ((g_strcmp0(tick, "all") != 0 && g_strcmp0(tick, "none") != 0) || !axis_music_web_disk_ticked(request, &boxes) ||
+	    !listed_read(htmx_request_get_form_value(request, "listed"), &listed))
+		return axis_web_error_respond(request, 400, "Not ticked", "Choose what to tick on the page that confirms the "
+			"albums. Nothing was confirmed.");
+	work = confirm_work_new(request, id_of(htmx_request_get_form_value(request, "page")));
+	work->tick_all = strcmp(tick, "all") == 0;
+	work->more = id_of(htmx_request_get_form_value(request, "more"));
+	work->boxes = g_steal_pointer(&boxes);
+	work->ticks = g_steal_pointer(&listed);
+	return axis_music_web_dispatch(user_data, request, confirm_run, confirm_done, work, confirm_work_free);
+}
+
 void
 axis_music_web_disk_confirm_register(
 	AxisMusic *self,
 	AxisWeb   *web
 ){
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/on-disk/confirm", AXIS_WEB_ROUTE_ADMIN, handle_confirm, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/on-disk/confirm/ticks", AXIS_WEB_ROUTE_ADMIN, handle_confirm_ticks,
+		self);
 }

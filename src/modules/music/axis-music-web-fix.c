@@ -63,7 +63,8 @@ axis_music_web_fix_card(
 	if (held > 0) {
 		g_autofree gchar *bytes = axis_web_browser_format_size(held);
 		g_autofree gchar *said = g_strdup_printf("Fix tags keeps %s of files in the recycle folders of your disks now, and "
-			"removes them after their time. While the Music module is off, nothing removes them.", bytes);
+			"removes them after their time. While the Music module is off, nothing removes them. Tag plans says which of them "
+			"Axis keeps without an end, if there are any, and why.", bytes);
 
 		ADD(card, axis_web_storage_text("help", said));
 	}

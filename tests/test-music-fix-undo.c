@@ -1139,8 +1139,17 @@ test_press_to_file(Fixture *fx, gconstpointer data)
 	reply = axis_test_web_request(session, port, "GET", form, viewer, NULL, NULL);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
+	/* Two of its originals have a time that a person gave them: the page says
+	 * that the undo is impossible after it. */
+	sql(fx, "UPDATE import_recycle SET remove_after = now() + interval '1 day' WHERE id > (SELECT min(id) FROM import_recycle)");
+	reply = axis_test_web_request(session, port, "GET", form, admin, NULL, NULL);
+	g_assert_nonnull(strstr(reply.body, "A person let 2 of these originals go. Axis deletes them for good at a cleanup after "));
+	g_assert_nonnull(strstr(reply.body, "and they cannot be put back then."));
+	axis_test_reply_clear(&reply);
+	sql(fx, "UPDATE import_recycle SET remove_after = NULL");
 	reply = axis_test_web_request(session, port, "GET", form, admin, NULL, NULL);
 	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_null(strstr(reply.body, "A person let "));
 	g_assert_nonnull(strstr(reply.body, "Axis puts back 3 original files of 1 album, byte for byte, from the recycle folder."));
 	g_assert_nonnull(strstr(reply.body, "Axis reads every file of an album before the first of them changes places."));
 	g_assert_nonnull(strstr(reply.body, "can still stop an album in the middle."));
@@ -1513,7 +1522,9 @@ test_first_again(Fixture *fx, gconstpointer data)
 {
 	written(fx);
 	looks_right(fx);
-	if (data != NULL)
+	if (data != NULL) {
+		g_autofree gchar *state = NULL;
+
 		sql(fx, "INSERT INTO music_tag_plan (scope, label, made_by, state) VALUES ('all', 'every album', 'alice',"
 			" 'superseded');"
 			"INSERT INTO meta_title (kind, provider, provider_id, title) VALUES ('album', 'musicbrainz',"
@@ -1521,6 +1532,11 @@ test_first_again(Fixture *fx, gconstpointer data)
 			"INSERT INTO music_album (title_id, profile_id) SELECT (SELECT max(id) FROM meta_title), profile_id FROM music_album;"
 			"INSERT INTO music_tag_album (plan_id, album_id, place, state, compared_at, run_id, ended_at) SELECT (SELECT max(id)"
 			" FROM music_tag_plan), (SELECT max(id) FROM music_album), 1, 'written', now(), run_id, now() FROM music_tag_album");
+		/* (Written whole, or in part: its originals wait for the same answer.) */
+		state = g_strdup_printf("UPDATE music_tag_album SET state = '%s', reason = %s WHERE id = (SELECT max(id) FROM"
+			" music_tag_album)", (const gchar *)data, strcmp(data, "written") == 0 ? "NULL" : "'kept_open'");
+		sql(fx, state);
+	}
 	(void)undo_ask(fx, FALSE);
 	run_once(fx);
 	assert_q(fx, "done", "SELECT state FROM music_tag_undo");
@@ -1785,6 +1801,198 @@ test_a_hard_link(Fixture *fx, gconstpointer data)
 		assert_names(fx, i, "O - W");
 }
 
+/* The power goes after the exchange of an undo, and another program emptied the
+ * song: Axis's file is the only copy of the music, and has no end. */
+static void
+b_undo_emptied(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+
+	(void)data;
+	written(fx);
+	(void)undo_ask(fx, FALSE);
+	at(fx, "undone-exchanged", "B", NULL, 0, TRUE);
+	run_until_crash(fx);
+	path = song_path(fx, 3);
+	g_assert_cmpint(truncate(path, 0), ==, 0);
+	run_once(fx);
+	sql(fx, "UPDATE import_recycle SET remove_after = now() - interval '1 minute' WHERE remove_after IS NOT NULL");
+	release(fx);
+	cleanup(fx);
+	{
+		g_autofree gchar *names = names_of(fx, 3);
+
+		g_test_message("the names: %s", names);
+		g_assert_nonnull(strchr(names, 'W'));
+	}
+	/* It is on the page of what Axis keeps, where a person lets it go. */
+	{
+		g_auto(AxisMusicFixKept) kept = { 0 };
+		g_auto(AxisMusicFixKept) ended = { 0 };
+		g_autoptr(GError) error = NULL;
+
+		assert_q(fx, "undone_changed", "SELECT string_agg(o.reason, ' ') FROM music_tag_original o JOIN import_recycle c ON"
+			" c.id = o.recycle_id WHERE c.remove_after IS NULL AND c.how = 'moved'");
+		g_assert_nonnull(axis_music_fix_file_reason_words("undone_changed"));
+		g_assert_true(axis_music_fix_kept_load(fx->music, 0, &kept, &error));
+		g_assert_cmpuint(kept.files, ==, 1);
+		g_assert_true(axis_music_fix_kept_end(fx->music, 0, kept.digest, "alice", &ended, &error));
+		g_assert_no_error(error);
+		sql(fx, "UPDATE import_recycle SET remove_after = now() - interval '1 minute' WHERE remove_after IS NOT NULL");
+		release(fx);
+		cleanup(fx);
+		assert_names(fx, 3, "O+ - -");
+	}
+}
+
+/* The same after a program that wrote other tags alone: the song has its audio,
+ * and Axis's file has its period. */
+static void
+b_undo_tagged(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	written(fx);
+	(void)undo_ask(fx, FALSE);
+	at(fx, "undone-exchanged", "B", NULL, 0, TRUE);
+	run_until_crash(fx);
+	fx->target = 3;
+	act(fx, 'p');
+	run_once(fx);
+	assert_names(fx, 3, "O+ - W");
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_original");
+	assert_q(fx, "1", "SELECT count(*) FROM import_recycle c JOIN music_tag_file f ON f.temp_inode = c.inode WHERE f.rel_path"
+		" LIKE '%/03.mp3' AND c.remove_after > now()");
+}
+
+/* A person let the originals of a held album go.  Until they are deleted, an undo
+ * can still be confirmed, says until when, and holds them again; after that
+ * there is nothing to undo with, and the page says so. */
+static void
+b_after_let_go(Fixture *fx, gconstpointer data)
+{
+	const gboolean late = data != NULL;
+	g_auto(AxisMusicFixKept) kept = { 0 };
+	g_auto(AxisMusicFixKept) ended = { 0 };
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	g_autoptr(GError) error = NULL;
+
+	written(fx);
+	looks_right(fx);
+	time_passes(fx);
+	act(fx, 's');
+	release(fx);
+	assert_let_go(fx, "0");
+	look(fx, TRUE, &undo);
+	g_assert_cmpuint(undo.can, ==, 2);
+	g_assert_cmpuint(undo.let, ==, 0);
+	axis_music_fix_undo_clear(&undo);
+	g_assert_true(axis_music_fix_kept_load(fx->music, 0, &kept, &error));
+	g_assert_cmpuint(kept.files, ==, 3);
+	g_assert_true(axis_music_fix_kept_end(fx->music, 0, kept.digest, "alice", &ended, &error));
+	g_assert_no_error(error);
+	if (late) {
+		sql(fx, "UPDATE import_recycle SET remove_after = now()");
+		cleanup(fx);
+		look(fx, TRUE, &undo);
+		g_assert_cmpuint(undo.can, ==, 0);
+		g_assert_cmpuint(undo.left->len, ==, 3);
+		assert_names(fx, 2, "W - -");
+		return;
+	}
+	look(fx, TRUE, &undo);
+	g_assert_cmpuint(undo.can, ==, 2);
+	g_assert_cmpuint(undo.let, ==, 2);
+	g_assert_cmpint(undo.let_at, >, g_get_real_time() / G_USEC_PER_SEC + 23 * 3600);
+	(void)undo_ask(fx, TRUE);
+	/* The two that it takes, and not the one of the song that is gone. */
+	assert_q(fx, "2", "SELECT count(*) FROM import_recycle WHERE how = 'linked' AND remove_after IS NULL");
+	/* Nothing on the page can be let go while the undo has the album. */
+	axis_music_fix_kept_clear(&kept);
+	g_assert_true(axis_music_fix_kept_load(fx->music, 0, &kept, &error));
+	g_assert_cmpuint(kept.files, ==, 0);
+	run_once(fx);
+	assert_names(fx, 2, "O - W");
+	assert_names(fx, 3, "O - W");
+}
+
+/* A person has the page of a held album open when its undo is confirmed: their
+ * yes ends nothing, so that the undo has its originals. */
+static void
+b_let_go_beside_undo(Fixture *fx, gconstpointer data)
+{
+	g_auto(AxisMusicFixKept) kept = { 0 };
+	g_auto(AxisMusicFixKept) ended = { 0 };
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	written(fx);
+	looks_right(fx);
+	time_passes(fx);
+	act(fx, 's');
+	release(fx);
+	g_assert_true(axis_music_fix_kept_load(fx->music, 0, &kept, &error));
+	g_assert_cmpuint(kept.files, ==, 3);
+	(void)undo_ask(fx, TRUE);
+	g_assert_false(axis_music_fix_kept_end(fx->music, 0, kept.digest, "alice", &ended, &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED);
+	assert_q(fx, "0", "SELECT count(remove_after) FROM import_recycle");
+	run_once(fx);
+	assert_names(fx, 2, "O - W");
+	assert_names(fx, 3, "O - W");
+}
+
+static void
+slow_removal(gpointer data)
+{
+	Fixture *fx = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn;
+
+	g_usleep(1500 * 1000);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM import_recycle WHERE state = 'kept' FOR UPDATE NOWAIT", 0, NULL, NULL,
+		&error));
+	g_assert_no_error(error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(fx->t->pool, conn);
+}
+
+/* A disk hangs in the middle of a removal: the row's lock and the connection's
+ * transaction end after a while, and what became of the file is recorded. */
+static void
+b_idle_limit(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	written(fx);
+	looks_right(fx);
+	time_passes(fx);
+	release(fx);
+	sql(fx, "UPDATE import_recycle SET remove_after = NULL WHERE id <> (SELECT min(id) FROM import_recycle)");
+	axis_import_cleanup_test_idle_ms(300);
+	axis_volume_write_test_removing_hook(slow_removal, fx);
+	cleanup(fx);
+	axis_volume_write_test_removing_hook(NULL, NULL);
+	axis_import_cleanup_test_idle_ms(0);
+	assert_q(fx, "1", "SELECT count(*) FROM import_recycle WHERE state = 'removed' AND note IS NULL");
+}
+
+/* After a restart, one undone album has a song without a library folder: the
+ * pass goes on with the others, and is no error. */
+static void
+b_undone_unloadable(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	written(fx);
+	(void)undo_ask(fx, FALSE);
+	run_once(fx);
+	assert_undone(fx);
+	act(fx, 'B');
+	sql(fx, "UPDATE music_tag_file SET root_id = NULL, library_file_id = NULL WHERE rel_path LIKE '%/01.mp3'");
+	release(fx);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1847,12 +2055,20 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-lost-for-good", Fixture, NULL, test_lost_for_good);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-beside-right", Fixture, NULL, test_right_first);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-first-again", Fixture, NULL, test_first_again);
-	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-first-stands", Fixture, "another", test_first_again);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-first-stands", Fixture, "written", test_first_again);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-first-stands-in-part", Fixture, "part_written", test_first_again);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-away-while-off", Fixture, NULL, test_away_while_off);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-original-opened", Fixture, NULL, test_original_opened);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-later-beside-yes", Fixture, NULL, test_later_beside_yes);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-cleanup-first", Fixture, NULL, test_cleanup_first);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-cleanup-session", Fixture, NULL, test_cleanup_session);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-cleanup-locked", Fixture, NULL, test_cleanup_locked);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/undo-emptied", Fixture, NULL, b_undo_emptied);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/undone-unloadable", Fixture, NULL, b_undone_unloadable);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/undo-tagged", Fixture, NULL, b_undo_tagged);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/undo-after-let-go", Fixture, NULL, b_after_let_go);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/undo-after-let-go-late", Fixture, "late", b_after_let_go);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/let-go-beside-undo", Fixture, NULL, b_let_go_beside_undo);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/second/cleanup-idle-limit", Fixture, NULL, b_idle_limit);
 	return g_test_run();
 }

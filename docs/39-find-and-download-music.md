@@ -953,16 +953,24 @@ the originals are removed, this version of Axis can't bring the old tags back.
 Axis keeps each original for as long as **Keep replaced files** says, and at
 least a day, counted from the end of the write of its album. The album's page
 says until when. Then Axis reads every song of the album. If each song is the
-file that Axis wrote, or has the audio of its original with other tags, the next
-hourly cleanup removes the album's originals, all of them together. This goes on
-when Fix tags is switched off, and stops while the Music module is off.
+file that Axis wrote, or has the audio of its original with other tags that a
+player can read past, the next hourly cleanup removes the album's originals,
+all of them together. Right before that, the cleanup checks that the song is
+still the file that Axis read. This goes on when Fix tags is switched off, and
+stops while the Music module is off.
 
 Axis keeps an original longer in these cases:
 
-- The album is the first one, until you select **They look right**.
+- The album is the first one, until you select **They look right**. If you
+  remove the album from Axis, that answer isn't needed any more, and the rule for
+  removed albums applies.
 - The album is written in part, until a later run writes it whole.
 - A song isn't at its place on the disk, is on another disk, or no longer has
-  the audio of its original. The original can then be the only good copy.
+  the audio of its original where a player finds it. The original can then be
+  the only good copy.
+- Axis can't open the song or its folder, for example because the folder is a
+  symbolic link now, or its rights changed. The other albums of the disk aren't
+  affected.
 - Something changed an original in the recycle folder. Axis leaves both files
   where they are, and changes neither.
 - The disk is offline or read-only, or another program holds the song.
@@ -971,7 +979,8 @@ Axis keeps an original longer in these cases:
 One such song keeps the originals of the whole album, without an end. The
 album's page and the page of the run say which file it is and why, and a notice
 says so for a week. Axis looks at the album again each day. When every song is
-as it should be, the originals go.
+as it should be, the originals go. If you know better, you can
+[let them go yourself](#let-originals-go-that-axis-keeps).
 
 After a restart of the server, Axis can find that the power was cut before the
 disk had stored a song that it wrote. It then puts that song's original back,
@@ -980,9 +989,37 @@ keeps the others of the album, and says so in the album's history.
 If you remove an album from Axis, the same check decides about its originals,
 once **Keep replaced files** has passed since the removal, and at least a day. If
 a song is missing or damaged, or you moved the songs to the recycle folder with
-the album, Axis keeps the originals without an end. They are in the
-`.axis-recycle` folder at the top of the disk, and no page of Axis lists them
-then.
+the album, Axis keeps the originals without an end. The page **Originals that
+Axis keeps** still lists them, with the name that the album had. They are in the
+`.axis-recycle` folder at the top of the disk.
+
+#### Let originals go that Axis keeps
+
+Axis never gives up an original that can be the only good copy, so the ones
+that it keeps without an end take up room until you decide. Let them go if you
+played the songs and they are fine, or if you don't want the album any more:
+
+1. Open **Media**, then **Music**, then **Tag plans**.
+2. In the **Originals that Axis keeps** card, select **See these originals**.
+   The card is there only while Axis keeps such originals. The page says for
+   each album which file is the reason, and since when.
+3. Select **Let these originals go** for one album, or **Let all of these
+   originals go** at the end of the page.
+4. Read how many originals go, of which albums, and when. Then select **Let
+   these originals go**.
+
+Like every replaced file, the originals then stay in the recycle folder for as
+long as **Keep replaced files** says, and at least a day. The next hourly
+cleanup after that deletes them for good, whatever the songs are by then. Until
+then, you can copy them from the `.axis-recycle` folder. After that, you can't
+get them back.
+
+An undo needs the originals. After you let them go, you can still undo the album
+until the date on its page, and Axis then holds them again. After they are
+deleted, Axis can't undo it.
+
+You can also delete such originals from the `.axis-recycle` folder yourself.
+Axis notices within a day, and no longer counts them.
 
 Axis can't undo what it wrote to an album that you removed. Undo it first if you
 want the old tags back.
@@ -1030,7 +1067,7 @@ Axis doesn't write an album in these cases, and the plan says which one it is:
 | It changed since its plan | Compare the album again |
 | Its files are on more than one disk | Nothing: Axis leaves the album as it is |
 | There is not room on its disk | Free some room, or raise the share in **Music settings** |
-| The originals that Fix tags keeps took up its share of the room | Too many of them wait for your answer, or are of albums that are written in part. Decide about those albums, or raise the share in **Music settings**. Then compare the album again |
+| The originals that Fix tags keeps took up its share of the room | Too many of them wait for your answer, are of albums that are written in part, or are kept because a song isn't as it should be. Decide about those albums, [let the originals go](#let-originals-go-that-axis-keeps), or raise the share in **Music settings**. Then compare the album again |
 
 ### Choose what Fix tags keeps in every album
 
@@ -1615,7 +1652,8 @@ it.
   room, are covered by `tests/test-music-fix-release.c`. The page of a run and
   the notices are covered by `tests/test-web-music.c`
   (`/web/music/tag-run-progress`, `/web/music/tag-run-notices`,
-  `/web/music/tag-run-kept`, `/web/music/tag-remove-says`). Not tested: a period
+  `/web/music/tag-run-kept`, `/web/music/tag-kept-let-go`,
+  `/web/music/tag-remove-says`). Not tested: a period
   that really passes (the tests set the time), and two disks in one run.
 - Undoing an album or a run is covered by `tests/test-music-fix-undo.c`, on files
   that the tests make: each song byte for byte the file that it was, Axis ended

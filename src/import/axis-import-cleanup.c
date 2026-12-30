@@ -12,6 +12,8 @@
  * the file at its recorded place, when it is the regular file recorded
  * (inode and size), reached through a write guard of its volume without a
  * link or another filesystem.  Something else there is left alone and noted.
+ * A row can name the file that made the recycled one needless (stands_*): the
+ * recycled one goes only while that file is what it was.
  * Nothing is removed while storage is read-only (the guard refuses), and a
  * volume that is offline is simply looked at again next time.
  *
@@ -91,6 +93,18 @@ may_purge(
 		AXIS_PLUGIN_GUARD_PASS;
 }
 
+/* How long the removal of one file may take before the database gives its row's
+ * lock up: a disk that hangs must not keep a connection, and the rows that
+ * PostgreSQL's vacuum could clear, for as long as it hangs.  What became of the
+ * file is recorded all the same. */
+static guint idle_ms = 60 * 60 * 1000;
+
+void
+axis_import_cleanup_test_idle_ms(guint ms)
+{
+	idle_ms = ms != 0 ? ms : 60 * 60 * 1000;
+}
+
 /* A connection with a transaction open, which has a row locked. */
 typedef struct
 {
@@ -125,6 +139,7 @@ still_due(
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GError) local = NULL;
 	const gchar *params[1] = { row };
+	g_autofree gchar *idle = g_strdup_printf("SET LOCAL idle_in_transaction_session_timeout = %u", idle_ms);
 	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 
 	if (conn == NULL)
@@ -134,7 +149,7 @@ still_due(
 	(*own)->conn = conn;
 	*due = FALSE;
 	if (!axis_db_conn_begin(conn, error) ||
-	    !axis_db_conn_exec(conn, "SET LOCAL idle_in_transaction_session_timeout = 0", 0, NULL, NULL, error))
+	    !axis_db_conn_exec(conn, idle, 0, NULL, NULL, error))
 		return FALSE;
 	if (!axis_db_conn_exec(conn, "SELECT 1 FROM import_recycle WHERE id = $1::bigint AND state = 'kept' AND remove_after"
 	        " <= now() FOR UPDATE", 1, params, &rows, &local)) {
@@ -148,6 +163,58 @@ still_due(
 	*due = axis_db_result_get_n_rows(rows) > 0;
 	return TRUE;
 }
+
+/* What the look at the file that made a recycled one needless found. */
+typedef enum
+{
+	STANDS,		/* it is what it was, or the row names none */
+	STANDS_NOT,	/* it is another now, or cannot be looked at */
+	STANDS_AWAY	/* its disk does not answer */
+} Stands;
+
+/* Looks at the file that row @i's stands_* name, just before the recycled one
+ * goes. */
+static Stands
+look_stands(
+	AxisVolumeGuard *guard,
+	AxisDbResult    *rows,
+	guint            i
+){
+	const gchar *stored = axis_db_result_get_text(rows, i, 8);
+	g_autoptr(GString) bytes = NULL;
+	g_autofree gchar *folder = NULL;
+	const gchar *name;
+	gint64 was[4] = { 0, 0, 0, 0 };
+	gboolean same;
+	struct stat st;
+	gchar *slash;
+	gint dir;
+	guint k;
+
+	if (stored == NULL)
+		return STANDS;
+	if (!axis_library_name_decode(stored, &bytes) || memchr(bytes->str, '\0', bytes->len) != NULL)
+		return STANDS_NOT;
+	for (k = 0; k < G_N_ELEMENTS(was); k++)
+		axis_db_result_get_int64(rows, i, 9 + k, &was[k]);
+	slash = strrchr(bytes->str, '/');
+	folder = slash != NULL ? g_strndup(bytes->str, (gsize)(slash - bytes->str)) : g_strdup("");
+	name = slash != NULL ? slash + 1 : bytes->str;
+	dir = axis_volume_guard_open_dir(guard, folder, NULL);
+	same = dir >= 0 && fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && (gint64)st.st_ino == was[0] &&
+		(gint64)st.st_size == was[1] && (gint64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec == was[2] &&
+		(gint64)st.st_ctim.tv_sec * 1000000000 + st.st_ctim.tv_nsec == was[3];
+	if (dir >= 0)
+		close(dir);
+	if (same)
+		return STANDS;
+	return axis_volume_guard_check(guard, NULL) ? STANDS_NOT : STANDS_AWAY;
+}
+
+/* The recycled file stays, and has no end any more: whoever gave it one looks
+ * again. */
+#define TAKE_BACK "UPDATE import_recycle SET remove_after = NULL, stands_path = NULL, stands_inode = NULL, stands_size = NULL," \
+	" stands_mtime_ns = NULL, stands_ctime_ns = NULL WHERE id = $1::bigint AND state = 'kept' AND stands_path IS NOT NULL"
 
 #define WHAT_BECAME "UPDATE import_recycle SET state = $2, removed_at = now(), note = $3 WHERE id = $1::bigint AND state = 'kept'"
 
@@ -199,7 +266,7 @@ remove_due(
 			g_clear_pointer(&rows, axis_db_result_free);
 			if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path, c.inode, c.size,"
 			        " CASE WHEN $4::boolean THEN coalesce(plugin_title_of_import(c.import_id), c.label) END, c.original_path,"
-			        " v.path FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
+			        " v.path, c.stands_path, c.stands_inode, c.stands_size, c.stands_mtime_ns, c.stands_ctime_ns FROM import_recycle c LEFT JOIN volume v ON v.id = c.volume_id"
 			        " WHERE c.state = 'kept' AND c.remove_after IS NOT NULL AND c.remove_after <= now()"
 			        " AND ($1::bigint = 0 OR c.import_id = $1::bigint) AND NOT (c.volume_id = ANY ($2::bigint[]))"
 			        " AND NOT (c.id = ANY ($3::bigint[]))"
@@ -241,6 +308,7 @@ remove_rows(
 		const gchar *more[3];
 		AxisVolumeRecycledOutcome outcome;
 		AxisVolumeGuard *guard;
+		Stands stands;
 		gint64 row = 0;
 		gint64 volume = 0;
 		gint64 inode = 0;
@@ -289,6 +357,21 @@ remove_rows(
 		if (!due) {
 			/* (It is not in the next batch of this cleanup either.) */
 			g_string_append_printf(held, "%s%" G_GINT64_FORMAT, held->len > 1 ? "," : "", row);
+			continue;
+		}
+		stands = look_stands(guard, rows, i);
+		if (stands == STANDS_AWAY) {
+			gint64 *key = g_new(gint64, 1);
+
+			*key = volume;
+			g_hash_table_add(away, key);
+			continue;
+		}
+		if (stands == STANDS_NOT) {
+			more[0] = axis_db_result_get_text(rows, i, 0);
+			g_message("import cleanup: a recycled file stays, since the file that made it needless changed");
+			if (!axis_db_conn_exec(own->conn, TAKE_BACK, 1, more, NULL, error) || !axis_db_conn_commit(own->conn, error))
+				return FALSE;
 			continue;
 		}
 		if (!axis_volume_write_remove_recycled(guard, (const gchar *const *)parts, (guint64)inode, (guint64)size,

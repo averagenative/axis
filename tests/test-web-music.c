@@ -5510,6 +5510,178 @@ test_disk_confirm(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 4);
 }
 
+/* The value of the hidden field @name in @body. */
+static gchar *
+hidden_value(
+	const gchar *body,
+	const gchar *name
+){
+	g_autofree gchar *field = input_named(body, name);
+	const gchar *value;
+
+	g_assert_nonnull(field);
+	value = strstr(field, "value=\"");
+	g_assert_nonnull(value);
+	value += strlen("value=\"");
+	return g_strndup(value, strcspn(value, "\""));
+}
+
+/*
+ * Tick all and Untick all of the folders that Axis is not sure of, on the
+ * confirmation: exactly their boxes change, the others stay as the person left
+ * them, and nothing is stored.  Confirmed with all of them ticked, each gets
+ * its own answer as one yes gives it.  The page says what becomes of a folder
+ * left unticked, and that is what does.
+ */
+static void
+test_disk_confirm_ticks(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const path = "/music/on-disk/confirm/ticks";
+	AxisTestReply reply;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *listed = NULL;
+	g_autofree gchar *kept = NULL;
+	const gchar *weak;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	gint64 files;
+	gint64 songs;
+	gint64 albums;
+	gint64 changed;
+
+	(void)data;
+	add_folders(fx, root, title, "Fits", 3, 0, "near", "This may be it: not all of the tags name it.");
+	add_folders(fx, root, title, "Extra", 38, 2, "extra", "This may be Copperfen Nights (2019) by Bo Sample, but 2 files "
+		"are not tracks of it: 11 Unheard Of 11.flac and 12 Unheard Of 12.flac.");
+	add_folders(fx, root, title, "Edition", 2, 0, "release_other", "The tags name another edition.");
+	files = query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'");
+	songs = query_int(fx, "SELECT count(*) FROM music_file");
+	albums = query_int(fx, "SELECT count(*) FROM music_album");
+
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", "every=yes&page=2");
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("disk-unsure.html", reply.body);
+	assert_contains(reply.body, "3 folders are ticked below, and become 1 album in Music.");
+	weak = strstr(reply.body, "id=\"confirm-unsure\"");
+	g_assert_nonnull(weak);
+	assert_contains(weak, "40 to look at first");
+	assert_contains(weak, "A folder that you leave unticked stays in the list as a question: its files stay on disk and "
+		"nothing is removed, but its songs that are not in Music yet do not show there until you confirm the album.");
+	/* The two buttons are that group's, and work with script and without. */
+	assert_contains(weak, ">Tick all 40</button>");
+	assert_contains(weak, ">Untick all</button>");
+	g_assert_cmpuint(occurrences(reply.body, "formaction=\"/music/on-disk/confirm/ticks\""), ==, 2);
+	g_assert_cmpuint(occurrences(reply.body, "hx-post=\"/music/on-disk/confirm/ticks\""), ==, 2);
+	/* Confirm is above the folders and below them. */
+	g_assert_cmpuint(occurrences(reply.body, ">Confirm</button>"), ==, 2);
+	assert_contains(weak, ">Confirm</button>");
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 3);
+	listed = hidden_value(reply.body, "listed");
+	axis_test_reply_clear(&reply);
+
+	/* One that fits was unticked by hand: it stays so. */
+	form = g_strdup_printf("confirm=yes&page=2&listed=%s&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT "&folder-%"
+		G_GINT64_FORMAT "=%" G_GINT64_FORMAT "&tick=all", listed, unit_named(fx, "Fits/001"), title, unit_named(fx,
+		"Fits/002"), title);
+	reply = post_as(fx, fx->admin, DISK_LIST, path, form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("disk-unsure-ticked.html", reply.body);
+	assert_csp_clean(reply.body);
+	(void)axis_test_web_assert_tables(reply.body);
+	g_assert_cmpuint(occurrences(reply.body, "name=\"folder-"), ==, 43);
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 42);
+	g_assert_true(box_ticked(reply.body, unit_named(fx, "Fits/001")));
+	g_assert_false(box_ticked(reply.body, unit_named(fx, "Fits/003")));
+	g_assert_true(box_ticked(reply.body, unit_named(fx, "Edition/002")));
+	assert_contains(reply.body, "42 folders are ticked below, and Axis is not sure of 40 of them.");
+	kept = hidden_value(reply.body, "page");
+	g_assert_cmpstr(kept, ==, "2");
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 43);
+	all = boxes_form(reply.body, TRUE);
+	axis_test_reply_clear(&reply);
+
+	/* Untick all: those that fit stay as they were. */
+	g_free(form);
+	form = g_strdup_printf("page=2&more=7&listed=%s&tick=none%s", listed, all);
+	reply = post_as(fx, fx->admin, DISK_LIST, path, form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 2);
+	assert_contains(reply.body, "2 folders are ticked below, and become 1 album in Music.");
+	/* (What a longer list has beyond the page is still said.) */
+	assert_contains(reply.body, "The other 7 stay in the list");
+	axis_test_reply_clear(&reply);
+
+	/* A folder that changed meanwhile is named, each time. */
+	changed = unit_named(fx, "Extra/038");
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_disk_unit SET state = 'not_recognized' WHERE id = %"
+			G_GINT64_FORMAT, changed);
+		g_autofree gchar *again = NULL;
+		guint i;
+
+		axis_test_db_exec(fx->t->db, sql);
+		for (i = 0; i < 2; i++) {
+			g_free(again);
+			again = g_strdup_printf("page=2&listed=%s&tick=all", listed);
+			reply = post_as(fx, fx->admin, DISK_LIST, path, again);
+			g_assert_cmpuint(reply.status, ==, 200);
+			assert_contains(reply.body, "Extra/038: it no longer waits for an answer.");
+			assert_contains(reply.body, "39 folders are ticked below, and Axis is not sure of any of them.");
+			g_free(listed);
+			listed = hidden_value(reply.body, "listed");
+			axis_test_reply_clear(&reply);
+		}
+		g_free(sql);
+		sql = g_strdup_printf("UPDATE music_disk_unit SET state = 'asked' WHERE id = %" G_GINT64_FORMAT, changed);
+		axis_test_db_exec(fx->t->db, sql);
+	}
+
+	/* What is not the page's button, or not its folders; and a viewer. */
+	{
+		static const gchar *const bad[] = { "tick=some&listed=1-2", "tick=all", "tick=all&listed=1", "tick=all&listed=1-x",
+			"tick=all&listed=1-2&folder-x=1" };
+		g_autoptr(GString) many = g_string_new("tick=all&listed=1-2");
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+			reply = post_as(fx, fx->admin, DISK_LIST, path, bad[i]);
+			g_assert_cmpuint(reply.status, ==, 400);
+			axis_test_reply_clear(&reply);
+		}
+		for (i = 0; i < 600; i++)
+			g_string_append_printf(many, ",%u-2", 1000 + i);
+		reply = post_as(fx, fx->admin, DISK_LIST, path, many->str);
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->viewer, "/music", path, "tick=all&listed=1-2");
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Confirmed: one answer for each, by the path of a single yes. */
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&page=2&listed=%s%s", listed, all);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/music/on-disk?show=asked&page=2&confirmed=42");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE state = 'pending' AND decided_by = 'root'"
+		" AND answer_title_id = candidates[1] AND path ~ '^(Extra|Edition)/'"), ==, 40);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: music folder *: answered *"), ==, 42);
+
+	/* The one left unticked: still a question, its files there, and neither
+	 * a song nor an album made of it. */
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file WHERE state = 'present'"), ==, files);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file"), ==, songs);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, albums);
+	reply = get_as(fx, fx->admin, DISK_LIST);
+	assert_contains(reply.body, "Fits/003");
+	axis_test_reply_clear(&reply);
+}
+
 /*
  * A folder that changed since the page was shown is left out and named, with
  * the way to it, and never answered blind: one answered, one that Axis
@@ -13375,6 +13547,137 @@ test_tag_run_kept(Fixture *fx, gconstpointer data)
 	assert_notice(fx, NULL, "Fix tags is done");
 }
 
+#define KEPT "/music/tags/kept"
+
+/*
+ * Spec (music): A person can end a hold.  The page of the originals that Axis
+ * keeps says of which albums they are and why; one press, on a page that says
+ * what goes and when, ends the hold of what that page showed, and of nothing
+ * else.  Nobody but an administrator can, and nothing without the press.
+ */
+static void
+test_tag_kept_let_go(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *ask = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *all = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	many_ready(fx, 3);
+	/* Nothing is kept: no card, and a page that says so. */
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_lacks(reply.body, "id=\"kept\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, KEPT);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis keeps no original without an end now.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at)"
+		" VALUES (1, 'done', '{release}', 50, 'alice', now());"
+		"UPDATE music_tag_album SET run_id = 1, state = 'written', ended_at = now(); " ORIGINALS
+		"INSERT INTO music_tag_original (recycle_id, reason, since, looked_at) SELECT recycle_id, 'song_gone', '2026-12-28"
+		" 10:00:00+00', now() FROM music_tag_file WHERE recycle_id IS NOT NULL AND tag_album_id < (SELECT max(id) FROM"
+		" music_tag_album);"
+		/* The second one's album is gone from Axis. */
+		"UPDATE music_tag_original SET album_id = 990001, until = now(), rel_path = 'x', inode = 1, temp_name = 'x', label = 'Copperfen <Nights> by Bo Sample' WHERE"
+		" recycle_id = (SELECT max(recycle_id) FROM music_tag_original);"
+		"UPDATE import_recycle SET owner_id = 990001 WHERE id = (SELECT max(recycle_id) FROM music_tag_original);"
+		"UPDATE music_tag_file SET recycle_id = NULL WHERE recycle_id = (SELECT max(recycle_id) FROM music_tag_original)");
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_contains(reply.body, "Axis keeps the originals of 2 albums without an end, because a song is not as it should be: 2 "
+		"original files, ");
+	assert_contains(reply.body, "href=\"" KEPT "\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, KEPT);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Paper Album ");
+	assert_contains(reply.body, "Copperfen &lt;Nights&gt; by Bo Sample");
+	assert_contains(reply.body, "The album was removed from Axis.");
+	assert_contains(reply.body, "since 2026-12-28");
+	assert_contains(reply.body, "The song is gone from its place.");
+	assert_contains(reply.body, "Let all of these originals go");
+	assert_csp_clean(reply.body);
+	save_page("tag-kept.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* The card on the album's own page leads to its own question. */
+	first = g_strdup_printf("%" G_GINT64_FORMAT, query_int(fx, "SELECT album_id FROM music_tag_album ORDER BY id LIMIT 1"));
+	ask = g_strdup_printf(KEPT "/let-go?album=%s", first);
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/tags/albums/%s", first);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, ask);
+		axis_test_reply_clear(&reply);
+	}
+	reply = get_as(fx, fx->admin, ask);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis stops keeping the originals of 1 album: 1 original file, ");
+	assert_contains(reply.body, " more. Then the next hourly cleanup deletes them for good.");
+	assert_contains(reply.body, "After it, this cannot be taken back.");
+	assert_contains(reply.body, "After the period, Axis cannot put the old tags back.");
+	assert_contains(reply.body, "Paper Album ");
+	assert_lacks(reply.body, "Copperfen");
+	assert_csp_clean(reply.body);
+	save_page("tag-kept-let-go.html", reply.body);
+	digest = value_named(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("digest=%s&album=%s", digest, first);
+	/* A viewer, a press without the page's token, one without what was shown,
+	 * and one of another set: nothing. */
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *other = g_strdup_printf("digest=%s", digest);
+
+		reply = i == 0 ? get_as(fx, fx->viewer, KEPT) : post_as(fx, fx->admin, i == 1 ? NULL : "/music/tags", KEPT "/let-go",
+			i == 2 ? "album=0" : i == 3 ? other : form);
+		g_assert_cmpuint(reply.status, ==, i == 2 ? 400 : i == 3 ? 303 : 403);
+		if (i == 3)
+			assert_contains(axis_test_reply_header(&reply, "Location"), "kept-changed");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, "SELECT count(remove_after) FROM import_recycle"), ==, 0);
+	}
+	/* What was shown is not so any more. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_original SET reason = 'song_changed'");
+	press_as_admin(fx, KEPT "/let-go", form, "kept-changed");
+	g_assert_cmpint(query_int(fx, "SELECT count(remove_after) FROM import_recycle"), ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_original SET reason = 'song_gone'");
+	press_as_admin(fx, KEPT "/let-go", form, "let-go");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE remove_after > now() + interval '23 hours'"), ==, 1);
+	press_as_admin(fx, KEPT "/let-go", form, "kept-changed");
+	reply = get_as(fx, fx->admin, KEPT "?done=let-go");
+	assert_contains(reply.body, "Saved. The recycle folders keep these originals for the time that the page said");
+	assert_lacks(reply.body, "Paper Album ");
+	assert_contains(reply.body, "Copperfen");
+	axis_test_reply_clear(&reply);
+	/* The album's page and the page that removes it say when they go. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/tags/albums/%s", first);
+		g_autofree gchar *remove = g_strdup_printf("/music/albums/%s/remove", first);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "A person let them go. Axis removes them at the first cleanup of the recycle folders after ");
+		assert_lacks(reply.body, "let-go?album=");
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, remove);
+		assert_contains(reply.body, "of Fix tags, which a person let go, is deleted for good after ");
+		axis_test_reply_clear(&reply);
+	}
+	/* All that is left, at once: the one of the album that is gone. */
+	g_clear_pointer(&digest, g_free);
+	reply = get_as(fx, fx->admin, KEPT "/let-go");
+	digest = value_named(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	all = g_strdup_printf("digest=%s&album=0", digest);
+	press_as_admin(fx, KEPT "/let-go", all, "let-go");
+	/* The third album's, which nothing holds, never had an end. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE remove_after IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE 'Let 1 original file of Fix tags go%'"), ==,
+		2);
+}
+
 /*
  * Spec (music): The removal of an album says what becomes of the originals that
  * Fix tags keeps of it: how many, how large, when they go, and which are kept.
@@ -13776,6 +14079,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk", Fixture, NULL, test_on_disk);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-ticks", Fixture, NULL, test_disk_ticks);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm", Fixture, NULL, test_disk_confirm);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm-ticks", Fixture, NULL, test_disk_confirm_ticks);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm-changed", Fixture, NULL, test_disk_confirm_changed);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm-refused", Fixture, NULL, test_disk_confirm_refused);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-many", Fixture, NULL, test_disk_many);
@@ -13879,6 +14183,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-undo-blocks", Fixture, WITH_IMPORTS, test_tag_undo_blocks);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-notices", Fixture, WITH_IMPORTS, test_tag_run_notices);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-kept", Fixture, WITH_IMPORTS, test_tag_run_kept);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-kept-let-go", Fixture, WITH_IMPORTS, test_tag_kept_let_go);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-remove-says", Fixture, WITH_IMPORTS, test_tag_remove_says);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hostile", Fixture, NULL, test_tag_plan_hostile);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-navidrome-ids", Fixture, WITH_NAVIDROME, test_tag_plan_navidrome);
