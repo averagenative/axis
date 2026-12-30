@@ -231,8 +231,9 @@ time, and no folder is marked as not recognized.
 When the job has no folder left to read or match, it records how it chose the
 release of each album that it recognized: by the release id in the tags, as
 the only release that the files fit, or as the best of several. Axis keeps
-this for a later feature that corrects tags, and shows it nowhere yet. For an
-album whose releases Axis never fetched, such as one that it recognized by
+this for
+[Fix tags](39-find-and-download-music.md#fix-the-tags-of-files-in-your-library).
+For an album whose releases Axis never fetched, such as one that it recognized by
 its release id, this costs one more question to MusicBrainz, or a few for an
 album with many releases. So after an update, the job may ask MusicBrainz for
 some time although every folder is recognized. Its line on the **Jobs** page

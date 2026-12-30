@@ -144,11 +144,15 @@ Each item links to its page in the [user guide](docs/README.md).
   album's format profile accepts. Its import checks every audio file from
   inside, matches the files to a release of the album, and files only the
   songs the album lacks in its Music folder, as Artist/Album/NN - Title; a
-  download that brings part of an album waits for you. It doesn't write
-  tags yet.
-  ([Find and download music](docs/39-find-and-download-music.md))
+  download that brings part of an album waits for you. It writes
+  MusicBrainz's facts into the tags of the MP3 and FLAC songs that it
+  files. For the songs that you already have, it shows what it would
+  change, and writes only what you confirm; that is off until you switch it
+  on, and can be undone while the originals are kept.
+  ([Find and download music](docs/39-find-and-download-music.md),
+  [Fix the tags of files in your library](docs/39-find-and-download-music.md#fix-the-tags-of-files-in-your-library))
 
-Planned and not built: writing music tags, the rest of books, audiobooks,
+Planned and not built: renaming music files, the rest of books, audiobooks,
 games, moving files between disks, audio conversion and subtitles. The roadmap is in
 [`openspec/project.md`](openspec/project.md).
 

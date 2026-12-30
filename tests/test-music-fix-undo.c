@@ -194,6 +194,30 @@ test_bytes(Fixture *fx, gconstpointer data)
 	assert_original(fx, 1);
 }
 
+/* The mode, the group, the access list, the attribute and the time of each
+ * file are its own again. */
+static void
+test_undo_attributes(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	give_attributes(fx);
+	make_album(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_written(fx);
+	/* (The write's time is the new file's.) */
+	assert_attributes(fx, 1, FALSE);
+	(void)undo_ask(fx, FALSE);
+	run_once(fx);
+	assert_undone(fx);
+	for (i = 1; i <= SONGS; i++)
+		assert_attributes(fx, i, TRUE);
+}
+
 /* A run's undo is that of its albums. */
 static void
 test_run(Fixture *fx, gconstpointer data)
@@ -2000,6 +2024,7 @@ main(int argc, char **argv)
 
 	g_test_init(&argc, &argv, NULL);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-bytes", Fixture, NULL, test_bytes);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-attributes", Fixture, NULL, test_undo_attributes);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-run", Fixture, NULL, test_run);
 	for (i = 0; i < G_N_ELEMENTS(crashes); i++)
 		add_case("/music/fix/crash-undo-", crashes[i].name, &crashes[i], test_crash);

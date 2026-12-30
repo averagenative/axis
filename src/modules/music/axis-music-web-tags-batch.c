@@ -94,6 +94,8 @@ struct _AxisMusicWebBatch
 	guint         share;	/* percent */
 	AxisDbResult *names;	/* (nullable) the albums, or the files of the one */
 	AxisDbResult *lefts;	/* (nullable) the files that stay, and why */
+	AxisDbResult *old;	/* (nullable) the old tags of the files that are written */
+	AxisDbResult *reasons;	/* (nullable) of a plan of many: the files left in all of it, by reason */
 };
 
 /* The columns of AxisMusicWebBatch.groups. */
@@ -124,6 +126,8 @@ axis_music_web_batch_free(AxisMusicWebBatch *batch)
 	g_clear_pointer(&batch->groups, axis_db_result_free);
 	g_clear_pointer(&batch->names, axis_db_result_free);
 	g_clear_pointer(&batch->lefts, axis_db_result_free);
+	g_clear_pointer(&batch->old, axis_db_result_free);
+	g_clear_pointer(&batch->reasons, axis_db_result_free);
 	axis_music_fix_batch_clear(&batch->fix);
 	g_free(batch);
 }
@@ -209,8 +213,22 @@ axis_music_web_batch_names(
 	GError            **error
 ){
 	g_autofree gchar *groups = axis_music_fix_group_array(batch->ticks);
+	g_autofree gchar *plan = g_strdup_printf("%" ID, batch->plan);
 	const gchar *params[2] = { batch->fix.ids, groups };
+	const gchar *of[1] = { plan };
 
+	if (!axis_db_pool_exec(self->pool, "SELECT count(*) FILTER (WHERE f.id3v1), count(*) FILTER (WHERE f.apev2),"
+	        " count(*) FILTER (WHERE f.apev2_keys <> '{}'), count(*) FILTER (WHERE f.id3_version = '2.4')"
+	        " FROM music_tag_file f WHERE f.tag_album_id = ANY ($1::bigint[]) AND f.verdict = 'changes' AND EXISTS (SELECT 1"
+	        " FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES " AND c.field_group = ANY ($2::text[]))", 2,
+	        params, &batch->old, error))
+		return FALSE;
+	/* (As the page of the comparison counts them.) */
+	if (album <= 0 && !axis_db_pool_exec(self->pool, "SELECT f.reason, count(*), (sum(count(*)) OVER ())::bigint FROM"
+	        " music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN music_tag_file f ON f.tag_album_id = a.id"
+	        " WHERE a.plan_id = $1::bigint AND NOT m.tags_skipped AND f.verdict = 'left' GROUP BY f.reason"
+	        " ORDER BY count(*) DESC, f.reason", 1, of, &batch->reasons, error))
+		return FALSE;
 	return axis_db_pool_exec(self->pool, album > 0 ?
 			"SELECT NULL, f.rel_path, 1 FROM music_tag_file f WHERE f.tag_album_id = ANY ($1::bigint[])"
 			" AND f.verdict = 'changes' AND EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES
@@ -479,6 +497,40 @@ add_lefts(
 	ADD(card, list);
 }
 
+/* The files that Axis cannot write in all of a comparison of many albums, by
+ * reason.  (No album with one is in the run.) */
+static void
+add_reasons(
+	const AxisMusicWebBatch *batch,
+	HtmxNode                *card
+){
+	g_autofree gchar *files = NULL;
+	g_autofree gchar *said = NULL;
+	HtmxUl *list;
+	guint i;
+
+	if (batch->partial || batch->reasons == NULL || axis_db_result_get_n_rows(batch->reasons) == 0)
+		return;
+	files = axis_music_web_tags_counted(int_at(batch->reasons, 0, 2), "file", "files");
+	said = g_strdup_printf("Axis cannot write %s of this comparison. This run leaves each album with such a file as it is, "
+		"whole:", files);
+	ADD(card, axis_web_storage_text(NULL, said));
+	list = htmx_ul_new();
+	for (i = 0; i < axis_db_result_get_n_rows(batch->reasons); i++) {
+		const gchar *why = axis_music_fix_file_reason_words(axis_db_result_get_text(batch->reasons, i, 0));
+		g_autofree gchar *count = axis_music_web_tags_counted(int_at(batch->reasons, i, 1), "file", "files");
+		g_autofree gchar *text = g_strdup_printf("%s: ", why != NULL ? why : "Axis cannot write it");
+		g_autofree gchar *href = g_strdup_printf("/music/tags/plans/%" ID "/left?reason=%s", batch->plan,
+			axis_db_result_get_text(batch->reasons, i, 0));
+		HtmxLi *item = htmx_li_new();
+
+		ADD(item, axis_music_web_tags_words(text));
+		ADD(item, axis_web_browser_link(href, count));
+		ADD(list, item);
+	}
+	ADD(card, list);
+}
+
 /* The albums that a yes covers, or the files of the one; and those that wait
  * for a yes of their own. */
 static void
@@ -589,6 +641,10 @@ axis_music_web_batch_outcome(
 		ADD(card, axis_web_storage_text("notice notice-warning", batch->left == 1 ? two : twos));
 		add_lefts(batch, card);
 	}
+	add_reasons(batch, card);
+	if (batch->old != NULL && axis_db_result_get_n_rows(batch->old) > 0)
+		axis_music_web_tags_old(card, int_at(batch->old, 0, 0), int_at(batch->old, 0, 1), int_at(batch->old, 0, 2),
+			int_at(batch->old, 0, 3));
 	add_names(batch, card);
 	add_disks(batch, card);
 }

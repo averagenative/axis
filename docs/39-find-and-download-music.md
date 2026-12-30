@@ -862,9 +862,9 @@ example, you skip the album, or it has a file that Axis can't write.
 ### Write the tags
 
 Axis writes a tag only after an administrator confirms it on a page that lists
-the files of an album, or the albums of a comparison. Before you switch Fix tags on, check each disk that holds
-your music with `tests/fix-tags-on-disk.sh`. The page
-`tests/fix-tags-on-disk.md` in the source says how.
+the files of an album, or the albums of a comparison. Before you switch Fix
+tags on, check each disk that holds your music, as
+[Switch Fix tags on or off](#switch-fix-tags-on-or-off) says.
 
 Write one album first:
 
@@ -884,6 +884,19 @@ Write one album first:
 
 After that you can write other albums, and up to 100 albums of a comparison
 each time that you confirm.
+
+Before you confirm a run of a comparison, its page also counts the files of
+the comparison that Axis can't write, by reason, such as an ID3v2.2 tag or
+another hard link. The run leaves each album with such a file as it is, whole.
+To see the files, select the number beside a reason. For any run, the page
+says how many of the files that it writes have an ID3v2.4 tag, or an old
+ID3v1 or APEv2 tag, and what that means.
+
+The new file gets the mode, the owner, the group, the access list and the
+`user` extended attributes of the original. If Axis can't give it one of
+these, it puts the album back. The date of the file's last change is the time
+of the write, unless you tick **Keep each file's date** when you confirm. An
+undo brings the original file itself back, with its date.
 
 For each song, Axis makes a new file with the new tags, checks that its audio
 is the original's byte for byte, and exchanges the two. The original goes to
@@ -1105,6 +1118,44 @@ select **Switch Fix tags off** in the card.
 
 The **Settings** page for the whole of Axis doesn't show the switch, so that
 nobody switches it on without reading that page.
+
+### What Fix tags can't do
+
+Axis leaves these files as they are, and says so in the plan:
+
+- Ogg Vorbis, Opus and M4A files.
+- MP3 files with an ID3v2.2 tag, which older versions of iTunes wrote, with
+  an unsynchronised tag, or with an extended header. The plan names a few
+  rarer forms too.
+- A file with another hard link, such as a song that a torrent client still
+  shares. A write would leave the other name with the old tags.
+- A file on a disk that isn't ext2, ext3, ext4, XFS, Btrfs or tmpfs. That
+  includes mergerfs, network disks, ZFS, NTFS and exFAT.
+- A file of another owner, when Axis may not change owners or watch such a
+  file for other programs. In a container it usually may not, so run Axis as
+  the user that owns the music.
+
+These limits hold for the files that Axis writes:
+
+- Axis converts no tag to another version. An ID3v2.4 tag stays ID3v2.4, and
+  an MP3 file without an ID3v2 tag gets ID3v2.3.
+- Old ID3v1 and APEv2 tags stay as they are. Some players show their values
+  for what the new tag doesn't have.
+- When Axis isn't sure which edition an album is, it keeps the facts of the
+  release until you choose one. When a song's length is more than 3 seconds
+  from its track's, it keeps the song's title, artist and ids.
+- A program that opens a song for writing while Axis writes it waits, for up
+  to 45 seconds on most systems. Some programs give up before that. If a
+  program changes only a song's mode or attributes, or empties the song, in
+  the instant that Axis exchanges the files, the change can stay with the
+  original in the recycle folder.
+- A disk that says it stored data before it did, such as some USB disks, can
+  lose the last steps of a write in a power cut. Axis checks the songs after
+  the restart and puts a damaged one's original back, if the disk still has
+  it. In a rare case the song can be lost, so keep a backup of music that you
+  can't get again.
+- After the originals are removed, Axis can't bring the old tags back.
+- Axis doesn't rename files or folders to fit the new tags.
 
 ## When a download waits for you
 
@@ -1661,6 +1712,13 @@ it.
   `/web/music/tag-run-kept`, `/web/music/tag-kept-let-go`,
   `/web/music/tag-remove-says`). Not tested: a period
   that really passes (the tests set the time), and two disks in one run.
+- What a run does with old tags, with ID3v2.4 and ID3v2.2 tags, with a file
+  without a tag, with another hard link, and with a file's mode, group, access
+  list, attributes and date is covered by `tests/test-music-fix-write.c` and
+  `tests/test-music-fix-undo.c` on 2026-12-30, on files that the tests make.
+  The counts on the page that you confirm are covered by
+  `tests/test-web-music.c` (`/web/music/tag-plan-confirm-counts`). Not tested:
+  a file of another owner, and songs that a real tagger wrote.
 - Undoing an album or a run is covered by `tests/test-music-fix-undo.c`, on files
   that the tests make: each song byte for byte the file that it was, Axis ended
   at each step, a song that another program changed or holds, an original that

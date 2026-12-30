@@ -1032,7 +1032,9 @@ axis_music_web_batch_load(
 /* The person's ticks as a part of an address, "&ticks=yes&tick_title=yes":
  * empty for Axis's own, and for %NULL. */
 /* The names that the page of a confirmation lists: the albums, or with @album
- * the files of that one, and the files that stay as they are.  After
+ * the files of that one, and the files that stay as they are; the old tags of
+ * the files that are written; and, of many albums, the count of the files that
+ * Axis cannot write, by reason.  After
  * axis_music_web_batch_load(). */
 gboolean
 axis_music_web_batch_names(
