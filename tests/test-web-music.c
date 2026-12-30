@@ -5809,6 +5809,28 @@ test_disk_answer_in_place(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* The line's own look at @path (seen=asking) as the page repeats it, until
+ * its answer no longer says that it is to be looked for again: 204 while there
+ * is nothing new to say. */
+static AxisTestReply
+poll_look(
+	Fixture     *fx,
+	const gchar *path
+){
+	const gint64 until = g_get_monotonic_time() + (gint64)AXIS_TEST_WAIT_MS * 1000;
+
+	for (;;) {
+		AxisTestReply reply = get_part(fx, fx->admin, path);
+
+		g_assert_true(reply.status == 200 || reply.status == 204);
+		if (reply.status == 200 && strstr(reply.body, "hx-trigger=\"load") == NULL)
+			return reply;
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_usleep(50 * 1000);
+	}
+}
+
 /*
  * The search in a folder's card: the field, then what Axis has stored while
  * MusicBrainz is busy, in words that say so and ask again, then what it found,
@@ -5889,7 +5911,7 @@ test_disk_search_in_place(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&reply);
 	}
 	set_busy(fx, NULL);
-	reply = poll_part(fx, look);
+	reply = poll_look(fx, look);
 	assert_contains(reply.body, "hx-swap-oob=\"true\"");
 	assert_contains(reply.body, "Copperfen Nights (Remixes)");
 	assert_lacks(reply.body, "Axis has stored these");
@@ -5913,7 +5935,7 @@ test_disk_search_in_place(Fixture *fx, gconstpointer data)
 		{
 			g_autofree gchar *later = g_strdup_printf("%s&seen=asking", none);
 
-			reply = poll_part(fx, later);
+			reply = poll_look(fx, later);
 			assert_contains(reply.body, "MusicBrainz has no album of that name.");
 			axis_test_reply_clear(&reply);
 		}
