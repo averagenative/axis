@@ -205,6 +205,10 @@ After the first review (`design.md`, "As built in P2", "After the review"):
 - [x] 2.88 M10: `server.portal_listen_host` (`AXIS_PORTAL_LISTEN_HOST`), in the example configuration and the guide. `/config/server/portal-listener`. The daemon's own start on that address is not run by a test.
 - [x] 2.89 M4 and M11, and what could not be judged: M4 is a known limit; the comments of the tests M11 names say what they assert; a deferred login answered before its handler returns is answered at once (`/portal/api/login/engine-queue-full`); an older `axisd` refuses a newer database, and `meta_search` rows are pruned after 30 days (both recorded in `design.md`).
 
+After the review of `add-portal-invites` (its slice S0):
+
+- [x] 2.91 "End portal sessions" moves the account's epoch, in one transaction with deleting the rows, and a login through the portal API is refused when the account or its epoch changed since it was begun. A login that was under way: `/portal/api/cut-off/` `end`, `disable`, `password`, `role` and `delete`, `/portal/api/end-sessions/is-the-end` and `/portal/api/end-sessions/between-the-two`. Killed after the answer: `/portal/api/end-sessions/killed-at-that-moment`. `/portal/api/end-sessions/fails-whole` and `/portal/api/end-sessions/engine-untouched`; a revoked token in `/portal/api/cut-off/token`; the engine's own login in `/web/auth/cut-off-during-login`.
+
 Gate:
 
 - [ ] 2.90 Independent review of P2: the gate's order, the role's three barriers, the proof, the object-level checks, the answers' members. Record it in `design.md`; fix each finding with a test. A first review was made and its findings were fixed or recorded as known limits (2.82 to 2.89); the fixes wait for review. The four gates (`make check`, `make fuzz`, `make check-container`, `make check-examples`) were not run by the author either; only the test programs the slice touches were, under both sanitizers.

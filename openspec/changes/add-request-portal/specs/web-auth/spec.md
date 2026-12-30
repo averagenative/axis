@@ -62,7 +62,7 @@ Routes under the portal API SHALL require a portal token and SHALL NOT accept a 
 - **THEN** that route refuses a portal token, on both listeners
 
 ### Requirement: Portal sessions are kept apart from the engine's
-A session made by a login through the portal API SHALL be stored with its kind, only as a hash of its proof, with the account's epoch, and SHALL be accepted only by the portal API. A session of the engine's interface SHALL be accepted only by the engine's interface. Both kinds SHALL expire and be revoked by the same rules, and an administrator SHALL see an account's portal sessions on the Users page and SHALL be able to end them.
+A session made by a login through the portal API SHALL be stored with its kind, only as a hash of its proof, with the account's epoch, and SHALL be accepted only by the portal API. A session of the engine's interface SHALL be accepted only by the engine's interface. Both kinds SHALL expire and be revoked by the same rules, and an administrator SHALL see an account's portal sessions on the Users page and SHALL be able to end them. Ending them SHALL move the account's epoch and delete the rows of its portal sessions in one transaction before the administrator is answered, so that a login that was begun before and a browser that was remembered before end too, and a restart brings nothing back. It SHALL end no session of the engine's interface. A login through the portal API SHALL be refused when the account's epoch is not, at its end, the one the account had when the login was begun.
 
 #### Scenario: Kinds do not cross
 - **WHEN** a portal session's proof is presented as the engine's session cookie, and an engine session's cookie value as a proof
@@ -70,7 +70,15 @@ A session made by a login through the portal API SHALL be stored with its kind, 
 
 #### Scenario: Ended by an administrator
 - **WHEN** an administrator ends `robin`'s portal sessions on the Users page
-- **THEN** each of their proofs is refused from the next request on
+- **THEN** each of their proofs is refused from the next request on, and each browser that was remembered for `robin` is a stranger
+
+#### Scenario: A login that was under way
+- **WHEN** an administrator ends `robin`'s portal sessions, disables or deletes the account, or changes its password or its role, while a login of `robin` waits or is being checked
+- **THEN** that login is answered as a wrong password is, and leaves no session and no remembered browser
+
+#### Scenario: Killed after the answer
+- **WHEN** the daemon is killed right after it answered the administrator, and is started again
+- **THEN** no portal session of `robin` from before is accepted
 
 ### Requirement: Password hashing keeps a place for the engine's own logins
 Password checks that the portal API asks for SHALL use at most one of the daemon's concurrent password hashes and SHALL wait in a queue of their own of at most 8, beyond which `login` is answered 503. A flood of logins through the portal API SHALL NOT delay or refuse a login at the engine's own interface.

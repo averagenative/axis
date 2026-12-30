@@ -400,7 +400,7 @@ Three phrases are used with a fixed meaning:
 
 ### Accounts and sessions
 
-- Logout and session revocation take effect in memory at once but are written to the database asynchronously. If the database is unreachable across a shutdown, a logged-out session could be accepted again after the restart. Disabling an account and changing a password are transactional and are not affected.
+- Logout and session revocation take effect in memory at once but are written to the database asynchronously. If the database is unreachable across a shutdown, a logged-out session could be accepted again after the restart. Disabling an account, changing a password and ending an account's portal sessions are transactional and are not affected.
 - The login throttle is bounded in memory, so a large distributed flood degrades to 503 for everyone.
 - The cross-site check compares `Origin` with `Host`, or with `X-Forwarded-Host` when the request comes from a listed trusted proxy. Behind a proxy that is not listed, `Host` must be passed through unchanged.
 - Over plain HTTP the cookies lack the `__Host-` prefix, so a sibling subdomain could plant a cookie before login. Serve Axis over HTTPS when it is reachable beyond the local network, and set HSTS at the proxy; Axis sends none.
@@ -985,7 +985,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 
 ### The portal API
 
-- The second slice of `add-request-portal`: the requester role, portal tokens, the portal listener and its eleven operations. No program speaks to it but the tests; `axis-portal` is a later slice. It has not been reviewed by someone who did not write it, and nothing says that it may be reached from the internet.
+- The second slice of `add-request-portal`: the requester role, portal tokens, the portal listener and its eleven operations. Its one client is `axis-portal` ("The request portal" below). Someone who did not write it reviewed the slice, and the security review of the whole portal on 2026-11-28, by automated reviewers and not by a person, read its code and attacked it live. The findings of both are fixed or listed here, and nobody but their author has read the fixes (tasks 2.90 and 5.3 of the change). The listener is for the portal's own network: the portal faces the internet, never this listener.
 - The portal listener is on the main listener's host (`server.host`) unless `server.portal_listen_host` gives it one of its own; no test starts the real daemon on such an address. It speaks plain HTTP, as the main listener does: the token, the passwords and the proofs cross the network between the portal and the daemon unencrypted unless something in front adds TLS.
 - The real daemon is started with a portal listener by one test, which has no portal token: there the gate is seen to answer 401 and 404. Every operation is tested against servers the test program makes itself.
 - The portal listener believes no forwarding header: the client's address, for the wrong-token throttle and the token's "last used from", is the connection's own. A portal behind a proxy of its own is seen as that proxy.

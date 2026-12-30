@@ -26,6 +26,8 @@ typedef struct
 	gchar               *user_agent;
 	gchar               *device;	/* the remembered device's key, or NULL */
 	gchar               *owner;	/* with it, the account's ceiling's key */
+	gint64               account_id;	/* the account as the login began; 0: none */
+	gint                 account_epoch;	/* and its epoch then */
 	AxisPortalLoginFunc  done;
 	gpointer             user_data;
 	/* The worker's findings. */
@@ -564,6 +566,7 @@ login_after(
 	Login *login = data;
 	gint64 now = axis_web_auth_now_monotonic(self);
 	const AxisUser *cached = NULL;
+	gboolean moved = FALSE;
 	gboolean ok;
 
 	self->portal_hashing = FALSE;
@@ -585,6 +588,17 @@ login_after(
 	if (ok) {
 		cached = axis_session_store_get_user(self->sessions, login->user->id);
 		ok = cached != NULL && !cached->disabled && cached->role == AXIS_USER_ROLE_REQUESTER;
+	}
+	/* And the same account under the same epoch from the beginning of the
+	 * login to now.  A login that waited or was being checked while an
+	 * administrator ended what the account had (its portal sessions, its
+	 * password, the account itself) ends with it: whichever side of that
+	 * change the worker read the account on, it leaves no session and no
+	 * remembered browser. */
+	if (ok) {
+		moved = login->user->id != login->account_id || login->user->epoch != login->account_epoch ||
+			cached->epoch != login->account_epoch;
+		ok = !moved;
 	}
 
 	if (ok) {
@@ -615,7 +629,8 @@ login_after(
 		else
 			axis_web_auth_audit("portal login failed: user=%s reported_client=%s%s", login->user->username,
 				login->address, login->user->role != AXIS_USER_ROLE_REQUESTER ? " (not a requester)" :
-				login->user->disabled ? " (account disabled)" : " (wrong password)");
+				login->user->disabled ? " (account disabled)" :
+				moved ? " (the account's sessions were ended while it was checked)" : " (wrong password)");
 		answer(login, AXIS_PORTAL_LOGIN_REFUSED);
 	}
 	login_free(login);
@@ -680,6 +695,10 @@ axis_web_auth_portal_login(
 	login->done = done;
 	login->user_data = user_data;
 	account = axis_session_store_find_user(self->sessions, login->username);
+	if (account != NULL) {
+		login->account_id = account->id;
+		login->account_epoch = account->epoch;
+	}
 	/* A device value counts only for a requester's account it was issued to
 	 * under the account's epoch now (axis-web-auth-device.c). */
 	if (account != NULL && account->role == AXIS_USER_ROLE_REQUESTER)

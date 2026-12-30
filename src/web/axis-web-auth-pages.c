@@ -413,13 +413,18 @@ login_done(
 	}
 
 	if (work->outcome == LOGIN_OK) {
+		const AxisUser *cached = axis_session_store_get_user(auth->sessions, work->user->id);
+
 		attempt_succeed(&work->attempt);
 		response = axis_web_auth_redirect(request, work->next != NULL ? work->next : "/");
 		axis_web_auth_begin_session(auth, request, response, work->user->id, work->user->epoch);
 		/* This browser is remembered from now on (a new one each time),
-		 * under the account's epoch as the session is. */
-		axis_web_auth_remember_device(auth, request, response,
-			axis_session_store_get_user(auth->sessions, work->user->id));
+		 * under the account's epoch as the session is.  When that moved
+		 * while the password was checked (a new password, a disable), the
+		 * session is none, and the browser is not remembered under the new
+		 * epoch either. */
+		if (cached->epoch == work->user->epoch)
+			axis_web_auth_remember_device(auth, request, response, cached);
 		axis_web_auth_audit("login: user=%s client=%s%s", work->user->username, state->client_address,
 			work->attempt.device != NULL ? " (remembered device)" : "");
 		return response;

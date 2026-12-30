@@ -234,6 +234,30 @@ axis_user_store_set_password(
 );
 
 /**
+ * axis_user_store_end_portal_sessions:
+ * @pool: the pool
+ * @id: the account
+ * @epoch: (out): the account's epoch now
+ * @error: (nullable): return location for an error
+ *
+ * In one transaction: moves a requester's account to a new epoch and deletes
+ * its portal sessions, so that nothing made under the epoch before (a
+ * session, a remembered browser, a login that is being checked) is accepted
+ * again, after a restart either.  An account of another role keeps its
+ * epoch: it has no portal session, and its sessions of the engine's
+ * interface are not what this ends.
+ *
+ * Returns: %TRUE on success; %AXIS_USER_ERROR_NOT_FOUND if @id is gone
+ */
+gboolean
+axis_user_store_end_portal_sessions(
+	AxisDbPool  *pool,
+	gint64       id,
+	gint        *epoch,
+	GError     **error
+);
+
+/**
  * axis_user_store_replace_hash:
  *
  * Replaces @old_hash with @new_hash (the same password under new limits)

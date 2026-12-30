@@ -91,6 +91,11 @@ typedef void (*AxisPortalLoginFunc)(
  * @at_once: (out caller-allocates): the answer, when %FALSE is returned
  * @done: called once, later, on the main loop, when %TRUE is returned
  *
+ * A login ends with what the account had when it was begun: when an
+ * administrator ends the account's portal sessions, disables or deletes it,
+ * or changes its password or its role before @done is called, the login is
+ * refused, with the answer of a wrong password.
+ *
  * Returns: %TRUE when the login is being checked (@done will be called);
  *   %FALSE when it was answered at once (throttled or busy) in @at_once,
  *   which holds nothing to free

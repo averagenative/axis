@@ -526,7 +526,8 @@ out:
 }
 
 /*
- * After a password change in the database: the kept session moves to the
+ * After a change in the database that moved the account's epoch (a password,
+ * the end of its portal sessions): the kept session, if any, moves to the
  * new epoch, then the account does, which ends every other session.
  */
 static void
@@ -1492,8 +1493,63 @@ handle_books(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return user_change(request, params, user_data, USER_BOOKS);
 }
 
-/* Ending an account's portal sessions: every session proof issued to it stops
- * working at the next request (in memory at once; the rows follow). */
+/* Ending an account's portal sessions.  The account moves to a new epoch and
+ * its portal rows are deleted, in one transaction, before the answer: every
+ * session proof issued to it, every browser remembered for it and every login
+ * that is being checked at this moment ends, and a restart brings none back. */
+
+typedef struct
+{
+	gint64   user_id;
+	gchar   *name;
+	gint     epoch;	/* out */
+	GError  *error;
+} EndPortalWork;
+
+static void
+end_portal_work_free(gpointer data)
+{
+	EndPortalWork *work = data;
+
+	g_free(work->name);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+end_portal_work(
+	AxisWebAuth *auth,
+	gpointer     data
+){
+	EndPortalWork *work = data;
+
+	axis_user_store_end_portal_sessions(auth->pool, work->user_id, &work->epoch, &work->error);
+}
+
+static HtmxResponse *
+end_portal_done(
+	AxisWebAuth *auth,
+	HtmxRequest *request,
+	gpointer     data
+){
+	EndPortalWork *work = data;
+	const AxisAuthState *state = axis_web_auth_state(request);
+	g_autofree gchar *place = NULL;
+	guint ended;
+
+	if (g_error_matches(work->error, AXIS_USER_ERROR, AXIS_USER_ERROR_NOT_FOUND))
+		return not_found(request);
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+
+	ended = axis_session_store_revoke_kind(auth->sessions, work->user_id, AXIS_SESSION_PORTAL);
+	apply_new_epoch(auth, work->user_id, NULL, work->epoch);
+	axis_web_auth_audit("portal sessions ended: user=%s sessions=%u by=%s client=%s", work->name, ended,
+		state->username, state->client_address);
+	place = g_strdup_printf("user-%" G_GINT64_FORMAT, work->user_id);
+	return axis_web_place_redirect(request, "/admin/users", "portal-ended", place);
+}
+
 static HtmxResponse *
 handle_end_portal_sessions(
 	HtmxRequest *request,
@@ -1501,19 +1557,17 @@ handle_end_portal_sessions(
 	gpointer     user_data
 ){
 	AxisWebAuth *auth = user_data;
-	const AxisAuthState *state = axis_web_auth_state(request);
 	gint64 id = param_id(params);
 	const AxisUser *target = id != 0 ? axis_session_store_get_user(auth->sessions, id) : NULL;
-	g_autofree gchar *place = NULL;
-	guint ended;
+	EndPortalWork *work;
 
 	if (target == NULL)
 		return not_found(request);
-	ended = axis_session_store_revoke_kind(auth->sessions, id, AXIS_SESSION_PORTAL);
-	axis_web_auth_audit("portal sessions ended: user=%s sessions=%u by=%s client=%s", target->username, ended,
-		state->username, state->client_address);
-	place = g_strdup_printf("user-%" G_GINT64_FORMAT, id);
-	return axis_web_place_redirect(request, "/admin/users", "portal-ended", place);
+
+	work = g_new0(EndPortalWork, 1);
+	work->user_id = id;
+	work->name = g_strdup(target->username);
+	return axis_web_auth_dispatch(auth, request, end_portal_work, end_portal_done, work, end_portal_work_free);
 }
 
 /* Setting another account's password. */
