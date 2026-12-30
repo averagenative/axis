@@ -187,6 +187,14 @@ NAMED_HOSTS = (
     # Debian and PostgreSQL say how long each of their releases is looked
     # after (renovate.json, docs/CONTRIBUTING-dependencies.md).
     "renovatebot.com", "debian.org", "postgresql.org",
+    # The sources that the design of signing in to the portal links to
+    # (openspec/changes/add-portal-invites/design.md): the standards, the
+    # providers' documents and discovery documents, and the size limits of a
+    # proxy.  Each is the exact host, not the provider's whole domain.
+    "rfc-editor.org", "www.ietf.org", "www.apache.org", "nginx.org", "chromium.googlesource.com",
+    "accounts.google.com", "developers.google.com", "support.google.com", "developer.android.com",
+    "login.microsoftonline.com", "learn.microsoft.com", "appleid.apple.com", "developer.apple.com",
+    "discord.com",
     # The host that libmobi's copyright notice names (deps/libmobi,
     # add-books-module 6e): deps/libmobi-config/NOTICE and Helper programs
     # carry that line as libmobi's sources give it.
