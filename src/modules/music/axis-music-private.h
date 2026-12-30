@@ -1023,6 +1023,23 @@ axis_music_going_digest(
 	const AxisMusicGoing *g
 );
 
+/* The same claim (below), asked for once, on a connection of the caller's: a
+ * run of Fix tags holds it while it writes the album's files.  *@got: %FALSE
+ * when another action has it. */
+gboolean
+axis_music_moving_try(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gboolean    *got,
+	GError     **error
+);
+
+void
+axis_music_moving_leave(
+	AxisDbConn *conn,
+	gint64      album_id
+);
+
 /* One action at a time that moves an album's files into the recycle folder:
  * a connection (*@conn) that holds the claim on the album, from before the
  * action reads it until axis_music_moving_end().  Between the action's two

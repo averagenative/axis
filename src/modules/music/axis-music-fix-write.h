@@ -1,0 +1,232 @@
+/*
+ * axis-music-fix-write.h - Fix tags: the write of one song's file, what a
+ * crash left of it, and its original put back
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef AXIS_MUSIC_FIX_WRITE_H
+#define AXIS_MUSIC_FIX_WRITE_H
+
+#include "modules/music/axis-music-fix-private.h"
+
+G_BEGIN_DECLS
+
+/* The acts of a write, in their order, as music_tag_file.step has them.  Each
+ * is recorded before what it names ("writing", "linking", "exchanging",
+ * "settling", "undoing") or after it. */
+typedef enum
+{
+	AXIS_MUSIC_FIX_STEP_NONE = 0,
+	AXIS_MUSIC_FIX_STEP_WRITING,
+	AXIS_MUSIC_FIX_STEP_WRITTEN,
+	AXIS_MUSIC_FIX_STEP_READY,
+	AXIS_MUSIC_FIX_STEP_LINKING,
+	AXIS_MUSIC_FIX_STEP_LINKED,
+	AXIS_MUSIC_FIX_STEP_EXCHANGING,
+	AXIS_MUSIC_FIX_STEP_EXCHANGED,
+	AXIS_MUSIC_FIX_STEP_PLACED,
+	AXIS_MUSIC_FIX_STEP_DONE,
+	AXIS_MUSIC_FIX_STEP_SETTLING,
+	AXIS_MUSIC_FIX_STEP_SETTLED,
+	AXIS_MUSIC_FIX_STEP_UNDOING,
+	AXIS_MUSIC_FIX_STEP_UNDONE,
+	AXIS_MUSIC_FIX_STEP_GIVEN_UP,
+	AXIS_MUSIC_FIX_STEP_STUCK,
+	AXIS_MUSIC_FIX_N_STEPS
+} AxisMusicFixStep;
+
+/**
+ * AxisMusicFixEnd:
+ * @AXIS_MUSIC_FIX_END_WRITTEN: Axis's file has the song's name, and the index
+ *   and the song's row say so
+ * @AXIS_MUSIC_FIX_END_AGAIN: the song is as it was and nothing of a write is
+ *   left: it may be begun again
+ * @AXIS_MUSIC_FIX_END_GIVEN_UP: it is not written, and Axis's file does not
+ *   have its name (outcome says why)
+ * @AXIS_MUSIC_FIX_END_STUCK: its names are left as they are; a person must look
+ * @AXIS_MUSIC_FIX_END_WAIT: a program has one of its files open for writing:
+ *   nothing was done, and it is looked at again later
+ * @AXIS_MUSIC_FIX_END_DISK: the disk failed: the names are left where they are,
+ *   and it is taken up from there later
+ * @AXIS_MUSIC_FIX_END_FAILED: with an error: the database is away, or Axis is
+ *   stopping; taken up later the same way
+ *
+ * What came of a song's file.
+ */
+typedef enum
+{
+	AXIS_MUSIC_FIX_END_WRITTEN = 0,
+	AXIS_MUSIC_FIX_END_AGAIN,
+	AXIS_MUSIC_FIX_END_GIVEN_UP,
+	AXIS_MUSIC_FIX_END_STUCK,
+	AXIS_MUSIC_FIX_END_WAIT,
+	AXIS_MUSIC_FIX_END_DISK,
+	AXIS_MUSIC_FIX_END_FAILED
+} AxisMusicFixEnd;
+
+/**
+ * AxisMusicFixWriter:
+ *
+ * What the writes of one album share.  @conn holds the shared scan lock of the
+ * album's disk and the claim of its files (axis_music_moving_try()) as long as
+ * the writer is used; everything is recorded on it.
+ */
+typedef struct
+{
+	AxisMusic       *self;
+	AxisDbConn      *conn;
+	AxisVolumeGuard *guard;		/* for writing */
+	GCancellable    *cancellable;	/* Axis is stopping */
+	gchar           *boot;
+	gint64           album;
+	gint64           title;
+	gint64           volume;
+	guint            groups;	/* of fields, that the run writes: 1 << AxisMusicFixGroup */
+	gboolean         keep_date;
+	guint            dir_mode;	/* of folders made in the recycle folder */
+	gint64           retention_s;	/* of Axis's file, where an original went back */
+} AxisMusicFixWriter;
+
+/**
+ * AxisMusicFixSong:
+ *
+ * A row of music_tag_file: the plan of the file, how far its write is, and
+ * where its names are.
+ */
+typedef struct
+{
+	gint64              id;
+	gint64              song;
+	gint64              library_file;
+	gint64              root;
+	gchar              *root_path;	/* now; %NULL when the folder is gone */
+	gchar              *rel_path;	/* in the stored form, as the plan has it */
+	gboolean            wanted;	/* the run writes it: a change of a ticked group */
+	gboolean            track_writes;	/* and that puts a value of its track in it */
+
+	/* The plan. */
+	guint64             inode;
+	gint64              size;
+	guint               mode;
+	guint               uid;
+	guint               gid;
+	gchar              *region_sum;
+	AxisMusicTagKind    kind;
+	AxisMusicTagFields  fields;
+	gboolean            fields_ok;
+	guint32             keep;	/* the fields left alone, the unticked groups' with them */
+	gchar              *track_by;	/* nullable */
+
+	/* The record. */
+	AxisMusicFixStep    step;
+	gboolean            back;
+	gchar              *step_boot;
+	gchar              *proof_boot;
+	gchar              *temp_name;
+	guint64             temp_inode;	/* 0: not known */
+	gchar              *source_sum;
+	gint64              source_size;
+	gint64              source_mtime;	/* ns, as every time here */
+	gint64              source_ctime;
+	gint64              linked_ctime;
+	gint64              swapped_ctime;
+	gint64              settled_ctime;
+	gchar              *written_sum;
+	gint64              written_size;
+	gint64              written_mtime;
+	gint64              ready_ctime;
+	gint64              placed_ctime;
+	gint64              recycle_id;
+	gchar              *recycle_path;	/* in the stored form, nullable */
+	gboolean            recorded;
+	gchar              *outcome;	/* a code, nullable */
+	gchar              *said;	/* nullable */
+
+	/* The disk. */
+	gchar              *folder;	/* from the top of the volume */
+	gchar              *name;
+	gchar             **parts;	/* the song's path */
+	gchar             **temp_parts;
+	gchar             **where;	/* its folder's names, for the recycle folder */
+	gint                dir;	/* or -1 */
+	gint                old_fd;	/* the original by its lease, or -1 */
+	gint                new_fd;	/* Axis's file, the same */
+} AxisMusicFixSong;
+
+void
+axis_music_fix_song_free(AxisMusicFixSong *song);
+
+/* The songs of the row @tag_album of music_tag_album, in the order of their
+ * paths; those only that the comparison did not leave as they are. */
+GPtrArray *
+axis_music_fix_songs_load(
+	AxisMusicFixWriter *writer,
+	gint64              tag_album,
+	GError            **error
+);
+
+/* The boot id of the system, or the tests'. */
+gchar *
+axis_music_fix_boot(AxisMusic *self);
+
+/* Steps 1 to 9 of design.md section 13, Each file: @song is written, proven and
+ * recorded, or as the crash tables say. */
+AxisMusicFixEnd
+axis_music_fix_song_write(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	GError            **error
+);
+
+/* What an earlier run left of @song's write, by what its names hold (the crash
+ * tables of the same section).  For a song that has no step, or one whose
+ * write is over, it does nothing. */
+AxisMusicFixEnd
+axis_music_fix_song_recover(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	GError            **error
+);
+
+/* The original of a written @song under its name again, and Axis's file in the
+ * recycle folder (AXIS_MUSIC_FIX_END_GIVEN_UP); AXIS_MUSIC_FIX_END_WRITTEN when
+ * it cannot be, with the reason in @song. */
+AxisMusicFixEnd
+axis_music_fix_song_put_back(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	GError            **error
+);
+
+/* At the album's end, after syncfs(): the temporary name that still names the
+ * original goes. */
+AxisMusicFixEnd
+axis_music_fix_song_settle(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	GError            **error
+);
+
+/* Whether a lease can be had on @song's file now, taken and given back:
+ * AXIS_MUSIC_FIX_END_AGAIN; AXIS_MUSIC_FIX_END_WAIT while a program has it open
+ * for writing; AXIS_MUSIC_FIX_END_GIVEN_UP when it is not the plan's. */
+AxisMusicFixEnd
+axis_music_fix_song_try(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
+	GError            **error
+);
+
+/* Calls the tests' hook; %FALSE ends the run as a crash would. */
+gboolean
+axis_music_fix_point(
+	AxisMusic    *self,
+	const gchar  *point,
+	GError      **error
+);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicFixSong, axis_music_fix_song_free)
+
+G_END_DECLS
+
+#endif /* AXIS_MUSIC_FIX_WRITE_H */

@@ -746,6 +746,11 @@ axis_volume_write_test_fail_folder_sync(gboolean fail);
 void
 axis_volume_write_test_fail_sync_of(guint64 ino);
 
+/* Tests: while @on, axis_volume_write_swap_synced() acts as on a filesystem
+ * that has no RENAME_EXCHANGE. */
+void
+axis_volume_write_test_no_exchange(gboolean on);
+
 /* Tests: while @fail, axis_volume_write_flush_file() fails (as with EIO). */
 void
 axis_volume_write_test_fail_file_sync(gboolean fail);
@@ -964,6 +969,24 @@ axis_volume_write_retire_synced(
 	gint                  src_dir,
 	const gchar          *src_name,
 	guint64               src_ino,
+	const gchar *const   *where,
+	guint                 dir_mode,
+	AxisVolumeRetireHow   how,
+	gchar               **recycle_name,
+	gboolean             *synced,
+	GError              **error
+);
+
+/* axis_volume_write_retire_synced(), with the name that the file gets in the
+ * recycle folder made from @as_name, one component, in place of @src_name: for
+ * an original that has a temporary name alone (add-music-module, stage 6). */
+gboolean
+axis_volume_write_retire_as(
+	AxisVolumeGuard      *guard,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               src_ino,
+	const gchar          *as_name,
 	const gchar *const   *where,
 	guint                 dir_mode,
 	AxisVolumeRetireHow   how,

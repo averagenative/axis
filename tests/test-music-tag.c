@@ -3060,7 +3060,7 @@ test_refusal_codes(void)
 		"tag_flags", "frame_flags", "plain_size_24", "aspi_seek", "junk_before_audio", "second_tag", "tag_at_end",
 		"too_large", "too_many_items", "no_audio", "flac_id3_before", "flac_padding", "flac_blocks",
 		"not_mp3_or_flac", "other", "stopped", "read_failed", "write_failed", "region_changed", "proof_size",
-		"proof_audio_start", "proof_source_region", "proof_items", "proof_values", "proof_audio" };
+		"proof_audio_start", "proof_source_region", "proof_items", "proof_values", "proof_audio", "written_unreadable" };
 	static const gchar *const one[] = { "TITLE=Old", NULL };
 	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
 	g_autoptr(GByteArray) good = NULL;
@@ -3218,7 +3218,7 @@ test_refusal_codes(void)
 	 * written, one that can be written and not read back; a stop. */
 	g_assert_cmpint(code_of_descriptors(good, O_WRONLY, O_RDWR), ==, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED);
 	g_assert_cmpint(code_of_descriptors(good, O_RDONLY, O_RDONLY), ==, AXIS_MUSIC_TAG_REFUSAL_WRITE_FAILED);
-	g_assert_cmpint(code_of_descriptors(good, O_RDONLY, O_WRONLY), ==, AXIS_MUSIC_TAG_REFUSAL_READ_FAILED);
+	g_assert_cmpint(code_of_descriptors(good, O_RDONLY, O_WRONLY), ==, AXIS_MUSIC_TAG_REFUSAL_WRITTEN_UNREADABLE);
 	fields_fill(&f);
 	{
 		static const gchar *const steps[] = { "read", "write", "copied", "proof", "compared", NULL };

@@ -328,7 +328,7 @@ confirm_on(
 	if (axis_db_result_get_n_rows(taken) != batch.albums)
 		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The plan changed since the page was shown, so nothing was "
 			"confirmed. Look at it again.");
-	return TRUE;
+	return axis_music_fix_run_queue(conn, FALSE, error);
 }
 
 gboolean
@@ -376,6 +376,8 @@ axis_music_fix_run_stop(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = int_text(run);
 	const gchar *params[1] = { id };
+	AxisDbConn *conn;
+	gboolean ok;
 
 	g_return_val_if_fail(self != NULL, FALSE);
 
@@ -384,7 +386,13 @@ axis_music_fix_run_stop(
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
 		return refuse(error, AXIS_MUSIC_ERROR_NOT_FOUND, "The run is not going on.");
-	return TRUE;
+	/* (Its job may wait until the night, or for a disk.) */
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_music_fix_run_queue(conn, TRUE, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
 }
 
 gboolean

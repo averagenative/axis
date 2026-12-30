@@ -276,6 +276,7 @@ sync_dir(gint dir)
 static gint fail_publish_sync;
 static gint fail_folder_sync;
 static gint fail_file_sync;
+static gint no_exchange;
 static gint refuse_owner;
 
 void
@@ -294,6 +295,12 @@ void
 axis_volume_write_test_fail_sync_of(guint64 ino)
 {
 	g_atomic_pointer_set(&fail_sync_ino, (gsize)ino);
+}
+
+void
+axis_volume_write_test_no_exchange(gboolean on)
+{
+	g_atomic_int_set(&no_exchange, on ? 1 : 0);
 }
 
 void
@@ -1744,8 +1751,8 @@ axis_volume_write_swap_synced(
 	if (final_st.st_nlink < 2)
 		return not_contained(error, "The file to replace has no other name: its name in the recycle folder must be "
 			"made first.");
-	if (renameat2(dir, temp_name, dir, final_name, RENAME_EXCHANGE) != 0) {
-		gint err = errno;
+	if (g_atomic_int_get(&no_exchange) || renameat2(dir, temp_name, dir, final_name, RENAME_EXCHANGE) != 0) {
+		const gint err = g_atomic_int_get(&no_exchange) ? EINVAL : errno;
 
 		if (err == EINVAL || err == ENOSYS) {
 			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
@@ -1856,11 +1863,12 @@ axis_volume_write_retire(
 }
 
 gboolean
-axis_volume_write_retire_synced(
+axis_volume_write_retire_as(
 	AxisVolumeGuard      *guard,
 	gint                  src_dir,
 	const gchar          *src_name,
 	guint64               src_ino,
+	const gchar          *as_name,
 	const gchar *const   *where,
 	guint                 dir_mode,
 	AxisVolumeRetireHow   how,
@@ -1879,7 +1887,7 @@ axis_volume_write_retire_synced(
 		*synced = FALSE;
 	if (!may_write(guard, src_dir, error))
 		return FALSE;
-	if (!component_valid(src_name))
+	if (!component_valid(src_name) || !component_valid(as_name))
 		return invalid(error, "The name to retire is not allowed.");
 	if (!look(src_dir, src_name, &st))
 		return system_error(error, errno, "Cannot look at the file to retire");
@@ -1893,7 +1901,7 @@ axis_volume_write_retire_synced(
 		gint rc;
 
 		g_free(chosen);
-		chosen = axis_volume_write_recycle_candidate(src_name, n);
+		chosen = axis_volume_write_recycle_candidate(as_name, n);
 		if (!axis_volume_guard_writable(guard, error)) {
 			close(dir);
 			return FALSE;
@@ -1957,6 +1965,23 @@ axis_volume_write_retire_synced(
 		*synced = flushed;
 	*recycle_name = g_steal_pointer(&chosen);
 	return TRUE;
+}
+
+gboolean
+axis_volume_write_retire_synced(
+	AxisVolumeGuard      *guard,
+	gint                  src_dir,
+	const gchar          *src_name,
+	guint64               src_ino,
+	const gchar *const   *where,
+	guint                 dir_mode,
+	AxisVolumeRetireHow   how,
+	gchar               **recycle_name,
+	gboolean             *synced,
+	GError              **error
+){
+	return axis_volume_write_retire_as(guard, src_dir, src_name, src_ino, src_name, where, dir_mode, how, recycle_name,
+		synced, error);
 }
 
 gboolean

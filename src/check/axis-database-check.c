@@ -29,6 +29,7 @@
 #include "library/axis-library.h"
 #include "library/axis-library-name.h"
 #include "modules/movies/axis-movies.h"
+#include "modules/music/axis-music.h"
 #include "modules/tv/axis-tv.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage-probe.h"
@@ -831,7 +832,9 @@ read_partial_records(
 	g_autoptr(GString) numbers = g_string_new("{");
 	g_autofree gchar *volume = int_text(v->id);
 	g_autofree gchar *base = int_text(AXIS_CONVERSION_TEMP_BASE);
-	const gchar *params[3];
+	g_autofree gchar *fix = int_text(AXIS_MUSIC_FIX_TEMP_BASE);
+	g_autofree gchar *fix_end = int_text(AXIS_MUSIC_FIX_TEMP_BASE + AXIS_CONVERSION_TEMP_BASE);
+	const gchar *params[5];
 	guint i;
 
 	for (i = 0; i < partials->len; i++) {
@@ -843,6 +846,8 @@ read_partial_records(
 	params[0] = volume;
 	params[1] = numbers->str;
 	params[2] = base;
+	params[3] = fix;
+	params[4] = fix_end;
 	/* By the number in the name: an import's file, or a conversion's id and
 	 * the base its temporary names start at. */
 	if (!read_only(check, "SELECT n.i,"
@@ -856,15 +861,24 @@ read_partial_records(
 	        " OR EXISTS (SELECT 1 FROM book_import_item m JOIN library_root d ON d.id = m.dest_root_id"
 	        "  WHERE n.n >= 9000000000000000000::bigint AND m.id = n.n - 9000000000000000000::bigint"
 	        "  AND m.dest_temp = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n AND m.state IN ('placing', 'held')"
-	        "  AND d.volume_id = $1::bigint),"
+	        "  AND d.volume_id = $1::bigint)"
+	        /* A song's new file, or its original, while Fix tags writes the
+	         * album or a person has to look at the song. */
+	        " OR EXISTS (SELECT 1 FROM music_tag_file t JOIN music_tag_album a ON a.id = t.tag_album_id"
+	        "  JOIN library_root d ON d.id = t.root_id WHERE n.n >= $4::bigint AND n.n < $5::bigint"
+	        "  AND t.id = n.n - $4::bigint AND t.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n"
+	        "  AND (a.state IN ('writing', 'putting_back') OR t.step = 'stuck') AND d.volume_id = $1::bigint),"
 	        " coalesce((SELECT 'import ' || i.id || ' (' || i.state || ')' FROM import_file f JOIN import i"
 	        "  ON i.id = f.import_id WHERE f.id = n.n AND f.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n),"
 	        "  (SELECT 'conversion ' || c.id || ' (' || c.state || ')' FROM conversion c WHERE n.n > $3::bigint"
 	        "  AND c.id = n.n - $3::bigint AND c.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n),"
 	        "  (SELECT 'import folder file ' || m.id || ' (' || m.state || ')' FROM book_import_item m"
 	        "  WHERE n.n >= 9000000000000000000::bigint AND m.id = n.n - 9000000000000000000::bigint"
-	        "  AND m.dest_temp = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n))"
-	        " FROM unnest($2::bigint[]) WITH ORDINALITY AS n(n, i) ORDER BY n.i", 3, params, &rows, error))
+	        "  AND m.dest_temp = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n),"
+	        "  (SELECT 'Fix tags file ' || t.id || ' (' || coalesce(t.step, 'not begun') || ')' FROM music_tag_file t"
+	        "  WHERE n.n >= $4::bigint AND n.n < $5::bigint AND t.id = n.n - $4::bigint"
+	        "  AND t.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n))"
+	        " FROM unnest($2::bigint[]) WITH ORDINALITY AS n(n, i) ORDER BY n.i", 5, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows) && i < partials->len; i++) {
 		gboolean accounted = FALSE;
@@ -1113,6 +1127,18 @@ check_volume(
 				default:
 					if (!now->present || now->inode != a->inode)
 						break;
+					/* (Of a write of Fix tags the name can be the original's
+					 * last: nobody must take it for a leftover.) */
+					if (now->number >= AXIS_MUSIC_FIX_TEMP_BASE &&
+					    now->number < AXIS_MUSIC_FIX_TEMP_BASE + AXIS_CONVERSION_TEMP_BASE) {
+						found(check, AXIS_DATABASE_CHECK_PARTIAL_FILE_UNRECORDED, g_strdup_printf("volume \"%s\", "
+							"library folder \"%s\": %s (%s) is a file at a temporary name of Fix tags that no "
+							"unfinished write accounts for%s%s%s: it may be the only copy of a person's song. Do not "
+							"remove it", v->name, root_name_of(v, now->root_id), where, size,
+							a->named != NULL ? " (" : "", a->named != NULL ? a->named : "", a->named != NULL ?
+							" named it)" : ""));
+						break;
+					}
 					found(check, AXIS_DATABASE_CHECK_PARTIAL_FILE_UNRECORDED, g_strdup_printf("volume \"%s\", "
 						"library folder \"%s\": %s (%s) is a temporary file that no open import and no conversion being "
 						"placed records%s%s%s, so nothing removes it", v->name, root_name_of(v, now->root_id), where,
