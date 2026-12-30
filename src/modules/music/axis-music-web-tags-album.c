@@ -343,7 +343,7 @@ axis_music_web_tags_card(
 	ADD(line, axis_music_web_tags_words(axis_music_fix_tags(self) ? "Comparing only reads the files. Fix tags is on in " :
 		"Comparing only reads the files. Fix tags is off in "));
 	ADD(line, axis_web_browser_link("/music/settings#fix-tags", "Music settings"));
-	ADD(line, axis_music_web_tags_words(", and this version of Axis cannot write the tags of files in your library."));
+	ADD(line, axis_music_web_tags_words("."));
 	ADD(card, line);
 	/* (An album that is left out has no plan to read.) */
 	if (has_plan && !on_plan)
@@ -381,6 +381,7 @@ typedef struct
 	AxisDbResult       *files;
 	AxisDbResult       *changes;	/* of those files */
 	AxisDbResult       *chosen;
+	AxisMusicWebWrite  *write;
 	GError             *error;
 } AlbumWork;
 
@@ -414,6 +415,7 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->files, axis_db_result_free);
 	g_clear_pointer(&work->changes, axis_db_result_free);
 	g_clear_pointer(&work->chosen, axis_db_result_free);
+	g_clear_pointer(&work->write, axis_music_web_write_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -445,6 +447,8 @@ album_run(
 	        " ('planned', 'left', 'skipped') ORDER BY id DESC LIMIT 1) a LEFT JOIN music_tag_file f ON f.tag_album_id = a.id"
 	        " GROUP BY a.id, a.state, a.reason, a.certain_by, a.candidates, a.candidates_whole, a.compared_at", 1, params,
 	        &work->plan, &work->error) ||
+	    !axis_music_web_write_load(self, 0, work->id, axis_db_result_get_n_rows(work->plan) > 0 ? int_at(work->plan, 0, A_ID) :
+	        0, &work->write, &work->error) ||
 	    axis_db_result_get_n_rows(work->plan) == 0)
 		return;
 	params[0] = axis_db_result_get_text(work->plan, 0, A_ID);
@@ -618,8 +622,8 @@ numbers_card(
 	if (left > 0 && int_at(work->plan, 0, A_CHANGING) > 0) {
 		g_autofree gchar *cannot = axis_music_web_tags_counted(left, "file", "files");
 		g_autofree gchar *said = g_strdup_printf("A run would write none of this album's files, so that a player does not "
-			"show the album as two: Axis cannot write %s of it. A version of Axis that can write tags will offer Write the "
-			"files Axis can here.", cannot);
+			"show the album as two: Axis cannot write %s of it. With Fix tags on, Write "
+			"the files Axis can writes the others.", cannot);
 
 		ADD(card, axis_web_storage_text("notice", said));
 	}
@@ -989,10 +993,18 @@ album_done(
 			at = i;
 	}
 	notice = album_notice(request, work);
+	if (notice == NULL)
+		notice = axis_music_web_write_notice(request);
 	if (notice != NULL && at == G_MAXUINT)
 		ADD(content, g_steal_pointer(&notice));
 	if (work->tags != NULL)
 		ADD(content, axis_music_web_tags_card(self, request, work->tags, TRUE));
+	if (work->write != NULL) {
+		HtmxNode *run = axis_music_web_write_run_card(request, work->write);
+
+		if (run != NULL)
+			ADD(content, run);
+	}
 	if (work->plan == NULL || axis_db_result_get_n_rows(work->plan) == 0) {
 		if (work->tags == NULL)
 			ADD(content, axis_web_storage_text(NULL, "This album has no song in your library, so there is nothing to "
@@ -1007,6 +1019,13 @@ album_done(
 			"comparison is not done yet." : "What you chose for this album, or for every album, is not in the plan below, "
 			"which is from before, or from a comparison of many albums. Compare the album again to see it."));
 	ADD(content, release_text(work));
+	/* (While it is compared again, the plan below is about to be replaced.) */
+	if (work->write != NULL && (work->tags == NULL || work->tags->running == NULL)) {
+		HtmxNode *write = axis_music_web_write_card(request, work->write);
+
+		if (write != NULL)
+			ADD(content, write);
+	}
 	ADD(content, numbers_card(work, has_navidrome(self)));
 	kept = kept_card(request, work);
 	if (kept != NULL)

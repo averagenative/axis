@@ -9,9 +9,9 @@
  * And its two cards on Music settings: the switch, and the fields to keep
  * with the share of a disk's room (posted to /music/settings, as the page's
  * other cards are).  (add-music-module, stage 6, task 8.3; design.md section
- * 13.)  Everything here is an administrator's.  Nothing writes a tag yet, and
- * the pages say so; the pages of the comparison, which only reads, are in
- * axis-music-web-tags.c.
+ * 13.)  Everything here is an administrator's.  Nothing here writes a tag: the
+ * switch permits it, and axis-music-web-tags-write.c has the pages that ask a
+ * person to confirm each run.  This version renames nothing yet.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -32,8 +32,8 @@
 #define FIX_PAGE  "/music/settings/fix-tags"
 #define FIX_PLACE "fix-tags"
 
-#define NOT_YET "This version of Axis cannot write the tags of files in your library yet, so the switch changes " \
-	"nothing for now."
+#define NOT_YET "This version of Axis does not rename albums yet, has no button that puts a written album back later, " \
+	"and does not remove the originals after a time."
 
 /* (design.md section 13: the card and the confirmation both say it.) */
 #define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began, and " \
@@ -58,8 +58,7 @@ axis_music_web_fix_card(
 		"folders. While it is off, Axis starts no new write of their tags and no new rename. " REPAIRS));
 	ADD(card, axis_web_storage_text(NULL, on ? "Fix tags is on. Axis may write tags and rename albums, only through a "
 		"plan that a person reviewed and confirmed." : "Fix tags is off."));
-	ADD(card, axis_web_storage_text("help", on ? NOT_YET " It stays on when you update Axis, so a later version that can "
-		"write is permitted to." : NOT_YET));
+	ADD(card, axis_web_storage_text("help", on ? NOT_YET " The switch stays on when you update Axis." : NOT_YET));
 	ADD(card, axis_web_storage_text("help", "Whether it is on or off, Axis can compare the tags of your files with "
 		"what it would write, which only reads them. Tag plans has the comparisons."));
 	if (on)
@@ -237,9 +236,11 @@ switch_done(
 		"writes nothing."));
 	ADD(card, originals_text(self));
 	ADD(card, axis_web_storage_text(NULL, "You can switch it off again at any time. " REPAIRS));
-	ADD(card, axis_web_storage_text("notice", NOT_YET " If you switch it on now, it stays on when you update Axis: a "
-		"later version that can write is then permitted to write and rename, and does not show this page "
-		"again."));
+	ADD(card, axis_web_storage_text(NULL, "The plan of an album then has the button Write these tags. It opens a page that "
+		"says what happens to which files, and nothing is written until a person confirms there. The first time, Axis "
+		"writes one album and waits until a person says that it looks right."));
+	ADD(card, axis_web_storage_text("notice", NOT_YET " The switch stays on when you update Axis: a later version that can "
+		"rename is then permitted to, and does not show this page again."));
 	ADD(content, card);
 	row = axis_web_action_row_new(request);
 	ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, FIX_PAGE, "Switch Fix tags on"),

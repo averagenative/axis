@@ -574,8 +574,7 @@ ask_done(
 	}
 	card = axis_web_storage_card("What happens");
 	reads = g_strdup_printf("Axis reads the tags of %s in %s, one album after another, and lists what it would change. "
-		"It only reads: no file is written, moved or renamed. This version of Axis cannot write the tags of files in your "
-		"library at all.", files, albums);
+		"It only reads: no file is written, moved or renamed.", files, albums);
 	ADD(card, axis_web_storage_text(NULL, reads));
 	ADD(card, axis_web_storage_text(NULL, "It gives way to other work, so a large collection takes hours. It rests after "
 		"each file, and before each album it waits, for up to a minute, while an import, a conversion, a scan or the "
@@ -687,6 +686,7 @@ typedef struct
 	AxisDbResult        *out;	/* albums by reason */
 	AxisDbResult        *albums;
 	AxisMusicWebBatch   *batch;	/* (nullable) what a run would write */
+	AxisMusicWebWrite   *write;	/* (nullable) with batch: the plan's last run */
 	GError              *error;
 } PlanWork;
 
@@ -712,6 +712,7 @@ plan_work_free(gpointer data)
 	g_clear_pointer(&work->out, axis_db_result_free);
 	g_clear_pointer(&work->albums, axis_db_result_free);
 	g_clear_pointer(&work->batch, axis_music_web_batch_free);
+	g_clear_pointer(&work->write, axis_music_web_write_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -769,8 +770,11 @@ plan_run(
 	        " WHEN a.state IN ('to_compare', 'failed') THEN NULL WHEN m.tags_skipped THEN 'skipped'"
 	        " WHEN a.state = 'skipped' THEN 'was_skipped' WHEN a.state = 'left' THEN a.reason"
 	        " WHEN NOT " AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " THEN NULL"
+	        " WHEN a.state <> 'planned' THEN NULL"
+	        " WHEN " AXIS_MUSIC_WEB_TAGS_BEFORE_SQL " THEN 'compared_before'"
 	        " WHEN NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " THEN 'keep_changed'"
-	        " WHEN " AXIS_MUSIC_WEB_TAGS_LEFT_SQL " THEN 'file_left' END AS code FROM music_tag_album a"
+	        " WHEN " AXIS_MUSIC_WEB_TAGS_LEFT_SQL " THEN 'file_left'"
+	        " WHEN " AXIS_MUSIC_WEB_TAGS_UNSURE_SQL " THEN 'track_not_sure' END AS code FROM music_tag_album a"
 	        " JOIN music_album m ON m.id = a.album_id"
 	        " WHERE a.plan_id = $1::bigint) x WHERE x.code IS NOT NULL GROUP BY x.code ORDER BY 2 DESC, 1", 2, params,
 	        &work->out, &work->error))
@@ -780,7 +784,8 @@ plan_run(
 	/* (While it is compared, its numbers change; and an album by itself has
 	 * its choices on its own plan.) */
 	if (work->now != AXIS_MUSIC_FIX_PLAN_COMPARING && int_at(work->plan, 0, P_ALBUM) == 0) {
-		if (!axis_music_web_batch_load(self, work->batch, &work->error))
+		if (!axis_music_web_batch_load(self, work->batch, &work->error) ||
+		    !axis_music_web_write_load(self, work->id, 0, 0, &work->write, &work->error))
 			return;
 	} else {
 		g_clear_pointer(&work->batch, axis_music_web_batch_free);
@@ -1273,15 +1278,21 @@ plan_done(
 	ADD(content, axis_web_page_intro("What Axis would change in the tags of these albums' files. "
 		AXIS_MUSIC_WEB_READS_ONLY));
 	notice = plan_notice(request, work);
+	if (notice == NULL)
+		notice = axis_music_web_write_notice(request);
 	if (notice != NULL)
 		ADD(content, notice);
 	if (axis_storage_is_read_only_mode(self->storage))
 		ADD(content, axis_music_web_tags_read_only());
 	ADD(content, state_card(request, work));
 	if (work->now != AXIS_MUSIC_FIX_PLAN_SUPERSEDED) {
+		HtmxNode *run = work->write != NULL ? axis_music_web_write_run_card(request, work->write) : NULL;
+
+		if (run != NULL)
+			ADD(content, run);
 		ADD(content, found_block(work));
 		if (work->batch != NULL)
-			ADD(content, axis_music_web_batch_card(work->batch));
+			ADD(content, axis_music_web_batch_card(work->batch, axis_music_web_write_blocked(work->write)));
 		add_albums(content, work);
 	}
 	return axis_web_page_respond(request, title, HTMX_NODE(content));

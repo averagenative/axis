@@ -43,6 +43,8 @@ static const Words album_reasons[] = {
 	{ "changed_since_plan", "It changed since its plan. Compare it again." },
 	{ "track_not_sure", "Nothing in one of its files says by itself that the file is the track that Axis takes it for, and "
 	  "the write would give it that track's title or number." },
+	{ "compared_before", "An earlier version of Axis compared it, which did not record what a write needs. Compare it "
+	  "again." },
 	{ "several_disks", "Its files are on more than one disk." },
 	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },

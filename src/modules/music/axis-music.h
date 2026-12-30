@@ -913,6 +913,28 @@ axis_music_fix_run_confirm(
 	GError                **error
 );
 
+/**
+ * axis_music_fix_looks_right:
+ * @self: the module
+ * @album: the album (music_album)
+ * @by: who says so
+ * @changed: (out): whether it was stored; %FALSE when it was said before
+ * @error: (nullable): return location for an error
+ *
+ * "They look right": a person looked at the first album that Fix tags wrote.
+ * From then on a plan of many albums may be confirmed.  Refused with
+ * %AXIS_MUSIC_ERROR_REFUSED for an album that Fix tags did not write whole,
+ * and while any album is part written.  There is no way back.
+ */
+gboolean
+axis_music_fix_looks_right(
+	AxisMusic    *self,
+	gint64        album,
+	const gchar  *by,
+	gboolean     *changed,
+	GError      **error
+);
+
 /* Asks the run @run to stop after the album in hand. */
 gboolean
 axis_music_fix_run_stop(

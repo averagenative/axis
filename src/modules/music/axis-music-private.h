@@ -783,8 +783,7 @@ gchar *
 axis_music_web_fix_keep_posted(HtmxRequest *request);
 
 /* What every page of a comparison says. */
-#define AXIS_MUSIC_WEB_READS_ONLY "Nothing on this page writes, moves or renames a file, and this version of Axis " \
-	"cannot write the tags of files in your library at all."
+#define AXIS_MUSIC_WEB_READS_ONLY "Opening this page writes, moves and renames no file."
 
 /* Where read-only storage is switched off. */
 #define AXIS_MUSIC_WEB_READ_ONLY_PLACE "/admin/settings#setting-storage-read_only"
@@ -846,6 +845,13 @@ axis_music_web_tags_choose_register(
 	" AND x.verdict = 'changes')"
 #define AXIS_MUSIC_WEB_TAGS_LEFT_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
 	" AND x.verdict = 'left')"
+/* ... and whether some file's write would take a value from the song's track
+ * while nothing in the file itself says that it is that track (section 13,
+ * R10), or an earlier version compared it, which did not ask. */
+#define AXIS_MUSIC_WEB_TAGS_UNSURE_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
+	" AND x.verdict = 'changes' AND x.track_writes IS NOT FALSE AND x.track_by IS NULL)"
+#define AXIS_MUSIC_WEB_TAGS_BEFORE_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
+	" AND x.verdict = 'changes' AND x.track_writes IS NULL)"
 #define AXIS_MUSIC_WEB_TAGS_KEEP_SQL(every) "(a.keep @> (m.tags_keep || " every "::text[])" \
 	" AND a.keep <@ (m.tags_keep || " every "::text[]))"
 
@@ -876,11 +882,91 @@ axis_music_web_batch_load(
 gchar *
 axis_music_web_batch_query(const AxisMusicWebBatch *batch);
 
+/* An album's own plan: every field, and with @partial ("Write the files Axis
+ * can") an album with a file that Axis cannot write too. */
+void
+axis_music_web_batch_whole(
+	AxisMusicWebBatch *batch,
+	gboolean           partial
+);
+
+/* What a person is asked to confirm: the groups ticked, and whether an album
+ * may be written in part. */
+void
+axis_music_web_batch_ask(
+	const AxisMusicWebBatch *batch,
+	AxisMusicFixAsk         *ask
+);
+
+/* Adds to @card what a run would do with these ticks: the files, the bytes,
+ * the time, each field with its numbers, what stays as it is, and the
+ * disks. */
+void
+axis_music_web_batch_outcome(
+	const AxisMusicWebBatch *batch,
+	HtmxNode                *card
+);
+
+/* @blocked: (nullable): why no run can be confirmed now; without it, the card
+ * leads to the page that confirms one. */
 HtmxNode *
-axis_music_web_batch_card(const AxisMusicWebBatch *batch);
+axis_music_web_batch_card(
+	const AxisMusicWebBatch *batch,
+	const gchar             *blocked
+);
 
 void
 axis_music_web_tags_batch_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* The pages that start, stop and judge a run (axis-music-web-tags-write.c).
+ * AxisMusicWebWrite is what an album's plan, or the page of a plan of many,
+ * shows of it; read on a worker thread. */
+typedef struct _AxisMusicWebWrite AxisMusicWebWrite;
+
+/* @plan: a plan of many albums, or 0; @album: else the album (music_album),
+ * with @tag_album its last comparison (music_tag_album), or 0. */
+gboolean
+axis_music_web_write_load(
+	AxisMusic          *self,
+	gint64              plan,
+	gint64              album,
+	gint64              tag_album,
+	AxisMusicWebWrite **write,
+	GError            **error
+);
+
+void
+axis_music_web_write_free(AxisMusicWebWrite *write);
+
+/* Why no run can be confirmed now, in words; %NULL when one can. */
+const gchar *
+axis_music_web_write_blocked(const AxisMusicWebWrite *write);
+
+/* What the last run did, or does, with the album or the plan, with Stop and
+ * They look right; %NULL when none has had it. */
+HtmxNode *
+axis_music_web_write_run_card(
+	HtmxRequest             *request,
+	const AxisMusicWebWrite *write
+);
+
+/* The card of an album's plan that leads to the page that confirms its
+ * write, or says why there is none. */
+HtmxNode *
+axis_music_web_write_card(
+	HtmxRequest             *request,
+	const AxisMusicWebWrite *write
+);
+
+/* What a press did; %NULL for a word of another page's. */
+HtmxNode *
+axis_music_web_write_notice(HtmxRequest *request);
+
+void
+axis_music_web_tags_write_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

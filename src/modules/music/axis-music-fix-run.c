@@ -33,7 +33,7 @@
  * $2: the groups kept in every album now; $3: "Write the files Axis can".  A
  * run looks at each again before it begins it. */
 #define MAY "a.plan_id = $1::bigint AND a.state = 'planned' AND a.run_id IS NULL AND NOT m.tags_skipped AND " \
-	AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " AND ($3::boolean OR NOT " AXIS_MUSIC_WEB_TAGS_LEFT_SQL ") AND " \
+	AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " AND NOT " AXIS_MUSIC_WEB_TAGS_UNSURE_SQL " AND ($3::boolean OR NOT " AXIS_MUSIC_WEB_TAGS_LEFT_SQL ") AND " \
 	AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2")
 
 static gchar *
@@ -365,6 +365,38 @@ axis_music_fix_run_confirm(
 	}
 	axis_db_pool_release(self->pool, conn);
 	return ok;
+}
+
+gboolean
+axis_music_fix_looks_right(
+	AxisMusic    *self,
+	gint64        album,
+	const gchar  *by,
+	gboolean     *changed,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(album);
+	g_autofree gchar *value = NULL;
+	const gchar *params[1] = { id };
+
+	g_return_val_if_fail(self != NULL && by != NULL && by[0] != '\0' && changed != NULL, FALSE);
+
+	*changed = FALSE;
+	if (axis_music_fix_tags_tried(self))
+		return TRUE;
+	if (!axis_db_pool_exec(self->pool, "SELECT count(*) FILTER (WHERE album_id = $1::bigint AND state = 'written'),"
+	        " count(*) FILTER (WHERE state IN ('writing', 'putting_back', 'part_written')) FROM music_tag_album", 1, params,
+	        &row, error))
+		return FALSE;
+	if (row_int(row, 0, 0) == 0 || row_int(row, 0, 1) != 0)
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags has not written this album whole, so there is nothing "
+			"to say of it yet.");
+	if (self->settings == NULL)
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Axis has no settings to store the answer in.");
+	value = g_strdup_printf("%" G_GINT64_FORMAT " %" G_GINT64_FORMAT " %s", album, g_get_real_time() / G_USEC_PER_SEC, by);
+	*changed = axis_settings_set(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, value, error);
+	return *changed;
 }
 
 gboolean
