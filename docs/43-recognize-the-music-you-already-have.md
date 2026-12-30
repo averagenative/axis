@@ -379,32 +379,89 @@ large collection makes one notice, not thousands. See
    - **No, it is another album**, or **None of these** when there are
      several. The folder is then listed as not recognized, and Axis leaves
      it so, even when its files change. To name the album, search for it.
-   - Under "If it is another album, search for it:", enter the **Artist**
-     and the **Album**, and select **Search for the album**.
+   - **Search for the album**, to find it yourself. See
+     [Search for a folder's album](#search-for-a-folders-album).
+
+You stay in the list: only that folder's card changes, and says what you
+answered. In a browser without scripting, the page loads again at the same
+folder, and boxes that you ticked on other folders are unticked.
 
 Axis applies your answer on its next pass, usually within a minute, and the
-folder's card then says what came of it. The page itself asks MusicBrainz
-nothing.
+folder's card then says what came of it.
 
-## Search for a folder that wasn't recognized
+### Answer many folders at once
+
+When Axis proposes one album for a folder, the folder's card has a box with
+that album. To say yes to several folders together:
+
+1. On the **Waiting for you** tab, tick the folders whose proposed album is
+   right. Above and below the list are three buttons that help:
+   - **Tick all on this page**.
+   - **Tick all** and a number, when the list has several pages. This ticks
+     every folder with a proposed album, on every page. A box that you then
+     untick on the page is left out.
+   - **Untick all**.
+
+   Otherwise, ticks count for the page of the list that you are on. Confirm
+   them before you open another page.
+2. Select **Confirm the ticked albums**. Nothing is saved yet. The next page
+   lists each folder with its album and how many of its files are songs of
+   that album, for example "10 of 12". It has two parts:
+   - The folders where every file fits. These are ticked.
+   - The folders to look at first, each with the reason. These aren't
+     ticked, because some files don't fit the album, their tags name another
+     album or edition, or Axis hasn't compared the files with the album yet.
+     Tick a folder if the album is right all the same.
+3. Select **Confirm**.
+
+You return to the same page of the list. A line says how many folders Axis
+confirmed. It names each folder that it left out, with the reason and a link
+to it, for example because the folder was answered in another window, or
+because Axis now proposes another album for it. Such a folder is never
+answered for you.
+
+A confirmation is the same answer as **Yes, it is this album** on each card:
+files that don't fit are left alone, nothing on disk changes, and an album
+that is new to Music is added with **Get this album** off. Axis confirms at
+most 500 folders at once. When more are ticked, the page takes the first 500
+and says how many stay in the list for the next time.
+
+A folder with several albums to choose from has no box: answer it on its
+card. There is no way to say no to many folders at once.
+
+## Search for a folder's album
 
 When MusicBrainz has no album by the words of a folder, the folder's card
 names the titles that Axis searched for, for example "MusicBrainz has no
 album named Harbour Lights CD by Iron Wren or Harbour Lights by Iron Wren,
 and a search for the words in any order found none." When Axis also looked
 among the artist's albums, the sentence says so. If you know the album by
-another title or artist, search for it:
+another title or artist, search for it. You can do so for a folder that
+waits for you, too:
 
-1. Open **Music on disk**, then the **Not recognized** tab.
-2. On the folder's card, enter the **Artist** and the **Album**, and select
-   **Search for the album**.
+1. Open **Music on disk**, then the **Not recognized** or the **Waiting for
+   you** tab.
+2. On the folder's card, select **Search for the album**. The search opens in
+   the card.
+3. Check the **Artist** and the **Album**, and select **Search**. Axis asks
+   MusicBrainz, and shows the albums that it has stored already until the
+   answer comes. While MusicBrainz is busy, Axis asks again by itself for
+   about a minute, and then offers **Try again**.
+4. Select **Use this album** next to the right one, or **Close** to leave
+   the folder as it is.
 
-The job searches MusicBrainz for that album ahead of the other folders,
-and matches the folder's files to it. If the files fit, the album is added
-with its switch off, as above. If they don't fit well, the folder waits for
-you with what the search found, so that you can say which it is. Axis
-doesn't offer a search for a folder of more than 200 files: split it into
-one folder for each album first.
+**Use this album** is the same answer as **It is** and the album's name:
+Axis links the files that fit on its next pass. If no file fits, the folder
+is listed as not recognized.
+
+In a browser without scripting, **Search for the album** opens a page of its
+own. Axis then searches on its next pass, ahead of the other folders, and
+matches the folder's files to what it finds. If the files fit, the album is
+added with its switch off. If they don't fit well, the folder waits for you
+with what the search found, so that you can say which it is.
+
+Axis doesn't offer a search for a folder of more than 200 files: split it
+into one folder for each album first.
 
 ## Get the missing songs of albums that lack a few
 

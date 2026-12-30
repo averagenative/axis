@@ -5962,6 +5962,7 @@ axis_music_web_register(
 		handle_unblock, self);
 	/* Music on disk and Missing songs (stage 4). */
 	axis_music_web_disk_register(self, web);
+	axis_music_web_disk_confirm_register(self, web);
 	axis_music_web_import_folder_register(self, web);
 	axis_music_duplicates_register(self, web);
 	axis_music_web_fix_register(self, web);

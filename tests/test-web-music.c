@@ -4961,13 +4961,9 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ">No, it is another album</button>");
 	assert_lacks(reply.body, "It is Copperfen Nights (2019) by Bo Sample");
 	assert_lacks(reply.body, "None of these");
+	assert_contains(reply.body, ">Search for the album</a>");
 	assert_contains(reply.body, "Axis applies your answer on its next pass, usually within a minute: it adds the "
-		"album to Music with this folder&#39;s files as its songs. Nothing on disk changes either way.");
-	assert_contains(reply.body, "If it is another album, search for it:");
-	assert_contains(reply.body, "Axis looks the album up at MusicBrainz on its next pass, ahead of the other "
-		"folders, and compares what it finds with this folder&#39;s files. If nothing fits clearly, it asks you "
-		"again.");
-	assert_contains(reply.body, ">Search for the album</button>");
+		"album to Music with the folder&#39;s files as its songs. Nothing on disk changes either way.");
 	assert_contains(reply.body, answer);
 	assert_csp_clean(reply.body);
 	save_page("on-disk.html", reply.body);
@@ -5072,7 +5068,8 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Axis checks this folder again on its next pass, as you asked.");
+	assert_contains(reply.body, "You said this is Copperfen Nights (2019) by Bo Sample. Axis links the files that fit on its next "
+		"pass, usually within a minute.");
 	axis_test_reply_clear(&reply);
 
 	/* (Review of pull request 207, finding 6.)  A folder that waits shows
@@ -5101,6 +5098,946 @@ test_on_disk(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	/* (The page asked MusicBrainz nothing.) */
 	g_assert_cmpuint(axis_test_musicbrainz_requests(fx->mb), ==, before);
+}
+
+/* ── Many folders of Music on disk at once ──────────────────────── */
+
+/* Copperfen Nights with its releases stored, and Tidewater Almanac; *@root
+ * the Music folder. */
+static gint64
+disk_albums(
+	Fixture *fx,
+	gint64  *root,
+	gint64  *other
+){
+	switch_music(fx, TRUE);
+	(void)add_copperfen_with_folder(fx);
+	*root = query_int(fx, "SELECT id FROM library_root WHERE media_type = 'music'");
+	(void)open_bo_sample(fx);
+	*other = title_of(fx, AXIS_TEST_MB_B2);
+	g_assert_cmpint(*other, >, 0);
+	return title_of(fx, AXIS_TEST_MB_B1);
+}
+
+/* @n folders "@name/001" and so on that wait with the album @title proposed:
+ * each with a file for every track of its reference release, of which the last
+ * @off are songs of nothing, as recognition reads them.  Folders of one test
+ * are each of a @name of its own. */
+static void
+add_folders(
+	Fixture     *fx,
+	gint64       root,
+	gint64       title,
+	const gchar *name,
+	guint        n,
+	guint        off,
+	const gchar *code,
+	const gchar *reason
+){
+	g_autofree gchar *files = NULL;
+	g_autofree gchar *read = NULL;
+	g_autofree gchar *units = NULL;
+
+	files = g_strdup_printf("INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, state, first_seen_generation,"
+		" last_seen_generation, changed_generation, changed) SELECT %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", '%s/' ||"
+		" lpad(k::text, 3, '0') || '/' || lpad(t.position::text, 2, '0') || '.flac', 'audio', 1000, 1600000000, 0,"
+		" 1600000000, 0, (SELECT coalesce(max(inode), 0) FROM library_file) + row_number() OVER (), 1, false, false, false,"
+		" 'present', 1, 1, 1, false FROM generate_series(1, %u) k, meta_music_track t JOIN meta_music_group g ON"
+		" g.reference_release_id = t.release_id WHERE g.title_id = %" G_GINT64_FORMAT, root, fx->volume_id, name, n, title);
+	axis_test_db_exec(fx->t->db, files);
+	read = g_strdup_printf("INSERT INTO music_disk_file (file_id, size, inode, mtime_sec, mtime_nsec, ok, codec,"
+		" duration_ms, track, track_total, title, artist, album_artist, album) SELECT f.id, f.size, f.inode, f.mtime_sec,"
+		" f.mtime_nsec, true, 'flac', CASE WHEN t.position > r.track_count - %u THEN 1000 ELSE t.length_ms END,"
+		" CASE WHEN t.position > r.track_count - %u THEN 90 + t.position ELSE t.position END, r.track_count,"
+		" CASE WHEN t.position > r.track_count - %u THEN 'Unheard Of ' || t.position ELSE t.title END, 'Bo Sample',"
+		" 'Bo Sample', 'Copperfen Nights' FROM library_file f JOIN meta_music_group g ON g.title_id = %" G_GINT64_FORMAT
+		" JOIN (SELECT release_id, count(*) AS track_count FROM meta_music_track GROUP BY release_id) r"
+		" ON r.release_id = g.reference_release_id JOIN meta_music_track t ON t.release_id = r.release_id"
+		" WHERE f.rel_path LIKE '%s/%%' AND f.rel_path LIKE '%%/' || lpad(t.position::text, 2, '0') || '.flac'", off, off,
+		off, title, name);
+	axis_test_db_exec(fx->t->db, read);
+	units = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, file_ids, stamp, files_read,"
+		" state, code, reason, candidates, title_id, read_artist, read_album) SELECT %" G_GINT64_FORMAT ", 'album',"
+		" regexp_replace(rel_path, '/[^/]*$', ''), regexp_replace(rel_path, '/[^/]*$', ''), count(*), array_agg(id),"
+		" repeat('0', 64), true, 'asked', '%s', '%s', '{%" G_GINT64_FORMAT "}', %" G_GINT64_FORMAT ", 'Bo Sample',"
+		" 'Copperfen Nights' FROM library_file WHERE rel_path LIKE '%s/%%' GROUP BY 2, 3, 4", root, code, reason, title,
+		title, name);
+	axis_test_db_exec(fx->t->db, units);
+}
+
+static gint64
+unit_named(
+	Fixture     *fx,
+	const gchar *path
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM music_disk_unit WHERE path = '%s'", path);
+	const gint64 id = query_int(fx, sql);
+
+	g_assert_cmpint(id, >, 0);
+	return id;
+}
+
+/* Whether the box of folder @unit in @body, which it has, is ticked. */
+static gboolean
+box_ticked(
+	const gchar *body,
+	gint64       unit
+){
+	g_autofree gchar *name = g_strdup_printf("folder-%" G_GINT64_FORMAT, unit);
+	g_autofree gchar *box = input_named(body, name);
+
+	g_assert_nonnull(box);
+	return strstr(box, "checked") != NULL;
+}
+
+static guint
+boxes_ticked(const gchar *body)
+{
+	g_autoptr(GRegex) box = g_regex_new("<input[^>]*name=\"folder-[0-9]+\"[^>]*>", 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+	guint n = 0;
+
+	g_regex_match(box, body, 0, &match);
+	while (g_match_info_matches(match)) {
+		g_autofree gchar *tag = g_match_info_fetch(match, 0);
+
+		n += strstr(tag, "checked") != NULL ? 1 : 0;
+		g_match_info_next(match, NULL);
+	}
+	return n;
+}
+
+/* "folder-<id>=<title>" of every box in @body, or of the ticked ones. */
+static gchar *
+boxes_form(
+	const gchar *body,
+	gboolean     ticked
+){
+	g_autoptr(GRegex) box = g_regex_new("<input[^>]*name=\"folder-[0-9]+\"[^>]*>", 0, 0, NULL);
+	g_autoptr(GRegex) name = g_regex_new("name=\"(folder-[0-9]+)\"", 0, 0, NULL);
+	g_autoptr(GRegex) value = g_regex_new("value=\"([0-9]+)\"", 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+	GString *form = g_string_new(NULL);
+
+	g_regex_match(box, body, 0, &match);
+	while (g_match_info_matches(match)) {
+		g_autofree gchar *tag = g_match_info_fetch(match, 0);
+		g_autoptr(GMatchInfo) a = NULL;
+		g_autoptr(GMatchInfo) b = NULL;
+
+		if (!ticked || strstr(tag, "checked") != NULL) {
+			g_autofree gchar *field = NULL;
+			g_autofree gchar *title = NULL;
+
+			g_assert_true(g_regex_match(name, tag, 0, &a));
+			g_assert_true(g_regex_match(value, tag, 0, &b));
+			field = g_match_info_fetch(a, 1);
+			title = g_match_info_fetch(b, 1);
+			g_string_append_printf(form, "&%s=%s", field, title);
+		}
+		g_match_info_next(match, NULL);
+	}
+	return g_string_free(form, FALSE);
+}
+
+/* A form posted as htmx posts it. */
+static AxisTestReply
+post_part(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *form
+){
+	static const gchar *const htmx[] = { "HX-Request", "true", NULL };
+	AxisTestReply opened = get_as(fx, fx->admin, "/music/on-disk");
+	g_autofree gchar *token = axis_test_web_csrf_token(opened.body);
+	g_autofree gchar *escaped = g_uri_escape_string(token, NULL, TRUE);
+	g_autofree gchar *body = g_strdup_printf("_csrf=%s&%s", escaped, form);
+
+	axis_test_reply_clear(&opened);
+	return axis_test_web_request(fx->session, fx->port, "POST", path, fx->admin, htmx, body);
+}
+
+#define DISK_LIST "/music/on-disk?show=asked"
+#define ASKED_COUNT "SELECT count(*) FROM music_disk_unit WHERE state = 'asked'"
+
+/*
+ * Tick all on the page, Untick all, and Tick all over the pages, without
+ * script: the server sends the list back with the boxes changed, nothing is
+ * stored, a folder with two albums asked about has no box, and a box unticked
+ * by hand after Tick all over the pages is left out of the confirmation.
+ */
+static void
+test_disk_ticks(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *here = NULL;
+	g_autofree gchar *box = NULL;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	gint64 two;
+	gint64 first;
+
+	(void)data;
+	add_folders(fx, root, title, "Many", 45, 0, "near", "This may be Copperfen Nights.");
+	two = unit_named(fx, "Many/002");
+	first = unit_named(fx, "Many/001");
+	form = g_strdup_printf("UPDATE music_disk_unit SET candidates = '{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}' WHERE id"
+		" = %" G_GINT64_FORMAT, title, other, two);
+	axis_test_db_exec(fx->t->db, form);
+
+	reply = get_as(fx, fx->admin, DISK_LIST);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 0);
+	g_assert_cmpuint(occurrences(reply.body, "name=\"folder-"), ==, 39);
+	assert_lacks(reply.body, "notice-ok");
+	box = g_strdup_printf("name=\"folder-%" G_GINT64_FORMAT "\"", two);
+	assert_lacks(reply.body, box);
+	/* Above the list and below it, and each works without script. */
+	g_assert_cmpuint(occurrences(reply.body, ">Tick all on this page</button>"), ==, 2);
+	g_assert_cmpuint(occurrences(reply.body, ">Untick all</button>"), ==, 2);
+	g_assert_cmpuint(occurrences(reply.body, ">Tick all 44</button>"), ==, 2);
+	g_assert_cmpuint(occurrences(reply.body, ">Confirm the ticked albums</button>"), ==, 2);
+	g_assert_cmpuint(occurrences(reply.body, "formaction=\"/music/on-disk/ticks\""), ==, 6);
+	assert_contains(reply.body, "Proposed album: </span><bdi>Copperfen Nights (2019) by Bo Sample</bdi>");
+	assert_csp_clean(reply.body);
+	save_page("disk-list.html", reply.body);
+	g_clear_pointer(&form, g_free);
+	{
+		g_autofree gchar *field = input_named(reply.body, "here");
+		const gchar *value = strstr(field, "value=\"") + strlen("value=\"");
+
+		here = g_strndup(value, strcspn(value, "\""));
+	}
+	axis_test_reply_clear(&reply);
+
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/ticks", "tick=page&page=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 39);
+	g_assert_null(input_named(reply.body, "every"));
+	axis_test_reply_clear(&reply);
+	/* The second page's own. */
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/ticks", "tick=page&page=2");
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 5);
+	axis_test_reply_clear(&reply);
+
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/ticks", "tick=every&page=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 39);
+	assert_contains(reply.body, "All 44 folders with a proposed album are ticked, on every page.");
+	assert_contains(reply.body, "name=\"every\"");
+	form = boxes_form(reply.body, TRUE);
+	axis_test_reply_clear(&reply);
+	/* Tick all on this page after it keeps the other pages'. */
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/ticks", "tick=page&every=yes&page=1");
+	assert_contains(reply.body, "name=\"every\"");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *none = g_strdup_printf("tick=none&every=yes&page=1%s", form);
+
+		reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/ticks", none);
+		g_assert_cmpuint(boxes_ticked(reply.body), ==, 0);
+		assert_lacks(reply.body, "name=\"every\"");
+		axis_test_reply_clear(&reply);
+	}
+	/* Over the pages, without the one unticked by hand. */
+	{
+		g_autofree gchar *field = g_strdup_printf("&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, first, title);
+		gchar *at = strstr(form, field);
+		g_autofree gchar *confirm = NULL;
+
+		g_assert_nonnull(at);
+		memmove(at, at + strlen(field), strlen(at + strlen(field)) + 1);
+		confirm = g_strdup_printf("every=yes&page=1&here=%s%s", here, form);
+		reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", confirm);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_cmpuint(occurrences(reply.body, "name=\"folder-"), ==, 43);
+		assert_lacks(reply.body, ">Many/001<");
+		assert_contains(reply.body, "Many/045");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 45);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/ticks", "tick=some&page=1");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	/* A page past the end is the last one, as after many answers. */
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=asked&page=9");
+	assert_contains(reply.body, "Many/045");
+	axis_test_reply_clear(&reply);
+	/* No folder with one album: nothing to tick or confirm. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET candidates = (SELECT candidates FROM music_disk_unit WHERE"
+		" cardinality(candidates) = 2)");
+	reply = get_as(fx, fx->admin, DISK_LIST);
+	assert_contains(reply.body, "Many/001");
+	assert_lacks(reply.body, "Confirm the ticked albums");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * The confirmation: the folders whose files all fit are ticked, and those that
+ * Axis is not sure of are apart, not ticked, each with its question; it changes
+ * nothing.  Confirming answers exactly the ticked ones as a single yes does, and
+ * the list says how many.
+ */
+static void
+test_disk_confirm(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *confirm = NULL;
+	const gchar *location;
+	const gchar *weak;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	gint64 left;
+
+	(void)data;
+	add_folders(fx, root, title, "Fits", 3, 0, "near", "This may be it: not all of the tags name it.");
+	add_folders(fx, root, title, "Extra", 1, 2, "extra", "This may be it, but 2 files are not tracks of it.");
+	add_folders(fx, root, title, "Edition", 1, 0, "release_other", "The tags name another edition.");
+	add_folders(fx, root, title, "Tags", 1, 0, "tags_other", "The tags name another album.");
+	add_folders(fx, root, title, "Nothing", 1, 12, "searched", "Your search found it.");
+	/* (Its files fit that album, whose name their tags do not say.) */
+	{
+		AxisMetaMusicRead read;
+		g_autoptr(GError) error = NULL;
+
+		memset(&read, 0, sizeof(read));
+		g_assert_true(axis_meta_music_fetch_releases(fx->meta, other, TRUE, NULL, &read, &error));
+		g_assert_no_error(error);
+		axis_meta_music_read_clear(&read);
+	}
+	add_folders(fx, root, other, "Unnamed", 1, 0, "near", "Not all of the tags name it.");
+	left = unit_named(fx, "Fits/003");
+
+	reply = get_as(fx, fx->admin, DISK_LIST);
+	all = boxes_form(reply.body, FALSE);
+	/* (One page: the page's own button is enough.) */
+	assert_lacks(reply.body, "Tick all 8");
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("page=1%s", all);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	save_page("disk-confirm.html", reply.body);
+	assert_csp_clean(reply.body);
+	(void)axis_test_web_assert_tables(reply.body);
+	assert_contains(reply.body, "3 folders are ticked below, and become 1 album in Music.");
+	assert_contains(reply.body, "Nothing on disk changes. An album that is new to Music is added with Get this album off");
+	assert_contains(reply.body, "A file that does not fit its album is left alone, and the folder&#39;s card names it. When "
+		"no file fits, Axis lists the folder as not recognized.");
+	assert_contains(reply.body, "3 where every file fits");
+	assert_contains(reply.body, "5 to look at first");
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 3);
+	g_assert_true(box_ticked(reply.body, left));
+	g_assert_false(box_ticked(reply.body, unit_named(fx, "Extra/001")));
+	g_assert_false(box_ticked(reply.body, unit_named(fx, "Edition/001")));
+	g_assert_false(box_ticked(reply.body, unit_named(fx, "Tags/001")));
+	g_assert_false(box_ticked(reply.body, unit_named(fx, "Nothing/001")));
+	weak = strstr(reply.body, "id=\"confirm-unsure\"");
+	g_assert_nonnull(weak);
+	assert_contains(weak, "Edition/001");
+	assert_contains(weak, "The tags name another edition.");
+	assert_contains(weak, "This may be it, but 2 files are not tracks of it.");
+	assert_contains(weak, "10 of 12");
+	assert_contains(weak, "0 of 12");
+	assert_contains(weak, "Unnamed/001");
+	assert_contains(weak, "2 of 2");
+	assert_contains(weak, "None of the files is a song of this album, so after a yes Axis lists the folder as not "
+		"recognized.");
+	assert_lacks(weak, "Fits/001");
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 8);
+	/* (Not even the names that the job reads from a folder's path.) */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE name_album IS NOT NULL"), ==, 0);
+	g_free(all);
+	all = boxes_form(reply.body, TRUE);
+	axis_test_reply_clear(&reply);
+
+	/* Confirmed: two of the three, and one of those Axis is not sure of. */
+	{
+		g_autofree gchar *field = g_strdup_printf("&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, left, title);
+		gchar *at = strstr(all, field);
+
+		g_assert_nonnull(at);
+		memmove(at, at + strlen(field), strlen(at + strlen(field)) + 1);
+	}
+	confirm = g_strdup_printf("confirm=yes&page=1%s&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, all, unit_named(fx,
+		"Extra/001"), title);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", confirm);
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	g_assert_cmpstr(location, ==, "/music/on-disk?show=asked&page=1&confirmed=3");
+	axis_test_reply_clear(&reply);
+	/* As one yes writes it: the answer, by whom, and the job. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit u WHERE state = 'pending' AND decided_by = 'root'"
+		" AND answer_title_id = candidates[1] AND code IS NULL AND path IN ('Fits/001', 'Fits/002', 'Extra/001')"), ==, 3);
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 5);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = 'music.identify'"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: music folder *: answered *"), ==, 3);
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=asked&page=1&confirmed=3");
+	assert_contains(reply.body, "Axis confirmed 3 folders, and links the files that fit on its next passes.");
+	assert_contains(reply.body, "Fits/003");
+	save_page("disk-confirmed.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Nothing ticked: said, and nothing done. */
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", "confirm=yes&page=1");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=none-ticked");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=asked&done=none-ticked");
+	assert_contains(reply.body, "No folder was ticked, so nothing was confirmed.");
+	axis_test_reply_clear(&reply);
+
+	/* What is confirmed is what the confirmation sends, never "every". */
+	g_free(confirm);
+	confirm = g_strdup_printf("confirm=yes&every=yes&page=1&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, left, title);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", confirm);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "&confirmed=1");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 4);
+}
+
+/*
+ * A folder that changed since the page was shown is left out and named, with
+ * the way to it, and never answered blind: one answered, one that Axis
+ * proposes another album for, one with two albums now, and one that is gone.
+ */
+static void
+test_disk_confirm_changed(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *sql = NULL;
+	guint i;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+
+	(void)data;
+	add_folders(fx, root, title, "Shown", 6, 0, "near", "This may be Copperfen Nights.");
+	reply = get_as(fx, fx->admin, DISK_LIST);
+	all = boxes_form(reply.body, FALSE);
+	axis_test_reply_clear(&reply);
+	sql = g_strdup_printf("UPDATE music_disk_unit SET state = CASE path WHEN 'Shown/001' THEN 'not_recognized' ELSE state"
+		" END, candidates = CASE path WHEN 'Shown/002' THEN '{%" G_GINT64_FORMAT "}'::bigint[] WHEN 'Shown/003' THEN '{%"
+		G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}'::bigint[] ELSE candidates END, gone_at = CASE path WHEN 'Shown/004' THEN"
+		" now() END", other, title, other);
+	axis_test_db_exec(fx->t->db, sql);
+
+	/* On the way to the confirmation, and on the confirmation itself. */
+	form = g_strdup_printf("page=1%s", all);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "4 of the folders that you ticked changed since, and are left out:");
+	assert_contains(reply.body, "Shown/001: it no longer waits for an answer.");
+	assert_contains(reply.body, "Shown/002: Axis no longer proposes the album that you confirmed.");
+	g_assert_cmpuint(occurrences(reply.body, "name=\"folder-"), ==, 2);
+	axis_test_reply_clear(&reply);
+
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&page=1%s", all);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	back = g_strdup(axis_test_reply_header(&reply, "Location"));
+	assert_contains(back, "&confirmed=2&left=");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, back);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis confirmed 2 folders, and links the files that fit on its next passes. 4 folders were "
+		"not confirmed:");
+	for (i = 1; i <= 4; i++) {
+		static const gchar *const why[] = { "it no longer waits for an answer", "Axis no longer proposes the album that you "
+			"confirmed", "Axis no longer proposes the album that you confirmed", "the folder is gone" };
+		g_autofree gchar *path = g_strdup_printf("Shown/%03u", i);
+		g_autofree gchar *line = g_strdup_printf("<a href=\"/music/on-disk?unit=%" G_GINT64_FORMAT "\">%s</a><span>: %s.",
+			unit_named(fx, path), path, why[i - 1]);
+
+		assert_contains(reply.body, line);
+	}
+	save_page("disk-left-out.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE answer_title_id IS NOT NULL"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE answer_title_id IS NOT NULL AND path IN"
+		" ('Shown/005', 'Shown/006')"), ==, 2);
+	/* A made-up word in the address says nothing. */
+	reply = get_as(fx, fx->admin, "/music/on-disk?show=asked&left=1-madeup.x-gone");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "not confirmed");
+	axis_test_reply_clear(&reply);
+
+	/* None that was ticked is left. */
+	g_free(form);
+	form = g_strdup_printf("page=1&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, unit_named(fx, "Shown/001"), title);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No folder is left to confirm.");
+	assert_lacks(reply.body, ">Confirm</button>");
+	axis_test_reply_clear(&reply);
+
+	/* Of many left out, the first are named and the rest counted. */
+	add_folders(fx, root, title, "Later", 45, 0, "near", "This may be Copperfen Nights.");
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'not_recognized' WHERE path LIKE 'Later/%'");
+	{
+		g_autoptr(GString) many = g_string_new("confirm=yes&page=1");
+		const gint64 first = unit_named(fx, "Later/001");
+
+		g_assert_cmpint(query_int(fx, "SELECT max(id) - min(id) FROM music_disk_unit WHERE path LIKE 'Later/%'"), ==, 44);
+		for (i = 0; i < 45; i++)
+			g_string_append_printf(many, "&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, first + i, title);
+		reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", many->str);
+	}
+	g_free(back);
+	back = g_strdup(axis_test_reply_header(&reply, "Location"));
+	assert_contains(back, "&confirmed=0&left=");
+	assert_contains(back, "&more=5");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, back);
+	assert_contains(reply.body, "45 folders were not confirmed:");
+	assert_contains(reply.body, "And 5 more.");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Who may, and how many: a viewer and a form without the page's token are
+ * refused, a field that is no folder and album is, and so are more folders
+ * than one confirmation takes.  Of a longer list, Tick all takes as many as
+ * that and says how many are left.
+ */
+static void
+test_disk_confirm_refused(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autoptr(GString) form = g_string_new("confirm=yes&page=1");
+	g_autofree gchar *one = NULL;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	guint i;
+
+	(void)data;
+	add_folders(fx, root, title, "Kept", 1, 0, "near", "This may be Copperfen Nights.");
+	one = g_strdup_printf("confirm=yes&page=1&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, unit_named(fx, "Kept/001"),
+		title);
+	reply = post_as(fx, fx->viewer, "/music", "/music/on-disk/confirm", one);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", "/music/on-disk/ticks", "tick=page");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, NULL, "/music/on-disk/confirm", one);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", "confirm=yes&folder-x=1");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	/* The page's own folders: ids, and no more than a page has. */
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", "every=yes&page=1&here=1,x");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	{
+		g_autoptr(GString) here = g_string_new("every=yes&page=1&here=1000");
+
+		for (i = 1; i <= 100; i++)
+			g_string_append_printf(here, ",%u", 1000 + i);
+		reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", here->str);
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+	}
+	for (i = 0; i <= 500; i++)
+		g_string_append_printf(form, "&folder-%u=%" G_GINT64_FORMAT, 100000 + i, title);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form->str);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Axis confirms at most 500 folders at once");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 1);
+
+	{
+		g_autofree gchar *many = g_strdup_printf("INSERT INTO music_disk_unit (root_id, kind, path, shown, files, stamp,"
+			" files_read, state, code, candidates) SELECT %" G_GINT64_FORMAT ", 'album', 'Long/' || k, 'Long/' || k, 1,"
+			" repeat('0', 64), true, 'asked', 'near', '{%" G_GINT64_FORMAT "}' FROM generate_series(1, 502) k", root, title);
+
+		axis_test_db_exec(fx->t->db, many);
+	}
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", "every=yes&page=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(occurrences(reply.body, "name=\"folder-"), ==, 500);
+	assert_contains(reply.body, "Axis confirms at most 500 folders at once. The other 3 stay in the list: tick and confirm "
+		"them after these.");
+	axis_test_reply_clear(&reply);
+	/* A ticked folder that is only further on has not changed. */
+	g_free(one);
+	one = g_strdup_printf("every=yes&page=13&folder-%" G_GINT64_FORMAT "=%" G_GINT64_FORMAT, unit_named(fx, "Long/99"),
+		title);
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", one);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, ">Long/99<");
+	assert_lacks(reply.body, "changed since");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * 300 folders of 12 files, compared and then confirmed, each in one request.
+ * How long each took is said; the test holds only that all of them are done.
+ */
+static void
+test_disk_many(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	gint64 from;
+
+	(void)data;
+	add_folders(fx, root, title, "Row", 300, 0, "near", "This may be Copperfen Nights.");
+	from = g_get_monotonic_time();
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", "every=yes&page=1");
+	g_test_message("300 folders compared in %" G_GINT64_FORMAT " ms", (g_get_monotonic_time() - from) / 1000);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(boxes_ticked(reply.body), ==, 300);
+	all = boxes_form(reply.body, TRUE);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("confirm=yes&page=8%s", all);
+	from = g_get_monotonic_time();
+	reply = post_as(fx, fx->admin, DISK_LIST, "/music/on-disk/confirm", form);
+	g_test_message("300 folders confirmed in %" G_GINT64_FORMAT " ms", (g_get_monotonic_time() - from) / 1000);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "&confirmed=300");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_disk_unit WHERE answer_title_id IS NOT NULL"), ==, 300);
+}
+
+/*
+ * One answer on the list: with htmx the folder's card alone comes back, saying
+ * what it became; without, the person is back on the same page of the list, at
+ * the folder, which stands in its place with the same words.  An answer that is
+ * refused says so in the card.
+ */
+static void
+test_disk_answer_in_place(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *want = NULL;
+	g_autofree gchar *card = NULL;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	gint64 unit;
+
+	(void)data;
+	add_folders(fx, root, title, "Row", 42, 0, "near", "This may be Copperfen Nights.");
+	unit = unit_named(fx, "Row/041");
+	path = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/answer", unit);
+	card = g_strdup_printf("id=\"unit-%" G_GINT64_FORMAT "\"", unit);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT "&show=asked&page=2", title);
+	reply = post_as(fx, fx->admin, DISK_LIST, path, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	want = g_strdup_printf("/music/on-disk?show=asked&page=2&done=answered&at=unit-%" G_GINT64_FORMAT "#unit-%"
+		G_GINT64_FORMAT, unit, unit);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, want);
+	axis_test_reply_clear(&reply);
+	*strchr(want, '#') = '\0';
+	reply = get_as(fx, fx->admin, want);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, card);
+	assert_contains(reply.body, "<p class=\"notice notice-ok\">You said this is Copperfen Nights (2019) by Bo Sample. Axis "
+		"links the files that fit on its next pass, usually within a minute.</p>");
+	assert_contains(reply.body, "Row/042");
+	assert_lacks(reply.body, "Row/040");
+	/* (Said in the card, not above the list too.) */
+	g_assert_cmpuint(occurrences(reply.body, "notice-ok"), ==, 1);
+	axis_test_reply_clear(&reply);
+
+	/* With htmx: the card alone. */
+	unit = unit_named(fx, "Row/042");
+	g_free(path);
+	g_free(card);
+	path = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/answer", unit);
+	card = g_strdup_printf("<section class=\"card\" id=\"unit-%" G_GINT64_FORMAT "\"", unit);
+	reply = post_part(fx, path, form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_true(g_str_has_prefix(reply.body, "<section"));
+	assert_contains(reply.body, "You said this is Copperfen Nights");
+	assert_lacks(reply.body, "<h1");
+	assert_lacks(reply.body, "Row/041");
+	assert_lacks(reply.body, "Yes, it is this album");
+	axis_test_reply_clear(&reply);
+	/* Again: refused, in the card. */
+	reply = post_part(fx, path, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	g_assert_true(g_str_has_prefix(reply.body, "<section"));
+	assert_contains(reply.body, "This folder no longer waits for an answer.");
+	axis_test_reply_clear(&reply);
+
+	/* No: what it became, and the search as what may come next. */
+	unit = unit_named(fx, "Row/001");
+	g_free(path);
+	path = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/answer", unit);
+	reply = post_part(fx, path, "title=0&show=asked&page=1");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Saved. Axis lists this folder as not recognized and leaves it alone.");
+	assert_contains(reply.body, ">Search for the album</a>");
+	axis_test_reply_clear(&reply);
+
+	/* From the folder's own page: back to that page. */
+	unit = unit_named(fx, "Row/002");
+	g_free(path);
+	path = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/answer", unit);
+	{
+		g_autofree gchar *own = g_strdup_printf("/music/on-disk?unit=%" G_GINT64_FORMAT "&done=none", unit);
+
+		reply = post_as(fx, fx->admin, DISK_LIST, path, "title=0&one=yes");
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, own);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* The last one answered: its card stands there, with nothing to tick. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_disk_unit SET state = 'not_recognized' WHERE state = 'asked'");
+	reply = get_as(fx, fx->admin, want);
+	assert_contains(reply.body, "You said this is Copperfen Nights");
+	assert_lacks(reply.body, "Confirm the ticked albums");
+	axis_test_reply_clear(&reply);
+}
+
+/* The line's own look at @path (seen=asking) as the page repeats it, until
+ * its answer no longer says that it is to be looked for again: 204 while there
+ * is nothing new to say. */
+static AxisTestReply
+poll_look(
+	Fixture     *fx,
+	const gchar *path
+){
+	const gint64 until = g_get_monotonic_time() + (gint64)AXIS_TEST_WAIT_MS * 1000;
+
+	for (;;) {
+		AxisTestReply reply = get_part(fx, fx->admin, path);
+
+		g_assert_true(reply.status == 200 || reply.status == 204);
+		if (reply.status == 200 && strstr(reply.body, "hx-trigger=\"load") == NULL)
+			return reply;
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_usleep(50 * 1000);
+	}
+}
+
+/*
+ * The search in a folder's card: the field, then what Axis has stored while
+ * MusicBrainz is busy, in words that say so and ask again, then what it found,
+ * each with Use this album.  The album used becomes the folder's answer by the
+ * same function as a yes, though Axis had not proposed it, and Close leaves the
+ * card as it was.  Without script the search is left to the job, and comes back
+ * to the folder.
+ */
+static void
+test_disk_search_in_place(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *open = NULL;
+	g_autofree gchar *shut = NULL;
+	g_autofree gchar *results = NULL;
+	g_autofree gchar *look = NULL;
+	g_autofree gchar *use = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *sql = NULL;
+	const gint64 until = g_get_monotonic_time() + (gint64)AXIS_TEST_WAIT_MS * 1000;
+	gboolean said = FALSE;
+	gint64 root;
+	gint64 other;
+	gint64 title = disk_albums(fx, &root, &other);
+	gint64 unit;
+
+	(void)data;
+	add_folders(fx, root, title, "Row", 2, 0, "near", "This may be Copperfen Nights.");
+	unit = unit_named(fx, "Row/001");
+	base = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT, unit);
+	open = g_strdup_printf("%s/search?show=asked&page=1", base);
+	shut = g_strdup_printf("%s/search?close=1", base);
+	results = g_strdup_printf("%s/results?artist=Bo+Sample&album=Tidewater&show=asked&page=1", base);
+	look = g_strdup_printf("%s&seen=asking", results);
+
+	reply = get_part(fx, fx->admin, open);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_true(g_str_has_prefix(reply.body, "<div"));
+	assert_contains(reply.body, "name=\"album\"");
+	assert_contains(reply.body, "hx-params=\"artist,album,show,page,one\"");
+	assert_contains(reply.body, ">Close</a>");
+	assert_lacks(reply.body, "<h1");
+	axis_test_reply_clear(&reply);
+	reply = get_part(fx, fx->admin, shut);
+	assert_lacks(reply.body, "name=\"album\"");
+	axis_test_reply_clear(&reply);
+	/* (Close is for the card: without script it is the page.) */
+	reply = get_as(fx, fx->admin, shut);
+	assert_contains(reply.body, "<h1>Search for the album</h1>");
+	axis_test_reply_clear(&reply);
+
+	/* Busy: at once, and the page is not held. */
+	set_ask_times(fx, 100, 60000);
+	set_busy(fx, "*");
+	reply = get_part(fx, fx->admin, results);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Asking MusicBrainz for albums.");
+	assert_contains(reply.body, "Axis has stored these albums already:");
+	assert_contains(reply.body, ">Use this album</button>");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	while (!said) {
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_usleep(50 * 1000);
+		reply = get_part(fx, fx->admin, look);
+		said = reply.status == 200;
+		if (said)
+			assert_contains(reply.body, BUSY_WORDS);
+		axis_test_reply_clear(&reply);
+	}
+	/* Nothing new to say: nothing is sent. */
+	{
+		g_autofree gchar *again = g_strdup_printf("%s&seen=busy", results);
+
+		reply = get_part(fx, fx->admin, again);
+		g_assert_cmpuint(reply.status, ==, 204);
+		axis_test_reply_clear(&reply);
+	}
+	set_busy(fx, NULL);
+	reply = poll_look(fx, look);
+	assert_contains(reply.body, "hx-swap-oob=\"true\"");
+	assert_contains(reply.body, "Copperfen Nights (Remixes)");
+	assert_lacks(reply.body, "Axis has stored these");
+	other = title_of(fx, AXIS_TEST_MB_B8);
+	use = g_strdup_printf("name=\"title\" value=\"%" G_GINT64_FORMAT "\"", other);
+	assert_contains(reply.body, use);
+	axis_test_reply_clear(&reply);
+	reply = get_part(fx, fx->admin, "/music/on-disk/1/results?album=");
+	assert_contains(reply.body, "Enter the title of the album");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *none = g_strdup_printf("%s/results?album=Nowheresville", base);
+
+		reply = get_as(fx, fx->viewer, none);
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+		axis_test_musicbrainz_answer(fx->mb, "/ws/2/release-group", "Nowheresville", 200, "{\"count\": 0, \"offset\": 0,"
+			" \"release-groups\": []}");
+		reply = get_part(fx, fx->admin, none);
+		axis_test_reply_clear(&reply);
+		{
+			g_autofree gchar *later = g_strdup_printf("%s&seen=asking", none);
+
+			reply = poll_look(fx, later);
+			assert_contains(reply.body, "MusicBrainz has no album of that name.");
+			axis_test_reply_clear(&reply);
+		}
+	}
+	{
+		g_autofree gchar *words = g_strnfill(201, 'a');
+		g_autofree gchar *longer = g_strdup_printf("%s/results?album=%s", base, words);
+
+		reply = get_part(fx, fx->admin, longer);
+		assert_contains(reply.body, "Enter the title of the album");
+		axis_test_reply_clear(&reply);
+	}
+
+	/* A folder that Axis had asked about with several: the one used comes first
+	 * and once, and there are never more than five. */
+	{
+		g_autofree gchar *many = g_strdup_printf("UPDATE music_disk_unit SET candidates = '{%" G_GINT64_FORMAT ",%"
+			G_GINT64_FORMAT "}' WHERE id = %" G_GINT64_FORMAT, title, other, unit);
+		g_autofree gchar *full = g_strdup_printf("UPDATE music_disk_unit SET candidates = '{%" G_GINT64_FORMAT
+			",900001,900002,900003,900004}' WHERE id = %" G_GINT64_FORMAT, title, unit);
+		g_autofree gchar *first = g_strdup_printf("SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT
+			" AND candidates = '{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}'", unit, other, title);
+		g_autofree gchar *five = g_strdup_printf("SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT
+			" AND candidates = '{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",900001,900002,900003}'", unit, other, title);
+		g_autofree gchar *back = g_strdup_printf("UPDATE music_disk_unit SET candidates = '{%" G_GINT64_FORMAT "}', code ="
+			" 'near', state = 'asked', gone_at = NULL WHERE id = %" G_GINT64_FORMAT, title, unit);
+		static const gchar *const not[] = { "code = 'too_many', state = 'not_recognized'", "gone_at = now()" };
+		g_autoptr(GError) error = NULL;
+		guint i;
+
+		axis_test_db_exec(fx->t->db, many);
+		g_assert_true(axis_music_disk_offer(fx->music, unit, other, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(query_int(fx, first), ==, 1);
+		axis_test_db_exec(fx->t->db, full);
+		g_assert_true(axis_music_disk_offer(fx->music, unit, other, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(query_int(fx, five), ==, 1);
+		/* A folder of too many files is searched for no album, and one that is
+		 * gone takes none. */
+		for (i = 0; i < G_N_ELEMENTS(not); i++) {
+			g_autofree gchar *made = g_strdup_printf("UPDATE music_disk_unit SET %s WHERE id = %" G_GINT64_FORMAT, not[i],
+				unit);
+
+			axis_test_db_exec(fx->t->db, back);
+			axis_test_db_exec(fx->t->db, made);
+			g_assert_false(axis_music_disk_offer(fx->music, unit, other, &error));
+			g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED);
+			g_clear_error(&error);
+		}
+		axis_test_db_exec(fx->t->db, back);
+	}
+
+	/* An album that was not proposed is refused as a plain answer. */
+	{
+		g_autofree gchar *answer = g_strdup_printf("%s/answer", base);
+
+		form = g_strdup_printf("title=%" G_GINT64_FORMAT "&show=asked&page=1", other);
+		reply = post_part(fx, answer, form);
+		g_assert_cmpuint(reply.status, ==, 400);
+		axis_test_reply_clear(&reply);
+		g_free(form);
+		form = g_strdup_printf("title=%" G_GINT64_FORMAT "&found=yes&show=asked&page=1", other);
+		reply = post_part(fx, answer, form);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "You said this is Copperfen Nights (Remixes)");
+		axis_test_reply_clear(&reply);
+		sql = g_strdup_printf("SELECT count(*) FROM music_disk_unit WHERE id = %" G_GINT64_FORMAT " AND state = 'pending'"
+			" AND answer_title_id = %" G_GINT64_FORMAT " AND decided_by = 'root'", unit, other);
+		g_assert_cmpint(query_int(fx, sql), ==, 1);
+		/* An album that Axis does not have, and a folder that no longer waits. */
+		reply = post_part(fx, answer, form);
+		g_assert_cmpuint(reply.status, ==, 409);
+		axis_test_reply_clear(&reply);
+		g_free(answer);
+		answer = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/answer", unit_named(fx, "Row/002"));
+		reply = post_part(fx, answer, "title=99999999&found=yes");
+		g_assert_cmpuint(reply.status, ==, 409);
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, ASKED_COUNT), ==, 1);
+
+	/* Without script: a page of its own, whose search is left to the job. */
+	unit = unit_named(fx, "Row/002");
+	g_free(base);
+	g_free(open);
+	base = g_strdup_printf("/music/on-disk/%" G_GINT64_FORMAT "/search", unit);
+	open = g_strdup_printf("%s?show=asked&page=1", base);
+	reply = get_as(fx, fx->admin, open);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Search for the album</h1>");
+	assert_contains(reply.body, ">Go back to the folder</a>");
+	assert_lacks(reply.body, "/results");
+	save_page("disk-search.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, open, base, "artist=Bo+Sample&album=Tidewater&show=asked&page=1");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/music/on-disk?show=asked&page=1&done=searching&at=unit-");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, open);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
 }
 
 /* ── Following an artist (stage 5) ──────────────────────────────── */
@@ -11578,6 +12515,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/missing-songs", Fixture, NULL, test_missing_songs);
 	AXIS_TEST_ADD_DB_CASE("/web/music/search-in-library", Fixture, WITH_LIBRARY, test_search_in_library);
 	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk", Fixture, NULL, test_on_disk);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-ticks", Fixture, NULL, test_disk_ticks);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm", Fixture, NULL, test_disk_confirm);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm-changed", Fixture, NULL, test_disk_confirm_changed);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-confirm-refused", Fixture, NULL, test_disk_confirm_refused);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-many", Fixture, NULL, test_disk_many);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-answer-in-place", Fixture, NULL, test_disk_answer_in_place);
+	AXIS_TEST_ADD_DB_CASE("/web/music/on-disk-search-in-place", Fixture, NULL, test_disk_search_in_place);
 	AXIS_TEST_ADD_DB_CASE("/web/music/import-folder", Fixture, WITH_LIBRARY, test_import_folder_page);
 	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates", Fixture, WITH_IMPORTS, test_duplicates_page);
 	AXIS_TEST_ADD_DB_CASE("/web/music/duplicates-database-lost", Fixture, WITH_IMPORTS, test_duplicates_database_lost);

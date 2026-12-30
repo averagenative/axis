@@ -459,6 +459,47 @@ axis_music_web_disk_register(
 	AxisWeb   *web
 );
 
+/* The confirmation of many folders' proposed albums at once
+ * (axis-music-web-disk-confirm.c); called by axis_music_web_register(). */
+void
+axis_music_web_disk_confirm_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* The most folders that one confirmation takes.  One request compares, or
+ * answers, them all, about a hundredth of a second each at the worst, so that
+ * the page comes back within seconds; the rest of a longer list is confirmed
+ * next. */
+#define AXIS_MUSIC_DISK_CONFIRM_MAX 500
+
+/* The folders ticked in @request's form: "folder-<id>=<title id>", the album
+ * that the page proposed, as folder id -> title id (both gint64 *).  %FALSE for
+ * a field that is no such pair, or for more than AXIS_MUSIC_DISK_CONFIRM_MAX. */
+gboolean
+axis_music_web_disk_ticked(
+	HtmxRequest  *request,
+	GHashTable  **ticks
+);
+
+/* A field "1,2,3" of folder ids, at most a page of them (%FALSE for more, or
+ * for one that is no id). */
+gboolean
+axis_music_web_disk_ids(
+	const gchar  *text,
+	GArray      **ids
+);
+
+/* What a confirmation left out, "12-answered.13-changed": the ids, and the
+ * words, each one of a fixed few (%NULL for a word or an id that is not).
+ * *@words: (element-type utf8), as many as ids. */
+void
+axis_music_web_disk_left_out(
+	const gchar  *text,
+	GArray      **ids,
+	GPtrArray   **words
+);
+
 /* ── The import folder (stage 4's second part) ───────────────────── */
 
 /* (Stage 4.)  What a question begins with when a person's answer to filing

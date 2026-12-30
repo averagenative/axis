@@ -729,6 +729,53 @@ col.col-actions {
 	padding-left: 2.1875rem;
 }
 
+/* Music on disk: a folder's box with the album it stands for, a thumb's size
+ * high, and the search that opens under the folder's buttons. */
+.disk-tick {
+	min-height: 2.75rem;
+	margin: 0 0 0.5rem;
+}
+
+.disk-tick > input {
+	flex: none;
+	width: 1.5rem;
+	height: 1.5rem;
+}
+
+.disk-tick > label {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 0.625rem 0;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
+.disk-search {
+	margin-top: var(--space);
+}
+
+.disk-search > form {
+	display: grid;
+	gap: 0.75rem;
+	margin-bottom: 0.75rem;
+}
+
+/* (An album's name on a button wraps on a phone, never past the card.) */
+#disk-list .actions button {
+	max-width: 100%;
+	height: auto;
+	min-height: var(--control-height);
+	white-space: normal;
+}
+
+.disk-bar {
+	margin: var(--space) 0;
+}
+
+.data-table.kind-disk-found col.col-actions {
+	width: 9.5rem;
+}
+
 /* What starts ticked of a type, and its two buttons, above its table. */
 .pick-line {
 	margin: 0 0 0.5rem;
