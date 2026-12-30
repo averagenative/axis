@@ -36,8 +36,7 @@
 	"and does not remove the originals after a time."
 
 /* (design.md section 13: the card and the confirmation both say it.) */
-#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began, and " \
-	"releases the originals it keeps."
+#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began."
 
 /* Where Axis's Settings page has the time that replaced files are kept. */
 #define RETENTION_PLACE "/admin/settings#setting-import-recycle_retention"
@@ -115,8 +114,8 @@ axis_music_web_fix_keep_card(
 	}
 	ADD(form, set);
 	ADD(form, axis_web_storage_text_field("fix-room-share", "Share of a disk's free room for originals, in percent",
-		"room_share", share, "50", "From 10 to 90. Fix tags keeps each original in the recycle folder of its disk for a "
-		"while. This is the most of the disk's free room that those originals may take. The rest stays for imports."));
+		"room_share", share, "50", "From 10 to 90. Fix tags keeps each original in the recycle folder of its disk. This "
+		"is the most of the disk's free room that those originals may take. The rest stays for imports."));
 	ADD(form, axis_web_auth_button("Save what Fix tags keeps", "button-primary"));
 	ADD(card, form);
 	return card;
@@ -142,7 +141,8 @@ axis_music_web_fix_keep_posted(HtmxRequest *request)
 
 /* ── Switching it on, and off ───────────────────────────────────── */
 
-/* How long an original is kept: at least a day, whatever is set. */
+/* Where an original goes, and what the setting has to do with it: nothing is
+ * written while it is under a day. */
 static HtmxNode *
 originals_text(AxisMusic *self)
 {
@@ -154,18 +154,15 @@ originals_text(AxisMusic *self)
 	HtmxSpan *before;
 	HtmxSpan *after;
 
-	if (retention >= 86400) {
-		text = g_strdup_printf("Each original is kept in the recycle folder of its disk for at least a day, %s as set "
-			"now.", kept);
-		return axis_web_storage_text(NULL, text);
-	}
+	if (retention >= 86400)
+		return axis_web_storage_text(NULL, "Each original goes to the recycle folder of its disk.");
 	/* (Less than the default was set, so the setting is declared.) */
 	info = axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_RETENTION, NULL);
 	line = htmx_p_new();
 	before = htmx_span_new();
 	after = htmx_span_new();
-	htmx_node_set_text_content(HTMX_NODE(before), "Each original is kept in the recycle folder of its disk for at "
-		"least a day. The setting ");
+	htmx_node_set_text_content(HTMX_NODE(before), "Each original goes to the recycle folder of its disk. The "
+		"setting ");
 	ADD(line, before);
 	ADD(line, axis_web_browser_link(RETENTION_PLACE, info->label));
 	text = g_strdup_printf(" is %s now, and Fix tags writes nothing while it is less than a day.", kept);

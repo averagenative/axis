@@ -861,8 +861,8 @@ example, you skip the album, or it has a file that Axis can't write.
 
 ### Write the tags
 
-Axis writes a tag only after an administrator confirms it on a page that says
-which files change. Before you switch Fix tags on, check each disk that holds
+Axis writes a tag only after an administrator confirms it on a page that lists
+the files of an album, or the albums of a comparison. Before you switch Fix tags on, check each disk that holds
 your music with `tests/fix-tags-on-disk.sh`. The page
 `tests/fix-tags-on-disk.md` in the source says how.
 
@@ -887,18 +887,28 @@ each time that you confirm.
 
 For each song, Axis makes a new file with the new tags, checks that its audio
 is the original's byte for byte, and exchanges the two. The original goes to
-the recycle folder of its disk. If a file fails a check, Axis puts the whole
-album back and goes on with the next. If the server stops in the middle, Axis
-finishes the album or puts it back after it starts again.
+the recycle folder of its disk. If a file fails a check, Axis puts the
+album's originals back and goes on with the next album. If the server stops in
+the middle, Axis finishes the album or puts it back after it starts again.
+
+A file that another program holds or changes during the write can stay with the
+new tags while the others get their originals back. The album's page then says
+that it is written in part. If that happens to the first album, this version of
+Axis writes no other album. For the first album, choose one that no other
+program uses at that time.
 
 This version of Axis has no button that puts a written album back later. It
 also doesn't remove the originals after a time, so they take up room in the
-recycle folder. A run stops for more room when the originals reach their share
-of the disk's free room.
+recycle folder. When they reach their share of the disk's free room, Axis
+writes no more albums there: a run leaves each album that doesn't fit as it is,
+and ends. The page that you confirm says how many of the albums fit. If none
+fits, there is no button.
 
 To stop a run, select **Stop writing** on the page of the plan. Axis finishes
 the album in hand, or puts it back. The albums that it didn't come to need a
-new confirmation.
+new confirmation, on a page that you open again. If the disk of the album in
+hand is gone, Axis tries three times more, 10 minutes apart. Then it leaves the
+album written in part, and the run ends.
 
 Axis doesn't write an album in these cases, and the plan says which one it is:
 
@@ -909,6 +919,7 @@ Axis doesn't write an album in these cases, and the plan says which one it is:
 | It changed since its plan | Compare the album again |
 | Its files are on more than one disk | Nothing: Axis leaves the album as it is |
 | There is not room on its disk | Free some room, or raise the share in **Music settings** |
+| The originals that Fix tags keeps took up its share of the room | Free some room, or raise the share in **Music settings**. Then compare the album again |
 
 ### Choose what Fix tags keeps in every album
 
@@ -1264,8 +1275,9 @@ it.
 
 - Play a song for someone who isn't an administrator, or convert a song
   that a browser can't play. See [Play music in Axis](40-play-music-in-axis.md).
-- Write the tags of files that are in the library already (it can compare
-  them), or write tags into Ogg Vorbis, Opus or M4A files.
+- Put an album back after Fix tags wrote it, or remove the originals that Fix
+  tags keeps.
+- Write tags into Ogg Vorbis, Opus or M4A files.
 - Split one long file with a cue sheet into tracks, or unpack an archive.
 - Ask which album a download is when it is another album's.
 - Take an album's MusicBrainz id from an indexer's answer: a release is

@@ -842,15 +842,53 @@ typedef struct
  *   %AXIS_MUSIC_FIX_BULK_ALBUMS
  * @files: the files of them that would be written
  * @bytes: and their size
- * @digest: of all this and what was asked: a yes is to these numbers alone
+ * @digest: of all this, of what was asked, and of the plan's last run: a yes is
+ *   to these numbers alone, and for one run
+ * @ids: the albums (music_tag_album), as an array's text: a yes is to these
+ * @fits: how many of the albums have room now, one after another in the plan's
+ *   order (one whose disk is away counts: its run waits for the disk)
+ * @disks: (element-type AxisMusicFixDisk): where they are
  */
 typedef struct
 {
-	guint   albums;
-	guint   files;
-	gint64  bytes;
-	gchar  *digest;
+	guint      albums;
+	guint      files;
+	gint64     bytes;
+	gchar     *digest;
+	gchar     *ids;
+	guint      fits;
+	GPtrArray *disks;
 } AxisMusicFixBatch;
+
+/**
+ * AxisMusicFixDisk:
+ * @volume: the disk, or 0 for albums that are on none that Axis knows, or on
+ *   more than one: a run writes none of them
+ * @name: its name
+ * @online: it is there
+ * @known: its room could be read: only then are @most, @held and @fits right
+ * @most: what Fix tags may hold there at once: its share of the room beyond
+ *   what imports leave free
+ * @held: what it holds there now, the originals of earlier runs
+ * @albums: the albums of a batch there
+ * @bytes: the size of their files that would be written
+ * @fits: how many of the albums have room, one after another: nothing removes
+ *   an original, so a run leaves the others as they are
+ * @fit_bytes: and the size of the files of those
+ */
+typedef struct
+{
+	gint64    volume;
+	gchar    *name;
+	gboolean  online;
+	gboolean  known;
+	guint64   most;
+	guint64   held;
+	guint     albums;
+	gint64    bytes;
+	guint     fits;
+	gint64    fit_bytes;
+} AxisMusicFixDisk;
 
 void
 axis_music_fix_batch_clear(AxisMusicFixBatch *batch);

@@ -653,7 +653,6 @@ check(
 	struct statvfs disk;
 	guint64 needs = 0;
 	guint64 held = 0;
-	guint64 floor_bytes;
 	gboolean same = FALSE;
 	guint i;
 
@@ -678,16 +677,16 @@ check(
 	}
 	if (!axis_music_fix_held_bytes(run->self, a->w.volume, &held, error))
 		return FALSE;
-	floor_bytes = axis_settings_lookup(run->self->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, NULL) != NULL ?
-		axis_settings_get_byte_size(run->self->settings, AXIS_IMPORT_SETTING_FREE_FLOOR) : 100 * 1024 * 1024;
-	switch (axis_music_fix_run_room((guint64)disk.f_bavail * disk.f_frsize, floor_bytes, held, needs, run->share)) {
+	/* (Nothing removes an original yet, task 8.8: a run that waited for its
+	 * share to be free would wait for good, and hold the one place for a run.
+	 * It leaves the album, and a smaller one after it may still fit.) */
+	switch (axis_music_fix_run_room((guint64)disk.f_bavail * disk.f_frsize, axis_music_fix_floor_bytes(run->self), held,
+	        needs, run->share)) {
 	case AXIS_MUSIC_FIX_ROOM_NEVER:
 		return not_written(run, a, "never_fits", NULL, error);
 	case AXIS_MUSIC_FIX_ROOM_SHARE:
-		return later(run, a, "room", "The originals that Fix tags keeps on its disk take their share of the room.", FALSE,
-			error);
 	case AXIS_MUSIC_FIX_ROOM_DISK:
-		return later(run, a, "room", "Its disk needs its room for imports.", FALSE, error);
+		return not_written(run, a, "share_full", NULL, error);
 	default:
 		break;
 	}

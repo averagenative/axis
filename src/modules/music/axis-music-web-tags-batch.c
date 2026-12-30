@@ -17,11 +17,11 @@
  * confirms (axis-music-web-tags-write.c).  An administrator's.
  */
 
-#include "modules/music/axis-music-private.h"
+#include "modules/music/axis-music-fix-private.h"
 
 #include <string.h>
 
-#include "import/axis-import.h"
+#include "library/axis-library-name.h"
 #include "web/axis-web-action-row.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -43,8 +43,6 @@
  * file (section 13, The run's pace). */
 #define RUN_BYTES_S (40 * 1000 * 1000)
 #define RUN_PASSES  5
-
-#define DAY_S 86400
 
 /* The actions of a change that a write makes. */
 #define WRITES "c.action IN ('added', 'changed', 'style', 'removed')"
@@ -83,25 +81,6 @@ int_at(
 
 /* ── What a run would write ─────────────────────────────────────── */
 
-/* A disk that the run would write to. */
-typedef struct
-{
-	gchar    *name;
-	gint64    bytes;
-	gboolean  known;	/* it is there, and its room was read */
-	guint64   room;		/* free, less what imports keep free */
-	guint64   share;	/* the most of it that originals may take */
-} Disk;
-
-static void
-disk_free(gpointer data)
-{
-	Disk *disk = data;
-
-	g_free(disk->name);
-	g_free(disk);
-}
-
 struct _AxisMusicWebBatch
 {
 	gint64        plan;
@@ -111,12 +90,10 @@ struct _AxisMusicWebBatch
 	gint64        left;	/* those files */
 	gint64        can;	/* the albums that a run could write, in all batches */
 	AxisDbResult *groups;	/* what it changes, by group */
-	gint64        albums;	/* with these ticks */
-	gint64        files;
-	gint64        bytes;
-	GPtrArray    *disks;	/* Disk */
+	AxisMusicFixBatch fix;	/* with these ticks: what one yes covers */
 	guint         share;	/* percent */
-	gint64        kept_s;	/* how long an original is kept */
+	AxisDbResult *names;	/* (nullable) the albums, or the files of the one */
+	AxisDbResult *lefts;	/* (nullable) the files that stay, and why */
 };
 
 /* The columns of AxisMusicWebBatch.groups. */
@@ -131,7 +108,6 @@ axis_music_web_batch_new(
 	guint i;
 
 	batch->plan = plan;
-	batch->disks = g_ptr_array_new_with_free_func(disk_free);
 	batch->own = g_strcmp0(htmx_request_get_query_param(request, "ticks"), "yes") == 0;
 	for (i = 0; batch->own && i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
 		g_autofree gchar *name = g_strdup_printf("tick_%s", axis_music_fix_group_name(i));
@@ -146,7 +122,9 @@ void
 axis_music_web_batch_free(AxisMusicWebBatch *batch)
 {
 	g_clear_pointer(&batch->groups, axis_db_result_free);
-	g_ptr_array_unref(batch->disks);
+	g_clear_pointer(&batch->names, axis_db_result_free);
+	g_clear_pointer(&batch->lefts, axis_db_result_free);
+	axis_music_fix_batch_clear(&batch->fix);
 	g_free(batch);
 }
 
@@ -181,30 +159,6 @@ row_of(
 	return -1;
 }
 
-static void
-add_disk(
-	AxisMusic         *self,
-	AxisMusicWebBatch *batch,
-	gint64             volume,
-	gint64             bytes
-){
-	AxisVolumeInfo *info = volume > 0 ? axis_storage_get_volume(self->storage, volume) : NULL;
-	Disk *disk = g_new0(Disk, 1);
-	guint64 floor = 100 * 1024 * 1024;
-
-	if (self->settings != NULL && axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, NULL) != NULL)
-		floor = (guint64)MAX(axis_settings_get_byte_size(self->settings, AXIS_IMPORT_SETTING_FREE_FLOOR), 0);
-	disk->bytes = bytes;
-	disk->name = g_strdup(info != NULL ? info->name : "A disk that Axis does not know");
-	disk->known = info != NULL && info->state == AXIS_VOLUME_ONLINE && info->has_space;
-	if (disk->known) {
-		disk->room = info->available_bytes > floor ? info->available_bytes - floor : 0;
-		disk->share = disk->room / 100 * batch->share;
-	}
-	g_clear_pointer(&info, axis_volume_info_free);
-	g_ptr_array_add(batch->disks, disk);
-}
-
 gboolean
 axis_music_web_batch_load(
 	AxisMusic          *self,
@@ -212,15 +166,13 @@ axis_music_web_batch_load(
 	GError            **error
 ){
 	g_autoptr(AxisDbResult) can = NULL;
-	g_autoptr(AxisDbResult) sums = NULL;
-	g_autoptr(GString) ticks = g_string_new("{");
+	AxisMusicFixAsk ask = { 0, FALSE, FALSE, -1, -1 };
 	g_autofree gchar *id = g_strdup_printf("%" ID, batch->plan);
 	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
-	const gchar *params[4] = { id, every, batch->partial ? "true" : "false", NULL };
+	const gchar *params[3] = { id, every, batch->partial ? "true" : "false" };
 	guint i;
 
 	batch->share = axis_music_fix_tags_room_share(self);
-	batch->kept_s = MAX(axis_music_recycle_retention(self), DAY_S);
 	/* (typed: it replaces or removes what a person may have typed, which is
 	 * anything but MusicBrainz's ids.) */
 	if (!axis_db_pool_exec(self->pool, CAN "SELECT count(*), (SELECT count(*) FROM batch b JOIN"
@@ -242,28 +194,41 @@ axis_music_web_batch_load(
 
 		if (!batch->own && row >= 0 && int_at(batch->groups, (guint)row, G_TYPED) == 0)
 			batch->ticks |= 1u << i;
-		if ((batch->ticks & (1u << i)) != 0)
-			g_string_append_printf(ticks, "%s%s", ticks->len > 1 ? "," : "", axis_music_fix_group_name(i));
 	}
-	g_string_append_c(ticks, '}');
-	params[3] = ticks->str;
-	/* (The whole first, then each disk.) */
-	if (!axis_db_pool_exec(self->pool, CAN "SELECT grouping(r.volume_id), r.volume_id, count(DISTINCT b.id), count(*),"
-	        " coalesce(sum(f.size), 0)::bigint FROM batch b JOIN music_tag_file f ON f.tag_album_id = b.id"
-	        " LEFT JOIN library_root r ON r.id = f.root_id WHERE f.verdict = 'changes' AND EXISTS (SELECT 1"
-	        "  FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES " AND c.field_group = ANY ($4::text[]))"
-	        " GROUP BY GROUPING SETS ((), (r.volume_id)) ORDER BY 1 DESC, 2", 4, params, &sums, error))
-		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(sums); i++) {
-		if (int_at(sums, i, 0) == 0) {
-			add_disk(self, batch, int_at(sums, i, 1), int_at(sums, i, 4));
-			continue;
-		}
-		batch->albums = int_at(sums, i, 2);
-		batch->files = int_at(sums, i, 3);
-		batch->bytes = int_at(sums, i, 4);
-	}
-	return TRUE;
+	axis_music_web_batch_ask(batch, &ask);
+	return axis_music_fix_batch(self, batch->plan, &ask, &batch->fix, error);
+}
+
+#define NAMES_MOST 500
+
+gboolean
+axis_music_web_batch_names(
+	AxisMusic          *self,
+	AxisMusicWebBatch  *batch,
+	gint64              album,
+	GError            **error
+){
+	g_autofree gchar *groups = axis_music_fix_group_array(batch->ticks);
+	const gchar *params[2] = { batch->fix.ids, groups };
+
+	return axis_db_pool_exec(self->pool, album > 0 ?
+			"SELECT NULL, f.rel_path, 1 FROM music_tag_file f WHERE f.tag_album_id = ANY ($1::bigint[])"
+			" AND f.verdict = 'changes' AND EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES
+			" AND c.field_group = ANY ($2::text[])) ORDER BY f.rel_path LIMIT " G_STRINGIFY(NAMES_MOST) :
+			"SELECT a.album_id, t.title, count(*) FROM music_tag_album a JOIN music_tag_file f ON f.tag_album_id = a.id"
+			" JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.id = ANY ($1::bigint[])"
+			" AND f.verdict = 'changes' AND EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id AND " WRITES
+			" AND c.field_group = ANY ($2::text[])) GROUP BY a.id, t.title ORDER BY a.place", 2, params, &batch->names,
+			error) &&
+		axis_db_pool_exec(self->pool, "SELECT f.rel_path, f.reason FROM music_tag_file f WHERE f.tag_album_id = ANY"
+			" ($1::bigint[]) AND f.verdict = 'left' ORDER BY f.rel_path LIMIT " G_STRINGIFY(NAMES_MOST), 1, params,
+			&batch->lefts, error);
+}
+
+const gchar *
+axis_music_web_batch_no_room(const AxisMusicWebBatch *batch)
+{
+	return batch->fix.albums > 0 && batch->fix.fits == 0 ? AXIS_MUSIC_FIX_NO_ROOM : NULL;
 }
 
 /* "about 20 minutes", at a run's pace. */
@@ -279,31 +244,43 @@ run_time(gint64 bytes)
 	return g_strdup_printf("about %" ID " hours", (minutes + 30) / 60);
 }
 
+/* What a disk has room for.  Nothing removes an original yet (task 8.8), so
+ * what does not fit is left as it is, and no run waits for it. */
 static HtmxNode *
 disk_item(
 	const AxisMusicWebBatch *batch,
-	const Disk              *disk
+	const AxisMusicFixDisk  *disk
 ){
 	g_autofree gchar *bytes = axis_web_browser_format_size((guint64)disk->bytes);
-	g_autofree gchar *room = axis_web_browser_format_size(disk->room);
-	g_autofree gchar *share = axis_web_browser_format_size(disk->share);
+	g_autofree gchar *most = axis_web_browser_format_size(disk->most);
+	g_autofree gchar *held = axis_web_browser_format_size(disk->held);
+	g_autofree gchar *fit = axis_web_browser_format_size((guint64)disk->fit_bytes);
 	g_autoptr(GString) text = g_string_new(NULL);
 
+	if (disk->volume == 0) {
+		g_string_append_printf(text, "On no disk that Axis knows, or on more than one: %s in %u %s. Axis leaves %s as %s.",
+			bytes, disk->albums, disk->albums == 1 ? "album" : "albums", disk->albums == 1 ? "it" : "them",
+			disk->albums == 1 ? "it is" : "they are");
+		return HTMX_NODE(htmx_li_new_with_text(text->str));
+	}
 	g_string_append_printf(text, "%s: %s to write. ", disk->name, bytes);
-	if (!disk->known) {
+	if (!disk->online) {
+		g_string_append(text, "This disk is not there now. A run waits for it until you select Stop writing.");
+	} else if (!disk->known) {
 		g_string_append(text, "Axis does not know its free room now.");
 	} else {
-		g_string_append_printf(text, "It has %s free beyond what imports leave free, and a run keeps its originals in at most "
-			"%s of that (%u%%).", room, share, batch->share);
-		if (disk->share == 0) {
-			g_string_append(text, " There is no room for a run now.");
-		} else if ((guint64)disk->bytes > disk->share) {
-			/* (Each share waits for the one before it to be removed.) */
-			const gint64 waits = (gint64)(((guint64)disk->bytes - 1) / disk->share);
-
-			g_string_append_printf(text, " These files need more, so a run would wait for the recycle folder and take at "
-				"least %" ID " days.", (waits * batch->kept_s + DAY_S - 1) / DAY_S);
-		}
+		g_string_append_printf(text, "Fix tags may keep originals of at most %s there (%u%% of the room beyond what imports "
+			"leave free)", most, batch->share);
+		if (disk->held > 0)
+			g_string_append_printf(text, ", and it holds %s of earlier runs", held);
+		g_string_append_c(text, '.');
+		if (disk->fits == 0 && disk->albums == 1)
+			g_string_append(text, " This album does not fit, and Axis would not write it.");
+		else if (disk->fits == 0)
+			g_string_append(text, " None of these albums fits, and Axis would write none of them.");
+		else if (disk->fits < disk->albums)
+			g_string_append_printf(text, " That is room for %u of the %u albums, %s. Axis leaves the others as they are, "
+				"because this version cannot remove originals.", disk->fits, disk->albums, fit);
 	}
 	return HTMX_NODE(htmx_li_new_with_text(text->str));
 }
@@ -414,11 +391,11 @@ add_disks(
 	HtmxUl *list;
 	guint i;
 
-	if (batch->disks->len == 0)
+	if (batch->fix.disks == NULL || batch->fix.disks->len == 0)
 		return;
 	list = htmx_ul_new();
-	for (i = 0; i < batch->disks->len; i++)
-		ADD(list, disk_item(batch, g_ptr_array_index(batch->disks, i)));
+	for (i = 0; i < batch->fix.disks->len; i++)
+		ADD(list, disk_item(batch, g_ptr_array_index(batch->fix.disks, i)));
 	ADD(card, list);
 }
 
@@ -441,6 +418,103 @@ axis_music_web_batch_ask(
 	ask->partial = batch->partial;
 }
 
+/* A list that a person opens, with @summary. */
+static HtmxUl *
+folded(
+	HtmxNode    *card,
+	const gchar *summary
+){
+	HtmxDetails *details = htmx_details_new();
+	HtmxSummary *head = htmx_summary_new();
+	HtmxUl *list = htmx_ul_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(details), "tag-names");
+	htmx_node_set_text_content(HTMX_NODE(head), summary);
+	ADD(details, head);
+	ADD(details, list);
+	ADD(card, details);
+	return list;
+}
+
+static void
+add_more(
+	HtmxUl *list,
+	gint64  all,
+	guint   shown
+){
+	g_autofree gchar *more = NULL;
+
+	if (all <= (gint64)shown)
+		return;
+	more = g_strdup_printf("%" ID " more", all - (gint64)shown);
+	ADD(list, htmx_li_new_with_text(more));
+}
+
+/* The files that stay as they are, each with its reason: open, since they are
+ * what a player may show apart. */
+static void
+add_lefts(
+	const AxisMusicWebBatch *batch,
+	HtmxNode                *card
+){
+	HtmxUl *list = htmx_ul_new();
+	guint i;
+
+	for (i = 0; batch->lefts != NULL && i < axis_db_result_get_n_rows(batch->lefts); i++) {
+		g_autofree gchar *name = axis_library_name_display(axis_db_result_get_text(batch->lefts, i, 0));
+		const gchar *why = axis_music_fix_file_reason_words(axis_db_result_get_text(batch->lefts, i, 1));
+		g_autofree gchar *text = g_strdup_printf("%s: %s.", name, why != NULL ? why : "Axis cannot write it");
+
+		ADD(list, htmx_li_new_with_text(text));
+	}
+	add_more(list, batch->left, i);
+	ADD(card, list);
+}
+
+/* The albums that a yes covers, or the files of the one; and those that wait
+ * for a yes of their own. */
+static void
+add_names(
+	const AxisMusicWebBatch *batch,
+	HtmxNode                *card
+){
+	const gint64 rest = batch->can - AXIS_MUSIC_FIX_BULK_ALBUMS;
+	gboolean one;
+	HtmxUl *list;
+	guint i;
+
+	if (batch->names == NULL || axis_db_result_get_n_rows(batch->names) == 0)
+		return;
+	one = axis_db_result_get_text(batch->names, 0, 0) == NULL;
+	list = folded(card, one ? "Show the files" : "Show the albums");
+	for (i = 0; i < axis_db_result_get_n_rows(batch->names); i++) {
+		const gchar *text = axis_db_result_get_text(batch->names, i, 1);
+		HtmxLi *item = htmx_li_new();
+
+		if (one) {
+			g_autofree gchar *name = axis_library_name_display(text);
+
+			ADD(item, axis_music_web_tags_words(name));
+		} else {
+			g_autofree gchar *href = g_strdup_printf("/music/tags/albums/%s", axis_db_result_get_text(batch->names, i, 0));
+			g_autofree gchar *files = axis_music_web_tags_counted(int_at(batch->names, i, 2), "file", "files");
+			g_autofree gchar *count = g_strdup_printf(": %s", files);
+
+			ADD(item, axis_web_browser_link(href, text));
+			ADD(item, axis_music_web_tags_words(count));
+		}
+		ADD(list, item);
+	}
+	add_more(list, one ? (gint64)batch->fix.files : (gint64)batch->fix.albums, i);
+	if (rest > 0) {
+		g_autofree gchar *albums = axis_music_web_tags_counted(rest, "more album needs", "more albums need");
+		g_autofree gchar *said = g_strdup_printf("%s another confirmation: one covers at most "
+			G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS) ".", albums);
+
+		ADD(card, axis_web_storage_text(NULL, said));
+	}
+}
+
 void
 axis_music_web_batch_outcome(
 	const AxisMusicWebBatch *batch,
@@ -451,12 +525,14 @@ axis_music_web_batch_outcome(
 		guint        column;
 		const gchar *words;
 	} parts[] = { { G_ADDED, "added" }, { G_CHANGED, "changed" }, { G_STYLE, "in style only" }, { G_REMOVED, "removed" } };
-	g_autofree gchar *files = axis_music_web_tags_counted(batch->files, "file", "files");
-	g_autofree gchar *albums = axis_music_web_tags_counted(batch->albums, "album", "albums");
-	g_autofree gchar *bytes = axis_web_browser_format_size((guint64)batch->bytes);
-	g_autofree gchar *time = run_time(batch->bytes);
-	g_autofree gchar *said = g_strdup_printf("Axis writes the tags of %s of %s, %s: %s at 40 MB a second. These are the "
-		"fields:", files, albums, bytes, time);
+	g_autofree gchar *files = axis_music_web_tags_counted(batch->fix.files, "file", "files");
+	g_autofree gchar *albums = axis_music_web_tags_counted(batch->fix.albums, "album", "albums");
+	g_autofree gchar *bytes = axis_web_browser_format_size((guint64)batch->fix.bytes);
+	g_autofree gchar *time = run_time(batch->fix.bytes);
+	g_autofree gchar *said = batch->fix.fits == batch->fix.albums ? g_strdup_printf("Axis writes the tags of %s of %s, %s: %s "
+		"at 40 MB a second. These are the fields:", files, albums, bytes, time) : g_strdup_printf("You confirm the tags of "
+		"%s of %s, %s. There is room for only %u of these albums: Axis writes them in their order, and leaves each one that "
+		"does not fit as it is. These are the fields:", files, albums, bytes, batch->fix.fits);
 	g_autofree gchar *unticked = unticked_text(batch);
 	HtmxUl *list = htmx_ul_new();
 	guint i;
@@ -499,7 +575,9 @@ axis_music_web_batch_outcome(
 			"album as two: one with the new tags, and one with the old.", left);
 
 		ADD(card, axis_web_storage_text("notice notice-warning", batch->left == 1 ? two : twos));
+		add_lefts(batch, card);
 	}
+	add_names(batch, card);
 	add_disks(batch, card);
 }
 
@@ -531,11 +609,11 @@ axis_music_web_batch_card(
 		"only when it adds values that a file lacks, or changes MusicBrainz ids. Each number counts files."));
 	ADD(card, ticks_form(batch));
 	{
-		g_autofree gchar *files = axis_music_web_tags_counted(batch->files, "file", "files");
-		g_autofree gchar *albums = axis_music_web_tags_counted(batch->albums, "album", "albums");
-		g_autofree gchar *bytes = axis_web_browser_format_size((guint64)batch->bytes);
-		g_autofree gchar *time = run_time(batch->bytes);
-		g_autofree gchar *said = batch->files > 0 ? g_strdup_printf("With these ticks, a run would write %s of %s, %s: %s at "
+		g_autofree gchar *files = axis_music_web_tags_counted(batch->fix.files, "file", "files");
+		g_autofree gchar *albums = axis_music_web_tags_counted(batch->fix.albums, "album", "albums");
+		g_autofree gchar *bytes = axis_web_browser_format_size((guint64)batch->fix.bytes);
+		g_autofree gchar *time = run_time(batch->fix.bytes);
+		g_autofree gchar *said = batch->fix.files > 0 ? g_strdup_printf("With these ticks, a run would write %s of %s, %s: %s at "
 			"40 MB a second.", files, albums, bytes, time) : g_strdup("With these ticks, a run would write nothing.");
 
 		ADD(card, axis_web_storage_text(NULL, said));
@@ -547,9 +625,11 @@ axis_music_web_batch_card(
 		ADD(card, axis_web_storage_text(NULL, said));
 	}
 	add_disks(batch, card);
+	if (blocked == NULL)
+		blocked = axis_music_web_batch_no_room(batch);
 	if (blocked != NULL) {
 		ADD(card, axis_web_storage_text("notice", blocked));
-	} else if (batch->files > 0) {
+	} else if (batch->fix.files > 0) {
 		g_autoptr(GString) href = g_string_new(NULL);
 		AxisWebActionRow *row = axis_web_action_row_new(NULL);
 		guint i;
@@ -561,7 +641,8 @@ axis_music_web_batch_card(
 			if ((batch->ticks & (1u << i)) != 0)
 				g_string_append_printf(href, "&tick_%s=yes", axis_music_fix_group_name(i));
 		}
-		axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, href->str, "Write these tags");
+		/* (Not filled while no Undo exists: design.md section 13.) */
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href->str, "Write these tags");
 		ADD(card, axis_web_action_row_end(row));
 	}
 	return card;

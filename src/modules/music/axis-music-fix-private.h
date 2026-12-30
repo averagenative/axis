@@ -239,6 +239,18 @@ axis_music_fix_run_room(
 	guint   share
 );
 
+/* What imports leave free on each disk. */
+guint64
+axis_music_fix_floor_bytes(AxisMusic *self);
+
+/* Why nothing of a plan can be confirmed that has no room for an album. */
+#define AXIS_MUSIC_FIX_NO_ROOM "There is not room on the disk for the new files beside the originals that Fix tags keeps, so " \
+	"Axis would write nothing. Free some room, or raise the share of the room in Music settings."
+
+/* Why nothing is written any more when the first album ended part written. */
+#define AXIS_MUSIC_FIX_FIRST_IN_PART "The first album that Fix tags wrote is written in part, so nobody can say that it " \
+	"looks right. This version of Axis then writes no other album."
+
 /* One run of the job music.tags_run: the run that a person confirmed, if there
  * is one, until nothing of it can be done now.  @context: %NULL in tests.
  * @turn: of the job's payload. */

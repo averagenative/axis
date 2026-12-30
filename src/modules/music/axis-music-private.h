@@ -879,6 +879,22 @@ axis_music_web_batch_load(
 
 /* The person's ticks as a part of an address, "&ticks=yes&tick_title=yes":
  * empty for Axis's own, and for %NULL. */
+/* The names that the page of a confirmation lists: the albums, or with @album
+ * the files of that one, and the files that stay as they are.  After
+ * axis_music_web_batch_load(). */
+gboolean
+axis_music_web_batch_names(
+	AxisMusic          *self,
+	AxisMusicWebBatch  *batch,
+	gint64              album,
+	GError            **error
+);
+
+/* Why nothing of it can be written for want of room; %NULL when some album
+ * fits. */
+const gchar *
+axis_music_web_batch_no_room(const AxisMusicWebBatch *batch);
+
 gchar *
 axis_music_web_batch_query(const AxisMusicWebBatch *batch);
 

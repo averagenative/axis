@@ -22,7 +22,7 @@
  * the digest of what its page showed.  Everything here is an administrator's.
  */
 
-#include "modules/music/axis-music-private.h"
+#include "modules/music/axis-music-fix-private.h"
 
 #include <string.h>
 
@@ -122,13 +122,15 @@ look_blocked(
 		return TRUE;
 	}
 	if (!axis_db_pool_exec(self->pool, "SELECT (SELECT count(*) FROM music_tag_run WHERE state IN ('waiting',"
-	        " 'running')), (SELECT count(*) FROM music_tag_album WHERE state IN ('writing', 'putting_back', 'written',"
-	        " 'part_written'))", 0, NULL, &row, error))
+	        " 'running')), count(*) FILTER (WHERE state IN ('writing', 'putting_back', 'written')), count(*) FILTER (WHERE"
+	        " state = 'part_written') FROM music_tag_album", 0, NULL, &row, error))
 		return FALSE;
 	if (int_at(row, 0, 0) != 0)
 		*why = g_strdup("Fix tags is writing already. Once that run is done, you can confirm another.");
 	else if (axis_music_fix_tags_tried(self))
 		*why = NULL;
+	else if (int_at(row, 0, 2) != 0)
+		*why = g_strdup(AXIS_MUSIC_FIX_FIRST_IN_PART);
 	else if (many)
 		*why = g_strdup("Write one album first, from its own plan, and look at it in your player. Until you did, and said "
 			"on its page that it looks right, Axis writes no plan of many albums.");
@@ -182,6 +184,15 @@ axis_music_web_write_load(
 			else if (int_at(own, 0, 1) == 0)
 				w->never = g_strdup("This plan is from a comparison of more than one album. To write this album alone, compare "
 					"it again, by itself.");
+			if (w->never == NULL && w->blocked == NULL) {
+				const AxisMusicFixAsk ask = { (1u << AXIS_MUSIC_FIX_N_GROUPS) - 1, w->left, FALSE, -1, -1 };
+				g_auto(AxisMusicFixBatch) batch = { 0 };
+
+				if (!axis_music_fix_batch(self, w->plan, &ask, &batch, error))
+					goto fail;
+				if (batch.albums > 0 && batch.fits == 0)
+					w->never = g_strdup(AXIS_MUSIC_FIX_NO_ROOM);
+			}
 		}
 	}
 	/* (The bytes of originals: those that are still in a recycle folder.) */
@@ -256,11 +267,14 @@ waits_text(const AxisMusicWebWrite *write)
 	if (waits == NULL)
 		return axis_web_storage_text(NULL, "It waits for its turn.");
 	when = axis_web_format_time(int_at(write->run, 0, R_UNTIL) * G_USEC_PER_SEC, "now");
-	text = g_strdup_printf("%s%s%s It goes on at %s.", strcmp(waits, "hours") == 0 ? "It waits for its hours, or for enough "
+	/* (On the page of an album, what it says is above already.) */
+	if (strcmp(waits, "album") != 0 || write->album > 0)
+		said = NULL;
+	text = g_strdup_printf("%s%s%s %s %s.", strcmp(waits, "hours") == 0 ? "It waits for its hours, or for enough "
 		"of them to finish the next album." : strcmp(waits, "read_only") == 0 ? "It waits: read-only storage is on." :
 		strcmp(waits, "retention") == 0 ? "It waits: Keep replaced files is set to less than a day." :
-		"It waits: an album cannot be written now.", strcmp(waits, "album") == 0 && said != NULL ? " " : "",
-		strcmp(waits, "album") == 0 && said != NULL ? said : "", when);
+		"It waits: an album cannot be written now.", said != NULL ? " " : "", said != NULL ? said : "",
+		strcmp(waits, "hours") == 0 ? "It goes on at" : "It looks again at", when);
 	return axis_web_storage_text(NULL, text);
 }
 
@@ -304,6 +318,7 @@ axis_music_web_write_run_card(
 	if (axis_db_result_get_n_rows(write->run) == 0)
 		return NULL;
 	card = axis_web_storage_card("What Fix tags wrote");
+	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
 	htmx_element_set_id(HTMX_ELEMENT(card), "written");
 	row = axis_web_action_row_new(request);
 	state = axis_db_result_get_text(write->run, 0, R_STATE);
@@ -369,7 +384,10 @@ axis_music_web_write_run_card(
 		ADD(card, waits_text(write));
 	if (goes_on && int_at(write->run, 0, R_STOP) != 0)
 		ADD(card, axis_web_storage_text("notice", "It was told to stop, and ends once the album in hand is written whole or "
-			"put back."));
+			"put back. When that album's disk does not come back, the run ends after three more tries."));
+	if (write->album > 0 && !write->tried && g_strcmp0(album, "part_written") == 0)
+		ADD(card, axis_web_storage_text("notice notice-warning", AXIS_MUSIC_FIX_FIRST_IN_PART " The originals are in the "
+			"recycle folder of the album's disk."));
 	if (write->album > 0 && int_at(write->run, 0, R_KEPT) > 0) {
 		g_autofree gchar *files = axis_music_web_tags_counted(int_at(write->run, 0, R_KEPT), "original file is",
 			"original files are");
@@ -429,7 +447,8 @@ axis_music_web_write_card(
 	} else {
 		ADD(card, axis_web_storage_text(NULL, "Axis can write the changes below into the files. The next page says what "
 			"happens, and asks you to confirm."));
-		axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, path, "Write these tags");
+		/* (Not filled while no Undo exists: design.md section 13.) */
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, path, "Write these tags");
 	}
 	ADD(card, axis_web_action_row_end(row));
 	return card;
@@ -446,6 +465,7 @@ axis_music_web_write_notice(HtmxRequest *request)
 		{ "write-started", "Confirmed. Axis writes the tags in the background, and you can leave this page." },
 		{ "write-changed", "Nothing was confirmed and nothing is written: the plan changed since the page was shown. This is "
 		  "the plan as it is now." },
+		{ "write-goes-on", "Fix tags is writing already. This press started nothing more." },
 		{ "write-stopping", "Axis was told to stop writing. An album in hand is written whole or put back first." },
 		{ "write-ended", "There was nothing to stop: that run is over." },
 		{ "right", "Saved. Axis can now write other albums, each time after you confirm." },
@@ -475,6 +495,7 @@ typedef struct
 	gchar             *blocked;
 	AxisMusicFixBatch  shown;
 	gboolean           moved;	/* it changed while it was read */
+	gboolean           tried;	/* a person looked at a first album */
 	gint64             run;
 	GError            *error;
 } WriteWork;
@@ -524,9 +545,13 @@ write_run(
 	axis_music_web_batch_ask(work->batch, &work->ask);
 	if (!axis_music_fix_batch(self, work->plan, &work->ask, &work->shown, &work->error) ||
 	    !axis_music_web_batch_load(self, work->batch, &work->error) ||
+	    !axis_music_web_batch_names(self, work->batch, int_at(work->of, 0, O_ALBUM), &work->error) ||
 	    !axis_music_fix_batch(self, work->plan, &work->ask, &after, &work->error))
 		return;
 	work->moved = g_strcmp0(work->shown.digest, after.digest) != 0;
+	work->tried = axis_music_fix_tags_tried(self);
+	if (!work->moved)
+		work->blocked = g_strdup(axis_music_web_batch_no_room(work->batch));
 }
 
 /* Where the person came from: the album's plan, or the plan of many. */
@@ -578,7 +603,7 @@ write_form(
 		axis_web_action_row_add(row, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Write the files Axis can",
 			"button-danger"));
 	else
-		axis_web_action_row_add(row, AXIS_WEB_ACTION_MAIN, axis_web_auth_button("Write these tags", "button-primary"));
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, axis_web_auth_button("Write these tags", NULL));
 	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back, "Leave the files as they are");
 	ADD(form, axis_web_action_row_end(row));
 	return form;
@@ -605,6 +630,10 @@ write_done(
 	back = back_to(work);
 	if (work->error != NULL && work->error->code == AXIS_MUSIC_ERROR_EXPIRED)
 		return axis_web_place_redirect(request, back, "write-changed", NULL);
+	/* (The second post of a double click: the first one's run goes on, and the
+	 * page of the plan shows it.) */
+	if (work->error != NULL && work->error->code == AXIS_MUSIC_ERROR_IN_FLIGHT)
+		return axis_web_place_redirect(request, back, "write-goes-on", NULL);
 	if (work->error != NULL)
 		return axis_web_error_respond(request, 409, "Nothing is written", work->error->message);
 	if (work->confirm) {
@@ -618,12 +647,18 @@ write_done(
 	title = work->ask.partial ? "Write the files Axis can?" : "Write these tags?";
 	ADD(content, heading(title));
 	if (int_at(work->of, 0, O_ALBUM) > 0)
-		ADD(content, axis_web_storage_text(NULL, axis_db_result_get_text(work->of, 0, O_TITLE)));
+		ADD(content, axis_web_storage_text("tag-run", axis_db_result_get_text(work->of, 0, O_TITLE)));
 	card = axis_web_storage_card("What happens");
+	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
 	axis_music_web_batch_outcome(work->batch, card);
 	ADD(card, axis_web_storage_text(NULL, "Axis makes a new file beside each song, checks that its audio is the original's "
 		"byte for byte, and then exchanges the two. The original goes to the recycle folder of its disk. If a file fails a "
-		"check, Axis puts its whole album back and goes on with the next."));
+		"check, Axis puts the album's originals back. A file that another program holds or changes by then can stay with "
+		"the new tags, and the album's page says so."));
+	if (!work->tried)
+		ADD(card, axis_web_storage_text("notice notice-warning", "This is the first album that Fix tags writes. If it ends "
+			"with new tags in some files and originals in the others, this version of Axis writes no other album. Choose an "
+			"album that no other program uses now."));
 	ADD(card, axis_web_storage_text("notice notice-warning", "This version of Axis has no button that puts an album back "
 		"later, and does not remove the originals after a time. They stay in the recycle folder and take up room there."));
 	ADD(content, card);

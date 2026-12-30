@@ -924,6 +924,16 @@ col.col-actions {
 	width: 8.5rem;
 }
 
+/* What a run of Fix tags covers or did: a long name without a space wraps. */
+.tag-run {
+	overflow-wrap: anywhere;
+}
+
+.tag-names > ul {
+	max-height: 20rem;
+	overflow-y: auto;
+}
+
 .tag-ticks {
 	margin-bottom: 1rem;
 }
@@ -1316,7 +1326,8 @@ a.button.button-danger {
 	justify-content: flex-start;
 }
 
-:where(.actions, .film-actions) > :has(+ .actions-apart) {
+/* (:is(), not :where(): a link drawn as a button sets its own margin.) */
+:is(.actions, .film-actions) > :has(+ .actions-apart) {
 	margin-inline-end: var(--space);
 }
 

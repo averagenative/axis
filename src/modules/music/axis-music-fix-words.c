@@ -47,6 +47,9 @@ static const Words album_reasons[] = {
 	  "again." },
 	{ "several_disks", "Its files are on more than one disk." },
 	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
+	{ "share_full", "The originals that Fix tags keeps took up its share of the room on the disk, and this version of Axis "
+	  "cannot remove them. Nothing of the album was written. Free some room, or raise the share in Music settings, and "
+	  "compare it again." },
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped. Some of its files may have the "
 	  "new tags, and some may be the originals." },
 	{ "nothing_left", "Nothing of the fields that you ticked would change in it." },

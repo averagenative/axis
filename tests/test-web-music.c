@@ -4465,8 +4465,7 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "id=\"fix-tags\"");
 	assert_contains(reply.body, "Fix tags is off.");
 	assert_contains(reply.body, "While it is off, Axis starts no new write of their tags and no new rename. While Fix "
-		"tags is off, Axis still finishes or puts back a write or a rename that it began, and releases the originals "
-		"it keeps.");
+		"tags is off, Axis still finishes or puts back a write or a rename that it began.");
 	assert_contains(reply.body, "This version of Axis does not rename albums yet, has no button that puts a written album "
 		"back later");
 	assert_contains(reply.body, "href=\"/music/settings/fix-tags\"");
@@ -4482,8 +4481,7 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Switch Fix tags on?");
 	assert_contains(reply.body, "Axis may then write the tags of albums in your Music folders, and rename them to the "
 		"naming choice, only through a plan that a person reviewed and confirmed.");
-	assert_contains(reply.body, "Each original is kept in the recycle folder of its disk for at least a day, 2 days as "
-		"set now.");
+	assert_contains(reply.body, "Each original goes to the recycle folder of its disk.");
 	assert_contains(reply.body, "Axis still finishes or puts back a write or a rename that it began");
 	assert_contains(reply.body, "nothing is written until a person confirms there.");
 	assert_contains(reply.body, "The switch stays on when you update Axis: a later version that can rename is then "
@@ -4613,7 +4611,7 @@ test_fix_tags_kept_too_short(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "86400", &error));
 	g_assert_no_error(error);
 	reply = get_as(fx, fx->admin, "/music/settings/fix-tags");
-	assert_contains(reply.body, "for at least a day, 1 day as set now.");
+	assert_contains(reply.body, "Each original goes to the recycle folder of its disk.");
 	assert_lacks(reply.body, link);
 	axis_test_reply_clear(&reply);
 
@@ -4621,7 +4619,7 @@ test_fix_tags_kept_too_short(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	reply = get_as(fx, fx->admin, "/music/settings/fix-tags");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "for at least a day. The setting ");
+	assert_contains(reply.body, "Each original goes to the recycle folder of its disk. The setting ");
 	assert_contains(reply.body, link);
 	assert_contains(reply.body, ">Keep files replaced by an upgrade for</a>");
 	assert_contains(reply.body, " is 12 hours now, and Fix tags writes nothing while it is less than a day.");
@@ -12094,7 +12092,7 @@ test_tag_plan_batches(Fixture *fx, gconstpointer data)
 		"the list below, so that makes 2 batches. This is the first.");
 	assert_contains(reply.body, "With these ticks, a run would write 100 files of 100 albums, ");
 	assert_contains(reply.body, "Disk one: ");
-	assert_contains(reply.body, " (50%).");
+	assert_contains(reply.body, " there (50% of the room beyond what imports leave free).");
 	save_page("tag-plan-batches.html", reply.body);
 	axis_test_reply_clear(&reply);
 	/* The batch is the first 100 of the plan's order, and the examples are of
@@ -12120,20 +12118,27 @@ test_tag_plan_batches(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "With these ticks, a run would write 100 files of 100 albums, ");
 	assert_contains(reply.body, "id=\"tick-compilation\"");
 	axis_test_reply_clear(&reply);
-	/* 24 TB a file, read or written 5 times at 40 MB a second; and more than the
-	 * share, so the run waits for the recycle folder. */
+	/* 24 TB a file, read or written 5 times at 40 MB a second: none has room,
+	 * and nothing is offered. */
+	fix_tags_on(fx, TRUE);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, ">Write these tags</a>");
+	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET size = 24000000000000");
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, "about 83333 hours at 40 MB a second.");
-	assert_contains(reply.body, "These files need more, so a run would wait for the recycle folder and take at least ");
-	/* (Of a disk of any size here, more than one share of 2 days.) */
-	assert_lacks(reply.body, "take at least 2 days.");
+	assert_contains(reply.body, "None of these albums fits, and Axis would write none of them.");
+	assert_contains(reply.body, "There is not room on the disk for the new files");
+	assert_lacks(reply.body, "Write these tags");
 	axis_test_reply_clear(&reply);
 	/* What imports leave free is no room of a run's. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET size = 1000");
 	axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "1000000GiB", &error);
 	g_assert_no_error(error);
 	reply = get_as(fx, fx->admin, page);
-	assert_contains(reply.body, "There is no room for a run now.");
+	assert_contains(reply.body, "Fix tags may keep originals of at most 0 ");
+	assert_contains(reply.body, "None of these albums fits, and Axis would write none of them.");
 	axis_test_reply_clear(&reply);
 	/* Without ticks there is no disk to name. */
 	reply = get_as(fx, fx->admin, "/music/tags/plans/1?ticks=yes");
@@ -12244,6 +12249,7 @@ test_tag_plan_write(Fixture *fx, gconstpointer data)
 	g_autofree gchar *page = NULL;
 	g_autofree gchar *digest = NULL;
 	g_autofree gchar *body = NULL;
+	g_autofree gchar *goes_on = NULL;
 	AxisTestReply reply;
 	gint64 album;
 	guint i;
@@ -12305,6 +12311,18 @@ test_tag_plan_write(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Keep each file&#39;s date");
 	assert_contains(reply.body, ">Write these tags</button>");
 	assert_contains(reply.body, ">Leave the files as they are</a>");
+	/* No Undo exists yet, so the button is not the filled one. */
+	assert_lacks(reply.body, "button-primary");
+	/* What can go wrong, before the press: also that then no other album is
+	 * written, since this is the first. */
+	assert_contains(reply.body, "If a file fails a check, Axis puts the album&#39;s originals back. A file that another program "
+		"holds or changes by then can stay with the new tags");
+	assert_contains(reply.body, "This is the first album that Fix tags writes. If it ends with new tags in some files and "
+		"originals in the others, this version of Axis writes no other album.");
+	/* The files by their names. */
+	assert_contains(reply.body, "Show the files");
+	assert_contains(reply.body, "Bo Sample/Paper Album 1/01.mp3");
+	assert_lacks(reply.body, "Bo Sample/Paper Album 1/02.mp3");
 	assert_csp_clean(reply.body);
 	save_page("tag-plan-write.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -12331,13 +12349,15 @@ test_tag_plan_write(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, TAG_RUNS " WHERE plan_id = 1 AND state = 'waiting' AND cardinality(field_groups) = 10"
 		" AND keep_date AND NOT partial AND window_start = 60 AND window_end = 450 AND confirmed_by <> ''"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_album WHERE run_id = 1"), ==, 1);
-	/* A second press has nothing left, and the page has no such button. */
-	reply = post_as(fx, fx->admin, "/music/tags", path, body);
-	g_assert_cmpuint(reply.status, ==, 409);
-	assert_contains(reply.body, "Fix tags is writing already.");
-	axis_test_reply_clear(&reply);
+	/* The second post of a double click starts nothing more, and leads to the
+	 * run that the first one started: nobody is told that nothing is written. */
+	press_as_admin(fx, path, body, "?done=write-goes-on");
 	g_assert_cmpint(query_int(fx, TAG_RUNS), ==, 1);
-	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpint(query_int(fx, TAG_RUN_JOBS), ==, 1);
+	goes_on = g_strconcat(page, "?done=write-goes-on", NULL);
+	reply = get_as(fx, fx->admin, goes_on);
+	assert_contains(reply.body, "Fix tags is writing already. This press started nothing more.");
+	assert_lacks(reply.body, "Nothing is written");
 	assert_contains(reply.body, "Fix tags will write this album in the run that goes on now.");
 	assert_contains(reply.body, ">Stop writing</button>");
 	assert_lacks(reply.body, "Write these tags");
@@ -12358,6 +12378,16 @@ test_tag_plan_write(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_run SET state = 'stopped', ended_at = now()");
 	press_as_admin(fx, "/music/tags/runs/1/stop", "", "done=write-ended");
+	/* The old page is no yes to another run, though the plan is as it was. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET run_id = NULL");
+	press_as_admin(fx, path, body, "done=write-changed");
+	g_assert_cmpint(query_int(fx, TAG_RUNS), ==, 1);
+	g_free(digest);
+	digest = write_digest(fx, path);
+	g_free(body);
+	body = g_strdup_printf("digest=%s&%s", digest, form);
+	press_as_admin(fx, path, body, "done=write-started");
+	g_assert_cmpint(query_int(fx, TAG_RUNS), ==, 2);
 	reply = post_as(fx, fx->admin, "/music/tags", "/music/tags/runs/99/stop", "");
 	g_assert_cmpuint(reply.status, ==, 404);
 	axis_test_reply_clear(&reply);
@@ -12435,6 +12465,7 @@ test_tag_plan_right(Fixture *fx, gconstpointer data)
 	g_autofree gchar *digest = NULL;
 	g_autofree gchar *tried = NULL;
 	g_autofree gchar *other = NULL;
+	g_autofree gchar *wrong = NULL;
 	AxisTestReply reply;
 	gint64 first;
 
@@ -12480,12 +12511,43 @@ test_tag_plan_right(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "Write these tags");
 	axis_test_reply_clear(&reply);
 	assert_status(fx, fx->admin, many, 409);
-	/* One that is not whole has no such question. */
+	/* Nor is another album offered, from a plan of its own: only its page says
+	 * why, and no answer is taken of an album that nobody wrote. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_plan SET scope = 'album', album_id = (SELECT min(album_id) FROM"
+		" music_tag_album WHERE plan_id = 2) WHERE id = 2");
+	other = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 2));
+	reply = get_as(fx, fx->admin, other);
+	assert_contains(reply.body, "Fix tags wrote a first album. Look at it in your player");
+	assert_lacks(reply.body, "Write these tags");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_plan SET scope = 'all', album_id = NULL WHERE id = 2");
+	wrong = g_strconcat(other, "/right", NULL);
+	reply = post_as(fx, fx->admin, "/music/tags", wrong, "");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_fix_tags_tried(fx->music));
+	/* Nor while another album is in hand, or part written. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'part_written', reason = 'read_back', ended_at = now(),"
+		" run_id = 1 WHERE plan_id = 2 AND place = 0");
+	reply = post_as(fx, fx->admin, "/music/tags", right, "");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_music_fix_tags_tried(fx->music));
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'planned', reason = NULL, ended_at = NULL, run_id = NULL"
+		" WHERE plan_id = 2 AND place = 0");
+	/* One that is not whole has no such question, and the page says what comes
+	 * of that: no other album is written. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'part_written', reason = 'changed_since_plan'"
 		" WHERE id = 1");
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, "Some have the new tags, and some are the originals.");
+	assert_contains(reply.body, "This version of Axis then writes no other album. The originals are in the recycle folder");
 	assert_lacks(reply.body, "They look right");
+	save_page("tag-plan-first-in-part.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/2");
+	assert_contains(reply.body, "The first album that Fix tags wrote is written in part");
+	assert_lacks(reply.body, "Write one album first");
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, "/music/tags", right, "");
 	g_assert_cmpuint(reply.status, ==, 409);
@@ -12515,13 +12577,18 @@ test_tag_plan_right(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Axis writes the tags of 4 files of 2 albums, ");
 	assert_contains(reply.body, "The release in 4 files (4 added)");
 	assert_contains(reply.body, "Kept as they are, without a tick: Album (it would change in 4 files).");
+	assert_contains(reply.body, "Show the albums");
+	assert_contains(reply.body, ">Paper Album 2</a><span>: 2 files</span>");
+	assert_contains(reply.body, ">Paper Album 3</a><span>: 2 files</span>");
+	assert_lacks(reply.body, "another confirmation");
+	assert_lacks(reply.body, "This is the first album that Fix tags writes.");
+	assert_lacks(reply.body, "button-primary");
 	assert_contains(reply.body, "name=\"tick_release\"");
 	assert_lacks(reply.body, "name=\"tick_album\"");
 	assert_csp_clean(reply.body);
 	save_page("tag-plan-many-confirm.html", reply.body);
 	axis_test_reply_clear(&reply);
 	/* (A yes there would be to both albums.) */
-	other = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 2));
 	reply = get_as(fx, fx->admin, other);
 	assert_contains(reply.body, "This plan is from a comparison of more than one album.");
 	assert_lacks(reply.body, "Write these tags");
@@ -12583,6 +12650,10 @@ test_tag_plan_write_part(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, part);
 	assert_contains(reply.body, "Write the files Axis can?");
 	assert_contains(reply.body, "1 file stays as it is, because Axis cannot write it. A player may then show this album as two");
+	assert_contains(reply.body, "Bo Sample/Paper Album 1/02.mp3: It has an ID3v2.2 tag.");
+	/* (What the button sends beside the digest: without it the yes is to
+	 * another batch.) */
+	assert_contains(reply.body, "name=\"partial\" value=\"yes\"");
 	assert_csp_clean(reply.body);
 	save_page("tag-plan-write-part.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -12604,6 +12675,223 @@ test_tag_plan_write_part(Fixture *fx, gconstpointer data)
 	body = g_strdup_printf("digest=%s&partial=yes&%s", digest, EVERY_TICK);
 	press_as_admin(fx, path, body, "done=write-started");
 	g_assert_cmpint(query_int(fx, TAG_RUNS " WHERE partial"), ==, 1);
+}
+
+#define TICK_RELEASE "/music/tags/plans/1/write?ticks=yes&tick_release=yes"
+
+/* A plan of @n albums that Fix tags may write. */
+static void
+many_ready(
+	Fixture *fx,
+	guint    n
+){
+	g_autoptr(GError) error = NULL;
+
+	paper_albums(fx, n);
+	tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALL, 0);
+	tags_writable(fx);
+	fix_tags_on(fx, TRUE);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * Spec (music): A yes covers at most 100 albums, and those that the page
+ * showed.  The page names them, and says how many are left for another; the
+ * post takes the first 100 of the plan's order, whatever else the form says.
+ * With "slide", a person skips one of them between the count and the choice of
+ * the albums: nothing is confirmed, rather than the 101st in its place.
+ */
+static void
+test_tag_plan_hundred(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *body = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	many_ready(fx, 102);
+	reply = get_as(fx, fx->admin, TICK_RELEASE);
+	assert_contains(reply.body, "Axis writes the tags of 100 files of 100 albums, ");
+	g_assert_cmpuint(times(reply.body, "</a><span>: 1 file</span>"), ==, 100);
+	for (i = 99; i < 102; i++) {
+		g_autofree gchar *sql = g_strdup_printf("SELECT '>' || t.title || '</a><span>: 1 file</span>' FROM music_tag_album a"
+			" JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.place = %u", i);
+		g_autofree gchar *item = axis_test_db_query(fx->t->db, sql);
+
+		if (i == 99)
+			assert_contains(reply.body, item);
+		else
+			assert_lacks(reply.body, item);
+	}
+	assert_contains(reply.body, "2 more albums need another confirmation: one covers at most 100.");
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-hundred.html", reply.body);
+	axis_test_reply_clear(&reply);
+	digest = write_digest(fx, TICK_RELEASE);
+	body = g_strdup_printf("digest=%s&tick_release=yes&album=101&album=102&albums=102&limit=1000&scope=all", digest);
+	if (data != NULL) {
+		axis_test_db_exec(fx->t->db, "CREATE FUNCTION skip_first() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE"
+			" music_album SET tags_skipped = true WHERE id = (SELECT album_id FROM music_tag_album WHERE place = 0);"
+			" RETURN NEW; END';"
+			"CREATE TRIGGER skip_first AFTER INSERT ON music_tag_run FOR EACH ROW EXECUTE FUNCTION skip_first()");
+		press_as_admin(fx, "/music/tags/plans/1/write", body, "done=write-changed");
+		g_assert_cmpint(query_int(fx, TAG_RUNS), ==, 0);
+		g_assert_cmpint(query_int(fx, TAG_RUN_JOBS), ==, 0);
+		return;
+	}
+	press_as_admin(fx, "/music/tags/plans/1/write", body, "done=write-started");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_album WHERE run_id = 1"), ==, 100);
+	g_assert_cmpint(query_int(fx, "SELECT min(place) FROM music_tag_album WHERE run_id = 1"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT max(place) FROM music_tag_album WHERE run_id = 1"), ==, 99);
+}
+
+/*
+ * Spec (music): The room is what the run goes by.  An album that does not fit
+ * has no button, and a post for it starts nothing; of albums that fit in part,
+ * the page says how many; and what Fix tags holds already counts.
+ */
+static void
+tag_plan_room(
+	Fixture  *fx,
+	gboolean  part
+){
+	static const gchar path[] = "/music/tags/plans/1/write";
+	g_autoptr(AxisVolumeInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+
+	info = axis_storage_get_volume(fx->t->storage, fx->volume_id);
+	g_assert_nonnull(info);
+	g_assert_true(info->has_space);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "0", &error));
+	g_assert_no_error(error);
+	if (part) {
+		many_ready(fx, 4);
+		/* (A fifth of the free room each, of which half is the share.) */
+		sql = g_strdup_printf("UPDATE music_tag_file SET size = %" G_GUINT64_FORMAT, info->available_bytes / 5);
+		axis_test_db_exec(fx->t->db, sql);
+		reply = get_as(fx, fx->admin, TICK_RELEASE);
+		assert_contains(reply.body, "There is room for only 2 of these albums: Axis writes them in their order, and leaves "
+			"each one that does not fit as it is.");
+		assert_contains(reply.body, "That is room for 2 of the 4 albums, ");
+		assert_contains(reply.body, ">Write these tags</button>");
+		save_page("tag-plan-room-part.html", reply.body);
+		axis_test_reply_clear(&reply);
+		/* What earlier runs hold there: the same as the disk has free, so that
+		 * the share is all taken. */
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state,"
+			" owner_module, owner_id, owner_items) SELECT f.volume_id, f.rel_path, '.axis-recycle/made-up.mp3', %" G_GUINT64_FORMAT ","
+			" f.inode, 'linked', 'kept', 'music', 1, '{}' FROM library_file f WHERE f.id = (SELECT max(library_file_id) FROM"
+			" music_tag_file);"
+			"UPDATE music_tag_file SET recycle_id = (SELECT max(id) FROM import_recycle) WHERE library_file_id ="
+			" (SELECT max(library_file_id) FROM music_tag_file)", info->available_bytes);
+		axis_test_db_exec(fx->t->db, sql);
+		reply = get_as(fx, fx->admin, "/music/tags/plans/1?ticks=yes&tick_release=yes");
+		assert_contains(reply.body, " of earlier runs. None of these albums fits, and Axis would write none of them.");
+		assert_lacks(reply.body, "Write these tags");
+		axis_test_reply_clear(&reply);
+		assert_status(fx, fx->admin, TICK_RELEASE, 409);
+		return;
+	}
+	paper_albums(fx, 1);
+	page = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 1));
+	tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, paper_album(fx, 1));
+	tags_writable(fx);
+	fix_tags_on(fx, TRUE);
+	digest = write_digest(fx, path);
+	/* The room goes between the page and the press. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "1000000GiB", &error));
+	assert_not_started(fx, path, digest, EVERY_TICK, 409, "There is not room on the disk for the new files");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis does not write this album now. There is not room on the disk for the new files");
+	assert_lacks(reply.body, "Write these tags");
+	save_page("tag-plan-room.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "so Axis would write nothing");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "0", &error));
+	body = g_strdup_printf("digest=%s&%s", digest, EVERY_TICK);
+	press_as_admin(fx, path, body, "done=write-started");
+}
+
+static void
+test_tag_plan_room(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	tag_plan_room(fx, FALSE);
+}
+
+static void
+test_tag_plan_room_part(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	tag_plan_room(fx, TRUE);
+}
+
+/* Names that are markup, and long ones without a space, on every page of a
+ * run, in each state of its album: shown as text, in a box that wraps. */
+static void
+test_tag_plan_hostile(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const states[] = { "planned", "writing", "written", "put_back", "not_written", "part_written" };
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+	guint i;
+	guint k;
+
+	(void)data;
+	paper_albums(fx, 2);
+	page = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 1));
+	tag_plan(fx, AXIS_MUSIC_FIX_SCOPE_ALBUM, paper_album(fx, 1));
+	tags_compared(fx);
+	fix_tags_on(fx, TRUE);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET title = '<script>alert(\"x\")</script>'' onmouseover=\"alert(1)' ||"
+		" repeat('W', 420) WHERE title = 'Paper Album 1';"
+		"UPDATE music_tag_file SET rel_path = 'Bo Sample/<script>alert(4)</script>\" onmouseover=\"/' || id || '.mp3'");
+	reply = get_as(fx, fx->admin, "/music/tags/plans/1/write?partial=yes");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "&lt;script&gt;alert");
+	assert_contains(reply.body, "&lt;script&gt;alert(4)");
+	assert_contains(reply.body, "<p class=\"tag-run\">&lt;script");
+	assert_contains(reply.body, "class=\"card tag-run\"");
+	assert_lacks(reply.body, "<script>alert");
+	assert_lacks(reply.body, "onmouseover=\"");
+	assert_csp_clean(reply.body);
+	save_page("tag-plan-hostile.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, waits_for,"
+		" waits_until) VALUES (1, 'waiting', '{release}', 50, '<script>alert(2)</script>', 'album', now());"
+		"UPDATE music_tag_album SET run_id = 1, said = '<script>alert(3)</script>\" onmouseover=\"' || repeat('V', 900)");
+	for (i = 0; i < G_N_ELEMENTS(states); i++) {
+		g_autofree gchar *sql = g_strdup_printf("UPDATE music_tag_album SET state = '%s', reason = %s, ended_at = %s", states[i],
+			i > 2 ? "'read_back'" : "NULL", i > 1 ? "now()" : "NULL");
+
+		axis_test_db_exec(fx->t->db, sql);
+		for (k = 0; k < 2; k++) {
+			axis_test_db_exec(fx->t->db, k == 0 ? "UPDATE music_tag_plan SET scope = 'album', album_id = (SELECT min(album_id)"
+				" FROM music_tag_album)" : "UPDATE music_tag_plan SET scope = 'all', album_id = NULL");
+			reply = get_as(fx, fx->admin, k == 0 ? page : "/music/tags/plans/1");
+			g_assert_cmpuint(reply.status, ==, 200);
+			assert_contains(reply.body, "class=\"card tag-run\"");
+			assert_contains(reply.body, "&lt;script&gt;alert(2)");
+			assert_lacks(reply.body, "<script>alert");
+			assert_lacks(reply.body, "onmouseover=\"");
+			assert_csp_clean(reply.body);
+			/* What the album says is there once, not again as what the run
+			 * waits for. */
+			if (i == 0)
+				g_assert_cmpuint(times(reply.body, "alert(3)"), ==, 1);
+			axis_test_reply_clear(&reply);
+		}
+	}
 }
 
 /*
@@ -13054,6 +13342,11 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-stale-form", Fixture, NULL, test_tag_plan_stale_form);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-look-right", Fixture, NULL, test_tag_plan_right);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-write-part", Fixture, NULL, test_tag_plan_write_part);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hundred", Fixture, NULL, test_tag_plan_hundred);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hundred-slide", Fixture, "slide", test_tag_plan_hundred);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room", Fixture, WITH_IMPORTS, test_tag_plan_room);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room-part", Fixture, WITH_IMPORTS, test_tag_plan_room_part);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hostile", Fixture, NULL, test_tag_plan_hostile);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-navidrome-ids", Fixture, WITH_NAVIDROME, test_tag_plan_navidrome);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/only-new", Fixture, NULL, test_follow_only_new);
