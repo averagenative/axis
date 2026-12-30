@@ -199,6 +199,8 @@ axis_music_removal_free(AxisMusicRemoval *removal)
 	g_clear_pointer(&removal->folders, g_ptr_array_unref);
 	g_clear_pointer(&removal->stay_names, g_ptr_array_unref);
 	g_clear_pointer(&removal->copies, g_ptr_array_unref);
+	g_free(removal->originals);
+	g_free(removal->originals_alone);
 	g_free(removal->digest);
 	g_free(removal);
 }
@@ -393,6 +395,15 @@ axis_music_removal_read(
 	out->label = axis_music_label_of(conn, title_id, error);
 	if (out->label == NULL || !removal_read(conn, out, NULL, error))
 		goto done;
+	{
+		g_autofree gchar *album = g_strdup_printf("{%" G_GINT64_FORMAT "}", album_id);
+		AxisMusicFixOriginals originals;
+
+		if (!axis_music_fix_originals_of(conn, album, &originals, error))
+			goto done;
+		out->originals = axis_music_fix_originals_say(&originals, out->files > 0, out->retention_s);
+		out->originals_alone = axis_music_fix_originals_say(&originals, FALSE, out->retention_s);
+	}
 	*removal = g_steal_pointer(&out);
 	ok = TRUE;
 
@@ -1235,6 +1246,8 @@ confirm_page(
 	removed = g_strdup_printf("%s is removed from Music, as Remove removes it: Axis stops looking after it, its "
 		"details stay known, its history keeps its name, and no follow of an artist adds it again.", r->title);
 	ADD(card, axis_web_storage_text(NULL, removed));
+	if (r->originals_alone != NULL)
+		ADD(card, axis_web_storage_text(NULL, r->originals_alone));
 	/* When recognition adds it again: by songs of it that stay in the
 	 * folder, by a second copy, by a file put back.  It is added with its
 	 * switch off (link_unit()), so nothing is downloaded. */

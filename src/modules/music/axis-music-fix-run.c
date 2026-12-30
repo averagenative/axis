@@ -561,6 +561,26 @@ axis_music_fix_run_stop(
 }
 
 gboolean
+axis_music_fix_run_stop_any(
+	AxisMusic  *self,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GError) local = NULL;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	if (!axis_db_pool_exec(self->pool, "SELECT id FROM music_tag_run WHERE state IN ('waiting', 'running')", 0, NULL, &row,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0 || axis_music_fix_run_stop(self, row_int(row, 0, 0), &local) ||
+	    g_error_matches(local, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND))
+		return TRUE;
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
+}
+
+gboolean
 axis_music_fix_run_end(
 	AxisDbConn   *conn,
 	gint64        run,

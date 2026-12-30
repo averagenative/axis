@@ -139,6 +139,14 @@ static const Words file_reasons[] = {
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },
+	/* (Why its original is kept, when the look before its removal found that the
+	 * song is not as it should be.) */
+	{ "song_gone", "The song is gone from its place" },
+	{ "song_unknown", "Another file has the song's name, and no scan has seen it yet" },
+	{ "song_changed", "The song no longer has the audio of its original" },
+	{ "song_damaged", "The song is damaged, although no program wrote into it" },
+	{ "song_elsewhere", "The song is on another disk now, or in no library folder" },
+	{ "record_gone", "Axis no longer knows which song it is the original of" },
 	{ "no_exchange", "Its disk cannot exchange the names of two files" },
 	{ NULL, NULL }
 };

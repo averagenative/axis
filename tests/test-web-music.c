@@ -4546,9 +4546,16 @@ test_fix_tags_switch(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
+	/* (A run that waits, for days maybe, is over with the switch.) */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_plan (scope, label, state, made_by, compared_at) VALUES ('all',"
+		" 'All albums', 'ready', 'alice', now());"
+		"INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, waits_for, waits_until) SELECT id,"
+		" 'waiting', '{release}', 50, 'alice', 'room', now() + interval '2 days' FROM music_tag_plan");
 	reply = post_as(fx, fx->admin, "/music/settings", page, "switch=off");
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_run WHERE stop_asked"), ==, 1);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_run; DELETE FROM music_tag_plan");
 	g_assert_false(axis_music_fix_tags(fx->music));
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: Fix tags switched off by=root *"), ==, 1);
 
@@ -7209,6 +7216,24 @@ test_follow_stop_removes(Fixture *fx, gconstpointer data)
 
 	stop = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/stop-and-remove", artist);
 	post = g_strdup_printf("/music/artists/%" G_GINT64_FORMAT "/stop", artist);
+	/* Fix tags keeps an original of one that it removes: it is no page that
+	 * says that no file is touched. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_plan (scope, label, state, made_by, compared_at) VALUES ('all',"
+		" 'All albums', 'ready', 'alice', now());"
+		"INSERT INTO music_tag_album (plan_id, album_id, place, state, compared_at) SELECT p.id, a.id, 1, 'written', now() FROM"
+		" music_tag_plan p, music_album a JOIN meta_title t ON t.id = a.title_id WHERE t.title = 'Copperfen Nights';"
+		"INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state, owner_module, owner_id,"
+		" owner_items) SELECT (SELECT min(id) FROM volume), 'music/made-up', '.axis-recycle/made-up', 1048576, 9000, 'linked', 'kept',"
+		" 'music', album_id, '{}' FROM music_tag_album;"
+		"INSERT INTO music_tag_file (tag_album_id, rel_path, verdict, reason, step, direction, step_boot, temp_name, recycle_id) SELECT a.id,"
+		" 'Bo Sample/01.mp3', 'left', 'no_track', 'settled', 'forward', 'x', '.axis-partial-2000000000000000001', c.id FROM music_tag_album a, import_recycle c");
+	reply = get_as(fx, fx->admin, stop);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "No file is touched.");
+	assert_contains(reply.body, "Fix tags also keeps 1 original file (1\302\240MiB)");
+	assert_contains(reply.body, "Axis keeps it without an end.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_plan; DELETE FROM import_recycle");
 	reply = get_as(fx, fx->admin, stop);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Stop following Bo Sample and remove its albums without files?");
@@ -12977,7 +13002,7 @@ test_tag_run_progress(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Fix tags is writing.");
-	assert_contains(reply.body, "2 of 4 files done, 2\302\240MiB of 4\302\240MiB.");
+	assert_contains(reply.body, "2 of 4 files looked at, 2\302\240MiB of 4\302\240MiB.");
 	assert_contains(reply.body, "Written: 1 album");
 	assert_contains(reply.body, "Still to write: 1 album");
 	assert_contains(reply.body, "Now: writing ");
@@ -13016,7 +13041,8 @@ test_tag_run_progress(Fixture *fx, gconstpointer data)
 	assert_notice(fx, "Fix tags paused: </span><bdi>Disk one</bdi><span> needs its room for imports.", "Fix tags is done");
 	assert_notice(fx, "href=\"/music/tags/runs/1\"", NULL);
 	reply = get_as(fx, fx->admin, page);
-	assert_contains(reply.body, "It writes nothing there now: this disk needs its room for imports.");
+	assert_contains(reply.body, "It writes nothing there now: this disk needs its room for imports. If other files are to stay "
+		"there, stop this run and confirm the albums again: Axis then measures the room anew.");
 	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_run_disk SET paused = false; UPDATE music_tag_run SET waits_for ="
 		" 'retention'");
@@ -13069,7 +13095,7 @@ test_tag_run_notices(Fixture *fx, gconstpointer data)
 		" music_tag_album)");
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
-	assert_contains(reply.body, "Fix tags is done: 2 albums written, 1 put back.");
+	assert_contains(reply.body, "Fix tags is done: 2 albums written, 1 put back, 1 written in part.");
 	assert_contains(reply.body, "Fix tags wrote </span><bdi>Paper Album ");
 	assert_contains(reply.body, " only in part. Some of its files have the new tags, and some are the originals.");
 	assert_contains(reply.body, "href=\"/music/tags/albums/");
@@ -13084,6 +13110,9 @@ test_tag_run_notices(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(times(reply.body, "only in part"), ==, 1);
 	assert_lacks(reply.body, "href=\"/music/tags/albums/");
 	axis_test_reply_clear(&reply);
+	/* All of them: the end of the run says nothing beside it. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'part_written' WHERE state = 'put_back'");
+	assert_notice(fx, " and 3 other albums only in part.", "Fix tags is done");
 	/* A week later the end of the run is no news, and what waits is. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_run SET ended_at = now() - interval '8 days'");
 	assert_notice(fx, "only in part", "Fix tags is done");
@@ -13099,6 +13128,129 @@ test_tag_run_notices(Fixture *fx, gconstpointer data)
 	assert_notice(fx, "only in part", NULL);
 	switch_music(fx, FALSE);
 	assert_notice(fx, NULL, "href=\"/music/tags");
+}
+
+/* An original of each file of the plan, in the recycle folder. */
+#define ORIGINALS "INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state, owner_module," \
+	" owner_id, owner_items) SELECT (SELECT min(id) FROM volume), 'music/made-up-' || f.id, '.axis-recycle/made-up-' || f.id, 1048576," \
+	" 9000 + f.id, 'linked', 'kept', 'music', a.album_id, '{}' FROM music_tag_file f JOIN music_tag_album a ON a.id =" \
+	" f.tag_album_id WHERE f.verdict = 'changes' ORDER BY f.id;" \
+	"UPDATE music_tag_file f SET recycle_id = c.id, step = 'settled', direction = 'forward', step_boot = 'x'," \
+	" original_until = now() - interval '1 hour', inode =" \
+	" c.inode, temp_name = '.axis-partial-2000000000000000001' FROM import_recycle c WHERE c.original_path = 'music/made-up-'" \
+	" || f.id;"
+
+/*
+ * Spec (music): An original that Axis keeps when its time is over, and an album
+ * that got its originals back because a song was damaged, are said once, with the
+ * page that says why; an album's page gives no date that has passed.
+ */
+static void
+test_tag_run_kept(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 2);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at)"
+		" VALUES (1, 'done', '{release}', 50, 'alice', now());"
+		"UPDATE music_tag_album SET run_id = 1, state = 'written', ended_at = now(); " ORIGINALS);
+	page = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, query_int(fx, "SELECT min(album_id) FROM music_tag_album"));
+	assert_notice(fx, "Fix tags is done: 2 albums written.", "as Fix tags left it");
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_original (recycle_id, reason, looked_at) SELECT recycle_id, 'song_gone',"
+		" now() FROM music_tag_file WHERE recycle_id IS NOT NULL ORDER BY tag_album_id LIMIT 1");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "A song of </span><bdi>Paper Album ");
+	assert_contains(reply.body, " is not as Fix tags left it. Its page says what Axis found and did.");
+	assert_contains(reply.body, page);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Their time is over, and Axis keeps them, without an end, because of the file ");
+	assert_contains(reply.body, ": The song is gone from its place. Axis looks at the album again each day.");
+	assert_lacks(reply.body, "every song is whole, after ");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/runs/1");
+	assert_contains(reply.body, "Originals that Axis keeps");
+	assert_contains(reply.body, ": The song is gone from its place.");
+	assert_csp_clean(reply.body);
+	save_page("tag-run-kept.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* Two albums: one notice, with the run. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_original (recycle_id, reason, looked_at) SELECT DISTINCT ON"
+		" (tag_album_id) recycle_id, 'song_gone', now() FROM music_tag_file WHERE recycle_id IS NOT NULL ORDER BY tag_album_id DESC, id ON CONFLICT DO"
+		" NOTHING");
+	assert_notice(fx, " and 1 other album are not as Fix tags left them.", "A song of");
+	/* For a week. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_original SET since = now() - interval '8 days'");
+	assert_notice(fx, NULL, "Fix tags left them");
+	/* A look that put a damaged song's original back: its own words, and not
+	 * those of a write that ended in part. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_original; UPDATE music_tag_album SET state = 'part_written', reason ="
+		" 'damaged', turned_at = now() WHERE id = (SELECT min(id) FROM music_tag_album)");
+	assert_notice(fx, " is not as Fix tags left it.", "only in part");
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'put_back' WHERE state = 'part_written'");
+	assert_notice(fx, " is not as Fix tags left it.", "only in part");
+	/* What the cleanup removes next has no date either. */
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = now()");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis removes them at the next cleanup of the recycle folders.");
+	axis_test_reply_clear(&reply);
+	/* A run of one album names it, and one whose albums are gone says nothing. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_album WHERE id = (SELECT min(id) FROM music_tag_album)");
+	assert_notice(fx, "Fix tags is done: </span><bdi>Paper Album ", "albums written");
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_album");
+	assert_notice(fx, NULL, "Fix tags is done");
+}
+
+/*
+ * Spec (music): The removal of an album says what becomes of the originals that
+ * Fix tags keeps of it: how many, how large, when they go, and which are kept.
+ * It says that nothing is deleted only where that is so.
+ */
+static void
+test_tag_remove_says(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *remove = NULL;
+	g_autofree gchar *recycle = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 1);
+	axis_test_db_exec(fx->t->db, ORIGINALS);
+	remove = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", query_int(fx, "SELECT album_id FROM music_tag_album"));
+	recycle = g_strconcat(remove, "-files", NULL);
+	reply = get_as(fx, fx->admin, remove);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "nothing is deleted");
+	assert_contains(reply.body, "Fix tags also keeps 1 original file (1\302\240MiB) in the recycle folder, from before it wrote "
+		"new tags. After ");
+	assert_contains(reply.body, "Axis reads the songs. When each of them is there and whole, Axis deletes the original for good. "
+		"When one is missing or damaged, Axis keeps the original, without an end.");
+	assert_csp_clean(reply.body);
+	save_page("remove-with-originals.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, recycle);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "With no song in the library to compare it with, Axis keeps it without an end.");
+	axis_test_reply_clear(&reply);
+	/* Let go already: the cleanup deletes it, whatever becomes of the album. */
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = now()");
+	reply = get_as(fx, fx->admin, remove);
+	assert_lacks(reply.body, "nothing is deleted");
+	assert_contains(reply.body, "1 original file (1\302\240MiB) of Fix tags, whose time is over already, is deleted for good at "
+		"the next cleanup of the recycle folders.");
+	axis_test_reply_clear(&reply);
+	/* Without files, and with an original. */
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = NULL; DELETE FROM music_file");
+	reply = get_as(fx, fx->admin, remove);
+	assert_contains(reply.body, "It has no files in a library.");
+	assert_lacks(reply.body, "nothing is deleted");
+	assert_contains(reply.body, "Axis keeps it without an end.");
+	axis_test_reply_clear(&reply);
 }
 
 /*
@@ -13555,6 +13707,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room-part", Fixture, WITH_IMPORTS, test_tag_plan_room_part);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-progress", Fixture, WITH_IMPORTS, test_tag_run_progress);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-notices", Fixture, WITH_IMPORTS, test_tag_run_notices);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-kept", Fixture, WITH_IMPORTS, test_tag_run_kept);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-remove-says", Fixture, WITH_IMPORTS, test_tag_remove_says);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hostile", Fixture, NULL, test_tag_plan_hostile);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-navidrome-ids", Fixture, WITH_NAVIDROME, test_tag_plan_navidrome);
 	AXIS_TEST_ADD_DB_CASE("/music/follow/all-from-list", Fixture, NULL, test_follow_all_from_list);

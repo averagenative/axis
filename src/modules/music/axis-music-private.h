@@ -617,14 +617,49 @@ axis_music_fix_held_all(
 );
 
 /* The originals that Fix tags holds of the album @album_id, which is about to be
- * removed from Axis, get an end of their period, @retention_s (at least a day)
- * from now, since nothing names them afterwards. */
+ * removed from Axis with the rows that name them, are written down with what a
+ * look at their songs needs (music_tag_original).  None gets an end here: the
+ * release pass looks @retention_s (at least a day) from now, and lets them go
+ * only when every song of the album stands. */
 gboolean
 axis_music_fix_originals_end(
 	AxisDbConn  *conn,
 	gint64       album_id,
 	gint64       retention_s,
 	GError     **error
+);
+
+/**
+ * AxisMusicFixOriginals:
+ * @files: how many originals Fix tags holds of the albums asked for, of @bytes
+ * @going: and how many it let go already, of @going_bytes: the next cleanup
+ *   removes them
+ */
+typedef struct
+{
+	guint   files;
+	guint64 bytes;
+	guint   going;
+	guint64 going_bytes;
+} AxisMusicFixOriginals;
+
+/* @albums: ids, as a bigint[]'s text. */
+gboolean
+axis_music_fix_originals_of(
+	AxisDbConn             *conn,
+	const gchar            *albums,
+	AxisMusicFixOriginals  *out,
+	GError                **error
+);
+
+/* What becomes of them when their albums are removed from Axis, for the page
+ * that confirms it; %NULL when there are none.  @songs: the songs stay in the
+ * library, so that the look at them can find them. */
+gchar *
+axis_music_fix_originals_say(
+	const AxisMusicFixOriginals *originals,
+	gboolean                     songs,
+	gint64                       retention_s
 );
 
 /* A file of a folder of recognition's, as the index has it (library_file;

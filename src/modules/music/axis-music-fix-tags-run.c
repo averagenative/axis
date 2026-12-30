@@ -136,7 +136,9 @@ set_text(
 	*where = copy;
 }
 
-/* A job of the run, claimable after @delay_ms.  @turn is the other one of the
+/* A job of the run, claimable after @delay_ms at the latest: one that is
+ * queued for later comes forward, since a run that was stopped while it waited
+ * for days leaves its own.  @turn is the other one of the
  * job that queues the next (axis-music-fix-walk.c, queue_job()); 2 for a
  * person's stop, which does not wait for either. */
 static gboolean
@@ -148,6 +150,8 @@ queue_job(
 ){
 	g_autoptr(JsonObject) payload = json_object_new();
 	g_autofree gchar *key = g_strdup_printf(AXIS_MUSIC_FIX_TAGS_KIND ":%u", turn);
+	g_autofree gchar *delay = int_text(delay_ms);
+	const gchar *params[2] = { key, delay };
 	AxisJobSpec spec;
 
 	json_object_set_int_member(payload, "turn", turn);
@@ -158,7 +162,9 @@ queue_job(
 	spec.delay_ms = delay_ms;
 	spec.dedupe_key = key;
 	spec.max_attempts = AXIS_MUSIC_FIX_TAGS_ATTEMPTS;
-	return axis_job_enqueue(conn, &spec, NULL, NULL, error);
+	return axis_job_enqueue(conn, &spec, NULL, NULL, error) &&
+		axis_db_conn_exec(conn, "UPDATE job SET run_at = now() + $2::bigint * interval '1 millisecond' WHERE dedupe_key = $1"
+			" AND state = 'queued' AND run_at > now() + $2::bigint * interval '1 millisecond'", 2, params, NULL, error);
 }
 
 gboolean
@@ -177,14 +183,17 @@ axis_music_fix_run_wake(
 ){
 	g_autoptr(AxisDbResult) row = NULL;
 	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	/* (Fix tags was switched off by some other way than its page: a run that
+	 * waits for days is over now, not then.) */
+	const gchar *params[1] = { axis_music_fix_tags(self) ? "true" : "false" };
 	gboolean ok;
 
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error) && axis_music_fix_lock_presses(conn, error) &&
 		axis_db_conn_exec(conn, "SELECT 1 FROM music_tag_run WHERE state IN ('waiting', 'running') AND NOT EXISTS"
-			" (SELECT 1 FROM job WHERE kind = '" AXIS_MUSIC_FIX_TAGS_KIND "' AND state IN ('queued', 'running'))", 0, NULL,
-			&row, error) &&
+			" (SELECT 1 FROM job WHERE kind = '" AXIS_MUSIC_FIX_TAGS_KIND "' AND (state = 'running' OR (state = 'queued'"
+			" AND ($1::boolean OR run_at <= now() + interval '10 minutes'))))", 1, params, &row, error) &&
 		(axis_db_result_get_n_rows(row) == 0 || queue_job(conn, 0, 0, error)) && axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
@@ -431,7 +440,7 @@ ending_work(
 			"tags_written", text, "Fix tags", 0, 0, error) &&
 		(strcmp(e->state, "written") != 0 ||
 		 axis_db_conn_exec(conn, "UPDATE music_tag_file SET original_until = now() + $2::bigint * interval '1 second'"
-			" WHERE step = 'settled' AND recycle_id IS NOT NULL AND (tag_album_id = $1::bigint OR (original_until IS NULL"
+			" WHERE step IN ('settled', 'stuck') AND recycle_id IS NOT NULL AND (tag_album_id = $1::bigint OR (original_until IS NULL"
 			" AND tag_album_id IN (SELECT o.id FROM music_tag_album o JOIN music_tag_album a ON a.album_id = o.album_id"
 			" WHERE a.id = $1::bigint AND o.id < a.id AND o.state = 'part_written')))", 2, hold, NULL, error)) &&
 		axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = $2, reason = $3, said = left($4, 1000),"

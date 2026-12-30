@@ -735,6 +735,20 @@ act(
 		g_assert_cmpint(pwrite(fd, "Another", 7, 21), ==, 7);
 		close(fd);
 		break;
+	case 'R': {	/* a tagger saves the song anew: other tags at its start and
+			 * its end, and the same audio */
+		g_autofree gchar *other = g_build_filename(fx->folder, "saved.new", NULL);
+		g_autoptr(GBytes) bytes = bytes_of(song);
+		g_autoptr(GByteArray) b = g_byte_array_new();
+		guint8 end[128] = "TAGPaper Harbour, by another";
+
+		g_byte_array_append(b, g_bytes_get_data(bytes, NULL), (guint)g_bytes_get_size(bytes));
+		memcpy(b->data + 21, "Another", 7);
+		g_byte_array_append(b, end, sizeof(end));
+		g_assert_true(g_file_set_contents(other, (const gchar *)b->data, (gssize)b->len, NULL));
+		g_assert_cmpint(g_rename(other, song), ==, 0);
+		break;
+	}
 	case 'C':	/* a chmod of Axis's file */
 		g_assert_cmpint(g_chmod(temp, 0666), ==, 0);
 		break;

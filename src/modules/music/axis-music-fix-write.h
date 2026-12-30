@@ -87,7 +87,17 @@ typedef struct
 	gint64           retention_s;	/* of Axis's file, where an original went back */
 	gboolean         claimed;	/* (axis_music_fix_writer_open()'s) */
 	gboolean         locked;	/* against a scan of the disk */
+	gboolean         looks;		/* the album is over: an original that changed since stays where it is */
 } AxisMusicFixWriter;
+
+/* What a file is at a look: a later one asks whether it is that still. */
+typedef struct
+{
+	gint64  size;
+	gint64  mtime;	/* ns */
+	gint64  ctime;
+	nlink_t names;
+} AxisMusicFixSeen;
 
 /**
  * AxisMusicFixSong:
@@ -154,6 +164,15 @@ typedef struct
 	gint                dir;	/* or -1 */
 	gint                old_fd;	/* the original by its lease, or -1 */
 	gint                new_fd;	/* Axis's file, the same */
+
+	/* The look before its original is let go. */
+	gboolean            elsewhere;	/* its file is on another disk than the writer's */
+	gboolean            held_before;	/* an earlier look kept its original */
+	const gchar        *held;	/* why its original is kept: a code, static */
+	gboolean            stands;	/* its file was read whole and is the song */
+	guint64             stood_inode;	/* and which one that was */
+	AxisMusicFixSeen    stood;
+	gint64              kept_ctime;	/* its original's; 0: it is gone */
 } AxisMusicFixSong;
 
 void
@@ -229,18 +248,47 @@ axis_music_fix_song_settle(
 	GError            **error
 );
 
-/* Whether the original of a written @song, whose period is over, may go
- * (*@release): the song's name leads to Axis's file, or to one that the index
- * has there since, and the original is as Axis left it.  After a restart of the
- * system both files are read whole first.  What is not as it was left goes to
- * the recovery, and what comes of that is returned: anything but
- * AXIS_MUSIC_FIX_END_WRITTEN changed the song, or could not be done now.  It
- * removes no name of the original in the recycle folder. */
+/* Whether the original of a written @song, whose period is over, may go: its
+ * @held is %NULL then, else a code that says why it is kept.  It may go when the
+ * file under the song's name was read whole just now and is Axis's, byte for
+ * byte, or has the original's audio, byte for byte (a person's tagger wrote
+ * other tags, or a later run did), and the original is as Axis left it.
+ *
+ * Names that are not as they were left go to the recovery, and what comes of
+ * that is returned: anything but AXIS_MUSIC_FIX_END_WRITTEN changed the song, or
+ * could not be done now, and @held says nothing.  An original that changed since
+ * the album's end stays where it is ("original_changed").  It removes no name of
+ * the original in the recycle folder.  @writer is one that looks. */
 AxisMusicFixEnd
 axis_music_fix_song_release(
 	AxisMusicFixWriter *writer,
 	AxisMusicFixSong   *song,
-	gboolean           *release,
+	GError            **error
+);
+
+/* Whether @song, and its original, are still what the look above found: asked
+ * once every song of the album was looked at, since reading them takes time. */
+gboolean
+axis_music_fix_song_still(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song
+);
+
+/* The songs of the originals of the former album @album (music_tag_original),
+ * whose rows of music_tag_file went with it: those whose time is over.
+ * axis_music_fix_original_look() is the look at one of them.  It asks the same,
+ * and changes nothing on the disk or in the database. */
+GPtrArray *
+axis_music_fix_originals_load(
+	AxisMusicFixWriter  *writer,
+	gint64               album,
+	GError             **error
+);
+
+AxisMusicFixEnd
+axis_music_fix_original_look(
+	AxisMusicFixWriter *writer,
+	AxisMusicFixSong   *song,
 	GError            **error
 );
 

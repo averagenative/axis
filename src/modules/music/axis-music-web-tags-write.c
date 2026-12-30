@@ -26,6 +26,7 @@
 
 #include <string.h>
 
+#include "library/axis-library-name.h"
 #include "web/axis-web-action-row.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -85,7 +86,7 @@ struct _AxisMusicWebWrite
 
 /* The columns of run. */
 enum { R_ID, R_STATE, R_WAITS, R_UNTIL, R_STOP, R_BY, R_AT, R_ALBUM_STATE, R_REASON, R_SAID, R_ENDED, R_FILES, R_KEPT,
-	R_BYTES, R_GO };
+	R_BYTES, R_GO, R_GOING, R_WHY, R_WHY_FILE };
 
 void
 axis_music_web_write_free(AxisMusicWebWrite *write)
@@ -200,9 +201,12 @@ axis_music_web_write_load(
 	        " r.waits_until)::bigint, r.stop_asked::integer, r.confirmed_by, extract(epoch FROM r.confirmed_at)::bigint,"
 	        " a.state, a.reason, a.said, extract(epoch FROM a.ended_at)::bigint, (SELECT count(*) FROM music_tag_file f"
 	        "  WHERE f.tag_album_id = a.id AND f.step = 'settled'), count(c.id), coalesce(sum(c.size), 0)::bigint,"
-	        " extract(epoch FROM max(x.original_until) FILTER (WHERE c.id IS NOT NULL))::bigint"
+	        " extract(epoch FROM max(x.original_until) FILTER (WHERE c.id IS NOT NULL))::bigint, count(c.remove_after),"
+	        " (array_agg(o.reason ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1],"
+	        " (array_agg(x.rel_path ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1]"
 	        " FROM music_tag_album a JOIN music_tag_run r ON r.id = a.run_id LEFT JOIN music_tag_file x"
 	        " ON x.tag_album_id = a.id LEFT JOIN import_recycle c ON c.id = x.recycle_id AND c.state = 'kept'"
+	        " LEFT JOIN music_tag_original o ON o.recycle_id = c.id"
 	        " WHERE a.id = (SELECT max(id) FROM music_tag_album WHERE album_id = $1::bigint AND run_id IS NOT NULL)"
 	        " GROUP BY r.id, a.id" :
 	        "SELECT r.id, r.state, r.waits_for, extract(epoch FROM r.waits_until)::bigint, r.stop_asked::integer,"
@@ -428,10 +432,21 @@ axis_music_web_write_run_card(
 		 * one, and the person's answer is awaited.) */
 		g_autofree gchar *when = int_at(write->run, 0, R_GO) > 0 ? axis_web_format_time(int_at(write->run, 0, R_GO) *
 			G_USEC_PER_SEC, "") : NULL;
+		const gchar *why = axis_music_fix_file_reason_words(axis_db_result_get_text(write->run, 0, R_WHY));
+		const gchar *file = axis_db_result_get_text(write->run, 0, R_WHY_FILE);
+		const gchar *slash = file != NULL ? strrchr(file, '/') : NULL;
+		g_autofree gchar *name = file != NULL ? axis_library_name_display(slash != NULL ? slash + 1 : file) : NULL;
+		/* (Why a look at the song kept them, when their time was over.) */
+		g_autofree gchar *held = why != NULL ? g_strdup_printf("Their time is over, and Axis keeps them, without an end, "
+			"because of the file %s: %s. Axis looks at the album again each day.", name, why) : NULL;
 		g_autofree gchar *said = g_strdup_printf("%s in the recycle folder of the disk, %s. %s%s%s This version of Axis has no "
-			"button that puts them back.", files, bytes, when == NULL ? "Axis keeps them until this album is written whole." :
+			"button that puts them back.", files, bytes, held != NULL ? held : int_at(write->run, 0, R_GOING) > 0 ?
+			"Axis removes them at the next cleanup of the recycle folders." : when == NULL ?
+			"Axis keeps them until this album is written whole." :
 			!write->tried ? "Axis keeps them until you say that this album looks right, and at least until " :
-			"Axis removes them after ", when != NULL ? when : "", when != NULL ? "." : "");
+			"Axis reads the album's songs again, and removes the originals when every song is whole, after ",
+			when != NULL && held == NULL && int_at(write->run, 0, R_GOING) == 0 ? when : "",
+			when != NULL && held == NULL && int_at(write->run, 0, R_GOING) == 0 ? "." : "");
 
 		ADD(card, axis_web_storage_text(NULL, said));
 	}
