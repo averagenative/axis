@@ -1952,11 +1952,19 @@ The database check SHALL account for a temporary name of Fix tags by the file ro
 - **THEN** the check names that path, and offers to move the file back there while the path is free
 
 ### Requirement: A retag and a rename are never one step
-Axis SHALL NOT rename an album while a write of its tags is not finished, nor before the media servers' notice of its folder after the tags has been sent and has been quiet, and SHALL NOT write an album's tags while a rename of it is not finished. After an album's tags are written, and again after it is renamed, Axis SHALL tell the media servers once for each folder that changed: for a rename, the new folder, and the nearest folder above the old one that still exists inside the library folder.
+Axis SHALL NOT rename an album while a write of its tags is not finished, nor before the media servers' notice of its folder after the tags has been sent and has been quiet, and SHALL NOT write an album's tags, nor undo a write of them, while a rename of it is not finished, nor before the media servers' notice of the new names has been sent and has been quiet. After an album's tags are written, and again after it is renamed, Axis SHALL tell the media servers once for each folder that changed: for a rename, the new folder, and the nearest folder above the old one that still exists inside the library folder.
 
 #### Scenario: The rename waits for the retag's rescan
 - **WHEN** a person confirms a rename plan of "Copperfen Nights" while the notice of its folder after its tags waits to be sent to Navidrome
 - **THEN** the album is renamed only after that notice was sent and quiet
+
+#### Scenario: Tags that a person said yes to go first
+- **WHEN** a run of Fix tags has "Copperfen Nights" still to write, and the album's turn in a rename run comes
+- **THEN** the album keeps its names until the tags are written, and then until a new plan is confirmed, since its files are others
+
+#### Scenario: Tags after a rename
+- **WHEN** Navidrome is still to be told of the new names of "Copperfen Nights", and its turn in a run of Fix tags comes
+- **THEN** its tags are written only after that notice was sent and quiet
 
 #### Scenario: Told once for each folder
 - **WHEN** an album's 12 files are written and then the album is renamed within its artist's folder

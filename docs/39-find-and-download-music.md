@@ -1263,6 +1263,25 @@ A file that has neither name has a temporary one that starts with
 `.axis-partial-`. It is your song, so don't delete it. Make one of its two
 names free, and Axis gives it that name within about an hour.
 
+### Tags first, then names
+
+To do both, write the tags with
+[Fix tags](#fix-the-tags-of-files-in-your-library) first, and then make the
+plan of names. A plan of names that you made before the tags were written is of
+no use after that, because Axis replaced the files.
+
+Axis never does both to an album at once, since a player that sees new tags and
+new names together takes a song for a new one, and can lose its play counts and
+ratings:
+
+- An album that a run of Fix tags is still to write waits with its rename.
+- After either step, the other one waits until Plex, Jellyfin or Navidrome was
+  told of the folder and nothing more was sent for a while. That is the time in
+  **Wait before telling the media servers about a folder**, 30 seconds by
+  default.
+
+The run's page says what an album waits for.
+
 ### Undo a rename
 
 Open the run from **Album names**, and select **Undo this run**. To undo one

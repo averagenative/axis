@@ -11047,6 +11047,9 @@ test_album_rename(Fixture *fx, gconstpointer data)
 		g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
 	}
 	g_assert_false(axis_settings_get_boolean(fx->settings, AXIS_MUSIC_SETTING_RENAME_ALBUMS));
+	reply = get_as(fx, fx->admin, "/music/names");
+	assert_contains(reply.body, "write them first and then make the plan.");
+	axis_test_reply_clear(&reply);
 	/* (Off, a post with the right digest is refused too.) */
 	reply = post_as(fx, fx->admin, "/music/names", "/music/names/plans/1/run", "digest=x&from=0");
 	g_assert_cmpuint(reply.status, ==, 409);

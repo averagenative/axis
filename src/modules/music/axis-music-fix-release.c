@@ -39,6 +39,7 @@
 #endif
 
 #include "modules/music/axis-music-fix-write.h"
+#include "modules/music/axis-music-move.h"
 
 #include <string.h>
 
@@ -703,6 +704,7 @@ release_album(
 	AxisMusicFixWriter w;
 	Act act = { self, row_int(rows, at, 0), row_int(rows, at, 1), row_int(rows, at, 2), mine, NULL, NULL, 0, 0 };
 	Looked came = WENT_WRONG;
+	gboolean renames = FALSE;
 	guint i;
 	guint k;
 
@@ -715,6 +717,14 @@ release_album(
 	if (busy != NULL) {
 		g_info("music: originals of an album are let go later: %s", said);
 		came = strcmp(busy, "disk") == 0 ? DISK_AWAY : LOOKED;
+		goto out;
+	}
+	if (!axis_music_move_in_hand(w.conn, act.album, &renames, error))
+		goto out;
+	if (renames) {
+		/* (No song is missing for being between two names.) */
+		g_info("music: originals of an album are let go later: it is being renamed");
+		came = LOOKED;
 		goto out;
 	}
 	if (act.row == 0) {

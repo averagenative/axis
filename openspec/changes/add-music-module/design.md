@@ -1818,6 +1818,13 @@ Navidrome's guide asks that tags and paths do not change in one step, since it w
 - A tag run's album is left out while a rename of it is not finished.
 - No run both writes tags and renames, and the pages offer them as two plans, tags first: "Write the tags first; then rename."
 
+**As built (task 8.13).** Both kinds of run work on one queue, one job at a time, so that the order is asked for when an album's turn comes, not when a person says yes:
+
+- **A rename, or its undo,** waits while a run of Fix tags that is not over has the album planned, while an undo of Fix tags that is not over has it, and while `compat_notify` has a row of the album's folder, or of a folder in it, that is pending or was sent less than `compat.notify_quiet` ago. A row that was dropped, or whose server is no longer set up, ended. A plan of names that was made before the tags were written ends with `changed_since_plan`, since the files are others.
+- **A run of Fix tags, or its undo,** waits while renames of the album are in hand. It also waits, as a rename does, for the notice of an album that was renamed within the last day: the text above asked for that only after the tags, but the reason that Navidrome's guide gives holds in both directions.
+- **The look at the originals** before they are let go of leaves out an album whose renames are in hand, since a song between two names would count as missing.
+- Undos of tags and of names work in either order (`/music/rename/undo-after-tags-undo`, `/music/fix/undo-after-rename-undo`).
+
 The media servers are told once for each folder, after each step: once after an album's tags are written, and once after it is renamed.
 
 ### Replacing an album's files by hand
@@ -1951,12 +1958,15 @@ Gathered on 2026-12-30 from this section and from "Decisions for the owner". Non
 10. **The end of an undo.** Is a notice wanted that says that it ended, or that it left files? Built: the run's page says both, and there is no notice.
 11. **Go on for a run or an undo that a person stopped.** This design has the button; built is a new confirmation of what is left, so that a yes is not kept for weeks. Is that enough, or is the button wanted (task 8.17)?
 12. **Question 17:** are files with ID3v2.2 tags to be converted and written? Built: they are left as they are, and counted.
-13. **Question 21:** does a rename move albums between disks? Nothing of renames is built. The default is no.
+13. **Question 21:** does a rename move albums between disks? Built: no. An album whose new folder is on another disk is left as it is, and the plan says so.
 14. **Question 23:** does Fix tags write on a disk where a read lease is no proof? Built: no. Such files are left as they are, and counted.
 15. **A file with more than 64 extended attributes, or 64 KiB of them.** This design leaves such a file as it is; the comparison does not look for it. Built: the write finds it, puts the whole album back and says "Its attributes could not be kept". Is it to be counted before a run, at the cost of reading every file's attributes in each comparison?
 16. **A setting of its own for renames.** This section had renames permitted by Fix tags. Built: `music.rename_albums`, off by default, on a page of its own, so that a yes to writing tags is no yes to moving folders. Is that the way wanted?
 17. **An album with one song that cannot be renamed** (no track, another hard link). Built: the whole album is left as it is, with the song named. Is a rename of the other songs wanted?
 18. **A plan of many albums is confirmed page by page,** at most 25 albums or 2,000 folders and files at a time, so that nobody says yes to a name that no page showed. Is one yes to a whole collection wanted?
+19. **An undo of a rename while Rename albums is off.** Built: it is allowed, as an undo of Fix tags is while that is off, since it only takes back what Axis did. Storage must not be read-only. Is that wanted?
+20. **How long the notice of an album that is renamed in part stays.** Built: until the album is whole or is renamed again, and at most 30 days, while the run's page keeps its line. Is it to stay until a person says that they saw it?
+21. **A song that disappears in the middle of its album's renames.** Built: the other files get their old names again, and the album is shown as renamed in part. This section had them stay where they were. Is that the way wanted?
 
 One step is not a question, and is for a person with the disks: the check of each disk that holds music, before Fix tags is switched on (`tests/fix-tags-on-disk.sh`, task 8.25).
 

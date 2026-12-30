@@ -35,6 +35,9 @@
 /* How long until what could not be had is asked for again, and a file at a
  * temporary name tried again. */
 #define AGAIN_S 600
+
+/* And while the media servers are to be told of its folder. */
+#define NOTICE_S 60
 #define TEMP_S  3600
 /* A record that the database refused so often is given up, and an album in hand
  * whose disk does not come back after a person's stop. */
@@ -1116,16 +1119,55 @@ take(
 	return *had;
 }
 
+/* What the album waits for of Fix tags, or %NULL: tags that a person said yes to
+ * go first, or their undo, and then what the media servers are told of them. */
+static gboolean
+tags_first(
+	Hand         *h,
+	const gchar **said,
+	gint64       *wait_s,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GString) bytes = NULL;
+	g_autofree gchar *album = int_text(h->w.album);
+	g_autofree gchar *folder = NULL;
+	const gchar *params[1] = { album };
+	gboolean waits = FALSE;
+
+	if (!axis_db_conn_exec(h->w.conn, "SELECT 1 FROM music_tag_album a LEFT JOIN music_tag_run r ON r.id = a.run_id"
+	        " LEFT JOIN music_tag_undo u ON u.id = a.undo_id WHERE a.album_id = $1::bigint AND ((a.state = 'planned'"
+	        "  AND r.state IN ('waiting', 'running')) OR (a.undo_over IS NULL AND u.state IN ('waiting', 'running'))) LIMIT 1", 1,
+	        params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0) {
+		*said = "A run of Fix tags has this album to do first.";
+		*wait_s = AGAIN_S;
+		return TRUE;
+	}
+	if (!axis_library_name_decode(h->folder_from, &bytes))
+		return TRUE;
+	folder = g_build_filename(h->root_path, bytes->str, NULL);
+	if (!axis_music_fix_notice_waits(&h->w, folder, &waits, error))
+		return FALSE;
+	if (waits) {
+		*said = "The media servers are told of the last change in its folder first.";
+		*wait_s = NOTICE_S;
+	}
+	return TRUE;
+}
+
 /* The album is this run's, from here to its end: under the album's lock, which
  * an import, a comparison, a removal and a run of Fix tags take too, and the
  * run's, which Stop takes. */
 static gboolean
 begin(
-	Run       *run,
-	Hand      *h,
-	gboolean  *begun,
-	gboolean  *waits,
-	GError   **error
+	Run          *run,
+	Hand         *h,
+	gboolean     *begun,
+	const gchar **waits,
+	gint64       *wait_s,
+	GError      **error
 ){
 	g_autoptr(AxisDbResult) active = NULL;
 	g_autoptr(AxisDbResult) import = NULL;
@@ -1139,7 +1181,9 @@ begin(
 	gboolean writes = FALSE;
 	gboolean ok;
 
-	*begun = *waits = FALSE;
+	*begun = FALSE;
+	*waits = NULL;
+	*wait_s = AGAIN_S;
 	ok = axis_db_conn_begin(h->w.conn, error) && axis_db_conn_exec(h->w.conn, "SELECT 1 FROM music_move_run WHERE id ="
 		" $1::bigint AND state = 'active' AND NOT stop_asked FOR SHARE", 1, params, &active, error);
 	if (ok && (axis_db_result_get_n_rows(active) == 0 || (!run->undo && !axis_music_move_may(run->self, NULL)) ||
@@ -1150,8 +1194,11 @@ begin(
 	ok = ok && axis_music_fix_album_written(h->w.conn, h->w.album, &writes, error) &&
 		axis_db_conn_exec(h->w.conn, "SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "' AND owner_id = $1::bigint"
 			" AND state = 'running'", 1, album_params, &import, error);
-	*waits = ok && (writes || axis_db_result_get_n_rows(import) > 0);
-	if (ok && !*waits) {
+	if (ok && (writes || axis_db_result_get_n_rows(import) > 0))
+		*waits = "Another action works on its files.";
+	else
+		ok = ok && tags_first(h, waits, wait_s, error);
+	if (ok && *waits == NULL) {
 		ok = axis_db_conn_exec(h->w.conn, "UPDATE music_move_album SET state = 'moving', reason = NULL, said = NULL, tries = 0,"
 			" try_at = NULL, began_at = now() WHERE id = $1::bigint AND state = 'planned' RETURNING id", 1, row_params, &row,
 			error);
@@ -1236,7 +1283,8 @@ one_album(
 	gboolean folder_lost = FALSE;
 	gboolean had = FALSE;
 	gboolean begun = FALSE;
-	gboolean waits = FALSE;
+	const gchar *waits = NULL;
+	gint64 wait_s = 0;
 	guint lost = 0;
 	guint left = 0;
 
@@ -1300,10 +1348,10 @@ one_album(
 		return FALSE;
 	if (!had)
 		return TRUE;
-	if (!axis_music_fix_point(run->self, "checked", error) || !begin(run, &h, &begun, &waits, error))
+	if (!axis_music_fix_point(run->self, "checked", error) || !begin(run, &h, &begun, &waits, &wait_s, error))
 		return FALSE;
-	if (waits)
-		return later(run, &h, "Another action works on its files.", AGAIN_S, FALSE, error);
+	if (waits != NULL)
+		return later(run, &h, waits, wait_s, FALSE, error);
 	if (!begun)
 		return TRUE;
 	return axis_music_fix_point(run->self, "begun", error) && go_forward(run, &h, error);
