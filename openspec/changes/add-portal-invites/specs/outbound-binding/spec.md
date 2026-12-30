@@ -7,7 +7,7 @@ The daemon's connections to sign-in providers SHALL be a kind of traffic of thei
 
 #### Scenario: The interface is down
 - **WHEN** the outbound interface is down and a person signs in with Google
-- **THEN** nothing is sent, the person is told that the sign-in does not work now, and a passkey still signs in
+- **THEN** nothing is sent, the person is told that the sign-in does not work now, and a way that needs no provider still signs in
 
 #### Scenario: A provider at home
 - **WHEN** the generic provider has a private address and the scope is "internet"

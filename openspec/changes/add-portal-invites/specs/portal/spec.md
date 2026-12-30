@@ -5,7 +5,7 @@ The requirements modified here are those of the change `add-request-portal`, whi
 ## ADDED Requirements
 
 ### Requirement: A portal says that it knows the ways to sign in
-`hello` SHALL take an optional member `sign_in`, which is true or absent. Only a caller that sends it SHALL be told the ways that are on, the portal's public address, the portal's name, whether joining by invite is on, whether the portal takes passwords and whether a person may choose one. Every other caller SHALL get the answer that it got before this change. A portal whose daemon refuses the member SHALL ask again without it and SHALL offer the password form only.
+`hello` SHALL take an optional member `sign_in`, which is true or absent. Only a caller that sends it SHALL be told the ways that are on, the portal's public address, the portal's name, the key of the check marks of links, whether joining by invite is on, whether the portal takes passwords and whether a person may choose one. Every other caller SHALL get the answer that it got before this change. A portal whose daemon refuses the member SHALL ask again without it and SHALL offer the password form only.
 
 #### Scenario: A portal from before
 - **WHEN** a portal calls `hello` without `sign_in` while two providers are on
@@ -15,6 +15,12 @@ The requirements modified here are those of the change `add-request-portal`, whi
 - **WHEN** a daemon refuses `sign_in` with 422
 - **THEN** the portal asks again without it, and its login page works with a password
 
+### Requirement: The portal's cookies for joining and signing in
+The cookies that carry an invite's secret, a sign-in under way and a ticket for another name SHALL have names that begin with `__Host-`, and SHALL be `HttpOnly`, `Secure`, `SameSite=Lax` and for the path `/`. They SHALL live no longer than 30, 10 and 10 minutes. A cookie with the same purpose and without the prefix SHALL be ignored.
+
+#### Scenario: A cookie planted by a sister site
+- **WHEN** a site under the same parent domain sets a cookie for the whole domain that imitates the cookie of an invite
+- **THEN** the portal does not read it
 ## MODIFIED Requirements
 
 ### Requirement: The scope is a closed list of operations
@@ -68,7 +74,7 @@ The `login` operation SHALL take a username and a password, SHALL have the daemo
 - **THEN** the answer is that of a wrong password, no password hash is computed, and the portal's login page has no password field
 
 ### Requirement: A portal token alone acts as no one
-Every operation except `hello`, `login`, `invite_look`, `flow_start`, `flow_finish`, `join_name` and `join_password` SHALL require, beside the portal token, the session proof of the person it is for: a random value that the daemon issued at that person's login and stores only as a hash. `flow_start` and `flow_finish` SHALL require it as well when they add a way or confirm a session. The five new exceptions SHALL give a session proof only for a sign-in or a join that the daemon itself checked. The daemon SHALL take the person from the proof and from nothing else in the request, so that no operation can name a person to read or to act for. A proof SHALL stop working at once when the person logs out, when their account is disabled or deleted, when their password or their role changes, 30 days after its last use and 90 days after it was issued. A proof that is missing, unknown or ended SHALL be answered 401 with the same body in each case. A session proof SHALL NOT be accepted as a session of the engine's interface, and a session of the engine's interface SHALL NOT be accepted as a proof.
+Every operation except `hello`, `login`, `invite_look`, `flow_start`, `flow_finish`, `join_name` and `join_password` SHALL require, beside the portal token, the session proof of the person it is for: a random value that the daemon issued at that person's login and stores only as a hash. `flow_start` and `flow_finish` SHALL require it as well when they add a way or confirm a session. The five new exceptions SHALL give a session proof only for a sign-in or a join that the daemon itself checked. The daemon SHALL take the person from the proof and from nothing else in the request, so that no operation can name a person to read or to act for. A proof SHALL stop working at once when the person logs out, when their account is disabled or deleted, when their password or their role changes, when a way to sign in is removed from their account, when they are signed out everywhere, 30 days after its last use and 90 days after it was issued. `password_set`, `way_remove` and an added way that ends the account's other sessions SHALL answer with a new proof for the caller, and the proof that was presented SHALL stop working. A proof that is missing, unknown or ended SHALL be answered 401 with the same body in each case. A session proof SHALL NOT be accepted as a session of the engine's interface, and a session of the engine's interface SHALL NOT be accepted as a proof.
 
 #### Scenario: The token without a proof
 - **WHEN** a valid portal token calls `requests`, `request`, `search`, `browse`, `title`, `art`, `whoami`, `withdraw`, `ways`, `way_remove`, `password_set` or `logout_all` with no proof, or `flow_start` to add a way with none
@@ -133,6 +139,52 @@ Every operation except `hello`, `login`, `invite_look`, `flow_start`, `flow_fini
 - **WHEN** a request reads failed with the cause that a download failed
 - **THEN** "My requests" says "A download failed. Axis is looking again."
 
+### Requirement: The daemon's limits are the authority
+The daemon SHALL enforce, on the portal API and whatever the portal does itself: the login throttle for each username, with the delays of the engine's own login; a ceiling of 30 failed logins an hour through all portal tokens together, after which a login is admitted once a minute until the hour has passed; a budget of 600 operations a minute for each portal token, and of 300 more for `invite_look`, `flow_start`, `flow_finish`, `join_name` and `join_password`, which SHALL NOT spend the 600; 240 operations a minute for each person, a call that the person's budget refuses taking nothing from the token's; a search budget of 30 searches a minute through all portal tokens together and 10 a minute for each person; each person's request quota; a ceiling of `requests.portal_per_day` (30 by default) on what all requests made through the portal API count in one day; and, of that ceiling, at most a third (at least one) for what one person's requests count, withdrawn ones included. The portal API's operations SHALL run on threads of their own, so that they cannot hold the threads the engine's own pages use. A refusal by a limit SHALL be 429 with the time to wait and SHALL do nothing. The client address that `login` reports SHALL be recorded as reported by the portal, and SHALL only ever add a refusal: no limit SHALL be loosened or cleared by what the portal reports.
+
+#### Scenario: Guessing one password
+- **WHEN** `login` fails many times for `robin`
+- **THEN** further attempts for `robin` are refused with a time to wait, even with the right password, as at the engine's own login
+
+#### Scenario: Guessing across names
+- **WHEN** 30 logins fail within an hour, each for another username and each reported from another address
+- **THEN** the next login is refused with a time to wait, and at most one a minute is admitted until the hour has passed
+
+#### Scenario: Reported addresses clear nothing
+- **WHEN** `robin` is delayed and a `login` for `robin` reports a new client address
+- **THEN** it is refused with the same time to wait
+
+#### Scenario: The search budget
+- **WHEN** 31 different searches arrive within a minute
+- **THEN** the 31st is refused with 429 and the provider was asked at most 30 times
+
+#### Scenario: The portal's daily ceiling
+- **WHEN** requests made through the portal API today count 30 in all, and another person with quota left asks for a movie
+- **THEN** it is refused with 429, saying that the portal's limit for today is reached, and no request exists
+
+#### Scenario: Quota does not depend on the client
+- **WHEN** a person is at their limit and `request` is called for them again and again
+- **THEN** each call is refused and no request exists
+
+#### Scenario: One person's share of the day
+- **WHEN** `robin` asks for a movie and withdraws it ten times in one day, with `requests.portal_per_day` at 30
+- **THEN** `robin`'s next request is refused with 429 and a refusal of its own, and another person can still ask
+
+#### Scenario: Every operation's budget
+- **WHEN** one person's proof is presented 241 times within a minute, or one token 601 times
+- **THEN** the call beyond the budget is refused with 429 and the time to wait, and another person or another token is answered as before
+
+#### Scenario: One person far beyond their budget
+- **WHEN** one person's proof is presented 1,200 more times within the minute after their budget is spent
+- **THEN** each is refused with 429 by the person's budget, the token's budget has spent nothing on them, and another person is answered as before
+
+#### Scenario: An ordinary home page
+- **WHEN** a person loads ten home pages within a minute, each with 20 posters the portal does not hold (`hello`, `browse` and 20 `art`, and `whoami` every 30 seconds)
+- **THEN** none of the 222 operations is refused by the person's budget
+
+#### Scenario: Joining and signing in spend their own budget
+- **WHEN** one token presents `invite_look` 301 times within a minute
+- **THEN** the call beyond the budget is refused with 429 and the time to wait, and `search`, `browse` and `login` of the same token are answered as before
 ### Requirement: The portal is not a way to the engine's pages
 `axis-portal` SHALL answer a path it does not serve with its own 404 and SHALL NOT pass any request on. Its only requests to the daemon SHALL be the twenty operations, to the one configured address, built by the portal from fields it has checked; no part of a browser's request SHALL choose the address, the path or a header of a request to the daemon.
 

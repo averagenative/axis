@@ -27,7 +27,8 @@ These stay as they are: no account import, no login by a proxy's header, no logi
 - **No password by default.** A person who joins by invite sets no password, unless an administrator switches that fallback on. Requesters who have a password keep it and it keeps working.
 - **Requests go straight through.** The requests of a person who joins by invite are approved automatically within the limits. Settings, and each invite, can ask for approval of the account, of the requests, or both.
 - **A way back in.** For a person who has lost their only way to sign in, an administrator makes a link that adds a new one to the same account.
-- **The daemon does the work.** The daemon holds the providers' secrets, talks to the providers and decides. The portal still holds nothing but its token and still has no route to the internet.
+- **A way to clean up.** Taking a way or a provider away ends every session of the accounts concerned and shows what was added through it. After a break-in at the portal, one page removes what was left behind. It comes with the first slice in which a provider can be switched on.
+- **The daemon does the work.** The daemon holds the providers' secrets, talks to the providers and decides. The portal still holds no secret but its token and still has no route to the internet. It is told one more value, the key by which it refuses made-up links, which opens nothing.
 
 Nothing changes on an installation until an administrator switches joining by invite on.
 
@@ -50,14 +51,14 @@ Nothing changes on an installation until an administrator switches joining by in
 
 ### Modified Capabilities
 
-- `portal`: the closed list of operations grows from eleven to twenty, and the portal gets the pages to join, to sign in and to manage one's sign-in ways.
+- `portal`: the closed list of operations grows from eleven to twenty, the portal gets the pages to join, to sign in and to manage one's sign-in ways, and joining and signing in get budgets of their own.
 - `web-auth`: an account that has no password, and a requester who joined by invite.
 - `requests`: which requests of an invited person are approved automatically.
-- `attention`: notices for a person who joined, an account that waits, an invite that could not be mailed, and a provider that refuses Axis.
+- `attention`: notices for a person who joined, a way that was added, an account that waits, an invite that could not be mailed, and a provider that refuses Axis.
 - `outbound-binding`: the connections to providers.
 - `deployment`: what the guides must say until the review has passed, and the provider secrets as files.
 
-The requirements of the capability `portal`, and the requester role in `web-auth`, are still in the change `add-request-portal`, which is not archived. Archive that change before this one.
+The requirements of the capability `portal`, and the requester role in `web-auth`, are still in the change `add-request-portal`, which is not archived. The first slice, S0, archives that change. S0 also repairs a fault of the portal as it runs today: "End portal sessions" misses a login that is under way and leaves browsers remembered. It can be built and merged before the rest of this change is decided.
 
 ## Impact
 
@@ -67,4 +68,4 @@ The requirements of the capability `portal`, and the requester role in `web-auth
 - **One new direct dependency of `axisd`:** OpenSSL's `libcrypto`, which its process already loads through the PostgreSQL client library. No JWT library and no CBOR library (`design.md`, section 9).
 - **A convention gets its one exception.** The project has no hand-written frontend JavaScript. WebAuthn cannot be used without some. `openspec/project.md` records the exception, and a test holds its size and its place.
 - **Mail.** The mail server's settings move from the Books module to a place of their own, so that invites can be mailed while Books is off.
-- **Review.** Every slice is reviewed by someone who did not write it. The last slice is an independent security review of the whole. Until it has passed, the pages and the guides say that joining by invite is not reviewed for the internet.
+- **Review.** A security review of this design was made on 2026-12-29 by an automated reviewer, and `design.md`, "Review of 2026-12-30", answers each finding. Every slice is reviewed by someone who did not write it. The last slice is an independent security review of the whole. Until it has passed, the pages and the guides say that joining by invite is not reviewed for the internet.

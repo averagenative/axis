@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Joining is off by default and by invite only
-The daemon SHALL make an account through the portal API only when an administrator has switched `portal.joining` on, a valid invite is presented, and a sign-in for the new account has been completed. `portal.joining` SHALL be off by default. An account made this way SHALL have the role requester, and no operation, page or invite SHALL be able to give it another. Joining SHALL NOT be possible to switch on while `portal.public_url` is not set or no way to join is on.
+The daemon SHALL make an account through the portal API only when an administrator has switched `portal.joining` on, a valid invite is presented, and a sign-in for the new account has been completed. `portal.joining` SHALL be off by default. An account made this way SHALL have the role requester, and no operation, page or invite SHALL be able to give it another. Joining SHALL NOT be possible to switch on while `portal.public_url` is not set or no way to join is on. Whether people who have an account can sign in SHALL NOT depend on `portal.joining`.
 
 #### Scenario: Off by default
 - **WHEN** the daemon is updated from a version before this change and nothing is set
@@ -17,6 +17,9 @@ The daemon SHALL make an account through the portal API only when an administrat
 - **WHEN** an account is made by any invite, whatever members a caller adds to the operation
 - **THEN** its role is requester, and a body with a member that the operation does not define is refused with 422
 
+#### Scenario: Joining is switched off again
+- **WHEN** joining is switched off while a provider is on, and a member signs in with it and a stranger opens a link that was valid
+- **THEN** the member is signed in, and the link is answered as an invite that cannot be used
 ### Requirement: What an invite carries
 An administrator SHALL be able to make an invite with a note that only administrators see, a fixed username or none, a number of uses from 1 to 10 (1 by default), an end from 1 hour to 30 days away (`portal.invite_days`, 7 days by default), whether the account needs approval, whether requests need approval, the person's limits, and an e-mail address to mail it to. An invite for more than one use SHALL carry no username and no e-mail address and SHALL end within 7 days. At most 50 invites SHALL be open at once. Only administrators SHALL be able to make, list or revoke invites, and only in the engine's interface.
 
@@ -33,7 +36,7 @@ An administrator SHALL be able to make an invite with a note that only administr
 - **THEN** none makes, lists or revokes an invite
 
 ### Requirement: The secret of an invite
-An invite's link SHALL hold a random secret of 256 bits, SHALL begin with `portal.public_url` and never with an address taken from a request, and SHALL be shown once. The daemon SHALL store only a hash of the secret. No page, log line, job, notice or error SHALL hold the secret, except the page that shows the link once and the mail that carries it. The portal's own log SHALL write the path of a link with the secret hidden. The portal SHALL answer a visit to a link with a redirect to an address without the secret.
+An invite's link SHALL hold a random secret of 256 bits and a check mark, a keyed hash of the secret by which the portal can refuse a made-up link without asking the daemon. The check mark SHALL open nothing by itself. The link SHALL begin with `portal.public_url` and never with an address taken from a request, and SHALL be shown once. The daemon SHALL store only a hash of the secret. No page, log line, job, notice or error SHALL hold the secret, except the page that shows the link once and the mail that carries it. The portal's own log SHALL write the path of a link with the secret hidden. The portal SHALL answer a visit to a link with a redirect to an address without the secret.
 
 #### Scenario: Stored as a hash
 - **WHEN** the database is read after an invite was made
@@ -56,7 +59,7 @@ An invite's link SHALL hold a random secret of 256 bits, SHALL begin with `porta
 - **THEN** it is redirected to `/join`, and no link, form action or later redirect holds the secret
 
 ### Requirement: Opening a link changes nothing
-A `GET` or `HEAD` of a link or of the page to join SHALL change nothing in the daemon: no use is taken, nothing is reserved and the invite is not marked. The page SHALL say neither who made the invite nor the e-mail address it was sent to, and SHALL ask not to be indexed.
+A `GET` or `HEAD` of a link or of the page to join SHALL change nothing in the daemon: no use is taken, nothing is reserved and the invite is not marked. The visit to a link SHALL ask the daemon nothing; only the page to join asks whether the invite can be used. A visit whose `Sec-Fetch-Dest` header is there and is not `document` SHALL be refused, without a cookie and without a question to the daemon. The page SHALL say neither who made the invite nor the e-mail address it was sent to, SHALL ask not to be indexed, and SHALL tell a person whose button does not work to open the link in their browser.
 
 #### Scenario: A mail scanner
 - **WHEN** a program without cookies opens a link for one use a hundred times
@@ -70,6 +73,9 @@ A `GET` or `HEAD` of a link or of the page to join SHALL change nothing in the d
 - **WHEN** a post to join arrives without the token of the form, or from another site
 - **THEN** it is answered 403, the daemon is not asked to begin a sign-in, and the invite can still be used
 
+#### Scenario: A picture on another site
+- **WHEN** a page of another site has a link as the address of a picture, and a browser loads it
+- **THEN** the portal refuses it, sets no cookie, and the daemon is not asked
 ### Requirement: An invite is used with the account, or not at all
 The daemon SHALL take a use of an invite, make the account, bind its first way and record who joined in one transaction, after the sign-in has been checked. An invite SHALL never have more uses than it carries. A sign-in that fails or is abandoned SHALL take no use. When the identity belongs to an account already, the person SHALL be signed in to it and no use SHALL be taken. An invite SHALL never be applied to the account of a session that the browser has.
 
@@ -98,7 +104,7 @@ The daemon SHALL take a use of an invite, make the account, bind its first way a
 - **THEN** the page says as whom it is signed in and offers to sign out first, and nothing is added to that account
 
 ### Requirement: One answer for an invite that cannot be used
-An invite that is unknown, malformed, used, ended or revoked SHALL be answered with one status and one page, which does not say which it was. A revoked invite SHALL stop working at once, also for a sign-in that is under way. Wrong invites SHALL be throttled by client address in the portal and in all at the daemon.
+An invite that is unknown, malformed, used, ended or revoked SHALL be answered with one status and one page, which does not say which it was. A revoked invite SHALL stop working at once, also for a sign-in that is under way. The portal SHALL answer a link without the right check mark, and a link that the daemon has called over within the last hour, without asking the daemon. No limit SHALL count wrong links, and none SHALL delay an address because of them. The calls that a link needs SHALL have a budget of their own, with a share for each link and for each address, that no caller without a link that works can use up.
 
 #### Scenario: The same page
 - **WHEN** links are opened that were never made, were used, have ended and were revoked
@@ -109,32 +115,59 @@ An invite that is unknown, malformed, used, ended or revoked SHALL be answered w
 - **THEN** no account is made when they return
 
 #### Scenario: Guessing
-- **WHEN** one address opens more made-up links than its free failures
-- **THEN** the portal answers 429 with the time to wait and does not ask the daemon
+- **WHEN** a thousand made-up links are opened within a minute, from a hundred addresses
+- **THEN** each gets the page of an invite that cannot be used, the daemon is asked nothing, and a person with a link that works joins meanwhile
+
+#### Scenario: A used link sent again and again
+- **WHEN** the holder of a link that was used opens it 200 times within a minute
+- **THEN** the daemon is asked once, and a person with another link joins meanwhile
+
+#### Scenario: One link cannot hold up another
+- **WHEN** the holder of a link that works asks as often as they can
+- **THEN** they are refused with 429 by the share of that link, and a person with another link, at another address, joins meanwhile
 
 ### Requirement: Choosing a username
-A person who joins SHALL choose a username of 2 to 32 characters in the form of the engine's usernames, unless the invite fixes one. A name that is taken, a name on the fixed list of reserved names, and a name that equals an administrator's or an ordinary user's when `.`, `_` and `-` are left out SHALL be refused with one and the same sentence. With a provider or a passkey, the name SHALL be judged only after the sign-in is complete, and at most five times for one sign-in. With a password, it SHALL be judged at most five times in an hour for one invite.
+A person who joins SHALL choose a username of 2 to 32 characters in the form of the engine's usernames, unless the invite fixes one. A name that is taken, a name that begins with a reserved word, and a name that equals an administrator's or an ordinary user's SHALL be refused with one and the same sentence; `.`, `_` and `-` SHALL be left out of both sides of each comparison.
+
+With a provider, the name SHALL be judged only after the sign-in is complete. If it is refused, the person SHALL get a ticket for at most five more names, good for 10 minutes. The daemon SHALL count the tries of a ticket itself, SHALL accept it for one success only, and SHALL check the invite, the provider and the identity again when it is used. A ticket SHALL never sign anybody in to an account that exists. With a passkey, the name SHALL be judged before the passkey is made; with a passkey or a password, at most five names SHALL be judged in an hour for one invite. After 20 refused names for one invite within 24 hours, over all ways and all sign-ins, that invite SHALL take no name for 24 hours. The counts of an invite SHALL survive a restart of the daemon.
+
+When the name that an invite fixes was taken after the invite was made, the person SHALL choose another, and the notice that they joined SHALL name both.
 
 #### Scenario: One sentence for every refusal
-- **WHEN** a person who has completed a sign-in chooses `admin`, a taken name, or `da.na` where `dana` is an administrator
+- **WHEN** a person who has completed a sign-in chooses `admin`, `axis-support`, `a.x.i.s`, a taken name, or `da.na` where `dana` is an administrator
 - **THEN** each answer is the same sentence, and the same invite can still be used with another name
 
 #### Scenario: Not before the sign-in
-- **WHEN** a person posts a taken name with a valid invite and does not complete a sign-in
+- **WHEN** a person posts a taken name with a valid invite and a provider, and does not complete the sign-in
 - **THEN** no answer says that the name is taken
 
+#### Scenario: A ticket that has worked
+- **WHEN** a person joins with a ticket and the same ticket is sent again within its 10 minutes
+- **THEN** it is refused, and no session and no account is made
+
+#### Scenario: An invite revoked before the second name
+- **WHEN** an administrator revokes the invite, or switches the provider off, while a person chooses another name
+- **THEN** the ticket makes no account
+
+#### Scenario: Names tried over many sign-ins
+- **WHEN** 20 names were refused for one invite over several sign-ins, the daemon is restarted, and a 21st is tried
+- **THEN** it is refused before the name is looked at, and the invite's entry says that it takes no name until the next day
+
 #### Scenario: Five tries
-- **WHEN** a sixth name is tried for one sign-in
+- **WHEN** a sixth name is tried with one ticket, also with a copy of the ticket from before the first try
 - **THEN** it is refused, and the person has to sign in again to try more
 
 #### Scenario: Names tried with a password
-- **WHEN** six taken names are tried within an hour with one invite and a password
+- **WHEN** six taken names are tried within an hour with one invite and a password or a passkey
 - **THEN** the sixth is refused with the time to wait, before the name is looked at
 
 #### Scenario: A fixed name
 - **WHEN** the invite carries the username `robin` and the post carries another
 - **THEN** the account is `robin`
 
+#### Scenario: A fixed name that was taken meanwhile
+- **WHEN** the invite carries `robin` and an administrator has made another `robin` since
+- **THEN** the person chooses another name and joins, and the notice names both names
 ### Requirement: A new account is live unless approval is asked for
 An account made by an invite SHALL be usable at once, unless the invite or `portal.invite_accounts_wait` asks for approval when it is used. An account that waits SHALL be able to sign in, to see that it waits, to see its ways and to sign out, and nothing else. An administrator SHALL be able to approve it, or to turn it down after a confirmation, which deletes the account and its ways.
 
@@ -155,7 +188,7 @@ An account made by an invite SHALL be usable at once, unless the invite or `port
 - **THEN** the account, its ways and its sessions are gone, and its next request is sent to the login page
 
 ### Requirement: The pages of the invites
-The page Invites SHALL list each invite with its note, who made it and when, when it ends, its uses, its state, how it was sent, and the accounts that joined by it. Revoking SHALL go to a confirmation page that says that the link stops working and that accounts made with it stay, and names them. The account's row on the Users page SHALL say how the person joined, and their ways. Deleting an account SHALL name every open invite by which that person could join again, and SHALL offer a button that also revokes them.
+The page Invites SHALL list each invite with its note, who made it and when, when it ends, its uses, its state, how it was sent, how many names were refused, and the accounts that joined by it. Revoking SHALL go to a confirmation page that says that the link stops working and that accounts made with it stay, and names them. **Mail it** and **Make a new link** SHALL say that the link that was copied before stops working. The account's row on the Users page SHALL say how the person joined, and their ways. Deleting an account SHALL name every open invite by which that person could join again, and SHALL offer a button that also revokes them. The pages that set an administrator's password, disable or delete an administrator, or change an administrator's role SHALL name the open invites that this administrator made, and SHALL offer to revoke them.
 
 #### Scenario: Who joined by which
 - **WHEN** three people joined by one invite with five uses
@@ -169,8 +202,11 @@ The page Invites SHALL list each invite with its note, who made it and when, whe
 - **WHEN** an administrator deletes the account of a person who joined by an invite that has uses left, with the button that also revokes
 - **THEN** the person cannot join by that link again
 
+#### Scenario: An administrator's open invites
+- **WHEN** the password of an administrator who made two open invites is changed
+- **THEN** the page names both invites and offers to revoke them, and they stay open if that is not chosen
 ### Requirement: A new way in for an account that exists
-An administrator SHALL be able to make a link that adds a way to one requester's account. It SHALL have one use and end after 24 hours, and a new one SHALL end an earlier one for the same account. Using it SHALL bind the new way, end every session of the account that existed, and sign the person in. The administrator SHALL choose on the confirmation page whether the old ways stay or are removed when the link is used. Nothing in the portal SHALL offer a recovery to a person who is not signed in.
+An administrator SHALL be able to make a link that adds a way to one requester's account. It SHALL have one use and end after 24 hours, and a new one SHALL end an earlier one for the same account. Its page SHALL name the account, SHALL say that it adds a way to sign in to that account, and SHALL NOT say "You are invited". Using it SHALL bind the new way, end every session of the account that existed, and sign the person in. It SHALL be used only while the account is an enabled requester, which SHALL be checked in the transaction that uses it. Disabling or deleting the account, or changing its role, SHALL revoke the link for good. The administrator SHALL choose on the confirmation page whether the old ways stay or are removed when the link is used. Nothing in the portal SHALL offer a recovery to a person who is not signed in.
 
 #### Scenario: A lost phone
 - **WHEN** a person who has lost their only passkey uses the link and makes another
@@ -181,15 +217,22 @@ An administrator SHALL be able to make a link that adds a way to one requester's
 - **THEN** the old ways no longer sign in, and until the link was used they did
 
 #### Scenario: A disabled account
-- **WHEN** the link is used after the account was disabled
-- **THEN** it is answered as an invite that cannot be used
+- **WHEN** the link is used after the account was disabled, and again after it was enabled
+- **THEN** it is answered both times as an invite that cannot be used
 
 #### Scenario: An identity of someone else
 - **WHEN** the link is used with an identity that is bound to another account
 - **THEN** nothing is changed in either account and the link can still be used
 
+#### Scenario: An account that became an administrator
+- **WHEN** a link for `vic` is open and `vic` is made an administrator, and somebody then uses the link
+- **THEN** it is answered as an invite that cannot be used, nothing is bound, and the sessions of `vic` go on
+
+#### Scenario: Somebody else's link
+- **WHEN** a person opens the link that was made for `robin`
+- **THEN** the title of the page is "Add a way to sign in to the account robin", and the page says to continue only if this is their account
 ### Requirement: An invite can be mailed
-The daemon SHALL be able to send an invite's link to the one address it carries, through the mail server that is set for Axis, over TLS, to one recipient. The mail SHALL be plain text with the portal's name, the link and when it ends, and SHALL hold no text that the administrator typed for it, no picture, no address other than the link, and no name of a person. The secret SHALL be made when the mail server has accepted the recipient, SHALL be in no job and no log, and a mail SHALL be sent at most once for each press. At most 20 invites SHALL be mailed in 24 hours, and at most 3 to one address in 7 days. The page SHALL say that the server took the mail, and never that it arrived.
+The daemon SHALL be able to send an invite's link to the one address it carries, through the mail server that is set for Axis, over TLS, to one recipient. The mail SHALL be plain text with the portal's name, the link and when it ends, and SHALL hold no text that the administrator typed for it, no picture, no address other than the link, and no name of a person. The secret SHALL be made when the mail server has accepted the recipient, SHALL be in no job and no log, and a mail SHALL be sent at most once for each press. At most 20 invites SHALL be mailed in 24 hours, and at most 3 to one address in 7 days. The page SHALL say that the server took the mail, and never that it arrived. A link that was copied before SHALL stop working when the mail is sent.
 
 #### Scenario: What the mail holds
 - **WHEN** an invite with a note, an address and an approval flag is mailed
@@ -212,7 +255,7 @@ The daemon SHALL be able to send an invite's link to the one address it carries,
 - **THEN** it is refused with the time to wait, no mail is sent, and the link can still be copied
 
 ### Requirement: What is kept of an invited person
-The daemon SHALL keep no real name, e-mail address, picture or token that a provider gives. It SHALL remove the e-mail address of an invite 30 days after the invite was used, ended or was revoked, and the invite 90 days after that. Deleting an account SHALL delete its identities, passkeys and sessions, and SHALL offer to replace its name on requests that stay. The page to join SHALL say, before a person joins, what the administrator sees and, while `requests.show_who_asked` is on, that other people see who asked for a title.
+The daemon SHALL keep no real name, e-mail address, picture or token that a provider gives. It SHALL remove the e-mail address of an invite 30 days after the invite was used, ended or was revoked, and the invite 90 days after that. When a way is removed, its issuer, subject or key SHALL be deleted at once, and the record that it existed after 90 days. Deleting an account SHALL delete its ways, the record of its removed ways and its sessions, and SHALL offer to replace its name on requests that stay. The page to join SHALL say, before a person joins, what the administrator sees and, while `requests.show_who_asked` is on, that other people see who asked for a title.
 
 #### Scenario: The address goes
 - **WHEN** 31 days have passed since a mailed invite was used
