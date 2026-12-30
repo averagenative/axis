@@ -2899,7 +2899,7 @@ axis_music_remove_on(
 	/* No follow adds it again, whoever added it (stage 5).  (The album's
 	 * events keep its name; this one no longer names it.) */
 	return axis_music_refuse_on(conn, title_id, "removed", user, error) &&
-		axis_music_fix_originals_end(conn, album_id, axis_music_recycle_retention(self), error) &&
+		axis_music_fix_originals_end(conn, album_id, label, axis_music_recycle_retention(self), error) &&
 		axis_db_conn_exec(conn, "DELETE FROM music_album WHERE id = $1::bigint", 1, params, NULL, error) &&
 		store_event(conn, 0, title_id, label, "removed", text, user, error);
 }

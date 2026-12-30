@@ -20,8 +20,14 @@
  * The originals of an album go together, in one transaction, or none does.  One
  * that is kept has a row in music_tag_original that says why, and is looked at
  * again a day later.  So has each original of an album that was removed from
- * Axis: the same look decides about it.  Nothing else gives an original of Fix
- * tags an end.
+ * Axis: the same look decides about it.  Beside this look, only a person's
+ * press gives an original of Fix tags an end (axis-music-fix-kept.c).  One that
+ * is gone from the recycle folder is held by nothing (follow_disk()).
+ *
+ * With its end, the row of an original says which file made it needless, and
+ * what that file was (import_recycle.stands_*): the cleanup looks at it once
+ * more, and gives the original back to this pass when it is not that any
+ * more.
  *
  * This file removes no original: the cleanup does, at its next run, as any
  * replaced file.  The job runs each hour, on the queue of the runs, so that it
@@ -40,6 +46,7 @@
 #include "import/axis-import-watch.h"
 #include "jobs/axis-job-error.h"
 #include "library/axis-library-name.h"
+#include "web/axis-web-private.h"
 
 #define DAY_S G_GINT64_CONSTANT(86400)
 /* No album is begun in a job that took this long: after a restart of the
@@ -54,6 +61,9 @@
 
 /* No look found that the original c must be kept. */
 #define NOT_KEPT "NOT EXISTS (SELECT 1 FROM music_tag_original o WHERE o.recycle_id = c.id AND o.reason IS NOT NULL)"
+
+/* No file made the recycled one needless. */
+#define NOTHING_STANDS "stands_path = NULL, stands_inode = NULL, stands_size = NULL, stands_mtime_ns = NULL, stands_ctime_ns = NULL"
 
 /* How long until one that is kept is looked at again. */
 #define AGAIN "interval '1 day'"
@@ -153,17 +163,18 @@ gboolean
 axis_music_fix_originals_end(
 	AxisDbConn  *conn,
 	gint64       album_id,
+	const gchar *label,
 	gint64       retention_s,
 	GError     **error
 ){
 	g_autofree gchar *id = int_text(album_id);
 	g_autofree gchar *keep = int_text(MAX(retention_s, DAY_S));
-	const gchar *params[2] = { id, keep };
+	const gchar *params[3] = { id, keep, label };
 
-	return axis_db_conn_exec(conn, "INSERT INTO music_tag_original (recycle_id, reason, album_id, until, library_file_id,"
+	return axis_db_conn_exec(conn, "INSERT INTO music_tag_original (recycle_id, reason, album_id, until, label, library_file_id,"
 		" root_id, rel_path, audio, inode, temp_inode, temp_name, source_sum, source_size, settled_ctime_ns, written_sum,"
 		" written_size, written_mtime_ns, placed_ctime_ns, step_boot, proof_boot) SELECT DISTINCT ON (c.id) c.id,"
-		" NULL, a.album_id, now() + $2::bigint * interval '1 second',"
+		" NULL, a.album_id, now() + $2::bigint * interval '1 second', $3,"
 		" l.id, coalesce(l.root_id, f.root_id), coalesce(l.rel_path, f.rel_path), f.audio, f.inode, f.temp_inode,"
 		" f.temp_name, f.source_sum, f.source_size, f.settled_ctime_ns, f.written_sum, f.written_size, f.written_mtime_ns,"
 		" f.placed_ctime_ns, f.step_boot, f.proof_boot FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id"
@@ -171,12 +182,12 @@ axis_music_fix_originals_end(
 		" WHERE a.album_id = $1::bigint AND c.state = 'kept' AND c.remove_after IS NULL AND f.inode IS NOT NULL"
 		" AND f.temp_name IS NOT NULL AND " AN_ORIGINAL " ORDER BY c.id, f.id DESC ON CONFLICT (recycle_id) DO UPDATE SET"
 		" looked_at = NULL, album_id = EXCLUDED.album_id,"
-		" until = EXCLUDED.until, library_file_id = EXCLUDED.library_file_id, root_id = EXCLUDED.root_id,"
+		" until = EXCLUDED.until, label = EXCLUDED.label, library_file_id = EXCLUDED.library_file_id, root_id = EXCLUDED.root_id,"
 		" rel_path = EXCLUDED.rel_path, audio = EXCLUDED.audio, inode = EXCLUDED.inode, temp_inode = EXCLUDED.temp_inode,"
 		" temp_name = EXCLUDED.temp_name, source_sum = EXCLUDED.source_sum, source_size = EXCLUDED.source_size,"
 		" settled_ctime_ns = EXCLUDED.settled_ctime_ns, written_sum = EXCLUDED.written_sum,"
 		" written_size = EXCLUDED.written_size, written_mtime_ns = EXCLUDED.written_mtime_ns,"
-		" placed_ctime_ns = EXCLUDED.placed_ctime_ns, step_boot = EXCLUDED.step_boot, proof_boot = EXCLUDED.proof_boot", 2,
+		" placed_ctime_ns = EXCLUDED.placed_ctime_ns, step_boot = EXCLUDED.step_boot, proof_boot = EXCLUDED.proof_boot", 3,
 		params, NULL, error);
 }
 
@@ -193,7 +204,8 @@ axis_music_fix_originals_of(
 	memset(out, 0, sizeof(*out));
 	if (!axis_db_conn_exec(conn, "SELECT count(*) FILTER (WHERE x.remove_after IS NULL), coalesce(sum(x.size) FILTER (WHERE"
 	        " x.remove_after IS NULL), 0)::bigint, count(*) FILTER (WHERE x.remove_after IS NOT NULL), coalesce(sum(x.size)"
-	        " FILTER (WHERE x.remove_after IS NOT NULL), 0)::bigint FROM (SELECT DISTINCT c.id, c.size, c.remove_after"
+	        " FILTER (WHERE x.remove_after IS NOT NULL), 0)::bigint, coalesce(extract(epoch FROM max(x.remove_after) FILTER (WHERE"
+	        " x.remove_after > now())), 0)::bigint FROM (SELECT DISTINCT c.id, c.size, c.remove_after"
 	        " FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id JOIN import_recycle c ON c.id = f.recycle_id"
 	        " WHERE a.album_id = ANY ($1::bigint[]) AND c.state = 'kept' AND " AN_ORIGINAL ") x", 1, params, &row, error))
 		return FALSE;
@@ -201,6 +213,7 @@ axis_music_fix_originals_of(
 	out->bytes = (guint64)MAX(row_int(row, 0, 1), 0);
 	out->going = (guint)row_int(row, 0, 2);
 	out->going_bytes = (guint64)MAX(row_int(row, 0, 3), 0);
+	out->going_at = row_int(row, 0, 4);
 	return TRUE;
 }
 
@@ -229,10 +242,15 @@ axis_music_fix_originals_say(
 			g_string_append_printf(said, "With no song in the library to compare %s with, Axis keeps %s without an end.",
 				o->files == 1 ? "it" : "them", o->files == 1 ? "it" : "them");
 	}
-	if (o->going > 0)
-		g_string_append_printf(said, "%s%u original file%s (%s) of Fix tags, whose time is over already, %s deleted for good "
-			"at the next cleanup of the recycle folders.", said->len > 0 ? " " : "", o->going, o->going == 1 ? "" : "s",
-			going_bytes, o->going == 1 ? "is" : "are");
+	if (o->going > 0) {
+		/* (In a while: a person let them go.) */
+		g_autofree gchar *at = o->going_at > 0 ? axis_web_format_time(o->going_at * G_USEC_PER_SEC, "") : NULL;
+
+		g_string_append_printf(said, "%s%u original file%s (%s) of Fix tags, %s, %s deleted for good %s%s.",
+			said->len > 0 ? " " : "", o->going, o->going == 1 ? "" : "s", going_bytes, at != NULL ? "which a person let go" :
+			"whose time is over already", o->going == 1 ? "is" : "are", at != NULL ? "after " :
+			"at the next cleanup of the recycle folders", at != NULL ? at : "");
+	}
 	return g_string_free(said, FALSE);
 }
 
@@ -248,6 +266,59 @@ keep_forgotten(
 		" FROM import_recycle c WHERE c.state = 'kept' AND c.remove_after IS NULL AND " AN_ORIGINAL
 		" AND NOT EXISTS (SELECT 1 FROM music_tag_file f WHERE f.recycle_id = c.id) AND NOT EXISTS (SELECT 1 FROM"
 		" music_tag_original o WHERE o.recycle_id = c.id)", 0, NULL, NULL, error);
+}
+
+/* The originals that are at their places in the recycle folders no more, since a
+ * person or another program took them away, are held by nothing: whatever kept
+ * them, the cleanup says what became of them, and their room is no longer
+ * counted.  Asked of those whose period is over, or has no end, before their
+ * songs are looked at, each as often as those are. */
+static gboolean
+follow_disk(
+	AxisMusic     *self,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GString) gone = g_string_new("{");
+	g_autoptr(GString) there = g_string_new("{");
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	const gchar *params[2];
+	gint64 volume = 0;
+	guint i;
+
+	if (!axis_db_pool_exec(self->pool, "SELECT c.id, c.volume_id, c.recycle_path FROM import_recycle c LEFT JOIN"
+	        " music_tag_original o ON o.recycle_id = c.id WHERE c.state = 'kept' AND c.remove_after IS NULL AND " AN_ORIGINAL
+	        " AND (o.until IS NULL OR o.until <= now()) AND (o.reason IS NULL OR o.looked_at IS NULL OR o.looked_at <= now() - " AGAIN ")"
+	        " AND NOT EXISTS (SELECT 1 FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id"
+	        " WHERE f.recycle_id = c.id AND (f.step IS DISTINCT FROM 'settled' OR f.original_until > now() OR a.state IN"
+	        " ('writing', 'putting_back'))) ORDER BY c.volume_id, c.id", 0, NULL, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gboolean is = TRUE;
+
+		if (g_cancellable_set_error_if_cancelled(cancellable, error))
+			return FALSE;
+		if (i == 0 || row_int(rows, i, 1) != volume) {
+			g_clear_pointer(&guard, axis_volume_guard_release);
+			volume = row_int(rows, i, 1);
+			guard = axis_volume_guard_acquire(self->storage, volume, AXIS_VOLUME_INTENT_WRITE, NULL);
+		}
+		/* (A disk that is away says nothing of what is on it.) */
+		if (guard == NULL || !axis_music_fix_original_there(guard, axis_db_result_get_text(rows, i, 2), &is))
+			continue;
+		g_string_append_printf(is ? there : gone, "%s%s", (is ? there : gone)->len > 1 ? "," : "",
+			axis_db_result_get_text(rows, i, 0));
+	}
+	g_string_append_c(gone, '}');
+	g_string_append_c(there, '}');
+	params[0] = gone->str;
+	params[1] = there->str;
+	/* (Of those that no look at a song comes to, this is the look.) */
+	return axis_db_pool_exec(self->pool, "WITH ends AS (UPDATE import_recycle SET remove_after = now(), " NOTHING_STANDS " WHERE id ="
+		" ANY ($1::bigint[]) AND state = 'kept' AND remove_after IS NULL RETURNING id), looked AS (UPDATE music_tag_original SET"
+		" looked_at = now() WHERE recycle_id = ANY ($2::bigint[]) AND reason = 'record_gone') DELETE FROM music_tag_original"
+		" WHERE recycle_id IN (SELECT id FROM ends)", 2, params, NULL, error);
 }
 
 /* ── One album ──────────────────────────────────────────────────── */
@@ -331,6 +402,7 @@ let_go_work(
 	g_autofree gchar *ids = recycle_ids(act->songs, FALSE);
 	g_autofree gchar *row = int_text(act->row);
 	const gchar *params[2] = { ids, row };
+	guint i;
 
 	act->let_go = 0;
 	if (act->row != 0 && !lock_album(conn, act, error))
@@ -345,10 +417,29 @@ let_go_work(
 	if (axis_db_result_get_n_rows(due) != act->songs->len)
 		return TRUE;
 	act->let_go = axis_db_result_get_n_rows(due);
-	return axis_db_conn_exec(conn, "DELETE FROM music_tag_original WHERE recycle_id = ANY ($1::bigint[])", 1, params, NULL,
-			error) &&
-		axis_db_conn_exec(conn, "UPDATE import_recycle SET remove_after = now() WHERE id = ANY ($1::bigint[])", 1, params,
-			NULL, error);
+	/* (What is known of the songs of a removed album is needed again when the
+	 * cleanup finds that one of them changed.) */
+	if (!axis_db_conn_exec(conn, act->row != 0 ? "DELETE FROM music_tag_original WHERE recycle_id = ANY ($1::bigint[])" :
+	        "UPDATE music_tag_original SET reason = NULL WHERE recycle_id = ANY ($1::bigint[])", 1, params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "UPDATE import_recycle SET remove_after = now(), " NOTHING_STANDS " WHERE id = ANY"
+	        " ($1::bigint[])", 1, params, NULL, error))
+		return FALSE;
+	for (i = 0; i < act->songs->len; i++) {
+		const AxisMusicFixSong *s = g_ptr_array_index(act->songs, i);
+		g_autofree gchar *id = int_text(s->recycle_id);
+		g_autofree gchar *place = axis_music_fix_song_place(s);
+		g_autofree gchar *inode = int_text((gint64)s->stood_inode);
+		g_autofree gchar *size = int_text(s->stood.size);
+		g_autofree gchar *mtime = int_text(s->stood.mtime);
+		g_autofree gchar *ctime = int_text(s->stood.ctime);
+		const gchar *stands[6] = { id, place, inode, size, mtime, ctime };
+
+		if (s->stands && !axis_db_conn_exec(conn, "UPDATE import_recycle SET stands_path = $2, stands_inode = $3::bigint,"
+		        " stands_size = $4::bigint, stands_mtime_ns = $5::bigint, stands_ctime_ns = $6::bigint WHERE id = $1::bigint",
+		        6, stands, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
 }
 
 /* The original of a song stays, and why.  With it stay those of the album's
@@ -481,6 +572,21 @@ typedef enum
 	WENT_WRONG	/* with an error: the job ends */
 } Looked;
 
+/* Why the original of @s is kept when its look came to @end; %NULL when that is
+ * about now, or about its disk.  A song that cannot be reached although its
+ * disk answers, behind a symbolic link or in a folder that Axis may not open, or
+ * on a damaged part of the disk, keeps its album and no other one's. */
+static const gchar *
+cannot_look(
+	AxisMusicFixWriter     *w,
+	const AxisMusicFixSong *s,
+	AxisMusicFixEnd         end
+){
+	if (end == AXIS_MUSIC_FIX_END_WAIT)
+		return g_strcmp0(s->outcome, "no_lease") == 0 ? "no_lease" : NULL;
+	return axis_volume_guard_check(w->guard, NULL) ? "not_opened" : NULL;
+}
+
 /* Looks at every one of @act's songs, whose originals are due, and lets all of
  * them go, or none. */
 static Looked
@@ -500,19 +606,24 @@ look_at(
 	 * read.) */
 	for (i = 0; i < act->songs->len && turned == NULL; i++) {
 		AxisMusicFixSong *s = g_ptr_array_index(act->songs, i);
+		AxisMusicFixEnd end;
 
 		if (i > 0 && i == act->held && held > 0)
 			return axis_db_conn_transact(w->conn, "keeping an album's originals", keep_work, act, error) ? LOOKED :
 				WENT_WRONG;
 		if (g_cancellable_set_error_if_cancelled(w->cancellable, error))
 			return WENT_WRONG;
-		switch (look(w, s, error)) {
+		end = look(w, s, error);
+		switch (end) {
 		case AXIS_MUSIC_FIX_END_FAILED:
 			return WENT_WRONG;
 		case AXIS_MUSIC_FIX_END_DISK:
-			return DISK_AWAY;
 		case AXIS_MUSIC_FIX_END_WAIT:
-			wait = TRUE;
+			s->held = cannot_look(w, s, end);
+			if (s->held == NULL && end == AXIS_MUSIC_FIX_END_DISK)
+				return DISK_AWAY;
+			held += s->held != NULL ? 1 : 0;
+			wait = wait || s->held == NULL;
 			break;
 		case AXIS_MUSIC_FIX_END_WRITTEN:
 			held += s->held != NULL ? 1 : 0;
@@ -653,6 +764,55 @@ out:
 	return came;
 }
 
+/* ── What is kept ───────────────────────────────────────────────── */
+
+/* The original y is held for a reason that a look found. */
+#define SAYS_WHY "x.reason IS NOT NULL AND y.state = 'kept' AND y.remove_after IS NULL"
+
+gboolean
+axis_music_fix_kept_rows(
+	AxisDbConn    *conn,
+	gint64         album,
+	AxisDbResult **rows,
+	GError       **error
+){
+	g_autofree gchar *id = int_text(album);
+	const gchar *params[1] = { id };
+
+	return axis_db_conn_exec(conn, "WITH held AS ((SELECT DISTINCT ON (c.id) c.id FROM music_tag_file f JOIN music_tag_album a"
+		" ON a.id = f.tag_album_id JOIN import_recycle c ON c.id = f.recycle_id WHERE " DUE " AND EXISTS (SELECT 1 FROM"
+		" music_tag_file k JOIN music_tag_original x ON x.recycle_id = k.recycle_id JOIN import_recycle y ON y.id = x.recycle_id"
+		" WHERE k.tag_album_id = a.id AND " SAYS_WHY ")) UNION SELECT c.id FROM music_tag_original o JOIN import_recycle c"
+		" ON c.id = o.recycle_id WHERE c.state = 'kept' AND c.remove_after IS NULL AND NOT EXISTS (SELECT 1 FROM music_tag_file f"
+		" WHERE f.recycle_id = c.id) AND (o.reason IS NOT NULL OR EXISTS (SELECT 1 FROM music_tag_original x JOIN import_recycle y"
+		" ON y.id = x.recycle_id WHERE x.album_id = o.album_id AND y.volume_id = c.volume_id AND " SAYS_WHY ")))"
+		" SELECT c.id, c.owner_id, c.size, o.reason, extract(epoch FROM o.since)::bigint, c.original_path, c.recycle_path,"
+		" v.name, t.title, o.label, coalesce(m.id, 0), coalesce(m.title_id, 0) FROM held h JOIN import_recycle c ON c.id = h.id"
+		" LEFT JOIN music_tag_original o ON o.recycle_id = c.id LEFT JOIN volume v ON v.id = c.volume_id LEFT JOIN music_album m"
+		" ON m.id = c.owner_id LEFT JOIN meta_title t ON t.id = m.title_id WHERE $1::bigint = 0 OR c.owner_id = $1::bigint"
+		" ORDER BY c.owner_id, c.recycle_path, c.id", 1, params, rows, error);
+}
+
+gboolean
+axis_music_fix_kept_end_rows(
+	AxisDbConn   *conn,
+	const gchar  *ids,
+	gint64        keep_s,
+	guint        *ended,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *keep = int_text(keep_s);
+	const gchar *params[2] = { ids, keep };
+
+	if (!axis_db_conn_exec(conn, "UPDATE import_recycle SET remove_after = now() + $2::bigint * interval '1 second', "
+	        NOTHING_STANDS " WHERE id = ANY ($1::bigint[]) AND state = 'kept' AND remove_after IS NULL RETURNING id", 2, params,
+	        &rows, error))
+		return FALSE;
+	*ended = axis_db_result_get_n_rows(rows);
+	return TRUE;
+}
+
 /* ── The job ────────────────────────────────────────────────────── */
 
 gboolean
@@ -671,7 +831,7 @@ axis_music_fix_release(
 
 	g_return_val_if_fail(self != NULL, FALSE);
 
-	if (!keep_forgotten(self, error) || !finish_looks(self, error))
+	if (!keep_forgotten(self, error) || !finish_looks(self, error) || !follow_disk(self, cancellable, error))
 		return FALSE;
 	boot = axis_music_fix_boot(self);
 	/* The originals of removed albums, then those of the others. */

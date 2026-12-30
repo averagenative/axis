@@ -743,7 +743,9 @@ act(
 		guint8 end[128] = "TAGPaper Harbour, by another";
 
 		g_byte_array_append(b, g_bytes_get_data(bytes, NULL), (guint)g_bytes_get_size(bytes));
-		memcpy(b->data + 21, "Another", 7);
+		/* (A title's letters; in a FLAC file the comments' vendor, past the
+		 * block that says how to play it.) */
+		memcpy(b->data + (fx->flac && fx->target == 3 ? 50 : 21), "Another", 7);
 		g_byte_array_append(b, end, sizeof(end));
 		g_assert_true(g_file_set_contents(other, (const gchar *)b->data, (gssize)b->len, NULL));
 		g_assert_cmpint(g_rename(other, song), ==, 0);

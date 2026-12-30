@@ -86,7 +86,7 @@ struct _AxisMusicWebWrite
 
 /* The columns of run. */
 enum { R_ID, R_STATE, R_WAITS, R_UNTIL, R_STOP, R_BY, R_AT, R_ALBUM_STATE, R_REASON, R_SAID, R_ENDED, R_FILES, R_KEPT,
-	R_BYTES, R_GO, R_GOING, R_WHY, R_WHY_FILE };
+	R_BYTES, R_GO, R_GOING, R_WHY, R_WHY_FILE, R_GOES };
 
 void
 axis_music_web_write_free(AxisMusicWebWrite *write)
@@ -203,7 +203,8 @@ axis_music_web_write_load(
 	        "  WHERE f.tag_album_id = a.id AND f.step = 'settled'), count(c.id), coalesce(sum(c.size), 0)::bigint,"
 	        " extract(epoch FROM max(x.original_until) FILTER (WHERE c.id IS NOT NULL))::bigint, count(c.remove_after),"
 	        " (array_agg(o.reason ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1],"
-	        " (array_agg(x.rel_path ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1]"
+	        " (array_agg(x.rel_path ORDER BY x.rel_path) FILTER (WHERE o.reason IS NOT NULL AND c.remove_after IS NULL))[1],"
+	        " extract(epoch FROM max(c.remove_after) FILTER (WHERE c.remove_after > now()))::bigint"
 	        " FROM music_tag_album a JOIN music_tag_run r ON r.id = a.run_id LEFT JOIN music_tag_file x"
 	        " ON x.tag_album_id = a.id LEFT JOIN import_recycle c ON c.id = x.recycle_id AND c.state = 'kept'"
 	        " LEFT JOIN music_tag_original o ON o.recycle_id = c.id"
@@ -439,8 +440,13 @@ axis_music_web_write_run_card(
 		/* (Why a look at the song kept them, when their time was over.) */
 		g_autofree gchar *held = why != NULL ? g_strdup_printf("Their time is over, and Axis keeps them, without an end, "
 			"because of the file %s: %s. Axis looks at the album again each day.", name, why) : NULL;
+		/* (Only a person's press gives them a time that is still to come.) */
+		g_autofree gchar *goes = int_at(write->run, 0, R_GOES) > 0 ? axis_web_format_time(int_at(write->run, 0, R_GOES) *
+			G_USEC_PER_SEC, "") : NULL;
+		g_autofree gchar *let = goes != NULL ? g_strdup_printf("A person let them go. Axis removes them at the first cleanup of "
+			"the recycle folders after %s, whatever the songs are then.", goes) : NULL;
 		g_autofree gchar *said = g_strdup_printf("%s in the recycle folder of the disk, %s. %s%s%s This version of Axis has no "
-			"button that puts them back.", files, bytes, held != NULL ? held : int_at(write->run, 0, R_GOING) > 0 ?
+			"button that puts them back.", files, bytes, held != NULL ? held : let != NULL ? let : int_at(write->run, 0, R_GOING) > 0 ?
 			"Axis removes them at the next cleanup of the recycle folders." : when == NULL ?
 			"Axis keeps them until this album is written whole." :
 			!write->tried ? "Axis keeps them until you say that this album looks right, and at least until " :
@@ -449,6 +455,11 @@ axis_music_web_write_run_card(
 			when != NULL && held == NULL && int_at(write->run, 0, R_GOING) == 0 ? "." : "");
 
 		ADD(card, axis_web_storage_text(NULL, said));
+		if (held != NULL) {
+			g_autofree gchar *path = g_strdup_printf(AXIS_MUSIC_WEB_KEPT_PAGE "/let-go?album=%" ID, write->album);
+
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, path, "Let these originals go");
+		}
 	}
 	if (asks(write)) {
 		g_autofree gchar *path = g_strdup_printf("/music/tags/albums/%" ID "/right", write->album);
@@ -521,6 +532,10 @@ axis_music_web_write_notice(HtmxRequest *request)
 		{ "write-stopping", "Axis was told to stop writing. An album in hand is written whole or put back first." },
 		{ "write-ended", "There was nothing to stop: that run is over." },
 		{ "right", "Saved. Axis can now write other albums, each time after you confirm." },
+		{ "let-go", "Saved. The recycle folders keep these originals for the time that the page said, and then Axis deletes them for "
+		  "good. The history of each album says so." },
+		{ "kept-changed", "Nothing was changed: the originals that Axis keeps are not the ones that the page showed any more. "
+		  "These are the ones that it keeps now." },
 		{ "right-already", "Nothing was changed: it was said before." }
 	};
 	const gchar *done = htmx_request_get_query_param(request, "done");

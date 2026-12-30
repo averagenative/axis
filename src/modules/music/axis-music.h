@@ -1145,7 +1145,7 @@ axis_music_fix_fields_from_json(
  * @fs_type: the filesystem's type, as statfs() would give it (0: as it is)
  * @other_owner: the files are another user's than Axis's
  * @may_chown: with @other_owner, whether Axis has CAP_CHOWN
- * @no_lease: with @other_owner, the system refuses a lease
+ * @no_lease: the system refuses a lease (at a comparison, with @other_owner)
  * @attribute: (nullable): in place of fgetxattr(): -1 with errno, or the
  *   bytes put in @value
  * @read: (nullable): called before a song's file is looked at, with its

@@ -853,8 +853,12 @@ lease(
 ){
 	g_autoptr(GError) local = NULL;
 	AxisVolumeLeaseRefusal refusal = AXIS_VOLUME_LEASE_OK;
-	const gint fd = axis_volume_lease_open(w->guard, (const gchar *const *)parts, st, &refusal, &local);
+	gint fd = -1;
 
+	if (w->self->fix_hooks != NULL && w->self->fix_hooks->no_lease)
+		refusal = AXIS_VOLUME_LEASE_NOT_SUPPORTED;
+	else
+		fd = axis_volume_lease_open(w->guard, (const gchar *const *)parts, st, &refusal, &local);
 	if (fd >= 0 && (guint64)st->st_ino == ino)
 		return fd;
 	axis_volume_lease_close(fd);
@@ -2541,12 +2545,100 @@ audio_end(
 	return TRUE;
 }
 
-/* Whether the song @fd of @size bytes has the audio of the original @old, every
- * byte of it: PROOF_SAME, whatever its tags are.  Where the original's audio
- * begins is what Axis's reader says, as at the write; the song's must end where
- * its tags at the end begin.  Its start must be where the reader finds it too.
- * (An MP3 with tags that the reader refuses is judged by its audio alone; a FLAC
- * file needs its first blocks to be played.) */
+/* Whether the lengths in the body @p of a FLAC file's picture block, of @n
+ * bytes, fill the block. */
+static gboolean
+picture_whole(
+	const guint8 *p,
+	gsize         n
+){
+	gsize at = 4;
+	guint i;
+
+	/* (Its type; its MIME type and its description, each after its length; four
+	 * numbers; the picture, after its length.) */
+	for (i = 0; i < 3; i++) {
+		gsize length;
+
+		if (i == 2)
+			at += 16;
+		if (at > n || n - at < 4)
+			return FALSE;
+		length = (gsize)p[at] << 24 | (gsize)p[at + 1] << 16 | (gsize)p[at + 2] << 8 | (gsize)p[at + 3];
+		at += 4;
+		if (length > n - at)
+			return FALSE;
+		at += length;
+	}
+	return at == n;
+}
+
+/* Whether a player gets over the blocks of the FLAC file @song to its audio as
+ * it does over those of @original: STREAMINFO, which says how the audio is
+ * read, and every other block that no tagger writes, is one of the original's,
+ * byte for byte.  (The reader found the blocks to lead to the audio, and
+ * STREAMINFO to be the first.) */
+static gboolean
+same_blocks(
+	const AxisMusicTagFile *original,
+	const AxisMusicTagFile *song
+){
+	guint i;
+	guint k;
+
+	for (i = 0; i < song->blocks->len; i++) {
+		const AxisMusicTagItem *b = &g_array_index(song->blocks, AxisMusicTagItem, i);
+
+		/* (Padding, the comments, a picture: a tagger's, and well formed.) */
+		if (b->type == 1 || b->type == 4 || (b->type == 6 && picture_whole(song->region + b->offset + 4, b->length - 4)))
+			continue;
+		for (k = 0; k < original->blocks->len; k++) {
+			const AxisMusicTagItem *o = &g_array_index(original->blocks, AxisMusicTagItem, k);
+
+			/* (Past the first byte, which says which block is the last.) */
+			if (o->type == b->type && o->length == b->length && memcmp(original->region + o->offset + 1,
+			    song->region + b->offset + 1, b->length - 1) == 0)
+				break;
+		}
+		if (k == original->blocks->len)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Whether a player that knows nothing of the tag at the start of the MP3 @fd
+ * but its header comes to @audio: there is none, or one ID3v2 tag that ends
+ * there.  (Of a tag that Axis's reader refuses, such as an ID3v2.2 one.) */
+static Proof
+tag_ends_at(
+	gint   fd,
+	gint64 audio
+){
+	guint8 h[10];
+	gint64 end;
+
+	if (audio == 0)
+		return PROOF_SAME;
+	if (audio < (gint64)sizeof(h))
+		return PROOF_DIFFERS;
+	if (!read_whole(fd, 0, h, sizeof(h)))
+		return PROOF_UNREADABLE;
+	if (memcmp(h, "ID3", 3) != 0 || h[3] < 2 || h[3] > 4 || h[4] == 0xff || ((h[6] | h[7] | h[8] | h[9]) & 0x80) != 0)
+		return PROOF_DIFFERS;
+	end = 10 + ((gint64)h[6] << 21 | (gint64)h[7] << 14 | (gint64)h[8] << 7 | (gint64)h[9]);
+	if (h[3] == 4 && (h[5] & 0x10) != 0)
+		end += 10;
+	return end == audio ? PROOF_SAME : PROOF_DIFFERS;
+}
+
+/* Whether the song @fd of @size bytes is the original @old with other tags, and
+ * plays as it does: PROOF_SAME.  Two things are asked, and what cannot be shown
+ * by a comparison with the original is not taken for granted:
+ *
+ *  - its audio is the original's, every byte of it.  Where the original's
+ *    begins is what Axis's reader says, as at the write, and it ends where the
+ *    tags at the end of the file begin;
+ *  - and a player comes to that audio: tag_ends_at(), same_blocks(). */
 static Proof
 same_audio(
 	AxisMusicFixWriter *w,
@@ -2562,8 +2654,8 @@ same_audio(
 	g_autofree guint8 *a = g_malloc(PIECE);
 	g_autofree guint8 *b = g_malloc(PIECE);
 	AxisMusicTagRefusal refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
-	gint64 end = 0;
-	gint64 old_end = 0;
+	gint64 end = size;
+	gint64 old_end = s->source_size;
 	gint64 length;
 	gint64 at;
 
@@ -2579,6 +2671,14 @@ same_audio(
 	if (song != NULL ? song->kind != original->kind || (gint64)song->audio != end - length :
 	    original->kind == AXIS_MUSIC_TAG_FLAC)
 		return PROOF_DIFFERS;
+	if (song == NULL) {
+		const Proof start = tag_ends_at(fd, end - length);
+
+		if (start != PROOF_SAME)
+			return start;
+	} else if (song->kind == AXIS_MUSIC_TAG_FLAC && !same_blocks(original, song)) {
+		return PROOF_DIFFERS;
+	}
 	for (at = 0; at < length; at += PIECE) {
 		const gsize n = (gsize)MIN((gint64)PIECE, length - at);
 
@@ -2601,8 +2701,7 @@ look_stands(
 	AxisMusicFixWriter *w,
 	AxisMusicFixSong   *s,
 	Holds               song,
-	const struct stat  *found,
-	gboolean            gone
+	const struct stat  *found
 ){
 	AxisMusicFixEnd end = AXIS_MUSIC_FIX_END_FAILED;
 	const guint64 ino = (guint64)found->st_ino;
@@ -2629,12 +2728,6 @@ look_stands(
 			s->held = "song_damaged";
 			return AXIS_MUSIC_FIX_END_WRITTEN;
 		}
-	}
-	/* (Without its original there is nothing to compare it with, and nothing to
-	 * let go.) */
-	if (gone) {
-		axis_volume_lease_close(fd);
-		return AXIS_MUSIC_FIX_END_WRITTEN;
 	}
 	seen.size = (gint64)st.st_size;
 	seen.mtime = ns_of(st.st_mtim);
@@ -2808,6 +2901,13 @@ axis_music_fix_song_release(
 			return AXIS_MUSIC_FIX_END_FAILED;
 		}
 		gone = names.recycled != ORIGINAL;
+		/* (Somebody took it away: there is nothing to hold, whatever the song's
+		 * name has.  The cleanup says so in its row.) */
+		if (names.recycled == NOTHING && names.song != ORIGINAL && names.temp != ORIGINAL) {
+			s->held = NULL;
+			s->stands = FALSE;
+			return AXIS_MUSIC_FIX_END_WRITTEN;
+		}
 		s->held = name_holds(s, names.song, &names.song_st);
 		if (s->held != NULL)
 			return AXIS_MUSIC_FIX_END_WRITTEN;
@@ -2815,8 +2915,8 @@ axis_music_fix_song_release(
 			/* Another program saved the song anew, or a later run wrote it; or
 			 * Axis left its names for a person, and a later run wrote the album
 			 * whole. */
-			if (names.song == ORIGINAL || (names.temp == ORIGINAL && gone)) {
-				s->held = "names_changed";
+			if (names.song == ORIGINAL || gone) {
+				s->held = names.song == ORIGINAL || names.temp == ORIGINAL ? "names_changed" : "original_changed";
 				return AXIS_MUSIC_FIX_END_WRITTEN;
 			}
 			if (names.song == OTHER && names.temp == ORIGINAL) {
@@ -2827,22 +2927,18 @@ axis_music_fix_song_release(
 				if (!look_names(w, s, &names, &database, &local))
 					return disk_failed(s, "disk_error", local);
 			}
-			if (!gone) {
-				end = look_original(w, s, &names.recycled_st);
-				if (end != AXIS_MUSIC_FIX_END_WRITTEN || s->held != NULL)
-					return end;
-			}
+			end = look_original(w, s, &names.recycled_st);
+			if (end != AXIS_MUSIC_FIX_END_WRITTEN || s->held != NULL)
+				return end;
 			note_kept(s, names.recycled, &names.recycled_st);
-			return look_stands(w, s, names.song, &names.song_st, gone);
+			return look_stands(w, s, names.song, &names.song_st);
 		}
 		if (s->step == AXIS_MUSIC_FIX_STEP_SETTLED && names.song == WRITTEN && names.temp == NOTHING && !rebooted(w, s)) {
-			/* (One that is gone from the recycle folder was looked at by the
-			 * recovery first.  The cleanup says so in its row.) */
-			if (gone ? i > 0 : s->settled_ctime != 0 && ns_of(names.recycled_st.st_ctim) == s->settled_ctime &&
+			if (s->settled_ctime != 0 && ns_of(names.recycled_st.st_ctim) == s->settled_ctime &&
 			    (gint64)names.recycled_st.st_size == s->source_size) {
 				note_kept(s, names.recycled, &names.recycled_st);
 				/* (The recovery read it whole just now.) */
-				return s->stands ? AXIS_MUSIC_FIX_END_WRITTEN : look_stands(w, s, WRITTEN, &names.song_st, gone);
+				return s->stands ? AXIS_MUSIC_FIX_END_WRITTEN : look_stands(w, s, WRITTEN, &names.song_st);
 			}
 		}
 		/* Not as it was left: the crash tables, which read both files whole. */
@@ -2856,6 +2952,50 @@ axis_music_fix_song_release(
 	return end;
 }
 
+gchar *
+axis_music_fix_song_place(const AxisMusicFixSong *s)
+{
+	GString *out = g_string_new(NULL);
+
+	axis_library_name_encode(out, s->folder, strlen(s->folder));
+	if (out->len > 0)
+		g_string_append_c(out, '/');
+	axis_library_name_encode(out, s->name, strlen(s->name));
+	return g_string_free(out, FALSE);
+}
+
+gboolean
+axis_music_fix_original_there(
+	AxisVolumeGuard  *guard,
+	const gchar      *stored,
+	gboolean         *there
+){
+	g_autoptr(GString) bytes = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autoptr(GError) local = NULL;
+	const gchar *slash;
+	struct stat st;
+	gint dir;
+	gint err;
+
+	*there = TRUE;
+	if (stored == NULL || !axis_library_name_decode(stored, &bytes) || memchr(bytes->str, '\0', bytes->len) != NULL ||
+	    (slash = strrchr(bytes->str, '/')) == NULL)
+		return FALSE;
+	folder = g_strndup(bytes->str, (gsize)(slash - bytes->str));
+	dir = axis_volume_guard_open_dir(guard, folder, &local);
+	/* (It asked whether the disk is there before it said that the folder is
+	 * not.) */
+	if (dir < 0) {
+		*there = FALSE;
+		return g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND);
+	}
+	err = fstatat(dir, slash + 1, &st, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : errno;
+	close(dir);
+	*there = err != ENOENT;
+	return *there || axis_volume_guard_check(guard, NULL);
+}
+
 gboolean
 axis_music_fix_song_still(
 	AxisMusicFixWriter *w,
@@ -2864,10 +3004,9 @@ axis_music_fix_song_still(
 	Holds kept = NOTHING;
 	struct stat st;
 
-	/* (One whose original is gone, and with it what the song would be compared
-	 * with, has nothing to lose.) */
+	/* (One whose original is gone has nothing to lose, as long as it is.) */
 	if (!s->stands)
-		return s->kept_ctime == 0;
+		return look_kept(w, s, &kept, &st, NULL) && kept != ORIGINAL;
 	return fstatat(s->dir, s->name, &st, AT_SYMLINK_NOFOLLOW) == 0 && (guint64)st.st_ino == s->stood_inode &&
 		(gint64)st.st_size == s->stood.size && ns_of(st.st_mtim) == s->stood.mtime && ns_of(st.st_ctim) == s->stood.ctime &&
 		look_kept(w, s, &kept, &st, NULL) && (kept == ORIGINAL ? ns_of(st.st_ctim) : 0) == s->kept_ctime;
@@ -2966,7 +3105,7 @@ axis_music_fix_original_look(
 	end = look_original(w, s, &kept_st);
 	if (end != AXIS_MUSIC_FIX_END_WRITTEN || s->held != NULL)
 		return end;
-	return look_stands(w, s, song, &song_st, FALSE);
+	return look_stands(w, s, song, &song_st);
 }
 
 /* ── The original put back ──────────────────────────────────────── */

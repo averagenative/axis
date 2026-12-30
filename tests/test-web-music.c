@@ -13378,6 +13378,136 @@ test_tag_run_kept(Fixture *fx, gconstpointer data)
 	assert_notice(fx, NULL, "Fix tags is done");
 }
 
+#define KEPT "/music/tags/kept"
+
+/*
+ * Spec (music): A person can end a hold.  The page of the originals that Axis
+ * keeps says of which albums they are and why; one press, on a page that says
+ * what goes and when, ends the hold of what that page showed, and of nothing
+ * else.  Nobody but an administrator can, and nothing without the press.
+ */
+static void
+test_tag_kept_let_go(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *ask = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *all = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	many_ready(fx, 3);
+	/* Nothing is kept: no card, and a page that says so. */
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_lacks(reply.body, "id=\"kept\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, KEPT);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis keeps no original without an end now.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at)"
+		" VALUES (1, 'done', '{release}', 50, 'alice', now());"
+		"UPDATE music_tag_album SET run_id = 1, state = 'written', ended_at = now(); " ORIGINALS
+		"INSERT INTO music_tag_original (recycle_id, reason, since, looked_at) SELECT recycle_id, 'song_gone', '2026-12-28"
+		" 10:00:00+00', now() FROM music_tag_file WHERE recycle_id IS NOT NULL AND tag_album_id < (SELECT max(id) FROM"
+		" music_tag_album);"
+		/* The second one's album is gone from Axis. */
+		"UPDATE music_tag_original SET album_id = 990001, until = now(), rel_path = 'x', inode = 1, temp_name = 'x', label = 'Copperfen <Nights> by Bo Sample' WHERE"
+		" recycle_id = (SELECT max(recycle_id) FROM music_tag_original);"
+		"UPDATE import_recycle SET owner_id = 990001 WHERE id = (SELECT max(recycle_id) FROM music_tag_original);"
+		"UPDATE music_tag_file SET recycle_id = NULL WHERE recycle_id = (SELECT max(recycle_id) FROM music_tag_original)");
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_contains(reply.body, "Axis keeps the originals of 2 albums without an end, because a song is not as it should be: 2 "
+		"original files, ");
+	assert_contains(reply.body, "href=\"" KEPT "\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, KEPT);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Paper Album ");
+	assert_contains(reply.body, "Copperfen &lt;Nights&gt; by Bo Sample");
+	assert_contains(reply.body, "The album was removed from Axis.");
+	assert_contains(reply.body, "since 2026-12-28");
+	assert_contains(reply.body, "The song is gone from its place.");
+	assert_contains(reply.body, "Let all of these originals go");
+	assert_csp_clean(reply.body);
+	save_page("tag-kept.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* The card on the album's own page leads to its own question. */
+	first = g_strdup_printf("%" G_GINT64_FORMAT, query_int(fx, "SELECT album_id FROM music_tag_album ORDER BY id LIMIT 1"));
+	ask = g_strdup_printf(KEPT "/let-go?album=%s", first);
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/tags/albums/%s", first);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, ask);
+		axis_test_reply_clear(&reply);
+	}
+	reply = get_as(fx, fx->admin, ask);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis stops keeping the originals of 1 album: 1 original file, ");
+	assert_contains(reply.body, " more. Then the next hourly cleanup deletes them for good.");
+	assert_contains(reply.body, "After it, this cannot be taken back.");
+	assert_contains(reply.body, "Paper Album ");
+	assert_lacks(reply.body, "Copperfen");
+	assert_csp_clean(reply.body);
+	save_page("tag-kept-let-go.html", reply.body);
+	digest = value_named(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("digest=%s&album=%s", digest, first);
+	/* A viewer, a press without the page's token, one without what was shown,
+	 * and one of another set: nothing. */
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *other = g_strdup_printf("digest=%s", digest);
+
+		reply = i == 0 ? get_as(fx, fx->viewer, KEPT) : post_as(fx, fx->admin, i == 1 ? NULL : "/music/tags", KEPT "/let-go",
+			i == 2 ? "album=0" : i == 3 ? other : form);
+		g_assert_cmpuint(reply.status, ==, i == 2 ? 400 : i == 3 ? 303 : 403);
+		if (i == 3)
+			assert_contains(axis_test_reply_header(&reply, "Location"), "kept-changed");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, "SELECT count(remove_after) FROM import_recycle"), ==, 0);
+	}
+	/* What was shown is not so any more. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_original SET reason = 'song_changed'");
+	press_as_admin(fx, KEPT "/let-go", form, "kept-changed");
+	g_assert_cmpint(query_int(fx, "SELECT count(remove_after) FROM import_recycle"), ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_original SET reason = 'song_gone'");
+	press_as_admin(fx, KEPT "/let-go", form, "let-go");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE remove_after > now() + interval '23 hours'"), ==, 1);
+	press_as_admin(fx, KEPT "/let-go", form, "kept-changed");
+	reply = get_as(fx, fx->admin, KEPT "?done=let-go");
+	assert_contains(reply.body, "Saved. The recycle folders keep these originals for the time that the page said");
+	assert_lacks(reply.body, "Paper Album ");
+	assert_contains(reply.body, "Copperfen");
+	axis_test_reply_clear(&reply);
+	/* The album's page and the page that removes it say when they go. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/music/tags/albums/%s", first);
+		g_autofree gchar *remove = g_strdup_printf("/music/albums/%s/remove", first);
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "A person let them go. Axis removes them at the first cleanup of the recycle folders after ");
+		assert_lacks(reply.body, "let-go?album=");
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, remove);
+		assert_contains(reply.body, "of Fix tags, which a person let go, is deleted for good after ");
+		axis_test_reply_clear(&reply);
+	}
+	/* All that is left, at once: the one of the album that is gone. */
+	g_clear_pointer(&digest, g_free);
+	reply = get_as(fx, fx->admin, KEPT "/let-go");
+	digest = value_named(reply.body, "digest");
+	axis_test_reply_clear(&reply);
+	all = g_strdup_printf("digest=%s&album=0", digest);
+	press_as_admin(fx, KEPT "/let-go", all, "let-go");
+	/* The third album's, which nothing holds, never had an end. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE remove_after IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event WHERE text LIKE 'Let 1 original file of Fix tags go%'"), ==,
+		2);
+}
+
 /*
  * Spec (music): The removal of an album says what becomes of the originals that
  * Fix tags keeps of it: how many, how large, when they go, and which are kept.
@@ -13881,6 +14011,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-progress", Fixture, WITH_IMPORTS, test_tag_run_progress);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-notices", Fixture, WITH_IMPORTS, test_tag_run_notices);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-kept", Fixture, WITH_IMPORTS, test_tag_run_kept);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tag-kept-let-go", Fixture, WITH_IMPORTS, test_tag_kept_let_go);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-remove-says", Fixture, WITH_IMPORTS, test_tag_remove_says);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-hostile", Fixture, NULL, test_tag_plan_hostile);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-navidrome-ids", Fixture, WITH_NAVIDROME, test_tag_plan_navidrome);

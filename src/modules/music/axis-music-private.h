@@ -620,11 +620,12 @@ axis_music_fix_held_all(
  * removed from Axis with the rows that name them, are written down with what a
  * look at their songs needs (music_tag_original).  None gets an end here: the
  * release pass looks @retention_s (at least a day) from now, and lets them go
- * only when every song of the album stands. */
+ * only when every song of the album stands.  @label: the album's name. */
 gboolean
 axis_music_fix_originals_end(
 	AxisDbConn  *conn,
 	gint64       album_id,
+	const gchar *label,
 	gint64       retention_s,
 	GError     **error
 );
@@ -633,7 +634,9 @@ axis_music_fix_originals_end(
  * AxisMusicFixOriginals:
  * @files: how many originals Fix tags holds of the albums asked for, of @bytes
  * @going: and how many it let go already, of @going_bytes: the next cleanup
- *   removes them
+ *   removes them, or a person let them go, for their period
+ * @going_at: when the last of those goes (seconds since the epoch); 0: at the
+ *   next cleanup
  */
 typedef struct
 {
@@ -641,6 +644,7 @@ typedef struct
 	guint64 bytes;
 	guint   going;
 	guint64 going_bytes;
+	gint64  going_at;
 } AxisMusicFixOriginals;
 
 /* @albums: ids, as a bigint[]'s text. */
@@ -650,6 +654,87 @@ axis_music_fix_originals_of(
 	const gchar            *albums,
 	AxisMusicFixOriginals  *out,
 	GError                **error
+);
+
+/**
+ * AxisMusicFixKeptAlbum:
+ * @album: its id, also of one that is removed from Axis
+ * @there: it is in Axis
+ * @title: its title, or the name that it had; %NULL: Axis does not know it
+ * @title_id: 0 for one that is removed
+ * @where: (element-type utf8): the folders of its originals, each "folder on
+ *   disk"
+ * @files: how many originals of it are kept, of @bytes
+ * @says: (element-type utf8): each that has a reason of its own: "01.mp3: The
+ *   song is gone from its place, since 2026-12-30 10:00"
+ */
+typedef struct
+{
+	gint64     album;
+	gboolean   there;
+	gchar     *title;
+	gint64     title_id;
+	GPtrArray *where;
+	guint      files;
+	guint64    bytes;
+	GPtrArray *says;
+} AxisMusicFixKeptAlbum;
+
+/* The most albums whose holds one press ends. */
+#define AXIS_MUSIC_FIX_KEPT_ALBUMS 100
+
+/**
+ * AxisMusicFixKept:
+ * @albums: (element-type AxisMusicFixKeptAlbum): the first of them, at most
+ *   AXIS_MUSIC_FIX_KEPT_ALBUMS
+ * @more: how many others there are
+ * @files: the originals of @albums, of @bytes
+ * @keep_s: how long the recycle folder keeps them once their hold is ended
+ * @ids: their rows of import_recycle, as an array's text
+ * @digest: of all that a page shows of @albums, and of @keep_s
+ *
+ * The originals of Fix tags whose period is over, and that are kept without an
+ * end because of what the look at their songs found
+ * (axis-music-fix-kept.c).
+ */
+typedef struct
+{
+	GPtrArray *albums;
+	guint      more;
+	guint      files;
+	guint64    bytes;
+	gint64     keep_s;
+	gchar     *ids;
+	gchar     *digest;
+} AxisMusicFixKept;
+
+void
+axis_music_fix_kept_clear(AxisMusicFixKept *kept);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisMusicFixKept, axis_music_fix_kept_clear)
+
+/* Those of the album @album; 0: of every album. */
+gboolean
+axis_music_fix_kept_load(
+	AxisMusic         *self,
+	gint64             album,
+	AxisMusicFixKept  *kept,
+	GError           **error
+);
+
+/* The hold of these originals ends at the word of the person @by, who saw what
+ * @digest says: they are kept for AxisMusicFixKept.keep_s more, as any replaced
+ * file, and the cleanup then removes them, whatever their songs are.
+ * %AXIS_MUSIC_ERROR_EXPIRED, with nothing changed, when they are others by
+ * now.  *@kept: what was ended. */
+gboolean
+axis_music_fix_kept_end(
+	AxisMusic         *self,
+	gint64             album,
+	const gchar       *digest,
+	const gchar       *by,
+	AxisMusicFixKept  *kept,
+	GError           **error
 );
 
 /* What becomes of them when their albums are removed from Axis, for the page
@@ -1078,6 +1163,20 @@ axis_music_web_runs_card(AxisDbResult *runs);
 
 void
 axis_music_web_tags_run_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* The originals that Fix tags keeps without an end, and the end of a hold
+ * (axis-music-web-tags-kept.c).  The card is of Tag plans; %NULL when none is
+ * kept. */
+#define AXIS_MUSIC_WEB_KEPT_PAGE "/music/tags/kept"
+
+HtmxNode *
+axis_music_web_kept_card(const AxisMusicFixKept *kept);
+
+void
+axis_music_web_tags_kept_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

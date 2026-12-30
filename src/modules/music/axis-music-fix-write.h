@@ -251,8 +251,9 @@ axis_music_fix_song_settle(
 /* Whether the original of a written @song, whose period is over, may go: its
  * @held is %NULL then, else a code that says why it is kept.  It may go when the
  * file under the song's name was read whole just now and is Axis's, byte for
- * byte, or has the original's audio, byte for byte (a person's tagger wrote
- * other tags, or a later run did), and the original is as Axis left it.
+ * byte, or has the original's audio, byte for byte, where a player finds it (a
+ * person's tagger wrote other tags, or a later run did), and the original is as
+ * Axis left it.  It may go too when it is not in the recycle folder any more.
  *
  * Names that are not as they were left go to the recovery, and what comes of
  * that is returned: anything but AXIS_MUSIC_FIX_END_WRITTEN changed the song, or
@@ -272,6 +273,20 @@ gboolean
 axis_music_fix_song_still(
 	AxisMusicFixWriter *writer,
 	AxisMusicFixSong   *song
+);
+
+/* The song's path from the top of its disk, in the stored form. */
+gchar *
+axis_music_fix_song_place(const AxisMusicFixSong *song);
+
+/* Whether there is a file at the place @stored of an original in the recycle
+ * folder of the disk of @guard.  %FALSE when that cannot be said now.  (One that
+ * is not the original is for the look at its album.) */
+gboolean
+axis_music_fix_original_there(
+	AxisVolumeGuard  *guard,
+	const gchar      *stored,
+	gboolean         *there
 );
 
 /* The songs of the originals of the former album @album (music_tag_original),

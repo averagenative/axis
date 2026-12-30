@@ -18,14 +18,21 @@
 --    album_id and until: its album was removed from Axis, with its rows of
 --    music_tag_file.  What the look needs of them is here, and it is made once
 --    until is past.  (The number of an album that is gone, so that it refers
---    to nothing.)
+--    to nothing.)  label: the name that the album had, for the page on which a
+--    person ends a hold.
+--  - import_recycle.stands_*: another file of the same disk that made the
+--    recycled one needless: its path from the top of the disk, its inode, size
+--    and times, as they were when the recycled file was given its end.  The
+--    cleanup removes the recycled file only while that other file is still the
+--    same, and else takes the end away.  Empty for every other recycled file.
 --  - music_tag_album.turned_at: when a look after the album's end found a song
 --    that was not as the run left it, and the album's state became another for
 --    it.
 --  - The originals that an earlier version wrote for have two days from this
 --    update on, since that version said that nothing removes them.
 --
--- On a live database: two new tables, a column without a default, and an index
+-- On a live database: two new tables, columns without a default (five of them
+-- on import_recycle, with a check that every row meets), and an index
 -- over the files that a run wrote (one row a file), built while music_tag_file
 -- takes no writes.  The rows of the originals of finished albums are written
 -- once.
@@ -54,6 +61,7 @@ CREATE TABLE music_tag_original (
 	-- Of a removed album.
 	album_id         bigint,
 	until            timestamptz,
+	label            text,
 	-- As music_tag_file has them.
 	library_file_id  bigint      REFERENCES library_file (id) ON DELETE SET NULL,
 	root_id          bigint      REFERENCES library_root (id) ON DELETE SET NULL,
@@ -80,6 +88,15 @@ CREATE TABLE music_tag_original (
 CREATE INDEX music_tag_original_album ON music_tag_original (album_id) WHERE album_id IS NOT NULL;
 CREATE INDEX music_tag_original_file ON music_tag_original (library_file_id) WHERE library_file_id IS NOT NULL;
 CREATE INDEX music_tag_original_root ON music_tag_original (root_id) WHERE root_id IS NOT NULL;
+
+ALTER TABLE import_recycle
+	ADD COLUMN stands_path     text COLLATE "C",
+	ADD COLUMN stands_inode    bigint,
+	ADD COLUMN stands_size     bigint,
+	ADD COLUMN stands_mtime_ns bigint,
+	ADD COLUMN stands_ctime_ns bigint,
+	ADD CONSTRAINT import_recycle_stands CHECK (num_nulls(stands_path, stands_inode, stands_size, stands_mtime_ns,
+		stands_ctime_ns) IN (0, 5));
 
 UPDATE music_tag_file SET original_until = greatest(original_until, now() + interval '2 days')
 	WHERE original_until IS NOT NULL;

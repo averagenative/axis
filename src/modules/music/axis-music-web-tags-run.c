@@ -195,6 +195,7 @@ kept_card(AxisDbResult *kept)
 {
 	HtmxNode *card = axis_web_storage_card("Originals that Axis keeps");
 	HtmxUl *list = htmx_ul_new();
+	AxisWebActionRow *row;
 	guint i;
 
 	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
@@ -215,6 +216,9 @@ kept_card(AxisDbResult *kept)
 		ADD(list, item);
 	}
 	ADD(card, list);
+	row = axis_web_action_row_new(NULL);
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, AXIS_MUSIC_WEB_KEPT_PAGE, "See all the originals that Axis keeps");
+	ADD(card, axis_web_action_row_end(row));
 	return card;
 }
 
