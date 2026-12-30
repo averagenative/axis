@@ -82,3 +82,20 @@ axis_convert_picture_hdr(const AxisMediaStream *stream)
 		return AXIS_HDR_SDR;
 	return AXIS_HDR_NONE;
 }
+
+AxisHdrFormat
+axis_convert_picture_hdr_any(const AxisMediaStream *stream)
+{
+	AxisHdrFormat hdr;
+
+	g_return_val_if_fail(stream != NULL, AXIS_HDR_SDR);
+
+	hdr = axis_convert_picture_hdr(stream);
+	if (hdr == AXIS_HDR_SDR || hdr == AXIS_HDR_HDR10 || hdr == AXIS_HDR_HLG)
+		return hdr;
+	if (g_strcmp0(stream->color_transfer, "smpte2084") == 0)
+		return AXIS_HDR_HDR10;
+	if (g_strcmp0(stream->color_transfer, "arib-std-b67") == 0)
+		return AXIS_HDR_HLG;
+	return AXIS_HDR_SDR;
+}

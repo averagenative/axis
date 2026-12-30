@@ -1261,6 +1261,7 @@ const gchar *const axis_api_conversion_page_only[] = {
 	/* What a conversion may lose or leave out. */
 	AXIS_CONVERSION_SETTING_ANY_PICTURE,
 	AXIS_CONVERSION_SETTING_DROP_COVERS,
+	AXIS_CONVERSION_SETTING_NO_CHECKS,
 	/* What holds work for a person. */
 	AXIS_CONVERSION_SETTING_PROVE_TRIALS,
 	AXIS_CONVERSION_SETTING_WAIT_AFTER_START,

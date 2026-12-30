@@ -1527,6 +1527,100 @@ test_any_picture(void)
 	case_clear(&c);
 }
 
+/* ── With no checks (convert.no_checks) ────────────────────────── */
+
+static AxisEstimateReason
+open_reason(
+	Case                    *c,
+	const gchar             *id,
+	const AxisEstimateModel *model,
+	AxisEstimateResult      *result
+){
+	AxisEstimateTarget open = *target(id);
+
+	open.no_checks = TRUE;
+	memset(result, 0, sizeof(*result));
+	return axis_estimate_eligibility(&c->file, &open, model, result);
+}
+
+/* Off, as ever (test_each_reason); on, nothing about the picture or the
+ * estimate keeps a file out: what cannot be sized is counted at its own
+ * size.  Still refused: other hard links, what the output cannot carry, and
+ * HDR an SDR profile would have to tone-map. */
+static void
+test_no_checks(void)
+{
+	g_autoptr(AxisEstimateModel) model = axis_estimate_model_new();
+	AxisEstimateResult result;
+	AxisMediaStream *v;
+	Case c;
+
+	/* HDR that cannot be told: 10 bits and no colour signalling. */
+	case_film(&c);
+	v = g_ptr_array_index(c.info->streams, 0);
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_NONE;
+	g_clear_pointer(&v->color_transfer, g_free);
+	v->bit_depth = 10;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_true(result.sized);
+	g_assert_cmpint(result.mid, <, c.file.index.size);
+	/* Dolby Vision without a compatible base layer. */
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_DOLBY_VISION;
+	v->dv_bl_compat_id = 0;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_DOLBY_VISION);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_SDR;
+	v->bit_depth = 8;
+	/* Interlaced. */
+	c.info->interlaced = AXIS_TRI_YES;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_INTERLACED);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	c.info->interlaced = AXIS_TRI_NO;
+	/* Still refused: other hard links, and a data stream. */
+	c.file.index.nlink = 2;
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_PINNED);
+	c.file.index.nlink = 1;
+	axis_test_add_stream(c.info, AXIS_STREAM_DATA, "bin_data");
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_LAYOUT);
+	case_clear(&c);
+
+	/* What cannot be sized: at its own size. */
+	case_video(&c, "prores", 1920, 1080, 8000000);
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_CODEC_UNKNOWN);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_true(result.sized);
+	g_assert_cmpint(result.mid, ==, c.file.index.size);
+	case_clear(&c);
+	case_film(&c);
+	((AxisMediaStream *)g_ptr_array_index(c.info->streams, 0))->bitrate = AXIS_PROBE_UNKNOWN;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_MISSING);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_assert_cmpint(result.mid, ==, c.file.index.size);
+	case_clear(&c);
+	case_film(&c);
+	c.file.index.size /= 3;
+	c.info->file_size = c.file.index.size;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FACTS_INCONSISTENT);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	case_clear(&c);
+
+	/* A better codec, already efficient, would not shrink. */
+	case_video(&c, "av1", 1920, 1080, 3000000);
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_BETTER_CODEC);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	case_clear(&c);
+	case_video(&c, "hevc", 1920, 1080, 4000000);
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_ALREADY_EFFICIENT);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	case_clear(&c);
+	case_video(&c, "h264", 1920, 1080, 1500000);
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_WOULD_NOT_SHRINK);
+	g_assert_cmpint(open_reason(&c, "space_saver", model, &result), ==, AXIS_ESTIMATE_ELIGIBLE);
+	case_clear(&c);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1535,6 +1629,7 @@ main(int argc, char **argv)
 	g_test_add_func("/estimate/names", test_names);
 	g_test_add_func("/estimate/each-reason", test_each_reason);
 	g_test_add_func("/estimate/any-picture", test_any_picture);
+	g_test_add_func("/estimate/no-checks", test_no_checks);
 	g_test_add_func("/estimate/order-video", test_order_video);
 	g_test_add_func("/estimate/order-audio", test_order_audio);
 	g_test_add_func("/estimate/never-larger", test_never_larger);

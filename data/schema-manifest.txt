@@ -4464,7 +4464,8 @@ function	plugin_on_movies()	returns=trigger	language=plpgsql	volatility=volatile
 function	plugin_on_recycle()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8dea463fc70bd6e6eed8511d004cb3887d1dbbca5c2d7cf6bf6252f8da90357b
 function	plugin_on_rename()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=665ed4ba512d8ddef0cfc3da98c18b6a91fb49d5f7f1c4dca10626c538ed3790
 function	plugin_on_request()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=4976025bb533cc2d83c2ebdf76d95cf5a8e5d735761ba3d697a27c8320cb395f
-function	plugin_on_run_entry()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8cec3bd1be44ad9a36310970262deaa6217203c2bc9518a56933245d365ce589
+function	plugin_on_run_entry()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=6e47e263cf7835c8dafb539bd6175042ef01e94a4b661ac2f0205591b13b129b
+function	plugin_on_run_excluded()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=175c08eb0035d8447900c41c7cf62c26ce74dfea0e53798d01392e508315aebe
 function	plugin_on_scan()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=94c407815c49a0c5675faf1c600abde1f8851a7fe85e944ebc6f4d566f5e7f84
 function	plugin_on_season()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=0165935ae1ccb4ee2c036932199846ae389696b1e98c460fb3ec0e5d354bfa47
 function	plugin_on_series()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=8f112e0069c32d156509b3898f994fb3d879cd1534f2c77e1b60c706be367059
@@ -5268,6 +5269,7 @@ trigger	conversion_profile_revision.conversion_profile_revision_no_truncate	timi
 trigger	conversion_profile_revision.conversion_profile_revision_numbered	timing=before	events=insert	columns=	level=row	function=conversion_profile_revision_add	arguments=	when=	enabled=yes
 trigger	conversion_run.plugin_conversion_run	timing=after	events=update	columns=state	level=row	function=plugin_on_conversion_run	arguments=	when=(old.state IS DISTINCT FROM new.state)	enabled=yes
 trigger	conversion_run_entry.plugin_run_entry_update	timing=after	events=update	columns=	level=statement	function=plugin_on_run_entry	arguments=	when=	enabled=yes
+trigger	conversion_run_excluded.plugin_run_excluded_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_run_excluded	arguments=	when=	enabled=yes
 trigger	download.plugin_download_changed	timing=after	events=update	columns=	level=row	function=plugin_on_download	arguments=	when=((old.state IS DISTINCT FROM new.state) OR (old.stalled IS DISTINCT FROM new.stalled) OR (old.done_bytes IS DISTINCT FROM new.done_bytes))	enabled=yes
 trigger	download.plugin_download_made	timing=after	events=insert	columns=	level=row	function=plugin_on_download	arguments=	when=	enabled=yes
 trigger	download_client.plugin_download_client	timing=after	events=update	columns=not_working_since	level=row	function=plugin_on_service	arguments=	when=((old.not_working_since IS NULL) <> (new.not_working_since IS NULL))	enabled=yes

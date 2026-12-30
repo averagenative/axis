@@ -2650,6 +2650,92 @@ test_any_picture(void)
 	}
 }
 
+/* ── With no checks (convert.no_checks) ────────────────────────── */
+
+static AxisConvertRefusal
+open_plan(
+	const AxisProfileDefinition   *def,
+	const AxisMediaInfo           *info,
+	const AxisEncoderCapabilities *caps,
+	AxisConvertPlan              **plan
+){
+	AxisConvertOptions options;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+
+	memset(&options, 0, sizeof(options));
+	options.no_checks = TRUE;
+	*plan = NULL;
+	if (!axis_convert_plan_build(def, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, plan, &refusal))
+		return refusal;
+	g_assert_true(axis_convert_args_valid((const gchar *const *)(*plan)->args, info, NULL));
+	return AXIS_CONVERT_OK;
+}
+
+/* What convert.any_picture still refuses is planned: HDR that cannot be
+ * told as SDR, Dolby Vision profile 5 as its base layer, an interlaced
+ * picture as it is, HDR10 metadata that is not whole left out, a colour
+ * value not known left out; HDR an SDR profile would tone-map is still
+ * refused. */
+static void
+test_no_checks(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = hdr_film();
+	AxisMediaStream *v = g_ptr_array_index(info->streams, 0);
+	AxisProfileDefinition space;
+	AxisProfileDefinition compat;
+	AxisConvertPlan *plan = NULL;
+
+	builtin("space_saver", &space);
+	builtin("max_compat", &compat);
+	/* 10 bits, no transfer, not classified. */
+	v->hdr_format = info->hdr_format = AXIS_HDR_NONE;
+	v->hdr_uncertain = info->hdr_uncertain = TRUE;
+	g_clear_pointer(&v->color_transfer, g_free);
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR_UNCERTAIN);
+	g_assert_cmpint(open_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_SDR);
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	/* Dolby Vision profile 5. */
+	v->hdr_format = info->hdr_format = AXIS_HDR_DOLBY_VISION;
+	v->hdr_uncertain = info->hdr_uncertain = FALSE;
+	v->dv_bl_compat_id = 0;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_DOLBY_VISION);
+	g_assert_cmpint(open_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_SDR);
+	g_assert_true(plan->drop_dolby_vision);
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	/* PQ: HDR10, with HDR10 metadata that is not whole left out. */
+	v->color_transfer = g_strdup("smpte2084");
+	v->hdr10.mastering = TRUE;
+	v->hdr10.max_luminance = -1;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_DOLBY_VISION);
+	g_assert_cmpint(open_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_HDR10);
+	g_assert_false(out_stream(plan, 0)->hdr10.mastering);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_null(strstr(line, "master-display"));
+	}
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	/* HDR10 into an SDR profile: still refused. */
+	g_assert_cmpint(open_plan(&compat, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR_TO_SDR);
+	g_assert_null(plan);
+	/* Interlaced, and a colour value Axis does not know. */
+	v->hdr_format = info->hdr_format = AXIS_HDR_SDR;
+	g_free(v->color_transfer);
+	v->color_transfer = g_strdup("bt709");
+	memset(&v->hdr10, 0, sizeof(v->hdr10));
+	info->interlaced = AXIS_TRI_YES;
+	g_free(v->color_primaries);
+	v->color_primaries = g_strdup("not-a-colour");
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_INTERLACED);
+	g_assert_cmpint(open_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_null(out_stream(plan, 0)->color_primaries);
+	g_clear_pointer(&plan, axis_convert_plan_free);
+}
+
 /* ── Leave out cover pictures (convert.drop_covers) ───────────── */
 
 /* A cover into Matroska is left out of the plan and the arguments, the
@@ -2788,6 +2874,7 @@ main(int argc, char **argv)
 	g_test_add_func("/convert/caps/order", test_capability_order);
 	g_test_add_func("/convert/refusal-names", test_refusal_names);
 	g_test_add_func("/convert/any-picture", test_any_picture);
+	g_test_add_func("/convert/no-checks", test_no_checks);
 	g_test_add_func("/convert/vorbis", test_vorbis_plan);
 	g_test_add_func("/convert/drop-covers", test_drop_covers);
 

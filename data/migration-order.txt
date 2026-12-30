@@ -178,3 +178,4 @@
 20261229160117_books_default_device.sql
 20261229190500_music_tag_choices.sql
 20261229202435_books_cover_ask.sql
+20261229234204_conversion_skipped_at_pickup.sql
