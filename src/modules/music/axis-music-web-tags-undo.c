@@ -69,13 +69,13 @@ axis_music_web_undo_load(
 
 	memset(undo, 0, sizeof(*undo));
 	if (!axis_db_pool_exec(self->pool, "SELECT u.id, u.state, u.waits_for, extract(epoch FROM u.waits_until)::bigint,"
-	        " u.stop_asked::integer, u.confirmed_by, extract(epoch FROM u.confirmed_at)::bigint, count(a.id),"
+	        " u.stop_asked::integer, u.confirmed_by, extract(epoch FROM u.confirmed_at)::bigint, u.albums,"
 	        " count(a.undo_over), min(a.said) FILTER (WHERE a.undo_over IS NULL AND a.run_try_at IS NOT NULL)"
 	        " FROM music_tag_undo u LEFT JOIN music_tag_album a ON a.undo_id = u.id WHERE u.id = (SELECT max(id)"
 	        " FROM music_tag_undo WHERE run_id = $1::bigint) GROUP BY u.id", 1, params, &undo->undo, error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT a.album_id, t.title, a.said FROM music_tag_album a JOIN music_album m"
-	        " ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.undo_left IS NOT NULL AND a.undo_id ="
-	        " (SELECT max(id) FROM music_tag_undo WHERE run_id = $1::bigint) ORDER BY a.place LIMIT " G_STRINGIFY(LEFT_MOST), 1,
+	        " ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.undo_left IS NOT NULL AND a.run_id ="
+	        " $1::bigint ORDER BY a.place LIMIT " G_STRINGIFY(LEFT_MOST), 1,
 	        params, &undo->left, error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT (EXISTS (SELECT 1 FROM music_tag_run WHERE state IN ('waiting', 'running')) OR"
 	        " EXISTS (SELECT 1 FROM music_tag_undo WHERE state IN ('waiting', 'running')))::integer, (EXISTS (SELECT 1 FROM"
@@ -146,7 +146,8 @@ axis_music_web_undo_card(
 	}
 	if (undo->goes_on && int_at(undo->undo, 0, N_STOP) != 0) {
 		ADD(card, axis_web_storage_text("notice", "It was told to stop, and ends once the album in hand is over. When that "
-			"album's disk does not come back, the undo ends after three more tries."));
+			"album's disk does not come back, or another program keeps one of its songs open, the undo ends after three more "
+			"tries."));
 	} else if (undo->goes_on) {
 		AxisWebActionRow *row = axis_web_action_row_new(request);
 		g_autofree gchar *path = g_strdup_printf("/music/tags/undos/%s/stop", axis_db_result_get_text(undo->undo, 0, N_ID));
@@ -259,8 +260,16 @@ add_outcome(
 	ADD(card, axis_web_storage_text(NULL, "The files that Axis wrote go to the recycle folder in their place, and Axis removes "
 		"them there after the time that replaced files are kept, at least a day. The originals stay held until the undo ends. "
 		"Your player shows the old tags again."));
-	ADD(card, axis_web_storage_text(NULL, "Each file is checked before it changes places. If a song or its original is not the "
-		"file that Axis knows, that song stays as it is."));
+	if (undo->partial) {
+		ADD(card, axis_web_storage_text(NULL, "Each file is checked before it changes places. If a song or its original is not "
+			"the file that Axis knows, that song stays as it is."));
+		return;
+	}
+	ADD(card, axis_web_storage_text(NULL, "Axis reads every file of an album before the first of them changes places. If a song "
+		"or its original is not the file that Axis knows, the whole album stays as it is."));
+	ADD(card, axis_web_storage_text(NULL, "A disk that fails, or a program that writes into a file just then, can still stop an "
+		"album in the middle. That album then has the old tags in some files and the new tags in others, and a player may show it "
+		"as two. The run's page says so, Axis keeps the originals that are left, and you can undo the album again."));
 }
 
 static HtmxResponse *
@@ -275,13 +284,15 @@ undo_done(
 	g_autofree gchar *run = g_strdup_printf("/music/tags/runs/%" ID, work->run);
 	g_autofree gchar *back = NULL;
 	g_autofree gchar *here = NULL;
+	const gboolean read_only = axis_storage_is_read_only_mode(self->storage);
+	gboolean gone = undo->files == 0 && undo->later == 0;
+	guint i;
 	const gchar *title = work->partial ? "Put back the files that can be?" : work->album > 0 ? "Undo this album?" :
 		"Undo this run?";
 	HtmxNode *heading;
 	HtmxNode *card;
 	AxisWebActionRow *row;
 
-	(void)self;
 	back = work->back > 0 ? g_strdup_printf("/music/tags/albums/%" ID, work->back) : undo->album > 0 ?
 		g_strdup_printf("/music/tags/albums/%" ID, undo->album) : g_strdup(run);
 	if (g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND))
@@ -315,7 +326,8 @@ undo_done(
 				"ones back. A player may then show the album as two."));
 	} else {
 		ADD(card, axis_web_storage_text("notice", undo->files == 0 && undo->later == 0 ? "Fix tags holds nothing of it any more "
-			"that can be put back." : "Nothing goes back as it is now. Axis puts back a whole album or none of it."));
+			"that can be put back." : "Nothing goes back as it is now. Axis does not begin an "
+			"album that has a file that cannot go back."));
 	}
 	ADD(content, card);
 	if (undo->left->len > 0) {
@@ -328,16 +340,24 @@ undo_done(
 		add_left(stays, undo);
 		ADD(content, stays);
 	}
+	for (i = 0; i < undo->left->len; i++)
+		gone = gone || g_strcmp0(((const AxisMusicFixUndoLeft *)g_ptr_array_index(undo->left, i))->code, "original_gone") == 0;
+	if (gone)
+		ADD(content, axis_web_storage_text(NULL, "An undo needs the original file. Once that is gone, Axis cannot write the old "
+			"tags into a song again."));
+	if (read_only)
+		ADD(content, axis_web_storage_text("notice", "Read-only storage is on, so Axis moves no file, and you cannot confirm an "
+			"undo now."));
 	here = g_strconcat(run, "/undo", NULL);
 	row = axis_web_action_row_new(request);
 	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back, "Keep the new tags");
-	if (undo->parts > 0 && !work->partial) {
+	if (undo->parts > 0 && !work->partial && !read_only) {
 		g_autofree gchar *part = work->album > 0 ? g_strdup_printf("%s?album=%" ID "&partial=yes", here, work->album) :
 			g_strconcat(here, "?partial=yes", NULL);
 
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, part, "Put back the files that can be");
 	}
-	if (undo->albums > 0) {
+	if (undo->albums > 0 && !read_only) {
 		HtmxNode *form = axis_web_action_row_post(row, AXIS_WEB_ACTION_DANGER, here, work->partial ?
 			"Put back these files" : work->album > 0 ? "Undo this album" : "Undo this run");
 

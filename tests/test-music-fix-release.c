@@ -129,33 +129,46 @@ typedef struct
 	const gchar *let_go;	/* of the three originals */
 	const gchar *names;	/* of song 1 after it */
 	const gchar *album;
+	const gchar *kept;	/* why all of them are, or NULL */
 } Found;
 
 static const Found found[] = {
 	/* The removal of the temporary name was lost with the power. */
-	{ "temp-left", "T", FALSE, "3", "W - O", "written" },
+	{ "temp-left", "T", FALSE, "3", "W - O", "written", NULL },
 	/* A chmod of the original: read again, and its bytes are the same. */
-	{ "original-chmod", "c", FALSE, "3", "W - O", "written" },
-	{ "after-reboot", "B", FALSE, "3", "W - O", "written" },
+	{ "original-chmod", "c", FALSE, "3", "W - O", "written", NULL },
+	{ "after-reboot", "B", FALSE, "3", "W - O", "written", NULL },
 	/* The disk lost the new file: the original comes back, whole. */
-	{ "after-reboot-damaged", "dB", FALSE, "0", "O - W+", "part_written damaged" },
+	{ "after-reboot-damaged", "dB", FALSE, "0", "O - W+", "part_written damaged", NULL },
+	/* The same without a restart: nobody wrote into it, and it is not whole. */
+	{ "damaged", "d", FALSE, "0", "W+ - O", "written", "song_damaged" },
 	/* The exchange itself was lost with the power. */
-	{ "names-changed", "Tx", FALSE, "0", "O - -", "part_written names_changed" },
+	{ "names-changed", "Tx", FALSE, "0", "O - -", "part_written names_changed", NULL },
 	/* The original may be the song's only copy. */
-	{ "song-gone", "s", FALSE, "2", "- - O", "written" },
-	{ "song-replaced-unknown", "X", FALSE, "2", "X - O", "written" },
-	{ "song-replaced", "X", TRUE, "3", "X - O", "written" },
-	{ "song-replaced-temp-left", "TX", TRUE, "3", "X - O", "written" },
+	{ "song-gone", "s", FALSE, "0", "- - O", "written", "song_gone" },
+	/* Another program's file: its song is the one with the original's audio. */
+	{ "song-replaced-unknown", "R", FALSE, "0", "X - O", "written", "song_unknown" },
+	{ "song-replaced", "R", TRUE, "3", "X - O", "written", NULL },
+	{ "song-replaced-no-song", "X", TRUE, "0", "X - O", "written", "song_changed" },
+	{ "song-replaced-temp-left", "TR", TRUE, "3", "X - O", "written", NULL },
+	/* The original is proven before the name beside it goes. */
+	{ "song-replaced-temp-left-changed", "oTR", TRUE, "0", "X O+ O+", "written", "original_changed" },
+	{ "song-replaced-original-changed", "oR", TRUE, "0", "X - O+", "written", "original_changed" },
 	/* It is in the recycle folder no more: the cleanup says so in its row. */
-	{ "original-gone", "r", FALSE, "3", "W - -", "written" },
-	/* A program that had it open wrote into it, and took it for the song: it
-	 * is the song again. */
-	{ "original-changed", "O", FALSE, "0", "O+ - W", "part_written original_written" },
-	{ "original-changed-in-place", "o", FALSE, "0", "O+ - W", "part_written original_written" },
+	{ "original-gone", "r", FALSE, "3", "W - -", "written", NULL },
+	/* Something wrote into the recycle folder: both files stay where they are. */
+	{ "original-changed", "O", FALSE, "0", "W - O+", "written", "original_changed" },
+	{ "original-changed-in-place", "o", FALSE, "0", "W - O+", "written", "original_changed" },
+	{ "original-changed-after-reboot", "oB", FALSE, "0", "W - O+", "written", "original_changed" },
 	/* A person's tagger wrote into the song: that is the song now. */
-	{ "song-edited", "W", FALSE, "3", "W+ - O", "written" },
-	{ "song-edited-after-reboot", "WB", FALSE, "3", "W+ - O", "written" }
+	{ "song-edited", "p", FALSE, "3", "W+ - O", "written", NULL },
+	{ "song-edited-after-reboot", "pB", FALSE, "3", "W+ - O", "written", NULL },
+	/* And what follows the audio is no tag. */
+	{ "song-longer", "W", FALSE, "0", "W+ - O", "written", "song_changed" },
+	{ "song-longer-after-reboot", "WB", FALSE, "0", "W+ - O", "written", "song_changed" }
 };
+
+#define KEPT_EVENTS "SELECT count(*) FROM music_event WHERE text LIKE 'Axis keeps the originals of this album%'"
 
 static void
 test_found(Fixture *fx, gconstpointer data)
@@ -175,6 +188,21 @@ test_found(Fixture *fx, gconstpointer data)
 	assert_names(fx, 3, "W - O");
 	assert_album(fx, f->album);
 	assert_let_go(fx, f->let_go);
+	assert_q(fx, f->kept, "SELECT string_agg(reason, ' ') FROM music_tag_original");
+	if (f->kept != NULL) {
+		g_assert_nonnull(axis_music_fix_file_reason_words(f->kept));
+		/* Said once, and not looked at again before a day has passed. */
+		assert_q(fx, "1", KEPT_EVENTS);
+		sql(fx, "UPDATE music_tag_original SET since = now() - interval '2 days'");
+		release(fx);
+		assert_q(fx, "f", "SELECT looked_at < now() - interval '1 minute' FROM music_tag_original");
+		sql(fx, "UPDATE music_tag_original SET looked_at = now() - interval '25 hours'");
+		release(fx);
+		assert_q(fx, "t", "SELECT looked_at > now() - interval '1 minute' AND since < now() - interval '1 day' FROM"
+			" music_tag_original");
+		assert_q(fx, "1", KEPT_EVENTS);
+		assert_let_go(fx, "0");
+	}
 	if (g_str_has_prefix(f->album, "part")) {
 		/* The others are held for a person's choice. */
 		assert_q(fx, "0", "SELECT count(original_until) FROM music_tag_file");
@@ -195,10 +223,10 @@ test_crash(Fixture *fx, gconstpointer data)
 
 	(void)data;
 	due(fx);
-	at(fx, "releasing", NULL, NULL, 1, TRUE);
+	at(fx, "releasing", NULL, NULL, 0, TRUE);
 	g_assert_false(axis_music_fix_release(fx->music, NULL, &error));
 	g_assert_nonnull(error);
-	assert_let_go(fx, "1");
+	assert_let_go(fx, "0");
 	release(fx);
 	assert_let_go(fx, "3");
 }
@@ -297,45 +325,52 @@ test_read_only(Fixture *fx, gconstpointer data)
 }
 
 /*
- * Spec (music): An album that is removed from Axis leaves no original without an
- * end (finding L10).  Its rows of music_tag_file go with it, so its removal gives
- * each original its period.  One that Axis left for a person has none.
+ * Spec (music): An album that is removed from Axis leaves its originals with what
+ * a look at its songs needs, since its rows of music_tag_file go with it.  They
+ * go once their time is over and every song is whole, and none before.
  */
 static void
 test_album_removed(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
-	const gboolean by_hand = data != NULL;
+	const gboolean by_hand = g_strcmp0(data, "by hand") == 0;
+	const gchar *a;
 
 	ready(fx);
 	run_once(fx);
 	assert_written(fx);
 	if (by_hand) {
-		/* The rows went some other way: the job finds what nothing names. */
+		/* The rows went some other way: nothing says which songs to look at. */
 		sql(fx, "DELETE FROM music_tag_run; DELETE FROM music_tag_plan");
 		assert_q(fx, "0", "SELECT count(*) FROM music_tag_file");
 		release(fx);
-		assert_q(fx, "3", "SELECT count(*) FROM import_recycle WHERE remove_after > now() + interval '23 hours'");
+		assert_q(fx, "3", "SELECT count(*) FROM music_tag_original WHERE reason = 'record_gone'");
+		assert_q(fx, "3", "SELECT count(*) FROM import_recycle WHERE remove_after IS NULL");
 		return;
 	}
+	/* (One that Axis left for a person, its names as they should be, or the
+	 * original in the song's place.) */
 	sql(fx, "UPDATE music_tag_file SET step = 'stuck' WHERE rel_path LIKE '%/01.mp3'");
+	for (a = data; a != NULL && *a != '\0'; a++)
+		act(fx, *a);
 	g_assert_true(axis_music_remove(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
 	g_assert_no_error(error);
 	assert_q(fx, "0", "SELECT count(*) FROM music_tag_file");
-	assert_q(fx, "2", "SELECT count(*) FROM import_recycle WHERE remove_after > now() + interval '23 hours' AND"
-		" remove_after < now() + interval '49 hours'");
-	assert_q(fx, "t", "SELECT note LIKE '%for a person to look at%' FROM import_recycle WHERE remove_after IS NULL");
-	/* The job keeps to that. */
+	assert_q(fx, "3", "SELECT count(*) FROM music_tag_original WHERE until > now() + interval '23 hours' AND"
+		" until < now() + interval '49 hours'");
 	release(fx);
-	assert_q(fx, "1", "SELECT count(*) FROM import_recycle WHERE remove_after IS NULL");
-	sql(fx, "UPDATE import_recycle SET remove_after = now() WHERE remove_after IS NOT NULL");
+	assert_q(fx, "3", "SELECT count(*) FROM import_recycle WHERE remove_after IS NULL");
+	sql(fx, "UPDATE music_tag_original SET until = now()");
+	release(fx);
+	assert_let_go(fx, data != NULL ? "0" : "3");
+	assert_q(fx, data != NULL ? "names_changed" : NULL, "SELECT string_agg(reason, ' ') FROM music_tag_original");
 	cleanup(fx);
 	{
-		g_autofree gchar *kept = g_build_filename(fx->recycled, "01.mp3", NULL);
-		g_autofree gchar *gone = g_build_filename(fx->recycled, "02.mp3", NULL);
+		g_autofree gchar *kept = g_build_filename(fx->recycled, "02.mp3", NULL);
+		g_autofree gchar *song = song_path(fx, 2);
 
-		g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
-		g_assert_false(g_file_test(gone, G_FILE_TEST_EXISTS));
+		g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS) == (data != NULL));
+		g_assert_true(g_file_test(song, G_FILE_TEST_EXISTS));
 	}
 }
 
@@ -350,7 +385,7 @@ test_part_written(Fixture *fx, gconstpointer data)
 	assert_written(fx);
 	looks_right(fx);
 	sql(fx, "UPDATE music_tag_album SET state = 'part_written', reason = 'kept_open'; UPDATE music_tag_file SET"
-		" original_until = NULL");
+		" original_until = NULL; UPDATE music_tag_file SET step = 'stuck' WHERE rel_path LIKE '%/01.mp3'");
 	time_passes(fx);
 	release(fx);
 	assert_let_go(fx, "0");
@@ -364,6 +399,290 @@ test_part_written(Fixture *fx, gconstpointer data)
 	run_once(fx);
 	assert_album(fx, "written");
 	assert_q(fx, "6", "SELECT count(*) FROM music_tag_file WHERE original_until > now() + interval '23 hours'");
+	/* Those of the file that Axis left for a person too: its song is whole. */
+	time_passes(fx);
+	release(fx);
+	assert_let_go(fx, "6");
+}
+
+/* A song that was away is back: the look of a later day lets the originals go. */
+static void
+test_song_back(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *song = NULL;
+	g_autofree gchar *aside = NULL;
+
+	(void)data;
+	due(fx);
+	song = song_path(fx, 3);
+	aside = g_strconcat(song, ".aside", NULL);
+	g_assert_cmpint(g_rename(song, aside), ==, 0);
+	release(fx);
+	assert_let_go(fx, "0");
+	g_assert_cmpint(g_rename(aside, song), ==, 0);
+	release(fx);
+	assert_let_go(fx, "0");
+	sql(fx, "UPDATE music_tag_original SET looked_at = now() - interval '25 hours'");
+	release(fx);
+	assert_let_go(fx, "3");
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_original");
+}
+
+/* Song 1 changes after every song was read, and before any original goes. */
+static void
+spoil_first(Fixture *fx)
+{
+	act(fx, 'W');
+}
+
+static void
+test_changed_at_last(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	due(fx);
+	at(fx, "releasing", NULL, spoil_first, 0, FALSE);
+	release(fx);
+	assert_let_go(fx, "0");
+}
+
+/* A FLAC file with other tags is the song; one whose start no player can read is
+ * not, though its audio is there. */
+static void
+test_flac(Fixture *fx, gconstpointer data)
+{
+	const gboolean broken = g_strcmp0(data, "broken") == 0;
+
+	fx->flac = TRUE;
+	due(fx);
+	fx->target = 3;
+	act(fx, 'R');
+	if (broken) {
+		g_autofree gchar *song = song_path(fx, 3);
+		const gint fd = open(song, O_WRONLY | O_CLOEXEC);
+
+		g_assert_cmpint(pwrite(fd, "none", 4, 0), ==, 4);
+		close(fd);
+	}
+	{
+		g_autoptr(AxisScanResult) scan = axis_test_library_scan(fx->t, fx->root_id);
+	}
+	release(fx);
+	assert_let_go(fx, broken ? "0" : "3");
+	assert_q(fx, broken ? "song_changed" : NULL, "SELECT reason FROM music_tag_original");
+}
+
+/* Song 1 is on another disk now, which this look at the album does not have. */
+static void
+test_other_disk(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = axis_test_library_disk(fx->t, "disk-two");
+	g_autofree gchar *statement = NULL;
+	gint64 volume;
+
+	(void)data;
+	due(fx);
+	volume = axis_test_library_add_volume_beside(fx->t, path, "Disk two");
+	statement = g_strdup_printf("UPDATE library_file SET root_id = %" G_GINT64_FORMAT " WHERE rel_path LIKE '%%/01.mp3'",
+		axis_test_library_add_root(fx->t, volume, path, "music", AXIS_MEDIA_MUSIC));
+	sql(fx, statement);
+	release(fx);
+	assert_let_go(fx, "0");
+	assert_q(fx, "song_elsewhere", "SELECT reason FROM music_tag_original");
+	assert_names(fx, 1, "W - O");
+}
+
+/* A person's press holds the originals at the last moment: it has the album's
+ * row, and is not over yet. */
+static gint pressing;
+
+static gpointer
+press_works(gpointer data)
+{
+	AxisDbPool *pool = data;
+	AxisDbConn *conn = axis_db_pool_acquire(pool, NULL);
+
+	g_assert_true(axis_db_conn_begin(conn, NULL));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM music_album FOR UPDATE", 0, NULL, NULL, NULL));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE music_tag_file SET original_until = NULL", 0, NULL, NULL, NULL));
+	g_atomic_int_set(&pressing, 1);
+	g_usleep(700 * 1000);
+	g_assert_true(axis_db_conn_commit(conn, NULL));
+	axis_db_pool_release(pool, conn);
+	return NULL;
+}
+
+static GThread *press;
+
+static void
+press_begins(Fixture *fx)
+{
+	press = g_thread_new("press", press_works, fx->t->pool);
+	while (g_atomic_int_get(&pressing) == 0)
+		g_usleep(1000);
+}
+
+static void
+test_press_at_last(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	due(fx);
+	at(fx, "still", NULL, press_begins, 0, FALSE);
+	release(fx);
+	g_assert_nonnull(press);
+	g_thread_join(press);
+	assert_let_go(fx, "0");
+}
+
+/* An album that was removed from Axis: its time is a day, whatever Keep replaced
+ * files says, and its songs are looked at before its originals go. */
+static void
+test_removed_least(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	due(fx);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, "0", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_remove(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
+	g_assert_no_error(error);
+	assert_q(fx, "3", "SELECT count(*) FROM music_tag_original WHERE until > now() + interval '23 hours'");
+	release(fx);
+	assert_let_go(fx, "0");
+	assert_q(fx, "3", "SELECT count(*) FROM import_recycle WHERE remove_after IS NULL");
+}
+
+/* ── Attacks (review of pull request 270) ───────────────────────── */
+
+/* An in-place tagger died in the middle: the song is empty, in the same boot.
+ * The original is then the only copy of the music. */
+static void
+test_attack_emptied(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *song = NULL;
+
+	due(fx);
+	song = song_path(fx, 1);
+	if (g_strcmp0(data, "saved") == 0) {
+		g_autofree gchar *other = g_build_filename(fx->folder, "saved.new", NULL);
+
+		g_assert_true(g_file_set_contents(other, "", 0, NULL));
+		g_assert_cmpint(g_rename(other, song), ==, 0);
+	} else
+		g_assert_cmpint(truncate(song, 0), ==, 0);
+	if (data != NULL) {
+		g_autoptr(AxisScanResult) scan = axis_test_library_scan(fx->t, fx->root_id);
+	}
+	release(fx);
+	cleanup(fx);
+	assert_names(fx, 1, g_strcmp0(data, "saved") == 0 ? "X - O" : "W+ - O");
+	{
+		g_autofree gchar *kept = g_build_filename(fx->recycled, "01.mp3", NULL);
+
+		g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
+	}
+}
+
+/* The last song of the album is damaged: "its other originals are held". */
+static void
+test_attack_last_damaged(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	due(fx);
+	fx->target = 3;
+	act(fx, 'd');
+	act(fx, 'B');
+	release(fx);
+	assert_names(fx, 3, "O - W+");
+	assert_album(fx, "part_written damaged");
+	assert_let_go(fx, "0");
+}
+
+/* Axis ends after the damaged song's original came back, and before the album
+ * says so. */
+static void
+test_attack_cut_short(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	due(fx);
+	act(fx, 'd');
+	act(fx, 'B');
+	if (data != NULL) {
+		/* Or after the exchange back, before its record. */
+		sql(fx, "CREATE FUNCTION attack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Axis ends'; END $$;"
+			"CREATE TRIGGER attack BEFORE UPDATE ON music_tag_file FOR EACH ROW WHEN (NEW.step = 'undone') EXECUTE FUNCTION"
+			" attack()");
+		g_assert_false(axis_music_fix_release(fx->music, NULL, &error));
+		g_assert_nonnull(error);
+		assert_names(fx, 1, "O - W+");
+		sql(fx, "DROP TRIGGER attack ON music_tag_file");
+		release(fx);
+		assert_names(fx, 1, "O - W+");
+		assert_album(fx, "part_written damaged");
+		assert_let_go(fx, "0");
+		return;
+	}
+	sql(fx, "CREATE FUNCTION attack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Axis ends'; END $$;"
+		"CREATE TRIGGER attack BEFORE UPDATE ON music_tag_album FOR EACH ROW EXECUTE FUNCTION attack()");
+	g_assert_false(axis_music_fix_release(fx->music, NULL, &error));
+	g_assert_nonnull(error);
+	sql(fx, "DROP TRIGGER attack ON music_tag_album");
+	assert_names(fx, 1, "O - W+");
+	release(fx);
+	assert_album(fx, "part_written damaged");
+	assert_let_go(fx, "0");
+}
+
+/* The album is removed from Axis, on a page that says "nothing is deleted",
+ * while song 1 is gone from the disk, or was damaged by a power cut. */
+static void
+test_attack_removed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *kept = NULL;
+	const gchar *a;
+
+	due(fx);
+	kept = g_build_filename(fx->recycled, "01.mp3", NULL);
+	for (a = data; *a != '\0'; a++)
+		act(fx, *a);
+	if (strcmp(data, "s") == 0) {
+		/* (The pass itself keeps it.) */
+		release(fx);
+		assert_let_go(fx, "0");
+	}
+	g_assert_true(axis_music_remove(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_album"), "alice", &error));
+	g_assert_no_error(error);
+	release(fx);
+	/* Its period passes. */
+	sql(fx, "UPDATE import_recycle SET remove_after = now() WHERE remove_after IS NOT NULL;"
+		"UPDATE music_tag_original SET until = now()");
+	release(fx);
+	assert_let_go(fx, "0");
+	assert_q(fx, strcmp(data, "s") == 0 ? "song_gone" : "song_damaged", "SELECT reason FROM music_tag_original WHERE reason"
+		" IS NOT NULL");
+	cleanup(fx);
+	g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
+}
+
+/* A later run has the album in hand, or left it part written: the original of
+ * the first run is the only file that Axis never wrote. */
+static void
+test_attack_later_run(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *statement = g_strdup_printf("INSERT INTO music_tag_plan (scope, album_id, label, state, made_by,"
+		" compared_at) SELECT scope, album_id, label, state, made_by, now() FROM music_tag_plan;"
+		"INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by) SELECT max(id), 'waiting',"
+		" '{release}', 50, 'alice' FROM music_tag_plan;"
+		"INSERT INTO music_tag_album (plan_id, album_id, place, state, reason, compared_at, run_id) SELECT (SELECT max(id) FROM"
+		" music_tag_plan), album_id, place, '%s', %s, now(), (SELECT max(id) FROM music_tag_run) FROM music_tag_album",
+		(const gchar *)data, strcmp(data, "writing") == 0 ? "NULL" : "'kept_open'");
+
+	due(fx);
+	sql(fx, statement);
+	release(fx);
+	assert_let_go(fx, "0");
 }
 
 /* ── The room ───────────────────────────────────────────────────── */
@@ -451,6 +770,48 @@ test_room_taken(Fixture *fx, gconstpointer data)
 	run_once(fx);
 	assert_q(fx, "stopped", WAITS);
 	assert_album(fx, "planned");
+}
+
+/* A run that waits for room for hours is stopped, and another is confirmed:
+ * that one has a job that can run now. */
+static void
+test_attack_stale_job(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	ready(fx);
+	sql(fx, HELD);
+	sql(fx, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE kind = 'music.tags_run'");
+	/* (The second job of the run, whose next is the first's again.) */
+	g_assert_true(axis_music_fix_tags_run(fx->music, NULL, 1, &error));
+	assert_q(fx, "waiting room", WAITS);
+	g_assert_true(axis_music_fix_run_stop(fx->music, axis_test_library_n(fx->t, "SELECT id FROM music_tag_run"), &error));
+	run_once(fx);
+	assert_q(fx, "stopped", WAITS);
+	sql(fx, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE dedupe_key = 'music.tags_run:2'");
+	sql(fx, "DELETE FROM import_recycle");
+	confirm(fx, NULL);
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'music.tags_run' AND state = 'queued' AND run_at <= now()");
+}
+
+/* Fix tags is switched off while a run waits for room for hours: the page's
+ * switch stores the setting, and the upkeep looks for a run without a job. */
+static void
+test_attack_off_waiting(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	ready(fx);
+	sql(fx, HELD);
+	sql(fx, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE kind = 'music.tags_run'");
+	run_once(fx);
+	assert_q(fx, "waiting room", WAITS);
+	set_on(fx, "false");
+	g_assert_true(axis_music_fix_run_wake(fx->music, &error));
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'music.tags_run' AND state = 'queued' AND run_at <= now()"
+		" + interval '10 minutes'");
 }
 
 /* ── Two albums of one run ──────────────────────────────────────── */
@@ -620,6 +981,75 @@ test_writer_error(Fixture *fx, gconstpointer data)
 	assert_names(fx, 1, "O - -");
 }
 
+/* The large album waits for room, and the small one that comes after it would
+ * have some: it does not take what the large one waits for. */
+static void
+test_large_first(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	two_albums(fx);
+	sql(fx, HELD);
+	/* (In songs' sizes: the share is 60, 45 are held, 30 and 3 are asked for.) */
+	sql(fx, "UPDATE import_recycle SET size = 45000000; UPDATE music_tag_file f SET size = CASE a.place WHEN (SELECT min(place)"
+		" FROM music_tag_album) THEN 10000000 ELSE 1000000 END FROM music_tag_album a WHERE a.id = f.tag_album_id;"
+		"INSERT INTO music_tag_run_disk (run_id, volume_id, room) SELECT r.id, v.id, 120000000 FROM music_tag_run r, volume v");
+	run_once(fx);
+	assert_q(fx, "waiting room planned planned", STATES);
+	assert_q(fx, "2", "SELECT count(*) FROM music_tag_album WHERE said LIKE 'Fix tags keeps as many%'");
+}
+
+/* An original whose time passed days ago and that is still there, since Axis
+ * keeps it, gives no room back: the run does not wait for it. */
+static void
+test_held_for_good(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	ready(fx);
+	sql(fx, HELD);
+	sql(fx, "UPDATE import_recycle SET remove_after = now() - interval '25 hours'");
+	run_once(fx);
+	assert_album(fx, "not_written share_full");
+	assert_q(fx, "done", "SELECT state FROM music_tag_run");
+}
+
+/* A song of the first album has no library folder any more: the album is kept,
+ * and the one after it is let go. */
+static void
+test_unloadable(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	two_albums(fx);
+	run_once(fx);
+	assert_q(fx, "done written written", STATES);
+	time_passes(fx);
+	sql(fx, "UPDATE music_tag_file SET root_id = NULL, library_file_id = NULL WHERE id = (SELECT min(id) FROM music_tag_file);"
+		"UPDATE music_tag_file SET original_until = original_until - interval '1 minute' WHERE tag_album_id = (SELECT"
+		" tag_album_id FROM music_tag_file ORDER BY id LIMIT 1)");
+	release(fx);
+	assert_let_go(fx, "3");
+	assert_q(fx, "3 song_elsewhere", "SELECT concat_ws(' ', count(*), min(reason)) FROM music_tag_original");
+}
+
+/* Fix tags is switched off on its page: the run is over at its next job, which
+ * comes now, and its yes does not come back with the switch. */
+static void
+test_switched_off(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	ready(fx);
+	g_assert_true(axis_music_fix_run_stop_any(fx->music, &error));
+	g_assert_no_error(error);
+	assert_q(fx, "t", "SELECT stop_asked FROM music_tag_run");
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE dedupe_key = 'music.tags_run:2' AND state = 'queued' AND run_at <= now()");
+	run_once(fx);
+	assert_q(fx, "stopped", WAITS);
+	assert_names(fx, 1, "O - -");
+	g_assert_true(axis_music_fix_run_stop_any(fx->music, &error));
+	g_assert_no_error(error);
+}
+
 /* ── The job ────────────────────────────────────────────────────── */
 
 /* It runs each hour while Music is on, on the queue of the runs. */
@@ -656,6 +1086,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-busy", Fixture, NULL, test_busy);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-read-only", Fixture, NULL, test_read_only);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-album-removed", Fixture, NULL, test_album_removed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-album-removed-put-back", Fixture, "Tx", test_album_removed);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-album-forgotten", Fixture, "by hand", test_album_removed);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/part-written-held", Fixture, NULL, test_part_written);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/room-comes-back", Fixture, NULL, test_room_comes_back);
@@ -664,5 +1095,28 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/room-share-wait", Fixture, NULL, test_share_wait);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/room-paused-for-import", Fixture, NULL, test_import_first);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/room-noted-at-go-on", Fixture, NULL, test_room_taken);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-song-back", Fixture, NULL, test_song_back);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-changed-at-last", Fixture, NULL, test_changed_at_last);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-flac", Fixture, NULL, test_flac);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-flac-broken", Fixture, "broken", test_flac);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-other-disk", Fixture, NULL, test_other_disk);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-press-at-last", Fixture, NULL, test_press_at_last);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-removed-least", Fixture, NULL, test_removed_least);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/release-pass-unloadable", Fixture, NULL, test_unloadable);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/room-large-first", Fixture, NULL, test_large_first);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/room-held-for-good", Fixture, NULL, test_held_for_good);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/switched-off-stops", Fixture, NULL, test_switched_off);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-cut-short-exchanged", Fixture, "file", test_attack_cut_short);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-emptied", Fixture, NULL, test_attack_emptied);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-emptied-scanned", Fixture, "scanned", test_attack_emptied);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-emptied-saved", Fixture, "saved", test_attack_emptied);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-last-damaged", Fixture, NULL, test_attack_last_damaged);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-cut-short", Fixture, NULL, test_attack_cut_short);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/remove-song-gone", Fixture, "s", test_attack_removed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/remove-damaged", Fixture, "dB", test_attack_removed);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-later-run-writing", Fixture, "writing", test_attack_later_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/release-later-run-part", Fixture, "part_written", test_attack_later_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/off-while-waiting", Fixture, NULL, test_attack_off_waiting);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/attack/stop-stale-job", Fixture, NULL, test_attack_stale_job);
 	return g_test_run();
 }

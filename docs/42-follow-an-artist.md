@@ -234,7 +234,9 @@ album that the follow added after you opened the page isn't removed.
 An album removed this way counts as an album that you removed: no follow
 adds it again. See [What no follow adds](#what-no-follow-adds).
 
-Neither way touches a file. A removed album keeps its details and its
+Neither way touches a file of an album. If Fix tags keeps originals of an album
+that it removes, the confirmation page says how many, and Axis keeps them. A
+removed album keeps its details and its
 history.
 
 To follow the artist again, select **Follow** again. The new follow starts

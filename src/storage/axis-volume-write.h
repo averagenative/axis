@@ -1173,6 +1173,14 @@ axis_volume_write_test_exchanged_hook(
 	gpointer                    data
 );
 
+/* Tests: called by axis_volume_write_remove_recycled() once the file was looked
+ * at, just before it is removed. */
+void
+axis_volume_write_test_removing_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+);
+
 /**
  * AxisVolumeRecycledOutcome:
  * @AXIS_VOLUME_RECYCLED_REMOVED: removed

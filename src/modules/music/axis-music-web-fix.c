@@ -207,7 +207,9 @@ switch_run(
 		g_set_error(&work->error, AXIS_ERROR, AXIS_ERROR_SETTING, "Axis has no settings to store it in");
 		return;
 	}
-	(void)axis_settings_set(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS, work->on ? "true" : "false", &work->error);
+	if (axis_settings_set(self->settings, AXIS_MUSIC_SETTING_FIX_TAGS, work->on ? "true" : "false", &work->error) &&
+	    !work->on)
+		(void)axis_music_fix_run_stop_any(self, &work->error);
 }
 
 static HtmxResponse *

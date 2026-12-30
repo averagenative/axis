@@ -917,44 +917,75 @@ page of the run says how far it is. Axis keeps the originals until the undo
 ends. The files with the new tags go to the recycle folder, and Axis removes
 them after the time that **Keep replaced files** says, and at least a day.
 
-Axis puts back a whole album or none of it. An album stays as it is when one
-of its files can't go back, for example because another program changed the
-song after Axis wrote it, or because its original is gone. To put back the
-others anyway, select **Put back the files that can be** on the same page. A
-player may then show the album as two.
+Axis reads every file of an album before the first of them changes places. An
+album stays whole, with its new tags, when one of its files can't go back, for
+example because another program changed the song after Axis wrote it, or because
+its original is gone. To put back the others anyway, select **Put back the files
+that can be** on the same page. A player may then show the album as two.
 
-If a later run wrote the same album, undo that run first.
+A disk that fails, or a program that writes into a song just after Axis read it,
+can still stop an album in the middle. That album then has the old tags in some
+files and the new tags in others. The page of the run says so, and Axis keeps
+the originals that are left. You can undo the album again.
+
+If the power is cut during an undo and the disk loses part of an original, Axis
+keeps the file with the new tags as the song, and says so.
+
+If a later run wrote the same album, undo that run first. The album's page then
+offers the undo of the earlier run.
 
 To stop, select **Stop the undo** on the page of the run. Axis finishes the
 album in hand. The albums that it didn't come to keep their new tags, and you
 can undo them later, as long as their originals are there.
 
-While an undo goes on, Axis starts no run and removes none of its albums. After
+If another program keeps a song open for writing, the undo waits for it. After
+you select **Stop the undo**, it tries three times more, and then ends and leaves
+that song's files where they are.
+
+While an undo goes on, Axis starts no run and removes none of its albums. You
+can't select **They look right** for an album whose undo you confirmed. When an
+undo leaves no album that Fix tags wrote, the rule of the first album holds
+again: you write one album, and look at it, before you write others. After
 the originals are removed, this version of Axis can't bring the old tags back.
 
 #### How long Axis keeps the originals
 
 Axis keeps each original for as long as **Keep replaced files** says, and at
 least a day, counted from the end of the write of its album. The album's page
-says until when. Then Axis checks that the song and its original are on the
-disk as it left them, and the next hourly cleanup removes the original. This
-goes on when Fix tags is switched off, and stops while the Music module is off.
+says until when. Then Axis reads every song of the album. If each song is the
+file that Axis wrote, or has the audio of its original with other tags, the next
+hourly cleanup removes the album's originals, all of them together. This goes on
+when Fix tags is switched off, and stops while the Music module is off.
 
 Axis keeps an original longer in these cases:
 
 - The album is the first one, until you select **They look right**.
 - The album is written in part, until a later run writes it whole.
-- The song is no longer at its place on the disk. Its original can then be the
-  only copy.
+- A song isn't at its place on the disk, is on another disk, or no longer has
+  the audio of its original. The original can then be the only good copy.
+- Something changed an original in the recycle folder. Axis leaves both files
+  where they are, and changes neither.
 - The disk is offline or read-only, or another program holds the song.
 - An undo that you confirmed still has to come to the album.
 
-If the check finds that a song is damaged, or that another program wrote into
-its original, Axis puts the original back and says so in the album's history.
+One such song keeps the originals of the whole album, without an end. The
+album's page and the page of the run say which file it is and why, and a notice
+says so for a week. Axis looks at the album again each day. When every song is
+as it should be, the originals go.
 
-If you remove an album from Axis, its originals get the same time again, from
-the removal on. Axis can't undo what it wrote to that album afterwards. The page
-that you confirm says so.
+After a restart of the server, Axis can find that the power was cut before the
+disk had stored a song that it wrote. It then puts that song's original back,
+keeps the others of the album, and says so in the album's history.
+
+If you remove an album from Axis, the same check decides about its originals,
+once **Keep replaced files** has passed since the removal, and at least a day. If
+a song is missing or damaged, or you moved the songs to the recycle folder with
+the album, Axis keeps the originals without an end. They are in the
+`.axis-recycle` folder at the top of the disk, and no page of Axis lists them
+then.
+
+Axis can't undo what it wrote to an album that you removed. Undo it first if you
+want the old tags back.
 
 #### Room for the originals
 
@@ -967,7 +998,11 @@ written, there is no button.
 
 An import comes first. When an import waits for room on a disk, or something
 else took the room that Fix tags leaves free, the run pauses on that disk, and
-a notice says so. Axis looks again every 10 minutes.
+a notice says so. Axis looks again every 10 minutes. If the other files are to
+stay there, stop the run and confirm the albums again: Axis then measures the
+room anew.
+
+If you switch Fix tags off, the run ends too, as with **Stop writing**.
 
 #### Follow or stop a run
 
@@ -977,7 +1012,8 @@ run says which album Axis is writing, what the run waits for and until when,
 how much it keeps on each disk, and which albums it didn't write whole and why.
 
 One notice says when a run ends. Another one names the albums that a run left
-written in part.
+written in part. A third one names the albums with a song that wasn't as Fix tags
+left it when the time of its original was over.
 
 To stop a run, select **Stop writing** on the page of the run or of the plan.
 Axis finishes the album in hand, or puts it back. The albums that it didn't
@@ -1207,10 +1243,12 @@ To remove it and keep its files:
 
 1. On its page, select **Remove**.
 2. Read what removing does. The page says how many audio files the album
-   has and the folder they're in. Select **Remove**.
+   has and the folder they're in. If Fix tags keeps originals of the album, the
+   page also says how many, and what becomes of them. Select **Remove**.
 
 Axis stops looking after the album. Its files in the Music folder stay
-where they are: nothing is deleted. Its details stay known, and
+where they are. Only originals that Fix tags keeps can be deleted later; see
+[How long Axis keeps the originals](#how-long-axis-keeps-the-originals). Its details stay known, and
 **History** keeps its name. You can add it again later. No follow of an
 artist adds it again; see
 [What no follow adds](42-follow-an-artist.md#what-no-follow-adds).
@@ -1576,8 +1614,9 @@ it.
 - What becomes of the originals that Fix tags keeps, and a run that waits for
   room, are covered by `tests/test-music-fix-release.c`. The page of a run and
   the notices are covered by `tests/test-web-music.c`
-  (`/web/music/tag-run-progress`, `/web/music/tag-run-notices`). Not tested: a
-  period that really passes (the tests set the time), and two disks in one run.
+  (`/web/music/tag-run-progress`, `/web/music/tag-run-notices`,
+  `/web/music/tag-run-kept`, `/web/music/tag-remove-says`). Not tested: a period
+  that really passes (the tests set the time), and two disks in one run.
 - Undoing an album or a run is covered by `tests/test-music-fix-undo.c`, on files
   that the tests make: each song byte for byte the file that it was, Axis ended
   at each step, a song that another program changed or holds, an original that

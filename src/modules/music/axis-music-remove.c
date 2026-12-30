@@ -199,7 +199,8 @@ axis_music_removal_free(AxisMusicRemoval *removal)
 	g_clear_pointer(&removal->folders, g_ptr_array_unref);
 	g_clear_pointer(&removal->stay_names, g_ptr_array_unref);
 	g_clear_pointer(&removal->copies, g_ptr_array_unref);
-	g_free(removal->undo_says);
+	g_free(removal->originals);
+	g_free(removal->originals_alone);
 	g_free(removal->digest);
 	g_free(removal);
 }
@@ -365,32 +366,6 @@ removal_read(
 	return TRUE;
 }
 
-/* The originals of the album that Fix tags holds, as the pages say it: what an
- * undo needs goes with the album's rows (axis_music_fix_originals_end()). */
-static gboolean
-undo_goes(
-	AxisDbConn        *conn,
-	AxisMusicRemoval  *removal,
-	GError           **error
-){
-	g_autoptr(AxisDbResult) row = NULL;
-	g_autofree gchar *album = int_text(removal->album_id);
-	g_autofree gchar *kept = axis_music_kept_for(MAX(removal->retention_s, 86400));
-	const gchar *params[1] = { album };
-	gint64 files;
-
-	if (!axis_db_conn_exec(conn, "SELECT count(DISTINCT c.id) FROM music_tag_file f JOIN music_tag_album a"
-	        " ON a.id = f.tag_album_id JOIN import_recycle c ON c.id = f.recycle_id WHERE a.album_id = $1::bigint"
-	        " AND f.step = 'settled' AND c.state = 'kept'", 1, params, &row, error))
-		return FALSE;
-	files = row_int(row, 0, 0);
-	if (files > 0)
-		removal->undo_says = g_strdup_printf("Fix tags keeps %" G_GINT64_FORMAT " original %s of it. Its undo goes with the "
-			"album: Axis cannot put %s back afterwards, and removes %s from the recycle folder %s later.", files, files == 1 ?
-			"file" : "files", files == 1 ? "it" : "them", files == 1 ? "it" : "them", kept);
-	return TRUE;
-}
-
 gboolean
 axis_music_removal_read(
 	AxisMusic          *self,
@@ -418,8 +393,17 @@ axis_music_removal_read(
 		goto done;
 	}
 	out->label = axis_music_label_of(conn, title_id, error);
-	if (out->label == NULL || !removal_read(conn, out, NULL, error) || !undo_goes(conn, out, error))
+	if (out->label == NULL || !removal_read(conn, out, NULL, error))
 		goto done;
+	{
+		g_autofree gchar *album = g_strdup_printf("{%" G_GINT64_FORMAT "}", album_id);
+		AxisMusicFixOriginals originals;
+
+		if (!axis_music_fix_originals_of(conn, album, &originals, error))
+			goto done;
+		out->originals = axis_music_fix_originals_say(&originals, out->files > 0, out->retention_s);
+		out->originals_alone = axis_music_fix_originals_say(&originals, FALSE, out->retention_s);
+	}
 	*removal = g_steal_pointer(&out);
 	ok = TRUE;
 
@@ -1263,8 +1247,8 @@ confirm_page(
 	removed = g_strdup_printf("%s is removed from Music, as Remove removes it: Axis stops looking after it, its "
 		"details stay known, its history keeps its name, and no follow of an artist adds it again.", r->title);
 	ADD(card, axis_web_storage_text(NULL, removed));
-	if (r->undo_says != NULL)
-		ADD(card, axis_web_storage_text(NULL, r->undo_says));
+	if (r->originals_alone != NULL)
+		ADD(card, axis_web_storage_text(NULL, r->originals_alone));
 	/* When recognition adds it again: by songs of it that stay in the
 	 * folder, by a second copy, by a file put back.  It is added with its
 	 * switch off (link_unit()), so nothing is downloaded. */

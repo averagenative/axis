@@ -205,7 +205,9 @@ look_album(
 		return TRUE;
 	undo->albums++;
 	undo->can += can;
-	undo->bytes += bytes;
+	/* (An album that goes back whole is read whole first, and each of its
+	 * files once more as it goes back.) */
+	undo->bytes += partial ? bytes : 2 * bytes;
 	g_string_append_printf(ids, "%s%s", ids->len > 1 ? "," : "", row);
 	g_string_append_printf(held, "%s%s", held->len > 1 ? "," : "", own->str);
 	return TRUE;
@@ -331,7 +333,8 @@ confirm_on(
 	g_autofree gchar *run = int_text(undo->run);
 	g_autofree gchar *album = undo->tag_album != 0 ? int_text(undo->tag_album) : NULL;
 	g_autofree gchar *undo_id = NULL;
-	const gchar *params[4] = { run, album, undo->partial ? "true" : "false", by };
+	g_autofree gchar *albums = int_text(undo->albums);
+	const gchar *params[5] = { run, album, undo->partial ? "true" : "false", by, albums };
 	const gchar *ids[2] = { undo->ids, NULL };
 	gboolean active = FALSE;
 
@@ -346,8 +349,8 @@ confirm_on(
 	 * album is removed.  In the order of their ids, as two presses must.) */
 	if (!axis_db_conn_exec(conn, "SELECT id FROM music_album WHERE id IN (SELECT album_id FROM music_tag_album"
 	        " WHERE id = ANY ($1::bigint[])) ORDER BY id FOR UPDATE", 1, ids, NULL, error) ||
-	    !axis_db_conn_exec(conn, "INSERT INTO music_tag_undo (run_id, tag_album_id, partial, confirmed_by)"
-	        " VALUES ($1::bigint, $2::bigint, $3::boolean, $4) RETURNING id", 4, params, &row, error))
+	    !axis_db_conn_exec(conn, "INSERT INTO music_tag_undo (run_id, tag_album_id, partial, confirmed_by, albums)"
+	        " VALUES ($1::bigint, $2::bigint, $3::boolean, $4, $5::integer) RETURNING id", 5, params, &row, error))
 		return FALSE;
 	*id = row_int(row, 0, 0);
 	undo_id = int_text(*id);

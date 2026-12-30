@@ -984,6 +984,14 @@ axis_music_fix_looks_right(
 	GError      **error
 );
 
+/* The run that goes on, if any, as axis_music_fix_run_stop() stops it: Fix tags
+ * was switched off.  Its yes does not outlive the switch. */
+gboolean
+axis_music_fix_run_stop_any(
+	AxisMusic  *self,
+	GError    **error
+);
+
 /* Asks the run @run to stop after the album in hand. */
 gboolean
 axis_music_fix_run_stop(
@@ -1688,8 +1696,9 @@ axis_music_remove(
  *   name on their disk (a hard link), which Axis never moves
  * @busy: an import or a download of the album is open
  * @retention_s: how long the recycle folder keeps a file, as set now
- * @undo_says: (nullable): what becomes of the originals that Fix tags holds of
- *   the album: its undo goes with it
+ * @originals: what becomes of the originals that Fix tags keeps of it when the
+ *   songs stay where they are; %NULL: it keeps none
+ * @originals_alone: the same, when the songs go to the recycle folder
  * @digest: of what the page states: the album's name, @retention_s, every
  *   file that goes (its id, inode, size, number of names and path), every
  *   file that stays (its id and path) and every second copy
@@ -1714,7 +1723,8 @@ typedef struct
 	guint      linked;
 	gboolean   busy;
 	gint64     retention_s;
-	gchar     *undo_says;
+	gchar     *originals;
+	gchar     *originals_alone;
 	gchar     *digest;
 } AxisMusicRemoval;
 
@@ -2068,6 +2078,8 @@ axis_music_follow_album_free(AxisMusicFollowAlbum *album);
  * @with_files: the albums it added that have a file (never removed)
  * @downloading: the albums it added with no file yet but a download sent or
  *   waiting to be imported (not removed either)
+ * @originals: what becomes of the originals that Fix tags keeps of @removable;
+ *   %NULL: it keeps none
  *
  * What stopping a follow does, for its confirmation pages.
  */
@@ -2077,6 +2089,7 @@ typedef struct
 	GPtrArray       *removable;
 	guint            with_files;
 	guint            downloading;
+	gchar           *originals;
 } AxisMusicFollowPlan;
 
 void

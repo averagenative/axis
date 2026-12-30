@@ -608,6 +608,19 @@ music_fix_run(
 	return g_strdup("That run of Fix tags is no longer new.");
 }
 
+/* Songs that were not as a run of Fix tags left them: they are again, a person
+ * decided, or a week passed. */
+static gchar *
+music_fix_kept(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	(void)alone;
+	if (end->probed && end->gone)
+		return g_strdup("The record of that run of Fix tags is gone, with its album.");
+	return g_strdup("Axis no longer tells you of songs that were not as that run of Fix tags left them.");
+}
+
 /* A run of Fix tags that waited for room, or for a setting. */
 static gchar *
 music_fix_paused(
@@ -1372,6 +1385,8 @@ static const Kind catalogue[] = {
 	{ { "music.fix_album", "the runs of Fix tags", NULL, ALONE }, NULL,
 	  "No album of that run of Fix tags is written in part now%s.",
 	  "Axis no longer checks for albums that Fix tags wrote in part", NULL, NULL },
+	{ { "music.fix_kept", "the runs of Fix tags", PROBE_FIX_RUN, ALONE }, music_fix_kept, NULL,
+	  "Axis no longer checks whether songs are as Fix tags left them", NULL, NULL },
 	{ { "music.fix_paused", "the runs of Fix tags", PROBE_FIX_RUN, ALONE }, music_fix_paused, NULL,
 	  "Axis no longer checks whether Fix tags is paused", NULL, NULL },
 	{ { "music.fix_run", "the runs of Fix tags", PROBE_FIX_RUN, ALONE }, music_fix_run, NULL,

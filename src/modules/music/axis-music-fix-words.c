@@ -132,6 +132,8 @@ static const Words file_reasons[] = {
 	{ "damaged_gone", "It was damaged when the power was cut, and its original is gone" },
 	{ "original_gone", "Its original is no longer in the recycle folder" },
 	{ "original_changed", "Its original in the recycle folder is not the file that Axis kept" },
+	{ "original_damaged", "Its original lost some of its bytes when the power was cut" },
+	{ "written_since", "Another program wrote into it as Axis put it back, so it is not quite the file that it was" },
 	{ "changed_since", "It changed after Axis wrote it" },
 	{ "temp_foreign", "Another file has the temporary name that Axis writes it under" },
 	{ "names_changed", "Its names are not as Axis left them" },
@@ -143,6 +145,14 @@ static const Words file_reasons[] = {
 	{ "later_run", "A later run wrote the album again" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },
+	/* (Why its original is kept, when the look before its removal found that the
+	 * song is not as it should be.) */
+	{ "song_gone", "The song is gone from its place" },
+	{ "song_unknown", "Another file has the song's name, and no scan has seen it yet" },
+	{ "song_changed", "The song no longer has the audio of its original" },
+	{ "song_damaged", "The song is damaged, although no program wrote into it" },
+	{ "song_elsewhere", "The song is on another disk now, or in no library folder" },
+	{ "record_gone", "Axis no longer knows which song it is the original of" },
 	{ "no_exchange", "Its disk cannot exchange the names of two files" },
 	{ NULL, NULL }
 };

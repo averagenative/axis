@@ -2231,10 +2231,12 @@ remove_page_done(
 	if (n > 0) {
 		g_autofree gchar *where = axis_music_names_said(work->removal->folders, 5);
 
-		files = g_strdup_printf("Its %u audio file%s stay%s where %s %s, in %s: nothing is deleted.", n, n == 1 ? "" :
-			"s", n == 1 ? "s" : "", n == 1 ? "it" : "they", n == 1 ? "is" : "are", where);
+		files = g_strdup_printf("Its %u audio file%s stay%s where %s %s, in %s%s", n, n == 1 ? "" : "s", n == 1 ? "s" : "",
+			n == 1 ? "it" : "they", n == 1 ? "is" : "are", where, work->removal->originals == NULL ? ": nothing is deleted." :
+			".");
 	} else {
-		files = g_strdup("It has no files in a library, so nothing is deleted.");
+		files = g_strdup(work->removal->originals == NULL ? "It has no files in a library, so nothing is deleted." :
+			"It has no files in a library.");
 	}
 	if (work->facts->grab_id != 0) {
 		const gchar *release = work->facts->grab_release != NULL ? work->facts->grab_release : "its release";
@@ -2251,8 +2253,8 @@ remove_page_done(
 			work->facts->title, files);
 	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
-	if (work->removal->undo_says != NULL)
-		ADD(content, axis_web_storage_text(NULL, work->removal->undo_says));
+	if (work->removal->originals != NULL)
+		ADD(content, axis_web_storage_text("notice", work->removal->originals));
 	if (n > 0)
 		ADD(content, axis_web_storage_text(NULL, for_good ? "To remove it and delete those files for good as well, "
 			"select Remove and delete its files for good: the recycle folder keeps nothing now "
@@ -3456,10 +3458,12 @@ stop_page(
 	} else {
 		outcome = g_strdup_printf("Axis stops looking for new albums of %s, and removes the %u albums that the "
 			"follow added and that have no file. Their details stay known, and their history keeps their names. "
-			"No follow adds them again. No file is touched.%s", work->artist->name, plan->removable->len, kept > 0 ?
-			" The other albums the follow added stay." : "");
+			"No follow adds them again.%s%s", work->artist->name, plan->removable->len, plan->originals == NULL ?
+			" No file is touched." : "", kept > 0 ? " The other albums the follow added stay." : "");
 	}
 	ADD(content, axis_web_storage_text(NULL, outcome));
+	if (remove && plan->originals != NULL)
+		ADD(content, axis_web_storage_text("notice", plan->originals));
 	if (remove && plan->removable->len > 0) {
 		HtmxUl *list = htmx_ul_new();
 		guint i;

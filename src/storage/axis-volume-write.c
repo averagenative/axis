@@ -2005,6 +2005,18 @@ axis_volume_write_retire_synced(
 		synced, error);
 }
 
+static AxisVolumeWriteExchangeHook removing_hook;
+static gpointer removing_hook_data;
+
+void
+axis_volume_write_test_removing_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+){
+	removing_hook = hook;
+	removing_hook_data = data;
+}
+
 gboolean
 axis_volume_write_remove_recycled(
 	AxisVolumeGuard            *guard,
@@ -2063,6 +2075,8 @@ axis_volume_write_remove_recycled(
 		*outcome = AXIS_VOLUME_RECYCLED_CHANGED;
 		goto out;
 	}
+	if (removing_hook != NULL)
+		removing_hook(removing_hook_data);
 	if (!axis_volume_guard_writable(guard, error)) {
 		ok = FALSE;
 		goto out;

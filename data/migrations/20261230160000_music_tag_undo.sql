@@ -8,6 +8,8 @@
 --    one of them (tag_album_id).  At most one goes on, and none beside a run:
 --    whoever confirms either looks for the other under one lock.  partial:
 --    "Put back the files that can be", in an album with a file that cannot.
+--    albums: how many were confirmed; an undo that is stopped gives back those
+--    that it did not come to.
 --  - music_tag_album: its undo.  undo_over is empty while the undo still has to
 --    come to the album, or is at it; undo_left: why a file of it was not put
 --    back.  Its new state 'undone': every file that the run wrote is the
@@ -25,6 +27,7 @@ CREATE TABLE music_tag_undo (
 	tag_album_id bigint      REFERENCES music_tag_album (id) ON DELETE CASCADE,
 	state        text        NOT NULL DEFAULT 'waiting',
 	partial      boolean     NOT NULL DEFAULT false,
+	albums       integer     NOT NULL,
 	confirmed_by text        NOT NULL,
 	confirmed_at timestamptz NOT NULL DEFAULT now(),
 	stop_asked   boolean     NOT NULL DEFAULT false,
@@ -34,6 +37,7 @@ CREATE TABLE music_tag_undo (
 
 	CONSTRAINT music_tag_undo_state CHECK (state IN ('waiting', 'running', 'stopped', 'done')
 		AND (state IN ('stopped', 'done')) = (ended_at IS NOT NULL)),
+	CONSTRAINT music_tag_undo_albums CHECK (albums > 0),
 	CONSTRAINT music_tag_undo_texts CHECK (char_length(confirmed_by) BETWEEN 1 AND 200
 		AND (waits_for IS NULL OR waits_for ~ '^[a-z0-9_]{1,40}$'))
 );

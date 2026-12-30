@@ -645,6 +645,7 @@ axis_music_follow_plan_free(AxisMusicFollowPlan *plan)
 		return;
 	axis_music_follow_free(plan->follow);
 	g_clear_pointer(&plan->removable, g_ptr_array_unref);
+	g_free(plan->originals);
 	g_free(plan);
 }
 
@@ -724,6 +725,19 @@ axis_music_follow_plan(
 	if (conn == NULL)
 		return FALSE;
 	ok = read_albums(conn, follow->id, made->removable, &made->with_files, &made->downloading, error);
+	if (ok) {
+		g_autoptr(GString) ids = g_string_new("{");
+		AxisMusicFixOriginals originals;
+		guint i;
+
+		for (i = 0; i < made->removable->len; i++)
+			g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "",
+				((const AxisMusicFollowAlbum *)g_ptr_array_index(made->removable, i))->album_id);
+		g_string_append_c(ids, '}');
+		ok = axis_music_fix_originals_of(conn, ids->str, &originals, error);
+		if (ok)
+			made->originals = axis_music_fix_originals_say(&originals, FALSE, axis_music_recycle_retention(self));
+	}
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		return FALSE;

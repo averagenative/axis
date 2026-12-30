@@ -242,6 +242,18 @@ test_nested(void)
 	g_assert_cmpint(value, ==, AXIS_PLUGIN_CALL_REFUSED);
 }
 
+/* The frees of the abandoned call's data alone.  Not freed: a faulted thread
+ * of an earlier test may free its call's data only now, since the last of the
+ * two that hold a call frees it. */
+static gint abandoned_freed;
+
+static void
+abandoned_free(gpointer d)
+{
+	g_atomic_int_inc(&abandoned_freed);
+	g_free(d);
+}
+
 /* Abandoned: the caller is let go at the deadline, what the call owns stays
  * until it returns, and the thread is used again afterwards. */
 static void
@@ -249,24 +261,24 @@ abandon(AxisFaultGuardFunc func)
 {
 	guint lost = axis_plugin_thread_get_lost(NULL);
 	guint running = 0;
-	gint before;
 	gint64 start = g_get_monotonic_time();
 
 	g_atomic_int_set(&let_go, 0);
 	g_atomic_int_set(&entered, 0);
 	g_mutex_lock(&never);
-	before = g_atomic_int_get(&freed);
-	g_assert_cmpint(call(func, 100, NULL), ==, AXIS_PLUGIN_CALL_TIMEOUT);
+	g_atomic_int_set(&abandoned_freed, 0);
+	g_assert_cmpint(axis_plugin_thread_call("example", func, data_new(), abandoned_free, code, code_length, 100, NULL, NULL),
+		==, AXIS_PLUGIN_CALL_TIMEOUT);
 	g_assert_cmpint(g_get_monotonic_time() - start, >=, 100000);
 	g_assert_cmpuint(axis_plugin_thread_get_lost(&running), ==, lost + 1);
 	g_assert_cmpuint(running, ==, 1);
 	g_usleep(50000);
-	g_assert_cmpint(g_atomic_int_get(&freed), ==, before);
+	g_assert_cmpint(g_atomic_int_get(&abandoned_freed), ==, 0);
 	g_assert_cmpint(call(body_ok, 10000, NULL), ==, AXIS_PLUGIN_CALL_OK);
 	g_atomic_int_set(&let_go, 1);
 	g_mutex_unlock(&never);
 	wait_lost(lost);
-	while (g_atomic_int_get(&freed) != before + 1)
+	while (g_atomic_int_get(&abandoned_freed) != 1)
 		g_usleep(1000);
 }
 
