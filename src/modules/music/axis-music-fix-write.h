@@ -87,6 +87,7 @@ typedef struct
 	gint64           retention_s;	/* of Axis's file, where an original went back */
 	gboolean         claimed;	/* (axis_music_fix_writer_open()'s) */
 	gboolean         locked;	/* against a scan of the disk */
+	gboolean         placeless;	/* a song whose library folder is gone is loaded too, without its paths */
 	gboolean         looks;		/* the album is over: an original that changed since stays where it is */
 } AxisMusicFixWriter;
 
@@ -199,7 +200,9 @@ axis_music_fix_writer_close(AxisMusicFixWriter *writer);
 /* The songs of the row @tag_album of music_tag_album, in the order of their
  * paths; those only that the comparison did not leave as they are.  @now: each
  * at the path that the index has for it now, where a rename may have moved it;
- * else at the plan's, the only one that a run writes. */
+ * else at the plan's, the only one that a run writes.  One without a place is an
+ * error; with @writer's placeless it has no root_path, and nothing but
+ * axis_music_fix_song_undo_look() may be asked of it. */
 GPtrArray *
 axis_music_fix_songs_load(
 	AxisMusicFixWriter *writer,

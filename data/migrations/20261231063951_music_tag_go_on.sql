@@ -9,13 +9,12 @@
 --  - music_tag_run.gone_on, gone_on_by, gone_on_at: how often a person had it go
 --    on, who did last, and when.
 --  - music_tag_run.left_albums: how many albums it had not come to when it
---    ended.  left_out: how many of those were not taken up again when it went
---    on, since they had changed.
+--    ended; empty for a run that ended before this migration, of which nobody
+--    knows it, so that it does not go on.  left_out: how many of those were not
+--    taken up again when it went on, since they had changed.
 --  - music_tag_album.left_by: the run that ended before it came to the album.
 --    The album is not confirmed any more (its run_id is empty), and the next
 --    confirmation that takes it, of that run or of another, empties this.
---    Albums that a run left before this migration have none, so such a run
---    does not go on.
 --
 -- On a live database: columns that no row is written again for (each is empty,
 -- or has a constant default), under ACCESS EXCLUSIVE on music_tag_run and
@@ -25,11 +24,14 @@ ALTER TABLE music_tag_run
 	ADD COLUMN gone_on     integer NOT NULL DEFAULT 0,
 	ADD COLUMN gone_on_by  text,
 	ADD COLUMN gone_on_at  timestamptz,
-	ADD COLUMN left_albums integer NOT NULL DEFAULT 0,
+	ADD COLUMN left_albums integer,
 	ADD COLUMN left_out    integer NOT NULL DEFAULT 0,
 	ADD CONSTRAINT music_tag_run_gone_on CHECK (gone_on >= 0 AND left_albums >= 0 AND left_out >= 0
 		AND (gone_on = 0) = (gone_on_at IS NULL) AND (gone_on = 0) = (gone_on_by IS NULL)
 		AND char_length(gone_on_by) BETWEEN 1 AND 200);
+
+-- (Not in one step: the runs that are there keep it empty.)
+ALTER TABLE music_tag_run ALTER COLUMN left_albums SET DEFAULT 0;
 
 ALTER TABLE music_tag_album
 	ADD COLUMN left_by bigint REFERENCES music_tag_run (id) ON DELETE SET NULL,

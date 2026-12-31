@@ -330,7 +330,9 @@ status_block(
 	ADD(card, axis_web_storage_text(NULL, is_state(work, "running") ? "Fix tags is writing." : is_state(work, "waiting") ?
 		"This run waits." : is_state(work, "stopped") ? "This run was stopped. The albums that it did not come to are not "
 		"confirmed any more." : "This run is done."));
-	if (!goes_on(work) && work->go.batch.albums > 0) {
+	if (!goes_on(work) && work->go.undone && work->go.batch.albums > 0) {
+		ADD(card, axis_web_storage_text(NULL, AXIS_MUSIC_FIX_UNDONE));
+	} else if (!goes_on(work) && work->go.batch.albums > 0) {
 		g_autofree gchar *left = axis_music_web_tags_counted(work->go.batch.albums, "album", "albums");
 		g_autofree gchar *of = axis_music_web_tags_counted(work->go.batch.files, "file", "files");
 		g_autofree gchar *said = g_strdup_printf("It has %s with %s left that it can go on with.%s%s", left, of,

@@ -1788,12 +1788,20 @@ A run SHALL write album by album in a background job, only within its hours and 
 - **WHEN** a run was stopped, went on and ended, and a person undoes it
 - **THEN** one confirmation puts back every album that it wrote, before and after
 
+#### Scenario: Go on after an undo of the whole run
+- **WHEN** a run was stopped, a person undid the whole of it, and opens its page
+- **THEN** there is no Go on, the page says that a new comparison and its confirmation is the way, and a post starts nothing
+
+#### Scenario: Go on after an undo of one album
+- **WHEN** a run was stopped, a person undid one of its albums, and selects Go on
+- **THEN** the page names that album as one that keeps its old tags, and the run writes the others
+
 #### Scenario: One notice
 - **WHEN** a run of 703 albums ends with 3 albums put back
 - **THEN** there is one notice, which names the run and links to its page, and none for each album
 
 ### Requirement: A library folder that Fix tags works in is not lost from under it
-While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its library folder or its disk, and SHALL say where each of its files and originals is. A person SHALL always have a way to remove them that removes no file: once the run or the undo was stopped and Axis could not finish after three tries, or once the person says that a disk which is not there is gone for good. While Fix tags holds originals of songs there, the page that removes the folder or the disk SHALL list where they are and say that an undo is no longer possible afterwards, and a removal from a page that did not say so SHALL be refused.
+While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its library folder or its disk, and SHALL say where each of its files and originals is. A person SHALL always have a way to remove them that removes no file: once the run or the undo was stopped and Axis could not finish after three tries, or once the person says that a disk which is not there is gone for good. While Fix tags holds originals of songs there, the page that removes the folder or the disk SHALL list where they are and say that an undo is no longer possible afterwards, and a removal from a page that did not say so, or that did not list every original that is there now, SHALL be refused. Axis SHALL NOT remove a disk that is there while the disk's record is the only one that says where an original without an end is. Whether a disk that a person calls gone is there SHALL be asked when no album can begin on it any more.
 
 #### Scenario: An album in hand
 - **WHEN** Axis ended while it wrote an album, and an administrator asks to remove its library folder
@@ -1802,6 +1810,22 @@ While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its 
 #### Scenario: Originals held
 - **WHEN** an administrator removes a library folder with albums that Fix tags wrote, from the page that lists their originals
 - **THEN** every song and every original stays where it is, and the run's page says where the originals are
+
+#### Scenario: A song that another program keeps open
+- **WHEN** Axis ended in the middle of a song, another program keeps that song open, and a person stops the run
+- **THEN** after three tries the song is left with both of its names, the album's other songs have their originals back, and the library folder can be removed
+
+#### Scenario: Originals added after the page was shown
+- **WHEN** a run writes another album in the library folder between the page of its removal and the press
+- **THEN** nothing is removed, and the answer names the originals that are there now
+
+#### Scenario: A disk that is back
+- **WHEN** a person says that a disk is gone for good, and it is there again with an album in hand
+- **THEN** the disk and its record of the originals stay
+
+#### Scenario: Undo of a run after one of its library folders was removed
+- **WHEN** a run wrote an album in each of two library folders, one folder is removed, and a person undoes the run
+- **THEN** the album in the other folder has its old tags again, and the page names the one that stays and why
 
 ### Requirement: Undo puts the originals back
 Within the recycle period, Undo SHALL put each original back byte for byte, holding leases on both files, after checking by SHA-256 that the file under the song's name is the one Axis wrote and that the recycled original is the one kept, by exchanging the two names in one step, and SHALL exchange them back when another program opened the song during the exchange. After a crash during an undo, Axis SHALL take both leases again and prove both files by their SHA-256 before it records the file, and SHALL put back under the song's name a file that changed since. Its look at whether a file changed since Axis wrote it SHALL take the inode and size as the change, and the times only as a hint, proven by SHA-256. An album's undo SHALL be all or nothing unless a person chooses to put back the files that can be. After the period, Undo SHALL make a plan from the values stored before the write, which a person reviews first, and on which a field changed since Axis wrote it is kept by default. A file changed since Axis wrote it SHALL NOT be undone byte for byte, and SHALL be listed. Undo SHALL be offered for an album and for a run, a run's undo of an album only when no later run wrote it, and its confirmation SHALL state the bytes it reads and how long it takes.

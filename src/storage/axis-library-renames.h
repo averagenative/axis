@@ -101,6 +101,9 @@ typedef struct
 	guint      originals;	/* so many are in @folder */
 	guint      going;	/* so many of these have an end, when Axis deletes them */
 	guint      more;	/* of the last with originals: albums that are not listed */
+	guint      elsewhere;	/* so many more of the album are of songs in other library folders */
+	gchar     *all;		/* nullable: of the last with originals: which ones there are, those not listed
+				 * too, as a digest */
 } AxisLibraryRename;
 
 /**
@@ -149,6 +152,12 @@ axis_library_renames_of_kind(
 	AxisLibraryRenameKind  kind
 );
 
+/* What a page that shows @renames lists of Fix tags, as a digest for its form:
+ * another one once an original was added, let go of or given an end, or a file
+ * changed its names.  %NULL when it lists nothing of Fix tags. */
+gchar *
+axis_library_renames_listed(GPtrArray *renames);
+
 /* Whether one of them is not to be left behind: Axis finishes it, or puts it
  * back. */
 gboolean
@@ -172,6 +181,9 @@ axis_library_renames_said(GPtrArray *renames);
  * @root: the library folder that goes, or 0
  * @volume: the disk that goes, or 0
  * @told: the page that asked said what stays where
+ * @listed: (nullable): what that page listed of Fix tags
+ *   (axis_library_renames_listed()): a removal gives up no original, and leaves no
+ *   file, that the page did not name
  * @gone: a person said that the disk is gone for good
  *
  * Why the library folder or the disk that has them cannot be removed now; *@why
@@ -184,6 +196,7 @@ axis_library_renames_refusal(
 	gint64        root,
 	gint64        volume,
 	gboolean      told,
+	const gchar  *listed,
 	gboolean      gone,
 	gchar       **why,
 	GError      **error
@@ -198,6 +211,11 @@ axis_library_renames_music_off(
 	gboolean    *off,
 	GError     **error
 );
+
+/* What a person can do about originals of albums that are no longer in Axis, which
+ * hold their disk: once it was removed, nothing would say where they are. */
+gchar *
+axis_library_renames_originals_advice(gboolean music_off);
 
 /* What a person can do about albums that are not to be left behind, for the page
  * that does not remove @what ("library folder", "disk", "album") yet and for the

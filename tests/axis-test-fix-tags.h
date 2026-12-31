@@ -54,6 +54,7 @@
 #include "modules/music/axis-music-fix-write.h"
 #include "modules/music/axis-music-tag.h"
 #include "probe/axis-probe.h"
+#include "storage/axis-library-renames.h"
 #include "storage/axis-storage.h"
 #include "storage/axis-volume-write.h"
 #include "web/axis-web.h"
@@ -1285,6 +1286,22 @@ assert_others_back(Fixture *fx)
 	assert_q(fx, "2", "SELECT count(*) FROM music_file m JOIN library_file f ON f.id = m.file_id JOIN music_tag_file t"
 		" ON t.music_file_id = m.id WHERE m.tags IS DISTINCT FROM 'axis' AND f.inode = t.inode AND f.size = t.size"
 		" AND f.rel_path NOT LIKE '%/01.mp3'");
+}
+
+/* What the page that removes the library folder @root, or the disk @volume, lists
+ * of Fix tags now: its form carries it. */
+static gchar *
+listed_now(
+	Fixture *fx,
+	gint64   root,
+	gint64   volume
+){
+	g_autoptr(GPtrArray) places = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_library_renames_place(fx->t->pool, NULL, root, volume, &places, &error));
+	g_assert_no_error(error);
+	return axis_library_renames_listed(places);
 }
 
 /* ── Two albums of one run ──────────────────────────────────────── */

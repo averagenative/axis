@@ -50,8 +50,11 @@
  * it did not come to, and those that it left without a file begun, for want of
  * room or since a program had a file open: that passes.  Not one that was
  * compared again since: what was confirmed is not its plan any more.  They are
- * of one confirmation, so that there are never more than one may cover. */
-#define GOES_ON_WITH "((a.left_by = r.id AND a.run_id IS NULL AND a.state = 'planned') OR (a.run_id = r.id AND a.state =" \
+ * of one confirmation, so that there are never more than one may cover.  A run
+ * that ended before it was noted what it left (left_albums) has none: nobody could
+ * say which albums stay out. */
+#define GOES_ON_WITH "r.left_albums IS NOT NULL AND ((a.left_by = r.id AND a.run_id IS NULL AND a.state =" \
+	" 'planned') OR (a.run_id = r.id AND a.state =" \
 	" 'not_written' AND a.reason IN ('share_full', 'never_fits', 'kept_open') AND NOT EXISTS (SELECT 1 FROM music_tag_file s" \
 	" WHERE s.tag_album_id = a.id AND s.step IS NOT NULL))) AND NOT EXISTS (SELECT 1 FROM music_tag_album n WHERE n.album_id" \
 	" = a.album_id AND n.id > a.id) AND NOT m.tags_skipped AND " AXIS_MUSIC_WEB_TAGS_CHANGES_SQL " AND NOT " \
@@ -670,9 +673,17 @@ axis_music_fix_go_on_clear(AxisMusicFixGoOn *go)
 	g_free(go->by);
 	g_free(go->blocked);
 	g_clear_pointer(&go->outs, axis_db_result_free);
+	g_clear_pointer(&go->taken_back, axis_db_result_free);
 	axis_music_fix_batch_clear(&go->batch);
 	memset(go, 0, sizeof(*go));
 }
+
+/* The run r was undone as a whole: such an undo is over, and it came to the end of
+ * the run's albums, or took one back before it was stopped.  (One of a single
+ * album says nothing of the others.) */
+#define UNDONE "EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.run_id = r.id AND u.tag_album_id IS NULL AND (u.state = 'done'" \
+	" OR (u.state = 'stopped' AND EXISTS (SELECT 1 FROM music_tag_album b WHERE b.undo_id = u.id AND b.state IN ('undone'," \
+	" 'part_written')))))"
 
 /* The run, what it wrote, and what it can go on with; @lock: under the locks of
  * a confirmation. */
@@ -702,7 +713,7 @@ go_on_load(
 	        " (r.state IN ('stopped', 'done'))::integer, array_to_string(r.field_groups, ','), r.partial::integer,"
 	        " r.keep_date::integer, coalesce(r.window_start, -1), coalesce(r.window_end, -1), r.rate_mb, r.confirmed_by,"
 	        " extract(epoch FROM r.confirmed_at)::bigint, r.left_albums,"
-	        " r.field_groups::text FROM music_tag_run r JOIN music_tag_plan p ON p.id = r.plan_id LEFT JOIN music_album m"
+	        " r.field_groups::text, (" UNDONE ")::integer FROM music_tag_run r JOIN music_tag_plan p ON p.id = r.plan_id LEFT JOIN music_album m"
 	        " ON m.id = p.album_id LEFT JOIN meta_title t ON t.id = m.title_id WHERE r.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
@@ -711,6 +722,7 @@ go_on_load(
 	go->album = row_int(row, 0, 1);
 	go->title = g_strdup(axis_db_result_get_text(row, 0, 2));
 	go->ended = row_int(row, 0, 4) != 0;
+	go->undone = row_int(row, 0, 15) != 0;
 	names = g_strsplit(axis_db_result_get_text(row, 0, 5), ",", -1);
 	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
 		for (k = 0; names[k] != NULL; k++) {
@@ -727,7 +739,10 @@ go_on_load(
 	go->at = row_int(row, 0, 12);
 	if (!axis_db_conn_exec(conn, "SELECT count(DISTINCT a.id) FILTER (WHERE a.state = 'written'), count(f.id) FILTER (WHERE"
 	        " a.state = 'written' AND f.step = 'settled') FROM music_tag_album a LEFT JOIN music_tag_file f ON f.tag_album_id ="
-	        " a.id WHERE a.run_id = $1::bigint", 1, params, &done, error))
+	        " a.id WHERE a.run_id = $1::bigint", 1, params, &done, error) ||
+	    !axis_db_conn_exec(conn, "SELECT a.album_id, t.title FROM music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN"
+	        " meta_title t ON t.id = m.title_id WHERE a.run_id = $1::bigint AND a.state = 'undone' ORDER BY a.place", 1, params,
+	        &go->taken_back, error))
 		return FALSE;
 	go->written = (guint)row_int(done, 0, 0);
 	go->written_files = (guint)row_int(done, 0, 1);
@@ -776,6 +791,10 @@ go_on_may(
 		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "Fix tags is writing already. Wait until that run is done.");
 	if (row_int(row, 0, 1) != 0)
 		return refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "An undo of Fix tags goes on. Wait until it is done.");
+	/* (A person who took back what it wrote does not have the rest written by one
+	 * press.) */
+	if (go->undone)
+		return refuse(error, AXIS_MUSIC_ERROR_REFUSED, AXIS_MUSIC_FIX_UNDONE);
 	if (go->batch.albums == 0)
 		return refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "The run has no album left that Axis can write as it was confirmed.");
 	if (!axis_music_fix_may_write(self, error) || !first_first(self, conn, plan, error))

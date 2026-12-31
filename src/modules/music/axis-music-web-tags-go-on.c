@@ -188,8 +188,9 @@ go_on_page(
 	g_autofree gchar *here = g_strconcat(run, "/go-on", NULL);
 	g_autofree gchar *written = axis_music_web_tags_counted(go->written, "album", "albums");
 	g_autofree gchar *files = axis_music_web_tags_counted(go->written_files, "file", "files");
-	g_autofree gchar *before = go->written == 0 ? g_strdup("This run has written no album.") : g_strdup_printf("This run wrote %s "
-		"of %s. Axis does not write them again.", files, written);
+	const guint undone = go->taken_back != NULL ? axis_db_result_get_n_rows(go->taken_back) : 0;
+	g_autofree gchar *before = go->written > 0 ? g_strdup_printf("This run wrote %s of %s. Axis does not write them again.", files,
+		written) : g_strdup(undone > 0 ? "No album that this run wrote whole stands any more." : "This run has written no album.");
 	HtmxNode *heading = HTMX_NODE(htmx_h1_new());
 	HtmxNode *card = axis_web_storage_card("What is left");
 	AxisWebActionRow *row = axis_web_action_row_new(request);
@@ -198,7 +199,9 @@ go_on_page(
 	ADD(content, heading);
 	ADD(content, axis_web_storage_text("tag-run", go->title));
 	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
-	if (go->batch.albums > 0)
+	if (go->undone)
+		ADD(card, axis_web_storage_text(NULL, AXIS_MUSIC_FIX_UNDONE));
+	else if (go->batch.albums > 0)
 		add_outcome(card, work);
 	else
 		ADD(card, axis_web_storage_text(NULL, "Nothing: this run has no album left that Axis can write as it was confirmed. To "
@@ -220,10 +223,21 @@ go_on_page(
 	card = axis_web_storage_card("What was written already");
 	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
 	ADD(card, axis_web_storage_text(NULL, before));
-	ADD(card, axis_web_storage_text(NULL, "It stays one run: Undo this run takes back what it wrote before and what it writes "
-		"now, while Axis has the originals."));
+	if (undone > 0) {
+		g_autofree gchar *albums = axis_music_web_tags_counted(undone, "album that this run wrote was undone",
+			"albums that this run wrote were undone");
+		g_autofree gchar *said = g_strdup_printf("%s. Axis leaves %s out: %s the old tags. To write %s, compare %s again.", albums,
+			undone == 1 ? "it" : "them", undone == 1 ? "it keeps" : "they keep", undone == 1 ? "it" : "them",
+			undone == 1 ? "it" : "them");
+
+		ADD(card, axis_web_storage_text(NULL, said));
+		ADD(card, album_list(go->taken_back, FALSE));
+	}
+	if (!go->undone)
+		ADD(card, axis_web_storage_text(NULL, "It stays one run: Undo this run takes back what it wrote before and what it "
+			"writes now, while Axis has the originals."));
 	ADD(content, card);
-	if (go->batch.albums > 0 && go->blocked != NULL) {
+	if (go->batch.albums > 0 && go->blocked != NULL && !go->undone) {
 		g_autofree gchar *said = g_strdup_printf("This run cannot go on now. %s", go->blocked);
 
 		ADD(content, axis_web_storage_text("notice", said));

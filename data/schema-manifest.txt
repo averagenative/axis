@@ -2742,7 +2742,7 @@ column	music_tag_run.gone_on_at	type=timestamp with time zone	null=yes	default=	
 column	music_tag_run.gone_on_by	type=text	null=yes	default=	identity=	generated=
 column	music_tag_run.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_tag_run.keep_date	type=boolean	null=no	default=false	identity=	generated=
-column	music_tag_run.left_albums	type=integer	null=no	default=0	identity=	generated=
+column	music_tag_run.left_albums	type=integer	null=yes	default=0	identity=	generated=
 column	music_tag_run.left_out	type=integer	null=no	default=0	identity=	generated=
 column	music_tag_run.partial	type=boolean	null=no	default=false	identity=	generated=
 column	music_tag_run.plan_id	type=bigint	null=no	default=	identity=	generated=

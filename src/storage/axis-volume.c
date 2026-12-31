@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "library/axis-library.h"
 #include "storage/axis-library-renames.h"
 #include "storage/axis-storage-private.h"
 #include "storage/axis-storage-path.h"
@@ -1000,7 +1001,51 @@ axis_storage_remove_volume(
 	gboolean      allow_unavailable,
 	GError      **error
 ){
-	return axis_storage_remove_volume_told(self, id, allow_unavailable, FALSE, error);
+	return axis_storage_remove_volume_told(self, id, allow_unavailable, FALSE, NULL, error);
+}
+
+/* Whether the disk @id, of which a person said that it is gone for good, is there
+ * (*@there), asked while Axis has an album on it in hand: a disk that came back is
+ * not gone, and the album goes on there.  Asked under the locks of its library
+ * folders, which the begin of an album takes too: none is begun after the look.
+ * One that was in hand before is worked on under the lock of the disk's files,
+ * which is had here until the end of the transaction, or not at all. */
+static gboolean
+disk_there(
+	AxisStorage  *self,
+	AxisDbConn   *conn,
+	gint64        id,
+	gboolean     *there,
+	GError      **error
+){
+	g_autoptr(GPtrArray) renames = NULL;
+	g_autoptr(GPtrArray) tags = NULL;
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+
+	*there = FALSE;
+	if (!axis_library_renames_place(NULL, conn, 0, id, &renames, error))
+		return FALSE;
+	if (!axis_library_renames_wait(renames))
+		return TRUE;
+	tags = axis_library_renames_of_kind(renames, AXIS_LIBRARY_RENAME_TAGS);
+	if (axis_library_renames_wait(tags)) {
+		g_autoptr(AxisDbResult) lock = NULL;
+		g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+		const gchar *params[1] = { id_text };
+		gboolean had = FALSE;
+
+		if (!axis_db_conn_exec(conn, "SELECT pg_try_advisory_xact_lock(" AXIS_LIBRARY_VOLUME_LOCK_KEY ")", 1, params, &lock,
+		        error))
+			return FALSE;
+		(void)axis_db_result_get_boolean(lock, 0, 0, &had);
+		if (!had) {
+			*there = TRUE;
+			return TRUE;
+		}
+	}
+	guard = axis_volume_guard_acquire(self, id, AXIS_VOLUME_INTENT_READ, NULL);
+	*there = guard != NULL;
+	return TRUE;
 }
 
 gboolean
@@ -1009,6 +1054,7 @@ axis_storage_remove_volume_told(
 	gint64        id,
 	gboolean      allow_unavailable,
 	gboolean      renames_told,
+	const gchar  *tags_listed,
 	GError      **error
 ){
 	g_autoptr(AxisVolumeInfo) record = NULL;
@@ -1047,20 +1093,6 @@ axis_storage_remove_volume_told(
 			else
 				g_propagate_error(error, local);
 			return FALSE;
-		}
-	}
-
-	/* (A disk that came back since the page was shown is not gone for good, and
-	 * an album in hand goes on there.) */
-	if (allow_unavailable) {
-		g_autoptr(GPtrArray) renames = NULL;
-
-		if (!axis_library_renames_place(self->pool, NULL, 0, id, &renames, error))
-			return FALSE;
-		if (axis_library_renames_wait(renames)) {
-			g_autoptr(AxisVolumeGuard) guard = axis_volume_guard_acquire(self, id, AXIS_VOLUME_INTENT_READ, NULL);
-
-			there = guard != NULL;
 		}
 	}
 
@@ -1112,7 +1144,9 @@ axis_storage_remove_volume_told(
 	{
 		g_autofree gchar *why = NULL;
 
-		if (!axis_library_renames_refusal(conn, 0, id, renames_told, allow_unavailable && !there, &why, error))
+		if (allow_unavailable && !disk_there(self, conn, id, &there, error))
+			goto fail;
+		if (!axis_library_renames_refusal(conn, 0, id, renames_told, tags_listed, allow_unavailable && !there, &why, error))
 			goto fail;
 		if (why != NULL) {
 			g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, why);

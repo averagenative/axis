@@ -796,7 +796,8 @@ axis_storage_remove_volume(
 /**
  * axis_storage_remove_volume_told:
  * @renames_told: as axis_storage_remove_root_told() has it; with
- *   @allow_unavailable no such album holds the volume
+ *   @allow_unavailable no such album holds the volume, unless its disk is there
+ * @tags_listed: (nullable): as axis_storage_remove_root_told() has it
  *
  * As axis_storage_remove_volume().
  *
@@ -808,6 +809,7 @@ axis_storage_remove_volume_told(
 	gint64        id,
 	gboolean      allow_unavailable,
 	gboolean      renames_told,
+	const gchar  *tags_listed,
 	GError      **error
 );
 
@@ -1140,6 +1142,8 @@ axis_storage_remove_root(
  * @renames_told: the page that asked said which files of albums that Rename
  *   albums has renamed in part, or that Fix tags left or holds originals of, stay
  *   where
+ * @tags_listed: (nullable): which ones of Fix tags it listed
+ *   (axis_library_renames_listed()); when they are others now, nothing is removed
  *
  * As axis_storage_remove_root(), which is refused too while such an album is
  * in the folder.  With @renames_told, one that Axis has no longer in hand does
@@ -1153,6 +1157,7 @@ axis_storage_remove_root_told(
 	AxisStorage  *self,
 	gint64        id,
 	gboolean      renames_told,
+	const gchar  *tags_listed,
 	GError      **error
 );
 

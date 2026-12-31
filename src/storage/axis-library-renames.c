@@ -33,6 +33,7 @@ rename_free(gpointer data)
 
 	g_free(rename->title);
 	g_free(rename->folder);
+	g_free(rename->all);
 	g_ptr_array_unref(rename->files);
 	g_free(rename);
 }
@@ -269,13 +270,21 @@ add_originals(
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autofree gchar *place = root > 0 ? g_strdup_printf("(f.root_id = %" G_GINT64_FORMAT " OR (f.id IS NULL AND o.root_id = %"
 		G_GINT64_FORMAT "))", root, root) : g_strdup_printf("c.volume_id = %" G_GINT64_FORMAT, volume);
-	g_autofree gchar *sql = g_strconcat("SELECT x.*, count(*) OVER () FROM (SELECT coalesce(a.id, 0), coalesce(a.run_id, 0) AS"
+	/* (The other originals of an album with a song in the folder that goes: they
+	 * are not given up, but the album cannot go back whole.) */
+	g_autofree gchar *elsewhere = root > 0 ? g_strdup_printf("(SELECT count(*) FROM music_tag_file g JOIN import_recycle c ON"
+		" c.id = g.recycle_id WHERE g.tag_album_id = x.id AND g.step = 'settled' AND g.root_id <> %" G_GINT64_FORMAT " AND "
+		TAGS_ORIGINAL ")", root) : g_strdup("0");
+	g_autofree gchar *sql = g_strconcat("SELECT x.*, count(*) OVER (), md5(string_agg(x.ids, ';') OVER (ORDER BY title, folder,"
+		" run, id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)), ", elsewhere, " FROM (SELECT coalesce(a.id, 0) AS"
+		" id, coalesce(a.run_id, 0) AS"
 		" run, coalesce(t.title, o.label, 'An album that is no longer in Axis') AS title, rtrim(v.path, '/') AS disk,"
-		" regexp_replace(c.recycle_path, '/[^/]*$', '') AS folder, count(*) AS n, count(c.remove_after) AS going FROM import_recycle c JOIN volume v"
+		" regexp_replace(c.recycle_path, '/[^/]*$', '') AS folder, count(*) AS n, count(c.remove_after) AS going,"
+		" string_agg(c.id || CASE WHEN c.remove_after IS NULL THEN '' ELSE ' ends' END, ',' ORDER BY c.id) AS ids FROM import_recycle c JOIN volume v"
 		" ON v.id = c.volume_id LEFT JOIN music_tag_file f ON f.recycle_id = c.id LEFT JOIN music_tag_album a"
 		" ON a.id = f.tag_album_id LEFT JOIN music_album m ON m.id = a.album_id LEFT JOIN meta_title t ON t.id = m.title_id"
 		" LEFT JOIN music_tag_original o ON o.recycle_id = c.id WHERE " TAGS_ORIGINAL " AND (a.id IS NULL OR NOT "
-		TAGS_IN_HAND ") AND ", place, " GROUP BY 1, 2, 3, 4, 5) x ORDER BY title, folder, run LIMIT "
+		TAGS_IN_HAND ") AND ", place, " GROUP BY 1, 2, 3, 4, 5) x ORDER BY title, folder, run, id LIMIT "
 		G_STRINGIFY(ORIGINALS_MOST), NULL);
 	guint i;
 
@@ -285,12 +294,17 @@ add_originals(
 		AxisLibraryRename *album = add_album(found, AXIS_LIBRARY_RENAME_ORIGINALS, rows, i);
 		g_autofree gchar *folder = axis_library_name_display(axis_db_result_get_text(rows, i, 4));
 
-		album->may_wait = TRUE;
 		album->folder = g_strconcat(axis_db_result_get_text(rows, i, 3), "/", folder, NULL);
 		album->originals = (guint)int_at(rows, i, 5);
 		album->going = (guint)int_at(rows, i, 6);
-		if (i + 1 == axis_db_result_get_n_rows(rows))
-			album->more = (guint)MAX(int_at(rows, i, 7) - (gint64)i - 1, 0);
+		/* (The record goes with the disk.  Of an album in Axis its run says where
+		 * each original is; of one that is no longer in Axis nothing does.) */
+		album->may_wait = root > 0 || album->move_album != 0 || album->going == album->originals;
+		album->elsewhere = (guint)int_at(rows, i, 10);
+		if (i + 1 == axis_db_result_get_n_rows(rows)) {
+			album->more = (guint)MAX(int_at(rows, i, 8) - (gint64)i - 1, 0);
+			album->all = g_strdup(axis_db_result_get_text(rows, i, 9));
+		}
 	}
 	return TRUE;
 }
@@ -340,6 +354,46 @@ axis_library_renames_of_kind(
 	return some;
 }
 
+/* (No text runs into the next one, and an empty one is not a missing one.) */
+static void
+add_text(
+	GChecksum   *sum,
+	const gchar *text
+){
+	g_checksum_update(sum, (const guchar *)(text != NULL ? "+" : "-"), 1);
+	g_checksum_update(sum, (const guchar *)(text != NULL ? text : ""), text != NULL ? (gssize)strlen(text) + 1 : 1);
+}
+
+gchar *
+axis_library_renames_listed(GPtrArray *renames)
+{
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	gboolean any = FALSE;
+	guint i;
+	guint k;
+
+	for (i = 0; i < renames->len; i++) {
+		const AxisLibraryRename *album = g_ptr_array_index(renames, i);
+		g_autofree gchar *head = NULL;
+
+		if (album->kind == AXIS_LIBRARY_RENAME_NAMES)
+			continue;
+		any = TRUE;
+		head = g_strdup_printf("%d %" G_GINT64_FORMAT " %d %u", (gint)album->kind, album->move_album, album->goes_on, album->originals);
+		add_text(sum, head);
+		add_text(sum, album->folder);
+		add_text(sum, album->all);
+		for (k = 0; k < album->files->len; k++) {
+			const AxisLibraryRenamesFile *file = g_ptr_array_index(album->files, k);
+
+			add_text(sum, file->was);
+			add_text(sum, file->name);
+			add_text(sum, file->or_name);
+		}
+	}
+	return any ? g_strdup(g_checksum_get_string(sum)) : NULL;
+}
+
 gboolean
 axis_library_renames_wait(GPtrArray *renames)
 {
@@ -350,6 +404,14 @@ axis_library_renames_wait(GPtrArray *renames)
 			return TRUE;
 	}
 	return FALSE;
+}
+
+gchar *
+axis_library_renames_originals_advice(gboolean music_off)
+{
+	return g_strdup_printf("%sOpen Originals that Axis keeps, under Music, Tag plans, and let them go there, or wait until their time "
+		"is over. Then you can remove the disk.", music_off ? "Music is switched off: switch it on first, under System, "
+		"Modules. " : "");
 }
 
 /* ── In words ───────────────────────────────────────────────────── */
@@ -493,9 +555,23 @@ why_of(
 ){
 	static const gchar again[] = "Open the page that removes it again: it says so, and you can remove it there.";
 	static const gchar what[] = "library folder or the disk";
-	g_autofree gchar *said = axis_library_renames_said(some);
+	g_autofree gchar *said = NULL;
 	g_autofree gchar *advice = NULL;
 
+	if (kind == AXIS_LIBRARY_RENAME_ORIGINALS && waits) {
+		g_autoptr(GPtrArray) alone = g_ptr_array_new();
+		guint i;
+
+		for (i = 0; i < some->len; i++) {
+			if (!((const AxisLibraryRename *)g_ptr_array_index(some, i))->may_wait)
+				g_ptr_array_add(alone, g_ptr_array_index(some, i));
+		}
+		said = axis_library_renames_said(alone);
+		advice = axis_library_renames_originals_advice(music_off);
+		return g_strdup_printf("Fix tags holds the original files of albums that are no longer in Axis on it, and only Axis's own "
+			"record says where they are: %s %s", said, advice);
+	}
+	said = axis_library_renames_said(some);
 	if (kind == AXIS_LIBRARY_RENAME_ORIGINALS)
 		return g_strdup_printf("Fix tags holds the original files of albums in it, for an undo: %s Once it is removed, Axis "
 			"cannot put them back. %s", said, again);
@@ -516,11 +592,13 @@ axis_library_renames_refusal(
 	gint64        root,
 	gint64        volume,
 	gboolean      told,
+	const gchar  *listed,
 	gboolean      gone,
 	gchar       **why,
 	GError      **error
 ){
 	g_autoptr(GPtrArray) renames = NULL;
+	g_autofree gchar *now = NULL;
 	gboolean waits;
 	gboolean off = FALSE;
 	guint kind;
@@ -529,7 +607,8 @@ axis_library_renames_refusal(
 	if (!axis_library_renames_place(NULL, conn, root, volume, &renames, error))
 		return FALSE;
 	waits = !gone && axis_library_renames_wait(renames);
-	if (renames->len == 0 || (told && !waits))
+	now = axis_library_renames_listed(renames);
+	if (renames->len == 0 || (told && !waits && (now == NULL || g_strcmp0(now, listed) == 0)))
 		return TRUE;
 	if (waits && !axis_library_renames_music_off(NULL, conn, &off, error))
 		return FALSE;
@@ -537,8 +616,17 @@ axis_library_renames_refusal(
 	for (kind = AXIS_LIBRARY_RENAME_NAMES; kind <= AXIS_LIBRARY_RENAME_ORIGINALS && *why == NULL; kind++) {
 		g_autoptr(GPtrArray) some = axis_library_renames_of_kind(renames, (AxisLibraryRenameKind)kind);
 
-		if (some->len > 0 && (!waits || axis_library_renames_wait(some)))
-			*why = why_of(some, (AxisLibraryRenameKind)kind, waits, off);
+		/* (Of what Rename albums left, the page said enough.) */
+		if (some->len == 0 || (waits && !axis_library_renames_wait(some)) ||
+		    (told && !waits && kind == AXIS_LIBRARY_RENAME_NAMES))
+			continue;
+		*why = why_of(some, (AxisLibraryRenameKind)kind, waits, off);
+		if (told && !waits && listed != NULL) {
+			gchar *text = g_strdup_printf("This changed since the page was shown, so nothing was removed. %s", *why);
+
+			g_free(*why);
+			*why = text;
+		}
 	}
 	return TRUE;
 }
@@ -577,12 +665,12 @@ axis_library_renames_give_up(
 		" WHERE a.state = 'written' AND a.undo_left IS NULL AND r.id = (SELECT min(f.root_id) FROM music_tag_file f JOIN"
 		" import_recycle c ON c.id = f.recycle_id WHERE f.tag_album_id = a.id AND " TAGS_ORIGINAL ") AND ", roots, NULL);
 	/* No look finds their songs again, so nothing gives them an end: a person
-	 * does, on the page of the originals that Axis keeps.  (Not of a file that
-	 * was left with two names.) */
+	 * does, on the page of the originals that Axis keeps.  Also of a file that was
+	 * left with two names, whose album's page still says which they are. */
 	g_autofree gchar *kept = g_strconcat("INSERT INTO music_tag_original (recycle_id, reason) SELECT DISTINCT c.id,"
 		" 'root_removed' FROM import_recycle c LEFT JOIN music_tag_file f ON f.recycle_id = c.id LEFT JOIN music_tag_original o"
 		" ON o.recycle_id = c.id JOIN library_root r ON r.id = coalesce(f.root_id, o.root_id) WHERE " TAGS_ORIGINAL
-		" AND c.remove_after IS NULL AND (f.id IS NULL OR f.step = 'settled') AND ", roots, " ON CONFLICT (recycle_id)"
+		" AND c.remove_after IS NULL AND (f.id IS NULL OR f.step IN ('settled', 'stuck')) AND ", roots, " ON CONFLICT (recycle_id)"
 		" DO UPDATE SET reason = EXCLUDED.reason, since = now()", NULL);
 
 	return axis_db_conn_exec(conn, kept, 0, NULL, NULL, error) &&

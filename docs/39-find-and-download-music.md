@@ -1068,7 +1068,8 @@ left it when the time of its original was over.
 To stop a run, select **Stop writing** on the page of the run or of the plan.
 Axis finishes the album in hand, or puts it back. You can take the run up again
 later: see [Go on with a run that ended early](#go-on-with-a-run-that-ended-early).
-If the disk of the album in hand is gone, Axis tries three times more, 10 minutes apart. Then it leaves the
+If the disk of the album in hand is gone, or another program keeps one of its
+songs open, Axis tries three times more, 10 minutes apart. Then it leaves the
 album written in part, and the run ends.
 
 #### Go on with a run that ended early
@@ -1087,18 +1088,23 @@ it, and leaves out one whose files or plan changed since. Compare such an album
 again to write it.
 
 It stays the same run, with the hours and the pace that you confirmed, so
-**Undo this run** puts back everything that it wrote, before and after. If you
-undo the run, it can't go on. A run that was stopped before this version of Axis
-has no **Go on**: confirm its albums again on the page of their plan.
+**Undo this run** puts back everything that it wrote, before and after.
+
+If you undo the run, it can't go on. To write its albums after all, compare them
+again, and confirm that comparison. If you undo only single albums of the run,
+it can go on: it leaves those albums out, and the page names them.
+
+A run that was stopped before this version of Axis has no **Go on**: confirm its
+albums again on the page of their plan.
 
 #### When you remove a library folder or a disk
 
 While Fix tags writes an album, a song's file has another file beside it for a
 moment, and only Axis's own record says which is which. So you can't remove the
 library folder or the disk from Axis until the album is finished. The page that
-removes it lists the files. If Axis can't reach them, stop the run or the undo.
-Axis tries three times, 10 minutes apart, and then leaves the files where they
-are. After that, you can remove the library folder. Axis deletes no file.
+removes it lists the files. If Axis can't reach them, or another program keeps
+one of them open, stop the run or the undo. Axis tries three times, 10 minutes
+apart, and then leaves the files where they are. After that, you can remove the library folder. Axis deletes no file.
 
 When Fix tags holds originals of songs there, the page lists the recycle folders
 that they're in. You can go on, but Axis then can't put the old tags back. The
@@ -1106,6 +1112,19 @@ originals stay on the disk, and the run's page says where, but those that Axis
 was already about to delete are deleted when their time is over. While the disk
 is in Axis, you can [let the originals go](#let-originals-go-that-axis-keeps). If you
 want the old tags again, undo the run first.
+
+The removal applies to what the page lists. If Fix tags wrote another album in
+the meantime, Axis removes nothing and names the new originals. Open the page
+again to see all of them.
+
+When only one library folder of a run is gone, **Undo this run** still puts back
+the albums in the others. It names each album that stays, and why. If an album
+has songs in the removed folder and in another one, the album can't go back
+whole. **Undo this album** can still put back the files that Axis can reach.
+
+If you removed an album from Axis while Fix tags held its originals, only Axis's
+record of the disk says where they are. You can't remove that disk while it's
+connected until you let those originals go or their time is over.
 
 #### Albums that Axis doesn't write
 

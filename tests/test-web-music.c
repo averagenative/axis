@@ -13965,6 +13965,55 @@ test_tags_go_on_room(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (music): A run that was undone does not go on.  Its page and the page of
+ * Go on say so, with no button, and a post does nothing.  When one album of it
+ * was undone, the page names it, and the rest can go on.
+ */
+static void
+test_tags_go_on_undone(Fixture *fx, gconstpointer data)
+{
+	static const gchar page[] = "/music/tags/runs/1";
+	static const gchar path[] = "/music/tags/runs/1/go-on";
+	static const gchar why[] = "This run was undone, so it does not go on.";
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *body = NULL;
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 4);
+	axis_test_db_exec(fx->t->db, STOPPED_RUN);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_tag_undo (run_id, tag_album_id, confirmed_by, albums, state, ended_at) SELECT 1,"
+		" id, 'bob', 1, 'done', now() FROM music_tag_album WHERE state = 'written'; UPDATE music_tag_album SET state = 'undone'"
+		" WHERE state = 'written'");
+	reply = get_as(fx, fx->admin, path);
+	assert_lacks(reply.body, why);
+	assert_contains(reply.body, "No album that this run wrote whole stands any more.");
+	assert_contains(reply.body, "1 album that this run wrote was undone. Axis leaves it out: it keeps the old tags.");
+	assert_csp_clean(reply.body);
+	save_page("tag-go-on-album-undone.html", reply.body);
+	axis_test_reply_clear(&reply);
+	digest = write_digest(fx, path);
+	body = g_strdup_printf("digest=%s", digest);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_undo SET tag_album_id = NULL");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, why);
+	assert_lacks(reply.body, "that it can go on with");
+	assert_lacks(reply.body, ">Go on</a>");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, why);
+	assert_lacks(reply.body, "It stays one run");
+	assert_lacks(reply.body, "name=\"digest\"");
+	assert_csp_clean(reply.body);
+	save_page("tag-go-on-undone.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", path, body);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT gone_on FROM music_tag_run"), ==, 0);
+}
+
+/*
  * Spec (music): A library folder with an album in hand stays.  The pages that
  * remove a library folder and its disk say which album Fix tags has in hand and
  * where its files are, with no button; and later, which originals it holds, with
@@ -13975,6 +14024,8 @@ test_tags_root(Fixture *fx, gconstpointer data)
 {
 	g_autofree gchar *root_page = NULL;
 	g_autofree gchar *disk_page = NULL;
+	g_autofree gchar *listed = NULL;
+	g_autofree gchar *body = NULL;
 	AxisTestReply reply;
 	guint i;
 
@@ -14029,6 +14080,7 @@ test_tags_root(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "undo the run first, under Music, Tag plans.");
 	assert_contains(reply.body, ">Remove this library folder from Axis<");
 	assert_contains(reply.body, "name=\"renames_told\"");
+	listed = hidden_value(reply.body, "tags_listed");
 	assert_csp_clean(reply.body);
 	save_page("tags-root-originals.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -14039,8 +14091,27 @@ test_tags_root(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/tags/runs/1");
 	assert_lacks(reply.body, "removed from Axis");
 	axis_test_reply_clear(&reply);
+	/* What the page listed has to be what there is. */
 	reply = post_as(fx, fx->admin, "/storage/roots", root_page, "confirm=yes&renames_told=yes");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	body = g_strdup_printf("confirm=yes&renames_told=yes&tags_listed=%s", listed);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = now() + interval '1 day' WHERE id = (SELECT max(id)"
+		" FROM import_recycle)");
+	reply = post_as(fx, fx->admin, "/storage/roots", root_page, body);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "This changed since the page was shown, so nothing was removed.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = NULL");
+	reply = post_as(fx, fx->admin, "/storage/roots", root_page, body);
 	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	/* The run's undo names the albums that stay, and does not fail. */
+	reply = get_as(fx, fx->admin, "/music/tags/runs/1/undo");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "What stays as it is");
+	assert_contains(reply.body, "Its library folder was removed from Axis.");
+	assert_csp_clean(reply.body);
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/tags/runs/1");
 	assert_contains(reply.body, "Files in a library folder that was removed from Axis");
@@ -14050,8 +14121,26 @@ test_tags_root(Fixture *fx, gconstpointer data)
 	assert_csp_clean(reply.body);
 	save_page("tag-run-root-gone.html", reply.body);
 	axis_test_reply_clear(&reply);
+	/* Were its album no longer in Axis, only the disk's record would say where an
+	 * original is: a disk that is there stays. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET recycle_id = NULL");
+	reply = get_as(fx, fx->admin, disk_page);
+	assert_contains(reply.body, "Some of these originals are of albums that are no longer in Axis");
+	assert_contains(reply.body, "Open Originals that Axis keeps, under Music, Tag plans, and let them go there");
+	assert_lacks(reply.body, ">Remove this disk from Axis<");
+	assert_csp_clean(reply.body);
+	save_page("tags-disk-originals-alone.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file f SET recycle_id = c.id FROM import_recycle c WHERE c.recycle_path ="
+		" f.recycle_path");
 	/* And its disk: the row of the recycle folder is gone, not the place. */
-	reply = post_as(fx, fx->admin, "/storage", disk_page, "confirm=yes&renames_told=yes");
+	reply = get_as(fx, fx->admin, disk_page);
+	g_free(listed);
+	listed = hidden_value(reply.body, "tags_listed");
+	axis_test_reply_clear(&reply);
+	g_free(body);
+	body = g_strdup_printf("confirm=yes&renames_told=yes&tags_listed=%s", listed);
+	reply = post_as(fx, fx->admin, "/storage", disk_page, body);
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/tags/runs/1");
@@ -15013,6 +15102,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-go-on", Fixture, WITH_IMPORTS, test_tags_go_on);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-go-on-off", Fixture, WITH_IMPORTS, test_tags_go_on_off);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-go-on-room", Fixture, WITH_IMPORTS, test_tags_go_on_room);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tags-go-on-undone", Fixture, WITH_IMPORTS, test_tags_go_on_undone);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-go-on-notice", Fixture, WITH_IMPORTS, test_tags_go_on_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-root", Fixture, WITH_IMPORTS, test_tags_root);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-kept", Fixture, WITH_IMPORTS, test_tag_run_kept);

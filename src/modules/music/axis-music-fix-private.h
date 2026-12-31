@@ -287,6 +287,10 @@ axis_music_fix_run_room_of(
 guint64
 axis_music_fix_floor_bytes(AxisMusic *self);
 
+/* Of a run that a person undid as a whole. */
+#define AXIS_MUSIC_FIX_UNDONE "This run was undone, so it does not go on. To write albums that it did not write, compare them " \
+	"again, and confirm that comparison."
+
 /* Why nothing of a plan can be confirmed that has no room for an album. */
 #define AXIS_MUSIC_FIX_NO_ROOM "There is not room on the disk for the new files beside the originals that Fix tags keeps, so " \
 	"Axis would write nothing. Free some room, or raise the share of the room in Music settings."

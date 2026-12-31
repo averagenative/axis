@@ -363,7 +363,7 @@ axis_music_fix_songs_load(
 		s->outcome = g_strdup(axis_db_result_get_text(rows, i, 39));
 		s->said = g_strdup(axis_db_result_get_text(rows, i, 40));
 		s->indexed = (guint64)row_int(rows, i, 41);
-		if (!split(s)) {
+		if (!split(s) && !(w->placeless && s->root_path == NULL)) {
 			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "A song's path cannot be read.");
 			return NULL;
 		}
@@ -3411,7 +3411,9 @@ axis_music_fix_song_undo_look(
 	struct stat song_st;
 	struct stat kept_st;
 
-	if (s->step != AXIS_MUSIC_FIX_STEP_SETTLED)
+	if (s->root_path == NULL)
+		code = "root_removed";
+	else if (s->step != AXIS_MUSIC_FIX_STEP_SETTLED)
 		code = "names_changed";
 	else if (w->guard == NULL || !open_folder(w, s, NULL) || !look(s, s->dir, s->name, &song, &song_st, NULL) ||
 	         !look_kept(w, s, &kept, &kept_st, NULL))

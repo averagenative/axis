@@ -299,6 +299,7 @@ typedef struct
 	GPtrArray     *renames;		/* AxisLibraryRename: of albums in it, renamed in part */
 	gboolean       music_off;
 	gboolean       told;		/* the page said so */
+	gchar         *listed;		/* and what it listed of Fix tags, nullable */
 	GError        *error;
 } RootWork;
 
@@ -307,6 +308,7 @@ root_work_free(gpointer data)
 {
 	RootWork *work = data;
 
+	g_free(work->listed);
 	g_free(work->path);
 	g_free(work->name);
 	axis_root_info_free(work->root);
@@ -492,8 +494,7 @@ look_done(
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	axis_web_auth_add(form, axis_web_auth_hidden("confirm", "yes"));
 	axis_web_auth_add(form, axis_web_auth_hidden("return", return_value));
-	if (work->renames->len > 0)
-		axis_web_auth_add(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_TOLD, "yes"));
+	axis_web_renames_told(form, work->renames);
 	/* The way back first, the removal last and apart. */
 	actions = axis_web_action_row_new(NULL);
 	axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, back, "Cancel");
@@ -534,7 +535,7 @@ remove_run(
 	if (!axis_storage_get_root(self->storage, work->id, &work->root, &work->error))
 		return;
 	work->volume_id = work->root->volume_id;
-	axis_storage_remove_root_told(self->storage, work->id, work->told, &work->error);
+	axis_storage_remove_root_told(self->storage, work->id, work->told, work->listed, &work->error);
 }
 
 static HtmxResponse *
@@ -581,6 +582,7 @@ handle_remove(
 	work->id = id;
 	work->back_to_volume = g_strcmp0(htmx_request_get_form_value(request, "return"), "volume") == 0;
 	work->told = axis_web_storage_form_yes(request, AXIS_WEB_RENAMES_TOLD);
+	work->listed = g_strdup(htmx_request_get_form_value(request, AXIS_WEB_RENAMES_LISTED));
 	return axis_web_storage_dispatch(user_data, request, remove_run, remove_done, work,
 		root_work_free);
 }

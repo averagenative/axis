@@ -6,6 +6,7 @@
 
 #include "web/axis-web-renames.h"
 
+#include "web/axis-web-auth-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-text.h"
 
@@ -110,6 +111,13 @@ tags_card(
 			add_name(item, album->title);
 			add_words(item, count);
 			add_name(item, album->folder);
+			if (album->elsewhere > 0) {
+				g_autofree gchar *others = g_strdup_printf(". %u more of this album %s to songs in another library folder. Once "
+					"this folder is removed, the album cannot go back whole: only those files can", album->elsewhere,
+					album->elsewhere == 1 ? "belongs" : "belong");
+
+				add_words(item, others);
+			}
 			if (list == NULL) {
 				list = htmx_ul_new();
 				ADD(card, list);
@@ -180,6 +188,13 @@ axis_web_renames_place_cards(
 			"the recycle folder already has an end are deleted then. " : "");
 
 		ADD(all, tags_card(originals, "Originals that Fix tags holds", text));
+		if (!gone && axis_library_renames_wait(originals)) {
+			g_autofree gchar *advice = axis_library_renames_originals_advice(music_off);
+			g_autofree gchar *whole = g_strdup_printf("You cannot remove this %s yet. Some of these originals are of albums that are "
+				"no longer in Axis, and only Axis's own record says where they are. %s", what, advice);
+
+			ADD(all, axis_web_storage_text("notice notice-warning", whole));
+		}
 	}
 	return all;
 }
@@ -226,6 +241,19 @@ axis_web_renames_remove_card(
 	whole = g_strdup_printf("You cannot remove this %s yet. Axis has renamed the files below only in part, and only its own "
 		"record says which file is which. %s", what, advice);
 	return axis_web_renames_card(renames, whole);
+}
+
+void
+axis_web_renames_told(
+	HtmxNode  *form,
+	GPtrArray *renames
+){
+	g_autofree gchar *listed = axis_library_renames_listed(renames);
+
+	if (renames->len > 0)
+		ADD(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_TOLD, "yes"));
+	if (listed != NULL)
+		ADD(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_LISTED, listed));
 }
 
 gboolean

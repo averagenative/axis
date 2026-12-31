@@ -993,6 +993,9 @@ axis_music_fix_run_confirm(
  *   were compared again, skipped, or taken by another run
  * @outs: of those, the ones whose plan is still there: the album, its title, and
  *   why, a word of axis_music_fix_album_reason_words()
+ * @undone: whether a person undid the whole run: it does not go on any more
+ * @taken_back: the albums that it wrote and that were undone since, each with its
+ *   title: they stay out
  * @blocked: (nullable): why it cannot go on now
  */
 typedef struct
@@ -1011,6 +1014,8 @@ typedef struct
 	guint              again;
 	guint              out;
 	AxisDbResult      *outs;
+	gboolean           undone;
+	AxisDbResult      *taken_back;
 	gchar             *blocked;
 } AxisMusicFixGoOn;
 

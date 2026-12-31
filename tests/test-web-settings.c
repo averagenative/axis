@@ -999,6 +999,34 @@ test_schema_page(Fixture *fx, gconstpointer data)
 
 /* ── The Database page ──────────────────────────────────────────── */
 
+/* Waits until @conn's transaction is the oldest open one of the test's database,
+ * and it stays that: whatever begins later is younger.  An older one is not the
+ * test's: the server's own autovacuum looks at the tables that the fixture has
+ * just made, in a session without a name. */
+static void
+wait_until_oldest(Fixture *fx, AxisDbConn *conn)
+{
+	const gint64 until = g_get_monotonic_time() + 60 * G_TIME_SPAN_SECOND;
+	g_autoptr(AxisDbResult) own = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *older = NULL;
+
+	g_assert_true(axis_db_conn_exec(conn, "SELECT pg_backend_pid()::text", 0, NULL, &own, &error));
+	g_assert_no_error(error);
+	older = g_strdup_printf("SELECT count(*) FROM pg_stat_activity a, pg_stat_activity own WHERE own.pid = %s AND"
+		" a.pid <> own.pid AND a.datname = own.datname AND a.xact_start <= own.xact_start",
+		axis_db_result_get_text(own, 0, 0));
+	for (;;) {
+		g_autofree gchar *n = axis_test_db_admin_query(fx->db, older);
+
+		if (strcmp(n, "0") == 0)
+			return;
+		if (g_get_monotonic_time() > until)
+			g_error("%s older transactions stay open in the test's database", n);
+		g_usleep(20 * 1000);
+	}
+}
+
 /* Spec (database): the page says how the database is doing: its health,
  * the server, the pool and the longest open transaction, to an
  * administrator only; System lists it. */
@@ -1022,6 +1050,7 @@ test_database_page(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_db_conn_begin(conn, &error));
 	g_assert_true(axis_db_conn_exec(conn, "SELECT count(*) FROM setting", 0, NULL, NULL, &error));
 	g_assert_no_error(error);
+	wait_until_oldest(fx, conn);
 	reply = get_as(fx, fx->admin, AXIS_WEB_DATABASE_PATH);
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(fx->pool, conn);
