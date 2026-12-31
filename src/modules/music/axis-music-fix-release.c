@@ -816,6 +816,7 @@ look_undone(
 
 	writer_of(&w, self, cancellable, boot);
 	w.looks = FALSE;
+	w.placeless = TRUE;
 	w.album = row_int(rows, at, 1);
 	w.title = row_int(rows, at, 2);
 	w.volume = row_int(rows, at, 3);
@@ -827,8 +828,7 @@ look_undone(
 	}
 	songs = axis_music_fix_songs_load(&w, row_int(rows, at, 0), TRUE, &local);
 	if (songs == NULL) {
-		/* (A song has no place any more: it is about this album alone, and the
-		 * others are looked at.) */
+		/* (It is about this album alone, and the others are looked at.) */
 		ok = local != NULL && local->domain == AXIS_MUSIC_ERROR;
 		if (ok)
 			g_message("music: the files of an album that was undone are not looked at, since its songs could not be loaded: %s",
@@ -842,6 +842,9 @@ look_undone(
 		AxisMusicFixEnd end;
 		gboolean lost = FALSE;
 
+		/* (Its library folder is gone: it holds back no other.) */
+		if (s->root_path == NULL)
+			continue;
 		if (g_cancellable_set_error_if_cancelled(cancellable, error) ||
 		    !axis_music_fix_song_undone_look(&w, s, &lost, error))
 			goto out;
@@ -875,6 +878,9 @@ out:
 /* The original y is held for a reason that a look found. */
 #define SAYS_WHY "x.reason IS NOT NULL AND y.state = 'kept' AND y.remove_after IS NULL"
 
+/* (Those of an album that is no longer in Axis are all listed, also before a look:
+ * nothing but the record of their disk says where they are, and it holds that
+ * disk.) */
 gboolean
 axis_music_fix_kept_rows(
 	AxisDbConn    *conn,
@@ -889,11 +895,15 @@ axis_music_fix_kept_rows(
 		" ON a.id = f.tag_album_id JOIN import_recycle c ON c.id = f.recycle_id WHERE " DUE " AND EXISTS (SELECT 1 FROM"
 		" music_tag_file k JOIN music_tag_original x ON x.recycle_id = k.recycle_id JOIN import_recycle y ON y.id = x.recycle_id"
 		" WHERE k.tag_album_id = a.id AND " SAYS_WHY ")) UNION SELECT c.id FROM music_tag_original o JOIN import_recycle c"
-		" ON c.id = o.recycle_id WHERE c.state = 'kept' AND c.remove_after IS NULL AND NOT EXISTS (SELECT 1 FROM music_tag_file f"
-		" WHERE f.recycle_id = c.id) AND (o.reason IS NOT NULL OR EXISTS (SELECT 1 FROM music_tag_original x JOIN import_recycle y"
-		" ON y.id = x.recycle_id WHERE x.album_id = o.album_id AND y.volume_id = c.volume_id AND " SAYS_WHY ")))"
+		" ON c.id = o.recycle_id WHERE c.state = 'kept' AND c.remove_after IS NULL AND o.reason IS NOT NULL AND NOT EXISTS (SELECT 1"
+		" FROM music_tag_file f WHERE f.recycle_id = c.id) UNION SELECT c.id FROM import_recycle c WHERE c.state = 'kept' AND"
+		" c.remove_after IS NULL AND " AN_ORIGINAL " AND NOT EXISTS (SELECT 1 FROM music_tag_file f WHERE f.recycle_id = c.id) UNION"
+		/* (Its library folder is gone: no look comes to it.) */
+		" SELECT c.id FROM music_tag_original o JOIN import_recycle c ON c.id = o.recycle_id WHERE o.reason = 'root_removed'"
+		" AND c.state = 'kept' AND c.remove_after IS NULL)"
 		" SELECT c.id, c.owner_id, c.size, o.reason, extract(epoch FROM o.since)::bigint, c.original_path, c.recycle_path,"
-		" v.name, t.title, o.label, coalesce(m.id, 0), coalesce(m.title_id, 0) FROM held h JOIN import_recycle c ON c.id = h.id"
+		" v.name, t.title, o.label, coalesce(m.id, 0), coalesce(m.title_id, 0), rtrim(v.path, '/'),"
+		" coalesce(extract(epoch FROM o.until), 0)::bigint FROM held h JOIN import_recycle c ON c.id = h.id"
 		" LEFT JOIN music_tag_original o ON o.recycle_id = c.id LEFT JOIN volume v ON v.id = c.volume_id LEFT JOIN music_album m"
 		" ON m.id = c.owner_id LEFT JOIN meta_title t ON t.id = m.title_id WHERE $1::bigint = 0 OR c.owner_id = $1::bigint"
 		" ORDER BY c.owner_id, c.recycle_path, c.id", 1, params, rows, error);

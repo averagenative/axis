@@ -104,7 +104,8 @@ add_left(
 }
 
 /* The disk of the album's files, or 0 when they are on none or on more than
- * one. */
+ * one.  (Those whose library folder is gone are on none, and hold back only
+ * themselves.) */
 static gboolean
 volume_of(
 	AxisDbConn   *conn,
@@ -118,7 +119,7 @@ volume_of(
 	*volume = 0;
 	if (!axis_db_conn_exec(conn, "SELECT DISTINCT r.volume_id FROM music_tag_file f LEFT JOIN library_file l"
 	        " ON l.id = f.library_file_id LEFT JOIN library_root r ON r.id = coalesce(l.root_id, f.root_id)"
-	        " WHERE f.tag_album_id = $1::bigint AND f.step IS NOT NULL", 1, params, &disks, error))
+	        " WHERE f.tag_album_id = $1::bigint AND f.step IS NOT NULL AND r.id IS NOT NULL", 1, params, &disks, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(disks) == 1)
 		*volume = row_int(disks, 0, 0);
@@ -156,6 +157,7 @@ look_album(
 	w.conn = conn;
 	w.album = row_int(albums, at, 1);
 	w.groups = (1u << AXIS_MUSIC_FIX_N_GROUPS) - 1;
+	w.placeless = TRUE;
 	if (row_int(albums, at, 4) != 0) {
 		undo->later++;
 		add_left(undo, w.album, title, "later_run", NULL);

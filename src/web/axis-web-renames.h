@@ -16,6 +16,9 @@ G_BEGIN_DECLS
 /* The hidden field of a confirmation's form whose page has the card below: the
  * person was told what stays where. */
 #define AXIS_WEB_RENAMES_TOLD "renames_told"
+/* And which files and originals of Fix tags it listed
+ * (axis_library_renames_listed()). */
+#define AXIS_WEB_RENAMES_LISTED "tags_listed"
 
 /* The files of @rename, each with its old name and where it is.  %NULL: every
  * one has the name that it had. */
@@ -39,6 +42,25 @@ axis_web_renames_remove_card(
 	gboolean     music_off,
 	const gchar *what,
 	const gchar *text
+);
+
+/* The cards about all of @renames (axis_library_renames_place()) on the page that
+ * removes a library folder or a disk: one for each kind.  @gone: the disk is not
+ * there, so that a person who says that it is gone for good waits for nothing.
+ * %NULL for none. */
+HtmxNode *
+axis_web_renames_place_cards(
+	GPtrArray   *renames,
+	gboolean     music_off,
+	gboolean     gone,
+	const gchar *what
+);
+
+/* Those two fields, in the @form of the page that shows these cards. */
+void
+axis_web_renames_told(
+	HtmxNode  *form,
+	GPtrArray *renames
 );
 
 /* Whether one of them is not to be left behind: Axis finishes it, or puts it

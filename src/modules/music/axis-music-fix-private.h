@@ -287,6 +287,10 @@ axis_music_fix_run_room_of(
 guint64
 axis_music_fix_floor_bytes(AxisMusic *self);
 
+/* Of a run that a person undid as a whole. */
+#define AXIS_MUSIC_FIX_UNDONE "This run was undone, so it does not go on. To write albums that it did not write, compare them " \
+	"again, and confirm that comparison."
+
 /* Why nothing of a plan can be confirmed that has no room for an album. */
 #define AXIS_MUSIC_FIX_NO_ROOM "There is not room on the disk for the new files beside the originals that Fix tags keeps, so " \
 	"Axis would write nothing. Free some room, or raise the share of the room in Music settings."
@@ -343,11 +347,12 @@ axis_music_fix_undo_end(
 );
 
 /* The originals that are kept without an end for what a look at their songs
- * found, those of the album @album or (0) of all, in the order of their albums:
+ * found, and those of albums that are no longer in Axis, looked at or not: those of the album @album or (0) of all, in the order of their albums:
  * the row's id, the album's (also of one that is gone), the size, the reason
  * (NULL: kept with another song's of the album), since when, the original's
  * path, its place in the recycle folder, the disk's name, the album's title, the
- * name it had, its id again when it is in Axis, else 0, and its title's. */
+ * name it had, its id again when it is in Axis, else 0, its title's, the path of the disk, and when the time of one of a removed
+ * album is over, else 0. */
 gboolean
 axis_music_fix_kept_rows(
 	AxisDbConn    *conn,

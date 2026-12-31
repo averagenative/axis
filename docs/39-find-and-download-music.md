@@ -1003,7 +1003,8 @@ If you remove an album from Axis, the same check decides about its originals,
 once **Keep replaced files** has passed since the removal, and at least a day. If
 a song is missing or damaged, or you moved the songs to the recycle folder with
 the album, Axis keeps the originals without an end. The page **Originals that
-Axis keeps** still lists them, with the name that the album had. They are in the
+Axis keeps** lists them from the removal on, with the name that the album had
+and where each file is. You can let them go there at any time. They are in the
 `.axis-recycle` folder at the top of the disk.
 
 #### Let originals go that Axis keeps
@@ -1015,7 +1016,8 @@ played the songs and they are fine, or if you don't want the album any more:
 1. Open **Media**, then **Music**, then **Tag plans**.
 2. In the **Originals that Axis keeps** card, select **See these originals**.
    The card is there only while Axis keeps such originals. The page says for
-   each album which file is the reason, and since when.
+   each album why Axis keeps them, where each file is, and whether Axis deletes
+   them by itself later.
 3. Select **Let these originals go** for one album, or **Let all of these
    originals go** at the end of the page.
 4. Read how many originals go, of which albums, and when. Then select **Let
@@ -1049,8 +1051,8 @@ written, there is no button.
 An import comes first. When an import waits for room on a disk, or something
 else took the room that Fix tags leaves free, the run pauses on that disk, and
 a notice says so. Axis looks again every 10 minutes. If the other files are to
-stay there, stop the run and confirm the albums again: Axis then measures the
-room anew.
+stay there, stop the run, and then select **Go on**: Axis then measures the room
+anew.
 
 If you switch Fix tags off, the run ends too, as with **Stop writing**.
 
@@ -1066,10 +1068,77 @@ written in part. A third one names the albums with a song that wasn't as Fix tag
 left it when the time of its original was over.
 
 To stop a run, select **Stop writing** on the page of the run or of the plan.
-Axis finishes the album in hand, or puts it back. The albums that it didn't
-come to need a new confirmation, on a page that you open again. If the disk of
-the album in hand is gone, Axis tries three times more, 10 minutes apart. Then it leaves the
+Axis finishes the album in hand, or puts it back. You can take the run up again
+later: see [Go on with a run that ended early](#go-on-with-a-run-that-ended-early).
+If the disk of the album in hand is gone, or another program keeps one of its
+songs open, Axis tries three times more, 10 minutes apart. Then it leaves the
 album written in part, and the run ends.
+
+#### Go on with a run that ended early
+
+A run can end before it wrote all of its albums: you stopped it, you switched
+Fix tags off, or there wasn't room. To write the rest:
+
+1. Open the run's page, and select **Go on**.
+2. Read the page that opens. It says how many albums and files are left, how
+   much room they need on each disk, what the run has already written, and which
+   albums it leaves out and why.
+3. Select **Go on** there.
+
+Axis writes no album twice. It compares each album again just before it writes
+it, and leaves out one whose files or plan changed since. Compare such an album
+again to write it. An album whose library folder you removed stays out too.
+
+It stays the same run, with the hours and the pace that you confirmed, so
+**Undo this run** puts back everything that it wrote, before and after.
+
+If you undo the run, it can't go on. To write its albums after all, compare them
+again, and confirm that comparison. If you undo only single albums of the run,
+it can go on: it leaves those albums out, and the page names them, also the
+ones that were undone only in part. An undo that put back nothing, for example
+because another program kept a song open, doesn't end the run.
+
+A run that was stopped before this version of Axis has no **Go on**: confirm its
+albums again on the page of their plan.
+
+#### When you remove a library folder or a disk
+
+While Fix tags writes an album, a song's file has another file beside it for a
+moment, and only Axis's own record says which is which. So you can't remove the
+library folder or the disk from Axis until the album is finished. The page that
+removes it lists the files. If Axis can't reach them, or another program keeps
+one of them open, stop the run or the undo. Axis tries three times, 10 minutes
+apart, and then leaves the files where they are. After that, you can remove the library folder. Axis deletes no file.
+
+When Fix tags holds originals of songs there, the page lists the recycle folders
+that they're in. You can go on, but Axis then can't put the old tags back. The
+originals stay on the disk, and the run's page says where. If you remove only the
+library folder, those that Axis was already about to delete are deleted when
+their time is over. After you remove a disk, Axis deletes nothing on it. While
+the disk is in Axis, you can [let the originals go](#let-originals-go-that-axis-keeps). If you
+want the old tags again, undo the run first.
+
+The removal applies to what the page lists. If Fix tags wrote another album in
+the meantime, Axis removes nothing and names the new originals. Open the page
+again to see all of them.
+
+When only one library folder of a run is gone, **Undo this run** still puts back
+the albums in the others. It names each album that stays, and why. If an album
+has songs in the removed folder and in another one, the album can't go back
+whole. **Undo this album** can still put back the files that Axis can reach.
+
+If you removed an album from Axis while Fix tags held its originals, only Axis's
+record of the disk says where they are. So Axis doesn't remove that disk while
+it's connected and holds such originals. There are two ways to remove it:
+
+- If you don't need the originals, [let them
+  go](#let-originals-go-that-axis-keeps). The page lists them, with where each
+  file is, as soon as the album is removed. After that, remove the disk.
+- If you want to keep them, disconnect the disk. Then open the page that removes
+  the disk, and remove it as gone for good. The page says in which folders the
+  files stay. Axis deletes none of them.
+
+#### Albums that Axis doesn't write
 
 Axis doesn't write an album in these cases, and the plan says which one it is:
 
@@ -1893,7 +1962,10 @@ it.
   the notices are covered by `tests/test-web-music.c`
   (`/web/music/tag-run-progress`, `/web/music/tag-run-notices`,
   `/web/music/tag-run-kept`, `/web/music/tag-kept-let-go`,
-  `/web/music/tag-remove-says`). Not tested: a period
+  `/web/music/tag-remove-says`).
+- A run that goes on is covered by `tests/test-music-fix-go-on.c` and
+  `/web/music/tags-go-on*`. The removal of a library folder or a disk that Fix
+  tags works in is covered by `/music/fix/root/*` and `/web/music/tags-root`. Not tested: a period
   that really passes (the tests set the time), and two disks in one run.
 - What a run does with old tags, with ID3v2.4 and ID3v2.2 tags, with a file
   without a tag, with another hard link, and with a file's mode, group, access

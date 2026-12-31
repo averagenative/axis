@@ -116,10 +116,11 @@
 	" FROM music_follow f JOIN meta_music_artist ar ON ar.id = f.artist_id WHERE f.id = $1::bigint"
 
 /* A run of Fix tags (the Music module, stage 6), by its id.  It has no name.
- * "goes_on" while it does, "later" when another one came after it, else
- * "over". */
+ * "goes_on" while it does, "later" when another one began, or went on, after
+ * it, else "over". */
 #define PROBE_FIX_RUN "SELECT NULL::text, CASE WHEN r.state IN ('waiting', 'running') THEN 'goes_on'" \
-	" WHEN EXISTS (SELECT 1 FROM music_tag_run n WHERE n.id > r.id) THEN 'later' ELSE 'over' END" \
+	" WHEN EXISTS (SELECT 1 FROM music_tag_run n WHERE (coalesce(n.gone_on_at, n.confirmed_at), n.id) >" \
+	" (coalesce(r.gone_on_at, r.confirmed_at), r.id)) THEN 'later' ELSE 'over' END" \
 	" FROM music_tag_run r WHERE r.id = $1::bigint"
 
 /* A file of an import folder of Books (stage 3), by its row's id: its path

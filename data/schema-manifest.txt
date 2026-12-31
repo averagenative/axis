@@ -2605,6 +2605,7 @@ column	music_tag_album.ended_at	type=timestamp with time zone	null=yes	default=	
 column	music_tag_album.error	type=text	null=yes	default=	identity=	generated=
 column	music_tag_album.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_tag_album.keep	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	music_tag_album.left_by	type=bigint	null=yes	default=	identity=	generated=
 column	music_tag_album.place	type=integer	null=no	default=	identity=	generated=
 column	music_tag_album.plan_id	type=bigint	null=no	default=	identity=	generated=
 column	music_tag_album.reason	type=text	null=yes	default=	identity=	generated=
@@ -2736,8 +2737,13 @@ column	music_tag_run.confirmed_at	type=timestamp with time zone	null=no	default=
 column	music_tag_run.confirmed_by	type=text	null=no	default=	identity=	generated=
 column	music_tag_run.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_tag_run.field_groups	type=text[]	null=no	default=	identity=	generated=
+column	music_tag_run.gone_on	type=integer	null=no	default=0	identity=	generated=
+column	music_tag_run.gone_on_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_tag_run.gone_on_by	type=text	null=yes	default=	identity=	generated=
 column	music_tag_run.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_tag_run.keep_date	type=boolean	null=no	default=false	identity=	generated=
+column	music_tag_run.left_albums	type=integer	null=yes	default=0	identity=	generated=
+column	music_tag_run.left_out	type=integer	null=no	default=0	identity=	generated=
 column	music_tag_run.partial	type=boolean	null=no	default=false	identity=	generated=
 column	music_tag_run.plan_id	type=bigint	null=no	default=	identity=	generated=
 column	music_tag_run.rate_mb	type=integer	null=no	default=40	identity=	generated=
@@ -4354,6 +4360,8 @@ constraint	music_tag_album.music_tag_album_album_id_fkey	type=foreign key	column
 constraint	music_tag_album.music_tag_album_candidates	type=check	definition=CHECK cardinalitycandidates <= 51 AND array_positioncandidates, NULL::bigint IS NULL	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_certain	type=check	definition=CHECK certain_by IS NULL OR certain_by = ANY ARRAY['person'::text, 'files'::text, 'only_fit'::text, 'edition_other'::text]	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_keep	type=check	definition=CHECK keep <@ ARRAY['title'::text, 'artist'::text, 'album_artist'::text, 'album'::text, 'track'::text, 'disc'::text, 'date'::text, 'original_date'::text, 'release'::text, 'compilation'::text] AND cardinalitykeep <= 10	deferrable=no	valid=yes
+constraint	music_tag_album.music_tag_album_left_by	type=check	definition=CHECK left_by IS NULL OR run_id IS NULL	deferrable=no	valid=yes
+constraint	music_tag_album.music_tag_album_left_by_fkey	type=foreign key	columns=left_by	references=music_tag_run (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_place	type=unique	columns=plan_id, place	nulls=distinct	deferrable=no	valid=yes
 constraint	music_tag_album.music_tag_album_plan_id_fkey	type=foreign key	columns=plan_id	references=music_tag_plan (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -4414,6 +4422,7 @@ constraint	music_tag_plan.music_tag_plan_root_id_fkey	type=foreign key	columns=r
 constraint	music_tag_plan.music_tag_plan_scope	type=check	definition=CHECK scope = ANY ARRAY['album'::text, 'artist'::text, 'folder'::text, 'all'::text] AND scope = 'album'::text = album_id IS NOT NULL AND scope = 'artist'::text OR artist_id IS NULL AND scope = 'folder'::text OR root_id IS NULL	deferrable=no	valid=yes
 constraint	music_tag_plan.music_tag_plan_state	type=check	definition=CHECK state = ANY ARRAY['comparing'::text, 'ready'::text, 'superseded'::text] AND state <> 'ready'::text OR compared_at IS NOT NULL AND state <> 'comparing'::text OR compared_at IS NULL	deferrable=no	valid=yes
 constraint	music_tag_plan.music_tag_plan_texts	type=check	definition=CHECK char_lengthlabel >= 1 AND char_lengthlabel <= 600 AND char_lengthmade_by >= 1 AND char_lengthmade_by <= 200	deferrable=no	valid=yes
+constraint	music_tag_run.music_tag_run_gone_on	type=check	definition=CHECK gone_on >= 0 AND left_albums >= 0 AND left_out >= 0 AND gone_on = 0 = gone_on_at IS NULL AND gone_on = 0 = gone_on_by IS NULL AND char_lengthgone_on_by >= 1 AND char_lengthgone_on_by <= 200	deferrable=no	valid=yes
 constraint	music_tag_run.music_tag_run_groups	type=check	definition=CHECK field_groups <@ ARRAY['title'::text, 'artist'::text, 'album_artist'::text, 'album'::text, 'track'::text, 'disc'::text, 'date'::text, 'original_date'::text, 'release'::text, 'compilation'::text] AND cardinalityfield_groups >= 1 AND cardinalityfield_groups <= 10	deferrable=no	valid=yes
 constraint	music_tag_run.music_tag_run_limits	type=check	definition=CHECK window_start IS NULL = window_end IS NULL AND window_start >= 0 AND window_start <= 1439 AND window_end >= 0 AND window_end <= 1439 AND window_start <> window_end AND rate_mb >= 1 AND rate_mb <= 10000 AND room_share >= 10 AND room_share <= 90	deferrable=no	valid=yes
 constraint	music_tag_run.music_tag_run_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -5108,6 +5117,7 @@ index	music_search.music_search_album	unique=no	definition=USING btree (album_id
 index	music_search.music_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	music_tag_album.music_tag_album_album	unique=no	definition=USING btree (album_id)	valid=yes
 index	music_tag_album.music_tag_album_in_hand	unique=no	definition=USING btree (id) WHERE (state = ANY (ARRAY['writing'::text, 'putting_back'::text]))	valid=yes
+index	music_tag_album.music_tag_album_left_by	unique=no	definition=USING btree (left_by) WHERE (left_by IS NOT NULL)	valid=yes
 index	music_tag_album.music_tag_album_next	unique=no	definition=USING btree (plan_id, place) WHERE (state = 'to_compare'::text)	valid=yes
 index	music_tag_album.music_tag_album_release	unique=no	definition=USING btree (release_id) WHERE (release_id IS NOT NULL)	valid=yes
 index	music_tag_album.music_tag_album_run	unique=no	definition=USING btree (run_id, place) WHERE (run_id IS NOT NULL)	valid=yes

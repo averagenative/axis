@@ -220,7 +220,7 @@ axis_music_web_write_load(
 	        " r.confirmed_by, extract(epoch FROM r.confirmed_at)::bigint, NULL, NULL, (SELECT a.said FROM music_tag_album a"
 	        "  WHERE a.run_id = r.id AND a.state IN ('planned', 'writing', 'putting_back') AND a.said IS NOT NULL"
 	        "  ORDER BY a.place LIMIT 1), extract(epoch FROM r.ended_at)::bigint FROM music_tag_run r"
-	        " WHERE r.plan_id = $1::bigint ORDER BY r.id DESC LIMIT 1", 1, ids, &w->run, error))
+	        " WHERE r.plan_id = $1::bigint ORDER BY coalesce(r.gone_on_at, r.confirmed_at) DESC, r.id DESC LIMIT 1", 1, ids, &w->run, error))
 		goto fail;
 	if (album > 0 && !axis_db_pool_exec(self->pool, "SELECT a.run_id, a.id, (EXISTS (SELECT 1 FROM music_tag_file f JOIN"
 	        " import_recycle c ON c.id = f.recycle_id WHERE f.tag_album_id = a.id AND c.state = 'kept'))::integer FROM"
@@ -431,7 +431,8 @@ axis_music_web_write_run_card(
 		} else {
 			ADD(card, axis_web_storage_text(NULL, strcmp(state, "running") == 0 ? "A run is writing albums of this "
 				"comparison." : strcmp(state, "waiting") == 0 ? "A run of this comparison waits." : strcmp(state, "stopped") == 0 ?
-				"The last run was stopped. The albums that it did not come to are not confirmed any more." :
+				"The last run was stopped. The albums that it did not come to are not confirmed any more. The run's page says whether "
+				"it can go on." :
 				"The last run is done."));
 		}
 		ADD(card, axis_web_storage_text("help", said));
@@ -463,7 +464,9 @@ axis_music_web_write_run_card(
 		const gchar *slash = file != NULL ? strrchr(file, '/') : NULL;
 		g_autofree gchar *name = file != NULL ? axis_library_name_display(slash != NULL ? slash + 1 : file) : NULL;
 		/* (Why a look at the song kept them, when their time was over.) */
-		g_autofree gchar *held = why != NULL ? g_strdup_printf("Their time is over, and Axis keeps them, without an end, "
+		g_autofree gchar *held = g_strcmp0(axis_db_result_get_text(write->run, 0, R_WHY), "root_removed") == 0 ? g_strdup(
+			"Axis keeps them without an end, because their library folder was removed from Axis.") : why != NULL ?
+			g_strdup_printf("Their time is over, and Axis keeps them, without an end, "
 			"because of the file %s: %s. Axis looks at the album again each day.", name, why) : NULL;
 		/* (Only a person's press gives them a time that is still to come.) */
 		g_autofree gchar *goes = int_at(write->run, 0, R_GOES) > 0 ? axis_web_format_time(int_at(write->run, 0, R_GOES) *
@@ -578,6 +581,9 @@ axis_music_web_write_notice(HtmxRequest *request)
 		{ "write-changed", "Nothing was confirmed and nothing is written: the plan changed since the page was shown. This is "
 		  "the plan as it is now." },
 		{ "write-goes-on", "Fix tags is writing already. This press started nothing more." },
+		{ "go-on-started", "Confirmed. The run goes on in the background, and you can leave this page." },
+		{ "go-on-changed", "Nothing was confirmed and nothing is written: what is left of this run changed since the page was "
+		  "shown. Open Go on again, if it is still here." },
 		{ "write-stopping", "Axis was told to stop writing. An album in hand is written whole or put back first." },
 		{ "write-ended", "There was nothing to stop: that run is over." },
 		{ "undo-started", "Confirmed. Axis puts the original files back in the background, and you can leave this page." },

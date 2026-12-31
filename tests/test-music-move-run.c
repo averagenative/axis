@@ -2448,17 +2448,17 @@ test_root_stays(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(error->message, "Copperfen Nights: in the folder "));
 	g_assert_nonnull(strstr(error->message, FOLDER ", 01.mp3 is at .axis-partial-"));
 	g_clear_error(&error);
-	g_assert_false(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_false(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, NULL, &error));
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
 	g_clear_error(&error);
-	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, FALSE, TRUE, &error));
+	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, FALSE, TRUE, NULL, &error));
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
 	g_clear_error(&error);
 	take_disk(fx);
-	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, FALSE, &error));
+	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, FALSE, NULL, &error));
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
 	g_clear_error(&error);
-	g_assert_true(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, TRUE, &error));
+	g_assert_true(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, TRUE, NULL, &error));
 	g_assert_no_error(error);
 	assert_moves(fx, "part_moved root_removed");
 	run_moves(fx);
@@ -2490,7 +2490,7 @@ test_root_told(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->root_id, &error));
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
 	g_clear_error(&error);
-	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, NULL, &error));
 	g_assert_no_error(error);
 	assert_moves(fx, "part_moved root_removed");
 	said = g_strdup_printf("The library folder was %s/music.", fx->disk);
@@ -2742,7 +2742,7 @@ test_new_folder_of_others(Fixture *fx, gconstpointer data)
 	after = disk_text(fx, TRUE);
 	g_assert_cmpstr(after, ==, before);
 	g_assert_false(is_in_hand(fx));
-	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, NULL, &error));
 	g_assert_no_error(error);
 }
 
@@ -3126,7 +3126,7 @@ test_unreadable(Fixture *fx, gconstpointer data)
 		run_moves(fx);
 	/* (Not before the last try.) */
 	g_assert_true(is_in_hand(fx));
-	g_assert_false(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_false(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, NULL, &error));
 	g_clear_error(&error);
 	for (i = 0; i < 3; i++)
 		run_moves(fx);
@@ -3145,8 +3145,8 @@ test_unreadable(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->root_id, &error));
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
 	g_clear_error(&error);
-	disk = axis_storage_remove_volume_told(fx->t->storage, volume, FALSE, TRUE, &disk_error);
-	root = !disk && axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error);
+	disk = axis_storage_remove_volume_told(fx->t->storage, volume, FALSE, TRUE, NULL, &disk_error);
+	root = !disk && axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, NULL, &error);
 	artist = g_path_get_dirname(fx->folder);
 	g_assert_cmpint(g_chmod(artist, 0755), ==, 0);
 	if (!disk && !root)

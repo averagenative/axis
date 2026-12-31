@@ -935,6 +935,7 @@ typedef struct
 	GPtrArray *renames;	/* (nullable) AxisLibraryRename: of albums on it, renamed in part */
 	gboolean   music_off;
 	gboolean   told;	/* remove: the page said so */
+	gchar     *listed;	/* and what it listed of Fix tags, nullable */
 	guint      status;	/* remove: the page's */
 	GError    *error;
 	GError    *roots_error;
@@ -945,6 +946,7 @@ volume_work_free(gpointer data)
 {
 	VolumeWork *work = data;
 
+	g_free(work->listed);
 	g_free(work->path);
 	if (work->roots != NULL)
 		g_ptr_array_unref(work->roots);
@@ -1163,17 +1165,14 @@ remove_page(
 	usable = axis_volume_state_is_usable(volume->state);
 	waits = usable && axis_web_renames_wait(renames);
 	if (renames->len > 0)
-		ADD(content, waits ? axis_web_renames_remove_card(renames, music_off, "disk", NULL) : axis_web_renames_card(renames,
-			"If you remove this disk, these files stay as they are, and Axis stops looking for them. The run's page under Music, "
-			"Album names keeps this list."));
+		ADD(content, axis_web_renames_place_cards(renames, music_off, !usable, "disk"));
 
 	action = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT "/remove", id);
 	back = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, id);
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	axis_web_auth_add(form, axis_web_auth_hidden("confirm", "yes"));
-	if (renames->len > 0)
-		axis_web_auth_add(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_TOLD, "yes"));
+	axis_web_renames_told(form, renames);
 	if (!usable) {
 		g_autofree gchar *why = g_strdup_printf("This disk is not online now: %s If it is "
 			"only unplugged or not mounted, bring it back instead. Remove it now only if the disk "
@@ -1204,10 +1203,7 @@ read_renames(
 	VolumeWork     *work,
 	GError        **error
 ){
-	g_autofree gchar *where = g_strdup_printf("a.root_id IN (SELECT id FROM library_root WHERE volume_id = %" G_GINT64_FORMAT
-		") AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
-
-	return axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, error) &&
+	return axis_library_renames_place(axis_storage_get_pool(self->storage), NULL, 0, work->id, &work->renames, error) &&
 		axis_library_renames_music_off(axis_storage_get_pool(self->storage), NULL, &work->music_off, error);
 }
 
@@ -1269,7 +1265,7 @@ remove_run(
 ){
 	VolumeWork *work = data;
 
-	if (!axis_storage_remove_volume_told(self->storage, work->id, work->flag, work->told, &work->error) &&
+	if (!axis_storage_remove_volume_told(self->storage, work->id, work->flag, work->told, work->listed, &work->error) &&
 	    work->error->domain == AXIS_STORAGE_ERROR && !read_renames(self, work, &work->roots_error))
 		g_warning("could not read the albums that are renamed in part: %s", work->roots_error->message);
 }
@@ -1319,6 +1315,7 @@ handle_remove(
 	work->path = g_strdup(volume->path);
 	work->flag = axis_web_storage_form_yes(request, "offline_ok");
 	work->told = axis_web_storage_form_yes(request, AXIS_WEB_RENAMES_TOLD);
+	work->listed = g_strdup(htmx_request_get_form_value(request, AXIS_WEB_RENAMES_LISTED));
 	return axis_web_storage_dispatch(self, request, remove_run, remove_done, work,
 		volume_work_free);
 }

@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * (Included once by each of these programs, whose functions these are:
- * test-music-fix-write.c, test-music-fix-release.c, test-music-fix-undo.c.)  The album is "Copperfen
+ * test-music-fix-write.c, test-music-fix-release.c, test-music-fix-undo.c,
+ * test-music-fix-go-on.c.)  The album is "Copperfen
  * Nights" by Bo Sample, three songs of one release; its rows are written by
  * SQL, as an import and recognition would leave them.  Each title, name and id
  * is made up.
@@ -53,6 +54,7 @@
 #include "modules/music/axis-music-fix-write.h"
 #include "modules/music/axis-music-tag.h"
 #include "probe/axis-probe.h"
+#include "storage/axis-library-renames.h"
 #include "storage/axis-storage.h"
 #include "storage/axis-volume-write.h"
 #include "web/axis-web.h"
@@ -1285,6 +1287,118 @@ assert_others_back(Fixture *fx)
 		" ON t.music_file_id = m.id WHERE m.tags IS DISTINCT FROM 'axis' AND f.inode = t.inode AND f.size = t.size"
 		" AND f.rel_path NOT LIKE '%/01.mp3'");
 }
+
+/* What the page that removes the library folder @root, or the disk @volume, lists
+ * of Fix tags now: its form carries it. */
+static gchar *
+listed_now(
+	Fixture *fx,
+	gint64   root,
+	gint64   volume
+){
+	g_autoptr(GPtrArray) places = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_library_renames_place(fx->t->pool, NULL, root, volume, &places, &error));
+	g_assert_no_error(error);
+	return axis_library_renames_listed(places);
+}
+
+/* ── Two albums of one run ──────────────────────────────────────── */
+
+#define SECOND_FOLDER ARTIST_FOLDER "/Tidewater Hours (2020)"
+
+/* A second album, "Tidewater Hours", with the same three songs of its own
+ * release; a plan of both, and a person's yes to it. */
+static void
+two_albums(Fixture *fx)
+{
+	static const AxisMusicFixAsk all = { ALL_GROUPS, FALSE, FALSE, -1, -1 };
+	g_autofree gchar *folder = g_build_filename(fx->disk, "music", SECOND_FOLDER, NULL);
+	g_auto(AxisMusicFixBatch) batch = { 0 };
+	g_autoptr(AxisScanResult) scan = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 run = 0;
+	guint i;
+
+	put_songs(fx, 12);
+	make_album(fx);
+	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *from = song_path(fx, i);
+		g_autofree gchar *name = g_strdup_printf("0%u.mp3", i);
+		g_autofree gchar *to = g_build_filename(folder, name, NULL);
+		g_autoptr(GBytes) bytes = bytes_of(from);
+
+		g_assert_true(g_file_set_contents(to, g_bytes_get_data(bytes, NULL), (gssize)g_bytes_get_size(bytes), NULL));
+		g_assert_cmpint(g_chmod(to, 0644), ==, 0);
+	}
+	scan = axis_test_library_scan(fx->t, fx->root_id);
+	sql(fx, "INSERT INTO meta_title (kind, provider, provider_id, title, year) VALUES ('album', 'musicbrainz',"
+		" '22222222-0000-4000-8000-000000000002', 'Tidewater Hours', 2020);"
+		"INSERT INTO meta_music_group (title_id, primary_type, releases_fetched_at, releases_whole) SELECT max(id), 'album',"
+		" now(), true FROM meta_title;"
+		"INSERT INTO meta_music_credit (title_id, artist_id, position) SELECT (SELECT max(id) FROM meta_title), id, 0 FROM"
+		" meta_music_artist;"
+		"INSERT INTO meta_music_release (title_id, mbid, title, status, release_date, date_precision, country, barcode, label,"
+		" catalogue, media_count, track_count) SELECT max(id), '11111111-0000-4000-8000-000000000002', 'Tidewater Hours',"
+		" 'official', date '2020-03-01', 'day', 'GB', '0000000000024', 'Example Records', 'EX 2', 1, 3 FROM meta_title;"
+		"INSERT INTO meta_music_medium (release_id, position, format, track_count) SELECT max(id), 1, 'CD', 3 FROM"
+		" meta_music_release;"
+		"INSERT INTO meta_music_recording (mbid, title, length_ms) SELECT '44444444-0000-4000-8000-00000000001' ||"
+		" right(mbid, 1), title, length_ms FROM meta_music_recording;"
+		"INSERT INTO meta_music_track (release_id, medium, position, mbid, title, length_ms, recording_id) SELECT (SELECT"
+		" max(id) FROM meta_music_release), 1, t.position, '55555555-0000-4000-8000-00000000001' || t.position, t.title,"
+		" t.length_ms, c.id FROM meta_music_track t JOIN meta_music_recording c ON c.mbid ="
+		" '44444444-0000-4000-8000-00000000001' || t.position;"
+		"INSERT INTO music_album (title_id, profile_id, chosen_release_id) SELECT (SELECT max(id) FROM meta_title), (SELECT"
+		" min(id) FROM music_profile), (SELECT max(id) FROM meta_music_release);"
+		"INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec, length_ms, came, sha256) SELECT"
+		" (SELECT max(id) FROM music_album), f.id, t.id, t.recording_id, 'mp3', 'mp3', t.length_ms + 40, 'identify',"
+		" repeat('a', 64) FROM library_file f JOIN meta_music_track t ON t.position::text = substring(f.rel_path FROM"
+		" '0([1-9])[.][a-z0-9]+$') WHERE f.rel_path LIKE '" SECOND_FOLDER "/%' AND t.release_id = (SELECT max(id) FROM"
+		" meta_music_release);"
+		"INSERT INTO music_disk_file (file_id, size, mtime_sec, mtime_nsec, inode, ok, codec, duration_ms, title, artist,"
+		" album_artist, album, track, track_total) SELECT f.id, f.size, f.mtime_sec, f.mtime_nsec, f.inode, true, m.codec,"
+		" m.length_ms, t.title, 'Bo Sample', 'Bo Sample', 'Old Album', t.position, 9 FROM music_file m JOIN library_file f"
+		" ON f.id = m.file_id JOIN meta_music_track t ON t.id = m.track_id WHERE f.rel_path LIKE '" SECOND_FOLDER "/%';"
+		"INSERT INTO music_disk_unit (root_id, path, shown, stamp, kind, files, file_ids, files_read, state, album_id,"
+		" title_id, release_id, release_how, release_fits, release_fits_whole) SELECT f.root_id, '" SECOND_FOLDER "', '"
+		SECOND_FOLDER "', repeat('1', 64), 'album', count(*), array_agg(f.id), true, 'sure', a.id, a.title_id,"
+		" a.chosen_release_id, 'best_fit', ARRAY[a.chosen_release_id], true FROM library_file f, music_album a WHERE f.rel_path"
+		" LIKE '" SECOND_FOLDER "/%' AND a.id = (SELECT max(id) FROM music_album) GROUP BY f.root_id, a.id");
+	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "alice", &fx->plan, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < 2; i++) {
+		const gint64 row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE state = 'to_compare' ORDER BY id"
+			" LIMIT 1");
+
+		g_assert_true(axis_music_fix_compare(fx->music, row, NULL, &error));
+		g_assert_no_error(error);
+	}
+	fx->row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album ORDER BY place LIMIT 1");
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *path = song_path(fx, i);
+
+		g_assert_cmpint(g_stat(path, &fx->st[i]), ==, 0);
+		fx->inode[i] = fx->st[i].st_ino;
+		fx->bytes[i] = bytes_of(path);
+	}
+	set_on(fx, "true");
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
+	g_assert_true(axis_music_fix_batch(fx->music, fx->plan, &all, &batch, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(batch.albums, ==, 2);
+	g_assert_true(axis_music_fix_run_confirm(fx->music, fx->plan, &all, batch.digest, "alice", &run, &error));
+	g_assert_no_error(error);
+	/* (The one whose songs the names of the tests are of comes first.) */
+	assert_q(fx, "Copperfen Nights", "SELECT t.title FROM music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN"
+		" meta_title t ON t.id = m.title_id ORDER BY a.place LIMIT 1");
+}
+
+/* The states of the run and of its albums, in their order. */
+#define STATES "SELECT concat_ws(' ', (SELECT concat_ws(' ', state, waits_for) FROM music_tag_run), string_agg(state, ' '" \
+	" ORDER BY place)) FROM music_tag_album"
 
 /* A case of one of a program's tables.  (AXIS_TEST_ADD_DB_CASE() has one place
  * for its data wherever it is written, so that in a loop every case would run

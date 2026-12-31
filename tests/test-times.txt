@@ -66,6 +66,12 @@
 # test-music-fix-release is new (the originals of Fix tags let go, and the
 # room): set from about four times the 70 seconds it took on one machine.  Then 450,
 # with the tests of its review, which more than doubled its cases (2026-12-30).
+# Then 520, with the eleven of a library folder that is removed (estimate), and
+# 610 with the fourteen of that work's review.  It took 782 seconds on GitHub with
+# those (2026-12-31); 880 with the sixteen of the second review (estimate).
+# test-music-fix-go-on is new (a run of Fix tags that goes on): set from about
+# four times the 70 seconds it took on one machine, then the 91 with the tests of
+# its review.
 # test-music-fix-undo is new (the originals of Fix tags put back at a person's
 # word): set from four times the 108 seconds it took on one machine.  Then 600,
 # with the tests of its review, one of which waits 15 seconds for a lock
@@ -199,7 +205,8 @@ test-modules 16
 test-movies 247
 test-movies-unit 0
 test-music-fix 755
-test-music-fix-release 450
+test-music-fix-go-on 370
+test-music-fix-release 880
 test-music-fix-undo 600
 test-music-move 300
 test-music-move-run 550
@@ -275,7 +282,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
-test-web-music 620
+test-web-music 655
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0

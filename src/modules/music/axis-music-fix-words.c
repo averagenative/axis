@@ -48,6 +48,7 @@ static const Words album_reasons[] = {
 	{ "compared_before", "An earlier version of Axis compared it, which did not record what a write needs. Compare it "
 	  "again." },
 	{ "several_disks", "Its files are on more than one disk." },
+	{ "root_removed", "Its library folder was removed from Axis." },
 	{ "never_fits", "There is not room on its disk to write this album beside its originals." },
 	{ "share_full", "The originals that Fix tags keeps took up its share of the room on the disk, and too many of them have no "
 	  "end to their time, because their albums are written only in part or wait for your answer, or because a song is not as it should be. Nothing of the album was "
@@ -143,6 +144,7 @@ static const Words file_reasons[] = {
 	{ "read_error", "It could not be read whole. Its disk may have damaged sectors" },
 	{ "disk_error", "Its disk refused the write" },
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
+	{ "root_removed", "Its library folder was removed from Axis" },
 	{ "not_there_now", "Its disk or its folder cannot be read now" },
 	{ "import_running", "An import of the album is running" },
 	{ "renamed_in_part", "Rename albums could give the album's files only some of their names" },
