@@ -1251,7 +1251,9 @@ publish_forward(
  * else forward to its final name, never replacing one (the move is
  * completed; *@published); else it is kept under its temporary name, noted,
  * and the import stops for a person (run->stranded).  Nothing is lost
- * either way: the file has one of its names at every moment.
+ * either way: the file has one of its names at every moment.  *@kept: it
+ * stays under its temporary name, which its row has to go on naming.  (Of
+ * this very file: run->stranded may be another one's.)
  */
 static gboolean
 settle_moved(
@@ -1259,6 +1261,7 @@ settle_moved(
 	Placed    *p,
 	gint       dir,
 	gboolean  *published,
+	gboolean  *kept,
 	GError   **error
 ){
 	g_autofree gchar *name = NULL;
@@ -1270,6 +1273,7 @@ settle_moved(
 	gint src;
 
 	*published = FALSE;
+	*kept = FALSE;
 	src = open_source_of(run, p->path, &name);
 	if (src >= 0) {
 		gboolean back = axis_volume_write_move_back(run->dest, dir, p->temp_name, ino, src, name, &local);
@@ -1288,6 +1292,7 @@ settle_moved(
 	}
 	if (run->ready_only) {
 		run->ready_kept++;
+		*kept = TRUE;
 		return TRUE;
 	}
 	if (!publish_forward(run, p, dir, &forward, &not_named, error))
@@ -1300,6 +1305,7 @@ settle_moved(
 		"name %s: %s, nor given its name in the library (%s). Nothing of it was lost; put it where it belongs by hand, "
 		"or make room for its name and retry the import.", p->temp_name, why, not_named);
 	strand(run, NULL, FALSE);
+	*kept = TRUE;
 	return TRUE;
 }
 
@@ -1761,16 +1767,15 @@ recover(
 		    fstatat(dir, p->temp_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
 		    (gint64)st.st_ino == p->temp_inode) {
 			gboolean forward = FALSE;
-			gboolean was_stranded = run->stranded;
-			const guint was_kept = run->ready_kept;
+			gboolean kept = FALSE;
 
-			if (!settle_moved(run, p, dir, &forward, error)) {
+			if (!settle_moved(run, p, dir, &forward, &kept, error)) {
 				close(dir);
 				return FALSE;
 			}
 			close(dir);
 			/* Kept under its temporary name: its row keeps the step. */
-			if ((run->stranded && !was_stranded) || run->ready_kept > was_kept)
+			if (kept)
 				continue;
 			if (forward) {
 				published = TRUE;

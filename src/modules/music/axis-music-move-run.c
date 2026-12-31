@@ -362,25 +362,21 @@ turned(
 	return g_steal_pointer(&things);
 }
 
-/* Whether the index still has one of the songs that the run renamed for the
- * album @row, wherever it is.  By none, nothing says whose the folder is, and an
- * undo would move files that the run never saw. */
+/* Whether one of the songs of @things, which are the other way round, is at the
+ * name in the album's folder that it goes back from.  By none, nothing says whose
+ * the folder is, and an undo would move files that the run never saw. */
 static gboolean
-any_song(
-	AxisDbConn  *conn,
-	gint64       row,
-	gboolean    *any,
-	GError     **error
-){
-	g_autoptr(AxisDbResult) found = NULL;
-	g_autofree gchar *id = int_text(row);
-	const gchar *params[1] = { id };
+any_song(const GPtrArray *things)
+{
+	guint i;
 
-	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_move_file f JOIN library_file l ON l.id = f.library_file_id"
-	        " AND l.state = 'present' WHERE f.move_album_id = $1::bigint AND f.kind = 'song' LIMIT 1", 1, params, &found, error))
-		return FALSE;
-	*any = axis_db_result_get_n_rows(found) > 0;
-	return TRUE;
+	for (i = 0; i < things->len; i++) {
+		const Thing *t = g_ptr_array_index(things, i);
+
+		if (t->kind == AXIS_MUSIC_MOVE_SONG && t->at != AXIS_MUSIC_MOVE_AT_LOST)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 static gboolean
@@ -420,7 +416,7 @@ undo_look_on(
 		AxisMusicMoveUndoAlbum *a = g_new0(AxisMusicMoveUndoAlbum, 1);
 		AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 		g_autofree gchar *head = NULL;
-		gboolean any = FALSE;
+		gboolean any;
 		guint k;
 
 		g_ptr_array_add(undo->albums, a);
@@ -437,9 +433,9 @@ undo_look_on(
 		}
 		if (row_bool(rows, i, 4))
 			a->code = g_strdup("renamed_since");
-		if (a->code == NULL && (!axis_music_replacing(conn, a->album, &replacing, error) ||
-		    !any_song(conn, a->row, &any, error)))
+		if (a->code == NULL && !axis_music_replacing(conn, a->album, &replacing, error))
 			return FALSE;
+		any = any_song(a->things);
 		if (a->code == NULL && (replacing != AXIS_MUSIC_REPLACING_NOT || !any)) {
 			a->code = g_strdup(replacing != AXIS_MUSIC_REPLACING_NOT ? AXIS_MUSIC_REPLACING_CODE : "replaced_since");
 			/* (The album stays whole: no file of it is one that stays behind.) */
@@ -1349,26 +1345,6 @@ lost_folders(const Hand *h)
 	return n;
 }
 
-/* Whether the index still has one of the songs of the undo @h as it was
- * confirmed. */
-static gboolean
-songs_known(
-	Hand      *h,
-	gboolean  *known,
-	GError   **error
-){
-	g_autoptr(AxisDbResult) row = NULL;
-	g_autofree gchar *id = int_text(h->row);
-	const gchar *params[1] = { id };
-
-	if (!axis_db_conn_exec(h->w.conn, "SELECT 1 FROM music_move_file f JOIN library_file l ON l.id = f.library_file_id"
-	        " AND l.state = 'present' AND l.inode = f.inode WHERE f.move_album_id = $1::bigint AND f.kind = 'song' LIMIT 1", 1,
-	        params, &row, error))
-		return FALSE;
-	*known = axis_db_result_get_n_rows(row) > 0;
-	return TRUE;
-}
-
 /* The checks of an album that is not begun, on its disk as it is now.  *@ready:
  * %FALSE when it is left (noted). */
 static gboolean
@@ -1398,14 +1374,8 @@ check(
 		return not_moved(run, h, AXIS_MUSIC_REPLACING_CODE, NULL, error);
 	if (run->undo) {
 		gboolean folder_lost = FALSE;
-		gboolean known = FALSE;
 		guint lost = 0;
 
-		/* (Its songs may have been replaced since the confirmation.) */
-		if (!songs_known(h, &known, error))
-			return FALSE;
-		if (!known)
-			return not_moved(run, h, "replaced_since", NULL, error);
 		switch (axis_music_move_locate(h, &lost, &folder_lost, error)) {
 		case AXIS_MUSIC_MOVE_END_FAILED:
 			return FALSE;
@@ -1416,6 +1386,10 @@ check(
 		}
 		if (folder_lost || (lost > 0 && lost_folders(h) > 0))
 			return not_moved(run, h, h->reason, h->said, error);
+		/* (Its songs may have been replaced or moved out since the
+		 * confirmation, whether a scan saw it yet or not.) */
+		if (!any_song(h->things))
+			return not_moved(run, h, "replaced_since", NULL, error);
 		/* (A file that went since the confirmation stays wherever it is, as
 		 * those do that its page listed.) */
 		if (lost > 0) {

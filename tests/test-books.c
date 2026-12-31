@@ -60,6 +60,7 @@
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-newznab.h"
+#include "axis-test-strand.h"
 #include "core/axis-region.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
@@ -2478,6 +2479,40 @@ test_import_relink_keeps(Fixture *fx, gconstpointer data)
 	after = q(fx, "SELECT sha256 || '|' || said_title || '|' || said_isbn FROM book_file WHERE book_id = %"
 		G_GINT64_FORMAT, book);
 	g_assert_cmpstr(after, ==, first);
+}
+
+/*
+ * A book's file that could be neither given its name nor put back (an import of
+ * a book moves one file) stays recorded, also by a next run that finds it so: it
+ * may be the only copy.  Once there is room, the book is in the library.
+ */
+static void
+test_import_stranded(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->disk, "downloads", "complete", EPUB, NULL);
+	g_autofree gchar *books = on_disk(fx, "books");
+	g_autofree gchar *filed = on_disk(fx, FILED_EPUB);
+	AxisTestStrand strand = { fx->t->db, folder, books, 0, 1, 0 };
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*a moved file could not be put back in the download*");
+	axis_import_set_hook(fx->import, axis_test_strand_hook, &strand);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	axis_import_set_hook(fx->import, NULL, NULL);
+	axis_test_strand_assert(&strand);
+	g_assert_true(axis_import_act(fx->import, import, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	axis_test_strand_assert(&strand);
+	axis_test_strand_make_room(&strand);
+	g_assert_true(axis_import_act(fx->import, import, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_IN_LIBRARY);
 }
 
 /* ── Handing a book over (stage 2) ──────────────────────────────── */
@@ -5245,6 +5280,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/language", Fixture, NULL, test_import_language);
 	AXIS_TEST_ADD_DB_CASE("/books/import/language-follows", Fixture, "region", test_import_language_follows);
 	AXIS_TEST_ADD_DB_CASE("/books/import/relink-keeps", Fixture, NULL, test_import_relink_keeps);
+	AXIS_TEST_ADD_DB_CASE("/books/import/stranded", Fixture, NULL, test_import_stranded);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/handed-over", Fixture, NULL, test_handover_handed_over);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/crash-before-rename", Fixture, NULL, test_handover_crash_before_rename);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/crash-after-rename", Fixture, NULL, test_handover_crash_after_rename);

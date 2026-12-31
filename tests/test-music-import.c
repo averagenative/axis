@@ -50,6 +50,7 @@
 #include "axis-test-download.h"
 #include "axis-test-library.h"
 #include "axis-test-musicbrainz.h"
+#include "axis-test-strand.h"
 #include "axis-test-tags.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
@@ -66,6 +67,12 @@
 #include "modules/music/axis-music-tag.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
+
+/* The program test-music-replace is this one with some cases of its own
+ * (test-music-replace.c): together they take longer than one may. */
+#ifndef ONLY_REPLACE
+#define ONLY_REPLACE FALSE
+#endif
 
 #define WAIT 5000
 #define PASSWORD AXIS_TEST_DOWNLOAD_PASSWORD
@@ -7187,15 +7194,525 @@ test_replace_extra_file(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(why, "The album also has"));
 }
 
+/* An import of an album as any other (nothing is replaced).  Two songs could
+ * each be neither given their names nor put back.  Both stay recorded, also by a
+ * next run that finds them so: each may be the only copy.  Once there is room,
+ * the album is whole. */
+static void
+test_two_stranded(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = download_dir(fx, FLAC);
+	AxisTestStrand strand = { fx->t->db, folder, fx->music_dir, 0, 2, 0 };
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *tree = NULL;
+	gint64 album;
+	gint64 id = 0;
+	guint i;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	tags_on(fx, FALSE);
+	album = copperfen(fx);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*a moved file could not be put back in the download*");
+	axis_import_set_hook(fx->import, axis_test_strand_hook, &strand);
+	said = import_tracks(fx, album, FLAC, tagged, 1, 12, &id);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GError) error = NULL;
+
+		assert_starts(said, "blocked moved_file_kept");
+		axis_test_strand_assert(&strand);
+		if (i == 1)
+			axis_test_strand_make_room(&strand);
+		g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_RETRY, 0, 0, "root", NULL, &error));
+		g_assert_no_error(error);
+		g_free(said);
+		said = run(fx, id);
+	}
+	assert_starts(said, "imported");
+	g_assert_cmpint(songs_of(fx, album), ==, 12);
+	tree = music_tree(fx);
+	g_assert_null(strstr(tree, ".axis-partial-"));
+}
+
+/* Replacing: what a crash, a person or a run does meanwhile. */
+
+/* Every song's row names a file that is there, with that inode and size, and no
+ * two rows name one. */
+static void
+assert_rows_true(Fixture *fx)
+{
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	g_assert_true(axis_db_pool_exec(fx->t->pool, "SELECT f.rel_path, f.inode, f.size, f.state FROM music_file m"
+		" JOIN library_file f ON f.id = m.file_id ORDER BY m.id", 0, NULL, &rows, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_db_result_get_n_rows(rows), ==, 12);
+	for (i = 0; i < 12; i++) {
+		g_autofree gchar *path = g_build_filename(fx->music_dir, axis_db_result_get_text(rows, i, 0), NULL);
+		GStatBuf st;
+
+		g_assert_cmpstr(axis_db_result_get_text(rows, i, 3), ==, "present");
+		if (g_stat(path, &st) != 0)
+			g_error("the row names %s, which is not there", path);
+		g_assert_cmpint((gint64)st.st_ino, ==, g_ascii_strtoll(axis_db_result_get_text(rows, i, 1), NULL, 10));
+		g_assert_cmpint((gint64)st.st_size, ==, g_ascii_strtoll(axis_db_result_get_text(rows, i, 2), NULL, 10));
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(DISTINCT file_id) FROM music_file"), ==, 12);
+}
+
+/* The scans and the recognition that follow a person's work in the folders. */
+static void
+settled(Fixture *fx)
+{
+	guint i;
+
+	for (i = 0; i < 4; i++)
+		scan_music(fx);
+	recognize(fx);
+	for (i = 0; i < 4; i++)
+		scan_music(fx);
+	/* (Recognition chooses the names that it finds.) */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_NAMING, "year-album", NULL));
+}
+
+/*
+ * The album is renamed; then 4 of its 12 songs are replaced by files of other
+ * names, and a person dismisses the rest.  Then the undo of the rename.  @data
+ * NULL: the 8 songs that kept their files take the folder back, and the new
+ * files go with it.  A person who moves those 8 out leaves only files in the
+ * folder that the run never saw, so it stays as it is, and the page of the undo
+ * says so ("before") or its run does, when they were moved after the yes
+ * ("after"; "after-scan": and a scan saw it).  Every row is true at once,
+ * without a scan.
+ */
+static void
+test_replace_rename_undo_moved_out(Fixture *fx, gconstpointer data)
+{
+	const gboolean before = g_strcmp0(data, "before") == 0;
+	const gboolean scan = before || g_strcmp0(data, "after-scan") == 0;
+	g_auto(Offer) o = { 0 };
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *code = NULL;
+	g_autofree gchar *tree = NULL;
+	g_autofree gchar *rows = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 id;
+
+	if (!tools(fx))
+		return;
+	offer_make(fx, &o, tagged_mp3);
+	names_otherwise(fx);
+	id = rename_yes(fx, rename_plan(fx));
+	state = rename_go(fx);
+	assert_starts(state, "moved");
+	confirm(fx, o.import);
+	stop_after(fx, &o, 4, TRUE);
+	act(fx, &o, AXIS_IMPORT_ACT_DISMISS);
+	assert_rows_true(fx);
+	scan_music(fx);
+	if (!before) {
+		code = rename_undo(fx, id, TRUE);
+		g_assert_cmpstr(code, ==, "");
+	}
+	if (data != NULL) {
+		g_autofree gchar *folder = q(fx, "SELECT regexp_replace(f.rel_path, '/[^/]*$', '') FROM music_file m"
+			" JOIN library_file f ON f.id = m.file_id LIMIT 1");
+		g_autofree gchar *elsewhere = g_build_filename(fx->music_dir, "Bo Sample", "Kept apart", NULL);
+		guint moved = 0;
+		guint i;
+
+		g_assert_cmpint(g_mkdir_with_parents(elsewhere, 0755), ==, 0);
+		for (i = 0; i < 12; i++) {
+			g_autofree gchar *name = g_strdup_printf("%02u - %s.mp3", i + 1, tracks[i].title);
+			g_autofree gchar *from = g_build_filename(fx->music_dir, folder, name, NULL);
+			g_autofree gchar *to = g_build_filename(elsewhere, name, NULL);
+
+			if (!g_file_test(from, G_FILE_TEST_EXISTS))
+				continue;
+			g_assert_cmpint(g_rename(from, to), ==, 0);
+			moved++;
+		}
+		g_assert_cmpuint(moved, ==, 8);
+		if (scan) {
+			settled(fx);
+			assert_rows_true(fx);
+		}
+	}
+	tree = music_tree(fx);
+	rows = q(fx, FILE_ROWS);
+	if (before) {
+		code = rename_undo(fx, id, TRUE);
+		g_assert_cmpstr(code, ==, "replaced_since");
+	} else {
+		g_free(state);
+		state = rename_go(fx);
+		g_assert_cmpstr(state, ==, data != NULL ? "not_moved replaced_since" : "moved");
+	}
+	now = music_tree(fx);
+	if (data != NULL) {
+		g_autofree gchar *rows_now = q(fx, FILE_ROWS);
+
+		g_assert_cmpstr(now, ==, tree);
+		g_assert_cmpstr(rows_now, ==, rows);
+	}
+	/* (The 8 that were moved with no scan since: the person's doing.) */
+	if (data != NULL && !scan)
+		settled(fx);
+	assert_rows_true(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_file WHERE format = 'FLAC'"), ==, 4);
+}
+
+static struct
+{
+	Fixture  *fx;
+	gint64    import;
+	gboolean  done;
+	gchar    *said;
+} press;
+
+static gboolean
+press_point(
+	gpointer     data,
+	const gchar *point
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *why = NULL;
+
+	(void)data;
+	if (strcmp(point, "checked") != 0 || press.done)
+		return TRUE;
+	press.done = TRUE;
+	why = offered(press.fx, press.import, &digest);
+	g_assert_cmpstr(why, ==, "");
+	g_assert_false(axis_music_replace_confirm(press.fx->music, press.import, digest, "root", &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_REFUSED);
+	press.said = g_strdup(error->message);
+	return TRUE;
+}
+
+/*
+ * A person presses Replace between a run's checks of the album and its
+ * beginning: the run has the album's claim, so the press is refused with the
+ * run's name as the reason, and leaves nothing, and the run does its work.
+ * @data "rename": the undo of a rename; "fix": a run of Fix tags.
+ */
+static void
+test_replace_press_during(Fixture *fx, gconstpointer data)
+{
+	const gboolean fix = strcmp(data, "fix") == 0;
+	g_auto(Offer) o = { 0 };
+	g_autofree gchar *state = NULL;
+
+	if (!tools(fx))
+		return;
+	offer_make(fx, &o, NULL);
+	names_otherwise(fx);
+	if (fix) {
+		(void)fix_yes(fx, fix_compare(fx, o.album, &state));
+	} else {
+		g_autofree gchar *code = NULL;
+		gint64 id = rename_yes(fx, rename_plan(fx));
+
+		state = rename_go(fx);
+		assert_starts(state, "moved");
+		code = rename_undo(fx, id, TRUE);
+		g_assert_cmpstr(code, ==, "");
+	}
+	g_free(state);
+	memset(&press, 0, sizeof(press));
+	press.fx = fx;
+	press.import = o.import;
+	replace_hooks.point = press_point;
+	state = fix ? fix_go(fx) : rename_go(fx);
+	replace_hooks.point = NULL;
+	g_assert_true(press.done);
+	assert_starts(press.said, fix ? "A run of Fix tags has this album's files to do, so nothing was done" :
+		"A run of Rename albums has this album's files to do, so nothing was done");
+	g_clear_pointer(&press.said, g_free);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_replace"), ==, 0);
+	assert_starts(state, fix ? "written" : "moved");
+	scan_music(fx);
+	assert_rows_true(fx);
+}
+
+/*
+ * 4 songs are replaced, and the 12th song's old file is another one by then:
+ * the import ends partly imported, and says to retry once that is put right.
+ * Until then Rename albums leaves the album out; the old file put back, a retry
+ * replaces the rest.
+ */
+static void
+test_replace_partial_retry(Fixture *fx, gconstpointer data)
+{
+	g_auto(Offer) o = { 0 };
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *aside = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	offer_make(fx, &o, tagged_mp3);
+	scan_music(fx);
+	confirm(fx, o.import);
+	stop_after(fx, &o, 4, FALSE);
+	place = g_build_filename(fx->music_dir, ALBUM_DIR "/12 - Last Ferry.mp3", NULL);
+	aside = g_strconcat(fx->t->dir, "/aside.mp3", NULL);
+	g_assert_cmpint(g_rename(place, aside), ==, 0);
+	g_assert_true(g_file_set_contents(place, "another file of a person's", -1, NULL));
+	scan_music(fx);
+	said = run(fx, o.import);
+	assert_starts(said, "partial partly_imported");
+	names_otherwise(fx);
+	(void)rename_plan(fx);
+	state = q(fx, "SELECT concat_ws(' ', state, reason) FROM music_move_album ORDER BY id DESC LIMIT 1");
+	g_assert_cmpstr(state, ==, "left being_replaced");
+	g_assert_cmpint(g_rename(aside, place), ==, 0);
+	scan_music(fx);
+	act(fx, &o, AXIS_IMPORT_ACT_RETRY);
+	goes_on(fx, &o);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_replace"), ==, 0);
+}
+
+/*
+ * A crash between the old file's second name in the recycle folder and the
+ * record of it (the row still says "moving"), then a scan, which counts both
+ * names; with @data "stranger", another program's name of the 7th song's file
+ * too.
+ */
+static void
+test_replace_link_unrecorded(Fixture *fx, gconstpointer data)
+{
+	g_auto(Offer) o = { 0 };
+	g_autofree gchar *said = NULL;
+
+	if (!tools(fx))
+		return;
+	offer_make(fx, &o, NULL);
+	confirm(fx, o.import);
+	g_assert_null(run_stopped(fx, o.import, "old_linked", 1, AXIS_IMPORT_HOOK_CRASH));
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET state = 'moving', recycle_path = NULL, remove_after = NULL"
+		" WHERE import_id IS NOT NULL");
+	if (g_strcmp0(data, "stranger") == 0) {
+		g_autofree gchar *from = g_build_filename(fx->music_dir, ALBUM_DIR "/07 - Low Fen Light.flac", NULL);
+		g_autofree gchar *to = g_build_filename(fx->disk, "seeds-still.flac", NULL);
+
+		g_assert_cmpint(link(from, to), ==, 0);
+	}
+	scan_music(fx);
+	if (data == NULL) {
+		goes_on(fx, &o);
+		assert_old_kept(fx, &o, 12);
+		return;
+	}
+	said = run(fx, o.import);
+	assert_starts(said, "dismissed nothing_wanted");
+	assert_contains(said, "hard link");
+	assert_songs_whole(fx, &o, ".flac");
+	{
+		g_autofree gchar *files = q(fx, FILE_ROWS);
+
+		g_assert_cmpstr(files, ==, o.files);
+	}
+}
+
+/*
+ * What each page promised, with the setting for kept files changed between.
+ * @data "FIX:PAGE:RUN" in days: at Fix tags, at the confirmation, at the run.
+ * Each original goes no earlier than Fix tags' own time and than the
+ * confirmation's from now, and each has an end.
+ */
+static void
+test_replace_originals_promise(Fixture *fx, gconstpointer data)
+{
+	g_auto(GStrv) days = g_strsplit(data, ":", 3);
+	g_auto(Offer) o = { 0 };
+	g_autofree gchar *sql = NULL;
+	const gint fix = atoi(days[0]);
+	const gint page = atoi(days[1]);
+	guint i;
+
+	if (!tools(fx))
+		return;
+	offer_make(fx, &o, tagged_mp3);
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *value = g_strcmp0(days[i], "0") == 0 ? g_strdup("0") : g_strdup_printf("%sd", days[i]);
+
+		import_set(fx, AXIS_IMPORT_SETTING_RETENTION, value);
+		if (i == 0)
+			(void)fix_tags(fx, &o);
+		else if (i == 1)
+			confirm(fx, o.import);
+		else
+			goes_on(fx, &o);
+	}
+	sql = g_strdup_printf("SELECT count(*) FROM import_recycle WHERE import_id IS NULL AND state = 'kept' AND remove_after"
+		" >= now() + interval '%d days' - interval '10 minutes'", MAX(MAX(fix, page), 1));
+	g_assert_cmpint(query_int(fx, sql), ==, 12);
+	g_free(sql);
+	sql = g_strdup_printf("SELECT count(*) FROM import_recycle WHERE import_id IS NOT NULL AND state = 'kept' AND remove_after"
+		" >= now() + interval '%d days' - interval '10 minutes'", page);
+	g_assert_cmpint(query_int(fx, sql), ==, 12);
+}
+
+/*
+ * Every new file is ready under its temporary name when Axis stops, and nothing
+ * is replaced yet.  A person then takes the 7th song's file away and gives the
+ * new one its name, and a scan sees it.  Axis did not replace that song: its old
+ * file is not in the recycle folder.  So the album is not as it was confirmed,
+ * nothing of it is replaced, and the person's work stays.
+ */
+static void
+test_replace_named_by_hand(Fixture *fx, gconstpointer data)
+{
+	g_auto(Offer) o = { 0 };
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *aside = NULL;
+	g_autofree gchar *temp = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	offer_make(fx, &o, NULL);
+	tags_on(fx, TRUE);
+	scan_music(fx);
+	confirm(fx, o.import);
+	g_assert_null(run_stopped(fx, o.import, "staged", 1, AXIS_IMPORT_HOOK_CRASH));
+	name = q(fx, "SELECT temp_name FROM import_file WHERE step = 'temp' AND path LIKE '%%07 - %%' ORDER BY id DESC LIMIT 1");
+	g_assert_nonnull(name);
+	temp = g_build_filename(fx->music_dir, ALBUM_DIR, name, NULL);
+	place = g_build_filename(fx->music_dir, ALBUM_DIR "/07 - Low Fen Light.flac", NULL);
+	aside = g_strconcat(fx->t->dir, "/aside.flac", NULL);
+	g_assert_cmpint(g_rename(place, aside), ==, 0);
+	g_assert_cmpint(g_rename(temp, place), ==, 0);
+	scan_music(fx);
+	before = q(fx, FILE_ROWS);
+	g_assert_cmpstr(before, !=, o.files);
+	said = run(fx, o.import);
+	assert_starts(said, "blocked half_placed: What replacing does is not what the page said when you confirmed.");
+	act(fx, &o, AXIS_IMPORT_ACT_DISMISS);
+	after = q(fx, FILE_ROWS);
+	g_assert_cmpstr(after, ==, before);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	assert_songs_there(fx, &o, ".flac");
+}
+
+/* The cases of test-music-replace: the replacing beside a scan, Rename albums,
+ * Fix tags, a person's hand and a download that is gone. */
+static void
+add_replace_cases(void)
+{
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-old-linked", Fixture, "same:tags:scan:1:old_linked",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-exchanged", Fixture, "same:tags:scan:1:exchanged",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-named", Fixture, "same:tags:scan:1:named",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-published", Fixture, "same:tags:scan:1:published",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-5-exchanged", Fixture, "same:tags:scan:5:exchanged",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-5-named", Fixture, "same:tags:scan:5:named",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-5-published", Fixture, "same:tags:scan:5:published",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-5-named", Fixture, "same:move:none:5:named",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-old-linked", Fixture, "same:move:scan:1:old_linked",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-named", Fixture, "same:move:scan:1:named",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-published", Fixture, "same:move:scan:1:published",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-5-named", Fixture, "same:move:scan:5:named",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-5-published", Fixture, "same:move:scan:5:published",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-5-linked", Fixture, "same:move:scan:5:linked",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-tags-scan-5-retire-moved", Fixture, "mp3:tags:scan:5:retire_moved",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-5-retired", Fixture, "mp3:move:none:5:retired",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-scan-1-named", Fixture, "mp3:move:scan:1:named",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-scan-5-published", Fixture, "mp3:move:scan:5:published",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-1-staged", Fixture, "mp3:move:none:1:staged",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-staged", Fixture, "same:move:scan:1:staged",
+		test_replace_crash_at);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-left-out-part-way", Fixture, NULL, test_replace_rename_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-left-out-blocked", Fixture, "blocked", test_replace_rename_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-waits", Fixture, NULL, test_replace_rename_waits);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-same", Fixture, NULL, test_replace_rename_undo_after);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-other-names", Fixture, "mp3", test_replace_rename_undo_after);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-part-way", Fixture, NULL, test_replace_rename_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-waits", Fixture, "waits", test_replace_rename_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-blocked", Fixture, "blocked", test_replace_rename_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-dismissed", Fixture, "dismissed", test_replace_rename_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-left-out-part-way", Fixture, NULL, test_replace_fix_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-waits", Fixture, NULL, test_replace_fix_waits);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-left-out-blocked", Fixture, "blocked", test_replace_fix_waits);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-undo-part-way", Fixture, NULL, test_replace_fix_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-undo-waits", Fixture, "waits", test_replace_fix_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-undo-blocked", Fixture, "blocked", test_replace_fix_undo_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-originals-same", Fixture, NULL, test_replace_fix_originals);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-originals-other-names", Fixture, "mp3", test_replace_fix_originals);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-originals-dismissed", Fixture, "dismissed", test_replace_fix_originals);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/cleanup-part-way", Fixture, NULL, test_replace_cleanup_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/other-disk", Fixture, NULL, test_replace_other_disk);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/other-disk-away", Fixture, "away", test_replace_other_disk);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/letters", Fixture, NULL, test_replace_letters);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-same", Fixture, "same:tags", test_replace_download_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-other-names", Fixture, "mp3:tags", test_replace_download_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-moved", Fixture, "mp3:move", test_replace_download_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-part-way-same", Fixture, "same:tags",
+		test_replace_download_gone_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-part-way-other-names", Fixture, "mp3:tags",
+		test_replace_download_gone_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-part-way-moved", Fixture, "same:move",
+		test_replace_download_gone_part_way);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/extra-file", Fixture, NULL, test_replace_extra_file);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-mixed", Fixture, NULL, test_replace_rename_undo_moved_out);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-moved-out", Fixture, "before", test_replace_rename_undo_moved_out);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-moved-out-after", Fixture, "after",
+		test_replace_rename_undo_moved_out);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-moved-out-after-scan", Fixture, "after-scan",
+		test_replace_rename_undo_moved_out);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/press-during-rename", Fixture, "rename", test_replace_press_during);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/press-during-fix", Fixture, "fix", test_replace_press_during);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/partial-retry", Fixture, NULL, test_replace_partial_retry);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/link-unrecorded", Fixture, NULL, test_replace_link_unrecorded);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/link-unrecorded-stranger", Fixture, "stranger", test_replace_link_unrecorded);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/named-by-hand", Fixture, NULL, test_replace_named_by_hand);
+	AXIS_TEST_ADD_DB_CASE("/music/replace/originals-promise", Fixture, "30:2:2", test_replace_originals_promise);
+}
+
 int
 main(int argc, char *argv[])
 {
 	g_test_init(&argc, &argv, NULL);
 
+	if (ONLY_REPLACE) {
+		add_replace_cases();
+		return g_test_run();
+	}
 	AXIS_TEST_ADD_DB_CASE("/import/music-fix-waits", Fixture, NULL, test_fix_waits);
 	AXIS_TEST_ADD_DB_CASE("/import/music-rename-waits", Fixture, NULL, test_rename_waits);
 	AXIS_TEST_ADD_DB_CASE("/import/music-album-locked", Fixture, NULL, test_album_locked);
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
+	AXIS_TEST_ADD_DB_CASE("/music/import/two-stranded", Fixture, NULL, test_two_stranded);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);
 	AXIS_TEST_ADD_DB_CASE("/music/import/title-close-held", Fixture, NULL, test_title_close_held);
 	AXIS_TEST_ADD_DB_CASE("/music/import/recognized-folder", Fixture, NULL, test_recognized_folder);
@@ -7328,77 +7845,5 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/tags/setting-off", Fixture, NULL, test_tags_setting_off);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/recognized/mp3", Fixture, "mp3", test_tags_then_recognized);
 	AXIS_TEST_ADD_DB_CASE("/music/tags/recognized/flac", Fixture, "flac", test_tags_then_recognized);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-old-linked", Fixture, "same:tags:scan:1:old_linked",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-exchanged", Fixture, "same:tags:scan:1:exchanged",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-named", Fixture, "same:tags:scan:1:named",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-1-published", Fixture, "same:tags:scan:1:published",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-5-exchanged", Fixture, "same:tags:scan:5:exchanged",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-5-named", Fixture, "same:tags:scan:5:named",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-tags-scan-5-published", Fixture, "same:tags:scan:5:published",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-5-named", Fixture, "same:move:none:5:named",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-old-linked", Fixture, "same:move:scan:1:old_linked",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-named", Fixture, "same:move:scan:1:named",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-published", Fixture, "same:move:scan:1:published",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-5-named", Fixture, "same:move:scan:5:named",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-5-published", Fixture, "same:move:scan:5:published",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-5-linked", Fixture, "same:move:scan:5:linked",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-tags-scan-5-retire-moved", Fixture, "mp3:tags:scan:5:retire_moved",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-5-retired", Fixture, "mp3:move:none:5:retired",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-scan-1-named", Fixture, "mp3:move:scan:1:named",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-scan-5-published", Fixture, "mp3:move:scan:5:published",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-mp3-move-1-staged", Fixture, "mp3:move:none:1:staged",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/crash-same-move-scan-1-staged", Fixture, "same:move:scan:1:staged",
-		test_replace_crash_at);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-left-out-part-way", Fixture, NULL, test_replace_rename_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-left-out-blocked", Fixture, "blocked", test_replace_rename_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-waits", Fixture, NULL, test_replace_rename_waits);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-same", Fixture, NULL, test_replace_rename_undo_after);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-other-names", Fixture, "mp3", test_replace_rename_undo_after);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-part-way", Fixture, NULL, test_replace_rename_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-waits", Fixture, "waits", test_replace_rename_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-blocked", Fixture, "blocked", test_replace_rename_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/rename-undo-dismissed", Fixture, "dismissed", test_replace_rename_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-left-out-part-way", Fixture, NULL, test_replace_fix_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-waits", Fixture, NULL, test_replace_fix_waits);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-left-out-blocked", Fixture, "blocked", test_replace_fix_waits);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-undo-part-way", Fixture, NULL, test_replace_fix_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-undo-waits", Fixture, "waits", test_replace_fix_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-undo-blocked", Fixture, "blocked", test_replace_fix_undo_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-originals-same", Fixture, NULL, test_replace_fix_originals);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-originals-other-names", Fixture, "mp3", test_replace_fix_originals);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/fix-originals-dismissed", Fixture, "dismissed", test_replace_fix_originals);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/cleanup-part-way", Fixture, NULL, test_replace_cleanup_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/other-disk", Fixture, NULL, test_replace_other_disk);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/other-disk-away", Fixture, "away", test_replace_other_disk);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/letters", Fixture, NULL, test_replace_letters);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-same", Fixture, "same:tags", test_replace_download_gone);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-other-names", Fixture, "mp3:tags", test_replace_download_gone);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-moved", Fixture, "mp3:move", test_replace_download_gone);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-part-way-same", Fixture, "same:tags",
-		test_replace_download_gone_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-part-way-other-names", Fixture, "mp3:tags",
-		test_replace_download_gone_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/download-gone-part-way-moved", Fixture, "same:move",
-		test_replace_download_gone_part_way);
-	AXIS_TEST_ADD_DB_CASE("/music/replace/extra-file", Fixture, NULL, test_replace_extra_file);
 	return g_test_run();
 }

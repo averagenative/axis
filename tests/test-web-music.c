@@ -11007,7 +11007,8 @@ test_album_rename(Fixture *fx, gconstpointer data)
 		" 'Paper (2019)', 1 FROM music_move_album;"
 		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode, size, mtime_ns)"
 		" SELECT move_album_id, 'song', 1, id, id, '01.mp3', '01 - Lantern Song.mp3', 2, 3, 4 FROM music_move_file;"
-		/* (A song is a file that the index has: without one, nothing goes back.) */
+		/* (A song is a file that the index has where the run left it: without one,
+		 * nothing goes back.) */
 		"UPDATE music_move_file f SET library_file_id = (SELECT min(m.file_id) FROM music_move_album a JOIN music_file m"
 		" ON m.album_id = a.album_id WHERE a.id = f.move_album_id) WHERE f.kind = 'song';"
 		"UPDATE music_move_plan SET state = 'ready', ready_at = now()");
@@ -11115,6 +11116,11 @@ test_album_rename(Fixture *fx, gconstpointer data)
 		"UPDATE music_move_run SET state = 'stopped', ended_at = now();"
 		"UPDATE music_move_album SET state = 'moved', ended_at = now() WHERE place = 0;"
 		"UPDATE music_move_file SET at_name = 'to' WHERE kind = 'album';"
+		/* (Its song is where the run left it.) */
+		"UPDATE music_move_file f SET at_name = 'to' FROM music_move_album a WHERE a.id = f.move_album_id AND a.place = 0"
+		" AND f.kind = 'song';"
+		"UPDATE library_file l SET rel_path = 'Paper (2019)/01 - Lantern Song.mp3' FROM music_move_file f JOIN"
+		" music_move_album a ON a.id = f.move_album_id WHERE a.place = 0 AND f.library_file_id = l.id;"
 		"UPDATE music_move_album SET state = 'part_moved', reason = 'file_lost', said = 'Bo Sample/<b>x</b>',"
 		" ended_at = now() WHERE place = 1");
 	reply = get_as(fx, fx->admin, "/music/names/runs/1");

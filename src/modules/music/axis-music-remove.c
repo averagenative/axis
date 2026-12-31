@@ -648,8 +648,76 @@ axis_music_get_switch(
 	return !*changed || axis_music_store_event(conn, album_id, title_id, label, "changed", text, user, 0, 0, error);
 }
 
-/* Whether no run of Fix tags has the files of @album in hand, asked with the
- * claim held; the claim goes when one does. */
+/* The run that has the files of the album to do, for a refusal: "Fix tags" or
+ * "Rename albums", or %NULL.  Fix tags first where both do: a rename waits for
+ * it. */
+static gboolean
+run_of_album(
+	AxisDbConn    *conn,
+	gint64         album_id,
+	const gchar  **run,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *album = int_text(album_id);
+	const gchar *params[1] = { album };
+
+	*run = NULL;
+	if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM music_tag_album a WHERE a.album_id = $1::bigint AND"
+	        " (a.state IN ('writing', 'putting_back')"
+	        " OR (a.state = 'planned' AND EXISTS (SELECT 1 FROM music_tag_run r WHERE r.id = a.run_id"
+	        "  AND r.state IN ('waiting', 'running')))"
+	        " OR (a.undo_over IS NULL AND EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.id = a.undo_id"
+	        "  AND u.state IN ('waiting', 'running')))))"
+	        ", EXISTS (SELECT 1 FROM music_move_album a WHERE a.album_id = $1::bigint AND"
+	        " (a.state IN ('moving', 'putting_back', 'tidying', 'part_moved')"
+	        " OR (a.state = 'planned' AND EXISTS (SELECT 1 FROM music_move_run r WHERE r.id = a.run_id"
+	        "  AND r.state = 'active'))))", 1, params, &row, error))
+		return FALSE;
+	if (g_strcmp0(axis_db_result_get_text(row, 0, 0), "t") == 0)
+		*run = "Fix tags";
+	else if (g_strcmp0(axis_db_result_get_text(row, 0, 1), "t") == 0)
+		*run = "Rename albums";
+	return TRUE;
+}
+
+static gboolean
+refuse_run(
+	const gchar  *run,
+	GError      **error
+){
+	g_autofree gchar *text = g_strdup_printf("A run of %s has this album's files to do, so nothing was done for this request. "
+		"Wait until it is done, or stop it, then open the page again", run);
+
+	return refuse(error, AXIS_MUSIC_ERROR_REFUSED, text);
+}
+
+/* The refusal of an action whose album another one has claimed: the run that has
+ * it to do, or an earlier press.  (The claim itself does not say whose it is.) */
+static gboolean
+refuse_claimed(
+	AxisMusic  *self,
+	gint64      album_id,
+	GError    **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	const gchar *run = NULL;
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	ok = run_of_album(conn, album_id, &run, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (run != NULL)
+		return refuse_run(run, error);
+	return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Axis is still moving files of this album into the recycle folder for an "
+		"earlier request, so nothing was done for this one. Wait until it is done, then open the page again");
+}
+
+/* Whether no run of Fix tags or Rename albums has the files of @album in hand,
+ * asked with the claim held; the claim goes when one does. */
 static gboolean
 not_written_now(
 	AxisMusic    *self,
@@ -658,6 +726,7 @@ not_written_now(
 	GError      **error
 ){
 	g_autoptr(GError) local = NULL;
+	const gchar *run = NULL;
 	gboolean writes = FALSE;
 
 	if (axis_db_conn_begin(*conn, &local) && axis_music_fix_album_written(*conn, album_id, &writes, &local) && !writes &&
@@ -665,14 +734,15 @@ not_written_now(
 		axis_db_conn_rollback(*conn, NULL);
 		return TRUE;
 	}
+	if (local == NULL)
+		(void)run_of_album(*conn, album_id, &run, &local);
 	axis_music_moving_end(self, album_id, *conn);
 	*conn = NULL;
 	if (local != NULL) {
 		g_propagate_error(error, g_steal_pointer(&local));
 		return FALSE;
 	}
-	return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags is writing or putting back this album's files, so nothing was moved. Wait "
-		"until that is done, then open the page again");
+	return refuse_run(run != NULL ? run : "Fix tags or Rename albums", error);
 }
 
 gboolean
@@ -739,9 +809,7 @@ axis_music_moving_begin(
 		axis_db_pool_release(self->pool, *conn);
 		*conn = NULL;
 		if (g_get_monotonic_time() >= until)
-			return refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Axis is still moving files of this album into the recycle "
-				"folder for an earlier request, so nothing was done for this one. Wait until it is done, then open "
-				"the page again");
+			return refuse_claimed(self, album_id, error);
 		g_usleep(MOVING_LOOK_US);
 	}
 }

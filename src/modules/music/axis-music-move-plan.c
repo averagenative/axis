@@ -81,8 +81,8 @@ static const struct
 	{ "not_recorded", "Axis could not store the new names." },
 	{ "not_reached", "Its files could not be reached." },
 	{ "renamed_since", "It was renamed again since. Undo that run first." },
-	{ "replaced_since", "None of the files that this run renamed is there now: they were replaced or removed since. The new files "
-	  "keep the names and the folder that they have. To name them otherwise, make a new plan." },
+	{ "replaced_since", "None of the files that this run renamed is in the album's folder now: they were replaced, moved or "
+	  "removed since. The files in it keep the names and the folder that they have. To name them otherwise, make a new plan." },
 };
 
 /* ── Names of things ────────────────────────────────────────────── */
