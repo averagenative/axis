@@ -11007,7 +11007,11 @@ test_album_rename(Fixture *fx, gconstpointer data)
 		" 'Paper (2019)', 1 FROM music_move_album;"
 		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode, size, mtime_ns)"
 		" SELECT move_album_id, 'song', 1, id, id, '01.mp3', '01 - Lantern Song.mp3', 2, 3, 4 FROM music_move_file;"
+		/* (A song is a file that the index has: without one, nothing goes back.) */
+		"UPDATE music_move_file f SET library_file_id = (SELECT min(m.file_id) FROM music_move_album a JOIN music_file m"
+		" ON m.album_id = a.album_id WHERE a.id = f.move_album_id) WHERE f.kind = 'song';"
 		"UPDATE music_move_plan SET state = 'ready', ready_at = now()");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_move_file WHERE library_file_id IS NOT NULL"), ==, 2);
 	reply = get_as(fx, fx->admin, "/music/names/plans/1");
 	assert_contains(reply.body, "Axis renames 2 files and moves or renames 2 folders of 2 albums, each within its disk.");
 	assert_contains(reply.body, "Players that keep playlists by file path lose these songs from them.");
