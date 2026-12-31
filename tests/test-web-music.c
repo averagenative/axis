@@ -14284,7 +14284,9 @@ test_tag_undo(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Undo this run?");
 	assert_contains(reply.body, "Fix tags holds nothing of it any more that can be put back.");
-	assert_contains(reply.body, "Once that is gone, Axis cannot write the old tags into a song again.");
+	assert_contains(reply.body, "Axis cannot write the old values of the tags back now. The run has no album left that it could do "
+		"that for.");
+	assert_lacks(reply.body, "Compare the old values");
 	assert_contains(reply.body, ">Keep the new tags</a>");
 	assert_lacks(reply.body, "name=\"digest\"");
 	assert_csp_clean(reply.body);
@@ -14382,6 +14384,245 @@ test_tag_undo(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'undone', undo_left = NULL");
 	reply = get_as(fx, fx->admin, run);
 	assert_lacks(reply.body, "Undo this run");
+	axis_test_reply_clear(&reply);
+}
+
+/* A run of the plan 1 that wrote every album of it, whose originals are gone. */
+#define LONG_AGO "INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at) VALUES" \
+	" (1, 'done', '{album,album_artist,release}', 50, 'alice', now());" \
+	"UPDATE music_tag_album SET run_id = 1, state = 'written', ended_at = now();" ORIGINALS
+
+#define ORIGINALS_GONE "UPDATE import_recycle SET state = 'removed', removed_at = now() WHERE state = 'kept'"
+
+/* What the comparison of an undo by the values stores of every album: song 1
+ * gets a value back that cannot be shown as text, loses one that the run
+ * added, and keeps two that changed since. */
+static void
+values_compared(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db,
+		"UPDATE music_tag_album SET state = 'planned', compared_at = now() WHERE state = 'to_compare';"
+		"INSERT INTO music_tag_file (tag_album_id, music_file_id, library_file_id, root_id, rel_path, verdict, inode,"
+		" size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, nlink, mode, uid, gid, region_sum, audio, id3_version, id3v1,"
+		" apev2, apev2_keys, length_ms, outlier, fields, track_writes)"
+		" SELECT a.id, m.id, l.id, l.root_id, l.rel_path, 'changes', 1, 1, 1, 0, 1, 0, 1, 420, 1000, 1000, repeat('a', 64),"
+		" 'mp3', '2.3', false, false, '{}', 185000, false, '{}', false"
+		" FROM music_tag_album a JOIN music_file m ON m.album_id = a.album_id JOIN library_file l ON l.id = m.file_id"
+		" WHERE a.undoes IS NOT NULL AND l.rel_path LIKE '%/01.mp3' AND NOT EXISTS (SELECT 1 FROM music_tag_file f WHERE"
+		" f.tag_album_id = a.id);"
+		"INSERT INTO music_tag_change (tag_file_id, field, field_group, key, place, action, why, before, before_bytes, after,"
+		" after_bytes) SELECT f.id, x.* FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id, (VALUES"
+		" ('album', 'album', 'TALB', 0, 'changed', NULL, 'Paper Album', '\\x00'::bytea, NULL, '\\xff'::bytea),"
+		" ('barcode', 'release', 'TXXX:BARCODE', 0, 'removed', 'not_before', '0123456789012', '\\x01', NULL, NULL),"
+		" ('album_artist', 'album_artist', 'TPE2', 0, 'kept', 'changed_since', 'Bo Sample and others', '\\x02',"
+		"  '<script>alert(3)</script>', '\\x03'),"
+		" ('label', 'release', 'TPUB', 0, 'kept', 'changed_since', 'Example Records', '\\x04', NULL, NULL)) x"
+		" WHERE a.undoes IS NOT NULL AND NOT EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id);"
+		"UPDATE music_tag_plan SET state = 'ready', compared_at = now() WHERE state = 'comparing'");
+	axis_test_db_exec(fx->t->db, "UPDATE job SET state = 'succeeded', finished_at = now() WHERE kind = 'music.tags_compare'");
+}
+
+#define VALUE_PLANS "SELECT count(*) FROM music_tag_plan WHERE undoes = 1"
+
+/*
+ * Spec (music): Undo once the originals are gone, its pages.  While an original
+ * is kept, the page of the undo offers that one alone.  After that it says that
+ * the old files are gone, what an undo by the values brings back and what it
+ * does not, and its button only starts a comparison.  The plan shows each value
+ * that changed since as kept, with its old value and a button; and the page
+ * that confirms says which of the two undos it is, and what it costs.
+ */
+static void
+test_tags_undo_values(Fixture *fx, gconstpointer data)
+{
+	static const gchar post[] = "/music/tags/runs/1/undo-values";
+	g_autofree gchar *undo = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *choice = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *body = NULL;
+	AxisTestReply reply;
+	gint64 row;
+	gint64 file;
+
+	(void)data;
+	many_ready(fx, 2);
+	axis_test_db_exec(fx->t->db, LONG_AGO);
+	row = query_int(fx, "SELECT a.id FROM music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id ="
+		" m.title_id WHERE t.title = 'Paper Album 1'");
+	undo = g_strdup_printf("/music/tags/runs/1/undo?album=%" G_GINT64_FORMAT, row);
+	form = g_strdup_printf("album=%" G_GINT64_FORMAT, row);
+	page = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, paper_album(fx, 1));
+	back = g_strconcat(page, "/back", NULL);
+
+	/* An original is kept. */
+	reply = get_as(fx, fx->admin, undo);
+	assert_lacks(reply.body, "Compare the old values");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", post, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Axis still keeps an original of it");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, ">Undo this album</a>");
+	assert_lacks(reply.body, "by the values");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, VALUE_PLANS), ==, 0);
+
+	/* None is. */
+	axis_test_db_exec(fx->t->db, ORIGINALS_GONE);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis keeps no original of this album any more.");
+	assert_contains(reply.body, ">Undo this album by the values</a>");
+	assert_lacks(reply.body, ">Undo this album</a>");
+	axis_test_reply_clear(&reply);
+	fix_tags_on(fx, FALSE);
+	reply = get_as(fx, fx->admin, undo);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "so it cannot bring the old files back. It can still undo 1 file by the values.");
+	assert_contains(reply.body, "It does not bring the old files back, as an undo byte for byte does.");
+	assert_contains(reply.body, "its pictures, its old ID3v1 and APEv2 tags");
+	assert_contains(reply.body, "Fix tags is off. You can compare now.");
+	assert_contains(reply.body, ">Compare the old values</button>");
+	assert_lacks(reply.body, "name=\"digest\"");
+	assert_csp_clean(reply.body);
+	save_page("tags-undo-values-offer.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/music", post, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", post, fx->admin, NULL, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", "/music/tags/runs/7/undo-values", "");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", post, "album=x");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, VALUE_PLANS), ==, 0);
+	press_as_admin(fx, post, form, "/music/tags/plans/2?done=started");
+	press_as_admin(fx, post, form, "/music/tags/plans/2?done=running");
+	g_assert_cmpint(query_int(fx, VALUE_PLANS), ==, 1);
+	values_compared(fx);
+	fix_tags_on(fx, TRUE);
+
+	/* The plan. */
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "This plan undoes a run of Fix tags.");
+	assert_contains(reply.body, "It does not bring the old files back, as an undo byte for byte does.");
+	assert_contains(reply.body, "Not readable as text");
+	assert_contains(reply.body, "the song did not have it before the run");
+	assert_contains(reply.body, "it changed after the run wrote it");
+	assert_contains(reply.body, "The old value is ");
+	assert_contains(reply.body, "&lt;script&gt;alert(3)");
+	assert_lacks(reply.body, "<script>alert");
+	assert_contains(reply.body, ">Undo it too</button>");
+	assert_contains(reply.body, ">Compare the old values again</button>");
+	assert_contains(reply.body, ">Write the old values back</a>");
+	/* (It is no plan of MusicBrainz's values.) */
+	assert_lacks(reply.body, "Axis is not sure which edition");
+	assert_lacks(reply.body, ">Keep as it is</button>");
+	assert_csp_clean(reply.body);
+	save_page("tags-undo-values-plan.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A choice: stored for the song as the run wrote it, and compared anew. */
+	file = query_int(fx, "SELECT max(id) FROM music_tag_file");
+	choice = g_strdup_printf("file=%" G_GINT64_FORMAT "&field=album_artist&back=yes&page=1&row=0", file);
+	reply = post_as(fx, fx->viewer, "/music", back, choice);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/music/tags", back, "file=1&field=nonsense&back=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_back"), ==, 0);
+	press_as_admin(fx, back, choice, "done=chosen");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_back b JOIN music_tag_file f ON f.id = b.tag_file_id JOIN"
+		" music_tag_album a ON a.id = f.tag_album_id WHERE a.run_id = 1 AND b.field = 'album_artist'"), ==, 1);
+	g_assert_cmpint(query_int(fx, VALUE_PLANS), ==, 2);
+	values_compared(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_change SET action = 'changed', why = NULL WHERE why = 'changed_since' AND"
+		" field = 'album_artist'");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, ">Keep as it is now</button>");
+	axis_test_reply_clear(&reply);
+
+	/* What confirms it. */
+	{
+		g_autofree gchar *write = g_strdup_printf("/music/tags/plans/%" G_GINT64_FORMAT "/write", query_int(fx, "SELECT max(id)"
+			" FROM music_tag_plan"));
+
+		reply = get_as(fx, fx->admin, write);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Write the old values back?");
+		assert_contains(reply.body, "This is an undo by the values.");
+		assert_contains(reply.body, "Axis writes the tags of 1 file of 1 album, ");
+		assert_contains(reply.body, "Disk one: ");
+		assert_contains(reply.body, "The originals stay in the recycle folder for ");
+		assert_contains(reply.body, ">Write the old values back</button>");
+		assert_csp_clean(reply.body);
+		save_page("tags-undo-values-confirm.html", reply.body);
+		axis_test_reply_clear(&reply);
+		digest = write_digest(fx, write);
+		body = g_strdup_printf("digest=%s&%s", digest, EVERY_TICK);
+		fix_tags_on(fx, FALSE);
+		reply = post_as(fx, fx->admin, "/music/tags", write, body);
+		g_assert_cmpuint(reply.status, ==, 409);
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(query_int(fx, TAG_RUNS), ==, 1);
+		fix_tags_on(fx, TRUE);
+		press_as_admin(fx, write, body, "done=write-started");
+		g_assert_cmpint(query_int(fx, TAG_RUNS), ==, 2);
+	}
+	reply = get_as(fx, fx->admin, "/music/tags/runs/2");
+	assert_contains(reply.body, "It is an undo by the values.");
+	assert_contains(reply.body, "href=\"/music/tags/runs/1\"");
+	assert_csp_clean(reply.body);
+	save_page("tags-undo-values-run.html", reply.body);
+	axis_test_reply_clear(&reply);
+}
+
+/* The undo of a whole run: the albums whose originals are kept are not part of
+ * it, every field that it writes has a tick, and the examples show both values. */
+static void
+test_tags_undo_values_run(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	(void)data;
+	many_ready(fx, 3);
+	axis_test_db_exec(fx->t->db, LONG_AGO);
+	reply = get_as(fx, fx->admin, "/music/tags/runs/1/undo");
+	assert_lacks(reply.body, "Compare the old values");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, ORIGINALS_GONE " AND id > (SELECT min(id) FROM import_recycle)");
+	reply = get_as(fx, fx->admin, "/music/tags/runs/1/undo");
+	assert_contains(reply.body, "Axis keeps no original of 2 albums of this run any more");
+	assert_contains(reply.body, "1 album is not part of this, because Axis still keeps an original of it.");
+	assert_csp_clean(reply.body);
+	save_page("tags-undo-values-offer-run.html", reply.body);
+	axis_test_reply_clear(&reply);
+	press_as_admin(fx, "/music/tags/runs/1/undo-values", "", "/music/tags/plans/2?done=started");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_tag_album WHERE plan_id = 2 AND undoes IS NOT NULL"), ==, 2);
+	values_compared(fx);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/2");
+	assert_contains(reply.body, "This comparison undoes a run of Fix tags.");
+	assert_contains(reply.body, "Every album (undo by the values)");
+	assert_contains(reply.body, "Axis ticks every field for you, since an undo is of all that the run wrote.");
+	assert_contains(reply.body, "id=\"tick-album\" checked=\"checked\"");
+	assert_contains(reply.body, ">Write the old values back</a>");
+	assert_csp_clean(reply.body);
+	save_page("tags-undo-values-plan-run.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/plans/2/changes?group=album");
+	assert_contains(reply.body, "Not readable as text");
+	axis_test_reply_clear(&reply);
+	/* Nobody makes such a plan by the form of a comparison. */
+	reply = post_as(fx, fx->admin, "/music/tags", "/music/tags/compare", "scope=run&id=1&confirm=yes");
+	g_assert_cmpuint(reply.status, >=, 400);
 	axis_test_reply_clear(&reply);
 }
 
@@ -15475,6 +15716,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plan-room-part", Fixture, WITH_IMPORTS, test_tag_plan_room_part);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-progress", Fixture, WITH_IMPORTS, test_tag_run_progress);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-undo", Fixture, WITH_IMPORTS, test_tag_undo);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tags-undo-values", Fixture, WITH_IMPORTS, test_tags_undo_values);
+	AXIS_TEST_ADD_DB_CASE("/web/music/tags-undo-values-run", Fixture, WITH_IMPORTS, test_tags_undo_values_run);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-undo-blocks", Fixture, WITH_IMPORTS, test_tag_undo_blocks);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-run-notices", Fixture, WITH_IMPORTS, test_tag_run_notices);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-go-on", Fixture, WITH_IMPORTS, test_tags_go_on);

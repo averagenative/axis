@@ -128,6 +128,10 @@ put_frame(
 	guint32 size;
 	guint8 enc;
 
+	if (value->raw != NULL) {
+		g_byte_array_append(out, g_bytes_get_data(value->raw, NULL), (guint)g_bytes_get_size(value->raw));
+		return;
+	}
 	g_byte_array_append(out, (const guint8 *)value->id, 4);
 	g_byte_array_append(out, (const guint8 *)"\0\0\0\0\0\0", 6);
 	if (strcmp(value->id, "UFID") == 0) {
@@ -281,10 +285,14 @@ flac_region(
 		const AxisMusicTagValue *v = g_ptr_array_index(plan->values, i);
 		guint at = out->len;
 
-		put_le32(out, (guint32)(strlen(v->id) + 1 + v->length));
-		g_byte_array_append(out, (const guint8 *)v->id, (guint)strlen(v->id));
-		g_byte_array_append(out, (const guint8 *)"=", 1);
-		g_byte_array_append(out, (const guint8 *)v->value, (guint)v->length);
+		if (v->raw != NULL) {
+			g_byte_array_append(out, g_bytes_get_data(v->raw, NULL), (guint)g_bytes_get_size(v->raw));
+		} else {
+			put_le32(out, (guint32)(strlen(v->id) + 1 + v->length));
+			g_byte_array_append(out, (const guint8 *)v->id, (guint)strlen(v->id));
+			g_byte_array_append(out, (const guint8 *)"=", 1);
+			g_byte_array_append(out, (const guint8 *)v->value, (guint)v->length);
+		}
 		place(layout, P_OWNED, at, out->len - at, FALSE);
 		count++;
 	}
@@ -476,6 +484,17 @@ same_kept(
 	return TRUE;
 }
 
+/* An old frame or comment: the same bytes, whole. */
+static gboolean
+raw_is(
+	const AxisMusicTagFile  *after,
+	const AxisMusicTagItem  *item,
+	const AxisMusicTagValue *value
+){
+	return item->length == g_bytes_get_size(value->raw) && memcmp(after->region + item->offset,
+		g_bytes_get_data(value->raw, NULL), item->length) == 0;
+}
+
 /* The value of the owned frame @item of @after, decoded, against @value
  * (a TXXX frame of ID3v2.4 by the decoder of 2.4's several values). */
 static gboolean
@@ -490,6 +509,8 @@ frame_is(
 	g_autofree gchar *text = NULL;
 	gsize text_length = 0;
 
+	if (value->raw != NULL)
+		return raw_is(after, item, value);
 	if (strcmp(item->id, value->id) != 0 || after->region[item->offset + 8] != 0 ||
 	    after->region[item->offset + 9] != 0)
 		return FALSE;
@@ -527,6 +548,8 @@ comment_is(
 	gsize name = strlen(value->id);
 	gsize rest;
 
+	if (value->raw != NULL)
+		return raw_is(after, item, value);
 	if (length < name + 1 || memcmp(text, value->id, name) != 0 || text[name] != '=')
 		return FALSE;
 	rest = length - name - 1;
@@ -1207,7 +1230,12 @@ write_song(
 		*why = g_strdup("its audio does not begin, by a second reading, where its tags were found to end");
 		return FALSE;
 	}
-	plan = axis_music_tag_plan_for_file(before, fields, &options->keep);
+	plan = options->old != NULL ? axis_music_tag_plan_old(before, options->old, why) :
+		axis_music_tag_plan_for_file(before, fields, &options->keep);
+	if (plan == NULL) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_OTHER;
+		return FALSE;
+	}
 	if (options->tamper == AXIS_MUSIC_TAG_TAMPER_KEPT_SOURCE)
 		tamper_source(before, plan);
 	region = region_new(before, plan, layout, &length, refusal, why);

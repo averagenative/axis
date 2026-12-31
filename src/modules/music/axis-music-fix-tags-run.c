@@ -567,7 +567,10 @@ ending_work(
 		text = g_strdup_printf("Fix tags left the album where it was, since its files could not be reached: %u of them may "
 			"have the new tags. %s", e->left, a->said != NULL ? a->said : "");
 	else if (strcmp(e->state, "written") == 0)
-		text = g_strdup_printf("Fix tags wrote the tags of %u %s.", e->written, e->written == 1 ? "file" : "files");
+		text = g_strdup_printf(a->songs != NULL && a->songs->len > 0 &&
+			((const AxisMusicFixSong *)g_ptr_array_index(a->songs, 0))->old != NULL ?
+			"Fix tags wrote the old values of an earlier run back into the tags of %u %s." :
+			"Fix tags wrote the tags of %u %s.", e->written, e->written == 1 ? "file" : "files");
 	else if (strcmp(e->state, "put_back") == 0)
 		text = g_strdup_printf("Fix tags put the original files back. %s", a->said != NULL ? a->said : "");
 	else

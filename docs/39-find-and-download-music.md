@@ -962,7 +962,66 @@ While an undo goes on, Axis starts no run and removes none of its albums. You
 can't select **They look right** for an album whose undo you confirmed. When an
 undo leaves no album that Fix tags wrote, the rule of the first album holds
 again: you write one album, and look at it, before you write others. After
-the originals are removed, this version of Axis can't bring the old tags back.
+the originals are removed, you can still
+[undo by the values](#write-the-old-values-back).
+
+#### Write the old values back
+
+After Axis has removed the originals of an album, it can't bring the old files
+back. It can still undo **by the values**: it writes the old value of each field
+that the run wrote into the files as they are now. The two undos differ:
+
+- **Byte for byte:** Each song is the very file that it was, with everything in
+  it. Axis offers this undo as long as it keeps an original of the album.
+- **By the values:** The fields that the run wrote have their old values again.
+  Everything else in a file stays as it is now: its pictures, its old ID3v1 and
+  APEv2 tags, and values that the run didn't write. The order of the values in
+  the tag and the empty room after them can differ from the old file's. If the
+  song had no ID3v2 tag before the run, it keeps the tag that the run made,
+  without the values of the run.
+
+To undo by the values:
+
+1. Open the page of what you want to undo:
+   - For one album, open its plan, and select **Undo this album by the
+     values**.
+   - For all the albums of a run whose originals are gone, open the page of the
+     run, select **Undo this run**, and find the **Undo by the values** card.
+2. Select **Compare the old values**. Axis reads the files and compares them
+   with the old values. It writes nothing. You can do this while Fix tags is
+   off.
+3. Look at the plan. It shows each value as it is now and after the undo.
+   A value that you or another program changed after the run is **Kept**, and
+   the plan shows its old value. To undo it too, select **Undo it too** on the
+   album's page. If the value changes once more, Axis keeps it again.
+4. Select **Write the old values back**. For this step, Fix tags must be on and
+   **Read-only storage** must be off.
+5. Read what Axis writes, how long it takes, and how much room the originals
+   need on each disk. To start, select **Write the old values back**.
+
+This is a run of Fix tags like any other. Axis checks the audio of each new file,
+keeps the files that it replaces for a time, and lets you undo the undo byte for
+byte while it keeps them. The rule of the first album and the limit of 100 albums
+for a run hold too.
+
+Axis leaves a file as it is, and says why, in these cases:
+
+- The song is another file than the one that the run wrote, for example because
+  you replaced the album's files. A file that you only renamed is still the same
+  file.
+- Its tag has another ID3v2 version than the one that the run wrote. Axis doesn't
+  convert old values from one version to the other.
+- The run didn't write it, or you already put its original back.
+
+If a later run wrote the same album, undo that run first. If you skip the album
+in Fix tags, Axis doesn't write to it, and you can't undo it by the values until
+you stop skipping it.
+
+A run from before this version of Axis didn't record the exact old form of a
+value that it left the same inside a field that it changed. Axis then
+takes that value from the file, if the field is still as the run wrote it. If the
+field changed since, Axis keeps it as it is now, and the plan says that the old
+value isn't recorded. Axis never guesses a value.
 
 #### How long Axis keeps the originals
 
@@ -1032,9 +1091,10 @@ cleanup after that deletes them for good, whatever the songs are by then. Until
 then, you can copy them from the `.axis-recycle` folder. After that, you can't
 get them back.
 
-An undo needs the originals. After you let them go, you can still undo the album
-until the date on its page, and Axis then holds them again. After they are
-deleted, Axis can't undo it.
+An undo byte for byte needs the originals. After you let them go, you can still
+undo the album that way until the date on its page, and Axis then holds them
+again. After they are deleted, you can only
+[write the old values back](#write-the-old-values-back).
 
 You can also delete such originals from the `.axis-recycle` folder yourself.
 Axis notices within a day, and no longer counts them.

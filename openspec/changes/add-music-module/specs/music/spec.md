@@ -1832,7 +1832,7 @@ While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its 
 - **THEN** the album in the other folder has its old tags again, and the page names the one that stays and why
 
 ### Requirement: Undo puts the originals back
-Within the recycle period, Undo SHALL put each original back byte for byte, holding leases on both files, after checking by SHA-256 that the file under the song's name is the one Axis wrote and that the recycled original is the one kept, by exchanging the two names in one step, and SHALL exchange them back when another program opened the song during the exchange. After a crash during an undo, Axis SHALL take both leases again and prove both files by their SHA-256 before it records the file, and SHALL put back under the song's name a file that changed since. Its look at whether a file changed since Axis wrote it SHALL take the inode and size as the change, and the times only as a hint, proven by SHA-256. An album's undo SHALL be all or nothing unless a person chooses to put back the files that can be. After the period, Undo SHALL make a plan from the values stored before the write, which a person reviews first, and on which a field changed since Axis wrote it is kept by default. A file changed since Axis wrote it SHALL NOT be undone byte for byte, and SHALL be listed. Undo SHALL be offered for an album and for a run, a run's undo of an album only when no later run wrote it, and its confirmation SHALL state the bytes it reads and how long it takes.
+Within the recycle period, Undo SHALL put each original back byte for byte, holding leases on both files, after checking by SHA-256 that the file under the song's name is the one Axis wrote and that the recycled original is the one kept, by exchanging the two names in one step, and SHALL exchange them back when another program opened the song during the exchange. After a crash during an undo, Axis SHALL take both leases again and prove both files by their SHA-256 before it records the file, and SHALL put back under the song's name a file that changed since. Its look at whether a file changed since Axis wrote it SHALL take the inode and size as the change, and the times only as a hint, proven by SHA-256. An album's undo SHALL be all or nothing unless a person chooses to put back the files that can be. Once Axis keeps no original of the album, and only then, Undo SHALL make a plan from the values stored before the write, which a person reviews and confirms as any plan of Fix tags, and on which a field changed since Axis wrote it is kept by default; its pages SHALL say that it is the undo by the values and what it does not bring back, and a value that was not stored SHALL be kept and said, never guessed. A file changed since Axis wrote it SHALL NOT be undone byte for byte, and SHALL be listed. Undo SHALL be offered for an album and for a run, a run's undo of an album only when no later run wrote it, and its confirmation SHALL state the bytes it reads and how long it takes.
 
 #### Scenario: Within the period
 - **WHEN** a person undoes "Copperfen Nights" a day after its tags were written
@@ -1840,7 +1840,7 @@ Within the recycle period, Undo SHALL put each original back byte for byte, hold
 
 #### Scenario: A file changed since
 - **WHEN** another tagger changed one file of the album after Axis wrote it, and the album is undone
-- **THEN** the confirmation lists that file as one that cannot go back, and offers to undo the album by its values or to put back the files that can be
+- **THEN** the confirmation lists that file as one that cannot go back, and offers to put back the files that can be; the undo by the values is offered once Axis keeps no original of the album
 
 #### Scenario: Opened during the undo
 - **WHEN** another program opens a song for writing while its undo exchanges the names
@@ -1856,7 +1856,7 @@ Within the recycle period, Undo SHALL put each original back byte for byte, hold
 
 #### Scenario: After the period
 - **WHEN** a person undoes the album after the recycle period, and changed one title with another tagger since Axis wrote it
-- **THEN** a plan shows each field going back to its old value and each removed item coming back, the changed title is kept unless unticked, and nothing is written until it is confirmed
+- **THEN** a plan shows each field going back to its old value and each removed item coming back, the changed title is kept unless the person chooses its old value, and nothing is written until it is confirmed
 
 #### Scenario: A later run
 - **WHEN** two runs wrote "Copperfen Nights", and a person opens the earlier run's undo

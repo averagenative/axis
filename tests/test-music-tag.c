@@ -4192,6 +4192,94 @@ test_import_unchanged(void)
 	}
 }
 
+/* A write of @bytes as the frame @key of ID3v2.@version, in the album's field
+ * alone. */
+static gboolean
+old_written(
+	GByteArray   *in,
+	const gchar  *key,
+	guint         version,
+	GByteArray   *bytes,
+	GByteArray  **out,
+	gchar       **why
+){
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_tag_old_item_free);
+	AxisMusicTagOptions options = { 0 };
+	AxisMusicTagOld old = { BIT(ALBUM), version, items };
+	AxisMusicTagFields f;
+	gboolean ok;
+
+	if (bytes != NULL) {
+		AxisMusicTagOldItem *item = g_new0(AxisMusicTagOldItem, 1);
+
+		item->key = g_strdup(key);
+		item->bytes = g_bytes_new(bytes->data, bytes->len);
+		g_ptr_array_add(items, item);
+	}
+	fields_fill(&f);
+	options.expected = AXIS_MUSIC_TAG_MP3;
+	options.old = &old;
+	ok = write_through(in->data, in->len, &options, &f, out, why);
+	axis_music_tag_fields_clear(&f);
+	return ok;
+}
+
+/* An old frame goes back byte for byte, also one that is no text; every other
+ * frame stays, and what is not a whole frame of the field and of the file's
+ * version is not written. */
+static void
+test_old_values(void)
+{
+	g_autoptr(GByteArray) frames = g_byte_array_new();
+	g_autoptr(GByteArray) in = NULL;
+	g_autoptr(GByteArray) broken = g_byte_array_new();
+	g_autoptr(GByteArray) title = g_byte_array_new();
+	static const struct
+	{
+		const gchar *key;
+		guint        version;
+		gint         cut;	/* bytes off its end */
+		gboolean     title;	/* the frame of another field */
+	} bad[] = { { "TALB", 4, 0, FALSE }, { "TALB", 3, 1, FALSE }, { "TIT2", 3, 0, FALSE }, { "TIT2", 3, 0, TRUE },
+		{ "TALB", 3, 0, TRUE }, { "TXXX:Album", 3, 0, FALSE } };
+	guint i;
+
+	text(frames, 3, "TIT2", 0, "Lantern Song");
+	text(frames, 3, "TALB", 0, "Copperfen Nights");
+	in = mp3_with(3, 0, frames);
+	raw_frame(broken, 3, "TALB", 1, "\xff\xfeO\0l", 5);
+	text(title, 3, "TIT2", 0, "Paper Harbour");
+	{
+		g_autoptr(GByteArray) out = NULL;
+		g_autofree gchar *why = NULL;
+
+		g_assert_true(old_written(in, "TALB", 3, broken, &out, &why));
+		g_assert_nonnull(memmem(out->data, out->len, broken->data, broken->len));
+		g_assert_nonnull(memmem(out->data, out->len, "Lantern Song", 12));
+		g_assert_null(memmem(out->data, out->len, "Copperfen Nights", 16));
+	}
+	{
+		g_autoptr(GByteArray) out = NULL;
+		g_autofree gchar *why = NULL;
+
+		/* (The file had none.) */
+		g_assert_true(old_written(in, "TALB", 3, NULL, &out, &why));
+		g_assert_null(memmem(out->data, out->len, "TALB", 4));
+		g_assert_nonnull(memmem(out->data, out->len, "Lantern Song", 12));
+	}
+	for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+		g_autoptr(GByteArray) bytes = g_byte_array_new();
+		g_autoptr(GByteArray) out = NULL;
+		g_autofree gchar *why = NULL;
+		const GByteArray *from = bad[i].title ? title : broken;
+
+		g_test_message("item %u", i);
+		g_byte_array_append(bytes, from->data, from->len - (guint)bad[i].cut);
+		g_assert_false(old_written(in, bad[i].key, bad[i].version, bytes, &out, &why));
+		g_assert_cmpuint(out->len, ==, 0);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -4248,6 +4336,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/music/tag/removal-rule", test_removal_rule);
 	g_test_add_func("/music/tag/import-unchanged", test_import_unchanged);
 	g_test_add_func("/music/tag/would-change", test_would_change);
+	g_test_add_func("/music/tag/old-values", test_old_values);
 	status = g_test_run();
 	g_rmdir(scratch);
 	g_free(scratch);

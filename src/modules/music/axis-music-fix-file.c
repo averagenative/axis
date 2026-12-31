@@ -47,6 +47,7 @@ axis_music_fix_file_free(AxisMusicFixFile *file)
 	g_free(file->selinux);
 	g_clear_pointer(&file->ape_keys, g_ptr_array_unref);
 	g_clear_pointer(&file->release_ids, g_ptr_array_unref);
+	axis_music_fix_old_free(file->old);
 	g_free(file);
 }
 

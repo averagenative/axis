@@ -233,6 +233,9 @@ axis_music_tag_date_valid(const gchar *text);
  *   values separated by NUL bytes, as 2.4 writes several values in one
  *   frame
  * @length: @value's bytes (its NULs among them), without its terminator
+ * @raw: (nullable): the whole frame or comment, which is written as it is: an
+ *   old one (axis_music_tag_plan_old()).  @value is then what it says, %NULL
+ *   when it cannot be decoded
  */
 typedef struct
 {
@@ -240,6 +243,7 @@ typedef struct
 	const gchar *desc;
 	gchar       *value;
 	gsize        length;
+	GBytes      *raw;
 } AxisMusicTagValue;
 
 /**
@@ -471,6 +475,54 @@ axis_music_tag_plan_for_file(
 	const AxisMusicTagKeep   *keep
 );
 
+/* What a write is made of that puts old values back (Fix tags' undo by the
+ * values): an old frame or comment, whole, as it was in the file; @key names it
+ * as "TIT2", "TXXX:" and its description or "TITLE", and those of one key are
+ * in their order. */
+typedef struct
+{
+	gchar  *key;
+	GBytes *bytes;
+} AxisMusicTagOldItem;
+
+void
+axis_music_tag_old_item_free(AxisMusicTagOldItem *item);
+
+/**
+ * AxisMusicTagOld:
+ * @fields: the fields that are put back (a mask): each has the frames or
+ *   comments of @items and no other.  An MP3's number and total are one
+ * @version: (MP3) the version of the ID3v2 tag that @items are of, 0 when the
+ *   file had no tag
+ * @items: (element-type AxisMusicTagOldItem): of @fields only
+ */
+typedef struct
+{
+	guint32    fields;
+	guint      version;
+	GPtrArray *items;
+} AxisMusicTagOld;
+
+/* The plan that writes @old into @file.  A frame of one version of ID3v2 is
+ * never made one of another: %NULL then, and for an item that is not whole or
+ * of none of the fields, with *@why. */
+AxisMusicTagPlan *
+axis_music_tag_plan_old(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagOld   *old,
+	gchar                  **why
+);
+
+/* The plan of what Axis writes with @fields in the fields of the mask @only,
+ * into a file of another release: what a file that Axis wrote holds. */
+AxisMusicTagPlan *
+axis_music_tag_plan_of(
+	AxisMusicTagKind          kind,
+	guint                     version,
+	const AxisMusicTagFields *fields,
+	guint32                   only
+);
+
 /* The text of the frame or comment @item of @file (one of @file's @frames or
  * @comments) as a player reads it, UTF-8: a text frame's or a TXXX frame's
  * value, a UFID frame's id, a comment's value; several values, which ID3v2.4
@@ -671,6 +723,15 @@ axis_music_tag_would_change(
 	gchar                  **why
 );
 
+/* The keys of @plan's fields in @file and in @plan alone, as
+ * axis_music_tag_would_change() lists them, without asking whether the file
+ * could be written. */
+AxisMusicTagChanges *
+axis_music_tag_compared(
+	const AxisMusicTagFile *file,
+	const AxisMusicTagPlan *plan
+);
+
 /**
  * axis_music_tag_region_new_full:
  *
@@ -765,6 +826,8 @@ typedef void (*AxisMusicTagProgress)(
  *   the same (AXIS_MUSIC_TAG_NONE takes what they say)
  * @keep: what is kept of the file beyond what Axis does not own (all zeros:
  *   the import's rule)
+ * @old: (nullable): the old values that are written instead of the fields
+ *   given, and instead of @keep's rule: every other field stays as it is
  * @refusal: (nullable): where the reason's code is put, NONE when @out is
  *   written
  * @region_sha256: (nullable): the SHA-256 (hexadecimal, lower case) of the
@@ -785,6 +848,7 @@ typedef struct
 {
 	AxisMusicTagKind      expected;
 	AxisMusicTagKeep      keep;
+	const AxisMusicTagOld *old;
 	AxisMusicTagRefusal  *refusal;
 	const gchar          *region_sha256;
 	gchar               **source_sha256;

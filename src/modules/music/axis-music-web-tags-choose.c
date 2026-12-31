@@ -10,12 +10,16 @@
  *                                         whose length is not its track's, and
  *                                         "Keep as it is" there (file=, field=,
  *                                         let=yes or no)
+ *   POST /music/tags/albums/:id/back      "Undo it too" on a
+ *                                         value that changed since the run that
+ *                                         the plan undoes, and "Keep as it is
+ *                                         now" (file=, field=, back=yes or no)
  *   POST /music/tags/albums/:id/skip      "Skip this album", and "Stop skipping
  *                                         this album" (skip=yes or no)
  *
  * (add-music-module, stage 6, task 8.5; design.md section 13, An album's
  * plan.)  Each is an administrator's, stores the choice
- * (axis-music-fix-choose.c) and writes no file.  After the first two the album
+ * (axis-music-fix-choose.c) and writes no file.  After all but the last the album
  * is compared again, as by a press on Compare again: not while a running
  * comparison has it.
  */
@@ -32,7 +36,7 @@
 
 #define ID G_GINT64_FORMAT
 
-typedef enum { CHOOSE_KEEP, CHOOSE_LET, CHOOSE_SKIP } Choice;
+typedef enum { CHOOSE_KEEP, CHOOSE_LET, CHOOSE_SKIP, CHOOSE_BACK } Choice;
 
 typedef struct
 {
@@ -84,6 +88,23 @@ choose_run(
 	const gchar *params[1] = { id };
 	gint64 plan = 0;
 
+	if (work->choice == CHOOSE_BACK) {
+		g_autoptr(AxisDbResult) source = NULL;
+		gint64 run = 0;
+		gint64 row = 0;
+
+		/* (Before the choice: the plan can be replaced any moment.) */
+		if (!axis_db_pool_exec(self->pool, "SELECT s.run_id, s.id FROM music_tag_album a JOIN music_tag_album s ON s.id ="
+		        " a.undoes WHERE a.album_id = $1::bigint AND a.state = 'planned' ORDER BY a.id DESC LIMIT 1", 1, params, &source,
+		        &work->error) ||
+		    !axis_music_fix_back(self, work->album, work->file, work->field, work->yes, work->user, &work->changed,
+		        &work->error) || !work->changed || axis_db_result_get_n_rows(source) == 0)
+			return;
+		(void)axis_db_result_get_int64(source, 0, 0, &run);
+		(void)axis_db_result_get_int64(source, 0, 1, &row);
+		(void)axis_music_fix_values_ask(self, run, row, work->user, &plan, &work->asked, &work->error);
+		return;
+	}
 	if (work->choice == CHOOSE_SKIP) {
 		(void)axis_music_fix_skip(self, work->album, work->yes, work->user, &work->changed, &work->error);
 		return;
@@ -118,6 +139,9 @@ choose_done(
 	if (work->error != NULL && work->error->domain == AXIS_MUSIC_ERROR &&
 	    work->error->code == AXIS_MUSIC_ERROR_NOT_FOUND)
 		return axis_web_error_respond(request, 404, "Not changed", work->error->message);
+	if (work->error != NULL && work->error->domain == AXIS_MUSIC_ERROR)
+		return axis_web_error_respond(request, 409, work->changed ? "Saved, and not compared" : "Not changed",
+			work->error->message);
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	if (work->skipped)
@@ -129,6 +153,9 @@ choose_done(
 	else if (work->changed && work->choice == CHOOSE_KEEP)
 		axis_web_storage_audit(request, "tags of album %" ID ": %s %s", work->album, axis_music_fix_group_name(work->group),
 			work->yes ? "kept" : "no longer kept");
+	else if (work->changed && work->choice == CHOOSE_BACK)
+		axis_web_storage_audit(request, "tags of album %" ID ": the old %s of file %" ID " %s", work->album, work->field,
+			work->file, work->yes ? "goes back" : "stays out");
 	else if (work->changed)
 		axis_web_storage_audit(request, "tags of album %" ID ": %s of file %" ID " %s", work->album, work->field, work->file,
 			work->yes ? "may be written" : "kept");
@@ -157,7 +184,7 @@ handle(
 	AxisMusic   *self,
 	Choice       choice
 ){
-	static const gchar *const names[] = { "keep", "let", "skip" };
+	static const gchar *const names[] = { "keep", "let", "skip", "back" };
 	const gchar *user = axis_web_request_get_username(request);
 	const gchar *row = htmx_request_get_form_value(request, "row");
 	const gchar *group = htmx_request_get_form_value(request, "group");
@@ -173,7 +200,8 @@ handle(
 	for (g = 0; g < AXIS_MUSIC_FIX_N_GROUPS && g_strcmp0(group, axis_music_fix_group_name(g)) != 0; g++)
 		;
 	if (!yes_or_no(request, names[choice], &yes) || (choice == CHOOSE_KEEP && g == AXIS_MUSIC_FIX_N_GROUPS) ||
-	    (choice == CHOOSE_LET && (file <= 0 || axis_music_fix_own_field(field) == 0)))
+	    (choice == CHOOSE_LET && (file <= 0 || axis_music_fix_own_field(field) == 0)) ||
+	    (choice == CHOOSE_BACK && (file <= 0 || field == NULL || axis_music_fix_field_words(field) == NULL)))
 		return axis_web_error_respond(request, 400, "Not changed", "Open the album's plan again, and choose there.");
 	work = g_new0(ChooseWork, 1);
 	work->choice = choice;
@@ -206,6 +234,12 @@ handle_skip(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return handle(request, params, user_data, CHOOSE_SKIP);
 }
 
+static HtmxResponse *
+handle_back(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return handle(request, params, user_data, CHOOSE_BACK);
+}
+
 void
 axis_music_web_tags_choose_register(
 	AxisMusic *self,
@@ -213,5 +247,6 @@ axis_music_web_tags_choose_register(
 ){
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/albums/:id/keep", AXIS_WEB_ROUTE_ADMIN, handle_keep, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/albums/:id/let", AXIS_WEB_ROUTE_ADMIN, handle_let, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/albums/:id/back", AXIS_WEB_ROUTE_ADMIN, handle_back, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/albums/:id/skip", AXIS_WEB_ROUTE_ADMIN, handle_skip, self);
 }

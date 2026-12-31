@@ -155,6 +155,9 @@ axis_music_fix_song_free(AxisMusicFixSong *s)
 	g_free(s->rel_path);
 	g_free(s->region_sum);
 	axis_music_tag_fields_clear(&s->fields);
+	if (s->old != NULL)
+		g_ptr_array_unref(s->old->items);
+	g_free(s->old);
 	g_free(s->track_by);
 	g_free(s->step_boot);
 	g_free(s->proof_boot);
@@ -270,6 +273,45 @@ split(AxisMusicFixSong *s)
 	return s->name[0] != '\0';
 }
 
+/* The old values that a run writes into the song, of the fields @names: those of
+ * the plan, byte for byte. */
+static gboolean
+load_old(
+	AxisMusicFixWriter  *w,
+	AxisMusicFixSong    *s,
+	const gchar         *names,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = int_text(s->id);
+	const gchar *params[1] = { id };
+	guint i;
+
+	/* (The version is that of the run's file, which an old frame is of; in a
+	 * file that has had none, nothing goes back but what is in it now.) */
+	if (!axis_db_conn_exec(w->conn, "SELECT c.field, c.key, encode(c.after_bytes, 'hex'), CASE coalesce(nullif(o.id3_version,"
+	        " 'none'), nullif(f.id3_version, 'none')) WHEN '2.4' THEN 4 WHEN '2.3' THEN 3 ELSE 0 END FROM music_tag_file f"
+	        " JOIN music_tag_album a ON a.id = f.tag_album_id LEFT JOIN music_tag_file o ON o.tag_album_id = a.undoes"
+	        " AND o.music_file_id = f.music_file_id LEFT JOIN music_tag_change c ON c.tag_file_id = f.id AND c.after_bytes IS NOT"
+	        " NULL WHERE f.id = $1::bigint ORDER BY c.id", 1, params, &rows, error))
+		return FALSE;
+	s->old = g_new0(AxisMusicTagOld, 1);
+	s->old->fields = axis_music_fix_field_bits(names);
+	s->old->items = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_tag_old_item_free);
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisMusicTagOldItem *item;
+
+		s->old->version = (guint)row_int(rows, i, 3);
+		if ((axis_music_fix_field_bits(axis_db_result_get_text(rows, i, 0)) & s->old->fields) == 0)
+			continue;
+		item = g_new0(AxisMusicTagOldItem, 1);
+		item->key = g_strdup(axis_db_result_get_text(rows, i, 1));
+		item->bytes = axis_music_fix_bytes_of(axis_db_result_get_text(rows, i, 2));
+		g_ptr_array_add(s->old->items, item);
+	}
+	return TRUE;
+}
+
 GPtrArray *
 axis_music_fix_songs_load(
 	AxisMusicFixWriter *w,
@@ -298,7 +340,8 @@ axis_music_fix_songs_load(
 	        " f.track_by, f.step, f.direction, f.step_boot, f.proof_boot, f.temp_name, f.temp_inode, f.source_sum,"
 	        " f.source_size, f.source_mtime_ns, f.source_ctime_ns, f.linked_ctime_ns, f.swapped_ctime_ns,"
 	        " f.settled_ctime_ns, f.written_sum, f.written_size, f.written_mtime_ns, f.ready_ctime_ns, f.placed_ctime_ns,"
-	        " f.recycle_id, f.recycle_path, f.recorded, f.outcome, f.said, l.inode FROM music_tag_file f"
+	        " f.recycle_id, f.recycle_path, f.recorded, f.outcome, f.said, l.inode, (SELECT (a.undoes IS NOT NULL)::integer FROM music_tag_album a"
+	        "  WHERE a.id = f.tag_album_id) FROM music_tag_file f"
 	        " LEFT JOIN library_file l ON l.id = f.library_file_id CROSS JOIN LATERAL (SELECT CASE WHEN $3::boolean THEN"
 	        " coalesce(l.rel_path, f.rel_path) ELSE f.rel_path END AS rel_path, CASE WHEN $3::boolean THEN"
 	        " coalesce(l.root_id, f.root_id) ELSE f.root_id END AS root_id) p"
@@ -363,6 +406,12 @@ axis_music_fix_songs_load(
 		s->outcome = g_strdup(axis_db_result_get_text(rows, i, 39));
 		s->said = g_strdup(axis_db_result_get_text(rows, i, 40));
 		s->indexed = (guint64)row_int(rows, i, 41);
+		if (row_int(rows, i, 42) != 0) {
+			/* (The song's own old values: nothing of its track is written.) */
+			s->track_writes = FALSE;
+			if (!load_old(w, s, axis_db_result_get_text(rows, i, 7), error))
+				return NULL;
+		}
 		if (!split(s) && !(w->placeless && s->root_path == NULL)) {
 			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "A song's path cannot be read.");
 			return NULL;
@@ -1867,6 +1916,7 @@ making_write(
 	/* (A person's own file: a fact of the release goes only from a file that
 	 * names another release.) */
 	options.keep.unless_named = TRUE;
+	options.old = m->s->old;
 	options.refusal = &m->refusal;
 	options.region_sha256 = m->s->region_sum;
 	options.source_sha256 = &m->source_sum;

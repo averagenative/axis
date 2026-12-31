@@ -130,6 +130,7 @@ typedef struct
 	gboolean            fields_ok;
 	guint32             keep;	/* the fields left alone, the unticked groups' with them */
 	gchar              *track_by;	/* nullable */
+	AxisMusicTagOld    *old;	/* what an undo by the values writes instead of @fields; %NULL for any other run */
 
 	/* The record. */
 	AxisMusicFixStep    step;

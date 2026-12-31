@@ -7,6 +7,10 @@
  *                                      button; with album=, of one album of it
  *   POST /music/tags/runs/:id/undo     do it (digest=, album=, partial=yes)
  *   POST /music/tags/undos/:id/stop    stop it after the album in hand
+ *   POST /music/tags/runs/:id/undo-values
+ *                                      compare the files with the old values
+ *                                      that the run recorded (album=), for an
+ *                                      undo by the values
  *
  * (add-music-module, stage 6, task 8.9; design.md section 13, Undo.)  An
  * administrator's.  The page opens no file and changes nothing.  Its form
@@ -14,6 +18,11 @@
  * by the time of the post, nothing is confirmed (axis_music_fix_undo_confirm()).
  * How far an undo is stands on the page of its run (axis-music-web-tags-run.c),
  * with the card that is made here.
+ *
+ * Where no original is kept any more, the page offers the undo by the values
+ * (axis-music-fix-values.c) and says in what it differs.  That one is a plan of
+ * Fix tags: the press here only starts its comparison, and a person confirms it
+ * on the plan's page like any other.
  */
 
 #include "modules/music/axis-music-fix-private.h"
@@ -169,6 +178,8 @@ typedef struct
 	gchar           *digest;
 	gchar           *user;
 	AxisMusicFixUndo undo;
+	AxisMusicFixValues values;	/* of the page: what an undo by the values would be of */
+	gboolean         fix_tags;	/* the switch is on */
 	gint64           back;	/* music_album of a post for one album, or 0 */
 	gint64           id;
 	GError          *error;
@@ -182,6 +193,7 @@ undo_work_free(gpointer data)
 	g_free(work->digest);
 	g_free(work->user);
 	axis_music_fix_undo_clear(&work->undo);
+	axis_music_fix_values_clear(&work->values);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -194,7 +206,9 @@ undo_run(
 	UndoWork *work = data;
 
 	if (!work->confirm) {
-		(void)axis_music_fix_undo_look(self, work->run, work->album, work->partial, &work->undo, &work->error);
+		work->fix_tags = axis_music_fix_tags(self);
+		if (axis_music_fix_undo_look(self, work->run, work->album, work->partial, &work->undo, &work->error))
+			(void)axis_music_fix_values_look(self, work->run, work->album, &work->values, &work->error);
 		return;
 	}
 	if (work->album > 0) {
@@ -280,6 +294,88 @@ add_outcome(
 		"as two. The run's page says so, Axis keeps the originals that are left, and you can undo the album again."));
 }
 
+void
+axis_music_web_values_post(
+	AxisWebActionRow  *row,
+	AxisWebActionKind  kind,
+	gint64             run,
+	gint64             tag_album,
+	const gchar       *label
+){
+	g_autofree gchar *path = g_strdup_printf("/music/tags/runs/%" ID "/undo-values", run);
+	HtmxNode *form = axis_web_action_row_post(row, kind, path, label);
+
+	if (tag_album > 0) {
+		g_autofree gchar *album = g_strdup_printf("%" ID, tag_album);
+
+		ADD(form, axis_web_auth_hidden("album", album));
+	}
+}
+
+/* The undo by the values, where no original is kept any more; %NULL when the
+ * page has nothing to say of it. */
+static HtmxNode *
+values_card(
+	HtmxRequest    *request,
+	const UndoWork *work,
+	gboolean        gone
+){
+	const AxisMusicFixValues *values = &work->values;
+	const AxisMusicFixUndoLeft *first = values->left != NULL && values->left->len > 0 ? g_ptr_array_index(values->left, 0) :
+		NULL;
+	HtmxNode *card;
+	AxisWebActionRow *row;
+
+	if (values->albums == 0 && (!gone || first == NULL))
+		return NULL;
+	card = axis_web_storage_card("Undo by the values");
+	htmx_element_set_id(HTMX_ELEMENT(card), "values");
+	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
+	if (values->albums == 0) {
+		g_autofree gchar *said = g_strdup_printf("Axis cannot write the old values of the tags back now. %s", work->album > 0 ?
+			axis_music_fix_album_reason_words(first->code) : values->held > 0 ? "It still keeps an original of each album that "
+			"it could do that for." : "The run has no album left that it could do that for.");
+
+		ADD(card, axis_web_storage_text(NULL, said));
+		return card;
+	}
+	{
+		g_autofree gchar *files = axis_music_web_tags_counted(values->files, "file", "files");
+		g_autofree gchar *albums = axis_music_web_tags_counted(values->albums, "album", "albums");
+		g_autofree gchar *said = work->album > 0 ? g_strdup_printf("Axis keeps no original of this album any more, so it cannot "
+			"bring the old files back. It can still undo %s by the values.", files) : g_strdup_printf("Axis keeps no original of "
+			"%s of this run any more, so it cannot bring their old files back. It can still undo %s by the values.", albums,
+			files);
+
+		ADD(card, axis_web_storage_text(NULL, said));
+	}
+	ADD(card, axis_web_storage_text(NULL, AXIS_MUSIC_WEB_VALUES_WHAT " " AXIS_MUSIC_WEB_VALUES_DIFFERS));
+	ADD(card, axis_web_storage_text(NULL, "A value that you or another program changed after the run stays as it is now. The next "
+		"pages show it, and you can choose its old value there."));
+	if (values->gone > 0) {
+		g_autofree gchar *said = axis_music_web_tags_counted(values->gone, "song that the run wrote is no longer in Axis, and is "
+			"not part of this.", "songs that the run wrote are no longer in Axis, and are not part of this.");
+
+		ADD(card, axis_web_storage_text(NULL, said));
+	}
+	if (values->held > 0) {
+		g_autofree gchar *said = axis_music_web_tags_counted(values->held, "album is not part of this, because Axis still keeps "
+			"an original of it.", "albums are not part of this, because Axis still keeps originals of them.");
+
+		ADD(card, axis_web_storage_text(NULL, said));
+	}
+	ADD(card, axis_web_storage_text(NULL, "First, Axis compares the files with the old values, which only reads them. Then you see "
+		"each change, with the time and the room that it takes, and confirm it. Axis keeps the files that it replaces for a time, "
+		"so you can undo this too."));
+	if (!work->fix_tags)
+		ADD(card, axis_web_storage_text("notice", "Fix tags is off. You can compare now. To write the old values, switch Fix tags "
+			"on under Music settings."));
+	row = axis_web_action_row_new(request);
+	axis_music_web_values_post(row, AXIS_WEB_ACTION_MAIN, work->run, work->album, "Compare the old values");
+	ADD(card, axis_web_action_row_end(row));
+	return card;
+}
+
 static HtmxResponse *
 undo_done(
 	AxisMusic   *self,
@@ -299,6 +395,7 @@ undo_done(
 		"Undo this run?";
 	HtmxNode *heading;
 	HtmxNode *card;
+	HtmxNode *values;
 	AxisWebActionRow *row;
 
 	back = work->back > 0 ? g_strdup_printf("/music/tags/albums/%" ID, work->back) : undo->album > 0 ?
@@ -350,9 +447,6 @@ undo_done(
 	}
 	for (i = 0; i < undo->left->len; i++)
 		gone = gone || g_strcmp0(((const AxisMusicFixUndoLeft *)g_ptr_array_index(undo->left, i))->code, "original_gone") == 0;
-	if (gone)
-		ADD(content, axis_web_storage_text(NULL, "An undo needs the original file. Once that is gone, Axis cannot write the old "
-			"tags into a song again."));
 	if (read_only)
 		ADD(content, axis_web_storage_text("notice", "Read-only storage is on, so Axis moves no file, and you cannot confirm an "
 			"undo now."));
@@ -379,6 +473,9 @@ undo_done(
 			ADD(form, axis_web_auth_hidden("partial", "yes"));
 	}
 	ADD(content, axis_web_action_row_end(row));
+	values = values_card(request, work, gone);
+	if (values != NULL)
+		ADD(content, values);
 	return axis_web_page_respond(request, title, HTMX_NODE(content));
 }
 
@@ -420,6 +517,94 @@ static HtmxResponse *
 handle_undo(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return open_undo(request, params, user_data, TRUE);
+}
+
+/* ── Compare the old values ─────────────────────────────────────── */
+
+typedef struct
+{
+	gint64             run;
+	gint64             tag_album;	/* or 0 */
+	gint64             album;	/* music_album of it */
+	gchar             *user;
+	gint64             plan;
+	AxisMusicFixAsked  asked;
+	GError            *error;
+} ValuesWork;
+
+static void
+values_work_free(gpointer data)
+{
+	ValuesWork *work = data;
+
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+values_run(
+	AxisMusic *self,
+	gpointer   data
+){
+	ValuesWork *work = data;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" ID, work->tag_album);
+	const gchar *params[1] = { id };
+
+	if (!axis_db_pool_exec(self->pool, "SELECT album_id FROM music_tag_album WHERE id = $1::bigint", 1, params, &row,
+	        &work->error))
+		return;
+	if (axis_db_result_get_n_rows(row) > 0)
+		work->album = int_at(row, 0, 0);
+	(void)axis_music_fix_values_ask(self, work->run, work->tag_album, work->user, &work->plan, &work->asked, &work->error);
+}
+
+static HtmxResponse *
+values_done(
+	AxisMusic   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ValuesWork *work = data;
+	g_autofree gchar *location = NULL;
+
+	(void)self;
+	if (g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND))
+		return axis_web_error_respond(request, 404, "Not found", work->error->message);
+	if (work->error != NULL && work->error->domain == AXIS_MUSIC_ERROR)
+		return axis_web_error_respond(request, 409, "Nothing is compared", work->error->message);
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->asked == AXIS_MUSIC_FIX_ASKED_HELD && work->album > 0) {
+		location = g_strdup_printf("/music/tags/albums/%" ID, work->album);
+		return axis_web_place_redirect(request, location, "held", NULL);
+	}
+	if (work->asked == AXIS_MUSIC_FIX_ASKED_HELD)
+		return axis_web_error_respond(request, 409, "Nothing is compared", "A running comparison has at least one of these "
+			"albums. Wait until it ends, or stop it under Music, Tag plans.");
+	if (work->asked == AXIS_MUSIC_FIX_ASKED_STARTED)
+		axis_web_storage_audit(request, "Fix tags: comparison %" ID " with the old values of run %" ID " started", work->plan,
+			work->run);
+	location = g_strdup_printf("/music/tags/plans/%" ID, work->plan);
+	return axis_web_place_redirect(request, location, work->asked == AXIS_MUSIC_FIX_ASKED_STARTED ? "started" : "running", NULL);
+}
+
+static HtmxResponse *
+handle_values(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	const gint64 id = number_of(params != NULL ? g_hash_table_lookup(params, "id") : NULL);
+	const gchar *album = htmx_request_get_form_value(request, "album");
+	const gchar *user = axis_web_request_get_username(request);
+	ValuesWork *work;
+
+	if (id <= 0 || (album != NULL && number_of(album) <= 0))
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(ValuesWork, 1);
+	work->run = id;
+	work->tag_album = number_of(album);
+	work->user = g_strdup(user != NULL && user[0] != '\0' ? user : "an administrator");
+	return axis_music_web_dispatch(user_data, request, values_run, values_done, work, values_work_free);
 }
 
 /* ── Stop the undo ──────────────────────────────────────────────── */
@@ -499,5 +684,6 @@ axis_music_web_tags_undo_register(
 ){
 	axis_web_route_full(web, HTMX_METHOD_GET, "/music/tags/runs/:id/undo", AXIS_WEB_ROUTE_ADMIN, handle_page, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/runs/:id/undo", AXIS_WEB_ROUTE_ADMIN, handle_undo, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/runs/:id/undo-values", AXIS_WEB_ROUTE_ADMIN, handle_values, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/music/tags/undos/:id/stop", AXIS_WEB_ROUTE_ADMIN, handle_stop, self);
 }
