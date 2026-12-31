@@ -58,6 +58,7 @@
 #include "axis-test-newznab.h"
 #include "axis-test-prowlarr.h"
 #include "axis-test-storage.h"
+#include "axis-test-strand.h"
 #include "core/axis-data-dir.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
@@ -5132,6 +5133,46 @@ static void
 test_import_partial(Fixture *fx, gconstpointer data)
 {
 	import_partial(fx, FALSE);
+}
+
+/*
+ * A season pack of which three episodes could each be neither given their names
+ * nor put back.  All three stay recorded, also by a next run that finds them so:
+ * each may be the only copy.  Once there is room, the whole season is in.
+ */
+static void
+test_import_three_stranded(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = {
+		"Harbour.Lights.S01E01.1080p.BluRay.x264-DEMAND.mkv", "Harbour.Lights.S01E02.1080p.BluRay.x264-DEMAND.mkv",
+		"Harbour.Lights.S01E03.1080p.BluRay.x264-DEMAND.mkv", "Harbour.Lights.S01E04.1080p.BluRay.x264-DEMAND.mkv", NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = g_build_filename(fx->downloads, PACK_S01, NULL);
+	AxisTestStrand strand = { fx->t->db, folder, fx->shows, 0, 3, 0 };
+	gint64 series = add_series(fx);
+	g_autofree gchar *ids = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%"
+		G_GINT64_FORMAT "}", episode_id(fx, series, 1, 1), episode_id(fx, series, 1, 2), episode_id(fx, series, 1, 3),
+		episode_id(fx, series, 1, 4));
+	gint64 import_id;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*a moved file could not be put back in the download*");
+	write_download(fx, PACK_S01, files);
+	import_id = request_import(fx, add_download(fx, series, PACK_S01, "nzo_stranded", ids));
+	axis_import_set_hook(fx->import, axis_test_strand_hook, &strand);
+	assert_import(fx, import_id, "blocked/moved_file_kept");
+	axis_import_set_hook(fx->import, hook_fn, &fx->hook);
+	axis_test_strand_assert(&strand);
+	g_assert_true(axis_import_act(fx->import, import_id, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	assert_import(fx, import_id, "blocked/moved_file_kept");
+	axis_test_strand_assert(&strand);
+	axis_test_strand_make_room(&strand);
+	g_assert_true(axis_import_act(fx->import, import_id, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	assert_import(fx, import_id, "imported");
+	assert_qf(fx, "4", "SELECT count(*) FROM series_file_episode");
+	g_assert_cmpuint(count_hidden(fx->shows), ==, 0);
 }
 
 /* The same for a torrent hardlinked (import.take_files hardlink), which is
@@ -13075,6 +13116,7 @@ main(int argc, char **argv)
 	ADD("/tv/person-only-beside", test_person_only_beside);
 	ADD("/tv/hand-grab-follow", test_hand_grab_follow);
 	ADD("/tv/import/partial", test_import_partial);
+	ADD("/tv/import/three-stranded", test_import_three_stranded);
 	ADD("/tv/import/partial-torrent", test_import_partial_torrent);
 	ADD("/tv/import/partial-torrent-moved", test_import_partial_torrent_moved);
 	ADD("/tv/delete-download", test_delete_download_partial_pack);

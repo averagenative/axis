@@ -1039,8 +1039,11 @@ existing_at(
 
 /* The album's files as they are now, into its Replace.  (The name that an
  * earlier run of the download's import gave one in the recycle folder, and which
- * a scan counted since, is Axis's own and no other program's: the run looks at
- * the disk before it replaces the first song, replace_look().) */
+ * a scan counted since, is Axis's own and no other program's.  A crash may have
+ * left it unrecorded, so that its row still says "moving": the run finds that out
+ * before it looks at the disk, where it counts the names again before it replaces
+ * the first song, replace_look().  So a name that is another program's, and is
+ * taken for Axis's here, stops the run there.) */
 static gboolean
 load_old_songs(
 	AxisDbConn  *conn,
@@ -1056,7 +1059,7 @@ load_old_songs(
 	if (!axis_db_conn_exec(conn, "SELECT m.id, coalesce(m.track_id, 0), coalesce(m.recording_id, 0),"
 	        " lf.nlink - (CASE WHEN lf.nlink > 1 AND EXISTS (SELECT 1 FROM import_recycle c JOIN import i ON i.id = c.import_id"
 	        "  WHERE i.download_id = $2::bigint AND c.volume_id = lf.volume_id AND c.inode = lf.inode AND c.how = 'linked'"
-	        "  AND c.state = 'kept') THEN 1 ELSE 0 END),"
+	        "  AND c.state IN ('moving', 'kept')) THEN 1 ELSE 0 END),"
 	        " lf.state = 'present', r.mode = 'keep', lf.pinned_downloads, m.format, r.name, " EXISTING_COLUMNS
 	        " FROM music_file m JOIN library_file lf ON lf.id = m.file_id JOIN library_root r ON r.id = lf.root_id"
 	        " WHERE m.album_id = $1::bigint ORDER BY m.id", 2, params, &rows, error))

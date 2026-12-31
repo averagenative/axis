@@ -68,6 +68,7 @@
 #include "axis-test-library.h"
 #include "axis-test-meta-fixture.h"
 #include "axis-test-storage.h"
+#include "axis-test-strand.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-region.h"
 #include "download/axis-download.h"
@@ -7696,6 +7697,49 @@ test_review_stranded_sidecar(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
 }
 
+/*
+ * A film is in the library, and its two subtitles could each be neither given
+ * their names nor put back.  Both stay recorded, also by a next run that finds
+ * them so: each may be the only copy.  Once there is room, both are placed.
+ */
+static void
+test_two_stranded(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *download = g_build_filename(fx->downloads, LANTERN_RELEASE, NULL);
+	g_autofree gchar *second = g_build_filename(download, LANTERN_RELEASE ".de.srt", NULL);
+	AxisTestStrand strand = { fx->t->db, download, fx->films, 1, 2, 0 };
+	gint64 movie;
+	gint64 id;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*a moved file could not be put back in the download*");
+	moving(fx);
+	movie = add_film(fx, LANTERN_ID);
+	id = lantern_usenet(fx, movie, LANTERN_RELEASE, "nzo_lantern_two", NULL);
+	write_text(second, "1\n00:00:01,000 --> 00:00:02,000\nHallo.\n");
+	axis_import_set_hook(fx->import, axis_test_strand_hook, &strand);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	axis_import_set_hook(fx->import, hook_fn, &fx->hook);
+	assert_state(fx, id, "blocked/moved_file_kept");
+	axis_test_strand_assert(&strand);
+	retry(fx, id);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+	assert_state(fx, id, "blocked/moved_file_kept");
+	axis_test_strand_assert(&strand);
+	axis_test_strand_make_room(&strand);
+	retry(fx, id);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_cmpuint(count_names(fx->films, ".axis-"), ==, 0);
+	assert_qf(fx, "2", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND role = 'subtitle' AND"
+		" step = 'published'", id);
+	{
+		g_autofree gchar *files = tree(fx->films);
+
+		assert_contains(files, "MADEUP.en.srt");
+		assert_contains(files, "MADEUP.de.srt");
+	}
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
+}
+
 static void
 re_add_torrent(
 	Fixture *fx,
@@ -9848,6 +9892,7 @@ main(int argc, char **argv)
 	ADD("/import/review/folder-unreachable", test_review_folder_unreachable);
 	ADD("/import/review/sweep-during-move", test_review_sweep_during_move);
 	ADD("/import/review/stranded-sidecar", test_review_stranded_sidecar);
+	ADD("/import/two-stranded", test_two_stranded);
 	ADD("/import/review/release-rechecked", test_review_release_rechecked);
 	ADD("/import/review/release-text", test_review_release_text);
 	ADD("/import/review/folder-survey", test_review_folder_survey);

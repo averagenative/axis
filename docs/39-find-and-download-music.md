@@ -2006,7 +2006,8 @@ it.
   `tests/test-web-music.c` (`/web/music/tags`).
 - Replacing an album's files with a download's is covered on 2026-12-31 by
   `tests/test-music-import.c` (the tests whose names begin with
-  `/music/replace/`) and `tests/test-web-music.c`
+  `/music/replace/`, some of which `tests/test-music-replace.c` runs) and
+  `tests/test-web-music.c`
   (`/web/music/replace-files`, `/web/music/replace-files-keeps-song-rows`),
   with silent files: MP3 by FLAC and FLAC by FLAC of the same names, with and
   without Axis's tags, a stop at each step, a disk that goes away in the
