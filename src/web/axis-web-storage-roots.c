@@ -7,6 +7,7 @@
  * the page offered.
  */
 
+#include "web/axis-web-renames.h"
 #include "web/axis-web-storage-private.h"
 
 #include <string.h>
@@ -295,6 +296,8 @@ typedef struct
 	gboolean       back_to_volume;
 	const gchar   *back;	/* the setup guide's address (static), or NULL */
 	AxisRootInfo  *root;
+	GPtrArray     *renames;		/* AxisLibraryRename: of albums in it, renamed in part */
+	gboolean       told;		/* the page said so */
 	GError        *error;
 } RootWork;
 
@@ -306,6 +309,7 @@ root_work_free(gpointer data)
 	g_free(work->path);
 	g_free(work->name);
 	axis_root_info_free(work->root);
+	g_clear_pointer(&work->renames, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -429,8 +433,10 @@ look_run(
 	gpointer        data
 ){
 	RootWork *work = data;
+	g_autofree gchar *where = g_strdup_printf("a.root_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
 
-	axis_storage_get_root(self->storage, work->id, &work->root, &work->error);
+	if (axis_storage_get_root(self->storage, work->id, &work->root, &work->error))
+		axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, &work->error);
 }
 
 static HtmxResponse *
@@ -473,6 +479,12 @@ look_done(
 		ADD(content, axis_web_auth_notice(TRUE, "Its disk is not online now, and a library folder can be "
 			"removed only while its disk is online. Mount the disk again first."));
 
+	if (work->renames->len > 0)
+		ADD(content, axis_web_renames_card(work->renames, axis_web_renames_wait(work->renames) ? "You cannot remove this library "
+			"folder yet. Axis has renamed these albums only in part, and only its own record says which file is which. Let Axis "
+			"finish, or make one of a file's two names free." : "If you remove this library folder, these files stay as they are, "
+			"and Axis stops looking for them. The run's page under Music, Album names keeps this list."));
+
 	action = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/remove", work->root->id);
 	back = work->back_to_volume ?
 		g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, work->root->volume_id) :
@@ -482,11 +494,14 @@ look_done(
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	axis_web_auth_add(form, axis_web_auth_hidden("confirm", "yes"));
 	axis_web_auth_add(form, axis_web_auth_hidden("return", return_value));
+	if (work->renames->len > 0)
+		axis_web_auth_add(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_TOLD, "yes"));
 	/* The way back first, the removal last and apart. */
 	actions = axis_web_action_row_new(NULL);
 	axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, back, "Cancel");
-	axis_web_action_row_add(actions, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Remove this library folder from Axis",
-		"button-danger"));
+	if (!axis_web_renames_wait(work->renames))
+		axis_web_action_row_add(actions, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Remove this library folder from Axis",
+			"button-danger"));
 	ADD(form, axis_web_action_row_end(actions));
 	ADD(content, form);
 
@@ -521,7 +536,7 @@ remove_run(
 	if (!axis_storage_get_root(self->storage, work->id, &work->root, &work->error))
 		return;
 	work->volume_id = work->root->volume_id;
-	axis_storage_remove_root(self->storage, work->id, &work->error);
+	axis_storage_remove_root_told(self->storage, work->id, work->told, &work->error);
 }
 
 static HtmxResponse *
@@ -567,6 +582,7 @@ handle_remove(
 	work = g_new0(RootWork, 1);
 	work->id = id;
 	work->back_to_volume = g_strcmp0(htmx_request_get_form_value(request, "return"), "volume") == 0;
+	work->told = axis_web_storage_form_yes(request, AXIS_WEB_RENAMES_TOLD);
 	return axis_web_storage_dispatch(user_data, request, remove_run, remove_done, work,
 		root_work_free);
 }

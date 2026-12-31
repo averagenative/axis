@@ -2527,6 +2527,7 @@ column	music_move_album.tries	type=integer	null=no	default=0	identity=	generated
 column	music_move_album.try_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_move_album.undo_of	type=bigint	null=yes	default=	identity=	generated=
 column	music_move_album.volume_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_album.waits_for	type=text	null=yes	default=	identity=	generated=
 column	music_move_file.at_name	type=text	null=no	default='from'::text	identity=	generated=
 column	music_move_file.by_temp	type=boolean	null=no	default=false	identity=	generated=
 column	music_move_file.empties	type=boolean	null=no	default=false	identity=	generated=
@@ -4305,6 +4306,7 @@ constraint	music_move_album.music_move_album_texts	type=check	definition=CHECK c
 constraint	music_move_album.music_move_album_undo_of_fkey	type=foreign key	columns=undo_of	references=music_move_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_move_album.music_move_album_undo_of_key	type=unique	columns=undo_of	nulls=distinct	deferrable=no	valid=yes
 constraint	music_move_album.music_move_album_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_waits_for	type=check	definition=CHECK char_lengthwaits_for >= 1 AND char_lengthwaits_for <= 1000	deferrable=no	valid=yes
 constraint	music_move_file.music_move_file_at	type=check	definition=CHECK at_name = ANY ARRAY['none'::text, 'from'::text, 'temp'::text, 'to'::text, 'lost'::text, 'gone'::text] AND at_name <> 'none'::text OR made AND going IS NULL OR going = ANY ARRAY['from'::text, 'temp'::text, 'to'::text]	deferrable=no	valid=yes
 constraint	music_move_file.music_move_file_folders	type=check	definition=CHECK kind = ANY ARRAY['artist'::text, 'album'::text, 'disc'::text] OR NOT made AND NOT empties	deferrable=no	valid=yes
 constraint	music_move_file.music_move_file_in_from_fkey	type=foreign key	columns=in_from	references=music_move_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes

@@ -18,6 +18,11 @@
  * move the row says where it goes, and after it that it is there; after a crash
  * the disk says which (axis_music_move_locate()).
  *
+ * A row says "lost" only of what is not in a folder that was read.  What is in a
+ * folder that is itself lost keeps its row as it is, so that it is found where
+ * it was once the folder is back; and of a file that was at its temporary name,
+ * a lost row says that too (going).
+ *
  * Every move is axis_volume_write_move_file() or _folder(): one rename that
  * never replaces a name.  Nothing here copies, and nothing here removes but a
  * folder that is empty.
@@ -112,6 +117,29 @@ axis_music_move_path_now(
 	return path_at(h, index, t->at == TEMP || t->at == TO ? t->at : FROM);
 }
 
+gboolean
+axis_music_move_in_lost(
+	const AxisMusicMoveHand *h,
+	gint                     index
+){
+	gint in = in_at(thing_at(h, index), thing_at(h, index)->at);
+
+	while (in >= 0) {
+		const Thing *t = thing_at(h, in);
+
+		if (t->at == AXIS_MUSIC_MOVE_AT_LOST)
+			return TRUE;
+		in = in_at(t, t->at);
+	}
+	return FALSE;
+}
+
+gboolean
+axis_music_move_stays(const AxisMusicMoveThing *t)
+{
+	return t->at == AXIS_MUSIC_MOVE_AT_LOST && g_strcmp0(t->note, AXIS_MUSIC_MOVE_STAYS) == 0;
+}
+
 static End
 refused(
 	Hand        *h,
@@ -180,6 +208,37 @@ open_in(
 	return fd;
 }
 
+/* The folder that has the thing's name of @at in it, open, and that name.  (The
+ * name of the folder that an album is in may be a path.) */
+static gint
+open_above(
+	const Hand       *h,
+	gint              index,
+	AxisMusicMoveAt   at,
+	gchar           **name,
+	GError          **error
+){
+	const Thing *t = thing_at(h, index);
+	g_autofree gchar *bytes = bytes_of(name_at(t, at));
+	g_autofree gchar *whole = NULL;
+	gchar *slash;
+
+	*name = NULL;
+	if (bytes == NULL) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME, "A name cannot be read.");
+		return -1;
+	}
+	slash = strrchr(bytes, '/');
+	if (slash == NULL) {
+		*name = g_steal_pointer(&bytes);
+		return open_in(h, in_at(t, at), error);
+	}
+	*name = g_strdup(slash + 1);
+	*slash = '\0';
+	whole = g_strconcat(h->root_path, h->root_path[0] != '\0' ? "/" : "", bytes, NULL);
+	return axis_volume_guard_open_dir(h->w.guard, whole, error);
+}
+
 gboolean
 axis_music_move_stat(
 	const AxisMusicMoveHand *h,
@@ -202,22 +261,34 @@ axis_music_move_stat(
 /* ── The rows ───────────────────────────────────────────────────── */
 
 static gboolean
+store_at_going(
+	Hand             *h,
+	Thing            *t,
+	AxisMusicMoveAt   at,
+	gint              going,
+	GError          **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, t->id);
+	g_autofree gchar *inode = t->inode != 0 ? g_strdup_printf("%" G_GINT64_FORMAT, (gint64)t->inode) : NULL;
+	const gchar *params[5] = { id, axis_music_move_at_name(at), inode, t->made ? "true" : "false",
+		going >= 0 ? axis_music_move_at_name((AxisMusicMoveAt)going) : NULL };
+
+	if (!axis_db_conn_exec(h->w.conn, "UPDATE music_move_file SET at_name = $2, going = $5, inode = $3::bigint,"
+	        " made = $4::boolean WHERE id = $1::bigint", 5, params, NULL, error))
+		return FALSE;
+	t->at = at;
+	t->going = going;
+	return TRUE;
+}
+
+static gboolean
 store_at(
 	Hand             *h,
 	Thing            *t,
 	AxisMusicMoveAt   at,
 	GError          **error
 ){
-	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, t->id);
-	g_autofree gchar *inode = t->inode != 0 ? g_strdup_printf("%" G_GINT64_FORMAT, (gint64)t->inode) : NULL;
-	const gchar *params[4] = { id, axis_music_move_at_name(at), inode, t->made ? "true" : "false" };
-
-	if (!axis_db_conn_exec(h->w.conn, "UPDATE music_move_file SET at_name = $2, going = NULL, inode = $3::bigint,"
-	        " made = $4::boolean WHERE id = $1::bigint", 4, params, NULL, error))
-		return FALSE;
-	t->at = at;
-	t->going = -1;
-	return TRUE;
+	return store_at_going(h, t, at, -1, error);
 }
 
 static gboolean
@@ -292,31 +363,42 @@ make(
 	g_autoptr(GError) local = NULL;
 	g_autofree gchar *path = path_at(h, index, TO);
 	g_autofree gchar *name = bytes_of(t->name_to);
-	g_autofree gchar *like = NULL;
+	g_auto(GStrv) parts = name != NULL ? g_strsplit(name, "/", -1) : NULL;
 	gboolean created = FALSE;
 	guint64 inode = 0;
-	struct stat st;
-	gint parent;
+	End end = DONE;
 	gint fd;
+	guint i;
 
 	if (g_cancellable_set_error_if_cancelled(h->w.cancellable, error) || !store_going(h, t, TO, error) ||
 	    !axis_music_fix_point(h->w.self, "going", error))
 		return FAILED;
-	parent = name != NULL ? open_in(h, t->in_to, &local) : -1;
-	if (parent < 0)
-		return local != NULL ? end_of(h, path, local) : refused(h, "rename_failed", path);
-	like = axis_volume_write_folded_entry(parent, name);
-	if (like != NULL || (t->kind != AXIS_MUSIC_MOVE_ARTIST && fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) == 0)) {
-		g_autofree gchar *shown = axis_library_name_display(path);
-
-		close(parent);
-		return refused(h, "name_taken", shown);
-	}
-	fd = axis_volume_write_mkdir(h->w.guard, parent, name, axis_import_watch_dir_mode(h->w.self->settings), &created, &inode,
-		&local);
-	close(parent);
+	fd = parts != NULL ? open_in(h, t->in_to, &local) : -1;
 	if (fd < 0)
-		return end_of(h, path, local);
+		end = local != NULL ? end_of(h, path, local) : refused(h, "rename_failed", path);
+	/* (An undo makes the folder that the album was in again, and those above it
+	 * that are gone too.) */
+	for (i = 0; end == DONE && parts[i] != NULL; i++) {
+		g_autofree gchar *like = axis_volume_write_folded_entry(fd, parts[i]);
+		const gint parent = fd;
+		struct stat st;
+
+		if (like != NULL || (t->kind != AXIS_MUSIC_MOVE_ARTIST && fstatat(parent, parts[i], &st, AT_SYMLINK_NOFOLLOW) == 0)) {
+			g_autofree gchar *shown = axis_library_name_display(path);
+
+			end = refused(h, "name_taken", shown);
+			fd = -1;
+		} else {
+			fd = axis_volume_write_mkdir(h->w.guard, parent, parts[i], axis_import_watch_dir_mode(h->w.self->settings), &created,
+				&inode, &local);
+			if (fd < 0)
+				end = end_of(h, path, local);
+		}
+		close(parent);
+	}
+	if (end != DONE)
+		/* (Not made: a folder at that name is another's, also an empty one.) */
+		return end == REFUSED && !store_at(h, t, AXIS_MUSIC_MOVE_AT_NONE, error) ? FAILED : end;
 	close(fd);
 	if (!axis_music_fix_point(h->w.self, "made", error))
 		return FAILED;
@@ -327,50 +409,127 @@ make(
 
 /* ── Where everything is ────────────────────────────────────────── */
 
-/* Whether the thing is at its name of @at.  At a name of a person's it is known
- * by its size and time too, since a disk gives a deleted file's inode to a new
- * one; nothing but it is ever at its temporary name. */
+typedef enum
+{
+	NOT_THERE = 0,
+	THERE,
+	WRITTEN,	/* the file is there, and something wrote into it */
+	NOT_SEEN	/* a folder that it may be in is lost, or cannot be read (@away) */
+} Seen;
+
+/* Whether an error says that a name is not there: any other says nothing of
+ * what is there, and is waited for as a disk that is away is. */
 static gboolean
-is_at(
-	const Hand      *h,
+says_absent(const GError *why)
+{
+	return why->domain == AXIS_STORAGE_ERROR ? why->code == AXIS_STORAGE_ERROR_NOT_CONTAINED :
+		g_error_matches(why, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) || g_error_matches(why, G_IO_ERROR, G_IO_ERROR_NOT_DIRECTORY) ||
+		g_error_matches(why, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME);
+}
+
+static void
+cannot_look(
+	Hand            *h,
+	gint             index,
+	AxisMusicMoveAt  at,
+	gint             error_number
+){
+	g_autofree gchar *path = path_at(h, index, at);
+	g_autofree gchar *shown = axis_library_name_display(path);
+
+	g_free(h->said);
+	h->said = g_strdup_printf("Axis cannot look at %s: %s.", shown, g_strerror(error_number));
+}
+
+/* Whether the thing is at its name of @at: the inode says so.  A disk gives a
+ * deleted file's inode to a new one, so that at a name where the row does not
+ * have the file its size and time have to be the ones known too.  At the name
+ * where Axis put it, or was about to, the inode is enough: a player that writes
+ * a rating into a song leaves it the same file.  At its old name, which Axis did
+ * not give it, such a file is WRITTEN. */
+static Seen
+look_at(
+	Hand            *h,
 	gint             index,
 	AxisMusicMoveAt  at,
 	gboolean        *away
 ){
 	const Thing *t = thing_at(h, index);
 	const gboolean folder = axis_music_move_kind_is_folder(t->kind);
+	const gboolean moves = axis_music_move_thing_moves(t);
+	const gboolean row_has = t->at == at || t->going == (gint)at;
 	g_autoptr(GError) local = NULL;
-	g_autofree gchar *name = bytes_of(name_at(t, at));
+	g_autofree gchar *name = NULL;
 	const gint in = in_at(t, at);
 	struct stat st;
-	gboolean found;
+	Seen seen = NOT_THERE;
 	gint dir;
 
-	if (in >= 0 && (thing_at(h, in)->at == AXIS_MUSIC_MOVE_AT_NONE || thing_at(h, in)->at == AXIS_MUSIC_MOVE_AT_LOST))
-		return FALSE;
-	dir = name != NULL ? open_in(h, in, &local) : -1;
+	if (in >= 0 && thing_at(h, in)->at == AXIS_MUSIC_MOVE_AT_NONE)
+		return NOT_THERE;
+	if (in >= 0 && (thing_at(h, in)->at == AXIS_MUSIC_MOVE_AT_LOST || axis_music_move_in_lost(h, in)))
+		return NOT_SEEN;
+	dir = open_above(h, index, at, &name, &local);
 	if (dir < 0) {
-		*away = *away || (local != NULL && local->domain == AXIS_STORAGE_ERROR &&
-			local->code != AXIS_STORAGE_ERROR_NOT_CONTAINED);
-		return FALSE;
+		if (says_absent(local))
+			return NOT_THERE;
+		*away = TRUE;
+		g_free(h->said);
+		h->said = g_strdup(local->message);
+		return NOT_SEEN;
 	}
-	found = fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && (guint64)st.st_ino == t->inode &&
-		(folder ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode) || t->kind == AXIS_MUSIC_MOVE_BESIDE) &&
-		(folder || at == TEMP || t->size < 0 || ((gint64)st.st_size == t->size &&
-		 (gint64)st.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + st.st_mtim.tv_nsec == t->mtime_ns));
-	if (found && at != TEMP && axis_music_move_thing_moves(t)) {
+	if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		if (errno != ENOENT && errno != ENOTDIR) {
+			*away = TRUE;
+			cannot_look(h, index, at, errno);
+			seen = NOT_SEEN;
+		}
+	} else if ((guint64)st.st_ino == t->inode &&
+	           (folder ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode) || t->kind == AXIS_MUSIC_MOVE_BESIDE)) {
+		if (folder || at == TEMP || t->size < 0 || ((gint64)st.st_size == t->size &&
+		    (gint64)st.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + st.st_mtim.tv_nsec == t->mtime_ns))
+			seen = THERE;
+		else if (row_has)
+			seen = at != FROM || h->undo || !moves ? THERE : WRITTEN;
+	}
+	if ((seen == THERE || seen == WRITTEN) && at != TEMP && moves) {
 		/* (On a disk that sets the letters' case aside, a file is found by both
 		 * its names: the folder's list has the one.) */
 		g_autofree gchar *path = g_strdup_printf("/proc/self/fd/%d", dir);
 		g_autoptr(GDir) list = g_dir_open(path, 0, NULL);
 		const gchar *entry;
+		gboolean listed = FALSE;
 
-		found = FALSE;
-		while (list != NULL && !found && (entry = g_dir_read_name(list)) != NULL)
-			found = strcmp(entry, name) == 0;
+		while (list != NULL && !listed && (entry = g_dir_read_name(list)) != NULL)
+			listed = strcmp(entry, name) == 0;
+		if (list == NULL) {
+			*away = TRUE;
+			cannot_look(h, index, at, EACCES);
+			seen = NOT_SEEN;
+		} else if (!listed) {
+			seen = NOT_THERE;
+		}
 	}
 	close(dir);
-	return found;
+	return seen;
+}
+
+/* Whether nothing of the album was in the folder before the moves, and something
+ * goes into it: when it is not there it is made. */
+static gboolean
+only_gets(
+	const Hand *h,
+	gint        index
+){
+	gboolean gets = FALSE;
+	guint i;
+
+	for (i = 0; i < h->things->len; i++) {
+		if (thing_at(h, (gint)i)->in_from == index)
+			return FALSE;
+		gets = gets || thing_at(h, (gint)i)->in_to == index;
+	}
+	return gets;
 }
 
 static gboolean
@@ -384,6 +543,58 @@ is_empty(
 	return list != NULL && g_dir_read_name(list) == NULL;
 }
 
+/* Whether the folder that the run was about to make is there (*@at): the run
+ * made it when it is empty.  %FALSE when the disk does not say. */
+static gboolean
+was_made(
+	Hand            *h,
+	gint             index,
+	AxisMusicMoveAt *at
+){
+	Thing *t = thing_at(h, index);
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *name = NULL;
+	const gint dir = open_above(h, index, TO, &name, &local);
+	struct stat st;
+	gboolean known = TRUE;
+	gboolean found;
+
+	*at = AXIS_MUSIC_MOVE_AT_NONE;
+	if (dir < 0) {
+		if (says_absent(local))
+			return TRUE;
+		g_free(h->said);
+		h->said = g_strdup(local->message);
+		return FALSE;
+	}
+	found = fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
+	if (found && S_ISDIR(st.st_mode)) {
+		/* (One that has something in it is another's, and is used, and not this
+		 * run's to remove.) */
+		t->inode = (guint64)st.st_ino;
+		t->made = is_empty(dir, name);
+		*at = TO;
+	} else if (!found && errno != ENOENT && errno != ENOTDIR) {
+		cannot_look(h, index, TO, errno);
+		known = FALSE;
+	}
+	close(dir);
+	return known;
+}
+
+/* The file is at none of its names.  Whether it was at its temporary one is kept,
+ * since it is looked for there again. */
+static gboolean
+store_lost(
+	Hand    *h,
+	Thing   *t,
+	GError **error
+){
+	const gboolean temp = !axis_music_move_kind_is_folder(t->kind) && (t->at == TEMP || t->going == (gint)TEMP);
+
+	return store_at_going(h, t, AXIS_MUSIC_MOVE_AT_LOST, temp ? (gint)TEMP : -1, error);
+}
+
 AxisMusicMoveEnd
 axis_music_move_locate(
 	AxisMusicMoveHand  *h,
@@ -395,76 +606,79 @@ axis_music_move_locate(
 
 	*lost = 0;
 	*folder_lost = FALSE;
+	if (!axis_music_fix_point(h->w.self, "locating", error))
+		return FAILED;
 	/* (Each folder before what is in it.) */
 	for (i = 0; i < h->things->len; i++) {
 		static const AxisMusicMoveAt names[] = { FROM, TEMP, TO };
 		Thing *t = thing_at(h, (gint)i);
 		const gboolean moves = axis_music_move_thing_moves(t);
+		const gboolean top = t->kind == AXIS_MUSIC_MOVE_ALBUM || (t->kind == AXIS_MUSIC_MOVE_ARTIST && !t->empties);
 		AxisMusicMoveAt at = AXIS_MUSIC_MOVE_AT_LOST;
 		gboolean away = FALSE;
+		gboolean blind = FALSE;
+		gboolean written = FALSE;
 		guint k;
 
-		if (t->at == AXIS_MUSIC_MOVE_AT_GONE || t->kind == AXIS_MUSIC_MOVE_BESIDE)
+		if (t->at == AXIS_MUSIC_MOVE_AT_GONE || t->kind == AXIS_MUSIC_MOVE_BESIDE || axis_music_move_stays(t))
 			continue;
 		if (t->at == AXIS_MUSIC_MOVE_AT_NONE) {
-			struct stat st;
-			g_autofree gchar *name = bytes_of(t->name_to);
-			gint dir;
-
-			/* Not begun, or cut short.  A folder that is there now and has
-			 * something in it is another's, and is used, and not this run's to
-			 * remove; an empty one is the one that was just made. */
+			/* Not begun, or cut short. */
 			if (t->going < 0)
 				continue;
-			dir = name != NULL ? open_in(h, t->in_to, NULL) : -1;
-			if (dir >= 0 && fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
-				t->inode = (guint64)st.st_ino;
-				t->made = is_empty(dir, name);
-				at = TO;
-			} else {
-				at = AXIS_MUSIC_MOVE_AT_NONE;
-			}
-			if (dir >= 0)
-				close(dir);
+			if (!was_made(h, (gint)i, &at))
+				return DISK;
 			if (!store_at(h, t, at, error))
 				return FAILED;
 			continue;
 		}
 		/* (A folder that the run made has one name.) */
-		if (!moves) {
-			if (is_at(h, (gint)i, t->at == AXIS_MUSIC_MOVE_AT_LOST ? FROM : t->at, &away))
-				at = t->at == AXIS_MUSIC_MOVE_AT_LOST ? FROM : t->at;
-		} else {
-			for (k = 0; k < G_N_ELEMENTS(names) && at == AXIS_MUSIC_MOVE_AT_LOST; k++) {
-				if (is_at(h, (gint)i, names[k], &away))
-					at = names[k];
-			}
+		for (k = 0; k < G_N_ELEMENTS(names) && at == AXIS_MUSIC_MOVE_AT_LOST; k++) {
+			Seen seen;
+
+			if (!moves && names[k] != (t->at == AXIS_MUSIC_MOVE_AT_LOST ? FROM : t->at))
+				continue;
+			seen = look_at(h, (gint)i, names[k], &away);
+			blind = blind || seen == NOT_SEEN;
+			written = seen == WRITTEN;
+			if (seen == THERE || seen == WRITTEN)
+				at = names[k];
 		}
-		if (at == AXIS_MUSIC_MOVE_AT_LOST && (away || !axis_volume_guard_check(h->w.guard, NULL))) {
+		if (at == AXIS_MUSIC_MOVE_AT_LOST && !away && !axis_volume_guard_check(h->w.guard, NULL)) {
 			g_free(h->said);
 			h->said = g_strdup("Its disk is not there.");
-			return DISK;
+			away = TRUE;
 		}
+		if (at == AXIS_MUSIC_MOVE_AT_LOST && away)
+			return DISK;
+		/* (It is where its folder is, wherever that is.) */
+		if (at == AXIS_MUSIC_MOVE_AT_LOST && blind)
+			continue;
 		/* (A folder that only held others and is gone was removed, by this run
 		 * just before the crash or by a person.  What it held is looked for by
-		 * itself.) */
-		if (at == AXIS_MUSIC_MOVE_AT_LOST && t->at != at && (t->made || t->empties))
-			at = t->made ? AXIS_MUSIC_MOVE_AT_NONE : AXIS_MUSIC_MOVE_AT_GONE;
-		if (at == AXIS_MUSIC_MOVE_AT_LOST && t->at != at) {
-			g_autofree gchar *path = axis_music_move_path_now(h, (gint)i);
-			const gboolean top = t->kind == AXIS_MUSIC_MOVE_ALBUM || (t->kind == AXIS_MUSIC_MOVE_ARTIST && !t->empties);
-
+		 * itself.  One that only gets something is made again.) */
+		if (at == AXIS_MUSIC_MOVE_AT_LOST && axis_music_move_kind_is_folder(t->kind)) {
+			if (t->kind != AXIS_MUSIC_MOVE_ALBUM && !t->made && !t->empties && only_gets(h, (gint)i))
+				t->made = TRUE;
+			if (t->made || t->empties)
+				at = t->made ? AXIS_MUSIC_MOVE_AT_NONE : AXIS_MUSIC_MOVE_AT_GONE;
+		}
+		if (at == AXIS_MUSIC_MOVE_AT_LOST || written) {
+			/* (One that was lost before counts too: Axis may have ended before it
+			 * acted on that.) */
+			g_autofree gchar *path = axis_music_move_path(h->things, (gint)i, FALSE);
 			g_autofree gchar *shown = axis_library_name_display(path);
 
 			if (*lost == 0 || (top && !*folder_lost))
-				(void)refused(h, top ? "folder_lost" : "file_lost", shown);
+				(void)refused(h, written ? "file_changed" : top ? "folder_lost" : "file_lost", shown);
 			++*lost;
-			*folder_lost = *folder_lost || top;
+			*folder_lost = *folder_lost || (top && !written);
 		}
-		/* (One that was given up stays so: a move of it was never asked for
-		 * again.) */
-		if (t->at == AXIS_MUSIC_MOVE_AT_LOST)
+		if (at == AXIS_MUSIC_MOVE_AT_LOST) {
+			if (t->at != at && !store_lost(h, t, error))
+				return FAILED;
 			continue;
+		}
 		if ((t->at != at || t->going >= 0) && !store_at(h, t, at, error))
 			return FAILED;
 	}
@@ -479,7 +693,8 @@ is_file(const Thing *t)
 	return t->kind == AXIS_MUSIC_MOVE_SONG || t->kind == AXIS_MUSIC_MOVE_LYRICS;
 }
 
-/* The first thing of the kind that moves and is at @at, or -1. */
+/* The first thing of the kind that moves and is at @at, or -1.  (One in a folder
+ * that is lost is out of reach.) */
 static gint
 first_at(
 	const Hand      *h,
@@ -492,7 +707,8 @@ first_at(
 	for (i = 0; i < h->things->len; i++) {
 		const Thing *t = thing_at(h, (gint)i);
 
-		if ((files ? is_file(t) : (gint)t->kind == kind) && t->at == at && axis_music_move_thing_moves(t))
+		if ((files ? is_file(t) : (gint)t->kind == kind) && t->at == at && axis_music_move_thing_moves(t) &&
+		    !axis_music_move_in_lost(h, (gint)i))
 			return (gint)i;
 	}
 	return -1;
@@ -587,25 +803,13 @@ remove_empty(
 	Thing *t = thing_at(h, index);
 	g_autoptr(GError) local = NULL;
 	const AxisMusicMoveAt at = t->at == TO ? TO : FROM;
-	g_autofree gchar *name = bytes_of(name_at(t, at));
+	g_autofree gchar *name = NULL;
 	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_NOT_EMPTY;
-	gint parent = -1;
+	const gint parent = open_above(h, index, at, &name, &local);
 	gboolean ok;
 
-	if (name != NULL && strrchr(name, '/') != NULL) {
-		/* (The folder that an album was in may be further down.) */
-		g_autofree gchar *whole = g_strconcat(h->root_path, h->root_path[0] != '\0' ? "/" : "", name, NULL);
-		gchar *last = g_strdup(strrchr(name, '/') + 1);
-
-		*strrchr(whole, '/') = '\0';
-		g_free(name);
-		name = last;
-		parent = axis_volume_guard_open_dir(h->w.guard, whole, &local);
-	} else if (name != NULL) {
-		parent = open_in(h, in_at(t, at), &local);
-	}
 	if (parent < 0)
-		return local != NULL && local->domain == AXIS_STORAGE_ERROR && local->code != AXIS_STORAGE_ERROR_NOT_CONTAINED ?
+		return local->domain == AXIS_STORAGE_ERROR && local->code != AXIS_STORAGE_ERROR_NOT_CONTAINED ?
 			end_of(h, name, local) : DONE;
 	ok = axis_volume_write_remove_empty_folder(h->w.guard, parent, name, t->inode, &outcome, &local);
 	close(parent);
@@ -683,6 +887,10 @@ axis_music_move_from_temp(
 
 		if (t->at != TEMP)
 			continue;
+		if (axis_music_move_in_lost(h, (gint)i)) {
+			++*left;
+			continue;
+		}
 		end = move(h, (gint)i, FROM, error);
 		if (end == REFUSED && (t->in_to < 0 || thing_at(h, t->in_to)->at != AXIS_MUSIC_MOVE_AT_NONE))
 			end = move(h, (gint)i, TO, error);

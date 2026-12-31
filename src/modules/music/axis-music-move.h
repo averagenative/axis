@@ -18,6 +18,7 @@
 #include "modules/music/axis-music-fix-write.h"
 
 #include "jobs/axis-job-context.h"
+#include "storage/axis-library-renames.h"
 #include "storage/axis-volume-guard.h"
 
 #include <sys/stat.h>
@@ -38,6 +39,10 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_MOVE_ENTRIES 2000
 /* A page shows, and a yes covers, so many albums at most. */
 #define AXIS_MUSIC_MOVE_BATCH 25
+
+/* AxisMusicMoveThing.note of an undo's file that stays where it is, as its page
+ * says: it is not looked for. */
+#define AXIS_MUSIC_MOVE_STAYS "stays"
 
 typedef enum
 {
@@ -352,11 +357,13 @@ typedef enum
 	AXIS_MUSIC_MOVE_END_FAILED	/* with an error: the job ends */
 } AxisMusicMoveEnd;
 
-/* Finds each folder and file on the disk, by its inode (and at a name that is
- * not Axis's own by size and time too), at one of its names, and records it.
- * *@lost: how many are at none now that were at one before; *@folder_lost: the
- * album's folder, or the one it is in, is among them, and nothing can be moved.
- * @hand's reason and said are of the first. */
+/* Finds each folder and file on the disk, by its inode (and where its row does
+ * not have it by size and time too), at one of its names, and records it.
+ * *@lost: how many are at none, or were written into before Axis moved them, but
+ * for those that stay (AXIS_MUSIC_MOVE_STAYS); *@folder_lost: the album's
+ * folder, or the one it is in, is among them, and nothing can be moved.  What is
+ * in a lost folder keeps its row as it is.  @hand's reason and said are of the
+ * first.  _END_DISK, with said, for whatever keeps Axis from looking. */
 AxisMusicMoveEnd
 axis_music_move_locate(
 	AxisMusicMoveHand  *hand,
@@ -402,6 +409,17 @@ axis_music_move_path_now(
 	const AxisMusicMoveHand *hand,
 	gint                     index
 );
+
+/* Whether a folder that the thing is in is at none of its names. */
+gboolean
+axis_music_move_in_lost(
+	const AxisMusicMoveHand *hand,
+	gint                     index
+);
+
+/* Whether it is a file that an undo leaves where it is. */
+gboolean
+axis_music_move_stays(const AxisMusicMoveThing *thing);
 
 /* Its stat now, by that path, when it is the file or folder known. */
 gboolean
@@ -529,7 +547,8 @@ axis_music_move_wake(
 );
 
 /* Whether renames of the album's files are not over: its names are in between,
- * or one of its files is at a temporary name. */
+ * or one of its files is at a temporary name.  (Not when what is missing may
+ * never come back: Axis looks for it, and nothing else waits for that.) */
 gboolean
 axis_music_move_in_hand(
 	AxisDbConn  *conn,

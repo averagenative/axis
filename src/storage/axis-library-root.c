@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "storage/axis-library-renames.h"
 #include "storage/axis-storage-private.h"
 #include "storage/axis-storage-path.h"
 #include "storage/axis-volume-guard.h"
@@ -927,6 +928,16 @@ axis_storage_remove_root(
 	gint64        id,
 	GError      **error
 ){
+	return axis_storage_remove_root_told(self, id, FALSE, error);
+}
+
+gboolean
+axis_storage_remove_root_told(
+	AxisStorage  *self,
+	gint64        id,
+	gboolean      renames_told,
+	GError      **error
+){
 	g_autoptr(AxisRootInfo) root = NULL;
 	g_autoptr(AxisVolumeGuard) guard = NULL;
 	g_autoptr(AxisVolumeInfo) volume = NULL;
@@ -999,6 +1010,19 @@ axis_storage_remove_root(
 				g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, why);
 				ok = FALSE;
 			}
+		}
+		/* Nor while an album in it is between its old names and its new ones,
+		 * unless its folder is not there any more and the page said so. */
+		if (ok) {
+			g_autofree gchar *where = g_strdup_printf("a.root_id = %" G_GINT64_FORMAT, id);
+			g_autofree gchar *why = NULL;
+
+			ok = axis_library_renames_refusal(conn, where, renames_told, FALSE, &why, error);
+			if (ok && why != NULL) {
+				g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, why);
+				ok = FALSE;
+			}
+			ok = ok && axis_library_renames_give_up(conn, where, error);
 		}
 		ok = ok && axis_db_conn_exec(conn, "DELETE FROM library_root WHERE id = $1::bigint", 1, params, &result,
 		                             error);

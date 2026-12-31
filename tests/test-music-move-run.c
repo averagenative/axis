@@ -708,13 +708,21 @@ test_file_lost(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(utimensat(AT_FDCWD, path, old, 0), ==, 0);
 	}
 	run_moves(fx);
+	if (data != NULL) {
+		/* (The song itself, written into, looks the same: it is where it was, so
+		 * that nothing is lost, and the album goes back.) */
+		assert_moves(fx, "put_back file_changed");
+		assert_q(fx, FOLDER "/03.mp3", "SELECT said FROM music_move_album");
+		g_assert_true(there(fx, FOLDER "/01.mp3"));
+		g_assert_true(there(fx, FOLDER "/03.mp3"));
+		return;
+	}
 	assert_moves(fx, "part_moved file_lost");
 	assert_q(fx, FOLDER "/03.mp3", "SELECT said FROM music_move_album");
 	assert_q(fx, "from from lost", "SELECT string_agg(at_name, ' ' ORDER BY place) FROM music_move_file WHERE kind = 'song'");
 	g_assert_true(there(fx, FOLDER "/01.mp3"));
 	g_assert_true(there(fx, FOLDER "/02.mp3"));
-	if (data == NULL)
-		g_assert_true(there(fx, "Elsewhere/03.mp3"));
+	g_assert_true(there(fx, "Elsewhere/03.mp3"));
 	/* It is over: nothing is tried again. */
 	run_moves(fx);
 	g_assert_cmpstr(fx->points->str, ==, "");
@@ -1095,6 +1103,13 @@ test_check(Fixture *fx, gconstpointer data)
 	(void)say_yes(fx);
 	run_ends_at(fx, "noted", 0);
 	g_assert_cmpuint(check_finds(fx, ""), ==, 0);
+	/* (The index has the song no more, and the album is taken for one that is
+	 * over: the rename's own row says which file it is.) */
+	sql(fx, "UPDATE library_file SET inode = inode + 5000000; UPDATE music_move_album SET state = 'put_back',"
+		" reason = 'name_taken', ended_at = now()");
+	g_assert_cmpuint(check_finds(fx, "Do not remove it. Axis knows it as " FOLDER "/01.mp3, so give it that name back"),
+		==, 1);
+	sql(fx, "UPDATE library_file SET inode = inode - 5000000");
 	/* (A database that was put back from before the rename.) */
 	sql(fx, "DELETE FROM music_move_plan");
 	g_assert_cmpuint(check_finds(fx, "Do not remove it. Axis knows it as " FOLDER "/01.mp3, so give it that name back"),
@@ -1164,7 +1179,7 @@ test_taken_since(Fixture *fx, gconstpointer data)
 	put_file(fx, TO "/x.txt", "another folder");
 	run_moves(fx);
 	assert_moves(fx, "not_moved folder_taken");
-	g_assert_cmpstr(fx->points->str, ==, "");
+	g_assert_cmpstr(fx->points->str, ==, "claimed ");
 	g_assert_true(there(fx, FOLDER "/01.mp3"));
 }
 
@@ -1464,6 +1479,734 @@ test_press(Fixture *fx, gconstpointer data)
 	assert_index(fx);
 }
 
+/* ── What is out of reach, and comes back ───────────────────────── */
+
+static gchar *
+line_of(Fixture *fx)
+{
+	return axis_test_db_query(fx->t->db, "SELECT concat_ws(' ', state, reason, said) FROM music_move_album ORDER BY id DESC"
+		" LIMIT 1");
+}
+
+static gboolean
+is_in_hand(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	gboolean in_hand = FALSE;
+
+	g_assert_no_error(error);
+	g_assert_true(axis_music_move_in_hand(conn, the_album(fx), &in_hand, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	return in_hand;
+}
+
+static GPtrArray *
+parts_of(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	GPtrArray *parts = NULL;
+
+	g_assert_true(axis_library_renames_list(fx->t->pool, NULL, 0, "a.state = 'part_moved'", &parts, &error));
+	g_assert_no_error(error);
+	return parts;
+}
+
+static void
+remove_folder(
+	Fixture     *fx,
+	const gchar *path
+){
+	g_autofree gchar *whole = g_build_filename(fx->disk, "music", path, NULL);
+
+	g_assert_cmpint(g_rmdir(whole), ==, 0);
+}
+
+static void
+take_folder(Fixture *fx)
+{
+	move_file(fx, FOLDER, "Elsewhere/x");
+}
+
+/* A person moves the album's folder while songs are at temporary names.  While
+ * it is away nothing is moved, each row keeps where its song is, Axis says the
+ * folder and the names, and nothing else waits for it.  Once it is back at its
+ * path, the songs get their old names. */
+static void
+test_folder_away(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	guint i;
+
+	an_album_with_all(fx);
+	before = disk_text(fx, TRUE);
+	(void)say_yes(fx);
+	if (data == NULL) {
+		run_ends_at(fx, "noted", 1);
+		take_folder(fx);
+	} else {
+		at(fx, "noted", NULL, take_folder, 1, FALSE);
+	}
+	run_moves(fx);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GPtrArray) parts = parts_of(fx);
+		const AxisLibraryRename *part = g_ptr_array_index(parts, 0);
+		g_autofree gchar *text = axis_library_renames_text(part, 0, TRUE);
+		g_autofree gchar *folder = g_strconcat("the folder ", fx->disk, "/music/" FOLDER " was not there", NULL);
+
+		assert_moves(fx, "part_moved folder_lost");
+		assert_q(fx, "temp temp from", "SELECT string_agg(at_name, ' ' ORDER BY place) FROM music_move_file WHERE kind = 'song'");
+		g_assert_true(part->folder_lost);
+		g_assert_nonnull(strstr(text, folder));
+		g_assert_nonnull(strstr(text, "01.mp3 is at .axis-partial-"));
+		g_assert_nonnull(strstr(text, "02.mp3 is at .axis-partial-"));
+		g_assert_false(is_in_hand(fx));
+		run_moves(fx);
+		g_assert_null(strstr(fx->points->str, "going"));
+	}
+	move_file(fx, "Elsewhere/x", FOLDER);
+	remove_folder(fx, "Elsewhere");
+	run_moves(fx);
+	assert_moves(fx, "put_back folder_lost");
+	after = disk_text(fx, TRUE);
+	g_assert_cmpstr(after, ==, before);
+	assert_index(fx);
+}
+
+/* The same of an album with folders for its discs, which are in the folder that
+ * is away: they and their songs keep their rows too, wherever Axis ended. */
+static void
+test_discs_away(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	guint skip;
+
+	(void)data;
+	an_album_of_discs(fx);
+	before = disk_text(fx, TRUE);
+	for (skip = 0; skip < 7; skip++) {
+		g_autofree gchar *after = NULL;
+		g_autofree gchar *where = NULL;
+		g_autofree gchar *now = NULL;
+
+		(void)say_yes(fx);
+		run_ends_at(fx, "noted", skip);
+		if (!there(fx, "Unsorted/x"))
+			break;
+		move_file(fx, "Unsorted/x", "Elsewhere/x");
+		where = axis_test_db_query(fx->t->db, "SELECT string_agg(concat_ws(' ', name_from, at_name), ', ' ORDER BY place) FROM"
+			" music_move_file WHERE kind <> 'album' AND move_album_id = (SELECT max(id) FROM music_move_album)");
+		run_moves(fx);
+		assert_moves(fx, "part_moved folder_lost");
+		now = axis_test_db_query(fx->t->db, "SELECT string_agg(concat_ws(' ', name_from, at_name), ', ' ORDER BY place) FROM"
+			" music_move_file WHERE kind <> 'album' AND move_album_id = (SELECT max(id) FROM music_move_album)");
+		g_assert_cmpstr(now, ==, where);
+		move_file(fx, "Elsewhere/x", "Unsorted/x");
+		remove_folder(fx, "Elsewhere");
+		run_moves(fx);
+		assert_moves(fx, "put_back folder_lost");
+		after = disk_text(fx, TRUE);
+		g_assert_cmpstr(after, ==, before);
+		scan(fx);
+	}
+	g_assert_cmpuint(skip, >, 3);
+}
+
+static void
+hide_artist(Fixture *fx)
+{
+	g_autofree gchar *artist = g_path_get_dirname(fx->folder);
+
+	g_assert_cmpint(g_chmod(artist, 0), ==, 0);
+}
+
+/* Something keeps Axis from reading a folder just as it looks where the files
+ * are: that says of no file that it is gone.  (With @data: the disk goes.) */
+static void
+test_cannot_look(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	if (data == NULL && geteuid() == 0) {
+		g_test_skip("the superuser reads every folder");
+		return;
+	}
+	an_album_with_all(fx);
+	before = disk_text(fx, TRUE);
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 1);
+	at(fx, "locating", NULL, data != NULL ? take_disk : hide_artist, 0, FALSE);
+	run_moves(fx);
+	assert_moves(fx, "moving");
+	assert_q(fx, "0", "SELECT count(*) FROM music_move_file WHERE at_name = 'lost'");
+	assert_q(fx, "t", "SELECT waits_for IS NOT NULL AND said IS NULL FROM music_move_album");
+	if (data != NULL) {
+		give_disk(fx);
+	} else {
+		g_autofree gchar *artist = g_path_get_dirname(fx->folder);
+
+		g_assert_cmpint(g_chmod(artist, 0755), ==, 0);
+	}
+	renames(fx, "false");
+	run_moves(fx);
+	assert_q(fx, "put_back", "SELECT state FROM music_move_album");
+	after = disk_text(fx, TRUE);
+	g_assert_cmpstr(after, ==, before);
+}
+
+/* A song disappears in the middle of an album, and Axis ends at each point of
+ * the way back: the others have their old names in the end, and the album says
+ * which song it was.  (With @data: at the point where the loss was just
+ * written; or the disk is away once in between.) */
+static void
+test_lost_crash(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const points[] = { "going-back", "going", "moved", "noted", "before-record", "recorded" };
+	const gboolean located = g_strcmp0(data, "located") == 0;
+	const guint n = located ? 1 : G_N_ELEMENTS(points);
+	guint crashes = 0;
+	guint skip;
+	guint p;
+
+	an_album_with_all(fx);
+	for (p = 0; p < n; p++) {
+		const gchar *point = located ? "located" : points[p];
+
+		for (skip = 0; ; skip++) {
+			g_autoptr(GError) error = NULL;
+			g_autofree gchar *names = NULL;
+			g_autofree gchar *line = NULL;
+			gboolean ended;
+
+			(void)say_yes(fx);
+			run_ends_at(fx, "noted", 1);
+			move_file(fx, FOLDER "/03.mp3", "Elsewhere/03.mp3");
+			sql(fx, "UPDATE music_move_album SET try_at = NULL");
+			at(fx, point, NULL, NULL, skip, TRUE);
+			ended = !axis_music_move_run(fx->music, NULL, 0, &error);
+			memset(fx->events, 0, sizeof(fx->events));
+			if (ended && g_strcmp0(data, "away") == 0 && strcmp(point, "recorded") != 0) {
+				take_disk(fx);
+				run_moves(fx);
+				give_disk(fx);
+			}
+			run_moves(fx);
+			names = disk_text(fx, TRUE);
+			line = line_of(fx);
+			if (strstr(names, ".axis-") != NULL || !there(fx, FOLDER "/01.mp3") || !there(fx, FOLDER "/02.mp3"))
+				g_error("%s %u: %s\n%s", point, skip, line, names);
+			if (strcmp(line, "part_moved file_lost " FOLDER "/03.mp3") != 0)
+				g_error("%s %u: the line is: %s", point, skip, line);
+			crashes += ended ? 1 : 0;
+			move_file(fx, "Elsewhere/03.mp3", FOLDER "/03.mp3");
+			remove_folder(fx, "Elsewhere");
+			scan(fx);
+			if (!ended)
+				break;
+		}
+	}
+	g_assert_cmpuint(crashes, >, located ? 0 : 8);
+}
+
+/* A song that was at a temporary name is gone, and comes back under it: it gets
+ * its name, however much later. */
+static void
+test_temp_lost(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *temp = NULL;
+
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 1);
+	temp = axis_test_db_query(fx->t->db, "SELECT '" FOLDER "/' || temp_name FROM music_move_file WHERE name_from = '02.mp3'");
+	move_file(fx, temp, "Elsewhere/02");
+	run_moves(fx);
+	assert_moves(fx, "part_moved file_lost");
+	assert_q(fx, "from lost from", "SELECT string_agg(at_name, ' ' ORDER BY place) FROM music_move_file WHERE kind = 'song'");
+	{
+		g_autoptr(GPtrArray) parts = parts_of(fx);
+		g_autofree gchar *text = axis_library_renames_text(g_ptr_array_index(parts, 0), 0, FALSE);
+
+		g_assert_nonnull(strstr(text, "02.mp3 was not found (it was last at .axis-partial-"));
+	}
+	move_file(fx, "Elsewhere/02", temp);
+	run_moves(fx);
+	assert_moves(fx, "put_back file_lost");
+	g_assert_true(there(fx, FOLDER "/02.mp3"));
+	assert_index(fx);
+}
+
+/* Between the last rename and the record a song goes: the album is not said to
+ * be renamed. */
+static void
+take_a_new_name(Fixture *fx)
+{
+	move_file(fx, TO "/02 - Paper Harbour.mp3", "Elsewhere/02.mp3");
+}
+
+static void
+test_proved_before_record(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	/* (The second look is the proof.) */
+	run_ends_at(fx, "before-record", 0);
+	at(fx, "locating", NULL, take_a_new_name, 1, FALSE);
+	run_moves(fx);
+	assert_moves(fx, "part_moved file_lost");
+	g_assert_true(there(fx, FOLDER "/01.mp3"));
+	g_assert_true(there(fx, FOLDER "/03.mp3"));
+	assert_q(fx, "Axis could not finish the new names, and could not put every old name back: " FOLDER "/02.mp3. The run's page"
+		" under Music, Album names says which file is where.", "SELECT text FROM music_event WHERE kind = 'renamed'");
+}
+
+/* A program writes into a song at its new name before a crash: the song is where
+ * Axis put it, and its row goes there. */
+static void
+test_written_in_place(Fixture *fx, gconstpointer data)
+{
+	const struct timespec now[2] = { { 1700000000, 0 }, { 1700000000, 5 } };
+	g_autofree gchar *path = NULL;
+
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "before-record", 0);
+	path = g_build_filename(fx->disk, "music", TO "/01 - Lantern Song.mp3", NULL);
+	g_assert_cmpint(utimensat(AT_FDCWD, path, now, 0), ==, 0);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	g_assert_true(there(fx, TO "/01 - Lantern Song.mp3"));
+	assert_q(fx, TO "/01 - Lantern Song.mp3", "SELECT f.rel_path FROM library_file f JOIN music_move_file m ON"
+		" m.library_file_id = f.id WHERE m.name_from = '01.mp3'");
+	assert_index(fx);
+}
+
+/* ── Undo undoes ────────────────────────────────────────────────── */
+
+static void
+undo_all(
+	Fixture *fx,
+	gint64   run,
+	gint64   album
+){
+	g_autoptr(GError) error = NULL;
+	g_auto(AxisMusicMoveUndo) undo = { 0 };
+	gint64 id = 0;
+
+	g_assert_true(axis_music_move_undo_look(fx->music, run, album, &undo, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_move_undo_confirm(fx->music, run, album, undo.digest, "alice", &id, &error));
+	g_assert_no_error(error);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+}
+
+/* The album's three songs in @folder, and nothing under the artist's name. */
+static void
+an_album_in(
+	Fixture     *fx,
+	const gchar *folder
+){
+	g_autofree gchar *statement = g_strdup_printf("UPDATE music_disk_unit SET path = '%s'; UPDATE music_album SET folder = '%s'",
+		folder, folder);
+	guint i;
+
+	an_album(fx);
+	for (i = 1; i <= 3; i++) {
+		g_autofree gchar *from = g_strdup_printf(FOLDER "/%02u.mp3", i);
+		g_autofree gchar *to = g_strdup_printf("%s/%02u.mp3", folder, i);
+
+		move_file(fx, from, to);
+	}
+	remove_folder(fx, FOLDER);
+	remove_folder(fx, ARTIST_FOLDER);
+	scan(fx);
+	sql(fx, "INSERT INTO music_artist (artist_id) SELECT id FROM meta_music_artist");
+	sql(fx, statement);
+	renames(fx, "true");
+}
+
+/* Two or three albums of one artist leave one folder, which goes: whichever is
+ * undone first makes it again, the others use it, and the last one takes the
+ * artist's new folder away.  @data: the order, by the albums' places; "all" is
+ * the run at once. */
+static void
+test_undo_many(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const orders[] = { "all", "012", "021", "102", "120", "201", "210" };
+	const gboolean three = data != NULL;
+	g_autofree gchar *before = NULL;
+	guint o;
+
+	an_album_in(fx, "Unsorted/x");
+	second_album(fx, "Unsorted/y", "Paper Tides");
+	if (three)
+		third_album(fx, "Unsorted/z", "Glass Orchard");
+	before = disk_text(fx, TRUE);
+	for (o = 0; o < G_N_ELEMENTS(orders); o++) {
+		g_autofree gchar *after = NULL;
+		const gint64 run = say_yes(fx);
+		guint i;
+
+		run_moves(fx);
+		assert_moves(fx, "moved");
+		g_assert_false(there(fx, "Unsorted"));
+		assert_index(fx);
+		if (strcmp(orders[o], "all") == 0) {
+			undo_all(fx, run, 0);
+		} else {
+			for (i = 0; orders[o][i] != '\0'; i++) {
+				if (!three && orders[o][i] == '2')
+					continue;
+				undo_all(fx, run, axis_test_library_n(fx->t, "SELECT id FROM music_move_album WHERE run_id = %" G_GINT64_FORMAT
+					" AND place = %c", run, orders[o][i]));
+				assert_index(fx);
+			}
+		}
+		after = disk_text(fx, TRUE);
+		if (strcmp(after, before) != 0)
+			g_error("%s:\n%s\nand not\n%s", orders[o], after, before);
+	}
+}
+
+/* The folder that the album left was two deep, and the run removed both. */
+static void
+test_undo_nested(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gint64 run;
+
+	(void)data;
+	an_album_in(fx, "Crates/Unsorted/x");
+	before = disk_text(fx, TRUE);
+	run = say_yes(fx);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	g_assert_false(there(fx, "Crates/Unsorted"));
+	/* (The run removes the folder that the album was in, and none above it.  A
+	 * person clears that one away too.) */
+	if (there(fx, "Crates"))
+		remove_folder(fx, "Crates");
+	undo_all(fx, run, 0);
+	after = disk_text(fx, TRUE);
+	g_assert_cmpstr(after, ==, before);
+	assert_index(fx);
+}
+
+/* The folder that the album left held another, which a person moved, and then
+ * they removed the folder. */
+static void
+test_undo_parent_removed(Fixture *fx, gconstpointer data)
+{
+	gint64 run;
+
+	(void)data;
+	an_album_in(fx, "Unsorted/x");
+	put_file(fx, "Unsorted/y/notes.txt", "a person's");
+	run = say_yes(fx);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	g_assert_true(there(fx, "Unsorted/y/notes.txt"));
+	move_file(fx, "Unsorted/y", "Elsewhere/y");
+	remove_folder(fx, "Unsorted");
+	undo_all(fx, run, 0);
+	g_assert_true(there(fx, "Unsorted/x/01.mp3"));
+	assert_index(fx);
+}
+
+/* ── What another program has there ─────────────────────────────── */
+
+static void
+two_discs(Fixture *fx)
+{
+	an_album(fx);
+	sql(fx, "UPDATE meta_music_release SET media_count = 2;"
+		"INSERT INTO meta_music_medium (release_id, position, format, track_count) SELECT id, 2, 'CD', 1"
+		" FROM meta_music_release;"
+		"UPDATE meta_music_track SET medium = 2, position = 1 WHERE position = 3");
+	renames(fx, "true");
+}
+
+static void
+make_empty_disc(Fixture *fx)
+{
+	g_autofree gchar *path = g_build_filename(fx->folder, "Disc 1", NULL);
+
+	g_assert_cmpint(g_mkdir(path, 0755), ==, 0);
+}
+
+/* Another's folder at the name of one that the run was to make stays, empty as
+ * it is; and one with something in it that is met after a crash between the
+ * intention and the making. */
+static void
+test_not_ours(Fixture *fx, gconstpointer data)
+{
+	two_discs(fx);
+	(void)say_yes(fx);
+	if (data == NULL) {
+		at(fx, "begun", NULL, make_empty_disc, 0, FALSE);
+		run_moves(fx);
+		assert_moves(fx, "put_back name_taken");
+		g_assert_true(there(fx, FOLDER "/Disc 1"));
+		return;
+	}
+	run_ends_at(fx, "going", 0);
+	assert_q(fx, "disc none to", "SELECT concat_ws(' ', kind, at_name, going) FROM music_move_file WHERE going IS NOT NULL");
+	put_file(fx, FOLDER "/Disc 1/theirs.txt", "a file of another program's");
+	renames(fx, "false");
+	run_moves(fx);
+	assert_q(fx, "put_back", "SELECT state FROM music_move_album");
+	assert_q(fx, "0", "SELECT count(*) FROM music_move_file WHERE made AND kind = 'disc' AND inode > 0");
+	g_assert_true(there(fx, FOLDER "/Disc 1/theirs.txt"));
+}
+
+/* The folder of the album is another one with the same files in it, by hard
+ * links, so that each file's inode is right and the folder's is not. */
+static void
+swap_folder_of_links(Fixture *fx)
+{
+	guint i;
+
+	move_file(fx, FOLDER, "Elsewhere/x");
+	g_assert_cmpint(g_mkdir(fx->folder, 0755), ==, 0);
+	for (i = 1; i <= 3; i++) {
+		g_autofree gchar *from = g_strdup_printf("%s/music/Elsewhere/x/%02u.mp3", fx->disk, i);
+		g_autofree gchar *to = g_strdup_printf("%s/%02u.mp3", fx->folder, i);
+
+		g_assert_cmpint(link(from, to), ==, 0);
+	}
+}
+
+static void
+test_folder_of_links(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	at(fx, "begun", NULL, swap_folder_of_links, 0, FALSE);
+	run_moves(fx);
+	assert_moves(fx, "part_moved folder_lost");
+	g_assert_true(there(fx, FOLDER "/01.mp3"));
+	g_assert_true(there(fx, "Elsewhere/x/01.mp3"));
+}
+
+/* The index has another file at a song's new path by the time of the record: that
+ * row stays, and the names go back.  (With @data: a scan found this very song
+ * there, and recognition made it a song of its own: that row stays too.) */
+static void
+test_row_in_the_way(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "before-record", 0);
+	sql(fx, data == NULL ? "INSERT INTO library_file (root_id, volume_id, rel_path, size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, nlink, kind, pinned, pinned_links, pinned_downloads, first_seen_generation, last_seen_generation,"
+		" changed_generation, state) SELECT root_id, volume_id, '" TO "/01 - Lantern Song.mp3', size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode + 1000000, nlink, kind, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		" last_seen_generation, changed_generation, 'present' FROM library_file WHERE rel_path = '" FOLDER "/01.mp3'" :
+		"WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, nlink, kind, pinned, pinned_links, pinned_downloads, first_seen_generation, last_seen_generation,"
+		" changed_generation, state) SELECT root_id, volume_id, '" TO "/01 - Lantern Song.mp3', size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode, nlink, kind, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		" last_seen_generation, changed_generation, 'present' FROM library_file WHERE rel_path = '" FOLDER "/01.mp3'"
+		" RETURNING id) INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec, came)"
+		" SELECT m.album_id, f.id, NULL, m.recording_id, m.format, m.codec, 'import' FROM f, music_file m"
+		" JOIN library_file l ON l.id = m.file_id WHERE l.rel_path = '" FOLDER "/01.mp3'");
+	for (i = 0; i < 6; i++) {
+		g_autoptr(GError) error = NULL;
+
+		sql(fx, "UPDATE music_move_album SET try_at = NULL");
+		(void)axis_music_move_run(fx->music, NULL, 0, &error);
+	}
+	assert_moves(fx, "put_back not_recorded");
+	/* (The row goes back with the folder that it is in.) */
+	assert_q(fx, "2", data == NULL ? "SELECT count(*) FROM library_file f JOIN music_move_file m ON f.inode IN (m.inode,"
+		" m.inode + 1000000) WHERE m.name_from = '01.mp3'" : "SELECT count(*) FROM library_file f JOIN music_move_file m"
+		" ON f.inode = m.inode WHERE m.name_from = '01.mp3'");
+	assert_q(fx, data == NULL ? "3" : "4", "SELECT count(*) FROM music_file");
+	g_assert_true(there(fx, FOLDER "/01.mp3"));
+}
+
+/* Another file in a song's place, of its name, size and time, is not the one
+ * that the person said yes to. */
+static void
+test_another_file_since(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *copy = NULL;
+	g_autofree gchar *bytes = NULL;
+	struct timespec times[2];
+	struct stat st;
+	gsize n = 0;
+
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	path = song_path(fx, 2);
+	copy = g_strconcat(path, ".copy", NULL);
+	g_assert_cmpint(lstat(path, &st), ==, 0);
+	g_assert_true(g_file_get_contents(path, &bytes, &n, NULL));
+	bytes[n - 1] ^= 1;
+	g_assert_true(g_file_set_contents(copy, bytes, (gssize)n, NULL));
+	times[0] = st.st_atim;
+	times[1] = st.st_mtim;
+	g_assert_cmpint(utimensat(AT_FDCWD, copy, times, 0), ==, 0);
+	g_assert_cmpint(g_rename(copy, path), ==, 0);
+	/* (The index knows it, so that the look has nothing against it.) */
+	scan(fx);
+	run_moves(fx);
+	assert_moves(fx, "not_moved changed_since_plan");
+	g_assert_true(there(fx, FOLDER "/02.mp3"));
+}
+
+/* Albums that a run covered are not covered again: those that a stopped run did
+ * not come to are given back, and only those. */
+static void
+test_batch_leaves_covered(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_auto(AxisMusicMoveBatch) batch = { 0 };
+	AxisDbConn *conn;
+
+	(void)data;
+	an_album_in(fx, "Unsorted/x");
+	second_album(fx, "Unsorted/y", "Paper Tides");
+	(void)say_yes(fx);
+	sql(fx, "UPDATE music_move_album SET run_id = NULL WHERE place = 1");
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_music_move_batch(conn, axis_test_library_n(fx->t, "SELECT max(id) FROM music_move_plan"), 0, &batch,
+		&error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	g_assert_cmpuint(batch.albums, ==, 1);
+	g_assert_cmpint(g_array_index(batch.ids, gint64, 0), ==, axis_test_library_n(fx->t, "SELECT id FROM music_move_album"
+		" WHERE place = 1"));
+}
+
+/* Another job put the album back between this one's reading its row and its
+ * having it: it is not taken for one whose moves go on. */
+static void
+other_job_was_first(Fixture *fx)
+{
+	sql(fx, "UPDATE music_move_album SET state = 'put_back', reason = 'name_taken', ended_at = now()");
+}
+
+static void
+test_state_after_claim(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "begun", 0);
+	at(fx, "claimed", NULL, other_job_was_first, 0, FALSE);
+	run_moves(fx);
+	assert_moves(fx, "put_back name_taken");
+	g_assert_null(strstr(fx->points->str, "going"));
+	g_assert_true(there(fx, FOLDER "/01.mp3"));
+}
+
+/* ── The library folder, its disk and the album ─────────────────── */
+
+/* A library folder is not taken out of Axis while files of an album in it are at
+ * temporary names, whatever the page said; nor is its disk, unless the disk is
+ * gone for good and the page said what stays. */
+static void
+test_root_stays(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	const gint64 volume = axis_test_library_n(fx->t, "SELECT volume_id FROM library_root WHERE id = %" G_GINT64_FORMAT,
+		fx->root_id);
+
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 1);
+	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->root_id, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "Copperfen Nights: in the folder "));
+	g_assert_nonnull(strstr(error->message, FOLDER ", 01.mp3 is at .axis-partial-"));
+	g_clear_error(&error);
+	g_assert_false(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, FALSE, TRUE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	take_disk(fx);
+	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, FALSE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_true(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, TRUE, &error));
+	g_assert_no_error(error);
+	assert_moves(fx, "part_moved root_removed");
+	run_moves(fx);
+	g_assert_cmpstr(fx->points->str, ==, "");
+	assert_moves(fx, "part_moved root_removed");
+	{
+		g_autoptr(GPtrArray) parts = parts_of(fx);
+		g_autofree gchar *text = axis_library_renames_text(g_ptr_array_index(parts, 0), 0, FALSE);
+
+		g_assert_nonnull(strstr(text, "in the folder " FOLDER ", 01.mp3 is at .axis-partial-"));
+	}
+	give_disk(fx);
+}
+
+/* An album whose own folder is not there any more holds the library folder only
+ * until the page said so. */
+static void
+test_root_told(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 1);
+	take_folder(fx);
+	run_moves(fx);
+	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->root_id, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_no_error(error);
+	assert_moves(fx, "part_moved root_removed");
+	said = g_strdup_printf("The library folder was %s/music.", fx->disk);
+	assert_q(fx, said, "SELECT said FROM music_move_album");
+}
+
+/* The names of a song stay taken: an import and a person who removes the album
+ * are told which file is where, and not that Axis is at it. */
+static void
+test_told_the_truth(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	an_album_with_all(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 0);
+	put_file(fx, FOLDER "/01.mp3", "another's");
+	put_file(fx, FOLDER "/01 - Lantern Song.mp3", "another's too");
+	run_moves(fx);
+	assert_moves(fx, "part_moved name_taken");
+	g_assert_true(is_in_hand(fx));
+	g_assert_false(axis_music_remove(fx->music, the_album(fx), "alice", &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT);
+	g_assert_nonnull(strstr(error->message, "only in part"));
+	g_assert_nonnull(strstr(error->message, "01.mp3 is at .axis-partial-"));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1506,6 +2249,32 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-after-another", Fixture, NULL, test_undo_after_another);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/press-to-folder", Fixture, NULL, test_press);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-press-to-folder", Fixture, "undo", test_press);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-away-crash", Fixture, NULL, test_folder_away);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-away-live", Fixture, "live", test_folder_away);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-of-discs-away", Fixture, NULL, test_discs_away);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/cannot-look", Fixture, NULL, test_cannot_look);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/disk-away-at-look", Fixture, "disk", test_cannot_look);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/lost-crash", Fixture, NULL, test_lost_crash);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/lost-crash-located", Fixture, "located", test_lost_crash);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/lost-crash-disk-away", Fixture, "away", test_lost_crash);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/temp-lost-and-back", Fixture, NULL, test_temp_lost);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/proved-before-record", Fixture, NULL, test_proved_before_record);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/written-in-place", Fixture, NULL, test_written_in_place);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-two-albums", Fixture, NULL, test_undo_many);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-three-albums", Fixture, "three", test_undo_many);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-nested", Fixture, NULL, test_undo_nested);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-parent-removed", Fixture, NULL, test_undo_parent_removed);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/empty-disc-stays", Fixture, NULL, test_not_ours);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/crash-disc-made-since", Fixture, "crash", test_not_ours);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-of-links", Fixture, NULL, test_folder_of_links);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/row-of-another-file", Fixture, NULL, test_row_in_the_way);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/row-of-another-song", Fixture, "song", test_row_in_the_way);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/another-file-since", Fixture, NULL, test_another_file_since);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/batch-leaves-covered", Fixture, NULL, test_batch_leaves_covered);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/state-after-claim", Fixture, NULL, test_state_after_claim);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/root-stays", Fixture, NULL, test_root_stays);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/root-removed-told", Fixture, NULL, test_root_told);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/part-is-told", Fixture, NULL, test_told_the_truth);
 	AXIS_TEST_ADD_DB_CASE("/check/database/move-temp-names", Fixture, NULL, test_check);
 	return g_test_run();
 }

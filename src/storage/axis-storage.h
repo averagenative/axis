@@ -794,6 +794,24 @@ axis_storage_remove_volume(
 );
 
 /**
+ * axis_storage_remove_volume_told:
+ * @renames_told: as axis_storage_remove_root_told() has it; with
+ *   @allow_unavailable no such album holds the volume
+ *
+ * As axis_storage_remove_volume().
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_storage_remove_volume_told(
+	AxisStorage  *self,
+	gint64        id,
+	gboolean      allow_unavailable,
+	gboolean      renames_told,
+	GError      **error
+);
+
+/**
  * axis_storage_relocate_volume:
  * @self: the storage
  * @id: a volume
@@ -1114,6 +1132,26 @@ gboolean
 axis_storage_remove_root(
 	AxisStorage  *self,
 	gint64        id,
+	GError      **error
+);
+
+/**
+ * axis_storage_remove_root_told:
+ * @renames_told: the page that asked said which files of albums that Rename
+ *   albums has renamed in part stay where
+ *
+ * As axis_storage_remove_root(), which is refused too while such an album is
+ * in the folder.  With @renames_told, one whose own folder is not there any more
+ * does not hold it: Axis stops looking for it, and its run's page keeps where
+ * each file was.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_storage_remove_root_told(
+	AxisStorage  *self,
+	gint64        id,
+	gboolean      renames_told,
 	GError      **error
 );
 

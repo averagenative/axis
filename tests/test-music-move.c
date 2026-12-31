@@ -240,6 +240,43 @@ test_left(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* A conversion writes a new file in a song's place: that album is left until it
+ * is done. */
+static void
+test_converting(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	an_album(fx);
+	sql(fx, "INSERT INTO conversion (file_id, volume_id, root_id, root_path, rel_path, new_rel_path, container, revision_id,"
+		" outcome, state, requested_by, verdict, src_size, src_mtime_sec, src_mtime_nsec, src_ctime_sec, src_ctime_nsec,"
+		" src_inode, src_nlink) SELECT f.id, f.volume_id, f.root_id, 'music', f.rel_path, f.rel_path, 'mkv',"
+		" (SELECT min(id) FROM conversion_profile_revision), 'replace', 'queued', 'alice', 'safe', f.size, f.mtime_sec,"
+		" f.mtime_nsec, f.ctime_sec, f.ctime_nsec, f.inode, 1 FROM library_file f WHERE f.rel_path LIKE '%02.mp3'");
+	assert_left(fx, "converting", FOLDER "/02.mp3");
+	sql(fx, "DELETE FROM conversion");
+	assert_things(fx, FALSE, "song " FOLDER "/01.mp3 -> " FOLDER "/01 - Lantern Song.mp3 by temp\n"
+		"song " FOLDER "/02.mp3 -> " FOLDER "/02 - Paper Harbour.mp3 by temp\n"
+		"song " FOLDER "/03.mp3 -> " FOLDER "/03 - Quiet Engine.mp3 by temp\n");
+}
+
+/* The artist's folder that an album would go into is a symbolic link: that is
+ * said, and not that it is on another disk. */
+static void
+test_link(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *artist = g_path_get_dirname(fx->folder);
+
+	(void)data;
+	an_album(fx);
+	move_file(fx, FOLDER, "Unsorted/Copperfen Nights (2019)");
+	scan(fx);
+	sql(fx, "UPDATE music_disk_unit SET path = 'Unsorted/Copperfen Nights (2019)'");
+	g_assert_cmpint(g_rmdir(artist), ==, 0);
+	g_assert_cmpint(symlink("Unsorted", artist), ==, 0);
+	assert_left(fx, "folder_is_link", ARTIST_FOLDER);
+	g_assert_nonnull(strstr(axis_music_move_reason_text("folder_is_link"), "symbolic link"));
+}
+
 /* Two albums whose folders have each other's names, and two that would get one
  * folder, are all left as they are. */
 static void
@@ -327,6 +364,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-with-other-songs", Fixture, NULL, test_folder_stays);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-unit-below", Fixture, "unit", test_folder_stays);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/filesystem-left", Fixture, NULL, test_left);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/converting-left", Fixture, NULL, test_converting);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-is-link", Fixture, NULL, test_link);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/swapped-folders-left", Fixture, NULL, test_swapped_folders);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-wanted-twice", Fixture, "twice", test_swapped_folders);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/discs", Fixture, NULL, test_discs);

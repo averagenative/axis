@@ -2925,10 +2925,21 @@ axis_music_remove_on(
 	if (!axis_music_fix_album_written(conn, album_id, &writes, error))
 		return FALSE;
 	if (writes) {
+		g_autoptr(GPtrArray) parts = NULL;
+		g_autofree gchar *where = g_strdup_printf("a.album_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_LEFT, album_id);
 		gboolean renames = FALSE;
 
-		if (!axis_music_move_in_hand(conn, album_id, &renames, error))
+		if (!axis_music_move_in_hand(conn, album_id, &renames, error) ||
+		    !axis_library_renames_list(NULL, conn, 0, where, &parts, error))
 			return FALSE;
+		if (renames && parts->len > 0) {
+			g_autofree gchar *said = axis_library_renames_text(g_ptr_array_index(parts, 0), 5, FALSE);
+
+			g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, "Axis renamed this album's files only in part, and "
+				"only its own record says which file is which: %s Make one of a file's two names free, let Axis finish, and remove "
+				"the album then.", said);
+			return FALSE;
+		}
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, renames ? "Axis is renaming this album's "
 			"files. Remove the album once that is done." : "Fix tags is writing this album's files. Remove the album once that "
 			"is done.");

@@ -142,10 +142,11 @@ an_album(Fixture *fx)
 	make_album(fx);
 }
 
-/* Another album of the artist, of one song, in @folder. */
+/* Another album of the artist, the @n-th, of one song, in @folder. */
 static void
-second_album(
+further_album(
 	Fixture     *fx,
+	guint        n,
 	const gchar *folder,
 	const gchar *title
 ){
@@ -155,22 +156,40 @@ second_album(
 	put_file(fx, path, "another album's one song");
 	scan(fx);
 	statement = g_strdup_printf("WITH t AS (INSERT INTO meta_title (kind, provider, provider_id, title, year) VALUES"
-		" ('album', 'musicbrainz', '22222222-0000-4000-8000-000000000002', '%s', 2019) RETURNING id),"
+		" ('album', 'musicbrainz', '22222222-0000-4000-8000-%012u', '%s', 2019) RETURNING id),"
 		" g AS (INSERT INTO meta_music_group (title_id, primary_type, releases_fetched_at, releases_whole)"
 		" SELECT id, 'album', now(), true FROM t),"
 		" c AS (INSERT INTO meta_music_credit (title_id, artist_id, position) SELECT t.id, a.id, 0 FROM t, meta_music_artist a),"
 		" r AS (INSERT INTO meta_music_release (title_id, mbid, title, status, media_count, track_count) SELECT id,"
-		" '11111111-0000-4000-8000-000000000002', '%s', 'official', 1, 1 FROM t RETURNING id),"
+		" '11111111-0000-4000-8000-%012u', '%s', 'official', 1, 1 FROM t RETURNING id),"
 		" m AS (INSERT INTO meta_music_medium (release_id, position, format, track_count) SELECT id, 1, 'CD', 1 FROM r),"
 		" k AS (INSERT INTO meta_music_track (release_id, medium, position, mbid, title, recording_id) SELECT r.id, 1, 1,"
-		" '55555555-0000-4000-8000-000000000009', 'Paper Harbour', (SELECT min(id) FROM meta_music_recording) FROM r"
+		" '55555555-0000-4000-8000-%012u', 'Paper Harbour', (SELECT min(id) FROM meta_music_recording) FROM r"
 		" RETURNING id, recording_id),"
 		" a AS (INSERT INTO music_album (title_id, profile_id) SELECT t.id, (SELECT min(id) FROM music_profile) FROM t"
 		" RETURNING id)"
 		" INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec, came)"
 		" SELECT a.id, f.id, k.id, k.recording_id, 'mp3', 'mp3', 'import' FROM a, k, library_file f WHERE f.rel_path = '%s'",
-		title, title, path);
+		n, title, n, title, n + 7, path);
 	sql(fx, statement);
+}
+
+static void G_GNUC_UNUSED
+second_album(
+	Fixture     *fx,
+	const gchar *folder,
+	const gchar *title
+){
+	further_album(fx, 2, folder, title);
+}
+
+static void G_GNUC_UNUSED
+third_album(
+	Fixture     *fx,
+	const gchar *folder,
+	const gchar *title
+){
+	further_album(fx, 3, folder, title);
 }
 
 #endif /* AXIS_TEST_MUSIC_MOVE_H */
