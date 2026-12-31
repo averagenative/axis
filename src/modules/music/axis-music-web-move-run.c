@@ -577,7 +577,8 @@ add_part(
 	HtmxTd    *cell,
 	GPtrArray *parts,
 	gint64     row,
-	gboolean   looks
+	gboolean   looks,
+	gboolean   waits
 ){
 	guint i;
 
@@ -598,8 +599,11 @@ add_part(
 		if (files != NULL)
 			ADD(cell, files);
 		if (looks)
-			ADD(cell, axis_web_storage_text("help", part->folder_lost ? "Put the folder back at that path. Axis looks every hour, "
-				"and then gives each file its old name." : "Axis looks every hour. Make one of a file's two names free, and put back "
+			ADD(cell, axis_web_storage_text("help", waits && part->may_wait ? "Axis tries again every hour. Nothing else waits for "
+				"this album. If the disk never gives the folder back, you can remove the album, its library folder or its disk from "
+				"Axis. The page that removes it says what stays where." : part->folder_lost ? "Put the folder back at that path, or "
+				"make a folder there and move the same files into it. Axis looks every hour, and then gives each file its old name. "
+				"Axis doesn't take a copy for the file: give copies their old names yourself." : "Axis looks every hour. Make one of a file's two names free, and put back "
 				"what is missing. Axis then gives each file one of its names."));
 	}
 }
@@ -739,7 +743,8 @@ page_done(
 			ADD(cell, axis_web_storage_text("notice", waits));
 		}
 		if (strcmp(its, "part_moved") == 0)
-			add_part(cell, work->parts, int_at(work->albums, i, A_ROW), int_at(work->albums, i, A_WAITS) != 0);
+			add_part(cell, work->parts, int_at(work->albums, i, A_ROW), int_at(work->albums, i, A_WAITS) != 0,
+				axis_db_result_get_text(work->albums, i, A_WAITS_FOR) != NULL);
 		ADD(line, cell);
 		cell = htmx_td_new();
 		ADD(cell, path_node(strcmp(its, "moved") == 0 ? to : from));
@@ -1040,7 +1045,7 @@ handle_undo(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 /* The albums that are in between: for as long as Axis looks for a way to put
  * them right, and for as long as it keeps the memory of a file that is gone;
- * until the album is renamed again, whole.  One notice for each, which names its
+ * until the album is renamed again, whole, with every file of it.  One notice for each, which names its
  * folder and the first of its files. */
 static gboolean
 part_source(
@@ -1056,9 +1061,8 @@ part_source(
 	if (self->pool == NULL || axis_music_provider(self) == NULL)
 		return TRUE;
 	if (!axis_library_renames_list(self->pool, NULL, reading->deadline_ms, "a.id IN (SELECT a.id FROM music_move_album a"
-	        " WHERE a.state = 'part_moved' AND (" AXIS_LIBRARY_RENAMES_LEFT " OR a.ended_at > now() - interval '"
-	        G_STRINGIFY(AXIS_LIBRARY_RETENTION_DAYS) " days') AND NOT EXISTS (SELECT 1 FROM music_move_album l"
-	        " WHERE l.album_id = a.album_id AND l.id > a.id AND l.state = 'moved') ORDER BY a.id DESC LIMIT 20)", &parts, error))
+	        " WHERE a.state = 'part_moved' AND (" AXIS_LIBRARY_RENAMES_LEFT " OR (a.ended_at > now() - interval '"
+	        G_STRINGIFY(AXIS_LIBRARY_RETENTION_DAYS) " days' AND NOT " AXIS_LIBRARY_RENAMES_PAST ")) ORDER BY a.id DESC LIMIT 20)", &parts, error))
 		return FALSE;
 	for (i = 0; i < parts->len; i++) {
 		const AxisLibraryRename *part = g_ptr_array_index(parts, parts->len - 1 - i);

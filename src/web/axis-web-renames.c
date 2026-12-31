@@ -84,6 +84,24 @@ axis_web_renames_card(
 	return card;
 }
 
+HtmxNode *
+axis_web_renames_remove_card(
+	GPtrArray   *renames,
+	gboolean     music_off,
+	const gchar *what,
+	const gchar *text
+){
+	g_autofree gchar *advice = NULL;
+	g_autofree gchar *whole = NULL;
+
+	if (!axis_web_renames_wait(renames))
+		return axis_web_renames_card(renames, text);
+	advice = axis_library_renames_advice(music_off, what);
+	whole = g_strdup_printf("You cannot remove this %s yet. Axis has renamed the files below only in part, and only its own "
+		"record says which file is which. %s", what, advice);
+	return axis_web_renames_card(renames, whole);
+}
+
 gboolean
 axis_web_renames_wait(GPtrArray *renames)
 {

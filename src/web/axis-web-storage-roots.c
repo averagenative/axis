@@ -297,6 +297,7 @@ typedef struct
 	const gchar   *back;	/* the setup guide's address (static), or NULL */
 	AxisRootInfo  *root;
 	GPtrArray     *renames;		/* AxisLibraryRename: of albums in it, renamed in part */
+	gboolean       music_off;
 	gboolean       told;		/* the page said so */
 	GError        *error;
 } RootWork;
@@ -435,8 +436,9 @@ look_run(
 	RootWork *work = data;
 	g_autofree gchar *where = g_strdup_printf("a.root_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
 
-	if (axis_storage_get_root(self->storage, work->id, &work->root, &work->error))
-		axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, &work->error);
+	if (axis_storage_get_root(self->storage, work->id, &work->root, &work->error) &&
+	    axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, &work->error))
+		axis_library_renames_music_off(axis_storage_get_pool(self->storage), NULL, &work->music_off, &work->error);
 }
 
 static HtmxResponse *
@@ -480,9 +482,7 @@ look_done(
 			"removed only while its disk is online. Mount the disk again first."));
 
 	if (work->renames->len > 0)
-		ADD(content, axis_web_renames_card(work->renames, axis_web_renames_wait(work->renames) ? "You cannot remove this library "
-			"folder yet. Axis has renamed these albums only in part, and only its own record says which file is which. Let Axis "
-			"finish, or make one of a file's two names free." : "If you remove this library folder, these files stay as they are, "
+		ADD(content, axis_web_renames_remove_card(work->renames, work->music_off, "library folder", "If you remove this library folder, these files stay as they are, "
 			"and Axis stops looking for them. The run's page under Music, Album names keeps this list."));
 
 	action = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/remove", work->root->id);

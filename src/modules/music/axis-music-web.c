@@ -2265,9 +2265,7 @@ remove_page_done(
 	if (work->removal->originals != NULL)
 		ADD(content, axis_web_storage_text("notice", work->removal->originals));
 	if (work->renames->len > 0)
-		ADD(content, axis_web_renames_card(work->renames, axis_web_renames_wait(work->renames) ? "You cannot remove this album "
-			"yet. Axis has renamed its files only in part, and only its own record says which file is which. Let Axis finish, or "
-			"make one of a file's two names free." : "If you remove this album, these files stay as they are, and the record of "
+		ADD(content, axis_web_renames_remove_card(work->renames, FALSE, "album", "If you remove this album, these files stay as they are, and the record of "
 			"which file is which goes with the album. Copy this list first if you still need it."));
 	if (n > 0)
 		ADD(content, axis_web_storage_text(NULL, for_good ? "To remove it and delete those files for good as well, "

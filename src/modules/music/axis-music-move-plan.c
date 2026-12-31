@@ -73,7 +73,7 @@ static const struct
 	{ "name_taken", "Another program made a file or folder at a name that was needed." },
 	{ "rename_failed", "The disk refused a new name." },
 	{ "file_lost", "A file was at neither its old name nor its new one." },
-	{ "folder_lost", "Its folder was at neither its old name nor its new one." },
+	{ "folder_lost", "Its folder, with its files in it, was at neither its old name nor its new one." },
 	{ "file_changed", "Another program wrote into a file before Axis had renamed it." },
 	{ "root_removed", "Its library folder was removed from Axis before every file had a name of its own again." },
 	{ "not_recorded", "Axis could not store the new names." },

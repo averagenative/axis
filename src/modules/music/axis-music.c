@@ -2934,10 +2934,10 @@ axis_music_remove_on(
 			return FALSE;
 		if (renames && parts->len > 0) {
 			g_autofree gchar *said = axis_library_renames_text(g_ptr_array_index(parts, 0), 5, FALSE);
+			g_autofree gchar *advice = axis_library_renames_advice(FALSE, "album");
 
 			g_set_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, "Axis renamed this album's files only in part, and "
-				"only its own record says which file is which: %s Make one of a file's two names free, let Axis finish, and remove "
-				"the album then.", said);
+				"only its own record says which file is which: %s %s", said, advice);
 			return FALSE;
 		}
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_IN_FLIGHT, renames ? "Axis is renaming this album's "

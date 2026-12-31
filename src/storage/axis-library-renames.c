@@ -182,6 +182,38 @@ axis_library_renames_said(GPtrArray *renames)
 }
 
 gboolean
+axis_library_renames_music_off(
+	AxisDbPool  *pool,
+	AxisDbConn  *conn,
+	gboolean    *off,
+	GError     **error
+){
+	/* (A module without a row is on.) */
+	static const gchar sql[] = "SELECT 1 FROM module_state WHERE module_id = 'music' AND NOT enabled";
+	g_autoptr(AxisDbResult) row = NULL;
+
+	*off = FALSE;
+	if (conn != NULL ? !axis_db_conn_exec(conn, sql, 0, NULL, &row, error) : !axis_db_pool_exec(pool, sql, 0, NULL, &row,
+	        error))
+		return FALSE;
+	*off = axis_db_result_get_n_rows(row) > 0;
+	return TRUE;
+}
+
+gchar *
+axis_library_renames_advice(
+	gboolean     music_off,
+	const gchar *what
+){
+	if (music_off)
+		return g_strdup_printf("Music is switched off, so Axis does not finish this now. Switch Music on under Modules, "
+			"let Axis finish, and then remove the %s.", what);
+	return g_strdup_printf("Let Axis finish, or make one of a file's two names free. If Axis cannot read the folder, stop the "
+		"run if it goes on. Axis then tries %d times, 10 minutes apart, and after that you can remove the %s.",
+		AXIS_LIBRARY_RENAMES_TRIES, what);
+}
+
+gboolean
 axis_library_renames_refusal(
 	AxisDbConn   *conn,
 	const gchar  *where,
@@ -205,13 +237,19 @@ axis_library_renames_refusal(
 		return TRUE;
 	said = axis_library_renames_said(renames);
 	/* (What a person can do about it, and that their page did not say it.) */
-	if (waits && !gone)
+	if (waits && !gone) {
+		g_autofree gchar *advice = NULL;
+		gboolean off = FALSE;
+
+		if (!axis_library_renames_music_off(NULL, conn, &off, error))
+			return FALSE;
+		advice = axis_library_renames_advice(off, "library folder or the disk");
 		*why = g_strdup_printf("Axis renamed the files of an album in it only in part, and its own record says which file is "
-			"which: %s Let Axis finish, or make one of a file's two names free, as the run's page under Music, Album names says. "
-			"Then remove it.", said);
-	else
+			"which: %s %s", said, advice);
+	} else {
 		*why = g_strdup_printf("Files in it still have temporary names of Rename albums, and Axis's own record says which "
 			"file is which: %s Open the page that removes it again: it says so, and you can remove it there.", said);
+	}
 	return TRUE;
 }
 
