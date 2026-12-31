@@ -67,6 +67,7 @@ static const struct
 	[AXIS_MUSIC_FIX_SCOPE_ARTIST] = { "artist", 10 },
 	[AXIS_MUSIC_FIX_SCOPE_FOLDER] = { "folder", 0 },
 	[AXIS_MUSIC_FIX_SCOPE_ALL] = { "all", 0 },
+	[AXIS_MUSIC_FIX_SCOPE_RUN] = { "run", 10 },
 };
 
 static gchar *
@@ -148,6 +149,33 @@ axis_music_fix_plan_settle(
 /* The plan p goes on.  (One that is being stopped does not.) */
 #define GOES_ON "p.state = 'comparing' AND EXISTS (SELECT 1 " LIVE_JOBS " AND NOT j.cancel_requested)"
 
+/* Takes from the older plans that go on, of the scopes @of_scopes, the albums that
+ * the plan @plan has too and they have still to compare. */
+static gboolean
+take_albums(
+	AxisDbConn   *conn,
+	const gchar  *plan,
+	const gchar  *of_scopes,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) older = NULL;
+	g_autoptr(GString) after = g_string_new("{");
+	const gchar *params[2] = { plan, of_scopes };
+	guint i;
+
+	if (!axis_db_conn_exec(conn, "SELECT p.id FROM music_tag_plan p WHERE " GOES_ON " AND p.id < $1::bigint"
+	        " AND p.scope = ANY ($2::text[]) ORDER BY p.id FOR UPDATE", 2, params, &older, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(older); i++)
+		g_string_append_printf(after, "%s%s", i > 0 ? "," : "", axis_db_result_get_text(older, i, 0));
+	g_string_append_c(after, '}');
+	params[1] = after->str;
+	return axis_db_conn_exec(conn, "DELETE FROM music_tag_album o USING music_tag_album n WHERE n.plan_id = $1::bigint"
+	        " AND o.album_id = n.album_id AND o.plan_id = ANY ($2::bigint[]) AND o.state = 'to_compare'", 2, params, NULL,
+	        error) &&
+		axis_music_fix_plan_settle(conn, after->str, error);
+}
+
 /* The plan's rows, and its job, in the transaction of @conn. */
 static gboolean
 make_plan(
@@ -161,11 +189,8 @@ make_plan(
 ){
 	g_autoptr(AxisDbResult) plan = NULL;
 	g_autoptr(AxisDbResult) albums = NULL;
-	g_autoptr(AxisDbResult) older = NULL;
-	g_autoptr(GString) after = g_string_new("{");
 	g_autofree gchar *plan_text = NULL;
 	const gchar *params[4] = { scopes[scope].name, id, made_by, keep };
-	guint i;
 
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_tag_plan (scope, album_id, artist_id, root_id, label, made_by, keep)"
 	        " SELECT $1::text, CASE $1::text WHEN 'album' THEN $2::bigint END, CASE $1::text WHEN 'artist' THEN $2::bigint"
@@ -208,20 +233,53 @@ make_plan(
 	 * left, until they are compared.  (The plans are locked in the order of
 	 * their ids after the albums, as a comparison that is stored locks
 	 * them.) */
-	params[0] = plan_text;
-	params[1] = scope == AXIS_MUSIC_FIX_SCOPE_ALBUM ? "{album,artist,folder,all}" :
-		scope == AXIS_MUSIC_FIX_SCOPE_ARTIST ? "{artist,folder,all}" : "{folder,all}";
-	if (!axis_db_conn_exec(conn, "SELECT p.id FROM music_tag_plan p WHERE " GOES_ON " AND p.id < $1::bigint"
-	        " AND p.scope = ANY ($2::text[]) ORDER BY p.id FOR UPDATE", 2, params, &older, error))
+	return take_albums(conn, plan_text, scope == AXIS_MUSIC_FIX_SCOPE_ALBUM ? "{album,artist,folder,all,run}" :
+		scope == AXIS_MUSIC_FIX_SCOPE_ARTIST ? "{artist,folder,all,run}" : "{folder,all}", error) &&
+		queue_job(conn, *plan_id, scope, 0, 0, 0, error);
+}
+
+gboolean
+axis_music_fix_plan_undo(
+	AxisDbConn                *conn,
+	const AxisMusicFixValues  *values,
+	const gchar               *made_by,
+	gint64                    *plan_id,
+	AxisMusicFixAsked         *asked,
+	GError                   **error
+){
+	const AxisMusicFixScope scope = values->tag_album != 0 ? AXIS_MUSIC_FIX_SCOPE_ALBUM : AXIS_MUSIC_FIX_SCOPE_RUN;
+	g_autoptr(AxisDbResult) running = NULL;
+	g_autoptr(AxisDbResult) plan = NULL;
+	g_autofree gchar *run = int_text(values->run);
+	g_autofree gchar *plan_text = NULL;
+	const gchar *params[5] = { scopes[scope].name, values->ids, run, made_by, values->label };
+
+	/* (An album's plan is the same when it undoes the same row.) */
+	if (!axis_db_conn_exec(conn, "SELECT p.id, (coalesce(p.undoes = $3::bigint AND p.scope = $1::text, false))::integer FROM"
+	        " music_tag_plan p WHERE " GOES_ON " AND EXISTS (SELECT 1 FROM music_tag_album m JOIN music_tag_album s"
+	        " ON s.album_id = m.album_id WHERE m.plan_id = p.id AND s.id = ANY ($2::bigint[])) ORDER BY 2 DESC, p.id LIMIT 1", 3,
+	        params, &running, error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(older); i++)
-		g_string_append_printf(after, "%s%s", i > 0 ? "," : "", axis_db_result_get_text(older, i, 0));
-	g_string_append_c(after, '}');
-	params[1] = after->str;
-	return axis_db_conn_exec(conn, "DELETE FROM music_tag_album o USING music_tag_album n WHERE n.plan_id = $1::bigint"
-	        " AND o.album_id = n.album_id AND o.plan_id = ANY ($2::bigint[]) AND o.state = 'to_compare'", 2, params, NULL,
-	        error) &&
-		axis_music_fix_plan_settle(conn, after->str, error) &&
+	if (axis_db_result_get_n_rows(running) > 0) {
+		*plan_id = row_int(running, 0);
+		*asked = row_int(running, 1) != 0 ? AXIS_MUSIC_FIX_ASKED_RUNS : AXIS_MUSIC_FIX_ASKED_HELD;
+		return TRUE;
+	}
+	*asked = AXIS_MUSIC_FIX_ASKED_STARTED;
+	/* (The page of an album's plan is the album's, by its title.) */
+	if (!axis_db_conn_exec(conn, "INSERT INTO music_tag_plan (scope, album_id, label, made_by, undoes) SELECT $1::text, x.album,"
+	        " left(coalesce(x.title, $5::text), 560) || ' (undo by the values)', $4, $3::bigint FROM (SELECT (SELECT s.album_id"
+	        " FROM music_tag_album s WHERE $1::text = 'album' AND s.id = ANY ($2::bigint[])) AS album, (SELECT t.title FROM"
+	        " music_tag_album s JOIN music_album a ON a.id = s.album_id JOIN meta_title t ON t.id = a.title_id WHERE $1::text ="
+	        " 'album' AND s.id = ANY ($2::bigint[])) AS title) x RETURNING id", 5, params, &plan, error))
+		return FALSE;
+	*plan_id = row_int(plan, 0);
+	plan_text = int_text(*plan_id);
+	params[0] = plan_text;
+	return axis_db_conn_exec(conn, "INSERT INTO music_tag_album (plan_id, album_id, place, undoes) SELECT $1::bigint, y.album_id,"
+	        " row_number() OVER (ORDER BY y.place, y.id) - 1, y.id FROM (SELECT s.id, s.album_id, s.place FROM music_tag_album s"
+	        " WHERE s.id = ANY ($2::bigint[])) y ORDER BY y.album_id", 2, params, NULL, error) &&
+		take_albums(conn, plan_text, "{album,artist,folder,all,run}", error) &&
 		queue_job(conn, *plan_id, scope, 0, 0, 0, error);
 }
 
@@ -374,7 +432,7 @@ plan_of(
 	gint64 plan = 0;
 	gboolean ok;
 
-	g_return_val_if_fail(self != NULL && (guint)scope < G_N_ELEMENTS(scopes), FALSE);
+	g_return_val_if_fail(self != NULL && (guint)scope < AXIS_MUSIC_FIX_SCOPE_RUN, FALSE);
 	g_return_val_if_fail(made_by != NULL && made_by[0] != '\0', FALSE);
 
 	keep = axis_music_fix_tags_keep_array(self);

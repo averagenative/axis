@@ -13,12 +13,56 @@
 #include "jobs/axis-job-context.h"
 #include "storage/axis-volume-guard.h"
 
+#include <json-glib/json-glib.h>
+
 G_BEGIN_DECLS
 
 /* The most of an APEv2 tag's items that is read for their names. */
 #define AXIS_MUSIC_FIX_APE_READ (64 * 1024)
 /* The most names of its items that are kept. */
 #define AXIS_MUSIC_FIX_APE_KEYS 100
+/* The most bytes that an undo by the values keeps of a frame or comment. */
+#define AXIS_MUSIC_FIX_UNDO_ITEM_MAX (16 * 1024)
+
+/* A row that a run wrote of a file: a frame or comment before and after. */
+typedef struct
+{
+	guint32  field;		/* its bit */
+	gchar   *key;		/* as music_tag_change has it */
+	gboolean same;		/* the run changed another key of the field, not this one */
+	GBytes  *before;	/* nullable */
+	gchar   *said;		/* its text, where @same and there is no @before; nullable */
+	GBytes  *after;		/* nullable; only of a run that was an undo by the values itself */
+} AxisMusicFixOldRow;
+
+/**
+ * AxisMusicFixOld:
+ *
+ * What a run found in a file, and what it wrote there: what an undo by the
+ * values goes by (axis-music-fix-values.c).
+ */
+typedef struct
+{
+	gint64              library_file;	/* 0: gone */
+	gint64              length_ms;	/* or -1 */
+	const gchar        *audio;	/* "mp3" or "flac" */
+	gchar              *audio_sum;	/* of the audio that the run wrote; %NULL: from before this was stored */
+	guint               version;	/* of its ID3v2 tag before the run: 3, 4, or 0 without one */
+	gboolean            undid;	/* the run was an undo by the values: @fields is empty, and each row has what it wrote */
+	AxisMusicTagFields  fields;	/* that Axis wrote */
+	guint32             written;	/* of the fields, those that it wrote */
+	GPtrArray          *rows;	/* AxisMusicFixOldRow, of those fields, in their order */
+	GHashTable         *chosen;	/* field -> what a person was shown when they chose its old value */
+	GPtrArray          *later;	/* AxisMusicFixLater: who wrote its fields after the run, and stands */
+} AxisMusicFixOld;
+
+/* The write that stands of the fields @fields of a file, after the run that is
+ * undone. */
+typedef struct
+{
+	guint32          fields;
+	AxisMusicFixOld *wrote;
+} AxisMusicFixLater;
 
 /**
  * AxisMusicFixFile:
@@ -64,6 +108,8 @@ typedef struct
 	gint64    indexed_sec;
 	gint64    indexed_nsec;
 
+	AxisMusicFixOld *old;	/* of the run that is undone by the values; %NULL for any other comparison */
+
 	/* From the disk. */
 	const gchar *reason;	/* why it is left as it is: a code, %NULL when it is not */
 	gboolean     looked;	/* @st and what follows are filled */
@@ -78,6 +124,8 @@ typedef struct
 	gchar       *selinux;
 	gboolean     selinux_differs;
 	gboolean     audio_begins;	/* the writer's second reading agrees */
+	gchar       *audio_sum;	/* of its audio now, where @old has one; else %NULL */
+	guint64      audio_read;	/* the bytes that were read for it */
 	GPtrArray   *release_ids;	/* as written in its tags; "" for one that cannot be read */
 } AxisMusicFixFile;
 
@@ -99,6 +147,7 @@ axis_music_fix_file_leave(
  * @file: the song
  * @tags: (out) (transfer full) (nullable): its tag region as Axis's reader
  *   reads it, %NULL when it refuses the file or the file is not there
+ * @cancellable: (nullable): ends the read of the audio
  * @error: (nullable): return location for an error
  *
  * Opens the file read-only (axis_probe_file_open(): one name at a time, no
@@ -107,7 +156,8 @@ axis_music_fix_file_leave(
  * tags could write it (design.md section 13, Which files Fix tags writes):
  * the first reason why not is its @reason.  Called again for the same @file,
  * it leaves it ("changing") when it is not as it was the first time.
- * Nothing is opened for writing.
+ * Nothing is opened for writing.  The second time, the whole audio of a song is
+ * read for its sum where the run that is undone stored one of it.
  *
  * Returns: %FALSE for an error of the system (the disk is away, or does not
  *   read), which says nothing of the file: nothing is to be stored then
@@ -118,7 +168,173 @@ axis_music_fix_file_look(
 	AxisVolumeGuard   *guard,
 	AxisMusicFixFile  *file,
 	AxisMusicTagFile **tags,
+	GCancellable      *cancellable,
 	GError           **error
+);
+
+/* What was worked out of a file, as it is stored. */
+typedef struct
+{
+	const gchar *verdict;
+	gchar       *fields;	/* nullable */
+	gchar       *rows;	/* a JSON array of music_tag_change's rows, nullable */
+	guint32      kept;
+	const gchar *track_by;	/* what of the file says that it is its track, or %NULL */
+	gboolean     track_writes;	/* a write puts a value of the track into it */
+} AxisMusicFixOutcome;
+
+/* ── What the comparison and the undo by the values share ───────── */
+
+/* A field's name as it is stored, and its group's. */
+const gchar *
+axis_music_fix_field_name(AxisMusicTagField field);
+
+const gchar *
+axis_music_fix_field_group(AxisMusicTagField field);
+
+/* A value of @length bytes as a text of PostgreSQL, which holds no NUL:
+ * "; " between a list's values.  %NULL for what is no text. */
+gchar *
+axis_music_fix_shown(
+	const gchar *value,
+	gsize        length
+);
+
+/* How a write changes the text of @held into that of @value, where neither is
+ * missing: "same" only for the same bytes, since a list of two values may be
+ * shown as one text is. */
+const gchar *
+axis_music_fix_changed_how(
+	const AxisMusicTagHeld  *held,
+	const AxisMusicTagValue *value,
+	const gchar             *before,
+	const gchar             *after
+);
+
+/* Members of an object of @builder: a text (none for %NULL), and bytes as
+ * hexadecimal digits. */
+void
+axis_music_fix_add_text(
+	JsonBuilder *builder,
+	const gchar *name,
+	const gchar *value
+);
+
+void
+axis_music_fix_add_bytes(
+	JsonBuilder *builder,
+	const gchar *name,
+	GBytes      *bytes
+);
+
+gchar *
+axis_music_fix_builder_text(JsonBuilder *builder);
+
+/* Whether an undo by the values could keep what a write takes out. */
+gboolean
+axis_music_fix_undo_fits(const AxisMusicTagChanges *changes);
+
+/* ── The undo by the values (axis-music-fix-values.c) ───────────── */
+
+/*
+ * What of Fix tags' writes stands, field by field: tables for a WITH RECURSIVE,
+ * of the songs that the query @songs names (ids of music_file).
+ *
+ *  - w: each field that a run, or an undo by the values, wrote into the file
+ *    that the song has now.  @now is the row of music_tag_file that is being
+ *    recorded in this transaction and is not settled yet, or 0.
+ *  - u: each field of w that an undo by the values undid: the undo wrote the old
+ *    value, or found it in the file already.  A field that it kept, or that had
+ *    no tick, it did not undo, nor one of a file that it left out.
+ *  - d: from each write to its undo, the undo of that, and so on.
+ *  - stands: the writes that are not undone.  Whichever of a write's undos and
+ *    their undos was written last says how it is.
+ *
+ * An undo byte for byte leaves its album "undone", which counts for nothing.
+ */
+#define AXIS_MUSIC_FIX_STANDS_SQL(songs, now) \
+	" w AS (SELECT DISTINCT f.music_file_id AS song, f.id AS file, a.id AS album, a.undoes, c.field" \
+	"  FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id JOIN music_tag_run r ON r.id = a.run_id" \
+	"  JOIN music_file m ON m.id = f.music_file_id AND m.file_id = f.library_file_id" \
+	"  JOIN music_tag_change c ON c.tag_file_id = f.id AND c.field_group = ANY (r.field_groups)" \
+	"   AND c.action NOT IN ('same', 'kept')" \
+	"  WHERE f.music_file_id IN (" songs ") AND (f.id = " now " OR (f.step = 'settled'" \
+	"   AND a.state IN ('written', 'part_written'))))," \
+	" u AS (SELECT w.song, w.field, w.album AS undone, a.id AS undo" \
+	"  FROM w JOIN music_tag_album a ON a.undoes = w.album JOIN music_tag_run r ON r.id = a.run_id" \
+	"  JOIN music_tag_file f ON f.tag_album_id = a.id AND f.music_file_id = w.song" \
+	"  WHERE (f.id = " now " OR ((f.step = 'settled' OR f.verdict = 'matches') AND a.state IN ('written', 'part_written')))" \
+	"   AND NOT EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id AND c.field = w.field" \
+	"    AND (c.action = 'kept' OR (c.action <> 'same' AND c.field_group <> ALL (r.field_groups)))))," \
+	" d AS (SELECT w.song, w.field, w.album, w.album AS last, 0 AS deep FROM w" \
+	"  UNION ALL SELECT d.song, d.field, d.album, u.undo, d.deep + 1 FROM d JOIN u ON u.song = d.song AND u.field = d.field" \
+	"  AND u.undone = d.last)," \
+	" stands AS (SELECT w.* FROM w WHERE (SELECT d.deep % 2 = 0 FROM d WHERE d.song = w.song AND d.field = w.field" \
+	"  AND d.album = w.album ORDER BY d.last DESC LIMIT 1))"
+
+void
+axis_music_fix_old_free(AxisMusicFixOld *old);
+
+/* Gives each of @files (AxisMusicFixFile) the @old of the run's row @source of
+ * music_tag_album, and takes out of @files the songs that the run did not
+ * write, or whose original is back.  A song that it wrote and that is in another
+ * album now is added, with that as its reason. */
+gboolean
+axis_music_fix_old_load(
+	AxisMusic  *self,
+	gint64      source,
+	GPtrArray  *files,
+	GError    **error
+);
+
+/* Whether the song has another file than the one that the run wrote, by what is
+ * known before its audio is read: the library's file, its format, its length. */
+gboolean
+axis_music_fix_old_apart(const AxisMusicFixFile *file);
+
+/* Why the album that a run wrote as its row @source is not undone by the
+ * values now, a code (static); %NULL when it can be. */
+gboolean
+axis_music_fix_values_why(
+	AxisMusic    *self,
+	gint64        source,
+	const gchar **code,
+	GError      **error
+);
+
+/* The plan that undoes the albums of @values, in the transaction of @conn under
+ * the lock of a person's presses, or the one that goes on and has one of them
+ * (axis-music-fix-walk.c). */
+gboolean
+axis_music_fix_plan_undo(
+	AxisDbConn                *conn,
+	const AxisMusicFixValues  *values,
+	const gchar               *made_by,
+	gint64                    *plan_id,
+	AxisMusicFixAsked         *asked,
+	GError                   **error
+);
+
+/* The bytes that the hexadecimal digits @hex name, %NULL for %NULL. */
+GBytes *
+axis_music_fix_bytes_of(const gchar *hex);
+
+/* Adds a frame or comment of a field, in the order of the plan's rows, to the
+ * sum by which a person's choice names what the field held. */
+void
+axis_music_fix_seen_add(
+	GChecksum   *sum,
+	const gchar *key,
+	GBytes      *bytes
+);
+
+/* What an undo by the values writes into @file, whose tags are @tags, by its
+ * @old; or its reason is set. */
+void
+axis_music_fix_values_work_out(
+	AxisMusicFixFile       *file,
+	const AxisMusicTagFile *tags,
+	AxisMusicFixOutcome    *outcome
 );
 
 /* The plans of @plans (a bigint[] as text) that are being compared and have

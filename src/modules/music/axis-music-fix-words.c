@@ -63,6 +63,14 @@ static const Words album_reasons[] = {
 	{ "switched_off", "Fix tags was switched off while the album was written." },
 	{ "undo_in_part", "Its undo came to a file that could not go back." },
 	{ "keep_changed", "What a person keeps in it changed since it was compared. Compare it again." },
+	/* (Of an undo by the values, and why there is none.) */
+	{ "undo_not_written", "The run has not written it, or its undo is made already." },
+	{ "undo_running", "An undo of it goes on. Wait until it is done." },
+	{ "undo_later_run", "A later run wrote it again. Undo that one first." },
+	{ "undo_held", "Axis still keeps an original of it, and writes old values only once it keeps none. The undo of the "
+	  "run puts originals back." },
+	{ "undo_nothing_left", "None of the songs that the run wrote is there any more with the new tags." },
+	{ "undo_skipped", "A person skips it. Take that back on the page of its tags first." },
 	{ NULL, NULL }
 };
 
@@ -85,6 +93,11 @@ static const Words file_reasons[] = {
 	{ "unreadable", "Axis may not read it" },
 	{ "format", "It is not an MP3 or FLAC file" },
 	{ "changing", "It changed while Axis compared it" },
+	{ "another_file", "It is not the file that the run wrote: it was replaced since, or its audio is another" },
+	{ "another_album", "It is in another album of Axis now, and the undo of this album leaves it as it is" },
+	{ "tag_version_changed", "Its tag is of another version of ID3v2 than when the run wrote it. Axis puts an old value back as "
+	  "it was, and does not make it one of another version" },
+	{ "old_values_unusable", "The old values that Axis recorded cannot be written into it" },
 	{ "undo_too_large", "Its tags are larger than Axis keeps for an undo" },
 	/* (The writer's refusals, axis_music_tag_refusal_name().) */
 	{ "id3v22", "It has an ID3v2.2 tag" },
@@ -185,6 +198,12 @@ static const Words whys[] = {
 	{ "not_sure", "Axis is not sure of the edition" },
 	{ "written_once", "a file needs this once, and this one has it more than once" },
 	{ "other_release", "it is another release's" },
+	/* (Of an undo by the values.) */
+	{ "changed_since", "it changed after the run wrote it" },
+	{ "later_run", "a later run wrote it; undo that one first" },
+	{ "not_stored", "that run did not record all of the old value, and the file does not have it any more" },
+	{ "now_too_large", "it holds more now than Axis keeps for an undo" },
+	{ "not_before", "the song did not have it before the run" },
 	{ NULL, NULL }
 };
 

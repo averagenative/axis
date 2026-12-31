@@ -76,7 +76,8 @@ typedef struct
 
 /* The columns of run and of disks. */
 enum { U_STATE, U_WAITS, U_UNTIL, U_STOP, U_BY, U_AT, U_ENDED, U_FROM, U_TO, U_RATE, U_SHARE, U_PLAN, U_ALBUM, U_LABEL,
-	U_FILES, U_BYTES, U_FILES_DONE, U_BYTES_DONE, U_SAID, U_GONE_BY, U_GONE_AT, U_GONE_OUT };
+	U_FILES, U_BYTES, U_FILES_DONE, U_BYTES_DONE, U_SAID, U_GONE_BY, U_GONE_AT, U_GONE_OUT,
+	U_UNDOES };
 enum { D_ID, D_NAME, D_ROOM, D_PAUSED, D_HELD };
 
 static void
@@ -116,7 +117,7 @@ run_run(
 	        " r.room_share, r.plan_id, p.album_id, coalesce(t.title, p.label), n.files, n.bytes, n.files_done, n.bytes_done,"
 	        " (SELECT a.said FROM music_tag_album a WHERE a.run_id = r.id AND a.state IN ('planned', 'writing',"
 	        "  'putting_back') AND a.said IS NOT NULL ORDER BY a.run_try_at IS NULL, a.place LIMIT 1),"
-	        " r.gone_on_by, extract(epoch FROM r.gone_on_at)::bigint, r.left_out"
+	        " r.gone_on_by, extract(epoch FROM r.gone_on_at)::bigint, r.left_out, p.undoes"
 	        " FROM music_tag_run r JOIN music_tag_plan p ON p.id = r.plan_id LEFT JOIN music_album m ON m.id = p.album_id"
 	        " LEFT JOIN meta_title t ON t.id = m.title_id CROSS JOIN LATERAL (SELECT count(*) AS files,"
 	        "  coalesce(sum(f.size), 0)::bigint AS bytes, count(*) FILTER (WHERE a.ended_at IS NOT NULL) AS files_done,"
@@ -477,11 +478,18 @@ run_done(
 				"run.", out);
 	}
 	ADD(card, axis_web_storage_text(NULL, said->str));
+	if (axis_db_result_get_text(work->run, 0, U_UNDOES) != NULL)
+		ADD(card, axis_web_storage_text(NULL, "It is an undo by the values. " AXIS_MUSIC_WEB_VALUES_WHAT));
 	plan = int_at(work->run, 0, U_ALBUM) > 0 ? g_strdup_printf("/music/tags/albums/%" ID, int_at(work->run, 0, U_ALBUM)) :
 		g_strdup_printf("/music/tags/plans/%" ID, int_at(work->run, 0, U_PLAN));
 	row = axis_web_action_row_new(request);
 	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, plan, int_at(work->run, 0, U_ALBUM) > 0 ? "Open the album's tags" :
 		"Open the comparison");
+	if (axis_db_result_get_text(work->run, 0, U_UNDOES) != NULL) {
+		g_autofree gchar *first = g_strdup_printf("/music/tags/runs/%" ID, int_at(work->run, 0, U_UNDOES));
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, first, "Open the run that it undoes");
+	}
 	if (work->undo.offer) {
 		g_autofree gchar *undo = g_strdup_printf("/music/tags/runs/%" ID "/undo", work->id);
 

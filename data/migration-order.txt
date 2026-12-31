@@ -187,3 +187,4 @@
 20261231015435_music_move_waits.sql
 20261231063951_music_tag_go_on.sql
 20261231110035_music_replace.sql
+20261231190751_music_tag_values.sql

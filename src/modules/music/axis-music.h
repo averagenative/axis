@@ -591,7 +591,9 @@ typedef enum
 	AXIS_MUSIC_FIX_SCOPE_ALBUM = 0,
 	AXIS_MUSIC_FIX_SCOPE_ARTIST,	/* the albums that credit the artist */
 	AXIS_MUSIC_FIX_SCOPE_FOLDER,	/* those with a song in the library folder */
-	AXIS_MUSIC_FIX_SCOPE_ALL
+	AXIS_MUSIC_FIX_SCOPE_ALL,
+	AXIS_MUSIC_FIX_SCOPE_RUN	/* those that a run wrote, to undo it by the values: only
+					 * axis_music_fix_values_ask() makes such a plan */
 } AxisMusicFixScope;
 
 /**
@@ -1220,6 +1222,112 @@ axis_music_fix_undo_stop(
 	AxisMusic  *self,
 	gint64      undo,
 	GError    **error
+);
+
+/**
+ * AxisMusicFixValues:
+ * @run: the run
+ * @tag_album: its one album (music_tag_album), or 0 for all of them
+ * @albums: how many albums can be undone by the values
+ * @files: and how many of their files the run wrote and has not put back
+ * @gone: the songs among those that are no longer in Axis
+ * @held: the albums whose originals are still kept, so that the undo that
+ *   brings the files back is theirs
+ * @left: (element-type AxisMusicFixUndoLeft): the albums that cannot, with a
+ *   word of axis_music_fix_album_reason_words(); no @said
+ * @label: what the run's comparison covered
+ * @ids: the albums (music_tag_album), as an array of PostgreSQL
+ *
+ * What an undo by the values would be of: the old values that the run
+ * recorded, written into the files as they are now.  It is for albums of which
+ * no original is kept any more.
+ */
+typedef struct
+{
+	gint64     run;
+	gint64     tag_album;
+	guint      albums;
+	guint      files;
+	guint      gone;
+	guint      held;
+	GPtrArray *left;
+	gchar     *label;
+	gchar     *ids;
+} AxisMusicFixValues;
+
+void
+axis_music_fix_values_clear(AxisMusicFixValues *values);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisMusicFixValues, axis_music_fix_values_clear)
+
+/* Reads the database only.  %AXIS_MUSIC_ERROR_NOT_FOUND for no such run or
+ * album. */
+gboolean
+axis_music_fix_values_look(
+	AxisMusic           *self,
+	gint64               run,
+	gint64               tag_album,
+	AxisMusicFixValues  *values,
+	GError             **error
+);
+
+/**
+ * axis_music_fix_values_ask:
+ * @self: the module
+ * @run: the run
+ * @tag_album: its one album (music_tag_album), or 0 for all of them
+ * @made_by: who asks
+ * @plan: (out): the plan (music_tag_plan)
+ * @asked: (out): as axis_music_fix_plan_ask()'s
+ * @error: (nullable): return location for an error
+ *
+ * Makes the plan that writes the old values back, and queues its comparison:
+ * axis_music_fix_run_confirm() then writes it like any other, and only while
+ * Fix tags is on.  Nothing is written here.
+ *
+ * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND for no such run or album,
+ *   %AXIS_MUSIC_ERROR_REFUSED when no album of it can be undone so now, as
+ *   while its originals are kept, or the database's error
+ */
+gboolean
+axis_music_fix_values_ask(
+	AxisMusic          *self,
+	gint64              run,
+	gint64              tag_album,
+	const gchar        *made_by,
+	gint64             *plan,
+	AxisMusicFixAsked  *asked,
+	GError            **error
+);
+
+/**
+ * axis_music_fix_back:
+ * @self: the module
+ * @album_id: an album (music_album)
+ * @tag_file_id: a file (music_tag_file) of its plan, which undoes a run by the
+ *   values
+ * @field: a field of it that changed since the run
+ * @back: whether its old value goes back all the same; %FALSE to keep it again
+ * @user: who chose
+ * @changed: (out): %FALSE when it was so already
+ * @error: (nullable): return location for an error
+ *
+ * Counts from the next comparison on, for what the field held when the plan was
+ * made: one that changes again is kept again.
+ *
+ * Returns: %FALSE with %AXIS_MUSIC_ERROR_NOT_FOUND when the plan has no such
+ *   file or field any more, or the database's error
+ */
+gboolean
+axis_music_fix_back(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        tag_file_id,
+	const gchar  *field,
+	gboolean      back,
+	const gchar  *user,
+	gboolean     *changed,
+	GError      **error
 );
 
 /**
