@@ -34,8 +34,8 @@ skip=
 sed "s/@/$skip/" "$0.says"
 exit "$(cat "$0.exits")"
 STUB
-programs='test-volume-write test-music-fix-write test-music-fix-release test-music-fix-undo'
-for program in test-music-fix-write test-music-fix-release test-music-fix-undo; do
+programs='test-volume-write test-music-fix-write test-music-fix-release test-music-fix-undo test-music-move-run'
+for program in test-music-fix-write test-music-fix-release test-music-fix-undo test-music-move-run; do
 	cp "$work/programs/test-volume-write" "$work/programs/$program"
 done
 chmod +x "$work/bin/podman" "$work"/programs/*

@@ -95,6 +95,7 @@ folder.
 | Delete one of two copies of an album, or keep both | [Two copies of an album](05-imports-leftovers-and-cleanup-jobs.md#two-copies-of-an-album) |
 | Download an album, and see why Axis chose its release | [Search for an album and download it](39-find-and-download-music.md#search-for-an-album-and-download-it), [Read why Axis chose a release](39-find-and-download-music.md#read-why-axis-chose-a-release) |
 | Fix the tags of music that I already have, undo it, or let the originals go | [Fix the tags of files in your library](39-find-and-download-music.md#fix-the-tags-of-files-in-your-library) |
+| Give the files and folders of my albums the names of the naming choice, and undo it | [Rename albums to the naming choice](39-find-and-download-music.md#rename-albums-to-the-naming-choice) |
 | Fetch the definitions of other torrent sites from Jackett's repository, update them, and put an earlier version back | [Fetch site definitions from Jackett](18-fetch-site-definitions-from-jackett.md) |
 
 ## Save space

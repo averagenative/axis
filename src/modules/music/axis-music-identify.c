@@ -89,6 +89,7 @@
  */
 
 #include "modules/music/axis-music-private.h"
+#include "modules/music/axis-music-move.h"
 
 #include <string.h>
 
@@ -446,6 +447,39 @@ names_of(
 			*album = b;
 		}
 	}
+}
+
+gboolean
+axis_music_disk_moved(
+	AxisDbConn   *conn,
+	gint64        root,
+	const gchar  *path,
+	const gchar  *to,
+	GError      **error
+){
+	g_autofree gchar *root_text = int_text(root);
+	g_autofree gchar *shown = shown_of(to);
+	g_autofree gchar *artist = NULL;
+	g_autofree gchar *album = NULL;
+	g_autofree gchar *year_text = NULL;
+	gint year = 0;
+	const gchar *params[7] = { root_text, path, to, shown };
+
+	if (strcmp(path, to) == 0)
+		return TRUE;
+	names_of(to, &artist, &album, &year);
+	year_text = year >= 1000 && year <= 9999 ? int_text(year) : NULL;
+	params[4] = artist;
+	params[5] = album;
+	params[6] = year_text;
+	/* (A row at the new path that is kept for a person's answer, of a folder
+	 * that is gone, gives way.  The stamp is of the files alone, so the folder
+	 * is not looked at again.) */
+	return axis_db_conn_exec(conn, "DELETE FROM music_disk_unit WHERE root_id = $1::bigint AND path = $2"
+			" AND gone_at IS NOT NULL AND EXISTS (SELECT 1 FROM music_disk_unit WHERE root_id = $1::bigint AND path = $3)", 3,
+			(const gchar *[]){ root_text, to, path }, NULL, error) &&
+		axis_db_conn_exec(conn, "UPDATE music_disk_unit SET path = $3, shown = $4, name_artist = $5, name_album = $6,"
+			" name_year = $7::integer, gone_at = NULL WHERE root_id = $1::bigint AND path = $2", 7, params, NULL, error);
 }
 
 /* ── 1. Grouping ────────────────────────────────────────────────── */

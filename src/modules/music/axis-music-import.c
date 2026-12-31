@@ -37,6 +37,7 @@
 #include "modules/music/axis-music-names.h"
 #include "modules/music/axis-music-tag.h"
 #include "modules/music/axis-music-words.h"
+#include "modules/music/axis-music-move.h"
 
 #include <string.h>
 
@@ -3047,12 +3048,38 @@ wait_first(
 	GError                 **error
 ){
 	gboolean writes = FALSE;
+	gboolean renames = FALSE;
 
 	(void)data;
-	if (!axis_music_fix_album_written(conn, target->owner_id, &writes, error))
+	if (!axis_music_fix_album_written(conn, target->owner_id, &writes, error) ||
+	    !axis_music_move_in_hand(conn, target->owner_id, &renames, error))
 		return FALSE;
 	if (!writes)
 		return TRUE;
+	if (renames) {
+		g_autoptr(GPtrArray) parts = NULL;
+		g_autofree gchar *where = g_strdup_printf("a.album_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_LEFT,
+			target->owner_id);
+
+		if (!axis_library_renames_list(NULL, conn, 0, where, &parts, error))
+			return FALSE;
+		*code = "music_renaming";
+		*after_s = AXIS_MUSIC_FIX_WAIT_S;
+		/* (Nothing goes on, and nothing will until a person sees to it.) */
+		if (parts->len > 0) {
+			const AxisLibraryRename *part = g_ptr_array_index(parts, 0);
+			g_autofree gchar *said = axis_library_renames_text(part, 3, FALSE);
+
+			*text = g_strdup_printf("Axis renamed this album's files only in part: %s It imports the download once each file has "
+				"one of its two names again. Run %" G_GINT64_FORMAT " under Music, Album names says what is in the way. Axis looks "
+				"again in 10 minutes.", said, part->run);
+			return TRUE;
+		}
+		*text = g_strdup("Axis is renaming this album's files. It imports the download after that, and looks again in 10 "
+			"minutes.");
+		*after_s = AXIS_MUSIC_FIX_WAIT_S;
+		return TRUE;
+	}
 	*code = "music_fix_running";
 	*text = g_strdup("Fix tags is writing the tags of this album's songs. Axis imports the download after that, and "
 		"looks again in 10 minutes.");

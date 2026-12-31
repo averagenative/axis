@@ -92,6 +92,7 @@
 #include "web/axis-web-meta-private.h"
 #include "web/axis-web-music-ask.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-renames.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
@@ -1133,6 +1134,7 @@ typedef struct
 	gchar          *copy_folder;	/* that copy's folder, shown */
 	gchar          *copy_root;	/* and its Music folder's name */
 	AxisMusicRemoval *removal;	/* (nullable) Remove's page: its files, and whether they can be recycled */
+	GPtrArray      *renames;	/* (nullable) Remove's page: AxisLibraryRename, when it is renamed in part */
 	AxisMusicAlbumTags *tags;	/* (nullable) the last comparison of its files' tags (an administrator's page) */
 	GError         *error;
 } AlbumWork;
@@ -1159,6 +1161,7 @@ album_work_free(gpointer data)
 	g_free(work->copy_folder);
 	g_free(work->copy_root);
 	g_clear_pointer(&work->removal, axis_music_removal_free);
+	g_clear_pointer(&work->renames, g_ptr_array_unref);
 	g_clear_pointer(&work->tags, axis_music_album_tags_free);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -2197,8 +2200,11 @@ remove_page_run(
 ){
 	AlbumWork *work = data;
 
-	if (axis_music_get(self, work->id, &work->facts, &work->error) && work->facts != NULL)
-		(void)axis_music_removal_read(self, work->id, &work->removal, &work->error);
+	g_autofree gchar *where = g_strdup_printf("a.album_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
+
+	if (axis_music_get(self, work->id, &work->facts, &work->error) && work->facts != NULL &&
+	    axis_music_removal_read(self, work->id, &work->removal, &work->error))
+		(void)axis_library_renames_list(self->pool, NULL, 0, where, &work->renames, &work->error);
 }
 
 static HtmxResponse *
@@ -2258,6 +2264,9 @@ remove_page_done(
 	ADD(content, axis_web_storage_text(NULL, outcome));
 	if (work->removal->originals != NULL)
 		ADD(content, axis_web_storage_text("notice", work->removal->originals));
+	if (work->renames->len > 0)
+		ADD(content, axis_web_renames_remove_card(work->renames, FALSE, "album", "If you remove this album, these files stay as they are, and the record of "
+			"which file is which goes with the album. Copy this list first if you still need it."));
 	if (n > 0)
 		ADD(content, axis_web_storage_text(NULL, for_good ? "To remove it and delete those files for good as well, "
 			"select Remove and delete its files for good: the recycle folder keeps nothing now "
@@ -4676,7 +4685,7 @@ settings_done(
 			work->keep != NULL ? "fix-tags-keep" : "musicbrainz");
 	ADD(content, heading(1, "Music settings"));
 	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, "
-		"whether imports write the songs' tags, whether Axis may fix the tags of files in your library, and how Axis "
+		"whether imports write the songs' tags, whether Axis may fix the tags of files in your library or rename them, and how Axis "
 		"asks MusicBrainz."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
@@ -4691,6 +4700,7 @@ settings_done(
 	ADD(content, tags_card(request, work));
 	ADD(content, axis_music_web_fix_card(self, request, work->held));
 	ADD(content, axis_music_web_fix_keep_card(self, request, work->refused != NULL && work->keep != NULL));
+	ADD(content, axis_music_web_move_switch_card(self, request));
 	ADD(content, musicbrainz_card(request, work));
 	return axis_web_page_respond(request, "Music settings", HTMX_NODE(content));
 }
