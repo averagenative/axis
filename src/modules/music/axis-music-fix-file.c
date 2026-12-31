@@ -44,6 +44,7 @@ axis_music_fix_file_free(AxisMusicFixFile *file)
 	g_free(file->codec);
 	g_free(file->recorded_release);
 	g_free(file->region_sum);
+	g_free(file->audio_sum);
 	g_free(file->selinux);
 	g_clear_pointer(&file->ape_keys, g_ptr_array_unref);
 	g_clear_pointer(&file->release_ids, g_ptr_array_unref);
@@ -364,6 +365,7 @@ axis_music_fix_file_look(
 	AxisVolumeGuard   *guard,
 	AxisMusicFixFile  *file,
 	AxisMusicTagFile **tags,
+	GCancellable      *cancellable,
 	GError           **error
 ){
 	const gboolean again = file->looked;
@@ -434,6 +436,18 @@ axis_music_fix_file_look(
 		if (again) {
 			if (g_strcmp0(sum, file->region_sum) != 0)
 				axis_music_fix_file_leave(file, "changing");
+			/* (Its whole audio, in pieces; not of a file that is another one
+			 * by less.) */
+			if (file->reason == NULL && file->old != NULL && file->old->audio_sum != NULL && !axis_music_fix_old_apart(file)) {
+				g_free(file->audio_sum);
+				file->audio_sum = axis_music_tag_audio_sum(read_at, &reader, got->audio, (guint64)open.st.st_size, cancellable);
+				if (file->audio_sum == NULL && !reader.cut && reader.failed == 0 &&
+				    g_cancellable_set_error_if_cancelled(cancellable, error))
+					goto out;
+				if (file->audio_sum == NULL)
+					goto unread;
+				file->audio_read = (guint64)open.st.st_size - got->audio;
+			}
 		} else {
 			file->region_sum = g_steal_pointer(&sum);
 			file->read = TRUE;

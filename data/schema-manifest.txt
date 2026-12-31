@@ -2644,6 +2644,7 @@ column	music_tag_album.undo_id	type=bigint	null=yes	default=	identity=	generated
 column	music_tag_album.undo_left	type=text	null=yes	default=	identity=	generated=
 column	music_tag_album.undo_over	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	music_tag_album.undoes	type=bigint	null=yes	default=	identity=	generated=
+column	music_tag_back.back	type=boolean	null=no	default=	identity=	generated=
 column	music_tag_back.by_user	type=text	null=no	default=	identity=	generated=
 column	music_tag_back.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_tag_back.field	type=text	null=no	default=	identity=	generated=
@@ -2664,6 +2665,7 @@ column	music_tag_change.why	type=text	null=yes	default=	identity=	generated=
 column	music_tag_file.apev2	type=boolean	null=no	default=false	identity=	generated=
 column	music_tag_file.apev2_keys	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	music_tag_file.audio	type=text	null=yes	default=	identity=	generated=
+column	music_tag_file.audio_sum	type=text	null=yes	default=	identity=	generated=
 column	music_tag_file.ctime_nsec	type=integer	null=yes	default=	identity=	generated=
 column	music_tag_file.ctime_sec	type=bigint	null=yes	default=	identity=	generated=
 column	music_tag_file.direction	type=text	null=yes	default=	identity=	generated=
@@ -4429,6 +4431,7 @@ constraint	music_tag_change.music_tag_change_pkey	type=primary key	columns=id	nu
 constraint	music_tag_change.music_tag_change_sizes	type=check	definition=CHECK octet_lengthbefore <= 65536 AND octet_lengthbefore_bytes <= 16384 AND octet_lengthafter <= 65536 AND octet_lengthafter_bytes <= 16384	deferrable=no	valid=yes
 constraint	music_tag_change.music_tag_change_tag_file_id_fkey	type=foreign key	columns=tag_file_id	references=music_tag_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_tag_change.music_tag_change_unique	type=unique	columns=tag_file_id, key, place	nulls=distinct	deferrable=no	valid=yes
+constraint	music_tag_file.music_tag_file_audio_sum	type=check	definition=CHECK audio_sum ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
 constraint	music_tag_file.music_tag_file_fields	type=check	definition=CHECK jsonb_typeoffields = 'object'::text AND octet_lengthfields::text <= 262144	deferrable=no	valid=yes
 constraint	music_tag_file.music_tag_file_kept	type=check	definition=CHECK cardinalitykept <= 64 AND array_positionkept, NULL::text IS NULL	deferrable=no	valid=yes
 constraint	music_tag_file.music_tag_file_kind	type=check	definition=CHECK audio IS NULL OR audio = ANY ARRAY['mp3'::text, 'flac'::text] AND id3_version IS NULL OR NOT audio IS DISTINCT FROM 'mp3'::text AND id3_version = ANY ARRAY['none'::text, '2.2'::text, '2.3'::text, '2.4'::text] AND apev2 OR apev2_keys = '{}'::text[] AND cardinalityapev2_keys <= 100	deferrable=no	valid=yes

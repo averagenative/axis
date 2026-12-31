@@ -4665,7 +4665,7 @@ test_words(void)
 	static const gchar *const files[] = { "no_track", "not_there", "library_mode", "downloads", "converting",
 		"another_track", "undo_too_large", "hard_link", "disk_read_only", "filesystem", "folder_not_writable", "read_only",
 		"owner", "no_lease", "integrity", "changing", "unreadable", "format",
-		"renamed_in_part", "being_replaced", "another_file", "tag_version_changed", "old_values_unusable" };
+		"renamed_in_part", "being_replaced", "another_file", "another_album", "tag_version_changed", "old_values_unusable" };
 	static const gchar *const whys[] = { "person", "outlier", "several_values", "more_precise", "too_long", "no_total",
 		"editions_differ", "not_sure", "written_once", "other_release", "changed_since", "not_stored", "now_too_large", "not_before" };
 	static const gchar *const fields[] = { "title", "artist", "album_artist", "album", "track", "track_total", "disc",

@@ -446,7 +446,7 @@ groups_of(const gchar *list)
 /* The fields of the song f in which a person wants the old value back, though
  * they changed since the run, each with what the person was shown. */
 #define BACK_SQL "coalesce((SELECT string_agg(concat_ws(' ', b.tag_file_id, b.field, b.seen), ',' ORDER BY b.tag_file_id," \
-	" b.field) FROM music_tag_file bf JOIN music_tag_back b ON b.tag_file_id = bf.id WHERE bf.music_file_id = f.id), '')"
+	" b.field) FROM music_tag_file bf JOIN music_tag_back b ON b.tag_file_id = bf.id AND b.back WHERE bf.music_file_id = f.id), '')"
 
 /* What a comparison of the album $1 goes by, summed: what a person keeps,
  * skips and chose, its songs, their tracks and their files as they are
@@ -655,7 +655,8 @@ load_album(
 			file->let = let_of(axis_db_result_get_text(songs, i, 29), file->length_ms);
 	}
 
-	/* (The songs that the run wrote, and no other.) */
+	/* (The songs that the run wrote, and no other: also those that are in
+	 * another album now, which say so.) */
 	if (album->undoes > 0 && !axis_music_fix_old_load(self, album->undoes, album->files, error))
 		return NULL;
 
@@ -860,7 +861,7 @@ look(
 		self->fix_hooks->read(self->fix_hooks->read_data, place, times);
 	began = g_get_monotonic_time();
 	ok = guard_for(self, file, guard, error);
-	if (ok && !axis_music_fix_file_look(self, *guard, file, tags, error)) {
+	if (ok && !axis_music_fix_file_look(self, *guard, file, tags, cancellable, error)) {
 		g_autofree gchar *name = axis_library_name_display(file->rel_path);
 
 		g_prefix_error(error, "%s: ", name != NULL ? name : file->rel_path);
@@ -868,7 +869,8 @@ look(
 	}
 	/* (A run looks at an album that it is about to read whole.) */
 	if (!album->again)
-		rest(self, rest_us(g_get_monotonic_time() - began, *tags != NULL ? (*tags)->audio : 0, ok && times > 0),
+		rest(self, rest_us(g_get_monotonic_time() - began, (*tags != NULL ? (*tags)->audio : 0) + (times > 0 ?
+			file->audio_read : 0), ok && times > 0),
 			cancellable);
 	return ok;
 }

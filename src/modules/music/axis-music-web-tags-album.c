@@ -401,7 +401,7 @@ enum { K_ALBUM, K_ALL, K_STALE, K_NAVIDROME };
 /* The plan is an undo by the values, and a person chose that the old value of
  * the field of c goes back although it changed since the run. */
 #define BACK_NOW "EXISTS (SELECT 1 FROM music_tag_album u JOIN music_tag_file o ON o.tag_album_id = u.undoes AND" \
-	" o.music_file_id = f.music_file_id JOIN music_tag_back b ON b.tag_file_id = o.id AND b.field = c.field" \
+	" o.music_file_id = f.music_file_id JOIN music_tag_back b ON b.tag_file_id = o.id AND b.field = c.field AND b.back" \
 	" WHERE u.id = f.tag_album_id)"
 
 /* A person lets Axis write the value c of the file f, whose length is known. */
@@ -461,10 +461,14 @@ album_run(
 	params[0] = axis_db_result_get_text(work->plan, 0, A_ID);
 	of[0] = params[0];
 	/* (A value of a song's own identity is kept for its length, or a person
-	 * lets Axis write it: the comparison and the choice must say the same.) */
+	 * lets Axis write it: the comparison and the choice must say the same.  So
+	 * must they of an old value that a person chose, or chose no more, after the
+	 * comparison.) */
 	if (!axis_db_pool_exec(self->pool, "SELECT array_to_string(m.tags_keep, ','), array_to_string($2::text[], ','),"
 	        " (CASE WHEN a.undoes IS NOT NULL THEN EXISTS (SELECT 1 FROM music_tag_file o JOIN music_tag_back b"
-	        "  ON b.tag_file_id = o.id WHERE o.tag_album_id = a.undoes AND b.created_at > a.compared_at)"
+	        "  ON b.tag_file_id = o.id JOIN music_tag_file f ON f.tag_album_id = a.id AND f.music_file_id = o.music_file_id"
+	        "  JOIN music_tag_change c ON c.tag_file_id = f.id AND c.field = b.field AND c.action <> 'same'"
+	        "  WHERE o.tag_album_id = a.undoes AND b.created_at > a.compared_at AND (c.action = 'kept') = b.back)"
 	        " ELSE NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " OR EXISTS (SELECT 1"
 	        "  FROM music_tag_file f JOIN music_tag_change c ON c.tag_file_id = f.id WHERE f.tag_album_id = a.id AND f.outlier"
 	        "  AND c.field IN ('title', 'artist', 'artist_id', 'recording_id', 'release_track_id') AND c.action <> 'same'"

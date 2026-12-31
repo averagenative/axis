@@ -158,6 +158,7 @@ axis_music_fix_song_free(AxisMusicFixSong *s)
 	if (s->old != NULL)
 		g_ptr_array_unref(s->old->items);
 	g_free(s->old);
+	g_free(s->audio_sum);
 	g_free(s->track_by);
 	g_free(s->step_boot);
 	g_free(s->proof_boot);
@@ -442,7 +443,7 @@ record(
 ){
 	g_autoptr(GPtrArray) own = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(AxisDbResult) row = NULL;
-	const gchar *params[26];
+	const gchar *params[27];
 	guint n = 0;
 
 #define NUMBER(value) (g_ptr_array_add(own, int_text((gint64)(value))), (const gchar *)g_ptr_array_index(own, own->len - 1))
@@ -477,6 +478,7 @@ record(
 	params[n++] = s->recorded ? "true" : "false";
 	params[n++] = s->outcome;
 	params[n++] = s->said;
+	params[n++] = s->audio_sum;
 #undef OR_NULL
 #undef NUMBER
 	if (!axis_db_conn_exec(conn, "UPDATE music_tag_file SET step = $2, direction = $3, step_boot = $4, proof_boot = $5,"
@@ -485,7 +487,8 @@ record(
 	        " swapped_ctime_ns = $13::bigint, settled_ctime_ns = $14::bigint, written_sum = $15,"
 	        " written_size = $16::bigint, written_mtime_ns = $17::bigint, ready_ctime_ns = $18::bigint,"
 	        " placed_ctime_ns = $19::bigint, recycle_id = $20::bigint, recycle_path = $21, recorded = $22::boolean,"
-	        " outcome = $23, said = left($24, 2000) WHERE id = $1::bigint RETURNING id", n, params, &row, error))
+	        " outcome = $23, said = left($24, 2000), audio_sum = coalesce($25, audio_sum) WHERE id = $1::bigint RETURNING id", n,
+	        params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 1)
 		return TRUE;
@@ -1234,7 +1237,17 @@ index_work(
 			/* (What the file itself said of its track before Axis wrote its
 			 * tags; from now on they say what Axis wrote.) */
 			axis_db_conn_exec(conn, "UPDATE music_file SET sha256 = $1, tags = 'axis', track_by = coalesce($2, track_by)"
-				" WHERE id = $3::bigint", 3, (const gchar *[]){ r->sum, r->s->track_by, song }, NULL, error);
+				" WHERE id = $3::bigint", 3, (const gchar *[]){ r->sum, r->s->track_by, song }, NULL, error) &&
+			/* (After an undo by the values that left nothing of what the run
+			 * wrote, they say again what they said before that run.  A row that
+			 * is kept, or of a field without a tick, is of a value that the run
+			 * wrote, or that nobody knows whole.) */
+			(r->s->old == NULL || axis_db_conn_exec(conn, "UPDATE music_file m SET tags = o.was_tags, track_by = o.was_track_by"
+				" FROM music_tag_file t JOIN music_tag_album a ON a.id = t.tag_album_id JOIN music_tag_run n ON n.id = a.run_id"
+				" JOIN music_tag_file o ON o.tag_album_id = a.undoes AND o.music_file_id = t.music_file_id WHERE t.id = $1::bigint"
+				" AND m.id = $2::bigint AND o.was_tags IS NOT NULL AND NOT EXISTS (SELECT 1 FROM music_tag_change c WHERE"
+				" c.tag_file_id = t.id AND c.action <> 'same' AND (c.action = 'kept' OR c.field_group <> ALL (n.field_groups)))", 2,
+				more, NULL, error));
 	return axis_db_conn_exec(conn, "UPDATE music_file m SET sha256 = $3, tags = coalesce(t.was_tags, m.tags),"
 		" track_by = t.was_track_by FROM music_tag_file t WHERE t.id = $1::bigint AND m.id = $2::bigint", 3, more, NULL,
 		error);
@@ -1871,6 +1884,7 @@ typedef struct
 	GCancellable        *halt;	/* the lease is lost, or Axis is stopping */
 	gboolean             lost;	/* the lease */
 	gchar               *source_sum;
+	gchar               *audio_sum;
 	AxisMusicTagRefusal  refusal;
 	GError              *database;	/* a record that was not made */
 } Making;
@@ -1920,6 +1934,7 @@ making_write(
 	options.refusal = &m->refusal;
 	options.region_sha256 = m->s->region_sum;
 	options.source_sha256 = &m->source_sum;
+	options.audio_sha256 = &m->audio_sum;
 	options.cancellable = m->halt;
 	options.tamper = m->w->self->tag_tamper;
 	options.progress = making_progress;
@@ -2093,7 +2108,7 @@ write_new_file(
 	g_autoptr(GError) local = NULL;
 	g_autofree gchar *sum = NULL;
 	g_autofree gchar *refused = NULL;
-	Making m = { w, s, { 0, 0, 0, 0 }, halt, FALSE, NULL, AXIS_MUSIC_TAG_REFUSAL_NONE, NULL };
+	Making m = { w, s, { 0, 0, 0, 0 }, halt, FALSE, NULL, NULL, AXIS_MUSIC_TAG_REFUSAL_NONE, NULL };
 	AxisVolumeWrittenRefusal refusal = AXIS_VOLUME_WRITTEN_OK;
 	AxisVolumeSourceId copied = { 0, 0, 0, 0 };
 	guint64 ino = 0;
@@ -2127,10 +2142,12 @@ write_new_file(
 	if (m.database != NULL) {
 		g_propagate_error(error, m.database);
 		g_free(m.source_sum);
+		g_free(m.audio_sum);
 		return FALSE;
 	}
 	if (!ok || m.lost) {
 		g_free(m.source_sum);
+		g_free(m.audio_sum);
 		/* The volume layer removed its file; what stays is found by its name. */
 		if (m.lost)
 			*end = give_up(w, s, axis_volume_lease_held(s->old_fd) ? "changed_during" : "opened_during", NULL, error);
@@ -2156,6 +2173,8 @@ write_new_file(
 	s->written_sum = g_steal_pointer(&sum);
 	g_free(s->source_sum);
 	s->source_sum = m.source_sum;
+	g_free(s->audio_sum);
+	s->audio_sum = m.audio_sum;
 	s->source_size = (gint64)copied.size;
 	s->source_mtime = copied.mtime_ns;
 	s->source_ctime = copied.ctime_ns;

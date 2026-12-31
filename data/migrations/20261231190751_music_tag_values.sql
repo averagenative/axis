@@ -18,16 +18,23 @@
 --    'same' are stored too from now on where another key of its field
 --    changes, since the write makes that frame anew; a row from before has
 --    its text alone.
+--  - music_tag_file.audio_sum: the SHA-256 of the audio of the file that a run
+--    wrote: what is behind its tags, without an APEv2 and an ID3v1 tag at its
+--    end.  By it an undo tells another recording that was put under the same
+--    name.  Empty for a file that was not written, and for every write from
+--    before this migration, of which the length alone tells.
 --  - music_tag_back: a field that changed since the run is kept as it is now,
---    unless a person says here that the old value goes back too.  seen: the
---    SHA-256 of what the field held when the person was shown it; another
---    value since then needs a new yes.  tag_file_id: the file as the run
---    wrote it.
+--    unless a person says here that the old value goes back too.  back: false
+--    once the person took that back, which stays with its time, so that the
+--    page can say that a plan is from before.  seen: the SHA-256 of what the
+--    field held when the person was shown it; another value since then needs a
+--    new yes.  tag_file_id: the file as the run wrote it.
 --
 -- On a live database: the new columns have no default, so no row is written
 -- again.  Three checks are made anew under ACCESS EXCLUSIVE on music_tag_plan
--- and music_tag_change, which reads the rows of each once; every row meets
--- them, since they allow more than the ones before.  The indexes are of the
+-- and music_tag_change, and one is new on music_tag_file, which reads the rows
+-- of each once; every row meets them, since they allow more than the ones
+-- before, and the new one is of an empty column.  The indexes are of the
 -- few rows with the new columns.  Axis runs its migrations at its start,
 -- before it serves, so only another program reading these tables waits.
 
@@ -63,9 +70,14 @@ ALTER TABLE music_tag_change
 	ADD CONSTRAINT music_tag_change_sizes CHECK (octet_length(before) <= 65536 AND octet_length(before_bytes) <= 16384
 		AND octet_length(after) <= 65536 AND octet_length(after_bytes) <= 16384);
 
+ALTER TABLE music_tag_file
+	ADD COLUMN audio_sum text,
+	ADD CONSTRAINT music_tag_file_audio_sum CHECK (audio_sum ~ '^[0-9a-f]{64}$');
+
 CREATE TABLE music_tag_back (
 	tag_file_id bigint      NOT NULL REFERENCES music_tag_file (id) ON DELETE CASCADE,
 	field       text        NOT NULL,
+	back        boolean     NOT NULL,
 	seen        text        NOT NULL,
 	by_user     text        NOT NULL,
 	created_at  timestamptz NOT NULL DEFAULT now(),

@@ -114,6 +114,30 @@ tags_of(
 	return tags_in(bytes);
 }
 
+/* The SHA-256 of the song @n behind its ID3v2 tag, or behind a FLAC file's
+ * blocks: the made-up songs have no tag at their end. */
+static gchar *
+audio_sum(
+	Fixture *fx,
+	guint    n
+){
+	g_autofree gchar *path = song_path(fx, n);
+	g_autoptr(GBytes) bytes = bytes_of(path);
+	gsize length = 0;
+	const guint8 *p = g_bytes_get_data(bytes, &length);
+	gsize at = 0;
+
+	if (memcmp(p, "ID3", 3) == 0) {
+		at = 10 + get_safe(p + 6);
+	} else if (memcmp(p, "fLaC", 4) == 0) {
+		gboolean last = FALSE;
+
+		for (at = 4; !last; at += 4 + (get32(p + at) & 0xffffff))
+			last = (p[at] & 0x80) != 0;
+	}
+	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, p + at, length - at);
+}
+
 /* What follows the tag at the start of an MP3 file. */
 static void
 assert_audio(
@@ -272,6 +296,9 @@ refused(
 	assert_q(fx, count, "SELECT count(*) FROM music_tag_plan");
 }
 
+/* What music_file says that the tags of the album's songs are. */
+#define TAGS_ARE "SELECT string_agg(m.tags, ' ' ORDER BY f.rel_path) FROM music_file m JOIN library_file f ON f.id = m.file_id"
+
 /* The names of the songs are of the album fx->row from now on, as its plan has
  * them. */
 static void
@@ -379,6 +406,14 @@ test_values(Fixture *fx, gconstpointer data)
 	for (i = 1; i <= SONGS; i++)
 		before[i] = tags_of(fx, i);
 	written_long_ago(fx);
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+	/* (The sum of the audio alone, by which another recording is told.) */
+	for (i = 1; i <= SONGS; i++) {
+		g_autofree gchar *sum = audio_sum(fx, i);
+		g_autofree gchar *stored = axis_test_library_q(fx->t, "SELECT audio_sum FROM music_tag_file WHERE " ROW, i);
+
+		g_assert_cmpstr(stored, ==, sum);
+	}
 	old = g_bytes_ref(fx->bytes[1]);
 	source = fx->row;
 	look(fx, source, &values);
@@ -425,8 +460,12 @@ test_values(Fixture *fx, gconstpointer data)
 	assert_q(fx, "3", "SELECT count(*) FROM music_file m JOIN library_file f ON f.id = m.file_id JOIN music_tag_file t ON"
 		" t.music_file_id = m.id WHERE f.inode = t.temp_inode AND f.size = t.written_size AND m.sha256 = t.written_sum");
 	assert_q(fx, "1", "SELECT count(*) FROM music_event WHERE text LIKE 'Fix tags wrote the old values of an earlier run%'");
-	/* There is one undo of a run, and then that of the undo. */
-	refused(fx, source, "undo_later_run");
+	/* What music_file said of the tags before the run is right again. */
+	assert_q(fx, "pending pending pending", TAGS_ARE);
+	/* The run can be asked for again, and has nothing left to undo. */
+	values_plan(fx, source);
+	for (i = 1; i <= SONGS; i++)
+		assert_verdict(fx, i, "matches");
 }
 
 /* The field @field of the song @n goes back all the same, or not. */
@@ -554,7 +593,8 @@ test_replaced(Fixture *fx, gconstpointer data)
 	} else if (strcmp(data, "kind") == 0) {
 		sql(fx, "UPDATE music_tag_file SET audio = 'flac', id3_version = NULL WHERE rel_path LIKE '%/02.mp3'");
 	} else {
-		sql(fx, "UPDATE music_file SET length_ms = length_ms + 9000 WHERE file_id = (SELECT id FROM library_file WHERE rel_path"
+		/* (Just above the limit of two seconds; /length-near is below it.) */
+		sql(fx, "UPDATE music_file SET length_ms = length_ms + 2100 WHERE file_id = (SELECT id FROM library_file WHERE rel_path"
 			" LIKE '%/02.mp3')");
 	}
 	values_plan(fx, fx->row);
@@ -717,12 +757,14 @@ test_crash(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(now, ==, before[i]);
 		g_free(before[i]);
 	}
+	/* (Of each file, also of one that was written before the crash.) */
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_file WHERE step = 'settled' AND audio_sum IS NULL");
 }
 
 /*
  * The undo can be undone: byte for byte while its own originals are kept, and
- * by the values after that.  Each brings back what the run wrote, and after the
- * first, the run can be undone by the values once more.
+ * by the values after that.  Each brings back what the run wrote, and the run
+ * can then be undone by the values once more.
  */
 static void
 test_undone(Fixture *fx, gconstpointer data)
@@ -770,10 +812,12 @@ test_undone(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(now, ==, wrote[i]);
 		g_free(wrote[i]);
 	}
-	if (!by_values) {
-		values_plan(fx, source);
-		assert_field(fx, 1, "album", "changed");
-	}
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+	if (by_values)
+		originals_go(fx);
+	values_plan(fx, source);
+	assert_field(fx, 1, "album", "changed");
+	assert_verdict(fx, 2, "changes");
 }
 
 /* While an original is kept, whatever for, the undo that brings the file back
@@ -935,6 +979,8 @@ test_run(Fixture *fx, gconstpointer data)
 {
 	g_auto(AxisMusicFixValues) values = { 0 };
 	g_auto(AxisMusicFixBatch) batch = { 0 };
+	g_auto(AxisMusicFixGoOn) first = { 0 };
+	g_auto(AxisMusicFixGoOn) then = { 0 };
 	g_autoptr(GError) error = NULL;
 	static const AxisMusicFixAsk all = { ALL_GROUPS, FALSE, FALSE, -1, -1 };
 	AxisMusicFixAsked asked;
@@ -950,6 +996,9 @@ test_run(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_music_fix_values_look(fx->music, run_of(fx, source), 0, &values, &error));
 	g_assert_cmpuint(values.held, ==, 2);
 	axis_music_fix_values_clear(&values);
+	g_assert_true(axis_music_fix_go_on_look(fx->music, run_of(fx, source), &first, &error));
+	g_assert_no_error(error);
+	g_assert_false(first.undone);
 	originals_go(fx);
 	g_assert_true(axis_music_fix_values_look(fx->music, run_of(fx, source), 0, &values, &error));
 	g_assert_cmpuint(values.albums, ==, 2);
@@ -980,6 +1029,11 @@ test_run(Fixture *fx, gconstpointer data)
 		g_assert_nonnull(strstr(now, "Old Album"));
 		g_assert_nonnull(strstr(second, "Old Album"));
 	}
+	/* The run was undone as a whole, and does not go on. */
+	g_assert_true(axis_music_fix_go_on_look(fx->music, run_of(fx, source), &then, &error));
+	g_assert_no_error(error);
+	g_assert_true(then.undone);
+	g_assert_cmpstr(then.blocked, ==, AXIS_MUSIC_FIX_UNDONE);
 	/* And no such run is no crash. */
 	axis_music_fix_values_clear(&values);
 	g_assert_false(axis_music_fix_values_look(fx->music, 987654, 0, &values, &error));
@@ -1037,6 +1091,555 @@ test_ticks(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(now, ==, before);
 }
 
+/* ── Which runs, and which files ─────────────────────────────────── */
+
+static const AxisMusicFixAsk only_track = { 1u << AXIS_MUSIC_FIX_GROUP_TRACK, FALSE, FALSE, -1, -1 };
+static const AxisMusicFixAsk only_album = { 1u << AXIS_MUSIC_FIX_GROUP_ALBUM, FALSE, FALSE, -1, -1 };
+
+/* The plan of the page, confirmed and written; its originals go in their
+ * time. */
+static void
+write_and_wait(
+	Fixture               *fx,
+	const AxisMusicFixAsk *ask
+){
+	confirm(fx, ask);
+	run_once(fx);
+	assert_album(fx, "written");
+	originals_go(fx);
+}
+
+/* The undo by the values of @source can be asked for. */
+static void
+offered(
+	Fixture *fx,
+	gint64   source
+){
+	g_auto(AxisMusicFixValues) values = { 0 };
+
+	look(fx, source, &values);
+	if (values.left->len > 0)
+		g_test_message("not offered: %s", ((const AxisMusicFixUndoLeft *)g_ptr_array_index(values.left, 0))->code);
+	g_assert_cmpuint(values.albums, ==, 1);
+}
+
+/* The undo fx->row is itself undone byte for byte. */
+static void
+undo_bytes(Fixture *fx)
+{
+	const gint64 row = fx->row;
+	const gint64 run = run_of(fx, row);
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	g_assert_true(axis_music_fix_undo_look(fx->music, run, row, FALSE, &undo, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_fix_undo_confirm(fx->music, run, row, FALSE, undo.digest, "bob", &id, &error));
+	g_assert_no_error(error);
+	run_once(fx);
+	assert_album(fx, "undone");
+}
+
+/*
+ * Two runs, both without originals.  The later one is undone by the values, as
+ * the page asks for, and then the earlier one has its undo.  When the undo of
+ * the later one is itself undone, byte for byte ("bytes") or by the values
+ * ("values"), the later run's values are in the files again, and it comes first
+ * again.
+ */
+static void
+test_earlier_run(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 first;
+	gint64 second;
+
+	put_songs(fx, 12);
+	before = tags_of(fx, 1);
+	make_album(fx);
+	plan(fx);
+	write_and_wait(fx, &only_track);
+	first = fx->row;
+	offered(fx, first);
+	lengths(fx);
+	plan(fx);
+	write_and_wait(fx, &only_album);
+	second = fx->row;
+	refused(fx, first, "undo_later_run");
+	values_plan(fx, second);
+	if (data == NULL) {
+		write_and_wait(fx, NULL);
+	} else {
+		if (strcmp(data, "bytes") == 0) {
+			confirm(fx, NULL);
+			run_once(fx);
+			assert_album(fx, "written");
+			offered(fx, first);
+			undo_bytes(fx);
+		} else {
+			write_and_wait(fx, NULL);
+			offered(fx, first);
+			values_plan(fx, fx->row);
+			write_and_wait(fx, NULL);
+		}
+		refused(fx, first, "undo_later_run");
+		offered(fx, second);
+		values_plan(fx, second);
+		assert_field(fx, 1, "album", "changed");
+		write_and_wait(fx, NULL);
+	}
+	offered(fx, first);
+	values_plan(fx, first);
+	assert_field(fx, 1, "track", "changed");
+	write_and_wait(fx, NULL);
+	now = tags_of(fx, 1);
+	g_assert_cmpstr(now, ==, before);
+}
+
+/* Fix tags writes the album once more after the undo of a run: that is a later
+ * run, whose undo comes first. */
+static void
+test_later_run(Fixture *fx, gconstpointer data)
+{
+	gint64 source;
+	gint64 undo_row;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	source = fx->row;
+	values_plan(fx, source);
+	write_and_wait(fx, NULL);
+	undo_row = fx->row;
+	offered(fx, source);
+	lengths(fx);
+	plan(fx);
+	write_and_wait(fx, NULL);
+	refused(fx, source, "undo_later_run");
+	refused(fx, undo_row, "undo_later_run");
+	offered(fx, fx->row);
+}
+
+/* An undo of one field, and later that of the others.  Until then, not all of
+ * the tags are the song's own again. */
+static void
+test_rest(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 source;
+
+	(void)data;
+	put_songs(fx, 12);
+	before = tags_of(fx, 1);
+	written_long_ago(fx);
+	source = fx->row;
+	values_plan(fx, source);
+	write_and_wait(fx, &only_track);
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+	offered(fx, source);
+	values_plan(fx, source);
+	assert_field(fx, 1, "track", "same");
+	assert_field(fx, 1, "album", "changed");
+	write_and_wait(fx, NULL);
+	now = tags_of(fx, 1);
+	g_assert_cmpstr(now, ==, before);
+	assert_q(fx, "pending pending pending", TAGS_ARE);
+}
+
+/* A value that the first undo kept, since a person had changed it, goes back
+ * when the person wants its old one after all. */
+static void
+test_rest_kept(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 source;
+
+	(void)data;
+	put_songs(fx, 12);
+	before = tags_of(fx, 1);
+	written_long_ago(fx);
+	source = fx->row;
+	edit(fx, 1, "TALB", "Harbour Demos");
+	scan(fx);
+	values_plan(fx, source);
+	write_and_wait(fx, NULL);
+	assert_q(fx, "axis pending pending", TAGS_ARE);
+	values_plan(fx, source);
+	assert_field(fx, 1, "album", "kept changed_since");
+	assert_verdict(fx, 1, "matches");
+	g_assert_true(choose(fx, 1, "album", TRUE));
+	values_plan(fx, source);
+	write_and_wait(fx, NULL);
+	now = tags_of(fx, 1);
+	g_assert_cmpstr(now, ==, before);
+	assert_q(fx, "pending pending pending", TAGS_ARE);
+}
+
+/* A file that the first undo left out has its own once it can be written. */
+static void
+test_rest_file(Fixture *fx, gconstpointer data)
+{
+	static const AxisMusicFixAsk partial = { ALL_GROUPS, TRUE, FALSE, -1, -1 };
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 source;
+
+	(void)data;
+	put_songs(fx, 12);
+	path = song_path(fx, 2);
+	before = tags_of(fx, 2);
+	written_long_ago(fx);
+	source = fx->row;
+	g_assert_cmpint(g_chmod(path, 0444), ==, 0);
+	values_plan(fx, source);
+	assert_verdict(fx, 2, "left read_only");
+	write_and_wait(fx, &partial);
+	g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+	values_plan(fx, source);
+	assert_verdict(fx, 1, "matches");
+	assert_verdict(fx, 2, "changes");
+	write_and_wait(fx, NULL);
+	now = tags_of(fx, 2);
+	g_assert_cmpstr(now, ==, before);
+}
+
+/* A person writes the number in another style after the run. */
+static void
+test_style(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	edit(fx, 1, "TRCK", "01/3");
+	scan(fx);
+	values_plan(fx, fx->row);
+	assert_field(fx, 1, "track", "kept changed_since");
+}
+
+/* A song without any tag before the run: what is left can still be read. */
+static void
+test_no_tag(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) b = g_byte_array_new();
+	g_autofree gchar *path = song_path(fx, 1);
+	g_autofree gchar *now = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	mpeg_frames(b, 12, 5);
+	g_assert_true(g_file_set_contents(path, (const gchar *)b->data, (gssize)b->len, NULL));
+	g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+	make_album(fx);
+	/* (Nothing says that it is its track: the fields of the album alone.) */
+	sql(fx, "UPDATE music_album SET tags_keep = '{title,artist,track,disc,release}'");
+	plan(fx);
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_album(fx, "written");
+	originals_go(fx);
+	values_plan(fx, fx->row);
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_album(fx, "written");
+	now = tags_of(fx, 1);
+	g_test_message("left in the tag: '%s'", now);
+	g_assert_cmpstr(now, ==, "");
+	bytes = bytes_of(path);
+	{
+		g_autoptr(GBytes) old = g_bytes_new(b->data, b->len);
+
+		assert_audio(old, bytes);
+	}
+	lengths(fx);
+	plan(fx);
+	assert_verdict(fx, 1, "changes");
+}
+
+/*
+ * Another recording of the same length under the same name, tagged by its
+ * maker as the run had: the old values are of the file before it.  A run from
+ * before the sum of the audio was stored ("before") cannot tell.
+ */
+static void
+test_other_recording(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = song_path(fx, 1);
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GByteArray) b = g_byte_array_new();
+	const guint8 *p;
+
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	bytes = bytes_of(path);
+	p = g_bytes_get_data(bytes, NULL);
+	g_byte_array_append(b, p, 10 + get_safe(p + 6));
+	mpeg_frames(b, 20, 4242);
+	g_assert_true(g_file_set_contents(path, (const gchar *)b->data, (gssize)b->len, NULL));
+	g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+	scan(fx);
+	if (data != NULL)
+		sql(fx, "UPDATE music_tag_file SET audio_sum = NULL");
+	values_plan(fx, fx->row);
+	assert_verdict(fx, 1, data != NULL ? "changes" : "left another_file");
+	assert_verdict(fx, 2, "changes");
+}
+
+/* Another program adds an APEv2 and an ID3v1 tag behind the audio, and later
+ * takes the first out again: the song is the same recording. */
+static void
+test_old_tags_added(Fixture *fx, gconstpointer data)
+{
+	static const guint8 item[] = "\4\0\0\0\0\0\0\0Mood\0Calm";
+	g_autofree gchar *path = song_path(fx, 1);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	before = tags_of(fx, 1);
+	written_long_ago(fx);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GBytes) bytes = bytes_of(path);
+		g_autoptr(GByteArray) b = g_byte_array_new();
+		guint8 v1[128] = "TAGLantern Song";
+		guint8 mark[32] = "APETAGEX";
+		gsize length = 0;
+		const guint8 *p = g_bytes_get_data(bytes, &length);
+
+		/* (Its items and the mark at its end count; the one before them has the
+		 * bit that says so.) */
+		mark[8] = 0xd0;
+		mark[9] = 0x07;
+		mark[12] = sizeof(item) - 1 + sizeof(mark);
+		mark[16] = 1;
+		mark[23] = 0xa0;
+		if (i == 1)
+			length -= sizeof(v1) + 2 * sizeof(mark) + sizeof(item) - 1;
+		g_byte_array_append(b, p, (guint)length);
+		if (i == 0) {
+			g_byte_array_append(b, mark, sizeof(mark));
+			g_byte_array_append(b, item, sizeof(item) - 1);
+			mark[23] = 0x80;
+			g_byte_array_append(b, mark, sizeof(mark));
+		}
+		g_byte_array_append(b, v1, sizeof(v1));
+		g_assert_true(g_file_set_contents(path, (const gchar *)b->data, (gssize)b->len, NULL));
+		g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+		scan(fx);
+		values_plan(fx, i == 0 ? fx->row : axis_test_library_n(fx->t, "SELECT min(id) FROM music_tag_album"));
+		assert_verdict(fx, 1, "changes");
+	}
+	write_and_wait(fx, NULL);
+	now = tags_of(fx, 1);
+	g_assert_cmpstr(now, ==, before);
+}
+
+/* A length just below the limit of two seconds is still the file's. */
+static void
+test_length_near(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	sql(fx, "UPDATE music_file SET length_ms = length_ms + 1900 WHERE file_id = (SELECT id FROM library_file WHERE rel_path"
+		" LIKE '%/02.mp3')");
+	values_plan(fx, fx->row);
+	assert_verdict(fx, 2, "changes");
+}
+
+/* A person moved a song to another album since: the undo of this one says so,
+ * and leaves it. */
+static void
+test_moved(Fixture *fx, gconstpointer data)
+{
+	static const AxisMusicFixAsk partial = { ALL_GROUPS, TRUE, FALSE, -1, -1 };
+	g_auto(AxisMusicFixValues) values = { 0 };
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *mine = NULL;
+	g_autofree gchar *now = NULL;
+	g_autofree gchar *still = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	before = tags_of(fx, 1);
+	written_long_ago(fx);
+	mine = tags_of(fx, 2);
+	sql(fx, "INSERT INTO meta_title (kind, provider, provider_id, title, year) VALUES ('album', 'musicbrainz',"
+		" '22222222-0000-4000-8000-000000000002', 'Tidewater Hours', 2020);"
+		"INSERT INTO meta_music_group (title_id, primary_type, releases_fetched_at, releases_whole) SELECT max(id), 'album',"
+		" now(), true FROM meta_title;"
+		"INSERT INTO music_album (title_id, profile_id) SELECT (SELECT max(id) FROM meta_title), (SELECT min(id) FROM"
+		" music_profile);"
+		"UPDATE music_file SET album_id = (SELECT max(id) FROM music_album) WHERE file_id = (SELECT id FROM library_file WHERE"
+		" rel_path LIKE '%/02.mp3')");
+	look(fx, fx->row, &values);
+	g_assert_cmpuint(values.files, ==, 3);
+	values_plan(fx, fx->row);
+	assert_q(fx, "3", "SELECT count(*) FROM music_tag_file WHERE tag_album_id = (SELECT max(id) FROM music_tag_album)");
+	assert_verdict(fx, 1, "changes");
+	assert_verdict(fx, 2, "left another_album");
+	confirm(fx, &partial);
+	run_once(fx);
+	assert_album(fx, "written");
+	now = tags_of(fx, 1);
+	still = tags_of(fx, 2);
+	g_assert_cmpstr(now, ==, before);
+	g_assert_cmpstr(still, ==, mine);
+}
+
+/* A person gave a field more than an undo of the undo could keep: it stays, and
+ * the others go back. */
+static void
+test_too_large(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *large = g_strnfill(17 * 1024, 'a');
+	g_autofree gchar *now = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	edit(fx, 1, "TALB", large);
+	scan(fx);
+	values_plan(fx, fx->row);
+	assert_field(fx, 1, "album", "kept now_too_large");
+	assert_field(fx, 1, "track", "changed");
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_album(fx, "written");
+	now = tags_of(fx, 1);
+	g_assert_nonnull(strstr(now, large));
+	g_assert_nonnull(strstr(now, "1/9"));
+}
+
+/* The other way round of /another-version: a tag of ID3v2.4 that another
+ * program made one of ID3v2.3. */
+static void
+test_version_down(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) four = g_byte_array_new();
+	g_autoptr(GByteArray) three = g_byte_array_new();
+
+	(void)data;
+	put_songs(fx, 12);
+	text(four, 4, "TIT2", 3, "Lantern Song");
+	text(four, 4, "TRCK", 3, "1/9");
+	text(four, 4, "TALB", 3, "Old Album");
+	save_with(fx, 1, 4, four);
+	written_long_ago(fx);
+	text(three, 3, "TALB", 0, "Copperfen Nights");
+	save_with(fx, 1, 3, three);
+	scan(fx);
+	values_plan(fx, fx->row);
+	assert_verdict(fx, 1, "left tag_version_changed");
+	assert_verdict(fx, 2, "changes");
+}
+
+/* A total that the run wrote in another style, of a run that did not store its
+ * bytes ("before"), or did. */
+static void
+test_total(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const entries[] = { "TITLE=Quiet Engine", "ARTIST=Bo Sample", "ALBUM=Old Album",
+		"TRACKNUMBER=3", "TRACKTOTAL=03", NULL };
+	g_autoptr(GPtrArray) blocks = g_ptr_array_new_with_free_func((GDestroyNotify)g_byte_array_unref);
+	g_autoptr(GByteArray) b = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *now = NULL;
+	g_autofree gchar *said = NULL;
+
+	fx->flac = TRUE;
+	put_songs(fx, 12);
+	path = song_path(fx, 3);
+	g_ptr_array_add(blocks, comments_of("Example encoder 1.0", entries));
+	b = flac_of(blocks);
+	g_assert_true(g_file_set_contents(path, (const gchar *)b->data, (gssize)b->len, NULL));
+	g_assert_cmpint(g_chmod(path, 0644), ==, 0);
+	before = tags_of(fx, 3);
+	written_long_ago(fx);
+	if (data != NULL)
+		sql(fx, "UPDATE music_tag_change SET before_bytes = NULL WHERE action = 'same'");
+	values_plan(fx, fx->row);
+	said = axis_test_library_q(fx->t, "SELECT string_agg(concat_ws(' ', c.key, c.action, c.why, c.before, c.after), ', ' ORDER BY"
+		" c.id) FROM music_tag_change c JOIN music_tag_file f ON f.id = c.tag_file_id WHERE f.rel_path LIKE '%%.flac' AND"
+		" c.field = 'track_total'");
+	g_test_message("both plans: %s", said);
+	if (data != NULL) {
+		/* (The text of the run says "03", and the file has "3" now: neither is
+		 * taken for the other.) */
+		assert_field(fx, 3, "track_total", "kept not_stored, kept not_stored");
+		confirm(fx, NULL);
+		run_once(fx);
+		assert_album(fx, "written");
+		now = tags_of(fx, 3);
+		g_assert_nonnull(strstr(now, "TRACKTOTAL=3"));
+		return;
+	}
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_album(fx, "written");
+	now = tags_of(fx, 3);
+	g_assert_cmpstr(now, ==, before);
+}
+
+/* A person chooses the old value between the yes and the write: what was not
+ * in the plan that they confirmed is not written. */
+static void
+test_choice_after_yes(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *now = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	edit(fx, 1, "TALB", "Harbour Demos");
+	scan(fx);
+	values_plan(fx, fx->row);
+	confirm(fx, NULL);
+	g_assert_true(choose(fx, 1, "album", TRUE));
+	run_once(fx);
+	assert_q(fx, "not_written", "SELECT state FROM music_tag_album ORDER BY id DESC LIMIT 1");
+	now = tags_of(fx, 1);
+	g_assert_nonnull(strstr(now, "Harbour Demos"));
+}
+
+/* A later run writes the album between the press and the comparison: the undo
+ * of the earlier one is not made. */
+static void
+test_later_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMusicFixAsked asked;
+	gint64 source;
+	gint64 undo_plan = 0;
+	gint64 undo_row;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	source = fx->row;
+	edit(fx, 1, "TALB", "Harbour Demos");
+	scan(fx);
+	lengths(fx);
+	plan(fx);
+	g_assert_true(axis_music_fix_values_ask(fx->music, run_of(fx, source), source, "bob", &undo_plan, &asked, &error));
+	g_assert_no_error(error);
+	undo_row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE plan_id = %" G_GINT64_FORMAT, undo_plan);
+	confirm(fx, NULL);
+	run_once(fx);
+	assert_album(fx, "written");
+	g_assert_true(axis_music_fix_compare(fx->music, undo_row, NULL, &error));
+	g_assert_no_error(error);
+	assert_q(fx, "left undo_later_run", "SELECT concat_ws(' ', state, reason) FROM music_tag_album ORDER BY id DESC LIMIT 1");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1067,5 +1670,25 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/run", Fixture, NULL, test_run);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/kept-field", Fixture, NULL, test_kept_group);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/only-what-was-ticked", Fixture, NULL, test_ticks);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/earlier-run", Fixture, NULL, test_earlier_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/earlier-run-undone", Fixture, "bytes", test_earlier_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/earlier-run-undone-by-values", Fixture, "values", test_earlier_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/later-run", Fixture, NULL, test_later_run);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/rest", Fixture, NULL, test_rest);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/rest-kept", Fixture, NULL, test_rest_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/rest-file", Fixture, NULL, test_rest_file);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/style", Fixture, NULL, test_style);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/no-tag", Fixture, NULL, test_no_tag);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/other-recording", Fixture, NULL, test_other_recording);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/other-recording-not-stored", Fixture, "before", test_other_recording);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/old-tags-added", Fixture, NULL, test_old_tags_added);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/length-near", Fixture, NULL, test_length_near);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/moved-song", Fixture, NULL, test_moved);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/now-too-large", Fixture, NULL, test_too_large);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-version-down", Fixture, NULL, test_version_down);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/total-stored", Fixture, NULL, test_total);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/total-not-stored", Fixture, "before", test_total);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/choice-after-yes", Fixture, NULL, test_choice_after_yes);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/later-meanwhile", Fixture, NULL, test_later_meanwhile);
 	return g_test_run();
 }

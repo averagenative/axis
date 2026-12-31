@@ -93,7 +93,8 @@ static const Words file_reasons[] = {
 	{ "unreadable", "Axis may not read it" },
 	{ "format", "It is not an MP3 or FLAC file" },
 	{ "changing", "It changed while Axis compared it" },
-	{ "another_file", "It is not the file that the run wrote: it was replaced since, or its length is another" },
+	{ "another_file", "It is not the file that the run wrote: it was replaced since, or its audio is another" },
+	{ "another_album", "It is in another album of Axis now, and the undo of this album leaves it as it is" },
 	{ "tag_version_changed", "Its tag is of another version of ID3v2 than when the run wrote it. Axis puts an old value back as "
 	  "it was, and does not make it one of another version" },
 	{ "old_values_unusable", "The old values that Axis recorded cannot be written into it" },
@@ -199,7 +200,7 @@ static const Words whys[] = {
 	{ "other_release", "it is another release's" },
 	/* (Of an undo by the values.) */
 	{ "changed_since", "it changed after the run wrote it" },
-	{ "not_stored", "it changed after the run wrote it, and that run did not record all of the old value" },
+	{ "not_stored", "that run did not record all of the old value, and the file does not have it any more" },
 	{ "now_too_large", "it holds more now than Axis keeps for an undo" },
 	{ "not_before", "the song did not have it before the run" },
 	{ NULL, NULL }

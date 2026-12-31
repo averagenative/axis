@@ -263,9 +263,11 @@ axis_music_fix_back(
 	more[0] = axis_db_result_get_text(row, 0, 0);
 	more[1] = field;
 	if (!back)
-		return choose(self, album_id, "DELETE FROM music_tag_back b USING music_tag_file f, music_tag_album a WHERE"
-			" f.id = b.tag_file_id AND a.id = f.tag_album_id AND a.album_id = $1::bigint AND b.tag_file_id = $2::bigint"
-			" AND b.field = $3 RETURNING b.field", more, 2, text, user, changed, error);
+		/* (The row stays with its time: a plan from before it still has the old
+		 * value, and its page says that it is from before.) */
+		return choose(self, album_id, "UPDATE music_tag_back b SET back = false, created_at = now() FROM music_tag_file f,"
+			" music_tag_album a WHERE b.back AND f.id = b.tag_file_id AND a.id = f.tag_album_id AND a.album_id = $1::bigint"
+			" AND b.tag_file_id = $2::bigint AND b.field = $3 RETURNING b.field", more, 2, text, user, changed, error);
 	/* What the person was shown that the song holds now. */
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		g_autoptr(GBytes) bytes = axis_music_fix_bytes_of(axis_db_result_get_text(rows, i, 1));
@@ -275,9 +277,10 @@ axis_music_fix_back(
 	}
 	more[2] = g_checksum_get_string(sum);
 	more[3] = user_of(user);
-	return choose(self, album_id, "INSERT INTO music_tag_back AS b (tag_file_id, field, seen, by_user) SELECT f.id, $3, $4, $5"
+	return choose(self, album_id, "INSERT INTO music_tag_back AS b (tag_file_id, field, back, seen, by_user) SELECT f.id, $3, true, $4, $5"
 		" FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id WHERE f.id = $2::bigint"
-		" AND a.album_id = $1::bigint ON CONFLICT (tag_file_id, field) DO UPDATE SET seen = EXCLUDED.seen,"
-		" by_user = EXCLUDED.by_user, created_at = now() WHERE b.seen <> EXCLUDED.seen RETURNING field", more, 4, text, user,
+		" AND a.album_id = $1::bigint ON CONFLICT (tag_file_id, field) DO UPDATE SET back = true,"
+		" seen = EXCLUDED.seen, by_user = EXCLUDED.by_user, created_at = now() WHERE NOT b.back OR b.seen <> EXCLUDED.seen"
+		" RETURNING field", more, 4, text, user,
 		changed, error);
 }

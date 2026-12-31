@@ -1007,21 +1007,33 @@ for a run hold too.
 Axis leaves a file as it is, and says why, in these cases:
 
 - The song is another file than the one that the run wrote, for example because
-  you replaced the album's files. A file that you only renamed is still the same
-  file.
+  you replaced the album's files, or copied another recording over the song.
+  Axis compares the length first, and then the whole audio. A file that you only
+  renamed or gave other tags is still the same file.
+- The song is in another album of Axis now.
 - Its tag has another ID3v2 version than the one that the run wrote. Axis doesn't
   convert old values from one version to the other.
 - The run didn't write it, or you already put its original back.
 
-If a later run wrote the same album, undo that run first. If you skip the album
-in Fix tags, Axis doesn't write to it, and you can't undo it by the values until
+You can undo a run in parts. If you wrote back only some fields, kept a value, or
+left a file out, open the page of the run again and undo the rest later. Axis
+compares the files anew each time.
+
+If a later run wrote the same album, undo that run first. After you undo it by
+the values, you can undo the run before it. If you skip the album in Fix tags, Axis doesn't write to it, and you can't undo it by the values until
 you stop skipping it.
 
-A run from before this version of Axis didn't record the exact old form of a
-value that it left the same inside a field that it changed. Axis then
-takes that value from the file, if the field is still as the run wrote it. If the
-field changed since, Axis keeps it as it is now, and the plan says that the old
-value isn't recorded. Axis never guesses a value.
+A run from before this version of Axis recorded less, which matters in two cases:
+
+- **Old values:** The run didn't record the exact old form of a value that it left
+  the same inside a field that it changed. Axis takes that value from the file if
+  the field is still as the run wrote it and the value has the text that the run
+  recorded. Otherwise, Axis keeps the field as it is now, and the plan says that
+  the run didn't record all of the old value. Axis never guesses a value.
+- **Audio:** The run didn't record which audio it wrote. Axis can then compare
+  only the length, and takes another recording for the same song if the lengths
+  differ by two seconds or less. If you replaced a song by hand after such a run,
+  check its line in the plan before you confirm.
 
 #### How long Axis keeps the originals
 

@@ -14516,6 +14516,7 @@ test_tags_undo_values(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Not readable as text");
 	assert_contains(reply.body, "the song did not have it before the run");
 	assert_contains(reply.body, "it changed after the run wrote it");
+	assert_lacks(reply.body, "What you chose for this album is not in the plan below");
 	assert_contains(reply.body, "The old value is ");
 	assert_contains(reply.body, "&lt;script&gt;alert(3)");
 	assert_lacks(reply.body, "<script>alert");
@@ -14548,6 +14549,23 @@ test_tags_undo_values(Fixture *fx, gconstpointer data)
 		" field = 'album_artist'");
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, ">Keep as it is now</button>");
+	assert_lacks(reply.body, "What you chose for this album is not in the plan below");
+	axis_test_reply_clear(&reply);
+
+	/* The choice taken back: until the comparison is done, the plan is from
+	 * before, and the page says so. */
+	g_clear_pointer(&choice, g_free);
+	choice = g_strdup_printf("file=%" G_GINT64_FORMAT "&field=album_artist&back=no&page=1&row=0", query_int(fx,
+		"SELECT max(id) FROM music_tag_file"));
+	press_as_admin(fx, back, choice, "done=chosen");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "What you chose for this album is not in the plan below");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, VALUE_PLANS), ==, 3);
+	values_compared(fx);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, ">Undo it too</button>");
+	assert_lacks(reply.body, "What you chose for this album is not in the plan below");
 	axis_test_reply_clear(&reply);
 
 	/* What confirms it. */

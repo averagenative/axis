@@ -31,6 +31,7 @@ typedef struct
 	gchar   *key;		/* as music_tag_change has it */
 	gboolean same;		/* the run changed another key of the field, not this one */
 	GBytes  *before;	/* nullable */
+	gchar   *said;		/* its text, where @same and there is no @before; nullable */
 	GBytes  *after;		/* nullable; only of a run that was an undo by the values itself */
 } AxisMusicFixOldRow;
 
@@ -45,6 +46,7 @@ typedef struct
 	gint64              library_file;	/* 0: gone */
 	gint64              length_ms;	/* or -1 */
 	const gchar        *audio;	/* "mp3" or "flac" */
+	gchar              *audio_sum;	/* of the audio that the run wrote; %NULL: from before this was stored */
 	guint               version;	/* of its ID3v2 tag before the run: 3, 4, or 0 without one */
 	gboolean            undid;	/* the run was an undo by the values: @fields is empty, and each row has what it wrote */
 	AxisMusicTagFields  fields;	/* that Axis wrote */
@@ -113,6 +115,8 @@ typedef struct
 	gchar       *selinux;
 	gboolean     selinux_differs;
 	gboolean     audio_begins;	/* the writer's second reading agrees */
+	gchar       *audio_sum;	/* of its audio now, where @old has one; else %NULL */
+	guint64      audio_read;	/* the bytes that were read for it */
 	GPtrArray   *release_ids;	/* as written in its tags; "" for one that cannot be read */
 } AxisMusicFixFile;
 
@@ -134,6 +138,7 @@ axis_music_fix_file_leave(
  * @file: the song
  * @tags: (out) (transfer full) (nullable): its tag region as Axis's reader
  *   reads it, %NULL when it refuses the file or the file is not there
+ * @cancellable: (nullable): ends the read of the audio
  * @error: (nullable): return location for an error
  *
  * Opens the file read-only (axis_probe_file_open(): one name at a time, no
@@ -142,7 +147,8 @@ axis_music_fix_file_leave(
  * tags could write it (design.md section 13, Which files Fix tags writes):
  * the first reason why not is its @reason.  Called again for the same @file,
  * it leaves it ("changing") when it is not as it was the first time.
- * Nothing is opened for writing.
+ * Nothing is opened for writing.  The second time, the whole audio of a song is
+ * read for its sum where the run that is undone stored one of it.
  *
  * Returns: %FALSE for an error of the system (the disk is away, or does not
  *   read), which says nothing of the file: nothing is to be stored then
@@ -153,6 +159,7 @@ axis_music_fix_file_look(
 	AxisVolumeGuard   *guard,
 	AxisMusicFixFile  *file,
 	AxisMusicTagFile **tags,
+	GCancellable      *cancellable,
 	GError           **error
 );
 
@@ -225,7 +232,8 @@ axis_music_fix_old_free(AxisMusicFixOld *old);
 
 /* Gives each of @files (AxisMusicFixFile) the @old of the run's row @source of
  * music_tag_album, and takes out of @files the songs that the run did not
- * write, or whose original is back. */
+ * write, or whose original is back.  A song that it wrote and that is in another
+ * album now is added, with that as its reason. */
 gboolean
 axis_music_fix_old_load(
 	AxisMusic  *self,
@@ -233,6 +241,11 @@ axis_music_fix_old_load(
 	GPtrArray  *files,
 	GError    **error
 );
+
+/* Whether the song has another file than the one that the run wrote, by what is
+ * known before its audio is read: the library's file, its format, its length. */
+gboolean
+axis_music_fix_old_apart(const AxisMusicFixFile *file);
 
 /* Why the album that a run wrote as its row @source is not undone by the
  * values now, a code (static); %NULL when it can be. */

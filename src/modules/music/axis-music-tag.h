@@ -723,6 +723,30 @@ axis_music_tag_would_change(
 	gchar                  **why
 );
 
+/* Where the audio of a file of @size bytes ends that begins at @from: before an
+ * ID3v1 tag at the file's end, and before an APEv2 tag in front of that or at
+ * the end.  %FALSE when the file cannot be read. */
+gboolean
+axis_music_tag_audio_end(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             size,
+	guint64            *end
+);
+
+/* The SHA-256 of the audio that begins at @from, as @audio_sha256 of
+ * AxisMusicTagOptions has it, read in pieces of AXIS_MUSIC_TAG_CHUNK.  %NULL when
+ * the file cannot be read, or for @cancellable. */
+gchar *
+axis_music_tag_audio_sum(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             size,
+	GCancellable       *cancellable
+);
+
 /* The keys of @plan's fields in @file and in @plan alone, as
  * axis_music_tag_would_change() lists them, without asking whether the file
  * could be written. */
@@ -830,6 +854,9 @@ typedef void (*AxisMusicTagProgress)(
  *   given, and instead of @keep's rule: every other field stays as it is
  * @refusal: (nullable): where the reason's code is put, NONE when @out is
  *   written
+ * @audio_sha256: (nullable): where the SHA-256 (hexadecimal, lower case) of the
+ *   audio that was written is put (g_free()): the bytes from where its tags end
+ *   to axis_music_tag_audio_end(), %NULL when nothing was written
  * @region_sha256: (nullable): the SHA-256 (hexadecimal, lower case) of the
  *   tag region that the plan was made from, the source's bytes before its
  *   audio (of no bytes for a file without tags).  A source whose region is
@@ -850,6 +877,7 @@ typedef struct
 	AxisMusicTagKeep      keep;
 	const AxisMusicTagOld *old;
 	AxisMusicTagRefusal  *refusal;
+	gchar               **audio_sha256;
 	const gchar          *region_sha256;
 	gchar               **source_sha256;
 	GCancellable         *cancellable;

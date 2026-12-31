@@ -880,7 +880,7 @@ copy_audio(
 
 /* The proof's first step: the audio of both, from their files, each piece
  * of the download's added to @sum, and to @source_sum (nullable), once it is
- * found the same. */
+ * found the same; what of it is before @audio_end, to @audio_sum (nullable). */
 static gboolean
 same_audio(
 	const AxisMusicTagOptions  *options,
@@ -891,6 +891,8 @@ same_audio(
 	guint64                     at,
 	GChecksum                  *sum,
 	GChecksum                  *source_sum,
+	GChecksum                  *audio_sum,
+	guint64                     audio_end,
 	AxisMusicTagRefusal        *refusal,
 	gchar                     **why
 ){
@@ -921,6 +923,8 @@ same_audio(
 		g_checksum_update(sum, a, n);
 		if (source_sum != NULL)
 			g_checksum_update(source_sum, a, n);
+		if (audio_sum != NULL && from + pos < audio_end)
+			g_checksum_update(audio_sum, a, (gssize)MIN((guint64)n, audio_end - from - pos));
 		pos += n;
 		progress(options, "compared");
 	}
@@ -1157,6 +1161,70 @@ axis_music_tag_audio_begins(
 	return audio_begins(read_at, read_data, size, file);
 }
 
+/* ── The audio alone ────────────────────────────────────────────── */
+
+gboolean
+axis_music_tag_audio_end(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             size,
+	guint64            *end
+){
+	guint8 v1[3];
+	guint8 foot[32];
+	guint64 ape;
+
+	*end = size;
+	if (size >= from + 128) {
+		if (!read_at(read_data, size - 128, v1, sizeof(v1)))
+			return FALSE;
+		if (memcmp(v1, "TAG", 3) == 0)
+			*end = size - 128;
+	}
+	if (*end < from + sizeof(foot))
+		return TRUE;
+	if (!read_at(read_data, *end - sizeof(foot), foot, sizeof(foot)))
+		return FALSE;
+	if (memcmp(foot, "APETAGEX", 8) != 0)
+		return TRUE;
+	/* (Its size is that of its items and of these 32 bytes; a flag says that
+	 * there are 32 more before them.  One that the file has no room for is no
+	 * tag.) */
+	ape = (guint64)foot[12] | (guint64)foot[13] << 8 | (guint64)foot[14] << 16 | (guint64)foot[15] << 24;
+	if ((foot[23] & 0x80) != 0)
+		ape += sizeof(foot);
+	if (ape >= sizeof(foot) && ape <= *end - from)
+		*end -= ape;
+	return TRUE;
+}
+
+gchar *
+axis_music_tag_audio_sum(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             size,
+	GCancellable       *cancellable
+){
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	g_autofree guint8 *buffer = g_malloc(AXIS_MUSIC_TAG_CHUNK);
+	guint64 end = 0;
+	guint64 pos = from;
+
+	if (!axis_music_tag_audio_end(read_at, read_data, from, size, &end))
+		return NULL;
+	while (pos < end) {
+		const gsize n = (gsize)MIN((guint64)AXIS_MUSIC_TAG_CHUNK, end - pos);
+
+		if (g_cancellable_is_cancelled(cancellable) || !read_at(read_data, pos, buffer, n))
+			return NULL;
+		g_checksum_update(sum, buffer, (gssize)n);
+		pos += n;
+	}
+	return g_strdup(g_checksum_get_string(sum));
+}
+
 /* ── The write ──────────────────────────────────────────────────── */
 
 /* The file's bytes before its audio, never %NULL. */
@@ -1185,6 +1253,7 @@ write_song(
 	g_autoptr(GArray) layout = g_array_new(FALSE, TRUE, sizeof(Placed));
 	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
 	g_autoptr(GChecksum) source_sum = options->source_sha256 != NULL ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
+	g_autoptr(GChecksum) audio_sum = options->audio_sha256 != NULL ? g_checksum_new(G_CHECKSUM_SHA256) : NULL;
 	g_autofree guint8 *region = NULL;
 	g_autofree gchar *problem = NULL;
 	AxisMusicTagRefusal cause = AXIS_MUSIC_TAG_REFUSAL_NONE;
@@ -1193,6 +1262,7 @@ write_song(
 	struct stat st;
 	gsize length = 0;
 	guint64 predicted;
+	guint64 audio_end = 0;
 
 	progress(options, "read");
 	if (stopped(options, refusal, why))
@@ -1322,8 +1392,13 @@ write_song(
 	 * back, then the audio as it was compared, for the volume layer to
 	 * compare with what it reads back from the disk. */
 	g_checksum_update(sum, after->region, (gssize)length);
+	if (audio_sum != NULL && !axis_music_tag_audio_end(read_fd, &source, again->audio, again->size, &audio_end)) {
+		*refusal = AXIS_MUSIC_TAG_REFUSAL_READ_FAILED;
+		*why = g_strdup("the end of the file could not be read");
+		return FALSE;
+	}
 	/* Its audio, byte for byte. */
-	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, source_sum,
+	if (!same_audio(options, source, again->audio, again->size, out, after->audio, sum, source_sum, audio_sum, audio_end,
 	    refusal, why) ||
 	    stopped(options, refusal, why))
 		return FALSE;
@@ -1355,6 +1430,8 @@ write_song(
 	*sha256 = g_strdup(g_checksum_get_string(sum));
 	if (source_sum != NULL)
 		*options->source_sha256 = g_strdup(g_checksum_get_string(source_sum));
+	if (audio_sum != NULL)
+		*options->audio_sha256 = g_strdup(g_checksum_get_string(audio_sum));
 	progress(options, "proven");
 	return TRUE;
 }
@@ -1379,6 +1456,8 @@ axis_music_tag_write(
 	*sha256 = NULL;
 	if (options->source_sha256 != NULL)
 		*options->source_sha256 = NULL;
+	if (options->audio_sha256 != NULL)
+		*options->audio_sha256 = NULL;
 	memset(proven, 0, sizeof(*proven));
 	ok = write_song(options, fields, source, out, proven, sha256, &refusal, why);
 	if (options->refusal != NULL)

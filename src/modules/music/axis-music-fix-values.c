@@ -23,14 +23,18 @@
  *    ID3v2 is not made one of another, and where the run did not record a value
  *    (it was the same already, in a run from before migration
  *    20261231190751), it is taken from the file only while the field is still
- *    as the run wrote it.
+ *    as the run wrote it, and has the very text that the run recorded.
  */
 
 #include "modules/music/axis-music-fix-private.h"
 
 #include <string.h>
 
-/* The file is not the run's any more when its length is another by more. */
+/* The file is not the run's any more when its length is another by more.  That
+ * is the first look; then the sum of its audio must be the one that the run
+ * stored.  A run from before migration 20261231190751 stored none: of its files
+ * the length alone tells, and another recording of the same length is taken for
+ * the run's. */
 #define LENGTH_APART_MS 2000
 
 #define ALL_FIELDS (AXIS_MUSIC_TAG_BIT(AXIS_MUSIC_TAG_N_FIELDS) - 1)
@@ -54,14 +58,29 @@ row_int(
 
 /* ── Which albums can be undone so ──────────────────────────────── */
 
+/* The values of the run's row n are not in the files any more, since an undo by
+ * the values wrote its old ones back.  An undo can be undone so too, and then
+ * that undo: whichever of them was written last says how it is.  (One that was
+ * undone byte for byte is "undone", and counts for nothing.) */
+#define UNDONE_BY_VALUES "coalesce((WITH RECURSIVE d AS (SELECT u.id, 1 AS deep FROM music_tag_album u WHERE u.undoes = n.id" \
+	"  AND u.state IN ('written', 'part_written') UNION ALL SELECT u.id, d.deep + 1 FROM d JOIN music_tag_album u" \
+	"  ON u.undoes = d.id AND u.state IN ('written', 'part_written')) SELECT d.deep % 2 = 1 FROM d ORDER BY d.id DESC LIMIT 1)," \
+	" false)"
+
 /* Why the album s (music_tag_album) of a run cannot be undone by the values
  * now, a word of axis_music_fix_album_reason_words(); NULL when it can.  While
- * an original of it is kept, its undo is the one that brings the file back. */
+ * an original of it is kept, its undo is the one that brings the file back.
+ *
+ * A later run of Fix tags comes first.  An undo by the values is none, nor is the
+ * run that it undid, whether it wrote all of the old values back or some: what
+ * is left of them then is protected field by field, since only a field that is
+ * as the run s wrote it goes back by itself (as_written()). */
 #define WHY_SQL "CASE WHEN s.run_id IS NULL OR s.state NOT IN ('written', 'part_written') THEN 'undo_not_written'" \
 	" WHEN s.undo_over IS NULL AND EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.id = s.undo_id" \
 	"  AND u.state IN ('waiting', 'running')) THEN 'undo_running'" \
 	" WHEN EXISTS (SELECT 1 FROM music_tag_album n WHERE n.album_id = s.album_id AND n.id > s.id AND n.run_id IS NOT NULL" \
-	"  AND n.state IN ('written', 'part_written', 'writing', 'putting_back')) THEN 'undo_later_run'" \
+	"  AND (n.state IN ('writing', 'putting_back') OR (n.state IN ('written', 'part_written') AND n.undoes IS NULL" \
+	"  AND NOT " UNDONE_BY_VALUES "))) THEN 'undo_later_run'" \
 	" WHEN EXISTS (SELECT 1 FROM music_tag_file h JOIN import_recycle c ON c.id = h.recycle_id WHERE h.tag_album_id = s.id" \
 	"  AND h.step NOT IN ('undone', 'given_up') AND c.state = 'kept') THEN 'undo_held'" \
 	" WHEN NOT EXISTS (SELECT 1 FROM music_tag_file h WHERE h.tag_album_id = s.id AND h.step = 'settled'" \
@@ -279,6 +298,7 @@ old_row_free(gpointer data)
 	AxisMusicFixOldRow *row = data;
 
 	g_free(row->key);
+	g_free(row->said);
 	g_clear_pointer(&row->before, g_bytes_unref);
 	g_clear_pointer(&row->after, g_bytes_unref);
 	g_free(row);
@@ -290,9 +310,46 @@ axis_music_fix_old_free(AxisMusicFixOld *old)
 	if (old == NULL)
 		return;
 	axis_music_tag_fields_clear(&old->fields);
+	g_free(old->audio_sum);
 	g_ptr_array_unref(old->rows);
 	g_hash_table_unref(old->chosen);
 	g_free(old);
+}
+
+/* The songs that the run's row $1 wrote and that are in another album now, each
+ * where the library has it. */
+static gboolean
+load_moved(
+	AxisMusic  *self,
+	gint64      source,
+	GPtrArray  *files,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = int_text(source);
+	const gchar *params[1] = { id };
+	guint i;
+
+	if (!axis_db_pool_exec(self->pool, "SELECT m.id, coalesce(m.track_id, 0), l.id, l.root_id, l.volume_id, l.rel_path"
+	        " FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id JOIN music_file m ON m.id = f.music_file_id"
+	        " JOIN library_file l ON l.id = m.file_id WHERE a.id = $1::bigint AND f.step = 'settled' AND m.album_id <>"
+	        " a.album_id ORDER BY f.id", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisMusicFixFile *file = g_new0(AxisMusicFixFile, 1);
+
+		file->song = row_int(rows, i, 0);
+		file->track = row_int(rows, i, 1);
+		file->library_file = row_int(rows, i, 2);
+		file->root = row_int(rows, i, 3);
+		file->volume = row_int(rows, i, 4);
+		file->rel_path = g_strdup(axis_db_result_get_text(rows, i, 5));
+		file->length_ms = file->track_length_ms = -1;
+		/* (It is not looked at: @present stays FALSE.) */
+		axis_music_fix_file_leave(file, "another_album");
+		g_ptr_array_add(files, file);
+	}
+	return TRUE;
 }
 
 gboolean
@@ -315,16 +372,17 @@ axis_music_fix_old_load(
 	/* (Every row of a ticked group but those that the run kept; of the fields
 	 * that it did not change they are dropped below.) */
 	if (!axis_db_pool_exec(self->pool, "SELECT f.id, f.music_file_id, coalesce(f.library_file_id, 0), coalesce(f.length_ms, -1),"
-	        " f.audio, f.id3_version, f.fields::text, (a.undoes IS NOT NULL)::integer FROM music_tag_file f"
+	        " f.audio, f.id3_version, f.fields::text, (a.undoes IS NOT NULL)::integer, f.audio_sum FROM music_tag_file f"
 	        " JOIN music_tag_album a ON a.id = f.tag_album_id WHERE a.id = $1::bigint AND f.step = 'settled'"
 	        " AND f.music_file_id IS NOT NULL ORDER BY f.id", 1, params, &olds, error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT c.tag_file_id, c.field, c.key, (c.action = 'same')::integer,"
-	        " encode(c.before_bytes, 'hex'), encode(c.after_bytes, 'hex') FROM music_tag_file f JOIN music_tag_album a"
+	        " encode(c.before_bytes, 'hex'), encode(c.after_bytes, 'hex'), CASE WHEN c.action = 'same' AND c.before_bytes IS NULL"
+	        " THEN c.before END FROM music_tag_file f JOIN music_tag_album a"
 	        " ON a.id = f.tag_album_id JOIN music_tag_run r ON r.id = a.run_id JOIN music_tag_change c ON c.tag_file_id = f.id"
 	        " AND c.field_group = ANY (r.field_groups) AND c.action <> 'kept' WHERE a.id = $1::bigint AND f.step = 'settled'"
 	        " AND f.music_file_id IS NOT NULL ORDER BY c.tag_file_id, c.id", 1, params, &rows, error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT b.tag_file_id, b.field, b.seen FROM music_tag_file f JOIN music_tag_back b"
-	        " ON b.tag_file_id = f.id WHERE f.tag_album_id = $1::bigint ORDER BY b.tag_file_id", 1, params, &chosen, error))
+	        " ON b.tag_file_id = f.id AND b.back WHERE f.tag_album_id = $1::bigint ORDER BY b.tag_file_id", 1, params, &chosen, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(olds); i++) {
 		const gint64 file_id = row_int(olds, i, 0);
@@ -348,6 +406,7 @@ axis_music_fix_old_load(
 		old->audio = g_strcmp0(axis_db_result_get_text(olds, i, 4), "flac") == 0 ? "flac" : "mp3";
 		old->version = g_strcmp0(version, "2.4") == 0 ? 4 : g_strcmp0(version, "2.3") == 0 ? 3 : 0;
 		old->undid = row_int(olds, i, 7) != 0;
+		old->audio_sum = g_strdup(axis_db_result_get_text(olds, i, 8));
 		if (!axis_music_fix_fields_from_json(axis_db_result_get_text(olds, i, 6), &old->fields)) {
 			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "What a run wrote cannot be read back.");
 			return FALSE;
@@ -370,6 +429,7 @@ axis_music_fix_old_load(
 			row->same = row_int(rows, at, 3) != 0;
 			row->before = axis_music_fix_bytes_of(axis_db_result_get_text(rows, at, 4));
 			row->after = axis_music_fix_bytes_of(axis_db_result_get_text(rows, at, 5));
+			row->said = g_strdup(axis_db_result_get_text(rows, at, 6));
 			g_ptr_array_add(old->rows, row);
 		}
 		while (next < axis_db_result_get_n_rows(chosen) && row_int(chosen, next, 0) < file_id)
@@ -382,7 +442,16 @@ axis_music_fix_old_load(
 		if (((const AxisMusicFixFile *)g_ptr_array_index(files, i - 1))->old == NULL)
 			g_ptr_array_remove_index(files, i - 1);
 	}
-	return TRUE;
+	return load_moved(self, source, files, error);
+}
+
+gboolean
+axis_music_fix_old_apart(const AxisMusicFixFile *file)
+{
+	const AxisMusicFixOld *old = file->old;
+
+	return old->library_file != file->library_file || g_strcmp0(old->audio, file->audio) != 0 ||
+		(old->length_ms > 0 && file->length_ms > 0 && ABS(old->length_ms - file->length_ms) > LENGTH_APART_MS);
 }
 
 /* ── What goes back into a file ─────────────────────────────────── */
@@ -413,6 +482,29 @@ key_of(const AxisMusicTagChange *change)
 	return change->desc != NULL ? g_strdup_printf("%s:%s", change->id, change->desc) : g_strdup(change->id);
 }
 
+/* Whether the file has the very values of @change's key: the same bytes, or the
+ * same text.  (To the writer "01/3" and "1/3" are one number.  Here the other
+ * style says that somebody wrote it since.) */
+static gboolean
+exactly(const AxisMusicTagChange *change)
+{
+	guint i;
+
+	if (change->before->len != change->after->len)
+		return FALSE;
+	for (i = 0; i < change->before->len; i++) {
+		const AxisMusicTagHeld *held = g_ptr_array_index(change->before, i);
+		const AxisMusicTagValue *value = g_ptr_array_index(change->after, i);
+
+		if (value->raw != NULL && g_bytes_equal(held->bytes, value->raw))
+			continue;
+		if (held->value == NULL || value->value == NULL || held->length != value->length ||
+		    memcmp(held->value, value->value, value->length) != 0)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* The fields of @old that @tags has as the run wrote them, and in *@now what
  * @tags has of all of them. */
 static gboolean
@@ -424,11 +516,11 @@ as_written(
 ){
 	g_autoptr(AxisMusicTagPlan) plan = NULL;
 	g_autofree gchar *why = NULL;
+	guint i;
 
 	if (old->undid) {
 		g_autoptr(GPtrArray) items = items_new();
 		AxisMusicTagOld wrote = { old->written, old->version, items };
-		guint i;
 
 		for (i = 0; i < old->rows->len; i++) {
 			const AxisMusicFixOldRow *row = g_ptr_array_index(old->rows, i);
@@ -449,6 +541,12 @@ as_written(
 		return FALSE;
 	*now = axis_music_tag_compared(tags, plan);
 	*same = old->written & ~(*now)->changed;
+	for (i = 0; i < (*now)->keys->len; i++) {
+		const AxisMusicTagChange *change = g_ptr_array_index((*now)->keys, i);
+
+		if (!exactly(change))
+			*same &= ~AXIS_MUSIC_TAG_BIT(change->field);
+	}
 	return TRUE;
 }
 
@@ -569,9 +667,9 @@ axis_music_fix_values_work_out(
 	guint i;
 	guint k;
 
-	/* Another file has the song's place: the old values were never its. */
-	if (old->library_file != file->library_file || g_strcmp0(old->audio, file->audio) != 0 ||
-	    (old->length_ms > 0 && file->length_ms > 0 && ABS(old->length_ms - file->length_ms) > LENGTH_APART_MS)) {
+	/* Another file has the song's place: the old values were never its.  (Of a
+	 * run that stored no sum of the audio, nothing more is known.) */
+	if (axis_music_fix_old_apart(file) || (old->audio_sum != NULL && g_strcmp0(old->audio_sum, file->audio_sum) != 0)) {
 		axis_music_fix_file_leave(file, "another_file");
 		return;
 	}
@@ -592,18 +690,34 @@ axis_music_fix_values_work_out(
 			lacking |= row->field;
 	}
 	/* What the run found the same already and did not record is in the file
-	 * still, where the field is as the run wrote it. */
+	 * still, where the field is as the run wrote it.  Its text must be the one
+	 * recorded: where the run changed another key of the field, it wrote this one
+	 * anew too, and in its own style. */
 	for (i = 0; i < now->keys->len; i++) {
 		const AxisMusicTagChange *change = g_ptr_array_index(now->keys, i);
 		g_autofree gchar *key = key_of(change);
-		gboolean carried = FALSE;
+		guint carried = 0;
+		gboolean known = TRUE;
 
-		for (k = 0; k < old->rows->len && !carried; k++) {
+		for (k = 0; k < old->rows->len; k++) {
 			const AxisMusicFixOldRow *row = g_ptr_array_index(old->rows, k);
+			const AxisMusicTagHeld *held;
+			g_autofree gchar *said = NULL;
 
-			carried = row->same && row->before == NULL && (row->field & as_wrote) != 0 && strcmp(row->key, key) == 0;
+			if (!row->same || row->before != NULL || (row->field & as_wrote) == 0 || strcmp(row->key, key) != 0)
+				continue;
+			held = carried < change->before->len ? g_ptr_array_index(change->before, carried) : NULL;
+			said = held != NULL ? axis_music_fix_shown(held->value, held->length) : NULL;
+			known = known && said != NULL && g_strcmp0(said, row->said) == 0;
+			carried++;
 		}
-		for (k = 0; carried && k < change->before->len; k++)
+		if (carried == 0)
+			continue;
+		if (!known || carried != change->before->len) {
+			lacking |= AXIS_MUSIC_TAG_BIT(change->field);
+			continue;
+		}
+		for (k = 0; k < change->before->len; k++)
 			add_item(items, key, ((const AxisMusicTagHeld *)g_ptr_array_index(change->before, k))->bytes);
 	}
 	/* (Frames that were carried are of the file's own version.) */
