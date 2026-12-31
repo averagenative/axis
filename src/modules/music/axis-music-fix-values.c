@@ -19,6 +19,9 @@
  *    that the run added goes.
  *  - A field that a person or another program changed since is kept, unless a
  *    person chose its old value for what the file has now (music_tag_back).
+ *  - A field that a later run wrote, and that is as that run wrote it, is kept
+ *    until that write is undone in this file: its old value is the later run's
+ *    to bring back, and this run's is from before that one.
  *  - A value is written as it was, or not at all: a frame of one version of
  *    ID3v2 is not made one of another, and where the run did not record a value
  *    (it was the same already, in a run from before migration
@@ -73,8 +76,8 @@ row_int(
  *
  * A later run of Fix tags comes first.  An undo by the values is none, nor is the
  * run that it undid, whether it wrote all of the old values back or some: what
- * is left of them then is protected field by field, since only a field that is
- * as the run s wrote it goes back by itself (as_written()). */
+ * is left of that run then holds its own fields, file by file
+ * (axis_music_fix_old_load()), and keeps no other from its undo. */
 #define WHY_SQL "CASE WHEN s.run_id IS NULL OR s.state NOT IN ('written', 'part_written') THEN 'undo_not_written'" \
 	" WHEN s.undo_over IS NULL AND EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.id = s.undo_id" \
 	"  AND u.state IN ('waiting', 'running')) THEN 'undo_running'" \
@@ -304,11 +307,21 @@ old_row_free(gpointer data)
 	g_free(row);
 }
 
+static void
+later_free(gpointer data)
+{
+	AxisMusicFixLater *later = data;
+
+	axis_music_fix_old_free(later->wrote);
+	g_free(later);
+}
+
 void
 axis_music_fix_old_free(AxisMusicFixOld *old)
 {
 	if (old == NULL)
 		return;
+	g_ptr_array_unref(old->later);
 	axis_music_tag_fields_clear(&old->fields);
 	g_free(old->audio_sum);
 	g_ptr_array_unref(old->rows);
@@ -352,62 +365,53 @@ load_moved(
 	return TRUE;
 }
 
-gboolean
-axis_music_fix_old_load(
-	AxisMusic  *self,
-	gint64      source,
-	GPtrArray  *files,
-	GError    **error
+/* What runs wrote into the files @ids (a bigint[] of music_tag_file as text),
+ * each by its id in @olds. */
+static gboolean
+read_olds(
+	AxisMusic    *self,
+	const gchar  *ids,
+	GHashTable   *olds,
+	GError      **error
 ){
-	g_autoptr(AxisDbResult) olds = NULL;
+	g_autoptr(AxisDbResult) files = NULL;
 	g_autoptr(AxisDbResult) rows = NULL;
-	g_autoptr(AxisDbResult) chosen = NULL;
-	g_autofree gchar *id = int_text(source);
-	const gchar *params[1] = { id };
+	const gchar *params[1] = { ids };
 	guint at = 0;
-	guint next = 0;
 	guint i;
 	guint k;
 
 	/* (Every row of a ticked group but those that the run kept; of the fields
 	 * that it did not change they are dropped below.) */
-	if (!axis_db_pool_exec(self->pool, "SELECT f.id, f.music_file_id, coalesce(f.library_file_id, 0), coalesce(f.length_ms, -1),"
-	        " f.audio, f.id3_version, f.fields::text, (a.undoes IS NOT NULL)::integer, f.audio_sum FROM music_tag_file f"
-	        " JOIN music_tag_album a ON a.id = f.tag_album_id WHERE a.id = $1::bigint AND f.step = 'settled'"
-	        " AND f.music_file_id IS NOT NULL ORDER BY f.id", 1, params, &olds, error) ||
+	if (!axis_db_pool_exec(self->pool, "SELECT f.id, coalesce(f.library_file_id, 0), coalesce(f.length_ms, -1), f.audio,"
+	        " f.id3_version, f.fields::text, (a.undoes IS NOT NULL)::integer, f.audio_sum FROM music_tag_file f"
+	        " JOIN music_tag_album a ON a.id = f.tag_album_id WHERE f.id = ANY ($1::bigint[]) ORDER BY f.id", 1, params, &files,
+	        error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT c.tag_file_id, c.field, c.key, (c.action = 'same')::integer,"
 	        " encode(c.before_bytes, 'hex'), encode(c.after_bytes, 'hex'), CASE WHEN c.action = 'same' AND c.before_bytes IS NULL"
 	        " THEN c.before END FROM music_tag_file f JOIN music_tag_album a"
 	        " ON a.id = f.tag_album_id JOIN music_tag_run r ON r.id = a.run_id JOIN music_tag_change c ON c.tag_file_id = f.id"
-	        " AND c.field_group = ANY (r.field_groups) AND c.action <> 'kept' WHERE a.id = $1::bigint AND f.step = 'settled'"
-	        " AND f.music_file_id IS NOT NULL ORDER BY c.tag_file_id, c.id", 1, params, &rows, error) ||
-	    !axis_db_pool_exec(self->pool, "SELECT b.tag_file_id, b.field, b.seen FROM music_tag_file f JOIN music_tag_back b"
-	        " ON b.tag_file_id = f.id AND b.back WHERE f.tag_album_id = $1::bigint ORDER BY b.tag_file_id", 1, params, &chosen, error))
+	        " AND c.field_group = ANY (r.field_groups) AND c.action <> 'kept' WHERE f.id = ANY ($1::bigint[])"
+	        " ORDER BY c.tag_file_id, c.id", 1, params, &rows, error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(olds); i++) {
-		const gint64 file_id = row_int(olds, i, 0);
-		const gchar *version = axis_db_result_get_text(olds, i, 5);
-		AxisMusicFixFile *file = NULL;
-		AxisMusicFixOld *old;
+	for (i = 0; i < axis_db_result_get_n_rows(files); i++) {
+		const gint64 file_id = row_int(files, i, 0);
+		const gchar *version = axis_db_result_get_text(files, i, 4);
+		gint64 *key = g_new(gint64, 1);
+		AxisMusicFixOld *old = g_new0(AxisMusicFixOld, 1);
 
-		for (k = 0; k < files->len && file == NULL; k++) {
-			AxisMusicFixFile *one = g_ptr_array_index(files, k);
-
-			if (one->song == row_int(olds, i, 1))
-				file = one;
-		}
-		if (file == NULL)
-			continue;
-		old = file->old = g_new0(AxisMusicFixOld, 1);
+		*key = file_id;
+		g_hash_table_insert(olds, key, old);
 		old->rows = g_ptr_array_new_with_free_func(old_row_free);
 		old->chosen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-		old->library_file = row_int(olds, i, 2);
-		old->length_ms = row_int(olds, i, 3);
-		old->audio = g_strcmp0(axis_db_result_get_text(olds, i, 4), "flac") == 0 ? "flac" : "mp3";
+		old->later = g_ptr_array_new_with_free_func(later_free);
+		old->library_file = row_int(files, i, 1);
+		old->length_ms = row_int(files, i, 2);
+		old->audio = g_strcmp0(axis_db_result_get_text(files, i, 3), "flac") == 0 ? "flac" : "mp3";
 		old->version = g_strcmp0(version, "2.4") == 0 ? 4 : g_strcmp0(version, "2.3") == 0 ? 3 : 0;
-		old->undid = row_int(olds, i, 7) != 0;
-		old->audio_sum = g_strdup(axis_db_result_get_text(olds, i, 8));
-		if (!axis_music_fix_fields_from_json(axis_db_result_get_text(olds, i, 6), &old->fields)) {
+		old->undid = row_int(files, i, 6) != 0;
+		old->audio_sum = g_strdup(axis_db_result_get_text(files, i, 7));
+		if (!axis_music_fix_fields_from_json(axis_db_result_get_text(files, i, 5), &old->fields)) {
 			g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_FAILED, "What a run wrote cannot be read back.");
 			return FALSE;
 		}
@@ -432,17 +436,139 @@ axis_music_fix_old_load(
 			row->said = g_strdup(axis_db_result_get_text(rows, at, 6));
 			g_ptr_array_add(old->rows, row);
 		}
+	}
+	return TRUE;
+}
+
+static GHashTable *
+olds_new(void)
+{
+	return g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)axis_music_fix_old_free);
+}
+
+/* What was read of the file @id, taken out of @olds; or %NULL. */
+static AxisMusicFixOld *
+take_old(
+	GHashTable *olds,
+	gint64      id
+){
+	gpointer key = NULL;
+	gpointer old = NULL;
+
+	if (!g_hash_table_steal_extended(olds, &id, &key, &old))
+		return NULL;
+	g_free(key);
+	return old;
+}
+
+/* Gives the @old of each of @files the writes that stand after the run's row
+ * @source: of each field the last one.  One that undid a write from after
+ * @source is none, since the two leave the field as it was. */
+static gboolean
+load_later(
+	AxisMusic  *self,
+	gint64      source,
+	GPtrArray  *files,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GHashTable) olds = olds_new();
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autofree gchar *id = int_text(source);
+	const gchar *params[1] = { id };
+	guint i;
+	guint k;
+
+	if (!axis_db_pool_exec(self->pool, "WITH RECURSIVE" AXIS_MUSIC_FIX_STANDS_SQL("SELECT music_file_id FROM music_tag_file"
+	        " WHERE tag_album_id = $1::bigint AND music_file_id IS NOT NULL", "0") " SELECT l.song, l.file, string_agg(l.field,"
+	        " ',') FROM (SELECT DISTINCT ON (song, field) song, field, file FROM stands WHERE album > $1::bigint"
+	        " AND (undoes IS NULL OR undoes <= $1::bigint) ORDER BY song, field, album DESC) l GROUP BY l.song, l.file"
+	        " ORDER BY l.song, l.file", 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+		g_string_append_printf(ids, "%s%s", i > 0 ? "," : "", axis_db_result_get_text(rows, i, 1));
+	g_string_append_c(ids, '}');
+	if (!read_olds(self, ids->str, olds, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		g_auto(GStrv) fields = g_strsplit(axis_db_result_get_text(rows, i, 2), ",", -1);
+		AxisMusicFixOld *wrote = take_old(olds, row_int(rows, i, 1));
+		AxisMusicFixLater *later;
+		AxisMusicFixFile *file = NULL;
+
+		for (k = 0; k < files->len && file == NULL; k++) {
+			AxisMusicFixFile *one = g_ptr_array_index(files, k);
+
+			if (one->song == row_int(rows, i, 0) && one->old != NULL)
+				file = one;
+		}
+		if (wrote == NULL || file == NULL) {
+			axis_music_fix_old_free(wrote);
+			continue;
+		}
+		later = g_new0(AxisMusicFixLater, 1);
+		later->wrote = wrote;
+		for (k = 0; fields[k] != NULL; k++)
+			later->fields |= axis_music_fix_field_bits(fields[k]);
+		g_ptr_array_add(file->old->later, later);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_music_fix_old_load(
+	AxisMusic  *self,
+	gint64      source,
+	GPtrArray  *files,
+	GError    **error
+){
+	g_autoptr(AxisDbResult) wrote = NULL;
+	g_autoptr(AxisDbResult) chosen = NULL;
+	g_autoptr(GHashTable) olds = olds_new();
+	g_autoptr(GString) ids = g_string_new("{");
+	g_autofree gchar *id = int_text(source);
+	const gchar *params[1] = { id };
+	guint next = 0;
+	guint i;
+	guint k;
+
+	if (!axis_db_pool_exec(self->pool, "SELECT id, music_file_id FROM music_tag_file WHERE tag_album_id = $1::bigint"
+	        " AND step = 'settled' AND music_file_id IS NOT NULL ORDER BY id", 1, params, &wrote, error) ||
+	    !axis_db_pool_exec(self->pool, "SELECT b.tag_file_id, b.field, b.seen FROM music_tag_file f JOIN music_tag_back b"
+	        " ON b.tag_file_id = f.id AND b.back WHERE f.tag_album_id = $1::bigint ORDER BY b.tag_file_id", 1, params, &chosen, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(wrote); i++)
+		g_string_append_printf(ids, "%s%s", i > 0 ? "," : "", axis_db_result_get_text(wrote, i, 0));
+	g_string_append_c(ids, '}');
+	if (!read_olds(self, ids->str, olds, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(wrote); i++) {
+		const gint64 file_id = row_int(wrote, i, 0);
+		AxisMusicFixFile *file = NULL;
+
+		for (k = 0; k < files->len && file == NULL; k++) {
+			AxisMusicFixFile *one = g_ptr_array_index(files, k);
+
+			if (one->song == row_int(wrote, i, 1))
+				file = one;
+		}
+		if (file != NULL)
+			file->old = take_old(olds, file_id);
+		if (file == NULL || file->old == NULL)
+			continue;
 		while (next < axis_db_result_get_n_rows(chosen) && row_int(chosen, next, 0) < file_id)
 			next++;
 		for (; next < axis_db_result_get_n_rows(chosen) && row_int(chosen, next, 0) == file_id; next++)
-			g_hash_table_insert(old->chosen, g_strdup(axis_db_result_get_text(chosen, next, 1)),
+			g_hash_table_insert(file->old->chosen, g_strdup(axis_db_result_get_text(chosen, next, 1)),
 				g_strdup(axis_db_result_get_text(chosen, next, 2)));
 	}
 	for (i = files->len; i > 0; i--) {
 		if (((const AxisMusicFixFile *)g_ptr_array_index(files, i - 1))->old == NULL)
 			g_ptr_array_remove_index(files, i - 1);
 	}
-	return load_moved(self, source, files, error);
+	return load_later(self, source, files, error) && load_moved(self, source, files, error);
 }
 
 gboolean
@@ -548,6 +674,32 @@ as_written(
 			*same &= ~AXIS_MUSIC_TAG_BIT(change->field);
 	}
 	return TRUE;
+}
+
+/* The fields of @old that a later run wrote and that still stand: in *@held those
+ * that @tags has as that run wrote them, and in *@over those that somebody
+ * wrote over since.  What is in the file is no value of the run @old then, also
+ * where it is the same by chance. */
+static void
+written_later(
+	const AxisMusicFixOld  *old,
+	const AxisMusicTagFile *tags,
+	guint32                *held,
+	guint32                *over
+){
+	guint i;
+
+	*held = *over = 0;
+	for (i = 0; i < old->later->len; i++) {
+		const AxisMusicFixLater *later = g_ptr_array_index(old->later, i);
+		g_autoptr(AxisMusicTagChanges) now = NULL;
+		guint32 same = 0;
+
+		if (!as_written(later->wrote, tags, &now, &same))
+			same = 0;
+		*held |= later->fields & same;
+		*over |= later->fields & ~same;
+	}
 }
 
 /* What @now has of the field @bit, summed as a person's choice names it;
@@ -663,6 +815,8 @@ axis_music_fix_values_work_out(
 	guint32 as_wrote = 0;
 	guint32 lacking = 0;	/* a value of it was not recorded, and is not in the file any more */
 	guint32 large = 0;
+	guint32 theirs = 0;	/* a later run's still */
+	guint32 over = 0;	/* a later run's, until somebody wrote it */
 	guint32 write = 0;
 	guint i;
 	guint k;
@@ -729,6 +883,7 @@ axis_music_fix_values_work_out(
 		return;
 	}
 	all = axis_music_tag_compared(tags, all_plan);
+	written_later(old, tags, &theirs, &over);
 
 	for (i = 0; i < AXIS_MUSIC_TAG_N_FIELDS; i++) {
 		const guint32 bit = AXIS_MUSIC_TAG_BIT(i);
@@ -736,12 +891,12 @@ axis_music_fix_values_work_out(
 		g_autofree gchar *seen = NULL;
 		gboolean too_large = FALSE;
 
-		if ((all->changed & bit) == 0)
+		if ((all->changed & bit) == 0 || (theirs & bit) != 0)
 			continue;
 		seen = seen_of(all, bit, &too_large);
 		if (too_large)
 			large |= bit;
-		else if ((lacking & bit) == 0 && ((as_wrote & bit) != 0 || g_strcmp0(g_hash_table_lookup(old->chosen, name),
+		else if ((lacking & bit) == 0 && ((as_wrote & ~over & bit) != 0 || g_strcmp0(g_hash_table_lookup(old->chosen, name),
 		         seen) == 0))
 			write |= bit;
 	}
@@ -782,8 +937,8 @@ axis_music_fix_values_work_out(
 		const AxisMusicTagChange *change = g_ptr_array_index(all->keys, i);
 		const guint32 bit = AXIS_MUSIC_TAG_BIT(change->field);
 
-		add_rows(builder, change, (all->changed & bit) == 0 || (write & bit) != 0 ? NULL : (large & bit) != 0 ?
-			"now_too_large" : (lacking & bit) != 0 ? "not_stored" : "changed_since");
+		add_rows(builder, change, (all->changed & bit) == 0 || (write & bit) != 0 ? NULL : (theirs & bit) != 0 ?
+			"later_run" : (large & bit) != 0 ? "now_too_large" : (lacking & bit) != 0 ? "not_stored" : "changed_since");
 	}
 	json_builder_end_array(builder);
 	outcome->rows = axis_music_fix_builder_text(builder);

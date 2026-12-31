@@ -723,9 +723,9 @@ axis_music_tag_would_change(
 	gchar                  **why
 );
 
-/* Where the audio of a file of @size bytes ends that begins at @from: before an
- * ID3v1 tag at the file's end, and before an APEv2 tag in front of that or at
- * the end.  %FALSE when the file cannot be read. */
+/* Where the audio of a file of @size bytes ends that begins at @from: before the
+ * tags at the file's end, which are an ID3v1, an APEv2 and a Lyrics3v2 tag, at
+ * most one of each, in any order.  %FALSE when the file cannot be read. */
 gboolean
 axis_music_tag_audio_end(
 	AxisMusicTagReadAt  read_at,

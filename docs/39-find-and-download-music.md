@@ -993,7 +993,8 @@ To undo by the values:
 3. Look at the plan. It shows each value as it is now and after the undo.
    A value that you or another program changed after the run is **Kept**, and
    the plan shows its old value. To undo it too, select **Undo it too** on the
-   album's page. If the value changes once more, Axis keeps it again.
+   album's page. Your choice counts for one write: if the value changes once
+   more, before or after the undo, Axis keeps it again.
 4. Select **Write the old values back**. For this step, Fix tags must be on and
    **Read-only storage** must be off.
 5. Read what Axis writes, how long it takes, and how much room the originals
@@ -1009,7 +1010,9 @@ Axis leaves a file as it is, and says why, in these cases:
 - The song is another file than the one that the run wrote, for example because
   you replaced the album's files, or copied another recording over the song.
   Axis compares the length first, and then the whole audio. A file that you only
-  renamed or gave other tags is still the same file.
+  renamed or gave other tags is still the same file. At the end of a file, Axis
+  recognizes ID3v1, APEv2, and Lyrics3v2 tags, one of each. If another program
+  adds anything else there, Axis takes the file for another one and leaves it.
 - The song is in another album of Axis now.
 - Its tag has another ID3v2 version than the one that the run wrote. Axis doesn't
   convert old values from one version to the other.
@@ -1020,8 +1023,17 @@ left a file out, open the page of the run again and undo the rest later. Axis
 compares the files anew each time.
 
 If a later run wrote the same album, undo that run first. After you undo it by
-the values, you can undo the run before it. If you skip the album in Fix tags, Axis doesn't write to it, and you can't undo it by the values until
-you stop skipping it.
+the values, you can undo the run before it: on the album's page, select **Undo
+the earlier run by the values**. If you undid the last run only in part, that
+button leads to the rest of it first.
+
+You can also undo the run before it while a part of the later run is left. Axis
+then keeps each value that the later run wrote and that you didn't undo, and the
+plan says that a later run wrote it. To get the older value back, undo the rest
+of the later run first, and then the run before it.
+
+If you skip the album in Fix tags, Axis doesn't write to it, and you can't undo
+it by the values until you stop skipping it.
 
 A run from before this version of Axis recorded less, which matters in two cases:
 

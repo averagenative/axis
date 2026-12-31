@@ -1163,6 +1163,90 @@ axis_music_tag_audio_begins(
 
 /* ── The audio alone ────────────────────────────────────────────── */
 
+/* Each of the next three: in *@length how long the tag of its kind is that ends
+ * at @end, 0 when there is none.  %FALSE when the file cannot be read. */
+static gboolean
+id3v1_before(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             end,
+	guint64            *length
+){
+	guint8 mark[3];
+
+	if (end < from + 128)
+		return TRUE;
+	if (!read_at(read_data, end - 128, mark, sizeof(mark)))
+		return FALSE;
+	*length = memcmp(mark, "TAG", 3) == 0 ? 128 : 0;
+	return TRUE;
+}
+
+static gboolean
+apev2_before(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             end,
+	guint64            *length
+){
+	guint8 foot[32];
+	guint64 size;
+
+	if (end < from + sizeof(foot))
+		return TRUE;
+	if (!read_at(read_data, end - sizeof(foot), foot, sizeof(foot)))
+		return FALSE;
+	if (memcmp(foot, "APETAGEX", 8) != 0)
+		return TRUE;
+	/* (Its size is that of its items and of these 32 bytes; a flag says that
+	 * there are 32 more before them.  One that the file has no room for is no
+	 * tag.) */
+	size = (guint64)foot[12] | (guint64)foot[13] << 8 | (guint64)foot[14] << 16 | (guint64)foot[15] << 24;
+	if ((foot[23] & 0x80) != 0)
+		size += sizeof(foot);
+	if (size >= sizeof(foot) && size <= end - from)
+		*length = size;
+	return TRUE;
+}
+
+/* Lyrics3v2: "LYRICSBEGIN", its fields, the size of both in six digits, and
+ * "LYRICS200".  (The first version of Lyrics3 has no size, and is not
+ * looked for.) */
+static gboolean
+lyrics3_before(
+	AxisMusicTagReadAt  read_at,
+	gpointer            read_data,
+	guint64             from,
+	guint64             end,
+	guint64            *length
+){
+	guint8 foot[15];
+	guint8 begin[11];
+	guint64 size = 0;
+	guint i;
+
+	if (end < from + sizeof(begin) + sizeof(foot))
+		return TRUE;
+	if (!read_at(read_data, end - sizeof(foot), foot, sizeof(foot)))
+		return FALSE;
+	if (memcmp(foot + 6, "LYRICS200", 9) != 0)
+		return TRUE;
+	for (i = 0; i < 6; i++) {
+		if (!g_ascii_isdigit(foot[i]))
+			return TRUE;
+		size = 10 * size + (guint64)(foot[i] - '0');
+	}
+	if (size < sizeof(begin) || size > end - from - sizeof(foot))
+		return TRUE;
+	if (!read_at(read_data, end - sizeof(foot) - size, begin, sizeof(begin)))
+		return FALSE;
+	if (memcmp(begin, "LYRICSBEGIN", sizeof(begin)) == 0)
+		*length = size + sizeof(foot);
+	return TRUE;
+}
+
 gboolean
 axis_music_tag_audio_end(
 	AxisMusicTagReadAt  read_at,
@@ -1171,31 +1255,25 @@ axis_music_tag_audio_end(
 	guint64             size,
 	guint64            *end
 ){
-	guint8 v1[3];
-	guint8 foot[32];
-	guint64 ape;
+	guint left = 7;	/* the kinds that were not met yet */
 
 	*end = size;
-	if (size >= from + 128) {
-		if (!read_at(read_data, size - 128, v1, sizeof(v1)))
-			return FALSE;
-		if (memcmp(v1, "TAG", 3) == 0)
-			*end = size - 128;
+	while (left != 0) {
+		guint64 length = 0;
+		guint kind;
+
+		for (kind = 1; kind <= 4 && length == 0; kind <<= 1) {
+			if ((left & kind) == 0)
+				continue;
+			if (!(kind == 1 ? id3v1_before : kind == 2 ? apev2_before : lyrics3_before)(read_at, read_data, from, *end, &length))
+				return FALSE;
+			if (length != 0)
+				left &= ~kind;
+		}
+		if (length == 0)
+			break;
+		*end -= length;
 	}
-	if (*end < from + sizeof(foot))
-		return TRUE;
-	if (!read_at(read_data, *end - sizeof(foot), foot, sizeof(foot)))
-		return FALSE;
-	if (memcmp(foot, "APETAGEX", 8) != 0)
-		return TRUE;
-	/* (Its size is that of its items and of these 32 bytes; a flag says that
-	 * there are 32 more before them.  One that the file has no room for is no
-	 * tag.) */
-	ape = (guint64)foot[12] | (guint64)foot[13] << 8 | (guint64)foot[14] << 16 | (guint64)foot[15] << 24;
-	if ((foot[23] & 0x80) != 0)
-		ape += sizeof(foot);
-	if (ape >= sizeof(foot) && ape <= *end - from)
-		*end -= ape;
 	return TRUE;
 }
 

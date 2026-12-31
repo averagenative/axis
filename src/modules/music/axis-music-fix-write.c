@@ -1238,16 +1238,15 @@ index_work(
 			 * tags; from now on they say what Axis wrote.) */
 			axis_db_conn_exec(conn, "UPDATE music_file SET sha256 = $1, tags = 'axis', track_by = coalesce($2, track_by)"
 				" WHERE id = $3::bigint", 3, (const gchar *[]){ r->sum, r->s->track_by, song }, NULL, error) &&
-			/* (After an undo by the values that left nothing of what the run
-			 * wrote, they say again what they said before that run.  A row that
-			 * is kept, or of a field without a tick, is of a value that the run
-			 * wrote, or that nobody knows whole.) */
-			(r->s->old == NULL || axis_db_conn_exec(conn, "UPDATE music_file m SET tags = o.was_tags, track_by = o.was_track_by"
-				" FROM music_tag_file t JOIN music_tag_album a ON a.id = t.tag_album_id JOIN music_tag_run n ON n.id = a.run_id"
-				" JOIN music_tag_file o ON o.tag_album_id = a.undoes AND o.music_file_id = t.music_file_id WHERE t.id = $1::bigint"
-				" AND m.id = $2::bigint AND o.was_tags IS NOT NULL AND NOT EXISTS (SELECT 1 FROM music_tag_change c WHERE"
-				" c.tag_file_id = t.id AND c.action <> 'same' AND (c.action = 'kept' OR c.field_group <> ALL (n.field_groups)))", 2,
-				more, NULL, error));
+			/* (After an undo by the values that left nothing in the file of what
+			 * any run wrote, they say again what they said before the first of the
+			 * runs that are undone now: the last row that found them not Axis's.
+			 * What put the song on its track then says nothing of another.) */
+			(r->s->old == NULL || axis_db_conn_exec(conn, "WITH RECURSIVE" AXIS_MUSIC_FIX_STANDS_SQL("SELECT $2::bigint",
+				"$1::bigint") " UPDATE music_file m SET tags = o.was_tags, track_by = CASE WHEN o.track_id IS NOT DISTINCT FROM"
+				" m.track_id THEN o.was_track_by ELSE m.track_by END FROM (SELECT was_tags, was_track_by, track_id"
+				" FROM music_tag_file WHERE music_file_id = $2::bigint AND was_tags <> 'axis' ORDER BY id DESC LIMIT 1) o"
+				" WHERE m.id = $2::bigint AND NOT EXISTS (SELECT 1 FROM stands WHERE undoes IS NULL)", 2, more, NULL, error));
 	return axis_db_conn_exec(conn, "UPDATE music_file m SET sha256 = $3, tags = coalesce(t.was_tags, m.tags),"
 		" track_by = t.was_track_by FROM music_tag_file t WHERE t.id = $1::bigint AND m.id = $2::bigint", 3, more, NULL,
 		error);

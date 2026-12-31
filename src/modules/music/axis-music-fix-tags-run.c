@@ -586,6 +586,14 @@ ending_work(
 			" WHERE step IN ('settled', 'stuck') AND recycle_id IS NOT NULL AND (tag_album_id = $1::bigint OR (original_until IS NULL"
 			" AND tag_album_id IN (SELECT o.id FROM music_tag_album o JOIN music_tag_album a ON a.album_id = o.album_id"
 			" WHERE a.id = $1::bigint AND o.id < a.id AND o.state = 'part_written')))", 2, hold, NULL, error)) &&
+		/* (A person's choice of an old value is used up by the undo that wrote
+		 * it: the same other value, given again later, needs a new yes.) */
+		axis_db_conn_exec(conn, "UPDATE music_tag_back b SET back = false, created_at = now() FROM music_tag_album a"
+			" JOIN music_tag_run r ON r.id = a.run_id JOIN music_tag_file f ON f.tag_album_id = a.id AND f.step = 'settled'"
+			" JOIN music_tag_file o ON o.tag_album_id = a.undoes AND o.music_file_id = f.music_file_id WHERE a.id = $1::bigint"
+			" AND b.tag_file_id = o.id AND b.back AND EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id"
+			" AND c.field = b.field AND c.action NOT IN ('same', 'kept') AND c.field_group = ANY (r.field_groups))", 1, hold, NULL,
+			error) &&
 		axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = $2, reason = $3, said = left($4, 1000),"
 			" ended_at = now(), run_try_at = NULL WHERE id = $1::bigint", 4, params, NULL, error);
 }

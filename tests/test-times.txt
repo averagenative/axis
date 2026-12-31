@@ -79,8 +79,9 @@
 # test-music-fix-undo-values is new (the old values written back once the
 # originals are gone): set from four times the 90 seconds that its 28 tests take
 # on one machine (an estimate from eight of them, 2026-12-31).
-# With the tests of its review it has 48, about 140 seconds by the 79 that the
-# first 28 took on GitHub: the line stays.
+# With the tests of its review it has 48, which took 194 seconds on GitHub.  The
+# thirteen of its second review have more runs each: about 280 with them (an
+# estimate, 2026-12-31), so the line stays.
 # test-music-identify is new (stage 4 of the Music module): set from the
 # 424 seconds it took on a GitHub runner with the tests of the lengths of a
 # real collection's first folders (/music/identify/lengths/*), after that

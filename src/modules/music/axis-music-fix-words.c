@@ -200,6 +200,7 @@ static const Words whys[] = {
 	{ "other_release", "it is another release's" },
 	/* (Of an undo by the values.) */
 	{ "changed_since", "it changed after the run wrote it" },
+	{ "later_run", "a later run wrote it; undo that one first" },
 	{ "not_stored", "that run did not record all of the old value, and the file does not have it any more" },
 	{ "now_too_large", "it holds more now than Axis keeps for an undo" },
 	{ "not_before", "the song did not have it before the run" },

@@ -4280,6 +4280,71 @@ test_old_values(void)
 	}
 }
 
+static gboolean
+read_array(
+	gpointer  data,
+	guint64   offset,
+	guint8   *buffer,
+	gsize     length
+){
+	const GByteArray *b = data;
+
+	/* (Nothing in front of the audio, nor behind the file, is asked for.) */
+	g_assert_cmpuint(offset, >=, 40);
+	g_assert_cmpuint(offset + length, <=, b->len);
+	memcpy(buffer, b->data + offset, length);
+	return TRUE;
+}
+
+/* The audio ends before the tags at the file's end, one of each kind in any
+ * order: V an ID3v1, A an APEv2 and L a Lyrics3v2 tag.  What only looks like a
+ * Lyrics3v2 tag is none: its size is too large (l) or too small (s), is no
+ * number (x), or is more than the file has (h). */
+static void
+test_audio_end(void)
+{
+	static const struct
+	{
+		const gchar *parts;
+		guint        stay;	/* of the parts, those that are not taken off */
+	} cases[] = { { "", 0 }, { "V", 0 }, { "A", 0 }, { "L", 0 }, { "LV", 0 }, { "AV", 0 }, { "VA", 0 }, { "ALV", 0 },
+		{ "LAV", 0 }, { "LVA", 0 }, { "lV", 1 }, { "sV", 1 }, { "xV", 1 }, { "hV", 1 }, { "lA", 1 }, { "VV", 1 },
+		{ "LLV", 1 }, { "AAV", 1 } };
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GByteArray) b = g_byte_array_new();
+		guint64 end = 0;
+		guint64 expected;
+
+		put_noise(b, 200, 7);
+		expected = b->len;
+		for (k = 0; cases[i].parts[k] != '\0'; k++) {
+			const gchar part = cases[i].parts[k];
+			guint8 v1[128] = "TAGLantern Song";
+			guint8 mark[32] = "APETAGEX";
+
+			mark[12] = sizeof(mark);
+			if (part == 'V') {
+				g_byte_array_append(b, v1, sizeof(v1));
+			} else if (part == 'A') {
+				g_byte_array_append(b, mark, sizeof(mark));
+			} else {
+				put_str(b, "LYRICSBEGININD0000200LYR00005Hello");
+				put_str(b, part == 'L' ? "000034" : part == 'l' ? "000040" : part == 's' ? "000033" : part == 'x' ? "00 034" :
+					"999999");
+				put_str(b, "LYRICS200");
+			}
+			if (k < cases[i].stay)
+				expected = b->len;
+		}
+		g_test_message("the parts %s", cases[i].parts);
+		g_assert_true(axis_music_tag_audio_end(read_array, b, 40, b->len, &end));
+		g_assert_cmpuint(end, ==, expected);
+	}
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -4337,6 +4402,7 @@ main(int argc, char *argv[])
 	g_test_add_func("/music/tag/import-unchanged", test_import_unchanged);
 	g_test_add_func("/music/tag/would-change", test_would_change);
 	g_test_add_func("/music/tag/old-values", test_old_values);
+	g_test_add_func("/music/tag/audio-end", test_audio_end);
 	status = g_test_run();
 	g_rmdir(scratch);
 	g_free(scratch);

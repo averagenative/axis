@@ -53,7 +53,16 @@ typedef struct
 	guint32             written;	/* of the fields, those that it wrote */
 	GPtrArray          *rows;	/* AxisMusicFixOldRow, of those fields, in their order */
 	GHashTable         *chosen;	/* field -> what a person was shown when they chose its old value */
+	GPtrArray          *later;	/* AxisMusicFixLater: who wrote its fields after the run, and stands */
 } AxisMusicFixOld;
+
+/* The write that stands of the fields @fields of a file, after the run that is
+ * undone. */
+typedef struct
+{
+	guint32          fields;
+	AxisMusicFixOld *wrote;
+} AxisMusicFixLater;
 
 /**
  * AxisMusicFixFile:
@@ -226,6 +235,42 @@ gboolean
 axis_music_fix_undo_fits(const AxisMusicTagChanges *changes);
 
 /* ── The undo by the values (axis-music-fix-values.c) ───────────── */
+
+/*
+ * What of Fix tags' writes stands, field by field: tables for a WITH RECURSIVE,
+ * of the songs that the query @songs names (ids of music_file).
+ *
+ *  - w: each field that a run, or an undo by the values, wrote into the file
+ *    that the song has now.  @now is the row of music_tag_file that is being
+ *    recorded in this transaction and is not settled yet, or 0.
+ *  - u: each field of w that an undo by the values undid: the undo wrote the old
+ *    value, or found it in the file already.  A field that it kept, or that had
+ *    no tick, it did not undo, nor one of a file that it left out.
+ *  - d: from each write to its undo, the undo of that, and so on.
+ *  - stands: the writes that are not undone.  Whichever of a write's undos and
+ *    their undos was written last says how it is.
+ *
+ * An undo byte for byte leaves its album "undone", which counts for nothing.
+ */
+#define AXIS_MUSIC_FIX_STANDS_SQL(songs, now) \
+	" w AS (SELECT DISTINCT f.music_file_id AS song, f.id AS file, a.id AS album, a.undoes, c.field" \
+	"  FROM music_tag_file f JOIN music_tag_album a ON a.id = f.tag_album_id JOIN music_tag_run r ON r.id = a.run_id" \
+	"  JOIN music_file m ON m.id = f.music_file_id AND m.file_id = f.library_file_id" \
+	"  JOIN music_tag_change c ON c.tag_file_id = f.id AND c.field_group = ANY (r.field_groups)" \
+	"   AND c.action NOT IN ('same', 'kept')" \
+	"  WHERE f.music_file_id IN (" songs ") AND (f.id = " now " OR (f.step = 'settled'" \
+	"   AND a.state IN ('written', 'part_written'))))," \
+	" u AS (SELECT w.song, w.field, w.album AS undone, a.id AS undo" \
+	"  FROM w JOIN music_tag_album a ON a.undoes = w.album JOIN music_tag_run r ON r.id = a.run_id" \
+	"  JOIN music_tag_file f ON f.tag_album_id = a.id AND f.music_file_id = w.song" \
+	"  WHERE (f.id = " now " OR ((f.step = 'settled' OR f.verdict = 'matches') AND a.state IN ('written', 'part_written')))" \
+	"   AND NOT EXISTS (SELECT 1 FROM music_tag_change c WHERE c.tag_file_id = f.id AND c.field = w.field" \
+	"    AND (c.action = 'kept' OR (c.action <> 'same' AND c.field_group <> ALL (r.field_groups)))))," \
+	" d AS (SELECT w.song, w.field, w.album, w.album AS last, 0 AS deep FROM w" \
+	"  UNION ALL SELECT d.song, d.field, d.album, u.undo, d.deep + 1 FROM d JOIN u ON u.song = d.song AND u.field = d.field" \
+	"  AND u.undone = d.last)," \
+	" stands AS (SELECT w.* FROM w WHERE (SELECT d.deep % 2 = 0 FROM d WHERE d.song = w.song AND d.field = w.field" \
+	"  AND d.album = w.album ORDER BY d.last DESC LIMIT 1))"
 
 void
 axis_music_fix_old_free(AxisMusicFixOld *old);

@@ -4667,7 +4667,7 @@ test_words(void)
 		"owner", "no_lease", "integrity", "changing", "unreadable", "format",
 		"renamed_in_part", "being_replaced", "another_file", "another_album", "tag_version_changed", "old_values_unusable" };
 	static const gchar *const whys[] = { "person", "outlier", "several_values", "more_precise", "too_long", "no_total",
-		"editions_differ", "not_sure", "written_once", "other_release", "changed_since", "not_stored", "now_too_large", "not_before" };
+		"editions_differ", "not_sure", "written_once", "other_release", "changed_since", "later_run", "not_stored", "now_too_large", "not_before" };
 	static const gchar *const fields[] = { "title", "artist", "album_artist", "album", "track", "track_total", "disc",
 		"disc_total", "date", "original_date", "release_id", "group_id", "recording_id", "release_track_id", "artist_id",
 		"album_artist_id", "release_type", "release_status", "media", "barcode", "catalogue", "label", "compilation",

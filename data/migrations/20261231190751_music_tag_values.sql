@@ -19,14 +19,14 @@
 --    changes, since the write makes that frame anew; a row from before has
 --    its text alone.
 --  - music_tag_file.audio_sum: the SHA-256 of the audio of the file that a run
---    wrote: what is behind its tags, without an APEv2 and an ID3v1 tag at its
---    end.  By it an undo tells another recording that was put under the same
+--    wrote: what is behind its tags, without an ID3v1, an APEv2 and a
+--    Lyrics3v2 tag at its end.  By it an undo tells another recording that was put under the same
 --    name.  Empty for a file that was not written, and for every write from
 --    before this migration, of which the length alone tells.
 --  - music_tag_back: a field that changed since the run is kept as it is now,
 --    unless a person says here that the old value goes back too.  back: false
---    once the person took that back, which stays with its time, so that the
---    page can say that a plan is from before.  seen: the SHA-256 of what the
+--    once the person took that back, or an undo wrote the old value, which
+--    stays with its time, so that the page can say that a plan is from before.  seen: the SHA-256 of what the
 --    field held when the person was shown it; another value since then needs a
 --    new yes.  tag_file_id: the file as the run wrote it.
 --
