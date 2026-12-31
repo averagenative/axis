@@ -75,6 +75,56 @@ typedef struct
 	GArray  *tracks;	/* Track */
 } Release;
 
+/* (Task 8.15.)  A file of the album that a download's may replace. */
+typedef struct
+{
+	gint64              music_file;
+	gint64              track;
+	gint64              recording;
+	gint64              nlink;
+	gboolean            present;
+	gboolean            keep;	/* its library folder is one Axis keeps */
+	gboolean            pinned;
+	gboolean            used;
+	gchar              *format;
+	gchar              *root_name;
+	AxisImportExisting *file;
+} OldSong;
+
+/* (The same.)  One song as a person confirmed it: a row of
+ * music_replace_file. */
+typedef struct
+{
+	gint                position;
+	gint64              music_file;
+	gint64              track;
+	gint64              recording;
+	gint64              release;
+	gchar              *artist_dir;	/* bytes, as the unit's names */
+	gchar              *album_dir;
+	gchar              *disc_dir;	/* nullable */
+	gchar              *name;
+	gchar              *label;
+	AxisImportExisting *file;	/* (nullable) the old file, while the library has it */
+	gboolean            done;	/* the song's row names its new file */
+} AgreedSong;
+
+/* (The same.)  Replacing the album's files with the download's: worked out for
+ * the page (@agreed %FALSE), or as a person confirmed (their music_replace
+ * row). */
+typedef struct
+{
+	gboolean   agreed;
+	/* An earlier run replaced a song: the rest follows the record alone, for
+	 * the album is not any more what the page showed. */
+	gboolean   begun;
+	gchar     *digest;	/* what the person confirmed */
+	gint64     kept_s;
+	GPtrArray *old;	/* OldSong */
+	GPtrArray *songs;	/* AgreedSong */
+	gchar     *stated;	/* what the decision worked out now */
+} Replace;
+
 /* What a run of an album's import is decided against (the target's
  * owner_data), and what its decision chose, for finished(). */
 typedef struct
@@ -134,6 +184,7 @@ typedef struct
 	 * import" as the import began, or for what was put into an import
 	 * folder, that folder's "Tag what this folder brings in". */
 	gboolean         tags;
+	Replace         *replace;	/* nullable */
 } Album;
 
 /* A file to file: what link() records of it (a unit's owner_data). */
@@ -149,6 +200,9 @@ typedef struct
 	gint    sample_rate;
 	gint64  bitrate;
 	gint64  length_ms;
+	/* (Task 8.15.)  The song's row, which names this file from now on; 0: a
+	 * new one. */
+	gint64  music_file;
 } Filed;
 
 /* (Stage 4.)  An audio file of a person's own folder that no album has:
@@ -240,6 +294,53 @@ release_free(Release *release)
 }
 
 static void
+old_song_free(gpointer data)
+{
+	OldSong *old = data;
+
+	g_free(old->format);
+	g_free(old->root_name);
+	axis_import_existing_free(old->file);
+	g_free(old);
+}
+
+static void
+agreed_song_free(gpointer data)
+{
+	AgreedSong *song = data;
+
+	g_free(song->artist_dir);
+	g_free(song->album_dir);
+	g_free(song->disc_dir);
+	g_free(song->name);
+	g_free(song->label);
+	axis_import_existing_free(song->file);
+	g_free(song);
+}
+
+static Replace *
+replace_new(void)
+{
+	Replace *replace = g_new0(Replace, 1);
+
+	replace->old = g_ptr_array_new_with_free_func(old_song_free);
+	replace->songs = g_ptr_array_new_with_free_func(agreed_song_free);
+	return replace;
+}
+
+static void
+replace_free(Replace *replace)
+{
+	if (replace == NULL)
+		return;
+	g_free(replace->digest);
+	g_free(replace->stated);
+	g_ptr_array_unref(replace->old);
+	g_ptr_array_unref(replace->songs);
+	g_free(replace);
+}
+
+static void
 album_free(Album *album)
 {
 	if (album == NULL)
@@ -262,6 +363,7 @@ album_free(Album *album)
 	g_strfreev(album->missing_folders);
 	g_free(album->drop_folder);
 	g_free(album->near_question);
+	replace_free(album->replace);
 	g_free(album);
 }
 
@@ -909,6 +1011,179 @@ read_cover(
 	return data;
 }
 
+/* ── Replacing the album's files by hand (task 8.15) ────────────── */
+
+static AxisImportExisting *
+existing_at(
+	AxisDbResult *rows,
+	guint         row,
+	guint         column
+){
+	AxisImportExisting *file;
+
+	if (axis_db_result_is_null(rows, row, column))
+		return NULL;
+	file = g_new0(AxisImportExisting, 1);
+	file->library_file_id = row_int(rows, row, column);
+	file->root_id = row_int(rows, row, column + 1);
+	file->volume_id = row_int(rows, row, column + 2);
+	file->root_path = g_strdup(axis_db_result_get_text(rows, row, column + 3));
+	file->rel_path = g_strdup(axis_db_result_get_text(rows, row, column + 4));
+	file->inode = row_int(rows, row, column + 5);
+	file->size = row_int(rows, row, column + 6);
+	file->quality = AXIS_QUALITY_UNKNOWN;
+	return file;
+}
+
+#define EXISTING_COLUMNS "lf.id, lf.root_id, r.volume_id, r.rel_path, lf.rel_path, coalesce(lf.inode, 0), lf.size"
+
+/* The album's files as they are now, into its Replace.  (The name that an
+ * earlier run of the download's import gave one in the recycle folder, and which
+ * a scan counted since, is Axis's own and no other program's: the run looks at
+ * the disk before it replaces the first song, replace_look().) */
+static gboolean
+load_old_songs(
+	AxisDbConn  *conn,
+	Album       *album,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = int_text(album->album_id);
+	g_autofree gchar *download = int_text(album->download_id);
+	const gchar *params[2] = { id, download };
+	guint i;
+
+	if (!axis_db_conn_exec(conn, "SELECT m.id, coalesce(m.track_id, 0), coalesce(m.recording_id, 0),"
+	        " lf.nlink - (CASE WHEN lf.nlink > 1 AND EXISTS (SELECT 1 FROM import_recycle c JOIN import i ON i.id = c.import_id"
+	        "  WHERE i.download_id = $2::bigint AND c.volume_id = lf.volume_id AND c.inode = lf.inode AND c.how = 'linked'"
+	        "  AND c.state = 'kept') THEN 1 ELSE 0 END),"
+	        " lf.state = 'present', r.mode = 'keep', lf.pinned_downloads, m.format, r.name, " EXISTING_COLUMNS
+	        " FROM music_file m JOIN library_file lf ON lf.id = m.file_id JOIN library_root r ON r.id = lf.root_id"
+	        " WHERE m.album_id = $1::bigint ORDER BY m.id", 2, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		OldSong *old = g_new0(OldSong, 1);
+
+		old->music_file = row_int(rows, i, 0);
+		old->track = row_int(rows, i, 1);
+		old->recording = row_int(rows, i, 2);
+		old->nlink = row_int(rows, i, 3);
+		old->present = row_bool(rows, i, 4);
+		old->keep = row_bool(rows, i, 5);
+		old->pinned = row_bool(rows, i, 6);
+		old->format = g_strdup(axis_db_result_get_text(rows, i, 7));
+		old->root_name = g_strdup(axis_db_result_get_text(rows, i, 8));
+		old->file = existing_at(rows, i, 9);
+		g_ptr_array_add(album->replace->old, old);
+	}
+	return TRUE;
+}
+
+/* Whether the new file of the song f of music_replace a has the old one's name,
+ * as a scan saw it before the run that gave it that name could say so: the
+ * index has the file of import_file at the old one's row, and the old one is in
+ * the recycle folder by this import. */
+#define TAKEN_SQL "EXISTS (SELECT 1 FROM import_file p JOIN library_file n ON n.id = f.file_id AND n.inode <> f.inode" \
+	" JOIN import_recycle c ON c.import_id = p.import_id AND c.inode = f.inode AND c.state = 'kept'" \
+	" WHERE p.import_id = a.import_id AND p.position = f.position AND p.step IN ('temp', 'swapped', 'published')" \
+	" AND n.inode IN (p.temp_inode, p.dest_inode))"
+
+/* What a person confirmed for the open import of the album's download, when it
+ * was their own grab: nothing but their press on the confirmation page makes
+ * the row, and a grab that Axis made by itself is never read as one. */
+static gboolean
+load_agreed(
+	AxisDbConn        *conn,
+	Album             *album,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = int_text(album->album_id);
+	g_autofree gchar *download = int_text(album->download_id);
+	g_autofree gchar *grab = int_text(target->grab_id);
+	const gchar *params[3] = { id, download, grab };
+	guint i;
+
+	if (album->download_id <= 0 || target->grab_id <= 0)
+		return TRUE;
+	if (!axis_db_conn_exec(conn, "SELECT a.id, a.digest, a.retention_s, EXISTS (SELECT 1 FROM import_file f"
+	        "  WHERE f.import_id = a.import_id AND (f.library_file_id IS NOT NULL OR f.step = 'published'))"
+	        " OR EXISTS (SELECT 1 FROM music_replace_file f WHERE f.replace_id = a.id AND " TAKEN_SQL ")"
+	        " FROM music_replace a JOIN import i ON i.id = a.import_id AND i.state IN ('waiting', 'running', 'blocked')"
+	        " JOIN music_grab g ON g.id = $3::bigint AND g.manual AND g.grabbed_by IS NOT NULL"
+	        "  AND g.album_id = a.album_id AND g.download_id = a.download_id"
+	        " WHERE a.album_id = $1::bigint AND a.download_id = $2::bigint", 3, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	album->replace = replace_new();
+	album->replace->agreed = TRUE;
+	album->replace->digest = g_strdup(axis_db_result_get_text(row, 0, 1));
+	album->replace->kept_s = row_int(row, 0, 2);
+	album->replace->begun = row_bool(row, 0, 3);
+	target->album_replace = TRUE;
+	target->album_replace_kept_s = album->replace->kept_s;
+	params[0] = axis_db_result_get_text(row, 0, 0);
+	if (!axis_db_conn_exec(conn, "SELECT f.position, f.music_file_id, f.track_id, f.recording_id, f.release_id,"
+	        " f.artist_dir, f.album_dir, f.disc_dir, f.name, f.label, EXISTS (SELECT 1 FROM music_file m"
+	        "  WHERE m.id = f.music_file_id AND m.import_id = a.import_id) OR " TAKEN_SQL ", "
+	        EXISTING_COLUMNS " FROM music_replace_file f JOIN music_replace a ON a.id = f.replace_id"
+	        " LEFT JOIN (library_file lf JOIN library_root r ON r.id = lf.root_id)"
+	        "  ON lf.id = f.file_id AND lf.inode = f.inode WHERE f.replace_id = $1::bigint ORDER BY f.position", 1,
+	        params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AgreedSong *song = g_new0(AgreedSong, 1);
+
+		song->position = (gint)row_int(rows, i, 0);
+		song->music_file = row_int(rows, i, 1);
+		song->track = row_int(rows, i, 2);
+		song->recording = row_int(rows, i, 3);
+		song->release = row_int(rows, i, 4);
+		song->artist_dir = stored_path_bytes(axis_db_result_get_text(rows, i, 5));
+		song->album_dir = stored_bytes(axis_db_result_get_text(rows, i, 6));
+		song->disc_dir = stored_bytes(axis_db_result_get_text(rows, i, 7));
+		song->name = stored_bytes(axis_db_result_get_text(rows, i, 8));
+		song->label = g_strdup(axis_db_result_get_text(rows, i, 9));
+		song->done = row_bool(rows, i, 10);
+		song->file = existing_at(rows, i, 11);
+		g_ptr_array_add(album->replace->songs, song);
+	}
+	return load_old_songs(conn, album, error);
+}
+
+/* The row of what a person confirmed is done with: every song is replaced, or
+ * the import ends with none.  With @kept, the files that went are kept as long
+ * as the page said (an import that a person dismisses part-way). */
+static gboolean
+agreed_done(
+	AxisDbConn              *conn,
+	const AxisImportTarget  *target,
+	gboolean                 kept,
+	GError                 **error
+){
+	const Album *album = target->owner_data;
+	g_autofree gchar *id = int_text(target->owner_id);
+	g_autofree gchar *download = NULL;
+	const gchar *params[2];
+
+	if (album == NULL || album->download_id <= 0)
+		return TRUE;
+	download = int_text(album->download_id);
+	params[0] = id;
+	params[1] = download;
+	if (!axis_music_fix_originals_replaced(conn, album->album_id, album->download_id, error))
+		return FALSE;
+	if (kept && !axis_db_conn_exec(conn, "UPDATE import_recycle c SET remove_after = now() + a.retention_s * interval"
+	        " '1 second' FROM music_replace a WHERE a.album_id = $1::bigint AND a.download_id = $2::bigint"
+	        " AND c.import_id = a.import_id AND c.state = 'kept' AND c.remove_after IS NULL", 2, params, NULL, error))
+		return FALSE;
+	return axis_db_conn_exec(conn, "DELETE FROM music_replace WHERE album_id = $1::bigint AND download_id = $2::bigint", 2,
+		params, NULL, error);
+}
+
 static gboolean
 resolve(
 	gpointer            data,
@@ -1107,6 +1382,8 @@ resolve(
 			g_array_append_val(target->album_own_inodes, inode);
 		}
 	}
+	if (!load_agreed(conn, album, target, error))
+		return FALSE;
 	*target_out = g_steal_pointer(&target);
 	return TRUE;
 }
@@ -1354,7 +1631,9 @@ song_had(
 	const Album *album,
 	gint64       recording
 ){
-	return g_hash_table_contains(album->had, &recording);
+	/* (A download that replaces the album's files is decided as though the
+	 * album had none.) */
+	return album->replace == NULL && g_hash_table_contains(album->had, &recording);
 }
 
 /* The words of a release for a sentence: "the release of 2019 on CD (12
@@ -1967,9 +2246,31 @@ folder_question(
 	return g_strdup("");
 }
 
+/* What link() records of a file of @media that is @track of @release. */
+static Filed *
+filed_of(
+	const AxisMediaInfo *media,
+	gint64               track,
+	gint64               recording,
+	gint64               release
+){
+	Filed *filed = g_new0(Filed, 1);
+
+	filed->track = track;
+	filed->recording = recording;
+	filed->release = release;
+	filed->format = g_strdup(axis_music_format_name(format_of_file(media)));
+	filed->codec = g_strdup(media->audio_codec);
+	filed->lossless = media->audio_lossless;
+	filed->bit_depth = media->audio_bit_depth;
+	filed->sample_rate = media->audio_sample_rate;
+	filed->bitrate = media->audio_bitrate_total;
+	filed->length_ms = media->duration_ms;
+	return filed;
+}
+
 static void
-album_decide(
-	gpointer                    data,
+decide_files(
 	const AxisImportTarget     *target,
 	const AxisImportAlbumFile  *files,
 	guint                       n_files,
@@ -1999,7 +2300,6 @@ album_decide(
 	guint i;
 	guint j;
 
-	(void)data;
 	memset(&best, 0, sizeof(best));
 	for (i = 0; i < n_files; i++) {
 		const AxisImportAlbumFile *file = &files[i];
@@ -2122,7 +2422,11 @@ album_decide(
 
 		if (album->chosen > 0 && release->id != album->chosen)
 			continue;
-		if (album->chosen == 0 && album->releases->len > AXIS_MUSIC_ASSIGN_MAX_CANDIDATES &&
+		/* (Its files are the counted release's songs, and so are those that
+		 * take their place.) */
+		if (album->replace != NULL && release->id != album->counted)
+			continue;
+		if (album->chosen == 0 && album->replace == NULL && album->releases->len > AXIS_MUSIC_ASSIGN_MAX_CANDIDATES &&
 		    (ABS(near) > 2 || (folder.media > 0 && release->media != folder.media)))
 			continue;
 		if (candidates >= AXIS_MUSIC_ASSIGN_MAX_CANDIDATES || release->tracks->len == 0)
@@ -2348,9 +2652,11 @@ album_decide(
 		gint64 widest = 0;
 		gboolean lengths = TRUE;
 
-		for (i = 0; i < album->person_dirs->len; i++)
+		for (i = 0; album->replace == NULL && i < album->person_dirs->len; i++)
 			person_dir_weigh(album, best_release, g_ptr_array_index(album->person_dirs, i), skip, holdback);
 		plan_of(album, &plan);
+		/* (Replacing the album's own files asks nothing about a person's.) */
+		plan.ask = plan.ask && album->replace == NULL;
 
 		for (i = 0; i < audio->len; i++) {
 			const AxisImportAlbumFile *file = &files[g_array_index(audio, guint, i)];
@@ -2360,7 +2666,6 @@ album_decide(
 			g_autofree gchar *path = NULL;
 			g_autofree gchar *disc = NULL;
 			AxisImportAlbumTrack *take;
-			Filed *filed;
 			gchar *slash;
 
 			if (pair->track < 0)
@@ -2417,18 +2722,7 @@ album_decide(
 			} else {
 				take->unit->album_file = g_strdup(path);
 			}
-			filed = g_new0(Filed, 1);
-			filed->track = t->id;
-			filed->recording = t->recording;
-			filed->release = best_release->id;
-			filed->format = g_strdup(axis_music_format_name(format_of_file(file->media)));
-			filed->codec = g_strdup(file->media->audio_codec);
-			filed->lossless = file->media->audio_lossless;
-			filed->bit_depth = file->media->audio_bit_depth;
-			filed->sample_rate = file->media->audio_sample_rate;
-			filed->bitrate = file->media->audio_bitrate_total;
-			filed->length_ms = file->media->duration_ms;
-			take->unit->owner_data = filed;
+			take->unit->owner_data = filed_of(file->media, t->id, t->recording, best_release->id);
 			take->unit->owner_free = (GDestroyNotify)filed_free;
 			take->unit->album_tags = album->tags;
 			take->quality_text = g_strdup(axis_music_format_name(format_of_file(file->media)));
@@ -2540,6 +2834,338 @@ album_decide(
 		album->filed_album = g_steal_pointer(&album_dir);
 	}
 	axis_music_assignment_clear(&best);
+}
+
+/* Nothing is replaced: @text (transfer full) says why. */
+static void
+not_replaced(
+	AxisImportAlbumVerdict *verdict,
+	gchar                  *text
+){
+	g_free(verdict->text);
+	verdict->text = text;
+	verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
+	verdict->code = "nothing_wanted";
+	g_ptr_array_set_size(verdict->tracks, 0);
+	verdict->left = 0;
+}
+
+static AxisImportExisting *
+existing_copy(const AxisImportExisting *file)
+{
+	AxisImportExisting *copy = g_new0(AxisImportExisting, 1);
+
+	copy->library_file_id = file->library_file_id;
+	copy->root_id = file->root_id;
+	copy->volume_id = file->volume_id;
+	copy->root_path = g_strdup(file->root_path);
+	copy->rel_path = g_strdup(file->rel_path);
+	copy->inode = file->inode;
+	copy->size = file->size;
+	copy->quality = file->quality;
+	return copy;
+}
+
+/* The folder that all of the album's files are in (bytes), when the album has
+ * none recorded and it is one below an artist's: @disc names a folder of a
+ * disc in it.  Their songs go there, not into a second folder. */
+static void
+folder_of_old(
+	Album                  *album,
+	AxisImportAlbumVerdict *verdict
+){
+	const GPtrArray *olds = album->replace->old;
+	g_autofree gchar *shared = NULL;
+	const gchar *slash;
+	guint i;
+
+	if (album->recorded != NULL)
+		return;
+	for (i = 0; i < olds->len; i++) {
+		const OldSong *old = g_ptr_array_index(olds, i);
+		g_autofree gchar *path = stored_path_bytes(old->file->rel_path);
+		gchar *last = path != NULL ? strrchr(path, '/') : NULL;
+
+		if (last == NULL || old->file->root_id != album->root_id)
+			return;
+		*last = '\0';
+		if (shared != NULL && strcmp(shared, path) != 0)
+			return;
+		if (shared == NULL)
+			shared = g_steal_pointer(&path);
+	}
+	slash = shared != NULL ? strrchr(shared, '/') : NULL;
+	if (slash == NULL)
+		return;
+	for (i = 0; i < verdict->tracks->len; i++) {
+		AxisImportUnit *unit = ((AxisImportAlbumTrack *)g_ptr_array_index(verdict->tracks, i))->unit;
+
+		if (unit->album_disc != NULL)
+			return;
+	}
+	for (i = 0; i < verdict->tracks->len; i++) {
+		AxisImportUnit *unit = ((AxisImportAlbumTrack *)g_ptr_array_index(verdict->tracks, i))->unit;
+
+		g_free(unit->album_artist);
+		g_free(unit->album_folder);
+		unit->album_artist = g_strndup(shared, (gsize)(slash - shared));
+		unit->album_folder = g_strdup(slash + 1);
+	}
+	g_free(album->filed_artist);
+	g_free(album->filed_album);
+	album->filed_artist = g_strndup(shared, (gsize)(slash - shared));
+	album->filed_album = g_strdup(slash + 1);
+	album->artist_dir_fits = album->artist != NULL && axis_music_artists_same(last_name(album->filed_artist),
+		album->artist);
+}
+
+/* The path (bytes, in the Music folder) that @unit's file gets. */
+static gchar *
+unit_path(const AxisImportUnit *unit)
+{
+	return unit->album_disc != NULL ? g_strjoin("/", unit->album_artist, unit->album_folder, unit->album_disc,
+		unit->album_file, NULL) : g_strjoin("/", unit->album_artist, unit->album_folder, unit->album_file, NULL);
+}
+
+/* The files that the decision takes against those the album has: each song's
+ * one file, which may go, and a name for the new one that no other song's file
+ * has.  Else nothing is replaced, and it says why. */
+static void
+replace_pair(
+	Album                      *album,
+	const AxisImportAlbumFile  *files,
+	guint                       n_files,
+	AxisImportAlbumVerdict     *verdict
+){
+	Replace *replace = album->replace;
+	g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+	g_autoptr(GString) stated = g_string_new(NULL);
+	const Release *release = NULL;
+	guint i;
+	guint k;
+
+	for (i = 0; i < album->releases->len; i++) {
+		const Release *one = g_ptr_array_index(album->releases, i);
+
+		if (one->id == album->counted)
+			release = one;
+	}
+	if (release == NULL || verdict->tracks->len != release->tracks->len || verdict->left > 0) {
+		not_replaced(verdict, g_strdup_printf("The download does not have exactly one file for each of the %u songs of "
+			"%s.", release != NULL ? release->tracks->len : 0, album->title));
+		return;
+	}
+	folder_of_old(album, verdict);
+	g_string_append_printf(stated, "album:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%d:%" G_GINT64_FORMAT "\n",
+		album->album_id, album->counted, album->tags, replace->kept_s);
+	for (i = 0; i < verdict->tracks->len; i++) {
+		AxisImportAlbumTrack *take = g_ptr_array_index(verdict->tracks, i);
+		Filed *filed = take->unit->owner_data;
+		const AxisImportAlbumFile *file = NULL;
+		g_autofree gchar *path = NULL;
+		g_autofree gchar *old_path = NULL;
+		g_autofree gchar *shown = NULL;
+		OldSong *old = NULL;
+
+		/* Its own track's file first, then one of the same recording. */
+		for (k = 0; k < replace->old->len && old == NULL; k++) {
+			OldSong *one = g_ptr_array_index(replace->old, k);
+
+			if (!one->used && one->track == filed->track)
+				old = one;
+		}
+		for (k = 0; k < replace->old->len && old == NULL; k++) {
+			OldSong *one = g_ptr_array_index(replace->old, k);
+
+			if (!one->used && one->recording == filed->recording)
+				old = one;
+		}
+		if (old == NULL || !old->present || old->file->inode <= 0) {
+			not_replaced(verdict, g_strdup_printf("The library has no file of %s now.", take->unit->label));
+			return;
+		}
+		old->used = TRUE;
+		shown = axis_library_name_display(old->file->rel_path);
+		if (!old->keep) {
+			not_replaced(verdict, g_strdup_printf("%s is in a library folder that Axis does not keep.", shown));
+			return;
+		}
+		if (old->nlink > 1 || old->pinned) {
+			not_replaced(verdict, g_strdup_printf("%s has another name on its disk (a hard link, as a download that "
+				"still seeds has), and Axis moves no such file.", shown));
+			return;
+		}
+		/* The old file's own name in other letters or another Unicode form is
+		 * the name the new one gets: never two beside each other. */
+		path = unit_path(take->unit);
+		old_path = stored_path_bytes(old->file->rel_path);
+		if (old_path != NULL && old->file->root_id == album->root_id && strcmp(path, old_path) != 0 &&
+		    strchr(old_path, '/') != NULL) {
+			gsize folder = (gsize)(last_name(path) - path);
+
+			if (folder == (gsize)(last_name(old_path) - old_path) && strncmp(path, old_path, folder) == 0 &&
+			    same_folded(last_name(path), last_name(old_path))) {
+				g_free(take->unit->album_file);
+				take->unit->album_file = g_strdup(last_name(old_path));
+				g_free(path);
+				path = unit_path(take->unit);
+			}
+		}
+		for (k = 0; k < replace->old->len; k++) {
+			const OldSong *other = g_ptr_array_index(replace->old, k);
+			g_autofree gchar *its = other != old ? stored_path_bytes(other->file->rel_path) : NULL;
+
+			if (its != NULL && other->file->root_id == album->root_id && same_folded(path, its)) {
+				g_autofree gchar *name = axis_library_name_display(other->file->rel_path);
+
+				not_replaced(verdict, g_strdup_printf("The new file of %s would get the name of another song's file, "
+					"%s. Rename this album's files first (Rename albums), then come back.", take->unit->label, name));
+				return;
+			}
+		}
+		filed->music_file = old->music_file;
+		g_ptr_array_set_size(take->unit->existing, 0);
+		g_ptr_array_add(take->unit->existing, existing_copy(old->file));
+		for (k = 0; k < n_files && file == NULL; k++) {
+			if (files[k].position == take->position)
+				file = &files[k];
+		}
+		g_string_append_printf(stated, "new:%d:%s:%s:%" G_GUINT64_FORMAT ":%s:%" G_GINT64_FORMAT ":%s\n", take->position,
+			file != NULL ? file->dir : "", file != NULL ? file->name : "", file != NULL ? file->size : 0,
+			take->quality_text != NULL ? take->quality_text : "", filed->track, path);
+		g_string_append_printf(stated, "old:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%"
+			G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%s\n", old->music_file, old->file->library_file_id, old->file->root_id,
+			old->file->inode, old->file->size, old->file->rel_path);
+	}
+	for (k = 0; k < replace->old->len; k++) {
+		const OldSong *old = g_ptr_array_index(replace->old, k);
+		g_autofree gchar *shown = NULL;
+
+		if (old->used)
+			continue;
+		shown = axis_library_name_display(old->file->rel_path);
+		not_replaced(verdict, g_strdup_printf("The album also has %s, for which the download has no file.", shown));
+		return;
+	}
+	g_checksum_update(sum, (const guchar *)stated->str, (gssize)stated->len);
+	g_free(replace->stated);
+	replace->stated = g_strdup(g_checksum_get_string(sum));
+}
+
+/* What a person confirmed, once an earlier run replaced a song of it: the rest
+ * as the record says, whatever the decision would be now. */
+static void
+replace_go_on(
+	Album                      *album,
+	const AxisImportAlbumFile  *files,
+	guint                       n_files,
+	AxisImportAlbumVerdict     *verdict
+){
+	guint i;
+	guint k;
+
+	for (i = 0; i < album->replace->songs->len; i++) {
+		const AgreedSong *song = g_ptr_array_index(album->replace->songs, i);
+		const AxisImportAlbumFile *file = NULL;
+		AxisImportAlbumTrack *take;
+		Filed *filed;
+
+		for (k = 0; k < n_files && file == NULL; k++) {
+			if (files[k].position == song->position && files[k].kind == AXIS_IMPORT_FILE_AUDIO && files[k].media != NULL)
+				file = &files[k];
+		}
+		if (file == NULL || song->artist_dir == NULL || song->album_dir == NULL || song->name == NULL) {
+			not_replaced(verdict, g_strdup_printf("The download does not have the file of %s any more.", song->label));
+			return;
+		}
+		/* (Written by Fix tags since, or put there by a person: it is not the
+		 * file that they said may go, and the song keeps it.) */
+		if (!song->done && song->file == NULL) {
+			not_replaced(verdict, g_strdup_printf("The album's file of %s is not the one that was there when you "
+				"confirmed.", song->label));
+			return;
+		}
+		take = g_new0(AxisImportAlbumTrack, 1);
+		take->position = song->position;
+		take->quality_text = g_strdup(axis_music_format_name(format_of_file(file->media)));
+		take->unit = axis_import_unit_new();
+		take->unit->label = g_strdup(song->label);
+		take->unit->album_artist = g_strdup(song->artist_dir);
+		take->unit->album_folder = g_strdup(song->album_dir);
+		take->unit->album_disc = g_strdup(song->disc_dir);
+		take->unit->album_file = g_strdup(song->name);
+		take->unit->album_tags = album->tags;
+		if (song->file != NULL)
+			g_ptr_array_add(take->unit->existing, existing_copy(song->file));
+		filed = filed_of(file->media, song->track, song->recording, song->release);
+		filed->music_file = song->music_file;
+		take->unit->owner_data = filed;
+		take->unit->owner_free = (GDestroyNotify)filed_free;
+		g_ptr_array_add(verdict->tracks, take);
+		album->matched = song->release;
+		if (i == 0) {
+			g_free(album->filed_artist);
+			g_free(album->filed_album);
+			album->filed_artist = g_strdup(song->artist_dir);
+			album->filed_album = g_strdup(song->album_dir);
+			album->artist_dir_fits = album->artist != NULL && axis_music_artists_same(last_name(song->artist_dir),
+				album->artist);
+		}
+	}
+	if (verdict->tracks->len == 0) {
+		not_replaced(verdict, g_strdup("The album is not as it was when you confirmed."));
+		return;
+	}
+	verdict->outcome = AXIS_IMPORT_ALBUM_TAKE;
+}
+
+static void
+album_decide(
+	gpointer                    data,
+	const AxisImportTarget     *target,
+	const AxisImportAlbumFile  *files,
+	guint                       n_files,
+	gchar                     **overrides,
+	AxisImportAlbumVerdict     *verdict
+){
+	Album *album = target->owner_data;
+	const gchar *code;
+
+	(void)data;
+	if (album->replace == NULL) {
+		decide_files(target, files, n_files, overrides, verdict);
+		return;
+	}
+	/* Replacing the album's files (task 8.15): only files that surely are the
+	 * album's songs, each one, so nothing that a person overrode counts, and
+	 * nothing is asked or refused: they stay with their download. */
+	if (album->replace->agreed && album->replace->begun) {
+		replace_go_on(album, files, n_files, verdict);
+		return;
+	}
+	decide_files(target, files, n_files, NULL, verdict);
+	code = verdict->code;
+	if (verdict->outcome == AXIS_IMPORT_ALBUM_TAKE)
+		replace_pair(album, files, n_files, verdict);
+	else if (g_strcmp0(code, "music_part") == 0)
+		not_replaced(verdict, g_strdup_printf("The download does not have every song of %s.", album->title));
+	else if (g_strcmp0(code, "music_near") == 0 || g_strcmp0(code, "music_far") == 0 ||
+	         g_strcmp0(code, "music_no_match") == 0)
+		not_replaced(verdict, g_strdup_printf("The download's files do not all surely fit the songs of %s, by title and "
+			"length.", album->title));
+	else if (g_strcmp0(code, "music_tags_say_other") == 0)
+		not_replaced(verdict, g_strdup("The tags of the download's files name another album of MusicBrainz's."));
+	else
+		not_replaced(verdict, verdict->text != NULL ? g_strdup(verdict->text) : g_strdup("The download's files cannot be "
+			"matched to the album's songs."));
+	if (album->replace->agreed && (verdict->outcome != AXIS_IMPORT_ALBUM_TAKE ||
+	    g_strcmp0(album->replace->stated, album->replace->digest) != 0)) {
+		g_autofree gchar *why = verdict->outcome != AXIS_IMPORT_ALBUM_TAKE ? g_strdup(verdict->text) :
+			g_strdup("What replacing does is not what the page said when you confirmed.");
+
+		not_replaced(verdict, g_strdup_printf("%s Something changed after you "
+			"confirmed. To see what replacing would do now, open this import's page.", why));
+	}
 }
 
 /* ── A song's tags (design.md section 8) ────────────────────────── */
@@ -2821,6 +3447,49 @@ link_file(
 			target->label != NULL ? target->label : "The album");
 		return FALSE;
 	}
+	params[4] = filed->format;
+	params[5] = filed->codec != NULL && strlen(filed->codec) <= 40 ? filed->codec : NULL;
+	params[6] = filed->lossless < 0 ? NULL : filed->lossless ? "true" : "false";
+	params[7] = bit_depth;
+	params[8] = rate;
+	params[9] = bitrate;
+	params[10] = length;
+	params[11] = grab;
+	params[12] = import;
+	params[13] = release;
+	params[14] = tags;
+	params[15] = tags_note;
+	/* (Tasks 8.15 and 8.18.)  The new file of a song whose file a person had
+	 * replaced: the song's own row names it from now on, with all that hangs on
+	 * the row, and the old file's row in the index goes without it.  The track
+	 * stays the row's own when the counted release changed meanwhile: the new
+	 * file is the same song's. */
+	if (filed->music_file > 0) {
+		g_autoptr(AxisDbResult) kept = NULL;
+		g_autofree gchar *song = int_text(filed->music_file);
+		const gchar *more[17];
+
+		memcpy(more, params, sizeof(params));
+		more[16] = song;
+		/* (What a scan made of the new file, when it found it before a run
+		 * that died could record it.) */
+		if (!axis_db_conn_exec(conn, "DELETE FROM music_file WHERE file_id = $2::bigint AND id <> $1::bigint", 2,
+		        (const gchar *[]){ song, file }, NULL, error) ||
+		    !axis_db_conn_exec(conn, "UPDATE music_file f SET file_id = $2::bigint,"
+		        " track_id = CASE WHEN n.counted THEN $3::bigint ELSE coalesce(f.track_id, $3::bigint) END,"
+		        " recording_id = CASE WHEN n.counted THEN $4::bigint ELSE coalesce(f.recording_id, $4::bigint) END,"
+		        " track_by = CASE WHEN n.counted THEN NULL ELSE f.track_by END, format = $5, codec = $6,"
+		        " lossless = $7::boolean, bit_depth = $8::integer, sample_rate = $9::integer, bitrate = $10::bigint,"
+		        " length_ms = $11::integer, length_off_ms = NULL, sha256 = NULL, tags = $15, tags_note = $16, came = 'import',"
+		        " grab_id = $12::bigint, import_id = $13::bigint, release_name = $14, filed_at = now()"
+		        " FROM (SELECT coalesce((SELECT t.release_id FROM meta_music_track t WHERE t.id = $3::bigint) = "
+		        AXIS_MUSIC_COUNTED_SQL ", false) AS counted FROM music_album a WHERE a.id = $1::bigint) n"
+		        " WHERE f.id = $17::bigint AND f.album_id = $1::bigint RETURNING f.id", 17, more, &kept, error))
+			return FALSE;
+		/* (Gone since, with its album's link: filed as any song.) */
+		if (axis_db_result_get_n_rows(kept) > 0)
+			return axis_library_hand_unlink_clear(conn, linked->library_file_id, error);
+	}
 	/* (R10.)  A person chose a release, or dropped it, since this import took
 	 * the song's track: the album's songs are matched to another release's
 	 * tracks now, by which this one may be a song that it has.  The choice
@@ -2852,18 +3521,6 @@ link_file(
 			"files no second copy", target->label != NULL ? target->label : "The album", shown);
 		return FALSE;
 	}
-	params[4] = filed->format;
-	params[5] = filed->codec != NULL && strlen(filed->codec) <= 40 ? filed->codec : NULL;
-	params[6] = filed->lossless < 0 ? NULL : filed->lossless ? "true" : "false";
-	params[7] = bit_depth;
-	params[8] = rate;
-	params[9] = bitrate;
-	params[10] = length;
-	params[11] = grab;
-	params[12] = import;
-	params[13] = release;
-	params[14] = tags;
-	params[15] = tags_note;
 	if (!axis_db_conn_exec(conn, "INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec,"
 	        " lossless, bit_depth, sample_rate, bitrate, length_ms, grab_id, import_id, release_name, tags, tags_note)"
 	        " VALUES ($1::bigint, $2::bigint, $3::bigint, $4::bigint, $5, $6, $7::boolean, $8::integer, $9::integer,"
@@ -2936,6 +3593,8 @@ finished(
 		        " ON CONFLICT (artist_id, root_id) DO NOTHING", 3, params, NULL, error))
 			return FALSE;
 	}
+	if (complete && !agreed_done(conn, target, FALSE, error))
+		return FALSE;
 	if (grab == NULL)
 		return TRUE;
 	params[0] = grab;
@@ -2959,6 +3618,8 @@ dismissed(
 
 	(void)data;
 	(void)user;
+	if (!agreed_done(conn, target, TRUE, error))
+		return FALSE;
 	if (grab == NULL)
 		return TRUE;
 	params[0] = grab;
@@ -2983,6 +3644,8 @@ download_deleted(
 
 	if (self->acquire == NULL)
 		return dismissed(data, conn, target, user, error);
+	if (!agreed_done(conn, target, TRUE, error))
+		return FALSE;
 	return axis_acquire_grab_deleted(self->acquire, conn, target->owner_id, target->grab_id, target->grab_release, user,
 		block, error);
 }
@@ -3004,6 +3667,8 @@ stuck(
 
 	(void)data;
 	(void)code;
+	if (!agreed_done(conn, target, TRUE, error))
+		return FALSE;
 	if (grab == NULL)
 		return TRUE;
 	params[0] = grab;
@@ -3032,6 +3697,659 @@ block_state(
 	state->by = g_steal_pointer(&got.by);
 	state->since_us = got.since_us;
 	axis_acquire_block_state_clear(&got);
+	return TRUE;
+}
+
+/* ── Replace this album's files with these (task 8.15): the page ── */
+
+void
+axis_music_replace_free(AxisMusicReplace *plan)
+{
+	if (plan == NULL)
+		return;
+	g_free(plan->label);
+	g_free(plan->title);
+	g_free(plan->release_name);
+	g_free(plan->why);
+	g_free(plan->folder);
+	g_free(plan->root_name);
+	g_free(plan->digest);
+	g_clear_pointer(&plan->songs, g_ptr_array_unref);
+	g_clear_pointer(&plan->disks, g_ptr_array_unref);
+	if (plan->verdict != NULL) {
+		axis_import_album_verdict_clear(plan->verdict);
+		g_free(plan->verdict);
+	}
+	axis_import_target_free(plan->target);
+	g_free(plan);
+}
+
+static void import_error(GError *local, GError **error);
+
+static void
+replace_song_free(gpointer data)
+{
+	AxisMusicReplaceSong *song = data;
+
+	g_free(song->label);
+	g_free(song->old_name);
+	g_free(song->old_format);
+	g_free(song->new_name);
+	g_free(song->new_format);
+	g_free(song->named);
+	g_free(song);
+}
+
+/* The files of import @import (its rows), as the run showed them to
+ * album_decide(). */
+static gboolean
+import_files(
+	AxisDbConn    *conn,
+	const gchar   *import,
+	const gchar   *source_path,
+	GPtrArray     *keep,
+	GPtrArray     *medias,
+	GArray       **files,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GArray) out = g_array_new(FALSE, TRUE, sizeof(AxisImportAlbumFile));
+	const gchar *params[1] = { import };
+	guint i;
+
+	if (!axis_db_conn_exec(conn, "SELECT position, path, coalesce(size, 0), audio::text FROM import_file"
+	        " WHERE import_id = $1::bigint ORDER BY position", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		const gchar *path = axis_db_result_get_text(rows, i, 1);
+		g_autoptr(GString) bytes = NULL;
+		AxisImportAlbumFile file;
+		const gchar *whole;
+		const gchar *slash;
+		const gchar *name;
+
+		if (path == NULL || !axis_library_name_decode(path, &bytes) || memchr(bytes->str, '\0', bytes->len) != NULL)
+			continue;
+		/* (The download was that one file.) */
+		whole = bytes->len > 0 ? bytes->str : last_name(source_path);
+		slash = strrchr(whole, '/');
+		name = slash != NULL ? slash + 1 : whole;
+		memset(&file, 0, sizeof(file));
+		file.position = (gint)row_int(rows, i, 0);
+		file.kind = axis_import_file_kind(name, strlen(name));
+		if (file.kind == AXIS_IMPORT_FILE_IGNORED)
+			continue;
+		if (file.kind == AXIS_IMPORT_FILE_OTHER && axis_import_audio_extension(name, strlen(name)))
+			file.kind = AXIS_IMPORT_FILE_AUDIO;
+		{
+			g_autofree gchar *dir = slash != NULL ? g_strndup(whole, (gsize)(slash - whole)) : g_strdup("");
+
+			g_ptr_array_add(keep, g_utf8_make_valid(dir, -1));
+			file.dir = g_ptr_array_index(keep, keep->len - 1);
+			g_ptr_array_add(keep, g_utf8_make_valid(name, -1));
+			file.name = g_ptr_array_index(keep, keep->len - 1);
+		}
+		file.size = (guint64)MAX(row_int(rows, i, 2), 0);
+		if (file.kind == AXIS_IMPORT_FILE_AUDIO) {
+			AxisMediaInfo *media = axis_import_album_media_read(axis_db_result_get_text(rows, i, 3));
+
+			if (media != NULL)
+				g_ptr_array_add(medias, media);
+			file.probed = media != NULL;
+			file.probe_ok = media != NULL;
+			file.media = media;
+		}
+		g_array_append_val(out, file);
+	}
+	*files = g_steal_pointer(&out);
+	return TRUE;
+}
+
+/* A file of the library, of no song of the album, that has the name a new file
+ * would get (or the same in other letters): *@why. */
+static gboolean
+names_free(
+	AxisDbConn        *conn,
+	AxisMusicReplace  *plan,
+	GError           **error
+){
+	const Album *album = plan->target->owner_data;
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autofree gchar *root = int_text(album->root_id);
+	g_autofree gchar *id = int_text(album->album_id);
+	guint i;
+	guint k;
+
+	for (i = 0; i < plan->verdict->tracks->len && plan->why == NULL; i++) {
+		const AxisImportUnit *unit = ((const AxisImportAlbumTrack *)g_ptr_array_index(plan->verdict->tracks, i))->unit;
+		g_autofree gchar *path = unit_path(unit);
+		g_autofree gchar *folder = g_strndup(path, (gsize)(last_name(path) - path));
+		g_autofree gchar *stored = NULL;
+		g_autoptr(AxisDbResult) rows = NULL;
+		const gchar *params[3];
+
+		if (!g_hash_table_add(seen, g_strdup(folder)))
+			continue;
+		folder[strlen(folder) - 1] = '\0';
+		stored = bytes_path_stored(folder);
+		params[0] = root;
+		params[1] = stored;
+		params[2] = id;
+		if (!axis_db_conn_exec(conn, "SELECT lf.rel_path FROM library_file lf WHERE lf.root_id = $1::bigint"
+		        " AND left(lf.rel_path, char_length($2) + 1) = $2 || '/' AND lf.state = 'present'"
+		        " AND position('/' in substr(lf.rel_path, char_length($2) + 2)) = 0"
+		        " AND NOT EXISTS (SELECT 1 FROM music_file m WHERE m.file_id = lf.id AND m.album_id = $3::bigint)", 3,
+		        params, &rows, error))
+			return FALSE;
+		for (k = 0; k < axis_db_result_get_n_rows(rows) && plan->why == NULL; k++) {
+			g_autofree gchar *its = stored_path_bytes(axis_db_result_get_text(rows, k, 0));
+			guint t;
+
+			for (t = 0; its != NULL && t < plan->verdict->tracks->len && plan->why == NULL; t++) {
+				const AxisImportUnit *other = ((const AxisImportAlbumTrack *)g_ptr_array_index(plan->verdict->tracks,
+					t))->unit;
+				g_autofree gchar *wanted = unit_path(other);
+				g_autofree gchar *shown = NULL;
+
+				if (!same_folded(wanted, its))
+					continue;
+				shown = axis_library_name_display(axis_db_result_get_text(rows, k, 0));
+				plan->why = g_strdup_printf("The new file of %s would get the name of %s, which is no song of this album. "
+					"Move that file away first.", other->label, shown);
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* What the page lists of a decision that takes the files. */
+static void
+replace_list(
+	AxisMusicReplace  *plan,
+	const GArray      *files
+){
+	const Album *album = plan->target->owner_data;
+	g_autoptr(GHashTable) disks = g_hash_table_new(g_int64_hash, g_int64_equal);
+	guint i;
+	guint k;
+
+	for (i = 0; i < plan->verdict->tracks->len; i++) {
+		const AxisImportAlbumTrack *take = g_ptr_array_index(plan->verdict->tracks, i);
+		const AxisImportExisting *old = g_ptr_array_index(take->unit->existing, 0);
+		const Filed *filed = take->unit->owner_data;
+		AxisMusicReplaceSong *song = g_new0(AxisMusicReplaceSong, 1);
+		g_autofree gchar *path = unit_path(take->unit);
+		g_autofree gchar *stored = bytes_path_stored(path);
+
+		song->label = g_strdup(take->unit->label);
+		song->old_name = axis_library_name_display(old->rel_path);
+		song->old_size = (guint64)MAX(old->size, 0);
+		for (k = 0; k < album->replace->old->len; k++) {
+			const OldSong *one = g_ptr_array_index(album->replace->old, k);
+
+			if (one->music_file == filed->music_file)
+				song->old_format = g_strdup(one->format);
+		}
+		for (k = 0; k < files->len; k++) {
+			const AxisImportAlbumFile *file = &g_array_index(files, AxisImportAlbumFile, k);
+
+			if (file->position != take->position)
+				continue;
+			song->new_name = file->dir[0] != '\0' ? g_strconcat(file->dir, "/", file->name, NULL) : g_strdup(file->name);
+			song->new_size = file->size;
+		}
+		song->new_format = g_strdup(take->quality_text);
+		song->named = axis_library_name_display(stored);
+		plan->old_size += song->old_size;
+		plan->new_size += song->new_size;
+		g_ptr_array_add(plan->songs, song);
+		if (!g_hash_table_contains(disks, &old->volume_id)) {
+			g_hash_table_add(disks, (gpointer)&old->volume_id);
+			g_ptr_array_add(plan->disks, g_memdup2(&old->volume_id, sizeof(gint64)));
+		}
+		if (plan->folder == NULL) {
+			g_autofree gchar *folder = g_strconcat(take->unit->album_artist, "/", take->unit->album_folder, NULL);
+			g_autofree gchar *folder_stored = bytes_path_stored(folder);
+
+			plan->folder = axis_library_name_display(folder_stored);
+		}
+	}
+}
+
+/*
+ * What replacing the files of import @import_id's album with its download's
+ * does, or why it cannot be done, read on @conn.  *@plan stays %NULL when there
+ * is nothing to say: the import is not one that ended because the album had
+ * every song, or Axis grabbed its download by itself.
+ */
+static gboolean
+replace_read(
+	AxisMusic          *self,
+	AxisDbConn         *conn,
+	gint64              import_id,
+	AxisMusicReplace  **plan_out,
+	GError            **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) busy = NULL;
+	g_autoptr(AxisDbResult) root = NULL;
+	g_autoptr(AxisMusicReplace) plan = NULL;
+	g_autoptr(GPtrArray) keep = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) medias = g_ptr_array_new_with_free_func((GDestroyNotify)axis_media_info_free);
+	g_autoptr(GArray) files = NULL;
+	g_autofree gchar *import = int_text(import_id);
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *album_text = NULL;
+	const gchar *params[1] = { import };
+	Album *album;
+	gboolean renames = FALSE;
+	guint i;
+
+	*plan_out = NULL;
+	if (!axis_db_conn_exec(conn, "SELECT i.download_id, i.owner_id, coalesce(i.source_volume_id, 0), i.source_path,"
+	        " d.state = 'completed', g.id, g.release_name FROM import i JOIN download d ON d.id = i.download_id"
+	        " JOIN LATERAL (SELECT * FROM music_grab o WHERE o.download_id = i.download_id"
+	        "  ORDER BY o.closed_at IS NULL DESC, o.id DESC LIMIT 1) g ON g.album_id = i.owner_id"
+	        " WHERE i.id = $1::bigint AND i.module = '" AXIS_MUSIC_MODULE_ID "' AND i.state = 'dismissed'"
+	        " AND i.reason = 'nothing_wanted' AND g.manual AND g.grabbed_by IS NOT NULL"
+	        " AND g.closed_at IS NOT NULL AND g.close_reason = 'not_imported'", 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	plan = g_new0(AxisMusicReplace, 1);
+	plan->import_id = import_id;
+	plan->download_id = row_int(row, 0, 0);
+	plan->album_id = row_int(row, 0, 1);
+	plan->grab_id = row_int(row, 0, 5);
+	plan->release_name = g_strdup(axis_db_result_get_text(row, 0, 6));
+	plan->songs = g_ptr_array_new_with_free_func(replace_song_free);
+	plan->disks = g_ptr_array_new_with_free_func(g_free);
+	if (!resolve(self, conn, plan->download_id, plan->album_id, &plan->target, &problem, error))
+		return FALSE;
+	if (plan->target == NULL)
+		return TRUE;
+	album = plan->target->owner_data;
+	/* (Only an album that has every song: one that lacks some is filled by an
+	 * import as ever, which replaces nothing.) */
+	if (album->counted <= 0 || album->counted_songs->len == 0)
+		return TRUE;
+	for (i = 0; i < album->counted_songs->len; i++) {
+		if (!g_hash_table_contains(album->had, &g_array_index(album->counted_songs, gint64, i)))
+			return TRUE;
+	}
+	plan->label = g_strdup(plan->target->label);
+	plan->title = g_strdup(album->title);
+	plan->tags = album->tags;
+	plan->kept_s = axis_music_recycle_retention(self);
+	replace_free(album->replace);
+	album->replace = replace_new();
+	album->replace->kept_s = plan->kept_s;
+	plan->target->album_replace = TRUE;
+	if (!load_old_songs(conn, album, error))
+		return FALSE;
+	album_text = int_text(plan->album_id);
+	params[0] = album_text;
+	if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM music_tag_album WHERE album_id = $1::bigint AND state IN"
+	        " ('writing', 'putting_back')), EXISTS (SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "'"
+	        " AND owner_id = $1::bigint AND state IN ('waiting', 'running', 'blocked')), EXISTS (SELECT 1 FROM music_grab"
+	        " WHERE album_id = $1::bigint AND closed_at IS NULL)", 1, params, &busy, error) ||
+	    !axis_music_move_in_hand(conn, plan->album_id, &renames, error) ||
+	    !axis_db_conn_exec(conn, "SELECT r.name, r.mode = 'keep' FROM music_album a JOIN library_root r ON r.id = a.root_id"
+	        " WHERE a.id = $1::bigint", 1, params, &root, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(root) > 0)
+		plan->root_name = g_strdup(axis_db_result_get_text(root, 0, 0));
+	if (plan->kept_s <= 0) {
+		plan->why = g_strdup("Keep files replaced by an upgrade for is 0 (Settings, Imports; import.recycle_retention), "
+			"so the album's files would be deleted at once, and nobody could get them back. Set it to a time first.");
+	} else if (self->storage != NULL && axis_storage_is_read_only_mode(self->storage)) {
+		plan->why = g_strdup("Read-only storage is on (Settings, Storage; storage.read_only), and Axis writes nothing to "
+			"any disk while it is.");
+	} else if (row_bool(busy, 0, 0)) {
+		plan->why = g_strdup("Fix tags is writing or putting back this album's files. Come back when that is done.");
+	} else if (renames) {
+		plan->why = g_strdup("Axis is renaming this album's files, or renamed them only in part. Come back when that is "
+			"done.");
+	} else if (row_bool(busy, 0, 1) || row_bool(busy, 0, 2)) {
+		plan->why = g_strdup("Another download or import of this album is open. Come back when it is done.");
+	} else if (plan->root_name == NULL || !row_bool(root, 0, 1)) {
+		plan->why = g_strdup("The album has no Music folder that Axis files songs into. Choose one on the album's page.");
+	} else if (!row_bool(row, 0, 4)) {
+		plan->why = g_strdup("Its download client does not have the download any more.");
+	} else {
+		g_autoptr(AxisVolumeInfo) volume = self->storage != NULL ? axis_storage_get_volume(self->storage,
+			row_int(row, 0, 2)) : NULL;
+		g_autoptr(GString) source = NULL;
+
+		(void)axis_library_name_decode(axis_db_result_get_text(row, 0, 3) != NULL ? axis_db_result_get_text(row, 0, 3) :
+			"", &source);
+		if (volume != NULL && volume->path != NULL && source != NULL) {
+			g_autofree gchar *path = g_build_filename(volume->path, source->str, NULL);
+
+			if (!g_file_test(path, G_FILE_TEST_EXISTS))
+				plan->why = g_strdup("The download's files are not on the disk any more.");
+		}
+	}
+	if (plan->why == NULL) {
+		if (!import_files(conn, import, axis_db_result_get_text(row, 0, 3), keep, medias, &files, error))
+			return FALSE;
+		plan->verdict = g_new0(AxisImportAlbumVerdict, 1);
+		axis_import_album_verdict_init(plan->verdict);
+		album_decide(self, plan->target, (const AxisImportAlbumFile *)(gpointer)files->data, files->len, NULL,
+			plan->verdict);
+		if (plan->verdict->outcome != AXIS_IMPORT_ALBUM_TAKE)
+			plan->why = g_strdup(plan->verdict->text);
+		else if (!names_free(conn, plan, error))
+			return FALSE;
+	}
+	if (plan->why == NULL) {
+		AxisMusicFixOriginals originals;
+		g_autofree gchar *of = g_strdup_printf("{%" G_GINT64_FORMAT "}", plan->album_id);
+
+		if (!axis_music_fix_originals_of(conn, of, &originals, error))
+			return FALSE;
+		plan->originals = originals.files;
+		replace_list(plan, files);
+		plan->digest = g_strdup(album->replace->stated);
+	}
+	*plan_out = g_steal_pointer(&plan);
+	return TRUE;
+}
+
+/* The files that go, each as the library has it on its disk now. */
+static void
+replace_look_disk(
+	AxisMusic         *self,
+	AxisMusicReplace  *plan
+){
+	guint i;
+
+	for (i = 0; plan->why == NULL && i < plan->verdict->tracks->len; i++) {
+		const AxisImportUnit *unit = ((const AxisImportAlbumTrack *)g_ptr_array_index(plan->verdict->tracks, i))->unit;
+		const AxisImportExisting *old = g_ptr_array_index(unit->existing, 0);
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *shown = NULL;
+
+		if (axis_import_look_duplicate(self->import, old, &local))
+			continue;
+		shown = axis_library_name_display(old->rel_path);
+		plan->why = g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ? g_strdup_printf("%s is not where the "
+			"library has it. Scan the library, then come back.", shown) : g_strdup_printf("%s cannot be replaced now: "
+			"%s", shown, local->message);
+		g_clear_pointer(&plan->digest, g_free);
+	}
+}
+
+gboolean
+axis_music_replace_read(
+	AxisMusic          *self,
+	gint64              import_id,
+	AxisMusicReplace  **plan,
+	GError            **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && plan != NULL, FALSE);
+
+	*plan = NULL;
+	if (self->import == NULL)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = replace_read(self, conn, import_id, plan, error);
+	axis_db_pool_release(self->pool, conn);
+	if (ok && *plan != NULL)
+		replace_look_disk(self, *plan);
+	return ok;
+}
+
+/* The rows of what @plan says, as a person confirmed it. */
+static gboolean
+replace_record(
+	AxisDbConn              *conn,
+	const AxisMusicReplace  *plan,
+	const gchar             *user,
+	GError                 **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *album = int_text(plan->album_id);
+	g_autofree gchar *download = int_text(plan->download_id);
+	g_autofree gchar *import = int_text(plan->import_id);
+	g_autofree gchar *kept = int_text(plan->kept_s);
+	g_autofree gchar *id = NULL;
+	const gchar *params[14];
+	guint i;
+
+	params[0] = album;
+	params[1] = download;
+	params[2] = import;
+	params[3] = plan->digest;
+	params[4] = kept;
+	params[5] = user;
+	/* (One of an import that ended without it.) */
+	if (!axis_db_conn_exec(conn, "DELETE FROM music_replace WHERE album_id = $1::bigint AND download_id = $2::bigint", 2,
+	        params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "INSERT INTO music_replace (album_id, download_id, import_id, digest, retention_s,"
+	        " agreed_by) VALUES ($1::bigint, $2::bigint, $3::bigint, $4, $5::bigint, $6) RETURNING id", 6, params, &row,
+	        error))
+		return FALSE;
+	id = g_strdup(axis_db_result_get_text(row, 0, 0));
+	for (i = 0; i < plan->verdict->tracks->len; i++) {
+		const AxisImportAlbumTrack *take = g_ptr_array_index(plan->verdict->tracks, i);
+		const AxisImportUnit *unit = take->unit;
+		const AxisImportExisting *old = g_ptr_array_index(unit->existing, 0);
+		const Filed *filed = unit->owner_data;
+		g_autofree gchar *position = int_text(take->position);
+		g_autofree gchar *song = int_text(filed->music_file);
+		g_autofree gchar *file = int_text(old->library_file_id);
+		g_autofree gchar *inode = int_text(old->inode);
+		g_autofree gchar *size = int_text(old->size);
+		g_autofree gchar *track = int_text(filed->track);
+		g_autofree gchar *recording = int_text(filed->recording);
+		g_autofree gchar *release = int_text(filed->release);
+		g_autofree gchar *artist_dir = bytes_path_stored(unit->album_artist);
+		g_autofree gchar *album_dir = bytes_stored(unit->album_folder);
+		g_autofree gchar *disc_dir = unit->album_disc != NULL ? bytes_stored(unit->album_disc) : NULL;
+		g_autofree gchar *name = bytes_stored(unit->album_file);
+
+		params[0] = id;
+		params[1] = position;
+		params[2] = song;
+		params[3] = file;
+		params[4] = inode;
+		params[5] = size;
+		params[6] = track;
+		params[7] = recording;
+		params[8] = release;
+		params[9] = artist_dir;
+		params[10] = album_dir;
+		params[11] = disc_dir;
+		params[12] = name;
+		params[13] = unit->label;
+		if (!axis_db_conn_exec(conn, "INSERT INTO music_replace_file (replace_id, position, music_file_id, file_id, inode,"
+		        " size, track_id, recording_id, release_id, artist_dir, album_dir, disc_dir, name, label) VALUES"
+		        " ($1::bigint, $2::integer, $3::bigint, $4::bigint, $5::bigint, $6::bigint, $7::bigint, $8::bigint,"
+		        " $9::bigint, $10, $11, $12, $13, $14)", 14, params, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+replace_refuse(
+	GError         **error,
+	AxisMusicError   code,
+	const gchar     *text
+){
+	g_set_error_literal(error, AXIS_MUSIC_ERROR, code, text);
+	return FALSE;
+}
+
+gboolean
+axis_music_replacing(
+	AxisDbConn          *conn,
+	gint64               album_id,
+	AxisMusicReplacing  *state,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(album_id);
+	const gchar *params[1] = { id };
+
+	*state = AXIS_MUSIC_REPLACING_NOT;
+	if (!axis_db_conn_exec(conn, "SELECT count(*), count(*) FILTER (WHERE i.state IN ('waiting', 'running')) FROM music_replace a"
+	        " JOIN import i ON i.id = a.import_id AND i.state IN ('waiting', 'running', 'blocked', 'partial')"
+	        " WHERE a.album_id = $1::bigint", 1, params, &row, error))
+		return FALSE;
+	if (row_int(row, 0, 0) > 0)
+		*state = row_int(row, 0, 1) > 0 ? AXIS_MUSIC_REPLACING_GOES_ON : AXIS_MUSIC_REPLACING_STANDS;
+	return TRUE;
+}
+
+/* Whether a person confirmed @digest for the open import @import_id. */
+static gboolean
+confirmed_already(
+	AxisMusic    *self,
+	gint64        import_id,
+	const gchar  *digest,
+	gboolean     *already,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *import = int_text(import_id);
+	const gchar *params[2] = { import, digest };
+
+	if (!axis_db_pool_exec(self->pool, "SELECT EXISTS (SELECT 1 FROM music_replace a JOIN import i ON i.id = a.import_id"
+	        " AND i.state IN ('waiting', 'running', 'blocked') WHERE a.import_id = $1::bigint AND a.digest = $2)", 2, params,
+	        &row, error))
+		return FALSE;
+	*already = row_bool(row, 0, 0);
+	return TRUE;
+}
+
+gboolean
+axis_music_replace_confirm(
+	AxisMusic    *self,
+	gint64        import_id,
+	const gchar  *digest,
+	const gchar  *user,
+	GError      **error
+){
+	g_autoptr(AxisMusicReplace) first = NULL;
+	g_autoptr(AxisMusicReplace) plan = NULL;
+	g_autoptr(AxisDbResult) grab = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *grab_id = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *kept = NULL;
+	const gchar *params[1];
+	AxisDbConn *conn = NULL;
+	gboolean writes = FALSE;
+	gboolean reopened = FALSE;
+	gboolean already = FALSE;
+	gboolean ok = FALSE;
+
+	g_return_val_if_fail(self != NULL && digest != NULL, FALSE);
+
+	if (user == NULL || user[0] == '\0')
+		return replace_refuse(error, AXIS_MUSIC_ERROR_INVALID, "only a person replaces an album's files");
+	/* With the files looked at on their disk, and nothing held. */
+	if (!axis_music_replace_read(self, import_id, &first, error))
+		return FALSE;
+	if (first == NULL && !confirmed_already(self, import_id, digest, &already, error))
+		return FALSE;
+	if (first == NULL && already)
+		return replace_refuse(error, AXIS_MUSIC_ERROR_IN_FLIGHT, "this is confirmed already, and the import does it");
+	if (first == NULL)
+		return replace_refuse(error, AXIS_MUSIC_ERROR_REFUSED, "this import does not offer to replace an album's files "
+			"(any more)");
+	if (first->why != NULL)
+		return replace_refuse(error, AXIS_MUSIC_ERROR_REFUSED, first->why);
+	if (strcmp(first->digest, digest) != 0)
+		return replace_refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "what replacing does changed since the page was shown: "
+			"read it again");
+	/* Again under the album's lock, which a run of Fix tags, one of Rename
+	 * albums and an import begin under too. */
+	if (!axis_music_moving_begin(self, first->album_id, &conn, error))
+		return FALSE;
+	if (!axis_db_conn_begin(conn, error) || !axis_music_fix_album_written(conn, first->album_id, &writes, error))
+		goto out;
+	if (writes) {
+		replace_refuse(error, AXIS_MUSIC_ERROR_REFUSED, "Fix tags or Rename albums works on this album's files. Come back "
+			"when that is done");
+		goto out;
+	}
+	if (!replace_read(self, conn, import_id, &plan, error))
+		goto out;
+	if (plan == NULL || plan->why != NULL || strcmp(plan->digest, digest) != 0) {
+		replace_refuse(error, plan != NULL && plan->why != NULL ? AXIS_MUSIC_ERROR_REFUSED : AXIS_MUSIC_ERROR_EXPIRED,
+			plan != NULL && plan->why != NULL ? plan->why : "what replacing does changed since the page was shown: read "
+			"it again");
+		goto out;
+	}
+	if (!replace_record(conn, plan, user, error))
+		goto out;
+	grab_id = int_text(plan->grab_id);
+	params[0] = grab_id;
+	if (!axis_db_conn_exec(conn, "UPDATE music_grab SET closed_at = NULL, close_reason = NULL, close_text = NULL"
+	        " WHERE id = $1::bigint AND manual AND closed_at IS NOT NULL RETURNING id", 1, params, &grab, &local)) {
+		if (g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION))
+			replace_refuse(error, AXIS_MUSIC_ERROR_REFUSED, "another download of this album is open. Come back when it is "
+				"done");
+		else
+			g_propagate_error(error, g_steal_pointer(&local));
+		goto out;
+	}
+	kept = axis_music_kept_for(plan->kept_s);
+	text = g_strdup_printf("Confirmed: replace the %u files of %s with this download's. The files that go are kept in the "
+		"recycle folder for %s.", plan->songs->len, plan->title, kept);
+	if (!axis_import_reopen(self->import, conn, import_id, "retry", user, text, &reopened, &local)) {
+		import_error(g_steal_pointer(&local), error);
+		goto out;
+	}
+	if (axis_db_result_get_n_rows(grab) == 0 || !reopened) {
+		replace_refuse(error, AXIS_MUSIC_ERROR_EXPIRED, "the import changed since the page was shown: read it again");
+		goto out;
+	}
+	ok = axis_music_store_event(conn, plan->album_id, plan->target->title_id, plan->label, "import_action", text, user, 0,
+		plan->grab_id, error) && axis_db_conn_commit(conn, error);
+	if (ok)
+		g_message("music: %s confirmed that import %" G_GINT64_FORMAT " replaces the files of album %" G_GINT64_FORMAT,
+			user, import_id, plan->album_id);
+
+out:
+	axis_music_moving_end(self, first->album_id, conn);
+	return ok;
+}
+
+/* What the import's page says of it (AxisImportOwnerInfo.replace_offer). */
+static gboolean
+replace_offer(
+	gpointer                  data,
+	gint64                    import_id,
+	AxisImportReplaceOffer  **offer,
+	GError                  **error
+){
+	g_autoptr(AxisMusicReplace) plan = NULL;
+
+	*offer = NULL;
+	if (!axis_music_replace_read(data, import_id, &plan, error))
+		return FALSE;
+	if (plan == NULL)
+		return TRUE;
+	*offer = g_new0(AxisImportReplaceOffer, 1);
+	(*offer)->label = g_strdup("Replace this album's files with these");
+	if (plan->why != NULL) {
+		(*offer)->text = g_strdup_printf("You grabbed this download by hand, and the album has every song. Axis cannot "
+			"replace the album's files with these now. %s", plan->why);
+	} else {
+		(*offer)->href = g_strdup_printf("/music/replace/%" G_GINT64_FORMAT, import_id);
+		(*offer)->text = g_strdup_printf("You grabbed this download by hand, and the album has every song. If you prefer "
+			"these files, Axis can replace the album's %u files with them. The next page says exactly what goes and "
+			"what comes, and asks you first.", plan->songs->len);
+	}
 	return TRUE;
 }
 
@@ -3114,7 +4432,8 @@ static const AxisImportOwnerInfo owner_info = {
 	block_state,
 	album_decide,
 	album_tag,
-	wait_first
+	wait_first,
+	replace_offer
 };
 
 void

@@ -614,6 +614,32 @@ axis_music_fix_album_written(
 	GError     **error
 );
 
+/* What becomes of "Replace this album's files with these" of an album that a
+ * person confirmed, until every song has its new file or the import ends. */
+typedef enum
+{
+	AXIS_MUSIC_REPLACING_NOT,
+	AXIS_MUSIC_REPLACING_GOES_ON,	/* its import waits or runs: it goes on by itself */
+	AXIS_MUSIC_REPLACING_STANDS	/* its import waits for a person to retry or to dismiss it */
+} AxisMusicReplacing;
+
+/* Why Rename albums, Fix tags and their undos let such an album be: the reason's
+ * code, and what a run says while it waits for one that goes on. */
+#define AXIS_MUSIC_REPLACING_CODE  "being_replaced"
+#define AXIS_MUSIC_REPLACING_WAITS "Its files are being replaced with those of a download first."
+
+/* (Task 8.15.)  The confirmation names each file and its place as they were
+ * then, so that nothing else renames or writes the album's files before it is
+ * over.  Asked again under the lock of the album's row
+ * (axis_music_fix_album_written()), which the confirmation takes. */
+gboolean
+axis_music_replacing(
+	AxisDbConn          *conn,
+	gint64               album_id,
+	AxisMusicReplacing  *state,
+	GError             **error
+);
+
 /* Whether an undo of Fix tags goes on that still has to do with the album
  * @album_id (0: any undo).  Asked under the lock of the album's row, which its
  * confirmation takes. */
@@ -644,6 +670,20 @@ axis_music_fix_originals_end(
 	gint64       album_id,
 	const gchar *label,
 	gint64       retention_s,
+	GError     **error
+);
+
+/* The originals that Fix tags holds of the songs whose files the confirmed
+ * replacing of the album @album_id with the download @download_id replaced (task
+ * 8.15).  Each is of a file that is no longer the song's, so that no look at the
+ * song could let it go: it gets an end here, as long from now as the page of the
+ * confirmation said that the files that went are kept (at least a day), and not
+ * before its own period is over. */
+gboolean
+axis_music_fix_originals_replaced(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gint64       download_id,
 	GError     **error
 );
 
@@ -1342,6 +1382,81 @@ axis_music_web_tags_shows(
  * axis_music_web_register(). */
 void
 axis_music_duplicates_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* (Task 8.15.)  Replace this album's files with these (axis-music-import.c):
+ * a song's file now, and the download's file that takes its place. */
+typedef struct
+{
+	gchar   *label;
+	gchar   *old_name;	/* its place in its library folder, as text */
+	gchar   *old_format;
+	guint64  old_size;
+	gchar   *new_name;	/* its place in the download, as text */
+	gchar   *new_format;
+	guint64  new_size;
+	gchar   *named;		/* the place it gets in the Music folder, as text */
+} AxisMusicReplaceSong;
+
+/* What replacing an album's files with those of a download that a person
+ * grabbed does.  @why: (nullable) it cannot be done, and this says why; then
+ * there is no @digest and nothing is listed. */
+typedef struct
+{
+	gint64                   import_id;
+	gint64                   download_id;
+	gint64                   album_id;
+	gint64                   grab_id;
+	gchar                   *label;
+	gchar                   *title;
+	gchar                   *release_name;
+	gchar                   *why;
+	gchar                   *folder;
+	gchar                   *root_name;
+	gboolean                 tags;
+	gint64                   kept_s;
+	guint64                  old_size;
+	guint64                  new_size;
+	GPtrArray               *songs;	/* AxisMusicReplaceSong */
+	GPtrArray               *disks;	/* gint64: the volumes of the files that go */
+	guint                    originals;	/* of Fix tags, whose end this sets */
+	gchar                   *digest;
+	AxisImportTarget        *target;	/* the decision, for its record */
+	AxisImportAlbumVerdict  *verdict;
+} AxisMusicReplace;
+
+void
+axis_music_replace_free(AxisMusicReplace *plan);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicReplace, axis_music_replace_free)
+
+/* What it does, for the ended import @import_id, the files looked at on their
+ * disk; *@plan %NULL when its page says nothing of it (not a grab by hand, the
+ * album lacks a song, or the import did not end so).  Writes nothing. */
+gboolean
+axis_music_replace_read(
+	AxisMusic          *self,
+	gint64              import_id,
+	AxisMusicReplace  **plan,
+	GError            **error
+);
+
+/* A person's yes to the page of @digest: recorded, and the import taken up
+ * again, which replaces the files.  Refused when the page would say anything
+ * else now (%AXIS_MUSIC_ERROR_EXPIRED). */
+gboolean
+axis_music_replace_confirm(
+	AxisMusic    *self,
+	gint64        import_id,
+	const gchar  *digest,
+	const gchar  *user,
+	GError      **error
+);
+
+void
+axis_music_web_replace_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

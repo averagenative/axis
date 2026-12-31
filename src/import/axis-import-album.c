@@ -69,6 +69,17 @@ axis_import_album_track_free(AxisImportAlbumTrack *track)
 }
 
 void
+axis_import_replace_offer_free(AxisImportReplaceOffer *offer)
+{
+	if (offer == NULL)
+		return;
+	g_free(offer->label);
+	g_free(offer->href);
+	g_free(offer->text);
+	g_free(offer);
+}
+
+void
 axis_import_album_verdict_init(AxisImportAlbumVerdict *verdict)
 {
 	memset(verdict, 0, sizeof(*verdict));
@@ -349,6 +360,8 @@ axis_import_album_decide(
 			plan->unit = g_steal_pointer(&track->unit);
 			plan->quality = AXIS_QUALITY_UNKNOWN;
 			plan->quality_text = g_steal_pointer(&track->quality_text);
+			/* (A person confirmed that it replaces these.) */
+			plan->upgrade = expect->target->album_replace && plan->unit->existing->len > 0;
 			g_ptr_array_add(verdict->plans, plan);
 		}
 		if (verdict->plans->len > 0) {

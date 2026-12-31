@@ -31,6 +31,8 @@ static const struct
 } reasons[] = {
 	{ "no_songs", "It has no songs on disk." },
 	{ "import_running", "An import of this album is running. Make a new plan when it has ended." },
+	{ AXIS_MUSIC_REPLACING_CODE, "Its files are being replaced with those of a download. Axis changes none of its names until "
+	  "that import has ended, or until you dismiss it. Come back then." },
 	{ "folder_not_sure", "Axis is not sure that this folder is this album. Settle that in Music on disk first." },
 	{ "several_releases", "Its songs are matched to several releases, so there is no one set of names." },
 	{ "chosen_not_matched", "You chose another release than the one that its songs are matched to." },
@@ -79,6 +81,8 @@ static const struct
 	{ "not_recorded", "Axis could not store the new names." },
 	{ "not_reached", "Its files could not be reached." },
 	{ "renamed_since", "It was renamed again since. Undo that run first." },
+	{ "replaced_since", "None of the files that this run renamed is there now: they were replaced or removed since. The new files "
+	  "keep the names and the folder that they have. To name them otherwise, make a new plan." },
 };
 
 /* ── Names of things ────────────────────────────────────────────── */

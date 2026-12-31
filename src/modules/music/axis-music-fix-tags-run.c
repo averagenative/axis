@@ -983,6 +983,29 @@ rename_first(
 	return !*waits || later_in(run, a, "notice", "The media servers are told of its new names first.", FALSE, NOTICE_S, error);
 }
 
+/* Whether the album's files are being replaced on a person's word (task 8.15),
+ * and what becomes of it is noted: it waits for that while it goes on by itself,
+ * and is left out when it waits for a person, which can last for days. */
+static gboolean
+replace_first(
+	Run       *run,
+	Album     *a,
+	gboolean  *waits,
+	GError   **error
+){
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
+
+	if (!axis_music_replacing(a->w.conn, a->album, &replacing, error))
+		return FALSE;
+	*waits = replacing != AXIS_MUSIC_REPLACING_NOT;
+	if (replacing == AXIS_MUSIC_REPLACING_GOES_ON)
+		return later(run, a, "replace", AXIS_MUSIC_REPLACING_WAITS, FALSE, error);
+	if (replacing == AXIS_MUSIC_REPLACING_STANDS)
+		return run->undo ? undo_not(run, a, AXIS_MUSIC_REPLACING_CODE, NULL, error) == WENT_ON :
+			not_written(run, a, AXIS_MUSIC_REPLACING_CODE, NULL, error);
+	return TRUE;
+}
+
 /* The album is Axis's to write, from here until its end: decided under its
  * row's lock, which an import, a comparison and a removal of it take too, and
  * under the run's, which Stop takes.  The checks before it took their time: a
@@ -1002,6 +1025,7 @@ begin(
 	const gchar *params[4] = { id, every, run->partial ? "true" : "false", run->id_text };
 	const gchar *run_params[1] = { run->id_text };
 	g_autoptr(AxisDbResult) goes_on = NULL;
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 	gboolean may = FALSE;
 	gboolean held = FALSE;
 	gboolean writes = FALSE;
@@ -1018,7 +1042,13 @@ begin(
 		return TRUE;
 	}
 	ok = ok && hold_roots(run, a, &held, error) && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
+		axis_music_replacing(a->w.conn, a->album, &replacing, error) &&
 		axis_music_fix_album_as_read(a->w.conn, a->album, state, &same, error);
+	if (ok && replacing != AXIS_MUSIC_REPLACING_NOT) {
+		/* (Confirmed since replace_first() asked, which is asked again.) */
+		axis_db_conn_rollback(a->w.conn, NULL);
+		return later(run, a, "replace", AXIS_MUSIC_REPLACING_WAITS, FALSE, error);
+	}
 	if (ok && held && !writes && same) {
 		ok = axis_db_conn_exec(a->w.conn, "UPDATE music_tag_album a SET state = 'writing', said = NULL, run_tries = 0,"
 			" run_try_at = NULL FROM music_album m WHERE a.id = $1::bigint AND m.id = a.album_id AND a.state = 'planned'"
@@ -1197,6 +1227,10 @@ one_album(
 		return WENT_WRONG;
 	if (waits)
 		return WENT_ON;
+	if (!replace_first(run, &a, &waits, error))
+		return WENT_WRONG;
+	if (waits)
+		return WENT_ON;
 	if (!check(run, &a, &ready, &state, error))
 		return WENT_WRONG;
 	if (!ready)
@@ -1363,6 +1397,7 @@ undo_begin(
 	const gchar *params[2] = { id, run->id_text };
 	const gchar *undo[1] = { run->id_text };
 	const gchar *of[1] = { album };
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 	gboolean renames = FALSE;
 	gboolean writes = FALSE;
 	gboolean held = FALSE;
@@ -1381,13 +1416,17 @@ undo_begin(
 	ok = ok && hold_roots(run, a, &held, error) && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
 		axis_db_conn_exec(a->w.conn, "SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "' AND owner_id = $1::bigint"
 			" AND state = 'running' LIMIT 1", 1, of, &imports, error);
-	ok = ok && axis_music_move_in_hand(a->w.conn, a->album, &renames, error);
+	ok = ok && axis_music_move_in_hand(a->w.conn, a->album, &renames, error) &&
+		axis_music_replacing(a->w.conn, a->album, &replacing, error);
 	if (ok && !held) {
 		/* (The files in the other library folders may still go back: the album
 		 * is looked at again, at once.) */
 		*why = run->partial ? NULL : "root_removed";
 	} else if (ok && axis_db_result_get_n_rows(imports) > 0) {
 		*why = "import_running";
+	} else if (ok && replacing != AXIS_MUSIC_REPLACING_NOT) {
+		/* (Confirmed since replace_first() asked, which is asked again.) */
+		*why = AXIS_MUSIC_REPLACING_CODE;
 	} else if (ok && renames) {
 		*why = "rename_in_hand";
 	} else if (ok) {
@@ -1442,6 +1481,10 @@ undo_album(
 		gboolean begun = FALSE;
 
 		if (!rename_first(run, &a, &waits, error))
+			return WENT_WRONG;
+		if (waits)
+			return WENT_ON;
+		if (!replace_first(run, &a, &waits, error))
 			return WENT_WRONG;
 		if (waits)
 			return WENT_ON;
@@ -1501,6 +1544,8 @@ undo_album(
 			return WENT_ON;
 		if (!begun && strcmp(why, "import_running") == 0)
 			return later(run, &a, "import", axis_music_fix_file_reason_words(why), FALSE, error) ? WENT_ON : WENT_WRONG;
+		if (!begun && strcmp(why, AXIS_MUSIC_REPLACING_CODE) == 0)
+			return later(run, &a, "replace", AXIS_MUSIC_REPLACING_WAITS, FALSE, error) ? WENT_ON : WENT_WRONG;
 		if (!begun && strcmp(why, "rename_in_hand") == 0)
 			return later(run, &a, "rename", "Rename albums has its files in hand.", FALSE, error) ? WENT_ON : WENT_WRONG;
 		if (!begun)

@@ -11,6 +11,7 @@
  * take them are AXIS_WEB_ROUTE_ADMIN whatever a page offered.
  */
 
+#include "web/axis-web-action-row.h"
 #include "web/axis-web-imports-private.h"
 
 #include <json-glib/json-glib.h>
@@ -566,6 +567,9 @@ typedef struct
 	/* A fake release (dismissed, fake_release): 1 when its files are still on
 	 * the disk (they can be deleted), -1 when they are gone, 0 otherwise. */
 	gint             fake_files;
+	/* (nullable) What its owner says of replacing the title's files with this
+	 * download's (an album's, grabbed by hand). */
+	AxisImportReplaceOffer *replace;
 	gint64          now_us;
 	GError         *error;
 } ImportWork;
@@ -579,6 +583,7 @@ import_work_free(gpointer data)
 	g_clear_pointer(&work->live, g_ptr_array_unref);
 	axis_import_info_free(work->info);
 	axis_import_block_state_clear(&work->block);
+	axis_import_replace_offer_free(work->replace);
 	g_clear_pointer(&work->choices, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -613,6 +618,11 @@ import_run(
 			g_debug("imports: a fake release's files could not be looked at: %s", local->message);
 		g_clear_error(&local);
 	}
+	if (work->error == NULL && work->info->download_id > 0 && g_strcmp0(work->info->state, "dismissed") == 0 &&
+	    g_strcmp0(work->info->reason, "nothing_wanted") == 0 &&
+	    !axis_import_replace_offer(self->import, work->info->module, work->id, &work->replace, &local))
+		g_debug("imports: whether an import's files may replace the title's could not be read: %s", local->message);
+	g_clear_error(&local);
 	/* Its job in hand: where it stands, for its line. */
 	work->now_us = g_get_real_time();
 	if (work->error == NULL && !axis_job_live_read_pool(axis_import_get_pool(self->import), keys, &work->live, &local))
@@ -691,6 +701,7 @@ import_done_message_plain(const gchar *key)
 		{ "already_queued", "Nothing new was asked for: the import is waiting for its turn already, and Axis looks at "
 		  "it again as soon as its turn comes." },
 		{ "manual", "The import is queued." },
+		{ "replace_files", "Confirmed. The import is queued again, and replaces the album's files in the background." },
 		{ "disc_title", "The DVD title was chosen: Axis assembles it into one file, checks it, and imports it." },
 		/* "Delete this download": what became of it is in "About this
 		 * import", under "At the download client" and the line after it. */
@@ -1901,6 +1912,21 @@ import_done(
 	if (axis_web_request_is_admin(request) &&
 	    (g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "waiting") == 0))
 		ADD(content, actions_card(request, info, work->choices, &work->block, &placed));
+	/* An album that has every song, and a person's own grab of it: these files
+	 * may take the place of the album's, by their press on the next page alone.
+	 * Apart from the rest, and never filled: it takes the album's files away. */
+	if (axis_web_request_is_admin(request) && work->replace != NULL) {
+		card = axis_web_storage_card("Use these files for the album");
+		htmx_element_set_id(HTMX_ELEMENT(card), "import-replace-card");
+		ADD(card, axis_web_storage_text("help", work->replace->text));
+		if (work->replace->href != NULL) {
+			AxisWebActionRow *row = axis_web_action_row_new(request);
+
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, work->replace->href, work->replace->label);
+			ADD(card, axis_web_action_row_end(row));
+		}
+		ADD(content, card);
+	}
 	/* A fake release: the client removes the download with its files (asked
 	 * again if it does not); while they are still on the disk they can be
 	 * deleted here, and the release is on the blocklist already. */

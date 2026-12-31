@@ -1127,7 +1127,8 @@ typedef struct
  * @bytes: how much it reads for that
  * @files: the files that the run wrote, of every album but those of @later
  * @parts: the albums with a file that cannot go back, and one that can
- * @later: the albums that a later run wrote again, which is to be undone first
+ * @later: the albums that a later run wrote again, which is to be undone first,
+ *   and those whose files are being replaced with a download's
  * @left: (element-type AxisMusicFixUndoLeft): what stays as it is
  * @let: the originals among @can that a person let go, so that the recycle
  *   folder keeps them only for a while more

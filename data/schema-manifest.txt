@@ -2582,6 +2582,28 @@ column	music_profile.preferred	type=integer	null=no	default=	identity=	generated
 column	music_profile.refused_words	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	music_profile.unstated_ok	type=boolean	null=no	default=false	identity=	generated=
 column	music_profile.wait_days	type=integer	null=no	default=0	identity=	generated=
+column	music_replace.agreed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_replace.agreed_by	type=text	null=no	default=	identity=	generated=
+column	music_replace.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace.digest	type=text	null=no	default=	identity=	generated=
+column	music_replace.download_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_replace.import_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace.retention_s	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.album_dir	type=text	null=no	default=	identity=	generated=
+column	music_replace_file.artist_dir	type=text	null=no	default=	identity=	generated=
+column	music_replace_file.disc_dir	type=text	null=yes	default=	identity=	generated=
+column	music_replace_file.file_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.inode	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.label	type=text	null=no	default=	identity=	generated=
+column	music_replace_file.music_file_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.name	type=text	null=no	default=	identity=	generated=
+column	music_replace_file.position	type=integer	null=no	default=	identity=	generated=
+column	music_replace_file.recording_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.release_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.replace_id	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.size	type=bigint	null=no	default=	identity=	generated=
+column	music_replace_file.track_id	type=bigint	null=no	default=	identity=	generated=
 column	music_search.album_id	type=bigint	null=no	default=	identity=	generated=
 column	music_search.cause	type=text	null=no	default=	identity=	generated=
 column	music_search.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -4349,6 +4371,19 @@ constraint	music_profile.music_profile_pkey	type=primary key	columns=id	nulls=di
 constraint	music_profile.music_profile_preferred	type=check	definition=CHECK preferred >= 1 AND preferred <= cardinalityformats	deferrable=no	valid=yes
 constraint	music_profile.music_profile_wait	type=check	definition=CHECK wait_days >= 0 AND wait_days <= 365	deferrable=no	valid=yes
 constraint	music_profile.music_profile_words	type=check	definition=CHECK cardinalityrefused_words <= 50	deferrable=no	valid=yes
+constraint	music_replace.music_replace_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_replace.music_replace_by	type=check	definition=CHECK char_lengthagreed_by >= 1 AND char_lengthagreed_by <= 200	deferrable=no	valid=yes
+constraint	music_replace.music_replace_digest	type=check	definition=CHECK digest ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
+constraint	music_replace.music_replace_download_id_fkey	type=foreign key	columns=download_id	references=download (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_replace.music_replace_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_replace.music_replace_once	type=unique	columns=album_id, download_id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_replace.music_replace_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_replace.music_replace_retention	type=check	definition=CHECK retention_s > 0	deferrable=no	valid=yes
+constraint	music_replace_file.music_replace_file_form	type=check	definition=CHECK "position" >= 0 AND size >= 0 AND char_lengthartist_dir >= 1 AND char_lengthartist_dir <= 4096 AND char_lengthalbum_dir >= 1 AND char_lengthalbum_dir <= 1024 AND char_lengthdisc_dir >= 1 AND char_lengthdisc_dir <= 1024 AND char_lengthname >= 1 AND char_lengthname <= 1024 AND char_lengthlabel >= 1 AND char_lengthlabel <= 2000	deferrable=no	valid=yes
+constraint	music_replace_file.music_replace_file_music_file_id_fkey	type=foreign key	columns=music_file_id	references=music_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_replace_file.music_replace_file_pkey	type=primary key	columns=replace_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	music_replace_file.music_replace_file_replace_id_fkey	type=foreign key	columns=replace_id	references=music_replace (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_replace_file.music_replace_file_song	type=unique	columns=replace_id, music_file_id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_search.music_search_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	music_search.music_search_cause	type=check	definition=CHECK cause = ANY ARRAY['added'::text, 'manual'::text, 'scheduled'::text, 'retry'::text, 'profile'::text, 'list'::text, 'arrived'::text]	deferrable=no	valid=yes
 constraint	music_search.music_search_counts	type=check	definition=CHECK n_sources >= 0 AND n_found >= 0 AND n_accepted >= 0 AND n_compared >= 0	deferrable=no	valid=yes
@@ -5113,6 +5148,9 @@ index	music_move_run.music_move_run_active	unique=yes	definition=USING btree ((t
 index	music_move_run.music_move_run_of	unique=no	definition=USING btree (of_run) WHERE (of_run IS NOT NULL)	valid=yes
 index	music_move_run.music_move_run_plan	unique=no	definition=USING btree (plan_id)	valid=yes
 index	music_profile.music_profile_new_albums	unique=yes	definition=USING btree (new_albums) WHERE new_albums	valid=yes
+index	music_replace.music_replace_download	unique=no	definition=USING btree (download_id)	valid=yes
+index	music_replace.music_replace_import	unique=no	definition=USING btree (import_id)	valid=yes
+index	music_replace_file.music_replace_file_music	unique=no	definition=USING btree (music_file_id)	valid=yes
 index	music_search.music_search_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
 index	music_search.music_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	music_tag_album.music_tag_album_album	unique=no	definition=USING btree (album_id)	valid=yes
@@ -5301,6 +5339,7 @@ sequence	music_move_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036
 sequence	music_move_plan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_move_run.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_replace.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_tag_album.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_tag_change.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -5504,6 +5543,8 @@ table	music_move_file
 table	music_move_plan
 table	music_move_run
 table	music_profile
+table	music_replace
+table	music_replace_file
 table	music_search
 table	music_tag_album
 table	music_tag_change

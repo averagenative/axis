@@ -862,11 +862,6 @@ axis_import_album_kinds(GPtrArray *found);
 gchar *
 axis_import_album_media_json(const AxisMediaInfo *media);
 
-/* The facts axis_import_album_media_json() kept, as a probe's answer
- * (status "ok"), or %NULL when @json is not such an object. */
-AxisMediaInfo *
-axis_import_album_media_read(const gchar *json);
-
 /* The run of an album: the probe of its audio files (at most
  * AXIS_IMPORT_MAX_FILES), each found's @media; as axis_import_probe_found()
  * otherwise. */
@@ -1034,6 +1029,12 @@ typedef enum
 	AXIS_IMPORT_UNSETTLED,
 	AXIS_IMPORT_UNKNOWN
 } AxisImportSettle;
+
+/* Why an import is blocked, and why it was dismissed after, whose download went
+ * while an album's files were replaced: the new files that have not taken their
+ * songs' places yet stay under their temporary names, as they may be the only
+ * copies. */
+#define AXIS_IMPORT_NEW_FILES_KEPT "new_files_kept"
 
 /*
  * The files of @import_id that an interrupted run left under their temporary
