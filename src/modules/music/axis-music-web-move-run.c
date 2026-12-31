@@ -36,6 +36,7 @@
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-private.h"
+#include "web/axis-web-renames.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
@@ -53,6 +54,8 @@
 /* Albums on a run's page, and files that stay on an undo's. */
 #define ALBUMS_PAGE 100
 #define LEFT_MOST   100
+/* Files with both their names on an undo's page. */
+#define NAMES_MOST  500
 
 #define REPAIRS "While Rename albums is off, Axis still finishes or puts back the album that it had in hand, and you can " \
 	"still undo a run."
@@ -487,13 +490,14 @@ typedef struct
 	guint         page;
 	AxisDbResult *run;	/* no row: there is no such run */
 	AxisDbResult *albums;
+	GPtrArray    *parts;	/* AxisLibraryRename: those renamed in part */
 	gboolean      busy;	/* any run is active */
 	GError       *error;
 } RunWork;
 
 enum { R_PLAN, R_LABEL, R_UNDO, R_OF, R_STATE, R_STOP, R_BY, R_AT, R_WAITS, R_UNTIL, R_ALL, R_MOVED, R_BACK, R_NOT, R_PART,
 	R_CAN };
-enum { A_ROW, A_ALBUM, A_TITLE, A_STATE, A_REASON, A_SAID, A_FROM, A_TO, A_CAN, A_WAITS };
+enum { A_ROW, A_ALBUM, A_TITLE, A_STATE, A_REASON, A_SAID, A_FROM, A_TO, A_CAN, A_WAITS, A_WAITS_FOR };
 
 static void
 run_work_free(gpointer data)
@@ -502,6 +506,7 @@ run_work_free(gpointer data)
 
 	g_clear_pointer(&work->run, axis_db_result_free);
 	g_clear_pointer(&work->albums, axis_db_result_free);
+	g_clear_pointer(&work->parts, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -518,6 +523,7 @@ page_run(
 	RunWork *work = data;
 	g_autofree gchar *id = g_strdup_printf("%" ID, work->id);
 	g_autofree gchar *offset = g_strdup_printf("%u", (work->page - 1) * ALBUMS_PAGE);
+	g_autofree gchar *where = g_strdup_printf("a.run_id = %" ID " AND a.state = 'part_moved'", work->id);
 	const gchar *params[3] = { id, G_STRINGIFY(ALBUMS_PAGE), offset };
 
 	if (!axis_db_pool_exec(self->pool, "SELECT r.plan_id, p.label, r.undo::integer, r.of_run, r.state, r.stop_asked::integer,"
@@ -527,9 +533,10 @@ page_run(
 	        CAN_UNDO ") FROM music_move_run r JOIN music_move_plan p ON p.id = r.plan_id LEFT JOIN music_move_album a"
 	        " ON a.run_id = r.id WHERE r.id = $1::bigint GROUP BY r.id, p.label", 1, params, &work->run, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT a.id, a.album_id, t.title, a.state, a.reason, a.said, a.folder_from, a.folder_to,"
-	        " " CAN_UNDO "::integer, (a.try_at IS NOT NULL)::integer FROM music_move_album a JOIN music_album m ON m.id ="
+	        " " CAN_UNDO "::integer, (a.try_at IS NOT NULL)::integer, a.waits_for FROM music_move_album a JOIN music_album m ON m.id ="
 	        " a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.run_id = $1::bigint ORDER BY a.state <> 'part_moved',"
-	        " a.place, a.id LIMIT $2::bigint OFFSET $3::bigint", 3, params, &work->albums, &work->error))
+	        " a.place, a.id LIMIT $2::bigint OFFSET $3::bigint", 3, params, &work->albums, &work->error) ||
+	    !axis_library_renames_list(self->pool, NULL, 0, where, &work->parts, &work->error))
 		return;
 	work->busy = active_run(self) != 0;
 }
@@ -561,6 +568,40 @@ run_href(
 	const RunWork *work = data;
 
 	return g_strdup_printf(RUNS "/%" ID "?page=%u", work->id, page);
+}
+
+/* Where the files of an album are that is renamed in part, and what gets it out of
+ * that. */
+static void
+add_part(
+	HtmxTd    *cell,
+	GPtrArray *parts,
+	gint64     row,
+	gboolean   looks
+){
+	guint i;
+
+	for (i = 0; i < parts->len; i++) {
+		const AxisLibraryRename *part = g_ptr_array_index(parts, i);
+		HtmxNode *files;
+		HtmxP *where;
+
+		if (part->move_album != row)
+			continue;
+		files = axis_web_renames_files(part);
+		where = htmx_p_new();
+		ADD(where, axis_music_web_tags_words(part->folder_lost ? "The folder " : "In the folder "));
+		ADD(where, text_node(part->folder));
+		ADD(where, axis_music_web_tags_words(part->folder_lost ? files != NULL ? " was not there at the last look. In it:" :
+			" was not there at the last look." : files != NULL ? ":" : ", each file has the name that it had."));
+		ADD(cell, where);
+		if (files != NULL)
+			ADD(cell, files);
+		if (looks)
+			ADD(cell, axis_web_storage_text("help", part->folder_lost ? "Put the folder back at that path. Axis looks every hour, "
+				"and then gives each file its old name." : "Axis looks every hour. Make one of a file's two names free, and put back "
+				"what is missing. Axis then gives each file one of its names."));
+	}
 }
 
 static HtmxResponse *
@@ -673,9 +714,11 @@ page_done(
 		const gchar *from = axis_db_result_get_text(work->albums, i, A_FROM);
 		const gchar *to = axis_db_result_get_text(work->albums, i, A_TO);
 		g_autofree gchar *href = g_strdup_printf("/music/albums/%s", axis_db_result_get_text(work->albums, i, A_ALBUM));
+		g_autofree gchar *line_id = g_strdup_printf("rename-%s", axis_db_result_get_text(work->albums, i, A_ROW));
 		HtmxTr *line = htmx_tr_new();
 		HtmxTd *cell = htmx_td_new();
 
+		htmx_element_set_id(HTMX_ELEMENT(line), line_id);
 		ADD(cell, axis_web_browser_link(href, axis_db_result_get_text(work->albums, i, A_TITLE)));
 		ADD(line, cell);
 		cell = htmx_td_new();
@@ -690,6 +733,13 @@ page_done(
 			ADD(what, text_node(said));
 			ADD(cell, what);
 		}
+		if (axis_db_result_get_text(work->albums, i, A_WAITS_FOR) != NULL) {
+			g_autofree gchar *waits = g_strdup_printf("It waits: %s", axis_db_result_get_text(work->albums, i, A_WAITS_FOR));
+
+			ADD(cell, axis_web_storage_text("notice", waits));
+		}
+		if (strcmp(its, "part_moved") == 0)
+			add_part(cell, work->parts, int_at(work->albums, i, A_ROW), int_at(work->albums, i, A_WAITS) != 0);
 		ADD(line, cell);
 		cell = htmx_td_new();
 		ADD(cell, path_node(strcmp(its, "moved") == 0 ? to : from));
@@ -777,6 +827,39 @@ undo_run(
 		work->id = active_run(self);
 }
 
+/* The files of an album that goes back, each with the path that it has and the one
+ * that it gets; at most NAMES_MOST on the page (@named, and @unnamed beyond). */
+static HtmxNode *
+both_names(
+	const AxisMusicMoveUndoAlbum *a,
+	guint                        *named,
+	guint                        *unnamed
+){
+	HtmxUl *list = htmx_ul_new();
+	guint i;
+
+	for (i = 0; i < a->things->len; i++) {
+		const AxisMusicMoveThing *t = g_ptr_array_index(a->things, i);
+		g_autofree gchar *now = axis_music_move_path(a->things, (gint)i, FALSE);
+		g_autofree gchar *then = axis_music_move_path(a->things, (gint)i, TRUE);
+		HtmxLi *item;
+
+		if (axis_music_move_kind_is_folder(t->kind) || t->at != AXIS_MUSIC_MOVE_AT_FROM || strcmp(now, then) == 0)
+			continue;
+		if (*named >= NAMES_MOST) {
+			++*unnamed;
+			continue;
+		}
+		++*named;
+		item = htmx_li_new();
+		ADD(item, path_node(now));
+		ADD(item, axis_music_web_tags_words(" becomes "));
+		ADD(item, path_node(then));
+		ADD(list, item);
+	}
+	return HTMX_NODE(list);
+}
+
 static HtmxResponse *
 undo_done(
 	AxisMusic   *self,
@@ -794,6 +877,8 @@ undo_done(
 	HtmxNode *card;
 	HtmxUl *list;
 	guint left = 0;
+	guint named = 0;
+	guint unnamed = 0;
 	guint i;
 
 	if (g_error_matches(work->error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND))
@@ -848,11 +933,18 @@ undo_done(
 				ADD(item, path_node(a->folder_to));
 			}
 		}
+		if (a->code == NULL)
+			ADD(item, both_names(a, &named, &unnamed));
 		ADD(list, item);
 		for (k = 0; k < a->left->len; k++)
 			left++;
 	}
 	ADD(card, list);
+	if (unnamed > 0) {
+		g_autofree gchar *more = g_strdup_printf("And %u more files.", unnamed);
+
+		ADD(card, axis_web_storage_text(NULL, more));
+	}
 	if (undo->albums->len > ALBUMS_PAGE) {
 		g_autofree gchar *more = g_strdup_printf("And %u more albums.", undo->albums->len - ALBUMS_PAGE);
 
@@ -946,9 +1038,10 @@ handle_undo(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 /* ── The notice ─────────────────────────────────────────────────── */
 
-/* Runs with an album that is in between: while a file is at a temporary name,
- * and for as long as Axis keeps the memory of a file that is gone; until the
- * album is renamed again, whole. */
+/* The albums that are in between: for as long as Axis looks for a way to put
+ * them right, and for as long as it keeps the memory of a file that is gone;
+ * until the album is renamed again, whole.  One notice for each, which names its
+ * folder and the first of its files. */
 static gboolean
 part_source(
 	const AxisAttentionReading  *reading,
@@ -957,29 +1050,26 @@ part_source(
 	GError                     **error
 ){
 	AxisMusic *self = user_data;
-	g_autoptr(AxisDbResult) part = NULL;
+	g_autoptr(GPtrArray) parts = NULL;
 	guint i;
 
 	if (self->pool == NULL || axis_music_provider(self) == NULL)
 		return TRUE;
-	if (!axis_db_pool_query_bounded(self->pool, "SELECT a.run_id, count(*), min(t.title) FROM music_move_album a"
-	        " JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.state = 'part_moved'"
-	        " AND (a.reason = 'not_reached' OR a.ended_at > now() - interval '" G_STRINGIFY(AXIS_LIBRARY_RETENTION_DAYS)
-	        " days' OR EXISTS (SELECT 1 FROM music_move_file f WHERE f.move_album_id = a.id AND f.at_name = 'temp'))"
-	        " AND NOT EXISTS (SELECT 1 FROM music_move_album l WHERE l.album_id = a.album_id AND l.id > a.id"
-	        " AND l.state = 'moved') GROUP BY a.run_id ORDER BY a.run_id DESC LIMIT 20", reading->deadline_ms, &part, error))
+	if (!axis_library_renames_list(self->pool, NULL, reading->deadline_ms, "a.id IN (SELECT a.id FROM music_move_album a"
+	        " WHERE a.state = 'part_moved' AND (" AXIS_LIBRARY_RENAMES_LEFT " OR a.ended_at > now() - interval '"
+	        G_STRINGIFY(AXIS_LIBRARY_RETENTION_DAYS) " days') AND NOT EXISTS (SELECT 1 FROM music_move_album l"
+	        " WHERE l.album_id = a.album_id AND l.id > a.id AND l.state = 'moved') ORDER BY a.id DESC LIMIT 20)", &parts, error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(part); i++) {
-		const gchar *run = axis_db_result_get_text(part, i, 0);
-		const gint64 albums = int_at(part, i, 1);
-		g_autofree gchar *href = g_strdup_printf(RUNS "/%s", run);
-		g_autofree gchar *tail = albums == 1 ? g_strdup(" only in part. The run's page says which file is where.") :
-			g_strdup_printf(" and %" ID " other %s only in part. The run's page says which file is where.", albums - 1,
-				albums == 2 ? "album" : "albums");
-		AxisAttentionItem *item = axis_attention_item_new("music.rename_part", run, AXIS_ATTENTION_WAITING, (guint64)albums,
-			int_at(part, i, 0));
+	for (i = 0; i < parts->len; i++) {
+		const AxisLibraryRename *part = g_ptr_array_index(parts, parts->len - 1 - i);
+		g_autofree gchar *row = g_strdup_printf("%" ID, part->move_album);
+		g_autofree gchar *href = g_strdup_printf(RUNS "/%" ID "#rename-%" ID, part->run, part->move_album);
+		g_autofree gchar *where = axis_library_renames_text(part, 3, FALSE);
+		g_autofree gchar *tail = g_strdup_printf(" only in part: %s", where);
+		AxisAttentionItem *item = axis_attention_item_new("music.rename_part", row, AXIS_ATTENTION_WAITING, 1,
+			part->move_album);
 
-		axis_attention_item_say(item, "Axis renamed ", axis_db_result_get_text(part, i, 2), tail);
+		axis_attention_item_say(item, "Axis renamed ", part->title, tail);
 		axis_attention_item_link(item, href, "Open the run");
 		g_ptr_array_add(items, item);
 	}

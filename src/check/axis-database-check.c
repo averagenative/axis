@@ -881,7 +881,9 @@ read_partial_records(
 	        " OR EXISTS (SELECT 1 FROM music_move_file t JOIN music_move_album a ON a.id = t.move_album_id"
 	        "  WHERE n.n >= $6::bigint AND n.n < $7::bigint AND t.id = n.n - $6::bigint"
 	        "  AND t.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n AND (a.state IN ('moving', 'putting_back')"
-	        "  OR (a.state = 'part_moved' AND (t.at_name = 'temp' OR a.reason = 'not_reached')))"
+	        "  OR (a.state = 'part_moved' AND (t.at_name = 'temp' OR t.going = 'temp' OR a.waits_for IS NOT NULL"
+	        "  OR EXISTS (SELECT 1 FROM music_move_file f WHERE f.move_album_id = a.id AND f.at_name = 'lost'"
+	        "  AND f.kind IN ('artist', 'album', 'disc')))))"
 	        "  AND a.volume_id = $1::bigint),"
 	        " coalesce((SELECT 'import ' || i.id || ' (' || i.state || ')' FROM import_file f JOIN import i"
 	        "  ON i.id = f.import_id WHERE f.id = n.n AND f.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n),"
@@ -896,7 +898,13 @@ read_partial_records(
 	        /* (Of a rename, the path that the index has the file at: its inode
 	         * says which file it is.) */
 	        "  (SELECT l.rel_path FROM library_file l WHERE n.n >= $6::bigint AND n.n < $7::bigint"
-	        "  AND l.volume_id = $1::bigint AND l.inode = n.inode ORDER BY l.id LIMIT 1))"
+	        "  AND l.volume_id = $1::bigint AND l.inode = n.inode ORDER BY l.id LIMIT 1),"
+	        /* (Or, when the index has it no more, the path that it had before the
+	         * rename.) */
+	        "  (SELECT concat_ws('/', a.folder_from, CASE WHEN d.kind = 'disc' THEN d.name_from END, t.name_from)"
+	        "  FROM music_move_file t JOIN music_move_album a ON a.id = t.move_album_id LEFT JOIN music_move_file d"
+	        "  ON d.id = t.in_from WHERE n.n >= $6::bigint AND n.n < $7::bigint AND t.id = n.n - $6::bigint"
+	        "  AND t.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n))"
 	        " FROM unnest($2::bigint[], $8::bigint[]) WITH ORDINALITY AS n(n, inode, i) ORDER BY n.i", 8, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows) && i < partials->len; i++) {

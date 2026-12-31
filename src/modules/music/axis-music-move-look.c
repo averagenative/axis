@@ -274,6 +274,35 @@ open_folder(
 	return axis_volume_guard_open_dir(w->guard, whole, error);
 }
 
+/* Whether the last folder of @path that can be reached from the library folder
+ * has the next one as a symbolic link: the one reason, beside another disk, why
+ * the path is not contained. */
+static gboolean
+is_link(
+	Work        *w,
+	const gchar *path
+){
+	g_autofree gchar *bytes = bytes_of(path);
+	g_auto(GStrv) parts = bytes != NULL ? g_strsplit(bytes, "/", -1) : NULL;
+	g_autoptr(GString) above = g_string_new(w->look->root_path);
+	gboolean link = FALSE;
+	guint i;
+
+	for (i = 0; parts != NULL && parts[i] != NULL && !link; i++) {
+		struct stat st;
+		gint fd = axis_volume_guard_open_dir(w->guard, above->str, NULL);
+
+		if (fd < 0)
+			return FALSE;
+		link = fstatat(fd, parts[i], &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
+		close(fd);
+		if (above->len > 0)
+			g_string_append_c(above, '/');
+		g_string_append(above, parts[i]);
+	}
+	return link;
+}
+
 /* ── The index ──────────────────────────────────────────────────── */
 
 static gboolean
@@ -822,7 +851,7 @@ add_parent(
 	} else if (local->domain == AXIS_STORAGE_ERROR && local->code == AXIS_STORAGE_ERROR_NOT_CONTAINED) {
 		g_autofree gchar *shown = axis_library_name_display(path);
 
-		return leave(w, "other_disk", shown);
+		return leave(w, is_link(w, path) ? "folder_is_link" : "other_disk", shown);
 	} else if (local->domain == AXIS_STORAGE_ERROR) {
 		g_propagate_error(error, g_steal_pointer(&local));
 		return FALSE;

@@ -1894,7 +1894,7 @@ Axis SHALL rename files and folders in a library only through a rename plan that
 - **THEN** each file and the folder are back under their old paths, where those are free
 
 ### Requirement: An album's renames are journalled and put back in reverse
-Before the first rename of an album, Axis SHALL record every move of the album, in order, with each file's identity (its inode, size and modification time) and each folder that a move reads or makes as a row of its own. It SHALL take the scan lock at the album's start, without waiting for it, and hold it until the album's record or its put-back ends; while a scan runs, the album SHALL NOT be begun. An error during the album's renames SHALL undo every move made, in reverse order, each without replacing a name, a name that differs only in case or in Unicode's form counting as taken, and SHALL then remove each folder that the run made, when it is empty. When a move of that put-back fails, each file at a temporary name SHALL be moved to its old name or else to its new name, each such move journalled before it is made, and a file that can take neither SHALL stay at its temporary name, named with its path in one notice for the album, which SHALL say when the index loses its record. After a crash or a power cut, the next run SHALL decide each move from where its file is, read in its folder where the folder's own row says the folder now is, and go on in the direction recorded; a file whose inode is there with another size or modification time SHALL leave the album stuck.
+Before the first rename of an album, Axis SHALL record every move of the album, in order, with each file's identity (its inode, size and modification time) and each folder that a move reads or makes as a row of its own. It SHALL take the scan lock at the album's start, without waiting for it, and hold it until the album's record or its put-back ends; while a scan runs, the album SHALL NOT be begun. An error during the album's renames SHALL undo every move made, in reverse order, each without replacing a name, a name that differs only in case or in Unicode's form counting as taken, and SHALL then remove each folder that the run made, when it is empty. When a move of that put-back fails, each file at a temporary name SHALL be moved to its old name or else to its new name, each such move journalled before it is made, and a file that can take neither SHALL stay at its temporary name, named with its path in one notice for the album, which SHALL say when the index loses its record. After a crash or a power cut, the next run SHALL decide each move from where its file is, read in its folder where the folder's own row says the folder now is, and go on in the direction recorded; a file whose inode is at a name that Axis gave it, or was about to, SHALL count as that file whatever its size and time. An error that does not say that a name is absent SHALL make the album wait. A folder that is at neither of its paths SHALL be looked for again, and what was in it SHALL keep its record. An album SHALL be recorded as renamed only when every file was found at its new name. While an album is renamed in part, one notice and the run's page SHALL name the album, its folder, and each file's old name and the name that it has; and its library folder, its disk and the album SHALL NOT be removed, nor Music switched off, without a page that says so.
 
 #### Scenario: An error puts the album back
 - **WHEN** the disk refuses the new name of the album's fifth file
@@ -1911,6 +1911,22 @@ Before the first rename of an album, Axis SHALL record every move of the album, 
 #### Scenario: A crash during the renames
 - **WHEN** Axis stops after the first pass of an album's renames
 - **THEN** the next run finishes the second pass, or puts the album back if an error was recorded, and records the album once every file is at one of its names
+
+#### Scenario: The album's folder is away and comes back
+- **WHEN** two songs are at temporary names, a person moves the album's folder elsewhere, and later puts it back
+- **THEN** the notice names the folder and the songs' temporary names while it is away, nothing else waits for the album, and every song has its old name again after the folder is back
+
+#### Scenario: A program writes into a song during the renames
+- **WHEN** a player writes a rating into a song at its new name before the album's record
+- **THEN** the song is not called lost, and the album is recorded with the song at its new name
+
+#### Scenario: Two albums that left one folder
+- **WHEN** a run moved two albums out of "Unsorted", which was then empty and removed, and a person undoes either of them, or the run
+- **THEN** "Unsorted" is made again, and each album that is undone is back in it
+
+#### Scenario: Its library folder is to be removed
+- **WHEN** a song is at a temporary name and an administrator asks to remove the library folder
+- **THEN** the folder is not removed, and the page lists the song's old name and the name that it has
 
 #### Scenario: A move lost in a power cut
 - **WHEN** the database records a move made that the disk did not keep after a power cut

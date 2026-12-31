@@ -269,6 +269,15 @@ abandon(
 	GError      **error
 );
 
+static Went
+undo_not(
+	Run          *run,
+	Album        *a,
+	const gchar  *code,
+	const gchar  *said,
+	GError      **error
+);
+
 /* Whether the album's files are in hand: its names may be exchanged. */
 static gboolean
 in_hand(const Album *a)
@@ -780,8 +789,34 @@ check(
 	return TRUE;
 }
 
-/* Whether the album waits for Rename albums (noted): its files are between two
- * names, or a media server is still to be told of the names that they got. */
+/* The album's files are between two names.  A rename that goes on is waited for.
+ * One that is over, and left a file whose names are both taken, has no end but a
+ * person's: such an album is left out after some tries, so that the run goes on
+ * and ends. */
+static gboolean
+rename_part(
+	Run     *run,
+	Album   *a,
+	GError **error
+){
+	g_autoptr(GPtrArray) parts = NULL;
+	g_autofree gchar *where = g_strdup_printf("a.album_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_LEFT, a->album);
+	g_autofree gchar *said = NULL;
+
+	if (!axis_library_renames_list(NULL, a->w.conn, 0, where, &parts, error))
+		return FALSE;
+	if (parts->len == 0)
+		return later(run, a, "rename", "Rename albums has its files in hand.", FALSE, error);
+	said = axis_library_renames_text(g_ptr_array_index(parts, 0), 3, FALSE);
+	if (a->tries + 1 < TRIES)
+		return later(run, a, "rename", "Rename albums renamed its files only in part, and tries again.", TRUE, error);
+	return run->undo ? undo_not(run, a, "renamed_in_part", said, error) == WENT_ON :
+		not_written(run, a, "renamed_in_part", said, error);
+}
+
+/* Whether the album waits for Rename albums (noted), or is left out since that
+ * left it in part: its files are between two names, or a media server is still
+ * to be told of the names that they got. */
 static gboolean
 rename_first(
 	Run       *run,
@@ -797,7 +832,7 @@ rename_first(
 	if (!axis_music_move_in_hand(a->w.conn, a->album, waits, error))
 		return FALSE;
 	if (*waits)
-		return later(run, a, "rename", "Rename albums has its files in hand.", FALSE, error);
+		return rename_part(run, a, error);
 	if (!axis_db_conn_exec(a->w.conn, "SELECT 1 FROM music_move_album WHERE album_id = $1::bigint AND state = 'moved'"
 	        " AND ended_at > now() - interval '1 day' LIMIT 1", 1, params, &row, error))
 		return FALSE;

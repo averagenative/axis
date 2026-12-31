@@ -16,6 +16,7 @@
  * request carries is put in a message unchecked.
  */
 
+#include "web/axis-web-renames.h"
 #include "web/axis-web-storage-private.h"
 
 #include <string.h>
@@ -931,6 +932,9 @@ typedef struct
 	GPtrArray *roots;
 	GPtrArray *live;	/* (nullable) AxisJobLive: its scan in hand */
 	AxisWebStorageDisk *disk;	/* (nullable) the page's cards for a disk filling up */
+	GPtrArray *renames;	/* (nullable) AxisLibraryRename: of albums on it, renamed in part */
+	gboolean   told;	/* remove: the page said so */
+	guint      status;	/* remove: the page's */
 	GError    *error;
 	GError    *roots_error;
 } VolumeWork;
@@ -945,6 +949,7 @@ volume_work_free(gpointer data)
 		g_ptr_array_unref(work->roots);
 	g_clear_pointer(&work->live, g_ptr_array_unref);
 	g_clear_pointer(&work->disk, axis_web_storage_disk_free);
+	g_clear_pointer(&work->renames, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_clear_error(&work->roots_error);
 	g_free(work);
@@ -1122,12 +1127,15 @@ remove_page(
 	HtmxRequest    *request,
 	gint64          id,
 	guint           status,
-	const gchar    *notice
+	const gchar    *notice,
+	GPtrArray      *renames
 ){
 	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(self->storage, id);
 	g_autoptr(HtmxDiv) content = NULL;
 	g_autofree gchar *heading = NULL;
 	g_autofree gchar *text = NULL;
+	gboolean usable;
+	gboolean waits;
 	g_autofree gchar *action = NULL;
 	g_autofree gchar *back = NULL;
 	HtmxHeading *title;
@@ -1150,13 +1158,22 @@ remove_page(
 		volume->has_marker ? " Its marker stays, so adding this directory again later recognises "
 		"the same disk." : "");
 	ADD(content, axis_web_storage_text(NULL, text));
+	usable = axis_volume_state_is_usable(volume->state);
+	waits = usable && axis_web_renames_wait(renames);
+	if (renames->len > 0)
+		ADD(content, axis_web_renames_card(renames, waits ? "You cannot remove this disk yet. Axis has renamed these albums only "
+			"in part, and only its own record says which file is which. Let Axis finish, or make one of a file's two names free." :
+			"If you remove this disk, these files stay as they are, and Axis stops looking for them. The run's page under Music, "
+			"Album names keeps this list."));
 
 	action = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT "/remove", id);
 	back = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, id);
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	axis_web_auth_add(form, axis_web_auth_hidden("confirm", "yes"));
-	if (!axis_volume_state_is_usable(volume->state)) {
+	if (renames->len > 0)
+		axis_web_auth_add(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_TOLD, "yes"));
+	if (!usable) {
 		g_autofree gchar *why = g_strdup_printf("This disk is not online now: %s If it is "
 			"only unplugged or not mounted, bring it back instead. Remove it now only if the disk "
 			"is gone for good.", axis_volume_reason_describe(volume->reason));
@@ -1170,13 +1187,64 @@ remove_page(
 		AxisWebActionRow *row = axis_web_action_row_new(NULL);
 
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back, "Cancel");
-		axis_web_action_row_add(row, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Remove this disk from Axis",
-			"button-danger"));
+		if (!waits)
+			axis_web_action_row_add(row, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Remove this disk from Axis",
+				"button-danger"));
 		ADD(form, axis_web_action_row_end(row));
 	}
 	ADD(content, form);
 
 	return respond(request, heading, HTMX_NODE(content), status);
+}
+
+static gboolean
+read_renames(
+	AxisWebStorage *self,
+	VolumeWork     *work,
+	GError        **error
+){
+	g_autofree gchar *where = g_strdup_printf("a.root_id IN (SELECT id FROM library_root WHERE volume_id = %" G_GINT64_FORMAT
+		") AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
+
+	return axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, error);
+}
+
+static void
+remove_look_run(
+	AxisWebStorage *self,
+	gpointer        data
+){
+	VolumeWork *work = data;
+
+	(void)read_renames(self, work, &work->error);
+}
+
+static HtmxResponse *
+remove_look_done(
+	AxisWebStorage *self,
+	HtmxRequest    *request,
+	gpointer        data
+){
+	VolumeWork *work = data;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	return remove_page(self, request, work->id, work->status, work->status == 200 ? NULL : "Nothing was confirmed.",
+		work->renames);
+}
+
+static HtmxResponse *
+remove_look(
+	AxisWebStorage *self,
+	HtmxRequest    *request,
+	gint64          id,
+	guint           status
+){
+	VolumeWork *work = g_new0(VolumeWork, 1);
+
+	work->id = id;
+	work->status = status;
+	return axis_web_storage_dispatch(self, request, remove_look_run, remove_look_done, work, volume_work_free);
 }
 
 static HtmxResponse *
@@ -1189,7 +1257,7 @@ handle_remove_form(
 
 	if (id == 0)
 		return not_found(request);
-	return remove_page(user_data, request, id, 200, NULL);
+	return remove_look(user_data, request, id, 200);
 }
 
 static void
@@ -1199,7 +1267,9 @@ remove_run(
 ){
 	VolumeWork *work = data;
 
-	axis_storage_remove_volume(self->storage, work->id, work->flag, &work->error);
+	if (!axis_storage_remove_volume_told(self->storage, work->id, work->flag, work->told, &work->error) &&
+	    work->error->domain == AXIS_STORAGE_ERROR && !read_renames(self, work, &work->roots_error))
+		g_warning("could not read the albums that are renamed in part: %s", work->roots_error->message);
 }
 
 static HtmxResponse *
@@ -1215,10 +1285,10 @@ remove_done(
 			work->id, work->error->code);
 		if (g_error_matches(work->error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND))
 			return not_found(request);
-		if (work->error->domain != AXIS_STORAGE_ERROR)
+		if (work->error->domain != AXIS_STORAGE_ERROR || work->renames == NULL)
 			return axis_web_internal_error(request, work->error);
 		return remove_page(self, request, work->id, axis_web_storage_error_status(work->error),
-			work->error->message);
+			work->error->message, work->renames);
 	}
 
 	axis_web_storage_audit(request, "volume removed: id=%" G_GINT64_FORMAT " path=%s offline_ok=%s",
@@ -1240,12 +1310,13 @@ handle_remove(
 	if (id == 0 || (volume = axis_storage_get_volume(self->storage, id)) == NULL)
 		return not_found(request);
 	if (!axis_web_storage_form_yes(request, "confirm"))
-		return remove_page(self, request, id, 400, "Nothing was confirmed.");
+		return remove_look(self, request, id, 400);
 
 	work = g_new0(VolumeWork, 1);
 	work->id = id;
 	work->path = g_strdup(volume->path);
 	work->flag = axis_web_storage_form_yes(request, "offline_ok");
+	work->told = axis_web_storage_form_yes(request, AXIS_WEB_RENAMES_TOLD);
 	return axis_web_storage_dispatch(self, request, remove_run, remove_done, work,
 		volume_work_free);
 }

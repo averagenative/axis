@@ -1400,7 +1400,7 @@ static const Kind catalogue[] = {
 	{ { "music.on_disk", "the album folders on disk", PROBE_DISK_UNIT, NAMED }, music_on_disk, NULL,
 	  "Axis no longer asks you about %s", "album folder", "album folders" },
 	{ { "music.rename_part", "the runs of Rename albums", NULL, ALONE }, NULL,
-	  "No album of that run of Rename albums is renamed in part now%s.",
+	  "That album is not one that Axis renamed in part now%s.",
 	  "Axis no longer checks for albums that Axis renamed in part", NULL, NULL },
 	{ { "music.unfound", "the albums", PROBE_ALBUM, NAMED }, music_album, NULL,
 	  "Axis no longer checks whether %s needs attention", "album", NULL },

@@ -41,6 +41,8 @@ static const Words album_reasons[] = {
 	{ "compared_again", "It was compared again before the run came to it. The newer comparison says what a run would "
 	  "write now." },
 	{ "changed_since_plan", "It changed since its plan. Compare it again." },
+	{ "renamed_in_part", "Rename albums could give its files only some of their names. Once each file has a name of its own "
+		"again, compare it again." },
 	{ "track_not_sure", "Nothing in one of its files says by itself that the file is the track that Axis takes it for, and "
 	  "the write would give it that track's title or number." },
 	{ "compared_before", "An earlier version of Axis compared it, which did not record what a write needs. Compare it "
@@ -143,6 +145,7 @@ static const Words file_reasons[] = {
 	{ "not_reached", "Its disk or its folder could not be reached after the run was stopped" },
 	{ "not_there_now", "Its disk or its folder cannot be read now" },
 	{ "import_running", "An import of the album is running" },
+	{ "renamed_in_part", "Rename albums could give the album's files only some of their names" },
 	{ "later_run", "A later run wrote the album again" },
 	{ "no_space", "Its disk is full" },
 	{ "flush_failed", "Its disk did not confirm the write" },

@@ -1717,6 +1717,50 @@ test_fix_waits(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(songs_of(fx, album), ==, 12);
 }
 
+/* The same of Rename albums.  An import is told that the album is being renamed
+ * while it is; that it is renamed in part, and which file is where, when a file
+ * has none of its names; and it goes on when the album's folder is gone, which
+ * nothing waits for. */
+static void
+test_rename_waits(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *renaming = NULL;
+	g_autofree gchar *part = NULL;
+	g_autofree gchar *said = NULL;
+	gint64 album;
+	gint64 import_id;
+
+	(void)data;
+	if (!tools(fx))
+		return;
+	album = copperfen(fx);
+	dir = download_dir(fx, FLAC);
+	make_tracks(fx, dir, tagged, 1, 12);
+	import_id = import_of(fx, download(fx, album, FLAC));
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_move_plan (scope, label, naming, made_by, state, ready_at)"
+		" VALUES ('all', 'x', 'album', 'root', 'ready', now());"
+		"INSERT INTO music_move_run (plan_id, confirmed_by) SELECT id, 'root' FROM music_move_plan;"
+		"INSERT INTO music_move_album (plan_id, run_id, album_id, place, state, root_id, folder_from, folder_to)"
+		" SELECT r.plan_id, r.id, a.id, 0, 'moving', (SELECT max(id) FROM library_root), 'Old/Nights', 'New/Nights'"
+		" FROM music_move_run r, music_album a;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, name_from, name_to, inode) SELECT id, 'album', 0, 'Nights',"
+		" 'Nights', 1 FROM music_move_album;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode, at_name)"
+		" SELECT move_album_id, 'song', 1, id, id, '01.mp3', '01 - Lantern Song.mp3', 2, 'temp' FROM music_move_file");
+	renaming = run(fx, import_id);
+	assert_starts(renaming, "waiting music_renaming: Axis is renaming this album's files.");
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET state = 'part_moved', reason = 'name_taken', ended_at = now()");
+	part = run(fx, import_id);
+	assert_starts(part, "waiting music_renaming: Axis renamed this album's files only in part: in the folder ");
+	g_assert_nonnull(strstr(part, "/Nights, 01.mp3 is at .axis-partial-"));
+	g_assert_cmpint(songs_of(fx, album), ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET reason = 'folder_lost';"
+		"UPDATE music_move_file SET at_name = 'lost' WHERE kind = 'album'");
+	said = run(fx, import_id);
+	assert_starts(said, "imported");
+}
+
 /*
  * Spec (music): Every song already.  A second download of an album that has
  * every song files nothing: the import is closed (dismissed, nothing
@@ -5364,6 +5408,7 @@ main(int argc, char *argv[])
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/import/music-fix-waits", Fixture, NULL, test_fix_waits);
+	AXIS_TEST_ADD_DB_CASE("/import/music-rename-waits", Fixture, NULL, test_rename_waits);
 	AXIS_TEST_ADD_DB_CASE("/import/music-album-locked", Fixture, NULL, test_album_locked);
 	AXIS_TEST_ADD_DB_CASE("/music/import/complete", Fixture, NULL, test_complete);
 	AXIS_TEST_ADD_DB_CASE("/music/import/stale-recording-id", Fixture, NULL, test_stale_recording);

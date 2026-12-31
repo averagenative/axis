@@ -1213,7 +1213,10 @@ while **Rename albums** is on. Nothing else in Axis starts it.
 
 In Axis itself, each song stays the same song: its page, its links and what
 Axis knows about it stay. If you connected Plex, Jellyfin or Navidrome, Axis
-tells it once which folder changed.
+tells it once which folder changed. There is one exception: if the album's old
+artist folder was removed because it was empty, only the library folder is left
+above it, and Axis doesn't ask for a scan of a whole library. The media server
+then shows the old album until its own next scan.
 
 ### Switch Rename albums on
 
@@ -1257,11 +1260,32 @@ removed if nothing is left in it. A folder that holds anything stays.
 ### If an album is renamed only in part
 
 In a rare case Axis can neither finish an album nor put it back, for example
-when another program took both names of a song, or a song disappeared.
-**Needs attention** then links to the run, whose page says which file is where.
+when another program took both names of a song, or a song or the album's folder
+disappeared. **Needs attention** then names the album, its folder and the first
+of its files, and links to the run. The run's page lists every file of the
+album that isn't at its old name, with its old name and the name that it has.
+
 A file that has neither name has a temporary one that starts with
-`.axis-partial-`. It is your song, so don't delete it. Make one of its two
-names free, and Axis gives it that name within about an hour.
+`.axis-partial-`. It is your song, so don't delete it. What to do:
+
+- **A name is taken.** Make one of the file's two names free. Axis gives the
+  file that name within about an hour.
+- **The album's folder isn't there.** Put the folder back at the path that the
+  page shows. Axis finds it within about an hour, and gives each file its old
+  name. Until then, imports and Fix tags don't wait for the album.
+- **A song isn't there.** If the page says that the song was last at a
+  temporary name, put it back at that name, and Axis renames it within about an
+  hour. Otherwise, put it back at its old name and scan the library folder.
+
+A run of Fix tags that comes to such an album tries again twice, 10 minutes
+apart, and then leaves the album out and says why.
+
+Axis's own record is what says which file is which. So you can't remove the
+library folder, its disk or the album from Axis while Axis can still put the
+files right. If the album's folder is gone, or if you say that the disk is gone
+for good, the page that removes it lists the files first. If you switch the
+Music module off, a page lists them too, and Axis goes on when you switch it on
+again.
 
 ### Tags first, then names
 
@@ -1289,9 +1313,15 @@ album of several, select **Undo this album** in its row. A page says what goes
 back. Confirm it there.
 
 An undo gives each file its old name and moves the folder back, whether or not
-**Rename albums** is on. Files that you put into the folder since go with it.
-A song that you moved or renamed yourself stays where it is, and the page lists
-it. If you renamed an album twice, undo the later run first.
+**Rename albums** is on. The page lists each file with both its names. Files
+that you put into the folder since go with it. A song that you moved or renamed
+yourself stays where it is, and the page lists it. If the folder that the album
+was in is gone, Axis makes it again. You can undo the albums of a run in any
+order. If you renamed an album twice, undo the later run first.
+
+An undo waits until your media servers were told of the rename. If a server
+doesn't answer, Axis gives up on it after about 31 minutes, so the undo of a
+rename that just ended can wait that long. The run's page says so.
 
 ## When a download waits for you
 

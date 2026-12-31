@@ -9,12 +9,18 @@
  * page does not offer, is refused with the same reason.  A switch is made
  * in memory first (the module's start or stop hook runs) and then stored;
  * if storing fails, the switch is undone.
+ *
+ * Music is not switched off while Rename albums has an album in part without a
+ * page that says which file is where: nobody finishes the album while Music is
+ * off.
  */
 
 #include "web/axis-web-settings-private.h"
 #include "core/axis-module-state.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-renames.h"
+#include "web/axis-web-action-row.h"
 
 #include <string.h>
 
@@ -224,6 +230,39 @@ audit_switch(
 		id, state->username, state->client_address);
 }
 
+/* The module whose files Rename albums renames. */
+#define RENAMES "music"
+
+/* What is not over when Music is to be switched off, and then the switch. */
+typedef struct
+{
+	AxisWebSettings *self;
+	GPtrArray       *renames;
+	GError          *error;
+} LookJob;
+
+static void
+look_job_free(gpointer data)
+{
+	LookJob *job = data;
+
+	g_clear_pointer(&job->renames, g_ptr_array_unref);
+	g_clear_error(&job->error);
+	g_free(job);
+}
+
+static void
+look_job_run(gpointer data)
+{
+	LookJob *job = data;
+
+	/* (With nothing to say the switch is stored now, since the answer is made
+	 * on the main loop, where nothing is stored.) */
+	if (axis_library_renames_list(job->self->pool, NULL, 0, AXIS_LIBRARY_RENAMES_OPEN, &job->renames, &job->error) &&
+	    job->renames->len == 0)
+		axis_module_state_store(job->self->pool, RENAMES, FALSE, &job->error);
+}
+
 /* Back to the module's row. */
 static HtmxResponse *
 switched(
@@ -234,6 +273,46 @@ switched(
 	g_autofree gchar *place = g_strdup_printf("module-%s", id);
 
 	return axis_web_place_redirect(request, "/admin/modules", enabled ? "enabled" : "disabled", place);
+}
+
+static HtmxResponse *
+look_job_done(
+	AxisWebSettings *self,
+	HtmxRequest     *request,
+	gpointer         data
+){
+	LookJob *job = data;
+	AxisModuleRegistry *registry = axis_web_settings_registry(self);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(HtmxDiv) content = NULL;
+	g_autoptr(HtmxHeading) title = NULL;
+	AxisWebActionRow *row;
+	HtmxNode *form;
+
+	self->module_busy = FALSE;
+	if (job->error != NULL)
+		return axis_web_internal_error(request, job->error);
+	if (job->renames->len == 0) {
+		if (!axis_module_registry_set_enabled(registry, RENAMES, FALSE, &error)) {
+			g_warning("could not switch module '" RENAMES "' off: %s", error->message);
+			return modules_page(self, request, 500, TRUE, "Axis could not switch the module off now. It is off after the next "
+				"start of Axis. The reason is in the Axis log.");
+		}
+		audit_switch(request, RENAMES, FALSE);
+		return switched(request, RENAMES, FALSE);
+	}
+	content = htmx_div_new();
+	title = htmx_h1_new();
+	htmx_node_set_text_content(HTMX_NODE(title), "Switch Music off?");
+	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(title));
+	axis_web_auth_add(content, axis_web_renames_card(job->renames, "While Music is off, Axis does not finish these albums or put "
+		"them back, and these files stay where they are. When you switch Music on again, Axis goes on with them."));
+	row = axis_web_action_row_new(request);
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "/admin/modules", "Leave Music on");
+	form = axis_web_action_row_post(row, AXIS_WEB_ACTION_DANGER, "/admin/modules/" RENAMES "/disable", "Switch Music off");
+	axis_web_auth_add(form, axis_web_auth_hidden(AXIS_WEB_RENAMES_TOLD, "yes"));
+	axis_web_auth_add(content, axis_web_action_row_end(row));
+	return axis_web_page_respond(request, "Switch Music off?", HTMX_NODE(content));
 }
 
 static HtmxResponse *
@@ -291,6 +370,15 @@ switch_module(
 
 	if (axis_module_registry_is_enabled(registry, id) == enabled)
 		return switched(request, id, enabled);
+
+	if (!enabled && strcmp(id, RENAMES) == 0 && self->pool != NULL &&
+	    g_strcmp0(htmx_request_get_form_value(request, AXIS_WEB_RENAMES_TOLD), "yes") != 0) {
+		LookJob *look = g_new0(LookJob, 1);
+
+		look->self = self;
+		self->module_busy = TRUE;
+		return axis_web_settings_dispatch(self, request, look_job_run, look_job_done, look, look_job_free);
+	}
 
 	if (!axis_module_registry_set_enabled(registry, id, enabled, &error)) {
 		/* The module's own message may be technical: the log has it. */

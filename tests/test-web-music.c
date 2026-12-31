@@ -11122,12 +11122,15 @@ test_album_rename(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
-	assert_contains(reply.body, "href=\"/music/names/runs/1\"");
-	assert_contains(reply.body, "The run&#39;s page says which file is where.");
+	assert_contains(reply.body, "href=\"/music/names/runs/1#rename-2\"");
+	assert_contains(reply.body, " only in part: in the folder Paper (2019)");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/names/runs/1/undo");
 	assert_contains(reply.body, "Undo this run?");
 	assert_contains(reply.body, "Keep the new names");
+	/* (Each file with both its names.) */
+	assert_contains(reply.body, "01 - Lantern Song.");
+	assert_contains(reply.body, " becomes ");
 	assert_csp_clean(reply.body);
 	save_page("names-undo.html", reply.body);
 	g_free(digest);
@@ -11154,6 +11157,145 @@ test_album_rename(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/music/names");
 	assert_contains(reply.body, "href=\"/music/names/runs/2\"");
 	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (music): No song is left under a temporary name without a page that says
+ * where it is.  An album is renamed in part: the run's page has each of its
+ * files with both names, one notice names the album, its folder and the names,
+ * and neither the library folder, nor its disk, nor the album, nor Music itself
+ * goes without a page that says what stays where.
+ */
+static void
+test_renamed_in_part(Fixture *fx, gconstpointer data)
+{
+	const gint64 films = query_int(fx, "SELECT min(id) FROM library_root");
+	g_autofree gchar *root_page = NULL;
+	g_autofree gchar *disk_page = NULL;
+	g_autofree gchar *album_page = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	(void)data;
+	paper_albums(fx, 1);
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_move_plan (scope, label, naming, made_by, state, ready_at)"
+		" VALUES ('all', 'x', 'album', 'root', 'ready', now());"
+		"INSERT INTO music_move_run (plan_id, confirmed_by, state, ended_at) SELECT id, 'root', 'done', now()"
+		" FROM music_move_plan;"
+		"INSERT INTO music_move_album (plan_id, run_id, album_id, place, state, reason, said, root_id, folder_from, folder_to,"
+		" ended_at, try_at) SELECT r.plan_id, r.id, a.id, 0, 'part_moved', 'name_taken', 'Bo Sample/Paper/01.mp3',"
+		" (SELECT max(id) FROM library_root), 'Bo Sample/Paper', 'Bo Sample/Paper 1', now(), now()"
+		" FROM music_move_run r, music_album a;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, name_from, name_to, inode) SELECT id, 'artist', 0,"
+		" 'Bo Sample', 'Bo Sample', 1 FROM music_move_album;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode) SELECT"
+		" move_album_id, 'album', 1, id, id, 'Paper', 'Paper 1', 1 FROM music_move_file;"
+		"INSERT INTO music_move_file (move_album_id, kind, place, in_from, in_to, name_from, name_to, inode, at_name)"
+		" SELECT f.move_album_id, 'song', 1 + n, f.id, f.id, '0' || n || '<b>.mp3', '0' || n || ' - Lantern.mp3', 2,"
+		" CASE n WHEN 5 THEN 'to' ELSE 'temp' END FROM music_move_file f, generate_series(1, 5) n WHERE f.kind = 'album'");
+	reply = get_as(fx, fx->admin, "/music/names/runs/1");
+	assert_contains(reply.body, "id=\"rename-1\"");
+	assert_contains(reply.body, "In the folder ");
+	for (i = 1; i <= 5; i++) {
+		g_autofree gchar *name = g_strdup_printf("0%u&lt;b&gt;.", i);
+
+		assert_contains(reply.body, name);
+	}
+	assert_contains(reply.body, ".axis-");
+	assert_contains(reply.body, "05 - Lantern.");
+	assert_contains(reply.body, "Make one of a file&#39;s two names free");
+	assert_csp_clean(reply.body);
+	save_page("names-run-part.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "Paper Album 1");
+	assert_contains(reply.body, "/music/Bo Sample/Paper, 01&lt;b&gt;.mp3 is at .axis-partial-");
+	assert_contains(reply.body, ", and 2 more.");
+	assert_contains(reply.body, "href=\"/music/names/runs/1#rename-1\"");
+	axis_test_reply_clear(&reply);
+
+	/* Not the folder, not its disk, not the album. */
+	root_page = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/remove", query_int(fx, "SELECT max(id) FROM library_root"));
+	disk_page = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT "/remove", fx->volume_id);
+	album_page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", paper_album(fx, 1));
+	reply = get_as(fx, fx->admin, root_page);
+	assert_contains(reply.body, "You cannot remove this library folder yet.");
+	assert_contains(reply.body, "01&lt;b&gt;.");
+	assert_lacks(reply.body, "Remove this library folder from Axis");
+	assert_csp_clean(reply.body);
+	save_page("names-part-root.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/storage/roots", root_page, "confirm=yes&renames_told=yes");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, disk_page);
+	assert_contains(reply.body, "You cannot remove this disk yet.");
+	assert_lacks(reply.body, "Remove this disk from Axis");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/storage", disk_page, "confirm=yes&renames_told=yes");
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "01&lt;b&gt;.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, album_page);
+	assert_contains(reply.body, "You cannot remove this album yet.");
+	axis_test_reply_clear(&reply);
+	/* (Another library folder says nothing of it.) */
+	{
+		g_autofree gchar *other = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/remove", films);
+
+		reply = get_as(fx, fx->admin, other);
+		assert_contains(reply.body, "Remove this library folder from Axis");
+		assert_lacks(reply.body, "only in part");
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Music is switched off only from the page that says so. */
+	reply = post_as(fx, fx->admin, "/admin/modules", "/admin/modules/music/disable", "");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Switch Music off?");
+	assert_contains(reply.body, "01&lt;b&gt;.");
+	assert_contains(reply.body, ">Leave Music on</a>");
+	assert_csp_clean(reply.body);
+	save_page("names-part-music-off.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_module_registry_is_enabled(fx->registry, AXIS_MUSIC_MODULE_ID));
+	reply = post_as(fx, fx->admin, "/admin/modules", "/admin/modules/music/disable", "renames_told=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_module_registry_is_enabled(fx->registry, AXIS_MUSIC_MODULE_ID));
+	switch_music(fx, TRUE);
+
+	/* The album's folder is gone: each goes from the page that says so. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET reason = 'folder_lost';"
+		"UPDATE music_move_file SET at_name = 'lost' WHERE kind = 'album'");
+	reply = get_as(fx, fx->admin, "/music/names/runs/1");
+	assert_contains(reply.body, "was not there at the last look");
+	assert_contains(reply.body, "Put the folder back at that path.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, album_page);
+	assert_contains(reply.body, "If you remove this album, these files stay as they are");
+	assert_contains(reply.body, ">Remove</button>");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/storage/roots", root_page, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, root_page);
+	assert_contains(reply.body, "If you remove this library folder, these files stay as they are");
+	assert_contains(reply.body, "Remove this library folder from Axis");
+	assert_contains(reply.body, "name=\"renames_told\"");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/storage/roots", root_page, "confirm=yes&renames_told=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_move_album WHERE reason = 'root_removed'"), ==, 1);
+
+	/* Nothing in part: Music goes off at the one press. */
+	reply = post_as(fx, fx->admin, "/admin/modules", "/admin/modules/music/disable", "");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_module_registry_is_enabled(fx->registry, AXIS_MUSIC_MODULE_ID));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM module_state WHERE NOT enabled"), ==, 1);
 }
 
 /*
@@ -14520,6 +14662,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/music/tags-card", Fixture, NULL, test_tags_card);
 	AXIS_TEST_ADD_DB_CASE("/web/music/album-names", Fixture, NULL, test_album_names);
 	AXIS_TEST_ADD_DB_CASE("/web/music/album-rename", Fixture, NULL, test_album_rename);
+	AXIS_TEST_ADD_DB_CASE("/web/music/album-renamed-in-part", Fixture, NULL, test_renamed_in_part);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-who", Fixture, NULL, test_tag_plans_who);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-confirm", Fixture, NULL, test_tag_plans_confirm);
 	AXIS_TEST_ADD_DB_CASE("/web/music/tag-plans-stop", Fixture, NULL, test_tag_plans_stop);
