@@ -1240,12 +1240,14 @@ index_work(
 				" WHERE id = $3::bigint", 3, (const gchar *[]){ r->sum, r->s->track_by, song }, NULL, error) &&
 			/* (After an undo by the values that left nothing in the file of what
 			 * any run wrote, they say again what they said before the first of the
-			 * runs that are undone now: the last row that found them not Axis's.
+			 * runs that are undone now: the last row of this
+			 * very file that found them not Axis's.
 			 * What put the song on its track then says nothing of another.) */
 			(r->s->old == NULL || axis_db_conn_exec(conn, "WITH RECURSIVE" AXIS_MUSIC_FIX_STANDS_SQL("SELECT $2::bigint",
 				"$1::bigint") " UPDATE music_file m SET tags = o.was_tags, track_by = CASE WHEN o.track_id IS NOT DISTINCT FROM"
-				" m.track_id THEN o.was_track_by ELSE m.track_by END FROM (SELECT was_tags, was_track_by, track_id"
-				" FROM music_tag_file WHERE music_file_id = $2::bigint AND was_tags <> 'axis' ORDER BY id DESC LIMIT 1) o"
+				" m.track_id THEN o.was_track_by ELSE m.track_by END FROM (SELECT f.was_tags, f.was_track_by, f.track_id"
+				" FROM music_tag_file f JOIN music_file s ON s.id = f.music_file_id AND s.file_id = f.library_file_id"
+				" WHERE s.id = $2::bigint AND f.was_tags <> 'axis' ORDER BY f.id DESC LIMIT 1) o"
 				" WHERE m.id = $2::bigint AND NOT EXISTS (SELECT 1 FROM stands WHERE undoes IS NULL)", 2, more, NULL, error));
 	return axis_db_conn_exec(conn, "UPDATE music_file m SET sha256 = $3, tags = coalesce(t.was_tags, m.tags),"
 		" track_by = t.was_track_by FROM music_tag_file t WHERE t.id = $1::bigint AND m.id = $2::bigint", 3, more, NULL,

@@ -2107,6 +2107,25 @@ test_lyrics(Fixture *fx, gconstpointer data)
 	assert_verdict(fx, 1, "changes");
 }
 
+/* The song has another file since the first run, as Replace this album's files
+ * leaves it, whose tags Axis's import wrote.  What music_file said before the
+ * first run was of the old file, and the undo of a run of the new one does not
+ * say it of this one. */
+static void
+test_replaced_whose(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, 12);
+	make_album(fx);
+	another_run(fx, &only_track);
+	sql(fx, "UPDATE music_tag_file SET library_file_id = NULL");
+	another_run(fx, &only_album);
+	values_plan(fx, fx->row);
+	write_and_wait(fx, NULL);
+	assert_has(fx, 1, "Old Album", NULL);
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+}
+
 /* The buttons of the album's page, from its card of what Fix tags wrote: the
  * undo of @source is offered as the earlier run's, or, with 0, none is. */
 static void
@@ -2253,6 +2272,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/three-runs-one-field", Fixture, NULL, test_three_same);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/three-runs", Fixture, NULL, test_three_runs);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/whose-tags", Fixture, NULL, test_whose_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/whose-tags-replaced", Fixture, NULL, test_replaced_whose);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/choice-used-up", Fixture, NULL, test_choice_used);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-track", Fixture, NULL, test_another_track);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-track-two-runs", Fixture, "two", test_another_track);
