@@ -10,6 +10,7 @@
  */
 
 #include "modules/music/axis-music.h"
+#include "modules/music/axis-music-private.h"
 
 #include <string.h>
 
@@ -23,6 +24,8 @@ typedef struct
 static const Words album_reasons[] = {
 	{ "no_songs", "It has no song in your library." },
 	{ "import_running", "An import of it was running. Compare it again once the import is done." },
+	{ AXIS_MUSIC_REPLACING_CODE, "Its files are being replaced with those of a download. Compare it again once that import has "
+	  "ended, or once you dismissed it." },
 	/* (Of a comparison by an earlier version, which read no file then.) */
 	{ "storage_read_only", "Read-only storage was on, and Axis read no file of it. Compare it again." },
 	{ "folder_not_sure", "Axis is not sure that its folder holds this album. Music on disk asks you which album it "
@@ -147,6 +150,8 @@ static const Words file_reasons[] = {
 	{ "root_removed", "Its library folder was removed from Axis" },
 	{ "not_there_now", "Its disk or its folder cannot be read now" },
 	{ "import_running", "An import of the album is running" },
+	{ AXIS_MUSIC_REPLACING_CODE, "The album's files are being replaced with those of a download. Undo this once that import has ended, "
+	  "or once you dismissed it" },
 	{ "renamed_in_part", "Rename albums could give the album's files only some of their names" },
 	{ "later_run", "A later run wrote the album again" },
 	{ "no_space", "Its disk is full" },

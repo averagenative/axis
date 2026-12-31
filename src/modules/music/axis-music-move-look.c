@@ -314,6 +314,7 @@ load_album(
 	g_autoptr(AxisDbResult) songs = NULL;
 	g_autofree gchar *id = int_text(w->album);
 	const gchar *params[1] = { id };
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 	gint64 release = 0;
 	gint64 chosen;
 	guint i;
@@ -335,6 +336,10 @@ load_album(
 	chosen = row_int(row, 0, 4);
 	if (row_bool(row, 0, 5))
 		return leave(w, "import_running", NULL);
+	if (!axis_music_replacing(w->conn, w->album, &replacing, error))
+		return FALSE;
+	if (replacing != AXIS_MUSIC_REPLACING_NOT)
+		return leave(w, AXIS_MUSIC_REPLACING_CODE, NULL);
 
 	/* (Which songs and which albums: those of Fix tags,
 	 * axis-music-fix-compare.c.) */

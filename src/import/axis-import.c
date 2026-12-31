@@ -1098,6 +1098,7 @@ act(
 	gint64 current_owner;
 	AxisDbConn *conn;
 	gboolean ok;
+	gboolean new_kept = FALSE;
 	guint put_back = 0;
 	guint i;
 
@@ -1182,6 +1183,13 @@ act(
 		if (!axis_import_settle_temporaries(self, conn, import_id, &put_back, &settled, &why, error)) {
 			ok = FALSE;
 			goto out;
+		}
+		/* (The new files of an album whose download went: a retry alone puts
+		 * them nowhere, and the page said that they stay where they are.) */
+		if (action == AXIS_IMPORT_ACT_DISMISS && settled != AXIS_IMPORT_SETTLED &&
+		    g_strcmp0(axis_db_result_get_text(row, 0, 7), AXIS_IMPORT_NEW_FILES_KEPT) == 0) {
+			new_kept = TRUE;
+			settled = AXIS_IMPORT_SETTLED;
 		}
 		if (settled == AXIS_IMPORT_UNSETTLED) {
 			g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "That import cannot be %s now: %s. Select "
@@ -1312,12 +1320,15 @@ act(
 		 * words.) */
 		gboolean folder = g_strcmp0(axis_db_result_get_text(row, 0, 9), "folder") == 0;
 		gboolean by_axis = strcmp(user, "Axis") == 0;
-		g_autofree gchar *why = g_strdup_printf("Dismissed by %s; %s.", by_axis ? "Axis" : "a person", folder ?
-			"its files were left where they are, in the import folder" : "the download was left where it is");
+		g_autofree gchar *why = g_strdup_printf("Dismissed by %s; %s.%s", by_axis ? "Axis" : "a person", folder ?
+			"its files were left where they are, in the import folder" : "the download was left where it is", new_kept ?
+			" The new files that Axis had made ready stay in the album's folder, under names that begin with "
+			".axis-partial-, until you move or delete them." : "");
 
 		params[1] = why;
+		params[2] = new_kept ? AXIS_IMPORT_NEW_FILES_KEPT : "dismissed";
 		ok = axis_db_conn_exec(conn, "UPDATE import SET state = 'dismissed', finished_at = now(), updated_at = now(),"
-			" reason = 'dismissed', reason_text = $2 WHERE id = $1::bigint", 2, params, NULL, error) &&
+			" reason = $3, reason_text = $2 WHERE id = $1::bigint", 3, params, NULL, error) &&
 			axis_import_disc_stop(conn, import_id, "Stopped: the import was dismissed.", error);
 		if (ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
 			ok = owner->info->dismissed(owner->data, conn, target, user, error);

@@ -362,6 +362,23 @@ turned(
 	return g_steal_pointer(&things);
 }
 
+/* Whether one of the songs of @things, those that a run renamed, is still where
+ * it left it.  By none, nothing says whose the folder is, and an undo would move
+ * files that the run never saw. */
+static gboolean
+any_song(const GPtrArray *things)
+{
+	guint i;
+
+	for (i = 0; i < things->len; i++) {
+		const Thing *t = g_ptr_array_index(things, i);
+
+		if (t->kind == AXIS_MUSIC_MOVE_SONG && t->at != AXIS_MUSIC_MOVE_AT_LOST)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static gboolean
 undo_look_on(
 	AxisDbConn         *conn,
@@ -397,6 +414,7 @@ undo_look_on(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		AxisMusicMoveUndoAlbum *a = g_new0(AxisMusicMoveUndoAlbum, 1);
+		AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 		g_autofree gchar *head = NULL;
 		guint k;
 
@@ -414,6 +432,13 @@ undo_look_on(
 		}
 		if (row_bool(rows, i, 4))
 			a->code = g_strdup("renamed_since");
+		if (a->code == NULL && !axis_music_replacing(conn, a->album, &replacing, error))
+			return FALSE;
+		if (a->code == NULL && (replacing != AXIS_MUSIC_REPLACING_NOT || !any_song(a->things))) {
+			a->code = g_strdup(replacing != AXIS_MUSIC_REPLACING_NOT ? AXIS_MUSIC_REPLACING_CODE : "replaced_since");
+			/* (The album stays whole: no file of it is one that stays behind.) */
+			g_ptr_array_set_size(a->left, 0);
+		}
 		head = g_strdup_printf("%" G_GINT64_FORMAT "|%s", a->row, a->code != NULL ? a->code : "");
 		g_checksum_update(sum, (const guchar *)head, (gssize)strlen(head) + 1);
 		for (k = 0; k < a->things->len; k++) {
@@ -664,6 +689,10 @@ path_for(
 			continue;
 		if (t->library_file > 0 ? t->library_file != file : t->inode != inode)
 			continue;
+		/* (Another file has the song's name since, which the run does not know: it
+		 * is one more file that goes with its folder.) */
+		if (axis_music_move_stays(t) && t->inode != inode)
+			break;
 		*index = (gint)i;
 		if (axis_music_move_in_lost(h, (gint)i))
 			return NULL;
@@ -1249,6 +1278,7 @@ begin(
 	g_autoptr(AxisDbResult) active = NULL;
 	g_autoptr(AxisDbResult) import = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 	g_autofree gchar *id = int_text(h->row);
 	g_autofree gchar *run_text = int_text(run->id);
 	g_autofree gchar *album = int_text(h->w.album);
@@ -1270,8 +1300,12 @@ begin(
 	}
 	ok = ok && axis_music_fix_album_written(h->w.conn, h->w.album, &writes, error) &&
 		axis_db_conn_exec(h->w.conn, "SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "' AND owner_id = $1::bigint"
-			" AND state = 'running'", 1, album_params, &import, error);
-	if (ok && (writes || axis_db_result_get_n_rows(import) > 0))
+			" AND state = 'running'", 1, album_params, &import, error) &&
+		axis_music_replacing(h->w.conn, h->w.album, &replacing, error);
+	if (ok && replacing != AXIS_MUSIC_REPLACING_NOT)
+		/* (Confirmed since check() asked, which says what comes of it.) */
+		*waits = AXIS_MUSIC_REPLACING_WAITS;
+	else if (ok && (writes || axis_db_result_get_n_rows(import) > 0))
 		*waits = "Another action works on its files.";
 	else
 		ok = ok && tags_first(h, waits, wait_s, error);
@@ -1309,6 +1343,26 @@ lost_folders(const Hand *h)
 	return n;
 }
 
+/* Whether the index still has one of the songs of the undo @h as it was
+ * confirmed. */
+static gboolean
+songs_known(
+	Hand      *h,
+	gboolean  *known,
+	GError   **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(h->row);
+	const gchar *params[1] = { id };
+
+	if (!axis_db_conn_exec(h->w.conn, "SELECT 1 FROM music_move_file f JOIN library_file l ON l.id = f.library_file_id"
+	        " AND l.state = 'present' AND l.inode = f.inode WHERE f.move_album_id = $1::bigint AND f.kind = 'song' LIMIT 1", 1,
+	        params, &row, error))
+		return FALSE;
+	*known = axis_db_result_get_n_rows(row) > 0;
+	return TRUE;
+}
+
 /* The checks of an album that is not begun, on its disk as it is now.  *@ready:
  * %FALSE when it is left (noted). */
 static gboolean
@@ -1323,13 +1377,29 @@ check(
 	g_autofree gchar *id = int_text(h->row);
 	const gchar *params[1] = { id };
 	AxisMusicNaming naming = AXIS_MUSIC_NAMING_ALBUM_YEAR;
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 	guint i;
 
 	*ready = FALSE;
+	/* (Neither way while the album is replaced in part: the rest of its new files
+	 * go where the confirmation said.  One that waits for a person can do so for
+	 * days, and does not hold the run.) */
+	if (!axis_music_replacing(h->w.conn, h->w.album, &replacing, error))
+		return FALSE;
+	if (replacing == AXIS_MUSIC_REPLACING_GOES_ON)
+		return later(run, h, AXIS_MUSIC_REPLACING_WAITS, AGAIN_S, FALSE, error);
+	if (replacing == AXIS_MUSIC_REPLACING_STANDS)
+		return not_moved(run, h, AXIS_MUSIC_REPLACING_CODE, NULL, error);
 	if (run->undo) {
 		gboolean folder_lost = FALSE;
+		gboolean known = FALSE;
 		guint lost = 0;
 
+		/* (Its songs may have been replaced since the confirmation.) */
+		if (!songs_known(h, &known, error))
+			return FALSE;
+		if (!known)
+			return not_moved(run, h, "replaced_since", NULL, error);
 		switch (axis_music_move_locate(h, &lost, &folder_lost, error)) {
 		case AXIS_MUSIC_MOVE_END_FAILED:
 			return FALSE;
@@ -1369,6 +1439,8 @@ check(
 	if (look == NULL)
 		return FALSE;
 	/* (Those two end by themselves.) */
+	if (g_strcmp0(look->reason, AXIS_MUSIC_REPLACING_CODE) == 0)
+		return later(run, h, AXIS_MUSIC_REPLACING_WAITS, AGAIN_S, FALSE, error);
 	if (g_strcmp0(look->reason, "import_running") == 0 || g_strcmp0(look->reason, "converting") == 0)
 		return later(run, h, look->reason[0] == 'i' ? "An import of the album is running." : "A song of it is being converted.", AGAIN_S, FALSE, error);
 	if (look->reason != NULL)

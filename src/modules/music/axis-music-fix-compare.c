@@ -107,6 +107,7 @@ typedef struct
 	guint32      keep_groups;	/* bit 1 << AxisMusicFixGroup */
 	gboolean     skipped;
 	gboolean     importing;
+	gboolean     replacing;	/* with the files of a download, on a person's word */
 	gboolean     written;	/* Fix tags wrote its files before */
 	gboolean     again;	/* looked at for a run: nothing is stored */
 	gchar       *state;	/* what was read of it, as state_of() sums it */
@@ -433,6 +434,9 @@ groups_of(const gchar *list)
  * files. */
 #define IMPORTING_SQL "EXISTS (SELECT 1 FROM import i WHERE i.module = '" AXIS_MUSIC_MODULE_ID "' AND i.owner_id = a.id" \
 	" AND i.state = 'running')"
+/* Whether a person is having its files replaced (axis_music_replacing()). */
+#define REPLACING_SQL "EXISTS (SELECT 1 FROM music_replace p JOIN import i ON i.id = p.import_id" \
+	" AND i.state IN ('waiting', 'running', 'blocked', 'partial') WHERE p.album_id = a.id)"
 #define WRITTEN_SQL "EXISTS (SELECT 1 FROM music_event e WHERE e.album_id = a.id AND e.kind = 'tags_written')"
 
 /* The values of the song f's own identity that a person lets Axis write, each
@@ -446,7 +450,7 @@ groups_of(const gchar *list)
  * again under its lock: another sum means that the plan is of an album as it
  * was. */
 static const gchar state_sql[] = "SELECT md5(concat_ws('|', a.title_id, coalesce(a.chosen_release_id, 0),"
-	" a.tags_keep::text, a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL ","
+	" a.tags_keep::text, a.tags_skipped, " IMPORTING_SQL ", " REPLACING_SQL ", " WRITTEN_SQL ","
 	" coalesce((SELECT string_agg(concat_ws(',', f.id, coalesce(f.track_id, 0), f.came, f.tags, coalesce(f.track_by, '-'), lf.id, lf.root_id,"
 	"   lf.rel_path, lf.state, lf.size, lf.inode, lf.mtime_sec, lf.mtime_nsec, lf.pinned_downloads, r.mode,"
 	"   " CONVERTING_SQL ", " LET_SQL "), ';' ORDER BY f.id)"
@@ -552,7 +556,7 @@ load_album(
 	params[0] = id;
 	if (!axis_db_pool_exec(self->pool, "SELECT a.id, ta.plan_id, a.title_id, coalesce(a.chosen_release_id, 0),"
 	        " array_to_string(a.tags_keep || p.keep, ','), a.tags_skipped, " IMPORTING_SQL ", " WRITTEN_SQL
-	        ", p.scope = 'album' FROM music_tag_album ta JOIN music_tag_plan p ON p.id = ta.plan_id JOIN music_album a ON a.id = ta.album_id"
+	        ", p.scope = 'album', " REPLACING_SQL " FROM music_tag_album ta JOIN music_tag_plan p ON p.id = ta.plan_id JOIN music_album a ON a.id = ta.album_id"
 	        " WHERE ta.id = $1::bigint AND ta.state = $2", 2, params, &row, error))
 		return NULL;
 	if (axis_db_result_get_n_rows(row) == 0 || axis_db_result_get_n_rows(state) == 0)
@@ -573,6 +577,7 @@ load_album(
 	album->importing = row_bool(row, 0, 6);
 	album->written = row_bool(row, 0, 7);
 	album->alone = row_bool(row, 0, 8);
+	album->replacing = row_bool(row, 0, 9);
 
 	params[0] = album_id;
 	/* (A folder counts only while recognition is sure that it is this album:
@@ -705,6 +710,8 @@ in_scope(
 		album->reason = "no_songs";
 	else if (album->importing)
 		album->reason = "import_running";
+	else if (album->replacing)
+		album->reason = AXIS_MUSIC_REPLACING_CODE;
 	for (i = 0; i < album->files->len; i++)
 		present = present || ((const AxisMusicFixFile *)g_ptr_array_index(album->files, i))->present;
 	for (i = 0; album->reason == NULL && i < album->files->len; i++) {

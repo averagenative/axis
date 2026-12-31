@@ -183,6 +183,13 @@ typedef struct
 	 * stops for a person, with @stranded_code (NULL: "moved_file_kept"). */
 	gboolean               stranded;
 	const gchar           *stranded_code;
+	/* An album whose files are replaced: a new file that waits under its
+	 * temporary name while the download's is gone gets no other name (recover()),
+	 * as the old one would stay beside it.  @ready_kept of them stay there;
+	 * @none_replaced: and no song has its new file yet. */
+	gboolean               ready_only;
+	gboolean               none_replaced;
+	guint                  ready_kept;
 	/* A strand that time will not clear (every one but a folder or a name
 	 * that cannot be read now, which the import looks at again a few times
 	 * before a person is asked). */
@@ -1279,6 +1286,10 @@ settle_moved(
 	} else {
 		why = g_strdup("its folder in the download is not there any more");
 	}
+	if (run->ready_only) {
+		run->ready_kept++;
+		return TRUE;
+	}
 	if (!publish_forward(run, p, dir, &forward, &not_named, error))
 		return FALSE;
 	if (forward) {
@@ -1573,6 +1584,55 @@ ancestors_flushed(
 	return ok;
 }
 
+/* Whether none of the new files of an album that @run replaces has its name yet,
+ * by the rows and on the disk. */
+static gboolean
+none_replaced(
+	Run             *run,
+	const GPtrArray *placed
+){
+	guint i;
+
+	for (i = 0; i < placed->len; i++) {
+		const Placed *p = g_ptr_array_index(placed, i);
+		g_autoptr(GString) name = NULL;
+		struct stat st;
+		gboolean named;
+		gint dir;
+
+		if (p->library_file_id > 0 || (p->step != NULL && strcmp(p->step, "temp") != 0))
+			return FALSE;
+		if (p->step == NULL || p->temp_inode <= 0 || p->dest_dir == NULL || !axis_library_name_decode(p->dest_name, &name))
+			continue;
+		dir = open_dest_dir(run, p->dest_dir, NULL);
+		if (dir < 0)
+			continue;
+		named = fstatat(dir, name->str, &st, AT_SYMLINK_NOFOLLOW) == 0 && (gint64)st.st_ino == p->temp_inode;
+		close(dir);
+		if (named)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The import stops for a person: the new files of an album that is replaced, or
+ * those of its songs that are not yet, stay under their temporary names. */
+static void
+new_files_kept(Run *run)
+{
+	const gboolean one = run->ready_kept == 1;
+
+	note(run, "%s Axis had made %u %snew file%s ready, and the download's files are not there any "
+		"more, so %s the only cop%s. %s in the album's folder in %s, under %s that begin%s with .axis-partial-. To go on, put "
+		"the download's files back and retry the import. If you dismiss the import, the album stays as it is, and %s until you "
+		"move or delete %s.", run->none_replaced ? "No file of the album was replaced." :
+		"The album is replaced in part: some of its songs have their new file, and the others still have their old one.",
+		run->ready_kept, run->none_replaced ? "" : "other ", one ? "" : "s", one ? "it may be" : "they may be", one ? "y" : "ies", one ? "It is" :
+		"They are", run->root->name, one ? "a name" : "names", one ? "s" : "", one ? "that file stays there" :
+		"those files stay there", one ? "it" : "them");
+	strand(run, AXIS_IMPORT_NEW_FILES_KEPT, FALSE);
+}
+
 /*
  * What an earlier run left: every placed row is looked at on disk.  Sets
  * *@film_published when the film's file has its final name.
@@ -1589,6 +1649,9 @@ recover(
 	*film_published = FALSE;
 	if (placed == NULL)
 		return FALSE;
+	run->ready_only = run->album && run->target != NULL && run->target->album_replace;
+	run->none_replaced = run->ready_only && none_replaced(run, placed);
+	run->ready_kept = 0;
 	for (i = 0; i < placed->len; i++) {
 		Placed *p = g_ptr_array_index(placed, i);
 		struct stat st;
@@ -1699,6 +1762,7 @@ recover(
 		    (gint64)st.st_ino == p->temp_inode) {
 			gboolean forward = FALSE;
 			gboolean was_stranded = run->stranded;
+			const guint was_kept = run->ready_kept;
 
 			if (!settle_moved(run, p, dir, &forward, error)) {
 				close(dir);
@@ -1706,7 +1770,7 @@ recover(
 			}
 			close(dir);
 			/* Kept under its temporary name: its row keeps the step. */
-			if (run->stranded && !was_stranded)
+			if ((run->stranded && !was_stranded) || run->ready_kept > was_kept)
 				continue;
 			if (forward) {
 				published = TRUE;
@@ -1760,6 +1824,11 @@ recover(
 			g_autofree gchar *why = NULL;
 			gboolean forward = FALSE;
 
+			if (run->ready_only) {
+				close(dir);
+				run->ready_kept++;
+				continue;
+			}
 			if (copies && !p->verified) {
 				close(dir);
 				kept_temp(run, p, "the copy was not yet read back and found the same as the download's file, and that "
@@ -1832,6 +1901,8 @@ recover(
 			return FALSE;
 		}
 	}
+	if (run->ready_kept > 0)
+		new_files_kept(run);
 	/* The film published, then the earlier run died: carry on from there
 	 * (the steps as they are now, a step forgotten above being no more). */
 	if (!*film_published) {

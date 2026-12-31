@@ -614,6 +614,32 @@ axis_music_fix_album_written(
 	GError     **error
 );
 
+/* What becomes of "Replace this album's files with these" of an album that a
+ * person confirmed, until every song has its new file or the import ends. */
+typedef enum
+{
+	AXIS_MUSIC_REPLACING_NOT,
+	AXIS_MUSIC_REPLACING_GOES_ON,	/* its import waits or runs: it goes on by itself */
+	AXIS_MUSIC_REPLACING_STANDS	/* its import waits for a person to retry or to dismiss it */
+} AxisMusicReplacing;
+
+/* Why Rename albums, Fix tags and their undos let such an album be: the reason's
+ * code, and what a run says while it waits for one that goes on. */
+#define AXIS_MUSIC_REPLACING_CODE  "being_replaced"
+#define AXIS_MUSIC_REPLACING_WAITS "Its files are being replaced with those of a download first."
+
+/* (Task 8.15.)  The confirmation names each file and its place as they were
+ * then, so that nothing else renames or writes the album's files before it is
+ * over.  Asked again under the lock of the album's row
+ * (axis_music_fix_album_written()), which the confirmation takes. */
+gboolean
+axis_music_replacing(
+	AxisDbConn          *conn,
+	gint64               album_id,
+	AxisMusicReplacing  *state,
+	GError             **error
+);
+
 /* Whether an undo of Fix tags goes on that still has to do with the album
  * @album_id (0: any undo).  Asked under the lock of the album's row, which its
  * confirmation takes. */
@@ -644,6 +670,20 @@ axis_music_fix_originals_end(
 	gint64       album_id,
 	const gchar *label,
 	gint64       retention_s,
+	GError     **error
+);
+
+/* The originals that Fix tags holds of the songs whose files the confirmed
+ * replacing of the album @album_id with the download @download_id replaced (task
+ * 8.15).  Each is of a file that is no longer the song's, so that no look at the
+ * song could let it go: it gets an end here, as long from now as the page of the
+ * confirmation said that the files that went are kept (at least a day), and not
+ * before its own period is over. */
+gboolean
+axis_music_fix_originals_replaced(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gint64       download_id,
 	GError     **error
 );
 
@@ -1381,6 +1421,7 @@ typedef struct
 	guint64                  new_size;
 	GPtrArray               *songs;	/* AxisMusicReplaceSong */
 	GPtrArray               *disks;	/* gint64: the volumes of the files that go */
+	guint                    originals;	/* of Fix tags, whose end this sets */
 	gchar                   *digest;
 	AxisImportTarget        *target;	/* the decision, for its record */
 	AxisImportAlbumVerdict  *verdict;

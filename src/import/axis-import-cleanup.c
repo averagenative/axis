@@ -977,7 +977,8 @@ axis_import_settle_temporaries(
  * left as it is and looked at next time; nothing at all is done while storage
  * is read-only.  At most %DISMISSED_BATCH a run (or the import's
  * settle_batch), going on each time after the last looked at, so that none
- * waits behind those that cannot be settled.
+ * waits behind those that cannot be settled.  (Not one that a person dismissed
+ * after its page said that its new files stay, AXIS_IMPORT_NEW_FILES_KEPT.)
  */
 #define DISMISSED_BATCH 100
 
@@ -1007,7 +1008,7 @@ dismissed_settle(
 	query[1] = batch_text;
 	if (!axis_db_pool_exec(self->pool, "SELECT DISTINCT i.id, r.volume_id FROM import i"
 	        " JOIN import_file f ON f.import_id = i.id JOIN library_root r ON r.id = i.root_id"
-	        " WHERE i.state = 'dismissed' AND f.step = 'temp' AND f.temp_name IS NOT NULL AND f.dest_dir IS NOT NULL"
+	        " WHERE i.state = 'dismissed' AND i.reason IS DISTINCT FROM '" AXIS_IMPORT_NEW_FILES_KEPT "' AND f.step = 'temp' AND f.temp_name IS NOT NULL AND f.dest_dir IS NOT NULL"
 	        " AND i.id > $1::bigint"
 	        " AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_IMPORT_KEY_PREFIX "' || i.id::text"
 	        "  AND j.state = 'running') ORDER BY i.id LIMIT $2::integer", 2, query, &rows, error))

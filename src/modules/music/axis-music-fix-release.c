@@ -21,7 +21,9 @@
  * that is kept has a row in music_tag_original that says why, and is looked at
  * again a day later.  So has each original of an album that was removed from
  * Axis: the same look decides about it.  Beside this look, only a person's
- * press gives an original of Fix tags an end (axis-music-fix-kept.c).  One that
+ * press gives an original of Fix tags an end (axis-music-fix-kept.c; and
+ * axis_music_fix_originals_replaced(), of a song whose file a person had
+ * replaced).  One that
  * is gone from the recycle folder is held by nothing (follow_disk()).
  *
  * With its end, the row of an original says which file made it needless, and
@@ -190,6 +192,27 @@ axis_music_fix_originals_end(
 		" written_size = EXCLUDED.written_size, written_mtime_ns = EXCLUDED.written_mtime_ns,"
 		" placed_ctime_ns = EXCLUDED.placed_ctime_ns, step_boot = EXCLUDED.step_boot, proof_boot = EXCLUDED.proof_boot", 3,
 		params, NULL, error);
+}
+
+gboolean
+axis_music_fix_originals_replaced(
+	AxisDbConn  *conn,
+	gint64       album_id,
+	gint64       download_id,
+	GError     **error
+){
+	g_autofree gchar *album = int_text(album_id);
+	g_autofree gchar *download = int_text(download_id);
+	const gchar *params[2] = { album, download };
+
+	return axis_db_conn_exec(conn, "WITH ends AS (UPDATE import_recycle c SET " NOTHING_STANDS ", remove_after = greatest(now() +"
+		" greatest(x.retention_s, 86400) * interval '1 second', x.until) FROM (SELECT t.recycle_id, a.retention_s,"
+		"  max(t.original_until) AS until FROM music_replace a JOIN music_replace_file f ON f.replace_id = a.id"
+		"  JOIN music_file m ON m.id = f.music_file_id AND m.import_id = a.import_id JOIN library_file l ON l.id = m.file_id"
+		"  AND l.inode <> f.inode JOIN music_tag_file t ON t.music_file_id = m.id AND t.step = 'settled'"
+		"  WHERE a.album_id = $1::bigint AND a.download_id = $2::bigint GROUP BY t.recycle_id, a.retention_s) x"
+		" WHERE c.id = x.recycle_id AND c.state = 'kept' AND c.remove_after IS NULL AND " AN_ORIGINAL " RETURNING c.id)"
+		" DELETE FROM music_tag_original WHERE recycle_id IN (SELECT id FROM ends)", 2, params, NULL, error);
 }
 
 gboolean

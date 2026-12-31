@@ -1037,7 +1037,10 @@ existing_at(
 
 #define EXISTING_COLUMNS "lf.id, lf.root_id, r.volume_id, r.rel_path, lf.rel_path, coalesce(lf.inode, 0), lf.size"
 
-/* The album's files as they are now, into its Replace. */
+/* The album's files as they are now, into its Replace.  (The name that an
+ * earlier run of the download's import gave one in the recycle folder, and which
+ * a scan counted since, is Axis's own and no other program's: the run looks at
+ * the disk before it replaces the first song, replace_look().) */
 static gboolean
 load_old_songs(
 	AxisDbConn  *conn,
@@ -1046,13 +1049,17 @@ load_old_songs(
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autofree gchar *id = int_text(album->album_id);
-	const gchar *params[1] = { id };
+	g_autofree gchar *download = int_text(album->download_id);
+	const gchar *params[2] = { id, download };
 	guint i;
 
-	if (!axis_db_conn_exec(conn, "SELECT m.id, coalesce(m.track_id, 0), coalesce(m.recording_id, 0), lf.nlink,"
+	if (!axis_db_conn_exec(conn, "SELECT m.id, coalesce(m.track_id, 0), coalesce(m.recording_id, 0),"
+	        " lf.nlink - (CASE WHEN lf.nlink > 1 AND EXISTS (SELECT 1 FROM import_recycle c JOIN import i ON i.id = c.import_id"
+	        "  WHERE i.download_id = $2::bigint AND c.volume_id = lf.volume_id AND c.inode = lf.inode AND c.how = 'linked'"
+	        "  AND c.state = 'kept') THEN 1 ELSE 0 END),"
 	        " lf.state = 'present', r.mode = 'keep', lf.pinned_downloads, m.format, r.name, " EXISTING_COLUMNS
 	        " FROM music_file m JOIN library_file lf ON lf.id = m.file_id JOIN library_root r ON r.id = lf.root_id"
-	        " WHERE m.album_id = $1::bigint ORDER BY m.id", 1, params, &rows, error))
+	        " WHERE m.album_id = $1::bigint ORDER BY m.id", 2, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		OldSong *old = g_new0(OldSong, 1);
@@ -1071,6 +1078,15 @@ load_old_songs(
 	}
 	return TRUE;
 }
+
+/* Whether the new file of the song f of music_replace a has the old one's name,
+ * as a scan saw it before the run that gave it that name could say so: the
+ * index has the file of import_file at the old one's row, and the old one is in
+ * the recycle folder by this import. */
+#define TAKEN_SQL "EXISTS (SELECT 1 FROM import_file p JOIN library_file n ON n.id = f.file_id AND n.inode <> f.inode" \
+	" JOIN import_recycle c ON c.import_id = p.import_id AND c.inode = f.inode AND c.state = 'kept'" \
+	" WHERE p.import_id = a.import_id AND p.position = f.position AND p.step IN ('temp', 'swapped', 'published')" \
+	" AND n.inode IN (p.temp_inode, p.dest_inode))"
 
 /* What a person confirmed for the open import of the album's download, when it
  * was their own grab: nothing but their press on the confirmation page makes
@@ -1094,6 +1110,7 @@ load_agreed(
 		return TRUE;
 	if (!axis_db_conn_exec(conn, "SELECT a.id, a.digest, a.retention_s, EXISTS (SELECT 1 FROM import_file f"
 	        "  WHERE f.import_id = a.import_id AND (f.library_file_id IS NOT NULL OR f.step = 'published'))"
+	        " OR EXISTS (SELECT 1 FROM music_replace_file f WHERE f.replace_id = a.id AND " TAKEN_SQL ")"
 	        " FROM music_replace a JOIN import i ON i.id = a.import_id AND i.state IN ('waiting', 'running', 'blocked')"
 	        " JOIN music_grab g ON g.id = $3::bigint AND g.manual AND g.grabbed_by IS NOT NULL"
 	        "  AND g.album_id = a.album_id AND g.download_id = a.download_id"
@@ -1110,9 +1127,10 @@ load_agreed(
 	target->album_replace_kept_s = album->replace->kept_s;
 	params[0] = axis_db_result_get_text(row, 0, 0);
 	if (!axis_db_conn_exec(conn, "SELECT f.position, f.music_file_id, f.track_id, f.recording_id, f.release_id,"
-	        " f.artist_dir, f.album_dir, f.disc_dir, f.name, f.label, EXISTS (SELECT 1 FROM music_file m JOIN"
-	        "  music_replace a ON a.id = f.replace_id WHERE m.id = f.music_file_id AND m.import_id = a.import_id), "
-	        EXISTING_COLUMNS " FROM music_replace_file f LEFT JOIN (library_file lf JOIN library_root r ON r.id = lf.root_id)"
+	        " f.artist_dir, f.album_dir, f.disc_dir, f.name, f.label, EXISTS (SELECT 1 FROM music_file m"
+	        "  WHERE m.id = f.music_file_id AND m.import_id = a.import_id) OR " TAKEN_SQL ", "
+	        EXISTING_COLUMNS " FROM music_replace_file f JOIN music_replace a ON a.id = f.replace_id"
+	        " LEFT JOIN (library_file lf JOIN library_root r ON r.id = lf.root_id)"
 	        "  ON lf.id = f.file_id AND lf.inode = f.inode WHERE f.replace_id = $1::bigint ORDER BY f.position", 1,
 	        params, &rows, error))
 		return FALSE;
@@ -1156,6 +1174,8 @@ agreed_done(
 	download = int_text(album->download_id);
 	params[0] = id;
 	params[1] = download;
+	if (!axis_music_fix_originals_replaced(conn, album->album_id, album->download_id, error))
+		return FALSE;
 	if (kept && !axis_db_conn_exec(conn, "UPDATE import_recycle c SET remove_after = now() + a.retention_s * interval"
 	        " '1 second' FROM music_replace a WHERE a.album_id = $1::bigint AND a.download_id = $2::bigint"
 	        " AND c.import_id = a.import_id AND c.state = 'kept' AND c.remove_after IS NULL", 2, params, NULL, error))
@@ -4023,6 +4043,12 @@ replace_read(
 			return FALSE;
 	}
 	if (plan->why == NULL) {
+		AxisMusicFixOriginals originals;
+		g_autofree gchar *of = g_strdup_printf("{%" G_GINT64_FORMAT "}", plan->album_id);
+
+		if (!axis_music_fix_originals_of(conn, of, &originals, error))
+			return FALSE;
+		plan->originals = originals.files;
 		replace_list(plan, files);
 		plan->digest = g_strdup(album->replace->stated);
 	}
@@ -4159,6 +4185,27 @@ replace_refuse(
 ){
 	g_set_error_literal(error, AXIS_MUSIC_ERROR, code, text);
 	return FALSE;
+}
+
+gboolean
+axis_music_replacing(
+	AxisDbConn          *conn,
+	gint64               album_id,
+	AxisMusicReplacing  *state,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(album_id);
+	const gchar *params[1] = { id };
+
+	*state = AXIS_MUSIC_REPLACING_NOT;
+	if (!axis_db_conn_exec(conn, "SELECT count(*), count(*) FILTER (WHERE i.state IN ('waiting', 'running')) FROM music_replace a"
+	        " JOIN import i ON i.id = a.import_id AND i.state IN ('waiting', 'running', 'blocked', 'partial')"
+	        " WHERE a.album_id = $1::bigint", 1, params, &row, error))
+		return FALSE;
+	if (row_int(row, 0, 0) > 0)
+		*state = row_int(row, 0, 1) > 0 ? AXIS_MUSIC_REPLACING_GOES_ON : AXIS_MUSIC_REPLACING_STANDS;
+	return TRUE;
 }
 
 /* Whether a person confirmed @digest for the open import @import_id. */

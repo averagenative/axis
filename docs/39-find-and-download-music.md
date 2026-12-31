@@ -1496,6 +1496,29 @@ one or the new one, and Axis finishes the rest when it can. If it fails three
 times, the import waits for you: select **Retry the import**, or dismiss it to
 leave the album as it is.
 
+If the download goes away after such a stop, Axis replaces nothing more. The
+new files that it made ready might be the only copies, so they stay in the
+album's folder, under names that begin with `.axis-partial-`. The
+import's page says so. To go on, put the download's files back and select
+**Retry the import**. If you dismiss the import instead, these files stay there
+until you move or delete them.
+
+### Replaced files, Rename albums, and Fix tags
+
+While the files of an album are being replaced, Rename albums and Fix tags
+wait for it. When the import waits for you, they leave the album out and say
+so. The same is true when you undo one of their runs.
+
+After the files are replaced:
+
+- You can undo an earlier run of Rename albums if the new files have the names
+  that the old ones had. If they have other names, such as `.flac` instead of
+  `.mp3`, Axis doesn't undo the run for this album, because none of the files
+  that the run renamed is there any more. The page of the undo says so.
+- Undoing an earlier run of Fix tags doesn't change the new files. The
+  originals that Fix tags kept of the replaced songs are deleted when the
+  recycle folder's time for them is over.
+
 ### When Axis doesn't offer it
 
 The card isn't there for a download that Axis grabbed by itself, or for an

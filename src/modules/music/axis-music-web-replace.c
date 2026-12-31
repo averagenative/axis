@@ -145,13 +145,23 @@ add_outcome(
 	ADD(card, axis_web_storage_text(NULL, plan->tags ? "Tags: Axis writes its tags into the new files as it files them, as in "
 		"every import of music." : "Tags: the new files keep the tags that they "
 		"have. Writing tags is off for music that Axis imports."));
+	if (plan->originals > 0) {
+		g_autofree gchar *day = axis_music_kept_for(MAX(plan->kept_s, 86400));
+		g_autofree gchar *text = g_strdup_printf("Fix tags: the recycle folder also keeps %u original file%s of these songs, from "
+			"before Fix tags wrote new tags. Axis deletes %s for good too, %s after the songs are replaced or later. You cannot undo "
+			"what Fix tags wrote to these songs after this.", plan->originals, plan->originals == 1 ? "" : "s", plan->originals == 1 ?
+			"it" : "them", day);
+
+		ADD(card, axis_web_storage_text(NULL, text));
+	}
 	ADD(card, axis_web_storage_text(NULL, "Names: each new file gets the name that the table shows. The songs stay the same "
 		"songs in Axis, with their history. Other files in the album's folder, such as covers and lyrics, stay."));
 	ADD(card, axis_web_storage_text(NULL, "The download: Axis takes its files as in every import. Files taken from a "
 		"download, in Settings, Imports, says whether they move or stay."));
 	ADD(card, axis_web_storage_text(NULL, "All or nothing: Axis first makes every new file ready on the disk, and replaces "
 		"none if one of them fails. If Axis or a disk stops after the first song is replaced, each song has one whole "
-		"file, the old one or the new one, and Axis finishes the rest when it can."));
+		"file, the old one or the new one, and Axis finishes the rest when it can. Until then, Rename albums and Fix tags "
+		"leave this album alone, and so do their undos."));
 }
 
 static HtmxResponse *

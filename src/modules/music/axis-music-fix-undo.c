@@ -147,6 +147,7 @@ look_album(
 	g_autoptr(GPtrArray) songs = NULL;
 	g_autoptr(GString) own = g_string_new(NULL);
 	AxisMusicFixWriter w;
+	AxisMusicReplacing replacing = AXIS_MUSIC_REPLACING_NOT;
 	guint can = 0;
 	guint cannot = 0;
 	gint64 bytes = 0;
@@ -163,6 +164,18 @@ look_album(
 		add_left(undo, w.album, title, "later_run", NULL);
 		g_checksum_update(sum, (const guchar *)row, -1);
 		g_checksum_update(sum, (const guchar *)" later\n", -1);
+		return TRUE;
+	}
+	/* (An original has no way back while the files are being replaced.) */
+	if (!axis_music_replacing(conn, w.album, &replacing, error))
+		return FALSE;
+	if (replacing != AXIS_MUSIC_REPLACING_NOT) {
+		g_autofree gchar *said = g_strconcat(axis_music_fix_file_reason_words(AXIS_MUSIC_REPLACING_CODE), ".", NULL);
+
+		undo->later++;
+		add_left(undo, w.album, title, AXIS_MUSIC_REPLACING_CODE, said);
+		g_checksum_update(sum, (const guchar *)row, -1);
+		g_checksum_update(sum, (const guchar *)" replacing\n", -1);
 		return TRUE;
 	}
 	if (!volume_of(conn, row, &w.volume, error))
