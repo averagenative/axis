@@ -112,6 +112,11 @@ You need:
     | **A time budget, in hours** | The run asks for nothing after this long. What is in flight finishes. |
     | **Only from (HH:MM)** and **Until (HH:MM)** | A daily window, in the server's local time, such as 22:00 to 06:00. |
 
+    To remove a cap or the time budget later, empty its field and select
+    **Save the limits**. To remove the daily window, select **Remove the
+    hours**, which shows when hours are set and leaves the other limits as
+    they are.
+
 12. Choose how to start:
 
     - **Start with trials**: each file is converted and checked, and the

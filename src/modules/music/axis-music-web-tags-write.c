@@ -723,8 +723,8 @@ write_form(
 	ADD(form, choice);
 	ADD(form, axis_web_storage_text("help", "With a tick, a file keeps the date of its last change. A player or a backup that "
 		"goes by that date may then not see the new tags."));
-	ADD(form, axis_web_auth_field("write-from", "Only from (HH:MM)", "window_from", HTMX_INPUT_TIME, "off", ""));
-	ADD(form, axis_web_auth_field("write-to", "Until (HH:MM)", "window_to", HTMX_INPUT_TIME, "off", ""));
+	ADD(form, axis_web_auth_optional_field("write-from", "Only from (HH:MM)", "window_from", HTMX_INPUT_TIME, "off", ""));
+	ADD(form, axis_web_auth_optional_field("write-to", "Until (HH:MM)", "window_to", HTMX_INPUT_TIME, "off", ""));
 	ADD(form, axis_web_storage_text("help", "Hours in this server's local time, for example 01:00 to 07:00. Leave both empty "
 		"for any time. Axis finishes the album that it is writing when the hours end."));
 	if (work->ask.partial)

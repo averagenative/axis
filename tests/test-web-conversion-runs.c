@@ -986,6 +986,119 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* Defined with the plan from a disk's page, below. */
+static gchar *
+input_tag(const gchar *body, const gchar *id);
+
+/* A ready run with every limit set, its page's path in @path. */
+static gint64
+limited_run(
+	Fixture  *fx,
+	gchar   **path
+){
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *action = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	*path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	action = g_strdup_printf("%s/limits", *path);
+	reply = post_as(fx, fx->admin, action, "at_once=2&cap_files=5&cap_gib=7&cap_hours=48&window_from=22:00&window_to=06:00");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	return run;
+}
+
+static const gchar *
+limits_of(
+	Fixture *fx,
+	gint64   run
+){
+	return Q(fx, "SELECT concat_ws('|', at_once, coalesce(cap_files::text, '-'), coalesce(cap_bytes::text, '-'),"
+		" coalesce(cap_seconds::text, '-'), coalesce(window_start::text, '-'), coalesce(window_end::text, '-'))"
+		" FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run);
+}
+
+/* A limit that may be left empty is not a field the browser insists on. */
+static void
+test_limits_not_required(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const optional[] = { "run-cap-files", "run-cap-gib", "run-cap-hours", "run-window-from",
+		"run-window-to" };
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *at_once = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	limited_run(fx, &path);
+	reply = page(fx, path, NULL);
+	for (i = 0; i < G_N_ELEMENTS(optional); i++) {
+		g_autofree gchar *tag = input_tag(reply.body, optional[i]);
+
+		assert_lacks(tag, "required");
+	}
+	at_once = input_tag(reply.body, "run-at-once");
+	assert_contains(at_once, "required");
+	axis_test_reply_clear(&reply);
+}
+
+/* Caps and hours posted empty are removed. */
+static void
+test_limits_emptied(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	run = limited_run(fx, &path);
+	g_assert_cmpstr(limits_of(fx, run), ==, "2|5|7516192768|172800|1320|360");
+	action = g_strdup_printf("%s/limits", path);
+	reply = post_as(fx, fx->admin, action, "at_once=2&cap_files=&cap_gib=&cap_hours=&window_from=&window_to=");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(limits_of(fx, run), ==, "2|-|-|-|-|-");
+}
+
+/* Remove the hours: there only while hours are set, and the other limits
+ * stay exactly as they are stored. */
+static void
+test_remove_hours(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *done = NULL;
+	AxisTestReply reply;
+	gint64 run;
+
+	run = limited_run(fx, &path);
+	/* Figures the form would round up if it posted them again. */
+	sql(fx, "UPDATE conversion_run SET cap_bytes = 1500000000, cap_seconds = 5400 WHERE id = %" G_GINT64_FORMAT, run);
+	action = g_strdup_printf("%s/hours/remove", path);
+	reply = page(fx, path, NULL);
+	assert_contains(reply.body, ">Remove the hours</button>");
+	assert_contains(reply.body, action);
+	/* The first button of the limits' form stays its Save, for Enter. */
+	assert_contains(reply.body, "form=\"run-hours-remove\"");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, action, "");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, action, "");
+	done = g_strdup_printf("%s?done=limits&at=run-controls#run-controls", path);
+	expect_redirect(&reply, done);
+	g_assert_cmpstr(limits_of(fx, run), ==, "2|5|1500000000|5400|-|-");
+	reply = page(fx, path, NULL);
+	assert_lacks(reply.body, "Remove the hours");
+	assert_lacks(reply.body, "run-hours-remove");
+	axis_test_reply_clear(&reply);
+}
+
 /*
  * Spec (conversion-runs): The files skipped as a run went.  The run's page
  * counts the files it skipped as it went by reason, with their size and
@@ -3583,6 +3696,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/skipped", Fixture, NULL, test_skipped);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/damaged-in-original", Fixture, NULL, test_damaged_in_original);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/back-to-place", Fixture, NULL, test_back_to_place);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/limits-not-required", Fixture, NULL, test_limits_not_required);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/limits-emptied", Fixture, NULL, test_limits_emptied);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/remove-hours", Fixture, NULL, test_remove_hours);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/series", Fixture, NULL, test_series_page);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/order-and-space", Fixture, NULL, test_order_and_space);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/space-too-full", Fixture, NULL, test_space_too_full);

@@ -539,6 +539,18 @@ axis_web_auth_field(
 	const gchar   *value
 );
 
+/* The same, for a field that may be left empty: the browser does not insist
+ * on it. */
+HtmxNode *
+axis_web_auth_optional_field(
+	const gchar   *id,
+	const gchar   *label,
+	const gchar   *name,
+	HtmxInputType  type,
+	const gchar   *autocomplete,
+	const gchar   *value
+);
+
 /* A message box: an error (role=alert) or a confirmation. */
 HtmxNode *
 axis_web_auth_notice(

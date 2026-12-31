@@ -13016,6 +13016,22 @@ test_tag_plan_write(Fixture *fx, gconstpointer data)
 		"byte for byte.");
 	assert_contains(reply.body, "Keep each file&#39;s date");
 	assert_contains(reply.body, ">Write these tags</button>");
+	/* "Leave both empty for any time": neither hour is required. */
+	{
+		static const gchar *const hours[] = { "id=\"write-from\"", "id=\"write-to\"" };
+		guint h;
+
+		for (h = 0; h < G_N_ELEMENTS(hours); h++) {
+			const gchar *box = strstr(reply.body, hours[h]);
+			g_autofree gchar *tag = NULL;
+
+			g_assert_nonnull(box);
+			while (box > reply.body && *box != '<')
+				box--;
+			tag = g_strndup(box, (gsize)(strchr(box, '>') - box));
+			assert_lacks(tag, "required");
+		}
+	}
 	assert_contains(reply.body, ">Leave the files as they are</a>");
 	/* (Whether the button is the filled one, now that Undo exists, is the
 	 * owner's to say: design.md section 13.) */
