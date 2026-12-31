@@ -678,6 +678,17 @@ test_mail_app_password_where(
 	/* The password is never in the page. */
 	g_assert_null(strstr(sending, "made-up-app-password"));
 	g_assert_nonnull(strstr(sending, "It is set."));
+	/* Empty keeps the password, so the browser must not insist on it. */
+	{
+		const gchar *box = strstr(sending, "id=\"mail-password\"");
+		g_autofree gchar *tag = NULL;
+
+		g_assert_nonnull(box);
+		while (box > sending && *box != '<')
+			box--;
+		tag = g_strndup(box, (gsize)(strchr(box, '>') - box));
+		g_assert_null(strstr(tag, "required"));
+	}
 	no_script_no_style(sending);
 	/* The devices, waiting first, with the person, and "also a device of". */
 	exec_sql(fx, "INSERT INTO book_device (user_id, name, address) VALUES (1, 'Family Kindle', '" DEVICE "')");

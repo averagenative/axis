@@ -729,7 +729,7 @@ password_field(AxisBooks *self)
 		"not the account's own. It is never shown again. Better: give it to the deployment from a file with "
 		"AXIS_BOOKS_SMTP_PASSWORD_FILE, which keeps it out of the database and its backups.",
 		axis_settings_is_set(self->settings, AXIS_BOOKS_SETTING_SMTP_PASSWORD) ? "set" : "not set");
-	field = axis_web_auth_field("mail-password", "Mail password", "password", HTMX_INPUT_PASSWORD, "new-password",
+	field = axis_web_auth_optional_field("mail-password", "Mail password", "password", HTMX_INPUT_PASSWORD, "new-password",
 		NULL);
 	ADD(field, para("help", help));
 	return field;

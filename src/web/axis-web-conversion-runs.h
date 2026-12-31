@@ -24,6 +24,7 @@
  *   POST /conversions/runs/:id/pause, /resume, /cancel
  *   POST /conversions/runs/:id/replace      trials -> replacing originals
  *   POST /conversions/runs/:id/limits       at once, caps, hours
+ *   POST /conversions/runs/:id/hours/remove take the hours off
  *   POST /conversions/runs/:id/units/:pos/remove
  *   POST /conversions/runs/:id/entries/:entry/remove
  */

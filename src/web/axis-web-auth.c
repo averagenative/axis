@@ -1190,14 +1190,15 @@ axis_web_auth_hidden(
 	return HTMX_NODE(htmx_input_new_hidden(name, value != NULL ? value : ""));
 }
 
-HtmxNode *
-axis_web_auth_field(
+static HtmxNode *
+labelled_field(
 	const gchar   *id,
 	const gchar   *label,
 	const gchar   *name,
 	HtmxInputType  type,
 	const gchar   *autocomplete,
-	const gchar   *value
+	const gchar   *value,
+	gboolean       required
 ){
 	HtmxDiv *field = htmx_div_new();
 	HtmxLabel *text = htmx_label_new_for(id);
@@ -1207,7 +1208,8 @@ axis_web_auth_field(
 	htmx_node_set_text_content(HTMX_NODE(text), label);
 	htmx_element_set_id(HTMX_ELEMENT(input), id);
 	htmx_input_set_name(input, name);
-	htmx_input_set_required(input, TRUE);
+	if (required)
+		htmx_input_set_required(input, TRUE);
 	if (autocomplete != NULL)
 		htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", autocomplete);
 	if (value != NULL)
@@ -1217,6 +1219,30 @@ axis_web_auth_field(
 	axis_web_auth_add(field, input);
 
 	return HTMX_NODE(field);
+}
+
+HtmxNode *
+axis_web_auth_field(
+	const gchar   *id,
+	const gchar   *label,
+	const gchar   *name,
+	HtmxInputType  type,
+	const gchar   *autocomplete,
+	const gchar   *value
+){
+	return labelled_field(id, label, name, type, autocomplete, value, TRUE);
+}
+
+HtmxNode *
+axis_web_auth_optional_field(
+	const gchar   *id,
+	const gchar   *label,
+	const gchar   *name,
+	HtmxInputType  type,
+	const gchar   *autocomplete,
+	const gchar   *value
+){
+	return labelled_field(id, label, name, type, autocomplete, value, FALSE);
 }
 
 HtmxNode *

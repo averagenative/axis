@@ -1535,14 +1535,31 @@ number_field(
 	const gchar *label,
 	const gchar *name,
 	gint64       value,
+	gboolean     optional,
 	const gchar *help
 ){
 	g_autofree gchar *text = value > 0 ? g_strdup_printf("%" G_GINT64_FORMAT, value) : g_strdup("");
-	HtmxNode *field = axis_web_auth_field(id, label, name, HTMX_INPUT_NUMBER, "off", text);
+	HtmxNode *field = (optional ? axis_web_auth_optional_field : axis_web_auth_field)(id, label, name,
+		HTMX_INPUT_NUMBER, "off", text);
 
 	if (help != NULL)
 		ADD(field, axis_web_storage_text("help", help));
 	return field;
+}
+
+#define HOURS_FORM "run-hours-remove"
+
+/* The form of Remove the hours, which its button names by the form's id. */
+static HtmxNode *
+hours_form(
+	HtmxRequest *request,
+	gint64       run_id
+){
+	g_autofree gchar *action = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "/hours/remove", run_id);
+	HtmxNode *form = axis_web_auth_post_form(request, action);
+
+	htmx_element_set_id(HTMX_ELEMENT(form), HOURS_FORM);
+	return form;
 }
 
 static HtmxNode *
@@ -1557,20 +1574,29 @@ limits_form(
 	HtmxNode *set = fieldset("Limits");
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
-	ADD(set, number_field("run-at-once", "Files at once", "at_once", info->at_once, "1 to 8. Never more than the "
+	ADD(set, number_field("run-at-once", "Files at once", "at_once", info->at_once, FALSE, "1 to 8. Never more than the "
 		"connected workers can take."));
-	ADD(set, number_field("run-cap-files", "Stop after this many files", "cap_files", info->cap_files, "Leave empty for "
+	ADD(set, number_field("run-cap-files", "Stop after this many files", "cap_files", info->cap_files, TRUE,
+		"Leave empty for "
 		"every file. To convert only the first 100, enter 100 here before you start. A series is kept whole: the list "
 		"ends after the series in which the cap is reached."));
 	ADD(set, number_field("run-cap-gib", "Only until this many GiB are saved (estimated)", "cap_gib",
-		info->cap_bytes > 0 ? (info->cap_bytes + 1073741823) / 1073741824 : 0, "Leave empty for no cap."));
+		info->cap_bytes > 0 ? (info->cap_bytes + 1073741823) / 1073741824 : 0, TRUE, "Leave empty for no cap."));
 	ADD(set, number_field("run-cap-hours", "A time budget, in hours", "cap_hours",
-		info->cap_seconds > 0 ? (info->cap_seconds + 3599) / 3600 : 0, "From its start: it asks for nothing after "
+		info->cap_seconds > 0 ? (info->cap_seconds + 3599) / 3600 : 0, TRUE, "From its start: it asks for nothing after "
 		"that, and what is in flight finishes. Leave empty for none."));
-	ADD(set, axis_web_auth_field("run-window-from", "Only from (HH:MM)", "window_from", HTMX_INPUT_TIME, "off", from));
-	ADD(set, axis_web_auth_field("run-window-to", "Until (HH:MM)", "window_to", HTMX_INPUT_TIME, "off", to));
+	ADD(set, axis_web_auth_optional_field("run-window-from", "Only from (HH:MM)", "window_from", HTMX_INPUT_TIME, "off", from));
+	ADD(set, axis_web_auth_optional_field("run-window-to", "Until (HH:MM)", "window_to", HTMX_INPUT_TIME, "off", to));
 	ADD(set, axis_web_storage_text("help", "Hours in this server's local time, for example 22:00 to 06:00 for the "
 		"night. Leave both empty for any time."));
+	/* Its form is after this one, so that Enter in a field here still saves
+	 * the limits and does not remove the hours. */
+	if (info->window_start >= 0) {
+		HtmxNode *button = axis_web_auth_button("Remove the hours", "button-small");
+
+		htmx_element_set_attribute(HTMX_ELEMENT(button), "form", HOURS_FORM);
+		ADD(set, button);
+	}
 	ADD(form, set);
 	ADD(form, axis_web_auth_button("Save the limits", NULL));
 	return form;
@@ -1702,6 +1728,8 @@ controls_card(
 	}
 	if (ready || running || paused || idle)
 		ADD(card, limits_form(request, info));
+	if ((ready || running || paused || idle) && info->window_start >= 0)
+		ADD(card, hours_form(request, info->id));
 	return card;
 }
 
@@ -3168,7 +3196,8 @@ typedef enum
 	ACT_REMOVE_ENTRY,
 	ACT_INCLUDE_KEPT,
 	ACT_STOP_STANDING,
-	ACT_CONFIRM_ADDED
+	ACT_CONFIRM_ADDED,
+	ACT_REMOVE_HOURS
 } Act;
 
 typedef struct
@@ -3194,6 +3223,26 @@ act_work_free(gpointer data)
 	g_free(work->user);
 	g_clear_error(&work->error);
 	g_free(work);
+}
+
+/* The hours taken off, every other limit as it is stored (the form's figures
+ * are rounded up). */
+static void
+remove_hours(
+	AxisWebRuns *self,
+	ActWork     *work
+){
+	g_autoptr(AxisConversionRunInfo) info = NULL;
+	AxisConversionRunLimits limits;
+
+	if (!axis_conversion_runs_get(self->runs, work->id, &info, &work->error))
+		return;
+	limits.at_once = info->at_once;
+	limits.cap_files = info->cap_files;
+	limits.cap_bytes = info->cap_bytes;
+	limits.cap_seconds = info->cap_seconds;
+	limits.window_start = limits.window_end = -1;
+	axis_conversion_runs_set_limits(self->runs, work->id, &limits, work->user, &work->error);
 }
 
 static void
@@ -3222,6 +3271,9 @@ act_run(
 	case ACT_LIMITS:
 		axis_conversion_runs_set_limits(self->runs, work->id, &work->limits, work->user, &work->error);
 		break;
+	case ACT_REMOVE_HOURS:
+		remove_hours(self, work);
+		break;
 	case ACT_REMOVE_UNIT:
 		axis_conversion_runs_remove_unit(self->runs, work->id, (gint)work->target, work->user, &work->error);
 		break;
@@ -3248,7 +3300,7 @@ act_done(
 ){
 	static const gchar *const keys[] = {
 		"started", "paused", "resumed", "cancelled", "replacing", "limits", "removed", "removed", "kept", "standing_off",
-		"confirmed"
+		"confirmed", "limits"
 	};
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
@@ -3448,6 +3500,12 @@ static HtmxResponse *
 handle_limits(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return act(request, params, user_data, ACT_LIMITS);
+}
+
+static HtmxResponse *
+handle_remove_hours(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return act(request, params, user_data, ACT_REMOVE_HOURS);
 }
 
 static HtmxResponse *
@@ -3694,6 +3752,8 @@ axis_web_runs_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/replace", AXIS_WEB_ROUTE_ADMIN, handle_replace,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/limits", AXIS_WEB_ROUTE_ADMIN, handle_limits, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/hours/remove", AXIS_WEB_ROUTE_ADMIN,
+		handle_remove_hours, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/units/:pos/remove", AXIS_WEB_ROUTE_ADMIN,
 		handle_remove_unit, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/entries/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
