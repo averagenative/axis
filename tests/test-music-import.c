@@ -5696,6 +5696,11 @@ test_replace_rows_kept(Fixture *fx, gconstpointer data)
 static void
 test_replace_not_offered(Fixture *fx, gconstpointer data)
 {
+	/* The first two rows' songs change places. */
+	static const gchar swap[] = "CREATE TEMP TABLE was AS SELECT id, track_id, recording_id, row_number() OVER (ORDER BY id)"
+		" AS n FROM music_file; UPDATE music_file SET track_id = NULL, recording_id = NULL WHERE id IN (SELECT id FROM was"
+		" WHERE n < 3); UPDATE music_file m SET track_id = b.track_id, recording_id = b.recording_id FROM was a, was b"
+		" WHERE m.id = a.id AND a.n + b.n = 3; DROP TABLE was";
 	g_auto(Offer) o = { 0 };
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *said = NULL;
@@ -5788,6 +5793,37 @@ test_replace_not_offered(Fixture *fx, gconstpointer data)
 	why = offered(fx, whole, NULL);
 	assert_starts(why, "Another download or import of this album is open.");
 	axis_test_db_exec(fx->t->db, "DELETE FROM music_grab WHERE release_name = 'Bo Sample - Another'");
+
+	/* The download is gone from the disk. */
+	{
+		g_autofree gchar *dir = download_dir(fx, AGAIN);
+		g_autofree gchar *away = g_strconcat(dir, " away", NULL);
+
+		g_assert_cmpint(g_rename(dir, away), ==, 0);
+		g_free(why);
+		why = offered(fx, whole, NULL);
+		g_assert_cmpstr(why, ==, "The download's files are not on the disk any more.");
+		g_assert_cmpint(g_rename(away, dir), ==, 0);
+	}
+	/* The files of two songs have each other's names: a new file would get the
+	 * name of another song's. */
+	axis_test_db_exec(fx->t->db, swap);
+	g_free(why);
+	why = offered(fx, whole, NULL);
+	assert_contains(why, "would get the name of another song's file");
+	axis_test_db_exec(fx->t->db, swap);
+	/* A file that is no song of the album has the name in other letters. */
+	{
+		g_autofree gchar *other = g_build_filename(fx->music_dir, ALBUM_DIR, "03 - THE SALTMERE ROAD.flac", NULL);
+
+		g_assert_true(g_file_set_contents(other, "another", -1, &error));
+		axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+		g_free(why);
+		why = offered(fx, whole, NULL);
+		assert_contains(why, "which is no song of this album. Move that file away first.");
+		g_assert_cmpint(g_unlink(other), ==, 0);
+		axis_test_db_exec(fx->t->db, "DELETE FROM library_file WHERE rel_path LIKE '%/03 - THE SALTMERE ROAD.flac'");
+	}
 
 	/* A second name on its disk, which the index has not seen. */
 	song = g_build_filename(fx->music_dir, ALBUM_DIR, "03 - The Saltmere Road.flac", NULL);

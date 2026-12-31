@@ -1988,8 +1988,7 @@ it.
   with silent files: MP3 by FLAC and FLAC by FLAC of the same names, with and
   without Axis's tags, a stop at each step, a disk that goes away in the
   middle, a failure before and after the first song, what changes after you
-  confirm, and each reason above but a name that another file has and a
-  download that isn't there any more. Not tested: an album of more than one
+  confirm, and each reason above. Not tested: an album of more than one
   disc, old files on another disk, and a real collection.
 - Removing an album with its files is covered by `tests/test-web-music.c`
   on 2026-12-27 (`/web/music/remove-keeps-files`,
