@@ -1003,7 +1003,8 @@ If you remove an album from Axis, the same check decides about its originals,
 once **Keep replaced files** has passed since the removal, and at least a day. If
 a song is missing or damaged, or you moved the songs to the recycle folder with
 the album, Axis keeps the originals without an end. The page **Originals that
-Axis keeps** still lists them, with the name that the album had. They are in the
+Axis keeps** lists them from the removal on, with the name that the album had
+and where each file is. You can let them go there at any time. They are in the
 `.axis-recycle` folder at the top of the disk.
 
 #### Let originals go that Axis keeps
@@ -1015,7 +1016,8 @@ played the songs and they are fine, or if you don't want the album any more:
 1. Open **Media**, then **Music**, then **Tag plans**.
 2. In the **Originals that Axis keeps** card, select **See these originals**.
    The card is there only while Axis keeps such originals. The page says for
-   each album which file is the reason, and since when.
+   each album why Axis keeps them, where each file is, and whether Axis deletes
+   them by itself later.
 3. Select **Let these originals go** for one album, or **Let all of these
    originals go** at the end of the page.
 4. Read how many originals go, of which albums, and when. Then select **Let
@@ -1085,14 +1087,16 @@ Fix tags off, or there wasn't room. To write the rest:
 
 Axis writes no album twice. It compares each album again just before it writes
 it, and leaves out one whose files or plan changed since. Compare such an album
-again to write it.
+again to write it. An album whose library folder you removed stays out too.
 
 It stays the same run, with the hours and the pace that you confirmed, so
 **Undo this run** puts back everything that it wrote, before and after.
 
 If you undo the run, it can't go on. To write its albums after all, compare them
 again, and confirm that comparison. If you undo only single albums of the run,
-it can go on: it leaves those albums out, and the page names them.
+it can go on: it leaves those albums out, and the page names them, also the
+ones that were undone only in part. An undo that put back nothing, for example
+because another program kept a song open, doesn't end the run.
 
 A run that was stopped before this version of Axis has no **Go on**: confirm its
 albums again on the page of their plan.
@@ -1108,9 +1112,10 @@ apart, and then leaves the files where they are. After that, you can remove the 
 
 When Fix tags holds originals of songs there, the page lists the recycle folders
 that they're in. You can go on, but Axis then can't put the old tags back. The
-originals stay on the disk, and the run's page says where, but those that Axis
-was already about to delete are deleted when their time is over. While the disk
-is in Axis, you can [let the originals go](#let-originals-go-that-axis-keeps). If you
+originals stay on the disk, and the run's page says where. If you remove only the
+library folder, those that Axis was already about to delete are deleted when
+their time is over. After you remove a disk, Axis deletes nothing on it. While
+the disk is in Axis, you can [let the originals go](#let-originals-go-that-axis-keeps). If you
 want the old tags again, undo the run first.
 
 The removal applies to what the page lists. If Fix tags wrote another album in
@@ -1123,8 +1128,15 @@ has songs in the removed folder and in another one, the album can't go back
 whole. **Undo this album** can still put back the files that Axis can reach.
 
 If you removed an album from Axis while Fix tags held its originals, only Axis's
-record of the disk says where they are. You can't remove that disk while it's
-connected until you let those originals go or their time is over.
+record of the disk says where they are. So Axis doesn't remove that disk while
+it's connected and holds such originals. There are two ways to remove it:
+
+- If you don't need the originals, [let them
+  go](#let-originals-go-that-axis-keeps). The page lists them, with where each
+  file is, as soon as the album is removed. After that, remove the disk.
+- If you want to keep them, disconnect the disk. Then open the page that removes
+  the disk, and remove it as gone for good. The page says in which folders the
+  files stay. Axis deletes none of them.
 
 #### Albums that Axis doesn't write
 

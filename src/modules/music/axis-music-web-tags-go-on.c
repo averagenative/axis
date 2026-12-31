@@ -210,8 +210,9 @@ go_on_page(
 	if (go->out > 0) {
 		g_autofree gchar *albums = axis_music_web_tags_counted(go->out, "album that the run did not come to stays",
 			"albums that the run did not come to stay");
-		g_autofree gchar *said = g_strdup_printf("%s out of it. Since the run ended, %s compared again, skipped or changed, or "
-			"another run took %s.", albums, go->out == 1 ? "it was" : "they were", go->out == 1 ? "it" : "them");
+		g_autofree gchar *said = g_strdup_printf("%s out of it. Since the run ended, %s compared again, skipped or changed, "
+			"another run took %s, or %s library folder was removed.", albums, go->out == 1 ? "it was" : "they were",
+			go->out == 1 ? "it" : "them", go->out == 1 ? "its" : "their");
 		HtmxNode *outs = axis_web_storage_card("What stays out");
 
 		htmx_element_add_class(HTMX_ELEMENT(outs), "tag-run");
@@ -226,12 +227,12 @@ go_on_page(
 	if (undone > 0) {
 		g_autofree gchar *albums = axis_music_web_tags_counted(undone, "album that this run wrote was undone",
 			"albums that this run wrote were undone");
-		g_autofree gchar *said = g_strdup_printf("%s. Axis leaves %s out: %s the old tags. To write %s, compare %s again.", albums,
-			undone == 1 ? "it" : "them", undone == 1 ? "it keeps" : "they keep", undone == 1 ? "it" : "them",
+		g_autofree gchar *said = g_strdup_printf("%s, whole or in part. Axis leaves %s out, and changes nothing in %s. To write "
+			"%s, compare %s again.", albums, undone == 1 ? "it" : "them", undone == 1 ? "it" : "them", undone == 1 ? "it" : "them",
 			undone == 1 ? "it" : "them");
 
 		ADD(card, axis_web_storage_text(NULL, said));
-		ADD(card, album_list(go->taken_back, FALSE));
+		ADD(card, album_list(go->taken_back, TRUE));
 	}
 	if (!go->undone)
 		ADD(card, axis_web_storage_text(NULL, "It stays one run: Undo this run takes back what it wrote before and what it "

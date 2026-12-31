@@ -68,7 +68,7 @@ typedef struct
 	AxisDbResult *says;	/* those that were not written whole */
 	AxisMusicWebUndo undo;
 	AxisMusicFixGoOn go;	/* what a run that is over could go on with */
-	AxisDbResult *kept;	/* the originals that are kept although their time is over */
+	AxisDbResult *kept;	/* the originals that are kept although their time is over; not those of gone */
 	AxisDbResult *gone;	/* the files with two names whose library folder is no longer Axis's */
 	guint64      *most;	/* for each of disks, what Fix tags may keep there; 0: not known */
 	GError       *error;
@@ -141,7 +141,7 @@ run_run(
 	    !axis_db_pool_exec(self->pool, "SELECT a.album_id, t.title, f.rel_path, o.reason FROM music_tag_original o"
 	        " JOIN music_tag_file f ON f.recycle_id = o.recycle_id JOIN music_tag_album a ON a.id = f.tag_album_id"
 	        " JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id JOIN import_recycle c"
-	        " ON c.id = o.recycle_id WHERE a.run_id = $1::bigint AND o.reason IS NOT NULL AND c.state = 'kept'"
+	        " ON c.id = o.recycle_id WHERE a.run_id = $1::bigint AND o.reason <> 'root_removed' AND c.state = 'kept'"
 	        " AND c.remove_after IS NULL ORDER BY a.place, f.rel_path LIMIT 100", 1, params, &work->kept, &work->error) ||
 	    /* (With its disk, the record of an original in its recycle folder went
 	     * too: Axis deletes it no more.) */
@@ -586,7 +586,7 @@ axis_music_web_runs_card(AxisDbResult *runs)
 	" AND ((a.state = 'put_back' AND a.turned_at > now() - interval '7 days') OR (a.state = 'part_written' AND NOT EXISTS" \
 	" (SELECT 1 FROM music_tag_album n WHERE n.album_id = a.album_id AND n.run_id IS NOT NULL AND n.id > a.id AND n.state" \
 	" <> 'not_written')))) OR EXISTS (SELECT 1 FROM music_tag_file f JOIN music_tag_original o ON o.recycle_id = f.recycle_id" \
-	" JOIN import_recycle c ON c.id = o.recycle_id WHERE f.tag_album_id = a.id AND o.reason IS NOT NULL AND c.state = 'kept'" \
+	" JOIN import_recycle c ON c.id = o.recycle_id WHERE f.tag_album_id = a.id AND o.reason <> 'root_removed' AND c.state = 'kept'" \
 	" AND c.remove_after IS NULL AND o.since > now() - interval '7 days'))" \
 	" GROUP BY a.run_id ORDER BY a.run_id DESC LIMIT " G_STRINGIFY(AXIS_ATTENTION_MAX_OF_A_KIND)
 

@@ -13988,13 +13988,28 @@ test_tags_go_on_undone(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, path);
 	assert_lacks(reply.body, why);
 	assert_contains(reply.body, "No album that this run wrote whole stands any more.");
-	assert_contains(reply.body, "1 album that this run wrote was undone. Axis leaves it out: it keeps the old tags.");
+	assert_contains(reply.body, "1 album that this run wrote was undone, whole or in part. Axis leaves it out, and changes nothing "
+		"in it.");
 	assert_csp_clean(reply.body);
 	save_page("tag-go-on-album-undone.html", reply.body);
 	axis_test_reply_clear(&reply);
 	digest = write_digest(fx, path);
 	body = g_strdup_printf("digest=%s", digest);
+	/* One that was undone in part is named too, and why. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET step = 'undone', direction = 'back', step_boot = 'x',"
+		" temp_name = '.axis-partial-2' || lpad(id::text, 18, '0') WHERE tag_album_id IN (SELECT id FROM music_tag_album WHERE state = 'undone'); UPDATE music_tag_album SET state = 'part_written', reason ="
+		" 'undo_in_part', undo_id = 1, undo_over = now() WHERE state = 'undone'");
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "1 album that this run wrote was undone, whole or in part.");
+	assert_contains(reply.body, ": Its undo came to a file that could not go back.");
+	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_undo SET tag_album_id = NULL");
+	/* An undo of the whole run that put nothing back is no undo. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'written', reason = NULL WHERE state = 'part_written'");
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, why);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_tag_album SET state = 'undone' WHERE state = 'written'");
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, why);
 	assert_lacks(reply.body, "that it can go on with");
@@ -14118,19 +14133,56 @@ test_tags_root(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The library folder was ");
 	assert_contains(reply.body, "/.axis-recycle/music/Bo Sample/");
 	assert_lacks(reply.body, "<b>");
+	/* (No look comes to these, and their time is not over.) */
+	assert_lacks(reply.body, "The time of these originals is over.");
 	assert_csp_clean(reply.body);
 	save_page("tag-run-root-gone.html", reply.body);
 	axis_test_reply_clear(&reply);
+	assert_notice(fx, NULL, "as Fix tags left");
+	reply = get_as(fx, fx->admin, "/music/tags");
+	assert_contains(reply.body, "Axis keeps originals of 2 albums: 2 original files, ");
+	assert_lacks(reply.body, "a song is not as it should be");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/music/tags/kept");
+	assert_contains(reply.body, "Its library folder was removed from Axis.");
+	assert_contains(reply.body, "Axis does not delete these originals by itself.");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *album = g_strdup_printf("/music/tags/albums/%" G_GINT64_FORMAT, query_int(fx, "SELECT min(album_id) FROM"
+			" music_tag_album"));
+
+		reply = get_as(fx, fx->admin, album);
+		assert_contains(reply.body, "Axis keeps them without an end, because their library folder was removed from Axis.");
+		assert_lacks(reply.body, "Their time is over");
+		axis_test_reply_clear(&reply);
+	}
 	/* Were its album no longer in Axis, only the disk's record would say where an
 	 * original is: a disk that is there stays. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file SET recycle_id = NULL");
 	reply = get_as(fx, fx->admin, disk_page);
 	assert_contains(reply.body, "Some of these originals are of albums that are no longer in Axis");
 	assert_contains(reply.body, "Open Originals that Axis keeps, under Music, Tag plans, and let them go there");
+	assert_contains(reply.body, "disconnect the disk, open the page that removes it again, and remove the disk as gone for good.");
 	assert_lacks(reply.body, ">Remove this disk from Axis<");
 	assert_csp_clean(reply.body);
 	save_page("tags-disk-originals-alone.html", reply.body);
 	axis_test_reply_clear(&reply);
+	/* The page that it names has them, and where each file is.  Once a person let
+	 * them go there, the disk can go. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_tag_original");
+	reply = get_as(fx, fx->admin, "/music/tags/kept");
+	assert_contains(reply.body, "Show where the files are");
+	assert_contains(reply.body, "/.axis-recycle/music/Bo Sample/");
+	assert_contains(reply.body, "Let these originals go");
+	assert_csp_clean(reply.body);
+	save_page("tag-kept-alone.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = now() + interval '1 day'");
+	reply = get_as(fx, fx->admin, disk_page);
+	assert_contains(reply.body, "Axis deletes nothing on a disk that was removed.");
+	assert_contains(reply.body, ">Remove this disk from Axis<");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = NULL");
 	axis_test_db_exec(fx->t->db, "UPDATE music_tag_file f SET recycle_id = c.id FROM import_recycle c WHERE c.recycle_path ="
 		" f.recycle_path");
 	/* And its disk: the row of the recycle folder is gone, not the place. */
@@ -14501,8 +14553,7 @@ test_tag_kept_let_go(Fixture *fx, gconstpointer data)
 		"UPDATE import_recycle SET owner_id = 990001 WHERE id = (SELECT max(recycle_id) FROM music_tag_original);"
 		"UPDATE music_tag_file SET recycle_id = NULL WHERE recycle_id = (SELECT max(recycle_id) FROM music_tag_original)");
 	reply = get_as(fx, fx->admin, "/music/tags");
-	assert_contains(reply.body, "Axis keeps the originals of 2 albums without an end, because a song is not as it should be: 2 "
-		"original files, ");
+	assert_contains(reply.body, "Axis keeps originals of 2 albums: 2 original files, ");
 	assert_contains(reply.body, "href=\"" KEPT "\"");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, KEPT);
@@ -14512,6 +14563,7 @@ test_tag_kept_let_go(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The album was removed from Axis.");
 	assert_contains(reply.body, "since 2026-12-28");
 	assert_contains(reply.body, "The song is gone from its place.");
+	assert_contains(reply.body, "Axis reads the songs again each day, and deletes these originals when every song is as it should be.");
 	assert_contains(reply.body, "Let all of these originals go");
 	assert_csp_clean(reply.body);
 	save_page("tag-kept.html", reply.body);

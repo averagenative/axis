@@ -97,13 +97,32 @@ axis_music_web_kept_card(const AxisMusicFixKept *kept)
 	htmx_element_set_id(HTMX_ELEMENT(card), "kept");
 	albums = axis_music_web_tags_counted((gint64)kept->albums->len + kept->more, "album", "albums");
 	all = amount(kept->files, kept->bytes);
-	said = g_strdup_printf("Axis keeps the originals of %s without an end, because a song is not as it should be%s%s. You can see "
-		"why, and let them go.", albums, kept->more == 0 ? ": " : "", kept->more == 0 ? all : "");
+	said = g_strdup_printf("Axis keeps originals of %s%s%s. You can see why and where they are, and let them go.", albums,
+		kept->more == 0 ? ": " : "", kept->more == 0 ? all : "");
 	ADD(card, axis_web_storage_text(NULL, said));
 	row = axis_web_action_row_new(NULL);
 	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, AXIS_MUSIC_WEB_KEPT_PAGE, "See these originals");
 	ADD(card, axis_web_action_row_end(row));
 	return card;
+}
+
+/* What becomes of the originals of @album when nobody lets them go. */
+static gchar *
+what_comes(const AxisMusicFixKeptAlbum *album)
+{
+	g_autofree gchar *at = NULL;
+
+	if (album->stays)
+		return g_strdup("Axis does not delete these originals by itself.");
+	if (album->looks)
+		return g_strdup("Their time is over. Axis reads the songs again each day, and deletes these originals when every song is as "
+			"it should be.");
+	if (album->until <= g_get_real_time() / G_USEC_PER_SEC)
+		return g_strdup("Their time is over. Once Axis can write to their disk, it reads the songs, and deletes these originals when "
+			"every song is as it should be.");
+	at = axis_web_format_time(album->until * G_USEC_PER_SEC, "");
+	return g_strdup_printf("Their time is over at %s. Axis then reads the songs, and deletes these originals when every song is as it "
+		"should be.", at);
 }
 
 /* The card of one album: whose they are, where, how many, and why. */
@@ -113,7 +132,10 @@ album_card(
 	gboolean                     acts
 ){
 	HtmxNode *card = axis_web_storage_card(title_of(album));
-	HtmxUl *list = htmx_ul_new();
+	HtmxDetails *details = htmx_details_new();
+	HtmxSummary *head = htmx_summary_new();
+	HtmxUl *list = album->says->len > 0 ? htmx_ul_new() : NULL;
+	HtmxUl *places = htmx_ul_new();
 	g_autofree gchar *all = amount(album->files, album->bytes);
 	g_autoptr(GString) said = g_string_new(all);
 	guint i;
@@ -129,12 +151,22 @@ album_card(
 		ADD(item, axis_music_web_tags_words(g_ptr_array_index(album->says, i)));
 		ADD(list, item);
 	}
-	ADD(card, list);
+	if (list != NULL)
+		ADD(card, list);
+	htmx_element_add_class(HTMX_ELEMENT(details), "tag-names");
+	htmx_node_set_text_content(HTMX_NODE(head), "Show where the files are");
+	for (i = 0; i < album->places->len; i++)
+		ADD(places, htmx_li_new_with_text(g_ptr_array_index(album->places, i)));
+	ADD(details, head);
+	ADD(details, places);
+	ADD(card, details);
 	if (acts) {
+		g_autofree gchar *comes = what_comes(album);
 		AxisWebActionRow *row = axis_web_action_row_new(NULL);
 		g_autofree gchar *open = g_strdup_printf("/music/tags/albums/%" ID, album->album);
 		g_autofree gchar *go = g_strdup_printf(LET_GO "?album=%" ID, album->album);
 
+		ADD(card, axis_web_storage_text(NULL, comes));
 		if (album->there)
 			axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, open, "Open the album's tags");
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, go, "Let these originals go");
@@ -190,8 +222,8 @@ ask_page(
 
 	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
 	ADD(card, axis_web_storage_text(NULL, said));
-	ADD(card, axis_web_storage_text("notice notice-warning", "An original here can be the only good copy of its song: Axis "
-		"didn't find a whole song in its place. Until the period is over, you can copy the files from the recycle folder. After "
+	ADD(card, axis_web_storage_text("notice notice-warning", "An original here can be the only good copy of its song. "
+		"Until the period is over, you can copy the files from the recycle folder. After "
 		"it, this cannot be taken back."));
 	ADD(card, axis_web_storage_text(NULL, "An undo needs these files too. While they are there, you can undo what Fix tags wrote to "
 		"an album that is still in Axis, for the songs that are as Axis left them. After the period, Axis cannot put the old tags "
@@ -242,9 +274,8 @@ kept_done(
 
 		if (notice != NULL)
 			ADD(content, notice);
-		ADD(content, axis_web_page_intro("The time of these originals of Fix tags is over, and Axis keeps them all the same, "
-			"because of what it found when it read the songs. Axis looks again each day, and removes an album's originals "
-			"when every song is as it should be. It never removes them for another reason, unless you let them go. Do that when you played the songs and they are "
+		ADD(content, axis_web_page_intro("Axis keeps these originals of Fix tags. Each album says "
+			"why, where they are, and whether Axis deletes them by itself. Let them go when you played the songs and they are "
 			"fine, or when you don't want the album any more."));
 		ADD(content, list_page(work));
 	}

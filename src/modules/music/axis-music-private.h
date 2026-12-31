@@ -684,6 +684,11 @@ axis_music_fix_originals_of(
  * @files: how many originals of it are kept, of @bytes
  * @says: (element-type utf8): each that has a reason of its own: "01.mp3: The
  *   song is gone from its place, since 2026-12-30 10:00"
+ * @places: (element-type utf8): where each of them is: "01.mp3: /x/.axis-recycle/y"
+ * @looks: Axis looks at its songs again each day
+ * @stays: Axis looks at none of them, and deletes no original by itself
+ * @until: when the time of those of a removed album is over that no look has a
+ *   reason for; 0: there is none
  */
 typedef struct
 {
@@ -695,6 +700,10 @@ typedef struct
 	guint      files;
 	guint64    bytes;
 	GPtrArray *says;
+	GPtrArray *places;
+	gboolean   looks;
+	gboolean   stays;
+	gint64     until;
 } AxisMusicFixKeptAlbum;
 
 /* The most albums whose holds one press ends. */
@@ -711,8 +720,8 @@ typedef struct
  * @digest: of all that a page shows of @albums, and of @keep_s
  *
  * The originals of Fix tags whose period is over, and that are kept without an
- * end because of what the look at their songs found
- * (axis-music-fix-kept.c).
+ * end because of what the look at their songs found, and all those of albums
+ * that are no longer in Axis (axis-music-fix-kept.c).
  */
 typedef struct
 {

@@ -7,7 +7,8 @@
  * originals, the room, the notices and a run's page, as built.)  The look at an
  * album's songs (axis-music-fix-release.c) keeps its originals when a song is
  * not proven to be whole, and has no end for that: the original can be the only
- * good copy.  A person can know better, or not want the album at all.  Their
+ * good copy.  Those of an album that is no longer in Axis are here at once,
+ * since they hold their disk (axis-library-renames.c).  A person can know better, or not want the album at all.  Their
  * press, on a page that said what goes and when, gives those originals the
  * period of every replaced file; the cleanup of the recycle folders then
  * removes them, whatever their songs are.  Nothing here touches a file.
@@ -25,7 +26,8 @@
 #define ID    G_GINT64_FORMAT
 
 /* The columns of axis_music_fix_kept_rows(). */
-enum { K_ID, K_ALBUM, K_SIZE, K_REASON, K_SINCE, K_FROM, K_PLACE, K_DISK, K_TITLE, K_LABEL, K_THERE, K_TITLE_ID, K_N };
+enum { K_ID, K_ALBUM, K_SIZE, K_REASON, K_SINCE, K_FROM, K_PLACE, K_DISK, K_TITLE, K_LABEL, K_THERE, K_TITLE_ID,
+	K_ROOT, K_UNTIL, K_N };
 
 static gint64
 row_int(
@@ -46,6 +48,7 @@ kept_album_free(gpointer data)
 	g_free(album->title);
 	g_ptr_array_unref(album->where);
 	g_ptr_array_unref(album->says);
+	g_ptr_array_unref(album->places);
 	g_free(album);
 }
 
@@ -71,6 +74,7 @@ album_new(
 	album->title_id = row_int(rows, i, K_TITLE_ID);
 	album->where = g_ptr_array_new_with_free_func(g_free);
 	album->says = g_ptr_array_new_with_free_func(g_free);
+	album->places = g_ptr_array_new_with_free_func(g_free);
 	return album;
 }
 
@@ -86,6 +90,9 @@ album_add(
 	const gchar *disk = axis_db_result_get_text(rows, i, K_DISK);
 	const gchar *reason = axis_db_result_get_text(rows, i, K_REASON);
 	g_autofree gchar *folder = slash != NULL ? g_strndup(from, (gsize)(slash - from)) : NULL;
+	const gchar *root = axis_db_result_get_text(rows, i, K_ROOT);
+	g_autofree gchar *name = axis_library_name_display(slash != NULL ? slash + 1 : from != NULL ? from : "");
+	g_autofree gchar *place = axis_library_name_display(axis_db_result_get_text(rows, i, K_PLACE));
 	g_autofree gchar *shown = folder != NULL ? axis_library_name_display(folder) : NULL;
 	g_autofree gchar *where = g_strdup_printf("%s on %s", shown != NULL ? shown : "The top folder", disk != NULL ? disk :
 		"a disk that Axis does not know any more");
@@ -94,9 +101,16 @@ album_add(
 	album->bytes += (guint64)MAX(row_int(rows, i, K_SIZE), 0);
 	if (!g_ptr_array_find_with_equal_func(album->where, where, g_str_equal, NULL))
 		g_ptr_array_add(album->where, g_steal_pointer(&where));
+	g_ptr_array_add(album->places, g_strdup_printf("%s: %s%s%s", name, root != NULL ? root : "", root != NULL ? "/" : "", place));
+	/* (No look at a song comes to these.) */
+	if (g_strcmp0(reason, "root_removed") == 0 || g_strcmp0(reason, "record_gone") == 0 || g_strcmp0(reason, "undone_changed") == 0)
+		album->stays = TRUE;
+	else if (reason != NULL)
+		album->looks = TRUE;
+	else
+		album->until = MAX(album->until, row_int(rows, i, K_UNTIL));
 	if (reason != NULL) {
 		const gchar *words = axis_music_fix_file_reason_words(reason);
-		g_autofree gchar *name = axis_library_name_display(slash != NULL ? slash + 1 : from != NULL ? from : "");
 		g_autofree gchar *since = axis_web_format_time(row_int(rows, i, K_SINCE) * G_USEC_PER_SEC, "");
 
 		g_ptr_array_add(album->says, g_strdup_printf("%s, since %s: %s.", name, since, words != NULL ? words :

@@ -990,12 +990,15 @@ axis_music_fix_run_confirm(
  * @again: how many of them it had come to, and left without a file begun, for
  *   want of room or since another program had a file open
  * @out: how many of those that it had not come to are not in @batch, since they
- *   were compared again, skipped, or taken by another run
+ *   were compared again, skipped, taken by another run, or lost their library
+ *   folder
  * @outs: of those, the ones whose plan is still there: the album, its title, and
  *   why, a word of axis_music_fix_album_reason_words()
- * @undone: whether a person undid the whole run: it does not go on any more
- * @taken_back: the albums that it wrote and that were undone since, each with its
- *   title: they stay out
+ * @undone: whether a person undid the whole run: it does not go on any more.  An
+ *   undo that put nothing back is none
+ * @taken_back: the albums that it wrote and that were undone since, whole or in
+ *   part, each with its title and, in part, a word of
+ *   axis_music_fix_album_reason_words(): they stay out
  * @blocked: (nullable): why it cannot go on now
  */
 typedef struct

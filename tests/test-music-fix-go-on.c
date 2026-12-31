@@ -853,6 +853,137 @@ test_two_presses(Fixture *fx, gconstpointer data)
 	assert_q(fx, "6", "SELECT count(*) FROM import_recycle");
 }
 
+/* The undo of the whole run was asked for, and took nothing back, since a program
+ * keeps a song of the one album open: every song has its new tags.  The run was
+ * not undone, and can go on. */
+static void
+test_undone_nothing(Fixture *fx, gconstpointer data)
+{
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	g_auto(AxisMusicFixGoOn) go = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	gint64 id = 0;
+	guint i;
+
+	(void)data;
+	stopped(fx);
+	path = song_path(fx, 1);
+	fx->held = open(path, O_WRONLY | O_CLOEXEC);
+	g_assert_true(axis_music_fix_undo_look(fx->music, RUN, 0, FALSE, &undo, &error));
+	g_assert_true(axis_music_fix_undo_confirm(fx->music, RUN, 0, FALSE, undo.digest, "bob", &id, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < 3; i++) {
+		later(fx);
+		run_once(fx);
+	}
+	assert_q(fx, "done", "SELECT state FROM music_tag_undo");
+	assert_q(fx, "stopped written planned", STATES);
+	assert_names(fx, 1, "W - O");
+	assert_names(fx, 3, "W - O");
+	look(fx, &go);
+	g_assert_cmpuint(go.written, ==, 1);
+	g_assert_false(go.undone);
+}
+
+/* One album was undone in part: the guide says that the page of Go on names the
+ * albums that it leaves out. */
+static void
+test_part_undone(Fixture *fx, gconstpointer data)
+{
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	g_auto(AxisMusicFixGoOn) go = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	gint64 id = 0;
+
+	(void)data;
+	stopped(fx);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
+	path = song_path(fx, 1);
+	g_assert_true(g_file_set_contents(path, "another program's", -1, NULL));
+	g_assert_true(axis_music_fix_undo_look(fx->music, RUN, fx->row, TRUE, &undo, &error));
+	g_assert_true(axis_music_fix_undo_confirm(fx->music, RUN, fx->row, TRUE, undo.digest, "bob", &id, &error));
+	g_assert_no_error(error);
+	run_once(fx);
+	assert_q(fx, "stopped part_written planned", STATES);
+	look(fx, &go);
+	g_assert_false(go.undone);
+	g_assert_cmpuint(go.batch.albums, ==, 1);
+	g_assert_cmpuint(axis_db_result_get_n_rows(go.taken_back), ==, 1);
+	g_assert_cmpstr(axis_db_result_get_text(go.taken_back, 0, 2), ==, "undo_in_part");
+}
+
+/* The folder of the album that is left goes while the run is stopped: Go on
+ * leaves it out, and says why. */
+static void
+test_folder_gone(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *other = g_build_filename(fx->disk, "other", NULL);
+	g_auto(AxisMusicFixGoOn) go = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *listed = NULL;
+	gint64 root;
+
+	(void)data;
+	stopped(fx);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
+	g_assert_cmpint(g_mkdir(other, 0755), ==, 0);
+	root = axis_test_library_add_root(fx->t, axis_test_library_n(fx->t, "SELECT min(id) FROM volume"), fx->disk, "other",
+		AXIS_MEDIA_MUSIC);
+	sql(fx, "UPDATE music_tag_file SET root_id = (SELECT max(id) FROM library_root) WHERE rel_path LIKE '%/Tidewater%'; UPDATE"
+		" library_file SET root_id = (SELECT max(id) FROM library_root) WHERE rel_path LIKE '%/Tidewater%'");
+	listed = listed_now(fx, root, 0);
+	g_assert_cmpstr(listed, ==, NULL);
+	g_assert_true(axis_storage_remove_root_told(fx->t->storage, root, FALSE, NULL, &error));
+	g_assert_no_error(error);
+	look(fx, &go);
+	g_assert_cmpuint(go.batch.albums, ==, 0);
+	g_assert_cmpuint(go.out, ==, 1);
+	g_assert_cmpstr(axis_db_result_get_text(go.outs, 0, 2), ==, "root_removed");
+	g_assert_false(axis_music_fix_go_on_confirm(fx->music, RUN, go.batch.digest, "bob", &error));
+	g_assert_error(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXPIRED);
+	assert_second(fx, TRUE);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_run WHERE state IN ('running', 'waiting')");
+	assert_names(fx, 1, "W - O");
+}
+
+/* The folder was removed, and is added again at the same place.  Undo this run
+ * still says of its album that it stays; its originals are held, and none is
+ * deleted by itself. */
+static void
+test_folder_back(Fixture *fx, gconstpointer data)
+{
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *listed = NULL;
+	guint i;
+
+	(void)data;
+	two_albums(fx);
+	run_once(fx);
+	listed = listed_now(fx, fx->root_id, 0);
+	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, listed, &error));
+	g_assert_no_error(error);
+	fx->root_id = axis_test_library_add_root(fx->t, axis_test_library_n(fx->t, "SELECT min(id) FROM volume"), fx->disk, "music",
+		AXIS_MEDIA_MUSIC);
+	{
+		g_autoptr(AxisScanResult) scan = axis_test_library_scan(fx->t, fx->root_id);
+
+		g_assert_nonnull(scan);
+	}
+	sql(fx, "UPDATE music_tag_file SET original_until = now() - interval '1 minute' WHERE original_until IS NOT NULL");
+	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
+	for (i = 0; i < 2; i++)
+		g_assert_true(axis_music_fix_release(fx->music, NULL, &error));
+	g_assert_no_error(error);
+	assert_q(fx, "6", "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after IS NULL");
+	g_assert_true(axis_music_fix_undo_look(fx->music, RUN, 0, TRUE, &undo, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(undo.can, ==, 0);
+	g_assert_cmpuint(undo.left->len, ==, 2 * SONGS);
+}
+
 gint
 main(
 	gint    argc,
@@ -894,5 +1025,9 @@ main(
 	AXIS_TEST_ADD_DB_CASE("/music/fix/go-on/other-folder-one-album", Fixture, "one", test_other_folder);
 	for (i = 0; i < G_N_ELEMENTS(crashes); i++)
 		add_case("/music/fix/go-on/crash-", crashes[i], crashes[i], test_crash);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/go-on/undone-nothing", Fixture, NULL, test_undone_nothing);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/go-on/part-undone", Fixture, NULL, test_part_undone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/go-on/folder-gone", Fixture, NULL, test_folder_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/go-on/folder-back", Fixture, NULL, test_folder_back);
 	return g_test_run();
 }

@@ -409,8 +409,10 @@ axis_library_renames_wait(GPtrArray *renames)
 gchar *
 axis_library_renames_originals_advice(gboolean music_off)
 {
-	return g_strdup_printf("%sOpen Originals that Axis keeps, under Music, Tag plans, and let them go there, or wait until their time "
-		"is over. Then you can remove the disk.", music_off ? "Music is switched off: switch it on first, under System, "
+	return g_strdup_printf("%sOpen Originals that Axis keeps, under Music, Tag plans, and let them go there: the page says where each "
+		"file is. After that you can remove the disk. If you want to keep the files, disconnect the disk, open the page that "
+		"removes it again, and remove the disk as gone for good. That page says in which folders the files stay. After a disk is removed, Axis "
+		"deletes nothing on it.", music_off ? "Music is switched off: switch it on first, under System, "
 		"Modules. " : "");
 }
 

@@ -464,7 +464,9 @@ axis_music_web_write_run_card(
 		const gchar *slash = file != NULL ? strrchr(file, '/') : NULL;
 		g_autofree gchar *name = file != NULL ? axis_library_name_display(slash != NULL ? slash + 1 : file) : NULL;
 		/* (Why a look at the song kept them, when their time was over.) */
-		g_autofree gchar *held = why != NULL ? g_strdup_printf("Their time is over, and Axis keeps them, without an end, "
+		g_autofree gchar *held = g_strcmp0(axis_db_result_get_text(write->run, 0, R_WHY), "root_removed") == 0 ? g_strdup(
+			"Axis keeps them without an end, because their library folder was removed from Axis.") : why != NULL ?
+			g_strdup_printf("Their time is over, and Axis keeps them, without an end, "
 			"because of the file %s: %s. Axis looks at the album again each day.", name, why) : NULL;
 		/* (Only a person's press gives them a time that is still to come.) */
 		g_autofree gchar *goes = int_at(write->run, 0, R_GOES) > 0 ? axis_web_format_time(int_at(write->run, 0, R_GOES) *

@@ -184,8 +184,9 @@ axis_web_renames_place_cards(
 			going += ((const AxisLibraryRename *)g_ptr_array_index(originals, i))->going;
 		text = g_strdup_printf("Fix tags holds the original files of these albums for an undo. If you remove this %s, the songs "
 			"keep the tags that they have now, the originals stay in these folders, and Axis cannot put them back any more. %sIf "
-			"you want the old tags again, undo the run first, under Music, Tag plans.", what, going > 0 ? "Those whose time in "
-			"the recycle folder already has an end are deleted then. " : "");
+			"you want the old tags again, undo the run first, under Music, Tag plans.", what, going == 0 ? "" :
+			strcmp(what, "disk") == 0 ? "That is so too of those whose time in the recycle folder already has an end: Axis deletes "
+			"nothing on a disk that was removed. " : "Those whose time in the recycle folder already has an end are deleted then. ");
 
 		ADD(all, tags_card(originals, "Originals that Fix tags holds", text));
 		if (!gone && axis_library_renames_wait(originals)) {

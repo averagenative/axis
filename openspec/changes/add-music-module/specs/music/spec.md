@@ -1801,7 +1801,7 @@ A run SHALL write album by album in a background job, only within its hours and 
 - **THEN** there is one notice, which names the run and links to its page, and none for each album
 
 ### Requirement: A library folder that Fix tags works in is not lost from under it
-While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its library folder or its disk, and SHALL say where each of its files and originals is. A person SHALL always have a way to remove them that removes no file: once the run or the undo was stopped and Axis could not finish after three tries, or once the person says that a disk which is not there is gone for good. While Fix tags holds originals of songs there, the page that removes the folder or the disk SHALL list where they are and say that an undo is no longer possible afterwards, and a removal from a page that did not say so, or that did not list every original that is there now, SHALL be refused. Axis SHALL NOT remove a disk that is there while the disk's record is the only one that says where an original without an end is. Whether a disk that a person calls gone is there SHALL be asked when no album can begin on it any more.
+While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its library folder or its disk, and SHALL say where each of its files and originals is. A person SHALL always have a way to remove them that removes no file: once the run or the undo was stopped and Axis could not finish after three tries, or once the person says that a disk which is not there is gone for good. While Fix tags holds originals of songs there, the page that removes the folder or the disk SHALL list where they are and say that an undo is no longer possible afterwards, and a removal from a page that did not say so, or that did not list every original that is there now, SHALL be refused. Axis SHALL NOT remove a disk that is there while the disk's record is the only one that says where an original without an end is, and SHALL then name the ways to remove it: to let those originals go on a page that lists each of them and where it is, or to disconnect the disk and remove it as gone for good. Whether a disk that a person calls gone is there SHALL be asked when no album can begin on it any more.
 
 #### Scenario: An album in hand
 - **WHEN** Axis ended while it wrote an album, and an administrator asks to remove its library folder
@@ -1818,6 +1818,10 @@ While Fix tags writes an album or puts it back, Axis SHALL refuse to remove its 
 #### Scenario: Originals added after the page was shown
 - **WHEN** a run writes another album in the library folder between the page of its removal and the press
 - **THEN** nothing is removed, and the answer names the originals that are there now
+
+#### Scenario: Originals of an album that is no longer in Axis
+- **WHEN** a person removes an album from Axis while Fix tags holds its originals, and asks to remove their disk, which is there and can only be read
+- **THEN** the disk stays, the page of the originals that Axis keeps lists each of them with its place, and once the person lets them go there the disk can be removed
 
 #### Scenario: A disk that is back
 - **WHEN** a person says that a disk is gone for good, and it is there again with an album in hand

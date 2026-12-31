@@ -49,11 +49,14 @@
 /* The albums a, with m, that the run r may go on with; $2: as above.  Those that
  * it did not come to, and those that it left without a file begun, for want of
  * room or since a program had a file open: that passes.  Not one that was
- * compared again since: what was confirmed is not its plan any more.  They are
+ * compared again since: what was confirmed is not its plan any more; nor one whose
+ * library folder is gone (IN_A_FOLDER).  They are
  * of one confirmation, so that there are never more than one may cover.  A run
  * that ended before it was noted what it left (left_albums) has none: nobody could
  * say which albums stay out. */
-#define GOES_ON_WITH "r.left_albums IS NOT NULL AND ((a.left_by = r.id AND a.run_id IS NULL AND a.state =" \
+#define IN_A_FOLDER "NOT EXISTS (SELECT 1 FROM music_tag_file s WHERE s.tag_album_id = a.id AND s.verdict <> 'left' AND" \
+	" s.root_id IS NULL)"
+#define GOES_ON_WITH IN_A_FOLDER " AND r.left_albums IS NOT NULL AND ((a.left_by = r.id AND a.run_id IS NULL AND a.state =" \
 	" 'planned') OR (a.run_id = r.id AND a.state =" \
 	" 'not_written' AND a.reason IN ('share_full', 'never_fits', 'kept_open') AND NOT EXISTS (SELECT 1 FROM music_tag_file s" \
 	" WHERE s.tag_album_id = a.id AND s.step IS NOT NULL))) AND NOT EXISTS (SELECT 1 FROM music_tag_album n WHERE n.album_id" \
@@ -678,12 +681,13 @@ axis_music_fix_go_on_clear(AxisMusicFixGoOn *go)
 	memset(go, 0, sizeof(*go));
 }
 
-/* The run r was undone as a whole: such an undo is over, and it came to the end of
- * the run's albums, or took one back before it was stopped.  (One of a single
- * album says nothing of the others.) */
-#define UNDONE "EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.run_id = r.id AND u.tag_album_id IS NULL AND (u.state = 'done'" \
-	" OR (u.state = 'stopped' AND EXISTS (SELECT 1 FROM music_tag_album b WHERE b.undo_id = u.id AND b.state IN ('undone'," \
-	" 'part_written')))))"
+/* The run r was undone as a whole: such an undo is over, and it took an album
+ * back, or it came to the end of the run's albums and none of them says that it
+ * did not.  (One of a single album says nothing of the others.) */
+#define UNDONE "EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.run_id = r.id AND u.tag_album_id IS NULL AND u.state IN" \
+	" ('done', 'stopped') AND (EXISTS (SELECT 1 FROM music_tag_album b WHERE b.undo_id = u.id AND b.state IN ('undone'," \
+	" 'part_written')) OR (u.state = 'done' AND NOT EXISTS (SELECT 1 FROM music_tag_album b WHERE b.undo_id = u.id AND" \
+	" b.state = 'written'))))"
 
 /* The run, what it wrote, and what it can go on with; @lock: under the locks of
  * a confirmation. */
@@ -740,8 +744,10 @@ go_on_load(
 	if (!axis_db_conn_exec(conn, "SELECT count(DISTINCT a.id) FILTER (WHERE a.state = 'written'), count(f.id) FILTER (WHERE"
 	        " a.state = 'written' AND f.step = 'settled') FROM music_tag_album a LEFT JOIN music_tag_file f ON f.tag_album_id ="
 	        " a.id WHERE a.run_id = $1::bigint", 1, params, &done, error) ||
-	    !axis_db_conn_exec(conn, "SELECT a.album_id, t.title FROM music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN"
-	        " meta_title t ON t.id = m.title_id WHERE a.run_id = $1::bigint AND a.state = 'undone' ORDER BY a.place", 1, params,
+	    !axis_db_conn_exec(conn, "SELECT a.album_id, t.title, CASE WHEN a.state = 'part_written' THEN 'undo_in_part' END FROM"
+	        " music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id WHERE a.run_id ="
+	        " $1::bigint AND (a.state = 'undone' OR (a.state = 'part_written' AND a.undo_over IS NOT NULL AND EXISTS (SELECT 1 FROM"
+	        " music_tag_file f WHERE f.tag_album_id = a.id AND f.step = 'undone'))) ORDER BY a.place", 1, params,
 	        &go->taken_back, error))
 		return FALSE;
 	go->written = (guint)row_int(done, 0, 0);
@@ -754,7 +760,7 @@ go_on_load(
 	        " p.state = 'ready' AND " GOES_ON_WITH " ORDER BY a.place LIMIT " G_STRINGIFY(AXIS_MUSIC_FIX_BULK_ALBUMS),
 	        "(SELECT field_groups FROM music_tag_run WHERE id = $1::bigint)", "'go on', $1::text, (SELECT gone_on FROM"
 	        " music_tag_run WHERE id = $1::bigint)"), 2, params, axis_db_result_get_text(row, 0, 14), &go->batch, error) ||
-	    !axis_db_conn_exec(conn, "SELECT a.album_id, t.title, CASE WHEN m.tags_skipped THEN 'skipped' WHEN NOT "
+	    !axis_db_conn_exec(conn, "SELECT a.album_id, t.title, CASE WHEN NOT " IN_A_FOLDER " THEN 'root_removed' WHEN m.tags_skipped THEN 'skipped' WHEN NOT "
 	        AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " THEN 'keep_changed' ELSE 'compared_again' END FROM music_tag_run r JOIN"
 	        " music_tag_plan p ON p.id = r.plan_id JOIN music_tag_album a ON a.left_by = r.id JOIN music_album m ON m.id ="
 	        " a.album_id JOIN meta_title t ON t.id = m.title_id WHERE r.id = $1::bigint AND NOT (p.state = 'ready' AND "

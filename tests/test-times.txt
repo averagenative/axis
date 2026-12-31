@@ -67,7 +67,8 @@
 # room): set from about four times the 70 seconds it took on one machine.  Then 450,
 # with the tests of its review, which more than doubled its cases (2026-12-30).
 # Then 520, with the eleven of a library folder that is removed (estimate), and
-# 610 with the fourteen of that work's review.
+# 610 with the fourteen of that work's review.  It took 782 seconds on GitHub with
+# those (2026-12-31); 880 with the sixteen of the second review (estimate).
 # test-music-fix-go-on is new (a run of Fix tags that goes on): set from about
 # four times the 70 seconds it took on one machine, then the 91 with the tests of
 # its review.
@@ -205,7 +206,7 @@ test-movies 247
 test-movies-unit 0
 test-music-fix 755
 test-music-fix-go-on 370
-test-music-fix-release 610
+test-music-fix-release 880
 test-music-fix-undo 600
 test-music-move 300
 test-music-move-run 550
