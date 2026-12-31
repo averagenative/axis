@@ -1163,9 +1163,7 @@ remove_page(
 	usable = axis_volume_state_is_usable(volume->state);
 	waits = usable && axis_web_renames_wait(renames);
 	if (renames->len > 0)
-		ADD(content, waits ? axis_web_renames_remove_card(renames, music_off, "disk", NULL) : axis_web_renames_card(renames,
-			"If you remove this disk, these files stay as they are, and Axis stops looking for them. The run's page under Music, "
-			"Album names keeps this list."));
+		ADD(content, axis_web_renames_place_cards(renames, music_off, !usable, "disk"));
 
 	action = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT "/remove", id);
 	back = g_strdup_printf("/storage/volumes/%" G_GINT64_FORMAT, id);
@@ -1204,10 +1202,7 @@ read_renames(
 	VolumeWork     *work,
 	GError        **error
 ){
-	g_autofree gchar *where = g_strdup_printf("a.root_id IN (SELECT id FROM library_root WHERE volume_id = %" G_GINT64_FORMAT
-		") AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
-
-	return axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, error) &&
+	return axis_library_renames_place(axis_storage_get_pool(self->storage), NULL, 0, work->id, &work->renames, error) &&
 		axis_library_renames_music_off(axis_storage_get_pool(self->storage), NULL, &work->music_off, error);
 }
 

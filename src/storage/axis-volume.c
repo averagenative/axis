@@ -1018,6 +1018,7 @@ axis_storage_remove_volume_told(
 	const gchar *params[1];
 	AxisDbConn *conn;
 	guint64 roots = 0;
+	gboolean there = FALSE;
 	GError *local = NULL;
 
 	g_return_val_if_fail(self != NULL, FALSE);
@@ -1046,6 +1047,20 @@ axis_storage_remove_volume_told(
 			else
 				g_propagate_error(error, local);
 			return FALSE;
+		}
+	}
+
+	/* (A disk that came back since the page was shown is not gone for good, and
+	 * an album in hand goes on there.) */
+	if (allow_unavailable) {
+		g_autoptr(GPtrArray) renames = NULL;
+
+		if (!axis_library_renames_place(self->pool, NULL, 0, id, &renames, error))
+			return FALSE;
+		if (axis_library_renames_wait(renames)) {
+			g_autoptr(AxisVolumeGuard) guard = axis_volume_guard_acquire(self, id, AXIS_VOLUME_INTENT_READ, NULL);
+
+			there = guard != NULL;
 		}
 	}
 
@@ -1091,20 +1106,19 @@ axis_storage_remove_volume_told(
 		}
 	}
 	g_clear_pointer(&result, axis_db_result_free);
-	/* Nor while an album on it is between its old names and its new ones: on a
-	 * disk that is gone for good, only once the page said so. */
+	/* Nor while an album on it is between its old names and its new ones, or Fix
+	 * tags has one in hand: on a disk that is gone for good, only once the page
+	 * said so. */
 	{
-		g_autofree gchar *where = g_strdup_printf("a.root_id IN (SELECT id FROM library_root WHERE volume_id = %"
-			G_GINT64_FORMAT ")", id);
 		g_autofree gchar *why = NULL;
 
-		if (!axis_library_renames_refusal(conn, where, renames_told, allow_unavailable, &why, error))
+		if (!axis_library_renames_refusal(conn, 0, id, renames_told, allow_unavailable && !there, &why, error))
 			goto fail;
 		if (why != NULL) {
 			g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, why);
 			goto fail;
 		}
-		if (!axis_library_renames_give_up(conn, where, error))
+		if (!axis_library_renames_give_up(conn, 0, id, error))
 			goto fail;
 	}
 	if (!axis_db_conn_exec(conn, "DELETE FROM library_root WHERE volume_id = $1::bigint", 1, params,

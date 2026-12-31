@@ -975,6 +975,91 @@ axis_music_fix_run_confirm(
 );
 
 /**
+ * AxisMusicFixGoOn:
+ * @plan: the run's plan
+ * @album: the album (music_album) of a plan of one, or 0
+ * @title: its title, or what the plan is of
+ * @by: who confirmed the run
+ * @at: and when, in seconds since 1970
+ * @ended: whether the run is over; else nothing below but @written is known
+ * @ask: what was confirmed, which stays so
+ * @rate_mb: the run's rate
+ * @written: the albums that it wrote whole, as they are now
+ * @written_files: and their files
+ * @batch: the albums that it can go on with, and its digest
+ * @again: how many of them it had come to, and left without a file begun, for
+ *   want of room or since another program had a file open
+ * @out: how many of those that it had not come to are not in @batch, since they
+ *   were compared again, skipped, or taken by another run
+ * @outs: of those, the ones whose plan is still there: the album, its title, and
+ *   why, a word of axis_music_fix_album_reason_words()
+ * @blocked: (nullable): why it cannot go on now
+ */
+typedef struct
+{
+	gint64             plan;
+	gint64             album;
+	gchar             *title;
+	gchar             *by;
+	gint64             at;
+	gboolean           ended;
+	AxisMusicFixAsk    ask;
+	guint              rate_mb;
+	guint              written;
+	guint              written_files;
+	AxisMusicFixBatch  batch;
+	guint              again;
+	guint              out;
+	AxisDbResult      *outs;
+	gchar             *blocked;
+} AxisMusicFixGoOn;
+
+void
+axis_music_fix_go_on_clear(AxisMusicFixGoOn *go);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisMusicFixGoOn, axis_music_fix_go_on_clear)
+
+/**
+ * axis_music_fix_go_on_look:
+ * @self: the module
+ * @run: a run (music_tag_run)
+ * @go: (out caller-allocates): what it could go on with
+ * @error: (nullable): return location for an error
+ *
+ * Writes nothing.  %AXIS_MUSIC_ERROR_NOT_FOUND for an unknown run.  Blocks:
+ * not for the main loop.
+ */
+gboolean
+axis_music_fix_go_on_look(
+	AxisMusic         *self,
+	gint64             run,
+	AxisMusicFixGoOn  *go,
+	GError           **error
+);
+
+/**
+ * axis_music_fix_go_on_confirm:
+ * @self: the module
+ * @run: a run that is over
+ * @digest: that of the page to which the person said yes
+ * @by: who did
+ * @error: (nullable): return location for an error
+ *
+ * A person's yes that a run goes on with the albums that it has left: the same
+ * run, with the fields, the hours and the rate that were confirmed.  The room of
+ * each disk is measured anew.  Refused as axis_music_fix_run_confirm() is.  It
+ * touches no file.
+ */
+gboolean
+axis_music_fix_go_on_confirm(
+	AxisMusic    *self,
+	gint64        run,
+	const gchar  *digest,
+	const gchar  *by,
+	GError      **error
+);
+
+/**
  * axis_music_fix_looks_right:
  * @self: the module
  * @album: the album (music_album)

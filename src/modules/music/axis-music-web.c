@@ -5997,6 +5997,7 @@ axis_music_web_register(
 	axis_music_web_tags_write_register(self, web);
 	axis_music_web_tags_run_register(self, web);
 	axis_music_web_tags_undo_register(self, web);
+	axis_music_web_tags_go_on_register(self, web);
 	axis_music_web_tags_kept_register(self, web);
 	axis_music_web_move_register(self, web);
 	axis_music_remove_register(self, web);

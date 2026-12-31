@@ -266,8 +266,8 @@ run_time(gint64 bytes)
  * and what never fits. */
 static HtmxNode *
 disk_item(
-	const AxisMusicWebBatch *batch,
-	const AxisMusicFixDisk  *disk
+	guint                   share,
+	const AxisMusicFixDisk *disk
 ){
 	g_autofree gchar *bytes = axis_web_browser_format_size((guint64)disk->bytes);
 	g_autofree gchar *most = axis_web_browser_format_size(disk->most);
@@ -289,7 +289,7 @@ disk_item(
 		g_string_append(text, "Axis does not know its free room now.");
 	} else {
 		g_string_append_printf(text, "Fix tags may keep originals of at most %s there (%u%% of the room beyond what imports "
-			"leave free)", most, batch->share);
+			"leave free)", most, share);
 		if (disk->held > 0)
 			g_string_append_printf(text, ", and it holds %s of earlier runs", held);
 		g_string_append_c(text, '.');
@@ -409,20 +409,31 @@ unticked_text(const AxisMusicWebBatch *batch)
 	return g_string_free(out, FALSE);
 }
 
+HtmxNode *
+axis_music_web_fix_disks(
+	const AxisMusicFixBatch *fix,
+	guint                    share
+){
+	HtmxUl *list;
+	guint i;
+
+	if (fix->disks == NULL || fix->disks->len == 0)
+		return NULL;
+	list = htmx_ul_new();
+	for (i = 0; i < fix->disks->len; i++)
+		ADD(list, disk_item(share, g_ptr_array_index(fix->disks, i)));
+	return HTMX_NODE(list);
+}
+
 static void
 add_disks(
 	const AxisMusicWebBatch *batch,
 	HtmxNode                *card
 ){
-	HtmxUl *list;
-	guint i;
+	HtmxNode *list = axis_music_web_fix_disks(&batch->fix, batch->share);
 
-	if (batch->fix.disks == NULL || batch->fix.disks->len == 0)
-		return;
-	list = htmx_ul_new();
-	for (i = 0; i < batch->fix.disks->len; i++)
-		ADD(list, disk_item(batch, g_ptr_array_index(batch->fix.disks, i)));
-	ADD(card, list);
+	if (list != NULL)
+		ADD(card, list);
 }
 
 void

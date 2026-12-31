@@ -1138,12 +1138,13 @@ axis_storage_remove_root(
 /**
  * axis_storage_remove_root_told:
  * @renames_told: the page that asked said which files of albums that Rename
- *   albums has renamed in part stay where
+ *   albums has renamed in part, or that Fix tags left or holds originals of, stay
+ *   where
  *
  * As axis_storage_remove_root(), which is refused too while such an album is
- * in the folder.  With @renames_told, one whose own folder is not there any more
- * does not hold it: Axis stops looking for it, and its run's page keeps where
- * each file was.
+ * in the folder.  With @renames_told, one that Axis has no longer in hand does
+ * not hold it (its own folder is not there any more, or the run is over): Axis
+ * stops looking for it, and its run's page keeps where each file was.
  *
  * Returns: %TRUE on success
  */

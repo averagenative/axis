@@ -10,7 +10,8 @@
  *
  * (add-music-module, stage 6, task 8.8; design.md section 13, Pace, stop and
  * progress.)  An administrator's.  It starts nothing: a run is confirmed and
- * stopped by axis-music-web-tags-write.c.
+ * stopped by axis-music-web-tags-write.c, and goes on by
+ * axis-music-web-tags-go-on.c.
  *
  * The notices, each of one run, never of one album after another:
  *
@@ -40,6 +41,8 @@
 #define ID  G_GINT64_FORMAT
 /* The page's list of runs. */
 #define RUNS_MOST 10
+/* And of files whose library folder was removed from Axis. */
+#define GONE_MOST 500
 
 static gint64
 int_at(
@@ -64,14 +67,16 @@ typedef struct
 	AxisDbResult *disks;
 	AxisDbResult *says;	/* those that were not written whole */
 	AxisMusicWebUndo undo;
+	AxisMusicFixGoOn go;	/* what a run that is over could go on with */
 	AxisDbResult *kept;	/* the originals that are kept although their time is over */
+	AxisDbResult *gone;	/* the files with two names whose library folder is no longer Axis's */
 	guint64      *most;	/* for each of disks, what Fix tags may keep there; 0: not known */
 	GError       *error;
 } RunWork;
 
 /* The columns of run and of disks. */
 enum { U_STATE, U_WAITS, U_UNTIL, U_STOP, U_BY, U_AT, U_ENDED, U_FROM, U_TO, U_RATE, U_SHARE, U_PLAN, U_ALBUM, U_LABEL,
-	U_FILES, U_BYTES, U_FILES_DONE, U_BYTES_DONE, U_SAID };
+	U_FILES, U_BYTES, U_FILES_DONE, U_BYTES_DONE, U_SAID, U_GONE_BY, U_GONE_AT, U_GONE_OUT };
 enum { D_ID, D_NAME, D_ROOM, D_PAUSED, D_HELD };
 
 static void
@@ -85,7 +90,9 @@ run_work_free(gpointer data)
 	g_clear_pointer(&work->disks, axis_db_result_free);
 	g_clear_pointer(&work->says, axis_db_result_free);
 	axis_music_web_undo_clear(&work->undo);
+	axis_music_fix_go_on_clear(&work->go);
 	g_clear_pointer(&work->kept, axis_db_result_free);
+	g_clear_pointer(&work->gone, axis_db_result_free);
 	g_free(work->most);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -108,7 +115,8 @@ run_run(
 	        " extract(epoch FROM r.ended_at)::bigint, coalesce(r.window_start, -1), coalesce(r.window_end, -1), r.rate_mb,"
 	        " r.room_share, r.plan_id, p.album_id, coalesce(t.title, p.label), n.files, n.bytes, n.files_done, n.bytes_done,"
 	        " (SELECT a.said FROM music_tag_album a WHERE a.run_id = r.id AND a.state IN ('planned', 'writing',"
-	        "  'putting_back') AND a.said IS NOT NULL ORDER BY a.run_try_at IS NULL, a.place LIMIT 1)"
+	        "  'putting_back') AND a.said IS NOT NULL ORDER BY a.run_try_at IS NULL, a.place LIMIT 1),"
+	        " r.gone_on_by, extract(epoch FROM r.gone_on_at)::bigint, r.left_out"
 	        " FROM music_tag_run r JOIN music_tag_plan p ON p.id = r.plan_id LEFT JOIN music_album m ON m.id = p.album_id"
 	        " LEFT JOIN meta_title t ON t.id = m.title_id CROSS JOIN LATERAL (SELECT count(*) AS files,"
 	        "  coalesce(sum(f.size), 0)::bigint AS bytes, count(*) FILTER (WHERE a.ended_at IS NOT NULL) AS files_done,"
@@ -129,11 +137,21 @@ run_run(
 	        &work->error) ||
 	    !axis_music_web_write_says(self, work->id, &work->says, &work->error) ||
 	    !axis_music_web_undo_load(self, work->id, &work->undo, &work->error) ||
+	    !axis_music_fix_go_on_look(self, work->id, &work->go, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT a.album_id, t.title, f.rel_path, o.reason FROM music_tag_original o"
 	        " JOIN music_tag_file f ON f.recycle_id = o.recycle_id JOIN music_tag_album a ON a.id = f.tag_album_id"
 	        " JOIN music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id JOIN import_recycle c"
 	        " ON c.id = o.recycle_id WHERE a.run_id = $1::bigint AND o.reason IS NOT NULL AND c.state = 'kept'"
-	        " AND c.remove_after IS NULL ORDER BY a.place, f.rel_path LIMIT 100", 1, params, &work->kept, &work->error))
+	        " AND c.remove_after IS NULL ORDER BY a.place, f.rel_path LIMIT 100", 1, params, &work->kept, &work->error) ||
+	    /* (With its disk, the record of an original in its recycle folder went
+	     * too: Axis deletes it no more.) */
+	    !axis_db_pool_exec(self->pool, "SELECT a.album_id, t.title, a.said, f.rel_path, f.step, f.said, rtrim(v.path, '/'),"
+	        " f.recycle_path, count(*) OVER () FROM music_tag_album a JOIN music_tag_file f ON f.tag_album_id = a.id JOIN"
+	        " music_album m ON m.id = a.album_id JOIN meta_title t ON t.id = m.title_id LEFT JOIN import_recycle c ON c.id ="
+	        " f.recycle_id LEFT JOIN volume v ON v.id = c.volume_id WHERE a.run_id = $1::bigint AND f.root_id IS NULL AND"
+	        " (f.step = 'stuck' OR (f.step = 'settled' AND f.recycle_path IS NOT NULL AND (c.id IS NULL OR (c.state = 'kept'"
+	        " AND c.remove_after IS NULL)))) ORDER BY a.place, f.rel_path LIMIT " G_STRINGIFY(GONE_MOST), 1, params, &work->gone,
+	        &work->error))
 		return;
 	work->most = g_new0(guint64, axis_db_result_get_n_rows(work->disks) * 2 + 1);
 	for (i = 0; i < axis_db_result_get_n_rows(work->disks); i++) {
@@ -185,7 +203,7 @@ add_disks(
 		g_autofree gchar *text = g_strdup_printf("%s: Fix tags keeps %s of originals there, and may keep %s.%s",
 			axis_db_result_get_text(work->disks, i, D_NAME), held, most, goes_on(work) && int_at(work->disks, i, D_PAUSED) != 0 ?
 			" It writes nothing there now: this disk needs its room for imports. If other files are to stay there, stop this "
-			"run and confirm the albums again: Axis then measures the room anew." : "");
+			"run, and then select Go on: Axis measures the room anew." : "");
 
 		ADD(list, htmx_li_new_with_text(text));
 	}
@@ -225,6 +243,61 @@ kept_card(AxisDbResult *kept)
 	return card;
 }
 
+/* Where the files are of albums whose library folder, or disk, was removed from
+ * Axis after the run: the page that removed it said that this one keeps them. */
+static HtmxNode *
+gone_card(AxisDbResult *gone)
+{
+	HtmxNode *card = axis_web_storage_card("Files in a library folder that was removed from Axis");
+	HtmxUl *list = NULL;
+	const gchar *last = NULL;
+	gint64 more;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
+	htmx_element_set_id(HTMX_ELEMENT(card), "run-gone");
+	ADD(card, axis_web_storage_text(NULL, "Axis cannot put these originals back any more, and it does not delete them by itself. "
+		"Each is in the recycle folder of its disk. While that disk is in Axis, you can let them go under Music, Tag plans:"));
+	for (i = 0; i < axis_db_result_get_n_rows(gone); i++) {
+		const gchar *album = axis_db_result_get_text(gone, i, 0);
+		const gchar *disk = axis_db_result_get_text(gone, i, 6);
+		const gchar *path = axis_db_result_get_text(gone, i, 3);
+		const gchar *recycled = axis_db_result_get_text(gone, i, 7);
+		const gchar *file_said = axis_db_result_get_text(gone, i, 5);
+		const gchar *slash = strrchr(path, '/');
+		g_autofree gchar *name = axis_library_name_display(slash != NULL ? slash + 1 : path);
+		g_autofree gchar *place = recycled != NULL ? axis_library_name_display(recycled) : NULL;
+		g_autofree gchar *text = strcmp(axis_db_result_get_text(gone, i, 4), "stuck") == 0 ? g_strdup_printf("%s: %s", name,
+			file_said != NULL ? file_said : "Axis left it where it was.") : g_strdup_printf("%s: its original is at %s%s%s", name,
+			disk != NULL ? disk : "", disk != NULL ? "/" : "", place);
+
+		if (last == NULL || strcmp(last, album) != 0) {
+			g_autofree gchar *href = g_strdup_printf("/music/tags/albums/%s", album);
+			const gchar *said = axis_db_result_get_text(gone, i, 2);
+			HtmxP *line = htmx_p_new();
+
+			ADD(line, axis_web_browser_link(href, axis_db_result_get_text(gone, i, 1)));
+			if (said != NULL) {
+				g_autofree gchar *tail = g_strdup_printf(". %s", said);
+
+				ADD(line, axis_music_web_tags_words(tail));
+			}
+			ADD(card, line);
+			list = htmx_ul_new();
+			ADD(card, list);
+			last = album;
+		}
+		ADD(list, htmx_li_new_with_text(text));
+	}
+	more = int_at(gone, 0, 8) - (gint64)i;
+	if (more > 0) {
+		g_autofree gchar *text = g_strdup_printf("%" ID " more", more);
+
+		ADD(list, htmx_li_new_with_text(text));
+	}
+	return card;
+}
+
 /* The progress.  While the run goes on, it asks for itself again. */
 static HtmxNode *
 status_block(
@@ -257,6 +330,14 @@ status_block(
 	ADD(card, axis_web_storage_text(NULL, is_state(work, "running") ? "Fix tags is writing." : is_state(work, "waiting") ?
 		"This run waits." : is_state(work, "stopped") ? "This run was stopped. The albums that it did not come to are not "
 		"confirmed any more." : "This run is done."));
+	if (!goes_on(work) && work->go.batch.albums > 0) {
+		g_autofree gchar *left = axis_music_web_tags_counted(work->go.batch.albums, "album", "albums");
+		g_autofree gchar *of = axis_music_web_tags_counted(work->go.batch.files, "file", "files");
+		g_autofree gchar *said = g_strdup_printf("It has %s with %s left that it can go on with.%s%s", left, of,
+			work->go.blocked != NULL ? " Not now: " : "", work->go.blocked != NULL ? work->go.blocked : "");
+
+		ADD(card, axis_web_storage_text(NULL, said));
+	}
 	ADD(card, axis_web_storage_text(NULL, far));
 	counts = axis_music_web_write_counts(work->albums);
 	if (counts != NULL)
@@ -296,6 +377,12 @@ status_block(
 
 		ADD(form, axis_web_auth_hidden("from", "run"));
 		ADD(card, axis_web_action_row_end(row));
+	} else if (work->go.batch.albums > 0 && work->go.blocked == NULL) {
+		AxisWebActionRow *row = axis_web_action_row_new(request);
+		g_autofree gchar *path = g_strdup_printf("/music/tags/runs/%" ID "/go-on", work->id);
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_MAIN, path, "Go on");
+		ADD(card, axis_web_action_row_end(row));
 	}
 	undo = axis_music_web_undo_card(request, &work->undo);
 	if (undo != NULL)
@@ -310,6 +397,8 @@ status_block(
 	}
 	if (axis_db_result_get_n_rows(work->kept) > 0)
 		ADD(block, kept_card(work->kept));
+	if (axis_db_result_get_n_rows(work->gone) > 0)
+		ADD(block, gone_card(work->gone));
 	return HTMX_NODE(block);
 }
 
@@ -375,6 +464,16 @@ run_done(
 
 		g_string_append_printf(said, " It writes only from %s to %s.", from, to);
 	}
+	if (axis_db_result_get_text(work->run, 0, U_GONE_BY) != NULL) {
+		g_autofree gchar *again = axis_web_format_time(int_at(work->run, 0, U_GONE_AT) * G_USEC_PER_SEC, "");
+		g_autofree gchar *out = axis_music_web_tags_counted(int_at(work->run, 0, U_GONE_OUT), "album", "albums");
+
+		g_string_append_printf(said, " It ended early, and %s had it go on at %s.", axis_db_result_get_text(work->run, 0,
+			U_GONE_BY), again);
+		if (int_at(work->run, 0, U_GONE_OUT) > 0)
+			g_string_append_printf(said, " %s stayed out of it, compared again, skipped or changed since, or taken by another "
+				"run.", out);
+	}
 	ADD(card, axis_web_storage_text(NULL, said->str));
 	plan = int_at(work->run, 0, U_ALBUM) > 0 ? g_strdup_printf("/music/tags/albums/%" ID, int_at(work->run, 0, U_ALBUM)) :
 		g_strdup_printf("/music/tags/plans/%" ID, int_at(work->run, 0, U_PLAN));
@@ -433,7 +532,7 @@ axis_music_web_runs_load(
 	return axis_db_pool_exec(self->pool, "SELECT r.id, r.state, extract(epoch FROM r.confirmed_at)::bigint, count(a.id),"
 		" count(a.id) FILTER (WHERE a.state = 'written'), t.title FROM music_tag_run r JOIN music_tag_plan p ON p.id = r.plan_id"
 		" LEFT JOIN music_album m ON m.id = p.album_id LEFT JOIN meta_title t ON t.id = m.title_id LEFT JOIN music_tag_album a"
-		" ON a.run_id = r.id GROUP BY r.id, t.title ORDER BY r.id DESC LIMIT " G_STRINGIFY(RUNS_MOST), 0, NULL, runs, error);
+		" ON a.run_id = r.id GROUP BY r.id, t.title ORDER BY coalesce(r.gone_on_at, r.confirmed_at) DESC, r.id DESC LIMIT " G_STRINGIFY(RUNS_MOST), 0, NULL, runs, error);
 }
 
 HtmxNode *
@@ -526,8 +625,9 @@ run_source(
 	if (!axis_db_pool_query_bounded(self->pool, "SELECT r.id, r.state, r.waits_for, (r.ended_at > now() - interval '7 days')"
 	        "::integer, count(a.id) FILTER (WHERE a.state IN ('written', 'undone')), count(a.id) FILTER (WHERE a.state = 'put_back'),"
 	        " count(a.id) FILTER (WHERE a.state = 'not_written'), count(a.id) FILTER (WHERE a.state = 'part_written'),"
-	        " min(t.title) FROM music_tag_run r LEFT JOIN music_tag_album a ON a.run_id = r.id LEFT JOIN music_album m"
-	        " ON m.id = a.album_id LEFT JOIN meta_title t ON t.id = m.title_id WHERE r.id = (SELECT max(id) FROM music_tag_run) GROUP BY r.id", reading->deadline_ms, &last,
+	        " min(t.title), r.gone_on FROM music_tag_run r LEFT JOIN music_tag_album a ON a.run_id = r.id LEFT JOIN music_album m"
+	        " ON m.id = a.album_id LEFT JOIN meta_title t ON t.id = m.title_id WHERE r.id = (SELECT id FROM music_tag_run ORDER"
+	        " BY coalesce(gone_on_at, confirmed_at) DESC, id DESC LIMIT 1) GROUP BY r.id", reading->deadline_ms, &last,
 	        error) ||
 	    !axis_db_pool_query_bounded(self->pool, "SELECT v.name FROM music_tag_run_disk d JOIN music_tag_run r ON r.id = d.run_id"
 	        " JOIN volume v ON v.id = d.volume_id WHERE d.paused AND r.state IN ('waiting', 'running') ORDER BY v.name",
@@ -539,7 +639,8 @@ run_source(
 		const gchar *run = axis_db_result_get_text(last, 0, 0);
 		const gchar *state = axis_db_result_get_text(last, 0, 1);
 		const gchar *waits = axis_db_result_get_text(last, 0, 2);
-		const gint64 number = int_at(last, 0, 0);
+		/* (Higher each time that it goes on: what it says then is new.) */
+		const gint64 number = int_at(last, 0, 0) + int_at(last, 0, 9);
 		const gint64 written = int_at(last, 0, 4);
 		const gint64 back = int_at(last, 0, 5);
 		const gint64 not = int_at(last, 0, 6);

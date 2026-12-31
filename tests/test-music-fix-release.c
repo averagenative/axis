@@ -9,6 +9,8 @@
  */
 
 #include "axis-test-fix-tags.h"
+#include "storage/axis-library-renames.h"
+#include "storage/axis-storage-error.h"
 
 /* ── Helpers ────────────────────────────────────────────────────── */
 
@@ -816,100 +818,6 @@ test_attack_off_waiting(Fixture *fx, gconstpointer data)
 
 /* ── Two albums of one run ──────────────────────────────────────── */
 
-#define SECOND_FOLDER ARTIST_FOLDER "/Tidewater Hours (2020)"
-
-/* A second album, "Tidewater Hours", with the same three songs of its own
- * release; a plan of both, and a person's yes to it. */
-static void
-two_albums(Fixture *fx)
-{
-	static const AxisMusicFixAsk all = { ALL_GROUPS, FALSE, FALSE, -1, -1 };
-	g_autofree gchar *folder = g_build_filename(fx->disk, "music", SECOND_FOLDER, NULL);
-	g_auto(AxisMusicFixBatch) batch = { 0 };
-	g_autoptr(AxisScanResult) scan = NULL;
-	g_autoptr(GError) error = NULL;
-	gint64 run = 0;
-	guint i;
-
-	put_songs(fx, 12);
-	make_album(fx);
-	g_assert_cmpint(g_mkdir_with_parents(folder, 0755), ==, 0);
-	for (i = 1; i <= SONGS; i++) {
-		g_autofree gchar *from = song_path(fx, i);
-		g_autofree gchar *name = g_strdup_printf("0%u.mp3", i);
-		g_autofree gchar *to = g_build_filename(folder, name, NULL);
-		g_autoptr(GBytes) bytes = bytes_of(from);
-
-		g_assert_true(g_file_set_contents(to, g_bytes_get_data(bytes, NULL), (gssize)g_bytes_get_size(bytes), NULL));
-		g_assert_cmpint(g_chmod(to, 0644), ==, 0);
-	}
-	scan = axis_test_library_scan(fx->t, fx->root_id);
-	sql(fx, "INSERT INTO meta_title (kind, provider, provider_id, title, year) VALUES ('album', 'musicbrainz',"
-		" '22222222-0000-4000-8000-000000000002', 'Tidewater Hours', 2020);"
-		"INSERT INTO meta_music_group (title_id, primary_type, releases_fetched_at, releases_whole) SELECT max(id), 'album',"
-		" now(), true FROM meta_title;"
-		"INSERT INTO meta_music_credit (title_id, artist_id, position) SELECT (SELECT max(id) FROM meta_title), id, 0 FROM"
-		" meta_music_artist;"
-		"INSERT INTO meta_music_release (title_id, mbid, title, status, release_date, date_precision, country, barcode, label,"
-		" catalogue, media_count, track_count) SELECT max(id), '11111111-0000-4000-8000-000000000002', 'Tidewater Hours',"
-		" 'official', date '2020-03-01', 'day', 'GB', '0000000000024', 'Example Records', 'EX 2', 1, 3 FROM meta_title;"
-		"INSERT INTO meta_music_medium (release_id, position, format, track_count) SELECT max(id), 1, 'CD', 3 FROM"
-		" meta_music_release;"
-		"INSERT INTO meta_music_recording (mbid, title, length_ms) SELECT '44444444-0000-4000-8000-00000000001' ||"
-		" right(mbid, 1), title, length_ms FROM meta_music_recording;"
-		"INSERT INTO meta_music_track (release_id, medium, position, mbid, title, length_ms, recording_id) SELECT (SELECT"
-		" max(id) FROM meta_music_release), 1, t.position, '55555555-0000-4000-8000-00000000001' || t.position, t.title,"
-		" t.length_ms, c.id FROM meta_music_track t JOIN meta_music_recording c ON c.mbid ="
-		" '44444444-0000-4000-8000-00000000001' || t.position;"
-		"INSERT INTO music_album (title_id, profile_id, chosen_release_id) SELECT (SELECT max(id) FROM meta_title), (SELECT"
-		" min(id) FROM music_profile), (SELECT max(id) FROM meta_music_release);"
-		"INSERT INTO music_file (album_id, file_id, track_id, recording_id, format, codec, length_ms, came, sha256) SELECT"
-		" (SELECT max(id) FROM music_album), f.id, t.id, t.recording_id, 'mp3', 'mp3', t.length_ms + 40, 'identify',"
-		" repeat('a', 64) FROM library_file f JOIN meta_music_track t ON t.position::text = substring(f.rel_path FROM"
-		" '0([1-9])[.][a-z0-9]+$') WHERE f.rel_path LIKE '" SECOND_FOLDER "/%' AND t.release_id = (SELECT max(id) FROM"
-		" meta_music_release);"
-		"INSERT INTO music_disk_file (file_id, size, mtime_sec, mtime_nsec, inode, ok, codec, duration_ms, title, artist,"
-		" album_artist, album, track, track_total) SELECT f.id, f.size, f.mtime_sec, f.mtime_nsec, f.inode, true, m.codec,"
-		" m.length_ms, t.title, 'Bo Sample', 'Bo Sample', 'Old Album', t.position, 9 FROM music_file m JOIN library_file f"
-		" ON f.id = m.file_id JOIN meta_music_track t ON t.id = m.track_id WHERE f.rel_path LIKE '" SECOND_FOLDER "/%';"
-		"INSERT INTO music_disk_unit (root_id, path, shown, stamp, kind, files, file_ids, files_read, state, album_id,"
-		" title_id, release_id, release_how, release_fits, release_fits_whole) SELECT f.root_id, '" SECOND_FOLDER "', '"
-		SECOND_FOLDER "', repeat('1', 64), 'album', count(*), array_agg(f.id), true, 'sure', a.id, a.title_id,"
-		" a.chosen_release_id, 'best_fit', ARRAY[a.chosen_release_id], true FROM library_file f, music_album a WHERE f.rel_path"
-		" LIKE '" SECOND_FOLDER "/%' AND a.id = (SELECT max(id) FROM music_album) GROUP BY f.root_id, a.id");
-	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALL, 0, "alice", &fx->plan, &error));
-	g_assert_no_error(error);
-	for (i = 0; i < 2; i++) {
-		const gint64 row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE state = 'to_compare' ORDER BY id"
-			" LIMIT 1");
-
-		g_assert_true(axis_music_fix_compare(fx->music, row, NULL, &error));
-		g_assert_no_error(error);
-	}
-	fx->row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album ORDER BY place LIMIT 1");
-	for (i = 1; i <= SONGS; i++) {
-		g_autofree gchar *path = song_path(fx, i);
-
-		g_assert_cmpint(g_stat(path, &fx->st[i]), ==, 0);
-		fx->inode[i] = fx->st[i].st_ino;
-		fx->bytes[i] = bytes_of(path);
-	}
-	set_on(fx, "true");
-	g_assert_true(axis_settings_set(fx->settings, AXIS_MUSIC_SETTING_FIX_TAGS_TRIED, "1 1798500000 alice", &error));
-	g_assert_true(axis_music_fix_batch(fx->music, fx->plan, &all, &batch, &error));
-	g_assert_no_error(error);
-	g_assert_cmpuint(batch.albums, ==, 2);
-	g_assert_true(axis_music_fix_run_confirm(fx->music, fx->plan, &all, batch.digest, "alice", &run, &error));
-	g_assert_no_error(error);
-	/* (The one whose songs the names of the tests are of comes first.) */
-	assert_q(fx, "Copperfen Nights", "SELECT t.title FROM music_tag_album a JOIN music_album m ON m.id = a.album_id JOIN"
-		" meta_title t ON t.id = m.title_id ORDER BY a.place LIMIT 1");
-}
-
-/* The states of the run and of its albums, in their order. */
-#define STATES "SELECT concat_ws(' ', (SELECT concat_ws(' ', state, waits_for) FROM music_tag_run), string_agg(state, ' '" \
-	" ORDER BY place)) FROM music_tag_album"
-
 /*
  * Spec (music): The room comes back.  The disk's share has room for one of two
  * albums: the first is written, the second waits, and its originals' time ends;
@@ -1668,6 +1576,289 @@ test_schedule(void)
 	g_assert_cmpint(s->interval_seconds, ==, 3600);
 }
 
+/* ── The library folder, or its disk, goes ──────────────────────── */
+
+static gint64
+the_volume(Fixture *fx)
+{
+	return axis_test_library_n(fx->t, "SELECT volume_id FROM library_root WHERE id = %" G_GINT64_FORMAT, fx->root_id);
+}
+
+/* Neither the library folder nor its disk goes now, although the page said what
+ * stays (@told); the refusal says @what (nullable). */
+static void
+assert_stays(
+	Fixture     *fx,
+	gboolean     told,
+	const gchar *what
+){
+	guint i;
+
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(i == 0 ? axis_storage_remove_root_told(fx->t->storage, fx->root_id, told, &error) :
+			axis_storage_remove_volume_told(fx->t->storage, the_volume(fx), FALSE, told, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+		if (what != NULL && strstr(error->message, what) == NULL)
+			g_error("'%s' is not in: %s", what, error->message);
+	}
+}
+
+static void
+root_goes(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_no_error(error);
+}
+
+static void
+stop_run(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_music_fix_run_stop_any(fx->music, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * Spec (music): A library folder with an album in hand stays.  Axis ended while
+ * Fix tags wrote an album: neither its library folder nor its disk is removed,
+ * whatever the page said, and the refusal says where each file is.  Once Axis
+ * finished the album, the folder goes, and no file with it.
+ */
+static void
+test_root_in_hand(Fixture *fx, gconstpointer data)
+{
+	const gchar *point = data;
+	g_autofree gchar *beside = NULL;
+	guint i;
+
+	ready(fx);
+	crash_at(fx, point);
+	beside = g_strdup_printf("Copperfen Nights: in the folder %s/music/" FOLDER, fx->disk);
+	assert_stays(fx, FALSE, beside);
+	assert_stays(fx, TRUE, "Let Axis finish the album.");
+	if (strcmp(point, "exchanged") == 0) {
+		g_autofree gchar *original = recycle_path(fx, 1);
+
+		assert_stays(fx, TRUE, "01.mp3, with .axis-partial-2");
+		assert_stays(fx, TRUE, original);
+	}
+	run_once(fx);
+	assert_written(fx);
+	/* Now it holds originals: a page has to say so first. */
+	assert_stays(fx, FALSE, "Fix tags holds the original files of albums in it, for an undo: Copperfen Nights: 3 original files in");
+	assert_stays(fx, FALSE, fx->recycled);
+	root_goes(fx);
+	for (i = 1; i <= SONGS; i++)
+		assert_names(fx, i, "W - O");
+	assert_q(fx, "3", "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after IS NULL");
+	{
+		g_autofree gchar *said = g_strdup_printf("The library folder was %s/music.", fx->disk);
+
+		assert_q(fx, said, "SELECT said FROM music_tag_album");
+	}
+	/* Nor does Axis delete one later, when their time is over; and a person can
+	 * let them go. */
+	for (i = 0; i < 2; i++) {
+		g_auto(AxisMusicFixKept) kept = { 0 };
+		g_auto(AxisMusicFixKept) ended = { 0 };
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_music_fix_kept_load(fx->music, 0, &kept, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(kept.files, ==, SONGS);
+		time_passes(fx);
+		release(fx);
+		cleanup(fx);
+		assert_names(fx, 1, "W - O");
+		assert_names(fx, 3, "W - O");
+		if (i == 1) {
+			g_assert_true(axis_music_fix_kept_end(fx->music, 0, kept.digest, "alice", &ended, &error));
+			g_assert_no_error(error);
+			assert_q(fx, "3", "SELECT count(remove_after) FROM import_recycle");
+		}
+	}
+}
+
+/*
+ * Spec (music): There is always a way out.  The album's folder cannot be reached
+ * any more: after Stop and three tries Axis leaves the album where it is, and then
+ * the library folder goes, with a page that said what stays.
+ */
+static void
+test_root_way_out(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *aside = g_strconcat(fx->folder, ".away", NULL);
+	guint i;
+
+	(void)data;
+	ready(fx);
+	crash_at(fx, "exchanged");
+	g_assert_cmpint(g_rename(fx->folder, aside), ==, 0);
+	stop_run(fx);
+	for (i = 0; i < 3; i++) {
+		assert_stays(fx, TRUE, NULL);
+		later(fx);
+		run_once(fx);
+	}
+	assert_album(fx, "part_written not_reached");
+	assert_stays(fx, FALSE, "Fix tags left files of albums in it where they were");
+	g_assert_cmpint(g_rename(aside, fx->folder), ==, 0);
+	root_goes(fx);
+	assert_names(fx, 1, "W O O");
+	assert_names(fx, 2, "O - -");
+	assert_album(fx, "part_written root_removed");
+}
+
+/* The disk is gone for good: it goes with an album in hand once the page said
+ * so, and the album's row keeps where each file was.  A disk that is there is not
+ * gone for good, whatever a form says. */
+static void
+test_disk_gone(Fixture *fx, gconstpointer data)
+{
+	const gint64 volume = the_volume(fx);
+	g_autofree gchar *aside = g_strconcat(fx->disk, ".away", NULL);
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	ready(fx);
+	crash_at(fx, "exchanged");
+	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, TRUE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_cmpint(g_rename(fx->disk, aside), ==, 0);
+	g_assert_false(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, FALSE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_true(axis_storage_remove_volume_told(fx->t->storage, volume, TRUE, TRUE, &error));
+	g_assert_no_error(error);
+	assert_album(fx, "part_written root_removed");
+	assert_q(fx, "t", "SELECT said LIKE 'Look at %/music/" FOLDER "/01.mp3, at .axis-partial-2% beside it, and at"
+		" %/.axis-recycle/music/%/01.mp3. Axis left them as they are.' FROM music_tag_file WHERE step = 'stuck'");
+	/* The run is over with it, and holds nothing. */
+	run_once(fx);
+	assert_q(fx, "done", "SELECT state FROM music_tag_run");
+	g_assert_cmpint(g_rename(aside, fx->disk), ==, 0);
+	assert_names(fx, 1, "W O O");
+}
+
+/* The library folder goes between the album's checks and its begin (@data: the
+ * point), or before the run comes to it: nothing is written, and the run ends. */
+static void
+test_root_first(Fixture *fx, gconstpointer data)
+{
+	const gchar *point = data;
+
+	ready(fx);
+	if (point != NULL)
+		at(fx, point, NULL, root_goes, 0, FALSE);
+	else
+		root_goes(fx);
+	run_once(fx);
+	assert_names(fx, 1, "O - -");
+	assert_names(fx, 3, "O - -");
+	assert_album(fx, "not_written root_removed");
+	assert_q(fx, "done", "SELECT state FROM music_tag_run");
+}
+
+/* The same of an undo that a person confirmed: it ends, and says why. */
+static void
+test_root_undo(Fixture *fx, gconstpointer data)
+{
+	const gchar *point = data;
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	ready(fx);
+	run_once(fx);
+	g_assert_true(axis_music_fix_undo_look(fx->music, 1, 0, FALSE, &undo, &error));
+	g_assert_true(axis_music_fix_undo_confirm(fx->music, 1, 0, FALSE, undo.digest, "bob", &id, &error));
+	g_assert_no_error(error);
+	if (g_strcmp0(point, "undoing") == 0) {
+		/* (In hand: it stays.) */
+		crash_at(fx, point);
+		assert_stays(fx, TRUE, "stop the run or the undo");
+		run_once(fx);
+		assert_album(fx, "undone");
+		root_goes(fx);
+		assert_names(fx, 1, "O - W");
+		return;
+	}
+	if (point != NULL)
+		at(fx, point, NULL, root_goes, 0, FALSE);
+	else
+		root_goes(fx);
+	run_once(fx);
+	assert_names(fx, 1, "W - O");
+	assert_album(fx, "written");
+	assert_q(fx, "root_removed done", "SELECT concat_ws(' ', a.undo_left, u.state) FROM music_tag_album a, music_tag_undo u");
+}
+
+/* A removal waits for a begin that has the library folder's row, and then finds
+ * the album in hand. */
+static gpointer
+begins_later(gpointer data)
+{
+	Fixture *fx = data;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "SELECT 1 FROM library_root FOR KEY SHARE", 0, NULL, NULL, &error));
+	g_atomic_int_set(&fx->locked, 1);
+	g_usleep(G_USEC_PER_SEC);
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE music_tag_album SET state = 'writing'", 0, NULL, NULL, &error));
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	return NULL;
+}
+
+static void
+test_root_race(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	ready(fx);
+	fx->thread = g_thread_new("begin", begins_later, fx);
+	while (g_atomic_int_get(&fx->locked) == 0)
+		g_usleep(1000);
+	g_assert_false(axis_storage_remove_root_told(fx->t->storage, fx->root_id, TRUE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_thread_join(fx->thread);
+	fx->thread = NULL;
+}
+
+/* Fix tags was never on: nothing is said, and the folder goes as it always
+ * went. */
+static void
+test_root_never_on(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) none = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)data;
+	put_songs(fx, 12);
+	make_album(fx);
+	plan(fx);
+	/* (Another module's file in a recycle folder is none of its.) */
+	sql(fx, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, size, inode, how, state) SELECT id, 'x.mp3',"
+		" '.axis-recycle/x.mp3', 1, 1, 'linked', 'kept' FROM volume");
+	g_assert_true(axis_library_renames_place(fx->t->pool, NULL, 0, the_volume(fx), &none, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(none->len, ==, 0);
+	g_assert_true(axis_storage_remove_root(fx->t->storage, fx->root_id, &error));
+	g_assert_no_error(error);
+	assert_names(fx, 1, "O - -");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1756,5 +1947,16 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/second/kept-open", Fixture, NULL, b_kept_open);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/second/kept-open-original", Fixture, "B", b_kept_open);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/second/one-held", Fixture, NULL, b_one_held);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/in-hand", Fixture, "exchanged", test_root_in_hand);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/in-hand-begun", Fixture, "begun", test_root_in_hand);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/way-out", Fixture, NULL, test_root_way_out);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/disk-gone", Fixture, NULL, test_disk_gone);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/before-the-run", Fixture, NULL, test_root_first);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/at-the-checks", Fixture, "checked", test_root_first);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/before-the-undo", Fixture, NULL, test_root_undo);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/at-the-undo", Fixture, "undo-proven", test_root_undo);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/undo-in-hand", Fixture, "undoing", test_root_undo);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/beside-a-begin", Fixture, NULL, test_root_race);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/root/never-on", Fixture, NULL, test_root_never_on);
 	return g_test_run();
 }

@@ -434,10 +434,9 @@ look_run(
 	gpointer        data
 ){
 	RootWork *work = data;
-	g_autofree gchar *where = g_strdup_printf("a.root_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_OPEN, work->id);
 
 	if (axis_storage_get_root(self->storage, work->id, &work->root, &work->error) &&
-	    axis_library_renames_list(axis_storage_get_pool(self->storage), NULL, 0, where, &work->renames, &work->error))
+	    axis_library_renames_place(axis_storage_get_pool(self->storage), NULL, work->id, 0, &work->renames, &work->error))
 		axis_library_renames_music_off(axis_storage_get_pool(self->storage), NULL, &work->music_off, &work->error);
 }
 
@@ -482,8 +481,7 @@ look_done(
 			"removed only while its disk is online. Mount the disk again first."));
 
 	if (work->renames->len > 0)
-		ADD(content, axis_web_renames_remove_card(work->renames, work->music_off, "library folder", "If you remove this library folder, these files stay as they are, "
-			"and Axis stops looking for them. The run's page under Music, Album names keeps this list."));
+		ADD(content, axis_web_renames_place_cards(work->renames, work->music_off, FALSE, "library folder"));
 
 	action = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/remove", work->root->id);
 	back = work->back_to_volume ?

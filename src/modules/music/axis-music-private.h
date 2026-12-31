@@ -1028,6 +1028,14 @@ axis_music_web_batch_new(
 void
 axis_music_web_batch_free(AxisMusicWebBatch *batch);
 
+/* What each disk of @fix has room for, when a run keeps @share percent; %NULL
+ * for no disk. */
+HtmxNode *
+axis_music_web_fix_disks(
+	const AxisMusicFixBatch *fix,
+	guint                    share
+);
+
 gboolean
 axis_music_web_batch_load(
 	AxisMusic          *self,
@@ -1221,6 +1229,13 @@ axis_music_web_tags_time(gint64 seconds);
 
 void
 axis_music_web_tags_undo_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
+/* The page on which a person has a run go on (axis-music-web-tags-go-on.c). */
+void
+axis_music_web_tags_go_on_register(
 	AxisMusic *self,
 	AxisWeb   *web
 );

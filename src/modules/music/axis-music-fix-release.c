@@ -891,7 +891,10 @@ axis_music_fix_kept_rows(
 		" WHERE k.tag_album_id = a.id AND " SAYS_WHY ")) UNION SELECT c.id FROM music_tag_original o JOIN import_recycle c"
 		" ON c.id = o.recycle_id WHERE c.state = 'kept' AND c.remove_after IS NULL AND NOT EXISTS (SELECT 1 FROM music_tag_file f"
 		" WHERE f.recycle_id = c.id) AND (o.reason IS NOT NULL OR EXISTS (SELECT 1 FROM music_tag_original x JOIN import_recycle y"
-		" ON y.id = x.recycle_id WHERE x.album_id = o.album_id AND y.volume_id = c.volume_id AND " SAYS_WHY ")))"
+		" ON y.id = x.recycle_id WHERE x.album_id = o.album_id AND y.volume_id = c.volume_id AND " SAYS_WHY ")) UNION"
+		/* (Its library folder is gone: no look comes to it.) */
+		" SELECT c.id FROM music_tag_original o JOIN import_recycle c ON c.id = o.recycle_id WHERE o.reason = 'root_removed'"
+		" AND c.state = 'kept' AND c.remove_after IS NULL)"
 		" SELECT c.id, c.owner_id, c.size, o.reason, extract(epoch FROM o.since)::bigint, c.original_path, c.recycle_path,"
 		" v.name, t.title, o.label, coalesce(m.id, 0), coalesce(m.title_id, 0) FROM held h JOIN import_recycle c ON c.id = h.id"
 		" LEFT JOIN music_tag_original o ON o.recycle_id = c.id LEFT JOIN volume v ON v.id = c.volume_id LEFT JOIN music_album m"

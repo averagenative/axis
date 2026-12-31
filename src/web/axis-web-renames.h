@@ -41,6 +41,18 @@ axis_web_renames_remove_card(
 	const gchar *text
 );
 
+/* The cards about all of @renames (axis_library_renames_place()) on the page that
+ * removes a library folder or a disk: one for each kind.  @gone: the disk is not
+ * there, so that a person who says that it is gone for good waits for nothing.
+ * %NULL for none. */
+HtmxNode *
+axis_web_renames_place_cards(
+	GPtrArray   *renames,
+	gboolean     music_off,
+	gboolean     gone,
+	const gchar *what
+);
+
 /* Whether one of them is not to be left behind: Axis finishes it, or puts it
  * back. */
 gboolean

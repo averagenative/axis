@@ -335,6 +335,49 @@ disk_away(
 	g_hash_table_add(run->away, away);
 }
 
+/* The library folder of a file of the album was removed from Axis: nothing of it
+ * can be written or put back any more, now or later. */
+static gboolean
+root_removed(
+	Run     *run,
+	Album   *a,
+	GError **error
+){
+	if (strcmp(a->state, "planned") == 0)
+		return not_written(run, a, "root_removed", NULL, error);
+	if (in_hand(a))
+		return abandon(run, a, "Its library folder was removed from Axis.", error);
+	if (a->w.conn == NULL) {
+		a->w.conn = axis_db_pool_acquire(run->self->pool, error);
+		if (a->w.conn == NULL)
+			return FALSE;
+	}
+	return undo_not(run, a, "root_removed", NULL, error) == WENT_ON;
+}
+
+/* Holds the library folders of the album in Axis, for the transaction of its
+ * connection: whoever removes one waits, and then finds the album in hand.
+ * *@held: %FALSE when one is gone already.  (Before the album's row, as the
+ * removal takes them.) */
+static gboolean
+hold_roots(
+	Album     *a,
+	gboolean  *held,
+	GError   **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(a->row);
+	const gchar *params[1] = { id };
+
+	if (!axis_db_conn_exec(a->w.conn, "SELECT 1 FROM library_root WHERE id IN (SELECT root_id FROM music_tag_file WHERE"
+	        " tag_album_id = $1::bigint AND verdict <> 'left') ORDER BY id FOR KEY SHARE", 1, params, NULL, error) ||
+	    !axis_db_conn_exec(a->w.conn, "SELECT 1 FROM music_tag_file WHERE tag_album_id = $1::bigint AND verdict <> 'left'"
+	        " AND root_id IS NULL LIMIT 1", 1, params, &row, error))
+		return FALSE;
+	*held = axis_db_result_get_n_rows(row) == 0;
+	return TRUE;
+}
+
 /* The album's locks, tried once each, its disk and its songs.  *@had: %FALSE
  * when it waits (noted), or its disk is away. */
 static gboolean
@@ -366,8 +409,14 @@ take(
 	        " LEFT JOIN library_root r ON r.id = f.root_id WHERE f.tag_album_id = $1::bigint AND f.verdict <> 'left'", 1,
 	        params, &disks, error))
 		return FALSE;
+	/* (A library folder that was removed from Axis does not come back: an album
+	 * that is made again has another row.) */
+	for (i = 0; i < axis_db_result_get_n_rows(disks); i++) {
+		if (row_int(disks, i, 0) == 0)
+			return root_removed(run, a, error);
+	}
 	/* (Its files are exchanged and flushed on one disk, under one lock.) */
-	if (axis_db_result_get_n_rows(disks) != 1 || row_int(disks, 0, 0) == 0) {
+	if (axis_db_result_get_n_rows(disks) != 1) {
 		if (strcmp(a->state, "planned") == 0)
 			return not_written(run, a, "several_disks", NULL, error);
 		return disk_wait(run, a, "Its library folder is not there.", error);
@@ -865,6 +914,7 @@ begin(
 	const gchar *run_params[1] = { run->id_text };
 	g_autoptr(AxisDbResult) goes_on = NULL;
 	gboolean may = FALSE;
+	gboolean held = FALSE;
 	gboolean writes = FALSE;
 	gboolean same = FALSE;
 	gboolean ok;
@@ -878,9 +928,9 @@ begin(
 		axis_db_conn_rollback(a->w.conn, NULL);
 		return TRUE;
 	}
-	ok = ok && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
+	ok = ok && hold_roots(a, &held, error) && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
 		axis_music_fix_album_as_read(a->w.conn, a->album, state, &same, error);
-	if (ok && !writes && same) {
+	if (ok && held && !writes && same) {
 		ok = axis_db_conn_exec(a->w.conn, "UPDATE music_tag_album a SET state = 'writing', said = NULL, run_tries = 0,"
 			" run_try_at = NULL FROM music_album m WHERE a.id = $1::bigint AND m.id = a.album_id AND a.state = 'planned'"
 			" AND a.run_id = $4::bigint AND NOT m.tags_skipped AND " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2")
@@ -895,7 +945,7 @@ begin(
 	}
 	if (*begun)
 		set_text(&a->state, "writing");
-	return *begun || not_written(run, a, "changed_since_plan", NULL, error);
+	return *begun || not_written(run, a, held ? "changed_since_plan" : "root_removed", NULL, error);
 }
 
 static gboolean
@@ -1216,6 +1266,7 @@ undo_begin(
 	const gchar *of[1] = { album };
 	gboolean renames = FALSE;
 	gboolean writes = FALSE;
+	gboolean held = FALSE;
 	gboolean ok;
 
 	*begun = FALSE;
@@ -1228,11 +1279,13 @@ undo_begin(
 		return TRUE;
 	}
 	/* (An import asks for the same lock once it runs, and waits.) */
-	ok = ok && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
+	ok = ok && hold_roots(a, &held, error) && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
 		axis_db_conn_exec(a->w.conn, "SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "' AND owner_id = $1::bigint"
 			" AND state = 'running' LIMIT 1", 1, of, &imports, error);
 	ok = ok && axis_music_move_in_hand(a->w.conn, a->album, &renames, error);
-	if (ok && axis_db_result_get_n_rows(imports) > 0) {
+	if (ok && !held) {
+		*why = "root_removed";
+	} else if (ok && axis_db_result_get_n_rows(imports) > 0) {
 		*why = "import_running";
 	} else if (ok && renames) {
 		*why = "rename_in_hand";

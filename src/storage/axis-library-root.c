@@ -1011,18 +1011,18 @@ axis_storage_remove_root_told(
 				ok = FALSE;
 			}
 		}
-		/* Nor while an album in it is between its old names and its new ones,
-		 * unless its folder is not there any more and the page said so. */
+		/* Nor while an album in it is between its old names and its new ones, or
+		 * Fix tags has one in hand; nor without the page having said which files
+		 * stay where. */
 		if (ok) {
-			g_autofree gchar *where = g_strdup_printf("a.root_id = %" G_GINT64_FORMAT, id);
 			g_autofree gchar *why = NULL;
 
-			ok = axis_library_renames_refusal(conn, where, renames_told, FALSE, &why, error);
+			ok = axis_library_renames_refusal(conn, id, 0, renames_told, FALSE, &why, error);
 			if (ok && why != NULL) {
 				g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, why);
 				ok = FALSE;
 			}
-			ok = ok && axis_library_renames_give_up(conn, where, error);
+			ok = ok && axis_library_renames_give_up(conn, id, 0, error);
 		}
 		ok = ok && axis_db_conn_exec(conn, "DELETE FROM library_root WHERE id = $1::bigint", 1, params, &result,
 		                             error);

@@ -1,12 +1,18 @@
 /*
  * axis-library-renames.h - the albums whose files are between their old names
- * and their new ones, and where each of those files is
+ * and their new ones, or whose tags Fix tags writes, and where each of those
+ * files is
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * (add-music-module, stage 8, task 8.12.)  Rename albums keeps where a file is
  * in its own rows, which go when the library folder, its disk or the album is
  * removed from Axis, and are read by nobody while Music is switched off.  So
  * whoever does one of those asks here first, and says what is found.
+ *
+ * (Task 8.9.)  Fix tags is the same case: while it writes an album, a song's two
+ * files change names, and its own rows alone say which is which; and it holds the
+ * originals of what it wrote.  axis_library_renames_place() has both, for whoever
+ * removes a library folder or a disk.
  */
 
 #ifndef AXIS_LIBRARY_RENAMES_H
@@ -54,27 +60,47 @@ G_BEGIN_DECLS
 	" WHERE f.move_album_id = a.id AND f.at_name = 'temp' AND NOT EXISTS (SELECT 1 FROM music_move_file d" \
 	" WHERE d.move_album_id = a.id AND d.at_name = 'lost' AND (d.kind IN ('artist', 'album') OR d.id = f.in_from))))))"
 
+/**
+ * AxisLibraryRenameKind:
+ * @AXIS_LIBRARY_RENAME_NAMES: Rename albums renamed its files only in part
+ * @AXIS_LIBRARY_RENAME_TAGS: Fix tags has its files in hand, or left them where
+ *   they were
+ * @AXIS_LIBRARY_RENAME_ORIGINALS: Fix tags wrote it, and holds its originals
+ */
+typedef enum
+{
+	AXIS_LIBRARY_RENAME_NAMES = 0,
+	AXIS_LIBRARY_RENAME_TAGS,
+	AXIS_LIBRARY_RENAME_ORIGINALS
+} AxisLibraryRenameKind;
+
 /* One file of such an album. */
 typedef struct
 {
-	gchar    *was;		/* its old name, as a page shows it */
-	gchar    *name;		/* the name that it has, with a folder in the album's before it */
-	gchar    *or_name;	/* nullable: or this one, when Axis ended between the two */
+	gchar    *was;		/* its old name, as a page shows it; of Fix tags: the song's */
+	gchar    *name;		/* the name that it has, with a folder in the album's before it; of Fix tags:
+				 * the temporary name beside the song, nullable */
+	gchar    *or_name;	/* nullable: or this one, when Axis ended between the two; of Fix tags: the
+				 * original's place in the recycle folder */
 	gboolean  lost;		/* it was not there at the last look; @name is where it was */
 } AxisLibraryRenamesFile;
 
 /* An album between its old names and its new ones. */
 typedef struct
 {
-	gint64     move_album;
+	AxisLibraryRenameKind kind;
+	gint64     move_album;	/* of Fix tags: music_tag_album, or 0 */
 	gint64     run;
 	gchar     *title;
 	gchar     *folder;	/* from the disk's own path, as a page shows it; below the
-				 * library folder once that is no longer Axis's */
+				 * library folder once that is no longer Axis's.  Of originals: theirs */
 	gboolean   folder_lost;	/* it is not there now */
 	gboolean   goes_on;	/* Axis finishes it or puts it back */
 	gboolean   may_wait;	/* what is missing may never be there again */
 	GPtrArray *files;	/* AxisLibraryRenamesFile: those not at their old names */
+	guint      originals;	/* so many are in @folder */
+	guint      going;	/* so many of these have an end, when Axis deletes them */
+	guint      more;	/* of the last with originals: albums that are not listed */
 } AxisLibraryRename;
 
 /**
@@ -96,6 +122,38 @@ axis_library_renames_list(
 	GError      **error
 );
 
+/**
+ * axis_library_renames_place:
+ * @root: a library folder, or 0
+ * @volume: a disk, or 0
+ * @renames: (out): AxisLibraryRename: the albums with a file in that folder, or
+ *   on that disk, that Rename albums or Fix tags has not finished, and those
+ *   whose originals Fix tags holds (at most 100 of these)
+ *
+ * As axis_library_renames_list().
+ */
+gboolean
+axis_library_renames_place(
+	AxisDbPool  *pool,
+	AxisDbConn  *conn,
+	gint64       root,
+	gint64       volume,
+	GPtrArray  **renames,
+	GError     **error
+);
+
+/* Those of @renames of @kind: not owned, for as long as @renames is. */
+GPtrArray *
+axis_library_renames_of_kind(
+	GPtrArray             *renames,
+	AxisLibraryRenameKind  kind
+);
+
+/* Whether one of them is not to be left behind: Axis finishes it, or puts it
+ * back. */
+gboolean
+axis_library_renames_wait(GPtrArray *renames);
+
 /* "Copperfen Nights: in the folder /x/y, 01.mp3 is at .axis-partial-3, and 4
  * more."  @most: files that are named; 0: every one. */
 gchar *
@@ -111,7 +169,8 @@ axis_library_renames_said(GPtrArray *renames);
 
 /**
  * axis_library_renames_refusal:
- * @where: the albums, as above
+ * @root: the library folder that goes, or 0
+ * @volume: the disk that goes, or 0
  * @told: the page that asked said what stays where
  * @gone: a person said that the disk is gone for good
  *
@@ -122,7 +181,8 @@ axis_library_renames_said(GPtrArray *renames);
 gboolean
 axis_library_renames_refusal(
 	AxisDbConn   *conn,
-	const gchar  *where,
+	gint64        root,
+	gint64        volume,
 	gboolean      told,
 	gboolean      gone,
 	gchar       **why,
@@ -148,13 +208,21 @@ axis_library_renames_advice(
 	const gchar *what
 );
 
-/* Those albums are looked for no more: the folder that had them is removed from
- * Axis.  Their run's page still says where each file is. */
+/* The same, of albums that Fix tags has in hand. */
+gchar *
+axis_library_renames_tags_advice(
+	gboolean     music_off,
+	const gchar *what
+);
+
+/* The albums of that folder, or of that disk, are looked for no more: it is
+ * removed from Axis.  Their run's page still says where each file is. */
 gboolean
 axis_library_renames_give_up(
-	AxisDbConn   *conn,
-	const gchar  *where,
-	GError      **error
+	AxisDbConn  *conn,
+	gint64       root,
+	gint64       volume,
+	GError     **error
 );
 
 G_END_DECLS
