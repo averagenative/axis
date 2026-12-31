@@ -528,7 +528,7 @@ test_edit_before_write(Fixture *fx, gconstpointer data)
 /*
  * Another file has the song's place since: the old values are not its.  With
  * "file", the library knows another file; with "length", the same name holds a
- * recording of another length.  The other songs go back when a person asks for
+ * recording of another length, and with "kind" the run wrote a FLAC file.  The other songs go back when a person asks for
  * the files that can be.
  */
 static void
@@ -551,6 +551,8 @@ test_replaced(Fixture *fx, gconstpointer data)
 		/* (As Replace this album's files leaves it: the song has another file of
 		 * the library, and the one that the run wrote is none any more.) */
 		sql(fx, "UPDATE music_tag_file SET library_file_id = NULL WHERE rel_path LIKE '%/02.mp3'");
+	} else if (strcmp(data, "kind") == 0) {
+		sql(fx, "UPDATE music_tag_file SET audio = 'flac', id3_version = NULL WHERE rel_path LIKE '%/02.mp3'");
 	} else {
 		sql(fx, "UPDATE music_file SET length_ms = length_ms + 9000 WHERE file_id = (SELECT id FROM library_file WHERE rel_path"
 			" LIKE '%/02.mp3')");
@@ -801,6 +803,27 @@ test_skipped(Fixture *fx, gconstpointer data)
 	refused(fx, fx->row, "undo_skipped");
 }
 
+/* An undo of the album is confirmed and not over, and then none of its songs is
+ * there any more. */
+static void
+test_not_now(Fixture *fx, gconstpointer data)
+{
+	g_auto(AxisMusicFixValues) values = { 0 };
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	sql(fx, "INSERT INTO music_tag_undo (run_id, tag_album_id, albums, confirmed_by) SELECT run_id, id, 1, 'bob' FROM"
+		" music_tag_album WHERE run_id IS NOT NULL;"
+		"UPDATE music_tag_album SET undo_id = (SELECT max(id) FROM music_tag_undo) WHERE run_id IS NOT NULL");
+	refused(fx, fx->row, "undo_running");
+	sql(fx, "UPDATE music_tag_undo SET state = 'done', ended_at = now()");
+	look(fx, fx->row, &values);
+	g_assert_cmpuint(values.albums, ==, 1);
+	sql(fx, "UPDATE music_tag_file SET music_file_id = NULL");
+	refused(fx, fx->row, "undo_nothing_left");
+}
+
 /*
  * What another program had written: two values of one name, a text that cannot
  * be decoded, and a tag of ID3v2.4 with a value of more than one part.  Each
@@ -1027,6 +1050,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/edit-before-write", Fixture, NULL, test_edit_before_write);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/replaced", Fixture, "file", test_replaced);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-length", Fixture, "length", test_replaced);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-kind", Fixture, "kind", test_replaced);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/renamed", Fixture, NULL, test_renamed);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/partly-undone", Fixture, NULL, test_partly);
 	for (i = 0; i < G_N_ELEMENTS(crashes); i++)
@@ -1035,6 +1059,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/undone-by-values", Fixture, "values", test_undone);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/held", Fixture, NULL, test_held);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/skipped", Fixture, NULL, test_skipped);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/not-now", Fixture, NULL, test_not_now);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/odd-values", Fixture, NULL, test_odd_values);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-version", Fixture, NULL, test_version);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/not-stored", Fixture, NULL, test_not_stored);
