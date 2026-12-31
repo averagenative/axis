@@ -43,6 +43,7 @@
 #include <unistd.h>
 
 #include "compat/axis-compat-notify.h"
+#include "compat/axis-compat-path.h"
 #include "db/axis-db-error.h"
 #include "library/axis-library.h"
 #include "library/axis-library-name.h"
@@ -3555,4 +3556,34 @@ axis_music_fix_tell(
 			g_warning("music: the media servers could not be told which folder changed (they find it when they scan): %s",
 				local != NULL ? local->message : "unknown");
 	}
+}
+
+gboolean
+axis_music_fix_notice_waits(
+	const AxisMusicFixWriter  *w,
+	const gchar               *folder,
+	gboolean                  *waits,
+	GError                   **error
+){
+	g_autoptr(AxisVolumeInfo) info = axis_storage_get_volume(w->self->storage, w->volume);
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *whole = info != NULL ? g_build_filename(info->path, folder, NULL) : NULL;
+	g_autofree gchar *clean = whole != NULL ? axis_compat_path_normalize(whole, NULL) : NULL;
+	g_autofree gchar *quiet = NULL;
+	const gchar *params[2] = { clean, NULL };
+
+	*waits = FALSE;
+	if (clean == NULL)
+		return TRUE;
+	quiet = int_text(axis_settings_lookup(w->self->settings, AXIS_COMPAT_SETTING_NOTIFY_QUIET, NULL) != NULL ?
+		axis_settings_get_duration(w->self->settings, AXIS_COMPAT_SETTING_NOTIFY_QUIET) : 30);
+	params[1] = quiet;
+	/* (A disc's folder has a notice of its own.  One that was dropped, or that
+	 * no server is to have, ended.) */
+	if (!axis_db_conn_exec(w->conn, "SELECT 1 FROM compat_notify WHERE (folder = $1 OR left(folder, length($1) + 1) = $1 || '/')"
+	        " AND (state = 'pending' OR (state = 'sent' AND done_at > now() - $2::bigint * interval '1 second')) LIMIT 1", 2,
+	        params, &row, error))
+		return FALSE;
+	*waits = axis_db_result_get_n_rows(row) > 0;
+	return TRUE;
 }

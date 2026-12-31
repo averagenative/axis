@@ -1290,12 +1290,34 @@ A file that has neither name has a temporary one that starts with
   temporary name, put it back at that name, and Axis renames it within about an
   hour. Otherwise, put it back at its old name and scan the library folder.
 
+A run of Fix tags that comes to such an album tries again twice, 10 minutes
+apart, and then leaves the album out and says why.
+
 Axis's own record is what says which file is which. So you can't remove the
 library folder, its disk or the album from Axis while Axis can still put the
 files right. If the album's folder is gone or can't be read, or if you say that
 the disk is gone for good, the page that removes it lists the files first. If you switch the
 Music module off, a page lists them too, and Axis goes on when you switch it on
 again.
+
+### Tags first, then names
+
+To do both, write the tags with
+[Fix tags](#fix-the-tags-of-files-in-your-library) first, and then make the
+plan of names. A plan of names that you made before the tags were written is of
+no use after that, because Axis replaced the files.
+
+Axis never does both to an album at once, since a player that sees new tags and
+new names together takes a song for a new one, and can lose its play counts and
+ratings:
+
+- An album that a run of Fix tags is still to write waits with its rename.
+- After either step, the other one waits until Plex, Jellyfin or Navidrome was
+  told of the folder and nothing more was sent for a while. That is the time in
+  **Wait before telling the media servers about a folder**, 30 seconds by
+  default.
+
+The run's page says what an album waits for.
 
 ### Undo a rename
 

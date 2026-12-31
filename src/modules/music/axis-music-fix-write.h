@@ -385,6 +385,17 @@ axis_music_fix_tell(
 	GPtrArray                *songs
 );
 
+/* Whether a media server is still to be told of @folder (in the volume) or of a
+ * folder in it, or was told less than compat.notify_quiet ago: a player that is
+ * told of new tags and of a new path at once takes a song for another one. */
+gboolean
+axis_music_fix_notice_waits(
+	const AxisMusicFixWriter  *writer,
+	const gchar               *folder,
+	gboolean                  *waits,
+	GError                   **error
+);
+
 /* Calls the tests' hook; %FALSE ends the run as a crash would. */
 gboolean
 axis_music_fix_point(

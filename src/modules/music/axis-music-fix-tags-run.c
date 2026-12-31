@@ -31,6 +31,7 @@
 #endif
 
 #include "modules/music/axis-music-fix-write.h"
+#include "modules/music/axis-music-move.h"
 
 #include <string.h>
 #include <sys/statvfs.h>
@@ -49,6 +50,8 @@
 /* How long until an album, a disk or a file that could not be had is looked
  * at again. */
 #define AGAIN_S 600
+/* And while a media server is to be told of its folder. */
+#define NOTICE_S 60
 #define DAY_S   G_GINT64_CONSTANT(86400)
 
 typedef struct
@@ -262,6 +265,15 @@ static gboolean
 abandon(
 	Run          *run,
 	Album        *a,
+	const gchar  *said,
+	GError      **error
+);
+
+static Went
+undo_not(
+	Run          *run,
+	Album        *a,
+	const gchar  *code,
 	const gchar  *said,
 	GError      **error
 );
@@ -777,6 +789,62 @@ check(
 	return TRUE;
 }
 
+/* The album's files are between two names.  A rename that goes on is waited for.
+ * One that is over, and left a file whose names are both taken, has no end but a
+ * person's: such an album is left out after some tries, so that the run goes on
+ * and ends. */
+static gboolean
+rename_part(
+	Run     *run,
+	Album   *a,
+	GError **error
+){
+	g_autoptr(GPtrArray) parts = NULL;
+	g_autofree gchar *where = g_strdup_printf("a.album_id = %" G_GINT64_FORMAT " AND " AXIS_LIBRARY_RENAMES_LEFT, a->album);
+	g_autofree gchar *said = NULL;
+
+	if (!axis_library_renames_list(NULL, a->w.conn, 0, where, &parts, error))
+		return FALSE;
+	if (parts->len == 0)
+		return later(run, a, "rename", "Rename albums has its files in hand.", FALSE, error);
+	said = axis_library_renames_text(g_ptr_array_index(parts, 0), 3, FALSE);
+	if (a->tries + 1 < TRIES)
+		return later(run, a, "rename", "Rename albums renamed its files only in part, and tries again.", TRUE, error);
+	return run->undo ? undo_not(run, a, "renamed_in_part", said, error) == WENT_ON :
+		not_written(run, a, "renamed_in_part", said, error);
+}
+
+/* Whether the album waits for Rename albums (noted), or is left out since that
+ * left it in part: its files are between two names, or a media server is still
+ * to be told of the names that they got. */
+static gboolean
+rename_first(
+	Run       *run,
+	Album     *a,
+	gboolean  *waits,
+	GError   **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *album = int_text(a->album);
+	const gchar *params[1] = { album };
+	guint i;
+
+	if (!axis_music_move_in_hand(a->w.conn, a->album, waits, error))
+		return FALSE;
+	if (*waits)
+		return rename_part(run, a, error);
+	if (!axis_db_conn_exec(a->w.conn, "SELECT 1 FROM music_move_album WHERE album_id = $1::bigint AND state = 'moved'"
+	        " AND ended_at > now() - interval '1 day' LIMIT 1", 1, params, &row, error))
+		return FALSE;
+	for (i = 0; axis_db_result_get_n_rows(row) > 0 && i < a->songs->len && !*waits; i++) {
+		const AxisMusicFixSong *s = g_ptr_array_index(a->songs, i);
+
+		if (s->folder != NULL && !axis_music_fix_notice_waits(&a->w, s->folder, waits, error))
+			return FALSE;
+	}
+	return !*waits || later_in(run, a, "notice", "The media servers are told of its new names first.", FALSE, NOTICE_S, error);
+}
+
 /* The album is Axis's to write, from here until its end: decided under its
  * row's lock, which an import, a comparison and a removal of it take too, and
  * under the run's, which Stop takes.  The checks before it took their time: a
@@ -968,6 +1036,7 @@ one_album(
 	g_auto(Album) a;
 	g_autofree gchar *state = NULL;
 	gboolean had = FALSE;
+	gboolean waits = FALSE;
 	gboolean ready = FALSE;
 	gboolean begun = FALSE;
 
@@ -980,6 +1049,10 @@ one_album(
 		return write_files(run, &a, TRUE, error);
 	if (strcmp(a.state, "putting_back") == 0)
 		return put_back(run, &a, error);
+	if (!rename_first(run, &a, &waits, error))
+		return WENT_WRONG;
+	if (waits)
+		return WENT_ON;
 	if (!check(run, &a, &ready, &state, error))
 		return WENT_WRONG;
 	if (!ready)
@@ -1141,6 +1214,7 @@ undo_begin(
 	const gchar *params[2] = { id, run->id_text };
 	const gchar *undo[1] = { run->id_text };
 	const gchar *of[1] = { album };
+	gboolean renames = FALSE;
 	gboolean writes = FALSE;
 	gboolean ok;
 
@@ -1157,8 +1231,11 @@ undo_begin(
 	ok = ok && axis_music_fix_album_written(a->w.conn, a->album, &writes, error) &&
 		axis_db_conn_exec(a->w.conn, "SELECT 1 FROM import WHERE module = '" AXIS_MUSIC_MODULE_ID "' AND owner_id = $1::bigint"
 			" AND state = 'running' LIMIT 1", 1, of, &imports, error);
+	ok = ok && axis_music_move_in_hand(a->w.conn, a->album, &renames, error);
 	if (ok && axis_db_result_get_n_rows(imports) > 0) {
 		*why = "import_running";
+	} else if (ok && renames) {
+		*why = "rename_in_hand";
 	} else if (ok) {
 		ok = axis_db_conn_exec(a->w.conn, "UPDATE music_tag_album a SET state = 'putting_back', run_tries = 0,"
 			" run_try_at = NULL WHERE a.id = $1::bigint AND a.undo_id = $2::bigint AND a.undo_over IS NULL"
@@ -1207,8 +1284,13 @@ undo_album(
 		const gboolean stands = strcmp(a.state, "written") == 0 || strcmp(a.state, "part_written") == 0;
 		const gchar *why = NULL;
 		g_autofree gchar *said = NULL;
+		gboolean waits = FALSE;
 		gboolean begun = FALSE;
 
+		if (!rename_first(run, &a, &waits, error))
+			return WENT_WRONG;
+		if (waits)
+			return WENT_ON;
 		if (!stands)
 			return undo_not(run, &a, "names_changed", NULL, error);
 		for (i = 0; i < a.songs->len; i++) {
@@ -1265,6 +1347,8 @@ undo_album(
 			return WENT_ON;
 		if (!begun && strcmp(why, "import_running") == 0)
 			return later(run, &a, "import", axis_music_fix_file_reason_words(why), FALSE, error) ? WENT_ON : WENT_WRONG;
+		if (!begun && strcmp(why, "rename_in_hand") == 0)
+			return later(run, &a, "rename", "Rename albums has its files in hand.", FALSE, error) ? WENT_ON : WENT_WRONG;
 		if (!begun)
 			return undo_not(run, &a, why, NULL, error);
 		if (!axis_music_fix_point(run->self, "undo-begun", error))

@@ -1349,6 +1349,318 @@ test_undo_after_another(Fixture *fx, gconstpointer data)
 	assert_index(fx);
 }
 
+/* ── With Fix tags ──────────────────────────────────────────────── */
+
+static void
+servers(Fixture *fx)
+{
+	static const gchar *const values[][2] = { { AXIS_COMPAT_NAVIDROME_ADDRESS, "http://navidrome.example:4533" },
+		{ AXIS_COMPAT_NAVIDROME_USER, "alice" }, { AXIS_COMPAT_NAVIDROME_TOKEN, "made-up" } };
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(values); i++) {
+		g_assert_true(axis_settings_set(fx->settings, values[i][0], values[i][1], &error));
+		g_assert_no_error(error);
+	}
+}
+
+static void
+run_tags(Fixture *fx)
+{
+	sql(fx, "UPDATE music_tag_album SET run_try_at = NULL");
+	run_once(fx);
+}
+
+static void
+assert_tags(
+	Fixture     *fx,
+	const gchar *expected
+){
+	g_autofree gchar *got = axis_test_db_query(fx->t->db, "SELECT concat_ws(' ', state, reason) FROM music_tag_album ORDER BY id DESC LIMIT 1");
+	g_autofree gchar *said = axis_test_db_query(fx->t->db, "SELECT said FROM music_tag_album ORDER BY id DESC LIMIT 1");
+
+	if (g_strcmp0(got, expected) != 0)
+		g_error("the album's tags are %s (%s), not %s; the points: %s", got, said, expected, fx->points->str);
+}
+
+static void
+undo_tags(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	g_auto(AxisMusicFixUndo) undo = { 0 };
+	const gint64 run = axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_run");
+	gint64 id = 0;
+
+	g_assert_true(axis_music_fix_undo_look(fx->music, run, fx->row, FALSE, &undo, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_fix_undo_confirm(fx->music, run, fx->row, FALSE, undo.digest, "bob", &id, &error));
+	g_assert_no_error(error);
+}
+
+static gchar *
+told(Fixture *fx)
+{
+	return axis_test_db_query(fx->t->db, "SELECT string_agg(split_part(folder, '/music/', 2) || ' ' || change || ' ' || events"
+		" || ' ' || state, ' | ' ORDER BY id) FROM compat_notify WHERE server_kind = 'navidrome'");
+}
+
+/* The tags, or their undo, that a person said yes to go first.  The files are
+ * others then, so that the plan is of no use any more, and says so. */
+static void
+test_waits_for_tags(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	an_album_with_all(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	if (data != NULL) {
+		run_tags(fx);
+		assert_tags(fx, "written");
+		undo_tags(fx);
+	}
+	before = disk_text(fx, TRUE);
+	(void)say_yes(fx);
+	run_moves(fx);
+	assert_moves(fx, "planned");
+	g_assert_null(strstr(fx->points->str, "begun"));
+	assert_q(fx, "A run of Fix tags has this album to do first.", "SELECT waits_for FROM music_move_album");
+	after = disk_text(fx, TRUE);
+	g_assert_cmpstr(after, ==, before);
+	run_tags(fx);
+	assert_tags(fx, data != NULL ? "undone" : "written");
+	run_moves(fx);
+	assert_moves(fx, "not_moved changed_since_plan");
+	(void)say_yes(fx);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	assert_index(fx);
+}
+
+/* Navidrome is told of the folder once after the tags; the rename waits until
+ * that was sent and is quiet; and it is told of the new folder and the artist's
+ * once after it. */
+static void
+test_rescan_order(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *tags = NULL;
+	g_autofree gchar *names = NULL;
+
+	(void)data;
+	an_album_with_all(fx);
+	servers(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	run_tags(fx);
+	assert_tags(fx, "written");
+	tags = told(fx);
+	g_assert_cmpstr(tags, ==, FOLDER " modified 1 pending");
+	(void)say_yes(fx);
+	run_moves(fx);
+	assert_moves(fx, "planned");
+	assert_q(fx, "The media servers are told of the last change in its folder first.", "SELECT waits_for FROM music_move_album");
+	sql(fx, "UPDATE compat_notify SET state = 'sent', done_at = now()");
+	run_moves(fx);
+	assert_moves(fx, "planned");
+	g_assert_null(strstr(fx->points->str, "begun"));
+	sql(fx, "UPDATE compat_notify SET done_at = now() - interval '31 seconds'");
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	names = told(fx);
+	g_assert_cmpstr(names, ==, FOLDER " modified 1 sent | " TO " created 1 pending | " ARTIST_FOLDER " modified 1 pending");
+}
+
+/* A plan of the album's tags where it is now, and a person's yes. */
+static void
+tags_again(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	const gint64 album = the_album(fx);
+
+	g_assert_true(axis_music_fix_plan(fx->music, AXIS_MUSIC_FIX_SCOPE_ALBUM, album, "alice", &fx->plan, &error));
+	g_assert_no_error(error);
+	fx->row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE plan_id = %" G_GINT64_FORMAT, fx->plan);
+	g_assert_true(axis_music_fix_compare(fx->music, fx->row, NULL, &error));
+	g_assert_no_error(error);
+	confirm(fx, NULL);
+}
+
+/* An album whose names are in between is not written; and once it is renamed,
+ * its tags, or their undo, wait until Navidrome knows of the names. */
+static void
+test_tags_wait(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	const gchar *state = data != NULL ? "written" : "planned";
+
+	an_album_with_all(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	if (data != NULL) {
+		run_tags(fx);
+		undo_tags(fx);
+	}
+	/* (As though the yes to the tags came after the rename began.) */
+	sql(fx, "CREATE TABLE test_kept AS SELECT id, run_id, undo_id FROM music_tag_album");
+	sql(fx, "UPDATE music_tag_undo SET state = 'stopped', ended_at = now()");
+	sql(fx, "UPDATE music_tag_run SET state = 'stopped', ended_at = now() WHERE state IN ('waiting', 'running')");
+	servers(fx);
+	(void)say_yes(fx);
+	run_ends_at(fx, "moved", 3);
+	if (data != NULL)
+		sql(fx, "UPDATE music_tag_undo SET state = 'waiting', ended_at = NULL");
+	else
+		sql(fx, "UPDATE music_tag_run SET state = 'waiting', ended_at = NULL");
+	before = disk_text(fx, TRUE);
+	run_tags(fx);
+	assert_tags(fx, state);
+	assert_q(fx, "Rename albums has its files in hand.", "SELECT said FROM music_tag_album");
+	after = disk_text(fx, TRUE);
+	g_assert_cmpstr(after, ==, before);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	if (data == NULL) {
+		/* (That plan was of the files at their old names; so is the helper's
+		 * folder.) */
+		run_tags(fx);
+		assert_tags(fx, "not_written changed_since_plan");
+		sql(fx, "UPDATE music_disk_file d SET duration_ms = f.length_ms FROM music_file f WHERE f.file_id = d.file_id");
+		tags_again(fx);
+	}
+	run_tags(fx);
+	assert_tags(fx, state);
+	assert_q(fx, "The media servers are told of its new names first.", "SELECT said FROM music_tag_album ORDER BY id DESC LIMIT 1");
+	sql(fx, "UPDATE compat_notify SET state = 'sent', done_at = now() - interval '31 seconds'");
+	run_tags(fx);
+	assert_tags(fx, data != NULL ? "undone" : "written");
+	assert_index(fx);
+}
+
+/* A song keeps a temporary name, since both its names stay taken: a run of Fix
+ * tags, or its undo, waits for the album some times, and then leaves it out, says
+ * why, and ends. */
+static void
+test_tags_not_for_ever(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	an_album_with_all(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	if (data != NULL) {
+		run_tags(fx);
+		undo_tags(fx);
+	}
+	sql(fx, "UPDATE music_tag_undo SET state = 'stopped', ended_at = now()");
+	sql(fx, "UPDATE music_tag_run SET state = 'stopped', ended_at = now() WHERE state IN ('waiting', 'running')");
+	sql(fx, "CREATE TABLE test_kept AS SELECT id, run_id, undo_id FROM music_tag_album;"
+		"UPDATE music_tag_album SET undo_over = now() WHERE undo_id IS NOT NULL");
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 0);
+	put_file(fx, FOLDER "/01.mp3", "another's");
+	put_file(fx, FOLDER "/01 - Lantern Song.mp3", "another's too");
+	run_moves(fx);
+	assert_moves(fx, "part_moved name_taken");
+	if (data != NULL)
+		sql(fx, "UPDATE music_tag_undo SET state = 'waiting', ended_at = NULL;"
+			"UPDATE music_tag_album SET undo_over = NULL WHERE undo_id IS NOT NULL");
+	else
+		sql(fx, "UPDATE music_tag_run SET state = 'waiting', ended_at = NULL");
+	for (i = 0; i < 2; i++) {
+		run_tags(fx);
+		assert_tags(fx, data != NULL ? "written" : "planned");
+		assert_q(fx, "Rename albums renamed its files only in part, and tries again.", "SELECT said FROM music_tag_album");
+	}
+	for (i = 0; i < 2; i++)
+		run_tags(fx);
+	if (data != NULL) {
+		assert_q(fx, "written renamed_in_part t", "SELECT concat_ws(' ', state, undo_left, undo_over IS NOT NULL) FROM"
+			" music_tag_album");
+		assert_q(fx, "0", "SELECT count(*) FROM music_tag_undo WHERE state IN ('waiting', 'running')");
+	} else {
+		assert_tags(fx, "not_written renamed_in_part");
+		assert_q(fx, "0", "SELECT count(*) FROM music_tag_run WHERE state IN ('waiting', 'running')");
+		assert_q(fx, "t", "SELECT said LIKE 'in the folder %, 01.mp3 is at .axis-partial-%' FROM music_tag_album");
+	}
+}
+
+/* Tags and names, and their two undos in either order: the album is what it was,
+ * byte for byte, inode for inode. */
+static void
+test_two_undos(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *rows = NULL;
+	g_autofree gchar *now = NULL;
+	gint64 run;
+
+	an_album_with_all(fx);
+	before = disk_text(fx, TRUE);
+	rows = rows_text(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	run_tags(fx);
+	assert_tags(fx, "written");
+	run = say_yes(fx);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	if (data == NULL) {
+		undo_tags(fx);
+		run_tags(fx);
+		assert_tags(fx, "undone");
+		g_assert_true(there(fx, TO "/01 - Lantern Song.mp3"));
+		assert_index(fx);
+	}
+	say_undo(fx, run);
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	if (data != NULL) {
+		undo_tags(fx);
+		run_tags(fx);
+		assert_tags(fx, "undone");
+	}
+	after = disk_text(fx, TRUE);
+	g_assert_cmpstr(after, ==, before);
+	now = rows_text(fx);
+	g_assert_cmpstr(now, ==, rows);
+	assert_index(fx);
+}
+
+/* The originals of the tags go at their period's end when the album was renamed
+ * since; and none of its songs is taken for missing while it is in between. */
+static void
+test_originals(Fixture *fx, gconstpointer data)
+{
+	static const gchar let_go[] = "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND remove_after <= now()";
+	g_autoptr(GError) error = NULL;
+	gboolean changed = FALSE;
+
+	(void)data;
+	an_album_with_all(fx);
+	plan(fx);
+	confirm(fx, NULL);
+	run_tags(fx);
+	assert_tags(fx, "written");
+	g_assert_true(axis_music_fix_looks_right(fx->music, the_album(fx), "alice", &changed, &error));
+	g_assert_no_error(error);
+	sql(fx, "UPDATE music_tag_file SET original_until = now() - interval '1 minute'");
+	(void)say_yes(fx);
+	run_ends_at(fx, "moved", 3);
+	g_assert_true(axis_music_fix_release(fx->music, NULL, &error));
+	g_assert_no_error(error);
+	assert_q(fx, "0", let_go);
+	assert_q(fx, "0", "SELECT count(*) FROM music_tag_original");
+	run_moves(fx);
+	assert_moves(fx, "moved");
+	g_assert_true(axis_music_fix_release(fx->music, NULL, &error));
+	g_assert_no_error(error);
+	assert_q(fx, "3", let_go);
+}
+
 /* ── From the press to the folder ───────────────────────────────── */
 
 static gboolean
@@ -3139,6 +3451,67 @@ test_undo_song_gone(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(open_count(fx), ==, 0);
 }
 
+/* Fix tags comes to an album that is renamed in part, and waits; the name is
+ * freed before its last try.  Every song is written then.  (With @data: its undo
+ * is left out for good, and a person asks for it again once the names are
+ * right: every original goes back.) */
+static void
+test_tags_after_part(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	guint i;
+
+	an_album_with_all(fx);
+	before = disk_text(fx, FALSE);
+	plan(fx);
+	confirm(fx, NULL);
+	if (data != NULL) {
+		run_tags(fx);
+		assert_tags(fx, "written");
+		undo_tags(fx);
+	}
+	sql(fx, "UPDATE music_tag_undo SET state = 'stopped', ended_at = now()");
+	sql(fx, "UPDATE music_tag_run SET state = 'stopped', ended_at = now() WHERE state IN ('waiting', 'running')");
+	sql(fx, "UPDATE music_tag_album SET undo_over = now() WHERE undo_id IS NOT NULL");
+	(void)say_yes(fx);
+	run_ends_at(fx, "noted", 1);
+	put_file(fx, FOLDER "/01.mp3", "another's");
+	put_file(fx, FOLDER "/01 - Lantern Song.mp3", "another's too");
+	run_moves(fx);
+	assert_moves(fx, "part_moved name_taken");
+	if (data != NULL)
+		sql(fx, "UPDATE music_tag_undo SET state = 'waiting', ended_at = NULL;"
+			"UPDATE music_tag_album SET undo_over = NULL WHERE undo_id IS NOT NULL");
+	else
+		sql(fx, "UPDATE music_tag_run SET state = 'waiting', ended_at = NULL");
+	for (i = 0; i < (data != NULL ? 4 : 2); i++)
+		run_tags(fx);
+	move_file(fx, FOLDER "/01.mp3", "Elsewhere/a");
+	move_file(fx, FOLDER "/01 - Lantern Song.mp3", "Elsewhere/b");
+	run_moves(fx);
+	assert_q(fx, "put_back", "SELECT state FROM music_move_album");
+	if (data != NULL)
+		undo_tags(fx);
+	run_tags(fx);
+	run_tags(fx);
+	assert_tags(fx, data != NULL ? "undone" : "written");
+	if (data == NULL) {
+		assert_q(fx, "3 settled", "SELECT string_agg(n || ' ' || step, ', ') FROM (SELECT step, count(*) AS n FROM music_tag_file GROUP BY step) q");
+		return;
+	}
+	after = disk_text(fx, FALSE);
+	for (i = 0; i < 1; i++) {
+		g_auto(GStrv) lines = g_strsplit(before, "\n", -1);
+		guint k;
+
+		for (k = 0; lines[k] != NULL; k++) {
+			if (strstr(after, lines[k]) == NULL)
+				g_error("not back: %s\n%s", lines[k], after);
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3179,6 +3552,16 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/rename/disc-folder-made-since", Fixture, NULL, test_disc_folder);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-swapped", Fixture, NULL, test_folder_swapped);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-after-another", Fixture, NULL, test_undo_after_another);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/waits-for-tags", Fixture, NULL, test_waits_for_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/waits-for-tags-undo", Fixture, "undo", test_waits_for_tags);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/rescan-order", Fixture, NULL, test_rescan_order);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/waits-for-rename", Fixture, NULL, test_tags_wait);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/not-for-ever-for-rename", Fixture, NULL, test_tags_not_for_ever);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-not-for-ever-for-rename", Fixture, "undo", test_tags_not_for_ever);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-waits-for-rename", Fixture, "undo", test_tags_wait);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/originals-of-a-renamed-album", Fixture, NULL, test_originals);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-after-tags-undo", Fixture, NULL, test_two_undos);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-after-rename-undo", Fixture, "names first", test_two_undos);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/press-to-folder", Fixture, NULL, test_press);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/undo-press-to-folder", Fixture, "undo", test_press);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/folder-away-crash", Fixture, NULL, test_folder_away);
@@ -3240,6 +3623,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/rename/waits-migration", Fixture, NULL, test_waits_migration);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/song-replaced", Fixture, NULL, test_song_replaced);
 	AXIS_TEST_ADD_DB_CASE("/music/rename/written-late", Fixture, NULL, test_written_late);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/tags-after-part", Fixture, NULL, test_tags_after_part);
+	AXIS_TEST_ADD_DB_CASE("/music/rename/tags-undo-again", Fixture, "undo", test_tags_after_part);
 	AXIS_TEST_ADD_DB_CASE("/check/database/move-temp-names", Fixture, NULL, test_check);
 	return g_test_run();
 }

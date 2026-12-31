@@ -4660,10 +4660,11 @@ test_words(void)
 {
 	static const gchar *const albums[] = { "no_songs", "import_running", "storage_read_only", "folder_not_sure",
 		"several_releases", "no_track", "chosen_not_matched", "changed_since_scan", "skipped", "was_skipped", "file_left",
-		"keep_changed", "compared_again", "compared_before", "track_not_sure" };
+		"keep_changed", "compared_again", "compared_before", "track_not_sure", "renamed_in_part" };
 	static const gchar *const files[] = { "no_track", "not_there", "library_mode", "downloads", "converting",
 		"another_track", "undo_too_large", "hard_link", "disk_read_only", "filesystem", "folder_not_writable", "read_only",
-		"owner", "no_lease", "integrity", "changing", "unreadable", "format" };
+		"owner", "no_lease", "integrity", "changing", "unreadable", "format",
+		"renamed_in_part" };
 	static const gchar *const whys[] = { "person", "outlier", "several_values", "more_precise", "too_long", "no_total",
 		"editions_differ", "not_sure", "written_once", "other_release" };
 	static const gchar *const fields[] = { "title", "artist", "album_artist", "album", "track", "track_total", "disc",

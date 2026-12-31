@@ -216,7 +216,8 @@ list_done(
 	folders = axis_db_result_get_n_rows(work->folders);
 	ADD(content, heading(1, "Album names"));
 	ADD(content, axis_web_page_intro("What the files and folders of your albums would be called by the naming choice in "
-		"Music settings, and the runs that renamed them. A plan renames nothing until you confirm it."));
+		"Music settings, and the runs that renamed them. A plan renames nothing until you confirm it. If the "
+		"tags are to be fixed too, write them first and then make the plan."));
 	card = axis_web_storage_card("Make a plan");
 	if (folders == 0) {
 		ADD(card, axis_web_storage_text(NULL, "No album in Music has a song in your library, so there is nothing to rename "
