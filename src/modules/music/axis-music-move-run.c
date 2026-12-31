@@ -41,7 +41,7 @@
 #define TEMP_S  3600
 /* A record that the database refused so often is given up, and an album in hand
  * whose disk does not come back after a person's stop. */
-#define TRIES   3
+#define TRIES   AXIS_LIBRARY_RENAMES_TRIES
 
 typedef AxisMusicMoveHand  Hand;
 typedef AxisMusicMoveThing Thing;
@@ -54,6 +54,7 @@ typedef struct
 	gint64          id;		/* 0: no run is active */
 	gboolean        undo;
 	gboolean        stop;
+	gboolean        over;	/* the run of the album in hand has ended, or is to stop */
 } Run;
 
 /* ── Small pieces ───────────────────────────────────────────────── */
@@ -559,7 +560,8 @@ hand_clear(Hand *h)
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Hand, hand_clear)
 
 /* The album waits, for @said, and is asked for again in @wait_s.  (What its reason
- * is about stays: that is told in the end.) */
+ * is about stays: that is told in the end.)  %NULL: what it waited for before, if
+ * anything, still holds. */
 static gboolean
 later(
 	Run          *run,
@@ -576,7 +578,8 @@ later(
 	if (count)
 		h->tries++;
 	return axis_db_pool_exec(run->self->pool, "UPDATE music_move_album SET try_at = now() + $3::bigint * interval '1 second',"
-		" waits_for = nullif(left($2, 1000), ''), tries = tries + $4::integer WHERE id = $1::bigint", 4, params, NULL, error);
+		" waits_for = coalesce(nullif(left($2, 1000), ''), waits_for), tries = tries + $4::integer WHERE id = $1::bigint", 4, params,
+		NULL, error);
 }
 
 static gboolean
@@ -618,7 +621,6 @@ typedef struct
 {
 	Hand        *h;
 	const gchar *state;	/* that it has after */
-	gboolean     first;	/* nothing was recorded of it yet: its history gets a line */
 } Record;
 
 /* A row of the index that gets another path. */
@@ -826,6 +828,7 @@ record_work(
 	const gchar *lock[3] = { root, h->folder_from, h->folder_to };
 	const gchar *state[5] = { row, r->state, whole ? NULL : h->reason, whole ? NULL : h->said, again };
 	const gchar *where[4] = { album, NULL, h->folder_from, h->folder_to };
+	g_autoptr(AxisDbResult) recorded = NULL;
 	guint i;
 
 	for (i = 0; i < h->things->len && folder == NULL; i++) {
@@ -850,7 +853,11 @@ record_work(
 		return FALSE;
 	if (whole && !record_artist(conn, h, error))
 		return FALSE;
-	if (r->first && (whole || part)) {
+	/* (Its history gets one line, at the first record: ended_at is of that.) */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM music_move_album WHERE id = $1::bigint AND ended_at IS NOT NULL", 1, &state[0],
+	        &recorded, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(recorded) == 0 && (whole || part)) {
 		g_autofree gchar *label = axis_music_label_of(conn, h->w.title, error);
 		g_autofree gchar *from = axis_library_name_display(h->folder_from);
 		g_autofree gchar *to = axis_library_name_display(h->folder_to);
@@ -912,7 +919,7 @@ tell(const Hand *h)
 				if (!axis_library_name_decode(above, &name))
 					return;
 				whole = g_strconcat(h->root_path, h->root_path[0] != '\0' ? "/" : "", name->str, NULL);
-				fd = axis_volume_guard_open_dir(h->w.guard, whole, NULL);
+				fd = h->w.guard != NULL ? axis_volume_guard_open_dir(h->w.guard, whole, NULL) : -1;
 				there = fd >= 0;
 				if (there)
 					close(fd);
@@ -932,8 +939,11 @@ tell(const Hand *h)
 
 /* ── Its end ────────────────────────────────────────────────────── */
 
-/* The disk is away.  An album in hand holds the run and the album's imports, so
- * that after a person's stop it is let go of at last, where it is. */
+/* The disk is away, or it is there and refuses a folder.  An album in hand holds
+ * the run and the album's imports, so that after a person's stop, or when its
+ * run is over, it is let go of at last, where it is: renamed, when every new name
+ * is recorded.  Axis looks for it after that too.  What the disk refused so often
+ * while it was there holds nothing up any more (AXIS_LIBRARY_RENAMES_LOST). */
 static gboolean
 disk_wait(
 	Run     *run,
@@ -941,21 +951,30 @@ disk_wait(
 	GError **error
 ){
 	const gboolean in_hand = strcmp(h->state, "planned") != 0 && strcmp(h->state, "part_moved") != 0;
-	const gboolean ends = in_hand && run->stop && !axis_storage_is_read_only_mode(run->self->storage);
+	const gboolean may = !axis_storage_is_read_only_mode(run->self->storage);
+	const gboolean ends = in_hand && run->over && may;
+	const gboolean refuses = may && h->w.guard != NULL && axis_volume_guard_check(h->w.guard, NULL);
+	const gboolean counts = ends || (!in_hand && refuses && strcmp(h->state, "part_moved") == 0 && h->tries < TRIES);
 	g_autofree gchar *said = g_strdup(h->said != NULL ? h->said : "Its disk is not there.");
 
 	if (ends && h->tries + 1 >= TRIES) {
 		g_autofree gchar *id = int_text(h->row);
 		g_autofree gchar *wait = int_text(TEMP_S);
-		const gchar *params[3] = { id, said, wait };
+		const gchar *params[4] = { id, said, wait, refuses ? G_STRINGIFY(AXIS_LIBRARY_RENAMES_TRIES) : "0" };
 
-		return axis_db_pool_exec(run->self->pool, "UPDATE music_move_album SET state = 'part_moved',"
+		if (strcmp(h->state, "tidying") == 0) {
+			/* (Only folders that hold nothing may be left.) */
+			tell(h);
+			return axis_db_pool_exec(run->self->pool, "UPDATE music_move_album SET state = 'moved', reason = NULL, said = NULL,"
+				" waits_for = NULL, tries = 0, try_at = NULL, ended_at = now() WHERE id = $1::bigint", 1, params, NULL, error);
+		}
+		return axis_db_pool_exec(run->self->pool, "UPDATE music_move_album SET state = 'part_moved', tries = $4::integer,"
 			" reason = CASE state WHEN 'putting_back' THEN reason ELSE 'not_reached' END, said = CASE state WHEN 'putting_back'"
-			" THEN said END, waits_for = left($2, 1000), ended_at = now(), try_at = now() + $3::bigint * interval '1 second'"
+			" THEN said END, waits_for = left($2, 1000), try_at = now() + $3::bigint * interval '1 second'"
 			" WHERE id = $1::bigint",
-			3, params, NULL, error);
+			4, params, NULL, error);
 	}
-	return later(run, h, said, strcmp(h->state, "part_moved") == 0 ? TEMP_S : AGAIN_S, ends, error);
+	return later(run, h, said, strcmp(h->state, "part_moved") == 0 && !counts ? TEMP_S : AGAIN_S, counts, error);
 }
 
 static gboolean
@@ -985,10 +1004,9 @@ settle(
 	Run          *run,
 	Hand         *h,
 	const gchar  *state,
-	gboolean      first,
 	GError      **error
 ){
-	Record r = { h, state, first };
+	Record r = { h, state };
 
 	if (!axis_music_fix_point(run->self, "before-record", error))
 		return FALSE;
@@ -1058,13 +1076,13 @@ put_back(
 		return FALSE;
 	if (end == AXIS_MUSIC_MOVE_END_DISK)
 		return disk_wait(run, h, error);
-	/* (A folder that is gone is what a person has to know, whatever came
-	 * first.) */
-	if (!folder_lost) {
+	/* (A folder that is gone is what a person has to know, whatever came first;
+	 * and once it is back, what is in the way now.) */
+	if (!folder_lost && (g_strcmp0(reason, "folder_lost") != 0 || is_whole_back(h))) {
 		set_text(&h->reason, reason);
 		set_text(&h->said, said);
 	}
-	return settle(run, h, is_whole_back(h) ? "put_back" : "part_moved", TRUE, error);
+	return settle(run, h, is_whole_back(h) ? "put_back" : "part_moved", error);
 }
 
 static gboolean
@@ -1121,7 +1139,7 @@ go_forward(
 	if (h->tries >= TRIES)
 		return begin_back(run, h, "not_recorded", NULL, error);
 	return axis_db_conn_exec(h->w.conn, "UPDATE music_move_album SET tries = tries + 1 WHERE id = $1::bigint", 1, params,
-			NULL, error) && settle(run, h, "tidying", TRUE, error) && (strcmp(h->state, "tidying") != 0 || tidy(run, h, error));
+			NULL, error) && settle(run, h, "tidying", error) && (strcmp(h->state, "tidying") != 0 || tidy(run, h, error));
 }
 
 /* ── One album ──────────────────────────────────────────────────── */
@@ -1158,7 +1176,10 @@ take(
 		return FALSE;
 	if (busy != NULL) {
 		set_text(&h->said, said);
-		return g_strcmp0(busy, "disk") == 0 ? disk_wait(run, h, error) : later(run, h, said, AGAIN_S, FALSE, error);
+		/* (An album in part that waits for no disk has nothing to be put back
+		 * for after a scan.) */
+		return g_strcmp0(busy, "disk") == 0 ? disk_wait(run, h, error) : later(run, h, strcmp(h->state, "part_moved") == 0 ?
+			NULL : said, AGAIN_S, FALSE, error);
 	}
 	/* (Another job may have had the album until now: what it is at is read again
 	 * once it is this one's.) */
@@ -1359,6 +1380,77 @@ check(
 	return TRUE;
 }
 
+/* Nothing of an album in part is another way than at the last look. */
+static gboolean
+as_it_was(
+	Run     *run,
+	Hand    *h,
+	GError **error
+){
+	g_autofree gchar *id = int_text(h->row);
+	g_autofree gchar *wait = int_text(TEMP_S);
+	const gchar *params[2] = { id, wait };
+
+	return axis_db_pool_exec(run->self->pool, "UPDATE music_move_album SET waits_for = NULL, tries = 0,"
+		" try_at = now() + $2::bigint * interval '1 second' WHERE id = $1::bigint", 2, params, NULL, error);
+}
+
+/* The hourly look at an album in part.  When something of it is another way than
+ * the rows say, or a name is free, every old name is given back as far as it can
+ * be; that is stored in one transaction with what was found, so that a crash
+ * between the two forgets neither. */
+static gboolean
+look_again(
+	Run      *run,
+	Hand     *h,
+	gboolean  waited,
+	GError  **error
+){
+	g_autofree gchar *reason = g_strdup(h->reason);
+	g_autofree gchar *said = g_strdup(h->said);
+	g_autofree AxisMusicMoveAt *was = g_new0(AxisMusicMoveAt, h->things->len + 1);
+	g_autofree guint64 *inodes = g_new0(guint64, h->things->len + 1);
+	gboolean changed = FALSE;
+	gboolean folder_lost = FALSE;
+	AxisMusicMoveEnd end;
+	guint lost = 0;
+	guint i;
+
+	for (i = 0; i < h->things->len; i++) {
+		was[i] = ((const Thing *)g_ptr_array_index(h->things, i))->at;
+		inodes[i] = ((const Thing *)g_ptr_array_index(h->things, i))->inode;
+	}
+	if (!axis_db_conn_begin(h->w.conn, error))
+		return FALSE;
+	end = axis_music_move_locate(h, &lost, &folder_lost, error);
+	if (end == AXIS_MUSIC_MOVE_END_FAILED || end == AXIS_MUSIC_MOVE_END_DISK) {
+		axis_db_conn_rollback(h->w.conn, NULL);
+		return end == AXIS_MUSIC_MOVE_END_DISK && disk_wait(run, h, error);
+	}
+	for (i = 0; i < h->things->len; i++) {
+		const Thing *t = g_ptr_array_index(h->things, i);
+
+		changed = changed || t->at != was[i] || t->inode != inodes[i];
+	}
+	if (!folder_lost && (waited || changed || axis_music_move_can_name(h))) {
+		const gboolean stopped = g_strcmp0(reason, "not_reached") == 0;
+
+		set_text(&h->reason, stopped ? "stopped" : reason);
+		set_text(&h->said, stopped ? NULL : said);
+		if (!set_state(h, "putting_back", error) || !axis_db_conn_commit(h->w.conn, error)) {
+			axis_db_conn_rollback(h->w.conn, NULL);
+			return FALSE;
+		}
+		return axis_music_fix_point(run->self, "going-back", error) && put_back(run, h, error);
+	}
+	if (!axis_db_conn_commit(h->w.conn, error)) {
+		axis_db_conn_rollback(h->w.conn, NULL);
+		return FALSE;
+	}
+	return folder_lost && (changed || g_strcmp0(reason, h->reason) != 0) ? settle(run, h, "part_moved", error) :
+		as_it_was(run, h, error);
+}
+
 static gboolean
 one_album(
 	Run          *run,
@@ -1372,7 +1464,6 @@ one_album(
 	const gchar *waits = NULL;
 	gint64 wait_s = 0;
 	guint lost = 0;
-	guint left = 0;
 
 	h.row = row_int(rows, 0, 0);
 	h.w.album = row_int(rows, 0, 1);
@@ -1388,6 +1479,7 @@ one_album(
 	h.folder_to = g_strdup(axis_db_result_get_text(rows, 0, 11));
 	h.undo = row_bool(rows, 0, 12);
 	h.by = g_strdup(axis_db_result_get_text(rows, 0, 13));
+	run->over = row_bool(rows, 0, 15);
 	if (!take(run, &h, &had, error))
 		return FALSE;
 	if (!had)
@@ -1412,30 +1504,8 @@ one_album(
 			return begin_back(run, &h, "switched_off", NULL, error);
 		return go_forward(run, &h, error);
 	}
-	if (strcmp(h.state, "part_moved") == 0) {
-		g_autofree gchar *reason = g_strdup(h.reason);
-		g_autofree gchar *said = g_strdup(h.said);
-		const gboolean waited = row_bool(rows, 0, 14);
-		const guint gone = lost_folders(&h);
-		AxisMusicMoveEnd end = axis_music_move_locate(&h, &lost, &folder_lost, error);
-
-		/* (Its disk was away at a stop, or a folder of it was not there, and it
-		 * is now.) */
-		if (end == AXIS_MUSIC_MOVE_END_DONE && !folder_lost && (waited || lost_folders(&h) < gone))
-			return g_strcmp0(reason, "not_reached") == 0 ? begin_back(run, &h, "stopped", NULL, error) :
-				begin_back(run, &h, reason, said, error);
-		if (end == AXIS_MUSIC_MOVE_END_DONE && !folder_lost)
-			end = axis_music_move_from_temp(&h, &left, error);
-		if (end == AXIS_MUSIC_MOVE_END_FAILED)
-			return FALSE;
-		if (end == AXIS_MUSIC_MOVE_END_DISK)
-			return disk_wait(run, &h, error);
-		if (!folder_lost) {
-			set_text(&h.reason, reason);
-			set_text(&h.said, said);
-		}
-		return settle(run, &h, is_whole_back(&h) ? "put_back" : "part_moved", FALSE, error);
-	}
+	if (strcmp(h.state, "part_moved") == 0)
+		return look_again(run, &h, row_bool(rows, 0, 14), error);
 	if (!check(run, &h, &had, error))
 		return FALSE;
 	if (!had)
@@ -1453,7 +1523,7 @@ one_album(
 
 #define ALBUM_COLUMNS "a.id, a.album_id, m.title_id, a.state, a.reason, a.said, a.tries, coalesce(r.id, 0), r.rel_path," \
 	" coalesce(r.volume_id, 0), a.folder_from, a.folder_to, a.undo_of IS NOT NULL, u.confirmed_by," \
-	" a.waits_for IS NOT NULL"
+	" a.waits_for IS NOT NULL, u.state <> 'active' OR u.stop_asked"
 #define ALBUM_TABLES " FROM music_move_album a JOIN music_album m ON m.id = a.album_id JOIN music_move_run u" \
 	" ON u.id = a.run_id LEFT JOIN library_root r ON r.id = a.root_id"
 

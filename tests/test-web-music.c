@@ -11221,6 +11221,7 @@ test_renamed_in_part(Fixture *fx, gconstpointer data)
 	album_page = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "/remove", paper_album(fx, 1));
 	reply = get_as(fx, fx->admin, root_page);
 	assert_contains(reply.body, "You cannot remove this library folder yet.");
+	assert_contains(reply.body, "Let Axis finish, or make one of a file&#39;s two names free.");
 	assert_contains(reply.body, "01&lt;b&gt;.");
 	assert_lacks(reply.body, "Remove this library folder from Axis");
 	assert_csp_clean(reply.body);
@@ -11264,14 +11265,54 @@ test_renamed_in_part(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_false(axis_module_registry_is_enabled(fx->registry, AXIS_MUSIC_MODULE_ID));
+	/* (Nothing finishes while it is off, and the pages and the refusals say
+	 * that.) */
+	for (i = 0; i < 2; i++) {
+		const gchar *page = i == 0 ? root_page : disk_page;
+
+		reply = get_as(fx, fx->admin, page);
+		assert_contains(reply.body, "Music is switched off, so Axis does not finish this now.");
+		assert_lacks(reply.body, "Let Axis finish, or make");
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, "/storage", page, "confirm=yes&renames_told=yes");
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "Music is switched off, so Axis does not finish this now.");
+		axis_test_reply_clear(&reply);
+	}
 	switch_music(fx, TRUE);
+
+	/* The disk is there and refuses the album's folder, look after look: each
+	 * can go, from the page that says what stays. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET waits_for = 'Axis cannot look at it.', tries = 2");
+	reply = get_as(fx, fx->admin, root_page);
+	assert_contains(reply.body, "You cannot remove this library folder yet.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET tries = 3");
+	reply = get_as(fx, fx->admin, "/music/names/runs/1");
+	assert_contains(reply.body, "It waits: Axis cannot look at it.");
+	assert_contains(reply.body, "If the disk never gives the folder back, you can remove the album");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, root_page);
+	assert_contains(reply.body, "If you remove this library folder, these files stay as they are");
+	assert_contains(reply.body, "01&lt;b&gt;.");
+	assert_contains(reply.body, "Remove this library folder from Axis");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, disk_page);
+	assert_contains(reply.body, "If you remove this disk, these files stay as they are");
+	assert_contains(reply.body, "Remove this disk from Axis");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, album_page);
+	assert_contains(reply.body, "If you remove this album, these files stay as they are");
+	assert_contains(reply.body, ">Remove</button>");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET waits_for = NULL, tries = 0");
 
 	/* The album's folder is gone: each goes from the page that says so. */
 	axis_test_db_exec(fx->t->db, "UPDATE music_move_album SET reason = 'folder_lost';"
 		"UPDATE music_move_file SET at_name = 'lost' WHERE kind = 'album'");
 	reply = get_as(fx, fx->admin, "/music/names/runs/1");
 	assert_contains(reply.body, "was not there at the last look");
-	assert_contains(reply.body, "Put the folder back at that path.");
+	assert_contains(reply.body, "Put the folder back at that path, or make a folder there and move the same files into it.");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, album_page);
 	assert_contains(reply.body, "If you remove this album, these files stay as they are");

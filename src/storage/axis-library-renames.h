@@ -24,19 +24,35 @@ G_BEGIN_DECLS
 /* Moves of the album are being made or taken back. */
 #define AXIS_LIBRARY_RENAMES_GOES_ON "a.state IN ('moving', 'putting_back', 'tidying')"
 
+/* A later run renamed the whole album, and with it every file that this row has
+ * at a temporary name: a file that the later run did not have is there still. */
+#define AXIS_LIBRARY_RENAMES_PAST "EXISTS (SELECT 1 FROM music_move_album l WHERE l.album_id = a.album_id AND l.id > a.id" \
+	" AND l.state = 'moved' AND NOT EXISTS (SELECT 1 FROM music_move_file f WHERE f.move_album_id = a.id" \
+	" AND f.kind IN ('song', 'lyrics') AND f.at_name = 'temp' AND NOT EXISTS (SELECT 1 FROM music_move_file n WHERE" \
+	" n.move_album_id = l.id AND n.kind = f.kind AND n.at_name <> 'lost' AND (n.library_file_id = f.library_file_id" \
+	" OR n.inode = f.inode))))"
+
 /* Its turn is over, and Axis still looks for a way to give each file one of its
  * names: a file is at a temporary one, a folder is not where it was, or its disk
- * is away.  Not once a later run renamed the whole album. */
+ * is away.  Not once it is past. */
 #define AXIS_LIBRARY_RENAMES_LEFT "(a.state = 'part_moved' AND a.root_id IS NOT NULL AND (a.waits_for IS NOT NULL" \
 	" OR EXISTS (SELECT 1 FROM music_move_file f WHERE f.move_album_id = a.id AND (" AXIS_LIBRARY_RENAMES_TEMP \
-	" OR (f.at_name = 'lost' AND f.kind IN ('artist', 'album', 'disc'))))) AND NOT EXISTS (SELECT 1 FROM music_move_album l" \
-	" WHERE l.album_id = a.album_id AND l.id > a.id AND l.state = 'moved'))"
+	" OR (f.at_name = 'lost' AND f.kind IN ('artist', 'album', 'disc'))))) AND NOT " AXIS_LIBRARY_RENAMES_PAST ")"
 
 #define AXIS_LIBRARY_RENAMES_OPEN "(" AXIS_LIBRARY_RENAMES_GOES_ON " OR " AXIS_LIBRARY_RENAMES_LEFT ")"
 
-/* What is missing is not on the disk now, and may never be again: nothing is to
- * wait for it. */
-#define AXIS_LIBRARY_RENAMES_LOST "(a.state = 'part_moved' AND a.reason IN ('folder_lost', 'file_lost'))"
+/* So many looks one after another that the disk refused while it was there: its
+ * folder may never be read again (music_move_album.tries). */
+#define AXIS_LIBRARY_RENAMES_TRIES 3
+
+/* What is missing is not on the disk now, or cannot be read there, and may never
+ * be again: nothing is to wait for it.  Not while a file is at a temporary name
+ * in a folder that is there, since Axis can still put that one right. */
+#define AXIS_LIBRARY_RENAMES_LOST "(a.state = 'part_moved' AND ((a.waits_for IS NOT NULL AND a.tries >= " \
+	G_STRINGIFY(AXIS_LIBRARY_RENAMES_TRIES) ") OR (EXISTS (SELECT 1 FROM music_move_file f WHERE f.move_album_id = a.id" \
+	" AND f.at_name = 'lost' AND f.note IS DISTINCT FROM 'stays') AND NOT EXISTS (SELECT 1 FROM music_move_file f" \
+	" WHERE f.move_album_id = a.id AND f.at_name = 'temp' AND NOT EXISTS (SELECT 1 FROM music_move_file d" \
+	" WHERE d.move_album_id = a.id AND d.at_name = 'lost' AND (d.kind IN ('artist', 'album') OR d.id = f.in_from))))))"
 
 /* One file of such an album. */
 typedef struct
@@ -111,6 +127,25 @@ axis_library_renames_refusal(
 	gboolean      gone,
 	gchar       **why,
 	GError      **error
+);
+
+/* Whether Music is switched off (@conn or @pool to read by), so that nothing
+ * finishes an album until it is on again. */
+gboolean
+axis_library_renames_music_off(
+	AxisDbPool  *pool,
+	AxisDbConn  *conn,
+	gboolean    *off,
+	GError     **error
+);
+
+/* What a person can do about albums that are not to be left behind, for the page
+ * that does not remove @what ("library folder", "disk", "album") yet and for the
+ * refusal. */
+gchar *
+axis_library_renames_advice(
+	gboolean     music_off,
+	const gchar *what
 );
 
 /* Those albums are looked for no more: the folder that had them is removed from

@@ -1271,8 +1271,21 @@ A file that has neither name has a temporary one that starts with
 - **A name is taken.** Make one of the file's two names free. Axis gives the
   file that name within about an hour.
 - **The album's folder isn't there.** Put the folder back at the path that the
-  page shows. Axis finds it within about an hour, and gives each file its old
-  name. Until then, imports and Fix tags don't wait for the album.
+  page shows. If you no longer have the folder, make one at that path and move
+  the same files into it, with the names that they have. Axis finds it within
+  about an hour, and gives each file its old name. Until then, imports and Fix
+  tags don't wait for the album.
+- **You only have copies of the songs,** for example from a backup, or you
+  changed a song since. Axis can't prove that those are the album's files, so it
+  renames nothing in that folder. Give each file its old name yourself, from the
+  list on the run's page, and scan the library folder. The notice stays until
+  the album is renamed again or you remove the album from Axis.
+- **Axis can't read the folder,** for example because the disk has a bad spot
+  there. If the run still goes on, stop it. Axis tries three times, 10 minutes
+  apart. After that nothing waits for the album any more, Axis still tries every
+  hour, and you can remove the album, its library folder or its disk from Axis.
+  The page that removes it lists what stays where, and no file is deleted unless
+  you choose that for an album.
 - **A song isn't there.** If the page says that the song was last at a
   temporary name, put it back at that name, and Axis renames it within about an
   hour. Otherwise, put it back at its old name and scan the library folder.
@@ -1282,8 +1295,8 @@ apart, and then leaves the album out and says why.
 
 Axis's own record is what says which file is which. So you can't remove the
 library folder, its disk or the album from Axis while Axis can still put the
-files right. If the album's folder is gone, or if you say that the disk is gone
-for good, the page that removes it lists the files first. If you switch the
+files right. If the album's folder is gone or can't be read, or if you say that
+the disk is gone for good, the page that removes it lists the files first. If you switch the
 Music module off, a page lists them too, and Axis goes on when you switch it on
 again.
 

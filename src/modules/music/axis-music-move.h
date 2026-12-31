@@ -363,7 +363,9 @@ typedef enum
  * for those that stay (AXIS_MUSIC_MOVE_STAYS); *@folder_lost: the album's
  * folder, or the one it is in, is among them, and nothing can be moved.  What is
  * in a lost folder keeps its row as it is.  @hand's reason and said are of the
- * first.  _END_DISK, with said, for whatever keeps Axis from looking. */
+ * first.  Of an album that is renamed in part, a folder that a person made again
+ * is taken for the one that is gone when the album's own files are in it,
+ * unchanged.  _END_DISK, with said, for whatever keeps Axis from looking. */
 AxisMusicMoveEnd
 axis_music_move_locate(
 	AxisMusicMoveHand  *hand,
@@ -395,6 +397,10 @@ axis_music_move_from_temp(
 	guint              *left,
 	GError            **error
 );
+
+/* Whether a thing at a temporary name could have one of its two names now. */
+gboolean
+axis_music_move_can_name(const AxisMusicMoveHand *hand);
 
 /* The folders that the run emptied, removed where nothing is in them. */
 AxisMusicMoveEnd

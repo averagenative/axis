@@ -30,6 +30,17 @@ axis_web_renames_card(
 	const gchar *text
 );
 
+/* That card on the page that removes @what ("library folder", "disk", "album").
+ * When one of them is not to be left behind: that it cannot be removed yet, and
+ * what a person can do; else @text, what stays. */
+HtmxNode *
+axis_web_renames_remove_card(
+	GPtrArray   *renames,
+	gboolean     music_off,
+	const gchar *what,
+	const gchar *text
+);
+
 /* Whether one of them is not to be left behind: Axis finishes it, or puts it
  * back. */
 gboolean
