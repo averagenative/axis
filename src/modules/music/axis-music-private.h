@@ -1346,6 +1346,80 @@ axis_music_duplicates_register(
 	AxisWeb   *web
 );
 
+/* (Task 8.15.)  Replace this album's files with these (axis-music-import.c):
+ * a song's file now, and the download's file that takes its place. */
+typedef struct
+{
+	gchar   *label;
+	gchar   *old_name;	/* its place in its library folder, as text */
+	gchar   *old_format;
+	guint64  old_size;
+	gchar   *new_name;	/* its place in the download, as text */
+	gchar   *new_format;
+	guint64  new_size;
+	gchar   *named;		/* the place it gets in the Music folder, as text */
+} AxisMusicReplaceSong;
+
+/* What replacing an album's files with those of a download that a person
+ * grabbed does.  @why: (nullable) it cannot be done, and this says why; then
+ * there is no @digest and nothing is listed. */
+typedef struct
+{
+	gint64                   import_id;
+	gint64                   download_id;
+	gint64                   album_id;
+	gint64                   grab_id;
+	gchar                   *label;
+	gchar                   *title;
+	gchar                   *release_name;
+	gchar                   *why;
+	gchar                   *folder;
+	gchar                   *root_name;
+	gboolean                 tags;
+	gint64                   kept_s;
+	guint64                  old_size;
+	guint64                  new_size;
+	GPtrArray               *songs;	/* AxisMusicReplaceSong */
+	GPtrArray               *disks;	/* gint64: the volumes of the files that go */
+	gchar                   *digest;
+	AxisImportTarget        *target;	/* the decision, for its record */
+	AxisImportAlbumVerdict  *verdict;
+} AxisMusicReplace;
+
+void
+axis_music_replace_free(AxisMusicReplace *plan);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMusicReplace, axis_music_replace_free)
+
+/* What it does, for the ended import @import_id, the files looked at on their
+ * disk; *@plan %NULL when its page says nothing of it (not a grab by hand, the
+ * album lacks a song, or the import did not end so).  Writes nothing. */
+gboolean
+axis_music_replace_read(
+	AxisMusic          *self,
+	gint64              import_id,
+	AxisMusicReplace  **plan,
+	GError            **error
+);
+
+/* A person's yes to the page of @digest: recorded, and the import taken up
+ * again, which replaces the files.  Refused when the page would say anything
+ * else now (%AXIS_MUSIC_ERROR_EXPIRED). */
+gboolean
+axis_music_replace_confirm(
+	AxisMusic    *self,
+	gint64        import_id,
+	const gchar  *digest,
+	const gchar  *user,
+	GError      **error
+);
+
+void
+axis_music_web_replace_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
+
 /* What the pages that move an album's files into the recycle folder say
  * (axis-music-duplicates.c, for Duplicates and for Remove and recycle its
  * files): "a, b and 3 more" (at most @most of @names); how long the

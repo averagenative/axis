@@ -252,6 +252,10 @@ typedef struct
 	 * album.c): its audio files probed, the owner's decision on them all,
 	 * and the files it takes placed file by file, as a series' are. */
 	gboolean         album;
+	/* (The same, task 8.15 of add-music-module) The album's files give way
+	 * to the download's, as a person confirmed (the target's @album_replace):
+	 * all of them, or none (replace_stage()). */
+	gboolean         replacing;
 	AxisBookFile    *book_reread;
 	gchar           *book_reread_sha;
 	/* A book handed to an ingest folder (stage 2, hand_over()): its
@@ -281,6 +285,7 @@ typedef struct
 } Run;
 
 static gboolean ask_again(Run *run, GError **error);
+static gboolean place_holds(AxisVolumeGuard *guard, gchar **parts, guint n, gint64 inode, gboolean *unknown);
 
 /* The role of a run's one main file: a film's, or a book's (the run of a
  * book, add-books-module).  A film's run never gives "book". */
@@ -2096,6 +2101,117 @@ tag_write(
 		proven, proven_sum, why);
 }
 
+/* A file of an album whose files are replaced (Run.replacing) that has its
+ * temporary name in its folder and waits for its name until every other one
+ * of the album has too (replace_stage()). */
+typedef struct
+{
+	gint64                    row;	/* import_file.id */
+	gint                      dir;	/* its folder, open; -1: none */
+	gchar                    *dest_dir;
+	gchar                    *name;
+	gchar                    *temp;
+	guint64                   ino;
+	gchar                    *mode;	/* its row's */
+	gchar                    *checksum;	/* nullable */
+	const AxisImportExisting *same;	/* (nullable) the old file, which has that very name */
+} Staged;
+
+static void
+staged_free(gpointer data)
+{
+	Staged *staged = data;
+
+	if (staged == NULL)
+		return;
+	if (staged->dir >= 0)
+		close(staged->dir);
+	g_free(staged->dest_dir);
+	g_free(staged->name);
+	g_free(staged->temp);
+	g_free(staged->mode);
+	g_free(staged->checksum);
+	g_free(staged);
+}
+
+/* The file @temp of @dir (@temp_ino) given @final_name: never over a file,
+ * but for @replaced_inode (not 0), the old file of that name, which has its
+ * name in the recycle folder already: the two names change places at once,
+ * then the temporary name (the old file's second name now) goes.  *@swapped:
+ * the new file has its name, whatever is returned. */
+static gboolean
+give_name(
+	Run          *run,
+	gint64        row,
+	gint          dir,
+	const gchar  *temp,
+	guint64       temp_ino,
+	const gchar  *final_name,
+	guint64       replaced_inode,
+	gboolean     *synced,
+	gboolean     *swapped,
+	GError      **error
+){
+	g_autoptr(GError) local = NULL;
+
+	*swapped = FALSE;
+	if (replaced_inode == 0)
+		return axis_volume_write_publish_synced(run->dest, dir, temp, temp_ino, final_name, synced, error);
+	if (!axis_volume_write_swap_synced(run->dest, dir, temp, temp_ino, final_name, replaced_inode, synced, error))
+		return FALSE;
+	*swapped = TRUE;
+	if (!set_step(run, row, "swapped", (gint64)temp_ino, error))
+		return FALSE;
+	if (!axis_volume_write_unlink_temp(run->dest, dir, temp, replaced_inode, FALSE, NULL, &local))
+		note(run, "The old file's temporary name stays beside the new one: %s", local->message);
+	return TRUE;
+}
+
+/* The row of a file that has its name now. */
+static gboolean
+record_named(
+	Run          *run,
+	gint64        row,
+	const gchar  *dest_dir,
+	const gchar  *row_mode,
+	guint64       ino,
+	gboolean      synced,
+	const gchar  *checksum,
+	GError      **error
+){
+	g_autofree gchar *id = axis_import_int_text(row);
+	g_autofree gchar *ino_text = axis_import_int_text((gint64)ino);
+	const gchar *kept = NOT_FLUSHED;
+	const gchar *more[4];
+
+	/* A copy that moves: its download's file is deleted later, once the
+	 * import is recorded, only if the folder that names the copy is on
+	 * the disk, and the folders that hold it (one this run made among
+	 * them); else it is kept, saying why. */
+	if (synced && g_strcmp0(row_mode, "move_copy") == 0 &&
+	    (run->folders_unsynced || !ancestors_flushed(run, dest_dir))) {
+		synced = FALSE;
+		kept = FOLDER_NOT_FLUSHED;
+	}
+	more[0] = id;
+	more[1] = ino_text;
+	more[2] = synced ? "true" : "false";
+	more[3] = kept;
+	if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET step = 'published', dest_inode = $2::bigint,"
+	        " temp_inode = $2::bigint, source_state = CASE mode WHEN 'move' THEN 'moved' WHEN 'move_copy' THEN"
+	        " CASE WHEN $3::boolean THEN 'pending' ELSE 'kept' END ELSE source_state END,"
+	        " note = CASE WHEN mode = 'move_copy' AND NOT $3::boolean THEN $4 ELSE note END"
+	        " WHERE id = $1::bigint", 4, more, NULL, error))
+		return FALSE;
+	if (checksum != NULL) {
+		more[1] = checksum;
+		if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET checksum = $2 WHERE id = $1::bigint", 2,
+		        more, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /*
  * The film's (or a sidecar's) file placed under its temporary name in @dir
  * and given @final_name.  @replaced_inode: for an upgrade to the same name,
@@ -2107,7 +2223,9 @@ tag_write(
  * disks), and when the owner says no, the file is placed as it came, by the
  * run's own mode, its reason on the row (import_file.untagged).  *@inode: the
  * placed file's.  On failure the temporary name is gone again (unless the
- * run crashed).
+ * run crashed).  With @staged (nullable), a file of an album that is
+ * replaced, it stops before the name is given: @staged says what waits
+ * under which temporary name, and commit_unit() gives it.
  */
 static gboolean
 place_one(
@@ -2119,6 +2237,7 @@ place_one(
 	const gchar           *final_name,
 	guint64                replaced_inode,
 	const AxisImportUnit  *tag_unit,
+	Staged                *staged,
 	guint64               *inode,
 	gchar                **checksum,
 	GError               **error
@@ -2131,11 +2250,11 @@ place_one(
 	/* A disk without room for the copy tagging makes (on one disk, where
 	 * the song is otherwise moved or linked, taking no room): the song is
 	 * filed as it came, saying why (tag_room()). */
-	gboolean tag = tag_unit != NULL && replaced_inode == 0 && run->untag_why == NULL;
+	gboolean tag = tag_unit != NULL && run->untag_why == NULL;
 	const gchar *row_mode = tag ? (mode_moves(run->mode) ? "move_copy" : "copy") : run->mode;
 	gboolean copy = mode_copies(row_mode);
 	gboolean move = g_strcmp0(row_mode, "move") == 0;
-	g_autofree gchar *untagged = tag_unit != NULL && replaced_inode == 0 && run->untag_why != NULL ?
+	g_autofree gchar *untagged = tag_unit != NULL && run->untag_why != NULL ?
 		g_strdup(run->untag_why) : NULL;
 	gint src_dir = -1;
 	gint src_fd = -1;
@@ -2301,57 +2420,27 @@ again:
 		goto fail;
 	if (!ask_again(run, &local))
 		goto fail;
-	if (replaced_inode > 0) {
-		/* The old file has its name in the recycle folder already: the two
-		 * names change places at once, then the temporary name (the old
-		 * file's second name now) goes. */
-		if (!axis_volume_write_swap_synced(run->dest, dir, temp, temp_ino, final_name, replaced_inode, &synced, &local))
-			goto fail;
-		swapped = TRUE;
-		if (!set_step(run, row, "swapped", (gint64)temp_ino, &local))
-			goto fail;
-		if (!axis_volume_write_unlink_temp(run->dest, dir, temp, replaced_inode, FALSE, NULL, &local)) {
-			note(run, "The old file's temporary name stays beside the new one: %s", local->message);
-			g_clear_error(&local);
-		}
-	} else if (!axis_volume_write_publish_synced(run->dest, dir, temp, temp_ino, final_name, &synced, &local)) {
-		goto fail;
+	if (staged != NULL) {
+		if (src_fd >= 0)
+			close(src_fd);
+		if (src_dir >= 0)
+			close(src_dir);
+		staged->row = row;
+		staged->temp = g_steal_pointer(&temp);
+		staged->ino = temp_ino;
+		staged->mode = g_strdup(row_mode);
+		staged->checksum = g_strdup(*checksum);
+		*inode = temp_ino;
+		return TRUE;
 	}
+	if (!give_name(run, row, dir, temp, temp_ino, final_name, replaced_inode, &synced, &swapped, &local))
+		goto fail;
 	if (src_fd >= 0)
 		close(src_fd);
 	if (src_dir >= 0)
 		close(src_dir);
-	{
-		const gchar *more[4];
-		g_autofree gchar *ino_text = axis_import_int_text((gint64)temp_ino);
-		const gchar *kept = NOT_FLUSHED;
-
-		/* A copy that moves: its download's file is deleted later, once the
-		 * import is recorded, only if the folder that names the copy is on
-		 * the disk, and the folders that hold it (one this run made among
-		 * them); else it is kept, saying why. */
-		if (synced && g_strcmp0(row_mode, "move_copy") == 0 &&
-		    (run->folders_unsynced || !ancestors_flushed(run, dest_dir))) {
-			synced = FALSE;
-			kept = FOLDER_NOT_FLUSHED;
-		}
-		more[0] = id;
-		more[1] = ino_text;
-		more[2] = synced ? "true" : "false";
-		more[3] = kept;
-		if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET step = 'published', dest_inode = $2::bigint,"
-		        " temp_inode = $2::bigint, source_state = CASE mode WHEN 'move' THEN 'moved' WHEN 'move_copy' THEN"
-		        " CASE WHEN $3::boolean THEN 'pending' ELSE 'kept' END ELSE source_state END,"
-		        " note = CASE WHEN mode = 'move_copy' AND NOT $3::boolean THEN $4 ELSE note END"
-		        " WHERE id = $1::bigint", 4, more, NULL, error))
-			return FALSE;
-		if (*checksum != NULL) {
-			more[1] = *checksum;
-			if (!axis_db_pool_exec(run->self->pool, "UPDATE import_file SET checksum = $2 WHERE id = $1::bigint", 2,
-			        more, NULL, error))
-				return FALSE;
-		}
-	}
+	if (!record_named(run, row, dest_dir, row_mode, temp_ino, synced, *checksum, error))
+		return FALSE;
 	*inode = temp_ino;
 	return step(run, "published", row, error);
 
@@ -3051,7 +3140,7 @@ place_film(
 		run->recycled++;
 	}
 	if (!place_one(run, film, run->film_row, run->film_fd, run->dest_dir, name->file,
-	        same != NULL ? (guint64)same->inode : 0, NULL, &inode, &checksum, &local))
+	        same != NULL ? (guint64)same->inode : 0, NULL, NULL, &inode, &checksum, &local))
 		goto fail;
 	run->film_inode = inode;
 	if (run->report != NULL)
@@ -3322,7 +3411,7 @@ place_sidecars(
 		}
 		g_ptr_array_add(names, g_strdup(name));
 		was_stranded = run->stranded;
-		if (!place_one(run, f, row, dir, dest_dir, name, 0, NULL, &inode, &checksum, &local)) {
+		if (!place_one(run, f, row, dir, dest_dir, name, 0, NULL, NULL, &inode, &checksum, &local)) {
 			close(dir);
 			if (run->crashed) {
 				g_propagate_error(error, local);
@@ -4671,7 +4760,9 @@ retire_list(
 		 * new file was placed (a yes, then a no once the new file is there,
 		 * would leave two copies): a run taken up again may be days later.
 		 * What is not let go stays beside the new file, and is said. */
-		if (!same && !(run->retired != NULL && was_retired(run, e)) && !was_let_go(run, e)) {
+		/* (An album that is replaced: asked before the first file went, and
+		 * finished now, so that no song keeps two.) */
+		if (!same && !run->replacing && !(run->retired != NULL && was_retired(run, e)) && !was_let_go(run, e)) {
 			g_autofree gchar *scope = NULL;
 			g_autofree gchar *who = NULL;
 			g_autofree gchar *reason = NULL;
@@ -4705,6 +4796,10 @@ retire_list(
 		}
 		if (e->volume_id != run->root->volume_id) {
 			other = axis_volume_guard_acquire(run->self->storage, e->volume_id, AXIS_VOLUME_INTENT_WRITE, &local);
+			if (other == NULL && run->replacing) {
+				g_propagate_error(error, g_steal_pointer(&local));
+				return FALSE;
+			}
 			if (other == NULL) {
 				note(run, "The old file stays in the library beside the new one: its disk cannot be written now (%s).",
 					local->message);
@@ -4717,13 +4812,19 @@ retire_list(
 			dir = open_below(root, parts, n - 1, axis_volume_guard_get_dev(guard), &local);
 		if (root >= 0)
 			close(root);
+		if (dir < 0 && run->replacing) {
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
 		if (dir < 0) {
 			note(run, "The old file stays in the library beside the new one: its folder cannot be opened (%s).",
 				local->message);
 			continue;
 		}
-		/* Its subtitles first: the new file's come after. */
-		if (!retire_sidecars(run, guard, dir, e->root_path, e->root_id, e->volume_id, dir_stored, stem, ours, error)) {
+		/* Its subtitles first: the new file's come after.  (An album's songs
+		 * have none; a lyrics file beside a song stays.) */
+		if (!run->replacing && !retire_sidecars(run, guard, dir, e->root_path, e->root_id, e->volume_id, dir_stored, stem, ours,
+		    error)) {
 			close(dir);
 			return FALSE;
 		}
@@ -4738,7 +4839,8 @@ retire_list(
 				moved_unrecorded(run, e->rel_path, error, g_steal_pointer(&local));
 				return FALSE;
 			}
-			if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_UNAVAILABLE) && guard == run->dest) {
+			if (run->replacing || (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_UNAVAILABLE) &&
+			    guard == run->dest)) {
 				close(dir);
 				g_propagate_error(error, g_steal_pointer(&local));
 				return FALSE;
@@ -6520,6 +6622,7 @@ note_row(
  * waits or is blocked (recorded). */
 static gboolean album_refused(Run *run, GError **error);
 static gboolean album_left(Run *run, gboolean settled, GError **error);
+static gboolean replace_not_done(Run *run, const gchar *why, GError **error);
 static gboolean album_resumed_end(Run *run, GError **error);
 static gboolean disc_go(Run *run, gint disc_index, guint title, gboolean *placed, GError **error);
 static gboolean disc_next_unplaced(Run *run, gint *disc_index, guint *title, gboolean *gone);
@@ -6857,14 +6960,106 @@ same_name_in(
 	return NULL;
 }
 
+/* Whether the old file @same of an album that is replaced has its name in the
+ * recycle folder from an earlier run of this import, which died before the
+ * new file took its place: that name serves, and no second one is made. */
+static gboolean
+linked_before(
+	Run                       *run,
+	const AxisImportExisting  *same,
+	const gchar               *original,
+	gboolean                  *linked,
+	GError                   **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autofree gchar *volume = axis_import_int_text(run->root->volume_id);
+	g_autofree gchar *inode = axis_import_int_text(same->inode);
+	const gchar *params[4];
+	guint i;
+
+	*linked = FALSE;
+	params[0] = id;
+	params[1] = volume;
+	params[2] = inode;
+	params[3] = original;
+	if (!axis_db_pool_exec(run->self->pool, "SELECT recycle_path FROM import_recycle WHERE import_id = $1::bigint"
+	        " AND volume_id = $2::bigint AND inode = $3::bigint AND original_path = $4 AND state = 'kept'"
+	        " AND recycle_path IS NOT NULL ORDER BY id", 4, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows) && !*linked; i++) {
+		g_auto(GStrv) parts = stored_parts(axis_db_result_get_text(rows, i, 0));
+		gboolean unknown = FALSE;
+
+		*linked = parts != NULL && g_strv_length(parts) > 0 &&
+			place_holds(run->dest, parts, g_strv_length(parts), same->inode, &unknown);
+	}
+	return TRUE;
+}
+
+/* The old file @same, @name of the folder @dir, given its name in the recycle
+ * folder, so that it is never without one when the new file takes its name. */
+static gboolean
+link_old(
+	Run                       *run,
+	gint                       dir,
+	const gchar               *name,
+	const gchar               *rel,
+	const AxisImportExisting  *same,
+	GError                   **error
+){
+	g_auto(GStrv) where = recycle_where(run->root->rel_path, rel);
+	g_autofree gchar *original = original_stored(run->root->rel_path, rel);
+	g_autofree gchar *recycle_name = NULL;
+	g_autofree gchar *path = NULL;
+	gint64 recycle = 0;
+	Kept k;
+
+	if (run->replacing) {
+		gboolean linked = FALSE;
+
+		if (!linked_before(run, same, original, &linked, error))
+			return FALSE;
+		if (linked) {
+			run->recycled++;
+			return TRUE;
+		}
+	}
+	if (where == NULL) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
+		return FALSE;
+	}
+	if (!recycle_row(run, run->root->volume_id, original, same->inode, same->size, "linked", &recycle, error))
+		return FALSE;
+	if (!axis_volume_write_retire(run->dest, dir, name, (guint64)same->inode, (const gchar *const *)where,
+	        run->settings.dir_mode, AXIS_VOLUME_RETIRE_LINK, &recycle_name, error)) {
+		recycle_forget(run, recycle, NULL);
+		return FALSE;
+	}
+	path = recycle_stored(where, recycle_name);
+	memset(&k, 0, sizeof(k));
+	k.run = run;
+	k.row = recycle;
+	k.path = path;
+	/* Not recorded: its row stays 'moving', and the next run's
+	 * recover_recycled() finds the name. */
+	if (!record_kept(&k, error))
+		return FALSE;
+	run->recycled++;
+	return TRUE;
+}
+
 /* One file placed in the season's folder (made when needed); *@dir: that
  * folder, open; *@dest_dir: its stored form.  On failure the library is as
- * it was for this file. */
+ * it was for this file.  With @staged (nullable; an album that is replaced)
+ * the file has its temporary name only, and nothing of the library was
+ * touched. */
 static gboolean
 place_unit(
 	Run                   *run,
 	AxisImportPlan        *plan,
 	const AxisImportName  *name,
+	Staged                *staged,
 	gint                  *dir,
 	gchar                **dest_dir,
 	guint64               *inode,
@@ -6873,13 +7068,11 @@ place_unit(
 	AxisImportFound *f = plan->found;
 	g_autofree gchar *rel = NULL;
 	g_autofree gchar *checksum = NULL;
-	g_autofree gchar *recycle_name = NULL;
 	g_autofree gchar *series_stored = NULL;
 	g_autofree gchar *season_stored = NULL;
 	const AxisImportExisting *same;
 	gint series_fd = -1;
 	gint season_fd = -1;
-	gint64 recycle = 0;
 	GError *local = NULL;
 
 	*dir = -1;
@@ -7011,42 +7204,31 @@ place_unit(
 			"take it from there too", same->also);
 		goto fail;
 	}
-	if (same != NULL) {
-		/* An upgrade to the same name: the old file gets its name in the
-		 * recycle folder first, so that it is never without one. */
-		g_auto(GStrv) where = recycle_where(run->root->rel_path, rel);
-		g_autofree gchar *original = original_stored(run->root->rel_path, rel);
-		gboolean ok;
+	/* An upgrade to the same name: the old file gets its name in the recycle
+	 * folder first, so that it is never without one. */
+	if (same != NULL && staged == NULL && !link_old(run, season_fd, name->file, rel, same, &local))
+		goto fail;
+	/* (An album that is replaced: a file of the name that no one said may go
+	 * is found before anything of the album goes.) */
+	if (staged != NULL) {
+		struct stat st;
 
-		if (where == NULL || !recycle_row(run, run->root->volume_id, original, same->inode, same->size, "linked",
-		        &recycle, &local))
-			goto fail;
-		if (!axis_volume_write_retire(run->dest, season_fd, name->file, (guint64)same->inode,
-		        (const gchar *const *)where, run->settings.dir_mode, AXIS_VOLUME_RETIRE_LINK, &recycle_name, &local)) {
-			recycle_forget(run, recycle, NULL);
+		if (same == NULL && fstatat(season_fd, name->file, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+			g_autofree gchar *shown = g_utf8_make_valid(name->file, -1);
+
+			g_set_error(&local, G_IO_ERROR, G_IO_ERROR_EXISTS, "%s is in its folder already, and it is not the file "
+				"that this one replaces", shown);
 			goto fail;
 		}
-		{
-			g_autofree gchar *path = recycle_stored(where, recycle_name);
-			Kept k;
-
-			memset(&k, 0, sizeof(k));
-			k.run = run;
-			k.row = recycle;
-			k.path = path;
-			/* Not recorded: its row stays 'moving', and the next run's
-			 * recover_recycled() finds the name. */
-			ok = record_kept(&k, &local);
-		}
-		if (!ok)
-			goto fail;
-		run->recycled++;
+		staged->same = same;
+		staged->name = g_strdup(name->file);
+		staged->dest_dir = g_strdup(*dest_dir);
 	}
 	if (!place_one(run, f, f->row_id, season_fd, *dest_dir, name->file, same != NULL ? (guint64)same->inode : 0,
 	        run->album && plan->unit != NULL && plan->unit->album_tags && run->owner != NULL &&
-	        run->owner->info->album_tag != NULL ? plan->unit : NULL, inode, &checksum, &local))
+	        run->owner->info->album_tag != NULL ? plan->unit : NULL, staged, inode, &checksum, &local))
 		goto fail;
-	if (run->report != NULL)
+	if (run->report != NULL && staged == NULL)
 		run->report->placed++;
 	*dir = season_fd;
 	return TRUE;
@@ -7059,6 +7241,39 @@ fail:
 		undo_folders(run);
 	g_propagate_error(error, local);
 	return FALSE;
+}
+
+/* A file that waits under its temporary name (place_unit() with @staged)
+ * given its name: the old file of that very name has one in the recycle
+ * folder first.  Another name of the old file is retired once the new one is
+ * the song's (retire_list()). */
+static gboolean
+commit_unit(
+	Run           *run,
+	const Staged  *staged,
+	GError       **error
+){
+	gboolean synced = TRUE;
+	gboolean swapped = FALSE;
+
+	if (!step(run, "replacing", staged->row, error))
+		return FALSE;
+	if (staged->same != NULL) {
+		g_autofree gchar *stored = stored_of(staged->name);
+		g_autofree gchar *rel = g_strconcat(staged->dest_dir, "/", stored, NULL);
+
+		if (!link_old(run, staged->dir, staged->name, rel, staged->same, error) ||
+		    !step(run, "old_linked", staged->row, error))
+			return FALSE;
+	}
+	if (!give_name(run, staged->row, staged->dir, staged->temp, staged->ino, staged->name, staged->same != NULL ?
+	        (guint64)staged->same->inode : 0, &synced, &swapped, error) ||
+	    !step(run, "named", staged->row, error) ||
+	    !record_named(run, staged->row, staged->dest_dir, staged->mode, staged->ino, synced, staged->checksum, error))
+		return FALSE;
+	if (run->report != NULL)
+		run->report->placed++;
+	return step(run, "published", staged->row, error);
 }
 
 /* One placed file recorded: the index, the owner's links to its episodes,
@@ -7203,7 +7418,7 @@ place_unit_subtitles(
 		if (copy < 0)
 			continue;
 		was_stranded = run->stranded;
-		if (!place_one(run, f, f->row_id, copy, dest_dir, name, 0, NULL, &inode, &checksum, &local)) {
+		if (!place_one(run, f, f->row_id, copy, dest_dir, name, 0, NULL, NULL, &inode, &checksum, &local)) {
 			close(copy);
 			if (run->crashed || (local->domain == AXIS_STORAGE_ERROR && (local->code == AXIS_STORAGE_ERROR_UNAVAILABLE ||
 			    local->code == AXIS_STORAGE_ERROR_READ_ONLY))) {
@@ -7263,7 +7478,9 @@ finish_units(
 	GError      **error
 ){
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
-	g_autofree gchar *retention = axis_import_int_text(run->settings.retention_s);
+	/* (Kept as long as the page that a person confirmed said, at least.) */
+	g_autofree gchar *retention = axis_import_int_text(run->replacing ? MAX(run->settings.retention_s,
+		run->target->album_replace_kept_s) : run->settings.retention_s);
 	g_autofree gchar *text = NULL;
 	gboolean complete = failures == NULL || failures[0] == '\0';
 	guint total = run->units.plans->len;
@@ -7321,7 +7538,7 @@ finish_units(
 	f.retention = retention;
 	f.complete = complete;
 	f.finished = TRUE;
-	f.kind = complete ? "imported" : "import_blocked";
+	f.kind = complete ? (run->replacing ? "upgraded" : "imported") : "import_blocked";
 	f.text = text;
 	if (!axis_db_pool_transact(run->self->pool, "recording an import", finish_work, &f, error))
 		return FALSE;
@@ -7912,6 +8129,11 @@ album_folders_hold(
 			"counted in it when it asked, so it is not the same folder. Nothing was filed, and Axis has not touched "
 			"your folders. Once the Music folder's next scan has seen your folders as they are now, select Retry the "
 			"import, and Axis asks again.", shown);
+	} else if (look.unknown > 0 && run->replacing) {
+		g_autofree gchar *names = look_names(&look);
+
+		text = g_strdup_printf("The album's folder %s has songs that Axis has not read yet (%s). Scan the library, then "
+			"open this import's page again.", shown, names);
 	} else if (look.unknown > 0) {
 		g_autofree gchar *names = look_names(&look);
 
@@ -7952,7 +8174,257 @@ album_folders_hold(
 	if (text == NULL)
 		return TRUE;
 	*held = TRUE;
+	if (run->replacing)
+		return replace_not_done(run, text, error);
 	return block_one(run, "music_folder_unread", FALSE, text, error);
+}
+
+/* ── An album's files replaced (task 8.15 of add-music-module) ──── */
+
+/*
+ * An album's files give way to a download's only as a person confirmed on the
+ * page that names them (the target's album_replace), and all of them or none:
+ *
+ *  1. Each old file is looked at on its disk: the very file, of its size, with
+ *     one name.  Each new name must be free, or the old file's own.  Anything
+ *     else, and the import ends as it had ended before the person's press,
+ *     with nothing replaced (replace_not_done()).
+ *  2. Every new file is moved, linked or copied into the album's folder under
+ *     a temporary name, with its tags (replace_stage()).  What fails here is
+ *     undone, and tried again; no file of the album was touched.
+ *  3. Then song by song: the new file gets its name (one that the old file
+ *     has: the old file has a name in the recycle folder first, and the two
+ *     change places in one step), the song's record names it, and the old
+ *     file goes to the recycle folder.  A song is never without a file.
+ *
+ * A run that ends inside 3 (a crash, a disk that went away) is finished by the
+ * next one, which begins at 2 for the songs that are left.
+ */
+
+/* Ended with nothing replaced, as the import had ended before: @why. */
+static gboolean
+replace_not_done(
+	Run          *run,
+	const gchar  *why,
+	GError      **error
+){
+	g_free(run->units.summary);
+	run->units.summary = g_strdup(why);
+	return album_left(run, TRUE, error);
+}
+
+/* What failed while the album was replaced, @done of its songs replaced: tried
+ * again, then a person is asked (retry; or dismiss, and it stays as it is). */
+static gboolean
+replace_failed(
+	Run      *run,
+	guint     done,
+	GError   *failure,
+	GError  **error
+){
+	guint total = run->units.plans->len;
+	g_autofree gchar *stands = NULL;
+	g_autofree gchar *text = NULL;
+	gboolean ok;
+
+	if (run->crashed || stopped_by_job(run, failure)) {
+		g_propagate_error(error, failure);
+		return FALSE;
+	}
+	/* What waits under a temporary name goes back now, when it can; the next
+	 * run does it otherwise. */
+	if (!storage_gone(failure)) {
+		g_autoptr(GError) local = NULL;
+		gboolean film = FALSE;
+
+		if (!recover(run, &film, &local))
+			g_debug("import %" G_GINT64_FORMAT ": what waits is put back by the next run: %s", run->import_id,
+				local != NULL ? local->message : "?");
+		if (done == 0)
+			undo_folders(run);
+	}
+	stands = done == 0 ? g_strdup("No file of the album was replaced yet.") : g_strdup_printf("%u of the album's %u "
+		"songs have their new file, and the other %u still have their old one. Each song has a whole file.", done,
+		total, total - done);
+	if (storage_gone(failure)) {
+		text = g_strdup_printf("A disk went away or became read-only while the album's files were being replaced: %s "
+			"%s Axis goes on by itself once the disk is back.", failure->message, stands);
+		ok = wait_for(run, failure->code == AXIS_STORAGE_ERROR_READ_ONLY ? "volume_read_only" : "volume_offline", text,
+			60, FALSE, error);
+	} else if (run->attempts + 1 < AXIS_IMPORT_PLACE_ATTEMPTS) {
+		text = g_strdup_printf("Replacing the album's files stopped: %s %s Axis tries again in a minute.",
+			failure->message, stands);
+		ok = wait_for(run, "place_failed", text, PLACE_RETRY_S, TRUE, error);
+	} else {
+		text = g_strdup_printf("Replacing the album's files stopped %d times: %s %s Put right what stops it, then "
+			"select Retry the import, and Axis goes on where it stopped. If you dismiss the import, the album stays as "
+			"it is now.", run->attempts + 1, failure->message, stands);
+		ok = block_one(run, "place_failed", FALSE, text, error);
+	}
+	g_error_free(failure);
+	return ok;
+}
+
+/* Whether the old file @e is on its disk as it was confirmed: *@why when not
+ * (%FALSE: it could not be looked at now). */
+static gboolean
+old_file_as_confirmed(
+	Run                       *run,
+	const AxisImportExisting  *e,
+	gchar                    **why,
+	GError                   **error
+){
+	g_autoptr(AxisVolumeGuard) other = NULL;
+	g_auto(GStrv) parts = stored_parts(e->rel_path);
+	g_autofree gchar *shown = axis_library_name_display(e->rel_path);
+	g_autoptr(GError) local = NULL;
+	AxisVolumeGuard *guard = run->dest;
+	guint n = parts != NULL ? g_strv_length(parts) : 0;
+	struct stat st;
+	gint root;
+	gint dir;
+	gint got;
+	gint err;
+
+	*why = NULL;
+	if (n == 0) {
+		*why = g_strdup_printf("The recorded path of %s is not valid.", shown);
+		return TRUE;
+	}
+	if (e->volume_id != run->root->volume_id) {
+		other = axis_volume_guard_acquire(run->self->storage, e->volume_id, AXIS_VOLUME_INTENT_WRITE, error);
+		if (other == NULL)
+			return FALSE;
+		guard = other;
+	}
+	root = axis_volume_guard_open_dir(guard, e->root_path, error);
+	if (root < 0)
+		return FALSE;
+	dir = open_below(root, parts, n - 1, axis_volume_guard_get_dev(guard), &local);
+	close(root);
+	if (dir < 0) {
+		*why = g_strdup_printf("The folder of %s cannot be opened (%s).", shown, local->message);
+		return TRUE;
+	}
+	got = fstatat(dir, parts[n - 1], &st, AT_SYMLINK_NOFOLLOW);
+	err = errno;
+	close(dir);
+	if (got != 0) {
+		*why = g_strdup_printf("%s is not where the library has it (%s).", shown, g_strerror(err));
+	} else if (!S_ISREG(st.st_mode) || (gint64)st.st_ino != e->inode || (gint64)st.st_size != e->size) {
+		*why = g_strdup_printf("%s is not the file that was there when you confirmed.", shown);
+	} else if (st.st_nlink > 1) {
+		/* (The name that an earlier run of this import gave it in the recycle
+		 * folder does not count.) */
+		g_autofree gchar *original = original_stored(e->root_path, e->rel_path);
+		gboolean linked = FALSE;
+
+		if (guard == run->dest && !linked_before(run, e, original, &linked, error))
+			return FALSE;
+		if (st.st_nlink > (linked ? 2 : 1))
+			*why = g_strdup_printf("%s has another name on its disk (a hard link, as a download that still seeds has).",
+				shown);
+	}
+	return TRUE;
+}
+
+/* 1. of the above.  *@why: what stops it. */
+static gboolean
+replace_look(
+	Run     *run,
+	gchar  **why,
+	GError **error
+){
+	guint first = 0;
+	guint i;
+	guint k;
+
+	*why = NULL;
+	for (i = 0; i < run->units.plans->len; i++) {
+		const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+
+		if (plan->unit->existing->len == 0) {
+			*why = g_strdup_printf("%s has no file of the album to replace now.", plan->unit->label);
+			return TRUE;
+		}
+		for (k = 0; k < plan->unit->existing->len; k++) {
+			if (!old_file_as_confirmed(run, g_ptr_array_index(plan->unit->existing, k), why, error))
+				return FALSE;
+			if (*why != NULL)
+				return TRUE;
+		}
+	}
+	/* The songs whose new file has the old one's name first: on a filesystem
+	 * that cannot swap two names, the first one stops it, with nothing of the
+	 * album touched. */
+	for (i = 0; i < run->units.plans->len; i++) {
+		AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+		const AxisImportUnit *u = plan->unit;
+		g_autofree gchar *raw = g_strjoin("/", u->album_artist, u->album_folder, u->album_disc != NULL ?
+			u->album_disc : u->album_file, u->album_disc != NULL ? u->album_file : NULL, NULL);
+		g_autofree gchar *rel = stored_of(raw);
+
+		if (same_name_in(plan->unit->existing, run->root->id, rel) == NULL)
+			continue;
+		(void)g_ptr_array_steal_index(run->units.plans, i);
+		g_ptr_array_insert(run->units.plans, (gint)first++, plan);
+	}
+	return TRUE;
+}
+
+/* 2. of the above: the album's files, but those an earlier run replaced
+ * (@placed), each under its temporary name.  *@staged: one for each plan,
+ * %NULL for one that is done.  %FALSE: a failure (@error), or what a plugin
+ * said (Run.refused). */
+static gboolean
+replace_stage(
+	Run         *run,
+	GPtrArray   *placed,
+	GPtrArray  **staged,
+	GError     **error
+){
+	g_autoptr(GPtrArray) out = g_ptr_array_new_with_free_func(staged_free);
+	guint i;
+
+	for (i = 0; i < run->units.plans->len; i++) {
+		AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
+		const Placed *p = placed_by_id(placed, plan->found->row_id);
+		AxisImportName name;
+		Staged *one;
+		guint64 inode = 0;
+		gint dir = -1;
+		g_autofree gchar *dest_dir = NULL;
+		gboolean ok;
+
+		if (p != NULL && (p->library_file_id > 0 || g_strcmp0(p->step, "published") == 0)) {
+			g_ptr_array_add(out, NULL);
+			continue;
+		}
+		if (cancelled(run, error))
+			return FALSE;
+		if (plan->found->row_id <= 0) {
+			g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "%s came into the download after the "
+				"import read it.", plan->found->name);
+			return FALSE;
+		}
+		one = g_new0(Staged, 1);
+		one->dir = -1;
+		g_ptr_array_add(out, one);
+		memset(&name, 0, sizeof(name));
+		ok = name_unit(run, plan, &name, error) &&
+			record_replaces(run, plan->found->row_id, plan->unit->existing, error);
+		if (ok) {
+			run->asking = plan->unit->existing;
+			ok = place_unit(run, plan, &name, one, &dir, &dest_dir, &inode, error);
+			run->asking = NULL;
+		}
+		axis_import_name_clear(&name);
+		if (!ok)
+			return FALSE;
+		one->dir = dir;
+	}
+	*staged = g_steal_pointer(&out);
+	return step(run, "staged", 0, error);
 }
 
 /*
@@ -8006,23 +8478,47 @@ run_units(
 ){
 	g_autofree gchar *album_dest = NULL;
 	g_autoptr(GPtrArray) placed = NULL;
+	g_autoptr(GPtrArray) staged = NULL;
 	g_autoptr(GString) failures = g_string_new(NULL);
 	gboolean go = FALSE;
+	gboolean begun = FALSE;
 	guint done = 0;
 	guint failed = 0;
 	guint i;
 	GError *local = NULL;
 
+	run->replacing = run->album && run->target->album_replace;
 	if (!decide_units(run, &go, error))
 		return FALSE;
 	if (!go)
 		return TRUE;
+	/* (Its files are being replaced since an earlier run: that is finished,
+	 * and nothing is asked of it again.) */
+	if (run->replacing) {
+		placed = load_placed(run, error);
+		if (placed == NULL)
+			return FALSE;
+		for (i = 0; i < placed->len; i++) {
+			const Placed *p = g_ptr_array_index(placed, i);
+
+			begun = begun || p->library_file_id > 0 || p->step != NULL;
+		}
+		g_clear_pointer(&placed, g_ptr_array_unref);
+	}
+	if (run->replacing && !begun) {
+		g_autofree gchar *why = NULL;
+
+		if (!replace_look(run, &why, &local))
+			return replace_failed(run, 0, local, error);
+		if (why != NULL)
+			return replace_not_done(run, why, error);
+	}
 	/* The album's folder on disk, and a person's folders that its songs go
 	 * beside, as they are now: a song there that no one counted (one the
 	 * index has not seen yet), a folder of a person's that is gone or is
 	 * another, holds the import whatever a person said before
 	 * (album_folders_hold()). */
-	if (run->album && run->target->album_own_inodes != NULL && run->units.plans->len > 0) {
+	if (run->album && !begun && run->target->album_own_inodes != NULL && run->units.plans->len > 0) {
 		const AxisImportPlan *first = g_ptr_array_index(run->units.plans, 0);
 		gboolean held = FALSE;
 
@@ -8035,7 +8531,8 @@ run_units(
 		const AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
 
 		/* (A file an earlier run placed was asked about then.) */
-		if (run->kept != NULL && plan->found->path != NULL && g_hash_table_contains(run->kept, plan->found->path))
+		if (begun || (run->kept != NULL && plan->found->path != NULL &&
+		    g_hash_table_contains(run->kept, plan->found->path)))
 			continue;
 		if (!ask_replaces(run, plan->upgrade ? plan->unit->existing : NULL, &go, error))
 			return FALSE;
@@ -8078,6 +8575,21 @@ run_units(
 	run->root_fd = axis_volume_guard_open_dir(run->dest, run->root->rel_path, error);
 	if (run->root_fd < 0)
 		return FALSE;
+	if (run->replacing && !replace_stage(run, placed, &staged, &local)) {
+		for (i = 0; i < placed->len; i++)
+			done += ((const Placed *)g_ptr_array_index(placed, i))->library_file_id > 0;
+		if (run->refused != AXIS_PLUGIN_GUARD_PASS && !run->crashed) {
+			gboolean waits = FALSE;
+			gboolean film = FALSE;
+
+			g_clear_error(&local);
+			/* (Nothing keeps a temporary name while a person is asked.) */
+			if (!recover(run, &film, error))
+				return FALSE;
+			return guarded(run, run->refused, run->refused_scope, run->refused_who, run->refused_reason, &waits, error);
+		}
+		return replace_failed(run, done, local, error);
+	}
 	for (i = 0; i < run->units.plans->len; i++) {
 		AxisImportPlan *plan = g_ptr_array_index(run->units.plans, i);
 		Placed *p = placed_by_id(placed, plan->found->row_id);
@@ -8088,7 +8600,8 @@ run_units(
 		gint dir = -1;
 		gboolean resumed = FALSE;
 
-		if (cancelled(run, error))
+		/* (Not between two songs of an album that is replaced: a rename each.) */
+		if (!run->replacing && cancelled(run, error))
 			return FALSE;
 		if (plan->found->row_id <= 0) {
 			note(run, "%s appeared after the import began and was left.", plan->found->name);
@@ -8105,7 +8618,13 @@ run_units(
 				(guint64)MAX(p->dest_inode, 0), plan->unit->label);
 
 			dir = open_dest_dir(run, p->dest_dir, &local);
-			if (dir >= 0 && axis_library_name_decode(p->dest_name, &name)) {
+			if (dir < 0 && run->replacing)
+				return replace_failed(run, done, local, error);
+			if (run->replacing && !retire_list(run, retire, p->library_file_id, &local)) {
+				close(dir);
+				return replace_failed(run, done, local, error);
+			}
+			if (!run->replacing && dir >= 0 && axis_library_name_decode(p->dest_name, &name)) {
 				if (!retire_list(run, retire, p->library_file_id, error) ||
 				    !place_unit_subtitles(run, plan, dir, p->dest_dir, name->str, placed, error)) {
 					close(dir);
@@ -8138,6 +8657,15 @@ run_units(
 			}
 			dest_dir = g_strdup(p->dest_dir);
 			file_name = g_strdup(name->str);
+		} else if (staged != NULL) {
+			Staged *one = g_ptr_array_index(staged, i);
+
+			if (!commit_unit(run, one, &local))
+				return replace_failed(run, done, local, error);
+			dir = one->dir;
+			one->dir = -1;
+			dest_dir = g_strdup(one->dest_dir);
+			file_name = g_strdup(one->name);
 		} else {
 			AxisImportName name;
 
@@ -8157,7 +8685,7 @@ run_units(
 				return FALSE;
 			}
 			run->asking = plan->upgrade ? plan->unit->existing : NULL;
-			go = place_unit(run, plan, &name, &dir, &dest_dir, &inode, &local);
+			go = place_unit(run, plan, &name, NULL, &dir, &dest_dir, &inode, &local);
 			run->asking = NULL;
 			if (!go) {
 				axis_import_name_clear(&name);
@@ -8199,8 +8727,11 @@ run_units(
 			axis_import_name_clear(&name);
 		}
 		/* In place: the rest only adds to the library. */
-		if (!link_unit(run, plan, dir, dest_dir, file_name, &library_id, error)) {
+		if (!link_unit(run, plan, dir, dest_dir, file_name, &library_id, &local)) {
 			close(dir);
+			if (run->replacing)
+				return replace_failed(run, done, local, error);
+			g_propagate_error(error, local);
 			return FALSE;
 		}
 		{
@@ -8208,8 +8739,11 @@ run_units(
 				(guint64)MAX(p->dest_inode, 0), plan->unit->label) : NULL;
 
 			if ((recorded != NULL ? recorded->len > 0 : plan->upgrade) &&
-			    !retire_list(run, recorded != NULL ? recorded : plan->unit->existing, library_id, error)) {
+			    !retire_list(run, recorded != NULL ? recorded : plan->unit->existing, library_id, &local)) {
 				close(dir);
+				if (run->replacing)
+					return replace_failed(run, done + 1, local, error);
+				g_propagate_error(error, local);
 				return FALSE;
 			}
 		}
@@ -9505,7 +10039,8 @@ album_left(
 
 	/* (An import of a folder put into an import folder has no download.) */
 	text = g_strcmp0(run->kind, "folder") == 0 ? g_strdup_printf("Nothing filed: %s Its files were left where they "
-		"are.", said) : g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is "
+		"are.", said) : run->replacing ? g_strdup_printf("No file of the album was replaced. %s The download was left with "
+		"its client.", said) : g_strdup_printf("Nothing filed: %s The download was left with its client, and its release is "
 		"not put on the blocklist.", said);
 	cut = axis_import_text_cut(text, 2000);
 	params[0] = id;
@@ -9592,6 +10127,14 @@ album_resumed_end(
 	text = g_strdup_printf("Partly imported: %u %s of this download %s in the library. Axis files nothing more from it "
 		"now: %s The download was left with its client, and its release is not put on the blocklist. Retry the import "
 		"once that is put right.", filed, filed == 1 ? "song" : "songs", filed == 1 ? "is" : "are", said);
+	if (run->replacing) {
+		g_free(text);
+		text = g_strdup_printf("%u of the album's songs %s the file of this download now, and Axis replaces no more: %s "
+			"Each song has a whole file. Retry the import once that is put right, or dismiss it to leave the album as it "
+			"is.", filed, filed == 1 ? "has" : "have", said);
+		g_free(retention);
+		retention = axis_import_int_text(MAX(run->settings.retention_s, run->target->album_replace_kept_s));
+	}
 	params[0] = id;
 	params[1] = text;
 	memset(&f, 0, sizeof(f));

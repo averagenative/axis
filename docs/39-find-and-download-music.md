@@ -480,10 +480,12 @@ release. For example, a search that finds
 **Lossless**, grabs the FLAC torrent: its format comes first, so the
 preference for Usenet doesn't lift the MP3 above it.
 
-Axis never replaces an album that it has with a better release by itself.
-Once a release is grabbed, the album's search stops until that download is
-gone. Under **MP3 first**, a FLAC release taken after the wait stays, even
-when an MP3 V0 release turns up later.
+Axis never replaces an album that it has with a better release by itself. You
+can do it: see [Replace an album's files with a
+download's](#replace-an-albums-files-with-a-downloads). Once a release is
+grabbed, the album's search stops until that download is gone. Under **MP3
+first**, a FLAC release taken after the wait stays, even when an MP3 V0
+release turns up later.
 
 ## How Axis files an album
 
@@ -532,7 +534,8 @@ import ends **Partly imported**, the download stays with its download
 client, and its release isn't put on the blocklist. A download of an album
 that has every song already files nothing: its import is closed, the
 download stays with its download client, and its release isn't put on the
-blocklist.
+blocklist. If you grabbed that download yourself and prefer its files, see
+[Replace an album's files with a download's](#replace-an-albums-files-with-a-downloads).
 
 When you grabbed a release yourself, with **Grab this one** or **Grab it
 by force**, what you set aside at the grab stays set aside at the import:
@@ -1460,6 +1463,62 @@ because the download was removed at its download client, nothing waits
 for the import any more: Axis closes it and says why on the **Imports**
 page, and the album's next download is imported.
 
+## Replace an album's files with a download's
+
+Axis never replaces a song's file by itself. When you find a release that you
+prefer to the files that you have, you can replace all of the album's files
+with it:
+
+1. On the album's page, select **Search by hand**, and grab the release with
+   **Grab this one**.
+2. Wait until the download is finished. Because the album has every song
+   already, Axis files nothing, and closes the import.
+3. Open the import's page. The card **Use these files for the album** is
+   there for administrators. Select **Replace this album's files with these**.
+4. Read the page. It says which file goes and which one takes its place, with
+   the format and the size of each, the name that each new file gets, how
+   long the recycle folder keeps the old files, and what happens to the tags.
+5. Select **Replace the album's files**.
+
+Axis then does it in the background. It first makes every new file ready in
+the album's folder, and replaces none if one of them fails. Then it replaces
+the songs one after the other. The songs stay the same songs in Axis. Other
+files in the album's folder, such as the cover and lyrics, stay.
+
+The old files go to the recycle folder of their disk (`.axis-recycle` at its
+top) for the time in **Keep files replaced by an upgrade for**, two days by
+default. To get them back in that time, copy them from there by hand: the
+import's page lists where each one is. Axis has no button that puts them
+back.
+
+If Axis or a disk stops in the middle, each song has one whole file, the old
+one or the new one, and Axis finishes the rest when it can. If it fails three
+times, the import waits for you: select **Retry the import**, or dismiss it to
+leave the album as it is.
+
+### When Axis doesn't offer it
+
+The card isn't there for a download that Axis grabbed by itself, or for an
+album that lacks a song: such an album gets only the songs that it lacks. The
+card is there without its button, and says why, when:
+
+- the download doesn't have exactly one file for each song of the album, or a
+  file doesn't surely fit its song by title and length;
+- a file of the album has another name on its disk (a hard link), such as one
+  that a torrent still seeds;
+- a new file would get the name of another file. Rename the album's files
+  first: see [Rename albums to the naming
+  choice](#rename-albums-to-the-naming-choice);
+- **Keep files replaced by an upgrade for** is `0`, because nobody could get
+  the old files back;
+- **Read-only storage** is on;
+- Fix tags or Rename albums is working on the album, or another download or
+  import of it is open;
+- the download isn't there any more.
+
+When something changes after you confirm, such as a file of the album, Axis
+replaces nothing, says so on the import's page, and offers it again.
+
 ## Choose the release whose songs count
 
 An album often has several releases: the first pressing, a deluxe edition
@@ -1922,6 +1981,16 @@ it.
   `tests/test-volume-write.c`. The album's
   line, the notice and the setting's card are covered by
   `tests/test-web-music.c` (`/web/music/tags`).
+- Replacing an album's files with a download's is covered on 2026-12-31 by
+  `tests/test-music-import.c` (the tests whose names begin with
+  `/music/replace/`) and `tests/test-web-music.c`
+  (`/web/music/replace-files`, `/web/music/replace-files-keeps-song-rows`),
+  with silent files: MP3 by FLAC and FLAC by FLAC of the same names, with and
+  without Axis's tags, a stop at each step, a disk that goes away in the
+  middle, a failure before and after the first song, what changes after you
+  confirm, and each reason above but a name that another file has and a
+  download that isn't there any more. Not tested: an album of more than one
+  disc, old files on another disk, and a real collection.
 - Removing an album with its files is covered by `tests/test-web-music.c`
   on 2026-12-27 (`/web/music/remove-keeps-files`,
   `/web/music/remove-and-files`, and the tests whose names begin with

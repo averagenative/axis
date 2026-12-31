@@ -472,6 +472,16 @@ typedef struct
 	 * said, so that no second copy of a song Axis has not read is filed. */
 	GPtrArray          *album_person_dirs;
 	GArray             *album_person_inodes;
+	/* An album's (task 8.15 of add-music-module): a person confirmed, on the
+	 * page that said what it does, that this download's files take the place
+	 * of the album's files.  Each unit then names the files it replaces (its
+	 * @existing), and the run replaces all of them or none: every new file is
+	 * written under a temporary name before the first old one goes, and a run
+	 * that was cut off after that goes on until every one is replaced.
+	 * @album_replace_kept_s: how long that page said that the files which go
+	 * to the recycle folder are kept there; they are kept no shorter. */
+	gboolean            album_replace;
+	gint64              album_replace_kept_s;
 } AxisImportTarget;
 
 /**
@@ -737,6 +747,28 @@ typedef struct
 	guint                   left;
 } AxisImportAlbumVerdict;
 
+/**
+ * AxisImportReplaceOffer:
+ * @label: what the button says
+ * @href: (nullable): the page that says what replacing does, and asks; %NULL
+ *   when it cannot be done
+ * @text: what it does in a sentence, or why it cannot be done
+ *
+ * What an ended import's page says of replacing the title's files with the
+ * download's (the owner's replace_offer()).
+ */
+typedef struct
+{
+	gchar *label;
+	gchar *href;
+	gchar *text;
+} AxisImportReplaceOffer;
+
+void
+axis_import_replace_offer_free(AxisImportReplaceOffer *offer);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportReplaceOffer, axis_import_replace_offer_free)
+
 void
 axis_import_album_verdict_init(AxisImportAlbumVerdict *verdict);
 
@@ -750,6 +782,11 @@ axis_import_audio_extension(
 	const gchar *name,
 	gsize        length
 );
+
+/* The facts axis_import_album_media_json() kept, as a probe's answer
+ * (status "ok"), or %NULL when @json is not such an object. */
+AxisMediaInfo *
+axis_import_album_media_read(const gchar *json);
 
 /* One title a person can choose, for a manual import or "assign to another". */
 typedef struct
@@ -1092,6 +1129,12 @@ typedef struct
 	 * wait of a minute, "title_in_use", also not counted. */
 	gboolean   (*wait_first)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target, const gchar **code,
 	                         gchar **text, gint64 *after_s, GError **error);
+	/* (nullable; the last member, so that an owner that does not name it has
+	 * none; add-music-module, task 8.15) For the page of the ended import
+	 * @import_id: whether its files may take the place of the title's own
+	 * (*@offer, transfer full; %NULL: nothing to say of it).  Reads only, on
+	 * connections of its own, and looks at the files on their disk. */
+	gboolean   (*replace_offer)(gpointer data, gint64 import_id, AxisImportReplaceOffer **offer, GError **error);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -3341,6 +3384,43 @@ axis_import_retire_duplicate(
 	gchar                    **recycle_path,
 	gboolean                  *moved,
 	GError                   **error
+);
+
+/**
+ * axis_import_replace_offer:
+ *
+ * What the import's owner says of replacing its title's files with the
+ * download's (*@offer, transfer full; %NULL when it says nothing).
+ */
+gboolean
+axis_import_replace_offer(
+	AxisImport              *self,
+	const gchar             *module,
+	gint64                   import_id,
+	AxisImportReplaceOffer **offer,
+	GError                 **error
+);
+
+/**
+ * axis_import_reopen:
+ * @conn: a transaction of the caller's, which ends it
+ *
+ * An import that ended with nothing filed (dismissed, "nothing_wanted") waits
+ * for its turn again, as a person's Retry has a partly done one wait; @action
+ * is what its page lists, @text what that did.  *@reopened %FALSE when it did
+ * not end so, or files of it are in the library.  Another open import of the
+ * title is %AXIS_IMPORT_ERROR_BUSY.
+ */
+gboolean
+axis_import_reopen(
+	AxisImport   *self,
+	AxisDbConn   *conn,
+	gint64        import_id,
+	const gchar  *action,
+	const gchar  *user,
+	const gchar  *text,
+	gboolean     *reopened,
+	GError      **error
 );
 
 /**

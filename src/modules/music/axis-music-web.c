@@ -6001,6 +6001,7 @@ axis_music_web_register(
 	axis_music_web_tags_kept_register(self, web);
 	axis_music_web_move_register(self, web);
 	axis_music_remove_register(self, web);
+	axis_music_web_replace_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */
 	manual_info.own = axis_music_judge_info();

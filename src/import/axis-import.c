@@ -1394,6 +1394,60 @@ out:
 }
 
 gboolean
+axis_import_reopen(
+	AxisImport   *self,
+	AxisDbConn   *conn,
+	gint64        import_id,
+	const gchar  *action,
+	const gchar  *user,
+	const gchar  *text,
+	gboolean     *reopened,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *id = axis_import_int_text(import_id);
+	const gchar *params[1] = { id };
+
+	g_return_val_if_fail(self != NULL && conn != NULL && reopened != NULL, FALSE);
+
+	*reopened = FALSE;
+	if (!axis_db_conn_exec(conn, "UPDATE import i SET state = 'waiting', reason = NULL, reason_text = NULL,"
+	        " blockers = '[]', attempts = 0, retry_after = NULL, finished_at = NULL, updated_at = now()"
+	        " WHERE i.id = $1::bigint AND i.state = 'dismissed' AND i.reason = 'nothing_wanted'"
+	        " AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND f.library_file_id IS NOT NULL)"
+	        " RETURNING i.id", 1, params, &row, &local)) {
+		if (g_error_matches(local, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION))
+			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY, "Another import of the same title is "
+				"open: come back when it has finished.");
+		else
+			g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	*reopened = axis_db_result_get_n_rows(row) > 0;
+	return !*reopened || (record_action(conn, import_id, action, user, text, error) &&
+		axis_import_enqueue(conn, import_id, 10, error));
+}
+
+gboolean
+axis_import_replace_offer(
+	AxisImport              *self,
+	const gchar             *module,
+	gint64                   import_id,
+	AxisImportReplaceOffer **offer,
+	GError                 **error
+){
+	const AxisImportOwner *owner;
+
+	g_return_val_if_fail(self != NULL && offer != NULL, FALSE);
+
+	*offer = NULL;
+	owner = axis_import_find_owner(self, module);
+	return owner == NULL || owner->info->replace_offer == NULL ||
+		owner->info->replace_offer(owner->data, import_id, offer, error);
+}
+
+gboolean
 axis_import_grab_of(
 	AxisImport   *self,
 	const gchar  *module,

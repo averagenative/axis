@@ -862,11 +862,6 @@ axis_import_album_kinds(GPtrArray *found);
 gchar *
 axis_import_album_media_json(const AxisMediaInfo *media);
 
-/* The facts axis_import_album_media_json() kept, as a probe's answer
- * (status "ok"), or %NULL when @json is not such an object. */
-AxisMediaInfo *
-axis_import_album_media_read(const gchar *json);
-
 /* The run of an album: the probe of its audio files (at most
  * AXIS_IMPORT_MAX_FILES), each found's @media; as axis_import_probe_found()
  * otherwise. */
