@@ -546,6 +546,45 @@ axis_requests_kind_on(
 	AxisRequestKind  kind
 );
 
+/**
+ * axis_requests_add_decided:
+ * @kind: %AXIS_REQUEST_MOVIE or %AXIS_REQUEST_SERIES
+ * @title_id: the stored film or series
+ * @seasons: (nullable): gint, the seasons of a series to monitor and search
+ *   for; %NULL or empty for none
+ * @user: who added it, as the history says ("alice via API (seerr)")
+ * @managed_id: (out): the movie's or series' id, 0 when it was not added
+ * @was_managed: (out) (optional): Axis managed the title before this call
+ * @problem: (out) (transfer full): why it could not be added, %NULL when it
+ *   was (one sentence of Axis's own)
+ *
+ * Adds a title that was decided elsewhere (a request another service took
+ * and approved, add-title-api), as an approval of a request places it, under
+ * the same lock of the title: the administrator's library folder and quality
+ * profile for approved titles, the film monitored and searched for, the
+ * series added with nothing monitored and then @seasons switched on (never
+ * off) and searched for.  A title Axis manages already keeps its own folder
+ * and profile, and only its @seasons are switched on.  No request row is
+ * made: nobody in Axis asked for it.
+ *
+ * Fails with %AXIS_REQUESTS_ERROR_KIND_OFF while the kind's module is off,
+ * %AXIS_REQUESTS_ERROR_PLACEMENT when the title is not managed and the
+ * defaults for approved titles are not set (or no longer exist), and with
+ * the database's error.  What the modules refuse is @problem.
+ */
+gboolean
+axis_requests_add_decided(
+	AxisRequests     *self,
+	AxisRequestKind   kind,
+	gint64            title_id,
+	const GArray     *seasons,
+	const gchar      *user,
+	gint64           *managed_id,
+	gboolean         *was_managed,
+	gchar           **problem,
+	GError          **error
+);
+
 /* The module's description (settings, navigation, pages), for
  * axis_module_registry_register() with the layer as user data. */
 const AxisModuleInfo *

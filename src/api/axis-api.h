@@ -86,6 +86,12 @@ typedef struct
 	gpointer        runs;		/* AxisConversionRuns * */
 	gpointer        compat;		/* AxisCompat * */
 	gpointer        settings;	/* AxisSettings *: the conversion settings */
+	/* For add_movie and add_series (add-title-api). */
+	gpointer        requests;	/* AxisRequests * */
+	gpointer        meta;		/* AxisMeta * */
+	/* The details provider titles are looked up with by their TMDb number
+	 * (NULL: "tmdb"; the tests' own provider in the tests). */
+	const gchar    *title_provider;
 } AxisApiEngine;
 
 /**

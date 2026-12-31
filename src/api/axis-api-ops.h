@@ -43,7 +43,7 @@ G_BEGIN_DECLS
 
 /* The description's info.version: 1.N, raised with each additive change
  * (design.md, "Stability for v1"). */
-#define AXIS_API_VERSION "1.1"
+#define AXIS_API_VERSION "1.2"
 
 typedef enum
 {

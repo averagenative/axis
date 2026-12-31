@@ -16,6 +16,13 @@ never types anything into a request, and never chooses a library folder or a
 quality profile. A request waits for an administrator, and while it waits
 Axis adds nothing and searches for nothing.
 
+If people already ask for titles in a request service such as Jellyseerr or
+Overseerr, that service can keep deciding, and hand Axis what it approved
+through the API: see [Hand Axis what a request service
+approved](35-drive-axis-from-an-agent-or-script.md#hand-axis-what-a-request-service-approved).
+Axis then uses the library folders and quality profiles of
+[Set where approved titles go](#set-where-approved-titles-go-administrators).
+
 Requests work in two places. Inside Axis's own pages, a person with a
 **User** account asks with a **Request** button, and still sees the other
 pages of Axis. In the request portal, a separate small site, a person with a

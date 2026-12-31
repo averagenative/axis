@@ -2,7 +2,7 @@
 
 # The Axis API reference
 
-Version 1.1 of the API. Every operation, its parameters, its answer and its errors. Read [the conventions](conventions.md) first, and [stability](stability.md) for what may change. The same description, as OpenAPI 3.1, is [openapi.json](openapi.json); Axis serves it at `GET /api/v1/openapi.json`.
+Version 1.2 of the API. Every operation, its parameters, its answer and its errors. Read [the conventions](conventions.md) first, and [stability](stability.md) for what may change. The same description, as OpenAPI 3.1, is [openapi.json](openapi.json); Axis serves it at `GET /api/v1/openapi.json`.
 
 How to make a token and drive Axis from an agent or a script is in the guide: [Let an agent or a script drive Axis](../drive-axis-from-an-agent-or-script.md).
 
@@ -37,3 +37,10 @@ How to make a token and drive Axis from an agent or a script is in the guide: [L
 | [take_out_of_conversion_run](take_out_of_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/take-out` | `act` | Take movies, series or files out of a conversion run. |
 | [list_conversion_settings](list_conversion_settings.md) | `GET /api/v1/conversion-settings` | `read` | List the conversion settings. |
 | [set_conversion_setting](set_conversion_setting.md) | `POST /api/v1/conversion-settings` | `act` | Change a conversion setting. |
+
+## Movies and series
+
+| Operation | Method and path | Scope | What it does |
+|---|---|---|---|
+| [add_movie](add_movie.md) | `POST /api/v1/movies` | `act` | Add a movie by its TMDb number, and search for it. |
+| [add_series](add_series.md) | `POST /api/v1/series` | `act` | Add a series, or seasons of one, by its TMDb number, and search for them. |

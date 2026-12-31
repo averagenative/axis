@@ -37,6 +37,10 @@ void axis_api_op_take_out_of_conversion_run(AxisApiCall *call);
 void axis_api_op_list_conversion_settings(AxisApiCall *call);
 void axis_api_op_set_conversion_setting(AxisApiCall *call);
 
+/* Movies and series (api/axis-api-titles.c; add-title-api). */
+void axis_api_op_add_movie(AxisApiCall *call);
+void axis_api_op_add_series(AxisApiCall *call);
+
 /* The conversion settings that set_conversion_setting may change: tuning
  * alone.  Every other conversion setting is on axis_api_conversion_page_only
  * and is changed on the Settings page only, for each of them guards an

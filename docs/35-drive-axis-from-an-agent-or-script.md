@@ -2,7 +2,9 @@
 
 This page shows you how to make an API token and use it to drive Axis's
 conversions from an agent or a script: make and edit a conversion profile,
-make trials, prove the profile, and keep a run standing for new files.
+make trials, prove the profile, and keep a run standing for new files. It
+also shows how to hand Axis the movies and series that a request service,
+such as Jellyseerr, approved.
 [The API reference](api/README.md) lists every operation, and [the
 conventions](api/conventions.md) say what they share.
 
@@ -176,6 +178,48 @@ parameters and answers.
 The run converts the movies of its list, then waits for new ones
 (`state` `idle`) and takes each after its quiet period.
 
+## Hand Axis what a request service approved
+
+A request service such as Jellyseerr or Overseerr lets people sign in with
+their media server's account and ask for titles, and approves the requests
+by its own rules. Such a service hands an approved request to Radarr and
+Sonarr. With Axis, a small script that the service calls, a bridge, hands
+it to Axis's API instead: `add_movie` and `add_series` take the title's
+TMDb number, which the service has.
+
+1. On **Requests**, under **Where approved titles go**, choose a library
+   folder and a quality profile for requested movies and for requested
+   series. Axis uses them for every title it adds this way, as it does for
+   a request that you approve. Without them, a title Axis doesn't have is
+   refused with 409 `needs-placement`.
+2. Make a token with the scope **Read and act** for the bridge, such as
+   `seerr-bridge`.
+3. Have the bridge call, for an approved movie:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"tmdb_id": 6001}' http://axis.example.com:7802/api/v1/movies
+   ```
+
+   and for approved seasons of a series:
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"tmdb_id": 7001, "seasons": [1, 2]}' http://axis.example.com:7802/api/v1/series
+   ```
+
+   Leave `seasons` out for every season but the specials.
+
+Axis adds the title, monitors it and searches for it at once. A title Axis
+has already keeps its library folder, its quality profile and what is
+monitored: the call only switches on the seasons it names, and answers
+`added` false. Calling it twice is safe, so the bridge can retry. No request
+appears on **Requests**: the service keeps its own record of who asked.
+
+The numbers are whole numbers in JSON: Jellyseerr's webhook writes every
+value as text, so the bridge turns `"603"` into `603` and its "Requested
+Seasons" (`"1, 2"`) into a list.
+
 ## Point an agent at the API
 
 Give the agent the token and `GET /api/v1/openapi.json`, the description of
@@ -220,6 +264,7 @@ password does not end a token.
 | 409 `refused` with "only a run with a proven version can stand" | The profile's version is not proven | Make trials and prove it |
 | A run in `paused` with a `pause_text` about the playback verdict | The folder's verdict is unknown and not accepted | Accept it (step 8), or connect your media server on **Player compatibility** |
 | 404 `other-listener` on the main port | The API is on its own port | Use the port of `api_listen_port` |
+| 409 `needs-placement` from `add_movie` or `add_series` | No library folder and quality profile are set for requested titles of that kind | Set them on **Requests**, under **Where approved titles go** |
 
 ## Verified
 
@@ -240,4 +285,9 @@ password does not end a token.
   started through the API. Some settings those runs used, such as quick
   checks, were set through the API then and are set on the Settings page
   now.
+- `add_movie` and `add_series` are covered by `tests/test-api-titles.c`
+  with a real database, real requests and the tests' details provider: a
+  film added once and searched for once, seasons switched on and never
+  off, the refusals without defaults, for a season the record lacks and
+  for a number the provider doesn't have.
 - Not yet reviewed by a person.

@@ -103,6 +103,7 @@ static const AxisApiSchema openapi_schema = {
 };
 
 #include "api/axis-api-ops-conversions.inc"
+#include "api/axis-api-ops-titles.inc"
 
 static const AxisApiOperation ops[] = {
 	{
@@ -126,11 +127,12 @@ static const AxisApiOperation ops[] = {
 		"it. Text that comes from outside Axis is marked x-axis-untrusted.",
 		"reads", NULL, 200, &openapi_schema, NULL,
 		"", "/api/v1/openapi.json",
-		"{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Axis API\", \"version\": \"1.1\"}, \"paths\": {}}",
+		"{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Axis API\", \"version\": \"1.2\"}, \"paths\": {}}",
 		"Any operation it lists.",
 		axis_api_op_get_openapi
 	},
-	AXIS_API_CONVERSION_OPS
+	AXIS_API_CONVERSION_OPS,
+	AXIS_API_TITLE_OPS
 };
 
 const AxisApiOperation *

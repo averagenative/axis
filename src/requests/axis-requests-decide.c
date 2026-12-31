@@ -474,6 +474,71 @@ axis_requests_place_numbered(
 	return ok;
 }
 
+/* ── A title decided elsewhere (add-title-api) ────────────────── */
+
+gboolean
+axis_requests_add_decided(
+	AxisRequests     *self,
+	AxisRequestKind   kind,
+	gint64            title_id,
+	const GArray     *seasons,
+	const gchar      *user,
+	gint64           *managed_id,
+	gboolean         *was_managed,
+	gchar           **problem,
+	GError          **error
+){
+	g_autoptr(GArray) none = g_array_new(FALSE, FALSE, sizeof(gint));
+	AxisRequestDefaults defaults;
+	AxisDbConn *lock;
+	gint64 root_id = 0;
+	gint64 profile_id = 0;
+	gint64 before = 0;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && managed_id != NULL && problem != NULL, FALSE);
+	g_return_val_if_fail(kind == AXIS_REQUEST_MOVIE || kind == AXIS_REQUEST_SERIES, FALSE);
+	*managed_id = 0;
+	*problem = NULL;
+	if (was_managed != NULL)
+		*was_managed = FALSE;
+	if (!axis_requests_kind_on(self, kind)) {
+		g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_KIND_OFF, "the %s module is switched off",
+			axis_requests_kind_info(kind)->module_name);
+		return FALSE;
+	}
+	if (seasons == NULL)
+		seasons = none;
+	/* Held until the placing is over, as an approval's is: two adds of one
+	 * title, or an add and an approval, wait for each other. */
+	lock = axis_requests_lock_placing(self, title_id, error);
+	if (lock == NULL)
+		return FALSE;
+	ok = find_managed(self, kind, title_id, &before, error);
+	if (ok && before == 0) {
+		ok = axis_requests_get_defaults(self, &defaults, error);
+		if (ok && !axis_requests_default_of(&defaults, kind, &root_id, &profile_id)) {
+			g_set_error_literal(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_PLACEMENT,
+				kind == AXIS_REQUEST_MOVIE ? "set a library folder and a quality profile for requested movies" :
+				"set a library folder and a quality profile for requested series");
+			ok = FALSE;
+		}
+	}
+	if (ok) {
+		ok = kind == AXIS_REQUEST_SERIES ?
+			place_series(self, title_id, root_id, profile_id, seasons, user, NULL, managed_id, problem, error) :
+			place_movie(self, title_id, root_id, profile_id, user, managed_id, problem, error);
+	}
+	axis_requests_unlock_placing(self, lock, title_id);
+	if (!ok)
+		return FALSE;
+	if (*problem == NULL && *managed_id == 0)
+		*problem = g_strdup("It could not be added.");
+	if (was_managed != NULL)
+		*was_managed = before != 0;
+	return TRUE;
+}
+
 /* ── A book, added with the decision ────────────────────────────── */
 
 gboolean
