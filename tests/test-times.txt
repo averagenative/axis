@@ -105,8 +105,9 @@
 # test-music-import is raised by 400 for its tests of replacing an album's files
 # (2026-12-31), twice the 200 seconds they took on a developer's machine, and
 # test-web-music by 25 for its two (an estimate).
-# test-music-import is raised by 880 more for the 49 of the review of pull
-# request 279, twice the 440 seconds they took there, each run alone.
+# test-music-import then took 1054 seconds on GitHub.  The 49 tests of the review
+# of pull request 279 took 440 on a developer's machine, each run alone, so that
+# its 1500 stand (an estimate).
 # test-books-irc, test-conversion and test-web-music had each passed after
 # more than 80% of their limits (889 of 1050 s, 1263 of 1386 and 575 of 600),
 # and are set to the means of the runs on GitHub of 2026-12-28 and 29, pushes
@@ -217,7 +218,7 @@ test-music-move 300
 test-music-move-run 550
 test-music-fix-write 870
 test-music-identify 1475
-test-music-import 2380
+test-music-import 1500
 test-music-import-folder 340
 test-music-tag 2
 test-outbound 21
