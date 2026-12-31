@@ -183,3 +183,4 @@
 20261230140000_music_tag_run.sql
 20261230150000_music_tag_release.sql
 20261230160000_music_tag_undo.sql
+20261230215922_music_moves.sql

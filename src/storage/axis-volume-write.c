@@ -30,7 +30,12 @@
  *                (axis_volume_write_move_back()); a library file's new
  *                name in its own folder, to match its link made by hand
  *                (axis_volume_write_rename()); a recycled duplicate back to
- *                its place (axis_volume_write_restore())
+ *                its place (axis_volume_write_restore()); and, for an album
+ *                moved to the names of the naming choice (add-music-module,
+ *                stage 8), a file or a folder of the library to another name
+ *                in it (axis_volume_write_move_file(),
+ *                axis_volume_write_move_folder()): these two never fall back
+ *                to a link and a removal
  *   renameat2(RENAME_EXCHANGE)  the one swap of an upgrade that keeps the
  *                name, after the old file was linked into the recycle folder;
  *                and for Fix tags (add-music-module, stage 6; nothing calls
@@ -914,6 +919,208 @@ axis_volume_write_rename(
 	if (!library_name_valid(from_name) || !library_name_valid(to_name) || strcmp(from_name, to_name) == 0)
 		return invalid(error, "A name to rename is not allowed.");
 	return rename_checked(guard, dir, from_name, ino, dir, to_name, error);
+}
+
+/* ── An album's files and folders (add-music-module, stage 8) ───── */
+
+/* Tests: a filesystem that has no RENAME_NOREPLACE; what happens between the
+ * look at a thing and its move. */
+static gint move_no_noreplace;
+static AxisVolumeWriteExchangeHook moving_hook;
+static gpointer moving_hook_data;
+
+void
+axis_volume_write_test_move_no_noreplace(gboolean on)
+{
+	g_atomic_int_set(&move_no_noreplace, on ? 1 : 0);
+}
+
+void
+axis_volume_write_test_moving_hook(
+	AxisVolumeWriteExchangeHook hook,
+	gpointer                    data
+){
+	moving_hook = hook;
+	moving_hook_data = data;
+}
+
+/* The one rename of the two moves below: RENAME_NOREPLACE or nothing. */
+static gint
+rename_only(
+	gint         from_dir,
+	const gchar *from_name,
+	gint         to_dir,
+	const gchar *to_name
+){
+	if (g_atomic_int_get(&move_no_noreplace)) {
+		errno = EINVAL;
+		return -1;
+	}
+	return renameat2(from_dir, from_name, to_dir, to_name, RENAME_NOREPLACE);
+}
+
+/* Whether @dir is the folder @ino or is inside it, by the way up to the top of
+ * the guard's volume.  %TRUE with @error set when that cannot be told. */
+static gboolean
+inside_folder(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	guint64           ino,
+	GError          **error
+){
+	struct stat top;
+	struct stat st;
+	gint at = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	guint depth;
+
+	if (at < 0 || fstat(axis_volume_guard_get_fd(guard), &top) != 0) {
+		system_error(error, errno, "Cannot look at the folder to move to");
+		if (at >= 0)
+			close(at);
+		return TRUE;
+	}
+	/* (4,096 bytes of path hold no more folders than this.) */
+	for (depth = 0; depth < 2048; depth++) {
+		gint up;
+
+		if (fstat(at, &st) != 0)
+			break;
+		if ((guint64)st.st_ino == ino) {
+			close(at);
+			invalid(error, "A folder cannot be moved into itself.");
+			return TRUE;
+		}
+		if (st.st_ino == top.st_ino && st.st_dev == top.st_dev) {
+			close(at);
+			return FALSE;
+		}
+		up = openat(at, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (up < 0)
+			break;
+		close(at);
+		at = up;
+	}
+	close(at);
+	not_contained(error, "Cannot tell where the folder to move to is on its volume.");
+	return TRUE;
+}
+
+/*
+ * @from_name in @from_dir, which must be the regular file or (@folder) the
+ * directory @ino, gets the name @to_name in @to_dir by one
+ * renameat2(RENAME_NOREPLACE).  Without that call here nothing is changed:
+ * there is no link and removal in its place, as there is in rename_checked().
+ */
+static gboolean
+move_checked(
+	AxisVolumeGuard  *guard,
+	gint              from_dir,
+	const gchar      *from_name,
+	guint64           ino,
+	gint              to_dir,
+	const gchar      *to_name,
+	gboolean          folder,
+	gboolean         *synced,
+	GError          **error
+){
+	const gchar *const what = folder ? "Cannot move the folder" : "Cannot move the file";
+	g_autofree gchar *alike = NULL;
+	struct stat from;
+	struct stat to;
+	struct stat st;
+	gboolean flushed;
+
+	if (synced != NULL)
+		*synced = FALSE;
+	if (!may_write(guard, from_dir, error) || !on_guard_fs(guard, to_dir, error))
+		return FALSE;
+	if ((!library_name_valid(from_name) && !axis_volume_write_temp_name_valid(from_name)) ||
+	    (!library_name_valid(to_name) && !axis_volume_write_temp_name_valid(to_name)))
+		return invalid(error, "A name to move is not allowed.");
+	if (ino == 0)
+		return invalid(error, "Only what was looked at can be moved.");
+	if (fstat(from_dir, &from) != 0 || fstat(to_dir, &to) != 0)
+		return system_error(error, errno, what);
+	if (from.st_ino == to.st_ino && strcmp(from_name, to_name) == 0)
+		return invalid(error, "A name to move is not allowed.");
+	if (!look(from_dir, from_name, &st))
+		return system_error(error, errno, folder ? "Cannot look at the folder to move" : "Cannot look at the file to move");
+	if ((folder ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)) || (guint64)st.st_ino != ino ||
+	    (guint64)st.st_dev != axis_volume_guard_get_dev(guard))
+		return not_contained(error, folder ? "The folder to move is not the one that was checked." :
+			"The file to move is not the one that was checked.");
+	if (folder && inside_folder(guard, to_dir, ino, error))
+		return FALSE;
+	/* A name that differs from another only in its letters' case or its Unicode
+	 * form is taken: a disk or a share that ignores them has one of the two.
+	 * (The thing's own old name does not take its new one.) */
+	alike = axis_volume_write_folded_entry(to_dir, to_name);
+	if (alike != NULL && !(from.st_ino == to.st_ino && strcmp(alike, from_name) == 0)) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS, "A name like that one is there already.");
+		return FALSE;
+	}
+	if (moving_hook != NULL)
+		moving_hook(moving_hook_data);
+	if (!axis_volume_guard_writable(guard, error))
+		return FALSE;
+	if (rename_only(from_dir, from_name, to_dir, to_name) != 0) {
+		const gint err = errno;
+
+		if (err == EEXIST || err == ENOTEMPTY) {
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS, folder ? "A folder of that name is there already." :
+				"A file of that name is there already.");
+			return FALSE;
+		}
+		if (err == EINVAL || err == ENOSYS) {
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "This disk cannot rename without replacing.");
+			return FALSE;
+		}
+		return system_error(error, err, what);
+	}
+	if (!look(to_dir, to_name, &st) || (guint64)st.st_ino != ino) {
+		/* Another thing took the old name between the look and the rename, and
+		 * was moved: it goes back, if nothing has its name. */
+		if (rename_only(to_dir, to_name, from_dir, from_name) != 0)
+			g_warning("storage: a thing moved by mistake keeps its new name: %s", g_strerror(errno));
+		sync_dir(to_dir);
+		sync_dir(from_dir);
+		return not_contained(error, folder ? "The folder changed while it was being moved." :
+			"The file changed while it was being moved.");
+	}
+	flushed = sync_dir(to_dir);
+	if (from.st_ino != to.st_ino)
+		flushed = sync_dir(from_dir) && flushed;
+	if (synced != NULL)
+		*synced = flushed;
+	return TRUE;
+}
+
+gboolean
+axis_volume_write_move_file(
+	AxisVolumeGuard  *guard,
+	gint              from_dir,
+	const gchar      *from_name,
+	guint64           ino,
+	gint              to_dir,
+	const gchar      *to_name,
+	gboolean         *synced,
+	GError          **error
+){
+	return move_checked(guard, from_dir, from_name, ino, to_dir, to_name, FALSE, synced, error);
+}
+
+gboolean
+axis_volume_write_move_folder(
+	AxisVolumeGuard  *guard,
+	gint              from_parent,
+	const gchar      *from_name,
+	guint64           ino,
+	gint              to_parent,
+	const gchar      *to_name,
+	gboolean         *synced,
+	GError          **error
+){
+	return move_checked(guard, from_parent, from_name, ino, to_parent, to_name, TRUE, synced, error);
 }
 
 gboolean

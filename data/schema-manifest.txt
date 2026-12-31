@@ -2506,6 +2506,70 @@ column	music_import_folder.root_id	type=bigint	null=no	default=	identity=	genera
 column	music_import_folder.tags	type=boolean	null=no	default=false	identity=	generated=
 column	music_import_folder.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_import_folder.updated_by	type=text	null=yes	default=	identity=	generated=
+column	music_move_album.album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_move_album.artist_added	type=boolean	null=no	default=false	identity=	generated=
+column	music_move_album.began_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_album.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_album.folder_from	type=text	null=yes	default=	identity=	generated=	collation=C
+column	music_move_album.folder_stays	type=text	null=yes	default=	identity=	generated=
+column	music_move_album.folder_to	type=text	null=yes	default=	identity=	generated=	collation=C
+column	music_move_album.follows	type=text	null=yes	default=	identity=	generated=
+column	music_move_album.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_move_album.looked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_album.place	type=integer	null=no	default=	identity=	generated=
+column	music_move_album.plan_id	type=bigint	null=no	default=	identity=	generated=
+column	music_move_album.reason	type=text	null=yes	default=	identity=	generated=
+column	music_move_album.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_album.run_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_album.said	type=text	null=yes	default=	identity=	generated=
+column	music_move_album.state	type=text	null=no	default='to_look'::text	identity=	generated=
+column	music_move_album.tries	type=integer	null=no	default=0	identity=	generated=
+column	music_move_album.try_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_album.undo_of	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_album.volume_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.at_name	type=text	null=no	default='from'::text	identity=	generated=
+column	music_move_file.by_temp	type=boolean	null=no	default=false	identity=	generated=
+column	music_move_file.empties	type=boolean	null=no	default=false	identity=	generated=
+column	music_move_file.going	type=text	null=yes	default=	identity=	generated=
+column	music_move_file.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_move_file.in_from	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.in_to	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.inode	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.kind	type=text	null=no	default=	identity=	generated=
+column	music_move_file.library_file_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.made	type=boolean	null=no	default=false	identity=	generated=
+column	music_move_file.move_album_id	type=bigint	null=no	default=	identity=	generated=
+column	music_move_file.mtime_ns	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.music_file_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.name_from	type=text	null=no	default=	identity=	generated=	collation=C
+column	music_move_file.name_to	type=text	null=no	default=	identity=	generated=	collation=C
+column	music_move_file.note	type=text	null=yes	default=	identity=	generated=
+column	music_move_file.place	type=integer	null=no	default=	identity=	generated=
+column	music_move_file.size	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_file.temp_name	type=text	null=yes	default=	identity=	generated=('.axis-partial-'::text || (('3000000000000000000'::bigint + id))::text)	collation=C
+column	music_move_plan.album_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_plan.artist_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_plan.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_move_plan.label	type=text	null=no	default=	identity=	generated=
+column	music_move_plan.made_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_move_plan.made_by	type=text	null=no	default=	identity=	generated=
+column	music_move_plan.naming	type=text	null=no	default=	identity=	generated=
+column	music_move_plan.ready_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_plan.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_plan.scope	type=text	null=no	default=	identity=	generated=
+column	music_move_plan.state	type=text	null=no	default='making'::text	identity=	generated=
+column	music_move_run.confirmed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	music_move_run.confirmed_by	type=text	null=no	default=	identity=	generated=
+column	music_move_run.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_run.id	type=bigint	null=no	default=	identity=always	generated=
+column	music_move_run.of_run	type=bigint	null=yes	default=	identity=	generated=
+column	music_move_run.plan_id	type=bigint	null=no	default=	identity=	generated=
+column	music_move_run.state	type=text	null=no	default='active'::text	identity=	generated=
+column	music_move_run.stop_asked	type=boolean	null=no	default=false	identity=	generated=
+column	music_move_run.stop_by	type=text	null=yes	default=	identity=	generated=
+column	music_move_run.undo	type=boolean	null=no	default=false	identity=	generated=
+column	music_move_run.wait_until	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	music_move_run.waits_for	type=text	null=yes	default=	identity=	generated=
 column	music_profile.built_in	type=boolean	null=no	default=false	identity=	generated=
 column	music_profile.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	music_profile.formats	type=text[]	null=no	default=	identity=	generated=
@@ -4177,7 +4241,7 @@ constraint	music_drop.music_drop_state	type=check	definition=CHECK state = ANY A
 constraint	music_drop.music_drop_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_drop.music_drop_unique	type=unique	columns=root_id, name	nulls=distinct	deferrable=no	valid=yes
 constraint	music_event.music_event_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['abandoned'::text, 'added'::text, 'attention'::text, 'blocklisted'::text, 'changed'::text, 'completed'::text, 'copies_kept'::text, 'copy_deleted'::text, 'failed'::text, 'files_replaced'::text, 'followed'::text, 'grabbed'::text, 'identified'::text, 'import_action'::text, 'import_blocked'::text, 'import_waiting'::text, 'imported'::text, 'not_sent'::text, 'release_chosen'::text, 'removal'::text, 'removed'::text, 'searched'::text, 'skipped'::text, 'tags_put_back'::text, 'tags_undone'::text, 'tags_written'::text, 'unblocked'::text, 'unfollowed'::text, 'upgraded'::text]	deferrable=no	valid=yes
+constraint	music_event.music_event_kind	type=check	definition=CHECK kind = ANY ARRAY['abandoned'::text, 'added'::text, 'attention'::text, 'blocklisted'::text, 'changed'::text, 'completed'::text, 'copies_kept'::text, 'copy_deleted'::text, 'failed'::text, 'files_replaced'::text, 'followed'::text, 'grabbed'::text, 'identified'::text, 'import_action'::text, 'import_blocked'::text, 'import_waiting'::text, 'imported'::text, 'not_sent'::text, 'release_chosen'::text, 'removal'::text, 'removed'::text, 'rename_undone'::text, 'renamed'::text, 'searched'::text, 'skipped'::text, 'tags_put_back'::text, 'tags_undone'::text, 'tags_written'::text, 'unblocked'::text, 'unfollowed'::text, 'upgraded'::text]	deferrable=no	valid=yes
 constraint	music_event.music_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_event.music_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	music_event.music_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -4229,6 +4293,46 @@ constraint	music_import_folder.music_import_folder_other	type=check	definition=C
 constraint	music_import_folder.music_import_folder_pkey	type=primary key	columns=root_id	nulls=distinct	deferrable=no	valid=yes
 constraint	music_import_folder.music_import_folder_profile_id_fkey	type=foreign key	columns=profile_id	references=music_profile (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	music_import_folder.music_import_folder_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_folders	type=check	definition=CHECK octet_lengthfolder_from >= 1 AND octet_lengthfolder_from <= 16384 AND octet_lengthfolder_to >= 1 AND octet_lengthfolder_to <= 16384 AND folder_stays IS NULL OR folder_stays ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_plan_id_fkey	type=foreign key	columns=plan_id	references=music_move_plan (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_planned	type=check	definition=CHECK state = ANY ARRAY['to_look'::text, 'same'::text, 'left'::text, 'not_moved'::text] OR folder_from IS NOT NULL AND folder_to IS NOT NULL	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_run_id_fkey	type=foreign key	columns=run_id	references=music_move_run (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_state	type=check	definition=CHECK state = ANY ARRAY['to_look'::text, 'same'::text, 'left'::text, 'planned'::text, 'moving'::text, 'putting_back'::text, 'tidying'::text, 'moved'::text, 'put_back'::text, 'not_moved'::text, 'part_moved'::text] AND state <> ALL ARRAY['left'::text, 'put_back'::text, 'not_moved'::text, 'part_moved'::text, 'putting_back'::text] OR reason IS NOT NULL AND reason IS NULL OR reason ~ '^[a-z0-9_]{1,40}$'::text AND state <> ALL ARRAY['moving'::text, 'putting_back'::text, 'tidying'::text, 'moved'::text, 'put_back'::text, 'not_moved'::text, 'part_moved'::text] OR run_id IS NOT NULL AND undo_of IS NULL OR run_id IS NOT NULL	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_texts	type=check	definition=CHECK char_lengthsaid >= 1 AND char_lengthsaid <= 1000 AND tries >= 0 AND follows IS NULL OR follows = ANY ARRAY['album-year'::text, 'artist-year-album'::text, 'year-album'::text, 'album'::text]	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_undo_of_fkey	type=foreign key	columns=undo_of	references=music_move_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_undo_of_key	type=unique	columns=undo_of	nulls=distinct	deferrable=no	valid=yes
+constraint	music_move_album.music_move_album_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_at	type=check	definition=CHECK at_name = ANY ARRAY['none'::text, 'from'::text, 'temp'::text, 'to'::text, 'lost'::text, 'gone'::text] AND at_name <> 'none'::text OR made AND going IS NULL OR going = ANY ARRAY['from'::text, 'temp'::text, 'to'::text]	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_folders	type=check	definition=CHECK kind = ANY ARRAY['artist'::text, 'album'::text, 'disc'::text] OR NOT made AND NOT empties	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_in_from_fkey	type=foreign key	columns=in_from	references=music_move_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_in_to_fkey	type=foreign key	columns=in_to	references=music_move_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_kind	type=check	definition=CHECK kind = ANY ARRAY['artist'::text, 'album'::text, 'disc'::text, 'song'::text, 'lyrics'::text, 'beside'::text]	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_known	type=check	definition=CHECK made AND at_name = ANY ARRAY['none'::text, 'gone'::text] OR inode IS NOT NULL	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_library_file_id_fkey	type=foreign key	columns=library_file_id	references=library_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_move_album_id_fkey	type=foreign key	columns=move_album_id	references=music_move_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_music_file_id_fkey	type=foreign key	columns=music_file_id	references=music_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_names	type=check	definition=CHECK octet_lengthname_from >= 1 AND octet_lengthname_from <= 16384 AND octet_lengthname_to >= 1 AND octet_lengthname_to <= 16384 AND kind = ANY ARRAY['artist'::text, 'beside'::text] OR name_from !~ '/'::text AND name_to !~ '/'::text	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_note	type=check	definition=CHECK note ~ '^[a-z0-9_]{1,40}$'::text	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_place	type=unique	columns=move_album_id, place	nulls=distinct	deferrable=no	valid=yes
+constraint	music_move_file.music_move_file_stat	type=check	definition=CHECK size >= 0	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_album_id_fkey	type=foreign key	columns=album_id	references=music_album (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_artist_id_fkey	type=foreign key	columns=artist_id	references=meta_music_artist (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_naming	type=check	definition=CHECK naming = ANY ARRAY['album-year'::text, 'artist-year-album'::text, 'year-album'::text, 'album'::text]	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_scope	type=check	definition=CHECK scope = ANY ARRAY['album'::text, 'artist'::text, 'folder'::text, 'all'::text] AND scope = 'album'::text = album_id IS NOT NULL AND scope = 'artist'::text OR artist_id IS NULL AND scope = 'folder'::text OR root_id IS NULL	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_state	type=check	definition=CHECK state = ANY ARRAY['making'::text, 'ready'::text] AND state = 'ready'::text = ready_at IS NOT NULL	deferrable=no	valid=yes
+constraint	music_move_plan.music_move_plan_texts	type=check	definition=CHECK char_lengthlabel >= 1 AND char_lengthlabel <= 600 AND char_lengthmade_by >= 1 AND char_lengthmade_by <= 200	deferrable=no	valid=yes
+constraint	music_move_run.music_move_run_of_run_fkey	type=foreign key	columns=of_run	references=music_move_run (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_run.music_move_run_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	music_move_run.music_move_run_plan_id_fkey	type=foreign key	columns=plan_id	references=music_move_plan (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	music_move_run.music_move_run_state	type=check	definition=CHECK state = ANY ARRAY['active'::text, 'stopped'::text, 'done'::text] AND state = 'active'::text = ended_at IS NULL AND state <> 'stopped'::text OR stop_asked	deferrable=no	valid=yes
+constraint	music_move_run.music_move_run_texts	type=check	definition=CHECK char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200 AND char_lengthstop_by >= 1 AND char_lengthstop_by <= 200 AND char_lengthwaits_for >= 1 AND char_lengthwaits_for <= 1000	deferrable=no	valid=yes
+constraint	music_move_run.music_move_run_undo	type=check	definition=CHECK undo = of_run IS NOT NULL	deferrable=no	valid=yes
 constraint	music_profile.music_profile_formats	type=check	definition=CHECK cardinalityformats >= 1 AND cardinalityformats <= 16 AND formats <@ ARRAY['FLAC'::text, 'FLAC 24-bit'::text, 'ALAC'::text, 'ALAC 24-bit'::text, 'WavPack'::text, 'APE'::text, 'WAV'::text, 'MP3 320'::text, 'MP3 V0'::text, 'MP3 V2'::text, 'MP3 256'::text, 'MP3 192'::text, 'AAC'::text, 'Opus'::text, 'Vorbis'::text]	deferrable=no	valid=yes
 constraint	music_profile.music_profile_kept_as	type=check	definition=CHECK cardinalitykept_as = cardinalityformats AND kept_as <@ ARRAY['fetched'::text, 'MP3 V0'::text, 'MP3 320'::text, 'Opus 128'::text, 'FLAC 16-bit'::text]	deferrable=no	valid=yes
 constraint	music_profile.music_profile_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 100	deferrable=no	valid=yes
@@ -4979,6 +5083,24 @@ index	music_grab.music_grab_one_open	unique=yes	definition=USING btree (album_id
 index	music_grab.music_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
 index	music_import_folder.music_import_folder_dest	unique=no	definition=USING btree (dest_root_id)	valid=yes
 index	music_import_folder.music_import_folder_profile	unique=no	definition=USING btree (profile_id)	valid=yes
+index	music_move_album.music_move_album_album	unique=no	definition=USING btree (album_id)	valid=yes
+index	music_move_album.music_move_album_hand	unique=no	definition=USING btree (id) WHERE (state = ANY (ARRAY['moving'::text, 'putting_back'::text, 'tidying'::text, 'part_moved'::text]))	valid=yes
+index	music_move_album.music_move_album_once	unique=yes	definition=USING btree (plan_id, album_id) WHERE (undo_of IS NULL)	valid=yes
+index	music_move_album.music_move_album_place	unique=no	definition=USING btree (plan_id, place)	valid=yes
+index	music_move_album.music_move_album_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
+index	music_move_album.music_move_album_run	unique=no	definition=USING btree (run_id) WHERE (run_id IS NOT NULL)	valid=yes
+index	music_move_album.music_move_album_volume	unique=no	definition=USING btree (volume_id) WHERE (volume_id IS NOT NULL)	valid=yes
+index	music_move_file.music_move_file_in_from	unique=no	definition=USING btree (in_from) WHERE (in_from IS NOT NULL)	valid=yes
+index	music_move_file.music_move_file_in_to	unique=no	definition=USING btree (in_to) WHERE (in_to IS NOT NULL)	valid=yes
+index	music_move_file.music_move_file_library	unique=no	definition=USING btree (library_file_id) WHERE (library_file_id IS NOT NULL)	valid=yes
+index	music_move_file.music_move_file_song	unique=no	definition=USING btree (music_file_id) WHERE (music_file_id IS NOT NULL)	valid=yes
+index	music_move_plan.music_move_plan_album	unique=no	definition=USING btree (album_id) WHERE (album_id IS NOT NULL)	valid=yes
+index	music_move_plan.music_move_plan_artist	unique=no	definition=USING btree (artist_id) WHERE (artist_id IS NOT NULL)	valid=yes
+index	music_move_plan.music_move_plan_making	unique=no	definition=USING btree (id) WHERE (state = 'making'::text)	valid=yes
+index	music_move_plan.music_move_plan_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
+index	music_move_run.music_move_run_active	unique=yes	definition=USING btree ((true)) WHERE (state = 'active'::text)	valid=yes
+index	music_move_run.music_move_run_of	unique=no	definition=USING btree (of_run) WHERE (of_run IS NOT NULL)	valid=yes
+index	music_move_run.music_move_run_plan	unique=no	definition=USING btree (plan_id)	valid=yes
 index	music_profile.music_profile_new_albums	unique=yes	definition=USING btree (new_albums) WHERE new_albums	valid=yes
 index	music_search.music_search_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
 index	music_search.music_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
@@ -5162,6 +5284,10 @@ sequence	music_event.id	type=bigint	increment=1	minimum=1	maximum=92233720368547
 sequence	music_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_follow.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_move_album.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_move_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_move_plan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	music_move_run.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	music_tag_album.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -5361,6 +5487,10 @@ table	music_follow
 table	music_follow_skip
 table	music_grab
 table	music_import_folder
+table	music_move_album
+table	music_move_file
+table	music_move_plan
+table	music_move_run
 table	music_profile
 table	music_search
 table	music_tag_album

@@ -11,7 +11,7 @@
  * other cards are).  (add-music-module, stage 6, task 8.3; design.md section
  * 13.)  Everything here is an administrator's.  Nothing here writes a tag: the
  * switch permits it, and axis-music-web-tags-write.c has the pages that ask a
- * person to confirm each run.  This version renames nothing yet.
+ * person to confirm each run.
  */
 
 #include "modules/music/axis-music-private.h"
@@ -32,10 +32,8 @@
 #define FIX_PAGE  "/music/settings/fix-tags"
 #define FIX_PLACE "fix-tags"
 
-#define NOT_YET "This version of Axis does not rename albums yet."
-
 /* (design.md section 13: the card and the confirmation both say it.) */
-#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write or a rename that it began."
+#define REPAIRS "While Fix tags is off, Axis still finishes or puts back a write that it began."
 
 /* Where Axis's Settings page has the time that replaced files are kept. */
 #define RETENTION_PLACE "/admin/settings#setting-import-recycle_retention"
@@ -54,10 +52,11 @@ axis_music_web_fix_card(
 
 	htmx_element_set_id(HTMX_ELEMENT(card), FIX_PLACE);
 	ADD(card, axis_web_storage_text("help", "Fix tags is for the MP3 and FLAC files that are already in your Music "
-		"folders. While it is off, Axis starts no new write of their tags and no new rename. " REPAIRS));
-	ADD(card, axis_web_storage_text(NULL, on ? "Fix tags is on. Axis may write tags and rename albums, only through a "
+		"folders. While it is off, Axis starts no new write of their tags. " REPAIRS));
+	ADD(card, axis_web_storage_text(NULL, on ? "Fix tags is on. Axis may write tags, only through a "
 		"plan that a person reviewed and confirmed." : "Fix tags is off."));
-	ADD(card, axis_web_storage_text("help", on ? NOT_YET " The switch stays on when you update Axis." : NOT_YET));
+	ADD(card, axis_web_storage_text("help", "Fix tags does not rename a file or a folder. Album names "
+		"has the plans for that."));
 	ADD(card, axis_web_storage_text("help", "Whether it is on or off, Axis can compare the tags of your files with "
 		"what it would write, which only reads them. Tag plans has the comparisons."));
 	if (held > 0) {
@@ -238,16 +237,14 @@ switch_done(
 	htmx_node_set_text_content(HTMX_NODE(title), "Switch Fix tags on?");
 	ADD(content, title);
 	card = axis_web_storage_card("What it permits");
-	ADD(card, axis_web_storage_text(NULL, "Axis may then write the tags of albums in your Music folders, and rename "
-		"them to the naming choice, only through a plan that a person reviewed and confirmed. The switch itself "
+	ADD(card, axis_web_storage_text(NULL, "Axis may then write the tags of albums in your Music folders, only "
+		"through a plan that a person reviewed and confirmed. It does not rename a file or a folder. The switch itself "
 		"writes nothing."));
 	ADD(card, originals_text(self));
 	ADD(card, axis_web_storage_text(NULL, "You can switch it off again at any time. " REPAIRS));
 	ADD(card, axis_web_storage_text(NULL, "The plan of an album then has the button Write these tags. It opens a page that "
 		"says what happens to which files, and nothing is written until a person confirms there. The first time, Axis "
 		"writes one album and waits until a person says that it looks right."));
-	ADD(card, axis_web_storage_text("notice", NOT_YET " The switch stays on when you update Axis: a later version that can "
-		"rename is then permitted to, and does not show this page again."));
 	ADD(content, card);
 	row = axis_web_action_row_new(request);
 	ADD(axis_web_action_row_post(row, AXIS_WEB_ACTION_MAIN, FIX_PAGE, "Switch Fix tags on"),

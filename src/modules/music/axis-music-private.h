@@ -585,6 +585,12 @@ axis_music_drop_agreed(
 gboolean
 axis_music_part_of_album(const gchar *name);
 
+/* The folder of the album that the file at @path (stored form, below its
+ * library folder) is of, as recognition groups files: its own folder, or for a
+ * disc's its parent.  "" for the library folder itself. */
+gchar *
+axis_music_disk_folder_of(const gchar *path);
+
 /* How long an import of an album that Fix tags writes waits before it looks
  * again. */
 #define AXIS_MUSIC_FIX_WAIT_S 600

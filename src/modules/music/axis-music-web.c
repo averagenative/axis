@@ -79,6 +79,7 @@
 #include "library/axis-library-name.h"
 #include "modules/music/axis-music-assign.h"
 #include "modules/music/axis-music-format.h"
+#include "modules/music/axis-music-move.h"
 #include "quality/axis-quality.h"
 #include "web/axis-web-action-row.h"
 #include "web/axis-web-manual.h"
@@ -2125,6 +2126,8 @@ album_done(
 	ADD(content, tracks_card(request, work, counted));
 	if (work->tags != NULL)
 		ADD(content, axis_music_web_tags_card(self, request, work->tags, FALSE));
+	if (work->tags != NULL && work->admin)
+		ADD(content, axis_music_web_move_card(request, AXIS_MUSIC_MOVE_SCOPE_ALBUM, work->id));
 	ADD(content, releases_card(request, work));
 	if (work->admin)
 		ADD(content, settings_card(request, work));
@@ -4013,6 +4016,8 @@ artist_done(
 		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href, "Compare these albums' tags");
 		ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
 		ADD(content, card);
+		if (work->admin)
+			ADD(content, axis_music_web_move_card(request, AXIS_MUSIC_MOVE_SCOPE_ARTIST, work->id));
 	}
 	if (work->problem != NULL)
 		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
@@ -5983,6 +5988,7 @@ axis_music_web_register(
 	axis_music_web_tags_run_register(self, web);
 	axis_music_web_tags_undo_register(self, web);
 	axis_music_web_tags_kept_register(self, web);
+	axis_music_web_move_register(self, web);
 	axis_music_remove_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */
