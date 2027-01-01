@@ -343,6 +343,42 @@ kind_select_new(
 	return HTMX_NODE(select);
 }
 
+/*
+ * The x inside the box that empties it, hidden by the style sheet while the
+ * box is empty (it follows the input).  With nothing in the input as the page
+ * came, a reset empties what was typed, with no request.  A page that came
+ * with a query would get that query back from a reset, so there it is a link
+ * to the search page without one, which keeps the kind and the library
+ * switch that were asked for.  A kind that is not offered is not repeated.
+ */
+static HtmxNode *
+clear_control_new(
+	HtmxRequest *request,
+	gboolean     filled
+){
+	HtmxElement *control;
+
+	if (filled) {
+		const gchar *asked = htmx_request_get_query_param(request, "kind");
+		const gchar *kind = kind_value_of(asked, books_on(request), music_on(request));
+		g_autoptr(GString) href = g_string_new("/search");
+		gchar separator = '?';
+
+		if (g_strcmp0(asked, kind) == 0) {
+			g_string_append_printf(href, "%ckind=%s", separator, kind);
+			separator = '&';
+		}
+		if (library_asked(request))
+			g_string_append_printf(href, "%clibrary=1", separator);
+		control = HTMX_ELEMENT(htmx_a_new_with_href(href->str));
+	} else {
+		control = HTMX_ELEMENT(htmx_button_new_reset());
+	}
+	htmx_element_add_class(control, "search-clear");
+	htmx_element_set_attribute(control, "aria-label", "Clear");
+	return HTMX_NODE(control);
+}
+
 static HtmxNode *
 search_box(
 	HtmxRequest *request,
@@ -396,6 +432,7 @@ search_box(
 	htmx_element_set_attribute(HTMX_ELEMENT(input), "hx-push-url", "true");
 	htmx_element_set_attribute(HTMX_ELEMENT(input), "hx-sync", "this:replace");
 	ADD(form, input);
+	ADD(form, clear_control_new(request, typed != NULL));
 	if (music_on(request))
 		ADD(form, axis_web_music_ask_wait_field());
 	return HTMX_NODE(form);

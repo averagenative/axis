@@ -28,7 +28,8 @@ You need:
   starts with **General**, **Sources**, **Access and network** and
   **Health**, then the pages of the group that is open.
 - The search box stays at the top of the screen when you scroll down, so
-  you can start a search from anywhere.
+  you can start a search from anywhere. To empty it, tap the **x**
+  (**Clear**) at its right end.
 - A table on a phone shows each row as a block: the name and its state
   first, the progress next, then each value after its column's heading.
 
