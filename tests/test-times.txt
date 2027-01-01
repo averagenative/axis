@@ -127,12 +127,10 @@
 # and are set to the means of the runs on GitHub of 2026-12-28 and 29, pushes
 # to main and pull requests, that ran them: 657 s of 25 runs (395 to 889),
 # 938 s of 26 (545 to 1263) and 353 s of 24 (172 to 575).
-# test-music-soulseek-fetch and test-web-music are set to the 694 and 693
-# seconds that they took on GitHub on the head before the fixes of the review of
-# pull request 290 (2027-01-01, one run), and twice the seconds that the tests
-# of those fixes took on a developer's machine.  The first was stopped at its
-# earlier limit of 960 seconds on a runner on which test-music-identify and
-# test-music-fix-write took 1.7 times as long as on that head.
+# test-music-soulseek-fetch and test-web-music are set to about the means of
+# the recent runs on GitHub of 2027-01-01, about 752 and 856 seconds, with
+# some room (the slowest complete run of test-web-music took 1195 seconds).
+# The first was once stopped at a limit of 960 seconds on a slow runner.
 
 test-analysis 75
 test-analysis-name 0
@@ -244,7 +242,7 @@ test-music-import 1190
 test-music-import-folder 340
 test-music-replace 1050
 test-music-soulseek 300
-test-music-soulseek-fetch 705
+test-music-soulseek-fetch 830
 test-music-soulseek-folder 5
 test-music-tag 2
 test-outbound 21
@@ -314,7 +312,7 @@ test-web-limits 20
 test-web-meta 35
 test-web-metrics 3
 test-web-movies 243
-test-web-music 730
+test-web-music 890
 test-web-notify 106
 test-web-notify-matrix 50
 test-web-pager 0

@@ -716,10 +716,11 @@ list_done(
 	for (i = 0; i < AXIS_ALBUM_N_STATES; i++)
 		total += work->page.counts[i];
 	ADD(content, heading(1, title));
-	ADD(content, axis_web_page_intro(work->wanted ? "The albums Axis is to get, each with why. This version of Axis "
-		"finds and keeps the albums you want; searching and downloading them come in a later version." :
-		"The albums Axis looks after for you, each with its state. This version finds and keeps the albums you want; "
-		"searching, downloading and importing them come in a later version."));
+	ADD(content, axis_web_page_intro(work->wanted ? "The albums Axis is to get, each with why. Axis searches for an "
+		"album once it is out and has a Music folder, downloads a release that the album's format profile accepts, "
+		"and imports it. It can ask Soulseek too, if that is switched on." :
+		"The albums Axis looks after for you, each with its state. Axis searches for the albums it is to get, "
+		"downloads them and imports them. It can ask Soulseek too, if that is switched on."));
 	{
 		HtmxNode *notice = done_notice(request, NULL);
 
