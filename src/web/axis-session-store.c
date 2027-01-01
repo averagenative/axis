@@ -158,11 +158,17 @@ run_op(
 		params[6] = op->client_address;
 		params[7] = op->user_agent;
 		params[8] = op->session_kind == AXIS_SESSION_PORTAL ? "portal" : "web";
+		/* The account may have been deleted since the session was made: that
+		 * is done on another connection, and does not wait for this queue.
+		 * Its session then has no row to be written, which is no failure.
+		 * The lock is the foreign key's own: a deletion that is not over is
+		 * waited for, and none comes between the look and the insert. */
 		return axis_db_pool_exec(pool,
 			"INSERT INTO web_session (token_hash, public_id, user_id, user_epoch, "
 			"created_at, last_seen_at, client_address, user_agent, kind) "
-			"VALUES ($1, $2, $3, $4, to_timestamp($5::double precision / 1000000), "
-			"to_timestamp($6::double precision / 1000000), $7, $8, $9) "
+			"SELECT $1::text, $2::text, u.id, $4::integer, to_timestamp($5::double precision / 1000000), "
+			"to_timestamp($6::double precision / 1000000), $7::text, $8::text, $9::text "
+			"FROM app_user AS u WHERE u.id = $3::bigint FOR KEY SHARE "
 			"ON CONFLICT (token_hash) DO NOTHING",
 			9, params, NULL, error);
 	}

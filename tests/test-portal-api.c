@@ -2854,6 +2854,58 @@ test_cut_off(Fixture *fx, gconstpointer data)
 	late_login_clear(&late);
 }
 
+/* A session whose row is still to be written when its account is deleted: the
+ * writer is a thread of its own, and a deletion does not wait for it.  The
+ * row has nobody to belong to, so none is written, and that is no fault to
+ * warn of (a warning ends this test), whether the deletion was over before
+ * the write began or the write had to wait for it. */
+static void
+test_cut_off_row_unwritten(Fixture *fx, gconstpointer data)
+{
+	AxisSessionStore *sessions = fx->auth->sessions;
+	g_autofree gchar *sam = g_strdup_printf("%" G_GINT64_FORMAT, fx->r->sam);
+	const gchar *params[1] = { sam };
+	g_autoptr(GError) error = NULL;
+	gint64 deadline;
+	gchar *proof = NULL;
+	AxisDbConn *conn;
+
+	/* Deleted before. */
+	N("DELETE FROM app_user WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->robin);
+	axis_session_store_create_kind(sessions, AXIS_SESSION_PORTAL, fx->r->robin, 0, "198.51.100.20", "t",
+		g_get_real_time(), &proof);
+	axis_secret_free(proof);
+	axis_web_auth_wait_writes(fx->auth);
+
+	/* Being deleted: the writer waits for the account's row. */
+	conn = axis_db_pool_acquire(fx->r->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "DELETE FROM app_user WHERE id = $1", 1, params, NULL, &error));
+	axis_session_store_create_kind(sessions, AXIS_SESSION_PORTAL, fx->r->sam, 0, "198.51.100.20", "t",
+		g_get_real_time(), &proof);
+	axis_secret_free(proof);
+	deadline = g_get_monotonic_time() + AXIS_TEST_WAIT_MS * G_TIME_SPAN_MILLISECOND;
+	while (N("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+	         " AND query LIKE 'INSERT INTO web_session%%'") == 0) {
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		g_usleep(5000);
+	}
+	g_assert_true(axis_db_conn_commit(conn, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->r->t->pool, conn);
+	axis_web_auth_wait_writes(fx->auth);
+
+	g_assert_cmpint(N("SELECT count(*) FROM web_session"), ==, 0);
+	/* The writer goes on: the next person's session is written. */
+	axis_session_store_create_kind(sessions, AXIS_SESSION_PORTAL, fx->tess, 0, "198.51.100.20", "t",
+		g_get_real_time(), &proof);
+	axis_secret_free(proof);
+	axis_web_auth_wait_writes(fx->auth);
+	g_assert_cmpint(N("SELECT count(*) FROM web_session WHERE kind = 'portal' AND user_epoch = 0 AND user_id = %"
+		G_GINT64_FORMAT, fx->tess), ==, 1);
+}
+
 /* Revoking a portal token cuts off the portal that holds it, and no person: a
  * login that was begun before brings a proof that the token cannot use. */
 static void
@@ -6337,6 +6389,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/password", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_NEW_PASSWORD), test_cut_off);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/role", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_ROLE), test_cut_off);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/delete", Fixture, GUINT_TO_POINTER(CUT_FIRST + CUT_DELETE), test_cut_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/row-unwritten", Fixture, NULL, test_cut_off_row_unwritten);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/cut-off/token", Fixture, NULL, test_cut_off_token);
 	AXIS_TEST_ADD_DB_CASE("/web/auth/cut-off-during-login", Fixture, NULL, test_cut_off_engine_login);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/limits/search-budget", Fixture, NULL, test_search_budget);
