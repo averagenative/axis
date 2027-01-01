@@ -1243,7 +1243,7 @@ index_work(
 			 * runs that are undone now: the last row of this
 			 * very file that found them not Axis's.
 			 * What put the song on its track then says nothing of another.) */
-			(r->s->old == NULL || axis_db_conn_exec(conn, "WITH RECURSIVE" AXIS_MUSIC_FIX_STANDS_SQL("SELECT $2::bigint",
+			(r->s->old == NULL || axis_db_conn_exec(conn, "WITH" AXIS_MUSIC_FIX_STANDS_SQL("SELECT $2::bigint",
 				"$1::bigint") " UPDATE music_file m SET tags = o.was_tags, track_by = CASE WHEN o.track_id IS NOT DISTINCT FROM"
 				" m.track_id THEN o.was_track_by ELSE m.track_by END FROM (SELECT f.was_tags, f.was_track_by, f.track_id"
 				" FROM music_tag_file f JOIN music_file s ON s.id = f.music_file_id AND s.file_id = f.library_file_id"

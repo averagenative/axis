@@ -21,7 +21,10 @@
  *    person chose its old value for what the file has now (music_tag_back).
  *  - A field that a later run wrote, and that is as that run wrote it, is kept
  *    until that write is undone in this file: its old value is the later run's
- *    to bring back, and this run's is from before that one.
+ *    to bring back, and this run's is from before that one.  That holds too
+ *    where the later run wrote this run's old value, or somebody wrote it over
+ *    the later run's: this run is not undone there, since the undo of the later
+ *    one brings its value back.
  *  - A value is written as it was, or not at all: a frame of one version of
  *    ID3v2 is not made one of another, and where the run did not record a value
  *    (it was the same already, in a run from before migration
@@ -479,9 +482,10 @@ load_later(
 	guint i;
 	guint k;
 
-	if (!axis_db_pool_exec(self->pool, "WITH RECURSIVE" AXIS_MUSIC_FIX_STANDS_SQL("SELECT music_file_id FROM music_tag_file"
+	if (!axis_db_pool_exec(self->pool, "WITH" AXIS_MUSIC_FIX_STANDS_SQL("SELECT music_file_id FROM music_tag_file"
 	        " WHERE tag_album_id = $1::bigint AND music_file_id IS NOT NULL", "0") " SELECT l.song, l.file, string_agg(l.field,"
-	        " ',') FROM (SELECT DISTINCT ON (song, field) song, field, file FROM stands WHERE album > $1::bigint"
+	        " ','), coalesce(bool_or(l.undoes = $1::bigint), false)::integer FROM (SELECT DISTINCT ON (song, field) song, field,"
+	        " file, undoes FROM stands WHERE album > $1::bigint"
 	        " AND (undoes IS NULL OR undoes <= $1::bigint) ORDER BY song, field, album DESC) l GROUP BY l.song, l.file"
 	        " ORDER BY l.song, l.file", 1, params, &rows, error))
 		return FALSE;
@@ -510,6 +514,7 @@ load_later(
 		}
 		later = g_new0(AxisMusicFixLater, 1);
 		later->wrote = wrote;
+		later->its_undo = row_int(rows, i, 3) != 0;
 		for (k = 0; fields[k] != NULL; k++)
 			later->fields |= axis_music_fix_field_bits(fields[k]);
 		g_ptr_array_add(file->old->later, later);
@@ -679,17 +684,19 @@ as_written(
 /* The fields of @old that a later run wrote and that still stand: in *@held those
  * that @tags has as that run wrote them, and in *@over those that somebody
  * wrote over since.  What is in the file is no value of the run @old then, also
- * where it is the same by chance. */
+ * where it is the same by chance.  *@others: of both, those that are not of an
+ * undo of the run @old itself, which brought its old value back. */
 static void
 written_later(
 	const AxisMusicFixOld  *old,
 	const AxisMusicTagFile *tags,
 	guint32                *held,
-	guint32                *over
+	guint32                *over,
+	guint32                *others
 ){
 	guint i;
 
-	*held = *over = 0;
+	*held = *over = *others = 0;
 	for (i = 0; i < old->later->len; i++) {
 		const AxisMusicFixLater *later = g_ptr_array_index(old->later, i);
 		g_autoptr(AxisMusicTagChanges) now = NULL;
@@ -699,6 +706,7 @@ written_later(
 			same = 0;
 		*held |= later->fields & same;
 		*over |= later->fields & ~same;
+		*others |= later->its_undo ? 0 : later->fields;
 	}
 }
 
@@ -817,6 +825,7 @@ axis_music_fix_values_work_out(
 	guint32 large = 0;
 	guint32 theirs = 0;	/* a later run's still */
 	guint32 over = 0;	/* a later run's, until somebody wrote it */
+	guint32 others = 0;	/* both, but for an undo of this run */
 	guint32 write = 0;
 	guint i;
 	guint k;
@@ -883,7 +892,7 @@ axis_music_fix_values_work_out(
 		return;
 	}
 	all = axis_music_tag_compared(tags, all_plan);
-	written_later(old, tags, &theirs, &over);
+	written_later(old, tags, &theirs, &over, &others);
 
 	for (i = 0; i < AXIS_MUSIC_TAG_N_FIELDS; i++) {
 		const guint32 bit = AXIS_MUSIC_TAG_BIT(i);
@@ -936,8 +945,11 @@ axis_music_fix_values_work_out(
 	for (i = 0; i < all->keys->len; i++) {
 		const AxisMusicTagChange *change = g_ptr_array_index(all->keys, i);
 		const guint32 bit = AXIS_MUSIC_TAG_BIT(change->field);
+		const gboolean there = (all->changed & bit) == 0;
 
-		add_rows(builder, change, (all->changed & bit) == 0 || (write & bit) != 0 ? NULL : (theirs & bit) != 0 ?
+		/* (An old value that is there already is a later run's too where that
+		 * one wrote the field: "same" would say that this run is undone.) */
+		add_rows(builder, change, (there && (others & bit) == 0) || (write & bit) != 0 ? NULL : there || (theirs & bit) != 0 ?
 			"later_run" : (large & bit) != 0 ? "now_too_large" : (lacking & bit) != 0 ? "not_stored" : "changed_since");
 	}
 	json_builder_end_array(builder);

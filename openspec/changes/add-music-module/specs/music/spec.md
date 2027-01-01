@@ -1868,6 +1868,16 @@ Within the recycle period, Undo SHALL put each original back byte for byte, hold
 - **WHEN** the person undoes the second run for the track numbers alone, and then the first run
 - **THEN** the plan of the first run's undo leaves the album's name and says that a later run wrote it, and "Harbour Demos" comes back by the undo of the rest of the second run
 
+#### Scenario: The old value is there, and a later run wrote it
+- **GIVEN** an album whose name was "Old Album", which a first run wrote as "Copperfen Nights" and a second run as "Old Album" again, and the second run is undone for the track numbers alone
+- **WHEN** the person undoes the first run by the values, and then the rest of the second run
+- **THEN** the plan of the first run's undo leaves the album's name and says that a later run wrote it; the rest of the second run's undo brings "Copperfen Nights" back; and the first run's write of it still stands, and can be undone
+
+#### Scenario: A changed value that the person keeps
+- **GIVEN** two runs that wrote an album, and a name that the person changed after the second run
+- **WHEN** the second run is undone by the values, and the person keeps the changed name
+- **THEN** the album's page offers the undo of the first run
+
 #### Scenario: Another recording under the same name
 - **GIVEN** a song that a run wrote with its audio's sum stored, and another recording of the same length copied over it since
 - **WHEN** the run is undone by the values

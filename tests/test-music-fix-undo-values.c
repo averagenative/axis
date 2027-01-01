@@ -2155,18 +2155,57 @@ assert_earlier(
 	axis_test_reply_clear(&reply);
 }
 
+/* A server of Axis's pages, and a person's session there. */
+typedef struct
+{
+	HtmxServer  *server;
+	AxisWebAuth *auth;
+	AxisWeb     *web;
+	SoupSession *session;
+	gchar       *admin;
+	guint16      port;
+} Pages;
+
+static void
+pages_open(
+	Fixture *fx,
+	Pages   *pages
+){
+	g_autoptr(GError) error = NULL;
+
+	pages->server = htmx_server_new();
+	g_assert_true(htmx_server_listen_on(pages->server, "127.0.0.1", 0, &error));
+	pages->auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
+	g_assert_no_error(error);
+	pages->web = axis_web_new(pages->server, fx->registry, pages->auth);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, TRUE, &error));
+	g_assert_true(htmx_server_start(pages->server, &error));
+	g_assert_no_error(error);
+	pages->admin = axis_web_auth_open_test_session(pages->auth, "bob", AXIS_USER_ROLE_ADMIN);
+	pages->port = axis_test_web_port(pages->server);
+	pages->session = soup_session_new_with_options("timeout", 30, NULL);
+}
+
+static void
+pages_close(Pages *pages)
+{
+	htmx_server_stop(pages->server);
+	axis_web_stop(pages->web);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	axis_web_free(pages->web);
+	axis_web_auth_free(pages->auth);
+	g_object_unref(pages->server);
+	g_object_unref(pages->session);
+	g_free(pages->admin);
+}
+
 /* After an undo by the values, the album's page leads to what is left to undo:
  * the rest of the same run, then the run before it, and then nothing. */
 static void
 test_page_earlier(Fixture *fx, gconstpointer data)
 {
-	g_autoptr(GError) error = NULL;
-	g_autoptr(SoupSession) session = NULL;
-	g_autofree gchar *admin = NULL;
-	HtmxServer *server = htmx_server_new();
-	AxisWebAuth *auth;
-	AxisWeb *web;
-	guint16 port;
+	Pages pages;
 	gint64 first;
 	gint64 second;
 
@@ -2175,44 +2214,348 @@ test_page_earlier(Fixture *fx, gconstpointer data)
 	make_album(fx);
 	first = another_run(fx, &only_track);
 	second = another_run(fx, NULL);
-	g_assert_true(htmx_server_listen_on(server, "127.0.0.1", 0, &error));
-	auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
-	g_assert_no_error(error);
-	web = axis_web_new(server, fx->registry, auth);
-	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, TRUE, &error));
-	g_assert_true(htmx_server_start(server, &error));
-	g_assert_no_error(error);
-	admin = axis_web_auth_open_test_session(auth, "bob", AXIS_USER_ROLE_ADMIN);
-	port = axis_test_web_port(server);
-	session = soup_session_new_with_options("timeout", 30, NULL);
+	pages_open(fx, &pages);
 
 	/* (The last run stands: its own undo is on the page.) */
-	assert_earlier(fx, session, port, admin, 0);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, 0);
 	values_plan(fx, second);
 	write_and_wait(fx, &only_album);
-	assert_earlier(fx, session, port, admin, second);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, second);
 	values_plan(fx, second);
 	confirm(fx, NULL);
 	run_once(fx);
 	/* (Also while the originals of the undo are kept.) */
-	assert_earlier(fx, session, port, admin, first);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, first);
 	originals_go(fx);
-	assert_earlier(fx, session, port, admin, first);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, first);
 	/* (While an original of that run is kept, it has neither undo.) */
 	sql(fx, "UPDATE import_recycle SET state = 'kept', removed_at = NULL WHERE id = (SELECT min(id) FROM import_recycle)");
-	assert_earlier(fx, session, port, admin, 0);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, 0);
 	sql(fx, "UPDATE import_recycle SET state = 'removed', removed_at = now() WHERE state = 'kept'");
 	values_plan(fx, first);
 	write_and_wait(fx, NULL);
-	assert_earlier(fx, session, port, admin, 0);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, 0);
+	pages_close(&pages);
+}
 
-	htmx_server_stop(server);
-	axis_web_stop(web);
-	while (g_main_context_iteration(NULL, FALSE))
-		;
-	axis_web_free(web);
-	axis_web_auth_free(auth);
-	g_object_unref(server);
+/* A person keeps a field of the later run that they changed since.  It stands
+ * for good, and the button leads to the run before it all the same.  Once that
+ * one is undone too, it leads to the later run again, where they can still
+ * choose the old value; and so it does as soon as they chose it.  With
+ * "compared", the field is the last that is left of the later run, so that its
+ * plan has nothing to write. */
+static void
+test_page_kept(Fixture *fx, gconstpointer data)
+{
+	static const AxisMusicFixAsk both = { 1u << AXIS_MUSIC_FIX_GROUP_ALBUM | 1u << AXIS_MUSIC_FIX_GROUP_RELEASE, FALSE,
+		FALSE, -1, -1 };
+	Pages pages;
+	gint64 first;
+	gint64 second;
+	guint i;
+
+	put_songs(fx, 12);
+	make_album(fx);
+	first = another_run(fx, &only_track);
+	second = another_run(fx, &both);
+	pages_open(fx, &pages);
+	if (data != NULL) {
+		values_plan(fx, second);
+		write_and_wait(fx, &only_release);
+		for (i = 1; i <= SONGS; i++)
+			edit(fx, i, "TALB", "Harbour Demos");
+		scan(fx);
+		assert_earlier(fx, pages.session, pages.port, pages.admin, second);
+		values_plan(fx, second);
+		assert_verdict(fx, 1, "matches");
+	} else {
+		edit(fx, 1, "TALB", "Harbour Demos");
+		scan(fx);
+		values_plan(fx, second);
+		write_and_wait(fx, NULL);
+	}
+	assert_field(fx, 1, "album", "kept changed_since");
+	assert_earlier(fx, pages.session, pages.port, pages.admin, first);
+	g_assert_true(choose(fx, 1, "album", TRUE));
+	assert_earlier(fx, pages.session, pages.port, pages.admin, second);
+	g_assert_true(choose(fx, 1, "album", FALSE));
+	values_plan(fx, first);
+	write_and_wait(fx, NULL);
+	assert_earlier(fx, pages.session, pages.port, pages.admin, second);
+	pages_close(&pages);
+}
+
+/* ── An old value that is a later run's ─────────────────────────── */
+
+/* The release has the title @title from now on. */
+static void
+titled(
+	Fixture     *fx,
+	const gchar *title
+){
+	g_autofree gchar *set = g_strdup_printf("UPDATE meta_title SET title = '%s'; UPDATE meta_music_release SET title = '%s'",
+		title, title);
+
+	sql(fx, set);
+}
+
+/* A person's track number in the song @n, and no other value: what an undo of
+ * the track numbers alone has to write. */
+static void
+number_is(
+	Fixture     *fx,
+	guint        n,
+	const gchar *track
+){
+	edit(fx, n, "TRCK", track);
+	scan(fx);
+}
+
+/* Run 1 writes the album's name, and run 2 the old one again, since the release
+ * has it by then.  Run 2 is undone in part, and run 1 whole.  The old name is in
+ * the file, but it is run 2's: run 1 is not undone there, whose name the rest of
+ * the undo of run 2 brings back.  Then run 1 can be undone, and asked for once
+ * more, it has nothing left. */
+static void
+test_found_under_later(Fixture *fx, gconstpointer data)
+{
+	gint64 first;
+	gint64 second;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	first = fx->row;
+	number_is(fx, 1, "1/7");
+	titled(fx, "Old Album");
+	second = another_run(fx, NULL);
+	assert_has(fx, 2, "Old Album", "Copperfen Nights");
+	values_plan(fx, second);
+	write_and_wait(fx, &only_track);
+	values_plan(fx, first);
+	assert_field(fx, 2, "album", "kept later_run");
+	write_and_wait(fx, NULL);
+	values_plan(fx, second);
+	assert_field(fx, 2, "album", "changed");
+	write_and_wait(fx, NULL);
+	assert_has(fx, 2, "Copperfen Nights", "Old Album");
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+	values_plan(fx, first);
+	assert_field(fx, 2, "album", "changed");
+	write_and_wait(fx, NULL);
+	assert_has(fx, 2, "Old Album", "Copperfen Nights");
+	/* (The number of song 1 is the person's, and the run's stands.) */
+	assert_q(fx, "axis pending pending", TAGS_ARE);
+	values_plan(fx, first);
+	assert_field(fx, 2, "album", "same");
+	assert_field(fx, 1, "album", "same");
+}
+
+/* The same with a run before both and a person's name between the two: the undo
+ * of that run does not write over the name that run 1 wrote, whose old value is
+ * the person's, and newer. */
+static void
+test_found_then_earlier(Fixture *fx, gconstpointer data)
+{
+	gint64 runs[3];
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	runs[0] = fx->row;
+	edit(fx, 1, "TALB", "Harbour Demos");
+	number_is(fx, 2, "2/7");
+	runs[1] = another_run(fx, NULL);
+	titled(fx, "Harbour Demos");
+	number_is(fx, 3, "3/7");
+	runs[2] = another_run(fx, NULL);
+	values_plan(fx, runs[2]);
+	write_and_wait(fx, &only_track);
+	values_plan(fx, runs[1]);
+	write_and_wait(fx, NULL);
+	values_plan(fx, runs[2]);
+	write_and_wait(fx, NULL);
+	assert_has(fx, 1, "Copperfen Nights", "Harbour Demos");
+	values_plan(fx, runs[0]);
+	assert_field(fx, 1, "album", "kept later_run");
+	assert_field(fx, 3, "album", "changed");
+	values_plan(fx, runs[1]);
+	assert_field(fx, 1, "album", "changed");
+	write_and_wait(fx, NULL);
+	assert_has(fx, 1, "Harbour Demos", "Copperfen Nights");
+	values_plan(fx, runs[0]);
+	assert_field(fx, 1, "album", "kept changed_since");
+}
+
+/* A person wrote the old value of run 1 over what run 2 wrote.  Run 2 is not
+ * undone there, and its old value, which the person can still choose, is that of
+ * run 1: so run 1 is not undone either. */
+static void
+test_found_written_over(Fixture *fx, gconstpointer data)
+{
+	gint64 first;
+	gint64 second;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	first = fx->row;
+	number_is(fx, 1, "1/7");
+	titled(fx, "Harbour Demos");
+	second = another_run(fx, NULL);
+	values_plan(fx, second);
+	write_and_wait(fx, &only_track);
+	edit(fx, 2, "TALB", "Old Album");
+	scan(fx);
+	values_plan(fx, first);
+	assert_field(fx, 2, "album", "kept later_run");
+	write_and_wait(fx, NULL);
+	values_plan(fx, second);
+	assert_field(fx, 2, "album", "kept changed_since");
+	g_assert_true(choose(fx, 2, "album", TRUE));
+	values_plan(fx, second);
+	write_and_wait(fx, NULL);
+	assert_has(fx, 2, "Copperfen Nights", "Old Album");
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+	values_plan(fx, first);
+	assert_field(fx, 2, "album", "changed");
+}
+
+/* ── Which writes are in the file ───────────────────────────────── */
+
+/* A run left two songs as they are for a person ("stuck"): song 1 after the new
+ * file had its name, and song 2 before that.  The tags of the run are in song 1,
+ * and the undo of a later run does not make them the file's own word. */
+static void
+test_stuck(Fixture *fx, gconstpointer data)
+{
+	gint64 first;
+
+	(void)data;
+	put_songs(fx, 12);
+	written_long_ago(fx);
+	first = fx->row;
+	sql(fx, "UPDATE music_tag_file SET step = 'stuck' WHERE rel_path LIKE '%/01.mp3';"
+		"UPDATE music_tag_file SET step = 'stuck', recorded = false, linked_ctime_ns = NULL, swapped_ctime_ns = NULL,"
+		" placed_ctime_ns = NULL, settled_ctime_ns = NULL WHERE rel_path LIKE '%/02.mp3';"
+		"UPDATE music_tag_album SET state = 'part_written', reason = 'kept_open'");
+	number_is(fx, 1, "1/7");
+	number_is(fx, 2, "2/7");
+	another_run(fx, &only_track);
+	values_plan(fx, fx->row);
+	write_and_wait(fx, NULL);
+	assert_has(fx, 1, "MusicBrainz", NULL);
+	assert_q(fx, "axis pending axis", TAGS_ARE);
+	/* (And an undo of it is of the songs that it wrote to the end.) */
+	values_plan(fx, first);
+	assert_q(fx, "1", "SELECT count(*) FROM music_tag_file WHERE tag_album_id = (SELECT max(id) FROM music_tag_album)");
+	assert_field(fx, 3, "album", "changed");
+}
+
+/* The song has another file since the first run, whose tags are no word of
+ * Axis's.  What the first run wrote was in the old file: once a run of the new
+ * one is undone, nothing stands in it. */
+static void
+test_replaced_stands(Fixture *fx, gconstpointer data)
+{
+	(void)data;
+	put_songs(fx, 12);
+	make_album(fx);
+	another_run(fx, &only_track);
+	sql(fx, "UPDATE music_tag_file SET library_file_id = NULL; UPDATE music_file SET tags = 'pending'");
+	another_run(fx, &only_album);
+	assert_q(fx, "axis axis axis", TAGS_ARE);
+	values_plan(fx, fx->row);
+	write_and_wait(fx, NULL);
+	assert_has(fx, 1, "Old Album", NULL);
+	assert_q(fx, "pending pending pending", TAGS_ARE);
+}
+
+/* ── A large album ──────────────────────────────────────────────── */
+
+#define MANY_SONGS "200"
+/* (The comparison took 0.8 seconds on one machine, and 30 when its query grew
+ * with the square of the songs.) */
+#define MANY_SECONDS 10
+
+/* An album of 200 songs that four runs wrote, 20 fields of each, of which the
+ * last two are undone by the values.  The songs are rows alone, whose files are
+ * not there: what is timed is what the comparison asks of what stands. */
+static void
+test_many(Fixture *fx, gconstpointer data)
+{
+	static const gchar fields[] = "ARRAY['title', 'artist', 'album_artist', 'album', 'track', 'track_total', 'disc', 'disc_total',"
+		" 'date', 'original_date', 'release_id', 'group_id', 'recording_id', 'release_track_id', 'artist_id',"
+		" 'album_artist_id', 'release_type', 'release_status', 'media', 'barcode']";
+	static const gchar groups[] = "ARRAY['title', 'artist', 'album_artist', 'album', 'track', 'track', 'disc', 'disc', 'date',"
+		" 'original_date', 'release', 'release', 'release', 'release', 'release', 'release', 'release', 'release',"
+		" 'release', 'release']";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *changes = NULL;
+	AxisMusicFixAsked asked;
+	gint64 rows[6];
+	gint64 took;
+	gint64 second;
+	guint i;
+
+	(void)data;
+	put_songs(fx, 12);
+	make_album(fx);
+	sql(fx, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, inode,"
+		" nlink, pinned, pinned_links, pinned_downloads, state, missing_at, suspected_at, suspected_scan_id, first_seen_generation, last_seen_generation,"
+		" changed_generation) SELECT f.root_id, f.volume_id, '" FOLDER "/' || n || '.mp3', 'audio', 5000, 1, 0, 1, 0, 1000000 + n, 1,"
+		" false, false, false, 'missing', now(), now(), 1, f.first_seen_generation, f.last_seen_generation, f.changed_generation FROM (SELECT * FROM library_file"
+		" ORDER BY id LIMIT 1) f, generate_series(100, 99 + " MANY_SONGS " - 3) n;"
+		"INSERT INTO music_file (album_id, file_id, format, codec, length_ms, came) SELECT a.id, f.id, 'mp3', 'mp3', 100000, 'identify'"
+		" FROM music_album a, library_file f WHERE f.state = 'missing'");
+	assert_q(fx, MANY_SONGS, "SELECT count(*) FROM music_file");
+	changes = g_strdup_printf("INSERT INTO music_tag_change (tag_file_id, field, field_group, key, action, before, before_bytes, after)"
+		" SELECT f.id, (%s)[k], (%s)[k], 'KEY' || k, 'changed', 'An old value', '\\x00', 'A value' FROM music_tag_file f,"
+		" generate_series(1, 20) k ORDER BY f.id, k", fields, groups);
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		const gint64 undoes = i < 4 ? 0 : rows[7 - i];
+		g_autofree gchar *of = undoes > 0 ? g_strdup_printf("%" G_GINT64_FORMAT, undoes) : g_strdup("NULL");
+		g_autofree gchar *album = g_strdup_printf("WITH p AS (INSERT INTO music_tag_plan (scope, album_id, label, state, made_by,"
+			" compared_at) SELECT 'album', id, 'Copperfen Nights', 'superseded', 'alice', now() FROM music_album RETURNING id, album_id),"
+			" r AS (INSERT INTO music_tag_run (plan_id, state, field_groups, room_share, confirmed_by, ended_at) SELECT id, 'done',"
+			" ARRAY['title', 'artist', 'album_artist', 'album', 'track', 'disc', 'date', 'original_date', 'release', 'compilation'], 50,"
+			" 'alice', now() FROM p RETURNING id, plan_id) INSERT INTO music_tag_album (plan_id, album_id, place, state, compared_at,"
+			" run_id, ended_at, undoes) SELECT p.id, p.album_id, 1, 'written', now(), r.id, now(), %s::bigint FROM p, r", of);
+
+		sql(fx, album);
+		rows[i] = axis_test_library_n(fx->t, "SELECT max(id) FROM music_tag_album");
+	}
+	sql(fx, "INSERT INTO music_tag_file (tag_album_id, music_file_id, library_file_id, root_id, rel_path, verdict, inode, size,"
+		" mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, nlink, mode, uid, gid, region_sum, audio, id3_version, fields, step,"
+		" direction, step_boot, temp_name, linked_ctime_ns, recorded) SELECT a.id, m.id, l.id, l.root_id, l.rel_path, 'changes', 1,"
+		" 5000, 1, 0, 1, 0, 1, 420, 1000, 1000, repeat('a', 64), 'mp3', '2.3', '{}', 'settled', 'forward', 'a boot',"
+		" '.axis-partial-2' || lpad((a.id * 1000 + m.id)::text, 18, '0'), 1, true FROM music_tag_album a, music_file m"
+		" JOIN library_file l ON l.id = m.file_id ORDER BY a.id, m.id");
+	sql(fx, changes);
+
+	second = rows[1];
+	g_assert_true(axis_music_fix_values_ask(fx->music, run_of(fx, second), second, "bob", &fx->plan, &asked, &error));
+	g_assert_no_error(error);
+	fx->row = axis_test_library_n(fx->t, "SELECT id FROM music_tag_album WHERE plan_id = %" G_GINT64_FORMAT, fx->plan);
+	took = g_get_monotonic_time();
+	g_assert_true(axis_music_fix_compare(fx->music, fx->row, NULL, &error));
+	took = g_get_monotonic_time() - took;
+	g_test_message("measured: the comparison took %.1f seconds", (gdouble)took / G_USEC_PER_SEC);
+	g_assert_no_error(error);
+	assert_q(fx, MANY_SONGS, "SELECT count(*) FROM music_tag_file WHERE tag_album_id = (SELECT max(id) FROM music_tag_album)");
+	g_assert_cmpint(took, <, MANY_SECONDS * G_USEC_PER_SEC);
+	/* And so does the album's page, which asks it of all of its songs. */
+	{
+		Pages pages;
+
+		pages_open(fx, &pages);
+		took = g_get_monotonic_time();
+		assert_earlier(fx, pages.session, pages.port, pages.admin, rows[1]);
+		took = g_get_monotonic_time() - took;
+		g_test_message("measured: the album's page took %.1f seconds", (gdouble)took / G_USEC_PER_SEC);
+		g_assert_cmpint(took, <, MANY_SECONDS * G_USEC_PER_SEC);
+		pages_close(&pages);
+	}
 }
 
 int
@@ -2278,5 +2621,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/another-track-two-runs", Fixture, "two", test_another_track);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/lyrics-added", Fixture, NULL, test_lyrics);
 	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/page-earlier-run", Fixture, NULL, test_page_earlier);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/page-kept-field", Fixture, NULL, test_page_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/page-kept-field-compared", Fixture, "compared", test_page_kept);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/found-under-later", Fixture, NULL, test_found_under_later);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/found-then-earlier", Fixture, NULL, test_found_then_earlier);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/found-written-over", Fixture, NULL, test_found_written_over);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/stuck-stands", Fixture, NULL, test_stuck);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/replaced-stands-not", Fixture, NULL, test_replaced_stands);
+	AXIS_TEST_ADD_DB_CASE("/music/fix/undo-values/many-songs", Fixture, NULL, test_many);
 	return g_test_run();
 }
