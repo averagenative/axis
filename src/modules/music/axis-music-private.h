@@ -13,6 +13,7 @@
 #include "jobs/axis-job-context.h"
 #include "probe/axis-probe-model.h"
 #include "web/axis-web.h"
+#include "web/axis-web-action-row.h"
 #include "web/axis-web-preview.h"
 
 G_BEGIN_DECLS
@@ -1059,7 +1060,9 @@ axis_music_web_tags_choose_register(
 	" AND x.verdict = 'changes' AND x.track_writes IS NOT FALSE AND x.track_by IS NULL)"
 #define AXIS_MUSIC_WEB_TAGS_BEFORE_SQL "EXISTS (SELECT 1 FROM music_tag_file x WHERE x.tag_album_id = a.id" \
 	" AND x.verdict = 'changes' AND x.track_writes IS NULL)"
-#define AXIS_MUSIC_WEB_TAGS_KEEP_SQL(every) "(a.keep @> (m.tags_keep || " every "::text[])" \
+/* (An undo by the values writes the song's own old values, whatever is kept from
+ * Axis's.) */
+#define AXIS_MUSIC_WEB_TAGS_KEEP_SQL(every) "(a.undoes IS NOT NULL OR a.keep @> (m.tags_keep || " every "::text[])" \
 	" AND a.keep <@ (m.tags_keep || " every "::text[]))"
 
 /* What a run would write of a plan of many albums, with the ticks, and its
@@ -1275,6 +1278,25 @@ axis_music_web_undo_card(
 /* "about 3 hours", without what a run waits. */
 gchar *
 axis_music_web_tags_time(gint64 seconds);
+
+/* What an undo by the values is, and in what it differs from the one that puts
+ * the originals back: on each page that offers or shows one. */
+#define AXIS_MUSIC_WEB_VALUES_WHAT "An undo by the values writes the old values of the fields that the run wrote into the files as " \
+	"they are now. The run recorded these values."
+#define AXIS_MUSIC_WEB_VALUES_DIFFERS "It does not bring the old files back, as an undo byte for byte does. Everything else in a file " \
+	"stays as it is now: its pictures, its old ID3v1 and APEv2 tags, and values that the run did not write. The order of the " \
+	"values in the tag and the empty room after them can differ from the old file's."
+
+/* Asks for the comparison of an undo by the values of @run, or of its one album
+ * @tag_album (music_tag_album): the form's button, @label. */
+void
+axis_music_web_values_post(
+	AxisWebActionRow  *row,
+	AxisWebActionKind  kind,
+	gint64             run,
+	gint64             tag_album,
+	const gchar       *label
+);
 
 void
 axis_music_web_tags_undo_register(

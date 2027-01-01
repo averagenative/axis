@@ -709,7 +709,8 @@ typedef struct
 enum { N_FILES, N_CHANGES, N_MATCHES, N_LEFT, N_ID3V1, N_APEV2, N_APEV2_FIELDS, N_V24 };
 
 /* The columns of PlanWork.plan. */
-enum { P_SCOPE, P_LABEL, P_BY, P_MADE, P_COMPARED, P_ALBUM, P_ALL, P_TO_COMPARE, P_PLANNED, P_LEFT, P_FAILED, P_LATER };
+enum { P_SCOPE, P_LABEL, P_BY, P_MADE, P_COMPARED, P_ALBUM, P_ALL, P_TO_COMPARE, P_PLANNED, P_LEFT, P_FAILED, P_LATER,
+	P_UNDOES };
 
 static void
 plan_work_free(gpointer data)
@@ -748,7 +749,7 @@ plan_run(
 	        " extract(epoch FROM p.compared_at)::bigint, p.album_id, count(a.id), count(*) FILTER (WHERE a.state ="
 	        " 'to_compare'), count(*) FILTER (WHERE a.state = 'planned'), count(*) FILTER (WHERE a.state IN ('left',"
 	        " 'skipped')), count(*) FILTER (WHERE a.state = 'failed'), count(*) FILTER (WHERE a.state = 'to_compare'"
-	        " AND a.tries > 0) FROM music_tag_plan p LEFT JOIN music_tag_album a ON a.plan_id = p.id"
+	        " AND a.tries > 0), p.undoes FROM music_tag_plan p LEFT JOIN music_tag_album a ON a.plan_id = p.id"
 	        " WHERE p.id = $1::bigint GROUP BY p.id", 1, params, &work->plan, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT state::text, cancel_requested::integer, progress_message,"
 	        " (run_at > now())::integer, extract(epoch FROM run_at)::bigint FROM job"
@@ -1298,6 +1299,20 @@ plan_done(
 		ADD(content, notice);
 	if (axis_storage_is_read_only_mode(self->storage))
 		ADD(content, axis_music_web_tags_read_only());
+	if (axis_db_result_get_text(work->plan, 0, P_UNDOES) != NULL) {
+		HtmxNode *card = axis_web_storage_card("An undo by the values");
+		g_autofree gchar *run = g_strdup_printf(TAGS_PAGE "/runs/%" ID, int_at(work->plan, 0, P_UNDOES));
+		AxisWebActionRow *row = axis_web_action_row_new(request);
+
+		htmx_element_set_id(HTMX_ELEMENT(card), "undo-values");
+		ADD(card, axis_web_storage_text(NULL, "This comparison undoes a run of Fix tags. " AXIS_MUSIC_WEB_VALUES_WHAT));
+		ADD(card, axis_web_storage_text(NULL, AXIS_MUSIC_WEB_VALUES_DIFFERS));
+		ADD(card, axis_web_storage_text(NULL, "Axis keeps a value that changed after the run. To choose its old value, open the "
+			"album's plan."));
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, run, "Open the run that it undoes");
+		ADD(card, axis_web_action_row_end(row));
+		ADD(content, card);
+	}
 	ADD(content, state_card(request, work));
 	if (work->now != AXIS_MUSIC_FIX_PLAN_SUPERSEDED) {
 		HtmxNode *run = work->write != NULL ? axis_music_web_write_run_card(request, work->write) : NULL;

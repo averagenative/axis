@@ -76,6 +76,14 @@
 # word): set from four times the 108 seconds it took on one machine.  Then 600,
 # with the tests of its review, one of which waits 15 seconds for a lock
 # (2026-12-30).
+# test-music-fix-undo-values is new (the old values written back once the
+# originals are gone): set from four times the 90 seconds that its 28 tests take
+# on one machine (an estimate from eight of them, 2026-12-31).
+# With the tests of its review it has 48, which took 194 seconds on GitHub.  The
+# thirteen of its second review have more runs each: about 280 with them (an
+# estimate, 2026-12-31), so the line stays.  They took 453 on a slow runner; 450
+# with the eight of its third review, one of which has an album of 200 songs
+# (an estimate, about 530 on that runner).
 # test-music-identify is new (stage 4 of the Music module): set from the
 # 424 seconds it took on a GitHub runner with the tests of the lengths of a
 # real collection's first folders (/music/identify/lengths/*), after that
@@ -218,6 +226,7 @@ test-music-fix 755
 test-music-fix-go-on 370
 test-music-fix-release 880
 test-music-fix-undo 600
+test-music-fix-undo-values 450
 test-music-move 300
 test-music-move-run 550
 test-music-fix-write 870

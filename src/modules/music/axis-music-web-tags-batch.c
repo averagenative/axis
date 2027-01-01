@@ -86,6 +86,7 @@ struct _AxisMusicWebBatch
 	gint64        plan;
 	gboolean      own;	/* the ticks are the person's, not the default */
 	guint         ticks;	/* bit 1 << AxisMusicFixGroup */
+	gboolean      undoes;	/* the plan is an undo by the values */
 	gboolean      partial;	/* also an album with a file that Axis cannot write */
 	gint64        left;	/* those files */
 	gint64        can;	/* the albums that a run could write, in all batches */
@@ -170,6 +171,7 @@ axis_music_web_batch_load(
 	GError            **error
 ){
 	g_autoptr(AxisDbResult) can = NULL;
+	g_autoptr(AxisDbResult) undoes = NULL;
 	AxisMusicFixAsk ask = { 0, FALSE, FALSE, -1, -1 };
 	g_autofree gchar *id = g_strdup_printf("%" ID, batch->plan);
 	g_autofree gchar *every = axis_music_fix_tags_keep_array(self);
@@ -177,6 +179,10 @@ axis_music_web_batch_load(
 	guint i;
 
 	batch->share = axis_music_fix_tags_room_share(self);
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM music_tag_plan WHERE id = $1::bigint AND undoes IS NOT NULL", 1, params,
+	        &undoes, error))
+		return FALSE;
+	batch->undoes = axis_db_result_get_n_rows(undoes) > 0;
 	/* (typed: it replaces or removes what a person may have typed, which is
 	 * anything but MusicBrainz's ids.) */
 	if (!axis_db_pool_exec(self->pool, CAN "SELECT count(*), (SELECT count(*) FROM batch b JOIN"
@@ -196,7 +202,8 @@ axis_music_web_batch_load(
 	for (i = 0; i < AXIS_MUSIC_FIX_N_GROUPS; i++) {
 		const gint row = row_of(batch, i);
 
-		if (!batch->own && row >= 0 && int_at(batch->groups, (guint)row, G_TYPED) == 0)
+		/* (An undo is of all that the run wrote.) */
+		if (!batch->own && row >= 0 && (batch->undoes || int_at(batch->groups, (guint)row, G_TYPED) == 0))
 			batch->ticks |= 1u << i;
 	}
 	axis_music_web_batch_ask(batch, &ask);
@@ -684,8 +691,10 @@ axis_music_web_batch_card(
 
 		ADD(card, axis_web_storage_text(NULL, said));
 	}
-	ADD(card, axis_web_storage_text("help", "A field without a tick stays as it is in every file. Axis ticks a field for you "
-		"only when it adds values that a file lacks, or changes MusicBrainz ids. Each number counts files."));
+	ADD(card, axis_web_storage_text("help", batch->undoes ? "A field without a tick stays as it is in every file. Axis ticks "
+		"every field for you, since an undo is of all that the run wrote. Each number counts files." : "A field without a tick "
+		"stays as it is in every file. Axis ticks a field for you only when it adds values that a file lacks, or changes "
+		"MusicBrainz ids. Each number counts files."));
 	ADD(card, ticks_form(batch));
 	{
 		g_autofree gchar *files = axis_music_web_tags_counted(batch->fix.files, "file", "files");
@@ -721,7 +730,8 @@ axis_music_web_batch_card(
 				g_string_append_printf(href, "&tick_%s=yes", axis_music_fix_group_name(i));
 		}
 		/* (Outlined until the owner decides: design.md section 13.) */
-		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href->str, "Write these tags");
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href->str, batch->undoes ? "Write the old values back" :
+			"Write these tags");
 		ADD(card, axis_web_action_row_end(row));
 	}
 	return card;
@@ -747,7 +757,8 @@ typedef struct
 	GError       *error;
 } ExamplesWork;
 
-enum { E_ALBUM, E_TITLE, E_PATH, E_FIELD, E_KEY, E_ACTION, E_WHY, E_BEFORE, E_AFTER, E_UNREADABLE, E_TOTAL };
+enum { E_ALBUM, E_TITLE, E_PATH, E_FIELD, E_KEY, E_ACTION, E_WHY, E_BEFORE, E_AFTER, E_UNREADABLE, E_TOTAL,
+	E_AFTER_UNREADABLE };
 
 static void
 examples_work_free(gpointer data)
@@ -773,7 +784,7 @@ examples_run(
 	/* (Drawn across the albums: one of each, then a second of each.) */
 	(void)axis_db_pool_exec(self->pool, CAN "SELECT x.album_id, t.title, x.rel_path, c.field, c.key, c.action, c.why,"
 		" left(c.before, " G_STRINGIFY(VALUE_CHARS) "), left(c.after, " G_STRINGIFY(VALUE_CHARS) "), (c.before IS NULL"
-		" AND c.before_bytes IS NOT NULL)::integer, x.total FROM (SELECT b.album_id, b.place, f.rel_path, c.id,"
+		" AND c.before_bytes IS NOT NULL)::integer, x.total, (c.after IS NULL AND c.after_bytes IS NOT NULL)::integer FROM (SELECT b.album_id, b.place, f.rel_path, c.id,"
 		" row_number() OVER (PARTITION BY b.id ORDER BY f.rel_path, c.id) AS turn, count(*) OVER () AS total"
 		" FROM batch b JOIN music_tag_file f ON f.tag_album_id = b.id JOIN music_tag_change c ON c.tag_file_id = f.id"
 		" WHERE f.verdict = 'changes' AND c.field_group = $4 AND " WRITES " AND $5::text IN ('all', c.action)"
@@ -869,7 +880,8 @@ examples_done(
 		ADD(row, cell);
 		ADD(row, axis_music_web_tags_value(axis_db_result_get_text(work->changes, i, E_BEFORE), int_at(work->changes, i,
 			E_UNREADABLE) != 0));
-		ADD(row, axis_music_web_tags_value(axis_db_result_get_text(work->changes, i, E_AFTER), FALSE));
+		ADD(row, axis_music_web_tags_value(axis_db_result_get_text(work->changes, i, E_AFTER), int_at(work->changes, i,
+			E_AFTER_UNREADABLE) != 0));
 		cell = htmx_td_new();
 		ADD(cell, axis_music_web_tags_action(axis_db_result_get_text(work->changes, i, E_ACTION)));
 		if (why != NULL) {

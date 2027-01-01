@@ -572,6 +572,7 @@ value_free(gpointer data)
 	AxisMusicTagValue *value = data;
 
 	g_free(value->value);
+	g_clear_pointer(&value->raw, g_bytes_unref);
 	g_free(value);
 }
 
@@ -712,6 +713,130 @@ axis_music_tag_plan_for_file(
 	else
 		other_release = !axis_music_tag_file_of_release(file, fields->release_id);
 	return plan_make(file->kind, file->version, fields, other_release, keep != NULL ? keep->fields : 0);
+}
+
+AxisMusicTagPlan *
+axis_music_tag_plan_of(
+	AxisMusicTagKind          kind,
+	guint                     version,
+	const AxisMusicTagFields *fields,
+	guint32                   only
+){
+	return plan_make(kind, version, fields, TRUE, ~kept_fields(kind, only));
+}
+
+void
+axis_music_tag_old_item_free(AxisMusicTagOldItem *item)
+{
+	if (item == NULL)
+		return;
+	g_free(item->key);
+	g_clear_pointer(&item->bytes, g_bytes_unref);
+	g_free(item);
+}
+
+/* Whether @key names the key of @row. */
+static gboolean
+row_is_key(
+	const Row   *row,
+	const gchar *key
+){
+	const gsize n = strlen(row->id);
+
+	if (row->desc == NULL)
+		return strcmp(row->id, key) == 0;
+	return strncmp(row->id, key, n) == 0 && key[n] == ':' && strcmp(row->desc, key + n + 1) == 0;
+}
+
+/* Whether the @length bytes of @raw are one whole frame of @version, or one
+ * comment (@version 0), of the key of @row, as Axis's reader takes one. */
+static gboolean
+raw_whole(
+	const Row    *row,
+	guint         version,
+	const guint8 *raw,
+	gsize         length
+){
+	const gsize name = strlen(row->id);
+	guint64 size = 0;
+	guint i;
+
+	if (version == 0) {
+		for (i = 0; length >= 4 && i < 4; i++)
+			size |= (guint64)raw[i] << (8 * i);
+		return length > 4 + name && size == length - 4 && g_ascii_strncasecmp((const gchar *)raw + 4, row->id, name) == 0 &&
+			raw[4 + name] == '=';
+	}
+	if (length < 10 || memcmp(raw, row->id, 4) != 0)
+		return FALSE;
+	for (i = 4; i < 8; i++) {
+		if (version == 4 && (raw[i] & 0x80) != 0)
+			return FALSE;
+		size = (size << (version == 4 ? 7 : 8)) | raw[i];
+	}
+	return size == length - 10 && raw[9] == 0;
+}
+
+AxisMusicTagPlan *
+axis_music_tag_plan_old(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagOld   *old,
+	gchar                  **why
+){
+	const gboolean mp3 = file->kind == AXIS_MUSIC_TAG_MP3;
+	const guint version = !mp3 ? 0 : file->version != 0 ? file->version : old->version != 0 ? old->version : 3;
+	g_autoptr(AxisMusicTagPlan) plan = g_new0(AxisMusicTagPlan, 1);
+	const Row *rows;
+	guint n;
+	guint i;
+	guint k;
+
+	*why = NULL;
+	plan->kind = file->kind;
+	plan->version = version;
+	plan->values = g_ptr_array_new_with_free_func(value_free);
+	plan->owned = kept_fields(file->kind, old->fields);
+	if (mp3 && old->items->len > 0 && old->version != version) {
+		*why = g_strdup_printf("its tag is of ID3v2.%u, and the old values are of another version", version);
+		return NULL;
+	}
+	rows = rows_of(file->kind, &n);
+	for (i = 0; i < n; i++) {
+		if (!of_version(plan, &rows[i]) || (plan->owned & (1u << rows[i].field)) == 0)
+			continue;
+		for (k = 0; k < old->items->len; k++) {
+			const AxisMusicTagOldItem *item = g_ptr_array_index(old->items, k);
+			AxisMusicTagValue *value;
+			AxisMusicTagFile held;
+			AxisMusicTagItem whole;
+			gsize length = 0;
+			gconstpointer raw = g_bytes_get_data(item->bytes, &length);
+
+			if (!row_is_key(&rows[i], item->key) || raw == NULL || !raw_whole(&rows[i], version, raw, length))
+				continue;
+			memset(&held, 0, sizeof(held));
+			memset(&whole, 0, sizeof(whole));
+			held.kind = file->kind;
+			held.version = version;
+			held.region = (guint8 *)raw;
+			whole.length = (guint32)length;
+			if (mp3)
+				g_strlcpy(whole.id, rows[i].id, sizeof(whole.id));
+			whole.desc = (gchar *)(mp3 ? rows[i].desc : rows[i].id);
+			value = g_new0(AxisMusicTagValue, 1);
+			value->id = rows[i].id;
+			value->desc = rows[i].desc;
+			value->raw = g_bytes_ref(item->bytes);
+			value->value = axis_music_tag_item_value(&held, &whole, &value->length);
+			g_ptr_array_add(plan->values, value);
+		}
+	}
+	/* (Each item is of one key: one left over is no item of these fields.) */
+	if (plan->values->len != old->items->len) {
+		*why = g_strdup("an old value is not one that Axis can write");
+		return NULL;
+	}
+	return g_steal_pointer(&plan);
 }
 
 /* The value of the TXXX frame @item of @file, read strictly, or with one
@@ -953,7 +1078,9 @@ same_value(
 	gint64 b;
 	gint64 b_total;
 
-	if (held->value == NULL)
+	if (value->raw != NULL && g_bytes_equal(held->bytes, value->raw))
+		return TRUE;
+	if (held->value == NULL || value->value == NULL)
 		return FALSE;
 	if (held->length == value->length && memcmp(held->value, value->value, value->length) == 0)
 		return TRUE;
@@ -1006,7 +1133,8 @@ change_of(
 			continue;
 		copy = g_new0(AxisMusicTagValue, 1);
 		*copy = *value;
-		copy->value = g_memdup2(value->value, value->length + 1);
+		copy->value = value->value != NULL ? g_memdup2(value->value, value->length + 1) : NULL;
+		copy->raw = value->raw != NULL ? g_bytes_ref(value->raw) : NULL;
 		g_ptr_array_add(change->after, copy);
 	}
 	if (change->before->len == 0 && change->after->len == 0) {
@@ -1028,20 +1156,16 @@ change_of(
 }
 
 AxisMusicTagChanges *
-axis_music_tag_would_change(
-	const AxisMusicTagFile  *file,
-	const AxisMusicTagPlan  *plan,
-	AxisMusicTagRefusal     *refusal,
-	gchar                  **why
+axis_music_tag_compared(
+	const AxisMusicTagFile *file,
+	const AxisMusicTagPlan *plan
 ){
-	g_autoptr(AxisMusicTagChanges) changes = g_new0(AxisMusicTagChanges, 1);
+	AxisMusicTagChanges *changes = g_new0(AxisMusicTagChanges, 1);
 	const Row *rows;
 	guint32 seen = 0;
 	guint n;
 	guint i;
 
-	*refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
-	*why = NULL;
 	changes->keys = g_ptr_array_new_with_free_func(change_free);
 	rows = rows_of(plan->kind, &n);
 	for (i = 0; plan->kind == file->kind && i < n; i++) {
@@ -1058,6 +1182,20 @@ axis_music_tag_would_change(
 			changes->changed |= 1u << rows[i].field;
 	}
 	changes->same = seen & ~changes->changed;
+	return changes;
+}
+
+AxisMusicTagChanges *
+axis_music_tag_would_change(
+	const AxisMusicTagFile  *file,
+	const AxisMusicTagPlan  *plan,
+	AxisMusicTagRefusal     *refusal,
+	gchar                  **why
+){
+	g_autoptr(AxisMusicTagChanges) changes = axis_music_tag_compared(file, plan);
+
+	*refusal = AXIS_MUSIC_TAG_REFUSAL_NONE;
+	*why = NULL;
 	/* (A plan of another kind than the file's is refused here too.) */
 	if (changes->changed != 0 || plan->kind != file->kind) {
 		gsize length = 0;

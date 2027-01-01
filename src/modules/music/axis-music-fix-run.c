@@ -683,11 +683,13 @@ axis_music_fix_go_on_clear(AxisMusicFixGoOn *go)
 
 /* The run r was undone as a whole: such an undo is over, and it took an album
  * back, or it came to the end of the run's albums and none of them says that it
- * did not.  (One of a single album says nothing of the others.) */
+ * did not; or an undo by the values of the whole run wrote an album.  (One of a
+ * single album says nothing of the others.) */
 #define UNDONE "EXISTS (SELECT 1 FROM music_tag_undo u WHERE u.run_id = r.id AND u.tag_album_id IS NULL AND u.state IN" \
 	" ('done', 'stopped') AND (EXISTS (SELECT 1 FROM music_tag_album b WHERE b.undo_id = u.id AND b.state IN ('undone'," \
 	" 'part_written')) OR (u.state = 'done' AND NOT EXISTS (SELECT 1 FROM music_tag_album b WHERE b.undo_id = u.id AND" \
-	" b.state = 'written'))))"
+	" b.state = 'written')))) OR EXISTS (SELECT 1 FROM music_tag_plan v JOIN music_tag_album b ON b.plan_id = v.id WHERE" \
+	" v.undoes = r.id AND v.scope = 'run' AND b.state IN ('written', 'part_written'))"
 
 /* The run, what it wrote, and what it can go on with; @lock: under the locks of
  * a confirmation. */

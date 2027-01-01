@@ -387,16 +387,22 @@ typedef struct
 
 /* The columns of AlbumWork.plan. */
 enum { A_ID, A_STATE, A_REASON, A_CERTAIN, A_CANDIDATES, A_WHOLE, A_COMPARED, A_FILES, A_CHANGING, A_MATCHING, A_ID3V1,
-	A_APEV2, A_APEV2_FIELDS, A_V24, A_LEFT };
+	A_APEV2, A_APEV2_FIELDS, A_V24, A_LEFT, A_UNDOES, A_RUN };
 /* Of AlbumWork.files. */
 enum { F_ID, F_PATH, F_VERDICT, F_REASON, F_LENGTH, F_TRACK_LENGTH, F_OUTLIER, F_AUDIO, F_SAME };
 /* Of AlbumWork.changes. */
-enum { C_FILE, C_FIELD, C_KEY, C_ACTION, C_WHY, C_BEFORE, C_AFTER, C_UNREADABLE, C_GROUP, C_LET };
+enum { C_FILE, C_FIELD, C_KEY, C_ACTION, C_WHY, C_BEFORE, C_AFTER, C_UNREADABLE, C_GROUP, C_LET, C_AFTER_UNREADABLE, C_BACK };
 /* Of AlbumWork.chosen: the groups that a person keeps of the album, and those
  * kept in every album, both as they are now ("title,date"); whether what a
  * person chose is another now than the comparison went by; and whether
  * Navidrome gives the album a new id. */
 enum { K_ALBUM, K_ALL, K_STALE, K_NAVIDROME };
+
+/* The plan is an undo by the values, and a person chose that the old value of
+ * the field of c goes back although it changed since the run. */
+#define BACK_NOW "EXISTS (SELECT 1 FROM music_tag_album u JOIN music_tag_file o ON o.tag_album_id = u.undoes AND" \
+	" o.music_file_id = f.music_file_id JOIN music_tag_back b ON b.tag_file_id = o.id AND b.field = c.field AND b.back" \
+	" WHERE u.id = f.tag_album_id)"
 
 /* A person lets Axis write the value c of the file f, whose length is known. */
 #define LET_NOW "EXISTS (SELECT 1 FROM music_tag_let l WHERE l.music_file_id = f.music_file_id AND l.track_id = f.track_id" \
@@ -442,10 +448,11 @@ album_run(
 	        " a.candidates_whole::integer, extract(epoch FROM a.compared_at)::bigint, count(f.id), count(*) FILTER (WHERE"
 	        " f.verdict = 'changes'), count(*) FILTER (WHERE f.verdict = 'matches'), count(*) FILTER (WHERE f.id3v1),"
 	        " count(*) FILTER (WHERE f.apev2), count(*) FILTER (WHERE f.apev2_keys <> '{}'),"
-	        " count(*) FILTER (WHERE f.id3_version = '2.4'), count(*) FILTER (WHERE f.verdict = 'left')"
+	        " count(*) FILTER (WHERE f.id3_version = '2.4'), count(*) FILTER (WHERE f.verdict = 'left'),"
+	        " a.undoes, (SELECT s.run_id FROM music_tag_album s WHERE s.id = a.undoes)"
 	        " FROM (SELECT * FROM music_tag_album WHERE album_id = $1::bigint AND state IN"
 	        " ('planned', 'left', 'skipped') ORDER BY id DESC LIMIT 1) a LEFT JOIN music_tag_file f ON f.tag_album_id = a.id"
-	        " GROUP BY a.id, a.state, a.reason, a.certain_by, a.candidates, a.candidates_whole, a.compared_at", 1, params,
+	        " GROUP BY a.id, a.state, a.reason, a.certain_by, a.candidates, a.candidates_whole, a.compared_at, a.undoes", 1, params,
 	        &work->plan, &work->error) ||
 	    !axis_music_web_write_load(self, 0, work->id, axis_db_result_get_n_rows(work->plan) > 0 ? int_at(work->plan, 0, A_ID) :
 	        0, &work->write, &work->error) ||
@@ -454,15 +461,21 @@ album_run(
 	params[0] = axis_db_result_get_text(work->plan, 0, A_ID);
 	of[0] = params[0];
 	/* (A value of a song's own identity is kept for its length, or a person
-	 * lets Axis write it: the comparison and the choice must say the same.) */
+	 * lets Axis write it: the comparison and the choice must say the same.  So
+	 * must they of an old value that a person chose, or chose no more, after the
+	 * comparison.) */
 	if (!axis_db_pool_exec(self->pool, "SELECT array_to_string(m.tags_keep, ','), array_to_string($2::text[], ','),"
-	        " (NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " OR EXISTS (SELECT 1"
+	        " (CASE WHEN a.undoes IS NOT NULL THEN EXISTS (SELECT 1 FROM music_tag_file o JOIN music_tag_back b"
+	        "  ON b.tag_file_id = o.id JOIN music_tag_file f ON f.tag_album_id = a.id AND f.music_file_id = o.music_file_id"
+	        "  JOIN music_tag_change c ON c.tag_file_id = f.id AND c.field = b.field AND c.action <> 'same'"
+	        "  WHERE o.tag_album_id = a.undoes AND b.created_at > a.compared_at AND (c.action = 'kept') = b.back)"
+	        " ELSE NOT " AXIS_MUSIC_WEB_TAGS_KEEP_SQL("$2") " OR EXISTS (SELECT 1"
 	        "  FROM music_tag_file f JOIN music_tag_change c ON c.tag_file_id = f.id WHERE f.tag_album_id = a.id AND f.outlier"
 	        "  AND c.field IN ('title', 'artist', 'artist_id', 'recording_id', 'release_track_id') AND c.action <> 'same'"
-	        "  AND (c.action <> 'kept' OR c.why = 'outlier') AND (c.action = 'kept') = " LET_NOW "))::integer,"
+	        "  AND (c.action <> 'kept' OR c.why = 'outlier') AND (c.action = 'kept') = " LET_NOW ") END)::integer,"
 	        " (EXISTS (SELECT 1 FROM music_tag_file f JOIN music_tag_change c ON c.tag_file_id = f.id"
 	        "  JOIN navidrome_root n ON n.root_id = f.root_id WHERE f.tag_album_id = a.id AND f.verdict = 'changes'"
-	        "  AND c.field = 'release_id' AND c.action IN ('added', 'changed')))::integer"
+	        "  AND c.field = 'release_id' AND c.action IN ('added', 'changed', 'removed')))::integer"
 	        " FROM music_tag_album a JOIN music_album m ON m.id = a.album_id"
 	        " WHERE a.id = $1::bigint", 2, of, &work->chosen, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT c.action, count(*) FROM music_tag_file f JOIN music_tag_change c"
@@ -482,9 +495,43 @@ album_run(
 	/* (One character more than is shown says that there is more.) */
 	(void)axis_db_pool_exec(self->pool, "SELECT c.tag_file_id, c.field, c.key, c.action, c.why, left(c.before, "
 		G_STRINGIFY(VALUE_CHARS) " + 1), left(c.after, " G_STRINGIFY(VALUE_CHARS) " + 1), (c.before IS NULL AND"
-		" c.before_bytes IS NOT NULL)::integer, c.field_group, " LET_NOW "::integer FROM music_tag_change c"
+		" c.before_bytes IS NOT NULL)::integer, c.field_group, " LET_NOW "::integer, (c.after IS NULL AND"
+		" c.after_bytes IS NOT NULL)::integer, " BACK_NOW "::integer FROM music_tag_change c"
 		" JOIN music_tag_file f ON f.id = c.tag_file_id WHERE c.tag_file_id = ANY ($1::bigint[]) AND c.action <> 'same'"
 		" ORDER BY c.tag_file_id, c.id", 1, params, &work->changes, &work->error);
+}
+
+/* The plan is an undo of a run by the values. */
+static gboolean
+is_undo(const AlbumWork *work)
+{
+	return work->plan != NULL && axis_db_result_get_n_rows(work->plan) > 0 &&
+		axis_db_result_get_text(work->plan, 0, A_UNDOES) != NULL;
+}
+
+/* What such a plan is, in what it differs from an undo byte for byte, and how
+ * to make it anew. */
+static HtmxNode *
+undo_card(
+	HtmxRequest *request,
+	AlbumWork   *work
+){
+	HtmxNode *card = axis_web_storage_card("An undo by the values");
+	g_autofree gchar *run = g_strdup_printf("/music/tags/runs/%" ID, int_at(work->plan, 0, A_RUN));
+	AxisWebActionRow *row = axis_web_action_row_new(request);
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "undo-values");
+	htmx_element_add_class(HTMX_ELEMENT(card), "tag-run");
+	ADD(card, axis_web_storage_text(NULL, "This plan undoes a run of Fix tags. " AXIS_MUSIC_WEB_VALUES_WHAT));
+	ADD(card, axis_web_storage_text(NULL, AXIS_MUSIC_WEB_VALUES_DIFFERS));
+	ADD(card, axis_web_storage_text(NULL, "Axis keeps a value that changed after the run, unless you choose its old value below. "
+		"To have the changes from MusicBrainz in this plan instead, select Compare again."));
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, run, "Open the run that it undoes");
+	if (work->tags != NULL && work->tags->running == NULL && !work->tags->skipped)
+		axis_music_web_values_post(row, AXIS_WEB_ACTION_PLAIN, int_at(work->plan, 0, A_RUN), int_at(work->plan, 0, A_UNDOES),
+			"Compare the old values again");
+	ADD(card, axis_web_action_row_end(row));
+	return card;
 }
 
 /* Which release the files are of, and what Axis would write because of it. */
@@ -717,6 +764,21 @@ action_cell(
 		text = g_strdup_printf(" %s", why != NULL ? why : "for another reason");
 	}
 	ADD(cell, axis_music_web_tags_words(text));
+	/* (So does one who may choose the old value.) */
+	if (strcmp(code, "changed_since") == 0) {
+		const gchar *old = axis_db_result_get_text(work->changes, change, C_AFTER);
+
+		if (old != NULL) {
+			HtmxBdi *value = htmx_bdi_new();
+
+			ADD(cell, axis_music_web_tags_words(". The old value is "));
+			htmx_node_set_text_content(HTMX_NODE(value), old);
+			ADD(cell, value);
+		} else {
+			ADD(cell, axis_music_web_tags_words(int_at(work->changes, change, C_AFTER_UNREADABLE) != 0 ?
+				". The old value is not readable as text" : ". The song did not have it before the run"));
+		}
+	}
 	/* (A person who lets Axis write it sees first what that is.) */
 	if (strcmp(code, "outlier") == 0 && axis_db_result_get_text(work->changes, change, C_AFTER) != NULL) {
 		HtmxBdi *value = htmx_bdi_new();
@@ -737,6 +799,41 @@ is_in(
 	g_auto(GStrv) names = g_strsplit(list != NULL ? list : "", ",", -1);
 
 	return g_strv_contains((const gchar *const *)names, group);
+}
+
+/* A row's button in the plan of an undo by the values. */
+static HtmxNode *
+back_cell(
+	HtmxRequest *request,
+	AlbumWork   *work,
+	guint        file,
+	guint        change
+){
+	HtmxTd *cell = htmx_td_new();
+	const gchar *field = axis_db_result_get_text(work->changes, change, C_FIELD);
+	const gchar *words = axis_music_fix_field_words(field);
+	const gboolean may = g_strcmp0(axis_db_result_get_text(work->changes, change, C_WHY), "changed_since") == 0;
+	const gboolean back = !may && int_at(work->changes, change, C_BACK) != 0;
+	g_autofree gchar *path = g_strdup_printf("/music/tags/albums/%" ID "/back", work->id);
+	g_autofree gchar *page = g_strdup_printf("%u", work->page);
+	g_autofree gchar *place = g_strdup_printf("%u", file);
+	g_autofree gchar *label = NULL;
+	AxisWebActionRow *row;
+	HtmxNode *form;
+
+	if ((work->tags != NULL && work->tags->skipped) || (!may && !back))
+		return HTMX_NODE(cell);
+	row = axis_web_action_row_new(request);
+	form = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, path, may ? "Undo it too" : "Keep as it is now");
+	ADD(form, axis_web_auth_hidden("file", axis_db_result_get_text(work->changes, change, C_FILE)));
+	ADD(form, axis_web_auth_hidden("field", field));
+	ADD(form, axis_web_auth_hidden("back", may ? "yes" : "no"));
+	ADD(form, axis_web_auth_hidden("page", page));
+	ADD(form, axis_web_auth_hidden("row", place));
+	label = g_strdup_printf("%s: %s", words != NULL ? words : field, may ? "undo it too" : "keep as it is now");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "aria-label", label);
+	ADD(cell, axis_web_action_row_end(row));
+	return HTMX_NODE(cell);
 }
 
 /* A row's button.  A value that is kept because the song's length is not its
@@ -931,9 +1028,11 @@ add_file(
 		ADD(row, axis_music_web_tags_value(axis_db_result_get_text(work->changes, c, C_BEFORE), int_at(work->changes, c, C_UNREADABLE) !=
 			0));
 		ADD(row, axis_music_web_tags_value(g_strcmp0(axis_db_result_get_text(work->changes, c, C_ACTION), "kept") == 0 ?
-			axis_db_result_get_text(work->changes, c, C_BEFORE) : axis_db_result_get_text(work->changes, c, C_AFTER), FALSE));
+			axis_db_result_get_text(work->changes, c, C_BEFORE) : axis_db_result_get_text(work->changes, c, C_AFTER),
+			int_at(work->changes, c, g_strcmp0(axis_db_result_get_text(work->changes, c, C_ACTION), "kept") == 0 ? C_UNREADABLE :
+			C_AFTER_UNREADABLE) != 0));
 		ADD(row, action_cell(work, i, c));
-		ADD(row, choice_cell(request, work, i, c));
+		ADD(row, is_undo(work) ? back_cell(request, work, i, c) : choice_cell(request, work, i, c));
 		ADD(body, row);
 	}
 	if (same > 0) {
@@ -1013,12 +1112,15 @@ album_done(
 	}
 	if (g_strcmp0(axis_db_result_get_text(work->plan, 0, A_STATE), "planned") != 0)
 		return axis_web_page_respond(request, title, HTMX_NODE(content));
-	if (int_at(work->chosen, 0, K_STALE) != 0)
+	if (is_undo(work) && int_at(work->chosen, 0, K_STALE) != 0)
+		ADD(content, axis_web_storage_text("notice notice-warning", "What you chose for this album is not in the plan below, "
+			"which is from before. Once no comparison has the album, select Compare the old values again to see it."));
+	else if (int_at(work->chosen, 0, K_STALE) != 0)
 		ADD(content, axis_web_storage_text("notice notice-warning", work->tags != NULL && work->tags->running != NULL ?
 			"What you chose for this album, or for every album, is not in the plan below, which is from before. The "
 			"comparison is not done yet." : "What you chose for this album, or for every album, is not in the plan below, "
 			"which is from before, or from a comparison of many albums. Compare the album again to see it."));
-	ADD(content, release_text(work));
+	ADD(content, is_undo(work) ? undo_card(request, work) : release_text(work));
 	/* (While it is compared again, the plan below is about to be replaced.) */
 	if (work->write != NULL && (work->tags == NULL || work->tags->running == NULL)) {
 		HtmxNode *write = axis_music_web_write_card(request, work->write);
@@ -1027,7 +1129,7 @@ album_done(
 			ADD(content, write);
 	}
 	ADD(content, numbers_card(work, has_navidrome(self)));
-	kept = kept_card(request, work);
+	kept = is_undo(work) ? NULL : kept_card(request, work);
 	if (kept != NULL)
 		ADD(content, kept);
 	{
