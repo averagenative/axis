@@ -3744,6 +3744,75 @@ a:focus-visible .chart-bar {
 	opacity: 1;
 }
 
+/*
+ * The x that empties the box: over the box's right end, taking no room of the
+ * row (its negative margin is its own width), so the box is as it was without
+ * it.  The link or button is the tap area; the bubble and the x are drawn,
+ * so they are the same in every theme and font.  Hidden while there is
+ * nothing to clear.
+ */
+.search-box input[type="search"] {
+	padding-right: 1.75rem;
+}
+
+.search-box .search-clear {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	align-self: center;
+	flex: none;
+	width: 1.5rem;
+	height: 1.5rem;
+	min-height: 0;
+	margin: 0 0.125rem 0 -1.625rem;
+	padding: 0;
+	color: var(--text-muted);
+	background: none;
+	border: 0;
+	border-radius: 50%;
+	cursor: pointer;
+}
+
+.search-box .search-clear::before,
+.search-box .search-clear::after {
+	content: "";
+	position: absolute;
+}
+
+.search-box .search-clear::before {
+	width: 1.25rem;
+	height: 1.25rem;
+	background: var(--surface);
+	border: 1px solid var(--control-border);
+	border-radius: 50%;
+}
+
+.search-box .search-clear::after {
+	width: 0.625rem;
+	height: 0.625rem;
+	background:
+		linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat,
+		linear-gradient(currentColor, currentColor) center / 2px 100% no-repeat;
+	transform: rotate(45deg);
+}
+
+.search-box .search-clear:hover {
+	color: var(--text);
+}
+
+.search-box .search-clear:hover::before {
+	border-color: var(--link);
+}
+
+.search-box .search-clear:active::before {
+	background: var(--surface-alt);
+}
+
+.search-box input:placeholder-shown ~ .search-clear {
+	display: none;
+}
+
 /* The kind tabs of the results, in the manner of the page row's tabs. */
 .kind-tabs {
 	margin: 0 0 1rem;
@@ -6364,6 +6433,17 @@ a.folder-mark:hover {
 		min-width: 0;
 		max-width: none;
 		padding: 0.375rem 0 0.5rem;
+	}
+
+	/* The x of the search box: a thumb's size, inside the taller box. */
+	.search-box input[type="search"] {
+		padding-right: 2.875rem;
+	}
+
+	.search-box .search-clear {
+		width: 2.75rem;
+		height: 2.75rem;
+		margin-left: -2.875rem;
 	}
 
 	.site-header .attn-bell {

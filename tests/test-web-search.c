@@ -1041,6 +1041,76 @@ assert_kind_chosen(
 	g_assert_cmpint(oob, ==, want_oob);
 }
 
+/* The clear control of the box in @body, as rendered: the one element that
+ * follows the input, which the style sheet's sibling rule needs. */
+static gchar *
+clear_control_of(const gchar *body)
+{
+	g_autoptr(GRegex) after = g_regex_new("<input[^>]*id=\"search-q\"[^>]*>\\s*"
+		"(<button[^>]*></button>|<a[^>]*></a>)", 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+	gchar *control;
+
+	g_assert_true(g_regex_match(after, body, 0, &info));
+	control = g_match_info_fetch(info, 1);
+	assert_contains(control, "class=\"search-clear\"");
+	assert_contains(control, "aria-label=\"Clear\"");
+	return control;
+}
+
+/*
+ * Spec: Clearing the box.  A reset button on every page that came with
+ * nothing in the box; on a page that came with a query, where a reset would
+ * put it back, a link to the search page without it, which keeps the kind and
+ * the library switch and repeats no kind that is not offered.
+ */
+static void
+test_clear_control(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const empty[] = { "/", "/search", "/search?kind=film&library=1", "/search?q=", NULL };
+	static const struct
+	{
+		const gchar *path;
+		const gchar *href;
+	} filled[] = {
+		{ "/search?q=mazework", "href=\"/search\"" },
+		{ "/search?q=mazework&kind=film", "href=\"/search?kind=film\"" },
+		{ "/search?q=mazework&kind=all", "href=\"/search?kind=all\"" },
+		{ "/search?q=mazework&library=1", "href=\"/search?library=1\"" },
+		{ "/search?q=mazework&kind=series&library=1", "href=\"/search?kind=series&amp;library=1\"" },
+		{ "/search?q=mazework&kind=%22%3E%3Cb%3E", "href=\"/search\"" },
+		/* Books are off here, so their kind is not one offered. */
+		{ "/search?q=mazework&kind=book&library=1", "href=\"/search?library=1\"" }
+	};
+	guint i;
+
+	for (i = 0; empty[i] != NULL; i++) {
+		AxisTestReply page = get_as(fx, fx->viewer, empty[i]);
+		g_autofree gchar *control = NULL;
+
+		g_test_message("%s", empty[i]);
+		g_assert_cmpuint(page.status, ==, 200);
+		control = clear_control_of(page.body);
+		g_assert_true(g_str_has_prefix(control, "<button"));
+		assert_contains(control, "type=\"reset\"");
+		assert_csp_clean(page.body);
+		axis_test_reply_clear(&page);
+	}
+	for (i = 0; i < G_N_ELEMENTS(filled); i++) {
+		AxisTestReply page = get_as(fx, fx->viewer, filled[i].path);
+		g_autofree gchar *control = NULL;
+
+		g_test_message("%s", filled[i].path);
+		g_assert_cmpuint(page.status, ==, 200);
+		control = clear_control_of(page.body);
+		g_assert_true(g_str_has_prefix(control, "<a "));
+		assert_contains(control, filled[i].href);
+		assert_lacks(control, "mazework");
+		assert_lacks(page.body, "type=\"reset\"");
+		axis_test_reply_clear(&page);
+	}
+}
+
 /* As htmx sends a request that @trigger (an element's id) started. */
 static AxisTestReply
 get_triggered(
@@ -1979,6 +2049,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/htmx-region", Fixture, NULL, test_htmx_replaces_only_the_region);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/tabs", Fixture, NULL, test_tabs_follow_the_page);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/kind-select", Fixture, NULL, test_kind_select);
+	AXIS_TEST_ADD_DB_CASE("/web-search/search/clear", Fixture, NULL, test_clear_control);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/nothing-found", Fixture, NULL, test_nothing_found_and_not_a_search);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/markup", Fixture, NULL, test_markup_is_text);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/provider-down", Fixture, NULL, test_provider_down);
