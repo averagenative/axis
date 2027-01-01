@@ -1025,11 +1025,15 @@ compares the files anew each time.
 If a later run wrote the same album, undo that run first. After you undo it by
 the values, you can undo the run before it: on the album's page, select **Undo
 the earlier run by the values**. If you undid the last run only in part, that
-button leads to the rest of it first.
+button leads to the rest of it first. Values that you changed and keep don't
+count as a rest: the button then leads to the run before. After you undo that
+run too, the button leads back to the run with the values that you kept, and you
+can still undo them.
 
 You can also undo the run before it while a part of the later run is left. Axis
 then keeps each value that the later run wrote and that you didn't undo, and the
-plan says that a later run wrote it. To get the older value back, undo the rest
+plan says that a later run wrote it. This is also so if that value happens to be
+the older one already. To get the older value back, undo the rest
 of the later run first, and then the run before it.
 
 If you skip the album in Fix tags, Axis doesn't write to it, and you can't undo

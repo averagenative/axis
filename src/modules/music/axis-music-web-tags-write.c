@@ -230,17 +230,29 @@ axis_music_web_write_load(
 	        " WHERE r.plan_id = $1::bigint ORDER BY coalesce(r.gone_on_at, r.confirmed_at) DESC, r.id DESC LIMIT 1", 1, ids, &w->run, error))
 		goto fail;
 	/* (After an undo by the values: the last run of which something stands, which
-	 * is the one that it undid in part, or one before.  While an original of
-	 * that one is kept, neither undo of it can be made.) */
-	if (album > 0 && !axis_db_pool_exec(self->pool, "WITH RECURSIVE" AXIS_MUSIC_FIX_STANDS_SQL("SELECT id FROM music_file"
-	        " WHERE album_id = $1::bigint", "0") ", l AS (SELECT id, state, undoes FROM music_tag_album WHERE album_id ="
-	        " $1::bigint AND run_id IS NOT NULL ORDER BY id DESC LIMIT 1), e AS (SELECT a.run_id, a.id, a.undoes, EXISTS (SELECT 1"
+	 * is the one that it undid in part, or one before.  What a person keeps of a
+	 * run stands for good: a run of which nothing else is left comes last, and
+	 * so does a file that it left for a person.  Kept is a field that the last
+	 * comparison of the run's undo would not write, for another reason than a
+	 * later run's, and whose old value the person did not choose since.  While
+	 * an original of that run is kept, neither undo of it can be made.) */
+	if (album > 0 && !axis_db_pool_exec(self->pool, "WITH" AXIS_MUSIC_FIX_STANDS_SQL("SELECT id FROM music_file"
+	        " WHERE album_id = $1::bigint", "0") ", still AS (SELECT s.album, bool_or(f.step = 'settled' AND (EXISTS (SELECT 1 FROM"
+	        " music_tag_back b WHERE b.tag_file_id = s.file AND b.field = s.field AND b.back) OR (SELECT bool_and(c.action ="
+	        " 'same' OR (c.action = 'kept' AND c.why <> 'later_run')) FROM music_tag_file g JOIN music_tag_change c ON"
+	        " c.tag_file_id = g.id WHERE g.tag_album_id = (SELECT max(n.id) FROM music_tag_album n WHERE n.undoes = s.album AND"
+	        " n.state IN ('planned', 'written', 'part_written')) AND g.music_file_id = s.song AND c.field = s.field) IS NOT TRUE))"
+	        " AS more FROM stands s JOIN music_tag_file f ON f.id = s.file GROUP BY s.album),"
+	        " l AS (SELECT id, state, undoes FROM music_tag_album WHERE album_id = $1::bigint AND run_id IS NOT NULL"
+	        " ORDER BY id DESC LIMIT 1), e AS (SELECT a.run_id, a.id, a.undoes, EXISTS (SELECT 1"
 	        " FROM music_tag_file f JOIN import_recycle c ON c.id = f.recycle_id WHERE f.tag_album_id = a.id AND c.state ="
 	        " 'kept') AS kept FROM music_tag_album a WHERE a.album_id = $1::bigint AND a.state IN ('written', 'part_written'))"
 	        " SELECT run_id, id, kept::integer FROM (SELECT e.*, l.state IN ('undone', 'put_back', 'not_written') AS back"
-	        " FROM e JOIN l ON e.id < l.id WHERE l.state IN ('undone', 'put_back', 'not_written') OR (l.undoes IS NOT NULL"
-	        " AND l.state IN ('written', 'part_written') AND e.undoes IS NULL AND EXISTS (SELECT 1 FROM stands s WHERE"
-	        " s.album = e.id)) ORDER BY e.id DESC LIMIT 1) x WHERE back OR NOT kept", 1, ids, &w->earlier, error))
+	        " FROM e JOIN l ON e.id < l.id LEFT JOIN still s ON s.album = e.id WHERE l.state IN ('undone', 'put_back',"
+	        " 'not_written') OR (l.undoes IS NOT NULL AND l.state IN ('written', 'part_written') AND e.undoes IS NULL"
+	        " AND s.album IS NOT NULL)"
+	        " ORDER BY (l.state IN ('undone', 'put_back', 'not_written') OR s.more) DESC, e.id DESC LIMIT 1) x WHERE back OR NOT kept", 1,
+	        ids, &w->earlier, error))
 		goto fail;
 	if (album <= 0 && axis_db_result_get_n_rows(w->run) > 0) {
 		ids[0] = axis_db_result_get_text(w->run, 0, R_ID);
