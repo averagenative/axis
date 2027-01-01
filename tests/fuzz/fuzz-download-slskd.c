@@ -35,6 +35,8 @@ static void
 check_file(const AxisSlskdFile *file)
 {
 	MUST(file->name == NULL || axis_slskd_name_valid(file->name));
+	/* (One or the other, unless it had no name at all.) */
+	MUST(file->name == NULL || file->hostile == NULL);
 	MUST(file->size >= 0 && file->bit_rate >= 0 && file->bit_depth >= 0 && file->sample_rate >= 0 && file->length_s >= 0);
 	MUST(file->variable >= -1 && file->variable <= 1);
 }

@@ -326,6 +326,24 @@ axis_music_format_rates(
 	gint            *ceiling_kbps
 );
 
+/* The least kbit/s of those of the @n @formats that are of @format's codec (MP3
+ * V2's 140 for any MP3, where a profile takes V2), 0 when none is: what the files
+ * of an album are held to, before a fetch and at its import. */
+gint
+axis_music_formats_floor(
+	const AxisMusicFormat *formats,
+	guint                  n,
+	AxisMusicFormat        format
+);
+
+/* A format as a word of small letters, digits and '_' ("flac", "flac_24_bit",
+ * "mp3_v0"), and back: %AXIS_MUSIC_FORMAT_NONE for a word that is none. */
+gchar *
+axis_music_format_key(AxisMusicFormat format);
+
+AxisMusicFormat
+axis_music_format_from_key(const gchar *key);
+
 /**
  * AxisMusicJudge:
  * @rules: the album's profile

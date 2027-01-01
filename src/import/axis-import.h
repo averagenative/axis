@@ -775,14 +775,6 @@ axis_import_album_verdict_init(AxisImportAlbumVerdict *verdict);
 void
 axis_import_album_verdict_clear(AxisImportAlbumVerdict *verdict);
 
-/* Whether @name (bytes) has the extension of an audio file the run of an
- * album reads (.flac .mp3 .m4a .ogg .opus ...). */
-gboolean
-axis_import_audio_extension(
-	const gchar *name,
-	gsize        length
-);
-
 /* The facts axis_import_album_media_json() kept, as a probe's answer
  * (status "ok"), or %NULL when @json is not such an object. */
 AxisMediaInfo *

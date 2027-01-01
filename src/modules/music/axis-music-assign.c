@@ -1513,6 +1513,36 @@ skip_artist(
 	return axis_music_artists_same(head, artist) ? dash + 3 : p;
 }
 
+/* A disc's number in a folder's name ("CD2", "Disc 2", "disk 02"), or 0. */
+gint
+axis_music_disc_of_dir(const gchar *dir)
+{
+	const gchar *last = dir != NULL ? strrchr(dir, '/') : NULL;
+	g_autofree gchar *lower = NULL;
+	const gchar *p;
+
+	last = last != NULL ? last + 1 : dir;
+	if (last == NULL || last[0] == '\0')
+		return 0;
+	lower = g_ascii_strdown(last, -1);
+	p = lower;
+	if (g_str_has_prefix(p, "cd"))
+		p += 2;
+	else if (g_str_has_prefix(p, "disc") || g_str_has_prefix(p, "disk"))
+		p += 4;
+	else
+		return 0;
+	while (*p == ' ' || *p == '-' || *p == '_' || *p == '.')
+		p++;
+	if (!g_ascii_isdigit(*p))
+		return 0;
+	{
+		gint64 n = g_ascii_strtoll(p, NULL, 10);
+
+		return n >= 1 && n <= 99 ? (gint)n : 0;
+	}
+}
+
 void
 axis_music_name_facts(
 	const gchar  *name,

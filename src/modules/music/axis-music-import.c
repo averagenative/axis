@@ -1565,36 +1565,6 @@ extension_of(const gchar *name)
 	return ext != NULL ? g_strdup(ext + 1) : NULL;
 }
 
-/* A disc's number in a folder's name ("CD2", "Disc 2", "disk 02"), or 0. */
-static gint
-disc_of_dir(const gchar *dir)
-{
-	const gchar *last = dir != NULL ? strrchr(dir, '/') : NULL;
-	g_autofree gchar *lower = NULL;
-	const gchar *p;
-
-	last = last != NULL ? last + 1 : dir;
-	if (last == NULL || last[0] == '\0')
-		return 0;
-	lower = g_ascii_strdown(last, -1);
-	p = lower;
-	if (g_str_has_prefix(p, "cd"))
-		p += 2;
-	else if (g_str_has_prefix(p, "disc") || g_str_has_prefix(p, "disk"))
-		p += 4;
-	else
-		return 0;
-	while (*p == ' ' || *p == '-' || *p == '_' || *p == '.')
-		p++;
-	if (!g_ascii_isdigit(*p))
-		return 0;
-	{
-		gint64 n = g_ascii_strtoll(p, NULL, 10);
-
-		return n >= 1 && n <= 99 ? (gint)n : 0;
-	}
-}
-
 /* What most files say of one value, %NULL when none says it. */
 static const gchar *
 most_said(GPtrArray *values)
@@ -1743,7 +1713,7 @@ file_facts(
 	if (title != NULL)
 		g_ptr_array_add(keep, title);
 	facts->number = tags != NULL && tags->track > 0 ? tags->track : number;
-	facts->disc = tags != NULL && tags->disc > 0 ? tags->disc : disc > 0 ? disc : disc_of_dir(file->dir);
+	facts->disc = tags != NULL && tags->disc > 0 ? tags->disc : disc > 0 ? disc : axis_music_disc_of_dir(file->dir);
 	facts->title = tags != NULL && tags->title != NULL ? tags->title : title;
 	facts->artist = tags != NULL ? tags->artist : NULL;
 	facts->recording_id = tags != NULL ? tags->recording_id : NULL;
@@ -1789,7 +1759,6 @@ profile_takes(
 	kbps = ms > 0 ? (gint)(bits / ms / 1000.0 + 0.5) : 0;
 	for (i = 0; i < album->n_formats; i++) {
 		AxisMusicFormat format = album->formats[i];
-		gint floor_kbps = 0;
 
 		if (family_of_format(format) != family)
 			continue;
@@ -1803,10 +1772,9 @@ profile_takes(
 		}
 		if (family_lossless(family) || kbps <= 0)
 			return TRUE;
-		axis_music_format_rates(format, 0, &floor_kbps, NULL);
-		if (kbps >= floor_kbps)
+		lowest = axis_music_formats_floor(album->formats, album->n_formats, format);
+		if (kbps >= lowest)
 			return TRUE;
-		lowest = lowest == 0 ? floor_kbps : MIN(lowest, floor_kbps);
 	}
 	if (!any)
 		*words = g_strdup(family_names[family]);

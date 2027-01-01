@@ -367,6 +367,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/release/axis-release-episodes.c $(SRCDIR)/release/axis-release-after.c \
                     $(SRCDIR)/release/axis-release-book.c $(SRCDIR)/release/axis-release-music.c \
                     $(SRCDIR)/modules/music/axis-music-format.c $(SRCDIR)/modules/music/axis-music-tag.c \
+                    $(SRCDIR)/modules/music/axis-music-judge.c $(SRCDIR)/modules/music/axis-music-words.c \
+                    $(SRCDIR)/modules/music/axis-music-assign.c $(SRCDIR)/modules/music/axis-music-soulseek-folder.c \
                     $(SRCDIR)/modules/music/axis-music-tag-read.c $(SRCDIR)/modules/music/axis-music-tag-write.c \
                     $(SRCDIR)/quality/axis-quality-ladder.c $(SRCDIR)/quality/axis-quality-rule.c \
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \

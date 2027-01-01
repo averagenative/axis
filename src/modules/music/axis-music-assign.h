@@ -642,6 +642,11 @@ axis_music_name_facts(
 	gchar       **title
 );
 
+/* A disc's number in the last name of the folder @dir ("CD2", "Disc 2",
+ * "disk 02"), or 0. */
+gint
+axis_music_disc_of_dir(const gchar *dir);
+
 G_END_DECLS
 
 #endif /* AXIS_MUSIC_ASSIGN_H */

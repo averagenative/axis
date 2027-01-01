@@ -420,6 +420,7 @@ file_free(gpointer data)
 	AxisSlskdFile *file = data;
 
 	g_free(file->name);
+	g_free(file->hostile);
 	g_free(file);
 }
 
@@ -450,7 +451,9 @@ read_file(
 	gboolean            locked
 ){
 	const gchar *name = axis_json_string(axis_json_member(node, "filename"));
-	g_autofree gchar *full = folder != NULL && name != NULL ? g_strdup_printf("%s\\%s", folder, name) : g_strdup(name);
+	/* (Between the two stands what the peer's own names have.) */
+	g_autofree gchar *full = folder != NULL && name != NULL ? g_strdup_printf("%s%c%s", folder,
+		strchr(folder, '/') != NULL ? '/' : '\\', name) : g_strdup(name);
 	AxisSlskdFile *file = g_new0(AxisSlskdFile, 1);
 	gboolean variable = FALSE;
 
@@ -458,6 +461,8 @@ read_file(
 	 * read as a folder that was not asked for.) */
 	if (axis_slskd_name_valid(full) && (folder == NULL || strpbrk(name, "/\\") == NULL))
 		file->name = g_steal_pointer(&full);
+	else
+		file->hostile = g_steal_pointer(&full);
 	file->size = count_member(node, "size", BYTES_MAX, 0);
 	file->bit_rate = (gint)count_member(node, "bitRate", 100000, 0);
 	file->bit_depth = (gint)count_member(node, "bitDepth", 64, 0);

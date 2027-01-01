@@ -898,6 +898,32 @@ axis_import_extension(
 	return lower_ascii(name + dot, length - dot);
 }
 
+/* The extensions of the audio files the run of an album reads. */
+static const gchar *const audio_extensions[] = {
+	".flac", ".mp3", ".m4a", ".aac", ".alac", ".ogg", ".oga", ".opus", ".wav", ".wv", ".ape", ".aif", ".aiff",
+	".wma", ".mka", NULL
+};
+
+gboolean
+axis_import_audio_extension(
+	const gchar *name,
+	gsize        length
+){
+	g_autofree gchar *ext = NULL;
+	guint i;
+
+	if (name == NULL)
+		return FALSE;
+	ext = axis_import_extension(name, length);
+	if (ext == NULL)
+		return FALSE;
+	for (i = 0; audio_extensions[i] != NULL; i++) {
+		if (strcmp(ext, audio_extensions[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static gboolean
 in_list(
 	const gchar        *ext,
