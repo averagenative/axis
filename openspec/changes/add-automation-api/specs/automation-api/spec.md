@@ -119,8 +119,8 @@ Each wrong token SHALL count against the client's address (taken from `X-Forward
 - **WHEN** a valid token is presented from an address that is throttled
 - **THEN** the request is answered as any request with that token
 
-### Requirement: Two scopes
-Every operation SHALL be in exactly one scope: every `GET` in "read" and every `POST` in "act". A token with the scope "Read" SHALL be refused every `POST` operation with 403 `scope`, and nothing SHALL be done. A token with the scope "Read and act" SHALL be allowed both. The scope of each operation SHALL be stated in its description and in its reference.
+### Requirement: Scopes
+Every operation SHALL be in exactly one scope: every `GET` in "read", `add_movie` and `add_series` in "add" (add-title-api), and every other `POST` in "act" or, where a later change says so, in a scope that "act" never implies. A token with the scope "Read" SHALL be refused every `POST` operation with 403 `scope`, and nothing SHALL be done. A token with the scope "Read and act" SHALL be allowed the operations of "read" and "act", and SHALL be refused `add_movie` and `add_series`. The scope of each operation SHALL be stated in its description and in its reference.
 
 #### Scenario: A read token tries to act
 - **WHEN** a "Read" token posts to `add_movie`
@@ -128,7 +128,7 @@ Every operation SHALL be in exactly one scope: every `GET` in "read" and every `
 
 #### Scenario: The scope follows the method
 - **WHEN** the operation table is walked
-- **THEN** every `GET` operation has the scope "read" and every `POST` operation "act"
+- **THEN** every `GET` operation has the scope "read", `add_movie` and `add_series` have "add", and no `POST` operation has "read"
 
 ### Requirement: Strict input, and no input names a path or an address
 The API SHALL read the path, the query and a POST's body by each operation's table of parameters. It SHALL refuse with 400 `unknown-member` and the field's name a parameter or member the operation does not define, SHALL refuse a parameter given twice, and SHALL refuse with 400 `invalid` and the field's name a value of the wrong type, out of its bounds, or missing. A POST's body SHALL be one JSON object of at most 16 KiB (413 `too-large` beyond, 415 `content-type` for another type). No operation SHALL take a path, an address, the name or identifier of an indexer or a download client, or a file name; every input SHALL be an identifier Axis gave, a number, a boolean, a word from a fixed list, or the title query of `search_titles` (at most 100 characters, no control characters), which goes to the details provider only.
@@ -154,7 +154,7 @@ Each operation SHALL call the engine function that the page for the same act or 
 
 #### Scenario: A movie managed already
 - **WHEN** `add_movie` is called for a title that Axis manages already
-- **THEN** it is refused with 409 `exists` and the movie's `id`, as the Add form refuses it
+- **THEN** it is answered 200 with the movie and `added` false, nothing is added, and the movie keeps its library folder, its profile and its monitoring
 
 #### Scenario: Storage is read-only
 - **WHEN** `storage.read_only` is on and `grab_movie_release` is called
@@ -218,11 +218,11 @@ An acting call SHALL wait for its work up to the seconds that `Prefer: wait=N` a
 - **THEN** `get_movie` is still answered within a second
 
 ### Requirement: Acting calls are safe to repeat
-Each acting call SHALL have a natural key, and a repeat SHALL NOT act twice. A repeat of a call whose operation runs SHALL be answered with that operation. A repeat of `add_movie` or `add_series` for a managed title SHALL be answered 409 `exists` with its `id`. A repeat of a search within the engine's time for a search again SHALL be answered with the last search's result and `asked` `recent`. A repeat of a grab while the title's grab is open SHALL be answered 409 `in-flight` with its `id`.
+Each acting call SHALL have a natural key, and a repeat SHALL NOT act twice. A repeat of a call whose operation runs SHALL be answered with that operation. `add_movie` or `add_series` for a managed title SHALL be answered 200 with the title and `added` false. A repeat of a search within the engine's time for a search again SHALL be answered with the last search's result and `asked` `recent`. A repeat of a grab while the title's grab is open SHALL be answered 409 `in-flight` with its `id`.
 
 #### Scenario: An add sent twice
 - **WHEN** `add_movie` is sent twice for "The Quiet Orchard", the second after the first answered
-- **THEN** one movie exists, and the second answer is 409 `exists` with its `id`
+- **THEN** one movie exists, and the second answer is 200 with its `id` and `added` false
 
 #### Scenario: A grab sent while it runs
 - **WHEN** `grab_movie_release` is sent again while the first one's operation runs
@@ -240,19 +240,19 @@ Each acting call SHALL have a natural key, and a repeat SHALL NOT act twice. A r
 - **THEN** it is refused with 404, and nothing is sent
 
 ### Requirement: Budgets and ceilings for each token
-Each token SHALL have budgets for a minute, kept in memory: 300 calls of any kind, 60 lists, 30 title searches that ask the provider (60 for all tokens together), and 30 acting calls. Each token SHALL have ceilings for a rolling 24 hours, counted from stored rows so that a restart does not reset them: titles added (`api.adds_a_day`, 25), searches started (`api.searches_a_day`, 100) and grabs (`api.grabs_a_day`, 25). A call refused by a budget SHALL be answered 429 `token-limit`, and by a ceiling 429 `daily-limit`, with `wait`, and SHALL do nothing; a call a later budget refuses SHALL give back what an earlier budget took. `get_token` SHALL say what is left of each and when it fills again.
+Each token SHALL have budgets for a minute, kept in memory: 300 calls of any kind, 60 lists, 30 title searches that ask the provider (60 for all tokens together), and 30 acting calls. Each token SHALL have ceilings for a rolling 24 hours, counted from stored rows so that a restart does not reset them: titles added (`api.adds_a_day`, 100), searches started (`api.searches_a_day`, 400) and grabs (`api.grabs_a_day`, 25). A call refused by a budget SHALL be answered 429 `token-limit`, and by a ceiling 429 `daily-limit`, with `wait`, and SHALL do nothing; a call a later budget refuses SHALL give back what an earlier budget took. `get_token` SHALL say what is left of each and when it fills again.
 
 #### Scenario: A ceiling
-- **WHEN** a token has added 25 titles in the last 24 hours and calls `add_movie`
+- **WHEN** a token has added 100 titles in the last 24 hours and calls `add_movie`
 - **THEN** it is refused with 429 `daily-limit` and the seconds until the oldest add drops off, and nothing is added
 
 #### Scenario: A ceiling survives a restart
-- **WHEN** the daemon restarts after a token added 25 titles, and the token calls `add_movie`
+- **WHEN** the daemon restarts after a token added 100 titles, and the token calls `add_movie`
 - **THEN** it is refused with 429 `daily-limit`
 
 #### Scenario: What is left
 - **WHEN** a token that added 3 titles today calls `get_token`
-- **THEN** the answer says 22 adds are left, with the time the oldest drops off
+- **THEN** the answer says 97 adds are left, with the time the oldest drops off
 
 ### Requirement: Every acting call is audited
 Before the engine is called, every acting call SHALL write a row with the token, the operation, the target, the client's address and the time, and SHALL complete it with the outcome afterwards; a call whose row cannot be written SHALL be refused with 503 and do nothing. When the call ends, the daemon SHALL write an audit line with the operation, the target, the outcome, the token's identifier and name, the maker and the client's address. Reads SHALL be counted for the token's page and SHALL NOT be written to the audit log. The token SHALL never be written anywhere.
@@ -298,7 +298,7 @@ The API SHALL have no operation that removes a title or deletes a file, a librar
 The API SHALL offer these operations in 1.1: `get_token`, `get_status`, `get_operation`, `get_openapi`, `search_titles`, `find_title`, `get_title`, `get_add_options`, `list_movies`, `get_movie`, `list_movie_releases`, `add_movie`, `search_movie`, `grab_movie_release`, `list_series`, `get_series`, `list_episodes`, `list_series_releases`, `add_series`, `search_series`, `grab_series_release`, `list_downloads` and `get_download`. `add_movie` and `add_series` SHALL take the choices of the Add form, and SHALL take the maker's saved Add choices, then the module's defaults, for a choice that is not given.
 
 #### Scenario: From a title to the library
-- **WHEN** a script with a "Read and act" token finds "The Quiet Orchard" with `search_titles`, adds it with `add_movie`, runs `search_movie` with `mode` `releases`, reads `list_movie_releases`, grabs an accepted release with `grab_movie_release`, and reads `get_movie` while the stand-in client completes the download
+- **WHEN** a script finds "The Quiet Orchard" with `search_titles`, adds it with `add_movie` and a "Read and add titles" token, and then with a "Read and act" token runs `search_movie` with `mode` `releases`, reads `list_movie_releases`, grabs an accepted release with `grab_movie_release`, and reads `get_movie` while the stand-in client completes the download
 - **THEN** `get_movie` reads in turn as downloading, importing and in the library, with the file named relative to its library folder
 
 #### Scenario: The Add form's defaults

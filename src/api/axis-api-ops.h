@@ -20,7 +20,8 @@
  *
  * Rules the tests hold the table to (tests/test-api-unit.c):
  *
- *  - every GET is in the scope "read" and every POST in "act";
+ *  - every GET is in the scope "read" and every POST in "act", "replace" or
+ *    "add";
  *  - no parameter is of a kind that names a path, an address, an indexer, a
  *    download client or a file: parameters are identifiers Axis gave,
  *    numbers, booleans, words of a fixed list, bounded texts that the
@@ -43,7 +44,7 @@ G_BEGIN_DECLS
 
 /* The description's info.version: 1.N, raised with each additive change
  * (design.md, "Stability for v1"). */
-#define AXIS_API_VERSION "1.1"
+#define AXIS_API_VERSION "1.2"
 
 typedef enum
 {
@@ -56,7 +57,10 @@ typedef enum
 	AXIS_API_SCOPE_READ,
 	AXIS_API_SCOPE_ACT,
 	/* Replacing, and so deleting, originals: never implied by act. */
-	AXIS_API_SCOPE_REPLACE
+	AXIS_API_SCOPE_REPLACE,
+	/* Adding titles, and beside it reading only: no step of the three above
+	 * (axis_api_scope_allows()), so never compare scopes by their order. */
+	AXIS_API_SCOPE_ADD
 } AxisApiScope;
 
 typedef enum
@@ -204,9 +208,18 @@ axis_api_operation_match(
 const gchar *
 axis_api_method_name(AxisApiMethod method);
 
-/* "read", "act" or "replace". */
+/* "read", "act", "replace" or "add". */
 const gchar *
 axis_api_scope_name(AxisApiScope scope);
+
+/* Whether a token of the scope @token may call what needs @needed: every
+ * token reads; "replace" has "act" too; "add" has nothing else, and nothing
+ * else has it. */
+gboolean
+axis_api_scope_allows(
+	AxisApiScope token,
+	AxisApiScope needed
+);
 
 /* Whether @op may delete something the person keeps (originals): its
  * effects say "delete".  The description's x-axis-destructive, and an MCP

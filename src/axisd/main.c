@@ -18,6 +18,7 @@
 #include "check/axis-database-check.h"
 #include "acquire/axis-acquire.h"
 #include "api/axis-api.h"
+#include "api/axis-api-limits.h"
 #include "api/axis-api-tokens.h"
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-tokens.h"
@@ -1857,6 +1858,9 @@ serve(
 	axis_requests_set_portal(requests, portal_tokens, axis_config_get_portal_port(config));
 	if (!axis_module_registry_register(registry, axis_requests_get_module(), requests, error))
 		return 1;
+	/* The API for agents and scripts: what a token may add in 24 hours. */
+	if (!axis_module_registry_register(registry, axis_api_get_module(), NULL, error))
+		return 1;
 	/* Discover: TMDb's lists of movies and series, kept and refreshed by a
 	 * job, and recommendations for what the modules above refer to; its cards
 	 * show the films' and the series' own state or one-step add. */
@@ -2112,6 +2116,8 @@ serve(
 		engine.runs = axis_web_conversions_get_runs(conversions_ui);
 		engine.compat = compat;
 		engine.settings = settings;
+		engine.requests = requests;
+		engine.meta = meta;
 		api = axis_api_new(&engine);
 		axis_api_set_serving(api, api_serving, gate);
 		api_server = htmx_server_new();

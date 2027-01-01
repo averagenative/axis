@@ -552,14 +552,16 @@ title_on_disk(
 	return on_disk;
 }
 
-/* @why follows AXIS_TV_NO_ORDER_LEAD: ", and ...". */
+/* @why follows AXIS_TV_NO_ORDER_LEAD: ", and ..."; @passing: it may pass by
+ * itself. */
 static gboolean
 no_order(
 	GError      **error,
+	gboolean      passing,
 	const gchar  *why
 ){
-	g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_ORDER, AXIS_TV_NO_ORDER_LEAD "%s. Try adding it again, or add it with "
-		"TMDb's numbering instead", why);
+	g_set_error(error, AXIS_TV_ERROR, passing ? AXIS_TV_ERROR_NO_ORDER_NOW : AXIS_TV_ERROR_NO_ORDER, AXIS_TV_NO_ORDER_LEAD
+		"%s. Try adding it again, or add it with TMDb's numbering instead", why);
 	return FALSE;
 }
 
@@ -589,7 +591,7 @@ tvdb_order_held(
 	const gchar *params[1];
 
 	if (!axis_tv_tvdb_works(self))
-		return no_order(error, ", and Axis has no TheTVDB key that TheTVDB accepts");
+		return no_order(error, FALSE, ", and Axis has no TheTVDB key that TheTVDB accepts");
 	params[0] = title;
 	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM meta_external_id WHERE title_id = $1::bigint AND scheme ="
 	        " 'tvdb' LIMIT 1", 1, params, &named, error))
@@ -598,10 +600,10 @@ tvdb_order_held(
 	if (axis_db_result_get_n_rows(named) == 0 && record_problem != NULL) {
 		why = g_strdup_printf(", and TMDb's record of it, which names its TheTVDB series, could not be read just now "
 			"(%s)", record_problem);
-		return no_order(error, why);
+		return no_order(error, TRUE, why);
 	}
 	if (axis_db_result_get_n_rows(named) == 0)
-		return no_order(error, ", and TMDb names no TheTVDB series for it");
+		return no_order(error, FALSE, ", and TMDb names no TheTVDB series for it");
 	memset(&answer, 0, sizeof(answer));
 	if (!axis_meta_get_source_season(self->meta, title_id, "tvdb", 1, self->order_wait_ms > 0 ? self->order_wait_ms :
 	        AXIS_TV_TVDB_ORDER_WAIT_MS, &answer, &local))
@@ -618,7 +620,8 @@ tvdb_order_held(
 	 * not answer in time says so ("did not answer within 30 s"). */
 	why = problem != NULL ? g_strdup_printf(", and TheTVDB did not give its episodes just now (%s)", problem) :
 		g_strdup(", and TheTVDB lists no episode of it");
-	return no_order(error, why);
+	/* (A key that TheTVDB refused just now is a person's to put right.) */
+	return no_order(error, problem != NULL && axis_tv_tvdb_works(self), why);
 }
 
 /*
@@ -712,6 +715,15 @@ check_source(
 	}
 	return TRUE;
 }
+
+static gboolean
+take_seasons(
+	AxisDbConn    *conn,
+	AxisTvSeries  *series,
+	AxisTvTake    *take,
+	const gchar   *user,
+	GError       **error
+);
 
 gboolean
 axis_tv_add_in_transaction(
@@ -833,6 +845,8 @@ axis_tv_add_in_transaction(
 
 		ok = axis_tv_plan_series(self, conn, *series_id, "added", spec->user, 50, NULL, &queued, error);
 	}
+	if (ok && spec->take != NULL)
+		ok = take_seasons(conn, series, spec->take, spec->user, error);
 	checked_clear(&checked);
 	return ok;
 }
@@ -897,6 +911,11 @@ axis_tv_add(
 	axis_db_pool_release(self->pool, conn);
 	if (ok && series_id != NULL)
 		*series_id = id;
+	/* (Rolled back: nothing was taken.) */
+	if (!ok && spec->take != NULL) {
+		g_array_set_size(spec->take->taken, 0);
+		spec->take->searches = 0;
+	}
 	/* A series that follows TheTVDB now: its notice and its key's at once. */
 	if (ok && axis_tv_source_is_tvdb(spec->source))
 		axis_tv_note_followed(self);
@@ -2031,23 +2050,21 @@ axis_tv_files_delete(
 	return TRUE;
 }
 
+/* One season of @series, locked, monitored or not as @change says, with its
+ * episodes and its line in the history. */
 static gboolean
-season_one(
-	AxisTv      *self,
-	AxisDbConn  *conn,
-	gpointer     data,
-	GError     **error
+change_season(
+	AxisDbConn    *conn,
+	AxisTvSeries  *series,
+	Change        *change,
+	GError       **error
 ){
-	Change *change = data;
-	g_autoptr(AxisTvSeries) series = NULL;
 	g_autoptr(AxisDbResult) updated = NULL;
 	g_autoptr(AxisDbResult) episodes = NULL;
-	g_autofree gchar *id = axis_tv_int_text(change->series_id);
+	g_autofree gchar *id = axis_tv_int_text(series->id);
 	g_autofree gchar *season = axis_tv_int_text(change->season);
 	const gchar *params[3];
 
-	if (!locked_series(conn, change->series_id, &series, error))
-		return FALSE;
 	params[0] = id;
 	params[1] = season;
 	params[2] = change->flag ? "true" : "false";
@@ -2071,6 +2088,19 @@ season_one(
 		change->user != NULL ? change->user : "", "", change->count, change->count == 1 ? "episode" : "episodes");
 }
 
+static gboolean
+season_one(
+	AxisTv      *self,
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Change *change = data;
+	g_autoptr(AxisTvSeries) series = NULL;
+
+	return locked_series(conn, change->series_id, &series, error) && change_season(conn, series, change, error);
+}
+
 gboolean
 axis_tv_set_season_monitored(
 	AxisTv       *self,
@@ -2088,6 +2118,251 @@ axis_tv_set_season_monitored(
 	change.flag = monitored;
 	change.user = user;
 	return in_transaction(self, season_one, &change, error);
+}
+
+/* ── Seasons approved elsewhere (add-title-api) ─────────────────── */
+
+/* The seasons of @take that are to be switched on now, into @found: not
+ * monitored, and never named before.  Fails when one is not the series': a
+ * row of series_season is not enough, for none goes when the numbering is
+ * changed, so one that only the numbering before had is told by what the
+ * numbering followed now lists, or has an episode of. */
+static gboolean
+find_take(
+	AxisDbConn        *conn,
+	gint64             series_id,
+	const AxisTvTake  *take,
+	GArray            *found,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GHashTable) known = g_hash_table_new(NULL, NULL);
+	g_autofree gchar *id = axis_tv_int_text(series_id);
+	const gchar *params[] = { id };
+	guint i;
+
+	g_array_set_size(found, 0);
+	if (!axis_db_conn_exec(conn, "SELECT ss.number, NOT ss.monitored AND ss.asked_at IS NULL FROM series_season ss"
+	        " JOIN series s ON s.id = ss.series_id WHERE s.id = $1::bigint"
+	        " AND (EXISTS (SELECT 1 FROM meta_season ms WHERE ms.title_id = s.title_id AND ms.source = s.episode_source"
+	        "   AND ms.number = ss.number)"
+	        "  OR EXISTS (SELECT 1 FROM series_episode e WHERE e.series_id = s.id AND e.source = s.episode_source"
+	        "   AND e.season_number = ss.number AND e.gone_at IS NULL))"
+	        " ORDER BY ss.number", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gint64 number = 0;
+		gboolean due = FALSE;
+		gboolean named = FALSE;
+		gint season;
+		guint j;
+
+		axis_db_result_get_int64(rows, i, 0, &number);
+		axis_db_result_get_boolean(rows, i, 1, &due);
+		season = (gint)number;
+		g_hash_table_add(known, GINT_TO_POINTER(season + 1));
+		if (take->seasons == NULL)
+			named = season > 0;
+		for (j = 0; take->seasons != NULL && j < take->seasons->len && !named; j++)
+			named = g_array_index(take->seasons, gint, j) == season;
+		if (named && due)
+			g_array_append_val(found, season);
+	}
+	for (i = 0; take->seasons != NULL && i < take->seasons->len; i++) {
+		if (!g_hash_table_contains(known, GINT_TO_POINTER(g_array_index(take->seasons, gint, i) + 1))) {
+			g_array_set_size(found, 0);
+			g_set_error_literal(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_SEASON, "the series has no such season");
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* Takes the seasons of @take for @series, locked, in the open transaction. */
+static gboolean
+take_seasons(
+	AxisDbConn    *conn,
+	AxisTvSeries  *series,
+	AxisTvTake    *take,
+	const gchar   *user,
+	GError       **error
+){
+	g_autoptr(GString) named = NULL;
+	g_autofree gchar *id = axis_tv_int_text(series->id);
+	const gchar *params[2];
+	guint i;
+
+	take->searches = 0;
+	take->needed = 0;
+	if (!find_take(conn, series->id, take, take->taken, error))
+		return FALSE;
+	take->needed = take->taken->len;
+	if (take->needed > take->admitted) {
+		g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NOT_ADMITTED, "%u seasons would be searched for, and %u may be",
+			take->needed, take->admitted);
+		return FALSE;
+	}
+	for (i = 0; i < take->taken->len; i++) {
+		Change change;
+		gboolean made = FALSE;
+
+		memset(&change, 0, sizeof(change));
+		change.series_id = series->id;
+		change.season = g_array_index(take->taken, gint, i);
+		change.flag = TRUE;
+		change.user = user;
+		if (!change_season(conn, series, &change, error) ||
+		    !axis_tv_store_enqueue_search(conn, series->id, AXIS_TV_SCOPE_SEASON, change.season, "added", user, &made,
+		                                  error))
+			return FALSE;
+		if (made)
+			take->searches++;
+	}
+	/* Every season named, also one that was monitored already: the same call
+	 * again changes nothing of it. */
+	if (take->seasons != NULL) {
+		named = g_string_new("{");
+		for (i = 0; i < take->seasons->len; i++)
+			g_string_append_printf(named, "%s%d", i > 0 ? "," : "", g_array_index(take->seasons, gint, i));
+		g_string_append_c(named, '}');
+	}
+	params[0] = id;
+	params[1] = named != NULL ? named->str : NULL;
+	return axis_db_conn_exec(conn, "UPDATE series_season SET asked_at = now() WHERE series_id = $1::bigint"
+		" AND asked_at IS NULL AND CASE WHEN $2::integer[] IS NULL THEN number > 0 ELSE number = ANY ($2::integer[]) END",
+		2, params, NULL, error);
+}
+
+typedef struct
+{
+	gint64       series_id;
+	AxisTvTake  *take;
+	const gchar *user;
+} Taking;
+
+static gboolean
+take_one(
+	AxisTv      *self,
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Taking *taking = data;
+	g_autoptr(AxisTvSeries) series = NULL;
+
+	return locked_series(conn, taking->series_id, &series, error) &&
+		take_seasons(conn, series, taking->take, taking->user, error);
+}
+
+gboolean
+axis_tv_take_seasons(
+	AxisTv       *self,
+	gint64        series_id,
+	AxisTvTake   *take,
+	const gchar  *user,
+	GError      **error
+){
+	Taking taking;
+
+	g_return_val_if_fail(take != NULL && take->taken != NULL, FALSE);
+
+	taking.series_id = series_id;
+	taking.take = take;
+	taking.user = user;
+	if (in_transaction(self, take_one, &taking, error))
+		return TRUE;
+	/* (Rolled back: nothing was taken.) */
+	g_array_set_size(take->taken, 0);
+	take->searches = 0;
+	return FALSE;
+}
+
+gboolean
+axis_tv_count_take(
+	AxisTv            *self,
+	gint64             series_id,
+	const AxisTvTake  *take,
+	guint             *count,
+	GError           **error
+){
+	g_autoptr(GArray) found = g_array_new(FALSE, FALSE, sizeof(gint));
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(take != NULL && count != NULL, FALSE);
+
+	*count = 0;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = find_take(conn, series_id, take, found, error);
+	axis_db_pool_release(self->pool, conn);
+	if (ok)
+		*count = found->len;
+	return ok;
+}
+
+/* TheTVDB's order of @title_id asked for again when it lacks one of
+ * @seasons: asking for a season that it lacks has the whole order read. */
+static gboolean
+order_again(
+	AxisTv        *self,
+	gint64         title_id,
+	const gchar   *source,
+	const GArray  *seasons,
+	GError       **error
+){
+	gboolean lacks = FALSE;
+	guint i;
+
+	for (i = 0; i < seasons->len && !lacks; i++) {
+		AxisMetaSeasonAnswer answer;
+		g_autofree gchar *problem = NULL;
+
+		memset(&answer, 0, sizeof(answer));
+		if (!axis_meta_get_source_season(self->meta, title_id, source, g_array_index(seasons, gint, i),
+		        self->order_wait_ms > 0 ? self->order_wait_ms : AXIS_TV_TVDB_ORDER_WAIT_MS, &answer, error)) {
+			axis_meta_season_answer_clear(&answer);
+			return FALSE;
+		}
+		lacks = answer.season == NULL;
+		problem = g_strdup(answer.problem);
+		axis_meta_season_answer_clear(&answer);
+		if (lacks && problem != NULL) {
+			g_set_error(error, AXIS_TV_ERROR, axis_tv_tvdb_works(self) ? AXIS_TV_ERROR_NO_ORDER_NOW :
+				AXIS_TV_ERROR_NO_ORDER, "The series follows TheTVDB's aired order, which has no such season in Axis, "
+				"and TheTVDB did not give its episodes just now (%s)", problem);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+gboolean
+axis_tv_catch_up(
+	AxisTv        *self,
+	gint64         series_id,
+	const GArray  *seasons,
+	GError       **error
+){
+	g_autoptr(AxisTvSeries) series = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(seasons != NULL, FALSE);
+
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_tv_store_series_one(conn, series_id, &series, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	/* (No such series any more: the sync says so.) */
+	if (series != NULL && axis_tv_source_is_tvdb(series->episode_source) &&
+	    !order_again(self, series->title_id, series->episode_source, seasons, error))
+		return FALSE;
+	return axis_tv_sync(self, series_id, TRUE, NULL, error);
 }
 
 static gboolean

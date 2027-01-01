@@ -2285,7 +2285,7 @@ test_retention(Fixture *fx, gconstpointer data)
 
 		/* The defaults keep everything; the run is of a year, as an
 		 * administrator may choose. */
-		keep.events_s = keep.grabs_s = keep.downloads_s = keep.imports_s = (gint64)365 * 86400;
+		keep.events_s = keep.grabs_s = keep.downloads_s = keep.imports_s = keep.api_uses_s = (gint64)365 * 86400;
 		listen_begin();
 		began = g_get_monotonic_time();
 		g_assert_true(axis_history_prune(history, fx->t->pool, &keep, NULL, &report, &error));

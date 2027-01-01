@@ -295,7 +295,7 @@ add_library_file(
 static void
 keep_a_year(AxisHistoryKeep *keep)
 {
-	keep->events_s = keep->grabs_s = keep->downloads_s = keep->imports_s = 365 * 86400;
+	keep->events_s = keep->grabs_s = keep->downloads_s = keep->imports_s = keep->api_uses_s = 365 * 86400;
 }
 
 static void
@@ -1667,6 +1667,39 @@ test_music_ended_blocks(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* The record of the calls that API tokens made is kept for 90 days, whatever
+ * became of the token: also that of a revoked one, which calls no more, and
+ * of a call that the daemon did not outlive. */
+static void
+test_api_token_uses(Fixture *fx, gconstpointer data)
+{
+	static const struct { const gchar *token; const gchar *at; gboolean stays; } uses[] = {
+		{ "revoked", "now() - interval '91 days'", FALSE }, { "revoked", "now() - interval '89 days'", TRUE },
+		{ "unused", "now() - interval '91 days'", FALSE }, { "unused", "now() - interval '1 hour'", TRUE }
+	};
+	gint64 ids[G_N_ELEMENTS(uses)];
+	g_autoptr(GError) error = NULL;
+	AxisHistoryReport report;
+	AxisHistoryKeep keep;
+	guint i;
+
+	(void)data;
+	g_assert_cmpint(qi(fx, "WITH t AS (INSERT INTO api_token (name, token_hash, made_by_name, scopes, revoked_at,"
+		" revoked_by, revoked_reason) VALUES ('revoked', repeat('a', 64), 'root', '{read,add}', now(), 'root',"
+		" 'by-hand'), ('unused', repeat('b', 64), 'root', '{read,add}', NULL, NULL, NULL) RETURNING 1)"
+		" SELECT count(*) FROM t"), ==, 2);
+	for (i = 0; i < G_N_ELEMENTS(uses); i++)
+		ids[i] = qi(fx, "INSERT INTO api_token_use (token_id, operation, started_at) SELECT id, 'add_movie', %s FROM"
+			" api_token WHERE name = '%s' RETURNING id", uses[i].at, uses[i].token);
+	axis_history_read_keep(fx->history, &keep);
+	g_assert_true(axis_history_prune(fx->history, fx->pool, &keep, NULL, &report, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < G_N_ELEMENTS(uses); i++) {
+		g_test_message("a call of the %s token, %s", uses[i].token, uses[i].at);
+		g_assert_cmpint(exists(fx, "api_token_use", ids[i]), ==, uses[i].stays);
+	}
+}
+
 /* ── Registration ───────────────────────────────────────────────── */
 
 #define ADD(name, func) AXIS_TEST_ADD_DB_CASE("/history/" name, Fixture, NULL, func)
@@ -1716,6 +1749,7 @@ main(int argc, char **argv)
 	ADD("runs/zero-keeps-everything", test_zero_keeps_everything);
 	ADD("runs/defaults-keep-a-year", test_defaults_keep_a_year);
 	ADD("runs/an-error-in-one-table-does-not-stop-the-rest", test_error_in_one_table_does_not_stop_the_rest);
+	ADD("api-token-uses", test_api_token_uses);
 	g_test_add_func("/history/left-holes-words", test_left_holes_words);
 	ADD("job/follows-the-settings", test_job_follows_the_settings);
 	g_test_add("/history/settings-page", Page, NULL, page_setup, test_settings_page, page_teardown);

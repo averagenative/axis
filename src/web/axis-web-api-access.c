@@ -247,6 +247,8 @@ static const gchar *
 scope_label(AxisApiScope scope)
 {
 	switch (scope) {
+	case AXIS_API_SCOPE_ADD:
+		return "Read and add titles";
 	case AXIS_API_SCOPE_REPLACE:
 		return "Read, act and replace originals";
 	case AXIS_API_SCOPE_ACT:
@@ -260,8 +262,9 @@ scope_label(AxisApiScope scope)
 static HtmxNode *
 make_form(HtmxRequest *request)
 {
-	static const gchar *const scope_values[] = { "read", "act", "replace", NULL };
-	static const gchar *const scope_labels[] = { "Read", "Read and act", "Read, act and replace originals", NULL };
+	static const gchar *const scope_values[] = { "read", "add", "act", "replace", NULL };
+	static const gchar *const scope_labels[] = { "Read", "Read and add titles", "Read and act",
+		"Read, act and replace originals", NULL };
 	static const gchar *const days_values[] = { "30", "90", "365", "0", NULL };
 	static const gchar *const days_labels[] = { "30 days", "90 days", "One year", "Never", NULL };
 	HtmxNode *form = axis_web_auth_post_form(request, PAGE_PATH "/tokens");
@@ -277,8 +280,10 @@ make_form(HtmxRequest *request)
 	axis_web_auth_add(form, field("Name", HTMX_NODE(name), "name", "1 to 32 characters of a-z, 0-9 and -, starting "
 		"with a letter, such as home-agent. Histories and the log show it."));
 	axis_web_auth_add(form, field("Scope", select_of("scope", scope_values, scope_labels, "read"), "scope",
-		"Read: the token may look only. Read and act: it may also change things, as you could on the pages its "
-		"operations name, but never replace originals. Read, act and replace originals: it may also prove a "
+		"Read: the token may look only. Read and add titles: it may also add movies and series, which Axis then "
+		"searches for and downloads, up to the limits under Settings, API, and it may change nothing else; choose it "
+		"for a request service such as Jellyseerr. Read and act: it may also change things, as you could on the pages "
+		"its operations name, but never add titles or replace originals. Read, act and replace originals: it may also prove a "
 		"conversion profile, accept a folder's unknown playback verdict and start a conversion run that replaces "
 		"originals, which deletes each original once its conversion passes its checks. Choose it only for a "
 		"token that must do that."));
@@ -580,7 +585,7 @@ handle_create(
 	/* The name is judged by the store too; here only what the form sends. */
 	if (!axis_api_token_name_valid(name))
 		return axis_web_place_redirect(request, PAGE_PATH, "name", "api-make");
-	if ((g_strcmp0(scope, "read") != 0 && g_strcmp0(scope, "act") != 0 && g_strcmp0(scope, "replace") != 0) ||
+	if ((g_strcmp0(scope, "read") != 0 && g_strcmp0(scope, "add") != 0 && g_strcmp0(scope, "act") != 0 && g_strcmp0(scope, "replace") != 0) ||
 	    (g_strcmp0(days, "30") != 0 && g_strcmp0(days, "90") != 0 && g_strcmp0(days, "365") != 0 &&
 	     g_strcmp0(days, "0") != 0))
 		return axis_web_place_redirect(request, PAGE_PATH, "form", "api-make");
@@ -588,7 +593,7 @@ handle_create(
 	work->kind = WORK_CREATE;
 	work->name = g_strdup(name);
 	work->scope = strcmp(scope, "replace") == 0 ? AXIS_API_SCOPE_REPLACE : strcmp(scope, "act") == 0 ?
-		AXIS_API_SCOPE_ACT : AXIS_API_SCOPE_READ;
+		AXIS_API_SCOPE_ACT : strcmp(scope, "add") == 0 ? AXIS_API_SCOPE_ADD : AXIS_API_SCOPE_READ;
 	work->days = (guint)g_ascii_strtoull(days, NULL, 10);
 	return dispatch(user_data, request, work);
 }

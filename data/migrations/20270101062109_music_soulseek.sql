@@ -1,4 +1,4 @@
--- 20270101034001_music_soulseek.sql - Soulseek as a source of Music: its
+-- 20270101062109_music_soulseek.sql - Soulseek as a source of Music: its
 -- searches, folders, fetches, uses, strikes and peers, and its one row
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --

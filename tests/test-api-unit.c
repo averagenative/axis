@@ -38,11 +38,13 @@ test_table_rules(void)
 	for (i = 0; i < n; i++) {
 		gboolean replaces = strcmp(ops[i].id, "prove_profile") == 0 ||
 			strcmp(ops[i].id, "accept_folder_verdict") == 0;
+		gboolean adds = strcmp(ops[i].id, "add_movie") == 0 || strcmp(ops[i].id, "add_series") == 0;
 
 		if (ops[i].method == AXIS_API_GET)
 			g_assert_cmpint(ops[i].scope, ==, AXIS_API_SCOPE_READ);
 		else
-			g_assert_cmpint(ops[i].scope, ==, replaces ? AXIS_API_SCOPE_REPLACE : AXIS_API_SCOPE_ACT);
+			g_assert_cmpint(ops[i].scope, ==, replaces ? AXIS_API_SCOPE_REPLACE : adds ? AXIS_API_SCOPE_ADD :
+				AXIS_API_SCOPE_ACT);
 	}
 	problems = axis_api_table_problems(ops, n);
 	for (i = 0; i < problems->len; i++)

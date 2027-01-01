@@ -3641,7 +3641,8 @@ test_api_resume_replacing(Fixture *fx, gconstpointer data)
 
 /* The main listener answers the API's paths with other-listener, before
  * any credential is read; the page API access is for administrators, and
- * offers the three scopes, replace said to delete originals. */
+ * offers the four scopes, replace said to delete originals and add said to
+ * download. */
 static void
 test_api_listener_and_page(Fixture *fx, gconstpointer data)
 {
@@ -3669,12 +3670,24 @@ test_api_listener_and_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "value=\"replace\"");
 	assert_contains(reply.body, "Read, act and replace originals");
 	assert_contains(reply.body, "which deletes each original");
+	assert_contains(reply.body, "value=\"add\"");
+	assert_contains(reply.body, "Read and add titles: it may also add movies and series");
 	axis_test_reply_clear(&reply);
 	/* A scope the form does not offer: nothing is made. */
 	reply = post_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH "/tokens", "name=home-agent&scope=delete&days=90");
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM api_token"), ==, 0);
+	/* "Read and add titles" is stored as it says, without act. */
+	sql(fx, "INSERT INTO app_user (id, username, password_hash, role) OVERRIDING SYSTEM VALUE VALUES (1, 'morgan',"
+		" '$argon2id$not-a-password', 'admin')");
+	reply = post_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH "/tokens", "name=seerr-bridge&scope=add&days=90");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM api_token WHERE scopes = ARRAY['read', 'add']"), ==, 1);
+	reply = get_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH);
+	assert_contains(reply.body, "seerr-bridge");
+	axis_test_reply_clear(&reply);
 	axis_web_api_access_stop(page);
 }
 
