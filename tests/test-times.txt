@@ -119,8 +119,8 @@
 # leave room for (check-time-limit), so those 49 became a program of their own:
 # test-music-replace is set to the 793 seconds that they took, and about 250 for
 # the eleven of the second review (an estimate), two of which wait 15 seconds, and
-# test-music-import to the 1054 without them, and one more.  It is raised by 80
-# for the eight tests of what a download leaves (2027-01-01), twice the 40
+# test-music-import to the 1054 without them, and one more.  It is raised by 90
+# for the nine tests of what a download leaves (2027-01-01), twice the 45
 # seconds they took on a developer's machine.
 # test-books-irc, test-conversion and test-web-music had each passed after
 # more than 80% of their limits (889 of 1050 s, 1263 of 1386 and 575 of 600),
@@ -240,7 +240,7 @@ test-music-move 300
 test-music-move-run 550
 test-music-fix-write 870
 test-music-identify 1475
-test-music-import 1180
+test-music-import 1190
 test-music-import-folder 340
 test-music-replace 1050
 test-music-soulseek 300

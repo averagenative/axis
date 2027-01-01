@@ -3330,8 +3330,12 @@ test_tags_filed(Fixture *fx, gconstpointer data)
 	tags_on(fx, TRUE);
 	/* (The client keeps a completed job's files: Axis deletes them.) */
 	axis_test_download_fake_keep_completed(fx->fake, TRUE);
-	if (link)
+	if (link) {
 		import_set(fx, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK);
+		/* (A client that names no folder for Axis keeps the download's
+		 * folder, which this test then looks at.) */
+		axis_test_download_fake_set_category_dir(fx->fake, NULL);
+	}
 	album = copperfen(fx);
 	if (mp3)
 		axis_test_db_exec(fx->t->db, "UPDATE music_album SET profile_id = (SELECT id FROM music_profile WHERE name ="
@@ -4271,6 +4275,8 @@ test_tags_untagged_hardlink(Fixture *fx, gconstpointer data)
 	tags_on(fx, TRUE);
 	axis_test_download_fake_keep_completed(fx->fake, TRUE);
 	import_set(fx, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK);
+	/* (So the download's folder stays, to be looked at.) */
+	axis_test_download_fake_set_category_dir(fx->fake, NULL);
 	axis_music_set_tag_hooks_for_test(fx->music, AXIS_MUSIC_TAG_TAMPER_AUDIO_BYTE, NULL, NULL);
 	album = copperfen(fx);
 	dir = download_dir(fx, FLAC);
@@ -7963,6 +7969,7 @@ main(int argc, char *argv[])
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-move-song", Fixture, "usenet/move/song", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-move-has", Fixture, "usenet/move/has", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-hardlink", Fixture, "usenet/hardlink", test_leftovers);
+	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-hardlink-tags", Fixture, "usenet/hardlink/tags", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/usenet-hardlink-song", Fixture, "usenet/hardlink/song", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/torrent-move", Fixture, "torrent/move", test_leftovers);
 	AXIS_TEST_ADD_DB_CASE("/music/leftovers/torrent-move-seed", Fixture, "torrent/move/seed", test_leftovers);
