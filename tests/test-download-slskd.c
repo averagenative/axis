@@ -1441,6 +1441,74 @@ stop_soon(gpointer data)
 	return NULL;
 }
 
+static gpointer
+send_three_discs(gpointer data)
+{
+	Fixture *fx = data;
+	gint64 id;
+
+	id = sent(fx, 40, 3, 2);
+	g_assert_cmpint(id, >, 0);
+	return NULL;
+}
+
+/* A poll of the client does not wait for the half minute between two discs. */
+static void
+test_gap_lets_go(Fixture *fx, gconstpointer data)
+{
+	GThread *thread = g_thread_new("discs", send_three_discs, fx);
+
+	(void)data;
+	while (axis_test_slskd_count(fx->slskd, POST_BATCH) == 0)
+		g_usleep(2000);
+	g_usleep(20 * 1000);
+	(void)poll(fx);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, POST_BATCH), ==, 1);
+	g_thread_join(thread);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, POST_BATCH), ==, 3);
+}
+
+static gboolean
+goes_on_once(
+	gpointer   data,
+	gchar    **why
+){
+	guint *asked = data;
+
+	*why = (*asked)++ == 0 ? NULL : g_strdup("it is of a test");
+	return *why == NULL;
+}
+
+/* A sender that no longer wants it ends it between two discs: what was sent is
+ * taken back. */
+static void
+test_go_on_asked(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) release = describe(USER, 50, 3, 2);
+	g_autoptr(GError) error = NULL;
+	AxisDownloadRequest request;
+	guint asked = 0;
+	guint i;
+
+	(void)data;
+	memset(&request, 0, sizeof(request));
+	request.protocol = AXIS_DOWNLOAD_SOULSEEK;
+	request.file = release;
+	request.release_name = USER ":Made Up Artist - Made Up Album";
+	request.module = "music";
+	request.go_on = goes_on_once;
+	request.go_on_data = &asked;
+	g_assert_false(axis_downloads_add(fx->downloads, &request, NULL, &error));
+	g_assert_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE);
+	g_assert_nonnull(strstr(error->message, "it is of a test"));
+	g_assert_cmpuint(asked, ==, 2);
+	g_assert_cmpuint(axis_test_slskd_count(fx->slskd, POST_BATCH), ==, 2);
+	for (i = 0; i < fx->slskd->transfers->len; i++)
+		g_assert_true(axis_test_slskd_transfer(fx->slskd, i)->removed ||
+			g_str_has_prefix(axis_test_slskd_transfer(fx->slskd, i)->state, "Completed, Cancelled") ||
+			axis_test_slskd_transfer(fx->slskd, i)->cancelling > 0);
+}
+
 static void
 test_batches_apart(Fixture *fx, gconstpointer data)
 {
@@ -1872,6 +1940,8 @@ main(int argc, char **argv)
 	ADD("batch-short", test_batch_short);
 	ADD("batch-made-late", test_batch_made_late);
 	ADD("batches-apart", test_batches_apart);
+	ADD("gap-lets-go", test_gap_lets_go);
+	ADD("go-on-asked", test_go_on_asked);
 	ADD("reconcile-after", test_reconcile_after);
 	ADD("batch-in-progress", test_batch_in_progress);
 	ADD("following", test_following);

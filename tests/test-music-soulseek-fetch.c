@@ -1633,6 +1633,110 @@ switch_off_soon(gpointer data)
 	return NULL;
 }
 
+static gpointer
+stop_when_listed(gpointer data)
+{
+	Fixture *fx = data;
+
+	while (listings(fx) == 0)
+		g_usleep(2000);
+	axis_test_db_exec(fx->t->db, "UPDATE music_soulseek_source SET stop_kind = 'silent', stopped_at = now()");
+	return NULL;
+}
+
+/* A stop between the listing and the folder's batches: none goes out. */
+static void
+test_stopped_while_listed(Fixture *fx, gconstpointer data)
+{
+	const Offer part = { .user = "peer one", .to = 9 };
+	const Offer all = { .user = "peer one" };
+	GThread *thread;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)grabbed_from(fx, &part, 1, "manual", "peer one:");
+	listing(fx, &all);
+	thread = g_thread_new("stop", stop_when_listed, fx);
+	go(fx);
+	g_thread_join(thread);
+	g_assert_cmpuint(listings(fx), ==, 1);
+	g_assert_cmpuint(batches(fx), ==, 0);
+	assert_fetch(fx, "dropped");
+	assert_grab(fx, "not_sent");
+	assert_nothing_held(fx);
+}
+
+/* slskd says that it failed, and not why: nothing is held against anyone until
+ * it answers, or an hour went by. */
+static void
+test_failure_unread(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one" };
+	AxisDownloadPollReport poll;
+	AxisAcquireFollowReport report;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	(void)sent_from(fx, &one, 1);
+	for (i = 0; i < 2; i++) {
+		all_move(fx, "Completed, Rejected", "Banned");
+		g_assert_true(axis_downloads_poll_client(fx->downloads, fx->client_id, NULL, &poll, &error));
+		fx->slskd->batch_status = 500;
+		g_assert_true(axis_music_run_follow(fx->music, &report, &error));
+		g_assert_no_error(error);
+		assert_grab(fx, "open");
+		assert_nothing_held(fx);
+		if (i == 1)
+			break;
+		fx->slskd->batch_status = 0;
+		g_assert_true(axis_music_run_follow(fx->music, &report, &error));
+		assert_strike(fx, "banned");
+		forget_strikes(fx);
+		take(fx, number(fx, "SELECT id FROM music_album"), "peer one:");
+		go(fx);
+	}
+	step(fx, 61 * MINUTE);
+	g_assert_true(axis_music_run_follow(fx->music, &report, &error));
+	assert_strike(fx, "slskd");
+	assert_grab(fx, "failed");
+}
+
+/* A person may take the folder of a long queue, and no folder that its turn
+ * would refuse. */
+static void
+test_hand_grab_refused(Fixture *fx, gconstpointer data)
+{
+	const Offer one = { .user = "peer one", .queue = 70, .busy = TRUE };
+	AxisAcquireHandTicks ticks;
+	AxisAcquireHandGrabbed grabbed_one;
+	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
+	g_autoptr(GError) error = NULL;
+	gint64 id = copperfen(fx);
+	gint64 candidate;
+
+	(void)data;
+	ready_to_fetch(fx, FALSE);
+	offers(fx, &one, 1);
+	(void)answered(fx, id, "manual");
+	g_free(search(fx, id, "arrived"));
+	axis_test_db_exec(fx->t->db, "INSERT INTO music_soulseek_peer (username, rests_until, why) VALUES ('peer one', now() +"
+		" interval '9 hours', 'it is of a test')");
+	candidate = number(fx, "SELECT max(id) FROM music_candidate");
+	memset(&ticks, 0, sizeof(ticks));
+	memset(&grabbed_one, 0, sizeof(grabbed_one));
+	g_assert_false(axis_music_grab_by_hand(fx->music, id, candidate, &ticks, "root", &grabbed_one, &result, &error));
+	g_assert_nonnull(error);
+	g_test_message("%s", error->message);
+	g_assert_nonnull(strstr(error->message, "it is of a test"));
+	g_assert_cmpint(number(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	axis_test_db_exec(fx->t->db, "DELETE FROM music_soulseek_peer");
+	by_hand(fx, id, "peer one");
+	go(fx);
+	assert_fetch(fx, "sent");
+}
+
 static void
 test_stopped_while_sent(Fixture *fx, gconstpointer data)
 {
@@ -2372,6 +2476,9 @@ main(int argc, char **argv)
 	ADD("hand-grab-no-retry", test_hand_grab_no_retry);
 	ADD("fetch-partly-sent", test_fetch_partly_sent);
 	ADD("stopped-while-sent", test_stopped_while_sent);
+	ADD("stopped-while-listed", test_stopped_while_listed);
+	ADD("failure-unread", test_failure_unread);
+	ADD("hand-grab-refused", test_hand_grab_refused);
 	ADD("imported-unchanged", test_imported_unchanged);
 	ADD("refused-at-import", test_refused_at_import);
 	ADD("class-below-grab", test_class_below_grab);
