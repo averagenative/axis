@@ -492,6 +492,14 @@ folder_codec(const AxisMusicSoulseekFolder *folder)
 	return codec_of(((const AxisMusicSoulseekFile *)g_ptr_array_index(folder->files, 0))->name);
 }
 
+/* The rate that its peer states is one that its size can hold, with tags. */
+static gboolean
+stated_agrees(const AxisMusicSoulseekFolder *folder)
+{
+	return folder->rate_stated > 0 && folder->rate_stated <= folder->rate_size &&
+		folder->rate_stated >= folder->rate_size - AXIS_MUSIC_SOULSEEK_TAGS_KBPS;
+}
+
 /* The format that the sizes of its files give, and the rate that holds. */
 static void
 read_format(
@@ -528,8 +536,7 @@ read_format(
 	}
 	folder->rate_size = lengths ? (gdouble)folder->size * 8.0 / seconds / 1000.0 : 0;
 	folder->rate_stated = lengths && every_rate ? stated / seconds : 0;
-	agrees = folder->rate_stated > 0 && folder->rate_stated <= folder->rate_size &&
-		folder->rate_stated >= folder->rate_size - AXIS_MUSIC_SOULSEEK_TAGS_KBPS;
+	agrees = stated_agrees(folder);
 	folder->rate = agrees ? folder->rate_stated : folder->rate_size;
 	folder->claims = own_lengths && (agrees || (!any_rate && axis_music_codec_lossless(codec)));
 	folder->depth = 0;
@@ -799,6 +806,7 @@ axis_music_soulseek_folders_choose(
 ){
 	GPtrArray *chosen = g_ptr_array_new_with_free_func((GDestroyNotify)axis_music_soulseek_folder_free);
 	g_autoptr(GArray) best = g_array_new(FALSE, FALSE, sizeof(Placed));
+	g_autoptr(GHashTable) users = g_hash_table_new(g_str_hash, g_str_equal);
 	gsize text = 0;
 	guint i;
 	guint k;
@@ -836,11 +844,13 @@ axis_music_soulseek_folders_choose(
 		g_autofree gchar *files = axis_music_soulseek_files_json(folder);
 		gsize length = strlen(parts) + strlen(files);
 
-		if (chosen->len >= AXIS_MUSIC_SOULSEEK_MAX_FOLDERS || length > AXIS_MUSIC_SOULSEEK_MAX_TEXT - text) {
+		/* (A person may answer twice: one folder of each all the same.) */
+		if (g_hash_table_contains(users, folder->user) || chosen->len >= AXIS_MUSIC_SOULSEEK_MAX_FOLDERS || length > AXIS_MUSIC_SOULSEEK_MAX_TEXT - text) {
 			axis_music_soulseek_folder_free(folder);
 			continue;
 		}
 		text += length;
+		g_hash_table_add(users, folder->user);
 		g_ptr_array_add(chosen, folder);
 	}
 	return chosen;
@@ -1079,6 +1089,30 @@ axis_music_soulseek_folder_read(
 	}
 	check_files(folder);
 	return folder->code == NULL ? g_steal_pointer(&folder) : NULL;
+}
+
+void
+axis_music_soulseek_folder_claims(AxisMusicSoulseekFolder *folder)
+{
+	gdouble seconds = 0;
+	gdouble stated = 0;
+	gboolean any_rate = FALSE;
+	gboolean every_rate = TRUE;
+	gboolean own_lengths = TRUE;
+	guint i;
+
+	for (i = 0; i < folder->files->len; i++) {
+		const AxisMusicSoulseekFile *file = g_ptr_array_index(folder->files, i);
+
+		own_lengths = own_lengths && file->length_s > 0;
+		any_rate = any_rate || file->bit_rate > 0;
+		every_rate = every_rate && file->bit_rate > 0;
+		seconds += file->length_s;
+		stated += (gdouble)file->length_s * file->bit_rate;
+	}
+	folder->rate_stated = own_lengths && every_rate ? stated / seconds : 0;
+	folder->claims = own_lengths && (stated_agrees(folder) ||
+		(!any_rate && axis_music_format_lossless(folder->format)));
 }
 
 GBytes *

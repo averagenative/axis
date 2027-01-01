@@ -453,6 +453,8 @@ axis_downloads_add(
 	release.info_hash = info_hash;
 	release.address = request->address;
 	release.module = request->module;
+	release.go_on = request->go_on;
+	release.go_on_data = request->go_on_data;
 	/* An identifier that Axis chose is recorded before anything is sent: a
 	 * crash then leaves a record that is found by it. */
 	kind = axis_downloads_find_kind(self, client->kind);

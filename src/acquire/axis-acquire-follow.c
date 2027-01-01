@@ -146,6 +146,56 @@ enqueue_retry(
 	return ok;
 }
 
+gboolean
+axis_acquire_block_closed(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	const gchar  *reason,
+	const gchar  *text,
+	gint64        until_us,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) grab = NULL;
+	g_autofree gchar *id = axis_acquire_int_text(grab_id);
+	g_autofree gchar *owner = axis_acquire_int_text(owner_id);
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.name_key, g.info_hash, g.release_name, g.indexer FROM %G g"
+		" WHERE g.id = $1::bigint AND g.%O = $2::bigint");
+	const gchar *params[2] = { id, owner };
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean found = FALSE;
+	gboolean ok;
+
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && axis_acquire_store_lock(self, conn, owner_id, &found, error) &&
+		axis_db_conn_exec(conn, sql, 2, params, &grab, error);
+	if (ok && found && axis_db_result_get_n_rows(grab) > 0) {
+		const gchar *name = axis_db_result_get_text(grab, 0, 2);
+
+		ok = axis_acquire_store_block_until(self, conn, owner_id, axis_db_result_get_text(grab, 0, 0),
+			axis_db_result_get_text(grab, 0, 1), name, axis_db_result_get_text(grab, 0, 3), reason, text, grab_id, NULL,
+			until_us, error) &&
+			axis_acquire_eventf(self, conn, owner_id, NULL, "blocklisted", NULL, 0, grab_id, error, "%s: %s It is on the "
+				"%s%s blocklist now.", name, text, self->info->noun, g_str_has_suffix(self->info->noun, "s") ? "'" : "'s");
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_acquire_retry_after(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	gboolean     *queued,
+	GError      **error
+){
+	return enqueue_retry(self, owner_id, grab_id, NULL, FALSE, queued, error);
+}
+
 /* Asks the client to remove @download_id with its data (without it, with
  * @keep_data), and records how it went on the grab.  *@gone: nothing of it
  * is at the client now.

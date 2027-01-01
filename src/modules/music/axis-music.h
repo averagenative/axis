@@ -101,6 +101,8 @@ G_BEGIN_DECLS
 #define AXIS_MUSIC_SETTING_SOULSEEK_HOUR       "music.soulseek_searches_hour"
 #define AXIS_MUSIC_SETTING_SOULSEEK_DAY        "music.soulseek_searches_day"
 #define AXIS_MUSIC_SETTING_SOULSEEK_FETCHES    "music.soulseek_fetches_day"
+#define AXIS_MUSIC_SETTING_SOULSEEK_QUEUE      "music.soulseek_queue_minutes"
+#define AXIS_MUSIC_SETTING_SOULSEEK_RETRY      "music.soulseek_retry_days"
 
 /* (Stage 8, design.md section 13, "Names and folders".)  Rename albums: whether
  * Axis may rename the files and folders of albums that are already in a
@@ -2546,6 +2548,18 @@ gboolean
 axis_music_still_needed(
 	AxisMusic    *self,
 	gint64        album_id,
+	gboolean      by_hand,
+	const gchar **why,
+	GError      **error
+);
+
+/* The same for what is fetched for the album's open grab @grab_id, which is not
+ * in its own way. */
+gboolean
+axis_music_still_needed_for(
+	AxisMusic    *self,
+	gint64        album_id,
+	gint64        grab_id,
 	gboolean      by_hand,
 	const gchar **why,
 	GError      **error

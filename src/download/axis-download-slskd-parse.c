@@ -553,7 +553,7 @@ axis_slskd_listing_free(AxisSlskdListing *listing)
 	if (listing == NULL)
 		return;
 	g_free(listing->folder);
-	g_ptr_array_unref(listing->files);
+	g_clear_pointer(&listing->files, g_ptr_array_unref);
 	g_free(listing);
 }
 

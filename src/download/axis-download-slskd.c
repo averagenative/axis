@@ -614,6 +614,7 @@ slskd_add(
 	for (i = 0; i < n; i++) {
 		if (i > 0) {
 			g_autoptr(AxisSlskdState) state = NULL;
+			g_autofree gchar *stop = NULL;
 			GError *why = NULL;
 
 			/* One disc's folder reaches the peer at a time. */
@@ -623,6 +624,9 @@ slskd_add(
 			if (!state->logged_in)
 				return not_taken(conn, parts, i, g_error_new_literal(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE,
 					"slskd lost its login to Soulseek before it had every disc"), error);
+			if (release->go_on != NULL && !release->go_on(release->go_on_data, &stop))
+				return not_taken(conn, parts, i, g_error_new(AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNDONE,
+					"it was ended before slskd had every disc: %s", stop != NULL ? stop : "it is not wanted now"), error);
 		}
 		if (!send_batch(conn, description, parts, i + 1, category, error))
 			return FALSE;
@@ -1138,17 +1142,19 @@ typedef enum
 	CALL_CANCEL,
 	CALL_ANSWERS,
 	CALL_DELETE,
-	CALL_FOLDER
+	CALL_FOLDER,
+	CALL_FETCH
 } CallKind;
 
 typedef struct
 {
 	CallKind         which;
 	const gchar     *id;
-	const gchar     *text;	/* the query, or the folder */
+	const gchar     *text;	/* the query, the folder, or a download's identifier */
 	const gchar     *user;
 	AxisSlskdAnswer  answer;
 	gpointer         found;	/* by the kind of the call */
+	guint            files;	/* of a download: as many as were asked for */
 } Call;
 
 static GBytes *
@@ -1204,6 +1210,34 @@ own_answer(
 	}
 }
 
+/* The batches of a download, as slskd has them now. */
+static gboolean
+fetch_call(
+	AxisDownloadConn  *conn,
+	Call              *call,
+	GError           **error
+){
+	g_autoptr(GPtrArray) batches = g_ptr_array_new_with_free_func((GDestroyNotify)axis_slskd_batch_free);
+	AxisSlskdRefPart parts[AXIS_SLSKD_MAX_PARTS];
+	guint n = axis_slskd_ref_parse(call->text, parts);
+	guint i;
+
+	if (n == 0)
+		return fail(error, AXIS_DOWNLOAD_ERROR_INVALID, "that is not an identifier of Axis's batches");
+	for (i = 0; i < n; i++) {
+		AxisSlskdBatch *batch = NULL;
+
+		if (!read_batch(conn, parts[i].batch, &batch, error))
+			return FALSE;
+		call->files += parts[i].files;
+		if (batch != NULL)
+			g_ptr_array_add(batches, batch);
+	}
+	call->found = g_steal_pointer(&batches);
+	call->answer = AXIS_SLSKD_ANSWER_OK;
+	return TRUE;
+}
+
 static gboolean
 search_call(
 	AxisDownloads              *self,
@@ -1228,6 +1262,8 @@ search_call(
 	(void)target;
 	if (kind != &slskd_kind)
 		return fail(error, AXIS_DOWNLOAD_ERROR_INVALID, "that download client is not slskd");
+	if (call->which == CALL_FETCH)
+		return fetch_call(conn, call, error);
 	switch (call->which) {
 	case CALL_STATE:
 	case CALL_ACCOUNT:
@@ -1265,6 +1301,8 @@ search_call(
 			axis_download_conn_wait_ms(conn, AXIS_SLSKD_LISTING_LIMIT_MS), &answer, &local);
 		break;
 	}
+	case CALL_FETCH:
+		break;
 	}
 	if (!ok) {
 		if (own_answer(conn, call, local))
@@ -1451,5 +1489,26 @@ axis_slskd_folder_list(
 	if (!run(downloads, client_id, cancellable, &call, answer, error))
 		return FALSE;
 	*folders = call.found;
+	return TRUE;
+}
+
+gboolean
+axis_slskd_fetch_read(
+	AxisDownloads  *downloads,
+	gint64          client_id,
+	GCancellable   *cancellable,
+	const gchar    *client_ref,
+	GPtrArray     **batches,
+	guint          *files,
+	GError        **error
+){
+	Call call = { .which = CALL_FETCH, .text = client_ref };
+
+	*batches = NULL;
+	*files = 0;
+	if (!run(downloads, client_id, cancellable, &call, NULL, error))
+		return FALSE;
+	*batches = call.found;
+	*files = call.files;
 	return TRUE;
 }

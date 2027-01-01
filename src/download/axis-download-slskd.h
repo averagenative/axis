@@ -195,6 +195,20 @@ axis_slskd_folder_list(
 	GError          **error
 );
 
+/* What slskd has of a download of Axis's, by its identifier: *@batches
+ * (element-type AxisSlskdBatch) those it has, and how many files were asked for.
+ * Nothing of it reaches the network. */
+gboolean
+axis_slskd_fetch_read(
+	AxisDownloads  *downloads,
+	gint64          client_id,
+	GCancellable   *cancellable,
+	const gchar    *client_ref,
+	GPtrArray     **batches,
+	guint          *files,
+	GError        **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_DOWNLOAD_SLSKD_H */

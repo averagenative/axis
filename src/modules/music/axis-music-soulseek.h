@@ -201,6 +201,17 @@ axis_music_soulseek_resume(
 	GError       **error
 );
 
+/* @user lets Axis use the folders of @username again, and ask for them, after
+ * that person banned it: *@allowed is %FALSE when no such ban stands. */
+gboolean
+axis_music_soulseek_allow_peer(
+	AxisMusic    *self,
+	const gchar  *username,
+	const gchar  *user,
+	gboolean     *allowed,
+	GError      **error
+);
+
 /* ── Asking ─────────────────────────────────────────────────────── */
 
 /* The one query of an album, by MusicBrainz's words: folded to letters, digits

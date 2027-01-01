@@ -284,6 +284,12 @@ axis_music_soulseek_folder_read(
 	const gchar *files
 );
 
+/* What @folder's peer claims, read again from its files for one that was stored:
+ * @rate_stated, weighted by the lengths that the peer states, and @claims.  Its
+ * @format and @rate_size are set before. */
+void
+axis_music_soulseek_folder_claims(AxisMusicSoulseekFolder *folder);
+
 /* What the slskd kind is given (AxisSlskdDescription): the folder's files, in a
  * batch for each part with an id made here. */
 GBytes *

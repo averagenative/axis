@@ -1867,9 +1867,13 @@ lane_begin(
 	memset(&lane, 0, sizeof(lane));
 	lane.fx = fx;
 	*info = *axis_music_acquire_info();
-	/* (Music's own answers come with the table of its fetches.) */
+	/* (Music's own answers are those of its fetches from Soulseek.) */
 	g_assert_true(info->takes_soulseek && info->blocks_end);
-	g_assert_true(info->sends_later == NULL && info->claim_waits == NULL && info->own_failure == NULL);
+	g_assert_true(info->sends_later != NULL && info->claim_waits != NULL && info->own_failure != NULL);
+	info->claimed = NULL;
+	info->sends_later = NULL;
+	info->claim_waits = NULL;
+	info->own_failure = NULL;
 	g_assert_true(axis_downloads_add_kind(fx->downloads, &lane_kind, &error));
 	memset(&spec, 0, sizeof(spec));
 	spec.name = "Lane";
@@ -1929,11 +1933,14 @@ lane_send(
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *words = NULL;
 	AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+	AxisAcquireSending sending;
 	AxisAcquireTarget target;
 
+	memset(&sending, 0, sizeof(sending));
+	sending.file = file;
 	memset(&target, 0, sizeof(target));
 	target.owner_id = album;
-	g_assert_true(axis_acquire_send_claimed(acquire, &target, grab, file, &result, &words, &error));
+	g_assert_true(axis_acquire_send_claimed(acquire, &target, grab, &sending, &result, &words, &error));
 	g_assert_no_error(error);
 	if (problem != NULL)
 		*problem = g_steal_pointer(&words);
@@ -2017,13 +2024,10 @@ test_claim_waits(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(why, ==, "abandoned");
 
 	/* An owner that is not asked (every other): one page, all settled. */
-	follow = (AxisAcquireFollowReport){ 0 };
-	{
-		g_autoptr(GError) error = NULL;
-
-		g_assert_true(axis_music_run_follow(fx->music, &follow, &error));
-		g_assert_no_error(error);
-	}
+	info.claim_waits = NULL;
+	axis_acquire_free(acquire);
+	acquire = lane_acquire(fx, &info);
+	follow = lane_follow(acquire);
 	g_assert_cmpuint(follow.settled, ==, 100);
 	axis_acquire_free(acquire);
 }
