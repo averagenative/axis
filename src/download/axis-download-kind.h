@@ -320,6 +320,11 @@ axis_download_conn_folder_checked(AxisDownloadConn *conn);
 void
 axis_download_conn_set_folder_checked(AxisDownloadConn *conn);
 
+/* The client had a part of the release that it is given by this call, which was
+ * taken back: its record is kept (AxisDownloadRequest.forget_untaken). */
+void
+axis_download_conn_set_had_part(AxisDownloadConn *conn);
+
 /* Removes the folder that the download @client_ref has to itself
  * (AxisDownloadKindInfo.folder_name), for a download that the client made
  * after Axis took it as never sent.  Best effort: why not goes to the log. */

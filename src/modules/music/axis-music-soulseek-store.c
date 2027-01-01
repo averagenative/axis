@@ -461,7 +461,7 @@ axis_music_soulseek_kept_load(
 	        "  AND u.kind = 'listing' AND u.made),"
 	        " EXISTS (SELECT 1 FROM music_blocklist b WHERE b.album_id = s.album_id AND b.name_key = f.key"
 	        "  AND (b.expires_at IS NULL OR b.expires_at > now())),"
-	        " (SELECT count(*) FROM music_soulseek_fetch x WHERE x.folder_key = f.key AND x.fault = 'slskd'"
+	        " (SELECT sum(greatest(x.part_tries, 1)) FROM music_soulseek_fetch x WHERE x.folder_key = f.key AND x.fault = 'slskd'"
 	        "  AND x.ended_at > " AT("$2") " - interval '24 hours')"
 	        " FROM music_soulseek_folder f JOIN music_soulseek_search s ON s.id = f.search_id"
 	        " LEFT JOIN music_soulseek_peer p ON p.username = f.username"

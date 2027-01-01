@@ -837,7 +837,7 @@ axis_import_request(
 	        " SELECT $2, d.id, d.volume_id, d.rel_path, d.release_name, d.protocol, d.title_id,"
 	        "  left(coalesce(d.title_label, d.release_name), 600), 'auto', 'waiting'"
 	        " FROM download d WHERE d.id = $1::bigint AND d.state = 'completed' AND d.rel_path IS NOT NULL"
-	        "  AND d.volume_id IS NOT NULL"
+	        "  AND d.volume_id IS NOT NULL AND d.removing_at IS NULL"
 	        " ON CONFLICT DO NOTHING RETURNING id", 2, params, &inserted, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(inserted) == 0)
@@ -1790,6 +1790,19 @@ open_manual(
 			g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID,
 				"That download has not completed at a known place.");
 			return FALSE;
+		}
+		/* (Only a download of Soulseek's is ever claimed for its removal; the
+		 * record of any other is not locked here.) */
+		if (g_strcmp0(axis_db_result_get_text(source, 0, 3), "soulseek") == 0) {
+			gboolean claimed = FALSE;
+
+			if (!axis_downloads_removal_claimed(conn, spec->download_id, &claimed, error))
+				return FALSE;
+			if (claimed) {
+				g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_BUSY, "Axis is deleting that download now: "
+					"the album it was fetched for was removed. Search for the album again.");
+				return FALSE;
+			}
 		}
 		volume_text = row_text(source, 0, 0);
 		path = row_text(source, 0, 1);

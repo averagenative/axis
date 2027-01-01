@@ -82,6 +82,7 @@ case $format in
 flac)    codec="-c:a flac"; own=flac ;;
 mp3)     codec="-c:a libmp3lame -b:a 64k -id3v2_version 3"; own=mp3 ;;
 mp3-160) codec="-c:a libmp3lame -b:a 160k -id3v2_version 3"; own=mp3 ;;
+mp3-256) codec="-c:a libmp3lame -b:a 256k -id3v2_version 3"; own=mp3 ;;
 mp3-320) codec="-c:a libmp3lame -b:a 320k -id3v2_version 3"; own=mp3 ;;
 m4a)     codec="-c:a aac -b:a 64k"; own=m4a ;;
 m4a-256) codec="-c:a aac -b:a 256k"; own=m4a ;;
@@ -96,6 +97,7 @@ rate=8000
 case $format in opus|opus-96) rate=48000 ;; esac
 [ "$format" = mp3-160 ] && rate=22050
 [ "$format" = mp3-320 ] && rate=44100
+[ "$format" = mp3-256 ] && rate=44100
 [ "$format" = m4a-256 ] && rate=44100
 
 mkdir -p "$dir"
@@ -143,6 +145,6 @@ for track in "$@"; do
 		fi
 	fi
 	# shellcheck disable=SC2086
-	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-160|mp3-320) echo mp3 ;; m4a|m4a-256) echo ipod ;; ogg|opus|opus-96) echo ogg ;; *) echo flac ;; esac)" \
+	"$ffmpeg" "$@" $codec -f "$(case $format in mp3|mp3-160|mp3-256|mp3-320) echo mp3 ;; m4a|m4a-256) echo ipod ;; ogg|opus|opus-96) echo ogg ;; *) echo flac ;; esac)" \
 		"$dir/$name"
 done

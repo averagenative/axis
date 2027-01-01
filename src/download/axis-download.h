@@ -519,6 +519,10 @@ axis_downloads_own_place(
  *   thread before each step but the first; %FALSE, with @why (transfer full),
  *   ends it there, and what was asked for is taken back
  *   (%AXIS_DOWNLOAD_ERROR_UNDONE)
+ * @forget_untaken: the caller sends it again later when the client is busy, is
+ *   set up wrong or refuses the key: a try that ended so, and of which the
+ *   client had nothing, leaves no record.  (One of which it had a part keeps
+ *   its record: what the client makes of it later is looked for by that.)
  *
  * A release to send: exactly one of @file, @magnet and @address.
  */
@@ -535,12 +539,13 @@ typedef struct
 	const gchar          *address;
 	AxisDownloadGoOn      go_on;
 	gpointer              go_on_data;
+	gboolean              forget_untaken;
 } AxisDownloadRequest;
 
 /**
  * axis_downloads_add:
  * @download_id: (out) (optional): the record, whenever one was written
- *   (also when this fails after writing it)
+ *   (also when this fails after writing it), 0 for one that was forgotten
  *
  * Sends a release to a client, once (see the promises above).  Fails with
  * %AXIS_DOWNLOAD_ERROR_INVALID for a request that cannot be made (a magnet
@@ -676,6 +681,50 @@ axis_download_place_in_library(
 	const gchar      *rel,
 	const GPtrArray  *roots,
 	gchar           **why
+);
+
+/* How long a claim of axis_downloads_claim_removal() holds: longer than any
+ * removal takes, and short for the person who meets one that a crash left. */
+#define AXIS_DOWNLOAD_CLAIM_S (60 * 60)
+
+/**
+ * axis_downloads_claim_removal:
+ * @conn: a connection in a transaction, which holds the record's lock to its end
+ * @unwanted: (nullable): a condition of the record as d, in SQL of the caller's
+ *   own: looked at once the lock is held, by a statement of its own, so that it
+ *   sees all that was committed before
+ * @claimed: (out): the claim is made; %FALSE when @unwanted does not hold, or
+ *   there is no such download of Soulseek's
+ *
+ * Claims a download of Soulseek's for its removal with its files: until it is
+ * removed, or axis_downloads_unclaim(), or %AXIS_DOWNLOAD_CLAIM_S has passed,
+ * axis_downloads_removal_claimed() says so, and no import of it is opened.
+ */
+gboolean
+axis_downloads_claim_removal(
+	AxisDbConn   *conn,
+	gint64        download_id,
+	const gchar  *unwanted,
+	gboolean     *claimed,
+	GError      **error
+);
+
+/* The claim of a download that was not removed after all is taken off. */
+gboolean
+axis_downloads_unclaim(
+	AxisDownloads  *self,
+	gint64          download_id,
+	GError        **error
+);
+
+/* Whether @download_id is claimed for its removal; if not, it cannot be until
+ * the end of @conn's transaction. */
+gboolean
+axis_downloads_removal_claimed(
+	AxisDbConn  *conn,
+	gint64       download_id,
+	gboolean    *claimed,
+	GError     **error
 );
 
 /**

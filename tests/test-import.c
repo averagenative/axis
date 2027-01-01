@@ -5787,6 +5787,73 @@ test_manual(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "root", "SELECT linked_by FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
 }
 
+/* A download of Usenet's or a torrent is opened by hand as before Soulseek's were
+ * claimed for their removal: its record is not locked, so that one that tracking
+ * writes at that moment is not waited for, and it can have no claim at all. */
+typedef struct
+{
+	Fixture *fx;
+	gint64   movie;
+	gint64   download;
+	gint64   import;
+	gint     done;
+} Opened;
+
+static gpointer
+open_by_hand(gpointer data)
+{
+	Opened *o = data;
+	AxisImportManualSpec spec;
+	g_autoptr(GError) error = NULL;
+
+	memset(&spec, 0, sizeof(spec));
+	spec.module = AXIS_MOVIES_MODULE_ID;
+	spec.owner_id = o->movie;
+	spec.download_id = o->download;
+	spec.position = -1;
+	spec.user = "root";
+	g_assert_true(axis_import_manual(o->fx->import, &spec, &o->import, &error));
+	g_assert_no_error(error);
+	g_atomic_int_set(&o->done, 1);
+	return NULL;
+}
+
+static void
+test_manual_not_claimed(Fixture *fx, gconstpointer data)
+{
+	const gchar *protocol = data;
+	g_autofree gchar *dir = standard_download(fx, HEARTH_RELEASE, 1);
+	gint64 movie = add_film(fx, "107");
+	gint64 download = add_download(fx, movie, protocol, HEARTH_RELEASE, "downloads/" HEARTH_RELEASE, "opened-by-hand");
+	g_autofree gchar *params_id = g_strdup_printf("%" G_GINT64_FORMAT, download);
+	const gchar *params[1] = { params_id };
+	g_autoptr(GError) error = NULL;
+	Opened o = { fx, movie, download, 0, 0 };
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	GThread *thread;
+	guint i;
+
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	/* No claim of one: the database has none. */
+	g_assert_false(axis_db_conn_exec(conn, "UPDATE download SET removing_at = now() WHERE id = $1::bigint", 1, params, NULL,
+		&error));
+	g_clear_error(&error);
+	axis_db_conn_rollback(conn, NULL);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_true(axis_db_conn_exec(conn, "UPDATE download SET seen_at = now() WHERE id = $1::bigint", 1, params, NULL,
+		&error));
+	thread = g_thread_new("open", open_by_hand, &o);
+	for (i = 0; i < 100 && !g_atomic_int_get(&o.done); i++)
+		g_usleep(G_USEC_PER_SEC / 10);
+	g_assert_cmpint(g_atomic_int_get(&o.done), ==, 1);
+	axis_db_conn_rollback(conn, NULL);
+	g_thread_join(thread);
+	axis_db_pool_release(fx->t->pool, conn);
+	assert_qf(fx, protocol, "SELECT protocol FROM import WHERE id = %" G_GINT64_FORMAT, o.import);
+	g_assert_cmpstr(run(fx, o.import, NULL), ==, "imported");
+}
+
 /* ── Moves (import-by-move) ─────────────────────────────────────── */
 
 /* The default, import.take_files "move" (the fixture says "hardlink"). */
@@ -9848,6 +9915,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/import/audio-language", Fixture, "region", test_audio_language);
 	ADD("/import/follow", test_follow);
 	ADD("/import/manual", test_manual);
+	AXIS_TEST_ADD_DB_CASE("/import/manual-not-claimed/usenet", Fixture, "usenet", test_manual_not_claimed);
+	AXIS_TEST_ADD_DB_CASE("/import/manual-not-claimed/torrent", Fixture, "torrent", test_manual_not_claimed);
 	ADD("/import/move/usenet-job", test_move_usenet_job);
 	ADD("/import/move/usenet-file-reported", test_move_usenet_file_reported);
 	ADD("/import/move/torrent", test_move_torrent);

@@ -96,6 +96,7 @@ struct _AxisDownloadConn
 	GCancellable               *cancel;	/* borrowed: this call's */
 	AxisHttpSession            *own_session;	/* in place of the slot's, when that one was replaced meanwhile */
 	gchar                      *last_words;	/* a 400's words, safe to show (rest_api); NULL if none */
+	gboolean                    had_part;	/* the client had a part of what it was given, taken back or not */
 };
 
 /* ── axis-download.c ─────────────────────────────────────────────── */

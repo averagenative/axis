@@ -448,8 +448,12 @@ not_taken(
 	GError                 **error
 ){
 	g_autoptr(GError) local = NULL;
+	gboolean found = FALSE;
+	gboolean back = n == 0 || take_back(conn, parts, n, &found, &local);
 
-	if (n == 0 || take_back(conn, parts, n, NULL, &local)) {
+	if (found)
+		axis_download_conn_set_had_part(conn);
+	if (back) {
 		g_propagate_error(error, why);
 		return FALSE;
 	}

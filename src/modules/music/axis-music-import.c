@@ -1195,17 +1195,19 @@ agreed_done(
 		params, NULL, error);
 }
 
+/* @cover: with the album's cover, for a run that writes it.  (It is read by a
+ * connection of its own, and may be fetched: a page does without.) */
 static gboolean
-resolve(
-	gpointer            data,
+resolve_album(
+	AxisMusic          *self,
 	AxisDbConn         *conn,
 	gint64              download_id,
 	gint64              owner_id,
+	gboolean            cover,
 	AxisImportTarget  **target_out,
 	gchar             **problem,
 	GError            **error
 ){
-	AxisMusic *self = data;
 	g_autoptr(AxisDbResult) grab = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) had = NULL;
@@ -1384,7 +1386,8 @@ resolve(
 			g_array_append_val(album->counted_songs, recording);
 		}
 	}
-	target->album_cover = read_cover(self, axis_db_result_get_text(row, 0, 12), axis_db_result_get_text(row, 0, 13));
+	if (cover)
+		target->album_cover = read_cover(self, axis_db_result_get_text(row, 0, 12), axis_db_result_get_text(row, 0, 13));
 	/* The album's own songs, by inode: the run reads the album's folder on
 	 * disk and holds the import for any other audio file in it. */
 	{
@@ -1405,6 +1408,19 @@ resolve(
 		return FALSE;
 	*target_out = g_steal_pointer(&target);
 	return TRUE;
+}
+
+static gboolean
+resolve(
+	gpointer            data,
+	AxisDbConn         *conn,
+	gint64              download_id,
+	gint64              owner_id,
+	AxisImportTarget  **target,
+	gchar             **problem,
+	GError            **error
+){
+	return resolve_album(data, conn, download_id, owner_id, TRUE, target, problem, error);
 }
 
 /* ── The decision (design.md section 6) ─────────────────────────── */
@@ -3250,9 +3266,9 @@ album_decide(
 		replace_go_on(album, files, n_files, verdict);
 		return;
 	}
+	/* (Read for a page too, and nothing is refused here: what the files of a
+	 * folder of Soulseek's are is not recorded.) */
 	decide_files(target, files, n_files, NULL, verdict);
-	if (album->found_as != AXIS_MUSIC_FORMAT_NONE)
-		note_found(data, target->grab_id, album, verdict);
 	code = verdict->code;
 	if (verdict->outcome == AXIS_IMPORT_ALBUM_TAKE)
 		replace_pair(album, files, n_files, verdict);
@@ -4073,7 +4089,7 @@ replace_read(
 	plan->release_name = g_strdup(axis_db_result_get_text(row, 0, 6));
 	plan->songs = g_ptr_array_new_with_free_func(replace_song_free);
 	plan->disks = g_ptr_array_new_with_free_func(g_free);
-	if (!resolve(self, conn, plan->download_id, plan->album_id, &plan->target, &problem, error))
+	if (!resolve_album(self, conn, plan->download_id, plan->album_id, FALSE, &plan->target, &problem, error))
 		return FALSE;
 	if (plan->target == NULL)
 		return TRUE;
