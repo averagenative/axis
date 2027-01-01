@@ -89,6 +89,12 @@ G_BEGIN_DECLS
  * may still be taking the release in. */
 #define AXIS_DOWNLOAD_RECONCILE_AFTER_S  30
 
+/* A kind with AxisDownloadKindInfo.quick_polls: how often its client is asked
+ * while it does not answer and has downloads in progress, and for how long at
+ * most, before the usual intervals hold again. */
+#define AXIS_DOWNLOAD_QUICK_POLL_S       2
+#define AXIS_DOWNLOAD_QUICK_POLLS_FOR_S  600
+
 /* At most this many clients can be configured. */
 #define AXIS_DOWNLOAD_MAX_CLIENTS        32
 
@@ -260,6 +266,9 @@ axis_download_path_map_info_free(AxisDownloadPathMapInfo *map);
  * @partial_since_us: since when (real time) the client's list of Axis's
  *   downloads has not been whole, as this process polled it; 0 when it has
  *   been whole (or not polled yet)
+ * @downloads_folder: (nullable): the client's folder of finished downloads,
+ *   as the client itself sees it (absolute), for a kind that cannot be asked
+ *   for it (AxisDownloadKindInfo.folder_name); %NULL for every other
  */
 typedef struct
 {
@@ -289,6 +298,7 @@ typedef struct
 	gchar                   *username;
 	guint                    n_leftovers;
 	gint64                   partial_since_us;
+	gchar                   *downloads_folder;
 } AxisDownloadClientInfo;
 
 void
@@ -477,7 +487,9 @@ axis_downloads_own_place(
  *   takes @protocol
  * @protocol: what the release is
  * @file: (nullable): the .nzb or .torrent, at most
- *   %AXIS_DOWNLOAD_MAX_RELEASE_BYTES; uploaded unchanged
+ *   %AXIS_DOWNLOAD_MAX_RELEASE_BYTES; uploaded unchanged.  For
+ *   %AXIS_DOWNLOAD_SOULSEEK, Axis's own description of the folder, which that
+ *   client's kind reads
  * @magnet: (nullable): a magnet link, instead of a file (torrents)
  * @release_name: the release's name
  * @title_id: the stored title it is for (meta_title), or 0
@@ -1090,6 +1102,8 @@ axis_downloads_count_clients(
  *   it held an entry whose identifier Axis could not read): a record it did
  *   not show was neither counted as missing nor failed
  * @unseen: records the list did not show while it was not whole
+ * @silent: the client did not answer, and its kind asks for it to be asked
+ *   again soon (AxisDownloadKindInfo.quick_polls)
  * @held: records kept as they were because the client's entry for them
  *   could not be read but by its identifier (of Axis's category, or of one
  *   that could not be read); the other records were judged as ever.  A
@@ -1111,6 +1125,7 @@ typedef struct
 	gboolean partial;
 	guint    unseen;
 	guint    held;
+	gboolean silent;
 } AxisDownloadPollReport;
 
 /**

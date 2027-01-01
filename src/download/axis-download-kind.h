@@ -30,7 +30,8 @@
  * from fixed text and the client's cleaned words).
  *
  * Every function runs on a worker thread and may block on the network.
- * Calls to one client are made one at a time.
+ * Calls to one client are made one at a time, but for one given a time limit
+ * of its own (axis_download_conn_post_within()), beside which others run.
  */
 
 #ifndef AXIS_DOWNLOAD_KIND_H
@@ -138,6 +139,55 @@ axis_download_conn_post(
 	GError             **error
 );
 
+/**
+ * axis_download_conn_post_within:
+ * @limit_ms: how long this one call may take, in place of the layer's own
+ *   limit; more than 0
+ *
+ * As axis_download_conn_post(), for a call that the client answers only after
+ * it has waited for something itself (slskd connects to a peer first).  It is
+ * made on a session of its own, and the client's turn is let go while it
+ * waits: polls, a test and other calls of the client run meanwhile, and a
+ * record that this process is sending stays marked as such, so that no poll
+ * concludes anything about it.  The turn is the caller's again when this
+ * returns.
+ */
+gboolean
+axis_download_conn_post_within(
+	AxisDownloadConn    *conn,
+	const gchar         *path,
+	const gchar         *content_type,
+	GBytes              *body,
+	const gchar *const  *headers,
+	guint                limit_ms,
+	GBytes             **answer,
+	GError             **error
+);
+
+/* As axis_download_conn_post(), a PUT, for a kind with
+ * AxisDownloadKindInfo.rest_api alone: for any other nothing is sent and it
+ * fails with %AXIS_DOWNLOAD_ERROR_INVALID. */
+gboolean
+axis_download_conn_put(
+	AxisDownloadConn    *conn,
+	const gchar         *path,
+	const gchar         *content_type,
+	GBytes              *body,
+	const gchar *const  *headers,
+	GBytes             **answer,
+	GError             **error
+);
+
+/* As axis_download_conn_put(), a DELETE, which has no body. */
+gboolean
+axis_download_conn_delete(
+	AxisDownloadConn    *conn,
+	const gchar         *path,
+	const gchar *const  *headers,
+	GBytes             **answer,
+	GError             **error
+);
+
 /* As axis_download_conn_post(), a GET. */
 gboolean
 axis_download_conn_get(
@@ -175,6 +225,45 @@ axis_download_conn_get_last_status(AxisDownloadConn *conn);
  * in a message. */
 const gchar *
 axis_download_conn_get_last_refusal(AxisDownloadConn *conn);
+
+/* The first words of the last answer when it was a 400, for a kind with
+ * AxisDownloadKindInfo.rest_api: cleaned, with the secret blanked out, so that
+ * they can be shown.  (nullable): none, as for any other answer or kind. */
+const gchar *
+axis_download_conn_get_last_words(AxisDownloadConn *conn);
+
+/**
+ * AxisDownloadKnownRef:
+ * @client_ref: the client's identifier of it
+ * @state: the record's state.  %AXIS_DOWNLOAD_SENDING: it may not be at the
+ *   client yet.  %AXIS_DOWNLOAD_FAILED: Axis took it as never sent, within the
+ *   last day; if it is at the client after all, it was made late
+ *
+ * One of Axis's downloads at a client, for a kind that reads its downloads by
+ * their identifiers.
+ */
+typedef struct
+{
+	gchar             *client_ref;
+	AxisDownloadState  state;
+} AxisDownloadKnownRef;
+
+/**
+ * axis_download_conn_get_refs:
+ * @refs: (out) (transfer full) (element-type AxisDownloadKnownRef): the
+ *   identifiers of Axis's downloads at this client, oldest first
+ *
+ * For a kind whose client cannot list a category: what it asks the client for
+ * one by one.  Every record of the client that has an identifier and is being
+ * sent, in progress or completed, and those of the last day that failed
+ * without having been sent (@state says which).
+ */
+gboolean
+axis_download_conn_get_refs(
+	AxisDownloadConn  *conn,
+	GPtrArray        **refs,
+	GError           **error
+);
 
 /* Whether the connection holds a session cookie of the client's. */
 gboolean
@@ -322,7 +411,30 @@ typedef struct _AxisDownloadKindInfo AxisDownloadKindInfo;
  * @own_prefix: (nullable): how the name of a download's folder in
  *   @own_folder begins ("direct-"); %NULL: any name
  * @own_in_root: @own_folder is at the top of the title's library folder; it
- *   is at the top of the volume otherwise.  Last in the structure
+ *   is at the top of the volume otherwise
+ * @rest_api: the client's API is one of PUT, DELETE and statuses: its
+ *   connection may send the two (axis_download_conn_put() and _delete()), a
+ *   403 is %AXIS_DOWNLOAD_ERROR_SETUP (the secret is right and does not allow
+ *   this, or the client is set up so that it refuses it), not
+ *   %AXIS_DOWNLOAD_ERROR_AUTH, which a 401 still is, and a 400's words are
+ *   kept (axis_download_conn_get_last_words())
+ * @ref_of: (nullable): the client's identifier of @release, known before it is
+ *   sent because Axis chose it: recorded with the record before add() is
+ *   called, which must return the same.  A record left 'sending' is then
+ *   matched by it alone, never by a name.  %NULL: known only after add()
+ * @reconcile_after_s: how long a record is left 'sending' before the client's
+ *   list decides what became of it, counted from the later of the record and
+ *   Axis's own start; 0: %AXIS_DOWNLOAD_RECONCILE_AFTER_S from the record
+ * @quick_polls: while the client does not answer and has downloads of Axis's
+ *   in progress, it is asked every %AXIS_DOWNLOAD_QUICK_POLL_S seconds, for at
+ *   most %AXIS_DOWNLOAD_QUICK_POLLS_FOR_S
+ * @folder_name: (nullable): for a kind whose client deletes no files: the name
+ *   of the folder that the download @client_ref has to itself, in the folder
+ *   of Axis's category in the client's downloads folder
+ *   (AxisDownloadClientInfo.downloads_folder).  After the client's own removal
+ *   of a download with its data, Axis removes that folder itself, by the
+ *   volume write layer.  %NULL: the client deletes the files.  Last in the
+ *   structure
  */
 struct _AxisDownloadKindInfo
 {
@@ -357,6 +469,12 @@ struct _AxisDownloadKindInfo
 	const gchar *own_folder;
 	const gchar *own_prefix;
 	gboolean     own_in_root;
+
+	gboolean rest_api;
+	gchar   *(*ref_of)(const AxisDownloadKindInfo *self, const AxisDownloadRelease *release, GError **error);
+	guint    reconcile_after_s;
+	gboolean quick_polls;
+	gchar   *(*folder_name)(const AxisDownloadKindInfo *self, const gchar *client_ref);
 };
 
 G_END_DECLS

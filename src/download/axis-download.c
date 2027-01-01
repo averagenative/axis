@@ -84,6 +84,7 @@ axis_downloads_new(
 	g_mutex_init(&self->listener_lock);
 	self->clients = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, client_state_free);
 	self->sending = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	self->started_us = g_get_real_time();
 	return self;
 }
 
@@ -478,6 +479,7 @@ axis_download_client_info_free(AxisDownloadClientInfo *client)
 	g_free(client->kind);
 	g_free(client->address);
 	g_free(client->base_path);
+	g_free(client->downloads_folder);
 	g_free(client->username);
 	g_free(client->category);
 	g_free(client->state_message);

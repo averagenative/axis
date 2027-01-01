@@ -68,7 +68,7 @@ static const gchar *const client_sql =
 	"  AND d.state IN ('sending', 'queued', 'downloading', 'paused')),"
 	" (SELECT count(*) FROM download d WHERE d.client_id = c.id"
 	"  AND d.state IN ('queued', 'downloading', 'paused') AND d.client_path IS NOT NULL AND d.problem IS NOT NULL),"
-	" c.base_path, c.username, coalesce(c.leftover_count, 0)"
+	" c.base_path, c.username, coalesce(c.leftover_count, 0), c.downloads_folder"
 	" FROM download_client c LEFT JOIN download_client_secret s ON s.client_id = c.id"
 	/* Every client an administrator configured (a built-in kind's client has
 	 * no address and is not one of them), or the one asked for. */
@@ -133,6 +133,7 @@ axis_download_store_clients(
 			client->base_path = g_strdup("");
 		client->username = text_at(result, i, 21);
 		client->n_leftovers = (guint)int_at(result, i, 22, 0);
+		client->downloads_folder = text_at(result, i, 23);
 		client->plain_http = client->address != NULL && g_str_has_prefix(client->address, "http://");
 		client->maps = g_ptr_array_new_with_free_func((GDestroyNotify)axis_download_path_map_info_free);
 		for (m = 0; m < axis_db_result_get_n_rows(maps); m++) {

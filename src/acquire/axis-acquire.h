@@ -1032,7 +1032,7 @@ axis_acquire_hand_preview_free(AxisAcquireHandPreview *preview);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireHandPreview, axis_acquire_hand_preview_free)
 
 /* The kinds of source that a module's order of preference can hold. */
-#define AXIS_ACQUIRE_N_KINDS 3
+#define AXIS_ACQUIRE_N_KINDS 4
 
 /**
  * AxisAcquireKindOrder:
@@ -1041,7 +1041,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireHandPreview, axis_acquire_hand_preview_
  *
  * The preferred kind of source as an ordered list (add-books-module, stage
  * 6): a tie-break between releases that the profile ranks equal, and nothing
- * more.  A kind that it does not name comes after those it does.
+ * more.  A kind that it does not name comes after those it does.  Soulseek
+ * is in an order only when the text names it (only Music's setting can): an
+ * order that does not holds the other three, as it always has.
  */
 typedef struct
 {
@@ -1056,7 +1058,8 @@ typedef struct
  *   ("usenet-direct-torrent"); "usenet" and "torrent" alone, which a setting
  *   of one preferred kind holds, are that kind and then the other of the
  *   two, "direct" is that kind, then Usenet and torrents
- * @order: (out): the order; every kind once, or none
+ * @order: (out): the order; Usenet, torrents and direct sources once each,
+ *   and Soulseek when @text names it; or none
  *
  * Returns: %FALSE (and no preference) for anything else
  */
@@ -1167,6 +1170,64 @@ typedef struct
 	                      GError **error);
 	gboolean (*live)(gpointer data, const GArray *ids, GHashTable **live, GError **error);
 } AxisAcquireOwnSources;
+
+/**
+ * AxisAcquireProblem:
+ * @protocol: the download's
+ * @state: its state ("failed", "gone", "removed", or a live state when it
+ *   made no progress for as long as the module gives one)
+ * @not_sent: it failed before its client was given it
+ * @message: (nullable): in Axis's plain words
+ *
+ * A download of an open grab that will not arrive, as the follow-up found
+ * it, given to own_failure().
+ */
+typedef struct
+{
+	gint64                owner_id;
+	gint64                grab_id;
+	gint64                download_id;
+	AxisDownloadProtocol  protocol;
+	const gchar          *state;
+	gboolean              not_sent;
+	const gchar          *message;
+} AxisAcquireProblem;
+
+/**
+ * AxisAcquireAnswer:
+ * @AXIS_ACQUIRE_ANSWER_NONE: the module has no answer: the shared rules hold
+ * @AXIS_ACQUIRE_ANSWER_NOT_YET: nothing is done now; asked again at the next
+ *   follow-up
+ * @AXIS_ACQUIRE_ANSWER_GIVEN: the grab ends as the module says
+ */
+typedef enum
+{
+	AXIS_ACQUIRE_ANSWER_NONE = 0,
+	AXIS_ACQUIRE_ANSWER_NOT_YET,
+	AXIS_ACQUIRE_ANSWER_GIVEN
+} AxisAcquireAnswer;
+
+/**
+ * AxisAcquireOwnFailure:
+ * @block: the release goes on the blocklist
+ * @reason: (nullable): with @block, the entry's reason (static); %NULL for
+ *   the shared rules' own
+ * @until_us: with @block, when the entry stops counting, 0 for never
+ * @retry: a search for the next best follows
+ * @text: (nullable) (transfer full): why, in words; %NULL for the shared
+ *   rules' own
+ *
+ * What a module says that a failure means.
+ */
+typedef struct
+{
+	AxisAcquireAnswer  answer;
+	gboolean           block;
+	const gchar       *reason;
+	gint64             until_us;
+	gboolean           retry;
+	gchar             *text;
+} AxisAcquireOwnFailure;
 
 /**
  * AxisAcquireOwnerInfo:
@@ -1314,9 +1375,29 @@ typedef struct
 	 * AxisAcquireOwnJudge); %NULL for films and series, whose names the
 	 * shared code reads and whose releases the quality layer decides. */
 	const AxisAcquireOwnJudge *own;
-	/* (nullable) The module's own sources of releases, only with @own.  The
-	 * last member. */
+	/* (nullable) The module's own sources of releases, only with @own. */
 	const AxisAcquireOwnSources *sources;
+	/* The members from here on are zero for an owner that does not name them,
+	 * and everything is then as without them.
+	 *
+	 * A client of the protocol soulseek takes releases of this owner's: only
+	 * then is one counted as a client that a search can use. */
+	gboolean     takes_soulseek;
+	/* @blocklist_table has expires_at: an entry may have an end. */
+	gboolean     blocks_end;
+	/* (nullable) Whether the claim of @grab, which is to be sent at all, is
+	 * sent later by another job (axis_acquire_send_claimed()) and not by the
+	 * search or the person's request that made it.  Such a claim is kept by
+	 * claim_waits() for as long as it waits. */
+	gboolean (*sends_later)(gpointer data, const AxisAcquireGrabSpec *grab);
+	/* (nullable) Whether the open grab @grab_id, claimed
+	 * AXIS_ACQUIRE_CLAIM_STALE_S ago or longer and with no download, waits for
+	 * its turn to be sent; read on @conn with the owner's row locked.  One
+	 * that does is left as it is. */
+	gboolean (*claim_waits)(gpointer data, AxisDbConn *conn, gint64 grab_id, gboolean *waits, GError **error);
+	/* (nullable) What a failure means to the module, into *@own (zeroed). */
+	gboolean (*own_failure)(gpointer data, const AxisAcquireProblem *problem, AxisAcquireOwnFailure *own,
+	                        GError **error);
 } AxisAcquireOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -1453,6 +1534,8 @@ axis_acquire_run_search(
  *   its client (the grab is closed, its removal is asked again by the
  *   follow-up), or Axis will not ask the client to delete it where it is
  *   (nothing was ended); the words say which
+ * @AXIS_ACQUIRE_GRAB_CLAIMED: claimed, and sent later by another job
+ *   (sends_later(), axis_acquire_send_claimed()): nothing was sent yet
  */
 typedef enum
 {
@@ -1471,8 +1554,38 @@ typedef enum
 	AXIS_ACQUIRE_GRAB_SOURCE_ERROR,
 	AXIS_ACQUIRE_GRAB_NEEDS_TICK,
 	AXIS_ACQUIRE_GRAB_CHANGED,
-	AXIS_ACQUIRE_GRAB_REPLACE_STUCK
+	AXIS_ACQUIRE_GRAB_REPLACE_STUCK,
+	AXIS_ACQUIRE_GRAB_CLAIMED
 } AxisAcquireGrabResult;
+
+/**
+ * axis_acquire_send_claimed:
+ * @target: the owner of the grab
+ * @grab_id: a grab that was claimed and not sent (sends_later())
+ * @file: (nullable): what its client is given (AxisDownloadRequest.file)
+ * @result: (out): SENT when it was handed over, now or by an earlier call
+ *   that the daemon's stop cut short (its download is adopted, nothing is
+ *   sent again); IN_FLIGHT when there is nothing to send: the grab is
+ *   closed, was sent, or is being sent now; GONE when the owner was
+ *   removed; else as a grab that is sent at once ends
+ * @problem: (out) (transfer full) (nullable): the words for it
+ *
+ * Sends a claimed grab, once: whether it is still to be sent is looked at,
+ * and what became of it recorded, each under the owner's lock.  A grab that
+ * was closed while its client was asked stays closed, and the follow-up asks
+ * the client to remove the download.  Fails only for a database error or
+ * cancellation.
+ */
+gboolean
+axis_acquire_send_claimed(
+	AxisAcquire              *self,
+	const AxisAcquireTarget  *target,
+	gint64                    grab_id,
+	GBytes                   *file,
+	AxisAcquireGrabResult    *result,
+	gchar                   **problem,
+	GError                  **error
+);
 
 /**
  * axis_acquire_grab:
@@ -1872,6 +1985,8 @@ axis_acquire_try_profiles(
  * @judge_place: with @remove, ask the client only when the place its files
  *   are at now may be deleted (axis_acquire_removal_place()); the follow-up
  *   judges the same way each time it asks again (a grab closed "replaced")
+ * @block_until_us: with @block_reason, when the entry stops counting, 0 for
+ *   never (only an owner with blocks_end may say another)
  */
 typedef struct
 {
@@ -1884,6 +1999,7 @@ typedef struct
 	gboolean     retry_if_monitored;
 	gboolean     still_downloading;
 	gboolean     judge_place;
+	gint64       block_until_us;
 } AxisAcquireFailure;
 
 /**
@@ -2166,6 +2282,7 @@ typedef struct
 void
 axis_acquire_block_key_free(AxisAcquireBlockKey *key);
 
+/* (An entry whose end has passed is not among them.) */
 gboolean
 axis_acquire_store_block_keys(
 	AxisAcquire  *self,
@@ -2433,7 +2550,8 @@ axis_acquire_grab_deleted(
  * axis_acquire_store_block:
  *
  * Puts a release on the owner's blocklist (key: the hash when known, else
- * the name key), once: a second time changes nothing.
+ * the name key), once: a second time changes nothing (but see
+ * axis_acquire_store_block_until() for an entry that has an end).
  */
 gboolean
 axis_acquire_store_block(
@@ -2448,6 +2566,31 @@ axis_acquire_store_block(
 	const gchar  *reason_text,
 	gint64        grab_id,
 	const gchar  *user,
+	GError      **error
+);
+
+/**
+ * axis_acquire_store_block_until:
+ * @until_us: when the entry stops counting, 0 for never; only an owner whose
+ *   blocklist has expires_at (blocks_end) may say another
+ *
+ * As axis_acquire_store_block().  An entry that has an end is replaced by one
+ * that ends later or never; one that has none stays as it is.
+ */
+gboolean
+axis_acquire_store_block_until(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	const gchar  *name_key,
+	const gchar  *info_hash,
+	const gchar  *release_name,
+	const gchar  *indexer,
+	const gchar  *reason,
+	const gchar  *reason_text,
+	gint64        grab_id,
+	const gchar  *user,
+	gint64        until_us,
 	GError      **error
 );
 

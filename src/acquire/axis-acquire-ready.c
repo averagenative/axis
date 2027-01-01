@@ -313,6 +313,7 @@ check_client(
 	g_autoptr(GPtrArray) clients = NULL;
 	g_autoptr(GPtrArray) usenet = g_ptr_array_new();
 	g_autoptr(GPtrArray) torrent = g_ptr_array_new();
+	g_autoptr(GPtrArray) soulseek = g_ptr_array_new();
 	const AxisDownloadClientInfo *broken = NULL;
 	const gchar *trouble = NULL;
 	guint enabled = 0;
@@ -335,7 +336,8 @@ check_client(
 			}
 			continue;
 		}
-		g_ptr_array_add(kind->protocol == AXIS_DOWNLOAD_USENET ? usenet : torrent, client->name);
+		g_ptr_array_add(kind->protocol == AXIS_DOWNLOAD_USENET ? usenet : kind->protocol == AXIS_DOWNLOAD_SOULSEEK ?
+			soulseek : torrent, client->name);
 	}
 	ready->usenet = usenet->len > 0;
 	ready->torrent = torrent->len > 0;
@@ -354,6 +356,14 @@ check_client(
 			text = g_strdup_printf("%s %s torrents. No client takes Usenet releases, so they are passed over.",
 				torrent_names, torrent->len == 1 ? "takes" : "take");
 		set_check(ready, AXIS_READY_CLIENT, TRUE, text, NULL);
+	} else if (soulseek->len > 0) {
+		g_autofree gchar *names = names_text(soulseek);
+
+		/* (Music searches with it alone; nothing else does.) */
+		set_check(ready, AXIS_READY_CLIENT, FALSE, g_strdup_printf("%s %s only Soulseek releases, which are for music. "
+			"No client takes Usenet releases or torrents, so nothing found for the other modules can be downloaded.",
+			names, soulseek->len == 1 ? "takes" : "take"),
+			g_strdup("no download client takes Usenet releases or torrents"));
 	} else if (clients->len == 0) {
 		set_check(ready, AXIS_READY_CLIENT, FALSE, g_strdup("No download client is set up, so nothing found can be "
 			"downloaded. Axis sends releases to one, such as SABnzbd or Deluge."),

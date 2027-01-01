@@ -12,8 +12,13 @@
 #include <string.h>
 
 #include "axis-version.h"
+#include "core/axis-http-blank.h"
+#include "db/axis-db-conn.h"
 
 #define USER_AGENT "Axis/" AXIS_VERSION
+
+/* A part of a secret this long is blanked out of a client's words. */
+#define SECRET_PART_BYTES 6
 
 /* ── Errors ─────────────────────────────────────────────────────── */
 
@@ -50,6 +55,20 @@ map_error(
 	g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, (gint)code, http->message);
 }
 
+/* What the client wrote, safe to show: cleaned, then the secret blanked out,
+ * and any part of it too, since these are the first bytes only and may end
+ * inside it. */
+static gchar *
+words_to_show(
+	const gchar *said,
+	const gchar *secret
+){
+	gchar *text = axis_download_text_clean(said, AXIS_DOWNLOAD_MESSAGE_MAX_CHARS);
+
+	text = axis_http_blank_spaced(text, secret);
+	return axis_http_blank_secret(text, secret, SECRET_PART_BYTES, FALSE);
+}
+
 static gboolean
 finish(
 	AxisDownloadConn  *conn,
@@ -59,14 +78,24 @@ finish(
 	GError           **error
 ){
 	conn->last_status = response->status;
-	g_strlcpy(conn->last_refusal, response->refusal != NULL ? response->refusal : "", sizeof(conn->last_refusal));
+	g_clear_pointer(&conn->last_words, g_free);
+	/* (Of a 403 alone: a 400's words are for another reader.) */
+	g_strlcpy(conn->last_refusal, response->refusal != NULL && response->status != 400 ? response->refusal : "",
+		sizeof(conn->last_refusal));
+	if (response->status == 400 && conn->kind->rest_api && response->refusal != NULL)
+		conn->last_words = words_to_show(response->refusal, conn->secret);
 	if (response->sent)
 		conn->sent = TRUE;
 	axis_http_response_clear(response);
 	if (ok)
 		return TRUE;
-	/* A 401 or 403 is the secret refused, whatever the kind. */
-	if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) &&
+	/* A 401 or 403 is the secret refused, whatever the kind; but for one whose
+	 * API tells the two apart. */
+	if (conn->kind->rest_api && conn->last_status == 403 &&
+	    g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS))
+		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP,
+			"it answered 403: as it is set up, it does not let Axis do this");
+	else if (g_error_matches(local, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) &&
 	    (conn->last_status == 401 || conn->last_status == 403))
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH, local->message);
 	else
@@ -112,6 +141,64 @@ axis_download_conn_post(
 	}
 	full = prefixed(conn, path);
 	ok = axis_http_session_post(conn->session, full, content_type, body, headers, answer, &response, &local);
+	return finish(conn, ok, &response, local, error);
+}
+
+static gboolean
+no_rest(
+	AxisDownloadConn *conn,
+	GError          **error
+){
+	if (conn->session != NULL && conn->kind->rest_api)
+		return FALSE;
+	g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID, "%s is asked by GET and POST alone",
+		conn->kind->label);
+	return TRUE;
+}
+
+gboolean
+axis_download_conn_put(
+	AxisDownloadConn    *conn,
+	const gchar         *path,
+	const gchar         *content_type,
+	GBytes              *body,
+	const gchar *const  *headers,
+	GBytes             **answer,
+	GError             **error
+){
+	AxisHttpResponse response;
+	g_autofree gchar *full = NULL;
+	GError *local = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(conn != NULL && answer != NULL, FALSE);
+
+	if (no_rest(conn, error))
+		return FALSE;
+	full = prefixed(conn, path);
+	ok = axis_http_session_put(conn->session, full, content_type, body, headers, answer, &response, &local);
+	return finish(conn, ok, &response, local, error);
+}
+
+gboolean
+axis_download_conn_delete(
+	AxisDownloadConn    *conn,
+	const gchar         *path,
+	const gchar *const  *headers,
+	GBytes             **answer,
+	GError             **error
+){
+	AxisHttpResponse response;
+	g_autofree gchar *full = NULL;
+	GError *local = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(conn != NULL && answer != NULL, FALSE);
+
+	if (no_rest(conn, error))
+		return FALSE;
+	full = prefixed(conn, path);
+	ok = axis_http_session_delete(conn->session, full, headers, answer, &response, &local);
 	return finish(conn, ok, &response, local, error);
 }
 
@@ -167,6 +254,52 @@ const gchar *
 axis_download_conn_get_last_refusal(AxisDownloadConn *conn)
 {
 	return conn->last_refusal;
+}
+
+const gchar *
+axis_download_conn_get_last_words(AxisDownloadConn *conn)
+{
+	return conn->last_words;
+}
+
+static void
+known_ref_free(gpointer data)
+{
+	AxisDownloadKnownRef *ref = data;
+
+	g_free(ref->client_ref);
+	g_free(ref);
+}
+
+gboolean
+axis_download_conn_get_refs(
+	AxisDownloadConn  *conn,
+	GPtrArray        **refs,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *client_text = axis_download_int_text(conn->target->info->id);
+	const gchar *params[1];
+	guint i;
+
+	*refs = NULL;
+	params[0] = client_text;
+	/* (One that failed and was never sent has no time of its sending.) */
+	if (!axis_db_pool_exec(conn->owner->pool, "SELECT client_ref, state FROM download"
+	        " WHERE client_id = $1::bigint AND client_ref IS NOT NULL"
+	        " AND (state IN ('sending', 'queued', 'downloading', 'paused', 'completed')"
+	        "  OR (state = 'failed' AND sent_at IS NULL AND finished_at > now() - interval '1 day'))"
+	        " ORDER BY id", 1, params, &rows, error))
+		return FALSE;
+	*refs = g_ptr_array_new_with_free_func(known_ref_free);
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisDownloadKnownRef *ref = g_new0(AxisDownloadKnownRef, 1);
+
+		ref->client_ref = g_strdup(axis_db_result_get_text(rows, i, 0));
+		(void)axis_download_state_from_string(axis_db_result_get_text(rows, i, 1), &ref->state);
+		g_ptr_array_add(*refs, ref);
+	}
+	return TRUE;
 }
 
 gboolean
@@ -240,6 +373,7 @@ session_for(
 	AxisDownloads              *self,
 	const AxisDownloadTarget   *target,
 	const AxisDownloadKindInfo *kind,
+	guint                       limit_ms,
 	GError                    **error
 ){
 	AxisHttpOrigin origin;
@@ -259,7 +393,7 @@ session_for(
 	 * session only needs to know it, to blank it out of messages. */
 	config.token = target->secret;
 	config.accept_untrusted_certificate = target->info->accept_untrusted;
-	config.timeout_ms = self->tuning.request_timeout_ms != 0 ? self->tuning.request_timeout_ms :
+	config.timeout_ms = limit_ms != 0 ? limit_ms : self->tuning.request_timeout_ms != 0 ? self->tuning.request_timeout_ms :
 		AXIS_DOWNLOAD_REQUEST_TIMEOUT_MS;
 	config.max_bytes = AXIS_DOWNLOAD_MAX_ANSWER_BYTES;
 	config.peer = "the download client";
@@ -269,8 +403,67 @@ session_for(
 	/* Bound only with outbound.bind_scope = all (core/axis-outbound.h). */
 	config.traffic = AXIS_OUTBOUND_TRAFFIC_DOWNLOAD_CLIENT;
 	session = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT);
+	if (kind->rest_api)
+		axis_http_session_allow_rest(session);
 	axis_http_origin_clear(&origin);
 	return session;
+}
+
+gboolean
+axis_download_conn_post_within(
+	AxisDownloadConn    *conn,
+	const gchar         *path,
+	const gchar         *content_type,
+	GBytes              *body,
+	const gchar *const  *headers,
+	guint                limit_ms,
+	GBytes             **answer,
+	GError             **error
+){
+	AxisDownloadSlot *slot;
+	AxisHttpSession *session;
+	AxisHttpResponse response;
+	g_autofree gchar *full = NULL;
+	GError *local = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(conn != NULL && answer != NULL && limit_ms > 0, FALSE);
+
+	if (conn->session == NULL) {
+		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID, "a built-in client is asked nothing");
+		return FALSE;
+	}
+	session = session_for(conn->owner, conn->target, conn->kind, limit_ms, error);
+	if (session == NULL)
+		return FALSE;
+	axis_http_session_set_cancellable(session, conn->cancel);
+	full = prefixed(conn, path);
+
+	/* The client's turn is let go while this waits.  Nothing of the slot is
+	 * used meanwhile: its session may be another call's, or be made again. */
+	slot = conn->slot;
+	if (conn->own_session == NULL)
+		axis_http_session_set_cancellable(slot->session, NULL);
+	conn->session = NULL;
+	g_mutex_unlock(&slot->call);
+	ok = axis_http_session_post(session, full, content_type, body, headers, answer, &response, &local);
+	g_mutex_lock(&slot->call);
+
+	/* What this call goes on with is the configuration that it began with:
+	 * the slot's session while it is still that one's, else one of its own. */
+	if (conn->own_session != NULL) {
+		conn->session = conn->own_session;
+	} else if (slot->session != NULL && slot->session_stamp == conn->target->stamp) {
+		conn->session = slot->session;
+		axis_http_session_set_cancellable(conn->session, conn->cancel);
+	} else {
+		/* (Its address was read just before: this cannot fail.) */
+		conn->own_session = session_for(conn->owner, conn->target, conn->kind, 0, NULL);
+		axis_http_session_set_cancellable(conn->own_session, conn->cancel);
+		conn->session = conn->own_session;
+	}
+	axis_http_session_free(session);
+	return finish(conn, ok, &response, local, error);
 }
 
 static void
@@ -323,7 +516,7 @@ axis_download_with_client(
 	 * connection makes no request. */
 	if (!kind->builtin && (state->session == NULL || state->session_stamp != target.stamp)) {
 		g_clear_pointer(&state->session, axis_http_session_free);
-		state->session = session_for(self, &target, kind, error);
+		state->session = session_for(self, &target, kind, 0, error);
 		state->session_stamp = target.stamp;
 	}
 	if (!kind->builtin && state->session == NULL) {
@@ -351,12 +544,17 @@ axis_download_with_client(
 	conn.address = target.info->address;
 	conn.username = target.info->username;
 	conn.category = target.info->category;
+	conn.target = &target;
+	conn.slot = state;
+	conn.cancel = call_cancel;
 	ok = func(self, &target, kind, &conn, data, error);
 	if (sent != NULL)
 		*sent = conn.sent;
 
 	if (state->session != NULL)
 		axis_http_session_set_cancellable(state->session, NULL);
+	g_clear_pointer(&conn.own_session, axis_http_session_free);
+	g_free(conn.last_words);
 	g_cancellable_disconnect(self->cancel, own_handler);
 	if (cancellable != NULL)
 		g_cancellable_disconnect(cancellable, caller_handler);

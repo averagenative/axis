@@ -524,6 +524,27 @@ axis_job_cancel(
 	GError               **error
 );
 
+/**
+ * axis_job_bring_forward:
+ * @conn: a connection held by the calling thread
+ * @dedupe_key: the key of the job
+ * @id: (out) (optional): the queued job, 0 when none was changed
+ * @error: (nullable): return location for an error
+ *
+ * Sets the run time of the queued job of @dedupe_key to now when it lies
+ * later.  One whose time has passed keeps its place in the queue, and a
+ * running one is left as it is.
+ *
+ * Returns: %TRUE on success, also when no job was changed
+ */
+gboolean
+axis_job_bring_forward(
+	AxisDbConn   *conn,
+	const gchar  *dedupe_key,
+	gint64       *id,
+	GError      **error
+);
+
 /* How many earlier runs a job retried by a person keeps (job.earlier_runs),
  * and how much of each one's error (already cleaned as every job error is,
  * when it was written).  axis_job_prune() drops an earlier run that ended

@@ -1733,6 +1733,7 @@ axis_import_client_removals(
 		const gchar *outcome = "done";
 		const gchar *folder = NULL;
 		gboolean torrent = g_strcmp0(axis_db_result_get_text(rows, i, 2), "torrent") == 0;
+		gboolean soulseek = g_strcmp0(axis_db_result_get_text(rows, i, 2), "soulseek") == 0;
 		gint64 row = 0;
 		gint64 download = 0;
 		GError *local = NULL;
@@ -1743,7 +1744,7 @@ axis_import_client_removals(
 		axis_db_result_get_int64(rows, i, 1, &download);
 		removed = axis_downloads_remove_imported_full(self->downloads, download, settings.torrents_remove, &left,
 			&local);
-		if (removed && torrent && left != NULL)
+		if (removed && (torrent || soulseek) && left != NULL)
 			/* Its client said it is in a library folder now (the downloads
 			 * layer's place rule): nothing was deleted there. */
 			text = g_strdup(left);

@@ -1099,6 +1099,9 @@ remove_page(
 			"waits for its import. A book that is in the library already stays there." :
 			info->protocol == AXIS_DOWNLOAD_USENET ?
 			"A Usenet download is usually removed with its files once they are in the library." :
+			info->protocol == AXIS_DOWNLOAD_SOULSEEK ?
+			"A Soulseek download is stopped at its client, which deletes no files: Axis deletes its folder itself when "
+			"you ask for that below. Songs that are in the library already stay there." :
 			"A torrent left in the client keeps seeding; removing its files stops that and deletes them at the "
 			"client."));
 	}

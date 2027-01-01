@@ -6,8 +6,9 @@
  * Sending, step by step (download/axis-download.h states the promise):
  *
  *   1. The request is checked; a .torrent's info-hash is read (bencode).
- *   2. The record is written, 'sending', and this process notes that it is
- *      sending it (tracking leaves it alone meanwhile).
+ *   2. The record is written, 'sending', with the client's identifier of it
+ *      when Axis chooses that (AxisDownloadKindInfo.ref_of), and this process
+ *      notes that it is sending it (tracking leaves it alone meanwhile).
  *   3. The kind hands the release to the client.
  *   4. The client's identifier is recorded ('queued').  When step 3 failed:
  *      if nothing can have reached the client, or the client refused, the
@@ -23,6 +24,7 @@
 #include "download/axis-download-private.h"
 
 #include <string.h>
+#include <unistd.h>
 
 #include "db/axis-db-conn.h"
 #include "db/axis-db-error.h"
@@ -30,7 +32,10 @@
 #include "jobs/axis-job-schedule.h"
 #include "download/axis-download-bencode.h"
 #include "download/axis-download-path.h"
+#include "storage/axis-storage-error.h"
 #include "storage/axis-storage-path.h"
+#include "storage/axis-volume-guard.h"
+#include "storage/axis-volume-write.h"
 
 static gboolean
 invalid(
@@ -81,7 +86,8 @@ choose_client(
 		*chosen = g_ptr_array_steal_index(clients, 0);
 		return TRUE;
 	}
-	if (request->protocol != AXIS_DOWNLOAD_USENET && request->protocol != AXIS_DOWNLOAD_TORRENT) {
+	if (request->protocol != AXIS_DOWNLOAD_USENET && request->protocol != AXIS_DOWNLOAD_TORRENT &&
+	    request->protocol != AXIS_DOWNLOAD_SOULSEEK) {
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_NO_CLIENT,
 			"This version of Axis has nothing that takes this kind of release.");
 		return FALSE;
@@ -127,6 +133,7 @@ choose_client(
 typedef struct
 {
 	const AxisDownloadRelease *release;
+	const gchar               *known_ref;	/* recorded before it was sent; NULL: what the client answers */
 	gchar                     *client_ref;
 	guint                      last_status;
 } AddCall;
@@ -150,6 +157,12 @@ add_call(
 		g_clear_pointer(&call->client_ref, g_free);
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREADABLE,
 			"the client took the release but gave no identifier Axis can use");
+		return FALSE;
+	}
+	if (ok && call->known_ref != NULL && strcmp(call->known_ref, call->client_ref) != 0) {
+		g_clear_pointer(&call->client_ref, g_free);
+		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREADABLE,
+			"the client took the release under another identifier than Axis gave it");
 		return FALSE;
 	}
 	return ok;
@@ -207,13 +220,14 @@ record_sending(
 	const gchar                  *release_name,
 	const gchar                  *info_hash,
 	const gchar                  *title_label,
+	const gchar                  *known_ref,
 	gint64                       *id,
 	GError                      **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *client_text = axis_download_int_text(client->id);
 	g_autofree gchar *title_text = request->title_id > 0 ? axis_download_int_text(request->title_id) : NULL;
-	const gchar *params[9];
+	const gchar *params[10];
 	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 	gboolean ok;
 
@@ -242,12 +256,13 @@ record_sending(
 	params[6] = title_text;
 	params[7] = title_label;
 	params[8] = request->module;
+	params[9] = known_ref;
 	ok = ok && axis_db_conn_exec(conn,
 		"INSERT INTO download (client_id, info_hash, client_name, protocol, source, release_name, title_id,"
-		" title_label, module, state)"
+		" title_label, module, client_ref, state)"
 		" VALUES ($1::bigint, $2::text, $3::text, $4::text, $5::text, $6::text,"
-		" (SELECT id FROM meta_title WHERE id = $7::bigint), $8::text, $9::text, 'sending') RETURNING id",
-		9, params, &result, error);
+		" (SELECT id FROM meta_title WHERE id = $7::bigint), $8::text, $9::text, $10::text, 'sending') RETURNING id",
+		10, params, &result, error);
 	ok = ok && axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
@@ -345,7 +360,9 @@ axis_downloads_add(
 	g_autofree gchar *release_name = NULL;
 	g_autofree gchar *title_label = NULL;
 	g_autofree gchar *file_name = NULL;
+	g_autofree gchar *known_ref = NULL;
 	g_autoptr(GError) local = NULL;
+	const AxisDownloadKindInfo *kind;
 	AxisDownloadRelease release;
 	AddCall call;
 	gint64 id = 0;
@@ -368,6 +385,10 @@ axis_downloads_add(
 		/* The source's own name of the release, which its kind looks up. */
 		if (request->file != NULL || request->magnet != NULL || !axis_download_direct_ref_valid(request->address))
 			return invalid(error, "A download from a direct source is named by the source, and by nothing else.");
+	} else if (request->protocol == AXIS_DOWNLOAD_SOULSEEK) {
+		/* Axis's own description of the folder; its shape is the kind's check. */
+		if (request->file == NULL || request->magnet != NULL || request->address != NULL)
+			return invalid(error, "A download from Soulseek is Axis's own description of a folder, and nothing else.");
 	} else if (request->address != NULL) {
 		return invalid(error, "An address is not a Usenet or torrent release.");
 	} else if ((request->file == NULL) == (request->magnet == NULL)) {
@@ -412,7 +433,30 @@ axis_downloads_add(
 	if (!choose_client(self, request, &client, error))
 		return FALSE;
 
-	if (!record_sending(self, client, request, release_name, info_hash, title_label, &id, error))
+	memset(&release, 0, sizeof(release));
+	release.protocol = request->protocol;
+	release.file = request->file;
+	file_name = request->file != NULL ? g_strdup_printf("%s.%s", release_name,
+		request->protocol == AXIS_DOWNLOAD_TORRENT ? "torrent" : request->protocol == AXIS_DOWNLOAD_SOULSEEK ?
+		"json" : "nzb") : NULL;
+	release.file_name = file_name;
+	release.magnet = request->magnet;
+	release.name = release_name;
+	release.info_hash = info_hash;
+	release.address = request->address;
+	release.module = request->module;
+	/* An identifier that Axis chose is recorded before anything is sent: a
+	 * crash then leaves a record that is found by it. */
+	kind = axis_downloads_find_kind(self, client->kind);
+	if (kind != NULL && kind->ref_of != NULL) {
+		known_ref = kind->ref_of(kind, &release, error);
+		if (known_ref == NULL)
+			return FALSE;
+		if (!axis_download_ref_valid(known_ref))
+			return invalid(error, "The release's identifier is not one Axis can use.");
+	}
+
+	if (!record_sending(self, client, request, release_name, info_hash, title_label, known_ref, &id, error))
 		return FALSE;
 	if (download_id != NULL)
 		*download_id = id;
@@ -426,19 +470,9 @@ axis_downloads_add(
 		return FALSE;
 	}
 
-	memset(&release, 0, sizeof(release));
-	release.protocol = request->protocol;
-	release.file = request->file;
-	file_name = request->file != NULL ? g_strdup_printf("%s.%s", release_name,
-		request->protocol == AXIS_DOWNLOAD_TORRENT ? "torrent" : "nzb") : NULL;
-	release.file_name = file_name;
-	release.magnet = request->magnet;
-	release.name = release_name;
-	release.info_hash = info_hash;
-	release.address = request->address;
-	release.module = request->module;
 	memset(&call, 0, sizeof(call));
 	call.release = &release;
+	call.known_ref = known_ref;
 	ok = axis_download_with_client(self, client->id, NULL, add_call, &call, &sent, &local);
 
 	if (ok && g_atomic_int_get(&self->fault) == AXIS_DOWNLOAD_FAULT_AFTER_SEND) {
@@ -636,7 +670,127 @@ typedef struct
 	const gchar *id_text;	/* a person's removal: looked at again; else NULL */
 	gboolean     already;	/* removed or gone by the time its turn came */
 	gchar       *left;	/* removed without its data after all: why (owned) */
+	gchar       *folder;	/* the client deletes no files: the folder that Axis removes, as the client sees
+				 * it; "" when the client's downloads folder is not known (owned) */
 } RemoveCall;
+
+/* The folder of the download @client_ref at a client that deletes no files, as
+ * the client sees it; "" when it cannot be said. */
+static gchar *
+its_folder(
+	const AxisDownloadKindInfo   *kind,
+	const AxisDownloadClientInfo *client,
+	const gchar                  *client_ref
+){
+	g_autofree gchar *name = kind->folder_name(kind, client_ref);
+
+	if (client->downloads_folder == NULL || name == NULL || name[0] == '\0' || name[0] == '.' ||
+	    strchr(name, '/') != NULL)
+		return g_strdup("");
+	return g_strdup_printf("%s/%s/%s", client->downloads_folder, client->category, name);
+}
+
+/* The folder @folder of a download, as its client sees it, goes with what is
+ * in it, by the volume write layer: a link in it as a link, none followed.
+ * One that Axis will not remove is left where it is, and *@why says why; one
+ * that is not there is as good as removed.  Fails when its volume is not there
+ * or cannot be written to now, for the removal to be tried again. */
+static gboolean
+remove_its_folder(
+	AxisDownloads  *self,
+	gint64          client_id,
+	const gchar    *folder,
+	gchar         **why,
+	GError        **error
+){
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) roots = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *rel = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *parent = NULL;
+	g_autofree gchar *library = NULL;
+	g_autofree gchar *volume_text = NULL;
+	AxisVolumeFolderOutcome outcome = AXIS_VOLUME_FOLDER_GONE;
+	const gchar *params[1];
+	const gchar *slash;
+	gint64 volume = 0;
+	gboolean ok;
+	gint fd;
+	guint i;
+
+	*why = NULL;
+	if (folder[0] == '\0') {
+		*why = g_strdup("Axis does not know the client's downloads folder.");
+		return TRUE;
+	}
+	if (!axis_downloads_map_client_path(self, client_id, folder, &volume, &rel, NULL, &problem, &local)) {
+		if (local != NULL) {
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
+		*why = g_strdup_printf("%s: %s.", folder, problem);
+		return TRUE;
+	}
+	volume_text = axis_download_int_text(volume);
+	params[0] = volume_text;
+	if (!axis_db_pool_exec(self->pool, "SELECT rel_path, media_type = 'downloads' FROM library_root"
+	        " WHERE volume_id = $1::bigint ORDER BY id", 1, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		gboolean downloads = FALSE;
+
+		axis_db_result_get_boolean(rows, i, 1, &downloads);
+		g_ptr_array_add(roots, g_strdup(axis_db_result_get_text(rows, i, 0)));
+		g_ptr_array_add(roots, g_strdup(downloads ? "d" : ""));
+	}
+	if (axis_download_place_in_library(folder, TRUE, rel, roots, &library)) {
+		*why = g_strdup_printf("%s is the top of a disk, or a library folder, or inside one, or holds one.", folder);
+		return TRUE;
+	}
+	slash = strrchr(rel, '/');
+	parent = slash != NULL ? g_strndup(rel, (gsize)(slash - rel)) : g_strdup("");
+
+	guard = axis_volume_guard_acquire(self->storage, volume, AXIS_VOLUME_INTENT_WRITE, &local);
+	fd = guard != NULL ? axis_volume_guard_open_dir(guard, parent, &local) : -1;
+	if (fd < 0) {
+		if (guard != NULL && g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+			return TRUE;
+		if (guard != NULL && g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED)) {
+			*why = g_strdup_printf("the way to %s leads through a symbolic link or onto another filesystem.", folder);
+			return TRUE;
+		}
+		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED,
+			"the download's folder could not be removed: %s", local->message);
+		return FALSE;
+	}
+	ok = axis_volume_write_remove_folder(guard, fd, slash != NULL ? slash + 1 : rel, 0, &outcome, NULL, &local);
+	close(fd);
+	if (!ok) {
+		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_FAILED,
+			"the download's folder could not be removed: %s", local->message);
+		return FALSE;
+	}
+	switch (outcome) {
+	case AXIS_VOLUME_FOLDER_REMOVED:
+	case AXIS_VOLUME_FOLDER_GONE:
+		break;
+	case AXIS_VOLUME_FOLDER_NOT_FOLDER:
+		*why = g_strdup_printf("%s is not a folder (a symbolic link is never followed).", folder);
+		break;
+	case AXIS_VOLUME_FOLDER_OTHER_FS:
+		*why = g_strdup_printf("another filesystem is mounted in %s.", folder);
+		break;
+	case AXIS_VOLUME_FOLDER_TOO_BIG:
+		*why = g_strdup_printf("%s holds more than a download's folder does.", folder);
+		break;
+	default:
+		*why = g_strdup_printf("%s changed while Axis looked at it.", folder);
+		break;
+	}
+	return TRUE;
+}
 
 /* The one place where a client is asked to remove a download. */
 static gboolean
@@ -662,6 +816,9 @@ remove_ask(
 	}
 	if (call->look_only)
 		return TRUE;
+	g_clear_pointer(&call->folder, g_free);
+	if (with_data && kind->folder_name != NULL)
+		call->folder = its_folder(kind, conn->target->info, call->client_ref);
 	return kind->remove(kind, conn, call->client_ref, with_data, error);
 }
 
@@ -786,6 +943,7 @@ remove_recorded(
 	g_autoptr(AxisDownloadInfo) info = NULL;
 	g_autofree gchar *id_text = NULL;
 	g_autofree gchar *left_why = NULL;
+	g_autofree gchar *folder = NULL;
 	const gchar *params[2];
 	RemoveCall call;
 
@@ -803,6 +961,12 @@ remove_recorded(
 			"That download is no longer at its client.");
 		return FALSE;
 	}
+	/* (Only one whose identifier Axis chose has one while it is being sent.) */
+	if (info->state == AXIS_DOWNLOAD_SENDING) {
+		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY,
+			"That download is being sent to its client now. Try again when its client has it.");
+		return FALSE;
+	}
 	id_text = axis_download_int_text(download_id);
 	memset(&call, 0, sizeof(call));
 	call.client_id = info->client_id;
@@ -817,13 +981,22 @@ remove_recorded(
 		gboolean asked = axis_download_with_client(self, info->client_id, NULL, remove_call, &call, NULL, &local);
 
 		left_why = g_steal_pointer(&call.left);
+		folder = g_steal_pointer(&call.folder);
+		/* A client that deletes no files: the download's folder is Axis's to
+		 * remove, once the client has let go of it or says it does not have it. */
+		if (folder != NULL && !call.already &&
+		    (asked || g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) &&
+		    !remove_its_folder(self, info->client_id, folder, &left_why, error)) {
+			g_clear_error(&local);
+			return FALSE;
+		}
 		if (!asked) {
 			/* The client no longer has it: it is gone, as tracking would
 			 * find in a few polls; said so, and recorded now.  Asked to
 			 * delete its data, the client deleted nothing: what it left is
 			 * the import module's cleanup's to look at. */
 			if (g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) {
-				params[1] = delete_data && info->state != AXIS_DOWNLOAD_IMPORTED ? "pending" : NULL;
+				params[1] = delete_data && folder == NULL && info->state != AXIS_DOWNLOAD_IMPORTED ? "pending" : NULL;
 				if (!axis_db_pool_exec(self->pool, "UPDATE download SET state = 'gone', updated_at = now(),"
 				        " finished_at = coalesce(finished_at, now()), rate_bps = NULL, eta_s = NULL,"
 				        " folder_removal = coalesce($2::text, folder_removal),"
@@ -832,6 +1005,14 @@ remove_recorded(
 				        error)) {
 					g_error_free(local);
 					return FALSE;
+				}
+				if (left_why != NULL) {
+					g_autofree gchar *text = left_words(left_why);
+
+					if (!axis_downloads_note_left(self, download_id, text, error)) {
+						g_error_free(local);
+						return FALSE;
+					}
 				}
 				notify_one(self, download_id);
 			}
@@ -952,7 +1133,10 @@ axis_downloads_remove_imported_full(
 	GError        **error
 ){
 	g_autoptr(AxisDownloadInfo) info = NULL;
+	g_autofree gchar *folder = NULL;
+	GError *local = NULL;
 	RemoveCall call;
+	gboolean asked;
 
 	if (left != NULL)
 		*left = NULL;
@@ -963,7 +1147,9 @@ axis_downloads_remove_imported_full(
 			"Only a download that has been imported is removed this way.");
 		return FALSE;
 	}
-	if (info->protocol != AXIS_DOWNLOAD_USENET && !torrents) {
+	/* (A Soulseek download is moved out of its client's folder, as a Usenet
+	 * one is: nothing of it is shared from there.) */
+	if (info->protocol != AXIS_DOWNLOAD_USENET && info->protocol != AXIS_DOWNLOAD_SOULSEEK && !torrents) {
 		g_set_error_literal(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID,
 			"A torrent is left with its client to seed.");
 		return FALSE;
@@ -978,8 +1164,19 @@ axis_downloads_remove_imported_full(
 	call.client_ref = info->client_ref;
 	call.delete_data = TRUE;
 	call.torrent = info->protocol == AXIS_DOWNLOAD_TORRENT;
-	if (!axis_download_with_client(self, info->client_id, NULL, remove_call, &call, NULL, error)) {
+	asked = axis_download_with_client(self, info->client_id, NULL, remove_call, &call, NULL, &local);
+	folder = call.folder;
+	if (folder != NULL && (asked || g_error_matches(local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_GONE)) &&
+	    !remove_its_folder(self, info->client_id, folder, &call.left, error)) {
+		g_clear_error(&local);
+		return FALSE;
+	}
+	if (!asked) {
+		if (call.left != NULL)
+			g_message("downloads: download %" G_GINT64_FORMAT ": its files were left where they are: %s", download_id,
+				call.left);
 		g_free(call.left);
+		g_propagate_error(error, local);
 		return FALSE;
 	}
 	/* (The record stays imported; its import says what became of the files.) */

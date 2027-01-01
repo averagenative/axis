@@ -128,6 +128,68 @@ read_free(Read *read)
 	g_free(read);
 }
 
+/* ── Whether an album still needs anything ──────────────────────── */
+
+/* Why the album is not searched for now, %NULL when it is: the one place of
+ * these conditions.  @copy_waits: AXIS_MUSIC_COPY_WAITS_SQL's answer. */
+static const gchar *
+not_needed(
+	const AxisAlbumFacts *facts,
+	gboolean              copy_waits,
+	gboolean              by_hand
+){
+	if (facts == NULL)
+		return "the album was removed";
+	/* With no Music folder nothing is searched for, a person's look
+	 * included: an album is filed into its folder (the shared code's words
+	 * would say that a folder it had was removed). */
+	if (facts->root_id == 0)
+		return "it has no Music folder: choose one under Album settings on its page";
+	/* A person's own look or grab: whatever the automatic rules say now (a
+	 * grab by hand is still refused while one is in flight). */
+	if (by_hand)
+		return NULL;
+	if (facts->grab_id != 0)
+		return "a grab of it is in flight";
+	/* Once it has its songs, never by itself, whatever their format: Axis
+	 * replaces nothing (stage 1c files them). */
+	if (facts->tracks > 0 && facts->songs >= facts->tracks)
+		return "it has every song in the library";
+	if (!facts->get_missing)
+		return "Get this album is off for it";
+	/* (Stage 4's second part.)  A copy of it in a Music folder waits to be
+	 * recognized again: its songs may be there. */
+	if (copy_waits)
+		return "a copy of it in a Music folder waits to be recognized again";
+	if (facts->future)
+		return "it is not out yet";
+	return NULL;
+}
+
+gboolean
+axis_music_still_needed(
+	AxisMusic    *self,
+	gint64        album_id,
+	gboolean      by_hand,
+	const gchar **why,
+	GError      **error
+){
+	g_autoptr(AxisAlbumFacts) facts = NULL;
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, album_id);
+	const gchar *params[1];
+
+	*why = NULL;
+	params[0] = id;
+	if (!axis_music_get(self, album_id, &facts, error) ||
+	    !axis_db_pool_exec(self->pool, "SELECT " AXIS_MUSIC_COPY_WAITS_SQL("a") " FROM music_album a"
+	        " WHERE a.id = $1::bigint", 1, params, &row, error))
+		return FALSE;
+	*why = not_needed(facts, axis_db_result_get_n_rows(row) > 0 &&
+		g_strcmp0(axis_db_result_get_text(row, 0, 0), "t") == 0, by_hand);
+	return TRUE;
+}
+
 /* ── load() ─────────────────────────────────────────────────────── */
 
 static gboolean
@@ -153,7 +215,7 @@ load(
 	if (!axis_music_get(self, target->owner_id, &facts, error))
 		return FALSE;
 	if (facts == NULL) {
-		*skip = "the album was removed";
+		*skip = not_needed(NULL, FALSE, target->by_hand);
 		return TRUE;
 	}
 	params[0] = id;
@@ -202,28 +264,8 @@ load(
 	g_array_append_val(want->pace_ids, facts->id);
 	want->data = album;
 	want->data_free = (GDestroyNotify)album_free;
-	/* With no Music folder nothing is searched for, a person's look
-	 * included: an album is filed into its folder (the shared code's words
-	 * would say that a folder it had was removed). */
-	if (want->root_id == 0)
-		*skip = "it has no Music folder: choose one under Album settings on its page";
-	/* A person's own look or grab: whatever the automatic rules say now (a
-	 * grab by hand is still refused while one is in flight). */
-	else if (!target->by_hand && want->in_flight)
-		*skip = "a grab of it is in flight";
-	/* Once it has its songs, never by itself, whatever their format: Axis
-	 * replaces nothing (stage 1c files them). */
-	else if (!target->by_hand && facts->tracks > 0 && facts->songs >= facts->tracks)
-		*skip = "it has every song in the library";
-	else if (!target->by_hand && !facts->get_missing)
-		*skip = "Get this album is off for it";
-	/* (Stage 4's second part.)  A copy of it in a Music folder waits to be
-	 * recognized again: its songs may be there. */
-	else if (!target->by_hand && axis_db_result_get_n_rows(row) > 0 &&
-	         g_strcmp0(axis_db_result_get_text(row, 0, 4), "t") == 0)
-		*skip = "a copy of it in a Music folder waits to be recognized again";
-	else if (!target->by_hand && facts->future)
-		*skip = "it is not out yet";
+	*skip = not_needed(facts, axis_db_result_get_n_rows(row) > 0 &&
+		g_strcmp0(axis_db_result_get_text(row, 0, 4), "t") == 0, target->by_hand);
 	*want_out = want;
 	return TRUE;
 }
@@ -1058,7 +1100,14 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	NULL,	/* standing: an album's own open grab stands in the way */
 	NULL,	/* search_kept_sql: an album's page reads its latest searches */
 	&own_judge,
-	NULL	/* sources: none of its own (Soulseek is stage 8) */
+	NULL,	/* sources: none of its own (Soulseek is stage 8) */
+	TRUE,	/* takes_soulseek */
+	TRUE,	/* blocks_end: music_blocklist.expires_at */
+	/* (A Soulseek folder's turn, and whose fault a failure is, come with the
+	 * table of its fetches: tasks 10.11 to 10.14.) */
+	NULL,	/* sends_later */
+	NULL,	/* claim_waits */
+	NULL	/* own_failure */
 };
 
 const AxisAcquireOwnerInfo *
@@ -1307,6 +1356,31 @@ key_of(
 	return g_strdup_printf(AXIS_MUSIC_SEARCH_KEY_PREFIX "%" G_GINT64_FORMAT "%s", album_id, list ? ":list" : "");
 }
 
+/* The album's search is queued already, by the scheduler say: raised to a
+ * person's priority, not left behind the scheduler's backlog, and with @cause
+ * "manual" made that person's own (one that is a person's stays theirs).  One
+ * that runs is left as it is. */
+static gboolean
+raise_queued(
+	AxisDbConn   *conn,
+	const gchar  *key,
+	const gchar  *cause,
+	const gchar  *user,
+	GError      **error
+){
+	const gchar *params[2];
+
+	params[0] = key;
+	params[1] = user;
+	if (g_strcmp0(cause, "manual") == 0)
+		return axis_db_conn_exec(conn, "UPDATE job SET priority = greatest(priority, 10), payload = (payload - 'user')"
+			" || jsonb_build_object('cause', 'manual') || CASE WHEN $2::text IS NULL THEN '{}'::jsonb"
+			" ELSE jsonb_build_object('user', $2::text) END WHERE dedupe_key = $1 AND state = 'queued'"
+			" AND payload->>'cause' IS DISTINCT FROM 'manual'", 2, params, NULL, error);
+	return axis_db_conn_exec(conn, "UPDATE job SET priority = 10 WHERE dedupe_key = $1 AND state = 'queued'"
+		" AND priority < 10", 1, params, NULL, error);
+}
+
 gboolean
 axis_music_store_enqueue_search(
 	AxisDbConn   *conn,
@@ -1339,16 +1413,7 @@ axis_music_store_enqueue_search(
 		return FALSE;
 	if (created != NULL)
 		*created = made;
-	/* The same search queued already by the scheduler: raised to a person's
-	 * priority, not left behind the scheduler's backlog. */
-	if (!made && spec.priority > 0) {
-		const gchar *params[1];
-
-		params[0] = key;
-		return axis_db_conn_exec(conn, "UPDATE job SET priority = 10 WHERE dedupe_key = $1 AND state = 'queued'"
-			" AND priority < 10", 1, params, NULL, error);
-	}
-	return TRUE;
+	return made || spec.priority == 0 || raise_queued(conn, key, cause, user, error);
 }
 
 /* Whether a job of @key is queued or running. */
@@ -1412,10 +1477,7 @@ axis_music_ask_search(
 	}
 	ok = ok && job_in_hand(conn, key, &in_hand, error);
 	if (ok && in_hand) {
-		/* In hand: one the scheduler queued is raised to a person's priority. */
-		params[0] = key;
-		ok = axis_db_conn_exec(conn, "UPDATE job SET priority = 10 WHERE dedupe_key = $1 AND state = 'queued'"
-			" AND priority < 10", 1, params, NULL, error);
+		ok = raise_queued(conn, key, list ? "list" : "manual", user, error);
 	} else if (ok) {
 		gboolean recent = FALSE;
 
@@ -1578,7 +1640,8 @@ axis_music_unblock(
 
 /* ── An administrator's grab ────────────────────────────────────── */
 
-/* SENT: %TRUE; anything else in the album's words. */
+/* SENT, or claimed to be sent when its turn comes: %TRUE; anything else in the
+ * album's words. */
 static gboolean
 grab_failed(
 	AxisAcquireGrabResult   result,
@@ -1587,6 +1650,7 @@ grab_failed(
 ){
 	switch (result) {
 	case AXIS_ACQUIRE_GRAB_SENT:
+	case AXIS_ACQUIRE_GRAB_CLAIMED:
 		return TRUE;
 	case AXIS_ACQUIRE_GRAB_NOT_FOUND:
 		g_set_error_literal(error, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_NOT_FOUND, "there is no such album in Music");

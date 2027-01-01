@@ -2513,6 +2513,26 @@ axis_music_run_schedule(
 );
 
 /**
+ * axis_music_still_needed:
+ * @by_hand: a person asked for the album themselves: only an album with no
+ *   Music folder (or none at all) is not searched for
+ * @why: (out): %NULL when it still needs something; else why it is not
+ *   searched for now, in the words of a search that is skipped (static)
+ *
+ * Whether the album still needs anything that a search can find: the
+ * conditions under which a search of it asks anyone, for every other job
+ * that asks or fetches for it.
+ */
+gboolean
+axis_music_still_needed(
+	AxisMusic    *self,
+	gint64        album_id,
+	gboolean      by_hand,
+	const gchar **why,
+	GError      **error
+);
+
+/**
  * AxisMusicAsked:
  * @AXIS_MUSIC_ASKED_QUEUED: a search was queued
  * @AXIS_MUSIC_ASKED_IN_HAND: one of its kind is queued or running already
@@ -2526,7 +2546,10 @@ typedef enum
 	AXIS_MUSIC_ASKED_RECENT
 } AxisMusicAsked;
 
-/* An administrator's Search now (@list %FALSE) or manual search (%TRUE). */
+/* An administrator's Search now (@list %FALSE) or manual search (%TRUE).
+ * Search now on an album whose search is queued already, by the schedule
+ * say, makes that one the person's: its priority, its cause "manual" and
+ * @user.  One that runs is left as it is. */
 gboolean
 axis_music_ask_search(
 	AxisMusic       *self,

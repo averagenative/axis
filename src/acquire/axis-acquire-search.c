@@ -253,6 +253,7 @@ typedef struct
 	GPtrArray           *deferred;	/* (nullable) Deferred: a search's own grabs */
 	AxisAcquireWant     *want;
 	GCancellable        *cancellable;
+	gboolean             later;	/* claimed before, sent by axis_acquire_send_claimed() */
 } GrabSpec;
 
 static void
@@ -411,6 +412,30 @@ quality_label(
 	return "unknown quality";
 }
 
+/* Whether the grab is closed (or gone) by now, with the owner's row locked. */
+static gboolean
+closed_meanwhile(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	gint64        owner_id,
+	gint64        grab_id,
+	gboolean     *closed,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT 1 FROM %G WHERE id = $1::bigint AND closed_at IS NULL");
+	const gchar *params[1];
+	gboolean found = FALSE;
+
+	params[0] = grab;
+	if (!axis_acquire_store_lock(self, conn, owner_id, &found, error) ||
+	    !axis_db_conn_exec(conn, sql, 1, params, &row, error))
+		return FALSE;
+	*closed = axis_db_result_get_n_rows(row) == 0;
+	return TRUE;
+}
+
 /* @block: (nullable) the blocklist's reason, when the release goes on it. */
 static gboolean
 record_outcome(
@@ -434,6 +459,7 @@ record_outcome(
 	const gchar *kind;
 	AxisDbConn *conn;
 	const gchar *params[3];
+	gboolean closed = FALSE;
 	gboolean ok;
 
 	if (result == AXIS_ACQUIRE_GRAB_SENT && download_id > 0)
@@ -455,7 +481,22 @@ record_outcome(
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error);
-	if (result == AXIS_ACQUIRE_GRAB_SENT) {
+	if (ok && g->later)
+		ok = closed_meanwhile(self, conn, g->want->owner_id, grab_id, &closed, error);
+	if (ok && closed && result == AXIS_ACQUIRE_GRAB_SENT && download_id > 0) {
+		/* Given up, or its album's removal, while the client was asked: the
+		 * follow-up removes what was sent (retry_removals()). */
+		g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %G SET download_id = $2::bigint, sent_at = now(),"
+			" removal = 'pending' WHERE id = $1::bigint AND download_id IS NULL");
+
+		kind = "removal";
+		g_free(text);
+		text = g_strdup_printf("%s was sent in the moment its grab was closed: Axis asks the client to remove it.",
+			spec->name);
+		params[0] = grab;
+		params[1] = download;
+		ok = axis_db_conn_exec(conn, sql, 2, params, NULL, error);
+	} else if (result == AXIS_ACQUIRE_GRAB_SENT) {
 		g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %G SET download_id = $2::bigint, sent_at = now(),"
 			" info_hash = coalesce($3, info_hash) WHERE id = $1::bigint");
 
@@ -515,12 +556,28 @@ sentence(
 		message != NULL && g_str_has_suffix(message, ".") ? "" : ".");
 }
 
+/* Hands the claimed release to its client and records what came of it:
+ * @fetched (cleared here) and, for a built-in client, @reference.  As
+ * grab_release() otherwise. */
+static gboolean
+send_release(
+	AxisAcquire            *self,
+	const GrabSpec         *g,
+	gint64                  grab_id,
+	AxisIndexerFetched     *fetched,
+	const gchar            *reference,
+	AxisAcquireGrabResult  *result,
+	gchar                 **problem,
+	GError                **error
+);
+
 /**
  * grab_release:
  * @problem: (out) (transfer full): why not, when not sent
  *
- * Claims, fetches and sends one release.  Returns %FALSE only for a
- * database error or cancellation.
+ * Claims, fetches and sends one release; or claims it only, for one that the
+ * module sends later (CLAIMED).  Returns %FALSE only for a database error or
+ * cancellation.
  */
 static gboolean
 grab_release(
@@ -534,12 +591,9 @@ grab_release(
 	const AxisAcquireGrabSpec *spec = &g->spec;
 	g_autoptr(GError) failure = NULL;
 	AxisIndexerFetched fetched;
-	AxisDownloadRequest request;
 	g_autofree gchar *reference = NULL;
 	gint64 grab_id = 0;
-	gint64 download_id = 0;
 	const gchar *block = NULL;
-	gboolean sent;
 
 	*problem = NULL;
 	if (!claim(self, g, &grab_id, result, error))
@@ -552,6 +606,10 @@ grab_release(
 	}
 	if (grab_id_out != NULL)
 		*grab_id_out = grab_id;
+	if (self->info->sends_later != NULL && self->info->sends_later(self->data, spec)) {
+		*result = AXIS_ACQUIRE_GRAB_CLAIMED;
+		return TRUE;
+	}
 
 	memset(&fetched, 0, sizeof(fetched));
 	if (spec->protocol == AXIS_DOWNLOAD_DIRECT) {
@@ -597,12 +655,32 @@ grab_release(
 		}
 		return record_outcome(self, g, grab_id, *result, 0, NULL, *problem, block, FALSE, error);
 	}
+	return send_release(self, g, grab_id, &fetched, reference, result, problem, error);
+}
+
+static gboolean
+send_release(
+	AxisAcquire            *self,
+	const GrabSpec         *g,
+	gint64                  grab_id,
+	AxisIndexerFetched     *fetched,
+	const gchar            *reference,
+	AxisAcquireGrabResult  *result,
+	gchar                 **problem,
+	GError                **error
+){
+	const AxisAcquireGrabSpec *spec = &g->spec;
+	g_autoptr(GError) failure = NULL;
+	AxisDownloadRequest request;
+	gint64 download_id = 0;
+	const gchar *block = NULL;
+	gboolean sent;
 
 	memset(&request, 0, sizeof(request));
 	request.client_id = 0;
-	request.protocol = fetched.protocol;
-	request.file = fetched.file;
-	request.magnet = fetched.magnet;
+	request.protocol = fetched->protocol;
+	request.file = fetched->file;
+	request.magnet = fetched->magnet;
 	request.address = reference;
 	request.release_name = spec->name;
 	request.title_id = g->want->title_id;
@@ -612,14 +690,14 @@ grab_release(
 	if (sent || g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNCERTAIN)) {
 		/* Uncertain counts as sent: the downloads layer settles it, and the
 		 * grab stays in flight until it has. */
-		gboolean ok = record_outcome(self, g, grab_id, AXIS_ACQUIRE_GRAB_SENT, download_id, fetched.info_hash, NULL,
+		gboolean ok = record_outcome(self, g, grab_id, AXIS_ACQUIRE_GRAB_SENT, download_id, fetched->info_hash, NULL,
 			NULL, !sent, error);
 
-		axis_indexer_fetched_clear(&fetched);
+		axis_indexer_fetched_clear(fetched);
 		*result = AXIS_ACQUIRE_GRAB_SENT;
 		return ok;
 	}
-	axis_indexer_fetched_clear(&fetched);
+	axis_indexer_fetched_clear(fetched);
 	if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_CANCELLED)) {
 		record_outcome(self, g, grab_id, AXIS_ACQUIRE_GRAB_CLIENT_ERROR, download_id, NULL, "the search was stopped",
 			NULL, FALSE, NULL);
@@ -648,6 +726,157 @@ grab_release(
 		*problem = sentence("the download client could not take it: ", failure->message);
 	}
 	return record_outcome(self, g, grab_id, *result, download_id, NULL, *problem, block, FALSE, error);
+}
+
+/* ── A claim that is sent later ─────────────────────────────────── */
+
+gboolean
+axis_acquire_is_sending(
+	AxisAcquire *self,
+	gint64       grab_id
+){
+	gboolean sending;
+
+	g_mutex_lock(&self->hook_lock);
+	sending = self->sending != NULL && g_hash_table_contains(self->sending, &grab_id);
+	g_mutex_unlock(&self->hook_lock);
+	return sending;
+}
+
+/* @on: marks @grab_id as being sent now; %FALSE when it is already. */
+static gboolean
+mark_sending(
+	AxisAcquire *self,
+	gint64       grab_id,
+	gboolean     on
+){
+	gboolean ok = TRUE;
+
+	g_mutex_lock(&self->hook_lock);
+	if (self->sending == NULL)
+		self->sending = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
+	if (on)
+		ok = g_hash_table_add(self->sending, g_memdup2(&grab_id, sizeof(grab_id)));
+	else
+		g_hash_table_remove(self->sending, &grab_id);
+	g_mutex_unlock(&self->hook_lock);
+	return ok;
+}
+
+/* The claim @grab_id as it is now, under the owner's lock: *@row its columns
+ * when it is still to be sent, %NULL when there is nothing to send (*@result
+ * and *@problem say why). */
+static gboolean
+take_claimed(
+	AxisAcquire              *self,
+	const AxisAcquireTarget  *target,
+	gint64                    grab_id,
+	AxisAcquireWant         **want,
+	AxisDbResult            **row,
+	AxisAcquireGrabResult    *result,
+	gchar                   **problem,
+	GError                  **error
+){
+	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
+	g_autofree gchar *owner = axis_acquire_int_text(target->owner_id);
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.release_name, g.protocol, coalesce(g.size_bytes, -1),"
+		" g.indexer, g.quality, g.name_key, g.info_hash, g.why, g.manual, g.grabbed_by, g.search_id,"
+		" g.forced::text, " AXIS_ACQUIRE_US("g.created_at") " FROM %G g WHERE g.id = $1::bigint"
+		" AND g.%O = $2::bigint AND g.closed_at IS NULL AND g.download_id IS NULL");
+	g_autoptr(AxisDbResult) found_row = NULL;
+	AxisAcquireTarget own = *target;
+	const gchar *skipped = NULL;
+	const gchar *params[2];
+	gboolean found = FALSE;
+	gint64 claimed_us = 0;
+	gint64 download_id = 0;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	/* (As by hand: what the automatic rules say of the owner now is the
+	 * caller's to ask, and the grab itself is in flight.) */
+	own.by_hand = TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = self->info->load(self->data, conn, &own, want, &skipped, error) && axis_db_conn_begin(conn, error) &&
+		axis_acquire_store_lock(self, conn, target->owner_id, &found, error);
+	if (ok && (*want == NULL || !found)) {
+		*result = AXIS_ACQUIRE_GRAB_GONE;
+		*problem = g_strdup_printf("the %s was removed meanwhile", noun(self));
+		goto done;
+	}
+	params[0] = grab;
+	params[1] = owner;
+	ok = ok && axis_db_conn_exec(conn, sql, 2, params, &found_row, error);
+	if (ok && axis_db_result_get_n_rows(found_row) == 0) {
+		*result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
+		*problem = g_strdup("the grab is closed or was sent already");
+		goto done;
+	}
+	if (ok)
+		axis_db_result_get_int64(found_row, 0, 12, &claimed_us);
+	ok = ok && axis_acquire_adopt_sent(self, conn, target->owner_id, grab_id, (*want)->title_id,
+		axis_db_result_get_text(found_row, 0, 0), claimed_us, &download_id, error) && axis_db_conn_commit(conn, error);
+	if (ok && download_id > 0)
+		*result = AXIS_ACQUIRE_GRAB_SENT;
+	else if (ok)
+		*row = g_steal_pointer(&found_row);
+done:
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_acquire_send_claimed(
+	AxisAcquire              *self,
+	const AxisAcquireTarget  *target,
+	gint64                    grab_id,
+	GBytes                   *file,
+	AxisAcquireGrabResult    *result,
+	gchar                   **problem,
+	GError                  **error
+){
+	g_autoptr(AxisAcquireWant) want = NULL;
+	g_autoptr(AxisDbResult) row = NULL;
+	AxisIndexerFetched fetched;
+	GrabSpec g;
+	gboolean ok;
+
+	*problem = NULL;
+	*result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
+	if (!mark_sending(self, grab_id, TRUE)) {
+		*problem = g_strdup("it is being sent already");
+		return TRUE;
+	}
+	ok = take_claimed(self, target, grab_id, &want, &row, result, problem, error);
+	if (ok && row != NULL) {
+		const gchar *forced = axis_db_result_get_text(row, 0, 11);
+
+		memset(&g, 0, sizeof(g));
+		memset(&fetched, 0, sizeof(fetched));
+		g.want = want;
+		g.later = TRUE;
+		g.spec.name = axis_db_result_get_text(row, 0, 0);
+		axis_download_protocol_from_string(axis_db_result_get_text(row, 0, 1), &g.spec.protocol);
+		axis_db_result_get_int64(row, 0, 2, &g.spec.size_bytes);
+		g.spec.indexer = axis_db_result_get_text(row, 0, 3);
+		g.spec.quality = axis_db_result_get_text(row, 0, 4);
+		g.spec.name_key = axis_db_result_get_text(row, 0, 5);
+		g.spec.info_hash = axis_db_result_get_text(row, 0, 6);
+		g.spec.why = axis_db_result_get_text(row, 0, 7);
+		axis_db_result_get_boolean(row, 0, 8, &g.spec.manual);
+		g.spec.user = axis_db_result_get_text(row, 0, 9);
+		if (!axis_db_result_is_null(row, 0, 10))
+			axis_db_result_get_int64(row, 0, 10, &g.spec.search_id);
+		g.spec.forced = forced != NULL && strcmp(forced, "[]") != 0 ? forced : NULL;
+		fetched.protocol = g.spec.protocol;
+		fetched.file = file != NULL ? g_bytes_ref(file) : NULL;
+		ok = send_release(self, &g, grab_id, &fetched, NULL, result, problem, error);
+	}
+	mark_sending(self, grab_id, FALSE);
+	return ok;
 }
 
 /* ── Reading and deciding ───────────────────────────────────────── */
@@ -2152,6 +2381,12 @@ try_grabs(
 				*text = g_strdup_printf("Grabbed %s, ranked %u of %u acceptable releases of %u found.",
 					c->release->name, c->rank, order->len, s->considered->len);
 			return TRUE;
+		case AXIS_ACQUIRE_GRAB_CLAIMED:
+			c->note = g_strdup("Grabbed: it is sent when its turn comes.");
+			*outcome = "grabbed";
+			*text = g_strdup_printf("Grabbed %s, ranked %u of %u acceptable releases of %u found. It is sent when its "
+				"turn comes.", c->release->name, c->rank, order->len, s->considered->len);
+			return TRUE;
 		case AXIS_ACQUIRE_GRAB_IN_FLIGHT:
 		case AXIS_ACQUIRE_GRAB_GONE:
 			c->note = g_strdup_printf("Not grabbed: %s.", problem);
@@ -2164,6 +2399,8 @@ try_grabs(
 				s->clients.usenet = FALSE;
 			else if (c->release->protocol == AXIS_DOWNLOAD_TORRENT)
 				s->clients.torrent = FALSE;
+			else if (c->release->protocol == AXIS_DOWNLOAD_SOULSEEK)
+				s->clients.soulseek = FALSE;
 			else
 				s->clients.direct = FALSE;
 			no_client = TRUE;
@@ -2215,6 +2452,8 @@ try_grabs(
 	} else {
 		gboolean torrents = FALSE;
 		gboolean usenet = FALSE;
+		gboolean soulseek = FALSE;
+		g_autofree gchar *kinds = NULL;
 
 		for (i = 0; i < order->len; i++) {
 			const AxisAcquireConsidered *c = g_ptr_array_index(order, i);
@@ -2223,12 +2462,16 @@ try_grabs(
 				torrents = TRUE;
 			else if (c->release->protocol == AXIS_DOWNLOAD_USENET)
 				usenet = TRUE;
+			else if (c->release->protocol == AXIS_DOWNLOAD_SOULSEEK)
+				soulseek = TRUE;
 		}
+		kinds = g_strdup_printf("%s%s%s", torrents && usenet ? "torrents or Usenet" : torrents ? "torrents" : usenet ?
+			"Usenet" : soulseek ? "" : "its kind of release", soulseek && (torrents || usenet) ? " or " : "",
+			soulseek ? "Soulseek" : "");
 		*outcome = "no_client";
 		*text = g_strdup_printf("%u acceptable %s found, but no usable download client takes %s: set up or switch "
 			"on a client for %s. Nothing was sent.", order->len, order->len == 1 ? "release was" : "releases were",
-			order->len == 1 ? "it" : "them", torrents && usenet ? "torrents or Usenet" : torrents ? "torrents" :
-			usenet ? "Usenet" : "its kind of release");
+			order->len == 1 ? "it" : "them", kinds);
 	}
 	return TRUE;
 }
@@ -2343,7 +2586,7 @@ axis_acquire_run_search(
 		ok = FALSE;
 		goto out;
 	}
-	if (!s.clients.usenet && !s.clients.torrent && !s.clients.direct) {
+	if (!s.clients.usenet && !s.clients.torrent && !s.clients.direct && !s.clients.soulseek) {
 		outcome = "no_client";
 		text = g_strdup("No download client is set up and switched on (or every one refused its secret, or cannot take "
 			"Axis's downloads as it is set up): nothing was searched for or sent. Add one, or see what it says, under "
@@ -3188,7 +3431,7 @@ axis_acquire_grab_stored(
 			*problem = g_strdup_printf("%s was removed, and a search grabbed %s for the %s in the same moment. Nothing "
 				"else was sent. You can replace that one from the manual search", old_release,
 				other != NULL ? other : "another release", noun(self));
-		} else if (ok && *result != AXIS_ACQUIRE_GRAB_SENT) {
+		} else if (ok && *result != AXIS_ACQUIRE_GRAB_SENT && *result != AXIS_ACQUIRE_GRAB_CLAIMED) {
 			g_autofree gchar *reason = g_steal_pointer(problem);
 
 			*problem = g_strdup_printf("the download in flight (%s) was removed, but this release could not be sent: "
@@ -3202,14 +3445,14 @@ axis_acquire_grab_stored(
 			g_prefix_error(error, "the download in flight (%s) was removed from its client, and this release was not "
 				"sent. Nothing is downloading for the %s now. Why it was not sent: ", old_release, noun(self));
 		}
-		if (ok && *result == AXIS_ACQUIRE_GRAB_SENT && how->grabbed != NULL)
+		if (ok && (*result == AXIS_ACQUIRE_GRAB_SENT || *result == AXIS_ACQUIRE_GRAB_CLAIMED) && how->grabbed != NULL)
 			how->grabbed->replaced_grab = old_grab;
 	} else {
 		ok = grab_release(self, &g, result, &sent_id, problem, error);
 	}
 	if (grab_id != NULL)
 		*grab_id = sent_id;
-	if (ok && *result == AXIS_ACQUIRE_GRAB_SENT && how->grabbed != NULL) {
+	if (ok && (*result == AXIS_ACQUIRE_GRAB_SENT || *result == AXIS_ACQUIRE_GRAB_CLAIMED) && how->grabbed != NULL) {
 		how->grabbed->grab_id = sent_id;
 		how->grabbed->n_replaced = n_replaced;
 		how->grabbed->numbering = g.spec.numbering_ok;

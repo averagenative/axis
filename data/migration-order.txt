@@ -188,3 +188,4 @@
 20261231063951_music_tag_go_on.sql
 20261231110035_music_replace.sql
 20261231190751_music_tag_values.sql
+20270101005724_soulseek_shared.sql
