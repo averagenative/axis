@@ -527,6 +527,12 @@ cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)):
    file is already at a song's name, or at the same name in other capital
    letters or another Unicode form, that song isn't filed and the import
    says so. The album's history says which release matched and how close.
+5. It removes the download from its download client, unless it is a torrent
+   that you leave seeding. What is left of a Usenet download, or of a torrent
+   whose files Axis moved, such as the cover, the cue sheet and the rip log, is
+   deleted with the download's folder. Axis leaves that folder as it is while
+   it holds a song that wasn't filed. See
+   [How an import moves files](05-imports-leftovers-and-cleanup-jobs.md#how-an-import-moves-files).
 
 A refused download files nothing: Axis puts its release on the album's
 blocklist with the reason, removes the download from its download client

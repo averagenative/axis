@@ -68,6 +68,11 @@ With the defaults, each import goes like this:
    files) together with the download's folder. It does this only inside the
    client's folder for Axis's category or label, and only by strict rules.
    The import's page says what it did in **Folder at the download client** (for a torrent, **Files left at the download client**).
+   An album's cover, cue sheet and rip log go the same way. They are
+   deleted, not kept in the recycle folder. When an album's folder holds a
+   song that the import did not take, Axis leaves the folder and everything
+   in it. After a move, a large file of another kind, such as a disc image,
+   keeps the folder too. For an album, a file of up to 20 MiB is never large.
 
 For the best result, keep downloads and library on one disk, mounted once
 ([the one layout rule](../deploy/README.md#the-one-layout-rule)). Then

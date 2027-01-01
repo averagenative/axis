@@ -54,6 +54,8 @@
  *    it and nothing beyond its bounds.  After a move, what tells it is
  *    moved_identity()'s, and a disc's files go with the folder only when
  *    they are of a DVD disc folder whose every chosen title the import took.
+ *    An album's folder goes as a film's does, but never with a song in it
+ *    that the import did not take (songs_left(), moved_identity()).
  *
  * A rule that refuses is final: the folder is left, and the import says
  * which rule.  Storage read-only (the default), the volume offline or
@@ -687,8 +689,8 @@ still_imported_from(
 	params[0] = id;
 	params[1] = limit;
 	if (!axis_db_pool_exec(self->pool, "SELECT path, inode, reasons @> '[{\"c\": \"disc\"}]' FROM import_file"
-	        " WHERE import_id = $1::bigint AND inode IS NOT NULL AND ((kind IN ('video', 'book') AND accepted"
-	        " AND role IN ('film', 'episode', 'book')) OR (NOT accepted AND reasons @> '[{\"c\": \"disc\"}]'))"
+	        " WHERE import_id = $1::bigint AND inode IS NOT NULL AND ((kind IN ('video', 'book', 'audio') AND accepted"
+	        " AND role IN ('film', 'episode', 'book', 'track')) OR (NOT accepted AND reasons @> '[{\"c\": \"disc\"}]'))"
 	        " ORDER BY reasons @> '[{\"c\": \"disc\"}]', position LIMIT $2::integer", 2, params, &rows, error))
 		return -2;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
@@ -958,8 +960,16 @@ candidate_clear(Candidate *c)
  *
  * Smaller files go with the folder, and so do those the import took (they
  * are not in it any more).
+ *
+ * Of an album's download, a song the import did not take (one the album had,
+ * one of no song of it, one that came after the walk) leaves the folder
+ * whatever its size, for songs are small and may be hard to find again.  Any
+ * other file is small up to ALBUM_SMALL_BYTES, since a scan of a cover can be
+ * larger than a quarter of a short song: the size up to which the import
+ * folder of Music clears such a file away too.
  */
 #define FEATURE_MIN_BYTES ((guint64)1024 * 1024 * 1024)
+#define ALBUM_SMALL_BYTES ((guint64)20 * 1024 * 1024)
 
 typedef enum
 {
@@ -974,11 +984,13 @@ typedef struct
 	GHashTable *accounted;	/* "<path>\n<inode>" of every file the import recorded: its SurveyClass */
 	guint64     dev;
 	guint64     threshold;
+	gboolean    album;	/* an album's: a song not taken blocks, whatever its size */
 	guint       seen;
 	gchar      *found;	/* a file of feature size that does not go with the folder */
 	gchar      *found_stored;	/* the same, as stored (relative to the folder) */
 	guint64     found_size;
 	gboolean    found_video;
+	gboolean    found_song;
 	SurveyClass found_class;	/* 0: not recorded */
 	gboolean    too_big;
 } Survey;
@@ -1008,6 +1020,7 @@ survey_folder(
 	}
 	while (ok && (entry = readdir(stream)) != NULL) {
 		struct stat st;
+		gboolean song;
 
 		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
 			continue;
@@ -1023,7 +1036,10 @@ survey_folder(
 				g_ptr_array_add(folders, g_strdup(entry->d_name));
 			continue;
 		}
-		if (!S_ISREG(st.st_mode) || (guint64)st.st_size < survey->threshold)
+		/* (A Mac's "._01 - Song.flac" is no song.) */
+		song = survey->album && entry->d_name[0] != '.' &&
+			axis_import_audio_extension(entry->d_name, strlen(entry->d_name));
+		if (!S_ISREG(st.st_mode) || (!song && (guint64)st.st_size < survey->threshold))
 			continue;
 		{
 			GString *stored = g_string_new(prefix);
@@ -1041,6 +1057,7 @@ survey_folder(
 				survey->found_size = (guint64)st.st_size;
 				survey->found_video = axis_import_file_kind(entry->d_name, strlen(entry->d_name)) ==
 					AXIS_IMPORT_FILE_VIDEO;
+				survey->found_song = song;
 				survey->found_class = class;
 				ok = FALSE;
 			}
@@ -1071,6 +1088,58 @@ survey_folder(
 	return ok;
 }
 
+static gchar *
+song_left_why(const Survey *survey)
+{
+	g_autofree gchar *size_text = axis_size_format(survey->found_size);
+
+	return g_strdup_printf("it holds a song the import did not take (%s, %s), and Axis deletes no folder with such a "
+		"song in it", survey->found, size_text);
+}
+
+/*
+ * Whether the folder @dir of an album whose files the import linked or copied
+ * holds a song that it did not take: 1 yes (*@why), 0 no or no album's, -2
+ * with @error for the database.
+ */
+static gint
+songs_left(
+	AxisImport  *self,
+	gint64       import_id,
+	gint         dir,
+	guint64      dev,
+	gchar      **why,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GHashTable) accounted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autofree gchar *id = axis_import_int_text(import_id);
+	const gchar *params[1];
+	Survey survey;
+	guint i;
+
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT path || E'\\n' || inode FROM import_file WHERE import_id = $1::bigint"
+	        " AND accepted AND role = 'track' AND inode IS NOT NULL", 1, params, &rows, error))
+		return -2;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return 0;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+		g_hash_table_insert(accounted, g_strdup(axis_db_result_get_text(rows, i, 0)), GINT_TO_POINTER(SURVEY_TAKEN));
+	memset(&survey, 0, sizeof(survey));
+	survey.accounted = accounted;
+	survey.dev = dev;
+	survey.threshold = G_MAXUINT64;
+	survey.album = TRUE;
+	/* (A folder with too much in it is the removal's to refuse.) */
+	if (survey_folder(&survey, dir, "", 0) || survey.found == NULL)
+		return 0;
+	*why = song_left_why(&survey);
+	g_free(survey.found);
+	g_free(survey.found_stored);
+	return 1;
+}
+
 /*
  * The identity check of a folder whose files the import moved, in place of
  * still_imported_from() (the files it took are not in it any more, so one
@@ -1088,7 +1157,8 @@ survey_folder(
  *    inode: such a file is not Axis's to delete (another download, a file of
  *    a person's).  A file of a DVD disc folder whose every chosen title the
  *    import took is accounted for (disc_part_taken()): a download that is
- *    the disc folder itself, or holds one, goes with its disc folder.
+ *    the disc folder itself, or holds one, goes with its disc folder.  Of an
+ *    album's, no song at all that it did not take (FEATURE_MIN_BYTES).
  *
  * The rules of the place (inside the client's folder for Axis, no root, no
  * other download or open import in or around it) were applied before.  1 it
@@ -1115,6 +1185,7 @@ moved_identity(
 	Survey survey;
 	guint64 smallest = 0;
 	guint moved = 0;
+	gboolean album = FALSE;
 	guint i;
 
 	*why = NULL;
@@ -1176,11 +1247,13 @@ moved_identity(
 			g_hash_table_insert(accounted, g_strdup_printf("%s\n%" G_GUINT64_FORMAT, path, (guint64)inode),
 				GINT_TO_POINTER(class));
 		}
-		/* (A book's file, add-books-module, as a film's.) */
+		/* (A book's file, add-books-module, and a song as a film's.) */
 		if ((g_strcmp0(axis_db_result_get_text(rows, i, 4), "video") != 0 &&
-		     g_strcmp0(axis_db_result_get_text(rows, i, 4), "book") != 0) ||
+		     g_strcmp0(axis_db_result_get_text(rows, i, 4), "book") != 0 &&
+		     g_strcmp0(axis_db_result_get_text(rows, i, 4), "audio") != 0) ||
 		    g_strcmp0(axis_db_result_get_text(rows, i, 3), "t") != 0 ||
-		    (g_strcmp0(role, "film") != 0 && g_strcmp0(role, "episode") != 0 && g_strcmp0(role, "book") != 0) ||
+		    (g_strcmp0(role, "film") != 0 && g_strcmp0(role, "episode") != 0 && g_strcmp0(role, "book") != 0 &&
+		     g_strcmp0(role, "track") != 0) ||
 		    (g_strcmp0(state, "moved") != 0 && g_strcmp0(state, "deleted") != 0 && g_strcmp0(state, "gone") != 0))
 			continue;
 		/* In the library, as the import put it. */
@@ -1246,18 +1319,20 @@ moved_identity(
 			}
 		}
 		moved++;
+		album = album || g_strcmp0(role, "track") == 0;
 		if (smallest == 0 || (guint64)size < smallest)
 			smallest = (guint64)MAX(size, 0);
 	}
 	if (moved == 0) {
-		*why = g_strdup("Axis recorded no video it moved out of it, to tell that it is still the folder imported from");
+		*why = g_strdup("Axis recorded no file it moved out of it, to tell that it is still the folder imported from");
 		return -1;
 	}
 	/* Nothing in it of feature size that Axis does not account for. */
 	memset(&survey, 0, sizeof(survey));
 	survey.accounted = accounted;
 	survey.dev = dev;
-	survey.threshold = MAX(MIN(smallest / 4, FEATURE_MIN_BYTES), (guint64)1);
+	survey.threshold = MAX(MIN(smallest / 4, FEATURE_MIN_BYTES), album ? ALBUM_SMALL_BYTES : (guint64)1);
+	survey.album = album;
 	if (!survey_folder(&survey, dir, "", 0)) {
 		if (survey.too_big) {
 			*why = g_strdup_printf("it holds more than %u files and folders, or folders more than %u deep, which no "
@@ -1265,7 +1340,9 @@ moved_identity(
 		} else {
 			g_autofree gchar *size_text = axis_size_format(survey.found_size);
 
-			if (survey.found_class == SURVEY_DISC)
+			if (survey.found_song)
+				*why = song_left_why(&survey);
+			else if (survey.found_class == SURVEY_DISC)
 				*why = disc_kept_why(folders, &survey, size_text);
 			else if (survey.found_class == SURVEY_LOOKED)
 				*why = g_strdup_printf("it holds %s (%s), a %s the import looked at and did not take, which may be "
@@ -2054,8 +2131,17 @@ folder_delete(
 			same = inode_at(dir, target.inner, axis_volume_guard_get_dev(guard), c->location_inode);
 			close(dir);
 		} else {
+			g_autofree gchar *song_why = NULL;
+			gint song = 0;
+
 			same = still_imported_from(self, c->import_id, dir, target.inner, axis_volume_guard_get_dev(guard), error);
+			if (same == 1)
+				song = songs_left(self, c->import_id, dir, axis_volume_guard_get_dev(guard), &song_why, error);
 			close(dir);
+			if (song != 0) {
+				close(pfd);
+				return song == -2 ? FALSE : left(self, &c->who, song_why, error);
+			}
 		}
 	}
 	if (same == -2) {

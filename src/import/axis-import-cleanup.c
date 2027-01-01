@@ -1420,7 +1420,7 @@ seeding_gone(
 	        " f.dest_dir, f.dest_name, f.dest_inode, f.size"
 	        " FROM import i JOIN download d ON d.id = i.download_id LEFT JOIN library_root r ON r.id = i.root_id"
 	        " LEFT JOIN LATERAL (SELECT dest_dir, dest_name, dest_inode, size FROM import_file"
-	        "  WHERE import_id = i.id AND role IN ('film', 'episode', 'book') AND step = 'published'"
+	        "  WHERE import_id = i.id AND role IN ('film', 'episode', 'book', 'track') AND step = 'published'"
 	        "  ORDER BY position LIMIT 1)"
 	        "  f ON true"
 	        " WHERE i.state = 'imported' AND d.protocol = 'torrent' AND i.client_removal = 'kept'"
