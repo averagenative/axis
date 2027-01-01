@@ -66,17 +66,29 @@ typedef struct
 	const gboolean        *had;
 } AxisMusicSoulseekRelease;
 
+/* The @format that a folder's files were, and the rate of lossy ones in kbit/s,
+ * 0 when it is not known. */
+typedef struct
+{
+	AxisMusicFormat format;
+	gint            kbps;
+} AxisMusicSoulseekFound;
+
 /**
  * AxisMusicSoulseekWanted:
  * @releases: (array length=n_releases): the releases a download of the album
  *   is matched to at its import
  * @artist: (nullable): the album's artist, left out of a file's name
+ * @found: (nullable) (element-type utf8 AxisMusicSoulseekFound): by a folder's
+ *   key, what its files were when it was fetched before, and were less than it
+ *   was offered as
  */
 typedef struct
 {
 	const AxisMusicSoulseekRelease *releases;
 	guint                           n_releases;
 	const gchar                    *artist;
+	GHashTable                     *found;
 } AxisMusicSoulseekWanted;
 
 /**
@@ -123,6 +135,8 @@ typedef struct
  * @rate_size: 8 times its size over the length of its songs, in kbit/s, 0 when
  *   a song has no length; @rate_stated the mean its peer states, 0 when it does
  *   not for every file; @rate the one that holds
+ * @found: @format and the rates are what its files were when it was fetched
+ *   before, and not what its sizes give
  * @claims: every file states its length, and what is stated agrees with the size
  * @fit: the album's distance (axis_music_assign())
  * @whole: no song that the album lacks is missing from it
@@ -146,6 +160,7 @@ typedef struct
 	gdouble          rate_size;
 	gdouble          rate_stated;
 	gdouble          rate;
+	gboolean         found;
 	gboolean         claims;
 	gdouble          fit;
 	gboolean         whole;
@@ -185,6 +200,14 @@ void
 axis_music_soulseek_folder_fit(
 	AxisMusicSoulseekFolder       *folder,
 	const AxisMusicSoulseekWanted *wanted
+);
+
+/* @folder is what @found says, when that is less than its sizes give: never
+ * more. */
+void
+axis_music_soulseek_folder_found(
+	AxisMusicSoulseekFolder      *folder,
+	const AxisMusicSoulseekFound *found
 );
 
 /**

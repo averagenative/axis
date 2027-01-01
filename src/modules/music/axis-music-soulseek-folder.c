@@ -605,6 +605,25 @@ read_format(
 }
 
 void
+axis_music_soulseek_folder_found(
+	AxisMusicSoulseekFolder      *folder,
+	const AxisMusicSoulseekFound *found
+){
+	gboolean lower = axis_music_format_mp3(found->format) && axis_music_format_mp3(folder->format) && found->kbps > 0 &&
+		found->kbps < folder->rate;
+
+	if (!lower && !axis_music_format_less(found->format, folder->format))
+		return;
+	folder->found = TRUE;
+	folder->format = found->format;
+	folder->depth = 0;
+	if (axis_music_format_lossless(found->format) || found->kbps <= 0)
+		return;
+	folder->rate = folder->rate_size = found->kbps;
+	folder->rate_stated = 0;
+}
+
+void
 axis_music_soulseek_folder_fit(
 	AxisMusicSoulseekFolder       *folder,
 	const AxisMusicSoulseekWanted *wanted
@@ -657,6 +676,12 @@ axis_music_soulseek_folder_fit(
 	folder->fit = best.fit.distance;
 	folder->whole = best.whole;
 	read_format(folder, &wanted->releases[best.release]);
+	if (wanted->found != NULL) {
+		const AxisMusicSoulseekFound *found = g_hash_table_lookup(wanted->found, folder->key);
+
+		if (found != NULL)
+			axis_music_soulseek_folder_found(folder, found);
+	}
 	axis_music_assignment_clear(&best.fit);
 }
 
@@ -723,7 +748,8 @@ axis_music_soulseek_folder_judge(
 	if (folder->rate > 0 && kbps < floor_kbps) {
 		g_autofree gchar *says = folder->rate_stated > 0 ? g_strdup_printf("; its peer says %d",
 			kbps_of(folder->rate_stated)) : g_strdup("");
-		g_autofree gchar *text = g_strdup_printf("its size gives %d kbit/s%s", kbps_of(folder->rate_size), says);
+		g_autofree gchar *text = folder->found ? g_strdup_printf("its files were %d kbit/s when it was fetched before", kbps) :
+			g_strdup_printf("its size gives %d kbit/s%s", kbps_of(folder->rate_size), says);
 
 		axis_quality_verdict_add_reason(verdict, AXIS_QUALITY_REASON_PROFILE, "music_size", text);
 		own.size_bytes = -1;

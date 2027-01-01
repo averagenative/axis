@@ -654,6 +654,13 @@ read_folder(
 	c->match_text = read->kept->folder->whole ? g_strdup_printf("its %u songs fit the album's",
 		read->kept->folder->files->len) : g_strdup_printf("the %u songs its peer listed fit the album's, and some are "
 		"missing: its whole folder is read before it is fetched", read->kept->folder->files->len);
+	if (read->kept->folder->found) {
+		gchar *text = g_strdup_printf("%s; its files were %s when it was fetched before, which is less than its sizes give",
+			c->match_text, axis_music_format_label(read->format));
+
+		g_free(c->match_text);
+		c->match_text = text;
+	}
 }
 
 static void
@@ -1464,7 +1471,8 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	TRUE,	/* blocks_end: music_blocklist.expires_at */
 	axis_music_soulseek_sends_later,
 	axis_music_soulseek_claim_waits,
-	axis_music_soulseek_own_failure
+	axis_music_soulseek_own_failure,
+	axis_music_soulseek_own_refusal
 };
 
 const AxisAcquireOwnerInfo *

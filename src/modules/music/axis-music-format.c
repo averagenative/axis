@@ -606,6 +606,21 @@ axis_music_formats_floor(
 	return lowest;
 }
 
+gboolean
+axis_music_format_less(
+	AxisMusicFormat is,
+	AxisMusicFormat than
+){
+	/* (MP3 320, V0 and the rest are in the order of their rates.) */
+	if (axis_music_format_mp3(is) && axis_music_format_mp3(than))
+		return is > than;
+	if (is == AXIS_MUSIC_FORMAT_FLAC)
+		return than == AXIS_MUSIC_FORMAT_FLAC_24;
+	if (is == AXIS_MUSIC_FORMAT_ALAC)
+		return than == AXIS_MUSIC_FORMAT_ALAC_24;
+	return is == AXIS_MUSIC_FORMAT_AAC && axis_music_format_lossless(than);
+}
+
 gchar *
 axis_music_format_key(AxisMusicFormat format)
 {

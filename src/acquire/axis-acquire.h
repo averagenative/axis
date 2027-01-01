@@ -1433,6 +1433,10 @@ typedef struct
 	/* (nullable) What a failure means to the module, into *@own (zeroed). */
 	gboolean (*own_failure)(gpointer data, const AxisAcquireProblem *problem, AxisAcquireOwnFailure *own,
 	                        GError **error);
+	/* (nullable) What it means to the module that the import of the grab
+	 * @grab_id refused its files, none of which was filed, into *@own (zeroed);
+	 * without an answer the release is on the blocklist for good. */
+	gboolean (*own_refusal)(gpointer data, gint64 grab_id, AxisAcquireOwnFailure *own, GError **error);
 } AxisAcquireOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -1624,7 +1628,8 @@ typedef enum
  *   daemon's stop is adopted
  * @hold: a client that is busy, is set up wrong or refuses the key ends
  *   nothing: the claim stays open, to be sent at a later call (IN_FLIGHT, with
- *   @failed)
+ *   @failed); and what a client refuses is not put on the blocklist, which is
+ *   then the caller's to do
  * @failed: (out): the AxisDownloadError that the client, or the downloads layer
  *   before it, ended with; -1 for none
  */

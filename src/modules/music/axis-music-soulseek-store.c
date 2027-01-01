@@ -25,6 +25,7 @@ axis_music_soulseek_album_free(AxisMusicSoulseekAlbum *album)
 		return;
 	g_clear_pointer(&album->profile, axis_music_profile_free);
 	g_clear_pointer(&album->releases, g_array_unref);
+	g_clear_pointer(&album->wanted.found, g_hash_table_unref);
 	g_clear_pointer(&album->memory, g_ptr_array_unref);
 	g_free(album);
 }
@@ -151,11 +152,13 @@ axis_music_soulseek_album_load(
 	g_autoptr(AxisMusicSoulseekAlbum) album = NULL;
 	g_autoptr(AxisAlbumFacts) facts = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) found = NULL;
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *counted = NULL;
 	const gchar *params[1];
 	AxisDbConn *conn;
 	gboolean ok;
+	guint i;
 
 	*album_out = NULL;
 	if (!axis_music_get(self, album_id, &facts, error))
@@ -165,6 +168,7 @@ axis_music_soulseek_album_load(
 	album = g_new0(AxisMusicSoulseekAlbum, 1);
 	album->memory = g_ptr_array_new_with_free_func(g_free);
 	album->releases = g_array_new(FALSE, TRUE, sizeof(AxisMusicSoulseekRelease));
+	album->wanted.found = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	album->title_id = facts->title_id;
 	album->wanted.artist = keep(album, facts->artist);
 	if (!axis_music_profile_get(self, facts->profile_id, &album->profile, error))
@@ -187,13 +191,23 @@ axis_music_soulseek_album_load(
 			" 0), c.length_ms, 0) > 0) THEN sum(coalesce(nullif(t.length_ms, 0), c.length_ms)) ELSE 0 END::bigint"
 			" FROM meta_music_release r LEFT JOIN meta_music_track t ON t.release_id = r.id"
 			" LEFT JOIN meta_music_recording c ON c.id = t.recording_id WHERE r.id = $1::bigint GROUP BY r.id", 1, params,
-			&row, error);
+			&row, error) &&
+		axis_db_conn_exec(conn, "SELECT DISTINCT ON (x.folder_key) x.folder_key, x.found_format, coalesce(x.found_kbps, 0)"
+			" FROM music_soulseek_fetch x WHERE x.found_format IS NOT NULL ORDER BY x.folder_key, x.id DESC", 0, NULL, &found,
+			error);
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) > 0) {
 		album->discs = (gint)row_int(row, 0, 0);
 		album->length_ms = row_int(row, 0, 1);
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(found); i++) {
+		AxisMusicSoulseekFound *one = g_new0(AxisMusicSoulseekFound, 1);
+
+		one->format = axis_music_format_from_key(axis_db_result_get_text(found, i, 1));
+		one->kbps = (gint)row_int(found, i, 2);
+		g_hash_table_insert(album->wanted.found, g_strdup(axis_db_result_get_text(found, i, 0)), one);
 	}
 	album->wanted.releases = (const AxisMusicSoulseekRelease *)(gconstpointer)album->releases->data;
 	album->wanted.n_releases = album->releases->len;
@@ -279,6 +293,7 @@ axis_music_soulseek_folder_from(
 		axis_db_result_get_text(row, index, column + 2), axis_db_result_get_text(row, index, column + 3),
 		axis_db_result_get_text(row, index, column + 4));
 	const gchar *refused = axis_db_result_get_text(row, index, column + 13);
+	const gchar *is = axis_db_result_get_text(row, index, column + 14);
 
 	if (folder == NULL)
 		return NULL;
@@ -293,6 +308,13 @@ axis_music_soulseek_folder_from(
 	folder->queue_length = row_int(row, index, column + 11);
 	folder->speed = row_int(row, index, column + 12);
 	axis_music_soulseek_folder_claims(folder);
+	if (is != NULL) {
+		AxisMusicSoulseekFound found;
+
+		found.format = axis_music_format_from_key(is);
+		found.kbps = axis_db_result_is_null(row, index, column + 15) ? 0 : (gint)row_int(row, index, column + 15);
+		axis_music_soulseek_folder_found(folder, &found);
+	}
 	if (refused != NULL) {
 		folder->code = "listing";
 		folder->refused = g_strdup(refused);
@@ -329,16 +351,24 @@ axis_music_soulseek_used(
 	        " SELECT count(*) FILTER (WHERE kind = 'fetch' AND day), count(*) FILTER (WHERE kind = 'fetch' AND day AND NOT"
 	        " person), count(*) FILTER (WHERE kind = 'fetch' AND half), count(*) FILTER (WHERE kind = 'fetch' AND half AND"
 	        " NOT person), count(*) FILTER (WHERE kind = 'listing' AND day), count(*) FILTER (WHERE kind = 'listing' AND"
-	        " half) FROM u", 2, params, &row, error))
+	        " half), count(*) FILTER (WHERE kind = 'listing' AND day AND NOT person), count(*) FILTER (WHERE kind = 'listing'"
+	        " AND half AND NOT person) FROM u", 2, params, &row, error))
 		return FALSE;
 	day_used = row_int(row, 0, 0) >= most || (!person && row_int(row, 0, 1) >= most / 2);
 	used->fetches = day_used || (half && (row_int(row, 0, 2) >= most / 2 || (!person && row_int(row, 0, 3) >= most / 4)));
 	if (used->fetches)
 		used->fetches_until_us = day_used ? midnight : source->half_until_us;
+	/* (As of the fetches, the schedule has half of them: a person's fetch takes one
+	 * too when its peer is offline.) */
 	used->listings_left = AXIS_MUSIC_SOULSEEK_DAY_LISTINGS - row_int(row, 0, 4);
+	if (!person)
+		used->listings_left = MIN(used->listings_left, AXIS_MUSIC_SOULSEEK_DAY_LISTINGS / 2 - row_int(row, 0, 6));
 	day_used = used->listings_left <= 0;
-	if (half)
+	if (half) {
 		used->listings_left = MIN(used->listings_left, AXIS_MUSIC_SOULSEEK_DAY_LISTINGS / 2 - row_int(row, 0, 5));
+		if (!person)
+			used->listings_left = MIN(used->listings_left, AXIS_MUSIC_SOULSEEK_DAY_LISTINGS / 4 - row_int(row, 0, 7));
+	}
 	used->listings_left = MAX(used->listings_left, 0);
 	used->listings = used->listings_left == 0;
 	if (used->listings)

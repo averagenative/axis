@@ -315,6 +315,7 @@ axis_import_album_decide(
 	expect->owner->album_decide(expect->owner_data, expect->target, (const AxisImportAlbumFile *)(gpointer)files->data,
 		files->len, expect->overrides, &said);
 	verdict->left = said.left;
+	verdict->no_block = said.no_block;
 	verdict->record = g_steal_pointer(&said.record);
 	if (said.outcome == AXIS_IMPORT_ALBUM_TAKE) {
 		for (i = 0; i < said.tracks->len; i++) {

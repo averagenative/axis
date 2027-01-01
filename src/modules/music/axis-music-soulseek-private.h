@@ -207,13 +207,19 @@ axis_music_soulseek_folders_store(
 	GError          **error
 );
 
+/* What the files of the folder @key (an expression) were when it was last fetched
+ * and refused for being less than it was offered as: @column of that fetch. */
+#define AXIS_MUSIC_SOULSEEK_FOUND(column, key) "(SELECT o." column " FROM music_soulseek_fetch o WHERE o.folder_key = " \
+	key " AND o.found_format IS NOT NULL ORDER BY o.id DESC LIMIT 1)"
+
 /* A stored folder: %NULL when its row is not one that Axis wrote.  @row is of
  * a statement whose columns from @column on are
  * %AXIS_MUSIC_SOULSEEK_FOLDER_COLUMNS of the table f. */
 #define AXIS_MUSIC_SOULSEEK_FOLDER_COLUMNS "f.id, f.username, f.folder, f.discs::text, f.files::text, f.format," \
 	" coalesce(f.rate_size, 0)::double precision, coalesce(f.rate, 0)::double precision," \
-	" coalesce(f.fit, 0)::double precision, f.whole, f.free_slot, f.queue_length, f.speed, f.refused"
-#define AXIS_MUSIC_SOULSEEK_N_FOLDER_COLUMNS 14
+	" coalesce(f.fit, 0)::double precision, f.whole, f.free_slot, f.queue_length, f.speed, f.refused," \
+	" " AXIS_MUSIC_SOULSEEK_FOUND("found_format", "f.key") ", " AXIS_MUSIC_SOULSEEK_FOUND("found_kbps", "f.key")
+#define AXIS_MUSIC_SOULSEEK_N_FOLDER_COLUMNS 16
 
 AxisMusicSoulseekFolder *
 axis_music_soulseek_folder_from(
@@ -225,7 +231,8 @@ axis_music_soulseek_folder_from(
 /**
  * AxisMusicSoulseekUsed:
  * @fetches: this half may fetch no folder more now, until @fetches_until_us
- * @listings_left: how many folders more may be listed now, a disc's folder one
+ * @listings_left: how many folders more may be listed now, a disc's folder one;
+ *   the schedule may use half of them, so that the rest are a person's
  * @listings: none, until @listings_until_us; nothing at all is then fetched,
  *   since a peer that cannot be reached takes one
  */
@@ -369,6 +376,16 @@ axis_music_soulseek_claim_waits(
 	gint64       grab_id,
 	gboolean    *waits,
 	GError     **error
+);
+
+/* A folder that its import refused for being less than it was offered as is no
+ * failure: nothing is held against it, and the search goes on. */
+gboolean
+axis_music_soulseek_own_refusal(
+	gpointer                data,
+	gint64                  grab_id,
+	AxisAcquireOwnFailure  *own,
+	GError                **error
 );
 
 gboolean

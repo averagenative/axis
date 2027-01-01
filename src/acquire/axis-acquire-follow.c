@@ -1176,7 +1176,8 @@ handle_fakes(
  * The release goes on the owner's blocklist with the reason "refused" and
  * the import's words, the grab closes as not imported, the download is
  * removed from its client with its files, and the next best is looked for
- * as after a failed download.  No notice: nothing waits for a person.
+ * as after a failed download, unless the module says what it means
+ * (own_refusal()).  No notice: nothing waits for a person.
  * Once: the grab is closed by it.  A download that gave the library a file
  * by any import of it is never refused so (the run of an album does not end
  * one so; this is the last line): the grab closes, the release is not put
@@ -1204,6 +1205,7 @@ handle_refused(
 		const gchar *said = axis_db_result_get_text(rows, i, 2);
 		gboolean filed = g_strcmp0(axis_db_result_get_text(rows, i, 3), "t") == 0;
 		AxisAcquireFailure failure;
+		AxisAcquireOwnFailure own;
 		gboolean handled = FALSE;
 		gboolean ok;
 
@@ -1215,7 +1217,19 @@ handle_refused(
 			axis_acquire_text_cut(said != NULL ? said : "Its import refused it.", 900);
 		failure.remove = !filed;
 		failure.retry = TRUE;
-		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
+		memset(&own, 0, sizeof(own));
+		ok = filed || self->info->own_refusal == NULL || self->info->own_refusal(self->data, row_int(rows, i, 0), &own, error);
+		if (ok && own.answer == AXIS_ACQUIRE_ANSWER_GIVEN) {
+			failure.block_reason = !own.block ? NULL : own.reason != NULL ? own.reason : "refused";
+			failure.block_until_us = own.block ? own.until_us : 0;
+			failure.retry = own.retry;
+			if (own.text != NULL) {
+				g_free(failure.text);
+				failure.text = g_steal_pointer(&own.text);
+			}
+		}
+		g_free(own.text);
+		ok = ok && axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
 			report, error);
 		if (ok && handled)
 			g_message("%s: grab %" G_GINT64_FORMAT ": %s", self->info->module, row_int(rows, i, 0), failure.text);

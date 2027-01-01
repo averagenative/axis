@@ -613,7 +613,7 @@ send_batch(
 				return FALSE;
 			}
 			/* (With an earlier disc taken back it is not as if nothing was asked.) */
-			why = g_error_new_literal(AXIS_DOWNLOAD_ERROR, n == 1 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_UNDONE,
+			why = g_error_new_literal(AXIS_DOWNLOAD_ERROR, n == 1 ? AXIS_DOWNLOAD_ERROR_BUSY : AXIS_DOWNLOAD_ERROR_BUSY_PART,
 				"slskd is busy with other requests");
 			return not_taken(conn, parts, n - 1, why, error);
 		default:

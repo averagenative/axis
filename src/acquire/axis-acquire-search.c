@@ -713,6 +713,7 @@ send_release(
 	}
 	if (g->later != NULL && g->later->hold &&
 	    (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY) ||
+	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_BUSY_PART) ||
 	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_SETUP) ||
 	     g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_AUTH))) {
 		*result = AXIS_ACQUIRE_GRAB_IN_FLIGHT;
@@ -734,7 +735,8 @@ send_release(
 	} else if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
 	           g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED)) {
 		*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
-		block = "refused";
+		/* (A caller that holds its claims says itself what that means.) */
+		block = g->later != NULL && g->later->hold ? NULL : "refused";
 		*problem = sentence("the download client refused it: ", failure->message);
 	} else {
 		*result = AXIS_ACQUIRE_GRAB_CLIENT_ERROR;

@@ -154,11 +154,13 @@ typedef struct
 	GArray          *counted_songs;	/* gint64: the counted release's recordings */
 	AxisMusicFormat  formats[AXIS_MUSIC_MAX_FORMATS];
 	guint            n_formats;
-	guint            n_preferred;	/* the first of them */
 	/* What the sizes of a folder of Soulseek's gave, which it was grabbed for;
 	 * AXIS_MUSIC_FORMAT_NONE for every other download. */
 	AxisMusicFormat  grabbed_as;
-	gboolean         waited;	/* and the profile's wait for a preferred format is over */
+	/* (Out of the decision.)  What its files are, when they are refused for being
+	 * less than that; the rate is 0 when it is not known. */
+	AxisMusicFormat  found_as;
+	gint             found_kbps;
 	AxisMusicSource  source;
 	/* (Stage 4.)  The album's folder as recorded (music_album.folder,
 	 * stored, nullable), the folders of the person's that hold songs of the
@@ -1251,7 +1253,7 @@ resolve(
 	        " (SELECT string_agg(coalesce(c.credited, ar.name) || coalesce(c.join_phrase, ''), '' ORDER BY c.position)"
 	        "  FROM meta_music_credit c JOIN meta_music_artist ar ON ar.id = c.artist_id WHERE c.title_id = t.id),"
 	        " coalesce((SELECT c.artist_id FROM meta_music_credit c WHERE c.title_id = t.id ORDER BY c.position"
-	        "  LIMIT 1), 0), p.preferred"
+	        "  LIMIT 1), 0)"
 	        " FROM music_album a JOIN meta_title t ON t.id = a.title_id JOIN music_profile p ON p.id = a.profile_id"
 	        " LEFT JOIN meta_music_group g ON g.title_id = t.id"
 	        " LEFT JOIN meta_music_release cr ON cr.id = a.chosen_release_id"
@@ -1273,7 +1275,6 @@ resolve(
 	album->root_id = row_int(row, 0, 3);
 	album->profile = g_strdup(axis_db_result_get_text(row, 0, 4));
 	read_formats(album, axis_db_result_get_text(row, 0, 5));
-	album->n_preferred = MIN((guint)MAX(row_int(row, 0, 16), 0), album->n_formats);
 	album->chosen = row_bool(row, 0, 8) ? row_int(row, 0, 7) : 0;
 	album->counted = axis_meta_music_counted_release(album->chosen, row_int(row, 0, 9), row_int(row, 0, 10));
 	album->group_mbid = g_strdup(axis_db_result_get_text(row, 0, 11));
@@ -1285,16 +1286,6 @@ resolve(
 	album->source = AXIS_MUSIC_SOURCE_NONE;
 	if (soulseek && axis_db_result_get_text(grab, 0, 7) != NULL)
 		album->grabbed_as = axis_music_format_from_key(axis_db_result_get_text(grab, 0, 7));
-	if (album->grabbed_as != AXIS_MUSIC_FORMAT_NONE) {
-		g_autoptr(AxisDbResult) wait = NULL;
-
-		/* (As the search counts it: from the album's first search.) */
-		if (!axis_db_conn_exec(conn, "SELECT p.wait_days <= 0 OR coalesce(a.waiting_since + p.wait_days * interval '1 day'"
-		        " <= now(), false) FROM music_album a JOIN music_profile p ON p.id = a.profile_id WHERE a.id = $1::bigint", 1,
-		        params, &wait, error))
-			return FALSE;
-		album->waited = axis_db_result_get_n_rows(wait) > 0 && row_bool(wait, 0, 0);
-	}
 	if (target->grab_release != NULL) {
 		/* (Of a person's folder, its own name alone: what is above it, and whose
 		 * it is, says nothing of the release.) */
@@ -1799,27 +1790,12 @@ files_format(
 	return deep > plain ? AXIS_MUSIC_FORMAT_ALAC_24 : AXIS_MUSIC_FORMAT_ALAC;
 }
 
-/* Whether files that are @is are less than @than, which they were taken for. */
-static gboolean
-less_than(
-	AxisMusicFormat is,
-	AxisMusicFormat than
-){
-	/* (MP3 320, V0 and the rest are in the order of their rates.) */
-	if (axis_music_format_mp3(is) && axis_music_format_mp3(than))
-		return is > than;
-	if (is == AXIS_MUSIC_FORMAT_FLAC)
-		return than == AXIS_MUSIC_FORMAT_FLAC_24;
-	if (is == AXIS_MUSIC_FORMAT_ALAC)
-		return than == AXIS_MUSIC_FORMAT_ALAC_24;
-	return is == AXIS_MUSIC_FORMAT_AAC && axis_music_format_lossless(than);
-}
-
-/* Whether a folder of Soulseek's, which was taken for a format that the profile
- * prefers by its sizes and its peer's claims, is less than that and of none
- * that it prefers, while the album still waits for a preferred one: the profile
- * does not take it yet, as it would not have at the search, and an album that is
- * filed is never replaced.  *@is: what its files are. */
+/* Whether a folder of Soulseek's is less than its sizes and its peer's claims
+ * gave, and the profile ranks what its files are below what it was taken for, or
+ * does not take it at all.  It is then not filed for this grab, whether a wait
+ * runs or not: an album that is filed is never replaced, and only a search knows
+ * what else is on offer.  *@is: what its files are, by which its folder is ranked
+ * from then on; the search takes it again when the profile chooses it as that. */
 static gboolean
 below_grab(
 	const Album                *album,
@@ -1829,27 +1805,23 @@ below_grab(
 	AxisMusicFormat            *is,
 	gint                       *kbps
 ){
-	gboolean was_preferred = FALSE;
-	guint i;
+	AxisMusicRules rules;
+	gint taken;
+	gint place;
 
 	if (album->grabbed_as == AXIS_MUSIC_FORMAT_NONE)
 		return FALSE;
 	*kbps = mean_kbps(files, audio);
 	*is = files_format(files, audio, family, *kbps);
-	if (*is == AXIS_MUSIC_FORMAT_NONE || !less_than(*is, album->grabbed_as))
+	if (*is == AXIS_MUSIC_FORMAT_NONE || !axis_music_format_less(*is, album->grabbed_as))
 		return FALSE;
-	for (i = 0; i < album->n_preferred; i++) {
-		AxisMusicFormat format = album->formats[i];
-
-		if (format == *is)
-			return FALSE;
-		/* (One that is no class by its rate has its least rate alone.) */
-		if (family == FAMILY_MP3 && axis_music_format_mp3(format) && format != AXIS_MUSIC_FORMAT_MP3_320 &&
-		    format != AXIS_MUSIC_FORMAT_MP3_V0 && *kbps >= axis_music_formats_floor(album->formats, album->n_formats, format))
-			return FALSE;
-		was_preferred = was_preferred || format == album->grabbed_as;
-	}
-	return was_preferred && !album->waited;
+	/* (The places that the search gives them.) */
+	memset(&rules, 0, sizeof(rules));
+	rules.n_formats = album->n_formats;
+	memcpy(rules.formats, album->formats, sizeof(rules.formats));
+	taken = axis_music_rules_place(&rules, album->grabbed_as);
+	place = axis_music_rules_place(&rules, *is);
+	return place < 0 || (taken >= 0 && place > taken);
 }
 
 /*
@@ -2471,9 +2443,12 @@ decide_files(
 				is == AXIS_MUSIC_FORMAT_FLAC || is == AXIS_MUSIC_FORMAT_ALAC ? g_strdup_printf("%s at 16 bits",
 				family_names[family]) : g_strdup(family_names[family]);
 
-			refuse(verdict, "Its files are %s; it was offered as %s, which it was taken for, and the format profile %s still "
-				"waits for a format that it prefers.", what, axis_music_format_label(album->grabbed_as),
-				album->profile != NULL ? album->profile : "of the album");
+			refuse(verdict, "Its files are %s; it was offered as %s, which it was taken for. Axis ranks that folder by what "
+				"its files are from now on, and fetches it again only when it is the best that the format profile %s takes.",
+				what, axis_music_format_label(album->grabbed_as), album->profile != NULL ? album->profile : "of the album");
+			verdict->no_block = TRUE;
+			album->found_as = is;
+			album->found_kbps = family == FAMILY_MP3 || family == FAMILY_AAC ? kbps : 0;
 			return;
 		}
 	}
@@ -3225,6 +3200,30 @@ replace_go_on(
 	verdict->outcome = AXIS_IMPORT_ALBUM_TAKE;
 }
 
+/* What the files of the folder of Soulseek's that @grab_id fetched were found to
+ * be, for the searches after this.  Before the refusal: without it, the refusal
+ * would be one of the folder itself, for good. */
+static void
+note_found(
+	AxisMusic               *self,
+	gint64                   grab_id,
+	const Album             *album,
+	AxisImportAlbumVerdict  *verdict
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *grab = int_text(grab_id);
+	g_autofree gchar *format = axis_music_format_key(album->found_as);
+	g_autofree gchar *kbps = album->found_kbps > 0 ? int_text(album->found_kbps) : NULL;
+	const gchar *params[3] = { grab, format, kbps };
+
+	if (axis_db_pool_exec(self->pool, "UPDATE music_soulseek_fetch SET found_format = $2, found_kbps = $3::integer"
+	        " WHERE grab_id = $1::bigint", 3, params, NULL, &error))
+		return;
+	g_warning("music: what the files of a folder from Soulseek are could not be recorded: %s", error->message);
+	hold(verdict, "music_not_noted", g_strdup("What its files are could not be recorded. Retry the import."));
+	verdict->outcome = AXIS_IMPORT_ALBUM_BLOCK;
+}
+
 static void
 album_decide(
 	gpointer                    data,
@@ -3237,9 +3236,11 @@ album_decide(
 	Album *album = target->owner_data;
 	const gchar *code;
 
-	(void)data;
+	album->found_as = AXIS_MUSIC_FORMAT_NONE;
 	if (album->replace == NULL) {
 		decide_files(target, files, n_files, overrides, verdict);
+		if (album->found_as != AXIS_MUSIC_FORMAT_NONE)
+			note_found(data, target->grab_id, album, verdict);
 		return;
 	}
 	/* Replacing the album's files (task 8.15): only files that surely are the
@@ -3250,6 +3251,8 @@ album_decide(
 		return;
 	}
 	decide_files(target, files, n_files, NULL, verdict);
+	if (album->found_as != AXIS_MUSIC_FORMAT_NONE)
+		note_found(data, target->grab_id, album, verdict);
 	code = verdict->code;
 	if (verdict->outcome == AXIS_IMPORT_ALBUM_TAKE)
 		replace_pair(album, files, n_files, verdict);

@@ -336,6 +336,15 @@ axis_music_formats_floor(
 	AxisMusicFormat        format
 );
 
+/* Whether files that are @is are less than @than, which they were taken for: of
+ * one kind of file, a lossy one for a lossless, 16 bits for more, an MP3 album
+ * of a lower class. */
+gboolean
+axis_music_format_less(
+	AxisMusicFormat is,
+	AxisMusicFormat than
+);
+
 /* A format as a word of small letters, digits and '_' ("flac", "flac_24_bit",
  * "mp3_v0"), and back: %AXIS_MUSIC_FORMAT_NONE for a word that is none. */
 gchar *
