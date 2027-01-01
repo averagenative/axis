@@ -36,6 +36,7 @@
 #include "web/axis-web-indexers.h"
 #include "web/axis-web-jobs.h"
 #include "modules/books/axis-books-follows.h"
+#include "modules/music/axis-music.h"
 #include "web/axis-web-meta.h"
 #include "web/axis-web-quality.h"
 #include "web/axis-web-settings.h"
@@ -64,6 +65,7 @@ typedef struct
 	gchar              *sam;
 	gint64              marked_root;
 	AxisTestOpenLibrary *library;	/* (nullable) WITH_BOOKS */
+	AxisMusic           *music;	/* (nullable) WITH_MUSIC */
 	gboolean            real;
 } Fixture;
 
@@ -78,6 +80,9 @@ typedef struct
  * answers for books (tests/axis-test-books.h).  Without it the module is
  * there and off, as in a new installation. */
 #define WITH_BOOKS     3
+/* The fixture with a Music module, on (add-title-search-api: the Defaults
+ * card's row for albums added through the API). */
+#define WITH_MUSIC     4
 #define ADMIN_PASSWORD "a made-up password of the tests"
 
 /* The cookies a reply sets, as a Cookie header's value, added to @have
@@ -193,6 +198,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), r->tv, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), r->books, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_requests_get_module(), r->requests, &error));
+	if (GPOINTER_TO_UINT(data) == WITH_MUSIC) {
+		fx->music = axis_music_new(r->t->pool, r->settings, r->meta, r->indexers, r->downloads, r->t->storage);
+		g_assert_true(axis_module_registry_register(fx->registry, axis_music_get_module(), fx->music, &error));
+		axis_requests_set_music(r->requests, fx->music);
+	}
 	fx->hub = axis_web_hub_new(NULL);
 	fx->jobs = axis_web_jobs_new(r->t->pool, fx->hub);
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_jobs_get_module(), fx->jobs, &error));
@@ -225,6 +235,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
 	if (fx->library != NULL)
 		g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
+	if (fx->music != NULL)
+		g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, TRUE, &error));
 	g_assert_no_error(error);
 	/* The sessions' accounts are the database's, by their ids: the first
 	 * three accounts of each, made in the same order. */
@@ -269,6 +281,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_movies_stop(fx->r->movies);
 	axis_tv_stop(fx->r->tv);
 	axis_books_stop(fx->r->books);
+	if (fx->music != NULL)
+		axis_music_stop(fx->music);
 	axis_web_meta_stop(fx->meta_ui);
 	axis_web_downloads_stop(fx->downloads_ui);
 	axis_web_indexers_stop(fx->indexers_ui);
@@ -291,6 +305,10 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->admin);
 	g_free(fx->robin);
 	g_free(fx->sam);
+	if (fx->music != NULL) {
+		axis_requests_set_music(fx->r->requests, NULL);
+		axis_music_unref(fx->music);
+	}
 	axis_test_requests_free(fx->r);
 	axis_test_openlibrary_free(fx->library);
 	axis_test_log_reset();
@@ -2397,6 +2415,52 @@ test_book_settings(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* (add-title-search-api.)  The Defaults card's row for albums added through
+ * the API: shown and saved while Music is on, and kept by a form drawn while
+ * it is off. */
+static void
+test_music_defaults(Fixture *fx, gconstpointer data)
+{
+	gint64 folder = axis_test_library_add_root(fx->r->t, fx->r->volume_id, fx->r->disk, "music", AXIS_MEDIA_MUSIC);
+	gint64 profile = N("SELECT id FROM music_profile ORDER BY id LIMIT 1");
+	g_autofree gchar *defaults = g_strdup_printf("movies_root=&music_root=%" G_GINT64_FORMAT "&music_profile=%"
+		G_GINT64_FORMAT, folder, profile);
+	g_autofree gchar *wrong = g_strdup_printf("music_root=%" G_GINT64_FORMAT "&music_profile=%" G_GINT64_FORMAT,
+		fx->r->films_root, profile);
+	g_autoptr(GError) error = NULL;
+	AxisRequestDefaults read;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_contains(reply.body, "Music folder for albums added through the API");
+	assert_contains(reply.body, "Format profile for albums added through the API");
+	axis_test_reply_clear(&reply);
+	/* A folder of films is no place for an album. */
+	reply = post_as(fx, fx->admin, "/requests", "/requests/defaults", wrong);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", "/requests/defaults", defaults);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_requests_get_defaults(fx->r->requests, &read, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(read.music_root, ==, folder);
+	g_assert_cmpint(read.music_profile, ==, profile);
+	g_assert_true(read.music_ok);
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_MUSIC_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_lacks(reply.body, "albums added through the API");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", "/requests/defaults", "movies_root=");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_requests_get_defaults(fx->r->requests, &read, &error));
+	g_assert_cmpint(read.music_root, ==, folder);
+	g_assert_true(read.music_ok);
+}
+
 /* Scenarios: The module is off; On again; Declined meanwhile, on the pages. */
 static void
 test_book_off(Fixture *fx, gconstpointer data)
@@ -2584,6 +2648,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/requests/book/rows", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_rows);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/book/read", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_read);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/book/settings", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_settings);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/music/defaults", Fixture, GUINT_TO_POINTER(WITH_MUSIC), test_music_defaults);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/book/off", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_off);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/book/attention", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_attention);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/book/share", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_share);

@@ -3671,7 +3671,7 @@ test_api_listener_and_page(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Read, act and replace originals");
 	assert_contains(reply.body, "which deletes each original");
 	assert_contains(reply.body, "value=\"add\"");
-	assert_contains(reply.body, "Read and add titles: it may also add movies and series");
+	assert_contains(reply.body, "Read and add titles: it may also add movies, series, books and albums");
 	axis_test_reply_clear(&reply);
 	/* A scope the form does not offer: nothing is made. */
 	reply = post_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH "/tokens", "name=home-agent&scope=delete&days=90");

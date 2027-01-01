@@ -1587,8 +1587,10 @@ axis_requests_defaults_read(
 	g_autofree gchar *series_profile = NULL;
 	g_autofree gchar *books_root = NULL;
 	g_autofree gchar *books_profile = NULL;
+	g_autofree gchar *music_root = NULL;
+	g_autofree gchar *music_profile = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[6];
+	const gchar *params[8];
 
 	memset(defaults, 0, sizeof(*defaults));
 	defaults->movies_root = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MOVIES_ROOT, 0);
@@ -1597,12 +1599,16 @@ axis_requests_defaults_read(
 	defaults->series_profile = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_SERIES_PROFILE, 0);
 	defaults->books_root = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_BOOKS_ROOT, 0);
 	defaults->books_profile = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_BOOKS_PROFILE, 0);
+	defaults->music_root = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MUSIC_ROOT, 0);
+	defaults->music_profile = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MUSIC_PROFILE, 0);
 	params[0] = movies_root = axis_requests_int_text(defaults->movies_root);
 	params[1] = movies_profile = axis_requests_int_text(defaults->movies_profile);
 	params[2] = series_root = axis_requests_int_text(defaults->series_root);
 	params[3] = series_profile = axis_requests_int_text(defaults->series_profile);
 	params[4] = books_root = axis_requests_int_text(defaults->books_root);
 	params[5] = books_profile = axis_requests_int_text(defaults->books_profile);
+	params[6] = music_root = axis_requests_int_text(defaults->music_root);
+	params[7] = music_profile = axis_requests_int_text(defaults->music_profile);
 	/* A default that was set and whose folder or profile was removed since
 	 * is gone: a request then waits, and its page says why.  (A Books folder
 	 * that became an import folder or a Calibre library is no place for a
@@ -1614,7 +1620,9 @@ axis_requests_defaults_read(
 	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint),"
 	        " EXISTS (SELECT 1 FROM library_root WHERE id = $5::bigint AND media_type = 'books'"
 	        "  AND mode IN ('keep', 'handover')),"
-	        " EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint)", 6, params, &result, error))
+	        " EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint),"
+	        " EXISTS (SELECT 1 FROM library_root WHERE id = $7::bigint AND media_type = 'music'),"
+	        " EXISTS (SELECT 1 FROM music_profile WHERE id = $8::bigint)", 8, params, &result, error))
 		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, &defaults->movies_root_ok);
 	axis_db_result_get_boolean(result, 0, 1, &defaults->movies_profile_ok);
@@ -1622,9 +1630,12 @@ axis_requests_defaults_read(
 	axis_db_result_get_boolean(result, 0, 3, &defaults->series_profile_ok);
 	axis_db_result_get_boolean(result, 0, 4, &defaults->books_root_ok);
 	axis_db_result_get_boolean(result, 0, 5, &defaults->books_profile_ok);
+	axis_db_result_get_boolean(result, 0, 6, &defaults->music_root_ok);
+	axis_db_result_get_boolean(result, 0, 7, &defaults->music_profile_ok);
 	defaults->movies_ok = defaults->movies_root_ok && defaults->movies_profile_ok;
 	defaults->series_ok = defaults->series_root_ok && defaults->series_profile_ok;
 	defaults->books_ok = defaults->books_root_ok && defaults->books_profile_ok;
+	defaults->music_ok = defaults->music_root_ok && defaults->music_profile_ok;
 	return TRUE;
 }
 

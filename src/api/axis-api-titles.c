@@ -17,6 +17,14 @@
  * (api/axis-api-limits.h).  They are asked twice: before the details
  * provider is, so that a token with no room left costs it nothing, and under
  * the title's lock, where what will be added is counted before it is.
+ *
+ * (add-title-search-api.)  add_book and add_album take the stored title that
+ * search_titles gave: a book is placed by axis_requests_add_decided() as an
+ * approval of a request for it places one, and an album by
+ * axis_requests_add_album_decided() with the defaults for albums added through
+ * the API.  Each counts one title and one search.  Every add takes "for": who
+ * the client asks for, added to the actor ("alice via API (lattice) for
+ * @sam:matrix.example.com") in the title's history, and written nowhere else.
  */
 
 #include "api/axis-api-private.h"
@@ -206,6 +214,18 @@ answer_title(
 	axis_api_call_answer(call, json_builder_get_root(b));
 }
 
+/* Who added it, as the title's history says: the actor, and whom the client
+ * asks for when it said.  (The reader bounded and cleaned "for".) */
+static gchar *
+actor_of(AxisApiCall *call)
+{
+	const gchar *asked_for = axis_api_call_has(call, "for") ? axis_api_call_string(call, "for") : NULL;
+
+	if (asked_for == NULL || asked_for[0] == '\0')
+		return g_strdup(axis_api_call_actor(call));
+	return g_strdup_printf("%s for %s", axis_api_call_actor(call), asked_for);
+}
+
 /* #AxisRequestsAdmitFunc: counted now, or the call is answered. */
 static gboolean
 admit(
@@ -280,6 +300,7 @@ add_title(
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GArray) seasons = NULL;
 	g_auto(AxisRequestPlaced) placed = { 0 };
+	g_autofree gchar *actor = actor_of(call);
 	AxisRequestDecided decided;
 	AxisMetaTitleAnswer answer;
 	AxisMetaTitle *title;
@@ -310,7 +331,7 @@ add_title(
 	decided.kind = kind;
 	decided.title_id = title->id;
 	decided.seasons = seasons;
-	decided.user = axis_api_call_actor(call);
+	decided.user = actor;
 	decided.admit = admit;
 	decided.admit_data = call;
 	if (!axis_requests_add_decided(engine->requests, &decided, &placed, &error)) {
@@ -342,4 +363,160 @@ void
 axis_api_op_add_series(AxisApiCall *call)
 {
 	add_title(call, AXIS_REQUEST_SERIES);
+}
+
+/* ── A book and an album (add-title-search-api) ─────────────────── */
+
+/* The answer of add_book or add_album: @member "book" or "album". */
+static void
+answer_stored(
+	AxisApiCall         *call,
+	const gchar         *member,
+	const gchar         *page_prefix,
+	gint64               managed_id,
+	const AxisMetaTitle *title,
+	gboolean             added
+){
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	g_autofree gchar *page = g_strdup_printf("%s%" G_GINT64_FORMAT, page_prefix, managed_id);
+
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, member);
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "kind");
+	json_builder_add_string_value(b, member);
+	json_builder_set_member_name(b, "id");
+	json_builder_add_int_value(b, managed_id);
+	json_builder_set_member_name(b, "title_id");
+	json_builder_add_int_value(b, title->id);
+	json_builder_set_member_name(b, "name");
+	json_builder_add_string_value(b, title->title != NULL ? title->title : "");
+	json_builder_set_member_name(b, "year");
+	if (title->year > 0)
+		json_builder_add_int_value(b, title->year);
+	else
+		json_builder_add_null_value(b);
+	json_builder_set_member_name(b, "added");
+	json_builder_add_boolean_value(b, added);
+	json_builder_set_member_name(b, "page");
+	json_builder_add_string_value(b, page);
+	json_builder_end_object(b);
+	json_builder_end_object(b);
+	axis_api_call_answer(call, json_builder_get_root(b));
+}
+
+/* What adding a book or an album failed with. */
+static void
+answer_stored_failure(
+	AxisApiCall              *call,
+	gboolean                  book,
+	const AxisRequestPlaced  *placed,
+	const GError             *error
+){
+	switch (error->domain == AXIS_REQUESTS_ERROR ? error->code : -1) {
+	case AXIS_REQUESTS_ERROR_OFF:
+		axis_api_call_error(call, 409, "module-off", "The Requests module is switched off. It holds the library "
+			"folders and profiles that titles are added with.", NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_KIND_OFF:
+		axis_api_call_error(call, 409, "module-off", book ? "The Books module is switched off." :
+			"The Music module is switched off.", NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_INVALID:
+		axis_api_call_error(call, 409, book ? "not-a-book" : "not-an-album", book ? "The stored title is not a book. "
+			"Nothing was added." : "The stored title is not an album. Nothing was added.", "title_id");
+		return;
+	case AXIS_REQUESTS_ERROR_CLOSED:
+		axis_api_call_error(call, 409, "closed", "An administrator closed this title to requests. Nothing was added.",
+			NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_SAME_BOOK:
+		axis_api_call_error_id(call, 409, "looks-alike", "It looks like the same book as another that Books has, or "
+			"that is asked for: id is that one's stored title. A person decides that on Axis's pages. Nothing was "
+			"added.", placed->alike_title_id);
+		return;
+	case AXIS_REQUESTS_ERROR_PLACEMENT:
+		axis_api_call_error(call, 409, "needs-placement", book ? "Set a library folder and a format profile for "
+			"requested books first (Media, Requests, Defaults)." : "Set a Music folder and a format profile for "
+			"albums added through the API first (Media, Requests, Defaults).", NULL);
+		return;
+	case AXIS_REQUESTS_ERROR_NOT_ADMITTED:
+		/* Answered by admit(). */
+		return;
+	default:
+		axis_api_call_did_not_say(call);
+		axis_api_call_busy(call, error);
+		return;
+	}
+}
+
+static void
+add_stored(
+	AxisApiCall *call,
+	gboolean     book
+){
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	gint64 title_id = axis_api_call_integer(call, "title_id", 0);
+	g_autofree gchar *target = g_strdup_printf("%s title:%" G_GINT64_FORMAT, book ? "book" : "album", title_id);
+	g_autofree gchar *actor = actor_of(call);
+	g_autoptr(AxisMetaTitle) title = NULL;
+	g_autoptr(GError) error = NULL;
+	g_auto(AxisRequestPlaced) placed = { 0 };
+	gboolean ok;
+
+	axis_api_call_set_target(call, target);
+	if (engine->requests == NULL || engine->meta == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	title = axis_api_title_load(call, title_id);
+	if (title == NULL)
+		return;
+	if (title->kind != (book ? AXIS_META_KIND_BOOK : AXIS_META_KIND_ALBUM)) {
+		axis_api_call_error(call, 409, book ? "not-a-book" : "not-an-album", book ? "The stored title is not a book. "
+			"Nothing was added." : "The stored title is not an album. Nothing was added.", "title_id");
+		return;
+	}
+	/* What may be added is asked first, so that a token with no room left
+	 * costs nothing; a title Axis has is counted by neither. */
+	if (!axis_api_call_room(call, 1, 1, FALSE))
+		return;
+	if (book) {
+		AxisRequestDecided decided;
+
+		memset(&decided, 0, sizeof(decided));
+		decided.kind = AXIS_REQUEST_BOOK;
+		decided.title_id = title_id;
+		decided.user = actor;
+		decided.admit = admit;
+		decided.admit_data = call;
+		ok = axis_requests_add_decided(engine->requests, &decided, &placed, &error);
+	} else {
+		ok = axis_requests_add_album_decided(engine->requests, title_id, actor, admit, call, &placed, &error);
+	}
+	if (!ok) {
+		answer_stored_failure(call, book, &placed, error);
+	} else if (placed.problem != NULL) {
+		/* A module's sentence may name the title: the log has it, and the
+		 * answer is Axis's own. */
+		g_message("API: %s could not be added: %s", target, placed.problem);
+		axis_api_call_error(call, 409, "refused", book ? "The Books module refused to add the book. Axis's log says "
+			"why." : "The Music module refused to add the album. Axis's log says why.", NULL);
+	} else {
+		axis_api_call_did(call, placed.added ? 1 : 0, placed.searches);
+		answer_stored(call, book ? "book" : "album", book ? "/books/" : "/music/albums/", placed.managed_id, title,
+			placed.added);
+	}
+}
+
+void
+axis_api_op_add_book(AxisApiCall *call)
+{
+	add_stored(call, TRUE);
+}
+
+void
+axis_api_op_add_album(AxisApiCall *call)
+{
+	add_stored(call, FALSE);
 }

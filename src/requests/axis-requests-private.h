@@ -28,6 +28,7 @@ struct _AxisRequests
 	AxisMovies         *movies;
 	AxisTv             *tv;
 	AxisBooks          *books;
+	AxisMusic          *music;	/* (nullable) axis_requests_set_music() */
 	AxisStorage        *storage;
 	AxisQualityStore   *quality;
 	AxisModuleRegistry *registry;

@@ -748,6 +748,206 @@ place_decided(
 	return TRUE;
 }
 
+/* ── A book and an album decided elsewhere (add-title-search-api) ─── */
+
+typedef struct
+{
+	const AxisRequestDecided *decided;
+	AxisRequestPlaced        *placed;
+} DecidedBook;
+
+/*
+ * The transaction of a book decided elsewhere, under the title's lock: as an
+ * approval of a request for it, with nothing that a person was shown, so a
+ * book that looks like another is refused and the other is named.
+ */
+static gboolean
+decided_book_body(
+	AxisRequests  *self,
+	AxisDbConn    *conn,
+	gpointer       data,
+	GError       **error
+){
+	DecidedBook *work = data;
+	const AxisRequestDecided *decided = work->decided;
+	AxisRequestPlaced *placed = work->placed;
+	g_autofree gchar *title = axis_requests_int_text(decided->title_id);
+	g_autofree gchar *how = g_strdup_printf("Added through the API: %s.", decided->user);
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GArray) mine = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) others = NULL;
+	g_autoptr(GHashTable) alike = NULL;
+	g_autoptr(GError) local = NULL;
+	const gchar *params[] = { title };
+	const GPtrArray *found;
+	AxisRequestDefaults defaults;
+	AxisBooksAdd add;
+	gint64 root_id = 0;
+	gint64 profile_id = 0;
+
+	if (!axis_requests_lock_title(conn, decided->title_id, error) ||
+	    !axis_db_conn_exec(conn, "SELECT (SELECT id FROM book WHERE title_id = $1::bigint),"
+	        " EXISTS (SELECT 1 FROM request_closed_title WHERE title_id = $1::bigint)", 1, params, &result, error))
+		return FALSE;
+	if (!axis_db_result_is_null(result, 0, 0)) {
+		/* Managed already: left as it is, stopped or not. */
+		axis_db_result_get_int64(result, 0, 0, &placed->managed_id);
+		return TRUE;
+	}
+	{
+		gboolean closed = FALSE;
+
+		axis_db_result_get_boolean(result, 0, 1, &closed);
+		if (closed)
+			return refuse(error, AXIS_REQUESTS_ERROR_CLOSED, "the title is closed to requests");
+	}
+	if (!axis_requests_defaults_read(self, conn, &defaults, error))
+		return FALSE;
+	if (!axis_requests_default_of(&defaults, AXIS_REQUEST_BOOK, &root_id, &profile_id))
+		return refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, "set a library folder and a format profile for requested "
+			"books");
+	g_array_append_val(mine, decided->title_id);
+	if (!axis_requests_compared_books(conn, decided->title_id, &others, error) ||
+	    !axis_books_find_alike(self->books, conn, mine, others, &alike, error))
+		return FALSE;
+	found = g_hash_table_lookup(alike, &decided->title_id);
+	if (found != NULL && found->len > 0) {
+		placed->alike_title_id = ((const AxisBooksAlike *)g_ptr_array_index(found, 0))->title_id;
+		return refuse(error, AXIS_REQUESTS_ERROR_SAME_BOOK, "it looks like the same book as another that Axis has "
+			"or that is asked for");
+	}
+	if (decided->admit != NULL && !decided->admit(1, 1, decided->admit_data))
+		return refuse(error, AXIS_REQUESTS_ERROR_NOT_ADMITTED, "no more may be added now");
+	memset(&add, 0, sizeof(add));
+	add.title_id = decided->title_id;
+	add.root_id = root_id;
+	add.profile_id = profile_id;
+	add.monitored = TRUE;
+	add.how = how;
+	if (axis_books_add_on(self->books, conn, &add, decided->user, &placed->managed_id, &local)) {
+		placed->added = TRUE;
+		placed->searches = 1;
+		return TRUE;
+	}
+	/* (Books refused it with nothing written: the transaction ends well, and
+	 * the caller says why.) */
+	if (local->domain == AXIS_BOOKS_ERROR && !is_database_error(local)) {
+		placed->managed_id = 0;
+		placed->problem = sentence(local->message);
+		return TRUE;
+	}
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
+}
+
+static gboolean
+add_decided_book(
+	AxisRequests              *self,
+	const AxisRequestDecided  *decided,
+	AxisRequestPlaced         *placed,
+	GError                   **error
+){
+	g_autoptr(GError) local = NULL;
+	DecidedBook work = { decided, placed };
+	gint64 managed_id = 0;
+
+	if (!find_managed(self, AXIS_REQUEST_BOOK, decided->title_id, &managed_id, error))
+		return FALSE;
+	/* Its whole record and a cover first, with no connection held; a
+	 * provider that does not answer in time leaves what is stored. */
+	if (managed_id == 0 && !axis_books_add_prepare(self->books, 0, decided->title_id, &local)) {
+		if (g_error_matches(local, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND) ||
+		    g_error_matches(local, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID))
+			return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the title is not a book");
+		g_debug("requests: a book's record was not read before its add: %s", local->message);
+	}
+	if (!in_transaction(self, "adding a book decided elsewhere", decided_book_body, &work, error))
+		return FALSE;
+	if (placed->problem == NULL && placed->managed_id == 0)
+		placed->problem = g_strdup("It could not be added.");
+	return TRUE;
+}
+
+gboolean
+axis_requests_add_album_decided(
+	AxisRequests           *self,
+	gint64                  title_id,
+	const gchar            *user,
+	AxisRequestsAdmitFunc   admit,
+	gpointer                admit_data,
+	AxisRequestPlaced      *placed,
+	GError                **error
+){
+	g_autofree gchar *title = axis_requests_int_text(title_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) local = NULL;
+	const gchar *params[] = { title };
+	AxisRequestDefaults defaults;
+	AxisMusicAdd add;
+	AxisDbConn *lock;
+	gboolean ok = FALSE;
+
+	g_return_val_if_fail(self != NULL && placed != NULL, FALSE);
+
+	memset(placed, 0, sizeof(*placed));
+	placed->seasons = g_array_new(FALSE, FALSE, sizeof(gint));
+	if (!axis_requests_is_on(self))
+		return refuse(error, AXIS_REQUESTS_ERROR_OFF, "the Requests module is switched off");
+	if (!axis_requests_music_on(self))
+		return refuse(error, AXIS_REQUESTS_ERROR_KIND_OFF, "the Music module is switched off");
+	lock = axis_requests_lock_placing(self, title_id, error);
+	if (lock == NULL)
+		return FALSE;
+	if (!axis_db_pool_exec(self->pool, "SELECT t.kind = 'album', (SELECT a.id FROM music_album a WHERE a.title_id = t.id)"
+	        " FROM meta_title t WHERE t.id = $1::bigint", 1, params, &result, error))
+		goto out;
+	if (axis_db_result_get_n_rows(result) == 0 || g_strcmp0(axis_db_result_get_text(result, 0, 0), "t") != 0) {
+		refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the title is not an album");
+		goto out;
+	}
+	if (!axis_db_result_is_null(result, 0, 1)) {
+		/* Music has it: left as it is, Get this album on or off. */
+		axis_db_result_get_int64(result, 0, 1, &placed->managed_id);
+		ok = TRUE;
+		goto out;
+	}
+	if (!axis_requests_get_defaults(self, &defaults, error))
+		goto out;
+	if (!defaults.music_ok) {
+		refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, "set a Music folder and a format profile for albums added "
+			"through the API");
+		goto out;
+	}
+	if (admit != NULL && !admit(1, 1, admit_data)) {
+		refuse(error, AXIS_REQUESTS_ERROR_NOT_ADMITTED, "no more may be added now");
+		goto out;
+	}
+	memset(&add, 0, sizeof(add));
+	add.title_id = title_id;
+	add.profile_id = defaults.music_profile;
+	add.root_id = defaults.music_root;
+	add.how = "request";
+	if (axis_music_add(self->music, &add, user, &placed->managed_id, &local)) {
+		placed->added = TRUE;
+		placed->searches = 1;
+		ok = TRUE;
+	} else if (g_error_matches(local, AXIS_MUSIC_ERROR, AXIS_MUSIC_ERROR_EXISTS) && placed->managed_id != 0) {
+		/* Added by someone else in this moment: that one is it. */
+		ok = TRUE;
+	} else if (local->domain == AXIS_MUSIC_ERROR) {
+		placed->managed_id = 0;
+		placed->problem = sentence(local->message);
+		ok = TRUE;
+	} else {
+		g_propagate_error(error, g_steal_pointer(&local));
+	}
+out:
+	axis_requests_unlock_placing(self, lock, title_id);
+	if (ok && placed->problem == NULL && placed->managed_id == 0)
+		placed->problem = g_strdup("It could not be added.");
+	return ok;
+}
+
 gboolean
 axis_requests_add_decided(
 	AxisRequests              *self,
@@ -759,12 +959,15 @@ axis_requests_add_decided(
 	gboolean ok;
 
 	g_return_val_if_fail(self != NULL && decided != NULL && placed != NULL, FALSE);
-	g_return_val_if_fail(decided->kind == AXIS_REQUEST_MOVIE || decided->kind == AXIS_REQUEST_SERIES, FALSE);
+	g_return_val_if_fail(decided->kind == AXIS_REQUEST_MOVIE || decided->kind == AXIS_REQUEST_SERIES ||
+		decided->kind == AXIS_REQUEST_BOOK, FALSE);
 
 	memset(placed, 0, sizeof(*placed));
 	placed->seasons = g_array_new(FALSE, FALSE, sizeof(gint));
 	if (!axis_requests_may_add_decided(self, decided->kind, error))
 		return FALSE;
+	if (decided->kind == AXIS_REQUEST_BOOK)
+		return add_decided_book(self, decided, placed, error);
 	/* Held until the placing is over, as an approval's is: two adds of one
 	 * title, or an add and an approval, wait for each other. */
 	lock = axis_requests_lock_placing(self, decided->title_id, error);
@@ -1633,22 +1836,24 @@ axis_requests_set_defaults(
 ){
 	static const gchar *const keys[] = {
 		AXIS_REQUESTS_SETTING_MOVIES_ROOT, AXIS_REQUESTS_SETTING_MOVIES_PROFILE, AXIS_REQUESTS_SETTING_SERIES_ROOT,
-		AXIS_REQUESTS_SETTING_SERIES_PROFILE, AXIS_REQUESTS_SETTING_BOOKS_ROOT, AXIS_REQUESTS_SETTING_BOOKS_PROFILE
+		AXIS_REQUESTS_SETTING_SERIES_PROFILE, AXIS_REQUESTS_SETTING_BOOKS_ROOT, AXIS_REQUESTS_SETTING_BOOKS_PROFILE,
+		AXIS_REQUESTS_SETTING_MUSIC_ROOT, AXIS_REQUESTS_SETTING_MUSIC_PROFILE
 	};
+	/* (Those kept are checked as 0, and not written.) */
 	const gint64 values[] = {
 		defaults->movies_root, defaults->movies_profile, defaults->series_root, defaults->series_profile,
-		defaults->keep_books ? 0 : defaults->books_root, defaults->keep_books ? 0 : defaults->books_profile
+		defaults->keep_books ? 0 : defaults->books_root, defaults->keep_books ? 0 : defaults->books_profile,
+		defaults->keep_music ? 0 : defaults->music_root, defaults->keep_music ? 0 : defaults->music_profile
 	};
-	guint n = defaults->keep_books ? 4 : G_N_ELEMENTS(keys);
-	g_autofree gchar *movies_root = axis_requests_int_text(defaults->movies_root);
-	g_autofree gchar *movies_profile = axis_requests_int_text(defaults->movies_profile);
-	g_autofree gchar *series_root = axis_requests_int_text(defaults->series_root);
-	g_autofree gchar *series_profile = axis_requests_int_text(defaults->series_profile);
-	g_autofree gchar *books_root = axis_requests_int_text(values[4]);
-	g_autofree gchar *books_profile = axis_requests_int_text(values[5]);
+	const gboolean kept[] = {
+		FALSE, FALSE, FALSE, FALSE, defaults->keep_books, defaults->keep_books, defaults->keep_music,
+		defaults->keep_music
+	};
+	gchar *texts[G_N_ELEMENTS(values)];
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[] = { movies_root, movies_profile, series_root, series_profile, books_root, books_profile };
+	const gchar *params[G_N_ELEMENTS(values)];
 	gboolean ok = FALSE;
+	gboolean written = TRUE;
 	guint i;
 
 	if (self->settings == NULL || axis_settings_lookup(self->settings, keys[0], NULL) == NULL)
@@ -1657,6 +1862,8 @@ axis_requests_set_defaults(
 		if (values[i] < 0)
 			return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
 	}
+	for (i = 0; i < G_N_ELEMENTS(values); i++)
+		params[i] = texts[i] = axis_requests_int_text(values[i]);
 	/* Each one given must be a folder of its kind, or a profile, that exists. */
 	if (!axis_db_pool_exec(self->pool, "SELECT"
 	        " ($1::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type = 'movies'))"
@@ -1665,15 +1872,23 @@ axis_requests_set_defaults(
 	        " AND ($4::bigint = 0 OR EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint))"
 	        " AND ($5::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $5::bigint AND media_type = 'books'"
 	        "  AND mode IN ('keep', 'handover')))"
-	        " AND ($6::bigint = 0 OR EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint))", 6, params, &result,
-	        error))
-		return FALSE;
-	axis_db_result_get_boolean(result, 0, 0, &ok);
-	if (!ok)
-		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
-	for (i = 0; i < n; i++) {
-		if (!axis_settings_set(self->settings, keys[i], params[i], error))
-			return FALSE;
+	        " AND ($6::bigint = 0 OR EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint))"
+	        " AND ($7::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $7::bigint AND media_type = 'music'))"
+	        " AND ($8::bigint = 0 OR EXISTS (SELECT 1 FROM music_profile WHERE id = $8::bigint))", G_N_ELEMENTS(values),
+	        params, &result, error)) {
+		written = FALSE;
+	} else {
+		axis_db_result_get_boolean(result, 0, 0, &ok);
+		if (!ok) {
+			refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
+			written = FALSE;
+		}
 	}
-	return TRUE;
+	for (i = 0; written && i < G_N_ELEMENTS(keys); i++) {
+		if (!kept[i] && !axis_settings_set(self->settings, keys[i], params[i], error))
+			written = FALSE;
+	}
+	for (i = 0; i < G_N_ELEMENTS(values); i++)
+		g_free(texts[i]);
+	return written;
 }

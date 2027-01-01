@@ -2,7 +2,7 @@
 
 # The Axis API reference
 
-Version 1.2 of the API. Every operation, its parameters, its answer and its errors. Read [the conventions](conventions.md) first, and [stability](stability.md) for what may change. The same description, as OpenAPI 3.1, is [openapi.json](openapi.json); Axis serves it at `GET /api/v1/openapi.json`.
+Version 1.3 of the API. Every operation, its parameters, its answer and its errors. Read [the conventions](conventions.md) first, and [stability](stability.md) for what may change. The same description, as OpenAPI 3.1, is [openapi.json](openapi.json); Axis serves it at `GET /api/v1/openapi.json`.
 
 How to make a token and drive Axis from an agent or a script is in the guide: [Let an agent or a script drive Axis](../drive-axis-from-an-agent-or-script.md).
 
@@ -38,9 +38,14 @@ How to make a token and drive Axis from an agent or a script is in the guide: [L
 | [list_conversion_settings](list_conversion_settings.md) | `GET /api/v1/conversion-settings` | `read` | List the conversion settings. |
 | [set_conversion_setting](set_conversion_setting.md) | `POST /api/v1/conversion-settings` | `act` | Change a conversion setting. |
 
-## Movies and series
+## Titles
 
 | Operation | Method and path | Scope | What it does |
 |---|---|---|---|
 | [add_movie](add_movie.md) | `POST /api/v1/movies` | `add` | Add a movie by its TMDb number, and search for it. |
 | [add_series](add_series.md) | `POST /api/v1/series` | `add` | Add a series, or seasons of one, by its TMDb number, and search for them. |
+| [list_request_kinds](list_request_kinds.md) | `GET /api/v1/titles/kinds` | `read` | Say which kinds of title can be searched for and added now. |
+| [search_titles](search_titles.md) | `GET /api/v1/titles` | `read` | Search for titles of one kind by name, with where each stands in the library. |
+| [get_title](get_title.md) | `GET /api/v1/titles/{title_id}` | `read` | Read one stored title, with a series' seasons. |
+| [add_book](add_book.md) | `POST /api/v1/books` | `add` | Add a book by its stored title, and search for it. |
+| [add_album](add_album.md) | `POST /api/v1/albums` | `add` | Add an album by its stored title, and get it. |

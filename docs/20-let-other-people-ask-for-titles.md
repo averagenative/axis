@@ -22,6 +22,10 @@ through the API: see [Hand Axis what a request service
 approved](35-drive-axis-from-an-agent-or-script.md#hand-axis-what-a-request-service-approved).
 Axis then uses the library folders and quality profiles of
 [Set where approved titles go](#set-where-approved-titles-go-administrators).
+An app of your own can be the window in which a person asks for a movie, a
+series, a book or an album: see [Offer a window to ask for
+titles](35-drive-axis-from-an-agent-or-script.md#offer-a-window-to-ask-for-titles).
+It is the only way to ask for an album.
 
 Requests work in two places. Inside Axis's own pages, a person with a
 **User** account asks with a **Request** button, and still sees the other
@@ -53,6 +57,10 @@ by a person (the deployment guide, "The security review"). See
    While the **Books** module is on, choose a **Library folder for requested
    books** and a **Format profile for requested books** too. An import folder
    and a Calibre library are not in the list, because no book is filed there.
+   While the **Music** module is on, the card also has a **Music folder for
+   albums added through the API** and a **Format profile for albums added
+   through the API**. Only an app that uses the API adds albums this way;
+   nobody asks for one on these pages or on the portal.
 3. Select **Save the defaults**. Axis shows "The defaults were saved."
 
 Each approval starts with these choices, and you can change them for one

@@ -102,7 +102,7 @@ Build:
 - [ ] 2.3 Move the Add form's checks (`spec_from_form()` of each module) into the modules' engine code, and read the maker's saved Add choices from there; the pages call it.
 - [ ] 2.4 The error table: every code of each engine domain the API calls, mapped to one word and one status.
 - [ ] 2.5 The cursor wrapper: the engine's cursor with the list's filters and order, refused when they differ.
-- [ ] 2.6 The reads: `get_status`, `get_operation` (for searches: the job), `search_titles`, `find_title`, `get_title`, `get_add_options`, `list_movies`, `get_movie`, `list_movie_releases`, `list_series`, `get_series`, `list_episodes`, `list_series_releases`, `list_downloads`, `get_download`.
+- [ ] 2.6 The reads: `get_status`, `get_operation` (for searches: the job), `search_titles`, `find_title`, `get_title`, `get_add_options`, `list_movies`, `get_movie`, `list_movie_releases`, `list_series`, `get_series`, `list_episodes`, `list_series_releases`, `list_downloads`, `get_download`. (`search_titles` and `get_title` are built by add-title-search-api, with `list_request_kinds` in place of the part of `get_status` a request window needs.)
 - [ ] 2.7 The budgets for a minute (calls, lists, title searches) with the give-back of the portal's.
 - [ ] 2.8 The untrusted marks on every member filled from a provider, an indexer or a client, and the cleaning.
 
