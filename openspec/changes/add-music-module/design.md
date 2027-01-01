@@ -3360,6 +3360,16 @@ Axis does not change slskd's shares, its settings or anything else of slskd's, a
 
 Every row of actions follows `action-rows`: buttons of three looks, the destructive last and apart, verbs, no cut-off label, one filled button per card.
 
+Built otherwise (the fourth pull request, tasks 10.15 and 10.16):
+
+- **Switch Soulseek on again** runs the client's test once more when it is pressed, and leaves the source stopped, with the reason, when the client ends in any state but Working or slskd is not logged in. So a path mapping that is missing, or **Read-only storage**, keeps it stopped too: a fetch could not be filed.
+- Trying the connection while the source is off and not stopped records no loss of the login: nothing ran that it could count against.
+- A peer is named in an address by the SHA-256 of its name, never by the name.
+- The stop's page says when slskd was last read and when Axis last found it logged in, and not since when the login is back: Axis does not read slskd for the source while it is stopped.
+- **Try the connection**, **Review the stop** and **Confirm the account** stand beside the card's facts, above the form; **Save** ends the form.
+- In the form of a download client the category's field is empty, with what an empty one means for each kind.
+- The reason of `music.soulseek` has two more ends that the tests hold beside "off" and "module-off": "on", when a person switched it on again, and "gone", when the source's row is no more.
+
 ### Notices
 
 One new kind; everything else is an existing kind or no notice:

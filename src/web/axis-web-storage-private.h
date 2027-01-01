@@ -182,6 +182,15 @@ axis_web_storage_address_field(
 	"https://github.com/averagenative/axis/blob/main/docs/33-put-books-into-an-import-folder.md"
 #define AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME "Put books into an import folder"
 
+/* The guide page of Soulseek (add-music-module, stage 8), and what its pages
+ * link to: slskd's own pages, and the network's rules. */
+#define AXIS_WEB_SOULSEEK_GUIDE_URL \
+	"https://github.com/averagenative/axis/blob/main/docs/45-get-music-from-soulseek.md"
+#define AXIS_WEB_SOULSEEK_GUIDE_NAME "Get music from Soulseek"
+#define AXIS_WEB_SLSKD_KEYS_URL   "https://github.com/slskd/slskd/blob/master/docs/config.md#api-keys"
+#define AXIS_WEB_SLSKD_SHARES_URL "https://github.com/slskd/slskd/blob/master/docs/config.md#shares"
+#define AXIS_WEB_SOULSEEK_RULES_URL "https://www.slsknet.org/news/node/681"
+
 /* The guide page of the import folder of Music (add-music-module, stage
  * 4's second part). */
 #define AXIS_WEB_MUSIC_IMPORT_FOLDER_GUIDE_URL \

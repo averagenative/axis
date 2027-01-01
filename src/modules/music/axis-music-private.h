@@ -14,6 +14,7 @@
 #include "probe/axis-probe-model.h"
 #include "web/axis-web.h"
 #include "web/axis-web-action-row.h"
+#include "web/axis-web-manual.h"
 #include "web/axis-web-preview.h"
 
 G_BEGIN_DECLS
@@ -1011,6 +1012,68 @@ axis_music_web_fix_keep_card(
 
 gchar *
 axis_music_web_fix_keep_posted(HtmxRequest *request);
+
+/* (Stage 8.)  Soulseek's card on Music settings and the pages it leads to
+ * (axis-music-web-soulseek.c); called by axis_music_web_register().  The card's
+ * facts are read on the worker thread, without asking slskd for anything;
+ * @refused (nullable): why its form was not saved. */
+typedef struct _AxisMusicWebSoulseek AxisMusicWebSoulseek;
+
+AxisMusicWebSoulseek *
+axis_music_web_soulseek_load(
+	AxisMusic  *self,
+	GError    **error
+);
+
+void
+axis_music_web_soulseek_free(AxisMusicWebSoulseek *view);
+
+HtmxNode *
+axis_music_web_soulseek_card(
+	HtmxRequest                *request,
+	const AxisMusicWebSoulseek *view
+);
+
+/* Soulseek's part of Search by hand: its line, and what its folders are.  The
+ * part follows an answer that is on its way, and draws the list anew once when
+ * it has changed since (@seen, NULL for the page itself, is the list that the
+ * page shows). */
+typedef struct _AxisMusicWebSoulseekLook AxisMusicWebSoulseekLook;
+
+AxisMusicWebSoulseekLook *
+axis_music_web_soulseek_look(
+	AxisMusic  *self,
+	gint64      album_id,
+	GError    **error
+);
+
+void
+axis_music_web_soulseek_look_free(AxisMusicWebSoulseekLook *look);
+
+HtmxNode *
+axis_music_web_soulseek_look_node(
+	HtmxRequest                    *request,
+	gint64                          album_id,
+	const AxisMusicWebSoulseekLook *look,
+	const AxisAcquireSearchInfo    *search,
+	const GPtrArray                *candidates,
+	const gchar                    *seen
+);
+
+/* Fills @read's names, notes and where for the folders among its releases. */
+gboolean
+axis_music_web_soulseek_listed(
+	AxisMusic          *self,
+	gint64              album_id,
+	AxisWebManualRead  *read,
+	GError            **error
+);
+
+void
+axis_music_web_soulseek_register(
+	AxisMusic *self,
+	AxisWeb   *web
+);
 
 /* What every page of a comparison says. */
 #define AXIS_MUSIC_WEB_READS_ONLY "Opening this page writes, moves and renames no file."

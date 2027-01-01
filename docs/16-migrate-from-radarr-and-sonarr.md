@@ -12,7 +12,9 @@ migrate music either: it doesn't read Lidarr. Axis recognizes the albums
 already in your Music folder by itself, from their files and folders
 ([Recognize the music you already have](43-recognize-the-music-you-already-have.md)),
 and you add the albums that you want by hand
-([Find and download music](39-find-and-download-music.md)). The steps are
+([Find and download music](39-find-and-download-music.md)). If Soularr asks
+Soulseek for Lidarr's albums, see
+[Retire Soularr](45-get-music-from-soulseek.md#retire-soularr). The steps are
 the same for both. This page describes them for Radarr first. For what
 differs for series, see [Migrate series from Sonarr](#migrate-series-from-sonarr).
 

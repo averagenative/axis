@@ -32,6 +32,7 @@ You need:
 - To download albums: an indexer that offers music and a download client,
   set up as in
   [Connect indexers and download clients](03-connect-indexers-and-download-clients.md),
+  or slskd, set up as in [Get music from Soulseek](45-get-music-from-soulseek.md),
   and a library folder for Music. An album can wait without a library
   folder, but Axis searches only for an album that has one.
 
@@ -338,6 +339,10 @@ and Lossless, never in music videos or audiobooks:
 Among the built-in sites, The Pirate Bay is asked in its Music and FLAC
 categories, and YTS and EZTV have no music. A site definition is asked for
 an album when it has a music search.
+
+When no indexer has a release of a format that the profile prefers, Axis can
+ask Soulseek too, through an slskd that you run. It's off until you switch it
+on: see [Get music from Soulseek](45-get-music-from-soulseek.md).
 
 On an album's page, the **About this album** card has two buttons for an
 administrator, once the album has a library folder:

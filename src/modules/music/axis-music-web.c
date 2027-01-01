@@ -70,6 +70,7 @@
  */
 
 #include "modules/music/axis-music-private.h"
+#include "modules/music/axis-music-soulseek.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1121,6 +1122,7 @@ typedef struct
 	gboolean        fetching;	/* the job that fetches its releases is queued or running */
 	gchar          *failed;		/* (nullable) why MusicBrainz did not give them, a while ago */
 	gint64          retry_us;	/* when an administrator's visit asks again */
+	gchar          *soulseek;	/* (nullable) how Soulseek's part of its searches stands */
 	gboolean        searches;	/* this Axis searches for music (an indexer and a download client) */
 	AxisAcquireSearchInfo *search;	/* (nullable) its last automatic search */
 	GPtrArray      *candidates;	/* AxisAcquireCandidate: what it found */
@@ -1153,6 +1155,7 @@ album_work_free(gpointer data)
 	g_clear_pointer(&work->folders, g_ptr_array_unref);
 	g_free(work->failed);
 	g_clear_pointer(&work->search, axis_acquire_search_info_free);
+	g_free(work->soulseek);
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_free(work->untagged);
@@ -1307,6 +1310,13 @@ album_run(
 	if (work->searches && (!axis_music_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL,
 	        &work->error) || (work->admin && !axis_music_blocklist(self, work->id, &work->blocks, &work->error))))
 		return;
+	if (work->searches) {
+		g_autofree gchar *left_out = NULL;
+		gboolean soon = FALSE;
+
+		if (!axis_music_soulseek_says(self, work->id, &work->soulseek, &soon, &left_out, &work->error))
+			return;
+	}
 	/* (Stage 4's second part.)  A copy of it on disk that its search waits
 	 * for, as the schedule does (AXIS_MUSIC_COPY_WAITS_SQL). */
 	if (work->searches && work->facts->get_missing) {
@@ -1713,6 +1723,12 @@ search_card(AlbumWork *work)
 		ADD(card, words_with_link(HTMX_NODE(htmx_p_new()), "The search waits until Axis has recognized the copy of "
 			"this album in ", href, work->copy_folder != NULL && work->copy_folder[0] != '\0' ? work->copy_folder :
 			"the top of the folder", after));
+	}
+	if (work->soulseek != NULL) {
+		HtmxNode *line = axis_web_storage_text(NULL, work->soulseek);
+
+		htmx_element_set_id(HTMX_ELEMENT(line), "search-soulseek");
+		ADD(card, line);
 	}
 	if (s == NULL) {
 		ADD(card, axis_web_storage_text(NULL, "Not searched yet."));
@@ -4432,6 +4448,7 @@ typedef struct
 	AxisMetaProviderStatus status;
 	gboolean         have_status;
 	guint64          held;		/* what Fix tags keeps in the recycle folders */
+	AxisMusicWebSoulseek *soulseek;	/* (nullable) its card */
 	GError          *error;
 } SettingsWork;
 
@@ -4448,6 +4465,7 @@ settings_work_free(gpointer data)
 	g_free(work->room_share);
 	g_free(work->refused);
 	g_free(work->contact_now);
+	g_clear_pointer(&work->soulseek, axis_music_web_soulseek_free);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
 	if (work->have_status)
 		axis_meta_provider_status_clear(&work->status);
@@ -4530,6 +4548,8 @@ settings_run(
 	work->have_status = music_status(self, &work->status);
 	if (work->error == NULL)
 		(void)axis_music_fix_held_all(self, &work->held, &work->error);
+	if (work->error == NULL && self->downloads != NULL)
+		work->soulseek = axis_music_web_soulseek_load(self, &work->error);
 }
 
 static HtmxNode *
@@ -4685,7 +4705,7 @@ settings_done(
 			work->keep != NULL ? "fix-tags-keep" : "musicbrainz");
 	ADD(content, heading(1, "Music settings"));
 	ADD(content, axis_web_page_intro("How albums are named in your Music folders, the profile new albums take, "
-		"whether imports write the songs' tags, whether Axis may fix the tags of files in your library or rename them, and how Axis "
+		"whether imports write the songs' tags, whether Axis searches Soulseek, whether Axis may fix the tags of files in your library or rename them, and how Axis "
 		"asks MusicBrainz."));
 	if (work->refused != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Not saved: %s.", work->refused);
@@ -4698,6 +4718,8 @@ settings_done(
 	ADD(content, naming_card(request, work));
 	ADD(content, profile_card(request, work));
 	ADD(content, tags_card(request, work));
+	if (work->soulseek != NULL)
+		ADD(content, axis_music_web_soulseek_card(request, work->soulseek));
 	ADD(content, axis_music_web_fix_card(self, request, work->held));
 	ADD(content, axis_music_web_fix_keep_card(self, request, work->refused != NULL && work->keep != NULL));
 	ADD(content, axis_music_web_move_switch_card(self, request));
@@ -5315,8 +5337,23 @@ manual_read(
 	read->back = album_href(facts->id);
 	read->automatic = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#search", facts->id);
 	read->blocklist = g_strdup_printf("/music/albums/%" G_GINT64_FORMAT "#blocklist", facts->id);
-	return axis_music_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running,
-		error);
+	/* (Soulseek's part first: an answer that comes in between is seen by the
+	 * part's next look, and not missed.) */
+	read->more_free = (GDestroyNotify)axis_music_web_soulseek_look_free;
+	read->more = axis_music_web_soulseek_look(self, target->owner_id, error);
+	return read->more != NULL && axis_music_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates,
+		&read->running, error) && axis_music_web_soulseek_listed(self, target->owner_id, read, error);
+}
+
+/* Soulseek answers later than the indexers: its part of the page. */
+static HtmxNode *
+manual_more(
+	HtmxRequest               *request,
+	const AxisWebManualTarget *target,
+	const AxisWebManualRead   *read
+){
+	return read->more != NULL ? axis_music_web_soulseek_look_node(request, target->owner_id, read->more, read->search,
+		read->candidates, NULL) : NULL;
 }
 
 static gboolean
@@ -5414,7 +5451,7 @@ static AxisWebManualInfo manual_info = {
 	manual_block,
 	AXIS_MUSIC_MODULE_ID,
 	NULL,	/* own: the format profile's words, set at registration */
-	NULL
+	manual_more
 };
 
 /* ── Needs attention ────────────────────────────────────────────── */
@@ -6002,6 +6039,7 @@ axis_music_web_register(
 	axis_music_web_move_register(self, web);
 	axis_music_remove_register(self, web);
 	axis_music_web_replace_register(self, web);
+	axis_music_web_soulseek_register(self, web);
 	/* Search by hand, its grab by hand and by force
 	 * (/music/albums/:id/manual/...). */
 	manual_info.own = axis_music_judge_info();
